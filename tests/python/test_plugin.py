@@ -105,13 +105,13 @@ class HelperTests(unittest.TestCase):
         self.assertIn("  clearance: one", s)
         self.assertIn("  clearance\n", s)
         self.assertIn("... and 1 more", s)
-        self.assertIn("Not checked yet: 3 footprints (pads), 1 zones (rule areas, or not filled).", s)
+        self.assertIn("Not checked yet: 3 footprints (pads), 1 zones (not filled).", s)
         self.assertIn("custom rules", s)
         self.assertNotIn("irrelevant", s)
         s = self.action.summary({"violations": [], "seconds": 0, "stats": {"pads_not_checked": 7, "zones_not_checked": 0}})
         self.assertIn("Not checked yet: 7 pads. Run", s)
         s = self.action.summary({"violations": [], "seconds": 0, "stats": {"zones": 4, "zones_not_checked": 2}})
-        self.assertIn("Not checked yet: 2 zones (rule areas, or not filled). Run", s)
+        self.assertIn("Not checked yet: 2 zones (not filled). Run", s)
         self.assertNotIn("Not checked", self.action.summary({"violations": [], "stats": {"zones": 3, "zones_not_checked": 0}}))
         self.assertNotIn("Not checked", self.action.summary({"violations": [], "stats": {"pads_not_checked": 0}}))
         self.assertEqual(self.action.summary({"violations": [{"description": "x"}], "seconds": 1}), "1 violation in 1.000 s.\n  x")
@@ -179,7 +179,7 @@ class PluginTests(unittest.TestCase):
         p.Run()
         text, style = messages[-1]
         self.assertIn("1 violation (clearance: 1)", text)
-        self.assertIn("Not checked yet: 1 zones (rule areas, or not filled)", text)
+        self.assertIn("Not checked yet: 1 zones (not filled)", text)
         self.assertEqual(style, 1 | 4)
 
 

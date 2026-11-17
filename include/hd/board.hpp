@@ -92,6 +92,9 @@ struct Pad {
     std::uint64_t zone_layers = 0;
     bool convex_hull_clearance = false;  // custom pad: zones keep clear of its convex hull
     bool castellated = false;     // (property pad_prop_castellated): may sit on the board edge
+    // (property pad_prop_...): 0 none, 1 BGA, 2 global fiducial, 3 local fiducial, 4 test
+    // point, 5 heatsink, 6 castellated, 7 mechanical, 8 press-fit (KiCad's PAD_PROP order)
+    int fab_property = 0;
     bool free = false;            // (pintype "free"): a "free" pin, which takes a track's net
     std::string uuid;
     int line = 0;

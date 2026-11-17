@@ -22,7 +22,14 @@ const char* kBoard = R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal "
  (segment (start 0 0.4) (end 10 0.4) (width 0.1) (layer "F.Cu") (net 3))
  (via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2))
  (via micro (at 6 5) (size 0.3) (drill 0.1) (layers "F.Cu" "In1.Cu") (net 3))
- (gr_rect (start -1 -1) (end 11 11) (layer "Edge.Cuts")))
+ (gr_rect (start -1 -1) (end 11 11) (layer "Edge.Cuts"))
+ (zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (uuid "0000aaaa-0000-4000-8000-000000000001") (name "fast")
+  (keepout (tracks not_allowed) (vias allowed) (pads not_allowed) (copperpour allowed) (footprints not_allowed))
+  (polygon (pts (xy 2 -1) (xy 8 -1) (xy 8 6) (xy 2 6))))
+ (zone (net 1) (layer "B.Cu") (uuid "z") (name "pour") (fill yes) (polygon (pts (xy 0 6) (xy 4 6) (xy 4 9) (xy 0 9)))
+  (filled_polygon (layer "B.Cu") (pts (xy 0 6) (xy 4 6) (xy 4 9) (xy 0 9))))
+ (footprint "L:R" (layer "F.Cu") (at 7 7) (property "Reference" "R1") (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))
+  (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") (net 1))))
 )";
 }  // namespace
 

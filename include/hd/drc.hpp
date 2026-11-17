@@ -25,13 +25,14 @@ inline constexpr const char* kHoleToHole = "hole_to_hole";
 inline constexpr const char* kHolesColocated = "holes_co_located";
 inline constexpr const char* kEdgeClearance = "copper_edge_clearance";
 inline constexpr const char* kTrackWidth = "track_width";
+inline constexpr const char* kNotAllowed = "items_not_allowed";
 inline constexpr const char* kViaDiameter = "via_diameter";
 inline constexpr const char* kDrill = "drill_out_of_range";
 inline constexpr const char* kMicroviaDrill = "microvia_drill_out_of_range";
 inline constexpr const char* kAnnular = "annular_width";
 }  // namespace vt
 
-enum class ItemKind { Track, Via, Edge, Pad, Zone };
+enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint };
 
 struct ItemRef {
     ItemKind kind = ItemKind::Track;
@@ -48,6 +49,7 @@ struct Violation {
     std::vector<ItemRef> items;
     std::string severity = "error";  // from the rules: "error", "warning" (or "exclusion")
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
+    std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")
     std::string rule_severity;       // that rule's severity, if it sets one
 };
 

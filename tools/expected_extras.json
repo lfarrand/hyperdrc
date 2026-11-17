@@ -1,6 +1,0 @@
-{
-  "why": "Extra findings (hyperdrc only) allowed per board by tools/bench.py --expected-extras in the kicad-compare CI job. Every entry is a known gap to close; a board not listed must have none. Lower an entry as soon as bench says it can be.",
-  "boards": {
-    "vme-wren": 1280
-  }
-}

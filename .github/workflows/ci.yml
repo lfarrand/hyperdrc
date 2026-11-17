@@ -81,8 +81,8 @@ jobs:
   kicad-compare:
     # Real KiCad 10: check the demo boards and the purpose-made boards in tests/kicad with
     # hyperdrc and with kicad-cli, and compare findings and speed. A gate: it fails on any KiCad
-    # finding hyperdrc misses, on any extra finding beyond a board's entry in
-    # tools/expected_extras.json, and when KiCad's own answers on tests/kicad change
+    # finding hyperdrc misses, on any extra finding (an exact match on every board), and when
+    # KiCad's own answers on tests/kicad change
     # (tests/kicad/expect.json). The table and reports are kept as an artifact either way.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -107,7 +107,7 @@ jobs:
         run: |
           set -o pipefail
           python3 tools/bench.py --hyperdrc build/hyperdrc --demos tests/kicad/*.kicad_pcb --out bench-out \
-            --json bench.json --max-missed 0 --expected-extras tools/expected_extras.json | tee bench.md
+            --json bench.json --max-missed 0 --max-extra 0 | tee bench.md
       - name: KiCad's answers on the purpose-made boards
         run: python3 tests/kicad/check_kicad.py bench-out
       - name: Pads as KiCad reads them

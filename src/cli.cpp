@@ -354,7 +354,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             if (static_cast<long>(r.violations.size()) > shown && shown > 0)
                 out << "  ... and " << (static_cast<long>(r.violations.size()) - shown) << " more\n";
             if (std::size_t n = zones_not_checked(b))
-                out << "not checked yet: " << n << " zones (rule areas, or not filled)\n";
+                out << "not checked yet: " << n << " zones (not filled)\n";
         }
         if (!r.violations.empty()) return kExitViolations;
         return incomplete ? kExitIncomplete : kExitClean;

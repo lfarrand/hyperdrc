@@ -112,7 +112,8 @@ enum class Op : std::uint8_t {
 };
 
 enum class Prop : std::uint8_t {
-    NetName, NetClass, Type, Layer, ViaType, Width, Diameter, Hole, PadType, PadShape, PadNumber, Reference,
+    NetName, NetClass, Type, Layer, ViaType, Width, Diameter, Hole, PadType, PadShape, PadNumber, Reference, Net,
+    FabProperty,
 };
 
 enum class Fn : std::uint8_t {
@@ -418,6 +419,7 @@ const PropInfo kProps[] = {
     {"NetName", Prop::NetName}, {"NetClass", Prop::NetClass}, {"Type", Prop::Type}, {"Layer", Prop::Layer},
     {"Via_Type", Prop::ViaType}, {"Width", Prop::Width}, {"Diameter", Prop::Diameter}, {"Hole", Prop::Hole},
     {"Pad_Type", Prop::PadType}, {"Pad_Shape", Prop::PadShape}, {"Pad_Number", Prop::PadNumber}, {"Reference", Prop::Reference},
+    {"Net", Prop::Net}, {"Fabrication_Property", Prop::FabProperty},
 };
 
 bool same_property(std::string_view field, std::string_view name) {
@@ -594,6 +596,12 @@ private:
             }
             if (f.fn == Fn::Area && f.area >= AreaFn::IntersectsCourtyard && e->str.size() > 1 && e->str[0] == '$')
                 return unsupported(field.text + "('" + e->str + "')");
+            if (f.fn == Fn::Area) {
+                // 'A' and 'B' name the other item of the pair, not an area or footprint.
+                if (e->str == "A" || e->str == "B") return unsupported(field.text + "('" + e->str + "')");
+                std::pair<AreaFn, std::string> call{f.area, e->str};
+                if (std::find(c_.area_calls.begin(), c_.area_calls.end(), call) == c_.area_calls.end()) c_.area_calls.push_back(call);
+            }
             return e;
         }
         for (const char* k : kKnownFns)
@@ -609,7 +617,7 @@ enum class VK : std::uint8_t { Undefined, Null, Num, Str, NetClass, Net, Layer }
 struct Value {
     VK k = VK::Undefined;
     double num = 0;
-    std::string str;
+    std::string_view str;            // Str: a literal of the condition, or a name the board keeps
     bool wildcard = false;
     const RuleItem* item = nullptr;  // NetClass / Net
     int layer = -1;                  // Layer
@@ -661,14 +669,15 @@ std::string effective_class(const RuleWorld& w, int net) {
     return s;
 }
 
-std::string as_string(const Ctx& c, const Value& v) {
+// The value as a string, without copying where it can (`buf` holds a composite class name).
+std::string_view as_string(const Ctx& c, const Value& v, std::string& buf) {
     switch (v.k) {
         case VK::Str: return v.str;
-        case VK::NetClass: return effective_class(c.w, v.item->net);
-        case VK::Net: return std::string(c.w.net_name(v.item->net));
+        case VK::NetClass: return buf = effective_class(c.w, v.item->net);
+        case VK::Net: return c.w.net_name(v.item->net);
         case VK::Layer: {
             auto names = c.w.layer_names(v.layer);
-            return names.empty() ? std::string() : std::string(names[0]);
+            return names.empty() ? std::string_view() : names[0];
         }
         default: return {};
     }
@@ -684,14 +693,15 @@ bool base_equal(const Ctx& c, const Value& a, const Value& b) {
     if (a.k == VK::Null && b.k == VK::Null) return true;
     if (a.k == VK::Num && b.k == VK::Num) return a.num == b.num;
     if (is_stringish(a.k) && is_stringish(b.k)) {
-        std::string as = as_string(c, a), bs = as_string(c, b);
+        std::string ba, bb;
+        std::string_view as = as_string(c, a, ba), bs = as_string(c, b, bb);
         if (b.wildcard) return kicad_matches(bs, as, false);
         return iequals(as, bs);
     }
     return false;
 }
 
-bool layer_matches(const Ctx& c, int layer, const std::string& pattern) {
+bool layer_matches(const Ctx& c, int layer, std::string_view pattern) {
     if (layer < 0) return false;
     for (std::string_view n : c.w.layer_names(layer))
         if (kicad_matches(pattern, n)) return true;
@@ -702,20 +712,25 @@ bool equal(const Ctx& c, const Value& a, const Value& b) {
     if (a.k == VK::NetClass) {
         if (b.k == VK::NetClass) return effective_class(c.w, a.item->net) == effective_class(c.w, b.item->net);
         if (is_stringish(b.k)) {
-            std::string bs = as_string(c, b);
+            std::string buf;
+            std::string_view bs = as_string(c, b, buf);
             for (const auto& n : c.w.net_classes(a.item->net))
                 if (b.wildcard ? kicad_matches(bs, n, false) : iequals(n, bs)) return true;
         }
         return base_equal(c, a, b);
     }
     if (a.k == VK::Net && b.k == VK::Net) return a.item->net == b.item->net;
-    if (a.k == VK::Layer) return layer_matches(c, a.layer, as_string(c, b));
+    if (a.k == VK::Layer) {
+        std::string buf;
+        return layer_matches(c, a.layer, as_string(c, b, buf));
+    }
     return base_equal(c, a, b);
 }
 
 bool not_equal(const Ctx& c, const Value& a, const Value& b) {
     if (a.k == VK::NetClass && b.k != VK::NetClass && is_stringish(b.k)) {
-        std::string bs = as_string(c, b);
+        std::string buf;
+        std::string_view bs = as_string(c, b, buf);
         for (const auto& n : c.w.net_classes(a.item->net))
             if (b.wildcard ? kicad_matches(bs, n, false) : iequals(n, bs)) return false;
         return !base_equal(c, a, b);
@@ -731,10 +746,10 @@ Value number(double v) {
     return r;
 }
 
-Value string_value(std::string s) {
+Value string_value(std::string_view s) {
     Value r;
     r.k = VK::Str;
-    r.str = std::move(s);
+    r.str = s;
     return r;
 }
 
@@ -765,9 +780,17 @@ Value property(const Ctx& c, const Expr& e) {
         case Prop::Hole: return it->hole >= 0 ? number(it->hole) : v;
         case Prop::PadType: return it->type == RuleItemType::Pad ? string_value(pad_type_name(it->pad_type)) : v;
         case Prop::PadShape: return it->type == RuleItemType::Pad ? string_value(pad_shape_name(it->pad_shape)) : v;
-        case Prop::PadNumber: return it->type == RuleItemType::Pad ? string_value(std::string(it->pad_number)) : v;
+        case Prop::PadNumber: return it->type == RuleItemType::Pad ? string_value(it->pad_number) : v;
         case Prop::Reference:
-            return it->footprint >= 0 ? string_value(std::string(c.w.footprint_reference(it->footprint))) : v;
+            return it->footprint >= 0 ? string_value(c.w.footprint_reference(it->footprint)) : v;
+        case Prop::Net:  // the net's number: compare it with another item's (equal nets, equal numbers)
+            return it->connected ? number(it->net) : v;
+        case Prop::FabProperty: {
+            static const char* const kNames[] = {"None", "BGA pad", "Fiducial, global to board", "Fiducial, local to footprint",
+                                                 "Test point pad", "Heatsink pad", "Castellated pad", "Mechanical pad", "Press-fit pad"};
+            if (it->type != RuleItemType::Pad || it->fab_property < 0 || it->fab_property > 8) return v;
+            return string_value(kNames[it->fab_property]);
+        }
     }
     return v;
 }
@@ -854,6 +877,9 @@ Value eval(const Ctx& c, const Expr& e) {
         case Op::Call: return call(c, e);
         case Op::Unsupported: return Value{};
         case Op::Not: return number(as_double(eval(c, *e.kids[0])) == 0.0);
+        // Conditions have no side effects: stop as soon as the answer is known.
+        case Op::And: return number(as_double(eval(c, *e.kids[0])) != 0.0 && as_double(eval(c, *e.kids[1])) != 0.0);
+        case Op::Or: return number(as_double(eval(c, *e.kids[0])) != 0.0 || as_double(eval(c, *e.kids[1])) != 0.0);
         default: break;
     }
     Value a = eval(c, *e.kids[0]);
@@ -869,8 +895,6 @@ Value eval(const Ctx& c, const Expr& e) {
         case Op::GreaterEq: return number(as_double(a) >= as_double(b));
         case Op::Eq: return number(b.k == VK::Undefined ? false : equal(c, a, b));
         case Op::NotEq: return number(b.k == VK::Undefined ? false : not_equal(c, a, b));
-        case Op::And: return number(as_double(a) != 0.0 && as_double(b) != 0.0);
-        case Op::Or: return number(as_double(a) != 0.0 || as_double(b) != 0.0);
         default: return Value{};
     }
 }
@@ -1100,18 +1124,16 @@ private:
                 error(c.line, "rule '" + r.name + "': unrecognized item '" + h + "'");
             }
         }
-        // Nothing enforces disallow constraints yet (rule areas and keepouts come later): a
-        // rule with one must not pass for applied.
+        // Texts and graphics aren't read, so a rule disallowing them can't be enforced.
         for (const auto& k : r.constraints)
-            if (k.type == Constraint::Disallow) {
-                r.not_applied.push_back("disallow constraints aren't checked by HyperDRC yet");
+            if (k.type == Constraint::Disallow && (k.disallow & (disallow::kTexts | disallow::kGraphics))) {
+                r.not_applied.push_back("disallow text or graphic: HyperDRC doesn't check texts and graphics");
                 break;
             }
         if (r.condition && r.condition->text.find("${") != std::string::npos)
             r.not_applied.push_back("condition uses text variables, which HyperDRC doesn't expand");
         if (r.condition) {
             for (const auto& u : r.condition->unsupported) r.not_applied.push_back("condition uses " + u + ", which HyperDRC doesn't evaluate yet");
-            if (r.condition->geometry) r.not_applied.push_back("condition depends on areas or courtyards, which HyperDRC doesn't evaluate yet");
         }
         f_.rules.push_back(std::move(r));
     }

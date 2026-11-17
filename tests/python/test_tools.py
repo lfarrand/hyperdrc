@@ -49,7 +49,7 @@ class ScanTests(unittest.TestCase):
             bench.parse_sexpr("(a")
 
     def test_checked_uuids(self):
-        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad"})
+        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad", "fp"})
         self.assertEqual(bench.checked_uuids('(kicad_pcb x (segment (start 0 0)) (gr_line (layer)))'), set())
         self.assertEqual(bench.checked_uuids('(kicad_pcb (via (tstamp "old")))'), {"old"})
         # empty lists, stray atoms, nested lists inside skipped and kept items, odd strings
@@ -59,7 +59,7 @@ class ScanTests(unittest.TestCase):
         fp = ('(kicad_pcb (footprint "R" (uuid "f") (property "Reference" "R1" (uuid "p0"))'
               ' (pad "1" smd rect (uuid "p1")) (fp_line (layer "Edge.Cuts") (uuid "e2"))'
               ' (fp_line (layer "F.SilkS") (uuid "s")) (fp_arc (uuid "nolayer")) (pad "2" (tstamp "p2")))) )')
-        self.assertEqual(bench.checked_uuids(fp), {"p1", "e2", "p2"})
+        self.assertEqual(bench.checked_uuids(fp), {"f", "p1", "e2", "p2"})
         self.assertEqual(list(bench.tokens('"open')), [("str", "open")])
 
 
@@ -251,10 +251,9 @@ class CheckKicadTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
-    def test_expected_extras_file(self):
-        with open(os.path.join(ROOT, "tools", "expected_extras.json")) as f:
-            data = json.load(f)
-        self.assertTrue(all(isinstance(n, int) and n > 0 for n in data["boards"].values()))
+    def test_no_allowlist(self):
+        # Every demo board matches KiCad exactly: CI gates on --max-extra 0, no allowlist.
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "tools", "expected_extras.json")))
 
 
 class RunTests(unittest.TestCase):
@@ -369,6 +368,19 @@ class RunTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--no-creepage"],
                                 runner=self.fake_runner(ours, kicad, hd_rc=0))
+            self.assertEqual(rc, 0)
+            # An extra finding against --max-extra 0: exit 1; with room for it: 0.
+            extra = {"seconds": 0.001, "counts": {}, "violations": [
+                {"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "v1"}]}]}
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--max-extra", "0"],
+                                runner=self.fake_runner(extra, {"violations": []}, hd_rc=2))
+            self.assertEqual(rc, 1)
+            self.assertIn("1 extra findings (allowed 0)", err.getvalue())
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--max-extra", "1"],
+                                runner=self.fake_runner(extra, {"violations": []}, hd_rc=2))
             self.assertEqual(rc, 0)
             with redirect_stdout(io.StringIO()):  # a board that fails: exit 1, row has the error
                 rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--no-kicad"],

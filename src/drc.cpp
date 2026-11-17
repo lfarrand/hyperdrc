@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Lee Farrand
 #include "hd/drc.hpp"
 
+#include "areas.hpp"
 #include "core_shape.hpp"
 #include "hd/connectivity.hpp"
 #include "hd/constraints.hpp"
@@ -16,6 +17,7 @@
 #include <exception>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <numbers>
 #include <optional>
@@ -33,6 +35,7 @@ const char* kind_name(ItemKind k) {
         case ItemKind::Edge: return "edge";
         case ItemKind::Pad: return "pad";
         case ItemKind::Zone: return "zone";
+        case ItemKind::Footprint: return "footprint";
     }
     return "?";
 }
@@ -142,6 +145,27 @@ private:
     }
 };
 
+// The checker's answers to the area and courtyard functions the custom rules call: for each
+// kind of item (RuleItem::area_class), a layer mask per call, bit 63 for "no particular layer".
+struct AreaTable {
+    std::vector<std::pair<AreaFn, std::string>> calls;
+    std::vector<std::vector<std::uint64_t>> classes;
+    std::map<std::vector<std::uint64_t>, int> index;
+
+    int call(AreaFn fn, std::string_view arg) const {
+        for (std::size_t i = 0; i < calls.size(); ++i)
+            if (calls[i].first == fn && calls[i].second == arg) return static_cast<int>(i);
+        return -1;
+    }
+    int intern(std::vector<std::uint64_t> masks) {
+        auto [pos, added] = index.emplace(std::move(masks), static_cast<int>(classes.size()));
+        if (added) classes.push_back(pos->first);
+        return pos->second;
+    }
+};
+
+constexpr int kAnyLayerBit = 63;
+
 // What custom rule conditions see of the board.
 class BoardWorld : public RuleWorld {
 public:
@@ -177,10 +201,20 @@ public:
         return fp >= 0 && static_cast<std::size_t>(fp) < b_.footprints.size() ? std::string_view(b_.footprints[static_cast<std::size_t>(fp)].lib_id)
                                                                              : std::string_view();
     }
-    std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
+    std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int layer) const override {
+        if (!areas_) return std::nullopt;
+        const int c = areas_->call(fn, arg);
+        if (c < 0) return std::nullopt;
+        if (item.area_class < 0) return false;  // an outline graphic: in no area
+        const std::uint64_t m = areas_->classes[static_cast<std::size_t>(item.area_class)][static_cast<std::size_t>(c)];
+        const int bit = layer < 0 || layer >= kAnyLayerBit ? kAnyLayerBit : layer;
+        return (m >> bit & 1u) != 0;
+    }
+    void set_areas(const AreaTable* t) { areas_ = t; }
 
 private:
     const Board& b_;
+    const AreaTable* areas_ = nullptr;
     std::vector<std::vector<std::string>> classes_;
     std::map<std::string, int> names_;
 };
@@ -207,7 +241,7 @@ struct Checker {
     BoardWorld world;
     ConstraintResolver resolver;
     std::vector<RuleItem> rule_items;            // interned: what conditions see of an item
-    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string, double>, int> rule_index;
+    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string, double, int, int>, int> rule_index;
     std::vector<int> track_key, via_key, pad_key, zone_key;
     Connectivity flash;                          // propagated nets; where vias and pads have copper
     std::vector<int> castellated;                // pads whose holes tracks may cross the edge in
@@ -217,6 +251,7 @@ struct Checker {
     Checker(const Board& b, const Rules& r, bool propagate)
         : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world), flash(compute_connectivity(b, propagate)) {
         for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
+        resolver.cache_nets(static_cast<int>(b.nets.size()));
         make_rule_items();
         net_clearance.resize(std::max<std::size_t>(b.nets.size(), 1));
         net_clearance[0] = std::max(r.clearance, r.min_clearance);
@@ -234,6 +269,7 @@ struct Checker {
             pair_gap[n] = r.diff_pair_gap_for(b.nets[n]);
         }
         build_shapes();
+        prepare_areas();
     }
 
     // Items that look the same to every rule condition share one key, so resolved constraints
@@ -244,7 +280,8 @@ struct Checker {
         auto key = std::make_tuple(static_cast<int>(it.type), it.connected, it.net, it.layer, it.layers, it.via_type,
                                    sizes_matter ? it.width : 0.0, sizes_matter ? it.diameter : 0.0, sizes_matter ? it.hole : 0.0,
                                    footprints_matter ? it.footprint : -1, it.pad_type, it.pad_shape,
-                                   footprints_matter ? std::string(it.pad_number) : std::string(), it.local_clearance);
+                                   footprints_matter ? std::string(it.pad_number) : std::string(), it.local_clearance, it.area_class,
+                                   it.fab_property);
         auto [pos, added] = rule_index.emplace(key, static_cast<int>(rule_items.size()));
         if (added) rule_items.push_back(it);
         return pos->second;
@@ -291,6 +328,7 @@ struct Checker {
             it.pad_type = static_cast<int>(p.attr);
             it.pad_shape = static_cast<int>(p.copper.empty() ? PadShapeKind::Circle : p.copper[0].kind);
             it.pad_number = p.number;
+            it.fab_property = p.fab_property;
             pad_key.push_back(intern(it));
         }
         for (std::size_t i = 0; i < board.zones.size(); ++i) {
@@ -579,6 +617,7 @@ struct Checker {
             case ItemKind::Pad: return board.pads[static_cast<std::size_t>(s.src_index)].uuid;
             case ItemKind::Edge: return board.edges[static_cast<std::size_t>(s.src_index)].uuid;
             case ItemKind::Zone: return board.zones[static_cast<std::size_t>(s.src_index)].uuid;
+            case ItemKind::Footprint: return board.footprints[static_cast<std::size_t>(s.src_index)].uuid;
         }
         return none;
     }
@@ -914,6 +953,547 @@ struct Checker {
         }
     }
 
+    // ---- areas: rule areas (keepouts), courtyards and the custom-rule area functions ----
+
+    // A courtyard is shrunk by KiCad's 5 um polygon error before it is tested.
+    static constexpr double kCourtyardError = 5000;
+    // Zone fills are made against KiCad's own polygons of a keepout's arcs: a fill vertex a few
+    // um inside the outline as HyperDRC draws it isn't copper in the keepout.
+    static constexpr double kFillSlack = 10000;
+
+    AreaTable areas;
+    std::vector<std::vector<int>> call_targets;   // per area call: zone or footprint indices
+    std::vector<std::vector<std::uint32_t>> via_shapes, pad_shapes;  // copper and hole shapes
+    bool shapes_indexed = false;
+    std::vector<std::unique_ptr<Polygon>> outline_cache;
+    std::vector<std::unique_ptr<Courtyard>> courtyard_cache[2];
+
+    int nlayers() const { return static_cast<int>(board.copper_layers.size()); }
+    std::uint64_t layer_bit(int l) const { return l >= 0 && l < 64 ? std::uint64_t{1} << l : 0; }
+    std::uint64_t all_layers() const { return span_mask(0, nlayers() - 1); }
+
+    const Polygon& outline(std::size_t zi) {
+        if (outline_cache.size() != board.zones.size()) outline_cache.resize(board.zones.size());
+        auto& p = outline_cache[zi];
+        if (!p) p = std::make_unique<Polygon>(board.zones[zi].outline);
+        return *p;
+    }
+
+    const Courtyard& courtyard(std::size_t fp, int side) {
+        auto& cache = courtyard_cache[side];
+        if (cache.size() != board.footprints.size()) cache.resize(board.footprints.size());
+        auto& c = cache[fp];
+        if (!c) c = std::make_unique<Courtyard>(build_courtyard(board.footprints[fp].courtyard[side], kCourtyardError));
+        return *c;
+    }
+
+    void index_item_shapes() {
+        if (shapes_indexed) return;
+        shapes_indexed = true;
+        via_shapes.assign(board.vias.size(), {});
+        pad_shapes.assign(board.pads.size(), {});
+        for (std::uint32_t i = 0; i < shapes.size(); ++i) {
+            const Shape& s = shapes[i];
+            if (s.kind != SKind::Copper && s.kind != SKind::Hole) continue;
+            if (s.src == ItemKind::Via) via_shapes[static_cast<std::size_t>(s.src_index)].push_back(i);
+            else if (s.src == ItemKind::Pad) pad_shapes[static_cast<std::size_t>(s.src_index)].push_back(i);
+        }
+    }
+
+    // The item's shape on copper layer l (KiCad's GetEffectiveShape): its copper there, else
+    // its hole; `hole`: the hole only. f(shape) returns true to stop.
+    template <class F>
+    void cores_on(ItemKind k, int idx, int l, bool hole, F f) const {
+        const std::uint64_t bit = layer_bit(l);
+        if (k == ItemKind::Track) {
+            const Shape& s = shapes[static_cast<std::size_t>(idx)];
+            if (!hole && (l < 0 || (s.layers & bit))) f(s);
+            return;
+        }
+        if (k != ItemKind::Via && k != ItemKind::Pad) return;
+        const auto& list = (k == ItemKind::Via ? via_shapes : pad_shapes)[static_cast<std::size_t>(idx)];
+        bool any = false;
+        if (!hole)
+            for (std::uint32_t i : list) {
+                const Shape& s = shapes[i];
+                if (s.kind != SKind::Copper || !(l < 0 || (s.layers & bit))) continue;
+                any = true;
+                if (f(s)) return;
+            }
+        if (any) return;
+        for (std::uint32_t i : list)
+            if (shapes[i].kind == SKind::Hole) {
+                f(shapes[i]);
+                return;
+            }
+    }
+
+    // The copper layers of an item (KiCad's GetLayerSet; a footprint is on its side's layer).
+    std::uint64_t item_layers(ItemKind k, int idx) const {
+        const std::size_t i = static_cast<std::size_t>(idx);
+        switch (k) {
+            case ItemKind::Track: return layer_bit(board.tracks[i].layer);
+            case ItemKind::Via: return span_mask(board.vias[i].layer_from, board.vias[i].layer_to) & all_layers();
+            case ItemKind::Pad: return board.pads[i].layers & all_layers();
+            case ItemKind::Zone: return board.zones[i].layers & all_layers();
+            case ItemKind::Footprint: return board.footprints[i].back ? layer_bit(nlayers() - 1) : layer_bit(0);
+            case ItemKind::Edge: return 0;
+        }
+        return 0;
+    }
+
+    BBox item_box(ItemKind k, int idx) {
+        const std::size_t i = static_cast<std::size_t>(idx);
+        BBox b{std::numeric_limits<double>::max(), std::numeric_limits<double>::max(), std::numeric_limits<double>::lowest(),
+               std::numeric_limits<double>::lowest()};
+        auto add = [&](const BBox& o) {
+            b.minx = std::min(b.minx, o.minx);
+            b.miny = std::min(b.miny, o.miny);
+            b.maxx = std::max(b.maxx, o.maxx);
+            b.maxy = std::max(b.maxy, o.maxy);
+        };
+        switch (k) {
+            case ItemKind::Track: add(shapes[i].box); break;
+            case ItemKind::Via:
+                for (std::uint32_t s : via_shapes[i]) add(shapes[s].box);
+                break;
+            case ItemKind::Pad:
+                for (std::uint32_t s : pad_shapes[i]) add(shapes[s].box);
+                break;
+            case ItemKind::Zone:
+                if (!outline(i).empty()) add(outline(i).box());
+                for (const auto& f : board.zones[i].fills) add(f.poly.box());
+                break;
+            case ItemKind::Footprint: {
+                const Footprint& f = board.footprints[i];
+                for (int side = 0; side < 2; ++side)
+                    if (!courtyard(i, side).empty()) add(courtyard(i, side).poly.box());
+                for (int p = f.first_pad; p < f.first_pad + f.pad_count; ++p)
+                    for (std::uint32_t s : pad_shapes[static_cast<std::size_t>(p)]) add(shapes[s].box);
+                break;
+            }
+            case ItemKind::Edge: break;
+        }
+        return b;
+    }
+
+    // KiCad's collidesWithArea: the item on layer l against rule area (or zone) za, whose
+    // outline is shrunk by the DRC epsilon. `keepout`: a zone is tested by its fill (as
+    // intersectsKeepout does), else by its outline. A footprint is tested by its courtyard.
+    bool collides_area(ItemKind k, int idx, int l, std::size_t za, bool keepout) {
+        const Zone& a = board.zones[za];
+        const Polygon& A = outline(za);
+        const double eps = rules.epsilon;
+        switch (k) {
+            case ItemKind::Footprint: {
+                const int nl = nlayers();
+                const bool sides[2] = {(a.layers & 1u) != 0, nl > 1 && (a.layers & layer_bit(nl - 1)) != 0};
+                for (int side = 0; side < 2; ++side) {
+                    if (!sides[side]) continue;
+                    const Courtyard& c = courtyard(static_cast<std::size_t>(idx), side);
+                    if (!c.malformed && penetrates(c.first, A, eps + kCourtyardError)) return true;
+                }
+                return false;
+            }
+            case ItemKind::Zone: {
+                const Zone& z = board.zones[static_cast<std::size_t>(idx)];
+                if (!keepout) return penetrates(outline(static_cast<std::size_t>(idx)), A, eps);
+                if (!z.filled) return false;
+                for (const auto& f : z.fills)
+                    if (f.layer == l && penetrates(f.poly, A, std::max(eps, kFillSlack))) return true;
+                return false;
+            }
+            default: {
+                if (!(a.layers & layer_bit(l))) return false;
+                bool hit = false;
+                cores_on(k, idx, l, false, [&](const Shape& s) { return hit = penetrates(s, A, eps); });
+                return hit;
+            }
+        }
+    }
+
+    // KiCad's enclosedByArea on layer l: all of the item inside the area's outline.
+    bool enclosed_by(ItemKind k, int idx, int l, std::size_t za) {
+        const Polygon& A = outline(za);
+        switch (k) {
+            case ItemKind::Zone: return enclosed(outline(static_cast<std::size_t>(idx)), A);
+            case ItemKind::Footprint: {
+                const Footprint& f = board.footprints[static_cast<std::size_t>(idx)];
+                bool any = false, all = true;
+                for (int p = f.first_pad; p < f.first_pad + f.pad_count && all; ++p)
+                    for (std::uint64_t m = board.zones[za].layers & all_layers(); m && all; m &= m - 1)
+                        cores_on(ItemKind::Pad, p, std::countr_zero(m), false, [&](const Shape& s) {
+                            any = true;
+                            if (!enclosed(s, A)) all = false;
+                            return !all;
+                        });
+                return any && all;
+            }
+            default: {
+                bool any = false, all = true;
+                cores_on(k, idx, l, false, [&](const Shape& s) {
+                    any = true;
+                    if (!enclosed(s, A)) all = false;
+                    return !all;
+                });
+                return any && all;
+            }
+        }
+    }
+
+    // KiCad's collidesWithCourtyard: the item (its shape on layer l; a zone by its outline)
+    // against a footprint's courtyard on one side.
+    bool hits_courtyard(ItemKind k, int idx, int l, std::size_t fp, int side) {
+        const Courtyard& c = courtyard(fp, side);
+        if (c.empty()) return false;
+        switch (k) {
+            case ItemKind::Zone: return penetrates(outline(static_cast<std::size_t>(idx)), c.poly, kCourtyardError);
+            case ItemKind::Footprint: {
+                const Footprint& f = board.footprints[static_cast<std::size_t>(idx)];
+                bool hit = false;
+                for (int p = f.first_pad; p < f.first_pad + f.pad_count && !hit; ++p)
+                    cores_on(ItemKind::Pad, p, -1, false, [&](const Shape& s) { return hit = penetrates(s, c.poly, kCourtyardError); });
+                return hit;
+            }
+            default: {
+                bool hit = false;
+                cores_on(k, idx, l, false, [&](const Shape& s) { return hit = penetrates(s, c.poly, kCourtyardError); });
+                return hit;
+            }
+        }
+    }
+
+    static bool looks_like_uuid(std::string_view s) {
+        if (s.size() != 36) return false;
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+            if (dash != (s[i] == '-')) return false;
+            if (!dash && !std::isxdigit(static_cast<unsigned char>(s[i]))) return false;
+        }
+        return true;
+    }
+
+    // The areas (board zones first, then footprints' zones) or footprints each call names.
+    void resolve_targets() {
+        call_targets.assign(areas.calls.size(), {});
+        std::vector<int> zone_order;
+        for (int pass = 0; pass < 2; ++pass)
+            for (std::size_t z = 0; z < board.zones.size(); ++z)
+                if ((board.zones[z].footprint >= 0) == (pass == 1)) zone_order.push_back(static_cast<int>(z));
+        for (std::size_t c = 0; c < areas.calls.size(); ++c) {
+            const auto& [fn, arg] = areas.calls[c];
+            auto& out = call_targets[c];
+            if (fn >= AreaFn::IntersectsCourtyard) {
+                for (std::size_t f = 0; f < board.footprints.size(); ++f) {
+                    const Footprint& fp = board.footprints[f];
+                    if (kicad_matches(arg, fp.reference) || (arg.find(':') != std::string::npos && kicad_matches(arg, fp.lib_id)))
+                        out.push_back(static_cast<int>(f));
+                }
+            } else if (looks_like_uuid(arg)) {
+                for (int z : zone_order)
+                    if (board.zones[static_cast<std::size_t>(z)].uuid == arg) {
+                        out.push_back(z);
+                        break;
+                    }
+            } else {
+                for (int z : zone_order)
+                    if (kicad_matches(arg, board.zones[static_cast<std::size_t>(z)].name)) out.push_back(z);
+            }
+        }
+    }
+
+    // Layer mask of where `call` holds for the item (bit 63: with no particular layer).
+    std::uint64_t membership(std::size_t call, ItemKind k, int idx) {
+        const AreaFn fn = areas.calls[call].first;
+        const std::uint64_t any = std::uint64_t{1} << kAnyLayerBit;
+        const std::uint64_t mine = item_layers(k, idx);
+        const bool layerless = k == ItemKind::Zone || k == ItemKind::Footprint;
+        const BBox box = item_box(k, idx);
+        if (box.minx > box.maxx) return 0;
+        std::uint64_t m = 0;
+        if (fn >= AreaFn::IntersectsCourtyard) {
+            for (int fp : call_targets[call])
+                for (int side = 0; side < 2; ++side) {
+                    if ((fn == AreaFn::IntersectsFrontCourtyard && side == 1) || (fn == AreaFn::IntersectsBackCourtyard && side == 0)) continue;
+                    const Courtyard& c = courtyard(static_cast<std::size_t>(fp), side);
+                    if (c.empty() || !c.poly.box().overlaps(box)) continue;
+                    if (layerless) {
+                        if (hits_courtyard(k, idx, -1, static_cast<std::size_t>(fp), side)) return all_layers() | any;
+                        continue;
+                    }
+                    for (std::uint64_t r = mine & ~m; r; r &= r - 1)
+                        if (hits_courtyard(k, idx, std::countr_zero(r), static_cast<std::size_t>(fp), side)) m |= r & -r;
+                }
+            return m ? m | any : 0;
+        }
+        for (int zt : call_targets[call]) {
+            const std::size_t za = static_cast<std::size_t>(zt);
+            const Zone& a = board.zones[za];
+            if (k == ItemKind::Zone && za == static_cast<std::size_t>(idx)) continue;
+            if (k == ItemKind::Footprint && a.footprint == idx) continue;
+            const std::uint64_t common = a.layers & mine;
+            if (k != ItemKind::Footprint || fn != AreaFn::EnclosedByArea)
+                if (!common) continue;
+            if (outline(za).empty() || !outline(za).box().overlaps(box)) continue;
+            if (fn == AreaFn::EnclosedByArea) {
+                if (layerless) {
+                    if (enclosed_by(k, idx, -1, za)) m |= all_layers() | any;
+                    continue;
+                }
+                bool every = true;
+                for (std::uint64_t r = common; r; r &= r - 1) {
+                    if (enclosed_by(k, idx, std::countr_zero(r), za)) m |= r & -r;
+                    else every = false;
+                }
+                if (every) m |= any;
+                continue;
+            }
+            const bool keepout = fn == AreaFn::IntersectsKeepout;
+            if (k == ItemKind::Footprint || (k == ItemKind::Zone && !keepout)) {
+                if (collides_area(k, idx, -1, za, keepout)) m |= all_layers() | any;
+                continue;
+            }
+            for (std::uint64_t r = common; r; r &= r - 1)
+                if (!(m & (r & -r)) && collides_area(k, idx, std::countr_zero(r), za, keepout)) m |= (r & -r) | any;
+        }
+        return m;
+    }
+
+    int area_class_of(ItemKind k, int idx) {
+        std::vector<std::uint64_t> masks(areas.calls.size());
+        for (std::size_t c = 0; c < masks.size(); ++c) masks[c] = membership(c, k, idx);
+        return areas.intern(std::move(masks));
+    }
+
+    // Custom rules calling area or courtyard functions: answer them for every item, once, and
+    // fold the answers into the items' rule keys.
+    void prepare_areas() {
+        if (rules.custom && rules.custom->errors.empty())
+            for (const auto& r : rules.custom->rules)
+                if (r.applied() && r.condition)
+                    for (const auto& c : r.condition->area_calls)
+                        if (std::find(areas.calls.begin(), areas.calls.end(), c) == areas.calls.end()) areas.calls.push_back(c);
+        if (areas.calls.empty()) return;
+        index_item_shapes();
+        resolve_targets();
+        world.set_areas(&areas);
+        auto reclass = [&](ItemKind k, std::size_t i, int& key) {
+            RuleItem it = rule_items[static_cast<std::size_t>(key)];
+            it.area_class = area_class_of(k, static_cast<int>(i));
+            key = intern(it);
+        };
+        for (std::size_t i = 0; i < track_key.size(); ++i) reclass(ItemKind::Track, i, track_key[i]);
+        for (std::size_t i = 0; i < via_key.size(); ++i) reclass(ItemKind::Via, i, via_key[i]);
+        for (std::size_t i = 0; i < pad_key.size(); ++i) reclass(ItemKind::Pad, i, pad_key[i]);
+        for (std::size_t i = 0; i < zone_key.size(); ++i) reclass(ItemKind::Zone, i, zone_key[i]);
+        for (auto& s : shapes) {
+            const std::size_t i = static_cast<std::size_t>(s.src_index);
+            switch (s.src) {
+                case ItemKind::Track: s.rkey = track_key[i]; break;
+                case ItemKind::Via: s.rkey = via_key[i]; break;
+                case ItemKind::Pad: s.rkey = pad_key[i]; break;
+                case ItemKind::Zone: s.rkey = zone_key[i]; break;
+                case ItemKind::Edge:
+                case ItemKind::Footprint: break;
+            }
+        }
+    }
+
+    // ---- keepouts and disallow rules (DRC_TEST_PROVIDER_DISALLOW) ----
+
+    std::string keepout_name(std::size_t zi) const {
+        const Zone& z = board.zones[zi];
+        std::string s = z.name.empty() ? "keepout area" : "keepout area '" + z.name + "'";
+        if (z.footprint >= 0) {
+            const std::string& ref = board.footprints[static_cast<std::size_t>(z.footprint)].reference;
+            s += " of " + (ref.empty() ? std::string("?") : ref);
+        }
+        return s;
+    }
+
+    Vec item_pos(ItemKind k, int idx) const {
+        const std::size_t i = static_cast<std::size_t>(idx);
+        switch (k) {
+            case ItemKind::Track: return (board.tracks[i].a + board.tracks[i].b) * 0.5;
+            case ItemKind::Via: return board.vias[i].at;
+            case ItemKind::Pad: return board.pads[i].at;
+            case ItemKind::Footprint: return board.footprints[i].at;
+            case ItemKind::Zone:
+                if (!board.zones[i].outline.empty() && !board.zones[i].outline[0].empty()) return board.zones[i].outline[0][0];
+                if (!board.zones[i].fills.empty()) return board.zones[i].fills[0].poly.rings()[0][0];
+                return {};
+            case ItemKind::Edge: return {};
+        }
+        return {};
+    }
+
+    // The disallow flag of a via's kind. KiCad has no file token for buried vias: a blind or
+    // buried one is blind when exactly one end is an outer layer, buried when neither is.
+    std::uint32_t via_kind(const Via& v) const {
+        if (v.micro || v.type == ViaType::Micro) return disallow::kMicroVias;
+        if (v.type == ViaType::Through) return disallow::kThroughVias;
+        const int last = nlayers() - 1;
+        const bool a = v.layer_from == 0 || v.layer_from == last, b = v.layer_to == 0 || v.layer_to == last;
+        if (a != b) return disallow::kBlindVias;
+        return a ? 0u : disallow::kBuriedVias;
+    }
+
+    std::string rule_label(int rule) const {
+        if (!rules.custom || rule < 0 || static_cast<std::size_t>(rule) >= rules.custom->rules.size()) return "";
+        return "rule '" + rules.custom->rules[static_cast<std::size_t>(rule)].name + "'";
+    }
+
+    void keepout_checks(std::vector<Violation>& out) {
+        std::vector<std::size_t> keepouts;  // board rule areas first, then footprints', as KiCad
+        for (int pass = 0; pass < 2; ++pass)
+            for (std::size_t z = 0; z < board.zones.size(); ++z) {
+                const Zone& k = board.zones[z];
+                if (!k.rule_area || !(k.layers & all_layers()) || (k.footprint >= 0) != (pass == 1)) continue;
+                if (k.no_tracks || k.no_vias || k.no_pads || k.no_pours || k.no_footprints) keepouts.push_back(z);
+            }
+        const bool custom_rules = resolver.has_disallow();
+        if (keepouts.empty() && !custom_rules) return;
+        index_item_shapes();
+        const int nl = nlayers();
+
+        auto report = [&](ItemKind k, int idx, Vec pos, int rule, const std::string& severity, std::string label) {
+            Violation v;
+            v.type = vt::kNotAllowed;
+            v.layer = -1;
+            if (k == ItemKind::Track) v.layer = board.tracks[static_cast<std::size_t>(idx)].layer;
+            else if (k == ItemKind::Zone && std::popcount(item_layers(k, idx)) == 1) v.layer = lowest_layer(item_layers(k, idx));
+            else if (k == ItemKind::Footprint) v.layer = lowest_layer(item_layers(k, idx));
+            v.pos = pos;
+            v.items = {{k, idx}};
+            v.rule = rule;
+            v.rule_severity = severity;
+            v.rule_label = std::move(label);
+            out.push_back(std::move(v));
+        };
+
+        // Tracks against keepouts that bar them: every one they cross, as drawn.
+        for (std::size_t kz : keepouts) {
+            const Zone& k = board.zones[kz];
+            if (!k.no_tracks) continue;
+            const Polygon& A = outline(kz);
+            if (A.empty()) continue;
+            for (std::size_t i = 0; i < board.tracks.size(); ++i) {
+                const Shape& s = shapes[i];
+                if (!(k.layers & s.layers) || !s.box.overlaps(A.box())) continue;
+                Closest where;
+                if (track_overlaps(s, A, &where)) report(ItemKind::Track, static_cast<int>(i), where.pa, -1, "", keepout_name(kz));
+            }
+        }
+
+        // The disallow constraint that applies to each item: the last keepout (or custom rule)
+        // that bars its kind, shares a layer with it and that it intersects.
+        std::map<std::tuple<int, std::uint32_t, std::uint64_t>, std::optional<Resolved>> custom_cache;
+        std::vector<int> fp_key;
+        if (custom_rules) {
+            fp_key.resize(board.footprints.size());
+            for (std::size_t f = 0; f < board.footprints.size(); ++f) {
+                RuleItem it;
+                it.type = RuleItemType::Footprint;
+                it.footprint = static_cast<int>(f);
+                it.layers = item_layers(ItemKind::Footprint, static_cast<int>(f));
+                it.layer = lowest_layer(it.layers);
+                if (!areas.calls.empty()) it.area_class = area_class_of(ItemKind::Footprint, static_cast<int>(f));
+                fp_key[f] = intern(it);
+            }
+        }
+        auto key_of = [&](ItemKind k, int idx) {
+            const std::size_t i = static_cast<std::size_t>(idx);
+            switch (k) {
+                case ItemKind::Track: return track_key[i];
+                case ItemKind::Via: return via_key[i];
+                case ItemKind::Pad: return pad_key[i];
+                case ItemKind::Zone: return zone_key[i];
+                case ItemKind::Footprint: return fp_key[i];
+                case ItemKind::Edge: return edge_key;
+            }
+            return edge_key;
+        };
+        auto custom_rule = [&](ItemKind k, int idx, std::uint32_t mask, std::uint64_t layers) -> std::optional<Resolved> {
+            if (!custom_rules) return std::nullopt;
+            const int key = key_of(k, idx);
+            auto ck = std::make_tuple(key, mask, layers);
+            auto it = custom_cache.find(ck);
+            if (it == custom_cache.end())
+                it = custom_cache.emplace(ck, resolver.disallowed(rule_items[static_cast<std::size_t>(key)], mask, layers, nl)).first;
+            return it->second;
+        };
+        auto check = [&](ItemKind k, int idx, std::uint32_t mask) {
+            std::uint64_t layers = item_layers(k, idx);
+            std::uint64_t rule_layers = layers;  // a footprint's courtyards put it on their side
+            std::uint64_t custom_layers = layers;
+            if (k == ItemKind::Footprint) {
+                if (!courtyard(static_cast<std::size_t>(idx), 0).empty()) {
+                    rule_layers |= layer_bit(0);
+                    custom_layers |= ConstraintResolver::kFront;
+                }
+                if (!courtyard(static_cast<std::size_t>(idx), 1).empty()) {
+                    rule_layers |= layer_bit(nl - 1);
+                    custom_layers |= ConstraintResolver::kBack;
+                }
+            }
+            if (std::optional<Resolved> r = custom_rule(k, idx, mask, custom_layers)) {
+                if (r->severity != "ignore") report(k, idx, item_pos(k, idx), r->rule, r->severity, rule_label(r->rule));
+                return;
+            }
+            if (k == ItemKind::Track) return;  // tracks against keepouts: above
+            BBox box{};
+            bool boxed = false;
+            for (auto kz = keepouts.rbegin(); kz != keepouts.rend(); ++kz) {
+                const Zone& z = board.zones[*kz];
+                const std::uint32_t flags = (z.no_tracks ? disallow::kTracks : 0u) | (z.no_vias ? disallow::kVias : 0u) |
+                                            (z.no_pads ? disallow::kPads : 0u) | (z.no_pours ? disallow::kZones : 0u) |
+                                            (z.no_footprints ? disallow::kFootprints : 0u);
+                if (!(flags & mask)) continue;
+                if (k == ItemKind::Footprint && z.footprint == idx) continue;  // its own keepout
+                if (!(z.layers & rule_layers)) continue;
+                const std::uint64_t common = z.layers & layers;
+                if (!common) continue;
+                if (!boxed) {
+                    box = item_box(k, idx);
+                    boxed = true;
+                }
+                const Polygon& A = outline(*kz);
+                if (A.empty() || box.minx > box.maxx || !A.box().overlaps(box)) continue;
+                bool hit = false;
+                if (k == ItemKind::Footprint) {
+                    hit = collides_area(k, idx, -1, *kz, true);
+                } else {
+                    for (std::uint64_t r = common; r && !hit; r &= r - 1) hit = collides_area(k, idx, std::countr_zero(r), *kz, true);
+                }
+                if (hit) {
+                    report(k, idx, item_pos(k, idx), -1, "", keepout_name(*kz));
+                    return;
+                }
+            }
+        };
+        if (custom_rules)
+            for (std::size_t i = 0; i < board.tracks.size(); ++i) check(ItemKind::Track, static_cast<int>(i), disallow::kTracks);
+        for (std::size_t i = 0; i < board.vias.size(); ++i) check(ItemKind::Via, static_cast<int>(i), via_kind(board.vias[i]));
+        for (std::size_t i = 0; i < board.pads.size(); ++i) check(ItemKind::Pad, static_cast<int>(i), disallow::kPads);
+        for (std::size_t i = 0; i < board.zones.size(); ++i) {
+            const Zone& z = board.zones[i];
+            if (z.rule_area || !(z.layers & all_layers())) continue;
+            check(ItemKind::Zone, static_cast<int>(i), z.teardrop ? disallow::kTracks : disallow::kZones);
+        }
+        for (std::size_t i = 0; i < board.footprints.size(); ++i) check(ItemKind::Footprint, static_cast<int>(i), disallow::kFootprints);
+        // Holes: only custom rules disallow them (keepouts never do).
+        if (custom_rules) {
+            for (std::size_t i = 0; i < board.vias.size(); ++i)
+                if (auto r = custom_rule(ItemKind::Via, static_cast<int>(i), disallow::kHoles, item_layers(ItemKind::Via, static_cast<int>(i))))
+                    if (r->severity != "ignore") report(ItemKind::Via, static_cast<int>(i), board.vias[i].at, r->rule, r->severity, rule_label(r->rule));
+            for (std::size_t i = 0; i < board.pads.size(); ++i) {
+                if (!board.pads[i].has_hole()) continue;
+                if (auto r = custom_rule(ItemKind::Pad, static_cast<int>(i), disallow::kHoles, item_layers(ItemKind::Pad, static_cast<int>(i))))
+                    if (r->severity != "ignore") report(ItemKind::Pad, static_cast<int>(i), board.pads[i].at, r->rule, r->severity, rule_label(r->rule));
+            }
+        }
+    }
+
     // ---- zones ----
 
     Shape zone_shape(std::size_t zi) const {
@@ -1140,6 +1720,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         ResolveCache cache;
         ck.single_item_checks(res.violations, cache);
     }
+    ck.keepout_checks(res.violations);
     res.shapes = ck.shapes.size();
 
     if (!ck.shapes.empty()) {

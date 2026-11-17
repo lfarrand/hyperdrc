@@ -93,7 +93,7 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
     auto in3 = hd::test::write_tmp("cli_unfilled.kicad_pcb", unfilled.str());
     Run uf = run({"--input", in3.string(), "-v"});
     CHECK(uf.rc == kExitIncomplete);
-    CHECK_THAT(uf.out, ContainsSubstring("not checked yet: 1 zones (rule areas, or not filled)"));
+    CHECK_THAT(uf.out, ContainsSubstring("not checked yet: 1 zones (not filled)"));
     CHECK_THAT(uf.err, ContainsSubstring("note: 1 zones not filled: not checked"));
 
     // --max-print limits the listing.
@@ -255,11 +255,17 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK_THAT(part.out, ContainsSubstring("\"status\": \"not applied\""));
     CHECK_THAT(part.out, ContainsSubstring("\"complete\": false"));
 
-    // a disallow rule isn't enforced yet: the board can't be called clean
+    // a disallow rule is enforced: every track is barred
     rules("(version 1)\n(rule ban (constraint disallow track))\n");
     Run ban = run({"--input", in.string(), "--clearance-um", "100", "-v"});
-    CHECK(ban.rc == kExitIncomplete);
-    CHECK_THAT(ban.err, ContainsSubstring("custom rule 'ban' (line 2) not applied: disallow constraints"));
+    CHECK(ban.rc == kExitViolations);
+    CHECK_THAT(ban.out, ContainsSubstring("2 violations (items_not_allowed: 2)"));
+    CHECK_THAT(ban.out, ContainsSubstring("items_not_allowed: barred by rule 'ban'"));
+    // ... but texts and graphics aren't read, so a rule barring them isn't applied
+    rules("(version 1)\n(rule ban (constraint disallow text))\n");
+    Run txt = run({"--input", in.string(), "--clearance-um", "100", "-v"});
+    CHECK(txt.rc == kExitIncomplete);
+    CHECK_THAT(txt.err, ContainsSubstring("custom rule 'ban' (line 2) not applied: disallow text or graphic"));
 
     // a rule file KiCad would reject: no custom rule is applied
     rules("(version 1)\n(rule relax (constraint clearance (min 0.1)))\n(rule other (frob))\n");

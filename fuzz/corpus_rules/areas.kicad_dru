@@ -1,0 +1,6 @@
+(version 1)
+(rule fast (condition "A.intersectsArea('fast') && B.intersectsArea('f*')") (constraint clearance (min 0.1mm)))
+(rule thick (condition "A.enclosedByArea('fast')") (constraint track_width (min 0.3mm)))
+(rule keep (condition "A.insideArea('0000aaaa-0000-4000-8000-000000000001')") (constraint disallow via blind_via))
+(rule cy (condition "A.intersectsCourtyard('R*') || A.intersectsFrontCourtyard('L:R') || A.intersectsBackCourtyard('X')") (constraint clearance (min 0.5mm)))
+(rule holes (layer "B.Cu") (severity warning) (condition "A.intersectsKeepout('pour')") (constraint disallow hole footprint zone pad track))

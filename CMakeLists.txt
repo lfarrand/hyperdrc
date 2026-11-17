@@ -23,6 +23,7 @@ add_library(hd_core STATIC
   src/project.cpp
   src/polygon.cpp
   src/pad.cpp
+  src/areas.cpp
   src/connectivity.cpp
   src/dru.cpp
   src/constraints.cpp

@@ -439,10 +439,130 @@ def zones_board():
         f.write("\n")
 
 
+def rule_area(b, name, layers, pts, tracks=True, vias=True, pads=True, pours=True, footprints=True, keepout=True):
+    """A rule area; with keepout, the items it bars (True: not allowed)."""
+    body = " ".join("(xy %g %g)" % p for p in pts)
+    flag = lambda bar: "not_allowed" if (bar and keepout) else "allowed"
+    b.items.append('\t(zone (net 0) (net_name "") (layers %s) (uuid "%s") (name "%s") (hatch edge 0.5)'
+                   ' (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no)'
+                   ' (keepout (tracks %s) (vias %s) (pads %s) (copperpour %s) (footprints %s))'
+                   ' (placement (enabled no) (sheetname "")) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+                   ' (polygon (pts %s)))' % (" ".join('"%s"' % l for l in layers), b.uuid(), name, flag(tracks), flag(vias),
+                                             flag(pads), flag(pours), flag(footprints), body))
+
+
+def courtyard(b, x0, y0, x1, y1, side="F"):
+    """A courtyard rectangle (footprint coordinates), for Board.footprint's extra."""
+    return '(fp_rect (start %g %g) (end %g %g) (stroke (width 0.05) (type default)) (fill no) (layer "%s.CrtYd") (uuid "%s"))' % (
+        x0, y0, x1, y1, side, b.uuid())
+
+
+SMD = "(size 1 1) (layers \"$S.Cu\" \"$S.Mask\")"
+
+
+def keepouts_board():
+    """Item 8: rule areas that bar items (keepouts). KiCad fills the pours first (the In1.Cu
+    pour avoids the keepout that bars pours), then a stale fill reaching into it is added.
+    Tracks: one crossing a track keepout (barred), one whose copper ends exactly on its outline
+    and one on another layer (not). Vias: through and blind vias in a via keepout on In1.Cu
+    (barred), one beside it whose copper just touches it (not). Pads: an SMD pad in a pad
+    keepout (barred), one touching it (not). Footprints: a footprint whose courtyard reaches into
+    a footprint keepout (barred), one on the back (the keepout is on F.Cu only: not), and a
+    footprint's own keepout, which bars other footprints but never its own."""
+    import shutil
+    import subprocess
+    import tempfile
+    kicad = shutil.which("kicad-cli")
+    out = os.path.join(HERE, "keepouts.kicad_pcb")
+    if not kicad:
+        print("kicad-cli not found: keepouts.kicad_pcb left as it is")
+        return
+    b = Board("keepouts", inner=2)
+    b.outline(0, 0, 100, 60)
+    rule_area(b, "no_tracks", ["F.Cu"], [(5, 5), (15, 5), (15, 15), (5, 15)], vias=False, pads=False, pours=False, footprints=False)
+    b.track(2, 10, 18, 10, 0.2, "F.Cu", "A")      # crosses it
+    b.track(2, 4.9, 18, 4.9, 0.2, "F.Cu", "B")    # its copper ends on the outline
+    b.track(2, 12, 18, 12, 0.2, "B.Cu", "C")      # another layer
+    rule_area(b, "no_vias", ["In1.Cu"], [(25, 5), (35, 5), (35, 15), (25, 15)], tracks=False, pads=False, pours=False, footprints=False)
+    b.via(28, 8, 0.6, 0.3, "D")                                       # through: reaches In1.Cu
+    b.via(32, 12, 0.6, 0.3, "E", layers=("F.Cu", "In1.Cu"), extra=" blind")
+    b.via(35.3, 10, 0.6, 0.3, "F")                                    # copper touches the outline
+    rule_area(b, "no_pads", ["F.Cu"], [(45, 5), (55, 5), (55, 15), (45, 15)], tracks=False, vias=False, pours=False, footprints=False)
+    b.footprint("R1", 50, 10, 0, [("1", "smd", "rect", (0, 0), 0, SMD + ' (net "G")'),
+                                  ("2", "smd", "rect", (5.5, 0), 0, SMD + ' (net "H")')])   # pad 2 touches it
+    rule_area(b, "no_fp", ["F.Cu"], [(65, 5), (75, 5), (75, 15), (65, 15)], tracks=False, vias=False, pads=False, pours=False)
+    b.footprint("U1", 64, 10, 0, [("1", "smd", "rect", (-3, 0), 0, SMD)], extra=courtyard(b, -4, -1, 2, 1))
+    b.footprint("U2", 70, 18, 0, [("1", "smd", "rect", (0, 0), 0, SMD)], back=True, extra=courtyard(b, -2, -4, 2, 0, "B"))
+    # A footprint with a keepout of its own that bars footprints, and another reaching into it.
+    own = ('(zone (net 0) (net_name "") (layers "F.Cu") (uuid "%s") (hatch edge 0.5) (connect_pads (clearance 0))'
+           ' (min_thickness 0.25) (filled_areas_thickness no)'
+           ' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints not_allowed))'
+           ' (placement (enabled no) (sheetname "")) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+           ' (polygon (pts (xy 82 8) (xy 88 8) (xy 88 12) (xy 82 12))))' % b.uuid())
+    b.footprint("U3", 85, 10, 0, [("1", "smd", "rect", (0, 0), 0, SMD)], extra=courtyard(b, -3, -2, 3, 2) + " " + own)
+    b.footprint("U4", 85, 15, 0, [("1", "smd", "rect", (0, 0), 0, SMD)], extra=courtyard(b, -2, -4, 2, 1))
+    # Pours: In1.Cu around a keepout that bars them; KiCad's fill leaves it out.
+    rule_area(b, "no_pour", ["In2.Cu"], [(20, 30), (40, 30), (40, 50), (20, 50)], tracks=False, vias=False, pads=False, footprints=False)
+    zone(b, "GND", "In2.Cu", [(10, 25), (50, 25), (50, 55), (10, 55)])
+    zone(b, "GND", "B.Cu", [(60, 25), (90, 25), (90, 55), (60, 55)])
+    with tempfile.TemporaryDirectory() as tmp:
+        b.write(tmp)
+        subprocess.run([kicad, "pcb", "drc", "--refill-zones", "--save-board", "-o", os.path.join(tmp, "r.json"),
+                        os.path.join(tmp, "keepouts.kicad_pcb")], check=True, capture_output=True)
+        with open(os.path.join(tmp, "keepouts.kicad_pcb"), encoding="utf-8") as f:
+            text = f.read()
+    # A pour filled before the keepout was drawn: its fill runs into it.
+    extra = ['\t(zone (net "GND") (layer "In2.Cu") (uuid "00000000-0000-4000-8000-0000000000b1") (hatch edge 0.5) '
+             '(connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes) '
+             '(polygon (pts (xy 15 45) (xy 25 45) (xy 25 52) (xy 15 52))) '
+             '(filled_polygon (layer "In2.Cu") (pts (xy 15 45) (xy 25 45) (xy 25 52) (xy 15 52))))']
+    text = text.rstrip().rstrip(")") + "\n" + "\n".join(extra) + "\n)\n"
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    with open(os.path.join(HERE, "keepouts.kicad_pro"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(b.project(), f, indent=2)
+        f.write("\n")
+
+
+def area_rules():
+    """Item 10: custom rules whose conditions ask about areas and courtyards. Pairs of tracks
+    0.15 mm apart: inside the 'fast' area (relaxed to 0.1 mm: fine) and outside it (0.2 mm:
+    too close); a track wholly inside 'fast' (enclosedByArea: 0.3 mm minimum width) and one
+    crossing its outline (not enclosed); two tracks 0.3 mm apart in U1's courtyard (0.5 mm
+    there); a via in the 'novia' area and a footprint whose courtyard reaches into 'nofp'
+    (disallow rules); a via's hole in 'nohole'."""
+    dru = """(version 1)
+(rule fast (condition "A.intersectsArea('fast') && B.intersectsArea('fast')") (constraint clearance (min 0.1mm)))
+(rule thick (condition "A.enclosedByArea('fast')") (constraint track_width (min 0.3mm)))
+(rule under_u1 (condition "A.intersectsCourtyard('U1')") (constraint clearance (min 0.5mm)))
+(rule no_via (condition "A.intersectsArea('novia')") (constraint disallow via))
+(rule no_fp (condition "A.intersectsArea('nofp')") (constraint disallow footprint))
+(rule no_hole (condition "A.intersectsArea('nohole')") (constraint disallow hole))
+"""
+    b = Board("area_rules", inner=2, dru=dru)
+    b.outline(0, 0, 100, 50)
+    rule_area(b, "fast", ["F.Cu", "B.Cu"], [(5, 5), (25, 5), (25, 25), (5, 25)], keepout=False)
+    b.track(8, 10, 20, 10, 0.2, "F.Cu", "A1").track(8, 10.35, 20, 10.35, 0.2, "F.Cu", "A2")   # inside: ok
+    b.track(8, 30, 20, 30, 0.2, "F.Cu", "A3").track(8, 30.35, 20, 30.35, 0.2, "F.Cu", "A4")   # outside: too close
+    b.track(10, 20, 30, 20, 0.25, "F.Cu", "A5")                                                # crosses the outline
+    b.footprint("U1", 50, 15, 0, [("1", "smd", "rect", (-4, 0), 0, SMD)], extra=courtyard(b, -5, -3, 5, 3))
+    b.track(48, 14, 54, 14, 0.2, "F.Cu", "B1").track(48, 14.5, 54, 14.5, 0.2, "F.Cu", "B2")   # 0.3 < 0.5 there
+    rule_area(b, "novia", ["F.Cu", "B.Cu"], [(65, 5), (75, 5), (75, 15), (65, 15)], keepout=False)
+    b.via(70, 10, 0.6, 0.3, "C1")
+    b.via(70, 20, 0.6, 0.3, "C2")                                                               # outside
+    rule_area(b, "nofp", ["F.Cu"], [(80, 5), (90, 5), (90, 15), (80, 15)], keepout=False)
+    b.footprint("U2", 79, 10, 0, [("1", "smd", "rect", (-2, 0), 0, SMD)], extra=courtyard(b, -3, -2, 2, 2))
+    rule_area(b, "nohole", ["F.Cu", "B.Cu"], [(65, 30), (75, 30), (75, 40), (65, 40)], keepout=False)
+    b.via(70, 35, 0.6, 0.3, "C3")
+    return b
+
+
 def main():
     for make in BOARDS:
         make().write()
+    area_rules().write()
     zones_board()
+    keepouts_board()
 
 
 if __name__ == "__main__":

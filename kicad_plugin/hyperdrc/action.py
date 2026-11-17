@@ -73,7 +73,7 @@ def summary(report, limit=MAX_LISTED):
     if stats.get("pads_not_checked"):  # reports from before pads were checked
         unchecked.append("%d pads" % stats["pads_not_checked"])
     if stats.get("zones_not_checked"):
-        unchecked.append("%d zones (rule areas, or not filled)" % stats["zones_not_checked"])
+        unchecked.append("%d zones (not filled)" % stats["zones_not_checked"])
     if unchecked:
         lines.append("")
         lines.append("Not checked yet: %s. Run KiCad's DRC for those." % ", ".join(unchecked))

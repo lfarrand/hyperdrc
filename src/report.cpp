@@ -69,6 +69,12 @@ ItemInfo info(const Board& b, const ItemRef& r) {
             i = {"zone", net(z.net), z.uuid, layers, z.line, z.teardrop ? "teardrop" : (z.name.empty() ? "zone" : "zone " + z.name)};
             break;
         }
+        case ItemKind::Footprint: {
+            const Footprint& f = b.footprints[static_cast<std::size_t>(r.index)];
+            const std::string side = f.back ? (b.copper_layers.empty() ? "" : b.copper_layers.back()) : layer_name(b, 0);
+            i = {"footprint", "", f.uuid, side, f.line, f.reference.empty() ? "footprint" : "footprint " + f.reference};
+            break;
+        }
     }
     return i;
 }
@@ -77,12 +83,12 @@ ItemInfo info(const Board& b, const ItemRef& r) {
 std::size_t zones_not_checked(const Board& b) {
     std::size_t n = 0;
     for (const auto& z : b.zones)
-        if (z.layers && (z.rule_area || !z.filled)) ++n;
+        if (z.layers && !z.rule_area && !z.filled) ++n;
     return n;
 }
 
 std::string rule_name(const Rules& rules, const Violation& v) {
-    if (v.rule < 0 || !rules.custom || static_cast<std::size_t>(v.rule) >= rules.custom->rules.size()) return "";
+    if (v.rule < 0 || !rules.custom || static_cast<std::size_t>(v.rule) >= rules.custom->rules.size()) return v.rule_label;
     return rules.custom->rules[static_cast<std::size_t>(v.rule)].name;
 }
 
@@ -144,7 +150,9 @@ std::map<std::string, std::size_t> count_by_type(const DrcResult& r) {
 
 std::string describe(const Board& b, const Violation& v) {
     std::ostringstream s;
-    s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": " << mm(v.actual, 3) << " mm < " << mm(v.required, 3) << " mm";
+    s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": ";
+    if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
+    else s << mm(v.actual, 3) << " mm < " << mm(v.required, 3) << " mm";
     if (std::string l = layer_name(b, v.layer); !l.empty()) s << " on " << l;
     s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm:";
     for (std::size_t k = 0; k < v.items.size(); ++k) {

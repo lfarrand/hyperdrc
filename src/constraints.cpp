@@ -3,6 +3,8 @@
 #include "hd/constraints.hpp"
 
 #include <algorithm>
+#include <map>
+#include <string>
 
 namespace hd {
 
@@ -47,8 +49,54 @@ bool ConstraintResolver::applies(const DruRule& r, Constraint c, const RuleItem&
     return evaluate(*r.condition, world_, a, b, layer, c);
 }
 
+std::optional<Resolved> ConstraintResolver::disallowed(const RuleItem& a, std::uint32_t mask, std::uint64_t layers,
+                                                       int copper_layers) const {
+    std::optional<Resolved> out;
+    const std::uint64_t front = copper_layers > 0 ? 1u : 0u;
+    const std::uint64_t back = copper_layers > 1 ? std::uint64_t{1} << (copper_layers - 1) : 0u;
+    for (const DruRule* r : applied_)
+        for (const auto& k : r->constraints) {
+            if (k.type != Constraint::Disallow || !(k.disallow & mask)) continue;
+            if (!r->layers.any) {
+                // KiCad: the rule's layers must meet the item's; a footprint with a courtyard
+                // is on that side's layers as well.
+                std::uint64_t mine = layers & ~(kFront | kBack);
+                if (layers & kFront) mine |= front;
+                if (layers & kBack) mine |= back;
+                if (!(r->layers.copper & mine) && !(r->layers.non_copper && (layers & (kFront | kBack)))) break;
+            }
+            if (r->condition && !evaluate(*r->condition, world_, a, nullptr, -1, Constraint::Disallow)) break;
+            Resolved res;
+            res.rule = static_cast<int>(r - first_);
+            res.severity = r->severity;
+            out = res;
+            break;
+        }
+    return out;
+}
+
+void ConstraintResolver::cache_nets(int count) {
+    const std::size_t n = static_cast<std::size_t>(std::max(count, 1));
+    clearance_.assign(n, -1);
+    partner_.assign(n, -1);
+    pair_gap_.assign(n, std::nullopt);
+    std::map<std::string, int, std::less<>> ids;
+    for (std::size_t i = 1; i < n; ++i) ids.emplace(std::string(world_.net_name(static_cast<int>(i))), static_cast<int>(i));
+    for (std::size_t i = 1; i < n; ++i) {
+        const std::string name(world_.net_name(static_cast<int>(i)));
+        clearance_[i] = rules_.class_clearance_for(name);
+        std::string other;
+        if (!diff_pair_partner(name, other)) continue;
+        auto it = ids.find(other);
+        if (it == ids.end()) continue;
+        partner_[i] = it->second;
+        pair_gap_[i] = rules_.class_diff_pair_gap_for(name);
+    }
+}
+
 double ConstraintResolver::class_clearance(const RuleItem& it) const {
     if (!it.connected || it.net == 0) return rules_.clearance;
+    if (it.net > 0 && static_cast<std::size_t>(it.net) < clearance_.size()) return clearance_[static_cast<std::size_t>(it.net)];
     return rules_.class_clearance_for(std::string(world_.net_name(it.net)));
 }
 
@@ -60,7 +108,14 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
             double v = class_clearance(a);
             if (b) v = std::max(v, class_clearance(*b));
             // A class's narrower diff pair gap replaces its clearance between partners.
-            if (b && a.connected && b->connected && a.net && b->net) {
+            const auto cached = [&](int net) { return net > 0 && static_cast<std::size_t>(net) < partner_.size(); };
+            if (b && a.connected && b->connected && a.net && b->net && cached(a.net) && cached(b->net)) {
+                std::optional<double> g;
+                if (partner_[static_cast<std::size_t>(a.net)] == b->net) g = pair_gap_[static_cast<std::size_t>(a.net)];
+                if (partner_[static_cast<std::size_t>(b->net)] == a.net)
+                    if (auto gb = pair_gap_[static_cast<std::size_t>(b->net)]) g = std::max(g.value_or(0.0), *gb);
+                if (g) v = *g;
+            } else if (b && a.connected && b->connected && a.net && b->net) {
                 std::string pa, pb;
                 const std::string na(world_.net_name(a.net)), nb(world_.net_name(b->net));
                 std::optional<double> g;

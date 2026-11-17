@@ -12,6 +12,8 @@ add_executable(hd_tests
   test_drc.cpp
   test_drc_pads.cpp
   test_drc_zones.cpp
+  test_areas.cpp
+  test_drc_areas.cpp
   test_report.cpp
   test_cli.cpp
   test_fuzz.cpp

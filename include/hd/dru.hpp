@@ -55,7 +55,8 @@ inline constexpr std::uint32_t kTexts = 1u << 7;
 inline constexpr std::uint32_t kGraphics = 1u << 8;
 inline constexpr std::uint32_t kHoles = 1u << 9;
 inline constexpr std::uint32_t kFootprints = 1u << 10;
-inline constexpr std::uint32_t kVias = kThroughVias | kMicroVias | kBlindVias | kBuriedVias;
+// KiCad's DRC_DISALLOW_VIAS: "via" in a rule, and a keepout's vias, mean through vias only.
+inline constexpr std::uint32_t kVias = kThroughVias;
 }  // namespace disallow
 
 // What a condition can ask about one item. The checker fills one per item (or per kind of
@@ -76,9 +77,11 @@ struct RuleItem {
     int pad_type = -1;       // pads: 0 through-hole, 1 SMD, 2 edge connector, 3 NPTH
     int pad_shape = -1;      // pads: 0 circle, 1 rect, 2 oval, 3 trapezoid, 4 round-rect, 5 chamfered, 6 custom
     std::string_view pad_number;
+    int fab_property = -1;   // pads: Pad::fab_property
     int zone = -1;           // zones: board zone index
     double local_clearance = -1;  // zones: their own clearance (max'ed with the implicit rules), nm; -1 none
     int id = -1;             // the checker's own id for the item, passed back to RuleWorld
+    int area_class = -1;     // the checker's answers to the area functions for this item (see RuleWorld::area)
 };
 
 // Area and courtyard functions (geometry-dependent): the checker answers them.
@@ -121,6 +124,8 @@ struct Condition {
     bool uses_footprint = false;           // memberOfFootprint, Reference, ...
     bool uses_sizes = false;               // Width, Diameter or Hole
     bool uses_layer = false;               // Layer, L.Layer or existsOnLayer()
+    // Every area or courtyard function call: (function, argument), each once.
+    std::vector<std::pair<AreaFn, std::string>> area_calls;
 };
 
 Condition compile_condition(std::string_view text);

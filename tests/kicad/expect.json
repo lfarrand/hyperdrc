@@ -63,5 +63,19 @@
       "copper_edge_clearance/error": 2,
       "hole_clearance/error": 2
     }
+  },
+  "keepouts": {
+    "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it)",
+    "kicad": {
+      "items_not_allowed/error": 6
+    }
+  },
+  "area_rules": {
+    "why": "custom rules with intersectsArea, enclosedByArea and intersectsCourtyard conditions, and disallow rules for vias, footprints and holes",
+    "kicad": {
+      "clearance/error": 2,
+      "items_not_allowed/error": 3,
+      "track_width/error": 2
+    }
   }
 }

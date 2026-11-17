@@ -134,11 +134,25 @@ TEST_CASE("zones: net, layers, flags, outline and fills", "[board][zone]") {
     CHECK(ra.no_footprints);
 
     CHECK(b.zones[3].thick_outline);
-    CHECK(has_note(b, "1 rule areas (keepouts) not checked yet"));
+    CHECK_FALSE(has_note(b, "rule areas"));
     CHECK(has_note(b, "1 zones not filled: not checked"));
     CHECK(has_note(b, "zone filled with segments (pre-KiCad-6) not checked"));
     CHECK(has_note(b, "zone fill drawn with a thick outline (pre-KiCad-6) read without it"));
-    CHECK(zones_not_checked(b) == 2);
+    CHECK(zones_not_checked(b) == 1);  // the teardrop isn't filled; rule areas are checked
+}
+
+TEST_CASE("zones: outlines with arcs are read as chords", "[board][zone]") {
+    Pcb p;
+    p.raw("(zone (net 0) (layer \"F.Cu\") (uuid \"r\") (keepout (tracks not_allowed)) (polygon (pts (xy 0 0) (xy 10 0) "
+          "(arc (start 10 0) (mid 15 5) (end 10 10)) (xy 0 10))))");
+    Board b = read_board(p.str());
+    REQUIRE(b.zones.size() == 1);
+    REQUIRE(b.zones[0].outline.size() == 1);
+    const auto& ring = b.zones[0].outline[0];
+    CHECK(ring.size() > 10);
+    double right = 0;
+    for (Vec v : ring) right = std::max(right, v.x);
+    CHECK(right == Approx(15e6).margin(20));
 }
 
 TEST_CASE("zones: a bad fill coordinate is an error, a fill without points is dropped", "[board][zone]") {
@@ -276,15 +290,17 @@ TEST_CASE("teardrops are tested like items against pours", "[drc][zone]") {
     CHECK(run("GND", "GND").second.violations.empty());
 }
 
-TEST_CASE("rule areas and unfilled zones add no findings", "[drc][zone]") {
+TEST_CASE("rule areas and unfilled zones add no clearance findings", "[drc][zone]") {
     Pcb p(false);
     p.raw("(zone (net 0) (layer \"F.Cu\") (uuid \"ra\") (keepout (tracks not_allowed)) (polygon " + square(0, 0, 10, 10) +
           ") (filled_polygon (layer \"F.Cu\") " + square(0, 0, 10, 10) + "))");
     p.raw("(zone (net \"GND\") (layer \"F.Cu\") (uuid \"u\") (fill (thermal_gap 0.5)) (polygon " + square(0, 0, 10, 10) + "))");
     p.segment(2, 5, 8, 5, 0.2, "F.Cu", "+5V", "t");
     Board b = read_board(p.str());
-    CHECK(check(b, rules0()).violations.empty());
-    CHECK(zones_not_checked(b) == 2);
+    DrcResult r = check(b, rules0());
+    REQUIRE(r.violations.size() == 1);  // only the keepout barring the track
+    CHECK(r.violations[0].type == "items_not_allowed");
+    CHECK(zones_not_checked(b) == 1);
 }
 
 TEST_CASE("zone findings don't depend on the thread count", "[drc][zone]") {

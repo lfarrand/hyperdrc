@@ -31,8 +31,9 @@ never modified. Needs kicad-cli on the PATH (or $KICAD_CLI) unless --no-kicad is
 
 --expected-extras FILE (JSON: {"boards": {"board name": allowed extras}}, or just the inner
 object) fails the run when a board has more extra findings than its entry allows (none if it
-has no entry), so an unexplained new false positive fails CI; --max-missed N does the same
-for missed KiCad findings.
+has no entry); --max-extra N fails it when all the boards together have more than N extra
+findings (CI: 0, an exact match on every board), and --max-missed N when more than N KiCad
+findings are missed.
 
 --no-creepage runs KiCad on a temporary copy whose custom rules (.kicad_dru) have their
 creepage constraints removed: KiCad's creepage engine can run out of memory on large boards
@@ -53,7 +54,7 @@ import time
 # Violation types hyperdrc reports (KiCad's names).
 TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "holes_co_located",
          "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "microvia_drill_out_of_range",
-         "annular_width"]
+         "annular_width", "items_not_allowed"]
 
 # KiCad stops reporting a violation type after this many findings (pcbnew/drc/drc_engine.cpp:
 # ERROR_LIMIT 199, EXTENDED_ERROR_LIMIT 499 for clearance and unconnected items).
@@ -127,9 +128,9 @@ FOOTPRINT_CHECKED = {"pad", "zone", "fp_line", "fp_arc", "fp_circle", "fp_rect",
 
 
 def checked_uuids(board_text):
-    """uuids of the items hyperdrc checks: top-level tracks, arcs, vias and Edge.Cuts graphics,
-    and the pads and Edge.Cuts graphics of footprints. Everything else (zones, footprint
-    silkscreen and text: most of a large file) is skipped unbuilt."""
+    """uuids of the items hyperdrc checks: top-level tracks, arcs, vias, zones and Edge.Cuts
+    graphics, footprints themselves (keepouts), and the pads, zones and Edge.Cuts graphics of
+    footprints. Everything else (footprint silkscreen and text) is skipped unbuilt."""
     out = set()
     heads = []      # head of each open list (None until read)
     stack = None    # lists being built, inside a wanted item
@@ -153,6 +154,10 @@ def checked_uuids(board_text):
             heads.pop()
             continue
         value = t[1] if isinstance(t, tuple) else t
+        if (stack is None and len(heads) == 3 and heads[1] in ("footprint", "module")
+                and heads[2] in ("uuid", "tstamp")):
+            out.add(value)  # the footprint's own uuid
+            continue
         if heads and heads[-1] is None:
             heads[-1] = value if isinstance(t, str) else ""
             d = len(heads)
@@ -521,6 +526,7 @@ def main(argv=None, runner=subprocess.run):
     ap.add_argument("--no-creepage", action="store_true",
                     help="run KiCad without the creepage constraints of the custom rules")
     ap.add_argument("--max-missed", type=int, help="exit 1 if more than this many KiCad findings are missed")
+    ap.add_argument("--max-extra", type=int, help="exit 1 if the boards have more than this many extra findings in all")
     ap.add_argument("--expected-extras", help='JSON {"boards": {board: allowed extra findings}}; exit 1 if a board has more')
     ap.add_argument("--kicad-reports", help="use the KiCad reports in this folder (<board>.kicad.json) "
                                             "instead of running kicad-cli")
@@ -549,6 +555,10 @@ def main(argv=None, runner=subprocess.run):
     missed = sum(r["compare"]["missed"] for r in rows if r.get("compare"))
     if a.max_missed is not None and missed > a.max_missed:
         print("missed %d KiCad findings (allowed %d)" % (missed, a.max_missed), file=sys.stderr)
+        rc = 1
+    extra_found = sum(r["compare"]["extra"] for r in rows if r.get("compare"))
+    if a.max_extra is not None and extra_found > a.max_extra:
+        print("%d extra findings (allowed %d)" % (extra_found, a.max_extra), file=sys.stderr)
         rc = 1
     if a.expected_extras:
         errors, notes = check_extras(rows, allowed)

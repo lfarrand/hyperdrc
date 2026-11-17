@@ -264,6 +264,36 @@ TEST_CASE("conditions: sizes, vias, pads, footprints and diff pairs", "[dru]") {
     CHECK_FALSE(evaluate(c, w, dp, nullptr, -1, Constraint::Clearance));
 }
 
+TEST_CASE("Net and Fabrication_Property, and && / || stop early", "[dru]") {
+    World w;
+    RuleItem a = track(1, 0), b = track(2, 0), c = track(1, 0);
+    Condition n = compile_condition("A.Net != B.Net");
+    CHECK(n.unsupported.empty());
+    CHECK(evaluate(n, w, a, &b, 0));
+    CHECK_FALSE(evaluate(n, w, a, &c, 0));
+    CHECK(evaluate(compile_condition("A.Net == 1"), w, a, nullptr, 0));
+    RuleItem g;  // an outline graphic has no net: Net is undefined
+    g.type = RuleItemType::Graphic;
+    CHECK_FALSE(evaluate(compile_condition("A.Net == 0"), w, g, nullptr, 0));
+    RuleItem p = pad(1, 0);
+    p.fab_property = 6;
+    Condition f = compile_condition("A.Type == 'pad' && A.Fabrication_Property == 'Castellated pad'");
+    CHECK(f.unsupported.empty());
+    CHECK(evaluate(f, w, p, nullptr, 0));
+    p.fab_property = 0;
+    CHECK(evaluate(compile_condition("A.Fabrication_Property == 'None'"), w, p, nullptr, 0));
+    p.fab_property = 1;
+    CHECK(evaluate(compile_condition("A.Fabrication_Property == 'BGA*'"), w, p, nullptr, 0));
+    p.fab_property = 9;  // out of range: undefined
+    CHECK_FALSE(evaluate(compile_condition("A.Fabrication_Property == 'None'"), w, p, nullptr, 0));
+    CHECK_FALSE(evaluate(compile_condition("A.Fabrication_Property == 'None'"), w, a, nullptr, 0));  // not a pad
+    // Early stops give the same answers as evaluating everything.
+    CHECK(evaluate(compile_condition("A.NetName == 'GND' || A.NetName == 'nope'"), w, a, nullptr, 0));
+    CHECK_FALSE(evaluate(compile_condition("A.NetName == 'nope' && A.NetName == 'GND'"), w, a, nullptr, 0));
+    CHECK(evaluate(compile_condition("A.NetName == 'nope' || A.NetName == 'GND'"), w, a, nullptr, 0));
+    CHECK_FALSE(evaluate(compile_condition("A.NetName == 'GND' && A.NetName == 'nope'"), w, a, nullptr, 0));
+}
+
 TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
     World w;
     RuleItem a = track(1, 0);
@@ -291,11 +321,11 @@ TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
     CHECK(compile_condition("A.existsOnLayer('In1.Cu')").uses_layer);
     CHECK_FALSE(compile_condition("A.NetName == 'Layer'").uses_layer);
 
-    Condition u = compile_condition("A.fromTo('U1-*', 'U2-*') && A.Fabrication_Property == 'x' && A.memberOfGroup('g')");
+    Condition u = compile_condition("A.fromTo('U1-*', 'U2-*') && A.Pin_Name == 'x' && A.memberOfGroup('g')");
     CHECK(u.error.empty());
     REQUIRE(u.unsupported.size() == 3);
     CHECK_THAT(u.unsupported[0], ContainsSubstring("fromTo()"));
-    CHECK_THAT(u.unsupported[1], ContainsSubstring("A.Fabrication_Property"));
+    CHECK_THAT(u.unsupported[1], ContainsSubstring("A.Pin_Name"));
     CHECK_FALSE(evaluate(u, w, a, nullptr, 0));
     CHECK(compile_condition("A.inDiffPair()").unsupported.size() == 1);        // wrong argument count
     CHECK(compile_condition("A.inDiffPair(1)").unsupported.size() == 1);       // not a string
@@ -373,11 +403,13 @@ TEST_CASE("rule files: rules, layers, severities and constraints", "[dru]") {
     CHECK_FALSE(f.rules[6].layers.non_copper);
     CHECK(f.rules[7].constraints[0].type == Constraint::Disallow);
     CHECK(f.rules[7].constraints[0].disallow == (disallow::kTracks | disallow::kVias));
-    CHECK_FALSE(f.rules[7].applied());  // disallow isn't enforced yet, and it needs areas
-    REQUIRE(f.rules[7].not_applied.size() == 2);
-    CHECK_THAT(f.rules[7].not_applied[0], ContainsSubstring("disallow constraints"));
-    CHECK_THAT(f.rules[7].not_applied[1], ContainsSubstring("areas or courtyards"));
-    CHECK(f.rules[7].checked());        // so the run can't pass as complete
+    CHECK(f.rules[7].applied());  // disallow and the area functions are both applied
+    CHECK(f.rules[7].not_applied.empty());
+    REQUIRE(f.rules[7].condition);
+    REQUIRE(f.rules[7].condition->area_calls.size() == 1);
+    CHECK(f.rules[7].condition->area_calls[0].first == AreaFn::IntersectsKeepout);
+    CHECK(f.rules[7].condition->area_calls[0].second == "k");
+    CHECK(f.rules[7].checked());
     CHECK_FALSE(f.rules[8].checked());  // length: not something HyperDRC checks
     CHECK_FALSE(f.rules[8].applied());
     CHECK(f.rules[8].not_applied.size() == 1);  // fromTo noted all the same
@@ -478,7 +510,9 @@ TEST_CASE("the demo boards' rule files parse cleanly", "[dru]") {
     RuleFile w = parse_rule_file(wren, kLayers);
     CHECK(w.errors.empty());
     REQUIRE(w.rules.size() == 3);
-    CHECK_FALSE(w.rules[0].applied());  // areas: item 10
+    CHECK(w.rules[0].applied());  // intersectsArea is evaluated
+    REQUIRE(w.rules[0].condition);
+    CHECK(w.rules[0].condition->area_calls.size() == 2);
     CHECK(w.rules[1].applied());
     CHECK_FALSE(w.rules[2].checked());
 }

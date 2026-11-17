@@ -165,12 +165,9 @@ public:
             else if (h == "footprint" || h == "module") read_footprint(c);
             else if (h == "zone") read_zone(c, -1, Placement{});
         }
-        std::size_t areas = 0, unfilled = 0;
-        for (const auto& z : b_.zones) {
-            if (z.rule_area) ++areas;
-            else if (!z.filled && z.layers) ++unfilled;
-        }
-        if (areas) b_.notes.push_back(std::to_string(areas) + " rule areas (keepouts) not checked yet");
+        std::size_t unfilled = 0;
+        for (const auto& z : b_.zones)
+            if (!z.rule_area && !z.filled && z.layers) ++unfilled;
         if (unfilled)
             b_.notes.push_back(std::to_string(unfilled) + " zones not filled: not checked (fill them in KiCad, then check again)");
         notes_.flush(b_.notes);
@@ -705,8 +702,15 @@ private:
                     if (l >= 0 && l < 64) pad.zone_layers |= std::uint64_t{1} << l;
                 }
             } else if (h == "property") {
-                for (std::size_t i = 1; i < c.size(); ++i)
-                    if (!c.items[i].is_list && c.items[i].atom == "pad_prop_castellated") pad.castellated = true;
+                static const char* const kFab[] = {"pad_prop_bga", "pad_prop_fiducial_glob", "pad_prop_fiducial_loc",
+                                                   "pad_prop_testpoint", "pad_prop_heatsink", "pad_prop_castellated",
+                                                   "pad_prop_mechanical", "pad_prop_pressfit"};
+                for (std::size_t i = 1; i < c.size(); ++i) {
+                    if (c.items[i].is_list) continue;
+                    for (int k = 0; k < 8; ++k)
+                        if (c.items[i].atom == kFab[k]) pad.fab_property = k + 1;
+                    if (c.items[i].atom == "pad_prop_castellated") pad.castellated = true;
+                }
             } else if (h == "pintype") {
                 pad.free = c.size() > 1 && !c.items[1].is_list && c.items[1].atom == "free";
             } else if (h == "backdrill" || h == "tertiary_drill" || h == "front_post_machining" || h == "back_post_machining") {
@@ -862,8 +866,17 @@ private:
         for (const SNode* poly : n.find_all("polygon")) {
             std::vector<Vec> ring;
             if (const SNode* pts = poly->find("pts"))
-                for (const auto& p : pts->items)
-                    if (p.is_list && p.head() == "xy") ring.push_back(place(point(p)));
+                for (const auto& p : pts->items) {
+                    if (!p.is_list) continue;
+                    if (p.head() == "xy") {
+                        ring.push_back(place(point(p)));
+                    } else if (p.head() == "arc") {  // an outline with arcs (KiCad 7+): as chords
+                        const SNode* st = p.find("start");
+                        const SNode* m = p.find("mid");
+                        const SNode* e = p.find("end");
+                        if (st && m && e) append_arc_points(ring, place(point(*st)), place(point(*m)), place(point(*e)));
+                    }
+                }
             if (!ring.empty()) z.outline.push_back(std::move(ring));
         }
         // Fills: built nodes (footprint zones), or skipped ones read from the raw text. A
