@@ -22,7 +22,7 @@ the files, checking, writing the JSON report); *check* is the checker alone.
 | jetson-agx-thor-baseboard | 84.8 | 22,151 | 3,235 | 6 | 268 | 20.9 | clearance 31 |
 | vme-wren | 69.6 | 26,650 | 4,374 | 29 | 283 | 39.9 | clearance 504, drill_out_of_range 853, shorting_items 1 |
 
-Notes on the findings, not yet confirmed against KiCad (next section):
+Notes on the findings (compared with KiCad in the next section):
 
 - **jetson-agx-thor-baseboard** and **vme-wren** have custom rules (`.kicad_dru`), which
   HyperDRC doesn't apply yet; vme-wren's allow 0.1 mm clearance and 0.2 mm holes under its
@@ -33,12 +33,39 @@ Notes on the findings, not yet confirmed against KiCad (next section):
 
 ## Against KiCad's DRC
 
-Not measured yet: this environment can't install KiCad. The `kicad-compare` CI job runs
-`tools/bench.py` with KiCad 10 on the demos, and its table (KiCad time, speed-up, and
-findings both, missed and extra) will be recorded here. Bear in mind that KiCad's DRC also
-checks pads, zones, footprints and more, which HyperDRC doesn't yet, so the speed-up is not
-like for like until those land; the findings comparison is restricted to the types and items
-HyperDRC checks.
+From the `kicad-compare` CI job (GitHub `ubuntu-24.04` runner, 4 cores, KiCad 10 from the
+KiCad PPA and its bundled demos, first run on 2026-11-17). Both times are wall clock for the
+whole command, process start included. *Both*, *missed* and *extra* count findings of the
+types hyperdrc checks whose items are all tracks, arcs, vias or outline graphics, matched by
+type and item uuids (see `tools/bench.py`).
+
+| Board | hyperdrc (s) | KiCad DRC (s) | Speed-up | Both | Missed | Extra |
+|---|---:|---:|---:|---:|---:|---:|
+| ecc83-pp | 0.003 | 0.70 | 239x | 0 | 0 | 0 |
+| interf_u | 0.007 | 0.79 | 119x | 0 | 0 | 0 |
+| pic_programmer | 0.005 | 0.84 | 164x | 0 | 0 | 0 |
+| StickHub | 0.010 | 0.86 | 84x | 0 | 0 | 0 |
+| complex_hierarchy | 0.006 | 0.90 | 156x | 0 | 0 | 0 |
+| kit-dev-coldfire-xilinx_5213 | 0.020 | 1.34 | 67x | 0 | 0 | 0 |
+| video | 0.045 | 2.20 | 49x | 0 | 0 | 0 |
+| CM5_MINIMA_3 | 0.021 | 3.61 | 169x | 0 | 0 | 0 |
+| tinytapeout-demo | 0.021 | 5.12 | 239x | 0 | 0 | 0 |
+| RoyalBlue54L-Feather | 0.015 | 2.14 | 140x | 183 | 0 | 0 |
+| One-Air-Max | 0.018 | 4.36 | 244x | 201 | 0 | 212 |
+| vme-wren | 0.301 | 152.15 | 505x | 0 | 0 | 1,358 |
+| jetson-agx-thor-baseboard | 0.286 | 70.20 | 245x | 0 | 0 | 31 |
+
+**No missed findings** on any board. The extras:
+
+- **vme-wren** (1,358) and **jetson-agx-thor-baseboard** (31): both boards have custom rules
+  (`.kicad_dru`) that relax clearances and hole sizes in places; HyperDRC doesn't apply
+  custom rules yet (roadmap item 4), so these are expected.
+- **One-Air-Max** (211 `drill_out_of_range`, 1 `clearance`): KiCad flags 199 of the board's
+  410 vias for drill size and HyperDRC flags all 410. Not yet explained; next on the parity
+  list (roadmap item 1).
+
+The speed-up is not like for like yet: KiCad's DRC also checks pads, zones, footprints,
+connectivity and more, which HyperDRC doesn't. It shows what a re-check of the routing costs.
 
 ## How to reproduce
 

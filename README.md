@@ -15,8 +15,9 @@ drill and annular ring. On the 84.8 MB Jetson baseboard demo (22,151 tracks, 3,2
 takes 0.27 s end to end, 21 ms of which is the check itself
 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)). **Pads, zones, footprint graphics and custom
 `.kicad_dru` rules are not checked yet**: the report counts what was skipped, so use it for fast
-iteration and KiCad's DRC as the final sign-off. Parity with KiCad is being measured against
-`kicad-cli` in CI; see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
+iteration and KiCad's DRC as the final sign-off. Against KiCad 10's own DRC on its 13 demo
+boards it has missed none of KiCad's findings in its scope, at 49 to 505 times the speed;
+see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
 New here? Start with the [user guide](docs/USER_GUIDE.md).
 

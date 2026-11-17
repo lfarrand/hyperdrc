@@ -19,11 +19,13 @@ until the comparison shows no missed findings on the demo boards.
 
 ## Next
 
-1. **Establish parity on the in-scope checks.** Run the `kicad-compare` CI job, study every
-   missed and extra finding, fix or document each, then make the job fail on regressions
-   (`--max-missed`). Known areas to confirm: whether KiCad reports a via-to-via finding once
-   or once per shared layer; arcs touching straight tracks (`tracks_crossing` is straight-only
-   in KiCad 9/10); severities of `holes_co_located`.
+1. **Establish parity on the in-scope checks.** First KiCad 10 comparison: no missed
+   findings on 13 demo boards ([BENCHMARKS.md](BENCHMARKS.md)). Still to do: explain
+   One-Air-Max's 211 extra `drill_out_of_range` findings (KiCad flags 199 of its 410 vias,
+   HyperDRC all of them), then make the `kicad-compare` job fail on any missed finding
+   (`--max-missed 0`). Also to confirm on boards that exercise them: whether KiCad reports a
+   via-to-via finding once or once per shared layer, arcs touching straight tracks
+   (`tracks_crossing` is straight-only in KiCad), and severities of `holes_co_located`.
 2. **Pads.** Footprint placement (position, rotation, flip), pad shapes (circle, rect,
    round-rect, oval, trapezoid, chamfered, custom polygons), pad holes and slots, per-layer
    padstacks, pad-to-everything clearance, pad hole clearance, hole to hole with pads,
