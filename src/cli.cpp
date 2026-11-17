@@ -32,9 +32,9 @@ const char* kUsage = R"(hyperdrc 0.1.0 - HyperDRC: high-performance design rule 
 Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
 
-Checks tracks, arcs, vias, pads and zone fills against each other and the board outline,
-with KiCad's rules and semantics. Rule areas and footprint graphics are not checked yet, nor
-zones KiCad hasn't filled (the report says how many were skipped).
+Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
+rule areas (keepouts), with KiCad's rules and semantics. Copper graphics in footprints are
+not checked yet, nor zones KiCad hasn't filled (the report says how many were skipped).
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the

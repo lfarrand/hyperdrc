@@ -1,9 +1,12 @@
 # HyperDRC user guide
 
 HyperDRC checks a KiCad board against its design rules in a fraction of the time KiCad's
-full DRC takes, so you can re-check after every change. It is a fast first pass, not yet a
-replacement: it checks tracks, arcs, vias and the board outline, and leaves pads, zones,
-footprint graphics and custom rules to KiCad (see [What it doesn't check yet](#what-it-doesnt-check-yet)).
+full DRC takes, so you can re-check after every change. It checks the copper of tracks, arcs,
+vias, pads and zone fills against each other, the board outline and rule areas, with the
+board's net classes and custom rules, and finds exactly what KiCad's DRC finds for those
+checks on every board it has been compared on. It is a fast first pass, not yet a
+replacement: connectivity, silkscreen, solder mask, courtyard overlap and creepage are left to
+KiCad (see [What it doesn't check yet](#what-it-doesnt-check-yet)).
 
 ## 1. Get it
 
@@ -30,22 +33,26 @@ hyperdrc --input my_board.kicad_pcb
 ```
 
 ```
-2 violations (clearance: 1, hole_to_hole: 1)
-  clearance: 0.150 mm < 0.200 mm on F.Cu at (100.250, 50.000) mm: track GND (line 1234) / track +5V (line 1250)
+3 violations (clearance: 1, hole_to_hole: 1, items_not_allowed: 1)
+  clearance: 0.150 mm < 0.200 mm on F.Cu at (100.250, 50.000) mm: R7 pad 1 GND (line 1234) / track +5V (line 1250)
   hole_to_hole: 0.200 mm < 0.250 mm at (120.000, 60.000) mm: via GND (line 2001) / via GND (line 2010)
-not checked yet: 71 footprints, 12 zones
+  items_not_allowed: barred by keepout area 'antenna' at (80.000, 20.000) mm: via SIG (line 2044)
+not checked yet: 1 zones (not filled)
 ```
 
 Each line gives the type (KiCad's name for it), the actual distance or size against the
-rule, the layer, where to look, and the two items with their nets and their line in the
-board file. The exit code is 0 when clean and 2 when there are violations, so it drops into
-scripts and pre-commit hooks:
+rule (or, for a barred item, the keepout or rule that bars it), the layer, where to look, and
+the items with their nets and their line in the board file. The exit code is 0 when clean, 2
+when there are violations, and 3 when there are none but the board isn't proven clean (a
+custom rule HyperDRC can't apply, or a zone KiCad hasn't filled), so it drops into scripts and
+pre-commit hooks:
 
 ```bash
 hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
 ```
 
-`-v` adds notes (which project file was read, what was skipped) and timing on stderr.
+`-v` adds notes (which project and rule files were read, what was skipped or read
+approximately) and timing on stderr.
 
 ## 4. Rules
 
@@ -63,6 +70,22 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   is smaller, as KiCad does.
 - **Violation severities** (Board Setup > Violation Severity): types set to *ignore* are not
   reported; *warning* findings are labelled as warnings.
+- **Pad and footprint overrides**: a pad's or footprint's own clearance beats every rule but
+  the board minimum, as in KiCad; a zone's own clearance raises the clearance around it.
+- **Custom rules** in `my_board.kicad_dru` (Board Setup > Custom Rules): applied to every item
+  HyperDRC checks, in file order, each match overriding the ones before it. Conditions can use
+  net names and classes (`A.NetName == 'USB_*'`, `A.NetClass == 'HV'`, `hasNetclass()`), item
+  types and properties (`A.Type == 'Via'`, `A.Pad_Type`, `A.Via_Type`, `A.Width`,
+  `A.Fabrication_Property`, `A.Net != B.Net`), layers (`(layer outer)`, `A.existsOnLayer()`),
+  footprints (`A.memberOfFootprint('U1')`, `A.Reference`), diff pairs (`A.inDiffPair('*')`,
+  `isCoupledDiffPair()`), and areas and courtyards (`A.intersectsArea('underBGA')`,
+  `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). The
+  constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
+  `track_width`, `via_diameter`, `hole_size`, `annular_width` and `disallow`. A rule using
+  something HyperDRC can't evaluate yet (`fromTo()`, `memberOfGroup()`, text variables, ...)
+  is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
+  `--no-custom-rules` ignores the file.
+- **Rule areas** (keepouts): tracks, vias, pads, copper pours and footprints they bar.
 
 Any rule can be overridden on the command line (`--clearance-um 150`, `--netclass HV=2000`,
 ...; see `hyperdrc --help`), or the project ignored with `--no-project`. Without a project
@@ -79,8 +102,18 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - Overlapping copper of different nets is a `shorting_items` finding, or `tracks_crossing`
   when two straight tracks' centre lines meet, rather than a clearance one.
 - A hole clearance finding is only reported for two items that have no copper finding.
-- Hole to hole only applies to vias whose layers overlap; holes closer than the epsilon are
-  `holes_co_located`.
+- Hole to hole only applies to holes whose layers overlap (never two microvias, never slots);
+  holes closer than the epsilon are `holes_co_located`.
+- Tracks and vias first take the net of the pads they touch, as KiCad does before its DRC,
+  so a stray track joining a pad to copper of another net is reported where KiCad reports it
+  (`--keep-nets` keeps the nets in the file instead).
+- Vias and pads with "remove unused layers" have copper only where something of their net
+  connects; elsewhere their bare hole is checked with the copper clearance.
+- Zone fills are checked as they are in the file: refill your zones in KiCad before checking
+  (HyperDRC can't tell a stale fill from a current one). A zone with no fill at all is
+  reported as not checked.
+- A keepout's "vias" are through vias only (KiCad's meaning); an item barely touching a rule
+  area's outline (within the epsilon) isn't in it.
 - Arcs are exact (no polyline approximation), so tight arc-to-arc gaps are measured to the
   nanometre.
 - One finding per pair of items: a board outline made of many pieces counts as one item.
@@ -95,13 +128,15 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   "source": "board.kicad_pcb",
   "file_version": "20241229",
   "units": "mm",
-  "seconds": 0.021,
-  "threads": 8,
-  "stats": {"track_items": 22151, "vias": 3235, "outline_items": 6, "shapes": 28627,
-            "pairs_tested": 263405, "footprints_not_checked": 950, "zones_not_checked": 120},
+  "seconds": 0.219,
+  "threads": 2,
+  "stats": {"track_items": 22151, "vias": 3235, "outline_items": 6, "shapes": 34037,
+            "pairs_tested": 829276, "footprints": 1125, "pads": 4862, "zones": 131, "zones_not_checked": 0},
   "rules": {"clearance": 0.1, "min_clearance": 0.1, "...": 0},
-  "counts": {"clearance": 31},
-  "notes": ["rules from board.kicad_pro", "custom rules in board.kicad_dru are not applied yet"],
+  "custom_rules": {"file": "board.kicad_dru", "complete": true, "errors": [],
+                   "rules": [{"name": "85_ohm_inner", "line": 4, "status": "applied", "why": []}]},
+  "counts": {"clearance": 357},
+  "notes": ["rules from board.kicad_pro", "custom rules in board.kicad_dru: 5 applied, 0 not applied, ..."],
   "violations": [
     {"type": "clearance", "severity": "error", "actual": 0.09, "required": 0.1, "layer": "In3.Cu",
      "pos": [100.25, 50.0], "description": "clearance: ...",
@@ -112,24 +147,25 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 ```
 
 Distances and positions are in mm. `actual` is clamped at 0 for overlapping items, as in
-KiCad's reports. `layer` is empty when the finding applies to several layers (two through
+KiCad's reports. `rule` names the custom rule (or keepout) behind a finding, when there is
+one. Item `kind` is `track`, `arc`, `via`, `pad`, `zone`, `footprint` or `edge`. `layer` is empty when the finding applies to several layers (two through
 vias, say). Item `uuid`s match KiCad's, so findings can be matched with a
 `kicad-cli pcb drc --format json` report (that is what `tools/bench.py` does). The violation
 order is fixed: sorted by type and then by item, identical for any thread count.
 
 ## What it doesn't check yet
 
-- **Pads and footprints**: pad clearances, pad holes, footprint copper and graphics,
-  courtyards. The report counts the footprints skipped.
-- **Zones**: copper pours (and their clearances, starved thermals, isolated copper) and rule
-  areas (keepouts). The report counts the zones skipped.
-- **Custom rules** in `board.kicad_dru`: reported as a note when the file exists. Boards that
-  rely on them (for example to allow tighter clearances under a BGA) will show findings that
-  KiCad's custom rules would waive.
+- **Connectivity**: unconnected items, dangling tracks and vias, isolated copper, starved
+  thermal reliefs.
+- **Copper graphics and text inside footprints** (noted in the report when present), and
+  custom `disallow text` / `disallow graphic` rules (reported as not applied).
 - **Microvia size rules** (they have their own minimums): microvias are still checked for
   clearance, but not for diameter or drill.
-- **Connectivity**: unconnected items, dangling tracks and vias.
-- Per-layer via sizes from KiCad 9 padstacks: the main size is used (noted in the report).
-- Silkscreen, solder mask, text, courtyard and every other non-copper check.
+- **Creepage** constraints in custom rules (ignored: listed among the constraints HyperDRC
+  doesn't check).
+- Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
+- A few custom rule functions: `fromTo()`, `memberOfGroup()`, `memberOfSheet()`,
+  `getField()`, component classes, and the `'A'`/`'B'` forms of the area functions. A rule
+  using one is reported as not applied.
 
 See [ROADMAP.md](ROADMAP.md) for the order these are coming in.
