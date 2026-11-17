@@ -1,6 +1,7 @@
 add_executable(hd_tests
   test_sexpr.cpp
   test_geometry.cpp
+  test_polygon.cpp
   test_board.cpp
   test_rules.cpp
   test_json.cpp
