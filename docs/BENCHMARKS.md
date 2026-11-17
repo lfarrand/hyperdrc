@@ -22,6 +22,13 @@ the files, checking, writing the JSON report); *check* is the checker alone.
 | jetson-agx-thor-baseboard | 84.8 | 22,151 | 3,235 | 6 | 268 | 20.9 | clearance 31 |
 | vme-wren | 69.6 | 26,650 | 4,374 | 29 | 283 | 39.9 | clearance 504, drill_out_of_range 853, shorting_items 1 |
 
+Also measured on the same VM: the MPS Switching Cell board (`lfarrand/mps-switching-cell` at
+`05f48ec`; 19.9 MB, 12 copper layers, 7,066 tracks and arcs, 1,497 vias): 100 ms total, 17 ms
+check, 360 `clearance` findings, all waived on that board by its custom rule "Floating domain
+internal low-voltage clearance (item 16)", which HyperDRC doesn't apply yet. KiCad's full DRC
+of that board ran out of memory in its creepage check
+([research/mps-switching-cell](research/mps-switching-cell/README.md)).
+
 Notes on the findings (compared with KiCad in the next section):
 
 - **jetson-agx-thor-baseboard** and **vme-wren** have custom rules (`.kicad_dru`), which
@@ -73,4 +80,5 @@ connectivity and more, which HyperDRC doesn't. It shows what a re-check of the r
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 python3 tools/bench.py --hyperdrc build/hyperdrc --demos --json bench.json      # with kicad-cli
 python3 tools/bench.py --hyperdrc build/hyperdrc --no-kicad path/to/*.kicad_pcb  # hyperdrc only
+python3 tools/bench.py --hyperdrc build/hyperdrc --no-creepage board.kicad_pcb    # KiCad without its creepage rules
 ```

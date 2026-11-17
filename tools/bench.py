@@ -19,6 +19,12 @@ the items involved:
   extra     found by hyperdrc only (a false positive, or a KiCad finding we failed to match)
 The input boards are never modified. Needs kicad-cli on the PATH (or $KICAD_CLI) unless
 --no-kicad is given.
+
+--no-creepage runs KiCad on a temporary copy whose custom rules (.kicad_dru) have their
+creepage constraints removed: KiCad's creepage engine can run out of memory on large boards
+(it did on the 12-layer MPS Switching Cell board), and hyperdrc doesn't check creepage, so the
+comparison is unchanged. Every report is deleted before its checker runs, so a report left by
+an earlier run can never stand in for a failed one.
 """
 import argparse
 import json
@@ -27,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 # Violation types hyperdrc reports (KiCad's names).
@@ -187,16 +194,168 @@ def find_kicad_cli(env=None, which=shutil.which):
     return env.get("KICAD_CLI") or which("kicad-cli")
 
 
+# ---------------------------------------------------------------------------------------------
+# Custom rules without creepage
+
+def _skip_comment(text, j):
+    """text[j] is '#'. If it starts a comment (first non-blank character on its line, as in
+    KiCad's lexer), the index of the line's end; otherwise j."""
+    k = j - 1
+    while k >= 0 and text[k] in " \t":
+        k -= 1
+    if k >= 0 and text[k] != "\n":
+        return j
+    nl = text.find("\n", j)
+    return len(text) if nl < 0 else nl
+
+
+def balanced_end(text, i):
+    """Index just past the S-expression that starts at text[i] == '(' (strings, escapes and
+    '#' comment lines respected)."""
+    depth, in_str, j = 0, False, i
+    while j < len(text):
+        c = text[j]
+        if in_str:
+            if c == "\\":
+                j += 2
+                continue
+            if c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c == "#" and _skip_comment(text, j) != j:
+            j = _skip_comment(text, j)
+            continue
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    raise ValueError("unbalanced s-expression")
+
+
+def _head(text, j, n=2):
+    """The first n atoms of the list starting at text[j] == '(' (fewer if a nested list or the
+    end comes first). Whitespace and '#' comment lines between tokens are skipped, as KiCad's
+    lexer does."""
+    out, k = [], j + 1
+    while len(out) < n and k < len(text):
+        c = text[k]
+        if c in " \t\r\n":
+            k += 1
+        elif c == "#" and _skip_comment(text, k) != k:
+            k = _skip_comment(text, k)
+        elif c in "()\"":
+            break
+        else:
+            e = k
+            while e < len(text) and text[e] not in " \t\r\n()\"":
+                e += 1
+            out.append(text[k:e])
+            k = e
+    return out
+
+
+def _constraints(rule):
+    """(start, end) of each constraint list directly inside a rule."""
+    out, j = [], 1
+    while j < len(rule):
+        c = rule[j]
+        if c == '"':
+            j = _string_end(rule, j)
+            continue
+        if c == "#" and _skip_comment(rule, j) != j:
+            j = _skip_comment(rule, j)
+            continue
+        if c == "(":
+            e = balanced_end(rule, j)
+            if _head(rule, j, 1) == ["constraint"]:
+                out.append((j, e))
+            j = e
+            continue
+        j += 1
+    return out
+
+
+def _string_end(text, j):
+    """Index just past the quoted string starting at text[j] == '"'."""
+    k = j + 1
+    while k < len(text):
+        if text[k] == "\\":
+            k += 2
+            continue
+        if text[k] == '"':
+            return k + 1
+        k += 1
+    raise ValueError("unterminated string")
+
+
+def strip_creepage(dru):
+    """A .kicad_dru text without its creepage constraints; a rule left with no constraint at all
+    is removed whole. Comments and every other rule are kept as written."""
+    out, i, j = [], 0, 0
+    while j < len(dru):
+        c = dru[j]
+        if c == "#" and _skip_comment(dru, j) != j:
+            j = _skip_comment(dru, j)
+        elif c == '"':
+            j = _string_end(dru, j)
+        elif c == "(":
+            e = balanced_end(dru, j)
+            if _head(dru, j, 1) == ["rule"]:
+                rule = dru[j:e]
+                spans = _constraints(rule)
+                kept = [(a, b) for a, b in spans if _head(rule, a) != ["constraint", "creepage"]]
+                if len(kept) != len(spans):
+                    out.append(dru[i:j])
+                    if kept:
+                        for a, b in reversed([sp for sp in spans if sp not in kept]):
+                            rule = rule[:a] + rule[b:]
+                        out.append(rule)
+                    i = e
+            j = e
+        else:
+            j += 1
+    out.append(dru[i:])
+    return "".join(out)
+
+
+def without_creepage(board, tmp):
+    """Copy the board, its project and its custom rules (creepage removed) into `tmp`; returns
+    the copied board's path."""
+    stem = os.path.splitext(board)[0]
+    name = os.path.basename(stem)
+    shutil.copyfile(board, os.path.join(tmp, name + ".kicad_pcb"))
+    if os.path.exists(stem + ".kicad_pro"):
+        shutil.copyfile(stem + ".kicad_pro", os.path.join(tmp, name + ".kicad_pro"))
+    if os.path.exists(stem + ".kicad_dru"):
+        with open(stem + ".kicad_dru", encoding="utf-8") as f:
+            text = strip_creepage(f.read())
+        with open(os.path.join(tmp, name + ".kicad_dru"), "w", encoding="utf-8") as f:
+            f.write(text)
+    return os.path.join(tmp, name + ".kicad_pcb")
+
+
+def fresh(report):
+    """Delete a report left by an earlier run: a checker that fails must not leave it standing."""
+    if os.path.exists(report):
+        os.remove(report)
+
+
 def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run):
+    fresh(report)
     t0 = time.perf_counter()
     p = runner([binary, "--input", board, "--report", report, "-q"] + list(extra), capture_output=True, text=True)
     secs = time.perf_counter() - t0
-    if p.returncode not in (0, 2):
-        raise RuntimeError("hyperdrc failed on %s: %s" % (board, (p.stderr or "").strip()))
+    if p.returncode not in (0, 2) or not os.path.exists(report):
+        raise RuntimeError("hyperdrc failed on %s: %s" % (board, (p.stderr or "no report").strip()))
     return secs
 
 
 def run_kicad(cli, board, report, runner=subprocess.run):
+    fresh(report)
     t0 = time.perf_counter()
     p = runner([cli, "pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--output", report, board],
                capture_output=True, text=True)
@@ -206,7 +365,7 @@ def run_kicad(cli, board, report, runner=subprocess.run):
     return secs
 
 
-def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run):
+def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, no_creepage=False):
     name = os.path.splitext(os.path.basename(board))[0]
     row = {"board": name, "path": board}
     hrep = os.path.join(out, name + ".hyperdrc.json")
@@ -217,7 +376,15 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run):
     row["hyperdrc_counts"] = ours.get("counts", {})
     if cli:
         krep = os.path.join(out, name + ".kicad.json")
-        row["kicad_s"] = run_kicad(cli, board, krep, runner)
+        if no_creepage:
+            tmp = tempfile.mkdtemp(prefix="hyperdrc-bench-")
+            try:
+                row["kicad_s"] = run_kicad(cli, without_creepage(board, tmp), krep, runner)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+            row["kicad_rules"] = "custom rules without creepage"
+        else:
+            row["kicad_s"] = run_kicad(cli, board, krep, runner)
         with open(krep, encoding="utf-8") as f:
             kicad = json.load(f)
         with open(board, encoding="utf-8") as f:
@@ -256,6 +423,8 @@ def main(argv=None, runner=subprocess.run):
     ap.add_argument("--out", default="bench-out", help="folder for the reports (default bench-out)")
     ap.add_argument("--json", help="write the results here too")
     ap.add_argument("--no-kicad", action="store_true", help="time hyperdrc only")
+    ap.add_argument("--no-creepage", action="store_true",
+                    help="run KiCad without the creepage constraints of the custom rules")
     ap.add_argument("--max-missed", type=int, help="exit 1 if more than this many KiCad findings are missed")
     a = ap.parse_args(argv)
     boards = list(a.boards) + (demo_boards() if a.demos else [])
@@ -268,7 +437,7 @@ def main(argv=None, runner=subprocess.run):
     rows = []
     for b in boards:
         try:
-            rows.append(bench_board(b, a.hyperdrc, a.out, cli, extra, runner))
+            rows.append(bench_board(b, a.hyperdrc, a.out, cli, extra, runner, a.no_creepage))
         except (OSError, RuntimeError, ValueError) as e:
             rows.append({"board": os.path.splitext(os.path.basename(b))[0], "path": b, "error": str(e)})
     print(table(rows))

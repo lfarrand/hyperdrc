@@ -58,6 +58,73 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(list(bench.tokens('"open')), [("str", "open")])
 
 
+DRU = """(version 1)
+# keep this comment
+(rule "plain clearance"
+    (constraint clearance (min 0.2mm))
+    (condition "A.NetName == '(x)'"))
+(rule "creepage only"
+    (layer outer)
+    (constraint creepage (min 11mm))
+    (condition "A.NetName == 'say \\"(hi)\\"'"))
+(rule "both"
+    (constraint clearance (min 8mm))
+    (constraint creepage (min 11mm)))
+"""
+
+
+class CreepageStripTests(unittest.TestCase):
+    def test_strip_creepage(self):
+        out = bench.strip_creepage(DRU)
+        self.assertNotIn("creepage (min", out)
+        self.assertNotIn('"creepage only"', out)                 # left with no constraint: removed
+        self.assertIn('(rule "plain clearance"', out)
+        self.assertIn("(condition \"A.NetName == '(x)'\")", out)  # parentheses in strings survive
+        self.assertIn('(rule "both"\n    (constraint clearance (min 8mm))', out)
+        self.assertIn("# keep this comment", out)
+        self.assertEqual(bench.strip_creepage("(version 1)\n"), "(version 1)\n")
+        # comments with parentheses, strings at the top level, a constraint's string argument
+        tricky = ('# (rule "fake" (constraint creepage\n'
+                  '(rule "c" # mid-line: not a comment, but no parentheses\n'
+                  '    # a comment line ( with ( parens\n'
+                  '    (constraint creepage (min 1mm))\n'
+                  '    (condition "A.NetName == \\"x)\\""))\n'
+                  '"stray (rule string"\n'
+                  '(rule "d" (constraint clearance (min 1mm)) (constraint creepage (min 2mm)))\n')
+        out = bench.strip_creepage(tricky)
+        self.assertTrue(out.startswith('# (rule "fake" (constraint creepage\n'))
+        self.assertNotIn('(rule "c"', out)
+        self.assertIn('"stray (rule string"', out)
+        self.assertIn('(rule "d" (constraint clearance (min 1mm)) )', out)
+        with self.assertRaises(ValueError):
+            bench.strip_creepage('(rule "x" (condition "open))')
+        # comment lines between tokens (as KiCad's lexer allows): the creepage constraint must
+        # still go, and the clearance constraint must still count, so the rule stays
+        commented = ('(rule\n# why\n "e"\n'
+                     '    (constraint\n    # explanation\n    creepage (min 11mm))\n'
+                     '    (\n# x\nconstraint clearance (min 8mm)))\n')
+        out = bench.strip_creepage(commented)
+        self.assertNotIn("creepage (min", out)
+        self.assertIn("constraint clearance (min 8mm)", out)
+        self.assertIn('"e"', out)
+        only = '(rule "f"\n  (constraint\n  # c\n  creepage (min 1mm)))\n'
+        self.assertEqual(bench.strip_creepage(only), "\n")
+        self.assertEqual(bench._head('(a b (c) d)', 0, 5), ["a", "b"])
+        self.assertEqual(bench._head('(a "s" b)', 0), ["a"])
+        self.assertEqual(bench._head('(a', 0), ["a"])
+        with self.assertRaises(ValueError):
+            bench.strip_creepage('"unterminated')
+        self.assertEqual(bench.strip_creepage('"a \\" (rule" # last line'), '"a \\" (rule" # last line')
+        self.assertEqual(bench.strip_creepage('(version 1)\n# (rule no newline'), '(version 1)\n# (rule no newline')
+        with self.assertRaises(ValueError):
+            bench.strip_creepage('(rule "x" (constraint creepage (min 1mm))')
+
+    def test_balanced_end(self):
+        self.assertEqual(bench.balanced_end('(a "b)" (c))x', 0), 12)
+        with self.assertRaises(ValueError):
+            bench.balanced_end("(a (b)", 0)
+
+
 class CompareTests(unittest.TestCase):
     def test_findings_and_compare(self):
         scope = {"t1", "t2", "v1", "e1"}
@@ -131,6 +198,53 @@ class RunTests(unittest.TestCase):
         row = bench.bench_board(self.board, "hd", self.out, None, [], self.fake_runner(ours, kicad))
         self.assertNotIn("compare", row)
 
+    def test_no_creepage_runs_kicad_on_a_stripped_copy(self):
+        with open(os.path.join(self.tmp, "b.kicad_dru"), "w") as f:
+            f.write(DRU)
+        with open(os.path.join(self.tmp, "b.kicad_pro"), "w") as f:
+            f.write("{}")
+        seen = {}
+        base = self.fake_runner({"violations": []}, {"violations": []})
+
+        def run(cmd, capture_output=True, text=True):
+            if cmd[1:3] == ["pcb", "drc"]:
+                board = cmd[-1]
+                stem = os.path.splitext(board)[0]
+                seen["board"] = board
+                seen["pro"] = os.path.exists(stem + ".kicad_pro")
+                with open(stem + ".kicad_dru") as f:
+                    seen["dru"] = f.read()
+            return base(cmd)
+        row = bench.bench_board(self.board, "hd", self.out, "kicad-cli", [], run, no_creepage=True)
+        self.assertNotEqual(os.path.dirname(seen["board"]), self.tmp)   # a temporary copy
+        self.assertEqual(os.path.basename(seen["board"]), "b.kicad_pcb")
+        self.assertTrue(seen["pro"])
+        self.assertNotIn("creepage (min", seen["dru"])
+        self.assertFalse(os.path.exists(os.path.dirname(seen["board"])))  # cleaned up
+        self.assertEqual(row["kicad_rules"], "custom rules without creepage")
+        with open(os.path.join(self.tmp, "b.kicad_dru")) as f:
+            self.assertEqual(f.read(), DRU)                              # the original is untouched
+        # a board with neither project nor rules still works
+        os.remove(os.path.join(self.tmp, "b.kicad_dru"))
+        os.remove(os.path.join(self.tmp, "b.kicad_pro"))
+        seen.clear()
+        base2 = self.fake_runner({"violations": []}, {"violations": []})
+        bench.bench_board(self.board, "hd", self.out, "kicad-cli", [], base2, no_creepage=True)
+
+    def test_stale_reports_never_stand_in(self):
+        stale = os.path.join(self.out, "b.hyperdrc.json")
+        with open(stale, "w") as f:
+            json.dump({"violations": []}, f)
+        # hyperdrc "succeeds" without writing: the old report must not be used
+        with self.assertRaises(RuntimeError):
+            bench.run_hyperdrc("hd", self.board, stale, runner=lambda *a, **k: Proc(0))
+        self.assertFalse(os.path.exists(stale))
+        krep = os.path.join(self.out, "b.kicad.json")
+        with open(krep, "w") as f:
+            f.write("{}")
+        with self.assertRaises(RuntimeError):
+            bench.run_kicad("kicad-cli", self.board, krep, runner=lambda *a, **k: Proc(1))
+
     def test_failures(self):
         with self.assertRaises(RuntimeError):
             bench.bench_board(self.board, "hd", self.out, None, [], self.fake_runner({}, {}, hd_rc=1))
@@ -154,7 +268,7 @@ class RunTests(unittest.TestCase):
             with open(js) as f:
                 self.assertEqual(json.load(f)["rows"][0]["compare"]["missed"], 1)
             with redirect_stdout(io.StringIO()):
-                rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out],
+                rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--no-creepage"],
                                 runner=self.fake_runner(ours, kicad, hd_rc=0))
             self.assertEqual(rc, 0)
             with redirect_stdout(io.StringIO()):  # a board that fails: exit 1, row has the error

@@ -90,7 +90,10 @@ python3 tools/bench.py --hyperdrc build/hyperdrc --demos --json bench.json
 Runs hyperdrc and `kicad-cli pcb drc` on the same boards and reports both times and, for the
 violation types and items hyperdrc covers, which findings both report, which KiCad reports
 but hyperdrc misses, and which hyperdrc reports alone. The `kicad-compare` CI job runs it
-with KiCad 10 on the bundled demos.
+with KiCad 10 on the bundled demos. `--no-creepage` runs KiCad with the creepage constraints
+taken out of the board's custom rules, for boards where KiCad's creepage check runs out of
+memory (hyperdrc doesn't check creepage, so the comparison is unchanged). Reports are deleted
+before each run, so a failed checker can never leave an old report standing in.
 
 ## Repository layout
 
@@ -102,6 +105,7 @@ with KiCad 10 on the bundled demos.
 | `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |
+| `docs/research/` | Reference material, not built: the DRC and creepage work from the MPS Switching Cell project |
 
 ## Licence
 
