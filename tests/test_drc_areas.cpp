@@ -181,6 +181,7 @@ TEST_CASE("custom disallow rules: kinds, layers, severities, holes", "[drc][dru]
     p.via(20, 10, 0.6, 0.3, "B", "F.Cu", "In1.Cu", "blind");    // blind (one outer end)
     p.via(30, 10, 0.6, 0.3, "C", "In1.Cu", "In2.Cu", "blind");  // buried (no outer end)
     p.via(40, 10, 0.3, 0.1, "D", "F.Cu", "In1.Cu", "micro");
+    p.via(60, 10, 0.6, 0.3, "Z", "F.Cu", "B.Cu", "blind");      // "blind" outer to outer: a through via to KiCad
     p.segment(0, 20, 10, 20, 0.2, "B.Cu", "E");
     p.raw(fp("U1", 50, 10, -1, -1, 1, 1, true));
     Board b = read_board(p.str());
@@ -195,11 +196,11 @@ TEST_CASE("custom disallow rules: kinds, layers, severities, holes", "[drc][dru]
         std::sort(out.begin(), out.end());
         return out;
     };
-    CHECK(types("(rule x (constraint disallow via))") == std::vector<std::string>{"via A"});
+    CHECK(types("(rule x (constraint disallow via))") == std::vector<std::string>{"via A", "via Z"});
     CHECK(types("(rule x (constraint disallow blind_via))") == std::vector<std::string>{"via B"});
     CHECK(types("(rule x (constraint disallow buried_via))") == std::vector<std::string>{"via C"});
     CHECK(types("(rule x (constraint disallow micro_via))") == std::vector<std::string>{"via D"});
-    CHECK(types("(rule x (constraint disallow hole))") == std::vector<std::string>{"via A", "via B", "via C", "via D"});
+    CHECK(types("(rule x (constraint disallow hole))") == std::vector<std::string>{"via A", "via B", "via C", "via D", "via Z"});
     CHECK(types("(rule x (constraint disallow track))") == std::vector<std::string>{"track"});
     CHECK(types("(rule x (constraint disallow pad))") == std::vector<std::string>{"pad"});
     CHECK(types("(rule x (constraint disallow footprint))") == std::vector<std::string>{"footprint"});
@@ -211,7 +212,7 @@ TEST_CASE("custom disallow rules: kinds, layers, severities, holes", "[drc][dru]
     CHECK(types("(rule x (severity ignore) (constraint disallow track))").empty());
     // A later rule that doesn't bar it doesn't lift an earlier one; one that matches decides.
     CHECK(types("(rule x (constraint disallow track))\n(rule y (constraint disallow via))") ==
-          std::vector<std::string>{"track", "via A"});
+          std::vector<std::string>{"track", "via A", "via Z"});
     Rules r = with_rules(b, "(version 1)\n(rule a (constraint disallow track))\n(rule b (severity warning) (constraint disallow track))\n");
     auto v = barred(check(b, r));
     REQUIRE(v.size() == 1);
@@ -301,6 +302,24 @@ TEST_CASE("area functions for pads, vias, zones and footprints", "[drc][dru][are
           std::vector<std::string>{"footprint"});
     CHECK(barred_by("(rule x (condition \"A.intersectsCourtyard('R1')\") (constraint disallow zone))").empty());
     CHECK(barred_by("(rule x (condition \"A.intersectsArea('nothing')\") (constraint disallow via))").empty());
+}
+
+TEST_CASE("enclosedByArea: an area on one layer, an item on several", "[drc][dru][area]") {
+    // KiCad asks only that the area share a layer with the item; on another layer the item's
+    // shape there must still lie inside the outline.
+    Pcb p(false);
+    p.raw(area("front", "\"F.Cu\"", 0, 0, 10, 10));
+    p.via(5, 5, 0.6, 0.3, "V");
+    p.segment(5.6, 2, 5.6, 8, 0.2, "B.Cu", "T");  // 0.2 mm from the via, on B.Cu
+    Board b = read_board(p.str());
+    Rules r = with_rules(b, "(version 1)\n(rule e (condition \"A.enclosedByArea('front')\") (constraint clearance (min 0.5mm)))\n");
+    DrcResult res = check(b, r);
+    REQUIRE(res.violations.size() == 1);
+    CHECK(res.violations[0].type == "clearance");
+    CHECK(res.violations[0].layer == 1);
+    CHECK(res.violations[0].required == Approx(5e5));
+    Rules i = with_rules(b, "(version 1)\n(rule i (condition \"A.intersectsArea('front')\") (constraint clearance (min 0.5mm)))\n");
+    CHECK(check(b, i).violations.empty());  // intersectsArea needs the area on the layer under test
 }
 
 TEST_CASE("area functions the checker can't answer leave the rule not applied", "[dru][area]") {

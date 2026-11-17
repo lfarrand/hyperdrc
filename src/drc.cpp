@@ -1240,8 +1240,10 @@ struct Checker {
                     if (enclosed_by(k, idx, -1, za)) m |= all_layers() | any;
                     continue;
                 }
+                // KiCad asks only that the area share a layer with the item; then the item's
+                // shape on the layer under test must lie inside the outline, on whatever layer.
                 bool every = true;
-                for (std::uint64_t r = common; r; r &= r - 1) {
+                for (std::uint64_t r = mine; r; r &= r - 1) {
                     if (enclosed_by(k, idx, std::countr_zero(r), za)) m |= r & -r;
                     else every = false;
                 }
@@ -1328,14 +1330,15 @@ struct Checker {
     }
 
     // The disallow flag of a via's kind. KiCad has no file token for buried vias: a blind or
-    // buried one is blind when exactly one end is an outer layer, buried when neither is.
+    // buried one is blind when exactly one end is an outer layer, buried when neither is, and
+    // a through via (for these rules) when both are.
     std::uint32_t via_kind(const Via& v) const {
         if (v.micro || v.type == ViaType::Micro) return disallow::kMicroVias;
         if (v.type == ViaType::Through) return disallow::kThroughVias;
         const int last = nlayers() - 1;
         const bool a = v.layer_from == 0 || v.layer_from == last, b = v.layer_to == 0 || v.layer_to == last;
         if (a != b) return disallow::kBlindVias;
-        return a ? 0u : disallow::kBuriedVias;
+        return a ? disallow::kThroughVias : disallow::kBuriedVias;
     }
 
     std::string rule_label(int rule) const {
