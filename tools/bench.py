@@ -236,8 +236,26 @@ def balanced_end(text, i):
     raise ValueError("unbalanced s-expression")
 
 
-CREEPAGE = re.compile(r"\(\s*constraint\s+creepage\b")
-RULE = re.compile(r"\(\s*rule\b")
+def _head(text, j, n=2):
+    """The first n atoms of the list starting at text[j] == '(' (fewer if a nested list or the
+    end comes first). Whitespace and '#' comment lines between tokens are skipped, as KiCad's
+    lexer does."""
+    out, k = [], j + 1
+    while len(out) < n and k < len(text):
+        c = text[k]
+        if c in " \t\r\n":
+            k += 1
+        elif c == "#" and _skip_comment(text, k) != k:
+            k = _skip_comment(text, k)
+        elif c in "()\"":
+            break
+        else:
+            e = k
+            while e < len(text) and text[e] not in " \t\r\n()\"":
+                e += 1
+            out.append(text[k:e])
+            k = e
+    return out
 
 
 def _constraints(rule):
@@ -253,7 +271,7 @@ def _constraints(rule):
             continue
         if c == "(":
             e = balanced_end(rule, j)
-            if re.match(r"\(\s*constraint\b", rule[j:e]):
+            if _head(rule, j, 1) == ["constraint"]:
                 out.append((j, e))
             j = e
             continue
@@ -286,10 +304,10 @@ def strip_creepage(dru):
             j = _string_end(dru, j)
         elif c == "(":
             e = balanced_end(dru, j)
-            if RULE.match(dru, j):
+            if _head(dru, j, 1) == ["rule"]:
                 rule = dru[j:e]
                 spans = _constraints(rule)
-                kept = [(a, b) for a, b in spans if not CREEPAGE.match(rule, a)]
+                kept = [(a, b) for a, b in spans if _head(rule, a) != ["constraint", "creepage"]]
                 if len(kept) != len(spans):
                     out.append(dru[i:j])
                     if kept:

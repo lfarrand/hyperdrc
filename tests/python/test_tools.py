@@ -98,6 +98,20 @@ class CreepageStripTests(unittest.TestCase):
         self.assertIn('(rule "d" (constraint clearance (min 1mm)) )', out)
         with self.assertRaises(ValueError):
             bench.strip_creepage('(rule "x" (condition "open))')
+        # comment lines between tokens (as KiCad's lexer allows): the creepage constraint must
+        # still go, and the clearance constraint must still count, so the rule stays
+        commented = ('(rule\n# why\n "e"\n'
+                     '    (constraint\n    # explanation\n    creepage (min 11mm))\n'
+                     '    (\n# x\nconstraint clearance (min 8mm)))\n')
+        out = bench.strip_creepage(commented)
+        self.assertNotIn("creepage (min", out)
+        self.assertIn("constraint clearance (min 8mm)", out)
+        self.assertIn('"e"', out)
+        only = '(rule "f"\n  (constraint\n  # c\n  creepage (min 1mm)))\n'
+        self.assertEqual(bench.strip_creepage(only), "\n")
+        self.assertEqual(bench._head('(a b (c) d)', 0, 5), ["a", "b"])
+        self.assertEqual(bench._head('(a "s" b)', 0), ["a"])
+        self.assertEqual(bench._head('(a', 0), ["a"])
         with self.assertRaises(ValueError):
             bench.strip_creepage('"unterminated')
         self.assertEqual(bench.strip_creepage('"a \\" (rule" # last line'), '"a \\" (rule" # last line')
