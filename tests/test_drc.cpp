@@ -131,6 +131,14 @@ TEST_CASE("overlapping copper is a short or a crossing", "[drc]") {
     DrcResult rv = check(via.str(), rules);
     REQUIRE(rv.violations.size() == 1);
     CHECK(rv.violations[0].type == vt::kShorting);
+    // With all track errors (kicad-cli --all-track-errors) the pair keeps both findings.
+    DrcOptions all;
+    all.threads = 1;
+    all.all_track_errors = true;
+    DrcResult ra = run_drc(read_board(via.str()), rules, all);
+    REQUIRE(ra.violations.size() == 2);
+    CHECK(ra.violations[0].type == vt::kHoleClearance);
+    CHECK(ra.violations[1].type == vt::kShorting);
 }
 
 TEST_CASE("clearance uses the larger of the two net classes and the floor", "[drc]") {
@@ -206,11 +214,15 @@ TEST_CASE("via clearance, hole clearance and hole to hole", "[drc]") {
 TEST_CASE("blind vias only meet copper on the layers they span", "[drc]") {
     Rules rules = quiet_rules();
     Pcb p(true, 2);
-    p.via(5, 0, 0.6, 0.3, "+5V", "F.Cu", "In1.Cu").segment(0, 0, 10, 0, 0.25, "B.Cu", "GND").segment(0, 0, 10, 0, 0.25, "In1.Cu", "GND");
+    p.via(5, 0, 0.6, 0.3, "+5V", "F.Cu", "In1.Cu", "blind").segment(0, 0, 10, 0, 0.25, "B.Cu", "GND").segment(0, 0, 10, 0, 0.25, "In1.Cu", "GND");
     DrcResult r = check(p.str(), rules);
     REQUIRE(r.violations.size() == 1);
     CHECK(r.violations[0].layer == 1);
     CHECK(r.violations[0].type == vt::kShorting);
+    // Unmarked, the same via is through-hole, as in KiCad: it meets the B.Cu track too.
+    Pcb t(true, 2);
+    t.via(5, 0, 0.6, 0.3, "+5V", "F.Cu", "In1.Cu").segment(0, 0, 10, 0, 0.25, "B.Cu", "GND").segment(0, 0, 10, 0, 0.25, "In1.Cu", "GND");
+    CHECK(check(t.str(), rules).violations.size() == 2);
 }
 
 TEST_CASE("arcs are checked exactly", "[drc]") {

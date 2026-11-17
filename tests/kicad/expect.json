@@ -1,0 +1,18 @@
+{
+  "kicad_limits": {
+    "why": "KiCad stops at 199 findings of a type (210 vias here); with --all-track-errors both tracks at the joint are reported",
+    "kicad": {"drill_out_of_range/error": 199, "clearance/error": 2}
+  },
+  "via_over_via": {
+    "why": "a via pair short of the clearance is reported once per shared copper layer (4); unmarked vias are through vias whatever their layer pair; overlapping vias are not reported",
+    "kicad": {"clearance/error": 8}
+  },
+  "arc_touch": {
+    "why": "KiCad 10.0.8 reports no overlap between tracks or arcs of different nets (crossing, end on track, T junction)",
+    "kicad": {}
+  },
+  "colocated": {
+    "why": "holes at one place are holes_co_located; with no severity in the project both hole types are warnings",
+    "kicad": {"holes_co_located/warning": 2, "hole_to_hole/warning": 1}
+  }
+}

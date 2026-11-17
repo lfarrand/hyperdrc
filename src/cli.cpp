@@ -55,6 +55,8 @@ option below overrides the project. Distances are in micrometres.
 
 Other options:
   --report FILE             write the JSON report to FILE ("-" = stdout)
+  --all-track-errors        a pair with a copper finding also gets its hole clearance finding
+                            (as kicad-cli pcb drc --all-track-errors)
   --threads N               worker threads (default: all cores; output is the same for any N)
   --max-print N             violations listed on stdout (default 20, 0 = none)
   -q, --quiet               no summary on stdout
@@ -91,6 +93,7 @@ struct Options {
     std::vector<std::pair<std::string, double>> class_clearances;
     std::vector<std::pair<std::string, std::string>> net_classes, class_patterns;
     int threads = 0;
+    bool all_track_errors = false;
     long max_print = 20;
     bool quiet = false, verbose = false;
 };
@@ -152,6 +155,8 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             if (!value(o.project)) return usage_error("--project needs a file");
         } else if (a == "--no-project") {
             o.no_project = true;
+        } else if (a == "--all-track-errors") {
+            o.all_track_errors = true;
         } else if (Rules probe; rule_field(probe, a)) {
             double n = 0;
             if (!value(v) || !to_number(v, n) || n < 0 || n > kMaxUm)
@@ -231,6 +236,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         b.notes.insert(b.notes.begin(), rule_notes.begin(), rule_notes.end());
         DrcOptions dopt;
         dopt.threads = o.threads;
+        dopt.all_track_errors = o.all_track_errors;
         DrcResult r = run_drc(b, rules, dopt);
 
         if (o.verbose) {

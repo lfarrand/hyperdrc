@@ -122,9 +122,12 @@ bool diff_pair_partner(std::string_view net, std::string& partner) {
 }
 
 const std::string& Rules::severity(const std::string& type) const {
-    static const std::string kError = "error";
+    static const std::string kError = "error", kWarning = "warning";
     auto it = severities.find(type);
-    return it == severities.end() ? kError : it->second;
+    if (it != severities.end()) return it->second;
+    // KiCad's defaults (BOARD_DESIGN_SETTINGS) for a type the project doesn't list.
+    if (type == "hole_to_hole" || type == "holes_co_located") return kWarning;
+    return kError;
 }
 
 double Rules::max_distance() const {

@@ -110,3 +110,24 @@ TEST_CASE("load_project reads files and names them in errors", "[project]") {
     CHECK_THROWS_WITH(load_project(hd::test::tmp_dir() / "none.kicad_pro", r, notes), ContainsSubstring("cannot open"));
     CHECK(project_for("dir/board.kicad_pcb") == std::filesystem::path("dir/board.kicad_pro"));
 }
+
+TEST_CASE("severities default as in KiCad, and the KiCad 6 hole_near_hole key is read", "[project]") {
+    Rules r;
+    CHECK(r.severity("hole_to_hole") == "warning");
+    CHECK(r.severity("holes_co_located") == "warning");
+    CHECK(r.severity("clearance") == "error");
+    std::vector<std::string> notes;
+    Rules legacy;
+    apply_project(parse_json(R"({"board": {"design_settings": {"rule_severities": {"hole_near_hole": "error"}}}})"), legacy, notes);
+    CHECK(legacy.severity("hole_to_hole") == "error");
+    Rules both;
+    apply_project(parse_json(R"({"board": {"design_settings": {"rule_severities": {"hole_near_hole": "error", "hole_to_hole": "ignore"}}}})"),
+                  both, notes);
+    CHECK(both.severity("hole_to_hole") == "ignore");
+    Rules bad;
+    apply_project(parse_json(R"({"board": {"design_settings": {"rule_severities": {"hole_near_hole": "loud"}}}})"), bad, notes);
+    CHECK(bad.severity("hole_to_hole") == "warning");
+    Rules notstr;
+    apply_project(parse_json(R"({"board": {"design_settings": {"rule_severities": {"hole_near_hole": 3}}}})"), notstr, notes);
+    CHECK(notstr.severity("hole_to_hole") == "warning");
+}

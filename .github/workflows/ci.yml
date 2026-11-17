@@ -74,12 +74,13 @@ jobs:
           mkdir -p corpus && cp fuzz/corpus/* corpus/
           build/fuzz/fuzz_board -max_total_time=120 -max_len=8192 -rss_limit_mb=2048 corpus
   kicad-compare:
-    # Real KiCad 10: check the demo boards with hyperdrc and with kicad-cli, compare findings
-    # and speed. Informational until parity is established (docs/ROADMAP.md): it never fails
-    # the build, but its table and reports are kept as an artifact.
+    # Real KiCad 10: check the demo boards and the purpose-made boards in tests/kicad with
+    # hyperdrc and with kicad-cli, and compare findings and speed. A gate: it fails on any KiCad
+    # finding hyperdrc misses, on any extra finding beyond a board's entry in
+    # tools/expected_extras.json, and when KiCad's own answers on tests/kicad change
+    # (tests/kicad/expect.json). The table and reports are kept as an artifact either way.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - name: Install KiCad 10
@@ -99,8 +100,14 @@ jobs:
           cmake --build build --parallel 4
       - name: Compare with KiCad's DRC
         run: |
-          python3 tools/bench.py --hyperdrc build/hyperdrc --demos --out bench-out --json bench.json | tee bench.md
-          cat bench.md >> "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          python3 tools/bench.py --hyperdrc build/hyperdrc --demos tests/kicad/*.kicad_pcb --out bench-out \
+            --json bench.json --max-missed 0 --expected-extras tools/expected_extras.json | tee bench.md
+      - name: KiCad's answers on the purpose-made boards
+        run: python3 tests/kicad/check_kicad.py bench-out
+      - name: Summary
+        if: always()
+        run: cat bench.md >> "$GITHUB_STEP_SUMMARY" || true
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
@@ -110,3 +117,80 @@ jobs:
             bench.json
             bench.md
             bench-out/*.json
+  mps-board:
+    # The board HyperDRC is for (lfarrand/mps-switching-cell, private), still being routed, so
+    # reported and never gating: the pinned snapshot (05f48ec) for before/after comparisons that
+    # board edits can't disturb, and the live head, where a new rule construct or kind of
+    # geometry is a signal to act on. KiCad runs without the creepage rules, which run it out of
+    # memory there. Needs a token that can read that repository in the MPS_REPO_TOKEN secret;
+    # without one the job says so and stops.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    continue-on-error: true
+    env:
+      MPS_TOKEN: ${{ secrets.MPS_REPO_TOKEN }}
+      MPS_PINNED: 05f48ec
+    steps:
+      - uses: actions/checkout@v5
+      - name: Token
+        id: token
+        run: |
+          if [ -z "$MPS_TOKEN" ]; then
+            echo "::notice::MPS_REPO_TOKEN is not set, so the MPS Switching Cell board is not checked"
+            echo "have=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "have=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Fetch the board
+        if: steps.token.outputs.have == 'yes'
+        uses: actions/checkout@v5
+        with:
+          repository: lfarrand/mps-switching-cell
+          token: ${{ secrets.MPS_REPO_TOKEN }}
+          path: mps
+          fetch-depth: 0
+      - name: Pinned snapshot and live head
+        if: steps.token.outputs.have == 'yes'
+        run: |
+          git -C mps worktree add ../mps-pinned "$MPS_PINNED"
+          echo "PINNED=$(find mps-pinned -name MPS_Switching_Cell.kicad_pcb | head -1)" >> "$GITHUB_ENV"
+          echo "LIVE=$(find mps -name MPS_Switching_Cell.kicad_pcb | head -1)" >> "$GITHUB_ENV"
+          echo "LIVE_SHA=$(git -C mps rev-parse --short HEAD)" >> "$GITHUB_ENV"
+      - name: Install KiCad 10
+        if: steps.token.outputs.have == 'yes'
+        run: |
+          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
+          for attempt in 1 2 3 4; do
+            sudo apt-get -o Acquire::Retries=5 update &&
+              sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends kicad && break
+            [ "$attempt" = 4 ] && exit 1
+            echo "apt failed (attempt $attempt), retrying in 60 s"; sleep 60
+          done
+      - name: Build
+        if: steps.token.outputs.have == 'yes'
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
+          cmake --build build --parallel 4
+      - name: Compare (report only)
+        if: steps.token.outputs.have == 'yes'
+        run: |
+          {
+            echo "### MPS Switching Cell, pinned snapshot $MPS_PINNED"
+            python3 tools/bench.py --hyperdrc build/hyperdrc --no-creepage "$PINNED" --out mps-pinned-out --json mps-pinned.json || true
+            echo
+            echo "### MPS Switching Cell, live head $LIVE_SHA"
+            python3 tools/bench.py --hyperdrc build/hyperdrc --no-creepage "$LIVE" --out mps-live-out --json mps-live.json || true
+          } | tee mps.md
+          for f in mps-pinned-out mps-live-out; do
+            echo "$f notes:"; python3 -c "import json,sys; [print('  ' + n) for n in json.load(open(sys.argv[1]))['notes']]" $f/MPS_Switching_Cell.hyperdrc.json || true
+          done | tee -a mps.md
+          cat mps.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the results
+        if: always() && steps.token.outputs.have == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mps-board
+          path: |
+            mps.md
+            mps-*.json
+            mps-*-out/*.json

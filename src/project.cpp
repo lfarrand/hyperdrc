@@ -40,6 +40,10 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         for (const auto& [type, v] : sv->object)
             if (v.is_string() && (v.string == "error" || v.string == "warning" || v.string == "ignore"))
                 rules.severities[type] = v.string;
+        // KiCad 6's name for hole_to_hole; the current name wins when both are present.
+        if (const Json* legacy = sv->get("hole_near_hole"); legacy && legacy->is_string() && !sv->get("hole_to_hole") &&
+                                                            (legacy->string == "error" || legacy->string == "warning" || legacy->string == "ignore"))
+            rules.severities["hole_to_hole"] = legacy->string;
     }
 
     const Json* ns = project.get("net_settings");

@@ -227,17 +227,29 @@ private:
         b_.tracks.push_back(std::move(t));
     }
 
+    // A yes/no flag item: (keyword) or (keyword yes) is set, (keyword no) is not.
+    static bool flag(const SNode* f) {
+        if (!f) return false;
+        return f->size() < 2 || f->items[1].is_list || f->items[1].atom != "no";
+    }
+
     void read_via(const SNode& n) {
         Via v;
         v.at = point(req(n, "at"));
         v.size = size_of(req(n, "size"));
         v.drill = size_of(req(n, "drill"));
         if (n.find("padstack")) notes_.add("via padstack per-layer sizes ignored; the main size is used", n.line);
-        for (const auto& a : n.items)
-            if (!a.is_list && !a.quoted && a.atom == "micro") v.micro = true;
+        for (const auto& a : n.items) {
+            if (a.is_list || a.quoted) continue;
+            if (a.atom == "micro") v.type = ViaType::Micro;
+            else if (a.atom == "blind") v.type = ViaType::Blind;
+            else if (a.atom == "buried") v.type = ViaType::Buried;
+        }
+        v.micro = v.type == ViaType::Micro;
         if (v.micro) notes_.add("microvia size and drill rules not checked yet", n.line);
         const SNode* layers = n.find("layers");
-        int from = 0, to = static_cast<int>(b_.copper_layers.size()) - 1;
+        const int last = static_cast<int>(b_.copper_layers.size()) - 1;
+        int from = 0, to = last;
         if (layers && layers->size() >= 3) {
             int l0 = b_.copper_index(layers->atom_at(1)), l1 = b_.copper_index(layers->atom_at(2));
             if (l0 < 0 || l1 < 0) {
@@ -249,8 +261,21 @@ private:
         } else {
             notes_.add("via without two layers treated as through-hole", n.line);
         }
-        v.layer_from = from;
-        v.layer_to = to;
+        v.drill_start = from;
+        v.drill_end = to;
+        // KiCad: a through via is on every copper layer, whatever its layer pair says.
+        v.layer_from = v.type == ViaType::Through ? 0 : from;
+        v.layer_to = v.type == ViaType::Through ? last : to;
+        if (flag(n.find("remove_unused_layers")))
+            v.unused = flag(n.find("keep_end_layers")) ? UnusedLayers::RemoveExceptStartEnd : UnusedLayers::RemoveAll;
+        if (flag(n.find("start_end_only"))) v.unused = UnusedLayers::StartEndOnly;
+        if (const SNode* z = n.find("zone_layer_connections")) {
+            for (std::size_t i = 1; i < z->size(); ++i) {
+                if (z->items[i].is_list) continue;
+                int l = b_.copper_index(z->items[i].atom);
+                if (l >= 0 && l < 64) v.zone_layers |= std::uint64_t{1} << l;
+            }
+        }
         v.net = net_of(n);
         v.uuid = uuid_of(n);
         v.line = n.line;

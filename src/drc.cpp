@@ -418,13 +418,13 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
                      [](const Violation& x, const Violation& y) { return x.type < y.type; });
 
     // Like KiCad, report a hole clearance only when the same two items have no copper
-    // violation: one finding per pair.
+    // violation: one finding per pair (unless all track errors are wanted).
     std::set<std::pair<std::tuple<int, int>, std::tuple<int, int>>> copper_pairs;
     for (const auto& v : res.violations)
         if (v.items.size() == 2 && (v.type == std::string(vt::kClearance) || v.type == std::string(vt::kShorting) ||
                                     v.type == std::string(vt::kTracksCrossing)))
             copper_pairs.insert({ref_key(v.items[0]), ref_key(v.items[1])});
-    if (!copper_pairs.empty())
+    if (!copper_pairs.empty() && !opt.all_track_errors)
         res.violations.erase(std::remove_if(res.violations.begin(), res.violations.end(),
                                             [&](const Violation& v) {
                                                 return v.type == std::string(vt::kHoleClearance) &&

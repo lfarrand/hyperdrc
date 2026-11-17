@@ -29,6 +29,11 @@ def load_action(with_kicad=False, messages=None, board_file="", save=None):
     """Import (or re-import) the plugin, optionally with fake pcbnew/wx modules."""
     for m in ("hyperdrc", "hyperdrc.action", "pcbnew", "wx"):
         sys.modules.pop(m, None)
+    if not with_kicad:
+        # Outside KiCad, even on a machine with KiCad's own modules installed: None makes the
+        # plugin's imports fail as they would there.
+        sys.modules["pcbnew"] = None
+        sys.modules["wx"] = None
     if with_kicad:
         pcbnew = types.ModuleType("pcbnew")
 

@@ -117,6 +117,16 @@ TEST_CASE("cli net class options feed the rules", "[cli]") {
     CHECK_THAT(sizes.out, ContainsSubstring("track_width: 2"));
 }
 
+TEST_CASE("cli --all-track-errors keeps a pair's hole clearance finding", "[cli]") {
+    Pcb p;
+    p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").via(5, 0, 0.6, 0.3, "+5V");
+    auto in = hd::test::write_tmp("cli_alltrack.kicad_pcb", p.str());
+    Run one = run({"--input", in.string(), "--no-project"});
+    CHECK_THAT(one.out, ContainsSubstring("1 violation (shorting_items: 1)"));
+    Run all = run({"--input", in.string(), "--no-project", "--all-track-errors"});
+    CHECK_THAT(all.out, ContainsSubstring("2 violations (hole_clearance: 1, shorting_items: 1)"));
+}
+
 TEST_CASE("cli writes the JSON report to a file or stdout", "[cli]") {
     auto in = hd::test::write_tmp("cli_report.kicad_pcb", bad_board());
     auto rep = hd::test::tmp_dir() / "cli_report.json";

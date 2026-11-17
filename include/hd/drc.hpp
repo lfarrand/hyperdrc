@@ -49,6 +49,11 @@ struct Violation {
 
 struct DrcOptions {
     int threads = 0;      // 0 = all hardware threads
+    // KiCad's "Report all errors for each track" (kicad-cli --all-track-errors): a pair with a
+    // copper finding also gets its hole clearance finding. Off, like KiCad's default, a pair
+    // gets one of them. Every pair is reported either way (KiCad without the option stops at
+    // the first finding per track and layer, in an order HyperDRC can't reproduce).
+    bool all_track_errors = false;
 };
 
 struct DrcResult {

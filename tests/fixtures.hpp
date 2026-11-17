@@ -36,10 +36,12 @@ public:
            << ") (width " << w << ") (layer \"" << layer << "\") " << net_ref(net) << ")\n";
         return *this;
     }
+    // A via between layers l0 and l1. KiCad treats a via as through-hole (every copper layer)
+    // unless it is marked: pass type "blind", "buried" or "micro" for one that isn't.
     Pcb& via(double x, double y, double size, double drill, const std::string& net, const std::string& l0 = "F.Cu",
-             const std::string& l1 = "B.Cu") {
-        s_ << " (via (at " << x << " " << y << ") (size " << size << ") (drill " << drill << ") (layers \"" << l0 << "\" \""
-           << l1 << "\") " << net_ref(net) << ")\n";
+             const std::string& l1 = "B.Cu", const std::string& type = "") {
+        s_ << " (via" << (type.empty() ? "" : " " + type) << " (at " << x << " " << y << ") (size " << size << ") (drill " << drill
+           << ") (layers \"" << l0 << "\" \"" << l1 << "\") " << net_ref(net) << ")\n";
         return *this;
     }
     Pcb& edge_rect(double x0, double y0, double x1, double y1) {
