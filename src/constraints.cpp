@@ -14,9 +14,7 @@ ConstraintResolver::ConstraintResolver(const Rules& rules, const RuleFile* custo
         if (!r.applied()) continue;
         applied_.push_back(&r);
         if (!r.layers.any) layer_dependent_ = true;
-        if (r.condition && (r.condition->text.find("Layer") != std::string::npos ||
-                            r.condition->text.find("existsOnLayer") != std::string::npos))
-            layer_dependent_ = true;
+        if (r.condition && r.condition->uses_layer) layer_dependent_ = true;
     }
 }
 

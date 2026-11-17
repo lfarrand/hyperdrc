@@ -285,6 +285,11 @@ TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
     CHECK(compile_condition("B.NetName == 'x'").uses_b);
     CHECK(compile_condition("AB.isCoupledDiffPair()").uses_b);
     CHECK_FALSE(compile_condition("A.NetName == 'x'").uses_b);
+    // layer use is found in the compiled condition, whatever the spelling
+    CHECK(compile_condition("L.layer == 'B.Cu'").uses_layer);
+    CHECK(compile_condition("A.LAYER == 'B.Cu'").uses_layer);
+    CHECK(compile_condition("A.existsOnLayer('In1.Cu')").uses_layer);
+    CHECK_FALSE(compile_condition("A.NetName == 'Layer'").uses_layer);
 
     Condition u = compile_condition("A.fromTo('U1-*', 'U2-*') && A.Fabrication_Property == 'x' && A.memberOfGroup('g')");
     CHECK(u.error.empty());
@@ -368,9 +373,11 @@ TEST_CASE("rule files: rules, layers, severities and constraints", "[dru]") {
     CHECK_FALSE(f.rules[6].layers.non_copper);
     CHECK(f.rules[7].constraints[0].type == Constraint::Disallow);
     CHECK(f.rules[7].constraints[0].disallow == (disallow::kTracks | disallow::kVias));
-    CHECK_FALSE(f.rules[7].applied());  // needs areas
-    REQUIRE(f.rules[7].not_applied.size() == 1);
-    CHECK_THAT(f.rules[7].not_applied[0], ContainsSubstring("areas or courtyards"));
+    CHECK_FALSE(f.rules[7].applied());  // disallow isn't enforced yet, and it needs areas
+    REQUIRE(f.rules[7].not_applied.size() == 2);
+    CHECK_THAT(f.rules[7].not_applied[0], ContainsSubstring("disallow constraints"));
+    CHECK_THAT(f.rules[7].not_applied[1], ContainsSubstring("areas or courtyards"));
+    CHECK(f.rules[7].checked());        // so the run can't pass as complete
     CHECK_FALSE(f.rules[8].checked());  // length: not something HyperDRC checks
     CHECK_FALSE(f.rules[8].applied());
     CHECK(f.rules[8].not_applied.size() == 1);  // fromTo noted all the same

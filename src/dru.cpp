@@ -551,6 +551,7 @@ private:
             if (item == 3) {
                 if (!iequals(field.text, "Layer")) throw SyntaxError{"L has only a Layer"};
                 e->op = Op::LayerL;
+                c_.uses_layer = true;
                 return e;
             }
             if (item == 2) throw SyntaxError{"AB has no properties"};
@@ -561,6 +562,7 @@ private:
                     e->item = item;
                     if (p.prop == Prop::Reference) c_.uses_footprint = true;
                     if (p.prop == Prop::Width || p.prop == Prop::Diameter || p.prop == Prop::Hole) c_.uses_sizes = true;
+                    if (p.prop == Prop::Layer) c_.uses_layer = true;
                     return e;
                 }
             }
@@ -582,6 +584,7 @@ private:
                 e->str = k->text;
             }
             if (f.fn == Fn::Area) c_.geometry = true;
+            if (f.fn == Fn::ExistsOnLayer) c_.uses_layer = true;
             if (f.fn == Fn::ExistsOnLayer)
                 for (const char* nc : kNonCopper)
                     if (kicad_matches(e->str, nc)) return unsupported("existsOnLayer('" + e->str + "') (a non-copper layer)");
@@ -1097,6 +1100,13 @@ private:
                 error(c.line, "rule '" + r.name + "': unrecognized item '" + h + "'");
             }
         }
+        // Nothing enforces disallow constraints yet (rule areas and keepouts come later): a
+        // rule with one must not pass for applied.
+        for (const auto& k : r.constraints)
+            if (k.type == Constraint::Disallow) {
+                r.not_applied.push_back("disallow constraints aren't checked by HyperDRC yet");
+                break;
+            }
         if (r.condition && r.condition->text.find("${") != std::string::npos)
             r.not_applied.push_back("condition uses text variables, which HyperDRC doesn't expand");
         if (r.condition) {

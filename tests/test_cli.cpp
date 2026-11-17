@@ -244,6 +244,12 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK_THAT(part.out, ContainsSubstring("\"status\": \"not applied\""));
     CHECK_THAT(part.out, ContainsSubstring("\"complete\": false"));
 
+    // a disallow rule isn't enforced yet: the board can't be called clean
+    rules("(version 1)\n(rule ban (constraint disallow track))\n");
+    Run ban = run({"--input", in.string(), "--clearance-um", "100", "-v"});
+    CHECK(ban.rc == kExitIncomplete);
+    CHECK_THAT(ban.err, ContainsSubstring("custom rule 'ban' (line 2) not applied: disallow constraints"));
+
     // a rule file KiCad would reject: no custom rule is applied
     rules("(version 1)\n(rule relax (constraint clearance (min 0.1)))\n(rule other (frob))\n");
     Run bad = run({"--input", in.string(), "-v", "--report", "-"});

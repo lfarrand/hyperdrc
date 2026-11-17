@@ -119,6 +119,7 @@ struct Condition {
     bool uses_b = false;                   // refers to item B (B. or AB.)
     bool uses_footprint = false;           // memberOfFootprint, Reference, ...
     bool uses_sizes = false;               // Width, Diameter or Hole
+    bool uses_layer = false;               // Layer, L.Layer or existsOnLayer()
 };
 
 Condition compile_condition(std::string_view text);
