@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <random>
+#include <sstream>
+
+#include "fixtures.hpp"
+#include "hd/board.hpp"
+#include "hd/drc.hpp"
+
+using namespace hd;
+using hd::test::Pcb;
+using Catch::Approx;
+
+namespace {
+// Rules with the size checks off and the hole/edge rules small enough not to interfere.
+Rules quiet_rules() {
+    Rules r;
+    r.clearance = 200000;
+    r.hole_to_hole = 0;
+    r.hole_clearance = 0;
+    r.edge_clearance = 0;
+    return r;
+}
+
+std::size_t count(const DrcResult& r, const std::string& type) {
+    return static_cast<std::size_t>(std::count_if(r.violations.begin(), r.violations.end(), [&](const Violation& v) { return v.type == type; }));
+}
+
+DrcResult check(const std::string& text, const Rules& r, int threads = 1) {
+    Board b = read_board(text);
+    DrcOptions o;
+    o.threads = threads;
+    return run_drc(b, r, o);
+}
+}  // namespace
+
+TEST_CASE("item kind names", "[drc]") {
+    CHECK(std::string(kind_name(ItemKind::Track)) == "track");
+    CHECK(std::string(kind_name(ItemKind::Via)) == "via");
+    CHECK(std::string(kind_name(ItemKind::Edge)) == "edge");
+    CHECK(std::string(kind_name(static_cast<ItemKind>(42))) == "?");
+}
+
+TEST_CASE("empty board has no violations", "[drc]") {
+    DrcResult r = check(Pcb().str(), quiet_rules());
+    CHECK(r.violations.empty());
+    CHECK(r.shapes == 0);
+}
+
+TEST_CASE("track to track clearance", "[drc]") {
+    Rules rules = quiet_rules();
+    // 0.25 mm tracks 0.4 mm apart centre to centre: 0.15 mm gap < 0.2 mm.
+    Pcb close;
+    close.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").segment(0, 0.4, 10, 0.4, 0.25, "F.Cu", "+5V");
+    DrcResult r = check(close.str(), rules);
+    REQUIRE(r.violations.size() == 1);
+    const Violation& v = r.violations[0];
+    CHECK(v.type == vt::kClearance);
+    CHECK(v.actual == Approx(150000));
+    CHECK(v.required == Approx(200000));
+    CHECK(v.layer == 0);
+    CHECK(v.pos.y == Approx(200000));
+    REQUIRE(v.items.size() == 2);
+    CHECK(v.items[0].kind == ItemKind::Track);
+    CHECK(v.items[0].index == 0);
+    CHECK(v.items[1].index == 1);
+    CHECK(r.pairs_tested >= 1);
+
+    // Exactly at clearance is legal (0.45 mm centres, 0.2 mm gap).
+    Pcb exact;
+    exact.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").segment(0, 0.45, 10, 0.45, 0.25, "F.Cu", "+5V");
+    CHECK(check(exact.str(), rules).violations.empty());
+
+    // Same net never conflicts; different layers never conflict.
+    Pcb same;
+    same.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").segment(0, 0.1, 10, 0.1, 0.25, "F.Cu", "GND");
+    CHECK(check(same.str(), rules).violations.empty());
+    Pcb layers;
+    layers.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").segment(0, 0, 10, 0, 0.25, "B.Cu", "+5V");
+    CHECK(check(layers.str(), rules).violations.empty());
+
+    // As in KiCad, two unconnected (no-net) items are the same net; no-net against a net is not.
+    Pcb nonet;
+    nonet.segment(0, 0, 10, 0, 0.25, "F.Cu", "").segment(0, 0.3, 10, 0.3, 0.25, "F.Cu", "");
+    CHECK(check(nonet.str(), rules).violations.empty());
+    Pcb mixed;
+    mixed.segment(0, 0, 10, 0, 0.25, "F.Cu", "").segment(0, 0.3, 10, 0.3, 0.25, "F.Cu", "GND");
+    CHECK(check(mixed.str(), rules).violations.size() == 1);
+
+    // A zero clearance checks nothing, not even overlaps (KiCad's behaviour).
+    Rules zero = quiet_rules();
+    zero.clearance = 0;
+    CHECK(check(mixed.str(), zero).violations.empty());
+}
+
+TEST_CASE("distance rules are relaxed by KiCad's DRC epsilon", "[drc]") {
+    Rules rules = quiet_rules();
+    Pcb within;  // 0.4 um short of the clearance: not a violation
+    within.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").segment(0, 0.3996, 10, 0.3996, 0.2, "F.Cu", "+5V");
+    CHECK(check(within.str(), rules).violations.empty());
+    Pcb beyond;  // 0.6 um short: a violation
+    beyond.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").segment(0, 0.3994, 10, 0.3994, 0.2, "F.Cu", "+5V");
+    CHECK(check(beyond.str(), rules).violations.size() == 1);
+    rules.epsilon = 0;
+    CHECK(check(within.str(), rules).violations.size() == 1);
+}
+
+TEST_CASE("overlapping copper is a short or a crossing", "[drc]") {
+    Rules rules = quiet_rules();
+    Pcb cross;
+    cross.segment(0, 0, 10, 10, 0.2, "F.Cu", "GND").segment(0, 10, 10, 0, 0.2, "F.Cu", "+5V");
+    DrcResult rc = check(cross.str(), rules);
+    REQUIRE(rc.violations.size() == 1);
+    CHECK(rc.violations[0].type == vt::kTracksCrossing);
+    CHECK(rc.violations[0].actual == 0);
+    CHECK(rc.violations[0].pos.x == Approx(5e6));
+    Pcb touch;  // a T junction is a crossing too
+    touch.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").segment(5, 0, 5, 5, 0.2, "F.Cu", "+5V");
+    CHECK(check(touch.str(), rules).violations[0].type == vt::kTracksCrossing);
+    Pcb overlap;  // parallel, copper overlapping, centre lines apart
+    overlap.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").segment(0, 0.1, 10, 0.1, 0.2, "F.Cu", "+5V");
+    DrcResult ro = check(overlap.str(), rules);
+    REQUIRE(ro.violations.size() == 1);
+    CHECK(ro.violations[0].type == vt::kShorting);
+    Pcb via;  // a via on another net's track: short, and no separate hole finding for the pair
+    via.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").via(5, 0, 0.6, 0.3, "+5V");
+    DrcResult rv = check(via.str(), rules);
+    REQUIRE(rv.violations.size() == 1);
+    CHECK(rv.violations[0].type == vt::kShorting);
+}
+
+TEST_CASE("clearance uses the larger of the two net classes and the floor", "[drc]") {
+    Pcb p;
+    p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").segment(0, 1.0, 10, 1.0, 0.2, "F.Cu", "+5V");  // 0.8 mm gap
+    Rules rules = quiet_rules();
+    CHECK(check(p.str(), rules).violations.empty());
+    rules.set_class_clearance("HV", 1000000);
+    rules.assignments["+5V"] = {"HV"};
+    DrcResult r = check(p.str(), rules);
+    REQUIRE(r.violations.size() == 1);
+    CHECK(r.violations[0].required == Approx(1000000));
+    Rules floor = quiet_rules();
+    floor.min_clearance = 900000;
+    CHECK(check(p.str(), floor).violations.size() == 1);
+}
+
+TEST_CASE("via clearance, hole clearance and hole to hole", "[drc]") {
+    Rules rules = quiet_rules();
+    // Via of another net next to a track: copper clearance.
+    Pcb p;
+    p.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").via(5, 0.5, 0.6, 0.3, "+5V");  // gap 0.5-0.125-0.3 = 0.075
+    DrcResult r = check(p.str(), rules);
+    REQUIRE(count(r, vt::kClearance) == 1);
+    CHECK(r.violations[0].actual == Approx(75000));
+    CHECK(r.violations[0].layer == 0);
+    CHECK(r.violations[0].items[1].kind == ItemKind::Via);
+
+    // Hole clearance: drill edge to other-net copper. 1.0 mm from the track: gap to the hole
+    // 1.0 - 0.125 - 0.15 = 0.725 mm.
+    Pcb h;
+    h.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").via(5, 1.0, 0.6, 0.3, "+5V");
+    Rules hr = quiet_rules();
+    hr.hole_clearance = 800000;
+    DrcResult hres = check(h.str(), hr);
+    CHECK(count(hres, vt::kHoleClearance) == 1);
+    CHECK(count(hres, vt::kClearance) == 0);
+    // A via's own hole never conflicts with its copper, nor with same-net copper.
+    Pcb own;
+    own.via(5, 5, 0.6, 0.3, "GND").segment(5, 5, 9, 5, 0.25, "F.Cu", "GND");
+    CHECK(check(own.str(), hr).violations.empty());
+
+    // Hole to hole applies across nets and within one net.
+    Pcb hh;
+    hh.via(0, 0, 0.6, 0.3, "GND").via(0.5, 0, 0.6, 0.3, "GND");  // holes 0.2 mm apart, copper overlaps (same net)
+    Rules hhr = quiet_rules();
+    hhr.hole_to_hole = 250000;
+    DrcResult hhres = check(hh.str(), hhr);
+    CHECK(count(hhres, vt::kHoleToHole) == 1);
+    CHECK(count(hhres, vt::kClearance) == 0);
+    CHECK(hhres.violations[0].layer == -1);  // both span every layer
+    hhr.hole_to_hole = 0;
+    CHECK(check(hh.str(), hhr).violations.empty());
+
+    // Holes at the same place are their own finding, whatever the rule.
+    Pcb co;
+    co.via(0, 0, 0.6, 0.3, "GND").via(0.0002, 0, 0.6, 0.3, "GND");
+    DrcResult cores = check(co.str(), hhr);
+    REQUIRE(cores.violations.size() == 1);
+    CHECK(cores.violations[0].type == vt::kHolesColocated);
+
+    // A zero hole clearance still catches a hole cutting other-net copper.
+    Pcb cut;
+    cut.via(0, 0, 0.3, 0.3, "GND").segment(-1, 0.2, 1, 0.2, 0.2, "B.Cu", "+5V");
+    Rules cutr = quiet_rules();
+    cutr.clearance = 0;
+    DrcResult cutres = check(cut.str(), cutr);
+    REQUIRE(cutres.violations.size() == 1);
+    CHECK(cutres.violations[0].type == vt::kHoleClearance);
+    CHECK(cutres.violations[0].layer == 1);
+}
+
+TEST_CASE("blind vias only meet copper on the layers they span", "[drc]") {
+    Rules rules = quiet_rules();
+    Pcb p(true, 2);
+    p.via(5, 0, 0.6, 0.3, "+5V", "F.Cu", "In1.Cu").segment(0, 0, 10, 0, 0.25, "B.Cu", "GND").segment(0, 0, 10, 0, 0.25, "In1.Cu", "GND");
+    DrcResult r = check(p.str(), rules);
+    REQUIRE(r.violations.size() == 1);
+    CHECK(r.violations[0].layer == 1);
+    CHECK(r.violations[0].type == vt::kShorting);
+}
+
+TEST_CASE("arcs are checked exactly", "[drc]") {
+    Rules rules = quiet_rules();
+    // A semicircle of radius 2 mm around the origin and a via of another net inside it.
+    Pcb p;
+    p.arc(2, 0, 0, 2, -2, 0, 0.2, "F.Cu", "GND").via(0, 1.6, 0.4, 0.2, "+5V");
+    DrcResult r = check(p.str(), rules);
+    REQUIRE(r.violations.size() == 1);
+    CHECK(r.violations[0].items[0].kind == ItemKind::Track);
+    CHECK(r.violations[0].type == vt::kClearance);
+    CHECK(r.violations[0].actual == Approx(100000).margin(1));  // 2 - 1.6 - 0.1 - 0.2
+    // Exactly at clearance, for an arc that a polyline would get wrong: no violation.
+    Pcb q;
+    q.arc(2, 0, 0, 2, -2, 0, 0.2, "F.Cu", "GND").via(0, 1.5, 0.4, 0.2, "+5V");  // gap 0.2
+    CHECK(check(q.str(), rules).violations.empty());
+    // An arc crossing another net's track is a short, never a "crossing" (KiCad: straight only).
+    Pcb x;
+    x.arc(2, 0, 0, 2, -2, 0, 0.2, "F.Cu", "GND").segment(0, 0, 0, 5, 0.2, "F.Cu", "+5V");
+    DrcResult rx = check(x.str(), rules);
+    REQUIRE(rx.violations.size() == 1);
+    CHECK(rx.violations[0].type == vt::kShorting);
+    // Two arcs of different nets.
+    Pcb aa;
+    aa.arc(2, 0, 0, 2, -2, 0, 0.2, "F.Cu", "GND").arc(2.3, 0, 0, 2.3, -2.3, 0, 0.2, "F.Cu", "+5V");  // gap 0.1
+    DrcResult ra = check(aa.str(), rules);
+    REQUIRE(ra.violations.size() == 1);
+    CHECK(ra.violations[0].actual == Approx(100000).margin(1));
+    // A collinear "arc" is checked as the straight segment it is.
+    Pcb flat;
+    flat.arc(0, 0, 5, 0, 10, 0, 0.2, "F.Cu", "GND").segment(0, 0.35, 10, 0.35, 0.2, "F.Cu", "+5V");
+    CHECK(check(flat.str(), rules).violations.size() == 1);
+}
+
+TEST_CASE("copper to board edge", "[drc]") {
+    Rules rules = quiet_rules();
+    rules.edge_clearance = 500000;
+    Pcb p;
+    p.edge_rect(0, 0, 20, 20).segment(1, 0.3, 19, 0.3, 0.2, "F.Cu", "GND").via(10, 10, 0.6, 0.3, "GND");
+    DrcResult r = check(p.str(), rules);
+    REQUIRE(r.violations.size() == 1);  // the track along the top edge; corners don't duplicate it
+    const Violation& v = r.violations[0];
+    CHECK(v.type == vt::kEdgeClearance);
+    CHECK(v.actual == Approx(200000));
+    CHECK(v.layer == 0);
+    CHECK(v.items[1].kind == ItemKind::Edge);
+    // A via near the outline: its copper is checked, its hole is not.
+    Pcb q;
+    q.edge_rect(0, 0, 20, 20).via(0.5, 10, 0.6, 0.3, "GND");
+    DrcResult rq = check(q.str(), rules);
+    REQUIRE(rq.violations.size() == 1);
+    CHECK(rq.violations[0].layer == -1);
+}
+
+TEST_CASE("size checks run only when their rule is set", "[drc]") {
+    Pcb p;
+    p.segment(0, 0, 1, 0, 0.1, "F.Cu", "GND").arc(5, 0, 6, 1, 7, 0, 0.1, "F.Cu", "GND").via(10, 10, 0.4, 0.3, "GND");
+    Rules off = quiet_rules();
+    CHECK(check(p.str(), off).violations.empty());
+    Rules on = quiet_rules();
+    on.min_track_width = 150000;
+    on.min_via_diameter = 500000;
+    on.min_drill = 350000;
+    on.min_annular = 100000;
+    DrcResult r = check(p.str(), on);
+    CHECK(count(r, vt::kTrackWidth) == 2);
+    CHECK(count(r, vt::kViaDiameter) == 1);
+    CHECK(count(r, vt::kDrill) == 1);
+    CHECK(count(r, vt::kAnnular) == 1);
+    auto ann = std::find_if(r.violations.begin(), r.violations.end(), [](const Violation& v) { return v.type == vt::kAnnular; });
+    CHECK(ann->actual == Approx(50000));
+    // Microvias have their own size rules, which aren't checked yet.
+    Pcb micro;
+    micro.raw("(via micro (at 0 0) (size 0.2) (drill 0.1) (layers \"F.Cu\" \"B.Cu\") (net 1))");
+    CHECK(check(micro.str(), on).violations.empty());
+}
+
+TEST_CASE("results are identical for any thread count and match brute force", "[drc]") {
+    // A random board dense enough to produce plenty of violations of each kind.
+    std::mt19937 rng(12345);
+    std::uniform_real_distribution<double> pos(0, 30), len(-3, 3);
+    std::uniform_int_distribution<int> net(0, 3), lay(0, 1);
+    const char* nets[] = {"", "GND", "+5V", "SIG"};
+    const char* layers[] = {"F.Cu", "B.Cu"};
+    Pcb p;
+    p.edge_rect(-1, -1, 31, 31);
+    // Draw in a fixed order: argument evaluation order differs between compilers.
+    for (int i = 0; i < 300; ++i) {
+        double x = pos(rng), y = pos(rng), dx = len(rng), dy = len(rng);
+        const char* l = layers[lay(rng)];
+        const char* n = nets[net(rng)];
+        p.segment(x, y, x + dx, y + dy, 0.2, l, n);
+    }
+    for (int i = 0; i < 60; ++i) {
+        double x = pos(rng), y = pos(rng);
+        p.via(x, y, 0.6, 0.3, nets[net(rng)]);
+    }
+    // Standard libraries differ in their distributions too: make sure every kind occurs.
+    p.via(40, 40, 0.6, 0.3, "GND").via(40.5, 40, 0.6, 0.3, "GND");  // holes 0.2 apart
+    p.segment(-0.8, 10, -0.8, 12, 0.2, "F.Cu", "SIG");                // 0.1 from the edge
+    Rules rules;
+    std::string text = p.str();
+    Board b = read_board(text);
+    DrcResult one = run_drc(b, rules, {1});
+    DrcResult four = run_drc(b, rules, {4});
+    DrcResult all = run_drc(b, rules, {0});
+    CHECK(four.threads_used == 4);
+    CHECK(all.threads_used >= 1);
+    REQUIRE(one.violations.size() == four.violations.size());
+    REQUIRE(one.violations.size() == all.violations.size());
+    for (std::size_t i = 0; i < one.violations.size(); ++i) {
+        CHECK(one.violations[i].type == four.violations[i].type);
+        CHECK(one.violations[i].actual == four.violations[i].actual);
+        CHECK(one.violations[i].items[0].index == four.violations[i].items[0].index);
+        CHECK(one.violations[i].items[1].index == four.violations[i].items[1].index);
+    }
+    CHECK(one.pairs_tested == four.pairs_tested);
+
+    // Brute force track-track clearance over all pairs must find the same pairs.
+    std::size_t brute = 0;
+    for (std::size_t i = 0; i < b.tracks.size(); ++i)
+        for (std::size_t j = i + 1; j < b.tracks.size(); ++j) {
+            const Track& s = b.tracks[i];
+            const Track& t = b.tracks[j];
+            if (s.layer != t.layer || s.net == t.net) continue;
+            double gap = closest_segments(s.a, s.b, t.a, t.b).dist - s.width / 2 - t.width / 2;
+            if (gap < rules.clearance - rules.epsilon) ++brute;
+        }
+    std::size_t tt = static_cast<std::size_t>(std::count_if(one.violations.begin(), one.violations.end(), [](const Violation& v) {
+        return (v.type == vt::kClearance || v.type == vt::kShorting || v.type == vt::kTracksCrossing) &&
+               v.items[0].kind == ItemKind::Track && v.items[1].kind == ItemKind::Track;
+    }));
+    CHECK(tt == brute);
+    CHECK(brute > 10);
+    CHECK(count(one, vt::kHoleToHole) > 0);
+    CHECK(count(one, vt::kEdgeClearance) > 0);
+}
+
+TEST_CASE("one huge sparse board stays within the cell budget", "[drc]") {
+    Pcb p;
+    p.segment(0, 0, 0.1, 0, 0.1, "F.Cu", "GND").segment(5000, 5000, 5000.1, 5000, 0.1, "F.Cu", "+5V");
+    DrcResult r = check(p.str(), quiet_rules());
+    CHECK(r.violations.empty());
+    CHECK(r.shapes == 2);
+}
+
+TEST_CASE("severities label or drop violations", "[drc]") {
+    Pcb p;
+    p.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").segment(0, 0.3, 10, 0.3, 0.1, "F.Cu", "+5V");  // gap 0.125
+    Rules rules = quiet_rules();
+    rules.min_track_width = 150000;
+    rules.severities["clearance"] = "warning";
+    DrcResult r = check(p.str(), rules);
+    REQUIRE(r.violations.size() == 2);
+    CHECK(r.violations[0].type == vt::kClearance);
+    CHECK(r.violations[0].severity == "warning");
+    CHECK(r.violations[1].severity == "error");
+    rules.severities["track_width"] = "ignore";
+    DrcResult ri = check(p.str(), rules);
+    REQUIRE(ri.violations.size() == 1);
+    CHECK(ri.violations[0].type == vt::kClearance);
+}
+
+TEST_CASE("a class's diff pair gap replaces the clearance within the pair only", "[drc]") {
+    Pcb p(false);
+    p.segment(0, 0, 10, 0, 0.1, "F.Cu", "USB_DP").segment(0, 0.25, 10, 0.25, 0.1, "F.Cu", "USB_DN");  // gap 0.15
+    p.segment(0, -0.25, 10, -0.25, 0.1, "F.Cu", "OTHER");                                              // gap 0.15
+    Rules rules = quiet_rules();
+    DrcResult plain = check(p.str(), rules);
+    CHECK(plain.violations.size() == 2);
+    NetClass usb;
+    usb.clearance = 200000;
+    usb.diff_pair_gap = 150000;
+    rules.classes["USB"] = usb;
+    rules.add_pattern("USB_D?", "USB");
+    DrcResult r = check(p.str(), rules);
+    REQUIRE(r.violations.size() == 1);  // only OTHER against USB_DP
+    CHECK(r.violations[0].required == 200000);
+}

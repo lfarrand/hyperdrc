@@ -1,0 +1,5 @@
+{"board": {"design_settings": {"rules": {"min_clearance": 0.1, "min_track_width": 0.15},
+  "rule_severities": {"clearance": "warning"}}},
+ "net_settings": {"classes": [{"name": "Default", "clearance": 0.2, "diff_pair_gap": 0.15},
+   {"name": "HV", "clearance": 1.0, "priority": 0}],
+  "netclass_assignments": {"GND": ["HV"]}, "netclass_patterns": [{"netclass": "HV", "pattern": "+5*"}]}}

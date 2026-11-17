@@ -1,0 +1,25 @@
+add_executable(hd_tests
+  test_sexpr.cpp
+  test_geometry.cpp
+  test_board.cpp
+  test_rules.cpp
+  test_json.cpp
+  test_project.cpp
+  test_drc.cpp
+  test_report.cpp
+  test_cli.cpp
+  test_fuzz.cpp
+)
+target_link_libraries(hd_tests PRIVATE hd_core Catch2::Catch2WithMain)
+target_include_directories(hd_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(hd_tests PRIVATE HD_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/tmp")
+include(Catch)
+catch_discover_tests(hd_tests)
+
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME python_tools COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_tools.py)
+  set_tests_properties(python_tools PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_plugin COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_plugin.py)
+  set_tests_properties(python_plugin PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+endif()

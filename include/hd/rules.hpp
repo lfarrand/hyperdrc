@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#pragma once
+// Design rules, in nanometres. KiCad keeps them in the project file (.kicad_pro), not the
+// board: see project.hpp. The command line can override every value.
+
+#include <map>
+#include <memory>
+#include <optional>
+#include <regex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace hd {
+
+// KiCad's DRC epsilon (its advanced-config DRCEpsilon, 0.5 um): distance rules are relaxed
+// by this much, so geometry that misses a rule by less is not a violation.
+constexpr double kKicadDrcEpsilonNm = 500.0;
+
+struct NetClass {
+    std::optional<double> clearance;      // unset: inherited from Default
+    int priority = 0;                     // lower number = higher priority (KiCad 9)
+    std::optional<double> diff_pair_gap;  // a smaller gap overrides clearance within a pair
+};
+
+struct NetClassPattern {
+    std::string pattern;
+    std::string netclass;
+    std::shared_ptr<const std::regex> re;  // anchored regex form, if the pattern is valid regex
+};
+
+struct Rules {
+    double clearance = 200000;        // the Default net class's clearance
+    double min_clearance = 0;         // board-wide floor under every class clearance
+    double min_track_width = 0;       // 0 = not checked
+    double min_via_diameter = 0;      // 0 = not checked
+    double min_drill = 0;             // via hole; 0 = not checked
+    double min_annular = 0;           // via (size - drill) / 2; 0 = not checked
+    double hole_to_hole = 250000;     // drill edge to drill edge, any nets; 0 = only co-located holes
+    double hole_clearance = 250000;   // drill edge to other-net copper; 0 = only holes cutting copper
+    double edge_clearance = 500000;   // copper to board outline; 0 = only copper crossing it
+    double epsilon = kKicadDrcEpsilonNm;
+    std::optional<double> default_diff_pair_gap;  // the Default class's diff pair gap
+
+    // Violation type -> "error", "warning" or "ignore" (KiCad's rule_severities); a type not
+    // listed is an error. Ignored types are not reported.
+    std::map<std::string, std::string> severities;
+
+    std::map<std::string, NetClass> classes;                      // excluding Default
+    std::map<std::string, std::vector<std::string>> assignments;  // net -> explicit classes
+    std::vector<NetClassPattern> patterns;
+
+    // Add or update a class; a new one gets the next priority after the existing ones.
+    void set_class_clearance(const std::string& name, double clearance);
+    // Add a net class pattern: matches as a whole-name regex or a whole-name wildcard
+    // (* and ?), case-sensitive, like KiCad.
+    void add_pattern(const std::string& pattern, const std::string& netclass);
+
+    // The clearance KiCad would use for a net: of the classes it is assigned to or matches
+    // (all of them, as KiCad 9 combines them), the highest-priority one that sets a clearance;
+    // otherwise Default. Never below min_clearance. The empty net is always Default.
+    double clearance_for(const std::string& net) const;
+    // The classes a net belongs to: its explicit assignments plus every matching pattern,
+    // without duplicates (empty: Default).
+    std::vector<std::string> classes_of(const std::string& net) const;
+    // KiCad's diff pair override: if the net's class is exactly one class (Default when it
+    // has none) whose diff pair gap is smaller than its clearance, that gap applies between
+    // the net and its partner. Returns the gap, or nullopt.
+    std::optional<double> diff_pair_gap_for(const std::string& net) const;
+    // The severity of a violation type.
+    const std::string& severity(const std::string& type) const;
+    // The largest distance any rule can require (sizes the spatial grid).
+    double max_distance() const;
+};
+
+// KiCad-style wildcard over the whole text: '*' any run, '?' one character, case-sensitive.
+bool wildcard_match(std::string_view pattern, std::string_view text);
+
+// KiCad's diff pair naming: the net that pairs with `net` (USB_DP <-> USB_DN, CLK+ <->
+// CLK-, D_P_1 <-> D_N_1: the last character that isn't a digit or '_' must be +, -, P or N).
+bool diff_pair_partner(std::string_view net, std::string& partner);
+
+// Round to whole nanometres, KiCad's internal unit.
+double to_nm(double mm);
+
+}  // namespace hd

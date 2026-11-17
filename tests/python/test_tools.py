@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Lee Farrand
+"""Tests for tools/bench.py. Runs without KiCad: kicad-cli is replaced by a fake runner.
+Set HD_BIN to the hyperdrc binary to include the end-to-end cases."""
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import bench  # noqa: E402
+
+BOARD = """(kicad_pcb (version 20241229) (generator "pcbnew")
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+ (net 0 "") (net 1 "GND") (net 2 "+5V")
+ (segment (start 0 0) (end 10 0) (width 0.25) (layer "F.Cu") (net 1) (uuid "t1"))
+ (segment (start 0 0.4) (end 10 0.4) (width 0.25) (layer "F.Cu") (net 2) (uuid "t2"))
+ (arc (start 0 5) (mid 1 6) (end 2 5) (width 0.2) (layer "F.Cu") (net 1) (uuid "a1"))
+ (via (at 20 20) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "v1"))
+ (gr_rect (start -1 -1) (end 30 30) (layer "Edge.Cuts") (uuid "e1"))
+ (gr_line (start 0 0) (end 1 0) (layer "F.SilkS") (uuid "silk"))
+ (footprint "R" (layer "F.Cu") (uuid "fp") (pad "1" smd rect (uuid "pad")))
+ (gr_text "q\\"uote" (layer "F.SilkS") (tstamp "old"))
+)
+"""
+
+
+class Proc:
+    def __init__(self, rc=0, out="", err=""):
+        self.returncode, self.stdout, self.stderr = rc, out, err
+
+
+class ScanTests(unittest.TestCase):
+    def test_tokens_and_parse(self):
+        self.assertEqual(list(bench.tokens('(a "b \\" c" d)')), ["(", "a", ("str", 'b " c'), "d", ")"])
+        self.assertEqual(bench.parse_sexpr('(a (b "c") d)'), ["a", ["b", "c"], "d"])
+        with self.assertRaises(ValueError):
+            bench.parse_sexpr("(a))")
+        with self.assertRaises(ValueError):
+            bench.parse_sexpr("(a) (b)")
+        with self.assertRaises(ValueError):
+            bench.parse_sexpr("(a")
+
+    def test_checked_uuids(self):
+        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1"})
+        self.assertEqual(bench.checked_uuids('(kicad_pcb x (segment (start 0 0)) (gr_line (layer)))'), set())
+        self.assertEqual(bench.checked_uuids('(kicad_pcb (via (tstamp "old")))'), {"old"})
+        # empty lists, stray atoms, nested lists inside skipped and kept items, odd strings
+        text = '(kicad_pcb () stray (zone (a (b "c)"))) (via blind (at 1 2) (net "x\\"y") (uuid "v2")) (gr_rect (uuid "r")))'
+        self.assertEqual(bench.checked_uuids(text), {"v2"})
+        self.assertEqual(list(bench.tokens('"open')), [("str", "open")])
+
+
+class CompareTests(unittest.TestCase):
+    def test_findings_and_compare(self):
+        scope = {"t1", "t2", "v1", "e1"}
+        kicad = {"violations": [
+            {"type": "clearance", "items": [{"uuid": "t2"}, {"uuid": "t1"}]},
+            {"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": "pad"}]},      # a pad: out of scope
+            {"type": "silk_overlap", "items": [{"uuid": "t1"}]},                   # not a hyperdrc type
+            {"type": "hole_to_hole", "items": [{"uuid": "v1"}, {"uuid": "t1"}]},
+            {"type": "clearance", "items": []},
+        ]}
+        k = bench.kicad_findings(kicad, scope)
+        self.assertEqual(k, {("clearance", ("t1", "t2")), ("hole_to_hole", ("t1", "v1"))})
+        ours = bench.hyperdrc_findings({"violations": [
+            {"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": "t2"}]},
+            {"type": "copper_edge_clearance", "items": [{"uuid": "t1"}, {"uuid": "e1"}]}]})
+        c = bench.compare(k, ours)
+        self.assertEqual((c["both"], c["missed"], c["extra"]), (1, 1, 1))
+        self.assertEqual(c["by_type"]["clearance"], {"both": 1, "missed": 0, "extra": 0})
+        self.assertEqual(c["by_type"]["hole_to_hole"]["missed"], 1)
+        self.assertEqual(c["by_type"]["copper_edge_clearance"]["extra"], 1)
+        self.assertEqual(bench.hyperdrc_findings({}), set())
+
+    def test_table(self):
+        rows = [{"board": "a", "hyperdrc_s": 0.01, "kicad_s": 2.0, "compare": {"both": 1, "missed": 0, "extra": 2}},
+                {"board": "b", "hyperdrc_s": 0.02},
+                {"board": "c", "hyperdrc_s": 0.0, "kicad_s": 1.0, "compare": None},
+                {"board": "d", "error": "boom"}]
+        t = bench.table(rows)
+        self.assertIn("| a | 0.010 | 2.00 | 200x | 1 | 0 | 2 |", t)
+        self.assertIn("| b | 0.020 | - | - | - | - | - |", t)
+        self.assertIn("| c | 0.000 | 1.00 | - | - | - | - |", t)
+        self.assertIn("| d | error: boom |", t)
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.board = os.path.join(self.tmp, "b.kicad_pcb")
+        with open(self.board, "w") as f:
+            f.write(BOARD)
+        self.out = os.path.join(self.tmp, "out")
+        os.makedirs(self.out)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def fake_runner(self, ours, kicad, hd_rc=2, kicad_writes=True):
+        def run(cmd, capture_output=True, text=True):
+            if cmd[1:3] == ["pcb", "drc"]:
+                if kicad_writes:
+                    with open(cmd[cmd.index("--output") + 1], "w") as f:
+                        json.dump(kicad, f)
+                return Proc(5, err="kicad said no" if not kicad_writes else "")
+            if hd_rc in (0, 2):
+                with open(cmd[cmd.index("--report") + 1], "w") as f:
+                    json.dump(ours, f)
+            return Proc(hd_rc, err="bad board")
+        return run
+
+    def test_bench_board_with_fake_checkers(self):
+        ours = {"seconds": 0.001, "counts": {"clearance": 1},
+                "violations": [{"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": "t2"}]}]}
+        kicad = {"violations": [{"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": "t2"}]},
+                                {"type": "hole_clearance", "items": [{"uuid": "v1"}, {"uuid": "t1"}]}]}
+        row = bench.bench_board(self.board, "hd", self.out, "kicad-cli", ["-v"], self.fake_runner(ours, kicad))
+        self.assertEqual(row["board"], "b")
+        self.assertEqual(row["hyperdrc_counts"], {"clearance": 1})
+        self.assertEqual((row["compare"]["both"], row["compare"]["missed"], row["compare"]["extra"]), (1, 1, 0))
+        self.assertIn("kicad_s", row)
+        # without kicad-cli: hyperdrc only
+        row = bench.bench_board(self.board, "hd", self.out, None, [], self.fake_runner(ours, kicad))
+        self.assertNotIn("compare", row)
+
+    def test_failures(self):
+        with self.assertRaises(RuntimeError):
+            bench.bench_board(self.board, "hd", self.out, None, [], self.fake_runner({}, {}, hd_rc=1))
+        with self.assertRaises(RuntimeError):
+            bench.bench_board(self.board, "hd", self.out, "kicad-cli", [],
+                              self.fake_runner({"violations": []}, {}, kicad_writes=False))
+
+    def test_main(self):
+        ours = {"seconds": 0.001, "counts": {}, "violations": []}
+        kicad = {"violations": [{"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": "t2"}]}]}
+        js = os.path.join(self.tmp, "r.json")
+        out, err = io.StringIO(), io.StringIO()
+        old = os.environ.get("KICAD_CLI")
+        os.environ["KICAD_CLI"] = "kicad-cli"
+        try:
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--json", js, "--max-missed", "0",
+                                 "--", "--threads", "1"], runner=self.fake_runner(ours, kicad, hd_rc=0))
+            self.assertEqual(rc, 1)  # one missed finding, none allowed
+            self.assertIn("missed 1 KiCad findings", err.getvalue())
+            with open(js) as f:
+                self.assertEqual(json.load(f)["rows"][0]["compare"]["missed"], 1)
+            with redirect_stdout(io.StringIO()):
+                rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out],
+                                runner=self.fake_runner(ours, kicad, hd_rc=0))
+            self.assertEqual(rc, 0)
+            with redirect_stdout(io.StringIO()):  # a board that fails: exit 1, row has the error
+                rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--no-kicad"],
+                                runner=self.fake_runner(ours, kicad, hd_rc=1))
+            self.assertEqual(rc, 1)
+        finally:
+            if old is None:
+                del os.environ["KICAD_CLI"]
+            else:
+                os.environ["KICAD_CLI"] = old
+
+    def test_main_usage_errors(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            bench.main(["--hyperdrc", "hd"])
+        old_path, old_cli = os.environ.get("PATH", ""), os.environ.pop("KICAD_CLI", None)
+        os.environ["PATH"] = self.tmp  # no kicad-cli anywhere
+        try:
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                bench.main([self.board, "--hyperdrc", "hd"])
+        finally:
+            os.environ["PATH"] = old_path
+            if old_cli is not None:
+                os.environ["KICAD_CLI"] = old_cli
+
+    def test_demo_boards_and_kicad_cli_lookup(self):
+        root = os.path.join(self.tmp, "demos")
+        os.makedirs(os.path.join(root, "video"))
+        open(os.path.join(root, "video", "video.kicad_pcb"), "w").close()
+        self.assertEqual(bench.demo_boards([os.path.join(self.tmp, "none"), root]),
+                         [os.path.join(root, "video/video.kicad_pcb")])
+        self.assertEqual(bench.demo_boards([os.path.join(self.tmp, "none")]), [])
+        self.assertEqual(bench.find_kicad_cli({"KICAD_CLI": "/x/kicad-cli"}), "/x/kicad-cli")
+        self.assertEqual(bench.find_kicad_cli({}, which=lambda n: "/usr/bin/" + n), "/usr/bin/kicad-cli")
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_end_to_end_with_real_hyperdrc(self):
+        row = bench.bench_board(self.board, os.environ["HD_BIN"], self.out, None)
+        self.assertEqual(row["hyperdrc_counts"].get("clearance"), 1)
+        with open(os.path.join(self.out, "b.hyperdrc.json")) as f:
+            found = bench.hyperdrc_findings(json.load(f))
+        self.assertIn(("clearance", ("t1", "t2")), found)
+
+
+if __name__ == "__main__":
+    unittest.main()

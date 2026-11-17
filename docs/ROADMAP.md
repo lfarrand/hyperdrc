@@ -1,0 +1,45 @@
+# Roadmap
+
+The aim: KiCad's DRC results, fast enough to run after every edit on complex boards. Each step
+is measured against `kicad-cli pcb drc` with `tools/bench.py`, and nothing is called done
+until the comparison shows no missed findings on the demo boards.
+
+## v0.1 (now)
+
+- [x] `.kicad_pcb` reader (KiCad 6 to 10 formats) that skips what it doesn't check, fast.
+- [x] `.kicad_pro` rules: constraints, net classes with assignments, wildcard and regex
+      patterns, KiCad 9 priorities, diff pair gaps, severities.
+- [x] Tracks, exact arcs, vias and the board outline: clearance, shorts, crossings, hole
+      clearance, hole to hole, co-located holes, copper to edge, track width, via diameter,
+      via drill, annular ring. KiCad's epsilon and same-net rules.
+- [x] Multithreaded uniform-grid broad phase; identical output for any thread count.
+- [x] JSON report with KiCad's type names and item uuids; KiCad action plugin; benchmark
+      harness against `kicad-cli`; CI on Linux, Windows and macOS with coverage, sanitizers
+      and fuzzing.
+
+## Next
+
+1. **Establish parity on the in-scope checks.** Run the `kicad-compare` CI job, study every
+   missed and extra finding, fix or document each, then make the job fail on regressions
+   (`--max-missed`). Known areas to confirm: whether KiCad reports a via-to-via finding once
+   or once per shared layer; arcs touching straight tracks (`tracks_crossing` is straight-only
+   in KiCad 9/10); severities of `holes_co_located`.
+2. **Pads.** Footprint placement (position, rotation, flip), pad shapes (circle, rect,
+   round-rect, oval, trapezoid, chamfered, custom polygons), pad holes and slots, per-layer
+   padstacks, pad-to-everything clearance, pad hole clearance, hole to hole with pads,
+   net ties.
+3. **Zones.** Filled polygons from the file (no refill): zone-to-item clearance, isolated
+   copper, starved thermals; rule areas (keepouts for tracks, vias, pads, pours, footprints).
+4. **Custom rules (`.kicad_dru`).** The rule language subset that covers clearance, hole,
+   width and diameter constraints with net, net class, layer and area conditions.
+5. **Microvia** diameter and drill rules; blind/buried via layer-pair rules.
+6. **Connectivity**: unconnected items, dangling tracks and vias (union-find over the shapes
+   the broad phase already pairs).
+7. **Incremental checking.** Keep the grid and results between runs and re-check only what
+   changed, for sub-millisecond re-checks from the plugin (and an IPC API plugin for KiCad 9+).
+
+## Later
+
+- Silkscreen, solder mask, courtyard and text checks.
+- GPU broad phase, once the CPU path is complete enough to measure it against (the same
+  plan as HyperRoute).

@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <sstream>
+
+#include "fixtures.hpp"
+#include "hd/drc.hpp"
+#include "hd/report.hpp"
+
+using namespace hd;
+using hd::test::Pcb;
+using Catch::Matchers::ContainsSubstring;
+
+TEST_CASE("json strings are escaped", "[report]") {
+    CHECK(json_string("plain") == "\"plain\"");
+    CHECK(json_string("a\"b\\c\nd\re\tf") == "\"a\\\"b\\\\c\\nd\\re\\tf\"");
+    CHECK(json_string(std::string("\x01", 1)) == "\"\\u0001\"");
+    CHECK(json_string("µm") == "\"µm\"");  // UTF-8 passes through
+}
+
+TEST_CASE("report describes every item kind and counts by type", "[report]") {
+    Pcb p;
+    p.edge_rect(0, 0, 20, 20)
+        .segment(1, 0.3, 19, 0.3, 0.25, "F.Cu", "GND", "trk-1")
+        .via(10, 0.8, 0.6, 0.3, "+5V")
+        .arc(5, 5, 6, 6, 7, 5, 0.2, "B.Cu", "SIG");
+    p.raw("(footprint \"R\" (layer \"F.Cu\"))");
+    Board b = read_board(p.str());
+    Rules rules;
+    rules.min_track_width = 250000;
+    DrcResult r = run_drc(b, rules);
+    auto counts = count_by_type(r);
+    CHECK(counts[vt::kEdgeClearance] >= 1);
+    CHECK(counts[vt::kClearance] == 1);
+    CHECK(counts[vt::kTrackWidth] == 1);  // the arc
+
+    std::string all;
+    for (const auto& v : r.violations) all += describe(b, v) + "\n";
+    CHECK_THAT(all, ContainsSubstring("clearance: "));
+    CHECK_THAT(all, ContainsSubstring(" on F.Cu at ("));
+    CHECK_THAT(all, ContainsSubstring("track GND (line"));
+    CHECK_THAT(all, ContainsSubstring("via +5V"));
+    CHECK_THAT(all, ContainsSubstring("edge (line"));
+    CHECK_THAT(all, ContainsSubstring("arc SIG"));
+
+    std::ostringstream js;
+    write_json(js, b, rules, r, "board \"x\".kicad_pcb");
+    std::string j = js.str();
+    CHECK_THAT(j, ContainsSubstring("\"hyperdrc_version\": \"0.1.0\""));
+    CHECK_THAT(j, ContainsSubstring("\"source\": \"board \\\"x\\\".kicad_pcb\""));
+    CHECK_THAT(j, ContainsSubstring("\"file_version\": \"20241229\""));
+    CHECK_THAT(j, ContainsSubstring("\"clearance\": 0.200000"));
+    CHECK_THAT(j, ContainsSubstring("\"footprints_not_checked\": 1"));
+    CHECK_THAT(j, ContainsSubstring("\"uuid\": \"trk-1\""));
+    CHECK_THAT(j, ContainsSubstring("\"layer\": \"F.Cu-B.Cu\""));
+    CHECK_THAT(j, ContainsSubstring("\"layer\": \"Edge.Cuts\""));
+    CHECK_THAT(j, ContainsSubstring("\"kind\": \"arc\""));
+    CHECK_THAT(j, ContainsSubstring("\"severity\": \"error\""));
+    CHECK_THAT(j, ContainsSubstring("1 footprints not checked yet"));
+    CHECK_THAT(j, ContainsSubstring("\"counts\": {\"clearance\": 1"));
+}
+
+TEST_CASE("empty report is valid", "[report]") {
+    Board b = read_board(Pcb().str());
+    DrcResult r = run_drc(b, Rules{});
+    std::ostringstream js;
+    write_json(js, b, Rules{}, r, "empty");
+    CHECK_THAT(js.str(), ContainsSubstring("\"violations\": []\n}"));
+    CHECK_THAT(js.str(), ContainsSubstring("\"counts\": {}"));
+}
+
+TEST_CASE("negative zero is printed as zero", "[report]") {
+    Board b = read_board(Pcb().str());
+    Violation v;
+    v.type = vt::kClearance;
+    v.actual = -0.0001;
+    v.required = 0;
+    v.pos = {-0.0001, 0};
+    v.layer = 99;  // out of range: no layer name
+    CHECK(describe(b, v) == "clearance: 0.000 mm < 0.000 mm at (0.000, 0.000) mm:");
+    v.severity = "warning";
+    CHECK(describe(b, v) == "clearance (warning): 0.000 mm < 0.000 mm at (0.000, 0.000) mm:");
+}

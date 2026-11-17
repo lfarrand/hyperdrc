@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <string>
+
+#include "hd/sexpr.hpp"
+
+using namespace hd;
+using Catch::Matchers::ContainsSubstring;
+
+TEST_CASE("sexpr parses nested lists, atoms and line numbers", "[sexpr]") {
+    SNode n = parse_sexpr("(kicad_pcb (version 20241229)\n (segment (start 1.5 -2e1) (layer \"F.Cu\")))");
+    REQUIRE(n.is_list);
+    CHECK(n.head() == "kicad_pcb");
+    CHECK(n.find("version")->atom_at(1) == "20241229");
+    const SNode* seg = n.find("segment");
+    REQUIRE(seg);
+    CHECK(seg->line == 2);
+    CHECK(seg->find("start")->number_at(1) == 1.5);
+    CHECK(seg->find("start")->number_at(2) == -20.0);
+    CHECK(seg->find("layer")->items[1].quoted);
+    CHECK(seg->find("layer")->atom_at(1) == "F.Cu");
+    CHECK(n.find("missing") == nullptr);
+    CHECK(n.find_all("segment").size() == 1);
+    CHECK(n.size() == 3);
+}
+
+TEST_CASE("sexpr unescapes KiCad quoted strings", "[sexpr]") {
+    SNode n = parse_sexpr(R"q((net 1 "a \"b\" \\c\nd\te\rf \x (g)"))q");
+    CHECK(n.atom_at(2) == "a \"b\" \\c\nd\te\rf \\x (g)");
+    SNode m = parse_sexpr("(a \"x\ny\" b)");
+    CHECK(m.atom_at(1) == "x\ny");
+    CHECK(m.items[2].line == 2);
+    SNode e = parse_sexpr("(a \"\")");
+    CHECK(e.atom_at(1).empty());
+    CHECK(e.items[1].quoted);
+}
+
+TEST_CASE("sexpr head of odd lists and atoms", "[sexpr]") {
+    SNode n = parse_sexpr("(() x)");
+    CHECK(n.head().empty());
+    CHECK(n.items[0].head().empty());
+    CHECK(n.items[1].head().empty());
+    SNode empty = parse_sexpr("()");
+    CHECK(empty.head().empty());
+}
+
+TEST_CASE("sexpr reports malformed input with a line", "[sexpr]") {
+    CHECK_THROWS_WITH(parse_sexpr(""), ContainsSubstring("empty input"));
+    CHECK_THROWS_WITH(parse_sexpr("   \n "), ContainsSubstring("empty input"));
+    CHECK_THROWS_WITH(parse_sexpr("abc"), ContainsSubstring("expected '('"));
+    CHECK_THROWS_WITH(parse_sexpr("(a (b)"), ContainsSubstring("unterminated list"));
+    CHECK_THROWS_WITH(parse_sexpr("(a \"b)"), ContainsSubstring("unterminated quoted string"));
+    CHECK_THROWS_WITH(parse_sexpr("(a \"b\\"), ContainsSubstring("unterminated quoted string"));
+    CHECK_THROWS_WITH(parse_sexpr("(a) (b)"), ContainsSubstring("after top-level"));
+    try {
+        parse_sexpr("(a\n\n(b");
+        FAIL("should throw");
+    } catch (const ParseError& e) {
+        CHECK(e.line() == 3);
+    }
+}
+
+TEST_CASE("sexpr rejects absurd nesting instead of overflowing the stack", "[sexpr]") {
+    std::string deep(2000, '(');
+    deep += std::string(2000, ')');
+    CHECK_THROWS_WITH(parse_sexpr(deep), ContainsSubstring("nesting too deep"));
+    std::string ok(100, '(');
+    ok += std::string(100, ')');
+    CHECK_NOTHROW(parse_sexpr(ok));
+}
+
+TEST_CASE("sexpr accessors validate", "[sexpr]") {
+    SNode n = parse_sexpr("(at 1 x (y))");
+    CHECK_THROWS_WITH(n.atom_at(9), ContainsSubstring("missing item 9"));
+    CHECK_THROWS_WITH(n.atom_at(3), ContainsSubstring("should be an atom"));
+    CHECK_THROWS_WITH(n.number_at(2), ContainsSubstring("expected a number"));
+    CHECK(n.number_at(1) == 1.0);
+}
+
+TEST_CASE("parse_number accepts plain decimals only", "[sexpr]") {
+    double v = 0;
+    CHECK(parse_number("1.25", v));
+    CHECK(v == 1.25);
+    CHECK(parse_number("-3e-2", v));
+    CHECK(v == -0.03);
+    CHECK_FALSE(parse_number("", v));
+    CHECK_FALSE(parse_number("1.5mm", v));
+    CHECK_FALSE(parse_number("nan", v));
+    CHECK_FALSE(parse_number("inf", v));
+    CHECK_FALSE(parse_number("-Infinity", v));
+    CHECK_FALSE(parse_number("0x10", v));
+    CHECK_FALSE(parse_number("1e999", v));
+    CHECK_FALSE(parse_number(std::string(65, '1'), v));
+}
+
+namespace {
+bool keep_seg(std::string_view kw) { return kw == "segment"; }
+}  // namespace
+
+TEST_CASE("sexpr can skip unwanted top-level items quickly", "[sexpr]") {
+    const char* text =
+        "(kicad_pcb\n"
+        " (footprint \"R (1)\" (fp_text \"a \\\"q\\\" ) \\\\\" x)\n  (pad 1))\n"
+        " (segment (start 1 2))\n"
+        " (\"quoted head\" 1)\n"
+        " (zone)\n"
+        " atom)";
+    SNode n = parse_sexpr(text, keep_seg);
+    REQUIRE(n.size() == 6);
+    const SNode& fp = n.items[1];
+    CHECK(fp.skipped);
+    CHECK(fp.head() == "footprint");
+    CHECK(fp.size() == 1);
+    CHECK(fp.line == 2);
+    const SNode* seg = n.find("segment");
+    REQUIRE(seg);
+    CHECK_FALSE(seg->skipped);
+    CHECK(seg->line == 4);  // lines still counted through the skipped item
+    CHECK(seg->find("start")->number_at(2) == 2.0);
+    CHECK(n.items[3].skipped);
+    CHECK(n.items[3].head().empty());
+    CHECK(n.items[4].head() == "zone");
+    CHECK(n.items[5].atom == "atom");
+    CHECK(n.find_all("footprint").size() == 1);
+
+    CHECK_THROWS_WITH(parse_sexpr("(a (zone (x)", keep_seg), ContainsSubstring("unterminated list (opened on line 1)"));
+    CHECK_THROWS_WITH(parse_sexpr("(a (zone \"x)", keep_seg), ContainsSubstring("unterminated quoted string"));
+    // the same text parses fully without a filter
+    CHECK_FALSE(parse_sexpr(text).items[1].skipped);
+}

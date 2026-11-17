@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#pragma once
+// The checker: a uniform-grid broad phase over every copper, hole and outline shape, then
+// exact narrow-phase distance tests, spread over worker threads. The result is sorted, so it
+// is identical for any thread count.
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include "hd/board.hpp"
+#include "hd/geometry.hpp"
+#include "hd/rules.hpp"
+
+namespace hd {
+
+// Violation types, named as in `kicad-cli pcb drc --format json` so reports can be compared.
+namespace vt {
+inline constexpr const char* kClearance = "clearance";
+inline constexpr const char* kShorting = "shorting_items";
+inline constexpr const char* kTracksCrossing = "tracks_crossing";
+inline constexpr const char* kHoleClearance = "hole_clearance";
+inline constexpr const char* kHoleToHole = "hole_to_hole";
+inline constexpr const char* kHolesColocated = "holes_co_located";
+inline constexpr const char* kEdgeClearance = "copper_edge_clearance";
+inline constexpr const char* kTrackWidth = "track_width";
+inline constexpr const char* kViaDiameter = "via_diameter";
+inline constexpr const char* kDrill = "drill_out_of_range";
+inline constexpr const char* kAnnular = "annular_width";
+}  // namespace vt
+
+enum class ItemKind { Track, Via, Edge };
+
+struct ItemRef {
+    ItemKind kind = ItemKind::Track;
+    int index = 0;  // into Board::tracks, Board::vias or Board::edges (first piece of the item)
+};
+
+struct Violation {
+    std::string type;
+    double actual = 0;    // nm: a size, or a distance clamped at 0 as KiCad reports it
+    double required = 0; // nm
+    int layer = -1;       // copper layer index, or -1 when it applies to several
+    Vec pos;              // where to look, nm
+    std::vector<ItemRef> items;
+    std::string severity = "error";  // from the rules: "error" or "warning"
+};
+
+struct DrcOptions {
+    int threads = 0;      // 0 = all hardware threads
+};
+
+struct DrcResult {
+    std::vector<Violation> violations;
+    std::size_t shapes = 0;        // shapes in the broad phase
+    std::size_t pairs_tested = 0;  // narrow-phase tests run
+    int threads_used = 1;
+    double seconds = 0;
+};
+
+DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});
+
+const char* kind_name(ItemKind k);
+
+}  // namespace hd

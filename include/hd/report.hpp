@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#pragma once
+#include <map>
+#include <ostream>
+#include <string>
+
+#include "hd/board.hpp"
+#include "hd/drc.hpp"
+#include "hd/rules.hpp"
+
+namespace hd {
+
+constexpr const char* kVersion = "0.1.0";
+
+// Violations per type, in type order.
+std::map<std::string, std::size_t> count_by_type(const DrcResult& r);
+
+// One line per violation, e.g.
+//   clearance: 0.150 mm < 0.200 mm on F.Cu at (10.000, 20.000) mm: track GND / via +5V
+std::string describe(const Board& b, const Violation& v);
+
+// The JSON report (schema in docs/USER_GUIDE.md). Distances and positions are in mm.
+void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source);
+
+// JSON string literal with escapes.
+std::string json_string(const std::string& s);
+
+}  // namespace hd

@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <algorithm>
+
+#include "fixtures.hpp"
+#include "hd/project.hpp"
+
+using namespace hd;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+bool has(const std::vector<std::string>& v, const std::string& s) {
+    return std::any_of(v.begin(), v.end(), [&](const std::string& n) { return n.find(s) != std::string::npos; });
+}
+}  // namespace
+
+TEST_CASE("project rules and KiCad 9 net classes", "[project]") {
+    const char* kicad9 = R"({
+      "board": {"design_settings": {"rules": {
+        "min_clearance": 0.1, "min_track_width": 0.0969, "min_via_diameter": 0.45,
+        "min_through_hole_diameter": 0.2, "min_via_annular_width": 0.125, "min_hole_to_hole": 0.25,
+        "min_hole_clearance": 0.22, "min_copper_edge_clearance": 0.3, "max_error": 0.005,
+        "min_text_height": "bogus"},
+        "rule_severities": {"clearance": "warning", "hole_to_hole": "ignore", "track_width": "loud", "x": 1}}},
+      "net_settings": {
+        "classes": [
+          {"name": "Default", "clearance": 0.15, "diff_pair_gap": 0.1, "priority": 2147483647},
+          {"name": "HV", "clearance": 1.0, "diff_pair_gap": 0.5, "priority": 0},
+          {"name": "Diff", "priority": 1},
+          {"name": "Neg", "clearance": -1, "priority": -5},
+          {"clearance": 0.3},
+          {"name": "", "clearance": 0.3}
+        ],
+        "netclass_assignments": {"MAINS": ["HV"], "USB_DP": "Diff", "X": ["Ghost"], "Y": 5},
+        "netclass_patterns": [
+          {"netclass": "HV", "pattern": "*_HV"}, {"netclass": "Diff", "pattern": "in\\d+"},
+          {"netclass": "Phantom", "pattern": "P*"}, {"netclass": "HV"}, {"pattern": "x"}, {"netclass": "HV", "pattern": ""}
+        ]
+      }
+    })";
+    Rules r;
+    std::vector<std::string> notes;
+    apply_project(parse_json(kicad9), r, notes);
+    CHECK(r.min_clearance == 100000);
+    CHECK(r.min_track_width == 96900);
+    CHECK(r.min_via_diameter == 450000);
+    CHECK(r.min_drill == 200000);
+    CHECK(r.min_annular == 125000);
+    CHECK(r.hole_to_hole == 250000);
+    CHECK(r.hole_clearance == 220000);
+    CHECK(r.edge_clearance == 300000);
+    CHECK(r.clearance == 150000);
+    CHECK(r.severity("clearance") == "warning");
+    CHECK(r.severity("hole_to_hole") == "ignore");
+    CHECK(r.severity("track_width") == "error");  // unknown values are ignored
+    CHECK(r.severities.size() == 2);
+    REQUIRE(r.classes.size() == 3);
+    CHECK(*r.classes["HV"].clearance == 1000000);
+    CHECK(*r.classes["HV"].diff_pair_gap == 500000);
+    CHECK(*r.default_diff_pair_gap == 100000);
+    CHECK(r.classes["HV"].priority == 0);
+    CHECK_FALSE(r.classes["Diff"].clearance.has_value());
+    CHECK_FALSE(r.classes["Neg"].clearance.has_value());  // negative values are ignored
+    CHECK(r.classes["Neg"].priority == 3);                // so is a negative priority: list order
+    CHECK(r.patterns.size() == 3);
+    CHECK(r.clearance_for("MAINS") == 1000000);
+    CHECK(r.clearance_for("USB_DP") == 150000);
+    CHECK(r.clearance_for("PSU_HV") == 1000000);
+    CHECK(r.clearance_for("X") == 150000);
+    CHECK(has(notes, "net class Ghost is assigned but not defined"));
+    CHECK(has(notes, "net class Phantom is assigned but not defined"));
+}
+
+TEST_CASE("KiCad 6/7 projects list members inside each class", "[project]") {
+    const char* kicad6 = R"({"net_settings": {"classes": [
+        {"name": "Default", "clearance": 0.2, "nets": ["GND"]},
+        {"name": "Power", "clearance": 0.3, "nets": ["+5V", 7]}]}})";
+    Rules r;
+    std::vector<std::string> notes;
+    apply_project(parse_json(kicad6), r, notes);
+    CHECK(r.clearance_for("+5V") == 300000);
+    CHECK(r.clearance_for("GND") == 200000);
+    CHECK(r.classes["Power"].priority == 1);
+    CHECK(notes.empty());
+}
+
+TEST_CASE("projects without the sections leave the defaults", "[project]") {
+    Rules r;
+    std::vector<std::string> notes;
+    apply_project(parse_json(R"({"board": {}, "meta": {"version": 1}})"), r, notes);
+    apply_project(parse_json(R"({"net_settings": {"classes": {}, "netclass_assignments": [], "netclass_patterns": {}}})"), r, notes);
+    apply_project(parse_json("[]"), r, notes);
+    Rules d;
+    CHECK(r.clearance == d.clearance);
+    CHECK(r.edge_clearance == d.edge_clearance);
+    CHECK(r.classes.empty());
+}
+
+TEST_CASE("load_project reads files and names them in errors", "[project]") {
+    auto good = hd::test::write_tmp("p.kicad_pro", R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.3}]}})");
+    Rules r;
+    std::vector<std::string> notes;
+    load_project(good, r, notes);
+    CHECK(r.clearance == 300000);
+    auto bad = hd::test::write_tmp("bad.kicad_pro", "{\"x\": ");
+    CHECK_THROWS_WITH(load_project(bad, r, notes), ContainsSubstring("bad.kicad_pro: JSON offset"));
+    CHECK_THROWS_WITH(load_project(hd::test::tmp_dir() / "none.kicad_pro", r, notes), ContainsSubstring("cannot open"));
+    CHECK(project_for("dir/board.kicad_pcb") == std::filesystem::path("dir/board.kicad_pro"));
+}

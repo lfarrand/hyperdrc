@@ -1,0 +1,9 @@
+build/
+build-*/
+out/
+.vs/
+.vscode/
+*.user
+/bench-out/
+__pycache__/
+.coverage

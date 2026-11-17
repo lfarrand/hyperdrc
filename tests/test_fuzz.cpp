@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+// Mutation fuzzing in the unit tests: random edits of a valid board must either parse and
+// check cleanly or throw ParseError, never crash or throw anything else.
+#include <catch2/catch_test_macros.hpp>
+
+#include <random>
+#include <string>
+
+#include "fixtures.hpp"
+#include "hd/board.hpp"
+#include "hd/drc.hpp"
+#include "hd/sexpr.hpp"
+
+using namespace hd;
+
+namespace {
+std::string seed_board() {
+    hd::test::Pcb p(true, 1);
+    p.edge_rect(0, 0, 30, 30)
+        .segment(1, 1, 20, 1, 0.25, "F.Cu", "GND")
+        .segment(1, 1.4, 20, 1.4, 0.25, "In1.Cu", "+5V")
+        .arc(5, 5, 6, 6, 7, 5, 0.2, "B.Cu", "SIG")
+        .via(10, 10, 0.6, 0.3, "GND")
+        .via(10.5, 10, 0.6, 0.3, "+5V", "F.Cu", "In1.Cu");
+    p.raw("(gr_circle (center 15 15) (end 16 15) (layer \"Edge.Cuts\"))");
+    p.raw("(gr_poly (pts (xy 2 2) (xy 3 2) (arc (start 3 2) (mid 3.5 2.5) (end 3 3))) (layer \"Edge.Cuts\"))");
+    return p.str();
+}
+}  // namespace
+
+TEST_CASE("mutated boards never crash the reader or checker", "[fuzz]") {
+    const std::string seed = seed_board();
+    REQUIRE_NOTHROW(run_drc(read_board(seed), Rules{}));
+    std::mt19937 rng(20261117);
+    const std::string alphabet = "()\" \n0123456789.-eE\\abcxyz";
+    std::size_t parsed = 0, rejected = 0;
+    for (int iter = 0; iter < 3000; ++iter) {
+        std::string s = seed;
+        int edits = 1 + static_cast<int>(rng() % 4);
+        for (int e = 0; e < edits; ++e) {
+            if (s.empty()) break;
+            std::size_t at = rng() % s.size();
+            switch (rng() % 4) {
+                case 0: s.erase(at, 1 + rng() % 8); break;
+                case 1: s.insert(at, 1, alphabet[rng() % alphabet.size()]); break;
+                case 2: s[at] = alphabet[rng() % alphabet.size()]; break;
+                default: s.insert(at, s.substr(rng() % s.size(), rng() % 40)); break;
+            }
+        }
+        try {
+            Board b = read_board(s);
+            DrcOptions o;
+            o.threads = 1 + static_cast<int>(rng() % 3);
+            run_drc(b, Rules{}, o);
+            ++parsed;
+        } catch (const ParseError&) {
+            ++rejected;
+        }
+    }
+    CHECK(parsed > 100);
+    CHECK(rejected > 100);
+}

@@ -1,0 +1,77 @@
+cmake_minimum_required(VERSION 3.20)
+project(hyperdrc VERSION 0.1.0 DESCRIPTION "HyperDRC: high-performance design rule checking for KiCad" LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(HD_BUILD_TESTS "Build unit tests (fetches Catch2 if not installed)" ON)
+option(HD_COVERAGE "Instrument for coverage (GCC/Clang)" OFF)
+option(HD_WERROR "Treat warnings as errors" OFF)
+option(HD_FUZZ "Build the libFuzzer harness (Clang only)" OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+add_library(hd_core STATIC
+  src/sexpr.cpp
+  src/geometry.cpp
+  src/board.cpp
+  src/rules.cpp
+  src/json.cpp
+  src/project.cpp
+  src/drc.cpp
+  src/report.cpp
+  src/cli.cpp
+)
+target_include_directories(hd_core PUBLIC include PRIVATE src)
+find_package(Threads REQUIRED)
+target_link_libraries(hd_core PUBLIC Threads::Threads)
+
+if(MSVC)
+  target_compile_options(hd_core PRIVATE /W4 /permissive- /utf-8)
+  target_compile_definitions(hd_core PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+  if(HD_WERROR)
+    target_compile_options(hd_core PRIVATE /WX)
+  endif()
+else()
+  target_compile_options(hd_core PRIVATE -Wall -Wextra -Wpedantic)
+  # No fused multiply-add contraction: ARM compilers contract by default, which changes
+  # rounding. Results must be identical on every platform.
+  target_compile_options(hd_core PRIVATE -ffp-contract=off)
+  if(HD_WERROR)
+    target_compile_options(hd_core PRIVATE -Werror)
+  endif()
+endif()
+
+if(HD_COVERAGE AND NOT MSVC)
+  # Atomic counters: the checker is multithreaded, and racy counters give gcovr negative hits.
+  target_compile_options(hd_core PUBLIC --coverage -O0 -g -fprofile-update=atomic)
+  target_link_options(hd_core PUBLIC --coverage)
+endif()
+
+add_executable(hyperdrc src/main.cpp)
+target_link_libraries(hyperdrc PRIVATE hd_core)
+install(TARGETS hyperdrc RUNTIME DESTINATION bin)
+
+if(HD_BUILD_TESTS)
+  enable_testing()
+  find_package(Catch2 3 QUIET)
+  if(NOT Catch2_FOUND)
+    include(FetchContent)
+    FetchContent_Declare(Catch2 GIT_REPOSITORY https://github.com/catchorg/Catch2.git GIT_TAG v3.7.1 GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(Catch2)
+  endif()
+  add_subdirectory(tests)
+endif()
+
+if(HD_FUZZ)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "HD_FUZZ needs Clang (libFuzzer)")
+  endif()
+  # The library must be instrumented too, for coverage-guided fuzzing and the sanitizers.
+  target_compile_options(hd_core PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
+  target_link_options(hd_core PUBLIC -fsanitize=address,undefined)
+  add_subdirectory(fuzz)
+endif()

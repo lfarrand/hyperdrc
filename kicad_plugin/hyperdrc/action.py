@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Lee Farrand
+"""The action plugin: save a copy of the open board, check it with hyperdrc against the
+project's rules, and list what it found.
+
+The board in the editor and the file on disk are left alone: the check runs on a temporary
+copy, so unsaved edits are checked too. The logic that doesn't need KiCad lives in plain
+functions so it can be tested without it.
+"""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+
+HERE = os.path.dirname(os.path.realpath(__file__))  # realpath: works when the plugin folder is a symlink
+EXE = "hyperdrc.exe" if os.name == "nt" else "hyperdrc"
+MAX_LISTED = 40
+
+
+def find_checker(env=None, here=HERE, which=shutil.which):
+    """The hyperdrc binary: $HYPERDRC, then bin/ next to this plugin, then a build/ folder in a
+    source checkout, then the PATH. None if it can't be found."""
+    env = os.environ if env is None else env
+    cands = [env.get("HYPERDRC", ""),
+             os.path.join(here, "bin", EXE),
+             os.path.join(here, "..", "..", "build", EXE),
+             os.path.join(here, "..", "..", "build", "Release", EXE)]
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return os.path.abspath(c)
+    return which("hyperdrc")
+
+
+def command(binary, board, project, report):
+    """The hyperdrc command line for a board copy, its project (or None) and a report path."""
+    cmd = [binary, "--input", board, "--report", report, "-q"]
+    if project and os.path.exists(project):
+        cmd += ["--project", project]
+    return cmd
+
+
+def run_check(binary, board, project, run=subprocess.run):
+    """Run hyperdrc and return its parsed report. Raises RuntimeError on failure."""
+    tmp = tempfile.mkdtemp(prefix="hyperdrc-")
+    try:
+        report = os.path.join(tmp, "report.json")
+        p = run(command(binary, board, project, report), capture_output=True, text=True)
+        if p.returncode not in (0, 2) or not os.path.exists(report):
+            raise RuntimeError((p.stderr or p.stdout or "hyperdrc failed (exit %d)" % p.returncode).strip())
+        with open(report, encoding="utf-8") as f:
+            return json.load(f)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def summary(report, limit=MAX_LISTED):
+    """Human summary of a hyperdrc report."""
+    v = report.get("violations", [])
+    counts = report.get("counts", {})
+    head = "%d violation%s" % (len(v), "" if len(v) == 1 else "s")
+    if counts:
+        head += " (" + ", ".join("%s: %d" % kv for kv in sorted(counts.items())) + ")"
+    lines = [head + " in %.3f s." % report.get("seconds", 0.0)]
+    for item in v[:limit]:
+        lines.append("  " + item.get("description", item.get("type", "?")))
+    if len(v) > limit:
+        lines.append("  ... and %d more (see the JSON report)" % (len(v) - limit))
+    stats = report.get("stats", {})
+    if stats.get("footprints_not_checked") or stats.get("zones_not_checked"):
+        lines.append("")
+        lines.append("Not checked yet: %d footprints (pads), %d zones. Run KiCad's DRC for those." % (
+            stats.get("footprints_not_checked", 0), stats.get("zones_not_checked", 0)))
+    notes = [n for n in report.get("notes", []) if "custom rules" in n or "no project" in n]
+    if notes:
+        lines.append("")
+        lines.extend(notes)
+    return "\n".join(lines)
+
+
+try:
+    import pcbnew  # noqa: E402
+    import wx  # noqa: E402
+
+    class HyperDrcAction(pcbnew.ActionPlugin):
+        def defaults(self):
+            self.name = "HyperDRC"
+            self.category = "Design rules"
+            self.description = "Fast design rule check of tracks, vias and the board outline"
+            self.show_toolbar_button = True
+
+        def Run(self):
+            board = pcbnew.GetBoard()
+            binary = find_checker()
+            if not binary:
+                wx.MessageBox("hyperdrc binary not found. Put it in the plugin's bin folder, on the PATH, "
+                              "or set HYPERDRC.", "HyperDRC", wx.OK | wx.ICON_ERROR)
+                return
+            src = board.GetFileName()
+            project = os.path.splitext(src)[0] + ".kicad_pro" if src else None
+            tmp = tempfile.mkdtemp(prefix="hyperdrc-board-")
+            try:
+                copy = os.path.join(tmp, os.path.basename(src) if src else "board.kicad_pcb")
+                pcbnew.SaveBoard(copy, board)  # the editor's state, unsaved edits included
+                report = run_check(binary, copy, project)
+            except Exception as e:  # show it, never crash the editor
+                wx.MessageBox("HyperDRC failed: %s" % e, "HyperDRC", wx.OK | wx.ICON_ERROR)
+                return
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+            wx.MessageBox(summary(report), "HyperDRC", wx.OK | wx.ICON_INFORMATION)
+
+except ImportError:  # outside KiCad (tests): the helpers above still work
+    pass

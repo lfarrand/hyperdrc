@@ -1,0 +1,15 @@
+HyperDRC: high-performance design rule checking for KiCad
+(the hyperdrc checker and its KiCad plugin)
+Copyright (C) 2026 Lee Farrand
+
+This program is free software: you can redistribute it and/or modify it under the terms of
+the GNU Affero General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See the GNU Affero General Public License (the LICENSE file shipped with this program) for
+more details.
+
+Source code: https://github.com/lfarrand/hyperdrc
+SPDX-License-Identifier: AGPL-3.0-or-later

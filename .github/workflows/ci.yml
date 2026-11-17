@@ -1,0 +1,112 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  build-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure
+        shell: bash
+        # warnings are errors on GCC/Clang; MSVC /W4 is advisory until it has been cleaned
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_WERROR=${{ matrix.os == 'windows-latest' && 'OFF' || 'ON' }}
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: pip install gcovr coverage
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DHD_COVERAGE=ON
+      - run: cmake --build build --parallel 4
+      - run: ctest --test-dir build --output-on-failure -E python
+      - name: C++ line coverage (>= 90%)
+        run: gcovr -r . --filter src --filter include build --fail-under-line 90
+      - name: Python coverage (>= 90%)
+        env:
+          HD_BIN: build/hyperdrc
+        run: |
+          python3 -m coverage run --branch --include="tools/*,kicad_plugin/*" -m unittest discover -s tests/python -p "test_*.py"
+          python3 -m coverage report -m --fail-under=90
+  sanitizers:
+    # Address + undefined-behaviour sanitizers over the whole suite (including the fuzz tests),
+    # and the thread sanitizer over the same tests (the checker runs on several threads).
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: asan-ubsan
+            flags: -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer
+            tests: ""
+          - name: tsan
+            flags: -fsanitize=thread
+            tests: ""
+    name: sanitizers (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}" "-DCMAKE_EXE_LINKER_FLAGS=${{ matrix.flags }}"
+      - name: Build
+        run: cmake --build build --parallel 4
+      - name: Test
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ctest --test-dir build --output-on-failure ${{ matrix.tests }} -E python
+  fuzz:
+    # A short libFuzzer run over the board reader, checker and project reader.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      - run: cmake --build build --parallel 4 --target fuzz_board
+      - run: |
+          mkdir -p corpus && cp fuzz/corpus/* corpus/
+          build/fuzz/fuzz_board -max_total_time=120 -max_len=8192 -rss_limit_mb=2048 corpus
+  kicad-compare:
+    # Real KiCad 10: check the demo boards with hyperdrc and with kicad-cli, compare findings
+    # and speed. Informational until parity is established (docs/ROADMAP.md): it never fails
+    # the build, but its table and reports are kept as an artifact.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install KiCad 10
+        run: |
+          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
+          # The KiCad PPA sometimes answers 503 for minutes at a time: retry before failing.
+          for attempt in 1 2 3 4; do
+            sudo apt-get -o Acquire::Retries=5 update &&
+              sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends kicad kicad-demos && break
+            [ "$attempt" = 4 ] && exit 1
+            echo "apt failed (attempt $attempt), retrying in 60 s"; sleep 60
+          done
+          kicad-cli version
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
+          cmake --build build --parallel 4
+      - name: Compare with KiCad's DRC
+        run: |
+          python3 tools/bench.py --hyperdrc build/hyperdrc --demos --out bench-out --json bench.json | tee bench.md
+          cat bench.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kicad-compare
+          path: |
+            bench.json
+            bench.md
+            bench-out/*.json

@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#pragma once
+// Minimal S-expression reader for KiCad board files (.kicad_pcb).
+//
+// KiCad specifics handled:
+//  * atoms may contain any character except whitespace and parentheses;
+//  * quoted strings use '"' and KiCad's escapes: \" and \\ (also \n, \t, \r); any other
+//    backslash is kept literally, as KiCad's own lexer does.
+
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace hd {
+
+class ParseError : public std::runtime_error {
+public:
+    ParseError(const std::string& msg, int line)
+        : std::runtime_error("line " + std::to_string(line) + ": " + msg), line_(line) {}
+    int line() const { return line_; }
+
+private:
+    int line_;
+};
+
+struct SNode {
+    bool is_list = false;
+    bool quoted = false;          // atom came from a quoted string
+    bool skipped = false;         // a list whose contents were skipped: items holds its keyword only
+    int line = 0;
+    std::string atom;             // valid when !is_list
+    std::vector<SNode> items;     // valid when is_list
+
+    // Keyword of a list, i.e. its first atom ("" if none).
+    const std::string& head() const;
+    // First child list whose keyword is `key`, or nullptr.
+    const SNode* find(std::string_view key) const;
+    // All child lists whose keyword is `key`.
+    std::vector<const SNode*> find_all(std::string_view key) const;
+    // Atom at index i (throws ParseError if missing or a list).
+    const std::string& atom_at(std::size_t i) const;
+    // Numeric atom at index i (throws ParseError if not a number).
+    double number_at(std::size_t i) const;
+    std::size_t size() const { return items.size(); }
+};
+
+// Parse exactly one top-level list. Throws ParseError on malformed input.
+SNode parse_sexpr(std::string_view text);
+
+// As parse_sexpr, but children of the top-level list whose keyword `keep` rejects are only
+// scanned for balance, not built: they come back as skipped lists holding just their keyword.
+// Much faster on boards whose bulk (footprints, zones) isn't needed.
+using KeepFn = bool (*)(std::string_view keyword);
+SNode parse_sexpr(std::string_view text, KeepFn keep);
+
+// True if `s` parses completely as a finite floating point number.
+bool parse_number(std::string_view s, double& out);
+
+}  // namespace hd

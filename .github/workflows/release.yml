@@ -1,0 +1,70 @@
+name: release
+# Push a tag like v0.2.0 to build every platform and publish a GitHub release with:
+#   hyperdrc-<tag>-<os>.zip               the command-line checker
+#   hyperdrc-kicad-plugin-<tag>-<os>.zip  the KiCad action plugin with the checker inside
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+            exe: hyperdrc
+          - os: windows-latest
+            name: windows-x86_64
+            exe: hyperdrc.exe
+          - os: macos-latest
+            name: macos-arm64
+            exe: hyperdrc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and test
+        shell: bash
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --parallel 4
+          ctest --test-dir build -C Release --output-on-failure -E python
+      - name: Package
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          BIN=build/${{ matrix.exe }}
+          [ -f "$BIN" ] || BIN=build/Release/${{ matrix.exe }}
+          mkdir -p dist/cli dist/plugin/hyperdrc/bin
+          # Both archives carry the licence text and the project notice (copyright and the
+          # "or any later version" grant), which cover the checker executable inside them.
+          cp "$BIN" README.md LICENSE NOTICE dist/cli/
+          cp LICENSE NOTICE dist/plugin/
+          cp kicad_plugin/hyperdrc/*.py dist/plugin/hyperdrc/
+          cp "$BIN" dist/plugin/hyperdrc/bin/
+          cd dist
+          python -c "import shutil; shutil.make_archive('hyperdrc-$TAG-${{ matrix.name }}', 'zip', 'cli'); shutil.make_archive('hyperdrc-kicad-plugin-$TAG-${{ matrix.name }}', 'zip', 'plugin')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*.zip
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

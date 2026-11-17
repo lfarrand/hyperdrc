@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include "hd/geometry.hpp"
+
+#include <numbers>
+
+namespace hd {
+
+namespace {
+constexpr double kTwoPi = 2 * std::numbers::pi;
+
+// Counter-clockwise angle from `from` to `to`, in [0, 2pi).
+double ccw(double from, double to) {
+    double d = std::fmod(to - from, kTwoPi);
+    if (d < 0) d += kTwoPi;
+    return d >= kTwoPi ? 0 : d;
+}
+
+Vec on_circle(const Arc& a, double angle) { return {a.c.x + a.r * std::cos(angle), a.c.y + a.r * std::sin(angle)}; }
+
+// Sign of the orientation of c relative to the line ab: +1 left, -1 right, 0 on it.
+int orient(Vec a, Vec b, Vec c) {
+    double v = cross(b - a, c - a);
+    return (v > 0) - (v < 0);
+}
+
+void keep_min(Closest& best, const Closest& c) {
+    if (c.dist < best.dist) best = c;
+}
+
+Closest swapped(const Closest& c) { return {c.dist, c.pb, c.pa}; }
+}  // namespace
+
+bool circle_through(Vec a, Vec b, Vec c, Vec& centre, double& radius) {
+    double d = 2 * cross(b - a, c - a);
+    double scale = std::max({length(b - a), length(c - a), length(c - b)});
+    if (scale == 0 || std::abs(d) <= 1e-12 * scale * scale) return false;
+    Vec ab = b - a, ac = c - a;
+    double ab2 = dot(ab, ab), ac2 = dot(ac, ac);
+    Vec off{(ac.y * ab2 - ab.y * ac2) / d, (ab.x * ac2 - ac.x * ab2) / d};
+    centre = a + off;
+    radius = length(off);
+    return true;
+}
+
+bool make_arc(Vec start, Vec mid, Vec end, Arc& out) {
+    Vec c;
+    double r = 0;
+    if (!circle_through(start, mid, end, c, r)) return false;
+    double t0 = std::atan2(start.y - c.y, start.x - c.x);
+    double tm = std::atan2(mid.y - c.y, mid.x - c.x);
+    double t1 = std::atan2(end.y - c.y, end.x - c.x);
+    double sweep = ccw(t0, t1);
+    out.c = c;
+    out.r = r;
+    if (ccw(t0, tm) <= sweep) {  // counter-clockwise start -> end passes through mid
+        out.a0 = t0;
+        out.sweep = sweep;
+        out.s = start;
+        out.e = end;
+    } else {  // clockwise: store it counter-clockwise from end to start
+        out.a0 = t1;
+        out.sweep = kTwoPi - sweep;
+        out.s = end;
+        out.e = start;
+    }
+    return true;
+}
+
+Arc full_circle(Vec centre, double radius) {
+    Arc a;
+    a.c = centre;
+    a.r = radius;
+    a.a0 = 0;
+    a.sweep = kTwoPi;
+    a.s = a.e = {centre.x + radius, centre.y};
+    return a;
+}
+
+bool angle_in(const Arc& arc, Vec p) {
+    if (arc.sweep >= kTwoPi) return true;
+    Vec d = p - arc.c;
+    if (d.x == 0 && d.y == 0) return true;  // every direction: callers measure to s
+    return ccw(arc.a0, std::atan2(d.y, d.x)) <= arc.sweep;
+}
+
+BBox arc_box(const Arc& arc, double r) {
+    BBox b = segment_box(arc.s, arc.e, 0);
+    for (int q = 0; q < 4; ++q) {
+        double ang = q * std::numbers::pi / 2;
+        if (arc.sweep >= kTwoPi || ccw(arc.a0, ang) <= arc.sweep) {
+            Vec p = on_circle(arc, ang);
+            b.minx = std::min(b.minx, p.x);
+            b.miny = std::min(b.miny, p.y);
+            b.maxx = std::max(b.maxx, p.x);
+            b.maxy = std::max(b.maxy, p.y);
+        }
+    }
+    return {b.minx - r, b.miny - r, b.maxx + r, b.maxy + r};
+}
+
+Closest closest_point_segment(Vec p, Vec a, Vec b) {
+    Vec ab = b - a;
+    double len2 = dot(ab, ab);
+    double t = len2 > 0 ? std::clamp(dot(p - a, ab) / len2, 0.0, 1.0) : 0.0;
+    Vec q = a + ab * t;
+    return {length(p - q), p, q};
+}
+
+Closest closest_segments(Vec a0, Vec a1, Vec b0, Vec b1) {
+    // Proper crossing: distance 0 at the intersection point.
+    int o1 = orient(a0, a1, b0), o2 = orient(a0, a1, b1);
+    int o3 = orient(b0, b1, a0), o4 = orient(b0, b1, a1);
+    if (o1 * o2 < 0 && o3 * o4 < 0) {
+        Vec r = a1 - a0, s = b1 - b0;
+        double t = cross(b0 - a0, s) / cross(r, s);
+        Vec p = a0 + r * t;
+        return {0.0, p, p};
+    }
+    // Otherwise (including touching and collinear overlap) the minimum is at an endpoint.
+    Closest best = closest_point_segment(a0, b0, b1);
+    keep_min(best, closest_point_segment(a1, b0, b1));
+    keep_min(best, swapped(closest_point_segment(b0, a0, a1)));
+    keep_min(best, swapped(closest_point_segment(b1, a0, a1)));
+    return best;
+}
+
+Closest closest_point_arc(Vec p, const Arc& arc) {
+    Vec d = p - arc.c;
+    double len = length(d);
+    if (angle_in(arc, p)) {
+        Vec q = len > 0 ? arc.c + d * (arc.r / len) : arc.s;
+        return {len > 0 ? std::abs(len - arc.r) : arc.r, p, q};
+    }
+    double ds = length(p - arc.s), de = length(p - arc.e);
+    return ds <= de ? Closest{ds, p, arc.s} : Closest{de, p, arc.e};
+}
+
+Closest closest_segment_arc(Vec a, Vec b, const Arc& arc) {
+    // The minimum lies at a segment end, an arc end, the segment point nearest the centre
+    // (when its direction is inside the arc), or where the segment crosses the arc.
+    Closest best = closest_point_arc(a, arc);
+    keep_min(best, closest_point_arc(b, arc));
+    keep_min(best, swapped(closest_point_segment(arc.s, a, b)));
+    keep_min(best, swapped(closest_point_segment(arc.e, a, b)));
+    Closest q = closest_point_segment(arc.c, a, b);  // q.pb: segment point nearest the centre
+    if (q.dist > 0 && angle_in(arc, q.pb)) keep_min(best, closest_point_arc(q.pb, arc));
+    // Segment-circle intersections.
+    Vec ab = b - a, ac = a - arc.c;
+    double A = dot(ab, ab), B = 2 * dot(ac, ab), C = dot(ac, ac) - arc.r * arc.r;
+    double disc = B * B - 4 * A * C;
+    if (A > 0 && disc >= 0) {
+        double sq = std::sqrt(disc);
+        for (double t : {(-B - sq) / (2 * A), (-B + sq) / (2 * A)}) {
+            if (t < 0 || t > 1) continue;
+            Vec p = a + ab * t;
+            if (angle_in(arc, p)) keep_min(best, {0.0, p, p});
+        }
+    }
+    return best;
+}
+
+Closest closest_arcs(const Arc& x, const Arc& y) {
+    // The minimum lies at an end of either arc, on the line through both centres, or where
+    // the arcs cross.
+    Closest best = closest_point_arc(x.s, y);
+    keep_min(best, closest_point_arc(x.e, y));
+    keep_min(best, swapped(closest_point_arc(y.s, x)));
+    keep_min(best, swapped(closest_point_arc(y.e, x)));
+    Vec d = y.c - x.c;
+    double dl = length(d);
+    if (dl > 0) {
+        Vec u = d * (1 / dl);
+        for (double sgn : {1.0, -1.0}) {
+            Vec px = x.c + u * (sgn * x.r);
+            if (angle_in(x, px)) keep_min(best, closest_point_arc(px, y));
+            Vec py = y.c - u * (sgn * y.r);
+            if (angle_in(y, py)) keep_min(best, swapped(closest_point_arc(py, x)));
+        }
+        // Circle-circle intersections.
+        if (dl <= x.r + y.r && dl >= std::abs(x.r - y.r)) {
+            double along = (dl * dl + x.r * x.r - y.r * y.r) / (2 * dl);
+            double h = std::sqrt(std::max(0.0, x.r * x.r - along * along));
+            Vec base = x.c + u * along;
+            Vec n{-u.y, u.x};
+            for (double sgn : {1.0, -1.0}) {
+                Vec p = base + n * (sgn * h);
+                if (angle_in(x, p) && angle_in(y, p)) keep_min(best, {0.0, p, p});
+            }
+        }
+    } else {
+        // Concentric: wherever the sweeps overlap, the gap is the difference of the radii.
+        for (const Arc* a : {&x, &y}) {
+            const Arc& other = a == &x ? y : x;
+            for (Vec end : {a->s, a->e}) {
+                Vec p = other.c + (end - other.c) * (other.r / std::max(length(end - other.c), 1e-300));
+                if (angle_in(other, p)) {
+                    Closest c{std::abs(x.r - y.r), end, p};
+                    keep_min(best, a == &x ? c : swapped(c));
+                }
+            }
+        }
+    }
+    return best;
+}
+
+}  // namespace hd

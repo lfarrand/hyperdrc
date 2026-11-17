@@ -1,0 +1,117 @@
+# HyperDRC
+
+**High-performance design rule checking for KiCad.**
+
+A fast, multithreaded design rule checker for KiCad boards, for iterating on complex PCBs
+without waiting for a full DRC each time. The binary is `hyperdrc`. It reads the
+`.kicad_pcb` file and the rules in its `.kicad_pro` directly, follows KiCad's own DRC
+semantics, and reports violations with KiCad's names in a JSON report. A KiCad action plugin
+runs it on the open board in one click.
+
+**Status: v0.1.** It checks tracks, arcs and vias against each other and the board outline:
+copper clearance (with net classes and diff pair gaps), shorts, crossing tracks, hole
+clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, via
+drill and annular ring. On the 84.8 MB Jetson baseboard demo (22,151 tracks, 3,235 vias) it
+takes 0.27 s end to end, 21 ms of which is the check itself
+([docs/BENCHMARKS.md](docs/BENCHMARKS.md)). **Pads, zones, footprint graphics and custom
+`.kicad_dru` rules are not checked yet**: the report counts what was skipped, so use it for fast
+iteration and KiCad's DRC as the final sign-off. Parity with KiCad is being measured against
+`kicad-cli` in CI; see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
+
+New here? Start with the [user guide](docs/USER_GUIDE.md).
+
+## Build
+
+Needs CMake 3.20+ and a C++20 compiler (GCC 11+, Clang 14+, MSVC 2022). Tests use Catch2,
+fetched automatically if it isn't installed.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+The binary is `build/hyperdrc` (`build\Release\hyperdrc.exe` with Visual Studio).
+
+## Use
+
+```bash
+hyperdrc --input board.kicad_pcb                       # summary on stdout
+hyperdrc --input board.kicad_pcb --report drc.json     # plus the JSON report
+```
+
+The rules come from `board.kicad_pro` next to the board, as in KiCad: the board-wide
+constraints, net classes (explicit assignments and patterns, KiCad 6 to 10 formats, with
+KiCad 9's multiple classes per net and priorities), diff pair gaps, and rule severities
+(`ignore` drops a type, `warning` labels it). Any option overrides the project.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--input FILE` | | The board (`.kicad_pcb`). Never modified. |
+| `--report FILE` | | JSON report (`-` = stdout). Written to a temporary file and renamed into place; may not name the board or its project. |
+| `--project FILE` | `<board>.kicad_pro` | Read the rules from FILE. |
+| `--no-project` | | Ignore the project: built-in defaults plus the options below. |
+| `--clearance-um N` | 200 | Default net class clearance. |
+| `--min-clearance-um N` | 0 | Board-wide floor under every clearance. |
+| `--netclass NAME=N` | | Clearance of net class NAME (`Default` sets the Default class). Repeatable. |
+| `--net-class NET=NAME` | | Assign net NET to class NAME. Repeatable. |
+| `--netclass-pattern PAT=NAME` | | Nets matching PAT (whole-name wildcard with `*` and `?`, or a regular expression; case-sensitive, like KiCad) are in class NAME. Repeatable. |
+| `--min-track-width-um N` | 0 (off) | Minimum track width. |
+| `--min-via-diameter-um N` | 0 (off) | Minimum via diameter. |
+| `--min-drill-um N` | 0 (off) | Minimum via drill (KiCad's minimum through hole). |
+| `--min-annular-um N` | 0 (off) | Minimum via annular ring. |
+| `--hole-to-hole-um N` | 250 | Drill to drill, any nets (0 = only co-located holes). |
+| `--hole-clearance-um N` | 250 | Drill to other-net copper (0 = only holes cutting copper). |
+| `--edge-clearance-um N` | 500 | Copper to board outline (0 = only copper crossing it). |
+| `--epsilon-um N` | 0.5 | Distance rules are relaxed by this much (KiCad's `DRCEpsilon`). |
+| `--threads N` | all cores | Worker threads. The output is identical for any N. |
+| `--max-print N` | 20 | Violations listed on stdout (0 = none). |
+| `-q`, `-v` | | Quiet (no summary); verbose (notes and timing on stderr). |
+
+Exit codes: `0` no violations, `2` violations found, `1` error (nothing written), `64` bad
+command line.
+
+### In KiCad: the action plugin
+
+Copy (or symlink) `kicad_plugin/hyperdrc` into KiCad's scripting plugins folder and put the
+`hyperdrc` binary in the plugin's `bin/` folder (or on the PATH, or set `HYPERDRC` to its
+path). In the PCB editor, use **Tools > External Plugins > HyperDRC** or its toolbar button.
+It checks a temporary copy of the board as it is in the editor (unsaved edits included)
+against the project's rules and lists the findings. The release zips package the plugin with
+the binary inside.
+
+## Compare with KiCad's DRC
+
+```bash
+python3 tools/bench.py --hyperdrc build/hyperdrc --demos --json bench.json
+```
+
+Runs hyperdrc and `kicad-cli pcb drc` on the same boards and reports both times and, for the
+violation types and items hyperdrc covers, which findings both report, which KiCad reports
+but hyperdrc misses, and which hyperdrc reports alone. The `kicad-compare` CI job runs it
+with KiCad 10 on the bundled demos.
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `include/hd/`, `src/` | Checker library and CLI ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
+| `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 98% line coverage) and Python tool and plugin tests |
+| `fuzz/` | libFuzzer harness for the board and project readers and the checker (`-DHD_FUZZ=ON`, Clang) |
+| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc` |
+| `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
+| `docs/` | User guide, architecture, roadmap, benchmark results |
+
+## Licence
+
+Copyright (C) 2026 Lee Farrand. This program is free software: you can redistribute it and/or
+modify it under the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any later version.
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
+the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
+[LICENSE](LICENSE) for the full text. Each source file carries the SPDX identifier
+`AGPL-3.0-or-later`.
+
+Under the AGPL, anyone who distributes the checker, or modifies it and lets others use it over
+a network (for example as a web service), must make their source available under the same
+licence.
