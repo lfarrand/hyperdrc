@@ -1,0 +1,7 @@
+(version 1)
+(rule fast (condition "A.intersectsArea('fast') && B.intersectsArea('fast')") (constraint clearance (min 0.1mm)))
+(rule thick (condition "A.enclosedByArea('fast')") (constraint track_width (min 0.3mm)))
+(rule under_u1 (condition "A.intersectsCourtyard('U1')") (constraint clearance (min 0.5mm)))
+(rule no_via (condition "A.intersectsArea('novia')") (constraint disallow via))
+(rule no_fp (condition "A.intersectsArea('nofp')") (constraint disallow footprint))
+(rule no_hole (condition "A.intersectsArea('nohole')") (constraint disallow hole))

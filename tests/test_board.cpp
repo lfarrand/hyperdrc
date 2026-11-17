@@ -118,7 +118,7 @@ TEST_CASE("skips and notes what it can't use", "[board]") {
     p.raw("(via (at 0 0) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"F.SilkS\") (net 1))");
     p.raw("(via (at 1 1) (size 0.6) (drill 0.3) (net 1))");
     p.raw("(via (at 2 2) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (padstack (mode front_inner_back)) (net 1))");
-    p.raw("(footprint \"R\" (layer \"F.Cu\") (fp_line (start 0 0) (end 1 0) (layer \"Edge.Cuts\")) (fp_text reference \"R1\" (layer \"F.SilkS\")) (pad 1 smd rect))");
+    p.raw("(footprint \"R\" (layer \"F.Cu\") (fp_line (start 0 0) (end 1 0) (layer \"Edge.Cuts\")) (fp_text reference \"R1\" (layer \"F.SilkS\")) (pad 1 smd rect (at 0 0) (size 1 1) (layers \"F.Cu\")))");
     p.raw("(module old (fp_line (start 0 0) (end 1 0) (layer \"F.SilkS\")) (fp_circle (center 0 0) (end 1 0)))");
     p.raw("(zone (net 1) (layer \"F.Cu\"))");
     p.raw("(gr_arc (start 0 0) (end 1 0) (angle 90) (layer \"Edge.Cuts\"))");
@@ -130,16 +130,19 @@ TEST_CASE("skips and notes what it can't use", "[board]") {
     REQUIRE(b.vias.size() == 2);
     CHECK(b.vias[0].layer_from == 0);
     CHECK(b.vias[0].layer_to == 1);
-    CHECK(b.footprints == 2);
-    CHECK(b.zones == 1);
-    CHECK(b.edges.empty());
+    REQUIRE(b.footprints.size() == 2);
+    CHECK(b.footprints[0].reference == "R1");
+    CHECK(b.pads.size() == 1);
+    REQUIRE(b.zones.size() == 1);
+    CHECK(b.zones[0].net == b.net_id("GND"));
+    CHECK(b.edges.size() == 1);  // the footprint's Edge.Cuts line
     CHECK(has_note(b, "track on a layer that is not copper (F.SilkS) skipped (2 times, first at line"));
     CHECK(has_note(b, "arc track on a layer that is not copper (F.Mask)"));
     CHECK(has_note(b, "via with a layer that is not copper skipped"));
     CHECK(has_note(b, "via without two layers treated as through-hole"));
     CHECK(has_note(b, "padstack"));
-    CHECK(has_note(b, "2 footprints not checked yet"));
-    CHECK(has_note(b, "1 zones not checked yet"));
+    CHECK_FALSE(has_note(b, "pads in"));
+    CHECK(has_note(b, "1 zones not filled: not checked (fill them in KiCad, then check again)"));
     CHECK(has_note(b, "pre-KiCad-6 format"));
 }
 
@@ -233,4 +236,279 @@ TEST_CASE("via types, layer spans and unused-layer modes follow KiCad", "[board]
     CHECK(b.vias[4].zone_layers == 4u);  // In2.Cu only; non-copper names and lists are ignored
     CHECK(b.vias[5].unused == UnusedLayers::RemoveAll);
     CHECK(b.vias[6].unused == UnusedLayers::StartEndOnly);
+}
+
+namespace {
+std::string with_version(std::string text, const std::string& v) {
+    auto at = text.find("(version 20241229)");
+    return text.replace(at, 18, "(version " + v + ")");
+}
+const Pad& pad_numbered(const Board& b, const std::string& n) {
+    for (const auto& p : b.pads)
+        if (p.number == n) return p;
+    throw std::runtime_error("no pad " + n);
+}
+}  // namespace
+
+TEST_CASE("footprints: placement, reference, attributes and overrides", "[board][footprint]") {
+    Pcb p(true, 2);
+    p.raw(R"X((footprint "Lib:R_0603" (layer "F.Cu") (uuid "fp-1") (at 10 20 90)
+        (property "Reference" "R7" (at 0 -1 90) (layer "F.SilkS"))
+        (property "Value" "10k" (at 0 1 90) (layer "F.Fab"))
+        (attr smd dnp) (clearance 0.3) (zone_connect 2)
+        (net_tie_pad_groups "1, 2" "3,4 ,5" "")
+        (fp_line (start -1 0) (end 1 0) (stroke (width 0.1) (type solid)) (layer "F.SilkS"))
+        (fp_rect (start -2 -1) (end 2 1) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd") (uuid "crt"))
+        (fp_line (start -2 -1) (end 2 -1) (stroke (width 0.05)) (layer "B.CrtYd"))
+        (fp_arc (start 0 -1) (mid 1 0) (end 0 1) (width 0.05) (layer "F.CrtYd"))
+        (fp_arc (start 0 -1) (end 0 1) (angle 90) (width 0.05) (layer "F.CrtYd"))
+        (fp_circle (center 0 0) (end 0.5 0) (width 0.05) (fill yes) (layer "F.CrtYd"))
+        (fp_poly (pts (xy 0 0) (xy 1 0) (arc (start 1 0) (mid 1.5 0.5) (end 1 1))) (width 0.05) (layer "F.CrtYd"))
+        (fp_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1)) (layer "F.CrtYd"))
+        (fp_line (start 3 0) (end 4 0) (stroke (width 0.1)) (layer "Edge.Cuts"))
+        (fp_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1)) (layer "Edge.Cuts"))
+        (fp_line (start 3 0) (end 4 0) (stroke (width 0.2)) (layer "F.Cu"))
+        (fp_text user "x" (at 0 0) (layer "B.Cu"))
+        (zone (net 0) (layer "F.Cu"))
+        (model "x.wrl")
+        (pad "1" smd rect (at -1 0 90) (size 1 0.5) (layers "F.Cu" "F.Mask") (net 1 "GND") (uuid "pad-1"))
+        (pad "2" smd rect (at 1 0 180) (size 1 0.5) (layers "F.Cu") (net "+5V") (clearance 0.15) (zone_connect 0))
+    ))X");
+    Board b = read_board(p.str());
+    REQUIRE(b.footprints.size() == 1);
+    const Footprint& f = b.footprints[0];
+    CHECK(f.reference == "R7");
+    CHECK(f.lib_id == "Lib:R_0603");
+    CHECK(f.uuid == "fp-1");
+    CHECK(f.at.x == 10e6);
+    CHECK(f.angle == 90);
+    CHECK_FALSE(f.back);
+    CHECK(f.has_attribute("dnp"));
+    CHECK_FALSE(f.has_attribute("board_only"));
+    REQUIRE(f.clearance);
+    CHECK(*f.clearance == 300000);
+    CHECK(f.zone_connect == 2);
+    REQUIRE(f.net_tie_groups.size() == 3);  // the empty one keeps KiCad's group numbering
+    CHECK(f.net_tie_groups[0] == std::vector<std::string>{"1", "2"});
+    CHECK(f.net_tie_groups[1] == std::vector<std::string>{"3", "4", "5"});
+    CHECK(f.net_tie_groups[2].empty());
+    CHECK(f.net_tie_group("4") == 1);
+    CHECK(f.net_tie_group("9") == -1);
+    CHECK(f.first_pad == 0);
+    CHECK(f.pad_count == 2);
+    // Courtyards: rect, arc, circle and poly on the front (the old arc and the curve skipped).
+    REQUIRE(f.courtyard[0].size() == 4);
+    CHECK(f.courtyard[1].size() == 1);
+    const FpGraphic& rect = f.courtyard[0][0];
+    REQUIRE(rect.pts.size() == 4);
+    CHECK(rect.pts[0].x == Approx(9e6));  // (-2, -1) turned 90 degrees: (-1, 2), then moved
+    CHECK(rect.pts[0].y == Approx(22e6));
+    CHECK(rect.uuid == "crt");
+    CHECK(f.courtyard[0][1].curved);
+    CHECK(f.courtyard[0][2].curved);
+    CHECK(f.courtyard[0][2].filled);
+    CHECK(f.courtyard[0][2].geom.r == Approx(0.5e6));
+    CHECK(f.courtyard[0][3].pts.size() > 3);  // the arc as chords
+    // The footprint's outline graphic joins the board outline, placed.
+    REQUIRE(b.edges.size() == 1);
+    CHECK(b.edges[0].a.x == Approx(10e6));
+    CHECK(b.edges[0].a.y == Approx(17e6));
+    CHECK(b.edges[0].kind == "fp_line");
+    // Pads: position relative to the footprint, angle as in the file (board frame).
+    REQUIRE(b.pads.size() == 2);
+    const Pad& p1 = b.pads[0];
+    CHECK(p1.at.x == Approx(10e6));
+    CHECK(p1.at.y == Approx(21e6));
+    CHECK(p1.angle == 90);
+    CHECK(p1.net == b.net_id("GND"));
+    CHECK(p1.uuid == "pad-1");
+    CHECK(p1.layers == 1u);
+    CHECK_FALSE(p1.clearance);
+    CHECK(b.pads[1].net == b.net_id("+5V"));
+    REQUIRE(b.pads[1].clearance);
+    CHECK(*b.pads[1].clearance == 150000);
+    CHECK(b.pads[1].zone_connect == 0);
+    CHECK(has_note(b, "footprint graphics on copper layers not checked yet"));
+    CHECK(has_note(b, "footprint text on copper layers not checked yet"));
+    CHECK(has_note(b, "footprint arc in the pre-KiCad-6 format"));
+    CHECK(has_note(b, "footprint graphic 'fp_curve' skipped"));
+    CHECK(has_note(b, "outline graphic 'fp_curve' skipped"));
+    CHECK(has_note(b, "arc in a footprint polygon read as short chords"));
+}
+
+TEST_CASE("footprints on the back, old reference text, legacy net ties and clearances", "[board][footprint]") {
+    Pcb p;
+    p.raw(R"X((footprint "NetTie" (layer "B.Cu") (at 1 2) (tags "net tie, short") (clearance 0) (zone_connect 1e300)
+        (fp_text reference "NT1" (at 0 0) (layer "B.SilkS"))
+        (pad "1" smd circle (at 0 0) (size 1 1) (layers "B.Cu") (clearance 0))
+        (pad "2" smd circle (size 1 1) (layers "B.Cu"))
+    ))X");
+    Board b = read_board(with_version(p.str(), "20220101"));
+    REQUIRE(b.footprints.size() == 1);
+    const Footprint& f = b.footprints[0];
+    CHECK(f.back);
+    CHECK(f.reference == "NT1");
+    CHECK_FALSE(f.clearance);  // before KiCad 9, 0 meant "not set"
+    CHECK(f.zone_connect == -1);  // not one of KiCad's values
+    CHECK_FALSE(b.pads[0].clearance);
+    REQUIRE(f.net_tie_groups.size() == 1);
+    CHECK(f.net_tie_groups[0] == std::vector<std::string>{"1", "2"});
+    CHECK(b.pads[1].at.x == 1e6);  // no (at): the footprint's anchor
+    CHECK(b.pads[1].layers == 2u);
+
+    Board now = read_board(p.str());  // KiCad 9 and later: 0 is a real override, and no keyword net ties
+    REQUIRE(now.footprints[0].clearance);
+    CHECK(*now.footprints[0].clearance == 0);
+    REQUIRE(now.pads[0].clearance);
+    CHECK(now.footprints[0].net_tie_groups.empty());
+}
+
+TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
+    Pcb p(true, 2);
+    p.raw(R"X((footprint "X" (layer "F.Cu") (at 0 0)
+        (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask") (remove_unused_layers) (keep_end_layers) (zone_layer_connections "In1.Cu" "Nope.Cu"))
+        (pad "2" thru_hole oval (at 5 0) (size 2 1) (drill oval 1.2 0.6 (offset 0.1 0)) (layers "*In.Cu"))
+        (pad "3" thru_hole circle (at 10 0) (size 1 1) (layers "F&B.Cu"))
+        (pad "4" smd rect (at 15 0) (size 1 1) (drill 0.5) (layers "F.Cu" "In7.Cu"))
+        (pad "5" np_thru_hole circle (at 20 0) (size 1 1) (drill 1) (layers "*.Cu"))
+        (pad "6" connect rect (at 25 0) (size 1 1) (layers "F.Cu"))
+        (pad "7" non_component rect (at 30 0) (size 1 1) (layers "F.Cu"))
+        (pad "8" smd custom (at 35 0) (size 0.5 0.5) (layers "F.Cu") (options (clearance convexhull) (anchor rect))
+            (primitives (gr_line (start 0 0) (end 1 0) (stroke (width 0.2))) (gr_bbox (start 0 0) (end 1 1))
+                        (gr_arc (start 0 0) (end 1 0) (angle 90)) (gr_rect (start 0 0) (end 1 1) (radius 0.1) (fill yes))
+                        (gr_poly (pts (xy 0 0) (xy 1 0) (arc (start 1 0) (mid 1.5 0.5) (end 1 1)))) (gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)))
+                        (gr_text "?") (gr_line (start 0 1) (end 1 1))
+                        (gr_arc (start 0 0) (mid 0.5 0.5) (end 1 0) (width 0.1)) (gr_circle (center 0 0) (end 0.2 0) (fill none))
+                        (gr_poly (pts (xy 0 0) (xy 1 0) (arc (start 1 0) (mid 1.5 0) (end 2 0))) (fill no) (width 0.1))))
+        (pad "9" thru_hole roundrect (at 40 0) (size 2 1) (drill 0.5) (layers "*.Cu") (roundrect_rratio 0.9) (backdrill (size 1)))
+        (pad "10" smd rect (at 45 0) (size 1 1) (layers "F.Mask"))
+        (pad "11" smd roundrect (at 50 0) (size 1 1) (layers "F.Cu") (chamfer_ratio 0.2) (chamfer top_left bottom_right junk))
+        (pad "12" smd roundrect (at 55 0) (size 1 1) (layers "F.Cu") (chamfer_ratio 0) (chamfer))
+        (pad "13" smd trapezoid (at 60 0) (size 1 1) (rect_delta 0.2 0) (layers "F.Cu"))
+    ))X");
+    Board b = read_board(p.str());
+    REQUIRE(b.pads.size() == 13);
+    const Pad& pth = pad_numbered(b, "1");
+    CHECK(pth.attr == PadAttr::PTH);
+    CHECK(pth.layers == 0b1111u);
+    CHECK(pth.drill.x == 800000);
+    CHECK(pth.has_hole());
+    CHECK(pth.hole.radius == 400000);
+    CHECK(pth.unused == UnusedLayers::RemoveExceptStartEnd);
+    CHECK(pth.zone_layers == 0b10u);
+    CHECK(pth.on_layer(3));
+    CHECK_FALSE(pth.on_layer(64));
+    CHECK_FALSE(pth.on_layer(-1));
+    const Pad& slot = pad_numbered(b, "2");
+    CHECK(slot.layers == 0b0110u);
+    CHECK(slot.oblong);
+    CHECK(slot.drill.x == 1200000);
+    CHECK(slot.drill.y == 600000);
+    CHECK(slot.hole.a.x == Approx(4.7e6));  // the hole stays at the pad; the offset moves the copper
+    CHECK(slot.copper[0].parts[0].a.x == Approx(4.6e6));
+    const Pad& nodrill = pad_numbered(b, "3");
+    CHECK(nodrill.layers == 0b1001u);
+    CHECK(nodrill.drill.x == 1);  // KiCad gives a through-hole pad without a drill a 1 nm one
+    const Pad& smd = pad_numbered(b, "4");
+    CHECK_FALSE(smd.has_hole());  // SMD pads have no hole, whatever the file says
+    CHECK(smd.layers == 1u);      // In7.Cu isn't on this board
+    const Pad& npth = b.pads[4];
+    CHECK(npth.attr == PadAttr::NPTH);
+    CHECK(npth.number.empty());
+    CHECK(pad_numbered(b, "6").attr == PadAttr::Connector);
+    CHECK(pad_numbered(b, "7").attr == PadAttr::SMD);
+    const Pad& custom = pad_numbered(b, "8");
+    CHECK(custom.convex_hull_clearance);
+    CHECK(custom.copper[0].kind == PadShapeKind::Custom);
+    // anchor + line + rect + poly + 3 Bezier chords + the default-width line + arc + ring + an
+    // unfilled 4-point polygon (its collinear arc is two points) as 4 segments
+    CHECK(custom.copper[0].parts.size() == 14);
+    const Pad& rr = pad_numbered(b, "9");
+    CHECK(rr.copper[0].parts.size() == 1);
+    CHECK(rr.copper[0].parts[0].radius == 500000);  // the ratio is capped at 0.5
+    CHECK(pad_numbered(b, "11").copper[0].kind == PadShapeKind::ChamferedRect);
+    CHECK(pad_numbered(b, "12").copper[0].kind == PadShapeKind::RoundRect);
+    CHECK(pad_numbered(b, "13").copper[0].kind == PadShapeKind::Trapezoid);
+    CHECK(has_note(b, "non-component pad read as an SMD pad"));
+    CHECK(has_note(b, "custom pad arc in the pre-KiCad-6 format skipped"));
+    CHECK(has_note(b, "custom pad rectangle with rounded corners read with square corners"));
+    CHECK(has_note(b, "arc in a custom pad polygon read as short chords"));
+    CHECK(has_note(b, "custom pad Bezier curve read as its control points"));
+    CHECK(has_note(b, "custom pad primitive 'gr_text' skipped"));
+    CHECK(has_note(b, "pad backdrill ignored"));
+    CHECK(has_note(b, "pad on no copper layer of this board"));
+}
+
+TEST_CASE("padstacks: per-layer shapes", "[board][footprint]") {
+    Pcb p(true, 2);
+    p.raw(R"X((footprint "X" (layer "F.Cu") (at 0 0)
+        (pad "1" thru_hole circle (at 0 0) (size 1.4 1.4) (drill 0.7) (layers "*.Cu")
+            (padstack (mode front_inner_back) (layer "F.Cu" (shape rect) (size 1.5 1.5))
+                      (layer "Inner" (shape circle) (size 0.9 0.9)) (layer "B.Cu" (shape oval) (size 1.6 1.2) (offset 0.1 0))))
+        (pad "2" thru_hole circle (at 5 0) (size 1.4 1.4) (drill 0.7) (layers "*.Cu")
+            (padstack (mode front_inner_back) (layer "Inner" (shape rect) (size 0.9 0.9))))
+        (pad "3" thru_hole circle (at 10 0) (size 1.4 1.4) (drill 0.7) (layers "*.Cu")
+            (padstack (mode custom) (layer "In1.Cu" (shape oval) (size 1.5 0.9)) (layer "Bogus.Cu" (shape rect)) (layer)))
+    ))X");
+    Board b = read_board(p.str());
+    REQUIRE(b.pads.size() == 3);
+    const Pad& fib = b.pads[0];
+    REQUIRE(fib.copper.size() == 3);
+    CHECK(fib.copper_on(0).kind == PadShapeKind::Rect);
+    CHECK(fib.copper_on(1).kind == PadShapeKind::Circle);
+    CHECK(fib.copper_on(2).kind == PadShapeKind::Circle);
+    CHECK(fib.copper_on(3).kind == PadShapeKind::Oval);
+    CHECK(fib.copper_on(3).parts[0].a.x == Approx(-100000));  // offset 0.1, oval half length 0.2
+    CHECK(fib.copper_on(99).kind == PadShapeKind::Rect);       // out of range: the pad's own shape
+    const Pad& inner_only = b.pads[1];
+    CHECK(inner_only.copper_on(0).kind == PadShapeKind::Circle);
+    CHECK(inner_only.copper_on(1).kind == PadShapeKind::Rect);
+    CHECK(inner_only.copper_on(3).kind == PadShapeKind::Rect);  // no back entry: the inner one
+    const Pad& custom = b.pads[2];
+    CHECK(custom.copper_on(1).kind == PadShapeKind::Oval);
+    CHECK(custom.copper_on(2).kind == PadShapeKind::Circle);
+    CHECK(custom.copper_on(3).kind == PadShapeKind::Circle);
+}
+
+TEST_CASE("footprint transforms, newer files and malformed pads", "[board][footprint]") {
+    Pcb p;
+    p.raw(R"X((footprint "T" (layer "F.Cu") (transform (translate 5 6) (rotate 180))
+        (pad "1" smd rect (at 1 0 180) (size 1 1) (layers "F.Cu"))))X");
+    p.raw(R"X((footprint "S" (layer "F.Cu") (transform (translate 5 6) (scale 2 2))
+        (pad "1" smd rect (at 1 0) (size 1 1) (layers "F.Cu"))
+        (fp_line (start 0 0) (end 1 0) (layer "Edge.Cuts"))))X");
+    Board b = read_board(with_version(p.str(), "20260700"));
+    REQUIRE(b.pads.size() == 1);
+    CHECK(b.pads[0].at.x == Approx(4e6));
+    CHECK(b.pads[0].at.y == Approx(6e6));
+    CHECK(b.footprints.size() == 2);
+    CHECK(b.edges.empty());
+    CHECK(has_note(b, "scaled footprint not read"));
+    CHECK(has_note(b, "footprints in a board file newer than KiCad 10 read as KiCad 10 writes them"));
+
+    Pcb bad;
+    bad.raw("(footprint \"X\" (pad \"1\" weird rect (at 0 0)))");
+    CHECK_THROWS_WITH(read_board(bad.str()), ContainsSubstring("unknown pad type 'weird'"));
+    Pcb bad2;
+    bad2.raw("(footprint \"X\" (pad \"1\" smd hexagon (at 0 0)))");
+    CHECK_THROWS_WITH(read_board(bad2.str()), ContainsSubstring("unknown pad shape 'hexagon'"));
+    Pcb bad3;
+    bad3.raw("(footprint \"X\" (pad \"1\" smd rect (at 0 0) (size -1 1)))");
+    CHECK_THROWS_WITH(read_board(bad3.str()), ContainsSubstring("must not be negative"));
+    Pcb bad4;
+    bad4.raw("(footprint \"X\" (pad \"1\" thru_hole circle (at 0 0) (size 1 1) (drill -1)))");
+    CHECK_THROWS_WITH(read_board(bad4.str()), ContainsSubstring("must not be negative"));
+}
+
+TEST_CASE("footprint filter keeps what matters and skips the rest", "[board][footprint]") {
+    Pcb p;
+    p.raw(R"X((footprint "X" (layer "F.Cu")
+        (fp_line (start 0 0) (end 1 0) (layer "F.SilkS"))
+        (fp_line (start 0 0) (end 1 0))
+        (property "Value" "x" (layer "F.Fab"))
+        (property "Reference" "U1" (layer "F.SilkS"))))X");
+    Board b = read_board(p.str());
+    REQUIRE(b.footprints.size() == 1);
+    CHECK(b.footprints[0].reference == "U1");
+    CHECK(b.footprints[0].courtyard[0].empty());
 }

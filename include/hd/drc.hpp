@@ -25,17 +25,18 @@ inline constexpr const char* kHoleToHole = "hole_to_hole";
 inline constexpr const char* kHolesColocated = "holes_co_located";
 inline constexpr const char* kEdgeClearance = "copper_edge_clearance";
 inline constexpr const char* kTrackWidth = "track_width";
+inline constexpr const char* kNotAllowed = "items_not_allowed";
 inline constexpr const char* kViaDiameter = "via_diameter";
 inline constexpr const char* kDrill = "drill_out_of_range";
 inline constexpr const char* kMicroviaDrill = "microvia_drill_out_of_range";
 inline constexpr const char* kAnnular = "annular_width";
 }  // namespace vt
 
-enum class ItemKind { Track, Via, Edge };
+enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint };
 
 struct ItemRef {
     ItemKind kind = ItemKind::Track;
-    int index = 0;  // into Board::tracks, Board::vias or Board::edges (first piece of the item)
+    int index = 0;  // into Board::tracks, Board::vias, Board::edges (first piece of the item) Board::pads or Board::zones
 };
 
 struct Violation {
@@ -46,8 +47,11 @@ struct Violation {
     int layer = -1;       // copper layer index, or -1 when it applies to several
     Vec pos;              // where to look, nm
     std::vector<ItemRef> items;
+    int outline = -1;     // copper_edge_clearance: which of `items` is the outline piece (an
+                          // Edge.Cuts graphic, or an NPTH slot acting as one)
     std::string severity = "error";  // from the rules: "error", "warning" (or "exclusion")
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
+    std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")
     std::string rule_severity;       // that rule's severity, if it sets one
 };
 
@@ -58,6 +62,10 @@ struct DrcOptions {
     // gets one of them. Every pair is reported either way (KiCad without the option stops at
     // the first finding per track and layer, in an order HyperDRC can't reproduce).
     bool all_track_errors = false;
+    // KiCad gives tracks and vias the net of the pads they touch before it checks anything
+    // (see connectivity.hpp), so copper of two nets that touches with no pad to settle it is
+    // never reported. Off: every item keeps the net in the file, and such copper is a short.
+    bool propagate_nets = true;
 };
 
 struct DrcResult {

@@ -70,6 +70,23 @@ class Board:
                           '(layer "Edge.Cuts") (uuid "%s"))' % (x0, y0, x1, y1, self.uuid()))
         return self
 
+    def footprint(self, ref, x, y, angle, pads, back=False, extra=""):
+        """A footprint at (x, y) turned by angle; pads are (number, kind, shape, (px, py),
+        local angle, body) with body the rest of the pad's s-expression. Pad angles in the file
+        are board-absolute, so the footprint's angle is added."""
+        side = "B" if back else "F"
+        out = ['\t(footprint "hyperdrc:%s" (layer "%s.Cu") (uuid "%s") (at %g %g %g)' % (ref, side, self.uuid(), x, y, angle),
+               '\t\t(property "Reference" "%s" (at 0 -3 %g) (layer "%s.SilkS") (uuid "%s") (effects (font (size 1 1))))' % (
+                   ref, angle, side, self.uuid())]
+        if extra:
+            out.append("\t\t" + extra)
+        for number, kind, shape, (px, py), local, body in pads:
+            out.append('\t\t(pad "%s" %s %s (at %g %g %g) %s (uuid "%s"))' % (
+                number, kind, shape, px, py, (angle + local) % 360, body.replace("$S", side), self.uuid()))
+        out.append("\t)")
+        self.items.append("\n".join(out))
+        return self
+
     def raw(self, text):
         self.items.append(text)
         return self
@@ -200,12 +217,352 @@ def custom_rules():
     return b
 
 
-BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules]
+def pad_shapes():
+    """Item 4: every pad shape KiCad has, in footprints turned by 0, 90, 180, 270 and 33 degrees,
+    on the front and the back, with offsets, slots, padstacks and custom shapes. Nothing is
+    near anything else, so KiCad finds nothing; tests/kicad/check_pads.py compares the pads
+    HyperDRC reads with KiCad's own."""
+    smd = '(size %s) (layers "$S.Cu" "$S.Mask")'
+    pth = '(size %s) (drill %s) (layers "*.Cu" "*.Mask")'
+    pads = [
+        ("1", "smd", "circle", (0, 0), 0, smd % "1 1"),
+        ("2", "thru_hole", "oval", (3, 0), 0, pth % ("1.6 0.9", "oval 1.0 0.5")),
+        ("3", "smd", "rect", (6, 0), 15, smd % "1.2 0.7"),
+        ("4", "smd", "trapezoid", (9, 0), 0, (smd % "1.2 0.8") + " (rect_delta 0.3 0)"),
+        ("5", "smd", "trapezoid", (12, 0), 0, (smd % "1.2 0.8") + " (rect_delta 0 0.2)"),
+        ("6", "smd", "roundrect", (0, 3), 0, (smd % "1.4 0.8") + " (roundrect_rratio 0.25)"),
+        ("7", "smd", "roundrect", (3, 3), 0, (smd % "1.4 1.0") +
+         " (roundrect_rratio 0.2) (chamfer_ratio 0.2) (chamfer top_left bottom_right)"),
+        ("8", "smd", "rect", (6, 3), 0, (smd % "1.2 1.0") +
+         " (chamfer_ratio 0.25) (chamfer top_left top_right bottom_left bottom_right)"),
+        ("9", "thru_hole", "circle", (9, 3), 0, pth % ("1.7 1.7", "0.8 (offset 0.3 0.1)")),
+        ("10", "np_thru_hole", "circle", (12, 3), 0, pth % ("1.2 1.2", "1.2")),
+        ("11", "smd", "custom", (0, 6.5), 0, (smd % "0.6 0.6") +
+         ' (options (clearance outline) (anchor rect)) (primitives'
+         ' (gr_poly (pts (xy 0 -0.8) (xy 0.9 -0.3) (xy 0.5 0.6) (xy -0.4 0.4)) (width 0) (fill yes))'
+         ' (gr_line (start -0.9 0) (end -0.9 0.9) (width 0.2))'
+         ' (gr_arc (start 0.6 0.8) (mid 1.0 1.1) (end 1.3 0.7) (width 0.15))'
+         ' (gr_circle (center -0.6 -0.7) (end -0.3 -0.7) (width 0) (fill yes))'
+         ' (gr_circle (center 1.1 -0.9) (end 1.3 -0.9) (width 0.1) (fill no))'
+         ' (gr_rect (start -1.4 0.9) (end -1.0 1.3) (width 0.1) (fill no)))'),
+        ("12", "smd", "custom", (4, 6.5), 0, (smd % "0.7 0.7") +
+         ' (options (clearance convexhull) (anchor circle)) (primitives'
+         ' (gr_poly (pts (xy 0.2 -0.3) (xy 1.2 -0.3) (xy 1.2 0.3) (xy 0.2 0.3)) (width 0.1))'
+         ' (gr_rect (start -1.2 -0.3) (end -0.6 0.3) (width 0.05) (fill yes)))'),
+        ("13", "thru_hole", "circle", (8, 6.5), 0, (pth % ("1.4 1.4", "0.7")) +
+         ' (padstack (mode front_inner_back) (layer "Inner" (shape circle) (size 0.9 0.9))'
+         ' (layer "B.Cu" (shape rect) (size 1.6 1.2)))'),
+        ("14", "thru_hole", "circle", (12, 6.5), 0, (pth % ("1.4 1.4", "0.7")) +
+         ' (padstack (mode custom) (layer "In1.Cu" (shape oval) (size 1.5 0.9))'
+         ' (layer "In2.Cu" (shape roundrect) (size 1.2 1.2) (roundrect_rratio 0.3)))'),
+        ("15", "smd", "oval", (0, 9.5), 0, smd % "0.6 1.5"),
+        ("16", "smd", "roundrect", (3, 9.5), 0, (smd % "0.5 0.5") + " (roundrect_rratio 0.5)"),
+    ]
+    b = Board("pad_shapes", inner=2)
+    b.outline(-10, -10, 190, 50)
+    for i, angle in enumerate((0, 90, 180, 270, 33)):
+        b.footprint("F%d" % (i + 1), 5 + 36 * i, 5, angle, pads)
+        b.footprint("B%d" % (i + 1), 5 + 36 * i, 32, angle, pads, back=True)
+    return b
+
+
+def pad_rules():
+    """Item 5: pads against tracks, vias, pads and the outline, and KiCad's pad exemptions: pads
+    without a net, one logical pad on two nets, net ties, clearance overrides, free pads,
+    connector and castellated pads at the edge, a non-plated slot as outline, and vias and pads
+    without their pad on unconnected layers. One case per footprint, 10 mm apart."""
+    b = Board("pad_rules", inner=2, rules={"min_copper_edge_clearance": 0.5, "min_hole_clearance": 0.25})
+    b.outline(-5, -5, 125, 45)
+    def pad(num, kind, shape, at, body, net=""):
+        if net:
+            body += ' (net %d "%s")' % (b.net(net), net)
+        return (num, kind, shape, at, 0, body)
+    smd = '(size 1 1) (layers "F.Cu" "F.Mask")'
+    pth = '(size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask")'
+    # pads of other nets 0.1 apart, no-net pads 0.1 apart, overlapping other nets, overlap with no net
+    b.footprint("P1", 0, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (1.1, 0), smd, "B")])
+    b.footprint("P2", 10, 0, 0, [pad("1", "smd", "rect", (0, 0), smd), pad("2", "smd", "rect", (1.1, 0), smd)])
+    b.footprint("P3", 20, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (0.5, 0), smd, "B")])
+    b.footprint("P4", 30, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (0.5, 0), smd)])
+    # one logical pad on two nets; on unconnected nets; net ties (one group, two groups)
+    b.footprint("P5", 40, 0, 0, [pad("5", "smd", "rect", (0, 0), smd, "A"), pad("5", "smd", "rect", (1.15, 0), smd, "B")])
+    b.footprint("P6", 50, 0, 0, [pad("5", "smd", "rect", (0, 0), smd, "unconnected-(P6-Pad5)"),
+                                 pad("5", "smd", "rect", (1.15, 0), smd, "unconnected-(P6-Pad5b)")])
+    b.footprint("P7", 60, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (0.8, 0), smd, "B")],
+                extra='(net_tie_pad_groups "1,2")')
+    b.footprint("P8", 70, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (0.8, 0), smd, "B")],
+                extra='(net_tie_pad_groups "1" "2")')
+    b.track(59, 0, 60.35, 0, 0.2, "F.Cu", "A")  # into the tie's other pad, inside its own
+    # clearance overrides: pad 0.5, footprint 0.4, tiny (floored by the board minimum 0)
+    b.footprint("P9", 80, 0, 0, [pad("1", "smd", "rect", (0, 0), smd + " (clearance 0.5)", "A")])
+    b.track(78, 0.9, 82, 0.9, 0.2, "F.Cu", "B")
+    b.footprint("P10", 90, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A")], extra="(clearance 0.4)")
+    b.track(88, 0.9, 92, 0.9, 0.2, "F.Cu", "B")
+    # tracks against pads: near, over (short), no net against no net
+    b.footprint("P11", 100, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (5, 0), smd)])
+    b.track(98, 0.65, 102, 0.65, 0.2, "F.Cu", "B")
+    b.track(104.8, -2, 104.8, 2, 0.2, "F.Cu", "")
+    b.footprint("P12", 110, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A")])
+    b.track(108, 0, 112, 0, 0.2, "F.Cu", "B")
+    # a free pad and the track touching it; a plated pad's hole near a track
+    b.footprint("P13", 0, 15, 0, [pad("1", "thru_hole", "circle", (0, 0), pth + ' (pintype "free")', "unconnected-(P13-Pad1)")])
+    b.track(0, 15, 3, 15, 0.2, "F.Cu", "A")
+    b.footprint("P14", 10, 15, 0, [pad("1", "thru_hole", "circle", (0, 0), pth + " (remove_unused_layers yes)", "A")])
+    b.track(8, 15.6, 12, 15.6, 0.2, "In1.Cu", "B")  # 0.1 from its bare hole on In1.Cu, over its pad elsewhere
+    b.via(20, 15, 0.8, 0.4, "A", extra="")
+    b.raw('\t(via (at 30 15) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (remove_unused_layers yes) (net %d) (uuid "%s"))' % (
+        b.net("A"), b.uuid()))
+    b.track(30, 15, 33, 15, 0.2, "F.Cu", "A")
+    b.track(18, 15.4, 22, 15.4, 0.2, "In1.Cu", "B")  # over the kept via pad: a short
+    b.track(28, 15.4, 32, 15.4, 0.2, "In1.Cu", "B")  # 0.1 from the bare hole: clearance
+    # pads at the edge: plain, connector, castellated; a slot as outline
+    b.footprint("E1", 40, -4.7, 0, [pad("1", "smd", "rect", (0, 0), smd, "A")])
+    b.footprint("E2", 50, -4.7, 0, [pad("1", "connect", "rect", (0, 0), '(size 1 1) (layers "F.Cu" "F.Mask")', "A")])
+    b.footprint("E3", 60, -4.7, 0, [pad("1", "smd", "rect", (0, 0), smd + " (property pad_prop_castellated)", "A")])
+    b.footprint("E4", 70, 15, 0, [pad("", "np_thru_hole", "oval", (0, 0), '(size 1 2) (drill oval 1 2) (layers "*.Cu" "*.Mask")')])
+    b.track(70.9, 12, 70.9, 18, 0.2, "F.Cu", "A")
+    return b
+
+
+def pad_holes():
+    """Item 6: pad holes and slots. Hole to hole between pads and vias (slots don't count, nor
+    two microvias), pads drilled at one place, pad hole sizes against the min and max (the
+    narrow side of a slot against the min, the long side against the max), and annular rings:
+    simple shapes by KiCad's formula, an offset pad and a custom pad measured, and two pads
+    with one number sharing a hole."""
+    b = Board("pad_holes", inner=2, rules={"min_hole_to_hole": 0.5, "min_through_hole_diameter": 0.3,
+                                           "min_via_annular_width": 0.15},
+              severities={"holes_co_located": "error", "hole_to_hole": "error"},
+              dru="""(version 1)
+(rule big_holes (condition "A.Type == 'Pad'") (constraint hole_size (max 2.5mm)))
+""")
+    b.outline(-5, -5, 95, 25)
+    def pad(num, kind, shape, at, body, net="", angle=0):
+        if net:
+            body += ' (net %d "%s")' % (b.net(net), net)
+        return (num, kind, shape, at, angle, body)
+    pth = '(size %s) (drill %s) (layers "*.Cu" "*.Mask")'
+    # two pads 0.3 apart (hole to hole), a pad and a via 0.3 apart, two slots 0.3 apart (not tested)
+    b.footprint("H1", 0, 0, 0, [pad("1", "thru_hole", "circle", (0, 0), pth % ("1.2 1.2", "0.8"), "A"),
+                                pad("2", "thru_hole", "circle", (1.1, 0), pth % ("1.2 1.2", "0.8"), "B")])
+    b.footprint("H2", 10, 0, 0, [pad("1", "thru_hole", "circle", (0, 0), pth % ("1.2 1.2", "0.8"), "A")])
+    b.via(10.85, 0, 0.6, 0.3, "A")
+    b.footprint("H3", 20, 0, 0, [pad("1", "thru_hole", "oval", (0, 0), pth % ("1.2 2", "oval 0.8 1.6"), "A"),
+                                 pad("2", "thru_hole", "oval", (1.1, 0), pth % ("1.2 2", "oval 0.8 1.6"), "B")])
+    # two microvias close (not tested against each other)
+    b.via(30, 0, 0.3, 0.1, "A", ("F.Cu", "In1.Cu"), extra=" micro")
+    b.via(30.3, 0, 0.3, 0.1, "B", ("F.Cu", "In1.Cu"), extra=" micro")
+    # one footprint with two pads numbered 1 drilled at one place
+    b.footprint("H4", 40, 0, 0, [pad("1", "thru_hole", "circle", (0, 0), pth % ("1.6 1.6", "1.0"), "A"),
+                                 pad("1", "thru_hole", "rect", (0, 0), pth % ("1.2 1.2", "1.0"), "A")])
+    # hole sizes: too small, a slot narrow side too small, too large (custom rule max)
+    b.footprint("S1", 50, 0, 0, [pad("1", "thru_hole", "circle", (0, 0), pth % ("0.8 0.8", "0.25"), "A"),
+                                 pad("2", "thru_hole", "oval", (3, 0), pth % ("1 2", "oval 0.25 1.5"), "A"),
+                                 pad("3", "np_thru_hole", "circle", (6, 0), pth % ("3 3", "3"))])
+    # annular rings: narrow round, narrow rect side, a turned oval, offset copper, custom copper
+    b.footprint("A1", 0, 15, 0, [pad("1", "thru_hole", "circle", (0, 0), pth % ("1.0 1.0", "0.8"), "A"),
+                                 pad("2", "thru_hole", "rect", (3, 0), pth % ("1.6 1.0", "0.8"), "A"),
+                                 pad("3", "thru_hole", "oval", (6, 0), pth % ("2 1.1", "0.8"), "A", angle=30),
+                                 pad("4", "thru_hole", "circle", (9, 0), pth % ("1.6 1.6", "0.8 (offset 0.3 0)"), "A"),
+                                 pad("5", "thru_hole", "custom", (12, 0), pth % ("1.0 1.0", "0.6") +
+                                     ' (options (clearance outline) (anchor circle)) (primitives'
+                                     ' (gr_poly (pts (xy 0 -0.4) (xy 1.2 -0.4) (xy 1.2 0.4) (xy 0 0.4)) (width 0) (fill yes)))', "A")])
+    return b
+
+
+BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes]
+
+
+def zone(b, net, layer, pts, priority=0, clearance=0.2, name=None):
+    """A copper pour (unfilled: zones_board has KiCad fill it)."""
+    body = " ".join("(xy %g %g)" % p for p in pts)
+    b.items.append('\t(zone (net %d) (net_name "%s") (layer "%s") (uuid "%s")%s (hatch edge 0.5) (priority %d)'
+                   ' (connect_pads (clearance %g)) (min_thickness 0.25) (filled_areas_thickness no)'
+                   ' (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts %s)))' % (
+                       b.net(net), net, layer, b.uuid(), ' (name "%s")' % name if name else "", priority, clearance, body))
+
+
+def zones_board():
+    """Item 7: zone fills. KiCad fills the pours (kicad-cli --refill-zones --save-board), then
+    items are added on top of the fills without refilling, and the edge clearance is raised:
+    a track and a via over a pour (clearance and hole clearance), a track 0.1 mm from a fill,
+    a no-net track over a no-net pour (checked), a track of the pour's net (not), a copy of a
+    fill on another net overlapping the first (edges close: clearance), another wholly inside a
+    pour of another net (no edges near: KiCad doesn't report it), and every fill 0.5 mm from the
+    outline against a 0.8 mm edge clearance (one finding per zone)."""
+    import shutil
+    import subprocess
+    import tempfile
+    kicad = shutil.which("kicad-cli")
+    out = os.path.join(HERE, "zones.kicad_pcb")
+    if not kicad:
+        print("kicad-cli not found: zones.kicad_pcb left as it is")
+        return
+    b = Board("zones", inner=2, rules={"min_copper_edge_clearance": 0.5, "min_hole_clearance": 0.25})
+    b.outline(0, 0, 60, 40)
+    zone(b, "GND", "F.Cu", [(0, 0), (30, 0), (30, 40), (0, 40)])
+    zone(b, "", "B.Cu", [(0, 0), (30, 0), (30, 40), (0, 40)])
+    zone(b, "VCC", "In1.Cu", [(32, 2), (58, 2), (58, 38), (32, 38)], clearance=0.5)
+    zone(b, "GND", "In2.Cu", [(32, 2), (44, 2), (44, 38), (32, 38)])
+    b.track(5, 5, 15, 5, 0.2, "F.Cu", "GND")          # the pour's own net
+    with tempfile.TemporaryDirectory() as tmp:
+        b.write(tmp)
+        subprocess.run([kicad, "pcb", "drc", "--refill-zones", "--save-board", "-o", os.path.join(tmp, "r.json"),
+                        os.path.join(tmp, "zones.kicad_pcb")], check=True, capture_output=True)
+        with open(os.path.join(tmp, "zones.kicad_pcb"), encoding="utf-8") as f:
+            text = f.read()
+    import re
+    extra = []
+    def track(x0, y0, x1, y1, layer, n, uid):
+        extra.append('\t(segment (start %g %g) (end %g %g) (width 0.2) (layer "%s") (net "%s") (uuid "%s"))' % (x0, y0, x1, y1, layer, n, uid))
+    track(10, 20, 20, 20, "F.Cu", "SIG", "00000000-0000-4000-8000-0000000000a1")      # over the GND pour
+    extra.append('\t(via (at 20 20) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "SIG") (uuid "00000000-0000-4000-8000-0000000000a2"))')
+    track(10, 10, 20, 10, "B.Cu", "", "00000000-0000-4000-8000-0000000000a3")         # no net over the no-net pour
+    track(31.1, 5, 31.1, 35, "In1.Cu", "SIG", "00000000-0000-4000-8000-0000000000a4")  # beside the VCC fill
+    # A copy of the In2.Cu GND fill on another net, shifted 6 mm: the fills overlap.
+    m = re.search(r'\t\(zone\n\t\t\(net "GND"\)\n\t\t\(layer "In2.Cu"\).*?\n\t\)\n', text, re.S)
+    copy = m.group(0).replace('(net "GND")', '(net "AUX")', 1)
+    copy = re.sub(r'\(uuid "[^"]+"\)', '(uuid "00000000-0000-4000-8000-0000000000a5")', copy, count=1)
+    copy = re.sub(r'\(xy ([-\d.]+) ([-\d.]+)\)', lambda q: "(xy %s %s)" % (round(float(q.group(1)) + 6, 6), q.group(2)), copy)
+    extra.append(copy.rstrip("\n"))
+    # A small pour of another net inside the VCC fill, far from its edges.
+    extra.append('\t(zone (net "AUX2") (layer "In1.Cu") (uuid "00000000-0000-4000-8000-0000000000a6") (hatch edge 0.5) '
+                 '(priority 5) (connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes) '
+                 '(polygon (pts (xy 50 15) (xy 52 15) (xy 52 17) (xy 50 17))) '
+                 '(filled_polygon (layer "In1.Cu") (pts (xy 50 15) (xy 52 15) (xy 52 17) (xy 50 17))))')
+    text = text.rstrip().rstrip(")") + "\n" + "\n".join(extra) + "\n)\n"
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    b.rules["min_copper_edge_clearance"] = 0.8
+    with open(os.path.join(HERE, "zones.kicad_pro"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(b.project(), f, indent=2)
+        f.write("\n")
+
+
+def rule_area(b, name, layers, pts, tracks=True, vias=True, pads=True, pours=True, footprints=True, keepout=True):
+    """A rule area; with keepout, the items it bars (True: not allowed)."""
+    body = " ".join("(xy %g %g)" % p for p in pts)
+    flag = lambda bar: "not_allowed" if (bar and keepout) else "allowed"
+    b.items.append('\t(zone (net 0) (net_name "") (layers %s) (uuid "%s") (name "%s") (hatch edge 0.5)'
+                   ' (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no)'
+                   ' (keepout (tracks %s) (vias %s) (pads %s) (copperpour %s) (footprints %s))'
+                   ' (placement (enabled no) (sheetname "")) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+                   ' (polygon (pts %s)))' % (" ".join('"%s"' % l for l in layers), b.uuid(), name, flag(tracks), flag(vias),
+                                             flag(pads), flag(pours), flag(footprints), body))
+
+
+def courtyard(b, x0, y0, x1, y1, side="F"):
+    """A courtyard rectangle (footprint coordinates), for Board.footprint's extra."""
+    return '(fp_rect (start %g %g) (end %g %g) (stroke (width 0.05) (type default)) (fill no) (layer "%s.CrtYd") (uuid "%s"))' % (
+        x0, y0, x1, y1, side, b.uuid())
+
+
+SMD = "(size 1 1) (layers \"$S.Cu\" \"$S.Mask\")"
+
+
+def keepouts_board():
+    """Item 8: rule areas that bar items (keepouts). KiCad fills the pours first (the In1.Cu
+    pour avoids the keepout that bars pours), then a stale fill reaching into it is added.
+    Tracks: one crossing a track keepout (barred), one whose copper ends exactly on its outline
+    and one on another layer (not). Vias: through and blind vias in a via keepout on In1.Cu
+    (barred), one beside it whose copper just touches it (not). Pads: an SMD pad in a pad
+    keepout (barred), one touching it (not). Footprints: a footprint whose courtyard reaches into
+    a footprint keepout (barred), one on the back (the keepout is on F.Cu only: not), and a
+    footprint's own keepout, which bars other footprints but never its own."""
+    import shutil
+    import subprocess
+    import tempfile
+    kicad = shutil.which("kicad-cli")
+    out = os.path.join(HERE, "keepouts.kicad_pcb")
+    if not kicad:
+        print("kicad-cli not found: keepouts.kicad_pcb left as it is")
+        return
+    b = Board("keepouts", inner=2)
+    b.outline(0, 0, 100, 60)
+    rule_area(b, "no_tracks", ["F.Cu"], [(5, 5), (15, 5), (15, 15), (5, 15)], vias=False, pads=False, pours=False, footprints=False)
+    b.track(2, 10, 18, 10, 0.2, "F.Cu", "A")      # crosses it
+    b.track(2, 4.9, 18, 4.9, 0.2, "F.Cu", "B")    # its copper ends on the outline
+    b.track(2, 12, 18, 12, 0.2, "B.Cu", "C")      # another layer
+    rule_area(b, "no_vias", ["In1.Cu"], [(25, 5), (35, 5), (35, 15), (25, 15)], tracks=False, pads=False, pours=False, footprints=False)
+    b.via(28, 8, 0.6, 0.3, "D")                                       # through: reaches In1.Cu
+    b.via(32, 12, 0.6, 0.3, "E", layers=("F.Cu", "In1.Cu"), extra=" blind")
+    b.via(35.3, 10, 0.6, 0.3, "F")                                    # copper touches the outline
+    rule_area(b, "no_pads", ["F.Cu"], [(45, 5), (55, 5), (55, 15), (45, 15)], tracks=False, vias=False, pours=False, footprints=False)
+    b.footprint("R1", 50, 10, 0, [("1", "smd", "rect", (0, 0), 0, SMD + ' (net "G")'),
+                                  ("2", "smd", "rect", (5.5, 0), 0, SMD + ' (net "H")')])   # pad 2 touches it
+    rule_area(b, "no_fp", ["F.Cu"], [(65, 5), (75, 5), (75, 15), (65, 15)], tracks=False, vias=False, pads=False, pours=False)
+    b.footprint("U1", 64, 10, 0, [("1", "smd", "rect", (-3, 0), 0, SMD)], extra=courtyard(b, -4, -1, 2, 1))
+    b.footprint("U2", 70, 18, 0, [("1", "smd", "rect", (0, 0), 0, SMD)], back=True, extra=courtyard(b, -2, -4, 2, 0, "B"))
+    # A footprint with a keepout of its own that bars footprints, and another reaching into it.
+    own = ('(zone (net 0) (net_name "") (layers "F.Cu") (uuid "%s") (hatch edge 0.5) (connect_pads (clearance 0))'
+           ' (min_thickness 0.25) (filled_areas_thickness no)'
+           ' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints not_allowed))'
+           ' (placement (enabled no) (sheetname "")) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+           ' (polygon (pts (xy 82 8) (xy 88 8) (xy 88 12) (xy 82 12))))' % b.uuid())
+    b.footprint("U3", 85, 10, 0, [("1", "smd", "rect", (0, 0), 0, SMD)], extra=courtyard(b, -3, -2, 3, 2) + " " + own)
+    b.footprint("U4", 85, 15, 0, [("1", "smd", "rect", (0, 0), 0, SMD)], extra=courtyard(b, -2, -4, 2, 1))
+    # Pours: In1.Cu around a keepout that bars them; KiCad's fill leaves it out.
+    rule_area(b, "no_pour", ["In2.Cu"], [(20, 30), (40, 30), (40, 50), (20, 50)], tracks=False, vias=False, pads=False, footprints=False)
+    zone(b, "GND", "In2.Cu", [(10, 25), (50, 25), (50, 55), (10, 55)])
+    zone(b, "GND", "B.Cu", [(60, 25), (90, 25), (90, 55), (60, 55)])
+    with tempfile.TemporaryDirectory() as tmp:
+        b.write(tmp)
+        subprocess.run([kicad, "pcb", "drc", "--refill-zones", "--save-board", "-o", os.path.join(tmp, "r.json"),
+                        os.path.join(tmp, "keepouts.kicad_pcb")], check=True, capture_output=True)
+        with open(os.path.join(tmp, "keepouts.kicad_pcb"), encoding="utf-8") as f:
+            text = f.read()
+    # A pour filled before the keepout was drawn: its fill runs into it.
+    extra = ['\t(zone (net "GND") (layer "In2.Cu") (uuid "00000000-0000-4000-8000-0000000000b1") (hatch edge 0.5) '
+             '(connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes) '
+             '(polygon (pts (xy 15 45) (xy 25 45) (xy 25 52) (xy 15 52))) '
+             '(filled_polygon (layer "In2.Cu") (pts (xy 15 45) (xy 25 45) (xy 25 52) (xy 15 52))))']
+    text = text.rstrip().rstrip(")") + "\n" + "\n".join(extra) + "\n)\n"
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    with open(os.path.join(HERE, "keepouts.kicad_pro"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(b.project(), f, indent=2)
+        f.write("\n")
+
+
+def area_rules():
+    """Item 10: custom rules whose conditions ask about areas and courtyards. Pairs of tracks
+    0.15 mm apart: inside the 'fast' area (relaxed to 0.1 mm: fine) and outside it (0.2 mm:
+    too close); a track wholly inside 'fast' (enclosedByArea: 0.3 mm minimum width) and one
+    crossing its outline (not enclosed); two tracks 0.3 mm apart in U1's courtyard (0.5 mm
+    there); a via in the 'novia' area and a footprint whose courtyard reaches into 'nofp'
+    (disallow rules); a via's hole in 'nohole'."""
+    dru = """(version 1)
+(rule fast (condition "A.intersectsArea('fast') && B.intersectsArea('fast')") (constraint clearance (min 0.1mm)))
+(rule thick (condition "A.enclosedByArea('fast')") (constraint track_width (min 0.3mm)))
+(rule under_u1 (condition "A.intersectsCourtyard('U1')") (constraint clearance (min 0.5mm)))
+(rule no_via (condition "A.intersectsArea('novia')") (constraint disallow via))
+(rule no_fp (condition "A.intersectsArea('nofp')") (constraint disallow footprint))
+(rule no_hole (condition "A.intersectsArea('nohole')") (constraint disallow hole))
+"""
+    b = Board("area_rules", inner=2, dru=dru)
+    b.outline(0, 0, 100, 50)
+    rule_area(b, "fast", ["F.Cu", "B.Cu"], [(5, 5), (25, 5), (25, 25), (5, 25)], keepout=False)
+    b.track(8, 10, 20, 10, 0.2, "F.Cu", "A1").track(8, 10.35, 20, 10.35, 0.2, "F.Cu", "A2")   # inside: ok
+    b.track(8, 30, 20, 30, 0.2, "F.Cu", "A3").track(8, 30.35, 20, 30.35, 0.2, "F.Cu", "A4")   # outside: too close
+    b.track(10, 20, 30, 20, 0.25, "F.Cu", "A5")                                                # crosses the outline
+    b.footprint("U1", 50, 15, 0, [("1", "smd", "rect", (-4, 0), 0, SMD)], extra=courtyard(b, -5, -3, 5, 3))
+    b.track(48, 14, 54, 14, 0.2, "F.Cu", "B1").track(48, 14.5, 54, 14.5, 0.2, "F.Cu", "B2")   # 0.3 < 0.5 there
+    rule_area(b, "novia", ["F.Cu", "B.Cu"], [(65, 5), (75, 5), (75, 15), (65, 15)], keepout=False)
+    b.via(70, 10, 0.6, 0.3, "C1")
+    b.via(70, 20, 0.6, 0.3, "C2")                                                               # outside
+    rule_area(b, "nofp", ["F.Cu"], [(80, 5), (90, 5), (90, 15), (80, 15)], keepout=False)
+    b.footprint("U2", 79, 10, 0, [("1", "smd", "rect", (-2, 0), 0, SMD)], extra=courtyard(b, -3, -2, 2, 2))
+    rule_area(b, "nohole", ["F.Cu", "B.Cu"], [(65, 30), (75, 30), (75, 40), (65, 40)], keepout=False)
+    b.via(70, 35, 0.6, 0.3, "C3")
+    return b
 
 
 def main():
     for make in BOARDS:
         make().write()
+    area_rules().write()
+    zones_board()
+    keepouts_board()
 
 
 if __name__ == "__main__":

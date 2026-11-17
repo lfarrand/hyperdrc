@@ -77,8 +77,7 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
     CHECK(r.rc == kExitViolations);
     CHECK_THAT(r.out, ContainsSubstring("1 violation (clearance: 1)"));
     CHECK_THAT(r.out, ContainsSubstring("  clearance: 0.150 mm < 0.200 mm on F.Cu"));
-    CHECK_THAT(r.out, ContainsSubstring("not checked yet: 1 footprints, 1 zones"));
-    CHECK_THAT(r.err, ContainsSubstring("note: 1 footprints not checked yet"));
+    CHECK_THAT(r.out, !ContainsSubstring("not checked yet"));  // a zone on no copper layer has nothing to check
     CHECK_THAT(r.err, ContainsSubstring("pair tests"));
 
     // A rule change makes it clean: exit 0.
@@ -87,6 +86,15 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
     CHECK(ok.out.empty());
     Run ok2 = run({"--input", in.string(), "--clearance-um", "100"});
     CHECK_THAT(ok2.out, ContainsSubstring("0 violations\n"));
+
+    // A zone KiCad hasn't filled: not proven clean (exit 3), and said so.
+    Pcb unfilled;
+    unfilled.raw("(zone (net 1) (layer \"F.Cu\") (fill (thermal_gap 0.5)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))");
+    auto in3 = hd::test::write_tmp("cli_unfilled.kicad_pcb", unfilled.str());
+    Run uf = run({"--input", in3.string(), "-v"});
+    CHECK(uf.rc == kExitIncomplete);
+    CHECK_THAT(uf.out, ContainsSubstring("not checked yet: 1 zones (not filled)"));
+    CHECK_THAT(uf.err, ContainsSubstring("note: 1 zones not filled: not checked"));
 
     // --max-print limits the listing.
     Pcb many;
@@ -121,10 +129,13 @@ TEST_CASE("cli --all-track-errors keeps a pair's hole clearance finding", "[cli]
     Pcb p;
     p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").via(5, 0, 0.6, 0.3, "+5V");
     auto in = hd::test::write_tmp("cli_alltrack.kicad_pcb", p.str());
-    Run one = run({"--input", in.string(), "--no-project"});
+    Run one = run({"--input", in.string(), "--no-project", "--keep-nets"});
     CHECK_THAT(one.out, ContainsSubstring("1 violation (shorting_items: 1)"));
-    Run all = run({"--input", in.string(), "--no-project", "--all-track-errors"});
+    Run all = run({"--input", in.string(), "--no-project", "--all-track-errors", "--keep-nets"});
     CHECK_THAT(all.out, ContainsSubstring("2 violations (hole_clearance: 1, shorting_items: 1)"));
+    // As KiCad: the via takes the track's net (or the track the via's), so nothing to report.
+    Run kicad = run({"--input", in.string(), "--no-project"});
+    CHECK_THAT(kicad.out, ContainsSubstring("0 violations"));
 }
 
 TEST_CASE("cli writes the JSON report to a file or stdout", "[cli]") {
@@ -243,6 +254,18 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK_THAT(part.err, ContainsSubstring("custom rule 'areas' (line 3) not applied: condition uses fromTo()"));
     CHECK_THAT(part.out, ContainsSubstring("\"status\": \"not applied\""));
     CHECK_THAT(part.out, ContainsSubstring("\"complete\": false"));
+
+    // a disallow rule is enforced: every track is barred
+    rules("(version 1)\n(rule ban (constraint disallow track))\n");
+    Run ban = run({"--input", in.string(), "--clearance-um", "100", "-v"});
+    CHECK(ban.rc == kExitViolations);
+    CHECK_THAT(ban.out, ContainsSubstring("2 violations (items_not_allowed: 2)"));
+    CHECK_THAT(ban.out, ContainsSubstring("items_not_allowed: barred by rule 'ban'"));
+    // ... but texts and graphics aren't read, so a rule barring them isn't applied
+    rules("(version 1)\n(rule ban (constraint disallow text))\n");
+    Run txt = run({"--input", in.string(), "--clearance-um", "100", "-v"});
+    CHECK(txt.rc == kExitIncomplete);
+    CHECK_THAT(txt.err, ContainsSubstring("custom rule 'ban' (line 2) not applied: disallow text or graphic"));
 
     // a rule file KiCad would reject: no custom rule is applied
     rules("(version 1)\n(rule relax (constraint clearance (min 0.1)))\n(rule other (frob))\n");

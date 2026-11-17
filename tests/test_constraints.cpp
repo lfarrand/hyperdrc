@@ -118,6 +118,13 @@ TEST_CASE("layer-scoped rules apply on their layers only", "[constraints]") {
     REQUIRE(ro.violations.size() == 1);
     CHECK(ro.violations[0].required == 300000);
     CHECK(ro.violations[0].rule == 1);
+    // a condition on the layer, spelt in lower case, still makes the check per layer
+    Pcb w(true, 2);
+    w.via(0, 0, 0.6, 0.3, "GND").via(0.9, 0, 0.6, 0.3, "+5V");  // gap 0.3
+    r.custom = rules_file("(version 1) (rule l (condition \"L.layer == 'B.Cu'\") (constraint clearance (min 0.4mm)))", 4);
+    DrcResult rl = check(w.str(), r);
+    REQUIRE(rl.violations.size() == 1);
+    CHECK(rl.violations[0].required == 400000);
     // a rule naming a layer the board doesn't have applies nowhere
     r.custom = rules_file("(version 1) (rule gone (layer \"In7.Cu\") (constraint clearance (min 0.1mm)))", 4);
     CHECK(check(pair_board("In1.Cu", 2), r).violations.size() == 1);

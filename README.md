@@ -8,16 +8,24 @@ without waiting for a full DRC each time. The binary is `hyperdrc`. It reads the
 semantics, and reports violations with KiCad's names in a JSON report. A KiCad action plugin
 runs it on the open board in one click.
 
-**Status: v0.1.** It checks tracks, arcs and vias against each other and the board outline:
-copper clearance (with net classes and diff pair gaps), shorts, crossing tracks, hole
-clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, via
-drill and annular ring. On the 84.8 MB Jetson baseboard demo (22,151 tracks, 3,235 vias) it
-takes 0.27 s end to end, 21 ms of which is the check itself
-([docs/BENCHMARKS.md](docs/BENCHMARKS.md)). **Pads, zones, footprint graphics and custom
-`.kicad_dru` rules are not checked yet**: the report counts what was skipped, so use it for fast
-iteration and KiCad's DRC as the final sign-off. Against KiCad 10's own DRC on its 13 demo
-boards it has missed none of KiCad's findings in its scope, at 49 to 505 times the speed;
-see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
+**Status: in development (after v0.1).** It checks the copper of tracks, arcs, vias, pads
+and zone fills against each other, the board outline and rule areas: copper clearance (net
+classes, diff pair gaps, pad and footprint overrides, net ties), shorts, crossing tracks, hole
+clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, drill
+size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), and the
+board's custom rules (`.kicad_dru`), area and courtyard conditions included. Like KiCad, it
+first gives tracks and vias the net of the pads they touch and works out where vias and pads
+have copper.
+
+Against KiCad 10.0.8's own DRC it now finds exactly what KiCad finds, in its scope, on every
+one of KiCad's 13 demo boards, 11 purpose-made fixture boards and the 12-layer MPS Switching
+Cell board: no missed findings and no extra ones, and CI fails on either. It is 25 to 170
+times faster than `kicad-cli pcb drc` on the same machine: the 85 MB Jetson baseboard takes
+0.66 s against KiCad's 48 s, the 70 MB vme-wren board 0.80 s against 114 s
+([docs/BENCHMARKS.md](docs/BENCHMARKS.md)). Not checked yet: connectivity (unconnected and
+dangling items, isolated copper, starved thermals), copper graphics and text in footprints,
+silkscreen, solder mask, courtyard overlap and creepage. Use it for fast iteration and KiCad's
+DRC as the final sign-off; see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
 New here? Start with the [user guide](docs/USER_GUIDE.md).
 
@@ -44,7 +52,8 @@ hyperdrc --input board.kicad_pcb --report drc.json     # plus the JSON report
 The rules come from `board.kicad_pro` next to the board, as in KiCad: the board-wide
 constraints, net classes (explicit assignments and patterns, KiCad 6 to 10 formats, with
 KiCad 9's multiple classes per net and priorities), diff pair gaps, and rule severities
-(`ignore` drops a type, `warning` labels it). Any option overrides the project.
+(`ignore` drops a type, `warning` labels it); and the custom rules in `board.kicad_dru`.
+Any option overrides the project.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -52,6 +61,7 @@ KiCad 9's multiple classes per net and priorities), diff pair gaps, and rule sev
 | `--report FILE` | | JSON report (`-` = stdout). Written to a temporary file and renamed into place; may not name the board or its project. |
 | `--project FILE` | `<board>.kicad_pro` | Read the rules from FILE. |
 | `--no-project` | | Ignore the project: built-in defaults plus the options below. |
+| `--no-custom-rules` | | Ignore `<board>.kicad_dru`. |
 | `--clearance-um N` | 200 | Default net class clearance. |
 | `--min-clearance-um N` | 0 | Board-wide floor under every clearance. |
 | `--netclass NAME=N` | | Clearance of net class NAME (`Default` sets the Default class). Repeatable. |
@@ -65,12 +75,15 @@ KiCad 9's multiple classes per net and priorities), diff pair gaps, and rule sev
 | `--hole-clearance-um N` | 250 | Drill to other-net copper (0 = only holes cutting copper). |
 | `--edge-clearance-um N` | 500 | Copper to board outline (0 = only copper crossing it). |
 | `--epsilon-um N` | 0.5 | Distance rules are relaxed by this much (KiCad's `DRCEpsilon`). |
+| `--all-track-errors` | | A pair with a copper finding also gets its hole clearance finding (as `kicad-cli pcb drc --all-track-errors`). |
+| `--keep-nets` | | Keep every track's and via's net as in the file (KiCad gives them the net of the pads they touch first). |
 | `--threads N` | all cores | Worker threads. The output is identical for any N. |
 | `--max-print N` | 20 | Violations listed on stdout (0 = none). |
 | `-q`, `-v` | | Quiet (no summary); verbose (notes and timing on stderr). |
 
-Exit codes: `0` no violations, `2` violations found, `1` error (nothing written), `64` bad
-command line.
+Exit codes: `0` no violations, `2` violations found, `3` no violations but the board isn't
+proven clean (a custom rule HyperDRC can't apply, or a zone KiCad hasn't filled), `1` error
+(nothing written), `64` bad command line.
 
 ### In KiCad: the action plugin
 
@@ -90,7 +103,8 @@ python3 tools/bench.py --hyperdrc build/hyperdrc --demos --json bench.json
 Runs hyperdrc and `kicad-cli pcb drc` on the same boards and reports both times and, for the
 violation types and items hyperdrc covers, which findings both report, which KiCad reports
 but hyperdrc misses, and which hyperdrc reports alone. The `kicad-compare` CI job runs it
-with KiCad 10 on the bundled demos. `--no-creepage` runs KiCad with the creepage constraints
+with KiCad 10 on the bundled demos and the boards in `tests/kicad`, and fails on any missed
+or extra finding (`--max-missed 0 --max-extra 0`). `--no-creepage` runs KiCad with the creepage constraints
 taken out of the board's custom rules, for boards where KiCad's creepage check runs out of
 memory (hyperdrc doesn't check creepage, so the comparison is unchanged). Reports are deleted
 before each run, so a failed checker can never leave an old report standing in.
@@ -100,9 +114,10 @@ before each run, so a failed checker can never leave an old report standing in.
 | Path | What |
 |---|---|
 | `include/hd/`, `src/` | Checker library and CLI ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
-| `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 98% line coverage) and Python tool and plugin tests |
-| `fuzz/` | libFuzzer harness for the board and project readers and the checker (`-DHD_FUZZ=ON`, Clang) |
-| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc` |
+| `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tool and plugin tests |
+| `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
+| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests (`-DHD_FUZZ=ON`, Clang) |
+| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`; `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |
 | `docs/research/` | Reference material, not built: the DRC and creepage work from the MPS Switching Cell project |

@@ -25,6 +25,8 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
 
 // JSON string literal with escapes.
 std::string json_string(const std::string& s);
+// Zones HyperDRC doesn't check: rule areas (until they are), and zones KiCad hasn't filled.
+std::size_t zones_not_checked(const Board& b);
 
 // The custom rule behind a violation ("" if none).
 std::string rule_name(const Rules& rules, const Violation& v);

@@ -21,7 +21,8 @@ BOARD = """(kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" sig
  (net 0 "") (net 1 "GND") (net 2 "+5V")
  (segment (start 0 0) (end 10 0) (width 0.25) (layer "F.Cu") (net 1) (uuid "t1"))
  (segment (start 0 0.4) (end 10 0.4) (width 0.25) (layer "F.Cu") (net 2) (uuid "t2"))
- (footprint "R" (layer "F.Cu")))
+ (footprint "R" (layer "F.Cu") (at 50 50) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))
+ (zone (net 1) (layer "B.Cu") (uuid "z1") (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5)))))
 """
 
 
@@ -104,9 +105,15 @@ class HelperTests(unittest.TestCase):
         self.assertIn("  clearance: one", s)
         self.assertIn("  clearance\n", s)
         self.assertIn("... and 1 more", s)
-        self.assertIn("Not checked yet: 3 footprints (pads), 1 zones.", s)
+        self.assertIn("Not checked yet: 3 footprints (pads), 1 zones (not filled).", s)
         self.assertIn("custom rules", s)
         self.assertNotIn("irrelevant", s)
+        s = self.action.summary({"violations": [], "seconds": 0, "stats": {"pads_not_checked": 7, "zones_not_checked": 0}})
+        self.assertIn("Not checked yet: 7 pads. Run", s)
+        s = self.action.summary({"violations": [], "seconds": 0, "stats": {"zones": 4, "zones_not_checked": 2}})
+        self.assertIn("Not checked yet: 2 zones (not filled). Run", s)
+        self.assertNotIn("Not checked", self.action.summary({"violations": [], "stats": {"zones": 3, "zones_not_checked": 0}}))
+        self.assertNotIn("Not checked", self.action.summary({"violations": [], "stats": {"pads_not_checked": 0}}))
         self.assertEqual(self.action.summary({"violations": [{"description": "x"}], "seconds": 1}), "1 violation in 1.000 s.\n  x")
 
     def test_run_check_failures(self):
@@ -172,7 +179,7 @@ class PluginTests(unittest.TestCase):
         p.Run()
         text, style = messages[-1]
         self.assertIn("1 violation (clearance: 1)", text)
-        self.assertIn("Not checked yet: 1 footprints", text)
+        self.assertIn("Not checked yet: 1 zones (not filled)", text)
         self.assertEqual(style, 1 | 4)
 
 

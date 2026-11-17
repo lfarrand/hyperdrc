@@ -1,0 +1,2 @@
+(version 1)
+(rule big_holes (condition "A.Type == 'Pad'") (constraint hole_size (max 2.5mm)))

@@ -21,6 +21,10 @@ add_library(hd_core STATIC
   src/rules.cpp
   src/json.cpp
   src/project.cpp
+  src/polygon.cpp
+  src/pad.cpp
+  src/areas.cpp
+  src/connectivity.cpp
   src/dru.cpp
   src/constraints.cpp
   src/drc.cpp
@@ -56,6 +60,10 @@ endif()
 add_executable(hyperdrc src/main.cpp)
 target_link_libraries(hyperdrc PRIVATE hd_core)
 install(TARGETS hyperdrc RUNTIME DESTINATION bin)
+
+# Developer tool, not installed: dumps the pads as read (tests/kicad/check_pads.py).
+add_executable(hd_dump_pads tools/dump_pads.cpp)
+target_link_libraries(hd_dump_pads PRIVATE hd_core)
 
 if(HD_BUILD_TESTS)
   enable_testing()

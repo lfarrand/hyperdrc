@@ -1,6 +1,8 @@
 add_executable(hd_tests
   test_sexpr.cpp
   test_geometry.cpp
+  test_polygon.cpp
+  test_pad.cpp
   test_board.cpp
   test_rules.cpp
   test_json.cpp
@@ -8,6 +10,10 @@ add_executable(hd_tests
   test_dru.cpp
   test_constraints.cpp
   test_drc.cpp
+  test_drc_pads.cpp
+  test_drc_zones.cpp
+  test_areas.cpp
+  test_drc_areas.cpp
   test_report.cpp
   test_cli.cpp
   test_fuzz.cpp

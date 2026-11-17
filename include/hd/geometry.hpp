@@ -17,7 +17,7 @@ inline Vec operator-(Vec a, Vec b) { return {a.x - b.x, a.y - b.y}; }
 inline Vec operator*(Vec a, double s) { return {a.x * s, a.y * s}; }
 inline double dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y; }
 inline double cross(Vec a, Vec b) { return a.x * b.y - a.y * b.x; }
-inline double length(Vec a) { return std::hypot(a.x, a.y); }
+inline double length(Vec a) { return std::sqrt(a.x * a.x + a.y * a.y); }  // board values: no overflow
 
 struct BBox {
     double minx = 0, miny = 0, maxx = 0, maxy = 0;

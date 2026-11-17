@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include "hd/pad.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace hd {
+
+namespace {
+
+// KiCad's KiROUND: to nearest, halves away from zero.
+double kiround(double v) { return std::round(v); }
+
+void grow(BBox& b, const BBox& o, bool& first) {
+    if (first) {
+        b = o;
+        first = false;
+        return;
+    }
+    b.minx = std::min(b.minx, o.minx);
+    b.miny = std::min(b.miny, o.miny);
+    b.maxx = std::max(b.maxx, o.maxx);
+    b.maxy = std::max(b.maxy, o.maxy);
+}
+
+class Builder {
+public:
+    Builder(Vec centre, double angle) : centre_(centre), angle_(angle) {}
+
+    // Pad-frame point to board coordinates.
+    Vec place(Vec p) const { return rotate_board(p, angle_) + centre_; }
+
+    void point(Vec p, double r) { add({p, p, false, {}, -1, r}); }
+    void segment(Vec a, Vec b, double r) { add({a, b, false, {}, -1, r}); }
+    void arc(Vec s, Vec m, Vec e, double r) {
+        Arc g;
+        if (make_arc(s, m, e, g)) add({s, e, true, g, -1, r});
+        else segment(s, e, r);
+    }
+    void full_circle_ring(Vec c, double radius, double r) {
+        Arc g = full_circle(c, radius);
+        add({g.s, g.e, true, g, -1, r});
+    }
+    void polygon(std::vector<Vec> pts, double r) {
+        out_.polys.emplace_back(std::vector<std::vector<Vec>>{std::move(pts)});
+        PadPart p;
+        p.a = p.b = out_.polys.back().rings()[0].empty() ? Vec{} : out_.polys.back().rings()[0][0];
+        p.poly = static_cast<int>(out_.polys.size()) - 1;
+        p.radius = r;
+        add(p);
+    }
+
+    PadCopper take(PadShapeKind kind) {
+        out_.kind = kind;
+        return std::move(out_);
+    }
+
+private:
+    Vec centre_;
+    double angle_;
+    PadCopper out_;
+    bool first_ = true;
+
+    void add(const PadPart& p) {
+        BBox b;
+        if (p.poly >= 0) {
+            const BBox& pb = out_.polys[static_cast<std::size_t>(p.poly)].box();
+            b = {pb.minx - p.radius, pb.miny - p.radius, pb.maxx + p.radius, pb.maxy + p.radius};
+        } else if (p.curved) {
+            b = arc_box(p.geom, p.radius);
+        } else {
+            b = segment_box(p.a, p.b, p.radius);
+        }
+        grow(out_.box, b, first_);
+        out_.parts.push_back(p);
+    }
+};
+
+// Rectangle corners in KiCad's order for half size (hx, hy) and trapezoid half delta td.
+std::vector<Vec> rect_corners(double hx, double hy, Vec td) {
+    return {{-hx - td.y, hy + td.x}, {hx + td.y, hy - td.x}, {hx - td.y, -hy + td.x}, {-hx + td.y, -hy - td.x}};
+}
+
+// KiCad's chamfered rectangle (TransformRoundChamferedRectToPolygon), with its remaining
+// round corners exact: each becomes a notch to the corner circle's centre in the polygon,
+// plus that circle.
+void chamfered_rect(Builder& out, Vec size, double radius, double ratio, unsigned chamfers) {
+    const double hx = half_of(size.x), hy = half_of(size.y);
+    const double shorter = std::min(size.x, size.y);
+    const double chamfer = chamfers ? std::max(0.0, kiround(ratio * shorter)) : 0.0;
+    // Corners clockwise on screen from the top left, with KiCad's flag bit for each and the
+    // unit vectors along the edges leaving it (towards the previous and next corner).
+    struct Corner {
+        Vec at;
+        unsigned flag;
+        Vec to_prev, to_next;
+    };
+    const Corner corners[4] = {{{-hx, -hy}, 1u, {0, 1}, {1, 0}},
+                               {{hx, -hy}, 2u, {-1, 0}, {0, 1}},
+                               {{hx, hy}, 8u, {0, -1}, {-1, 0}},
+                               {{-hx, hy}, 4u, {1, 0}, {0, -1}}};
+    std::vector<Vec> pts;
+    std::vector<Vec> circles;
+    for (const auto& c : corners) {
+        if (chamfers & c.flag) {
+            if (chamfer > 0) {
+                pts.push_back(out.place(c.at + c.to_prev * chamfer));
+                pts.push_back(out.place(c.at + c.to_next * chamfer));
+            } else {
+                pts.push_back(out.place(c.at));
+            }
+        } else if (radius > 0) {
+            Vec centre = c.at + (c.to_prev + c.to_next) * radius;
+            pts.push_back(out.place(c.at + c.to_prev * radius));
+            pts.push_back(out.place(centre));
+            pts.push_back(out.place(c.at + c.to_next * radius));
+            circles.push_back(out.place(centre));
+        } else {
+            pts.push_back(out.place(c.at));
+        }
+    }
+    out.polygon(std::move(pts), 0);
+    for (Vec c : circles) out.point(c, radius);
+}
+
+void basic_shape(Builder& out, PadShapeKind shape, const PadGeom& g) {
+    const Vec size = g.size;
+    switch (shape) {
+        case PadShapeKind::Circle:
+            out.point(out.place({}), half_of(size.x));
+            return;
+        case PadShapeKind::Oval: {
+            if (size.x == size.y) {
+                out.point(out.place({}), half_of(size.x));
+                return;
+            }
+            const double hx = half_of(size.x), hy = half_of(size.y);
+            const double hw = std::min(hx, hy);
+            const Vec half_len{hx - hw, hy - hw};
+            out.segment(out.place(half_len * -1), out.place(half_len), hw);
+            return;
+        }
+        case PadShapeKind::Rect:
+        case PadShapeKind::Trapezoid:
+        case PadShapeKind::RoundRect: {
+            double r = shape == PadShapeKind::RoundRect ? kiround(std::min(size.x, size.y) * g.rratio) : 0;
+            double hx = half_of(size.x), hy = half_of(size.y);
+            Vec td{};
+            if (r > 0) {
+                hx -= r;
+                hy -= r;
+                constexpr double kMinLen = 100;  // KiCad: a round rect this close to a circle is one
+                if (hx < kMinLen && hy < kMinLen) {
+                    out.point(out.place({}), r);
+                    return;
+                }
+            } else if (shape == PadShapeKind::Trapezoid) {
+                td = {std::trunc(g.delta.x / 2), std::trunc(g.delta.y / 2)};
+            }
+            std::vector<Vec> pts = rect_corners(hx, hy, td);
+            for (auto& p : pts) p = out.place(p);
+            out.polygon(std::move(pts), r);
+            return;
+        }
+        case PadShapeKind::ChamferedRect:
+            chamfered_rect(out, size, kiround(std::min(size.x, size.y) * g.rratio), g.chamfer_ratio, g.chamfers);
+            return;
+        case PadShapeKind::Custom:
+            return;  // handled by the caller
+    }
+}
+
+void primitive(Builder& out, const PadPrimitive& p) {
+    const double hw = p.width / 2;
+    switch (p.kind) {
+        case PadPrimitive::Kind::Line:
+            out.segment(out.place(p.a), out.place(p.b), hw);
+            return;
+        case PadPrimitive::Kind::Arc:
+            out.arc(out.place(p.a), out.place(p.mid), out.place(p.b), hw);
+            return;
+        case PadPrimitive::Kind::Circle: {
+            const double radius = length(p.b - p.a);
+            if (p.filled) out.point(out.place(p.a), radius + hw);
+            else out.full_circle_ring(out.place(p.a), radius, hw);
+            return;
+        }
+        case PadPrimitive::Kind::Rect: {
+            std::vector<Vec> pts{p.a, {p.b.x, p.a.y}, p.b, {p.a.x, p.b.y}};
+            for (auto& v : pts) v = out.place(v);
+            if (p.filled) {
+                out.polygon(std::move(pts), hw);
+            } else {
+                for (std::size_t i = 0; i < 4; ++i) out.segment(pts[i], pts[(i + 1) % 4], hw);
+            }
+            return;
+        }
+        case PadPrimitive::Kind::Poly: {
+            if (p.pts.empty()) return;
+            std::vector<Vec> pts = p.pts;
+            for (auto& v : pts) v = out.place(v);
+            if (p.filled) {
+                out.polygon(std::move(pts), hw);
+            } else {
+                for (std::size_t i = 0; i < pts.size(); ++i) out.segment(pts[i], pts[(i + 1) % pts.size()], hw);
+            }
+            return;
+        }
+    }
+}
+
+}  // namespace
+
+PadCopper build_pad_copper(const PadGeom& g, Vec pos, double angle) {
+    // The copper is centred on the pad position moved by its offset, turned with the pad.
+    Builder out(pos + rotate_board(g.offset, angle), angle);
+    if (g.shape == PadShapeKind::Custom) {
+        PadGeom anchor = g;
+        anchor.rratio = 0;
+        basic_shape(out, g.anchor == PadShapeKind::Rect ? PadShapeKind::Rect : PadShapeKind::Circle, anchor);
+        for (const auto& p : g.primitives) primitive(out, p);
+    } else {
+        basic_shape(out, g.shape, g);
+    }
+    PadCopper c = out.take(g.shape);
+    c.size = g.size;
+    c.offset = g.offset;
+    c.chamfer_ratio = g.chamfer_ratio;
+    return c;
+}
+
+HoleShape build_pad_hole(Vec drill, bool oblong, Vec pos, double angle) {
+    const double hx = half_of(drill.x), hy = half_of(drill.y);
+    HoleShape h;
+    Vec half_len{};
+    if (!oblong) {
+        h.radius = hx;
+    } else {
+        h.radius = std::min(hx, hy);
+        half_len = {hx - h.radius, hy - h.radius};
+    }
+    half_len = rotate_board(half_len, angle);
+    h.a = pos - half_len;
+    h.b = pos + half_len;
+    return h;
+}
+
+}  // namespace hd

@@ -26,6 +26,7 @@ std::string layer_name(const Board& b, int layer) {
 struct ItemInfo {
     std::string kind, net, uuid, layer;
     int line = 0;
+    std::string label;  // pads: "R7 pad 1"
 };
 
 ItemInfo info(const Board& b, const ItemRef& r) {
@@ -34,17 +35,44 @@ ItemInfo info(const Board& b, const ItemRef& r) {
     switch (r.kind) {
         case ItemKind::Track: {
             const Track& t = b.tracks[static_cast<std::size_t>(r.index)];
-            i = {t.arc ? "arc" : "track", net(t.net), t.uuid, layer_name(b, t.layer), t.line};
+            i = {t.arc ? "arc" : "track", net(t.net), t.uuid, layer_name(b, t.layer), t.line, ""};
             break;
         }
         case ItemKind::Via: {
             const Via& v = b.vias[static_cast<std::size_t>(r.index)];
-            i = {"via", net(v.net), v.uuid, layer_name(b, v.layer_from) + "-" + layer_name(b, v.layer_to), v.line};
+            i = {"via", net(v.net), v.uuid, layer_name(b, v.layer_from) + "-" + layer_name(b, v.layer_to), v.line, ""};
             break;
         }
         case ItemKind::Edge: {
             const EdgeSeg& e = b.edges[static_cast<std::size_t>(r.index)];
-            i = {"edge", "", e.uuid, "Edge.Cuts", e.line};
+            i = {"edge", "", e.uuid, "Edge.Cuts", e.line, ""};
+            break;
+        }
+        case ItemKind::Pad: {
+            const Pad& p = b.pads[static_cast<std::size_t>(r.index)];
+            std::string layers;
+            for (std::size_t l = 0; l < b.copper_layers.size(); ++l) {
+                if (!p.on_layer(static_cast<int>(l))) continue;
+                if (layers.empty()) layers = b.copper_layers[l];
+                else layers = layers.substr(0, layers.find('-')) + "-" + b.copper_layers[l];
+            }
+            const Footprint& f = b.footprints[static_cast<std::size_t>(p.footprint)];
+            std::string label = (f.reference.empty() ? std::string("?") : f.reference) + " pad " + (p.number.empty() ? "(hole)" : p.number);
+            i = {"pad", net(p.net), p.uuid, layers, p.line, label};
+            break;
+        }
+        case ItemKind::Zone: {
+            const Zone& z = b.zones[static_cast<std::size_t>(r.index)];
+            std::string layers;
+            for (std::size_t l = 0; l < b.copper_layers.size(); ++l)
+                if (l < 64 && (z.layers >> l & 1u)) layers += (layers.empty() ? "" : ",") + b.copper_layers[l];
+            i = {"zone", net(z.net), z.uuid, layers, z.line, z.teardrop ? "teardrop" : (z.name.empty() ? "zone" : "zone " + z.name)};
+            break;
+        }
+        case ItemKind::Footprint: {
+            const Footprint& f = b.footprints[static_cast<std::size_t>(r.index)];
+            const std::string side = f.back ? (b.copper_layers.empty() ? "" : b.copper_layers.back()) : layer_name(b, 0);
+            i = {"footprint", "", f.uuid, side, f.line, f.reference.empty() ? "footprint" : "footprint " + f.reference};
             break;
         }
     }
@@ -52,8 +80,15 @@ ItemInfo info(const Board& b, const ItemRef& r) {
 }
 }  // namespace
 
+std::size_t zones_not_checked(const Board& b) {
+    std::size_t n = 0;
+    for (const auto& z : b.zones)
+        if (z.layers && !z.rule_area && !z.filled) ++n;
+    return n;
+}
+
 std::string rule_name(const Rules& rules, const Violation& v) {
-    if (v.rule < 0 || !rules.custom || static_cast<std::size_t>(v.rule) >= rules.custom->rules.size()) return "";
+    if (v.rule < 0 || !rules.custom || static_cast<std::size_t>(v.rule) >= rules.custom->rules.size()) return v.rule_label;
     return rules.custom->rules[static_cast<std::size_t>(v.rule)].name;
 }
 
@@ -115,12 +150,14 @@ std::map<std::string, std::size_t> count_by_type(const DrcResult& r) {
 
 std::string describe(const Board& b, const Violation& v) {
     std::ostringstream s;
-    s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": " << mm(v.actual, 3) << " mm < " << mm(v.required, 3) << " mm";
+    s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": ";
+    if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
+    else s << mm(v.actual, 3) << " mm < " << mm(v.required, 3) << " mm";
     if (std::string l = layer_name(b, v.layer); !l.empty()) s << " on " << l;
     s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm:";
     for (std::size_t k = 0; k < v.items.size(); ++k) {
         ItemInfo i = info(b, v.items[k]);
-        s << (k ? " /" : "") << " " << i.kind;
+        s << (k ? " /" : "") << " " << (i.label.empty() ? i.kind : i.label);
         if (!i.net.empty()) s << " " << i.net;
         s << " (line " << i.line << ")";
     }
@@ -137,7 +174,8 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << "  \"threads\": " << r.threads_used << ",\n";
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
-       << ", \"footprints_not_checked\": " << b.footprints << ", \"zones_not_checked\": " << b.zones << "},\n";
+       << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
+       << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b) << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
        << ", \"min_track_width\": " << mm(rules.min_track_width) << ", \"min_via_diameter\": " << mm(rules.min_via_diameter)
        << ", \"min_drill\": " << mm(rules.min_drill) << ", \"min_annular\": " << mm(rules.min_annular)

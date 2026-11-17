@@ -26,7 +26,7 @@ TEST_CASE("report describes every item kind and counts by type", "[report]") {
         .segment(1, 0.3, 19, 0.3, 0.25, "F.Cu", "GND", "trk-1")
         .via(10, 0.8, 0.6, 0.3, "+5V")
         .arc(5, 5, 6, 6, 7, 5, 0.2, "B.Cu", "SIG");
-    p.raw("(footprint \"R\" (layer \"F.Cu\"))");
+    p.raw("(footprint \"R\" (layer \"F.Cu\") (at 15 15) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\")))");
     Board b = read_board(p.str());
     Rules rules;
     rules.min_track_width = 250000;
@@ -52,13 +52,13 @@ TEST_CASE("report describes every item kind and counts by type", "[report]") {
     CHECK_THAT(j, ContainsSubstring("\"source\": \"board \\\"x\\\".kicad_pcb\""));
     CHECK_THAT(j, ContainsSubstring("\"file_version\": \"20241229\""));
     CHECK_THAT(j, ContainsSubstring("\"clearance\": 0.200000"));
-    CHECK_THAT(j, ContainsSubstring("\"footprints_not_checked\": 1"));
+    CHECK_THAT(j, ContainsSubstring("\"footprints\": 1, \"pads\": 1, \"zones\": 0, \"zones_not_checked\": 0"));
     CHECK_THAT(j, ContainsSubstring("\"uuid\": \"trk-1\""));
     CHECK_THAT(j, ContainsSubstring("\"layer\": \"F.Cu-B.Cu\""));
     CHECK_THAT(j, ContainsSubstring("\"layer\": \"Edge.Cuts\""));
     CHECK_THAT(j, ContainsSubstring("\"kind\": \"arc\""));
     CHECK_THAT(j, ContainsSubstring("\"severity\": \"error\""));
-    CHECK_THAT(j, ContainsSubstring("1 footprints not checked yet"));
+    CHECK_THAT(j, !ContainsSubstring("not checked yet"));
     CHECK_THAT(j, ContainsSubstring("\"counts\": {\"clearance\": 1"));
 }
 

@@ -131,3 +131,74 @@ TEST_CASE("sexpr can skip unwanted top-level items quickly", "[sexpr]") {
     // the same text parses fully without a filter
     CHECK_FALSE(parse_sexpr(text).items[1].skipped);
 }
+
+namespace {
+bool keep_fp(std::string_view kw) { return kw == "footprint" || kw == "segment"; }
+bool keep_pad(std::string_view, std::string_view kw, std::string_view raw) { return kw == "pad" || raw.find("keep") != std::string_view::npos; }
+}  // namespace
+
+TEST_CASE("sexpr can filter the children of chosen top-level items", "[sexpr]") {
+    const char* text =
+        "(kicad_pcb\n"
+        " (footprint \"R\" (fp_line (a \")\")\n (b))\n  (pad 1 (at 0 0))\n  (fp_text keep) bare)\n"
+        " (segment (start 1 2) (fp_line x))\n"
+        " (zone (pad 2)))";
+    ParseFilter f;
+    f.top = keep_fp;
+    f.parents[0] = "footprint";
+    f.nested = keep_pad;
+    SNode n = parse_sexpr(text, f);
+    REQUIRE(n.size() == 4);
+    const SNode& fp = n.items[1];
+    CHECK_FALSE(fp.skipped);
+    REQUIRE(fp.size() == 6);
+    CHECK(fp.items[2].skipped);          // fp_line: rejected
+    CHECK(fp.items[2].head() == "fp_line");
+    CHECK(std::string_view(text).substr(fp.items[2].raw_begin, fp.items[2].raw_end - fp.items[2].raw_begin) == "(fp_line (a \")\")\n (b))");
+    CHECK_FALSE(fp.items[3].skipped);    // pad: kept and built
+    CHECK(fp.items[3].line == 4);        // lines counted through the skipped child
+    CHECK(fp.items[3].find("at")->number_at(2) == 0.0);
+    CHECK_FALSE(fp.items[4].skipped);    // kept for what its text holds
+    CHECK(fp.items[5].atom == "bare");
+    const SNode& seg = n.items[2];
+    CHECK_FALSE(seg.items[2].skipped);   // other items' children aren't filtered
+    CHECK(n.items[3].skipped);           // zone: rejected at the top
+    CHECK_THROWS_WITH(parse_sexpr("(a (footprint (fp_line (x)", f), ContainsSubstring("unterminated list"));
+}
+
+TEST_CASE("large files are parsed in parallel, with the same tree and lines", "[sexpr]") {
+    // Over 4 MB: parsed on several threads when the machine has them.
+    std::string text = "(kicad_pcb (version 20241229)\n \"a \\\"quoted\\\"\nstring\" atom\n";
+    const int n = 60000;
+    for (int i = 0; i < n; ++i)
+        text += " (segment (start " + std::to_string(i) + " 0) (end 1 1) (width 0.25) (layer \"F.Cu\") (net 1) (uuid \"x\"))\n";
+    text += ")\n";
+    REQUIRE(text.size() > (std::size_t{4} << 20));
+    ParseFilter f;
+    SNode root = parse_sexpr(text, f);
+    REQUIRE(root.items.size() == static_cast<std::size_t>(n) + 4);
+    CHECK(root.items[1].head() == "version");
+    CHECK(root.items[2].atom == "a \"quoted\"\nstring");
+    CHECK(root.items[3].atom == "atom");
+    CHECK(root.items[4].line == 4);
+    CHECK(root.items.back().line == n + 3);
+    CHECK(root.items.back().find("start")->atom_at(1) == std::to_string(n - 1));
+    SNode plain = parse_sexpr(text);
+    REQUIRE(plain.items.size() == root.items.size());
+    for (std::size_t i = 0; i < plain.items.size(); i += 997) CHECK(plain.items[i].line == root.items[i].line);
+
+    // Malformed large files: the plain reader reports the error and its line.
+    auto bad = [&](const std::string& t) { CHECK_THROWS_AS(parse_sexpr(t, f), ParseError); };
+    bad(text.substr(0, text.size() - 2));                     // the top-level list never closes
+    bad(text.substr(0, text.size() - 30));                    // nor does its last item
+    bad(text + "(extra)");                                    // data after it
+    bad("x" + text);                                          // doesn't start with '('
+    bad(text.substr(0, text.size() - 2) + " \"open\n)");      // a string that never closes
+    bad(text.substr(0, text.size() - 2) + " (a \"open)\n)");  // ... inside a list
+    try {
+        parse_sexpr(text.substr(0, text.size() - 2) + " (a)))", f);
+        FAIL("expected a ParseError");
+    } catch (const ParseError& e) {
+        CHECK_THAT(e.what(), Catch::Matchers::ContainsSubstring("line"));
+    }
+}

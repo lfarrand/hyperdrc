@@ -2,9 +2,10 @@
 
 The aim: KiCad's DRC results, fast enough to run after every edit on complex boards. Each step
 is measured against `kicad-cli pcb drc` with `tools/bench.py`, and nothing is called done
-until the comparison shows no missed findings on the demo boards.
+until the comparison shows no missed findings on the demo boards. Since items 1 to 10 below,
+CI also fails on any extra finding.
 
-## v0.1 (now)
+## v0.1
 
 - [x] `.kicad_pcb` reader (KiCad 6 to 10 formats) that skips what it doesn't check, fast.
 - [x] `.kicad_pro` rules: constraints, net classes with assignments, wildcard and regex
@@ -13,49 +14,55 @@ until the comparison shows no missed findings on the demo boards.
       clearance, hole to hole, co-located holes, copper to edge, track width, via diameter,
       via drill, annular ring. KiCad's epsilon and same-net rules.
 - [x] Multithreaded uniform-grid broad phase; identical output for any thread count.
-- [x] JSON report with KiCad's type names and item uuids; KiCad action plugin; benchmark
-      harness against `kicad-cli`; CI on Linux, Windows and macOS with coverage, sanitizers
-      and fuzzing.
+- [x] JSON report, KiCad action plugin, benchmark harness, CI (Linux, Windows, macOS,
+      coverage, sanitizers, fuzzing).
+
+## The next ten (done)
+
+1. [x] **Parity on the v0.1 checks.** One-Air-Max's extras explained (KiCad stops at 199
+       findings of a type; the comparison counts those as *beyond KiCad's limit*).
+2. [x] **CI gate**: `--max-missed 0`, and now `--max-extra 0` (the extras allowlist is gone).
+3. [x] **Polygon kernel**: polygons with holes, exact distances to segments, arcs and other
+       polygons, an edge grid for large ones.
+4. [x] **Footprints and pads**: placement, every pad shape, padstacks, holes and slots, net
+       ties, overrides; every pad of 15 demo boards matches KiCad's own (`check_pads.py`).
+5. [x] **Pad copper checks**, with KiCad's net propagation and flashing (connectivity).
+6. [x] **Pad holes and slots**: hole clearance, hole to hole, co-located, drill size, annular
+       ring.
+7. [x] **Zone fills**: items, holes, outline and other pours against fills as KiCad left
+       them; unfilled zones are reported and keep the exit code from 0.
+8. [x] **Rule areas and courtyards**: keepouts (`items_not_allowed`), courtyards from
+       graphics, and an area index for the custom-rule functions.
+9. [x] **Custom rules (`.kicad_dru`)**: the rule language, applied to every item kind.
+10. [x] **Custom rules with geometry conditions**: `intersectsArea`, `enclosedByArea`,
+       `intersectsKeepout`/`insideArea`, `intersectsCourtyard` (front, back), custom
+       `disallow` rules, `A.Net`, `A.Fabrication_Property`. No rule is left "not applied" on
+       vme-wren, Jetson or the MPS Switching Cell board, and all three match KiCad exactly.
+
+Missed: the Jetson board's 0.6 s target (0.66 s on the 2-core benchmark VM,
+[BENCHMARKS.md](BENCHMARKS.md)).
 
 ## Next
 
-1. **Establish parity on the in-scope checks.** First KiCad 10 comparison: no missed
-   findings on 13 demo boards ([BENCHMARKS.md](BENCHMARKS.md)). Still to do: explain
-   One-Air-Max's 211 extra `drill_out_of_range` findings (KiCad flags 199 of its 410 vias,
-   HyperDRC all of them), then make the `kicad-compare` job fail on any missed finding
-   (`--max-missed 0`). Creepage comparisons will need to allow for equal-distance ties, where
-   KiCad itself reports different item pairs on repeated runs. Also to confirm on boards that
-   exercise them: whether KiCad reports a
-   via-to-via finding once or once per shared layer, arcs touching straight tracks
-   (`tracks_crossing` is straight-only in KiCad), and severities of `holes_co_located`.
-2. **Pads.** Footprint placement (position, rotation, flip), pad shapes (circle, rect,
-   round-rect, oval, trapezoid, chamfered, custom polygons), pad holes and slots, per-layer
-   padstacks, pad-to-everything clearance, pad hole clearance, hole to hole with pads,
-   net ties.
-3. **Zones.** Filled polygons from the file (no refill): zone-to-item clearance, isolated
-   copper, starved thermals; rule areas (keepouts for tracks, vias, pads, pours, footprints).
-4. **Custom rules (`.kicad_dru`).** The rule language subset that covers clearance, hole,
-   width and diameter constraints with net, net class, layer and area conditions. Acceptance
-   case: the MPS Switching Cell board, whose 33 rules (`A.NetName`/`B.NetName` wildcards,
-   `memberOfFootprint`, `intersectsCourtyard`, `insideArea`, `(layer outer)`) account for the
-   360 findings HyperDRC reports there today
-   ([research/mps-switching-cell](research/mps-switching-cell/README.md)).
-5. **Microvia** diameter and drill rules; blind/buried via layer-pair rules.
-6. **Connectivity**: unconnected items, dangling tracks and vias (union-find over the shapes
-   the broad phase already pairs).
-7. **Creepage.** KiCad's creepage check is the slowest part of its DRC on high-voltage boards
-   and ran out of memory on the MPS Switching Cell board. An exact surface-path check (outer
-   faces, board edges, slot and unplated-hole walls; floating copper bridges; zone fills
-   included), parallel by net pair, with a guaranteed lower bound and fail-closed rule
-   bookkeeping. Design notes and two reference implementations (a raster fast-marching
-   checker and a sharded native KiCad prototype) are in
+1. **Speed.** Back under the Jetson target: the reader (footprints and fills are most of the
+   time), and a per-item broad-phase margin so that a few nets with large custom clearances
+   (the MPS board's 8 mm) don't widen the search for every shape.
+2. **Connectivity checks**: unconnected items, dangling tracks and vias, isolated copper,
+   starved thermals. The net propagation is already there.
+3. **Microvias and blind/buried vias**: microvia diameter and drill minimums, layer-pair rules.
+4. **Footprint copper graphics and text**, and the `text`/`graphic` disallow rules.
+5. **Creepage.** KiCad's creepage check is the slowest part of its DRC on high-voltage boards
+   and ran out of memory on the MPS Switching Cell board. An exact surface-path check, parallel
+   by net pair, with a guaranteed lower bound and fail-closed rule bookkeeping. Design notes
+   and two reference implementations are in
    [research/mps-switching-cell](research/mps-switching-cell/README.md); the raster checker
    becomes a test oracle.
-8. **Incremental checking.** Keep the grid and results between runs and re-check only what
+6. **Incremental checking.** Keep the grid and results between runs and re-check only what
    changed, for sub-millisecond re-checks from the plugin (and an IPC API plugin for KiCad 9+).
 
 ## Later
 
-- Silkscreen, solder mask, courtyard and text checks.
-- GPU broad phase, once the CPU path is complete enough to measure it against (the same
-  plan as HyperRoute).
+- Silkscreen, solder mask, courtyard overlap and text checks.
+- The remaining condition functions (`fromTo`, `memberOfGroup`, `memberOfSheet`,
+  `getField`, component classes) and the `A`/`B` forms of the area functions.
+- GPU broad phase, once the CPU path is complete enough to measure it against.

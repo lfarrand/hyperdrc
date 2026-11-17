@@ -31,6 +31,8 @@ struct SNode {
     bool quoted = false;          // atom came from a quoted string
     bool skipped = false;         // a list whose contents were skipped: items holds its keyword only
     int line = 0;
+    std::size_t raw_begin = 0;    // skipped lists: where the list is in the parsed text, '(' to ')'
+    std::size_t raw_end = 0;
     std::string atom;             // valid when !is_list
     std::vector<SNode> items;     // valid when is_list
 
@@ -55,6 +57,19 @@ SNode parse_sexpr(std::string_view text);
 // Much faster on boards whose bulk (footprints, zones) isn't needed.
 using KeepFn = bool (*)(std::string_view keyword);
 SNode parse_sexpr(std::string_view text, KeepFn keep);
+
+// A finer filter: `top` as above for the children of the top-level list; and for the
+// children of each kept top-level list whose keyword is one of `parents`, `nested` is given
+// that keyword, the child's keyword and its raw text (from '(' to ')') and decides whether it
+// is built. Used to read footprints without their silkscreen, 3D models and text, and zones
+// without building their fills (read later from the raw text).
+using NestedKeepFn = bool (*)(std::string_view parent, std::string_view keyword, std::string_view raw);
+struct ParseFilter {
+    KeepFn top = nullptr;
+    std::string_view parents[4];
+    NestedKeepFn nested = nullptr;
+};
+SNode parse_sexpr(std::string_view text, const ParseFilter& filter);
 
 // True if `s` parses completely as a finite floating point number.
 bool parse_number(std::string_view s, double& out);
