@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Lee Farrand
 #include "hd/drc.hpp"
 
+#include "core_shape.hpp"
+#include "hd/connectivity.hpp"
 #include "hd/constraints.hpp"
 #include "hd/dru.hpp"
 
@@ -27,6 +29,7 @@ const char* kind_name(ItemKind k) {
         case ItemKind::Track: return "track";
         case ItemKind::Via: return "via";
         case ItemKind::Edge: return "edge";
+        case ItemKind::Pad: return "pad";
     }
     return "?";
 }
@@ -37,27 +40,28 @@ namespace {
 // lines closer than that touch.
 constexpr double kEps = 0.5;
 
-enum class SKind : std::uint8_t { Copper, Hole, Edge };
+// Copper and holes are tested against each other; a probe is the copper KiCad tests against
+// the board outline when that isn't one of the item's copper shapes (KiCad tests a via or pad
+// against the outline with its shape on its first padstack layer only).
+enum class SKind : std::uint8_t { Copper, Hole, Probe, Edge };
 
-struct Shape {
+struct Shape : CoreShape {
     SKind kind = SKind::Copper;
     ItemKind src = ItemKind::Track;
     int src_index = 0;  // index into the board vector of `src`
     int item = 0;       // identity of the source item within `src` (outline pieces share one)
-    Vec a, b;
-    bool curved = false;
-    Arc arc;            // when curved
-    double r = 0;
     std::uint64_t layers = 0;
     int net = 0;
     bool straight = false;  // a straight track (not an arc, via or outline)
+    bool edge_test = true;  // copper: tested against the outline
+    bool bare_hole = false; // copper: a via's or pad's hole where it has no pad
     int rkey = 0;           // what rule conditions see of its item (an interned RuleItem)
     BBox box;
 };
 
 std::uint64_t span_mask(int from, int to) {
     std::uint64_t m = 0;
-    for (int l = from; l <= to && l < 64; ++l) m |= std::uint64_t{1} << l;
+    for (int l = std::max(from, 0); l <= to && l < 64; ++l) m |= std::uint64_t{1} << l;
     return m;
 }
 
@@ -68,14 +72,8 @@ ItemRef ref_of(const Shape& s, const std::vector<int>& first_edge) {
     return {s.src, s.src_index};
 }
 
-// Exact distance between two shapes' centre lines, closest points in (p, q) order.
-Closest closest(const Shape& p, const Shape& q) {
-    if (!p.curved && !q.curved) return closest_segments(p.a, p.b, q.a, q.b);
-    if (p.curved && q.curved) return closest_arcs(p.arc, q.arc);
-    if (q.curved) return closest_segment_arc(p.a, p.b, q.arc);
-    Closest c = closest_segment_arc(q.a, q.b, p.arc);
-    return {c.dist, c.pb, c.pa};
-}
+// Exact distance between two shapes' cores, closest points in (p, q) order.
+Closest closest(const Shape& p, const Shape& q) { return closest_cores(p, q); }
 
 auto ref_key(const ItemRef& r) { return std::make_tuple(static_cast<int>(r.kind), r.index); }
 
@@ -166,8 +164,14 @@ public:
             out.emplace_back(b_.copper_user_names[static_cast<std::size_t>(l)]);
         return out;
     }
-    std::string_view footprint_reference(int) const override { return {}; }
-    std::string_view footprint_lib_id(int) const override { return {}; }
+    std::string_view footprint_reference(int fp) const override {
+        return fp >= 0 && static_cast<std::size_t>(fp) < b_.footprints.size() ? std::string_view(b_.footprints[static_cast<std::size_t>(fp)].reference)
+                                                                             : std::string_view();
+    }
+    std::string_view footprint_lib_id(int fp) const override {
+        return fp >= 0 && static_cast<std::size_t>(fp) < b_.footprints.size() ? std::string_view(b_.footprints[static_cast<std::size_t>(fp)].lib_id)
+                                                                             : std::string_view();
+    }
     std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
 
 private:
@@ -198,13 +202,15 @@ struct Checker {
     BoardWorld world;
     ConstraintResolver resolver;
     std::vector<RuleItem> rule_items;            // interned: what conditions see of an item
-    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int>, int> rule_index;
-    std::vector<int> track_key, via_key;
+    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string>, int> rule_index;
+    std::vector<int> track_key, via_key, pad_key;
+    Connectivity flash;                          // propagated nets; where vias and pads have copper
+    std::vector<int> castellated;                // pads whose holes tracks may cross the edge in
     int edge_key = 0;
     bool custom[static_cast<int>(Constraint::Other) + 1] = {};
 
-    Checker(const Board& b, const Rules& r)
-        : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world) {
+    Checker(const Board& b, const Rules& r, bool propagate)
+        : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world), flash(compute_connectivity(b, propagate)) {
         for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
         make_rule_items();
         net_clearance.resize(std::max<std::size_t>(b.nets.size(), 1));
@@ -228,10 +234,12 @@ struct Checker {
     // Items that look the same to every rule condition share one key, so resolved constraints
     // are cached per kind of item, not per item. Sizes only count when a condition asks.
     bool sizes_matter = true;
+    bool footprints_matter = true;
     int intern(const RuleItem& it) {
         auto key = std::make_tuple(static_cast<int>(it.type), it.connected, it.net, it.layer, it.layers, it.via_type,
                                    sizes_matter ? it.width : 0.0, sizes_matter ? it.diameter : 0.0, sizes_matter ? it.hole : 0.0,
-                                   it.footprint);
+                                   footprints_matter ? it.footprint : -1, it.pad_type, it.pad_shape,
+                                   footprints_matter ? std::string(it.pad_number) : std::string());
         auto [pos, added] = rule_index.emplace(key, static_cast<int>(rule_items.size()));
         if (added) rule_items.push_back(it);
         return pos->second;
@@ -239,15 +247,18 @@ struct Checker {
 
     void make_rule_items() {
         sizes_matter = false;
+        footprints_matter = false;
         if (rules.custom)
-            for (const auto& r : rules.custom->rules)
+            for (const auto& r : rules.custom->rules) {
                 if (r.condition && r.condition->uses_sizes) sizes_matter = true;
+                if (r.condition && r.condition->uses_footprint) footprints_matter = true;
+            }
         const int nl = static_cast<int>(board.copper_layers.size());
         for (const Track& t : board.tracks) {
             RuleItem it;
             it.type = t.arc ? RuleItemType::Arc : RuleItemType::Track;
             it.connected = true;
-            it.net = t.net;
+            it.net = flash.track_net[track_key.size()];
             it.layer = t.layer;
             it.layers = span_mask(t.layer, t.layer);
             it.width = t.width;
@@ -257,12 +268,25 @@ struct Checker {
             RuleItem it;
             it.type = RuleItemType::Via;
             it.connected = true;
-            it.net = v.net;
+            it.net = flash.via_net[via_key.size()];
             it.layers = span_mask(v.layer_from, v.layer_to);
             it.via_type = static_cast<int>(v.type);
             it.diameter = v.size;
             it.hole = v.drill;
             via_key.push_back(intern(it));
+        }
+        for (const Pad& p : board.pads) {
+            RuleItem it;
+            it.type = RuleItemType::Pad;
+            it.connected = true;
+            it.net = p.net;
+            it.layers = p.layers;
+            if (std::popcount(p.layers) == 1) it.layer = lowest_layer(p.layers);
+            it.footprint = p.footprint;
+            it.pad_type = static_cast<int>(p.attr);
+            it.pad_shape = static_cast<int>(p.copper.empty() ? PadShapeKind::Circle : p.copper[0].kind);
+            it.pad_number = p.number;
+            pad_key.push_back(intern(it));
         }
         RuleItem edge;
         edge.type = RuleItemType::Graphic;
@@ -288,6 +312,18 @@ struct Checker {
     Requirement requirement(Constraint c, const Shape& a, const Shape* b, std::uint64_t layers, ResolveCache& cache,
                             F implicit) const {
         Requirement q;
+        // A pad's (or its footprint's) clearance override beats every rule but the board
+        // minimum (DRC_ENGINE::EvalRules), for copper and hole clearances; 0 is no override.
+        if (c == Constraint::Clearance || c == Constraint::HoleClearance) {
+            std::optional<double> oa = override_of(a), ob = b ? override_of(*b) : std::nullopt;
+            double v = oa.value_or(0.0);
+            if (ob && *ob > v) v = *ob;
+            if (v != 0) {
+                q.value = std::max(v, c == Constraint::Clearance ? rules.min_clearance : rules.hole_clearance);
+                q.layer = lowest_layer(layers);
+                return q;
+            }
+        }
         if (!custom[static_cast<int>(c)]) {
             q.value = implicit();
             q.layer = lowest_layer(layers);
@@ -321,8 +357,32 @@ struct Checker {
         }
     }
 
+    // A pad's own clearance override, or its footprint's (PAD::GetClearanceOverrides).
+    std::optional<double> override_of(const Shape& s) const {
+        if (s.src != ItemKind::Pad) return std::nullopt;
+        const Pad& p = board.pads[static_cast<std::size_t>(s.src_index)];
+        if (p.clearance) return p.clearance;
+        return board.footprints[static_cast<std::size_t>(p.footprint)].clearance;
+    }
+
+    // The largest clearance a pad or footprint override can require.
+    double max_override() const {
+        double m = 0;
+        for (const Pad& p : board.pads) m = std::max(m, p.clearance.value_or(0.0));
+        for (const Footprint& f : board.footprints) m = std::max(m, f.clearance.value_or(0.0));
+        return m;
+    }
+
+    void add_parts(const PadCopper& c, Shape base, std::vector<Shape>& out) {
+        for (const auto& part : c.parts) {
+            Shape s = base;
+            static_cast<CoreShape&>(s) = core_of(c, part);
+            out.push_back(s);
+        }
+    }
+
     void build_shapes() {
-        const double margin = rules.max_distance() / 2 + kEps;
+        const double margin = std::max(rules.max_distance(), max_override()) / 2 + kEps;
         const int nl = static_cast<int>(board.copper_layers.size());
         const std::uint64_t all_layers = span_mask(0, nl - 1);
         for (std::size_t i = 0; i < board.tracks.size(); ++i) {
@@ -338,7 +398,7 @@ struct Checker {
             s.arc = t.geom;
             s.r = t.width / 2;
             s.layers = span_mask(t.layer, t.layer);
-            s.net = t.net;
+            s.net = flash.track_net[i];
             s.straight = !t.arc;
             s.rkey = track_key[i];
             shapes.push_back(s);
@@ -350,13 +410,35 @@ struct Checker {
             s.src_index = static_cast<int>(i);
             s.item = static_cast<int>(i);
             s.a = s.b = v.at;
-            s.layers = span_mask(v.layer_from, v.layer_to);
-            s.net = v.net;
+            const std::uint64_t on = span_mask(v.layer_from, v.layer_to) & all_layers;
+            const std::uint64_t pad = flash.via[i];
+            s.net = flash.via_net[i];
             s.rkey = via_key[i];
             s.kind = SKind::Copper;
-            s.r = v.size / 2;
-            shapes.push_back(s);
+            // KiCad tests a via against the outline with its shape on F.Cu: its pad if it has
+            // one there, else its bare hole (also when it doesn't reach F.Cu).
+            const bool edge_pad = pad & 1u;
+            if (pad) {
+                s.layers = pad;
+                s.r = v.size / 2;
+                s.edge_test = edge_pad;
+                shapes.push_back(s);
+            }
+            if (on & ~pad) {  // no pad there: the bare hole is its copper
+                s.layers = on & ~pad;
+                s.r = v.drill / 2;
+                s.bare_hole = true;
+                s.edge_test = !edge_pad;
+                shapes.push_back(s);
+                s.bare_hole = false;
+            } else if (!edge_pad) {
+                s.kind = SKind::Probe;
+                s.layers = on;
+                s.r = v.drill / 2;
+                shapes.push_back(s);
+            }
             s.kind = SKind::Hole;
+            s.layers = on;
             s.r = v.drill / 2;
             shapes.push_back(s);
         }
@@ -377,7 +459,85 @@ struct Checker {
             s.rkey = edge_key;
             shapes.push_back(s);
         }
-        for (auto& s : shapes) s.box = s.curved ? arc_box(s.arc, s.r + margin) : segment_box(s.a, s.b, s.r + margin);
+        for (std::size_t i = 0; i < board.pads.size(); ++i) {
+            const Pad& p = board.pads[i];
+            if (p.castellated) castellated.push_back(static_cast<int>(i));
+            Shape base;
+            base.src = ItemKind::Pad;
+            base.src_index = static_cast<int>(i);
+            base.item = static_cast<int>(i);
+            base.net = p.net;
+            base.rkey = pad_key[i];
+            const std::uint64_t on = p.layers & all_layers;
+            const std::uint64_t cu = flash.pad[i];
+            // Copper by variant: each distinct shape where it has copper (-1: the bare hole of a
+            // plated pad where it has no pad).
+            std::map<int, std::uint64_t> variants;
+            for (std::uint64_t m = on; m; m &= m - 1) {
+                int l = std::countr_zero(m);
+                if (cu >> l & 1u) {
+                    int v = p.layer_shape.empty() || static_cast<std::size_t>(l) >= p.layer_shape.size() ? 0 : p.layer_shape[static_cast<std::size_t>(l)];
+                    variants[v] |= std::uint64_t{1} << l;
+                } else if (p.attr == PadAttr::PTH) {
+                    variants[-1] |= std::uint64_t{1} << l;
+                }
+            }
+            // KiCad tests a pad against the outline with its shape on F.Cu (the bare hole for a
+            // plated pad without a pad there), except connector and castellated pads.
+            int edge_variant = -2;
+            if (on && p.attr != PadAttr::Connector && !p.castellated) {
+                if (p.attr == PadAttr::PTH && !(cu & 1u)) edge_variant = -1;
+                else edge_variant = p.layer_shape.empty() ? 0 : p.layer_shape[0];
+            }
+            auto hole_core = [&](Shape& s) {
+                s.a = p.hole.a;
+                s.b = p.hole.b;
+                s.curved = false;
+                s.poly = nullptr;
+                s.r = p.hole.radius;
+            };
+            for (const auto& [v, mask] : variants) {
+                Shape s = base;
+                s.kind = SKind::Copper;
+                s.layers = mask;
+                s.edge_test = v == edge_variant;
+                if (v < 0) {
+                    s.bare_hole = true;
+                    hole_core(s);
+                    shapes.push_back(s);
+                } else {
+                    add_parts(p.copper[static_cast<std::size_t>(v)], s, shapes);
+                }
+            }
+            if (edge_variant != -2 && !variants.count(edge_variant)) {
+                Shape s = base;
+                s.kind = SKind::Probe;
+                s.layers = on;
+                if (edge_variant < 0) {
+                    hole_core(s);
+                    shapes.push_back(s);
+                } else {
+                    add_parts(p.copper[static_cast<std::size_t>(edge_variant)], s, shapes);
+                }
+            }
+            if (p.has_hole() && on) {
+                Shape s = base;
+                s.kind = SKind::Hole;
+                s.layers = on;
+                hole_core(s);
+                shapes.push_back(s);
+            }
+            // KiCad counts a non-plated slot as board outline (it is milled).
+            if (p.attr == PadAttr::NPTH && p.has_hole() && p.drill.x != p.drill.y) {
+                Shape s = base;
+                s.kind = SKind::Edge;
+                s.layers = all_layers;
+                s.rkey = edge_key;
+                hole_core(s);
+                shapes.push_back(s);
+            }
+        }
+        for (auto& s : shapes) s.box = core_box(s, margin);
     }
 
     double copper_clearance(int na, int nb) const {
@@ -390,10 +550,57 @@ struct Checker {
         return std::max(net_clearance[ua], net_clearance[ub]);
     }
 
-    // Narrow phase for one pair; appends at most one violation. Follows KiCad's DRC: distance
-    // rules are relaxed by the DRC epsilon, items of the same net (no net included) never
-    // conflict, and overlapping copper is a short (or, for two straight tracks whose centre
-    // lines meet, a crossing) rather than a clearance violation.
+    const Pad* pad_of(const Shape& s) const {
+        return s.src == ItemKind::Pad ? &board.pads[static_cast<std::size_t>(s.src_index)] : nullptr;
+    }
+
+    const std::string& uuid_of(const Shape& s) const {
+        static const std::string none;
+        switch (s.src) {
+            case ItemKind::Track: return board.tracks[static_cast<std::size_t>(s.src_index)].uuid;
+            case ItemKind::Via: return board.vias[static_cast<std::size_t>(s.src_index)].uuid;
+            case ItemKind::Pad: return board.pads[static_cast<std::size_t>(s.src_index)].uuid;
+            case ItemKind::Edge: return board.edges[static_cast<std::size_t>(s.src_index)].uuid;
+        }
+        return none;
+    }
+
+    // Pads of one footprint with the same number are one logical pad (PAD::SameLogicalPadAs).
+    static bool same_logical_pad(const Pad& x, const Pad& y) {
+        return x.footprint == y.footprint && !x.number.empty() && x.number == y.number;
+    }
+
+    // KiCad's DRC_ENGINE::IsNetTieExclusion: a collision at `pos` with an item of a net-tie
+    // footprint is allowed where a tie pad of `net` covers it.
+    bool net_tie_exempt(int net, std::uint64_t layers, Vec pos, const Shape& colliding) const {
+        const Pad* cp = pad_of(colliding);
+        if (!cp) return false;
+        const Footprint& f = board.footprints[static_cast<std::size_t>(cp->footprint)];
+        bool tie = false;
+        for (const auto& g : f.net_tie_groups) tie = tie || !g.empty();
+        if (!tie) return false;
+        for (int i = f.first_pad; i < f.first_pad + f.pad_count; ++i) {
+            const Pad& p = board.pads[static_cast<std::size_t>(i)];
+            if (p.net != net || f.net_tie_group(p.number) < 0) continue;
+            for (std::uint64_t m = layers & p.layers; m; m &= m - 1) {
+                const PadCopper& c = p.copper_on(std::countr_zero(m));
+                CoreShape pt;
+                pt.a = pt.b = pos;
+                for (const auto& part : c.parts) {
+                    CoreShape cs = core_of(c, part);
+                    if (closest_cores(pt, cs).dist - cs.r <= rules.epsilon) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Narrow phase for one pair; appends at most one violation. Follows KiCad's DRC
+    // (drc_test_provider_copper_clearance.cpp): distance rules are relaxed by the DRC epsilon;
+    // tracks and vias never conflict with items of their own net (no net included), pads only
+    // with pads of the same real net; overlapping copper is a short when the right item has
+    // a net (or, for two straight tracks whose centre lines meet, a crossing), else a
+    // clearance violation.
     void test(const Shape& p, const Shape& q, std::vector<Violation>& out, ResolveCache& cache) const {
         const Shape* a = &p;
         const Shape* b = &q;
@@ -402,6 +609,8 @@ struct Checker {
         std::uint64_t common = a->layers & b->layers;
         if (!common) return;
         auto limit = [&](double required) { return std::max(0.0, required - rules.epsilon); };
+        const Pad* pa = pad_of(*a);
+        const Pad* pb = pad_of(*b);
         const char* type = nullptr;
         Requirement req;
         Closest c;
@@ -410,30 +619,85 @@ struct Checker {
             c = closest(*a, *b);
             gap = c.dist - a->r - b->r;
         };
+        bool both_pads = pa && pb;
         if (a->kind == SKind::Copper && b->kind == SKind::Copper) {
-            if (a->net == b->net) return;
-            req = requirement(Constraint::Clearance, *a, b, common, cache, [&] { return copper_clearance(a->net, b->net); });
-            if (req.skip || req.value <= 0) return;
-            measure();
-            if (gap >= limit(req.value)) return;
-            if (a->straight && b->straight && c.dist < kEps) type = vt::kTracksCrossing;
-            else if (gap <= 0) type = vt::kShorting;
-            else type = vt::kClearance;
+            if (a->net == b->net && (a->net != 0 || !both_pads)) return;
+            if (both_pads && pa->footprint == pb->footprint) {
+                const Footprint& f = board.footprints[static_cast<std::size_t>(pa->footprint)];
+                if (same_logical_pad(*pa, *pb)) {
+                    // One logical pad: its copper must be on one net (it is reported wherever
+                    // KiCad looks, within the largest clearance).
+                    if (pa->net == 0 || pb->net == 0 || pa->net == pb->net) return;
+                    auto unconnected = [&](int n) {
+                        return short_net_name(board.nets[static_cast<std::size_t>(n)]).rfind("unconnected-(", 0) == 0;
+                    };
+                    if (unconnected(pa->net) && unconnected(pb->net)) return;
+                    measure();
+                    if (gap >= std::max(rules.max_distance(), max_override())) return;
+                    type = vt::kShorting;
+                } else {
+                    int g = f.net_tie_group(pa->number);
+                    if (g >= 0 && g == f.net_tie_group(pb->number)) return;  // a net tie
+                }
+            }
+            if (!type) {
+                req = requirement(Constraint::Clearance, *a, b, common, cache, [&] { return copper_clearance(a->net, b->net); });
+                if (req.skip || req.value <= 0) return;
+                measure();
+                if (gap >= limit(req.value)) return;
+                // A free pad takes the net of the track or via touching it.
+                if (gap <= 0) {
+                    if (pa && !pb && flash.free_pad_net[static_cast<std::size_t>(a->src_index)] == b->net) return;
+                    if (pb && !pa && flash.free_pad_net[static_cast<std::size_t>(b->src_index)] == a->net) return;
+                }
+                Vec pos = (c.pa + c.pb) * 0.5;
+                if ((a->net && net_tie_exempt(a->net, common, pos, *b)) || (b->net && net_tie_exempt(b->net, common, pos, *a))) return;
+                if (a->straight && b->straight && c.dist < kEps) {
+                    type = vt::kTracksCrossing;
+                } else if (gap <= 0) {
+                    // A short needs a net on the item KiCad tests second: for two pads both,
+                    // otherwise the one with the larger uuid.
+                    bool shorting;
+                    if (both_pads) shorting = a->net && b->net;
+                    else shorting = (uuid_of(*a) > uuid_of(*b) ? a->net : b->net) != 0;
+                    type = shorting ? vt::kShorting : vt::kClearance;
+                } else {
+                    type = vt::kClearance;
+                }
+            }
         } else if (a->kind == SKind::Copper && b->kind == SKind::Hole) {
-            if (a->net == b->net) return;
+            // Copper of one item against the hole of another.
+            if (a->net == b->net && (a->net != 0 || !pa)) return;
+            // KiCad's pad test: a pad's copper against another pad's hole only where it has a
+            // pad, never within one logical pad.
+            if (both_pads && (same_logical_pad(*pa, *pb) || a->bare_hole)) return;
+            // A free pad's hole and a track or via of the net the pad takes.
+            if (pb && !pa && flash.free_pad_net[static_cast<std::size_t>(b->src_index)] == a->net) return;
             req = requirement(Constraint::HoleClearance, *a, b, common, cache, [&] { return rules.hole_clearance; });
             if (req.skip) return;
+            // KiCad's pad test (a pad's copper against a pad's hole, or a via's hole of the
+            // same no net) only runs with a clearance to keep.
+            if (pa && (both_pads || a->net == b->net) && req.value <= 0) return;
             measure();
             if (gap >= limit(req.value)) return;
+            if (b->net && net_tie_exempt(b->net, common, (b->a + b->b) * 0.5, *a)) return;
             type = vt::kHoleClearance;
-        } else if (a->kind == SKind::Copper && b->kind == SKind::Edge) {
+        } else if ((a->kind == SKind::Copper && a->edge_test) || a->kind == SKind::Probe) {
+            if (b->kind != SKind::Edge) return;
             req = requirement(Constraint::EdgeClearance, *a, b, a->layers, cache, [&] { return rules.edge_clearance; });
             if (req.skip) return;
             measure();
             if (gap >= limit(req.value)) return;
+            // Tracks may run off the board inside the holes of castellated pads.
+            if (a->src == ItemKind::Track)
+                for (int ci : castellated) {
+                    const Pad& cp = board.pads[static_cast<std::size_t>(ci)];
+                    if (cp.has_hole() && closest_point_segment(c.pa, cp.hole.a, cp.hole.b).dist <= cp.hole.radius) return;
+                }
             type = vt::kEdgeClearance;
             common = a->layers;
         } else if (a->kind == SKind::Hole && b->kind == SKind::Hole) {
+            if (pa || pb) return;  // pad holes: item 6
             measure();
             if (c.dist < rules.epsilon) {
                 type = vt::kHolesColocated;
@@ -443,7 +707,7 @@ struct Checker {
                 type = vt::kHoleToHole;
             }
         } else {
-            return;  // hole-edge and edge-edge are not checked
+            return;  // hole-edge, edge-edge, and probes against anything but the outline
         }
         Violation v;
         v.type = type;
@@ -530,7 +794,7 @@ auto violation_key(const Violation& v) {
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt) {
     auto t0 = std::chrono::steady_clock::now();
     DrcResult res;
-    Checker ck(board, rules);
+    Checker ck(board, rules, opt.propagate_nets);
     {
         ResolveCache cache;
         ck.single_item_checks(res.violations, cache);
@@ -616,17 +880,20 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
                      [](const Violation& x, const Violation& y) { return x.type < y.type; });
 
     // Like KiCad, report a hole clearance only when the same two items have no copper
-    // violation: one finding per pair (unless all track errors are wanted).
+    // violation: one finding per pair (unless all track errors are wanted, which KiCad's pad
+    // to pad test ignores).
     std::set<std::pair<std::tuple<int, int>, std::tuple<int, int>>> copper_pairs;
     for (const auto& v : res.violations)
         if (v.items.size() == 2 && (v.type == std::string(vt::kClearance) || v.type == std::string(vt::kShorting) ||
                                     v.type == std::string(vt::kTracksCrossing)))
             copper_pairs.insert({ref_key(v.items[0]), ref_key(v.items[1])});
-    if (!copper_pairs.empty() && !opt.all_track_errors)
+    if (!copper_pairs.empty())
         res.violations.erase(std::remove_if(res.violations.begin(), res.violations.end(),
                                             [&](const Violation& v) {
-                                                return v.type == std::string(vt::kHoleClearance) &&
-                                                       copper_pairs.count({ref_key(v.items[0]), ref_key(v.items[1])});
+                                                if (v.type != std::string(vt::kHoleClearance)) return false;
+                                                bool pads = v.items[0].kind == ItemKind::Pad && v.items[1].kind == ItemKind::Pad;
+                                                if (opt.all_track_errors && !pads) return false;
+                                                return copper_pairs.count({ref_key(v.items[0]), ref_key(v.items[1])}) > 0;
                                             }),
                              res.violations.end());
 

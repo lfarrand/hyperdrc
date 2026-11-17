@@ -63,6 +63,9 @@ Other options:
   --report FILE             write the JSON report to FILE ("-" = stdout)
   --all-track-errors        a pair with a copper finding also gets its hole clearance finding
                             (as kicad-cli pcb drc --all-track-errors)
+  --keep-nets               keep every track's and via's net as in the file: copper of two
+                            nets that touches is a short (KiCad first gives tracks and vias
+                            the net of the pads they touch, and reports none there)
   --threads N               worker threads (default: all cores; output is the same for any N)
   --max-print N             violations listed on stdout (default 20, 0 = none)
   -q, --quiet               no summary on stdout
@@ -102,6 +105,7 @@ struct Options {
     std::vector<std::pair<std::string, std::string>> net_classes, class_patterns;
     int threads = 0;
     bool all_track_errors = false;
+    bool keep_nets = false;
     long max_print = 20;
     bool quiet = false, verbose = false;
 };
@@ -167,6 +171,8 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             o.no_custom_rules = true;
         } else if (a == "--all-track-errors") {
             o.all_track_errors = true;
+        } else if (a == "--keep-nets") {
+            o.keep_nets = true;
         } else if (Rules probe; rule_field(probe, a)) {
             double n = 0;
             if (!value(v) || !to_number(v, n) || n < 0 || n > kMaxUm)
@@ -290,6 +296,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         DrcOptions dopt;
         dopt.threads = o.threads;
         dopt.all_track_errors = o.all_track_errors;
+        dopt.propagate_nets = !o.keep_nets;
         DrcResult r = run_drc(b, rules, dopt);
 
         if (o.verbose) {

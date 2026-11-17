@@ -49,12 +49,17 @@ class ScanTests(unittest.TestCase):
             bench.parse_sexpr("(a")
 
     def test_checked_uuids(self):
-        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1"})
+        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad"})
         self.assertEqual(bench.checked_uuids('(kicad_pcb x (segment (start 0 0)) (gr_line (layer)))'), set())
         self.assertEqual(bench.checked_uuids('(kicad_pcb (via (tstamp "old")))'), {"old"})
         # empty lists, stray atoms, nested lists inside skipped and kept items, odd strings
         text = '(kicad_pcb () stray (zone (a (b "c)"))) (via blind (at 1 2) (net "x\\"y") (uuid "v2")) (gr_rect (uuid "r")))'
         self.assertEqual(bench.checked_uuids(text), {"v2"})
+        # footprints: pads and outline graphics count, the rest doesn't; stray ")" is ignored
+        fp = ('(kicad_pcb (footprint "R" (uuid "f") (property "Reference" "R1" (uuid "p0"))'
+              ' (pad "1" smd rect (uuid "p1")) (fp_line (layer "Edge.Cuts") (uuid "e2"))'
+              ' (fp_line (layer "F.SilkS") (uuid "s")) (fp_arc (uuid "nolayer")) (pad "2" (tstamp "p2")))) )')
+        self.assertEqual(bench.checked_uuids(fp), {"p1", "e2", "p2"})
         self.assertEqual(list(bench.tokens('"open')), [("str", "open")])
 
 

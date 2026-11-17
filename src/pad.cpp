@@ -223,7 +223,10 @@ PadCopper build_pad_copper(const PadGeom& g, Vec pos, double angle) {
     } else {
         basic_shape(out, g.shape, g);
     }
-    return out.take(g.shape);
+    PadCopper c = out.take(g.shape);
+    c.size = g.size;
+    c.offset = g.offset;
+    return c;
 }
 
 HoleShape build_pad_hole(Vec drill, bool oblong, Vec pos, double angle) {

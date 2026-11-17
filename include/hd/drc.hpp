@@ -31,11 +31,11 @@ inline constexpr const char* kMicroviaDrill = "microvia_drill_out_of_range";
 inline constexpr const char* kAnnular = "annular_width";
 }  // namespace vt
 
-enum class ItemKind { Track, Via, Edge };
+enum class ItemKind { Track, Via, Edge, Pad };
 
 struct ItemRef {
     ItemKind kind = ItemKind::Track;
-    int index = 0;  // into Board::tracks, Board::vias or Board::edges (first piece of the item)
+    int index = 0;  // into Board::tracks, Board::vias, Board::edges (first piece of the item) or Board::pads
 };
 
 struct Violation {
@@ -58,6 +58,10 @@ struct DrcOptions {
     // gets one of them. Every pair is reported either way (KiCad without the option stops at
     // the first finding per track and layer, in an order HyperDRC can't reproduce).
     bool all_track_errors = false;
+    // KiCad gives tracks and vias the net of the pads they touch before it checks anything
+    // (see connectivity.hpp), so copper of two nets that touches with no pad to settle it is
+    // never reported. Off: every item keeps the net in the file, and such copper is a short.
+    bool propagate_nets = true;
 };
 
 struct DrcResult {

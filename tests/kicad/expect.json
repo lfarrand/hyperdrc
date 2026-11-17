@@ -36,5 +36,14 @@
   "pad_shapes": {
     "why": "every pad shape, front and back, at five angles, nothing close to anything: KiCad finds nothing HyperDRC checks (its own padstack and library warnings aside); check_pads.py compares the pads themselves",
     "kicad": {}
+  },
+  "pad_rules": {
+    "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net",
+    "kicad": {
+      "clearance/error": 8,
+      "copper_edge_clearance/error": 2,
+      "hole_clearance/error": 2,
+      "shorting_items/error": 2
+    }
   }
 }

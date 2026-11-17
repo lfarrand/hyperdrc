@@ -123,58 +123,58 @@ def child(node, key):
 
 
 CHECKED = {"segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly"}
+FOOTPRINT_CHECKED = {"pad", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly"}
 
 
 def checked_uuids(board_text):
-    """uuids of the items hyperdrc checks: top-level tracks, arcs, vias and Edge.Cuts graphics.
-    Other top-level items (footprints and zones, most of a large file) are skipped unbuilt."""
+    """uuids of the items hyperdrc checks: top-level tracks, arcs, vias and Edge.Cuts graphics,
+    and the pads and Edge.Cuts graphics of footprints. Everything else (zones, footprint
+    silkscreen and text: most of a large file) is skipped unbuilt."""
     out = set()
-    stack = []      # lists being built, inside a wanted top-level item
-    depth = 0       # nesting depth in the file
-    skipping = False
-    expect_head = False
+    heads = []      # head of each open list (None until read)
+    stack = None    # lists being built, inside a wanted item
+    want = 0        # depth of the wanted item
     for t in tokens(board_text):
         if t == "(":
-            depth += 1
-            if depth == 2:
-                expect_head = True
-                continue
-            if not skipping and depth > 2:
+            heads.append(None)
+            if stack is not None:
                 stack.append([])
             continue
         if t == ")":
-            expect_head = False
-            if depth == 2 and not skipping and stack:
-                item = stack.pop()
-                head = item[0]
-                if head.startswith("gr_"):
-                    layer = child(item, "layer")
-                    if not layer or len(layer) < 2 or layer[1] != "Edge.Cuts":
-                        item = None
-                if item is not None:
-                    u = child(item, "uuid") or child(item, "tstamp")
-                    if u and len(u) > 1:
-                        out.add(u[1])
-            elif depth > 2 and not skipping:
+            if not heads:
+                continue
+            if stack is not None:
                 node = stack.pop()
-                stack[-1].append(node)
-            if depth == 2:
-                skipping = False
-            depth -= 1
+                if len(heads) == want:
+                    finish_item(node, out)
+                    stack = None
+                else:
+                    stack[-1].append(node)
+            heads.pop()
             continue
         value = t[1] if isinstance(t, tuple) else t
-        if expect_head:
-            expect_head = False
-            if isinstance(t, str) and t in CHECKED:
+        if heads and heads[-1] is None:
+            heads[-1] = value if isinstance(t, str) else ""
+            d = len(heads)
+            if stack is None and isinstance(t, str) and (
+                    (d == 2 and t in CHECKED) or (d == 3 and heads[1] in ("footprint", "module") and t in FOOTPRINT_CHECKED)):
                 stack = [[t]]
-            else:
-                skipping = True
-            continue
-        if depth > 2 and not skipping:
-            stack[-1].append(value)
-        elif depth == 2 and not skipping:
+                want = d
+                continue
+        if stack is not None:
             stack[-1].append(value)
     return out
+
+
+def finish_item(item, out):
+    head = item[0]
+    if head.startswith("gr_") or head.startswith("fp_"):
+        layer = child(item, "layer")
+        if not layer or len(layer) < 2 or layer[1] != "Edge.Cuts":
+            return
+    u = child(item, "uuid") or child(item, "tstamp")
+    if u and len(u) > 1:
+        out.add(u[1])
 
 
 # ---------------------------------------------------------------------------------------------

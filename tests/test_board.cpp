@@ -287,9 +287,12 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     REQUIRE(f.clearance);
     CHECK(*f.clearance == 300000);
     CHECK(f.zone_connect == 2);
-    REQUIRE(f.net_tie_groups.size() == 2);
+    REQUIRE(f.net_tie_groups.size() == 3);  // the empty one keeps KiCad's group numbering
     CHECK(f.net_tie_groups[0] == std::vector<std::string>{"1", "2"});
     CHECK(f.net_tie_groups[1] == std::vector<std::string>{"3", "4", "5"});
+    CHECK(f.net_tie_groups[2].empty());
+    CHECK(f.net_tie_group("4") == 1);
+    CHECK(f.net_tie_group("9") == -1);
     CHECK(f.first_pad == 0);
     CHECK(f.pad_count == 2);
     // Courtyards: rect, arc, circle and poly on the front (the old arc and the curve skipped).

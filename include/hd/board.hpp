@@ -53,6 +53,7 @@ struct Via {
     UnusedLayers unused = UnusedLayers::KeepAll;
     std::uint64_t zone_layers = 0;  // layers listed in zone_layer_connections: always flashed
     int net = 0;
+    bool free = false;    // (free yes): keeps its net whatever it touches
     bool micro = false;   // microvia: the via size and drill rules don't apply to it
     std::string uuid;
     int line = 0;
@@ -90,6 +91,8 @@ struct Pad {
     UnusedLayers unused = UnusedLayers::KeepAll;
     std::uint64_t zone_layers = 0;
     bool convex_hull_clearance = false;  // custom pad: zones keep clear of its convex hull
+    bool castellated = false;     // (property pad_prop_castellated): may sit on the board edge
+    bool free = false;            // (pintype "free"): a "free" pin, which takes a track's net
     std::string uuid;
     int line = 0;
 
@@ -129,6 +132,8 @@ struct Footprint {
     std::vector<std::string> attributes;
     // Groups of pad numbers allowed to short (net ties).
     std::vector<std::vector<std::string>> net_tie_groups;
+    // The net-tie group a pad number belongs to (the last one naming it), or -1.
+    int net_tie_group(std::string_view number) const;
     std::vector<FpGraphic> courtyard[2];  // F.CrtYd, B.CrtYd
     int first_pad = 0;            // its pads are Board::pads[first_pad, first_pad + pad_count)
     int pad_count = 0;

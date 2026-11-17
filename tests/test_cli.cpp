@@ -121,10 +121,13 @@ TEST_CASE("cli --all-track-errors keeps a pair's hole clearance finding", "[cli]
     Pcb p;
     p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").via(5, 0, 0.6, 0.3, "+5V");
     auto in = hd::test::write_tmp("cli_alltrack.kicad_pcb", p.str());
-    Run one = run({"--input", in.string(), "--no-project"});
+    Run one = run({"--input", in.string(), "--no-project", "--keep-nets"});
     CHECK_THAT(one.out, ContainsSubstring("1 violation (shorting_items: 1)"));
-    Run all = run({"--input", in.string(), "--no-project", "--all-track-errors"});
+    Run all = run({"--input", in.string(), "--no-project", "--all-track-errors", "--keep-nets"});
     CHECK_THAT(all.out, ContainsSubstring("2 violations (hole_clearance: 1, shorting_items: 1)"));
+    // As KiCad: the via takes the track's net (or the track the via's), so nothing to report.
+    Run kicad = run({"--input", in.string(), "--no-project"});
+    CHECK_THAT(kicad.out, ContainsSubstring("0 violations"));
 }
 
 TEST_CASE("cli writes the JSON report to a file or stdout", "[cli]") {

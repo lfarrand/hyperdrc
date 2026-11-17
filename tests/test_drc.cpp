@@ -9,6 +9,7 @@
 
 #include "fixtures.hpp"
 #include "hd/board.hpp"
+#include "hd/connectivity.hpp"
 #include "hd/drc.hpp"
 
 using namespace hd;
@@ -34,6 +35,7 @@ DrcResult check(const std::string& text, const Rules& r, int threads = 1) {
     Board b = read_board(text);
     DrcOptions o;
     o.threads = threads;
+    o.propagate_nets = false;  // these tests are about geometry: keep the nets as written
     return run_drc(b, r, o);
 }
 }  // namespace
@@ -135,6 +137,7 @@ TEST_CASE("overlapping copper is a short or a crossing", "[drc]") {
     DrcOptions all;
     all.threads = 1;
     all.all_track_errors = true;
+    all.propagate_nets = false;
     DrcResult ra = run_drc(read_board(via.str()), rules, all);
     REQUIRE(ra.violations.size() == 2);
     CHECK(ra.violations[0].type == vt::kHoleClearance);
@@ -343,9 +346,14 @@ TEST_CASE("results are identical for any thread count and match brute force", "[
     Rules rules;
     std::string text = p.str();
     Board b = read_board(text);
-    DrcResult one = run_drc(b, rules, {1});
-    DrcResult four = run_drc(b, rules, {4});
-    DrcResult all = run_drc(b, rules, {0});
+    DrcOptions o1, o4, o0;
+    o1.threads = 1;
+    o4.threads = 4;
+    o0.threads = 0;
+    o1.propagate_nets = o4.propagate_nets = o0.propagate_nets = false;
+    DrcResult one = run_drc(b, rules, o1);
+    DrcResult four = run_drc(b, rules, o4);
+    DrcResult all = run_drc(b, rules, o0);
     CHECK(four.threads_used == 4);
     CHECK(all.threads_used >= 1);
     REQUIRE(one.violations.size() == four.violations.size());
@@ -418,4 +426,27 @@ TEST_CASE("a class's diff pair gap replaces the clearance within the pair only",
     DrcResult r = check(p.str(), rules);
     REQUIRE(r.violations.size() == 1);  // only OTHER against USB_DP
     CHECK(r.violations[0].required == 200000);
+}
+
+TEST_CASE("net propagation: touching copper takes the pads' net, or one net", "[drc][connectivity]") {
+    Rules rules = quiet_rules();
+    Pcb p;
+    // Two tracks of other nets crossing, and a via of a third net on one of them: one net.
+    p.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").segment(5, -3, 5, 3, 0.25, "F.Cu", "+5V").via(10, 0, 0.6, 0.3, "SIG");
+    Board b = read_board(p.str());
+    CHECK(run_drc(b, rules).violations.empty());
+    Connectivity c = compute_connectivity(b);
+    CHECK(c.renetted == 2);
+    CHECK(c.track_net[0] == c.track_net[1]);
+    CHECK(c.via_net[0] == c.track_net[0]);
+    DrcOptions keep;
+    keep.propagate_nets = false;
+    CHECK(run_drc(b, rules, keep).violations.size() == 2);
+    // A free via keeps its net: it doesn't join a track of another net.
+    Pcb f;
+    f.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND");
+    f.raw("(via (at 5 0) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (free yes) (net 2))");
+    Board fb = read_board(f.str());
+    CHECK(compute_connectivity(fb).via_net[0] == fb.vias[0].net);
+    CHECK(fb.vias[0].free);
 }

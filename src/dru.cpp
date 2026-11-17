@@ -560,7 +560,7 @@ private:
                     e->op = Op::Prop;
                     e->prop = p.prop;
                     e->item = item;
-                    if (p.prop == Prop::Reference) c_.uses_footprint = true;
+                    if (p.prop == Prop::Reference || p.prop == Prop::PadNumber) c_.uses_footprint = true;
                     if (p.prop == Prop::Width || p.prop == Prop::Diameter || p.prop == Prop::Hole) c_.uses_sizes = true;
                     if (p.prop == Prop::Layer) c_.uses_layer = true;
                     return e;

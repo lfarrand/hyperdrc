@@ -26,6 +26,7 @@ std::string layer_name(const Board& b, int layer) {
 struct ItemInfo {
     std::string kind, net, uuid, layer;
     int line = 0;
+    std::string label;  // pads: "R7 pad 1"
 };
 
 ItemInfo info(const Board& b, const ItemRef& r) {
@@ -34,17 +35,30 @@ ItemInfo info(const Board& b, const ItemRef& r) {
     switch (r.kind) {
         case ItemKind::Track: {
             const Track& t = b.tracks[static_cast<std::size_t>(r.index)];
-            i = {t.arc ? "arc" : "track", net(t.net), t.uuid, layer_name(b, t.layer), t.line};
+            i = {t.arc ? "arc" : "track", net(t.net), t.uuid, layer_name(b, t.layer), t.line, ""};
             break;
         }
         case ItemKind::Via: {
             const Via& v = b.vias[static_cast<std::size_t>(r.index)];
-            i = {"via", net(v.net), v.uuid, layer_name(b, v.layer_from) + "-" + layer_name(b, v.layer_to), v.line};
+            i = {"via", net(v.net), v.uuid, layer_name(b, v.layer_from) + "-" + layer_name(b, v.layer_to), v.line, ""};
             break;
         }
         case ItemKind::Edge: {
             const EdgeSeg& e = b.edges[static_cast<std::size_t>(r.index)];
-            i = {"edge", "", e.uuid, "Edge.Cuts", e.line};
+            i = {"edge", "", e.uuid, "Edge.Cuts", e.line, ""};
+            break;
+        }
+        case ItemKind::Pad: {
+            const Pad& p = b.pads[static_cast<std::size_t>(r.index)];
+            std::string layers;
+            for (std::size_t l = 0; l < b.copper_layers.size(); ++l) {
+                if (!p.on_layer(static_cast<int>(l))) continue;
+                if (layers.empty()) layers = b.copper_layers[l];
+                else layers = layers.substr(0, layers.find('-')) + "-" + b.copper_layers[l];
+            }
+            const Footprint& f = b.footprints[static_cast<std::size_t>(p.footprint)];
+            std::string label = (f.reference.empty() ? std::string("?") : f.reference) + " pad " + (p.number.empty() ? "(hole)" : p.number);
+            i = {"pad", net(p.net), p.uuid, layers, p.line, label};
             break;
         }
     }
@@ -120,7 +134,7 @@ std::string describe(const Board& b, const Violation& v) {
     s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm:";
     for (std::size_t k = 0; k < v.items.size(); ++k) {
         ItemInfo i = info(b, v.items[k]);
-        s << (k ? " /" : "") << " " << i.kind;
+        s << (k ? " /" : "") << " " << (i.label.empty() ? i.kind : i.label);
         if (!i.net.empty()) s << " " << i.net;
         s << " (line " << i.line << ")";
     }

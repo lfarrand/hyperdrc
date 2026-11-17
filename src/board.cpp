@@ -21,6 +21,14 @@ bool Footprint::has_attribute(std::string_view a) const {
     return std::find(attributes.begin(), attributes.end(), a) != attributes.end();
 }
 
+int Footprint::net_tie_group(std::string_view number) const {
+    int found = -1;
+    for (std::size_t g = 0; g < net_tie_groups.size(); ++g)
+        for (const auto& n : net_tie_groups[g])
+            if (n == number) found = static_cast<int>(g);
+    return found;
+}
+
 int Board::copper_index(std::string_view name) const {
     for (std::size_t i = 0; i < copper_layers.size(); ++i)
         if (copper_layers[i] == name) return static_cast<int>(i);
@@ -292,6 +300,7 @@ private:
             }
         }
         v.net = net_of(n);
+        v.free = flag(n.find("free"));
         v.uuid = uuid_of(n);
         v.line = n.line;
         b_.vias.push_back(std::move(v));
@@ -690,6 +699,11 @@ private:
                     int l = b_.copper_index(c.items[i].atom);
                     if (l >= 0 && l < 64) pad.zone_layers |= std::uint64_t{1} << l;
                 }
+            } else if (h == "property") {
+                for (std::size_t i = 1; i < c.size(); ++i)
+                    if (!c.items[i].is_list && c.items[i].atom == "pad_prop_castellated") pad.castellated = true;
+            } else if (h == "pintype") {
+                pad.free = c.size() > 1 && !c.items[1].is_list && c.items[1].atom == "free";
             } else if (h == "backdrill" || h == "tertiary_drill" || h == "front_post_machining" || h == "back_post_machining") {
                 notes_.add("pad " + h + " ignored", c.line);
             } else {
@@ -797,21 +811,31 @@ private:
             for (std::size_t i = 1; i < a->size(); ++i)
                 if (!a->items[i].is_list) fp.attributes.push_back(a->items[i].atom);
         if (const SNode* g = n.find("net_tie_pad_groups")) {
+            // KiCad: comma-separated pad numbers, backslash escapes, whitespace trimmed.
             for (std::size_t i = 1; i < g->size(); ++i) {
                 if (g->items[i].is_list) continue;
                 std::vector<std::string> group;
                 std::string cur;
                 auto flush = [&] {
-                    auto b = cur.find_first_not_of(' '), e = cur.find_last_not_of(' ');
+                    auto b = cur.find_first_not_of(" \t\r\n"), e = cur.find_last_not_of(" \t\r\n");
                     if (b != std::string::npos) group.push_back(cur.substr(b, e - b + 1));
                     cur.clear();
                 };
+                bool esc = false;
                 for (char ch : g->items[i].atom) {
-                    if (ch == ',') flush();
-                    else cur += ch;
+                    if (esc) {
+                        cur += ch;
+                        esc = false;
+                    } else if (ch == '\\') {
+                        esc = true;
+                    } else if (ch == ',') {
+                        flush();
+                    } else {
+                        cur += ch;
+                    }
                 }
                 flush();
-                if (!group.empty()) fp.net_tie_groups.push_back(std::move(group));
+                fp.net_tie_groups.push_back(std::move(group));  // empty groups keep KiCad's numbering
             }
         }
         Placement place{fp.at, fp.angle};

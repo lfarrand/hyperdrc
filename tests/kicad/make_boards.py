@@ -266,7 +266,65 @@ def pad_shapes():
     return b
 
 
-BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes]
+def pad_rules():
+    """Item 5: pads against tracks, vias, pads and the outline, and KiCad's pad exemptions: pads
+    without a net, one logical pad on two nets, net ties, clearance overrides, free pads,
+    connector and castellated pads at the edge, a non-plated slot as outline, and vias and pads
+    without their pad on unconnected layers. One case per footprint, 10 mm apart."""
+    b = Board("pad_rules", inner=2, rules={"min_copper_edge_clearance": 0.5, "min_hole_clearance": 0.25})
+    b.outline(-5, -5, 125, 45)
+    def pad(num, kind, shape, at, body, net=""):
+        if net:
+            body += ' (net %d "%s")' % (b.net(net), net)
+        return (num, kind, shape, at, 0, body)
+    smd = '(size 1 1) (layers "F.Cu" "F.Mask")'
+    pth = '(size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask")'
+    # pads of other nets 0.1 apart, no-net pads 0.1 apart, overlapping other nets, overlap with no net
+    b.footprint("P1", 0, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (1.1, 0), smd, "B")])
+    b.footprint("P2", 10, 0, 0, [pad("1", "smd", "rect", (0, 0), smd), pad("2", "smd", "rect", (1.1, 0), smd)])
+    b.footprint("P3", 20, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (0.5, 0), smd, "B")])
+    b.footprint("P4", 30, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (0.5, 0), smd)])
+    # one logical pad on two nets; on unconnected nets; net ties (one group, two groups)
+    b.footprint("P5", 40, 0, 0, [pad("5", "smd", "rect", (0, 0), smd, "A"), pad("5", "smd", "rect", (1.15, 0), smd, "B")])
+    b.footprint("P6", 50, 0, 0, [pad("5", "smd", "rect", (0, 0), smd, "unconnected-(P6-Pad5)"),
+                                 pad("5", "smd", "rect", (1.15, 0), smd, "unconnected-(P6-Pad5b)")])
+    b.footprint("P7", 60, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (0.8, 0), smd, "B")],
+                extra='(net_tie_pad_groups "1,2")')
+    b.footprint("P8", 70, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (0.8, 0), smd, "B")],
+                extra='(net_tie_pad_groups "1" "2")')
+    b.track(59, 0, 60.35, 0, 0.2, "F.Cu", "A")  # into the tie's other pad, inside its own
+    # clearance overrides: pad 0.5, footprint 0.4, tiny (floored by the board minimum 0)
+    b.footprint("P9", 80, 0, 0, [pad("1", "smd", "rect", (0, 0), smd + " (clearance 0.5)", "A")])
+    b.track(78, 0.9, 82, 0.9, 0.2, "F.Cu", "B")
+    b.footprint("P10", 90, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A")], extra="(clearance 0.4)")
+    b.track(88, 0.9, 92, 0.9, 0.2, "F.Cu", "B")
+    # tracks against pads: near, over (short), no net against no net
+    b.footprint("P11", 100, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A"), pad("2", "smd", "rect", (5, 0), smd)])
+    b.track(98, 0.65, 102, 0.65, 0.2, "F.Cu", "B")
+    b.track(104.8, -2, 104.8, 2, 0.2, "F.Cu", "")
+    b.footprint("P12", 110, 0, 0, [pad("1", "smd", "rect", (0, 0), smd, "A")])
+    b.track(108, 0, 112, 0, 0.2, "F.Cu", "B")
+    # a free pad and the track touching it; a plated pad's hole near a track
+    b.footprint("P13", 0, 15, 0, [pad("1", "thru_hole", "circle", (0, 0), pth + ' (pintype "free")', "unconnected-(P13-Pad1)")])
+    b.track(0, 15, 3, 15, 0.2, "F.Cu", "A")
+    b.footprint("P14", 10, 15, 0, [pad("1", "thru_hole", "circle", (0, 0), pth + " (remove_unused_layers yes)", "A")])
+    b.track(8, 15.6, 12, 15.6, 0.2, "In1.Cu", "B")  # 0.1 from its bare hole on In1.Cu, over its pad elsewhere
+    b.via(20, 15, 0.8, 0.4, "A", extra="")
+    b.raw('\t(via (at 30 15) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (remove_unused_layers yes) (net %d) (uuid "%s"))' % (
+        b.net("A"), b.uuid()))
+    b.track(30, 15, 33, 15, 0.2, "F.Cu", "A")
+    b.track(18, 15.4, 22, 15.4, 0.2, "In1.Cu", "B")  # over the kept via pad: a short
+    b.track(28, 15.4, 32, 15.4, 0.2, "In1.Cu", "B")  # 0.1 from the bare hole: clearance
+    # pads at the edge: plain, connector, castellated; a slot as outline
+    b.footprint("E1", 40, -4.7, 0, [pad("1", "smd", "rect", (0, 0), smd, "A")])
+    b.footprint("E2", 50, -4.7, 0, [pad("1", "connect", "rect", (0, 0), '(size 1 1) (layers "F.Cu" "F.Mask")', "A")])
+    b.footprint("E3", 60, -4.7, 0, [pad("1", "smd", "rect", (0, 0), smd + " (property pad_prop_castellated)", "A")])
+    b.footprint("E4", 70, 15, 0, [pad("", "np_thru_hole", "oval", (0, 0), '(size 1 2) (drill oval 1 2) (layers "*.Cu" "*.Mask")')])
+    b.track(70.9, 12, 70.9, 18, 0.2, "F.Cu", "A")
+    return b
+
+
+BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules]
 
 
 def main():
