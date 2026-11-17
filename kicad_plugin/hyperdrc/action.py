@@ -67,10 +67,16 @@ def summary(report, limit=MAX_LISTED):
     if len(v) > limit:
         lines.append("  ... and %d more (see the JSON report)" % (len(v) - limit))
     stats = report.get("stats", {})
-    if stats.get("footprints_not_checked") or stats.get("zones_not_checked"):
+    if "pads_not_checked" in stats:
+        unchecked = "%d pads" % stats["pads_not_checked"]
+        pending = stats["pads_not_checked"]
+    else:  # reports from HyperDRC 0.1
+        unchecked = "%d footprints (pads)" % stats.get("footprints_not_checked", 0)
+        pending = stats.get("footprints_not_checked", 0)
+    if pending or stats.get("zones_not_checked"):
         lines.append("")
-        lines.append("Not checked yet: %d footprints (pads), %d zones. Run KiCad's DRC for those." % (
-            stats.get("footprints_not_checked", 0), stats.get("zones_not_checked", 0)))
+        lines.append("Not checked yet: %s, %d zones. Run KiCad's DRC for those." % (
+            unchecked, stats.get("zones_not_checked", 0)))
     notes = [n for n in report.get("notes", []) if "custom rules" in n or "no project" in n]
     if notes:
         lines.append("")

@@ -70,6 +70,23 @@ class Board:
                           '(layer "Edge.Cuts") (uuid "%s"))' % (x0, y0, x1, y1, self.uuid()))
         return self
 
+    def footprint(self, ref, x, y, angle, pads, back=False, extra=""):
+        """A footprint at (x, y) turned by angle; pads are (number, kind, shape, (px, py),
+        local angle, body) with body the rest of the pad's s-expression. Pad angles in the file
+        are board-absolute, so the footprint's angle is added."""
+        side = "B" if back else "F"
+        out = ['\t(footprint "hyperdrc:%s" (layer "%s.Cu") (uuid "%s") (at %g %g %g)' % (ref, side, self.uuid(), x, y, angle),
+               '\t\t(property "Reference" "%s" (at 0 -3 %g) (layer "%s.SilkS") (uuid "%s") (effects (font (size 1 1))))' % (
+                   ref, angle, side, self.uuid())]
+        if extra:
+            out.append("\t\t" + extra)
+        for number, kind, shape, (px, py), local, body in pads:
+            out.append('\t\t(pad "%s" %s %s (at %g %g %g) %s (uuid "%s"))' % (
+                number, kind, shape, px, py, (angle + local) % 360, body.replace("$S", side), self.uuid()))
+        out.append("\t)")
+        self.items.append("\n".join(out))
+        return self
+
     def raw(self, text):
         self.items.append(text)
         return self
@@ -200,7 +217,56 @@ def custom_rules():
     return b
 
 
-BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules]
+def pad_shapes():
+    """Item 4: every pad shape KiCad has, in footprints turned by 0, 90, 180, 270 and 33 degrees,
+    on the front and the back, with offsets, slots, padstacks and custom shapes. Nothing is
+    near anything else, so KiCad finds nothing; tests/kicad/check_pads.py compares the pads
+    HyperDRC reads with KiCad's own."""
+    smd = '(size %s) (layers "$S.Cu" "$S.Mask")'
+    pth = '(size %s) (drill %s) (layers "*.Cu" "*.Mask")'
+    pads = [
+        ("1", "smd", "circle", (0, 0), 0, smd % "1 1"),
+        ("2", "thru_hole", "oval", (3, 0), 0, pth % ("1.6 0.9", "oval 1.0 0.5")),
+        ("3", "smd", "rect", (6, 0), 15, smd % "1.2 0.7"),
+        ("4", "smd", "trapezoid", (9, 0), 0, (smd % "1.2 0.8") + " (rect_delta 0.3 0)"),
+        ("5", "smd", "trapezoid", (12, 0), 0, (smd % "1.2 0.8") + " (rect_delta 0 0.2)"),
+        ("6", "smd", "roundrect", (0, 3), 0, (smd % "1.4 0.8") + " (roundrect_rratio 0.25)"),
+        ("7", "smd", "roundrect", (3, 3), 0, (smd % "1.4 1.0") +
+         " (roundrect_rratio 0.2) (chamfer_ratio 0.2) (chamfer top_left bottom_right)"),
+        ("8", "smd", "rect", (6, 3), 0, (smd % "1.2 1.0") +
+         " (chamfer_ratio 0.25) (chamfer top_left top_right bottom_left bottom_right)"),
+        ("9", "thru_hole", "circle", (9, 3), 0, pth % ("1.7 1.7", "0.8 (offset 0.3 0.1)")),
+        ("10", "np_thru_hole", "circle", (12, 3), 0, pth % ("1.2 1.2", "1.2")),
+        ("11", "smd", "custom", (0, 6.5), 0, (smd % "0.6 0.6") +
+         ' (options (clearance outline) (anchor rect)) (primitives'
+         ' (gr_poly (pts (xy 0 -0.8) (xy 0.9 -0.3) (xy 0.5 0.6) (xy -0.4 0.4)) (width 0) (fill yes))'
+         ' (gr_line (start -0.9 0) (end -0.9 0.9) (width 0.2))'
+         ' (gr_arc (start 0.6 0.8) (mid 1.0 1.1) (end 1.3 0.7) (width 0.15))'
+         ' (gr_circle (center -0.6 -0.7) (end -0.3 -0.7) (width 0) (fill yes))'
+         ' (gr_circle (center 1.1 -0.9) (end 1.3 -0.9) (width 0.1) (fill no))'
+         ' (gr_rect (start -1.4 0.9) (end -1.0 1.3) (width 0.1) (fill no)))'),
+        ("12", "smd", "custom", (4, 6.5), 0, (smd % "0.7 0.7") +
+         ' (options (clearance convexhull) (anchor circle)) (primitives'
+         ' (gr_poly (pts (xy 0.2 -0.3) (xy 1.2 -0.3) (xy 1.2 0.3) (xy 0.2 0.3)) (width 0.1))'
+         ' (gr_rect (start -1.2 -0.3) (end -0.6 0.3) (width 0.05) (fill yes)))'),
+        ("13", "thru_hole", "circle", (8, 6.5), 0, (pth % ("1.4 1.4", "0.7")) +
+         ' (padstack (mode front_inner_back) (layer "Inner" (shape circle) (size 0.9 0.9))'
+         ' (layer "B.Cu" (shape rect) (size 1.6 1.2)))'),
+        ("14", "thru_hole", "circle", (12, 6.5), 0, (pth % ("1.4 1.4", "0.7")) +
+         ' (padstack (mode custom) (layer "In1.Cu" (shape oval) (size 1.5 0.9))'
+         ' (layer "In2.Cu" (shape roundrect) (size 1.2 1.2) (roundrect_rratio 0.3)))'),
+        ("15", "smd", "oval", (0, 9.5), 0, smd % "0.6 1.5"),
+        ("16", "smd", "roundrect", (3, 9.5), 0, (smd % "0.5 0.5") + " (roundrect_rratio 0.5)"),
+    ]
+    b = Board("pad_shapes", inner=2)
+    b.outline(-10, -10, 190, 50)
+    for i, angle in enumerate((0, 90, 180, 270, 33)):
+        b.footprint("F%d" % (i + 1), 5 + 36 * i, 5, angle, pads)
+        b.footprint("B%d" % (i + 1), 5 + 36 * i, 32, angle, pads, back=True)
+    return b
+
+
+BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes]
 
 
 def main():

@@ -131,3 +131,36 @@ TEST_CASE("sexpr can skip unwanted top-level items quickly", "[sexpr]") {
     // the same text parses fully without a filter
     CHECK_FALSE(parse_sexpr(text).items[1].skipped);
 }
+
+namespace {
+bool keep_fp(std::string_view kw) { return kw == "footprint" || kw == "segment"; }
+bool keep_pad(std::string_view kw, std::string_view raw) { return kw == "pad" || raw.find("keep") != std::string_view::npos; }
+}  // namespace
+
+TEST_CASE("sexpr can filter the children of chosen top-level items", "[sexpr]") {
+    const char* text =
+        "(kicad_pcb\n"
+        " (footprint \"R\" (fp_line (a \")\")\n (b))\n  (pad 1 (at 0 0))\n  (fp_text keep) bare)\n"
+        " (segment (start 1 2) (fp_line x))\n"
+        " (zone (pad 2)))";
+    ParseFilter f;
+    f.top = keep_fp;
+    f.parent = "footprint";
+    f.nested = keep_pad;
+    SNode n = parse_sexpr(text, f);
+    REQUIRE(n.size() == 4);
+    const SNode& fp = n.items[1];
+    CHECK_FALSE(fp.skipped);
+    REQUIRE(fp.size() == 6);
+    CHECK(fp.items[2].skipped);          // fp_line: rejected
+    CHECK(fp.items[2].head() == "fp_line");
+    CHECK_FALSE(fp.items[3].skipped);    // pad: kept and built
+    CHECK(fp.items[3].line == 4);        // lines counted through the skipped child
+    CHECK(fp.items[3].find("at")->number_at(2) == 0.0);
+    CHECK_FALSE(fp.items[4].skipped);    // kept for what its text holds
+    CHECK(fp.items[5].atom == "bare");
+    const SNode& seg = n.items[2];
+    CHECK_FALSE(seg.items[2].skipped);   // other items' children aren't filtered
+    CHECK(n.items[3].skipped);           // zone: rejected at the top
+    CHECK_THROWS_WITH(parse_sexpr("(a (footprint (fp_line (x)", f), ContainsSubstring("unterminated list"));
+}

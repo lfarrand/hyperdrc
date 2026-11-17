@@ -17,6 +17,7 @@ bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' |
 class Reader {
 public:
     Reader(std::string_view t, KeepFn keep) : text_(t), keep_(keep) {}
+    Reader(std::string_view t, const ParseFilter& f) : text_(t), keep_(f.top), parent_(f.parent), nested_(f.nested) {}
 
     SNode read_top() {
         skip_space();
@@ -31,6 +32,8 @@ public:
 private:
     std::string_view text_;
     KeepFn keep_ = nullptr;
+    std::string_view parent_;
+    NestedKeepFn nested_ = nullptr;
     std::size_t pos_ = 0;
     int line_ = 1;
     int depth_ = 0;
@@ -69,6 +72,17 @@ private:
                     std::string_view kw = peek_keyword();
                     if (!keep_(kw)) {
                         node.items.push_back(skip_list(kw, save_line));
+                        continue;
+                    }
+                    pos_ = save;
+                    line_ = save_line;
+                } else if (nested_ && depth_ == 2 && node.head() == parent_) {
+                    std::size_t save = pos_;
+                    int save_line = line_;
+                    std::string_view kw = peek_keyword();
+                    SNode skipped = skip_list(kw, save_line);
+                    if (!nested_(kw, text_.substr(save, pos_ - save))) {
+                        node.items.push_back(std::move(skipped));
                         continue;
                     }
                     pos_ = save;
@@ -213,5 +227,7 @@ bool parse_number(std::string_view s, double& out) {
 SNode parse_sexpr(std::string_view text) { return Reader(text, nullptr).read_top(); }
 
 SNode parse_sexpr(std::string_view text, KeepFn keep) { return Reader(text, keep).read_top(); }
+
+SNode parse_sexpr(std::string_view text, const ParseFilter& filter) { return Reader(text, filter).read_top(); }
 
 }  // namespace hd

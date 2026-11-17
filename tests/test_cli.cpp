@@ -77,8 +77,8 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
     CHECK(r.rc == kExitViolations);
     CHECK_THAT(r.out, ContainsSubstring("1 violation (clearance: 1)"));
     CHECK_THAT(r.out, ContainsSubstring("  clearance: 0.150 mm < 0.200 mm on F.Cu"));
-    CHECK_THAT(r.out, ContainsSubstring("not checked yet: 1 footprints, 1 zones"));
-    CHECK_THAT(r.err, ContainsSubstring("note: 1 footprints not checked yet"));
+    CHECK_THAT(r.out, ContainsSubstring("not checked yet: 0 pads, 1 zones"));
+    CHECK_THAT(r.err, ContainsSubstring("note: 1 zones not checked yet"));
     CHECK_THAT(r.err, ContainsSubstring("pair tests"));
 
     // A rule change makes it clean: exit 0.

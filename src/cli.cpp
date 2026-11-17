@@ -342,8 +342,8 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             }
             if (static_cast<long>(r.violations.size()) > shown && shown > 0)
                 out << "  ... and " << (static_cast<long>(r.violations.size()) - shown) << " more\n";
-            if (b.footprints || b.zones)
-                out << "not checked yet: " << b.footprints << " footprints, " << b.zones << " zones\n";
+            if (!b.pads.empty() || b.zones)
+                out << "not checked yet: " << b.pads.size() << " pads, " << b.zones << " zones\n";
         }
         if (!r.violations.empty()) return kExitViolations;
         return incomplete ? kExitIncomplete : kExitClean;

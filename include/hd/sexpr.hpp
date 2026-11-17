@@ -56,6 +56,18 @@ SNode parse_sexpr(std::string_view text);
 using KeepFn = bool (*)(std::string_view keyword);
 SNode parse_sexpr(std::string_view text, KeepFn keep);
 
+// A finer filter: `top` as above for the children of the top-level list; and for the
+// children of each kept top-level list whose keyword is `parent`, `nested` is given the
+// child's keyword and its raw text (from '(' to ')') and decides whether it is built. Used to
+// read footprints without their silkscreen, 3D models and text.
+using NestedKeepFn = bool (*)(std::string_view keyword, std::string_view raw);
+struct ParseFilter {
+    KeepFn top = nullptr;
+    std::string_view parent;
+    NestedKeepFn nested = nullptr;
+};
+SNode parse_sexpr(std::string_view text, const ParseFilter& filter);
+
 // True if `s` parses completely as a finite floating point number.
 bool parse_number(std::string_view s, double& out);
 

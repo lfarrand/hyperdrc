@@ -137,7 +137,8 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << "  \"threads\": " << r.threads_used << ",\n";
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
-       << ", \"footprints_not_checked\": " << b.footprints << ", \"zones_not_checked\": " << b.zones << "},\n";
+       << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
+       << ", \"pads_not_checked\": " << b.pads.size() << ", \"zones_not_checked\": " << b.zones << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
        << ", \"min_track_width\": " << mm(rules.min_track_width) << ", \"min_via_diameter\": " << mm(rules.min_via_diameter)
        << ", \"min_drill\": " << mm(rules.min_drill) << ", \"min_annular\": " << mm(rules.min_annular)

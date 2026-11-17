@@ -32,5 +32,9 @@
       "clearance/error": 2,
       "clearance/warning": 1
     }
+  },
+  "pad_shapes": {
+    "why": "every pad shape, front and back, at five angles, nothing close to anything: KiCad finds nothing HyperDRC checks (its own padstack and library warnings aside); check_pads.py compares the pads themselves",
+    "kicad": {}
   }
 }

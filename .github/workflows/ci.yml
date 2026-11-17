@@ -110,6 +110,12 @@ jobs:
             --json bench.json --max-missed 0 --expected-extras tools/expected_extras.json | tee bench.md
       - name: KiCad's answers on the purpose-made boards
         run: python3 tests/kicad/check_kicad.py bench-out
+      - name: Pads as KiCad reads them
+        # Every pad of the demo boards and of tests/kicad/pad_shapes against KiCad's own (its
+        # Python module): position, layers, hole, and copper shape at sample points.
+        run: |
+          python3 tests/kicad/check_pads.py --grid 41 --dump build/hd_dump_pads tests/kicad/pad_shapes.kicad_pcb
+          find /usr/share/kicad/demos -name '*.kicad_pcb' -print0 | xargs -0 python3 tests/kicad/check_pads.py --dump build/hd_dump_pads
       - name: Summary
         if: always()
         run: cat bench.md >> "$GITHUB_STEP_SUMMARY" || true

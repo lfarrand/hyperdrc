@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #pragma once
-// The subset of a KiCad board that HyperDRC checks today: tracks (segments and arcs), vias
-// and the board outline. Everything else in the file is counted and reported as not checked.
+// The subset of a KiCad board that HyperDRC reads: tracks (segments and arcs), vias, the board
+// outline, and footprints with their pads and courtyards. Everything else in the file is
+// counted and reported as not checked.
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "hd/geometry.hpp"
+#include "hd/pad.hpp"
 
 namespace hd {
 
@@ -67,6 +70,73 @@ struct EdgeSeg {
     int line = 0;
 };
 
+// A pad, in board coordinates. Its copper is the same on every copper layer it is on unless
+// the file gives a padstack with per-layer shapes.
+struct Pad {
+    int footprint = -1;           // index into Board::footprints
+    std::string number;
+    PadAttr attr = PadAttr::SMD;
+    Vec at;                       // board position: the hole's centre
+    double angle = 0;             // degrees, board frame (as in the file)
+    std::uint64_t layers = 0;     // copper layers: bit i is Board::copper_layers[i]
+    std::vector<PadCopper> copper;            // copper[0] unless layer_shape says otherwise
+    std::vector<std::uint8_t> layer_shape;    // per copper layer, an index into copper (empty: 0)
+    Vec drill;                    // drill size; (0, 0) when there is no hole
+    bool oblong = false;          // a slot
+    HoleShape hole;               // valid when has_hole()
+    int net = 0;
+    std::optional<double> clearance;  // the pad's own clearance override, nm
+    int zone_connect = -1;        // -1 inherit, else KiCad's ZONE_CONNECTION value
+    UnusedLayers unused = UnusedLayers::KeepAll;
+    std::uint64_t zone_layers = 0;
+    bool convex_hull_clearance = false;  // custom pad: zones keep clear of its convex hull
+    std::string uuid;
+    int line = 0;
+
+    bool has_hole() const { return drill.x > 0 && drill.y > 0; }
+    bool on_layer(int layer) const { return layer >= 0 && layer < 64 && ((layers >> layer) & 1u); }
+    const PadCopper& copper_on(int layer) const {
+        if (layer_shape.empty() || layer < 0 || static_cast<std::size_t>(layer) >= layer_shape.size()) return copper[0];
+        return copper[layer_shape[static_cast<std::size_t>(layer)]];
+    }
+};
+
+// One courtyard or footprint graphic, in board coordinates: a segment, an arc or a circle
+// (curved), or a closed polygon (pts).
+struct FpGraphic {
+    std::string kind;             // fp_line, fp_arc, fp_circle, fp_rect, fp_poly
+    Vec a, b;
+    bool curved = false;
+    Arc geom;
+    std::vector<Vec> pts;         // fp_rect and fp_poly: the corners, closed implicitly
+    double width = 0;
+    bool filled = false;
+    std::string uuid;
+    int line = 0;
+};
+
+struct Footprint {
+    std::string reference;
+    std::string lib_id;
+    std::string uuid;
+    Vec at;
+    double angle = 0;             // degrees
+    bool back = false;            // placed on the back side (flipped)
+    std::optional<double> clearance;  // footprint-level clearance override, nm
+    int zone_connect = -1;
+    // (attr ...): smd, through_hole, board_only, exclude_from_pos_files, exclude_from_bom,
+    // allow_missing_courtyard, dnp, allow_soldermask_bridges
+    std::vector<std::string> attributes;
+    // Groups of pad numbers allowed to short (net ties).
+    std::vector<std::vector<std::string>> net_tie_groups;
+    std::vector<FpGraphic> courtyard[2];  // F.CrtYd, B.CrtYd
+    int first_pad = 0;            // its pads are Board::pads[first_pad, first_pad + pad_count)
+    int pad_count = 0;
+    int line = 0;
+
+    bool has_attribute(std::string_view a) const;
+};
+
 struct Board {
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
@@ -75,8 +145,9 @@ struct Board {
     std::vector<Track> tracks;
     std::vector<Via> vias;
     std::vector<EdgeSeg> edges;
-    std::size_t edge_items = 0;             // source outline graphics
-    std::size_t footprints = 0;             // present but not checked yet
+    std::size_t edge_items = 0;             // source outline graphics (board and footprints)
+    std::vector<Footprint> footprints;
+    std::vector<Pad> pads;
     std::size_t zones = 0;                  // present but not checked yet
     std::vector<std::string> notes;         // things read approximately or skipped
 
