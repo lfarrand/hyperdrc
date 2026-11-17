@@ -41,6 +41,7 @@ struct ItemRef {
 struct Violation {
     std::string type;
     double actual = 0;    // nm: a size, or a distance clamped at 0 as KiCad reports it
+    double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
     int layer = -1;       // copper layer index, or -1 when it applies to several
     Vec pos;              // where to look, nm

@@ -188,13 +188,6 @@ jobs:
           for f in mps-pinned-out mps-live-out; do
             echo "$f notes:"; python3 -c "import json,sys; [print('  ' + n) for n in json.load(open(sys.argv[1]))['notes']]" $f/MPS_Switching_Cell.hyperdrc.json || true
           done | tee -a mps.md
+          # Only the summary leaves the job: the reports hold the private board's nets,
+          # positions and item ids, which this repository's readers may not be entitled to.
           cat mps.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Keep the results
-        if: always() && steps.token.outputs.have == 'yes'
-        uses: actions/upload-artifact@v4
-        with:
-          name: mps-board
-          path: |
-            mps.md
-            mps-*.json
-            mps-*-out/*.json

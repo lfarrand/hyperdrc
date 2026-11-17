@@ -162,15 +162,17 @@ class CompareTests(unittest.TestCase):
 
     def test_overlaps_kicad_does_not_report(self):
         rep = {"violations": [
-            {"type": "shorting_items", "actual": 0, "items": [{"kind": "via", "uuid": "v"}, {"kind": "track", "uuid": "t"}]},
-            {"type": "hole_clearance", "actual": 0, "items": [{"kind": "arc", "uuid": "a"}, {"kind": "via", "uuid": "v"}]},
-            {"type": "shorting_items", "actual": 0, "items": [{"kind": "pad", "uuid": "p"}, {"kind": "track", "uuid": "t"}]},
-            {"type": "clearance", "actual": 0.05, "items": [{"kind": "track", "uuid": "t"}, {"kind": "track", "uuid": "u"}]},
-            {"type": "tracks_crossing", "actual": 0, "items": [{"kind": "track", "uuid": "u"}]}]}
+            {"type": "shorting_items", "gap": -0.1, "items": [{"kind": "via", "uuid": "v"}, {"kind": "track", "uuid": "t"}]},
+            {"type": "hole_clearance", "gap": -0.05, "items": [{"kind": "arc", "uuid": "a"}, {"kind": "via", "uuid": "v"}]},
+            {"type": "shorting_items", "gap": -0.1, "items": [{"kind": "pad", "uuid": "p"}, {"kind": "track", "uuid": "t"}]},
+            {"type": "shorting_items", "gap": 0, "items": [{"kind": "track", "uuid": "x"}, {"kind": "track", "uuid": "y"}]},
+            {"type": "clearance", "gap": 0.05, "items": [{"kind": "track", "uuid": "t"}, {"kind": "track", "uuid": "u"}]},
+            {"type": "tracks_crossing", "gap": -0.2, "items": [{"kind": "track", "uuid": "u"}]}]}
+        # exact touching (gap 0) is something KiCad reports: not an overlap
         self.assertEqual(bench.overlaps(rep), {("shorting_items", ("t", "v")), ("hole_clearance", ("a", "v"))})
         ours = bench.hyperdrc_findings(rep)
         c = bench.compare(set(), ours, overlap=bench.overlaps(rep))
-        self.assertEqual((c["extra"], c["overlap"]), (3, 2))
+        self.assertEqual((c["extra"], c["overlap"]), (4, 2))
         # one KiCad does report is "both", not an overlap
         c = bench.compare({("shorting_items", ("t", "v"))}, ours, overlap=bench.overlaps(rep))
         self.assertEqual((c["both"], c["overlap"]), (1, 1))
@@ -230,6 +232,17 @@ class CheckKicadTests(unittest.TestCase):
             with redirect_stderr(io.StringIO()):
                 self.assertEqual(check_kicad.main([]), 2)
                 self.assertEqual(check_kicad.main([tmp]), 1)  # the real expectations: no reports here
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_load_allowed(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            for i, data in enumerate([{"boards": {"a": 3, "why": "x"}}, {"a": 3}, {"why": "x", "boards": {"a": 3}}, [1]]):
+                path = os.path.join(tmp, "%d.json" % i)
+                with open(path, "w") as f:
+                    json.dump(data, f)
+                self.assertEqual(bench.load_allowed(path), {} if i == 3 else {"a": 3})
         finally:
             shutil.rmtree(tmp)
 

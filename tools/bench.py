@@ -22,16 +22,17 @@ Findings are matched by type and the uuids of the items involved:
             199 findings of each type (499 clearance findings), so beyond that its report can't
             confirm or refute ours. Not counted as extra.
   overlap   found by hyperdrc only: copper of two tracks, arcs or vias of different nets that
-            overlaps (or a hole cutting into it), which KiCad 10.0.8 doesn't report (only exact
-            touching is; tests/kicad/arc_touch and via_over_via reproduce it). Not counted as
-            extra; listed so a KiCad that starts reporting them shows up as missed.
+            overlaps (a negative gap in hyperdrc's report; or a hole cutting into it), which
+            KiCad 10.0.8 doesn't report (exact touching it does; tests/kicad/arc_touch and
+            via_over_via reproduce it). Not counted as extra.
 Matched findings whose severities differ are counted too (severity_diff). The input boards are
 never modified. Needs kicad-cli on the PATH (or $KICAD_CLI) unless --no-kicad is given, or
 --kicad-reports names a folder of KiCad reports made earlier (<board>.kicad.json).
 
---expected-extras FILE (JSON: {"board name": allowed extras}) fails the run when a board has
-more extra findings than its entry allows (none if it has no entry), so an unexplained new
-false positive fails CI; --max-missed N does the same for missed KiCad findings.
+--expected-extras FILE (JSON: {"boards": {"board name": allowed extras}}, or just the inner
+object) fails the run when a board has more extra findings than its entry allows (none if it
+has no entry), so an unexplained new false positive fails CI; --max-missed N does the same
+for missed KiCad findings.
 
 --no-creepage runs KiCad on a temporary copy whose custom rules (.kicad_dru) have their
 creepage constraints removed: KiCad's creepage engine can run out of memory on large boards
@@ -215,11 +216,20 @@ ROUTING_KINDS = {"track", "arc", "via"}
 
 def overlaps(report):
     """Findings in a hyperdrc report where two tracks, arcs or vias of different nets overlap
-    (a gap of 0): the case KiCad 10.0.8's track check doesn't report."""
+    (a negative gap; exactly touching is 0 and KiCad reports it): the case KiCad 10.0.8's
+    track check doesn't report."""
     return {(v["type"], tuple(sorted(i.get("uuid", "") for i in v["items"])))
             for v in report.get("violations", [])
-            if v.get("actual") == 0 and v["type"] in ("shorting_items", "tracks_crossing", "hole_clearance")
+            if v.get("gap", 0) < 0 and v["type"] in ("shorting_items", "tracks_crossing", "hole_clearance")
             and len(v["items"]) == 2 and all(i.get("kind") in ROUTING_KINDS for i in v["items"])}
+
+
+def load_allowed(path):
+    """The allowed extras per board: {"boards": {...}} or the board object itself."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    boards = data.get("boards", data) if isinstance(data, dict) else {}
+    return {k: v for k, v in boards.items() if isinstance(v, int)}
 
 
 def compare(kicad, ours, capped=frozenset(), kicad_sev=None, our_sev=None, overlap=frozenset()):
@@ -511,7 +521,7 @@ def main(argv=None, runner=subprocess.run):
     ap.add_argument("--no-creepage", action="store_true",
                     help="run KiCad without the creepage constraints of the custom rules")
     ap.add_argument("--max-missed", type=int, help="exit 1 if more than this many KiCad findings are missed")
-    ap.add_argument("--expected-extras", help="JSON {board: allowed extra findings}; exit 1 if a board has more")
+    ap.add_argument("--expected-extras", help='JSON {"boards": {board: allowed extra findings}}; exit 1 if a board has more')
     ap.add_argument("--kicad-reports", help="use the KiCad reports in this folder (<board>.kicad.json) "
                                             "instead of running kicad-cli")
     a = ap.parse_args(argv)
@@ -521,10 +531,7 @@ def main(argv=None, runner=subprocess.run):
     cli = None if a.no_kicad or a.kicad_reports else find_kicad_cli()
     if not a.no_kicad and not a.kicad_reports and not cli:
         ap.error("kicad-cli not found: put it on the PATH, set KICAD_CLI, or pass --no-kicad")
-    allowed = {}
-    if a.expected_extras:
-        with open(a.expected_extras, encoding="utf-8") as f:
-            allowed = json.load(f).get("boards", {})
+    allowed = load_allowed(a.expected_extras) if a.expected_extras else {}
     os.makedirs(a.out, exist_ok=True)
     rows = []
     for b in boards:

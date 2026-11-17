@@ -448,6 +448,7 @@ struct Checker {
         Violation v;
         v.type = type;
         v.actual = std::max(0.0, gap);
+        v.gap = gap;
         v.required = req.value;
         v.layer = std::popcount(common) == 1 ? lowest_layer(common) : -1;
         v.pos = (c.pa + c.pb) * 0.5;
@@ -483,6 +484,7 @@ struct Checker {
             Violation v;
             v.type = type;
             v.actual = actual;
+            v.gap = actual;
             v.required = required;
             v.layer = vlayer;
             v.pos = pos;

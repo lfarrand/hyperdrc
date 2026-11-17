@@ -158,7 +158,7 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     for (std::size_t k = 0; k < r.violations.size(); ++k) {
         const Violation& v = r.violations[k];
         os << (k ? "," : "") << "\n    {\"type\": " << json_string(v.type) << ", \"severity\": " << json_string(v.severity)
-           << ", \"actual\": " << mm(v.actual)
+           << ", \"actual\": " << mm(v.actual) << ", \"gap\": " << mm(v.gap)
            << ", \"required\": " << mm(v.required) << ", \"layer\": " << json_string(layer_name(b, v.layer))
            << ", \"pos\": [" << mm(v.pos.x) << ", " << mm(v.pos.y) << "], \"rule\": " << json_string(rule_name(rules, v))
            << ", \"description\": " << json_string(describe(b, v))
