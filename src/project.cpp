@@ -32,6 +32,8 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         mm_member(*r, "min_via_diameter", rules.min_via_diameter);
         mm_member(*r, "min_through_hole_diameter", rules.min_drill);
         mm_member(*r, "min_via_annular_width", rules.min_annular);
+        mm_member(*r, "min_microvia_diameter", rules.min_microvia_diameter);
+        mm_member(*r, "min_microvia_drill", rules.min_microvia_drill);
         mm_member(*r, "min_hole_to_hole", rules.hole_to_hole);
         mm_member(*r, "min_hole_clearance", rules.hole_clearance);
         mm_member(*r, "min_copper_edge_clearance", rules.edge_clearance);
@@ -40,6 +42,10 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         for (const auto& [type, v] : sv->object)
             if (v.is_string() && (v.string == "error" || v.string == "warning" || v.string == "ignore"))
                 rules.severities[type] = v.string;
+        // KiCad 6's name for hole_to_hole; the current name wins when both are present.
+        if (const Json* legacy = sv->get("hole_near_hole"); legacy && legacy->is_string() && !sv->get("hole_to_hole") &&
+                                                            (legacy->string == "error" || legacy->string == "warning" || legacy->string == "ignore"))
+            rules.severities["hole_to_hole"] = legacy->string;
     }
 
     const Json* ns = project.get("net_settings");

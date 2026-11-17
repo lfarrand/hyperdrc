@@ -46,7 +46,7 @@ def run_check(binary, board, project, run=subprocess.run):
     try:
         report = os.path.join(tmp, "report.json")
         p = run(command(binary, board, project, report), capture_output=True, text=True)
-        if p.returncode not in (0, 2) or not os.path.exists(report):
+        if p.returncode not in (0, 2, 3) or not os.path.exists(report):
             raise RuntimeError((p.stderr or p.stdout or "hyperdrc failed (exit %d)" % p.returncode).strip())
         with open(report, encoding="utf-8") as f:
             return json.load(f)

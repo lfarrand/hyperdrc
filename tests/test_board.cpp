@@ -206,3 +206,31 @@ TEST_CASE("load_board reads files and reports missing ones", "[board]") {
     CHECK(b.tracks.size() == 1);
     CHECK_THROWS_WITH(load_board(hd::test::tmp_dir() / "does-not-exist.kicad_pcb"), ContainsSubstring("cannot open"));
 }
+
+TEST_CASE("via types, layer spans and unused-layer modes follow KiCad", "[board]") {
+    Pcb p(true, 2);  // F.Cu, In1.Cu, In2.Cu, B.Cu
+    p.raw("(via (at 0 0) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"In1.Cu\") (net 1))");  // unmarked: through
+    p.raw("(via blind (at 1 0) (size 0.6) (drill 0.3) (layers \"In2.Cu\" \"F.Cu\") (net 1))");
+    p.raw("(via buried (at 2 0) (size 0.6) (drill 0.3) (layers \"In1.Cu\" \"In2.Cu\") (net 1))");
+    p.raw("(via micro (at 3 0) (size 0.3) (drill 0.1) (layers \"F.Cu\" \"In1.Cu\") (net 1))");
+    p.raw("(via (at 4 0) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (remove_unused_layers yes) (keep_end_layers yes)"
+          " (zone_layer_connections \"In2.Cu\" \"F.SilkS\" (x)) (net 1))");
+    p.raw("(via (at 5 0) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (remove_unused_layers) (keep_end_layers no) (net 1))");
+    p.raw("(via (at 6 0) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (remove_unused_layers no) (start_end_only yes) (net 1))");
+    Board b = read_board(p.str());
+    REQUIRE(b.vias.size() == 7);
+    CHECK(b.vias[0].type == ViaType::Through);
+    CHECK((b.vias[0].layer_from == 0 && b.vias[0].layer_to == 3));
+    CHECK((b.vias[0].drill_start == 0 && b.vias[0].drill_end == 1));
+    CHECK(b.vias[1].type == ViaType::Blind);
+    CHECK((b.vias[1].layer_from == 0 && b.vias[1].layer_to == 2));
+    CHECK(b.vias[2].type == ViaType::Buried);
+    CHECK((b.vias[2].layer_from == 1 && b.vias[2].layer_to == 2));
+    CHECK(b.vias[3].type == ViaType::Micro);
+    CHECK(b.vias[3].micro);
+    CHECK(b.vias[0].unused == UnusedLayers::KeepAll);
+    CHECK(b.vias[4].unused == UnusedLayers::RemoveExceptStartEnd);
+    CHECK(b.vias[4].zone_layers == 4u);  // In2.Cu only; non-copper names and lists are ignored
+    CHECK(b.vias[5].unused == UnusedLayers::RemoveAll);
+    CHECK(b.vias[6].unused == UnusedLayers::StartEndOnly);
+}

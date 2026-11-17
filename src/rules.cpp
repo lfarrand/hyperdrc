@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
+
+#include "hd/dru.hpp"
 
 namespace hd {
 
@@ -77,7 +80,7 @@ std::vector<std::string> Rules::classes_of(const std::string& net) const {
     return out;
 }
 
-double Rules::clearance_for(const std::string& net) const {
+double Rules::class_clearance_for(const std::string& net) const {
     double c = clearance;
     const NetClass* best = nullptr;
     for (const auto& name : classes_of(net)) {
@@ -86,10 +89,30 @@ double Rules::clearance_for(const std::string& net) const {
         if (!best || it->second.priority < best->priority) best = &it->second;
     }
     if (best) c = *best->clearance;
-    return std::max(c, min_clearance);
+    return c;
+}
+
+double Rules::clearance_for(const std::string& net) const { return std::max(class_clearance_for(net), min_clearance); }
+
+std::vector<std::string> Rules::classes_by_priority(const std::string& net) const {
+    std::vector<std::string> cls = classes_of(net);
+    auto prio = [&](const std::string& n) {
+        auto it = classes.find(n);
+        return it == classes.end() ? std::numeric_limits<int>::max() : it->second.priority;
+    };
+    std::stable_sort(cls.begin(), cls.end(), [&](const std::string& x, const std::string& y) {
+        return std::make_pair(prio(x), x) < std::make_pair(prio(y), y);
+    });
+    return cls;
 }
 
 std::optional<double> Rules::diff_pair_gap_for(const std::string& net) const {
+    std::optional<double> g = class_diff_pair_gap_for(net);
+    if (g) return std::max(*g, min_clearance);
+    return std::nullopt;
+}
+
+std::optional<double> Rules::class_diff_pair_gap_for(const std::string& net) const {
     std::vector<std::string> cls = classes_of(net);
     std::optional<double> gap, clr;
     if (cls.empty() || (cls.size() == 1 && cls[0] == "Default")) {
@@ -101,7 +124,7 @@ std::optional<double> Rules::diff_pair_gap_for(const std::string& net) const {
         gap = it->second.diff_pair_gap;
         clr = it->second.clearance;
     }
-    if (gap && clr && *gap < *clr) return std::max(*gap, min_clearance);
+    if (gap && clr && *gap < *clr) return *gap;
     return std::nullopt;
 }
 
@@ -122,15 +145,25 @@ bool diff_pair_partner(std::string_view net, std::string& partner) {
 }
 
 const std::string& Rules::severity(const std::string& type) const {
-    static const std::string kError = "error";
+    static const std::string kError = "error", kWarning = "warning";
     auto it = severities.find(type);
-    return it == severities.end() ? kError : it->second;
+    if (it != severities.end()) return it->second;
+    // KiCad's defaults (BOARD_DESIGN_SETTINGS) for a type the project doesn't list.
+    if (type == "hole_to_hole" || type == "holes_co_located") return kWarning;
+    return kError;
 }
 
 double Rules::max_distance() const {
     double m = std::max({clearance, min_clearance, hole_to_hole, hole_clearance, edge_clearance});
     for (const auto& [k, v] : classes)
         if (v.clearance) m = std::max(m, *v.clearance);
+    if (custom && custom->errors.empty())
+        for (const auto& r : custom->rules)
+            if (r.applied())
+                for (const auto& c : r.constraints)
+                    if (c.min && (c.type == Constraint::Clearance || c.type == Constraint::HoleClearance ||
+                                  c.type == Constraint::EdgeClearance || c.type == Constraint::HoleToHole))
+                        m = std::max(m, *c.min);
     return m;
 }
 

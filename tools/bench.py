@@ -9,16 +9,30 @@ Usage:
   python3 tools/bench.py --hyperdrc build/hyperdrc --demos --json bench.json --out bench-out
   python3 tools/bench.py --hyperdrc build/hyperdrc --no-kicad BOARD...   # hyperdrc timing only
 
-For each board both checkers run on the file as saved, with the rules in its project. KiCad
-checks far more than hyperdrc does today (pads, zones, footprints, silkscreen, ...), so the
-comparison only counts KiCad violations of the types hyperdrc checks whose items are all
-tracks, arcs, vias or board-outline graphics. Findings are matched by type and the uuids of
-the items involved:
+For each board both checkers run on the file as saved, with the rules in its project, and
+both with --all-track-errors: without it KiCad stops at the first finding for each track and
+layer, in an order that can't be reproduced. KiCad checks far more than hyperdrc does today
+(pads, zones, footprints, silkscreen, ...), so the comparison only counts KiCad violations of
+the types hyperdrc checks whose items are all tracks, arcs, vias or board-outline graphics.
+Findings are matched by type and the uuids of the items involved:
   both      found by both
   missed    found by KiCad only (hyperdrc should have found it)
   extra     found by hyperdrc only (a false positive, or a KiCad finding we failed to match)
-The input boards are never modified. Needs kicad-cli on the PATH (or $KICAD_CLI) unless
---no-kicad is given.
+  capped    found by hyperdrc only, of a type KiCad stopped reporting: KiCad reports at most
+            199 findings of each type (499 clearance findings), so beyond that its report can't
+            confirm or refute ours. Not counted as extra.
+  overlap   found by hyperdrc only: copper of two tracks, arcs or vias of different nets that
+            overlaps (a negative gap in hyperdrc's report; or a hole cutting into it), which
+            KiCad 10.0.8 doesn't report (exact touching it does; tests/kicad/arc_touch and
+            via_over_via reproduce it). Not counted as extra.
+Matched findings whose severities differ are counted too (severity_diff). The input boards are
+never modified. Needs kicad-cli on the PATH (or $KICAD_CLI) unless --no-kicad is given, or
+--kicad-reports names a folder of KiCad reports made earlier (<board>.kicad.json).
+
+--expected-extras FILE (JSON: {"boards": {"board name": allowed extras}}, or just the inner
+object) fails the run when a board has more extra findings than its entry allows (none if it
+has no entry), so an unexplained new false positive fails CI; --max-missed N does the same
+for missed KiCad findings.
 
 --no-creepage runs KiCad on a temporary copy whose custom rules (.kicad_dru) have their
 creepage constraints removed: KiCad's creepage engine can run out of memory on large boards
@@ -38,7 +52,13 @@ import time
 
 # Violation types hyperdrc reports (KiCad's names).
 TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "holes_co_located",
-         "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "annular_width"]
+         "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "microvia_drill_out_of_range",
+         "annular_width"]
+
+# KiCad stops reporting a violation type after this many findings (pcbnew/drc/drc_engine.cpp:
+# ERROR_LIMIT 199, EXTENDED_ERROR_LIMIT 499 for clearance and unconnected items).
+KICAD_LIMIT = 199
+KICAD_LIMITS = {"clearance": 499, "unconnected_items": 499}
 
 DEMOS = ["ecc83/ecc83-pp", "interf_u/interf_u", "pic_programmer/pic_programmer", "stickhub/StickHub",
          "complex_hierarchy/complex_hierarchy", "kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213",
@@ -176,14 +196,61 @@ def hyperdrc_findings(report):
     return {(v["type"], tuple(sorted(i.get("uuid", "") for i in v["items"]))) for v in report.get("violations", [])}
 
 
-def compare(kicad, ours):
+def severities(report):
+    """{(type, uuids): severity} for every violation in a report (KiCad's or hyperdrc's)."""
+    return {(v.get("type"), tuple(sorted(i.get("uuid", "") for i in v.get("items", [])))): v.get("severity")
+            for v in report.get("violations", [])}
+
+
+def kicad_capped(report):
+    """Violation types KiCad stopped reporting because it hit its per-type limit. The limit
+    counts every finding of the type, in scope or not."""
+    counts = {}
+    for v in report.get("violations", []):
+        counts[v.get("type")] = counts.get(v.get("type"), 0) + 1
+    return {t for t, n in counts.items() if n >= KICAD_LIMITS.get(t, KICAD_LIMIT)}
+
+
+ROUTING_KINDS = {"track", "arc", "via"}
+
+
+def overlaps(report):
+    """Findings in a hyperdrc report where two tracks, arcs or vias of different nets overlap
+    (a negative gap; exactly touching is 0 and KiCad reports it): the case KiCad 10.0.8's
+    track check doesn't report."""
+    return {(v["type"], tuple(sorted(i.get("uuid", "") for i in v["items"])))
+            for v in report.get("violations", [])
+            if v.get("gap", 0) < 0 and v["type"] in ("shorting_items", "tracks_crossing", "hole_clearance")
+            and len(v["items"]) == 2 and all(i.get("kind") in ROUTING_KINDS for i in v["items"])}
+
+
+def load_allowed(path):
+    """The allowed extras per board: {"boards": {...}} or the board object itself."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    boards = data.get("boards", data) if isinstance(data, dict) else {}
+    return {k: v for k, v in boards.items() if isinstance(v, int)}
+
+
+def compare(kicad, ours, capped=frozenset(), kicad_sev=None, our_sev=None, overlap=frozenset()):
     both, missed, extra = kicad & ours, kicad - ours, ours - kicad
+    beyond = {f for f in extra if f[0] in capped}
+    extra -= beyond
+    unreported = extra & set(overlap)
+    extra -= unreported
+    sev_diff = sorted(f for f in both if kicad_sev is not None and our_sev is not None
+                      and kicad_sev.get(f) != our_sev.get(f))
     by_type = {}
-    for name, s in (("both", both), ("missed", missed), ("extra", extra)):
+    for name, s in (("both", both), ("missed", missed), ("extra", extra), ("capped", beyond),
+                    ("overlap", unreported)):
         for t, _ in s:
-            by_type.setdefault(t, {"both": 0, "missed": 0, "extra": 0})[name] += 1
-    return {"both": len(both), "missed": len(missed), "extra": len(extra), "by_type": by_type,
-            "missed_items": sorted(missed)[:50], "extra_items": sorted(extra)[:50]}
+            by_type.setdefault(t, {"both": 0, "missed": 0, "extra": 0, "capped": 0, "overlap": 0})[name] += 1
+    return {"both": len(both), "missed": len(missed), "extra": len(extra), "capped": len(beyond),
+            "overlap": len(unreported),
+            "severity_diff": len(sev_diff), "by_type": by_type, "capped_types": sorted(capped),
+            "missed_items": sorted(missed)[:50], "extra_items": sorted(extra)[:50],
+            "severity_diff_items": [[t, list(u), kicad_sev.get((t, u)), our_sev.get((t, u))]
+                                    for t, u in sev_diff[:50]]}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -347,9 +414,10 @@ def fresh(report):
 def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run):
     fresh(report)
     t0 = time.perf_counter()
-    p = runner([binary, "--input", board, "--report", report, "-q"] + list(extra), capture_output=True, text=True)
+    p = runner([binary, "--input", board, "--report", report, "-q", "--all-track-errors"] + list(extra),
+               capture_output=True, text=True)
     secs = time.perf_counter() - t0
-    if p.returncode not in (0, 2) or not os.path.exists(report):
+    if p.returncode not in (0, 2, 3) or not os.path.exists(report):
         raise RuntimeError("hyperdrc failed on %s: %s" % (board, (p.stderr or "no report").strip()))
     return secs
 
@@ -357,15 +425,15 @@ def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run):
 def run_kicad(cli, board, report, runner=subprocess.run):
     fresh(report)
     t0 = time.perf_counter()
-    p = runner([cli, "pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--output", report, board],
-               capture_output=True, text=True)
+    p = runner([cli, "pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--all-track-errors",
+                "--output", report, board], capture_output=True, text=True)
     secs = time.perf_counter() - t0
     if not os.path.exists(report):
         raise RuntimeError("kicad-cli failed on %s: %s" % (board, (p.stderr or p.stdout or "").strip()))
     return secs
 
 
-def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, no_creepage=False):
+def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, no_creepage=False, kicad_reports=None):
     name = os.path.splitext(os.path.basename(board))[0]
     row = {"board": name, "path": board}
     hrep = os.path.join(out, name + ".hyperdrc.json")
@@ -374,7 +442,13 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
         ours = json.load(f)
     row["hyperdrc_internal_s"] = ours.get("seconds")
     row["hyperdrc_counts"] = ours.get("counts", {})
-    if cli:
+    krep = None
+    if kicad_reports:
+        krep = os.path.join(kicad_reports, name + ".kicad.json")
+        if not os.path.exists(krep):
+            raise RuntimeError("no KiCad report %s" % krep)
+        row["kicad_rules"] = "report made earlier"
+    elif cli:
         krep = os.path.join(out, name + ".kicad.json")
         if no_creepage:
             tmp = tempfile.mkdtemp(prefix="hyperdrc-bench-")
@@ -385,27 +459,48 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
             row["kicad_rules"] = "custom rules without creepage"
         else:
             row["kicad_s"] = run_kicad(cli, board, krep, runner)
+    if krep:
         with open(krep, encoding="utf-8") as f:
             kicad = json.load(f)
         with open(board, encoding="utf-8") as f:
             scope = checked_uuids(f.read())
-        row["compare"] = compare(kicad_findings(kicad, scope), hyperdrc_findings(ours))
+        row["compare"] = compare(kicad_findings(kicad, scope), hyperdrc_findings(ours), kicad_capped(kicad),
+                                 severities(kicad), severities(ours), overlaps(ours))
     return row
 
 
+def check_extras(rows, allowed):
+    """Boards with more extra findings than `allowed` lets them have, as messages; plus notes for
+    boards that now have fewer (their entry can be lowered)."""
+    errors, notes = [], []
+    for r in rows:
+        c = r.get("compare")
+        if not c:
+            continue
+        limit = allowed.get(r["board"], 0)
+        if c["extra"] > limit:
+            errors.append("%s: %d extra findings (allowed %d)" % (r["board"], c["extra"], limit))
+        elif c["extra"] < limit:
+            notes.append("%s: %d extra findings, fewer than the %d allowed: lower its entry" % (
+                r["board"], c["extra"], limit))
+    return errors, notes
+
+
 def table(rows):
-    lines = ["| Board | hyperdrc (s) | KiCad DRC (s) | Speed-up | Both | Missed | Extra |",
-             "|---|---:|---:|---:|---:|---:|---:|"]
+    lines = ["| Board | hyperdrc (s) | KiCad DRC (s) | Speed-up | Both | Missed | Extra | Beyond KiCad's limit | "
+             "Overlaps KiCad misses |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for r in rows:
         if "error" in r:
-            lines.append("| %s | error: %s | | | | | |" % (r["board"], r["error"]))
+            lines.append("| %s | error: %s | | | | | | | |" % (r["board"], r["error"]))
             continue
         k = r.get("kicad_s")
         c = r.get("compare")
-        lines.append("| %s | %.3f | %s | %s | %s | %s | %s |" % (
+        lines.append("| %s | %.3f | %s | %s | %s | %s | %s | %s | %s |" % (
             r["board"], r["hyperdrc_s"], "%.2f" % k if k is not None else "-",
             "%.0fx" % (k / r["hyperdrc_s"]) if k is not None and r["hyperdrc_s"] > 0 else "-",
-            c["both"] if c else "-", c["missed"] if c else "-", c["extra"] if c else "-"))
+            c["both"] if c else "-", c["missed"] if c else "-", c["extra"] if c else "-",
+            c.get("capped", 0) if c else "-", c.get("overlap", 0) if c else "-"))
     return "\n".join(lines)
 
 
@@ -426,18 +521,22 @@ def main(argv=None, runner=subprocess.run):
     ap.add_argument("--no-creepage", action="store_true",
                     help="run KiCad without the creepage constraints of the custom rules")
     ap.add_argument("--max-missed", type=int, help="exit 1 if more than this many KiCad findings are missed")
+    ap.add_argument("--expected-extras", help='JSON {"boards": {board: allowed extra findings}}; exit 1 if a board has more')
+    ap.add_argument("--kicad-reports", help="use the KiCad reports in this folder (<board>.kicad.json) "
+                                            "instead of running kicad-cli")
     a = ap.parse_args(argv)
     boards = list(a.boards) + (demo_boards() if a.demos else [])
     if not boards:
         ap.error("no boards (give some, or --demos with KiCad's demos installed)")
-    cli = None if a.no_kicad else find_kicad_cli()
-    if not a.no_kicad and not cli:
+    cli = None if a.no_kicad or a.kicad_reports else find_kicad_cli()
+    if not a.no_kicad and not a.kicad_reports and not cli:
         ap.error("kicad-cli not found: put it on the PATH, set KICAD_CLI, or pass --no-kicad")
+    allowed = load_allowed(a.expected_extras) if a.expected_extras else {}
     os.makedirs(a.out, exist_ok=True)
     rows = []
     for b in boards:
         try:
-            rows.append(bench_board(b, a.hyperdrc, a.out, cli, extra, runner, a.no_creepage))
+            rows.append(bench_board(b, a.hyperdrc, a.out, cli, extra, runner, a.no_creepage, a.kicad_reports))
         except (OSError, RuntimeError, ValueError) as e:
             rows.append({"board": os.path.splitext(os.path.basename(b))[0], "path": b, "error": str(e)})
     print(table(rows))
@@ -446,11 +545,20 @@ def main(argv=None, runner=subprocess.run):
             json.dump({"rows": rows}, f, indent=2)
     if any("error" in r for r in rows):
         return 1
+    rc = 0
     missed = sum(r["compare"]["missed"] for r in rows if r.get("compare"))
     if a.max_missed is not None and missed > a.max_missed:
         print("missed %d KiCad findings (allowed %d)" % (missed, a.max_missed), file=sys.stderr)
-        return 1
-    return 0
+        rc = 1
+    if a.expected_extras:
+        errors, notes = check_extras(rows, allowed)
+        for n in notes:
+            print("note: " + n, file=sys.stderr)
+        for e in errors:
+            print(e, file=sys.stderr)
+        if errors:
+            rc = 1
+    return rc
 
 
 if __name__ == "__main__":

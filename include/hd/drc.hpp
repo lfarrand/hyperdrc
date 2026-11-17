@@ -27,6 +27,7 @@ inline constexpr const char* kEdgeClearance = "copper_edge_clearance";
 inline constexpr const char* kTrackWidth = "track_width";
 inline constexpr const char* kViaDiameter = "via_diameter";
 inline constexpr const char* kDrill = "drill_out_of_range";
+inline constexpr const char* kMicroviaDrill = "microvia_drill_out_of_range";
 inline constexpr const char* kAnnular = "annular_width";
 }  // namespace vt
 
@@ -40,15 +41,23 @@ struct ItemRef {
 struct Violation {
     std::string type;
     double actual = 0;    // nm: a size, or a distance clamped at 0 as KiCad reports it
+    double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
     int layer = -1;       // copper layer index, or -1 when it applies to several
     Vec pos;              // where to look, nm
     std::vector<ItemRef> items;
-    std::string severity = "error";  // from the rules: "error" or "warning"
+    std::string severity = "error";  // from the rules: "error", "warning" (or "exclusion")
+    int rule = -1;                   // the custom rule that set the requirement (index), or -1
+    std::string rule_severity;       // that rule's severity, if it sets one
 };
 
 struct DrcOptions {
     int threads = 0;      // 0 = all hardware threads
+    // KiCad's "Report all errors for each track" (kicad-cli --all-track-errors): a pair with a
+    // copper finding also gets its hole clearance finding. Off, like KiCad's default, a pair
+    // gets one of them. Every pair is reported either way (KiCad without the option stops at
+    // the first finding per track and layer, in an order HyperDRC can't reproduce).
+    bool all_track_errors = false;
 };
 
 struct DrcResult {

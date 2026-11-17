@@ -131,6 +131,14 @@ TEST_CASE("overlapping copper is a short or a crossing", "[drc]") {
     DrcResult rv = check(via.str(), rules);
     REQUIRE(rv.violations.size() == 1);
     CHECK(rv.violations[0].type == vt::kShorting);
+    // With all track errors (kicad-cli --all-track-errors) the pair keeps both findings.
+    DrcOptions all;
+    all.threads = 1;
+    all.all_track_errors = true;
+    DrcResult ra = run_drc(read_board(via.str()), rules, all);
+    REQUIRE(ra.violations.size() == 2);
+    CHECK(ra.violations[0].type == vt::kHoleClearance);
+    CHECK(ra.violations[1].type == vt::kShorting);
 }
 
 TEST_CASE("clearance uses the larger of the two net classes and the floor", "[drc]") {
@@ -206,11 +214,15 @@ TEST_CASE("via clearance, hole clearance and hole to hole", "[drc]") {
 TEST_CASE("blind vias only meet copper on the layers they span", "[drc]") {
     Rules rules = quiet_rules();
     Pcb p(true, 2);
-    p.via(5, 0, 0.6, 0.3, "+5V", "F.Cu", "In1.Cu").segment(0, 0, 10, 0, 0.25, "B.Cu", "GND").segment(0, 0, 10, 0, 0.25, "In1.Cu", "GND");
+    p.via(5, 0, 0.6, 0.3, "+5V", "F.Cu", "In1.Cu", "blind").segment(0, 0, 10, 0, 0.25, "B.Cu", "GND").segment(0, 0, 10, 0, 0.25, "In1.Cu", "GND");
     DrcResult r = check(p.str(), rules);
     REQUIRE(r.violations.size() == 1);
     CHECK(r.violations[0].layer == 1);
     CHECK(r.violations[0].type == vt::kShorting);
+    // Unmarked, the same via is through-hole, as in KiCad: it meets the B.Cu track too.
+    Pcb t(true, 2);
+    t.via(5, 0, 0.6, 0.3, "+5V", "F.Cu", "In1.Cu").segment(0, 0, 10, 0, 0.25, "B.Cu", "GND").segment(0, 0, 10, 0, 0.25, "In1.Cu", "GND");
+    CHECK(check(t.str(), rules).violations.size() == 2);
 }
 
 TEST_CASE("arcs are checked exactly", "[drc]") {
@@ -282,10 +294,27 @@ TEST_CASE("size checks run only when their rule is set", "[drc]") {
     CHECK(count(r, vt::kAnnular) == 1);
     auto ann = std::find_if(r.violations.begin(), r.violations.end(), [](const Violation& v) { return v.type == vt::kAnnular; });
     CHECK(ann->actual == Approx(50000));
-    // Microvias have their own size rules, which aren't checked yet.
+    // Microvias have their own size minimums (and drill violation type), as in KiCad; the
+    // annular ring minimum applies to them too.
     Pcb micro;
     micro.raw("(via micro (at 0 0) (size 0.2) (drill 0.1) (layers \"F.Cu\" \"B.Cu\") (net 1))");
-    CHECK(check(micro.str(), on).violations.empty());
+    DrcResult rm = check(micro.str(), on);
+    REQUIRE(rm.violations.size() == 1);
+    CHECK(rm.violations[0].type == vt::kAnnular);
+    on.min_microvia_diameter = 250000;
+    on.min_microvia_drill = 150000;
+    DrcResult rm2 = check(micro.str(), on);
+    CHECK(count(rm2, vt::kViaDiameter) == 1);
+    CHECK(count(rm2, vt::kMicroviaDrill) == 1);
+    CHECK(count(rm2, vt::kDrill) == 0);
+    // The ring is measured as KiCad does, from whole-nm halves: (600001 - 300000) / 2 rounds down.
+    Pcb odd;
+    odd.raw("(via (at 0 0) (size 0.600001) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net 1))");
+    Rules ring = quiet_rules();
+    ring.min_annular = 150001;
+    DrcResult ro = check(odd.str(), ring);
+    REQUIRE(ro.violations.size() == 1);
+    CHECK(ro.violations[0].actual == 150000);
 }
 
 TEST_CASE("results are identical for any thread count and match brute force", "[drc]") {

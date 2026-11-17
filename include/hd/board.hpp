@@ -5,6 +5,7 @@
 // and the board outline. Everything else in the file is counted and reported as not checked.
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -29,12 +30,25 @@ struct Track {
     int line = 0;
 };
 
+enum class ViaType { Through, Blind, Buried, Micro };
+
+// What a via does on copper layers where nothing connects to it (KiCad 7+ "remove unused
+// layers"): the pad is kept, or it is removed and only the hole remains there.
+enum class UnusedLayers { KeepAll, RemoveAll, RemoveExceptStartEnd, StartEndOnly };
+
 struct Via {
     Vec at;
     double size = 0;      // copper diameter, nm
     double drill = 0;     // hole diameter, nm
-    int layer_from = 0;   // first and last copper layer it spans (indices, from <= to)
+    ViaType type = ViaType::Through;
+    // The copper layers it spans (indices, from <= to): every layer for a through via, as in
+    // KiCad, whatever layer pair the file gives.
+    int layer_from = 0;
     int layer_to = 0;
+    int drill_start = 0;  // the layer pair as given (where "keep end layers" keeps the pad)
+    int drill_end = 0;
+    UnusedLayers unused = UnusedLayers::KeepAll;
+    std::uint64_t zone_layers = 0;  // layers listed in zone_layer_connections: always flashed
     int net = 0;
     bool micro = false;   // microvia: the via size and drill rules don't apply to it
     std::string uuid;
@@ -56,6 +70,7 @@ struct EdgeSeg {
 struct Board {
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
+    std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
     std::vector<std::string> nets;          // nets[0] == "" (no net)
     std::vector<Track> tracks;
     std::vector<Via> vias;

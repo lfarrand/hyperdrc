@@ -9,6 +9,7 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 #include "hd/rules.hpp"
@@ -161,22 +162,27 @@ private:
     int next_edge_item_ = 0;
 
     void read_layers(const SNode& root) {
-        std::vector<std::pair<int, std::string>> cu;
+        std::vector<std::tuple<int, std::string, std::string>> cu;
         if (const SNode* layers = root.find("layers")) {
             for (const auto& l : layers->items) {
                 if (!l.is_list || l.size() < 2) continue;
                 const std::string& name = l.atom_at(1);
                 int key = 0;
-                if (copper_order_key(name, key)) cu.emplace_back(key, name);
+                std::string user = l.size() > 3 && !l.items[3].is_list ? l.items[3].atom : std::string();
+                if (copper_order_key(name, key)) cu.emplace_back(key, name, user);
             }
         }
         if (cu.empty()) {
             notes_.add("no copper layers declared; assuming F.Cu and B.Cu", root.line);
-            cu = {{0, "F.Cu"}, {1 << 20, "B.Cu"}};
+            cu = {{0, "F.Cu", ""}, {1 << 20, "B.Cu", ""}};
         }
         std::sort(cu.begin(), cu.end());
-        cu.erase(std::unique(cu.begin(), cu.end()), cu.end());
-        for (auto& [k, n] : cu) b_.copper_layers.push_back(n);
+        cu.erase(std::unique(cu.begin(), cu.end(), [](const auto& x, const auto& y) { return std::get<0>(x) == std::get<0>(y); }),
+                 cu.end());
+        for (auto& [k, n, u] : cu) {
+            b_.copper_layers.push_back(n);
+            b_.copper_user_names.push_back(u);
+        }
     }
 
     int net_of(const SNode& n) {
@@ -227,17 +233,28 @@ private:
         b_.tracks.push_back(std::move(t));
     }
 
+    // A yes/no flag item: (keyword) or (keyword yes) is set, (keyword no) is not.
+    static bool flag(const SNode* f) {
+        if (!f) return false;
+        return f->size() < 2 || f->items[1].is_list || f->items[1].atom != "no";
+    }
+
     void read_via(const SNode& n) {
         Via v;
         v.at = point(req(n, "at"));
         v.size = size_of(req(n, "size"));
         v.drill = size_of(req(n, "drill"));
         if (n.find("padstack")) notes_.add("via padstack per-layer sizes ignored; the main size is used", n.line);
-        for (const auto& a : n.items)
-            if (!a.is_list && !a.quoted && a.atom == "micro") v.micro = true;
-        if (v.micro) notes_.add("microvia size and drill rules not checked yet", n.line);
+        for (const auto& a : n.items) {
+            if (a.is_list || a.quoted) continue;
+            if (a.atom == "micro") v.type = ViaType::Micro;
+            else if (a.atom == "blind") v.type = ViaType::Blind;
+            else if (a.atom == "buried") v.type = ViaType::Buried;
+        }
+        v.micro = v.type == ViaType::Micro;
         const SNode* layers = n.find("layers");
-        int from = 0, to = static_cast<int>(b_.copper_layers.size()) - 1;
+        const int last = static_cast<int>(b_.copper_layers.size()) - 1;
+        int from = 0, to = last;
         if (layers && layers->size() >= 3) {
             int l0 = b_.copper_index(layers->atom_at(1)), l1 = b_.copper_index(layers->atom_at(2));
             if (l0 < 0 || l1 < 0) {
@@ -249,8 +266,21 @@ private:
         } else {
             notes_.add("via without two layers treated as through-hole", n.line);
         }
-        v.layer_from = from;
-        v.layer_to = to;
+        v.drill_start = from;
+        v.drill_end = to;
+        // KiCad: a through via is on every copper layer, whatever its layer pair says.
+        v.layer_from = v.type == ViaType::Through ? 0 : from;
+        v.layer_to = v.type == ViaType::Through ? last : to;
+        if (flag(n.find("remove_unused_layers")))
+            v.unused = flag(n.find("keep_end_layers")) ? UnusedLayers::RemoveExceptStartEnd : UnusedLayers::RemoveAll;
+        if (flag(n.find("start_end_only"))) v.unused = UnusedLayers::StartEndOnly;
+        if (const SNode* z = n.find("zone_layer_connections")) {
+            for (std::size_t i = 1; i < z->size(); ++i) {
+                if (z->items[i].is_list) continue;
+                int l = b_.copper_index(z->items[i].atom);
+                if (l >= 0 && l < 64) v.zone_layers |= std::uint64_t{1} << l;
+            }
+        }
         v.net = net_of(n);
         v.uuid = uuid_of(n);
         v.line = n.line;

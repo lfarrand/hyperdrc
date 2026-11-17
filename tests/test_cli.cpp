@@ -117,6 +117,16 @@ TEST_CASE("cli net class options feed the rules", "[cli]") {
     CHECK_THAT(sizes.out, ContainsSubstring("track_width: 2"));
 }
 
+TEST_CASE("cli --all-track-errors keeps a pair's hole clearance finding", "[cli]") {
+    Pcb p;
+    p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").via(5, 0, 0.6, 0.3, "+5V");
+    auto in = hd::test::write_tmp("cli_alltrack.kicad_pcb", p.str());
+    Run one = run({"--input", in.string(), "--no-project"});
+    CHECK_THAT(one.out, ContainsSubstring("1 violation (shorting_items: 1)"));
+    Run all = run({"--input", in.string(), "--no-project", "--all-track-errors"});
+    CHECK_THAT(all.out, ContainsSubstring("2 violations (hole_clearance: 1, shorting_items: 1)"));
+}
+
 TEST_CASE("cli writes the JSON report to a file or stdout", "[cli]") {
     auto in = hd::test::write_tmp("cli_report.kicad_pcb", bad_board());
     auto rep = hd::test::tmp_dir() / "cli_report.json";
@@ -192,13 +202,69 @@ TEST_CASE("cli reads the project next to the board, or the one given", "[cli]") 
     Run bad = run({"--input", in.string(), "--project", broken.string()});
     CHECK(bad.rc == kExitError);
     CHECK_THAT(bad.err, ContainsSubstring("broken.kicad_pro: JSON offset"));
-    // custom rules are flagged as not applied; a board with no project says so
-    auto dru = hd::test::write_tmp("proj_board.kicad_dru", "(version 1)");
-    Run d = run({"--input", in.string(), "-v"});
-    CHECK_THAT(d.err, ContainsSubstring("custom rules in proj_board.kicad_dru are not applied yet"));
-    fs::remove(dru);
+    // a board with no project says so
     auto lone = hd::test::write_tmp("lone.kicad_pcb", p.str());
     Run l = run({"--input", lone.string(), "-v"});
     CHECK_THAT(l.err, ContainsSubstring("no project file"));
     fs::remove(pro);
+}
+
+TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
+    Pcb p;
+    p.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").segment(0, 0.4, 10, 0.4, 0.25, "F.Cu", "+5V");  // gap 0.15 < 0.2
+    auto in = hd::test::write_tmp("dru_board.kicad_pcb", p.str());
+    auto dru = hd::test::tmp_dir() / "dru_board.kicad_dru";
+    auto rules = [&](const std::string& text) { hd::test::write_tmp("dru_board.kicad_dru", text); };
+    CHECK(run({"--input", in.string()}).rc == kExitViolations);
+
+    // a rule relaxing the clearance between these nets: clean
+    rules("(version 1)\n(rule relax (condition \"A.NetName == 'GND' && B.NetName == '+5V'\") (constraint clearance (min 0.1mm)))\n"
+          "(rule lengths (constraint length (max 10mm)))\n");
+    Run ok = run({"--input", in.string(), "-v"});
+    CHECK(ok.rc == kExitClean);
+    CHECK_THAT(ok.err, ContainsSubstring("custom rules in dru_board.kicad_dru: 1 applied, 0 not applied, 1 only with constraints"));
+    CHECK(run({"--input", in.string(), "--no-custom-rules"}).rc == kExitViolations);
+
+    // a rule tightening it: the violation names the rule, with the rule's severity
+    rules("(version 1)\n(rule tight (severity warning) (constraint clearance (min 0.3mm)))\n");
+    Run tight = run({"--input", in.string(), "--report", "-"});
+    CHECK(tight.rc == kExitViolations);
+    CHECK_THAT(tight.out, ContainsSubstring("\"rule\": \"tight\""));
+    CHECK_THAT(tight.out, ContainsSubstring("\"severity\": \"warning\""));
+    CHECK_THAT(tight.out, ContainsSubstring("\"required\": 0.300000"));
+    CHECK_THAT(tight.out, ContainsSubstring("\"status\": \"applied\""));
+    CHECK_THAT(tight.out, ContainsSubstring("\"complete\": true"));
+
+    // a rule HyperDRC can't apply: listed, and the exit code says the board isn't proven clean
+    rules("(version 1)\n(rule relax (condition \"A.NetName == 'GND' && B.NetName == '+5V'\") (constraint clearance (min 0.1mm)))\n"
+          "(rule areas (condition \"A.fromTo('U1-1', 'U2-1')\") (constraint clearance (min 1mm)))\n");
+    Run part = run({"--input", in.string(), "-v", "--report", "-"});
+    CHECK(part.rc == kExitIncomplete);
+    CHECK_THAT(part.err, ContainsSubstring("custom rule 'areas' (line 3) not applied: condition uses fromTo()"));
+    CHECK_THAT(part.out, ContainsSubstring("\"status\": \"not applied\""));
+    CHECK_THAT(part.out, ContainsSubstring("\"complete\": false"));
+
+    // a rule file KiCad would reject: no custom rule is applied
+    rules("(version 1)\n(rule relax (constraint clearance (min 0.1)))\n(rule other (frob))\n");
+    Run bad = run({"--input", in.string(), "-v", "--report", "-"});
+    CHECK(bad.rc == kExitViolations);
+    CHECK_THAT(bad.err, ContainsSubstring("not applied: KiCad rejects the file (line 2: rule 'relax': missing units for '0.1', and 1 more)"));
+    CHECK_THAT(bad.out, ContainsSubstring("\"errors\": [\"line 2"));
+    rules("(version 1)\n(rule other (frob))\n");
+    Run bad1 = run({"--input", in.string(), "-v", "--clearance-um", "100"});
+    CHECK(bad1.rc == kExitIncomplete);
+    CHECK_THAT(bad1.err, ContainsSubstring("KiCad rejects the file (line 2: rule 'other': unrecognized item 'frob')"));
+    rules("(version 1)\n(rule c (constraint creepage (min 1mm)) (frob))\n");
+    CHECK(run({"--input", in.string(), "--clearance-um", "100"}).rc == kExitIncomplete);  // any error: fail closed
+    rules("(rule");
+    CHECK(run({"--input", in.string(), "--clearance-um", "100"}).rc == kExitIncomplete);
+
+    // an unreadable rule file is an error
+    fs::remove(dru);
+    fs::create_directory(dru);
+    Run dir = run({"--input", in.string()});
+    CHECK(dir.rc == kExitError);
+    CHECK_THAT(dir.err, ContainsSubstring("cannot read"));
+    fs::remove(dru);
+    CHECK(run({"--input", in.string(), "--no-custom-rules"}).rc == kExitViolations);
 }

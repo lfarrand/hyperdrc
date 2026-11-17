@@ -5,6 +5,8 @@ add_executable(hd_tests
   test_rules.cpp
   test_json.cpp
   test_project.cpp
+  test_dru.cpp
+  test_constraints.cpp
   test_drc.cpp
   test_report.cpp
   test_cli.cpp

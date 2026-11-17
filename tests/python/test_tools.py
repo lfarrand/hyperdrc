@@ -141,22 +141,115 @@ class CompareTests(unittest.TestCase):
             {"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": "t2"}]},
             {"type": "copper_edge_clearance", "items": [{"uuid": "t1"}, {"uuid": "e1"}]}]})
         c = bench.compare(k, ours)
-        self.assertEqual((c["both"], c["missed"], c["extra"]), (1, 1, 1))
-        self.assertEqual(c["by_type"]["clearance"], {"both": 1, "missed": 0, "extra": 0})
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["capped"]), (1, 1, 1, 0))
+        self.assertEqual(c["by_type"]["clearance"], {"both": 1, "missed": 0, "extra": 0, "capped": 0, "overlap": 0})
         self.assertEqual(c["by_type"]["hole_to_hole"]["missed"], 1)
         self.assertEqual(c["by_type"]["copper_edge_clearance"]["extra"], 1)
+        self.assertEqual(c["severity_diff"], 0)
         self.assertEqual(bench.hyperdrc_findings({}), set())
+        # extras of a type KiCad stopped reporting are "capped", not extra
+        c = bench.compare(k, ours, capped={"copper_edge_clearance"})
+        self.assertEqual((c["extra"], c["capped"]), (0, 1))
+        self.assertEqual(c["by_type"]["copper_edge_clearance"]["capped"], 1)
+        self.assertEqual(c["capped_types"], ["copper_edge_clearance"])
+        # matched findings with different severities are counted
+        ksev = {("clearance", ("t1", "t2")): "warning"}
+        hsev = {("clearance", ("t1", "t2")): "error"}
+        c = bench.compare(k, ours, frozenset(), ksev, hsev)
+        self.assertEqual(c["severity_diff"], 1)
+        self.assertEqual(c["severity_diff_items"], [["clearance", ["t1", "t2"], "warning", "error"]])
+        self.assertEqual(bench.compare(k, ours, frozenset(), ksev, ksev)["severity_diff"], 0)
+
+    def test_overlaps_kicad_does_not_report(self):
+        rep = {"violations": [
+            {"type": "shorting_items", "gap": -0.1, "items": [{"kind": "via", "uuid": "v"}, {"kind": "track", "uuid": "t"}]},
+            {"type": "hole_clearance", "gap": -0.05, "items": [{"kind": "arc", "uuid": "a"}, {"kind": "via", "uuid": "v"}]},
+            {"type": "shorting_items", "gap": -0.1, "items": [{"kind": "pad", "uuid": "p"}, {"kind": "track", "uuid": "t"}]},
+            {"type": "shorting_items", "gap": 0, "items": [{"kind": "track", "uuid": "x"}, {"kind": "track", "uuid": "y"}]},
+            {"type": "clearance", "gap": 0.05, "items": [{"kind": "track", "uuid": "t"}, {"kind": "track", "uuid": "u"}]},
+            {"type": "tracks_crossing", "gap": -0.2, "items": [{"kind": "track", "uuid": "u"}]}]}
+        # exact touching (gap 0) is something KiCad reports: not an overlap
+        self.assertEqual(bench.overlaps(rep), {("shorting_items", ("t", "v")), ("hole_clearance", ("a", "v"))})
+        ours = bench.hyperdrc_findings(rep)
+        c = bench.compare(set(), ours, overlap=bench.overlaps(rep))
+        self.assertEqual((c["extra"], c["overlap"]), (4, 2))
+        # one KiCad does report is "both", not an overlap
+        c = bench.compare({("shorting_items", ("t", "v"))}, ours, overlap=bench.overlaps(rep))
+        self.assertEqual((c["both"], c["overlap"]), (1, 1))
+
+    def test_severities_and_limits(self):
+        rep = {"violations": [{"type": "clearance", "severity": "warning", "items": [{"uuid": "b"}, {"uuid": "a"}]},
+                              {"type": "x", "items": []}]}
+        self.assertEqual(bench.severities(rep), {("clearance", ("a", "b")): "warning", ("x", ()): None})
+        self.assertEqual(bench.severities({}), {})
+        drill = [{"type": "drill_out_of_range"}] * 199
+        self.assertEqual(bench.kicad_capped({"violations": drill}), {"drill_out_of_range"})
+        self.assertEqual(bench.kicad_capped({"violations": drill[:198]}), set())
+        clr = [{"type": "clearance"}] * 499
+        self.assertEqual(bench.kicad_capped({"violations": clr[:498]}), set())
+        self.assertEqual(bench.kicad_capped({"violations": clr}), {"clearance"})
+
+    def test_check_extras(self):
+        rows = [{"board": "a", "compare": {"extra": 3}}, {"board": "b", "compare": {"extra": 1}},
+                {"board": "c", "compare": {"extra": 0}}, {"board": "d"}]
+        errors, notes = bench.check_extras(rows, {"a": 3, "b": 0, "c": 2})
+        self.assertEqual(errors, ["b: 1 extra findings (allowed 0)"])
+        self.assertEqual(notes, ["c: 0 extra findings, fewer than the 2 allowed: lower its entry"])
 
     def test_table(self):
         rows = [{"board": "a", "hyperdrc_s": 0.01, "kicad_s": 2.0, "compare": {"both": 1, "missed": 0, "extra": 2}},
                 {"board": "b", "hyperdrc_s": 0.02},
                 {"board": "c", "hyperdrc_s": 0.0, "kicad_s": 1.0, "compare": None},
                 {"board": "d", "error": "boom"}]
+        rows.append({"board": "e", "hyperdrc_s": 0.5, "kicad_s": 1.0, "compare": {"both": 0, "missed": 0, "extra": 0,
+                                                                                  "capped": 7}})
         t = bench.table(rows)
-        self.assertIn("| a | 0.010 | 2.00 | 200x | 1 | 0 | 2 |", t)
-        self.assertIn("| b | 0.020 | - | - | - | - | - |", t)
-        self.assertIn("| c | 0.000 | 1.00 | - | - | - | - |", t)
+        self.assertIn("| a | 0.010 | 2.00 | 200x | 1 | 0 | 2 | 0 | 0 |", t)
+        self.assertIn("| b | 0.020 | - | - | - | - | - | - | - |", t)
+        self.assertIn("| c | 0.000 | 1.00 | - | - | - | - | - | - |", t)
         self.assertIn("| d | error: boom |", t)
+        self.assertIn("| e | 0.500 | 1.00 | 2x | 0 | 0 | 0 | 7 | 0 |", t)
+
+
+class CheckKicadTests(unittest.TestCase):
+    def test_check_kicad(self):
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        import check_kicad
+        tmp = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(tmp, "a.kicad.json"), "w") as f:
+                json.dump({"violations": [{"type": "clearance", "severity": "error"},
+                                          {"type": "via_dangling", "severity": "warning"}]}, f)
+            self.assertEqual(check_kicad.counts({"violations": [{"type": "clearance", "severity": "error"}]}),
+                             {"clearance/error": 1})
+            ok = {"a": {"why": "w", "kicad": {"clearance/error": 1}}}
+            self.assertEqual(check_kicad.check(tmp, ok), [])
+            bad = {"a": {"why": "w", "kicad": {}}, "b": {"why": "x", "kicad": {}}}
+            problems = check_kicad.check(tmp, bad)
+            self.assertEqual(len(problems), 2)
+            self.assertIn("a: KiCad reported", problems[0])
+            self.assertIn("b: no KiCad report", problems[1])
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(check_kicad.main([]), 2)
+                self.assertEqual(check_kicad.main([tmp]), 1)  # the real expectations: no reports here
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_load_allowed(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            for i, data in enumerate([{"boards": {"a": 3, "why": "x"}}, {"a": 3}, {"why": "x", "boards": {"a": 3}}, [1]]):
+                path = os.path.join(tmp, "%d.json" % i)
+                with open(path, "w") as f:
+                    json.dump(data, f)
+                self.assertEqual(bench.load_allowed(path), {} if i == 3 else {"a": 3})
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_expected_extras_file(self):
+        with open(os.path.join(ROOT, "tools", "expected_extras.json")) as f:
+            data = json.load(f)
+        self.assertTrue(all(isinstance(n, int) and n > 0 for n in data["boards"].values()))
 
 
 class RunTests(unittest.TestCase):
@@ -173,6 +266,7 @@ class RunTests(unittest.TestCase):
 
     def fake_runner(self, ours, kicad, hd_rc=2, kicad_writes=True):
         def run(cmd, capture_output=True, text=True):
+            self.assertIn("--all-track-errors", cmd)  # both checkers, always
             if cmd[1:3] == ["pcb", "drc"]:
                 if kicad_writes:
                     with open(cmd[cmd.index("--output") + 1], "w") as f:
@@ -280,6 +374,49 @@ class RunTests(unittest.TestCase):
                 del os.environ["KICAD_CLI"]
             else:
                 os.environ["KICAD_CLI"] = old
+
+    def test_kicad_reports_made_earlier(self):
+        ours = {"seconds": 0.001, "counts": {}, "violations": [
+            {"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "t2"}]}]}
+        reports = os.path.join(self.tmp, "kicad")
+        os.makedirs(reports)
+        with open(os.path.join(reports, "b.kicad.json"), "w") as f:
+            json.dump({"violations": [{"type": "clearance", "severity": "error",
+                                       "items": [{"uuid": "t1"}, {"uuid": "t2"}]}]}, f)
+
+        def no_kicad(cmd, capture_output=True, text=True):
+            self.assertNotEqual(cmd[1:3], ["pcb", "drc"])
+            return self.fake_runner(ours, {}, hd_rc=2)(cmd)
+        row = bench.bench_board(self.board, "hd", self.out, None, [], no_kicad, kicad_reports=reports)
+        self.assertEqual((row["compare"]["both"], row["compare"]["severity_diff"]), (1, 0))
+        self.assertEqual(row["kicad_rules"], "report made earlier")
+        self.assertNotIn("kicad_s", row)
+        with self.assertRaises(RuntimeError):
+            bench.bench_board(self.board, "hd", self.out, None, [], no_kicad, kicad_reports=self.tmp)
+        # main: no kicad-cli needed, and the extras allowlist is applied
+        allow = os.path.join(self.tmp, "allow.json")
+        with open(allow, "w") as f:
+            json.dump({"boards": {"b": 1}}, f)
+        old_cli = os.environ.pop("KICAD_CLI", None)
+        try:
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--kicad-reports", reports,
+                                 "--expected-extras", allow], runner=no_kicad)
+            self.assertEqual(rc, 0)
+            self.assertIn("fewer than the 1 allowed", err.getvalue())
+            with open(allow, "w") as f:
+                json.dump({"boards": {}}, f)
+            ours["violations"].append({"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": "a1"}]})
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--kicad-reports", reports,
+                                 "--expected-extras", allow], runner=no_kicad)
+            self.assertEqual(rc, 1)
+            self.assertIn("b: 1 extra findings (allowed 0)", err.getvalue())
+        finally:
+            if old_cli is not None:
+                os.environ["KICAD_CLI"] = old_cli
 
     def test_main_usage_errors(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
