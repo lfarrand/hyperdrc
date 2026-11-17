@@ -324,7 +324,53 @@ def pad_rules():
     return b
 
 
-BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules]
+def pad_holes():
+    """Item 6: pad holes and slots. Hole to hole between pads and vias (slots don't count, nor
+    two microvias), pads drilled at one place, pad hole sizes against the min and max (the
+    narrow side of a slot against the min, the long side against the max), and annular rings:
+    simple shapes by KiCad's formula, an offset pad and a custom pad measured, and two pads
+    with one number sharing a hole."""
+    b = Board("pad_holes", inner=2, rules={"min_hole_to_hole": 0.5, "min_through_hole_diameter": 0.3,
+                                           "min_via_annular_width": 0.15},
+              severities={"holes_co_located": "error", "hole_to_hole": "error"},
+              dru="""(version 1)
+(rule big_holes (condition "A.Type == 'Pad'") (constraint hole_size (max 2.5mm)))
+""")
+    b.outline(-5, -5, 95, 25)
+    def pad(num, kind, shape, at, body, net="", angle=0):
+        if net:
+            body += ' (net %d "%s")' % (b.net(net), net)
+        return (num, kind, shape, at, angle, body)
+    pth = '(size %s) (drill %s) (layers "*.Cu" "*.Mask")'
+    # two pads 0.3 apart (hole to hole), a pad and a via 0.3 apart, two slots 0.3 apart (not tested)
+    b.footprint("H1", 0, 0, 0, [pad("1", "thru_hole", "circle", (0, 0), pth % ("1.2 1.2", "0.8"), "A"),
+                                pad("2", "thru_hole", "circle", (1.1, 0), pth % ("1.2 1.2", "0.8"), "B")])
+    b.footprint("H2", 10, 0, 0, [pad("1", "thru_hole", "circle", (0, 0), pth % ("1.2 1.2", "0.8"), "A")])
+    b.via(10.85, 0, 0.6, 0.3, "A")
+    b.footprint("H3", 20, 0, 0, [pad("1", "thru_hole", "oval", (0, 0), pth % ("1.2 2", "oval 0.8 1.6"), "A"),
+                                 pad("2", "thru_hole", "oval", (1.1, 0), pth % ("1.2 2", "oval 0.8 1.6"), "B")])
+    # two microvias close (not tested against each other)
+    b.via(30, 0, 0.3, 0.1, "A", ("F.Cu", "In1.Cu"), extra=" micro")
+    b.via(30.3, 0, 0.3, 0.1, "B", ("F.Cu", "In1.Cu"), extra=" micro")
+    # one footprint with two pads numbered 1 drilled at one place
+    b.footprint("H4", 40, 0, 0, [pad("1", "thru_hole", "circle", (0, 0), pth % ("1.6 1.6", "1.0"), "A"),
+                                 pad("1", "thru_hole", "rect", (0, 0), pth % ("1.2 1.2", "1.0"), "A")])
+    # hole sizes: too small, a slot narrow side too small, too large (custom rule max)
+    b.footprint("S1", 50, 0, 0, [pad("1", "thru_hole", "circle", (0, 0), pth % ("0.8 0.8", "0.25"), "A"),
+                                 pad("2", "thru_hole", "oval", (3, 0), pth % ("1 2", "oval 0.25 1.5"), "A"),
+                                 pad("3", "np_thru_hole", "circle", (6, 0), pth % ("3 3", "3"))])
+    # annular rings: narrow round, narrow rect side, a turned oval, offset copper, custom copper
+    b.footprint("A1", 0, 15, 0, [pad("1", "thru_hole", "circle", (0, 0), pth % ("1.0 1.0", "0.8"), "A"),
+                                 pad("2", "thru_hole", "rect", (3, 0), pth % ("1.6 1.0", "0.8"), "A"),
+                                 pad("3", "thru_hole", "oval", (6, 0), pth % ("2 1.1", "0.8"), "A", angle=30),
+                                 pad("4", "thru_hole", "circle", (9, 0), pth % ("1.6 1.6", "0.8 (offset 0.3 0)"), "A"),
+                                 pad("5", "thru_hole", "custom", (12, 0), pth % ("1.0 1.0", "0.6") +
+                                     ' (options (clearance outline) (anchor circle)) (primitives'
+                                     ' (gr_poly (pts (xy 0 -0.4) (xy 1.2 -0.4) (xy 1.2 0.4) (xy 0 0.4)) (width 0) (fill yes)))', "A")])
+    return b
+
+
+BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes]
 
 
 def main():

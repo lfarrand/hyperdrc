@@ -14,8 +14,10 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <map>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <thread>
@@ -607,7 +609,8 @@ struct Checker {
         if (a->kind > b->kind) std::swap(a, b);
         if (a->src == b->src && a->item == b->item) return;  // same source item
         std::uint64_t common = a->layers & b->layers;
-        if (!common) return;
+        const bool pad_holes = a->kind == SKind::Hole && b->kind == SKind::Hole && (a->src == ItemKind::Pad || b->src == ItemKind::Pad);
+        if (!common && !pad_holes) return;  // a pad's hole goes through every layer
         auto limit = [&](double required) { return std::max(0.0, required - rules.epsilon); };
         const Pad* pa = pad_of(*a);
         const Pad* pb = pad_of(*b);
@@ -697,7 +700,12 @@ struct Checker {
             type = vt::kEdgeClearance;
             common = a->layers;
         } else if (a->kind == SKind::Hole && b->kind == SKind::Hole) {
-            if (pa || pb) return;  // pad holes: item 6
+            // KiCad's hole to hole test: drilled holes only (round pad holes; slots are milled
+            // later), and not two laser-drilled microvias.
+            if ((pa && pa->drill.x != pa->drill.y) || (pb && pb->drill.x != pb->drill.y)) return;
+            if (!pa && !pb && board.vias[static_cast<std::size_t>(a->src_index)].micro &&
+                board.vias[static_cast<std::size_t>(b->src_index)].micro)
+                return;
             measure();
             if (c.dist < rules.epsilon) {
                 type = vt::kHolesColocated;
@@ -721,6 +729,173 @@ struct Checker {
         v.items = {ra, rb};
         tag(v, req);
         out.push_back(std::move(v));
+    }
+
+    // The value of a single-item constraint for an item: min and max, or nothing (ignored).
+    std::optional<std::pair<std::optional<double>, std::optional<double>>> limits(Constraint c, int key, int layer,
+                                                                                   ResolveCache& cache, Requirement& q) const {
+        if (custom[static_cast<int>(c)]) {
+            const Resolved& r = resolved(c, key, -1, layer, cache);
+            if (r.severity == "ignore") return std::nullopt;
+            q.res = &r;
+            return std::make_pair(r.min, r.max);
+        }
+        const Resolved r = resolver.resolve(c, rule_items[static_cast<std::size_t>(key)], nullptr, layer);
+        return std::make_pair(r.min, r.max);
+    }
+
+    // How deep p is inside copper made of `parts` (negative: outside).
+    static double depth_in(const PadCopper& c, Vec p) {
+        double best = -std::numeric_limits<double>::infinity();
+        CoreShape pt;
+        pt.a = pt.b = p;
+        for (const auto& part : c.parts) {
+            CoreShape cs = core_of(c, part);
+            double d;
+            if (cs.poly && cs.poly->contains(p)) {
+                double edge = std::numeric_limits<double>::infinity();
+                for (std::size_t e = 0; e < cs.poly->edge_count(); ++e)
+                    edge = std::min(edge, closest_point_segment(p, cs.poly->edge_a(e), cs.poly->edge_b(e)).dist);
+                d = edge + cs.r;
+            } else {
+                d = cs.r - closest_cores(pt, cs).dist;
+            }
+            best = std::max(best, d);
+        }
+        return best;
+    }
+
+    // KiCad's general annular width (the slow path of drc_test_provider_annular_width.cpp): the
+    // narrowest copper between the hole and the edge of the pad's copper, and of the copper of
+    // the other pads with its number (less their holes); 0 when the pad's position isn't in it.
+    // Measured at points around the hole, with the copper of overlapping shapes taken one shape
+    // at a time.
+    double general_annulus(const Pad& p, int layer, const std::vector<const Pad*>& same) const {
+        auto inside_other_hole = [&](Vec q) {
+            for (const Pad* o : same)
+                if (o->has_hole() && closest_point_segment(q, o->hole.a, o->hole.b).dist < o->hole.radius) return true;
+            return false;
+        };
+        auto depth = [&](Vec q) {
+            double d = depth_in(p.copper_on(layer), q);
+            for (const Pad* o : same)
+                if (o->on_layer(layer) || layer == 0) d = std::max(d, depth_in(o->copper_on(layer), q));
+            for (const Pad* o : same)
+                if (o->has_hole()) d = std::min(d, closest_point_segment(q, o->hole.a, o->hole.b).dist - o->hole.radius);
+            return d;
+        };
+        if (depth(p.at) <= 0 || inside_other_hole(p.at)) return 0;
+        const HoleShape& h = p.hole;
+        const Vec dir = h.b - h.a;
+        const double len = length(dir);
+        const Vec u = len > 0 ? dir * (1 / len) : Vec{1, 0};
+        const Vec n{-u.y, u.x};
+        double w = std::numeric_limits<double>::infinity();
+        constexpr int kSteps = 720;
+        for (int k = 0; k < kSteps; ++k) {
+            const double t = 2 * std::numbers::pi * k / kSteps;
+            const double cx = std::cos(t), sy = std::sin(t);
+            const Vec end = cx >= 0 ? h.b : h.a;  // the half-circle at each end of a slot
+            w = std::min(w, depth(end + (u * cx + n * sy) * h.radius));
+        }
+        for (int k = 0; k <= 64 && len > 0; ++k)  // the straight sides of a slot
+            for (int side : {-1, 1}) w = std::min(w, depth(h.a + dir * (k / 64.0) + n * (side * h.radius)));
+        return std::max(0.0, w);
+    }
+
+    // A pad's hole size and annular ring, as KiCad checks them.
+    void pad_checks(std::size_t i, std::vector<Violation>& out, ResolveCache& cache) const {
+        const Pad& p = board.pads[i];
+        if (!p.has_hole()) return;
+        const ItemRef ref{ItemKind::Pad, static_cast<int>(i)};
+        auto report = [&](const char* type, double actual, double required, int layer, const Requirement& q) {
+            Violation v;
+            v.type = type;
+            v.actual = actual;
+            v.gap = actual;
+            v.required = required;
+            v.layer = layer;
+            v.pos = p.at;
+            v.items = {ref};
+            tag(v, q);
+            out.push_back(std::move(v));
+        };
+        // Hole size: the narrow side against the min, the long side against the max.
+        {
+            Requirement q;
+            if (auto lim = limits(Constraint::HoleSize, pad_key[i], -1, cache, q)) {
+                const double minor = std::min(p.drill.x, p.drill.y), major = std::max(p.drill.x, p.drill.y);
+                if (lim->first && *lim->first > 0 && minor < *lim->first) report(vt::kDrill, minor, *lim->first, -1, q);
+                else if (lim->second && major > *lim->second) report(vt::kDrill, major, *lim->second, -1, q);
+            }
+        }
+        if (p.attr != PadAttr::PTH) return;
+        // Annular ring, on each distinct copper shape of the pad.
+        std::vector<const Pad*> same;
+        const Footprint& f = board.footprints[static_cast<std::size_t>(p.footprint)];
+        for (int k = f.first_pad; k < f.first_pad + f.pad_count; ++k)
+            if (static_cast<std::size_t>(k) != i && board.pads[static_cast<std::size_t>(k)].number == p.number)
+                same.push_back(&board.pads[static_cast<std::size_t>(k)]);
+        auto box_of = [](const Pad& x) {
+            BBox b = x.has_hole() ? segment_box(x.hole.a, x.hole.b, x.hole.radius) : x.copper[0].box;
+            for (const auto& c : x.copper) {
+                b.minx = std::min(b.minx, c.box.minx);
+                b.miny = std::min(b.miny, c.box.miny);
+                b.maxx = std::max(b.maxx, c.box.maxx);
+                b.maxy = std::max(b.maxy, c.box.maxy);
+            }
+            return b;
+        };
+        const BBox mine = box_of(p);
+        std::vector<int> seen;
+        const int nl = static_cast<int>(board.copper_layers.size());
+        for (int layer = 0; layer < nl; ++layer) {
+            int variant = p.layer_shape.empty() || static_cast<std::size_t>(layer) >= p.layer_shape.size() ? 0 : p.layer_shape[static_cast<std::size_t>(layer)];
+            if (std::find(seen.begin(), seen.end(), variant) != seen.end()) continue;
+            seen.push_back(variant);
+            Requirement q;
+            auto lim = limits(Constraint::AnnularWidth, pad_key[i], layer, cache, q);
+            if (!lim) continue;
+            const bool has_min = lim->first && *lim->first > 0, has_max = lim->second.has_value();
+            const double mn = has_min ? *lim->first : 0, mx = has_max ? *lim->second : 0;
+            if (!has_min && !has_max) continue;
+            const PadCopper& c = p.copper[static_cast<std::size_t>(variant)];
+            const PadCopper& front = p.copper[0];
+            bool handled = false;
+            double width = 0;
+            if (c.offset.x == 0 && c.offset.y == 0) {
+                const double xdist = std::round((front.size.x - p.drill.x) / 2), ydist = std::round((front.size.y - p.drill.y) / 2);
+                width = ydist < xdist ? std::abs(half_of(p.drill.y) - half_of(front.size.y))
+                                      : std::abs(half_of(p.drill.x) - half_of(front.size.x));
+                switch (c.kind) {
+                    case PadShapeKind::Circle:
+                    case PadShapeKind::Oval:
+                    case PadShapeKind::Rect:
+                    case PadShapeKind::RoundRect: handled = true; break;
+                    case PadShapeKind::ChamferedRect: handled = c.chamfer_ratio <= 0.30; break;
+                    default: break;
+                }
+            }
+            std::vector<const Pad*> overlapping;
+            bool covers = false, cuts = false;
+            for (const Pad* o : same) {
+                const BBox ob = box_of(*o);
+                if (!o->on_layer(layer) && layer != 0) continue;
+                if (!ob.overlaps(mine)) continue;
+                overlapping.push_back(o);
+                if (ob.minx <= mine.minx && ob.miny <= mine.miny && ob.maxx >= mine.maxx && ob.maxy >= mine.maxy) covers = true;
+                if (o->has_hole() && segment_box(o->hole.a, o->hole.b, o->hole.radius).overlaps(mine)) cuts = true;
+            }
+            if (handled && !overlapping.empty() && !cuts && !covers && has_min && !has_max) {
+                if (c.kind == PadShapeKind::Circle || width >= mn) continue;
+            }
+            if (!handled || !overlapping.empty()) {
+                if (same.empty()) width = general_annulus(p, layer, {});
+                else if (has_min) width = general_annulus(p, layer, same);
+            }
+            if (has_min && width < mn) report(vt::kAnnular, width, mn, -1, q);
+            else if (has_max && width > mx) report(vt::kAnnular, width, mx, -1, q);
+        }
     }
 
     // Track width, via diameter, via drill and annular ring, as KiCad checks them: against the
@@ -762,6 +937,7 @@ struct Checker {
             check(Constraint::TrackWidth, t.width, track_key[i], t.layer, vt::kTrackWidth, t.layer, pos,
                   {ItemKind::Track, static_cast<int>(i)});
         }
+        for (std::size_t i = 0; i < board.pads.size(); ++i) pad_checks(i, out, cache);
         for (std::size_t i = 0; i < board.vias.size(); ++i) {
             const Via& v = board.vias[i];
             ItemRef r{ItemKind::Via, static_cast<int>(i)};

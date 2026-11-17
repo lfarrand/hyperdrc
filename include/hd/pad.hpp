@@ -63,6 +63,7 @@ struct PadCopper {
     PadShapeKind kind = PadShapeKind::Circle;
     Vec size;                 // as given
     Vec offset;               // as given (pad frame)
+    double chamfer_ratio = 0; // as given
     std::vector<PadPart> parts;
     std::vector<Polygon> polys;
     BBox box;                 // of all parts, radii included

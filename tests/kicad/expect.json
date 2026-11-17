@@ -45,5 +45,15 @@
       "hole_clearance/error": 2,
       "shorting_items/error": 2
     }
+  },
+  "pad_holes": {
+    "why": "pad holes: hole to hole between pads and vias but not slots or two microvias, pads drilled at one place, hole size min against a slot's narrow side and max against the long side (also for NPTH), annular rings of simple pads by KiCad's formula and of offset and custom pads measured, two same-number pads sharing a hole have none; two microvias exactly touching are a short (KiCad's connectivity needs overlap)",
+    "kicad": {
+      "annular_width/error": 7,
+      "drill_out_of_range/error": 3,
+      "hole_to_hole/error": 3,
+      "holes_co_located/error": 1,
+      "shorting_items/error": 10
+    }
   }
 }

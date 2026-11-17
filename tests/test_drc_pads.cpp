@@ -324,3 +324,65 @@ TEST_CASE("custom rules see pads", "[drc][pads]") {
     CHECK(res.violations[0].rule == 0);
     CHECK(b.pads[0].footprint == 0);
 }
+
+TEST_CASE("pad holes: hole to hole, co-located, sizes", "[drc][pads][holes]") {
+    Rules r = rules0();
+    r.hole_to_hole = 500000;
+    r.min_drill = 300000;
+    Pcb p(true, 2);
+    p.raw(fp("H1", 0, 0, pth("1", 0, 0, "GND", 1.2, 0.8) + pth("2", 1.1, 0, "+5V", 1.2, 0.8)));
+    p.raw(fp("H2", 10, 0, pth("1", 0, 0, "GND", 1.2, 0.8)));
+    p.via(10.85, 0, 0.6, 0.3, "GND");
+    // Slots: milled, not drilled, so not hole to hole.
+    p.raw(fp("H3", 20, 0, "(pad \"1\" thru_hole oval (at 0 0) (size 1.2 2) (drill oval 0.8 1.6) (layers \"*.Cu\") (net \"GND\"))"
+                         "(pad \"2\" thru_hole oval (at 1.1 0) (size 1.2 2) (drill oval 0.8 1.6) (layers \"*.Cu\") (net \"+5V\"))"));
+    // Two microvias: laser drilled, not tested against each other.
+    p.via(30, 0, 0.3, 0.1, "GND", "F.Cu", "In1.Cu", "micro").via(30.25, 0, 0.3, 0.1, "+5V", "F.Cu", "In1.Cu", "micro");
+    // A pad drilled where another is.
+    p.raw(fp("H4", 40, 0, pth("1", 0, 0, "GND", 1.6, 1.0) + pth("2", 0, 0, "GND", 1.2, 1.0)));
+    // Sizes: a hole and a slot's narrow side too small; an NPTH too big for the custom rule.
+    p.raw(fp("S1", 50, 0, pth("1", 0, 0, "GND", 0.8, 0.25) +
+                         "(pad \"2\" thru_hole oval (at 3 0) (size 1 2) (drill oval 0.25 1.5) (layers \"*.Cu\") (net \"GND\"))"
+                         "(pad \"\" np_thru_hole circle (at 6 0) (size 3 3) (drill 3) (layers \"*.Cu\"))"));
+    Board b = read_board(p.str());
+    r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule big (condition \"A.Type == 'Pad'\") (constraint hole_size (max 2.5mm)))", names(b)));
+    DrcResult res = check(b, r);
+    CHECK(count(res, vt::kHoleToHole) == 2);       // H1's pads, H2 and the via
+    CHECK(count(res, vt::kHolesColocated) == 1);   // H4
+    CHECK(count(res, vt::kDrill) == 3);
+    for (const auto& v : res.violations)
+        if (v.type == std::string(vt::kDrill) && v.required == Approx(2500000)) CHECK(v.actual == Approx(3000000));
+}
+
+TEST_CASE("pad annular rings", "[drc][pads][holes]") {
+    Rules r = rules0();
+    r.min_annular = 150000;
+    Pcb p;
+    p.raw(fp("A1", 0, 0,
+             pth("1", 0, 0, "GND", 1.0, 0.8) +                                                        // 0.1
+             "(pad \"2\" thru_hole rect (at 3 0) (size 1.6 1.0) (drill 0.8) (layers \"*.Cu\") (net \"GND\"))" +  // 0.1 on the narrow side
+             "(pad \"3\" thru_hole oval (at 6 0 30) (size 2 1.1) (drill 0.8) (layers \"*.Cu\") (net \"GND\"))" + // 0.15: fine
+             "(pad \"4\" thru_hole circle (at 9 0) (size 1.6 1.6) (drill 0.8 (offset 0.3 0)) (layers \"*.Cu\") (net \"GND\"))" +  // 0.1
+             "(pad \"5\" thru_hole custom (at 12 0) (size 1 1) (drill 0.6) (layers \"*.Cu\") (net \"GND\") (options (anchor circle))"
+             " (primitives (gr_poly (pts (xy 0 -0.4) (xy 1.2 -0.4) (xy 1.2 0.4) (xy 0 0.4)) (width 0) (fill yes))))" +  // 0.2: fine
+             "(pad \"6\" thru_hole custom (at 15 0) (size 0.8 0.8) (drill 0.6) (layers \"*.Cu\") (net \"GND\") (options (anchor circle))"
+             " (primitives (gr_circle (center 5 0) (end 5.2 0) (width 0) (fill yes))))" +             // 0.1 around the hole
+             "(pad \"7\" thru_hole roundrect (at 18 0) (size 1 1) (drill 0.6) (layers \"*.Cu\") (net \"GND\")"
+             " (chamfer_ratio 0.4) (chamfer top_left))"));                                            // measured: the cut corner
+    // Same-number pads: one sharing the hole leaves no ring; one beside a round pad doesn't matter.
+    p.raw(fp("A2", 0, 10, pth("1", 0, 0, "GND", 1.6, 1.0) + pth("1", 0, 0, "GND", 1.2, 1.0) +
+                          pth("2", 3, 0, "GND", 1.6, 0.8) + "(pad \"2\" smd rect (at 3.6 0) (size 0.6 0.6) (layers \"F.Cu\") (net \"GND\"))" +
+                          "(pad \"3\" thru_hole rect (at 6 0) (size 1.0 1.6) (drill 0.8) (layers \"*.Cu\") (net \"GND\"))" +
+                          "(pad \"3\" smd rect (at 6 0.5) (size 0.6 0.6) (layers \"F.Cu\") (net \"GND\"))"));
+    Board b = read_board(p.str());
+    DrcResult res = check(b, r);
+    std::vector<std::string> flagged;
+    for (const auto& v : res.violations)
+        if (v.type == std::string(vt::kAnnular)) {
+            const Pad& pad = b.pads[static_cast<std::size_t>(v.items[0].index)];
+            flagged.push_back(b.footprints[static_cast<std::size_t>(pad.footprint)].reference + "-" + pad.number);
+            if (pad.number == "4") CHECK(v.actual == Approx(100000).margin(2000));
+        }
+    std::sort(flagged.begin(), flagged.end());
+    CHECK(flagged == std::vector<std::string>{"A1-1", "A1-2", "A1-4", "A1-6", "A1-7", "A2-1", "A2-1", "A2-3"});
+}

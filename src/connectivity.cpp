@@ -206,10 +206,16 @@ private:
         }
     }
 
+    // KiCad's Collide with no clearance: overlapping, not just touching (or cores meeting).
+    static bool overlap(const CoreShape& p, const CoreShape& q) {
+        const double d = closest_cores(p, q, p.r + q.r + 1).dist;
+        return d == 0 || d - p.r - q.r < 0;
+    }
+
     static bool touch(const std::vector<CoreShape>& x, const std::vector<CoreShape>& y) {
         for (const auto& p : x)
             for (const auto& q : y)
-                if (closest_cores(p, q, p.r + q.r + 1).dist - p.r - q.r <= 0) return true;
+                if (overlap(p, q)) return true;
         return false;
     }
 
@@ -295,7 +301,7 @@ private:
                 CoreShape p, q;
                 p.a = a.a; p.b = a.b; p.curved = a.curved; p.arc = a.geom; p.r = a.width / 2;
                 q.a = b.a; q.b = b.b; q.curved = b.curved; q.arc = b.geom; q.r = b.width / 2;
-                if (closest_cores(p, q).dist - p.r - q.r > 0) return;
+                if (!overlap(p, q)) return;
             } else if (!touching(x, y, common, cond)) {
                 return;
             }
