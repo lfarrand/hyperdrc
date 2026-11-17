@@ -58,8 +58,8 @@ measurement.
 3. **Reader speed.** Footprints and fills are most of the time on large boards. Target: the
    Jetson board at 0.6 s or less end to end (0.66 s today).
 4. **Copper graphics**, on the board and in footprints, and the `graphic` disallow rule.
-5. **Copper text**: KiCad's stroke font (its glyph data is GPL-3.0-or-later; to be confirmed
-   before it is included), outline fonts from the cache KiCad stores, knockout text; the
+5. **Copper text**: KiCad's stroke font (its glyph data, GPL-3.0-or-later, included with
+   attribution in `NOTICE`), outline fonts from the cache KiCad stores, knockout text; the
    `text` disallow rule; text height and thickness.
 6. **Unconnected items**, with zone fills added to the net propagation that is already there.
 7. **Dangling tracks and vias, isolated copper, starved thermals.**
