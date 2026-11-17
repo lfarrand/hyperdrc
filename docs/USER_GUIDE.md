@@ -104,6 +104,10 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - A hole clearance finding is only reported for two items that have no copper finding.
 - Hole to hole only applies to holes whose layers overlap (never two microvias, never slots);
   holes closer than the epsilon are `holes_co_located`.
+- Microvias are held to the board's microvia minimums (diameter and drill) instead of the
+  via ones, and a microvia drill out of range is a `microvia_drill_out_of_range` finding; the
+  annular ring minimum applies to them as to any via. (Unit-tested; not yet one of the cases
+  compared with KiCad in `tests/kicad`.)
 - Tracks and vias first take the net of the pads they touch, as KiCad does before its DRC,
   so a stray track joining a pad to copper of another net is reported where KiCad reports it
   (`--keep-nets` keeps the nets in the file instead).
@@ -159,8 +163,6 @@ order is fixed: sorted by type and then by item, identical for any thread count.
   thermal reliefs.
 - **Copper graphics and text inside footprints** (noted in the report when present), and
   custom `disallow text` / `disallow graphic` rules (reported as not applied).
-- **Microvia size rules** (they have their own minimums): microvias are still checked for
-  clearance, but not for diameter or drill.
 - **Creepage** constraints in custom rules (ignored: listed among the constraints HyperDRC
   doesn't check).
 - Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
