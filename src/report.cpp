@@ -61,10 +61,25 @@ ItemInfo info(const Board& b, const ItemRef& r) {
             i = {"pad", net(p.net), p.uuid, layers, p.line, label};
             break;
         }
+        case ItemKind::Zone: {
+            const Zone& z = b.zones[static_cast<std::size_t>(r.index)];
+            std::string layers;
+            for (std::size_t l = 0; l < b.copper_layers.size(); ++l)
+                if (l < 64 && (z.layers >> l & 1u)) layers += (layers.empty() ? "" : ",") + b.copper_layers[l];
+            i = {"zone", net(z.net), z.uuid, layers, z.line, z.teardrop ? "teardrop" : (z.name.empty() ? "zone" : "zone " + z.name)};
+            break;
+        }
     }
     return i;
 }
 }  // namespace
+
+std::size_t zones_not_checked(const Board& b) {
+    std::size_t n = 0;
+    for (const auto& z : b.zones)
+        if (z.layers && (z.rule_area || !z.filled)) ++n;
+    return n;
+}
 
 std::string rule_name(const Rules& rules, const Violation& v) {
     if (v.rule < 0 || !rules.custom || static_cast<std::size_t>(v.rule) >= rules.custom->rules.size()) return "";
@@ -152,7 +167,7 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
-       << ", \"pads_not_checked\": " << b.pads.size() << ", \"zones_not_checked\": " << b.zones << "},\n";
+       << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b) << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
        << ", \"min_track_width\": " << mm(rules.min_track_width) << ", \"min_via_diameter\": " << mm(rules.min_via_diameter)
        << ", \"min_drill\": " << mm(rules.min_drill) << ", \"min_annular\": " << mm(rules.min_annular)

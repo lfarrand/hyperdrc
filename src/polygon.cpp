@@ -150,9 +150,15 @@ void Polygon::edges_near(const BBox& q, std::vector<std::uint32_t>& out) const {
 bool Polygon::contains(Vec p) const {
     if (edges_.empty() || p.x < box_.minx || p.x > box_.maxx || p.y < box_.miny || p.y > box_.maxy) return false;
     bool inside = false;
+    // On the boundary counts as inside.
+    auto on_edge = [&](const Edge& e) {
+        if (p.x < std::min(e.a.x, e.b.x) || p.x > std::max(e.a.x, e.b.x) || p.y < std::min(e.a.y, e.b.y) ||
+            p.y > std::max(e.a.y, e.b.y))
+            return false;
+        return cross(e.b - e.a, p - e.a) == 0;
+    };
     auto test = [&](const Edge& e) {
-        // On the boundary counts as inside.
-        if (closest_point_segment(p, e.a, e.b).dist == 0) return true;
+        if (on_edge(e)) return true;
         if ((e.a.y > p.y) != (e.b.y > p.y)) {
             double x = e.a.x + (p.y - e.a.y) * (e.b.x - e.a.x) / (e.b.y - e.a.y);
             if (x > p.x) inside = !inside;
@@ -170,10 +176,11 @@ bool Polygon::contains(Vec p) const {
         if (test(edges_[ix.band_edges[k]])) return true;
     if (!inside) {
         // A horizontal edge through p is skipped by the bands: check it for "on the boundary".
-        std::vector<std::uint32_t> near;
+        thread_local std::vector<std::uint32_t> near;
+        near.clear();
         edges_near({p.x, p.y, p.x, p.y}, near);
         for (std::uint32_t e : near)
-            if (closest_point_segment(p, edges_[e].a, edges_[e].b).dist == 0) return true;
+            if (on_edge(edges_[e])) return true;
     }
     return inside;
 }

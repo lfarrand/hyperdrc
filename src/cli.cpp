@@ -32,9 +32,9 @@ const char* kUsage = R"(hyperdrc 0.1.0 - HyperDRC: high-performance design rule 
 Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
 
-Checks tracks, arcs and vias against each other and the board outline, with KiCad's rules
-and semantics. Pads, zones and footprint graphics are not checked yet (the report says how
-many were skipped).
+Checks tracks, arcs, vias, pads and zone fills against each other and the board outline,
+with KiCad's rules and semantics. Rule areas and footprint graphics are not checked yet, nor
+zones KiCad hasn't filled (the report says how many were skipped).
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
@@ -74,7 +74,8 @@ Other options:
   --version                 print version
 
 Exit codes: 0 no violations, 2 violations found, 3 no violations but some custom rules
-not applied (the board isn't proven clean), 1 error, 64 bad command line.
+not applied or some zones not filled (the board isn't proven clean), 1 error, 64 bad
+command line.
 )";
 
 bool to_number(const std::string& s, double& v) {
@@ -293,6 +294,9 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             }
         }
         b.notes.insert(b.notes.begin(), rule_notes.begin(), rule_notes.end());
+        // A copper zone KiCad hasn't filled has no copper to check yet: not proven clean.
+        for (const auto& z : b.zones)
+            if (!z.rule_area && !z.filled && z.layers) incomplete = true;
         DrcOptions dopt;
         dopt.threads = o.threads;
         dopt.all_track_errors = o.all_track_errors;
@@ -349,8 +353,8 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             }
             if (static_cast<long>(r.violations.size()) > shown && shown > 0)
                 out << "  ... and " << (static_cast<long>(r.violations.size()) - shown) << " more\n";
-            if (!b.pads.empty() || b.zones)
-                out << "not checked yet: " << b.pads.size() << " pads, " << b.zones << " zones\n";
+            if (std::size_t n = zones_not_checked(b))
+                out << "not checked yet: " << n << " zones (rule areas, or not filled)\n";
         }
         if (!r.violations.empty()) return kExitViolations;
         return incomplete ? kExitIncomplete : kExitClean;

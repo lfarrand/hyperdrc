@@ -77,6 +77,7 @@ struct RuleItem {
     int pad_shape = -1;      // pads: 0 circle, 1 rect, 2 oval, 3 trapezoid, 4 round-rect, 5 chamfered, 6 custom
     std::string_view pad_number;
     int zone = -1;           // zones: board zone index
+    double local_clearance = -1;  // zones: their own clearance (max'ed with the implicit rules), nm; -1 none
     int id = -1;             // the checker's own id for the item, passed back to RuleWorld
 };
 

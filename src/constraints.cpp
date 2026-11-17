@@ -99,7 +99,13 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
         }
     }
     if (res.rule >= 0) return res;  // a custom rule's value is final
-    if (c == Constraint::Clearance) res.min = std::max(res.min.value_or(0.0), rules_.min_clearance);
+    if (c == Constraint::Clearance) {
+        // Local clearances (zones) raise the implicit value; then the board minimum.
+        double v = res.min.value_or(0.0);
+        v = std::max(v, a.local_clearance);
+        if (b) v = std::max(v, b->local_clearance);
+        res.min = std::max(v, rules_.min_clearance);
+    }
     return res;
 }
 

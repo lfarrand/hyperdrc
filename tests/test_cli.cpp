@@ -77,8 +77,7 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
     CHECK(r.rc == kExitViolations);
     CHECK_THAT(r.out, ContainsSubstring("1 violation (clearance: 1)"));
     CHECK_THAT(r.out, ContainsSubstring("  clearance: 0.150 mm < 0.200 mm on F.Cu"));
-    CHECK_THAT(r.out, ContainsSubstring("not checked yet: 0 pads, 1 zones"));
-    CHECK_THAT(r.err, ContainsSubstring("note: 1 zones not checked yet"));
+    CHECK_THAT(r.out, !ContainsSubstring("not checked yet"));  // a zone on no copper layer has nothing to check
     CHECK_THAT(r.err, ContainsSubstring("pair tests"));
 
     // A rule change makes it clean: exit 0.
@@ -87,6 +86,15 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
     CHECK(ok.out.empty());
     Run ok2 = run({"--input", in.string(), "--clearance-um", "100"});
     CHECK_THAT(ok2.out, ContainsSubstring("0 violations\n"));
+
+    // A zone KiCad hasn't filled: not proven clean (exit 3), and said so.
+    Pcb unfilled;
+    unfilled.raw("(zone (net 1) (layer \"F.Cu\") (fill (thermal_gap 0.5)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))");
+    auto in3 = hd::test::write_tmp("cli_unfilled.kicad_pcb", unfilled.str());
+    Run uf = run({"--input", in3.string(), "-v"});
+    CHECK(uf.rc == kExitIncomplete);
+    CHECK_THAT(uf.out, ContainsSubstring("not checked yet: 1 zones (rule areas, or not filled)"));
+    CHECK_THAT(uf.err, ContainsSubstring("note: 1 zones not filled: not checked"));
 
     // --max-print limits the listing.
     Pcb many;

@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+// Zones: the reader (outline, fills, flags, rule areas) and the checks KiCad makes against a
+// zone's fill (items, holes, the outline, other zones, teardrops).
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <algorithm>
+#include <memory>
+#include <string>
+
+#include "fixtures.hpp"
+#include "hd/board.hpp"
+#include "hd/drc.hpp"
+#include "hd/dru.hpp"
+#include "hd/report.hpp"
+#include "hd/sexpr.hpp"
+
+using namespace hd;
+using hd::test::Pcb;
+using Catch::Approx;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+
+Rules rules0() {
+    Rules r;
+    r.clearance = 200000;
+    r.hole_to_hole = 0;
+    r.hole_clearance = 0;
+    r.edge_clearance = 0;
+    return r;
+}
+
+std::vector<std::vector<std::string>> names(const Board& b) {
+    std::vector<std::vector<std::string>> out;
+    for (const auto& l : b.copper_layers) out.push_back({l});
+    return out;
+}
+
+std::size_t count(const DrcResult& r, const std::string& type) {
+    return static_cast<std::size_t>(
+        std::count_if(r.violations.begin(), r.violations.end(), [&](const Violation& v) { return v.type == type; }));
+}
+
+DrcResult check(const Board& b, const Rules& r, int threads = 1) {
+    DrcOptions o;
+    o.threads = threads;
+    o.propagate_nets = false;
+    return run_drc(b, r, o);
+}
+
+std::string pts(std::initializer_list<std::pair<double, double>> p) {
+    std::string s = "(pts";
+    for (auto [x, y] : p) s += " (xy " + std::to_string(x) + " " + std::to_string(y) + ")";
+    return s + ")";
+}
+
+std::string square(double x0, double y0, double x1, double y1) { return pts({{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}); }
+
+// A filled zone (KiCad 10 style: net by name) with one fill on `layer` equal to `fill`.
+std::string zone(const std::string& net, const std::string& layer, const std::string& fill, const std::string& extra = "",
+                 const std::string& uuid = "z") {
+    return "(zone (net \"" + net + "\") (net_name \"" + net + "\") (layer \"" + layer + "\") (uuid \"" + uuid + "\") " + extra +
+           " (hatch edge 0.5) (fill yes (thermal_gap 0.5)) (polygon " + fill + ") (filled_polygon (layer \"" + layer + "\") " +
+           fill + "))";
+}
+
+bool has_note(const Board& b, const std::string& text) {
+    return std::any_of(b.notes.begin(), b.notes.end(), [&](const std::string& n) { return n.find(text) != std::string::npos; });
+}
+
+}  // namespace
+
+TEST_CASE("zones: net, layers, flags, outline and fills", "[board][zone]") {
+    Pcb p(false, 2);
+    p.raw(R"X((zone (net "GND") (net_name "GND") (layers "F.Cu" "In1.Cu") (uuid "z1") (name "pour") (priority 3)
+        (connect_pads (clearance 0.4)) (fill yes (thermal_gap 0.5))
+        (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)))
+        (filled_polygon (layer "F.Cu") (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9)))
+        (filled_polygon (layer In1.Cu) (island) (pts (xy 2 2) (xy 8 2)
+           (xy 8 8)))
+        (filled_polygon (layer "F.SilkS") (pts (xy 1 1) (xy 9 1) (xy 9 9)))
+        (filled_polygon (layer "B.Cu") (pts (xy 1 1) (xy 9 1)))))X");
+    p.raw(R"X((zone (net 0) (net_name "+5V") (layer "B.Cu") (uuid "z2") (attr (teardrop (type padvia)))
+        (fill (thermal_gap 0.5)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1)))))X");
+    p.raw(R"X((zone (net 0) (net_name "") (layers "F&B.Cu") (uuid "ra") (name "keep")
+        (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints not_allowed))
+        (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1)))))X");
+    p.raw(R"X((zone (net 0) (layer "F.Cu") (filled_areas_thickness yes) (fill yes)
+        (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))) (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1)))
+        (fill_segments (layer "F.Cu") (pts (xy 0 0) (xy 1 0)))))X");
+    Board b = read_board(p.str());
+    REQUIRE(b.zones.size() == 4);
+
+    const Zone& z = b.zones[0];
+    CHECK(z.net == b.net_id("GND"));
+    CHECK(z.layers == 0b011u);  // F.Cu, In1.Cu
+    CHECK(z.name == "pour");
+    CHECK(z.uuid == "z1");
+    CHECK(z.priority == 3);
+    REQUIRE(z.clearance);
+    CHECK(*z.clearance == Approx(400000));
+    CHECK(z.filled);
+    CHECK_FALSE(z.rule_area);
+    CHECK_FALSE(z.teardrop);
+    CHECK(z.footprint == -1);
+    REQUIRE(z.outline.size() == 1);
+    CHECK(z.outline[0].size() == 4);
+    CHECK(z.outline[0][2].x == Approx(10e6));
+    // The silkscreen fill and the two-point fill are dropped.
+    REQUIRE(z.fills.size() == 2);
+    CHECK(z.fills[0].layer == 0);
+    CHECK(z.fills[0].poly.box().minx == Approx(1e6));
+    CHECK(z.fills[0].poly.box().maxy == Approx(9e6));
+    CHECK(z.fills[1].layer == 1);  // an unquoted layer name, points across lines
+    CHECK(z.fills[1].poly.box().maxx == Approx(8e6));
+
+    const Zone& t = b.zones[1];
+    CHECK(t.net == b.net_id("+5V"));  // net 0 with a net name: the name wins
+    CHECK(t.teardrop);
+    CHECK_FALSE(t.filled);  // (fill ...) without yes
+    CHECK(t.layers == (1u << 3));  // B.Cu is last in stack order
+
+    const Zone& ra = b.zones[2];
+    CHECK(ra.rule_area);
+    CHECK(ra.net == 0);
+    CHECK(ra.layers == 0b1001u);
+    CHECK(ra.no_tracks);
+    CHECK(ra.no_vias);
+    CHECK_FALSE(ra.no_pads);
+    CHECK(ra.no_pours);
+    CHECK(ra.no_footprints);
+
+    CHECK(b.zones[3].thick_outline);
+    CHECK(has_note(b, "1 rule areas (keepouts) not checked yet"));
+    CHECK(has_note(b, "1 zones not filled: not checked"));
+    CHECK(has_note(b, "zone filled with segments (pre-KiCad-6) not checked"));
+    CHECK(has_note(b, "zone fill drawn with a thick outline (pre-KiCad-6) read without it"));
+    CHECK(zones_not_checked(b) == 2);
+}
+
+TEST_CASE("zones: a bad fill coordinate is an error, a fill without points is dropped", "[board][zone]") {
+    Pcb bad;
+    bad.raw(zone("GND", "F.Cu", "(pts (xy 0 nope) (xy 1 0) (xy 1 1))"));
+    CHECK_THROWS_AS(read_board(bad.str()), ParseError);
+    Pcb huge;
+    huge.raw(zone("GND", "F.Cu", "(pts (xy 0 1e30) (xy 1 0) (xy 1 1))"));
+    CHECK_THROWS_AS(read_board(huge.str()), ParseError);
+    Pcb empty;
+    empty.raw("(zone (net 1) (layer \"F.Cu\") (fill yes) (filled_polygon (layer \"F.Cu\")) (filled_polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))");
+    Board b = read_board(empty.str());
+    REQUIRE(b.zones.size() == 1);
+    CHECK(b.zones[0].fills.empty());  // no points; no layer
+}
+
+TEST_CASE("zones in footprints: outline in board coordinates before KiCad 11, placed after", "[board][zone]") {
+    const std::string body = R"X((footprint "L:Z" (layer "F.Cu") (at 10 20) (property "Reference" "Z1")
+        (zone (net 0) (layer "F.Cu") (uuid "fz") (fill yes) (polygon (pts (xy 1 0) (xy 2 0) (xy 2 1)))
+          (filled_polygon (layer "F.Cu") (pts (xy 1 0) (xy 2 0) (xy 2 1))))))X";
+    Pcb old;
+    old.raw(body);
+    Board b = read_board(old.str());
+    REQUIRE(b.zones.size() == 1);
+    CHECK(b.zones[0].footprint == 0);
+    CHECK(b.zones[0].outline[0][0].x == Approx(1e6));
+    REQUIRE(b.zones[0].fills.size() == 1);
+    CHECK(b.zones[0].fills[0].poly.box().minx == Approx(1e6));  // fills are always in board coordinates
+
+    std::string text = old.str();
+    text.replace(text.find("20241229"), 8, "20260616");
+    Board n = read_board(text);
+    REQUIRE(n.zones.size() == 1);
+    CHECK(n.zones[0].outline[0][0].x == Approx(11e6));
+    CHECK(n.zones[0].outline[0][0].y == Approx(20e6));
+}
+
+TEST_CASE("zone fill against tracks: clearance, never a short, own net exempt", "[drc][zone]") {
+    auto run = [](const std::string& track_net, double y, const std::string& extra = "", const std::string& layer = "F.Cu") {
+        Pcb p(false);
+        p.raw(zone("+5V", "F.Cu", square(0, 0, 10, 10), extra, "pour"));
+        p.segment(2, y, 8, y, 0.2, layer, track_net, "t");
+        Board b = read_board(p.str());
+        return std::make_pair(b, check(b, rules0()));
+    };
+    {
+        auto [b, r] = run("GND", 10.25);  // 0.15 mm from the fill
+        REQUIRE(r.violations.size() == 1);
+        const Violation& v = r.violations[0];
+        CHECK(v.type == "clearance");
+        CHECK(v.actual == Approx(150000).margin(1));
+        CHECK(v.required == Approx(200000));
+        CHECK(v.layer == 0);
+        CHECK((v.items[0].kind == ItemKind::Zone || v.items[1].kind == ItemKind::Zone));
+        CHECK_THAT(describe(b, v), ContainsSubstring("zone"));
+    }
+    {
+        auto [b, r] = run("GND", 5);  // over the pour: clearance with nothing to spare, not a short
+        REQUIRE(r.violations.size() == 1);
+        CHECK(r.violations[0].type == "clearance");
+        CHECK(r.violations[0].actual == 0);
+    }
+    CHECK(run("+5V", 5).second.violations.empty());           // its own net
+    CHECK(run("GND", 10.35).second.violations.empty());       // 0.25 mm away
+    CHECK(run("GND", 5, "", "B.Cu").second.violations.empty());  // another layer
+    {
+        // The zone's own clearance raises the requirement.
+        auto [b, r] = run("GND", 10.4, "(connect_pads (clearance 0.5))");
+        REQUIRE(r.violations.size() == 1);
+        CHECK(r.violations[0].required == Approx(500000));
+    }
+}
+
+TEST_CASE("a no-net pour is checked against no-net items", "[drc][zone]") {
+    Pcb p(false);
+    p.raw("(zone (net 0) (layer \"F.Cu\") (uuid \"z\") (fill yes) (polygon " + square(0, 0, 10, 10) + ") (filled_polygon (layer \"F.Cu\") " +
+          square(0, 0, 10, 10) + "))");
+    p.segment(2, 5, 8, 5, 0.2, "F.Cu", "", "t");
+    Board b = read_board(p.str());
+    DrcResult r = check(b, rules0());
+    CHECK(count(r, "clearance") == 1);
+}
+
+TEST_CASE("zone fill against holes and the board outline", "[drc][zone]") {
+    Pcb p(false);
+    p.edge_rect(-5, -5, 30, 30);
+    p.raw(zone("+5V", "F.Cu", square(-5, -5, 10, 10), "", "pour"));  // touches the outline on two sides
+    p.via(5, 10.6, 0.6, 0.3, "GND");  // copper 0.3 mm away, hole 0.45 mm
+    Board b = read_board(p.str());
+    Rules r = rules0();
+    r.hole_clearance = 500000;
+    r.edge_clearance = 300000;
+    DrcResult res = check(b, r);
+    CHECK(count(res, "clearance") == 0);
+    CHECK(count(res, "hole_clearance") == 1);
+    CHECK(count(res, "copper_edge_clearance") == 1);  // one outline finding per zone and layer
+
+    r.hole_clearance = 0;  // hole clearance 0: not tested
+    CHECK(count(check(b, r), "hole_clearance") == 0);
+}
+
+TEST_CASE("pours of two nets: compared by their edges, only when their boxes meet", "[drc][zone]") {
+    auto run = [](const std::string& second, const std::string& net2 = "+5V") {
+        Pcb p(false);
+        p.raw(zone("GND", "F.Cu", square(0, 0, 10, 10), "", "a"));
+        p.raw(zone(net2, "F.Cu", second, "", "b"));
+        Board b = read_board(p.str());
+        return check(b, rules0());
+    };
+    // An L around the square, 0.1 mm from it: the boxes meet.
+    const std::string ell = pts({{10.1, 0}, {20, 0}, {20, 20}, {0, 20}, {0, 10.1}, {10.1, 10.1}});
+    DrcResult r = run(ell);
+    REQUIRE(count(r, "clearance") == 1);
+    CHECK(r.violations[0].actual == Approx(100000).margin(1));
+    CHECK(r.violations[0].items[0].kind == ItemKind::Zone);
+    CHECK(r.violations[0].items[1].kind == ItemKind::Zone);
+    CHECK(run(ell, "GND").violations.empty());                     // the same net
+    CHECK(run(square(10.1, 0, 20, 10)).violations.empty());        // 0.1 mm apart, boxes apart: KiCad skips them
+    CHECK(run(square(2, 2, 8, 8)).violations.empty());             // one inside the other, edges far apart
+    CHECK(count(run(square(5, 5, 15, 15)), "clearance") == 1);      // edges cross
+}
+
+TEST_CASE("teardrops are tested like items against pours", "[drc][zone]") {
+    auto run = [](const std::string& pour_net, const std::string& drop_net) {
+        Pcb p(false);
+        p.raw(zone(pour_net, "F.Cu", square(0, 0, 10, 10), "", "pour"));
+        p.raw(zone(drop_net, "F.Cu", square(4, 4, 6, 6), "(attr (teardrop (type padvia)))", "drop"));
+        Board b = read_board(p.str());
+        return std::make_pair(b, check(b, rules0()));
+    };
+    auto [b, r] = run("GND", "+5V");
+    REQUIRE(count(r, "clearance") == 1);
+    CHECK(r.violations[0].actual == 0);
+    CHECK_THAT(describe(b, r.violations[0]), ContainsSubstring("teardrop"));
+    CHECK(run("GND", "GND").second.violations.empty());
+}
+
+TEST_CASE("rule areas and unfilled zones add no findings", "[drc][zone]") {
+    Pcb p(false);
+    p.raw("(zone (net 0) (layer \"F.Cu\") (uuid \"ra\") (keepout (tracks not_allowed)) (polygon " + square(0, 0, 10, 10) +
+          ") (filled_polygon (layer \"F.Cu\") " + square(0, 0, 10, 10) + "))");
+    p.raw("(zone (net \"GND\") (layer \"F.Cu\") (uuid \"u\") (fill (thermal_gap 0.5)) (polygon " + square(0, 0, 10, 10) + "))");
+    p.segment(2, 5, 8, 5, 0.2, "F.Cu", "+5V", "t");
+    Board b = read_board(p.str());
+    CHECK(check(b, rules0()).violations.empty());
+    CHECK(zones_not_checked(b) == 2);
+}
+
+TEST_CASE("zone findings don't depend on the thread count", "[drc][zone]") {
+    Pcb p(false);
+    for (int i = 0; i < 6; ++i) {
+        double x = i * 12.0;
+        p.raw(zone(i % 2 ? "GND" : "+5V", "F.Cu", square(x, 0, x + 10, 10), "", "z" + std::to_string(i)));
+        p.segment(x + 1, 10.1, x + 9, 10.1, 0.1, "F.Cu", "SIG", "t" + std::to_string(i));
+    }
+    Board b = read_board(p.str());
+    DrcResult one = check(b, rules0(), 1);
+    DrcResult four = check(b, rules0(), 4);
+    REQUIRE(one.violations.size() == 6);
+    REQUIRE(four.violations.size() == one.violations.size());
+    for (std::size_t i = 0; i < one.violations.size(); ++i) {
+        CHECK(one.violations[i].pos.x == four.violations[i].pos.x);
+        CHECK(one.violations[i].items[0].index == four.violations[i].items[0].index);
+    }
+}
+
+TEST_CASE("custom rules apply to zones", "[drc][zone][dru]") {
+    Pcb p(false);
+    p.raw(zone("+5V", "F.Cu", square(0, 0, 10, 10), "", "pour"));
+    p.segment(2, 10.6, 8, 10.6, 0.2, "F.Cu", "GND", "t");  // 0.5 mm from the fill
+    Board b = read_board(p.str());
+    Rules r = rules0();
+    CHECK(check(b, r).violations.empty());
+    r.custom = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1) (rule pour (constraint clearance (min 1mm)) (condition \"A.Type == 'Zone' || B.Type == 'Zone'\"))", names(b)));
+    DrcResult res = check(b, r);
+    REQUIRE(res.violations.size() == 1);
+    CHECK(res.violations[0].required == Approx(1e6));
+    CHECK(rule_name(r, res.violations[0]) == "pour");
+}

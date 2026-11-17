@@ -134,7 +134,7 @@ TEST_CASE("sexpr can skip unwanted top-level items quickly", "[sexpr]") {
 
 namespace {
 bool keep_fp(std::string_view kw) { return kw == "footprint" || kw == "segment"; }
-bool keep_pad(std::string_view kw, std::string_view raw) { return kw == "pad" || raw.find("keep") != std::string_view::npos; }
+bool keep_pad(std::string_view, std::string_view kw, std::string_view raw) { return kw == "pad" || raw.find("keep") != std::string_view::npos; }
 }  // namespace
 
 TEST_CASE("sexpr can filter the children of chosen top-level items", "[sexpr]") {
@@ -145,7 +145,7 @@ TEST_CASE("sexpr can filter the children of chosen top-level items", "[sexpr]") 
         " (zone (pad 2)))";
     ParseFilter f;
     f.top = keep_fp;
-    f.parent = "footprint";
+    f.parents[0] = "footprint";
     f.nested = keep_pad;
     SNode n = parse_sexpr(text, f);
     REQUIRE(n.size() == 4);
@@ -154,6 +154,7 @@ TEST_CASE("sexpr can filter the children of chosen top-level items", "[sexpr]") 
     REQUIRE(fp.size() == 6);
     CHECK(fp.items[2].skipped);          // fp_line: rejected
     CHECK(fp.items[2].head() == "fp_line");
+    CHECK(std::string_view(text).substr(fp.items[2].raw_begin, fp.items[2].raw_end - fp.items[2].raw_begin) == "(fp_line (a \")\")\n (b))");
     CHECK_FALSE(fp.items[3].skipped);    // pad: kept and built
     CHECK(fp.items[3].line == 4);        // lines counted through the skipped child
     CHECK(fp.items[3].find("at")->number_at(2) == 0.0);

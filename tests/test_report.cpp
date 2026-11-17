@@ -52,13 +52,13 @@ TEST_CASE("report describes every item kind and counts by type", "[report]") {
     CHECK_THAT(j, ContainsSubstring("\"source\": \"board \\\"x\\\".kicad_pcb\""));
     CHECK_THAT(j, ContainsSubstring("\"file_version\": \"20241229\""));
     CHECK_THAT(j, ContainsSubstring("\"clearance\": 0.200000"));
-    CHECK_THAT(j, ContainsSubstring("\"footprints\": 1, \"pads\": 1, \"pads_not_checked\": 1"));
+    CHECK_THAT(j, ContainsSubstring("\"footprints\": 1, \"pads\": 1, \"zones\": 0, \"zones_not_checked\": 0"));
     CHECK_THAT(j, ContainsSubstring("\"uuid\": \"trk-1\""));
     CHECK_THAT(j, ContainsSubstring("\"layer\": \"F.Cu-B.Cu\""));
     CHECK_THAT(j, ContainsSubstring("\"layer\": \"Edge.Cuts\""));
     CHECK_THAT(j, ContainsSubstring("\"kind\": \"arc\""));
     CHECK_THAT(j, ContainsSubstring("\"severity\": \"error\""));
-    CHECK_THAT(j, ContainsSubstring("1 pads in 1 footprints read, not checked yet"));
+    CHECK_THAT(j, !ContainsSubstring("not checked yet"));
     CHECK_THAT(j, ContainsSubstring("\"counts\": {\"clearance\": 1"));
 }
 

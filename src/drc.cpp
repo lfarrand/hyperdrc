@@ -32,6 +32,7 @@ const char* kind_name(ItemKind k) {
         case ItemKind::Via: return "via";
         case ItemKind::Edge: return "edge";
         case ItemKind::Pad: return "pad";
+        case ItemKind::Zone: return "zone";
     }
     return "?";
 }
@@ -113,6 +114,8 @@ public:
     }
 
     std::size_t cells() const { return nx_ * ny_; }
+    template <class F>
+    void each_cell(const BBox& b, F&& f) const { for_cells(b, f); }
     std::size_t cell_of(double x, double y) const { return iy(y) * nx_ + ix(x); }
     const std::uint32_t* begin(std::size_t c) const { return entries_.data() + start_[c]; }
     const std::uint32_t* end(std::size_t c) const { return entries_.data() + start_[c + 1]; }
@@ -204,8 +207,8 @@ struct Checker {
     BoardWorld world;
     ConstraintResolver resolver;
     std::vector<RuleItem> rule_items;            // interned: what conditions see of an item
-    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string>, int> rule_index;
-    std::vector<int> track_key, via_key, pad_key;
+    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string, double>, int> rule_index;
+    std::vector<int> track_key, via_key, pad_key, zone_key;
     Connectivity flash;                          // propagated nets; where vias and pads have copper
     std::vector<int> castellated;                // pads whose holes tracks may cross the edge in
     int edge_key = 0;
@@ -241,7 +244,7 @@ struct Checker {
         auto key = std::make_tuple(static_cast<int>(it.type), it.connected, it.net, it.layer, it.layers, it.via_type,
                                    sizes_matter ? it.width : 0.0, sizes_matter ? it.diameter : 0.0, sizes_matter ? it.hole : 0.0,
                                    footprints_matter ? it.footprint : -1, it.pad_type, it.pad_shape,
-                                   footprints_matter ? std::string(it.pad_number) : std::string());
+                                   footprints_matter ? std::string(it.pad_number) : std::string(), it.local_clearance);
         auto [pos, added] = rule_index.emplace(key, static_cast<int>(rule_items.size()));
         if (added) rule_items.push_back(it);
         return pos->second;
@@ -289,6 +292,18 @@ struct Checker {
             it.pad_shape = static_cast<int>(p.copper.empty() ? PadShapeKind::Circle : p.copper[0].kind);
             it.pad_number = p.number;
             pad_key.push_back(intern(it));
+        }
+        for (std::size_t i = 0; i < board.zones.size(); ++i) {
+            const Zone& z = board.zones[i];
+            RuleItem it;
+            it.type = RuleItemType::Zone;
+            it.connected = true;
+            it.net = z.net;
+            it.layers = z.layers;
+            if (std::popcount(z.layers) == 1) it.layer = lowest_layer(z.layers);
+            it.local_clearance = z.clearance.value_or(-1.0);
+            it.footprint = z.footprint;
+            zone_key.push_back(intern(it));
         }
         RuleItem edge;
         edge.type = RuleItemType::Graphic;
@@ -563,6 +578,7 @@ struct Checker {
             case ItemKind::Via: return board.vias[static_cast<std::size_t>(s.src_index)].uuid;
             case ItemKind::Pad: return board.pads[static_cast<std::size_t>(s.src_index)].uuid;
             case ItemKind::Edge: return board.edges[static_cast<std::size_t>(s.src_index)].uuid;
+            case ItemKind::Zone: return board.zones[static_cast<std::size_t>(s.src_index)].uuid;
         }
         return none;
     }
@@ -682,7 +698,7 @@ struct Checker {
             // same no net) only runs with a clearance to keep.
             if (pa && (both_pads || a->net == b->net) && req.value <= 0) return;
             measure();
-            if (gap >= limit(req.value)) return;
+            if (gap >= limit(req.value) && gap > 0) return;  // KiCad's Collide: touching counts
             if (b->net && net_tie_exempt(b->net, common, (b->a + b->b) * 0.5, *a)) return;
             type = vt::kHoleClearance;
         } else if ((a->kind == SKind::Copper && a->edge_test) || a->kind == SKind::Probe) {
@@ -690,7 +706,7 @@ struct Checker {
             req = requirement(Constraint::EdgeClearance, *a, b, a->layers, cache, [&] { return rules.edge_clearance; });
             if (req.skip) return;
             measure();
-            if (gap >= limit(req.value)) return;
+            if (gap >= limit(req.value) && gap > 0) return;  // KiCad's Collide: touching counts
             // Tracks may run off the board inside the holes of castellated pads.
             if (a->src == ItemKind::Track)
                 for (int ci : castellated) {
@@ -898,6 +914,155 @@ struct Checker {
         }
     }
 
+    // ---- zones ----
+
+    Shape zone_shape(std::size_t zi) const {
+        const Zone& z = board.zones[zi];
+        Shape s;
+        s.src = ItemKind::Zone;
+        s.src_index = static_cast<int>(zi);
+        s.item = static_cast<int>(zi);
+        s.net = z.net;
+        s.layers = z.layers;
+        s.rkey = zone_key[zi];
+        return s;
+    }
+
+    // How far beyond a zone fill the zone tests must look.
+    double zone_margin() const {
+        double m = std::max(rules.max_distance(), max_override());
+        for (const auto& z : board.zones) m = std::max(m, z.clearance.value_or(0.0));
+        return m + kEps;
+    }
+
+    void zone_violation(const char* type, double gap, const Requirement& req, int layer, const Closest& c, ItemRef ra, ItemRef rb,
+                        std::vector<Violation>& out) const {
+        Violation v;
+        v.type = type;
+        v.actual = std::max(0.0, gap);
+        v.gap = gap;
+        v.required = req.value;
+        v.layer = layer;
+        v.pos = (c.pa + c.pb) * 0.5;
+        if (ref_key(rb) < ref_key(ra)) std::swap(ra, rb);
+        v.items = {ra, rb};
+        tag(v, req);
+        out.push_back(std::move(v));
+    }
+
+    // An item (or an outline piece) against one filled polygon of a zone, as KiCad's
+    // testItemAgainstZone and its edge clearance test do: clearance only (an item over a pour
+    // is a clearance violation with nothing to spare), never against the zone's own net.
+    void test_zone(const Shape& s, std::size_t zi, const ZoneFill& f, std::vector<Violation>& out, ResolveCache& cache) const {
+        const Zone& z = board.zones[zi];
+        const Shape zs = zone_shape(zi);
+        CoreShape fill;
+        fill.poly = &f.poly;
+        const std::uint64_t on = std::uint64_t{1} << f.layer;
+        auto limit = [&](double required) { return std::max(0.0, required - rules.epsilon); };
+        Requirement req;
+        const char* type = nullptr;
+        if (s.kind == SKind::Edge) {
+            req = requirement(Constraint::EdgeClearance, zs, &s, on, cache, [&] { return rules.edge_clearance; });
+            if (req.skip) return;
+            type = vt::kEdgeClearance;
+        } else if (s.kind == SKind::Copper || s.kind == SKind::Hole) {
+            if (!(s.layers & on)) return;
+            if (z.net != 0 && s.net == z.net) return;
+            if (s.kind == SKind::Copper) {
+                req = requirement(Constraint::Clearance, s, &zs, on, cache,
+                                  [&] { return std::max(copper_clearance(s.net, z.net), z.clearance.value_or(0.0)); });
+                type = vt::kClearance;
+            } else {
+                req = requirement(Constraint::HoleClearance, s, &zs, on, cache, [&] { return rules.hole_clearance; });
+                type = vt::kHoleClearance;
+            }
+            if (req.skip || req.value <= 0) return;
+        } else {
+            return;
+        }
+        const double lim = limit(req.value);
+        Closest c = closest_cores(s, fill, lim + s.r + 1);
+        const double gap = c.dist - s.r;
+        if (gap >= lim && gap > 0) return;  // KiCad's Collide: touching counts
+        zone_violation(type, gap, req, f.layer, c, ref_of(s, first_edge), {ItemKind::Zone, static_cast<int>(zi)}, out);
+    }
+
+    // The smallest distance between the edges of two polygons (not counting one inside the
+    // other), or at least `limit`.
+    static Closest edge_distance(const Polygon& a, const Polygon& b, double limit) {
+        Closest best{limit, {}, {}};
+        std::vector<std::uint32_t> near;
+        const BBox& bb = b.box();
+        for (std::size_t i = 0; i < a.edge_count(); ++i) {
+            BBox e = segment_box(a.edge_a(i), a.edge_b(i), best.dist);
+            if (!e.overlaps(bb)) continue;
+            near.clear();
+            b.edges_near(e, near);
+            for (std::uint32_t j : near) {
+                Closest c = closest_segments(a.edge_a(i), a.edge_b(i), b.edge_a(j), b.edge_b(j));
+                if (c.dist < best.dist) best = c;
+            }
+        }
+        return best;
+    }
+
+    // Zones against zones (testZonesToZones, testTeardropClearances).
+    void zone_pairs(std::vector<Violation>& out, ResolveCache& cache) const {
+        const int nl = static_cast<int>(board.copper_layers.size());
+        for (int layer = 0; layer < nl && layer < 64; ++layer) {
+            const std::uint64_t on = std::uint64_t{1} << layer;
+            std::vector<std::pair<std::size_t, const ZoneFill*>> fills;
+            for (std::size_t zi = 0; zi < board.zones.size(); ++zi) {
+                const Zone& z = board.zones[zi];
+                if (z.rule_area || !(z.layers & on)) continue;
+                for (const auto& f : z.fills)
+                    if (f.layer == layer) fills.emplace_back(zi, &f);
+            }
+            const double margin = zone_margin();
+            for (std::size_t i = 0; i < fills.size(); ++i)
+                for (std::size_t j = i + 1; j < fills.size(); ++j) {
+                    const std::size_t za = fills[i].first, zb = fills[j].first;
+                    if (za == zb) continue;
+                    const Zone& a = board.zones[za];
+                    const Zone& b = board.zones[zb];
+                    const BBox& ba = fills[i].second->poly.box();
+                    const BBox& bb = fills[j].second->poly.box();
+                    const bool teardrop = a.teardrop || b.teardrop;
+                    // KiCad compares two pours only when their fills' boxes meet (no margin); a
+                    // teardrop like an item, within the largest clearance.
+                    const double grow = teardrop ? margin : 0;
+                    if (!BBox{ba.minx - grow, ba.miny - grow, ba.maxx + grow, ba.maxy + grow}.overlaps(bb)) continue;
+                    if (teardrop) {
+                        if (a.net != 0 && b.net != 0 && a.net == b.net) continue;
+                        if (!a.teardrop && a.net != 0 && b.net == a.net) continue;
+                        if (!b.teardrop && b.net != 0 && a.net == b.net) continue;
+                    } else if (a.net == b.net) {
+                        continue;  // the same net: they may overlap (KiCad's "zones intersect" is its own test)
+                    }
+                    const Shape sa = zone_shape(za), sb = zone_shape(zb);
+                    Requirement req = requirement(Constraint::Clearance, sa, &sb, on, cache, [&] {
+                        return std::max({copper_clearance(a.net, b.net), a.clearance.value_or(0.0), b.clearance.value_or(0.0)});
+                    });
+                    if (req.skip || req.value <= 0) continue;
+                    if (teardrop) {
+                        // A teardrop is tested like a track: overlap counts, with the epsilon.
+                        const double lim = std::max(0.0, req.value - rules.epsilon);
+                        Closest c = closest_polygons(fills[i].second->poly, fills[j].second->poly, lim + 1);
+                        if (c.dist >= lim) continue;
+                        zone_violation(vt::kClearance, c.dist, req, layer, c, {ItemKind::Zone, static_cast<int>(za)},
+                                       {ItemKind::Zone, static_cast<int>(zb)}, out);
+                    } else {
+                        // Pours: only their edges are compared, against the full clearance.
+                        Closest c = edge_distance(fills[i].second->poly, fills[j].second->poly, req.value);
+                        if (c.dist >= req.value) continue;
+                        zone_violation(vt::kClearance, c.dist, req, layer, c, {ItemKind::Zone, static_cast<int>(za)},
+                                       {ItemKind::Zone, static_cast<int>(zb)}, out);
+                    }
+                }
+        }
+    }
+
     // Track width, via diameter, via drill and annular ring, as KiCad checks them: against the
     // min and the max of the constraint that applies, with no epsilon (sizes are whole nm).
     // Microvias get the board's microvia minimums, and their drill its own violation type.
@@ -953,7 +1118,7 @@ struct Checker {
 
 // Clearance, short and crossing are one finding per item pair: group them so only the worst
 // survives (an outline is several pieces, which may land in different ones).
-std::string type_group(const std::string& t) {
+std::string_view type_group(const std::string& t) {
     if (t == vt::kShorting || t == vt::kTracksCrossing) return vt::kClearance;
     return t;
 }
@@ -1039,6 +1204,52 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
             res.pairs_tested += tested[w];
             for (auto& v : found[w]) res.violations.push_back(std::move(v));
         }
+
+        // Zone fills against everything near them: each fill looks at the grid cells under it.
+        std::vector<std::pair<std::size_t, const ZoneFill*>> fills_todo;
+        for (std::size_t zi = 0; zi < board.zones.size(); ++zi)
+            if (!board.zones[zi].rule_area)
+                for (const auto& f : board.zones[zi].fills) fills_todo.emplace_back(zi, &f);
+        const double zm = ck.zone_margin() / 2;
+        std::atomic<std::size_t> next_fill{0};
+        std::vector<std::vector<Violation>> zfound(static_cast<std::size_t>(nthreads));
+        auto zone_work = [&](int w) {
+            try {
+                ResolveCache cache;
+                for (;;) {
+                    std::size_t k = next_fill.fetch_add(1);
+                    if (k >= fills_todo.size()) break;
+                    const auto [zi, f] = fills_todo[k];
+                    const BBox& pb = f->poly.box();
+                    const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
+                    grid.each_cell(fb, [&](std::size_t cell) {
+                        for (const std::uint32_t* i = grid.begin(cell); i != grid.end(cell); ++i) {
+                            const Shape& sh = ck.shapes[*i];
+                            if (!sh.box.overlaps(fb)) continue;
+                            if (grid.cell_of(std::max(sh.box.minx, fb.minx), std::max(sh.box.miny, fb.miny)) != cell) continue;
+                            ck.test_zone(sh, zi, *f, zfound[static_cast<std::size_t>(w)], cache);
+                        }
+                    });
+                }
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(error_mu);
+                if (!error) error = std::current_exception();
+            }
+        };
+        if (nthreads == 1 || fills_todo.size() < 2) {
+            zone_work(0);
+        } else {
+            std::vector<std::thread> pool;
+            for (int w = 0; w < nthreads; ++w) pool.emplace_back(zone_work, w);
+            for (auto& t : pool) t.join();
+        }
+        if (error) std::rethrow_exception(error);
+        for (auto& f : zfound)
+            for (auto& v : f) res.violations.push_back(std::move(v));
+    }
+    {
+        ResolveCache cache;
+        ck.zone_pairs(res.violations, cache);
     }
 
     // One violation per item pair and type (an outline is several pieces): keep the worst,
@@ -1068,10 +1279,52 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
                                             [&](const Violation& v) {
                                                 if (v.type != std::string(vt::kHoleClearance)) return false;
                                                 bool pads = v.items[0].kind == ItemKind::Pad && v.items[1].kind == ItemKind::Pad;
+                                                // KiCad's zone test reports both, always.
+                                                if (v.items[0].kind == ItemKind::Zone || v.items[1].kind == ItemKind::Zone) return false;
                                                 if (opt.all_track_errors && !pads) return false;
                                                 return copper_pairs.count({ref_key(v.items[0]), ref_key(v.items[1])}) > 0;
                                             }),
                              res.violations.end());
+
+    // KiCad reports one outline finding per via, pad or zone (and layer): it stops at the first
+    // outline piece it finds. Keep the closest one, preferring a piece the item meets along
+    // its length to one it only meets at a corner.
+    {
+        auto edge_of = [](const Violation& v) { return v.items[0].kind == ItemKind::Edge ? v.items[0] : v.items[1]; };
+        auto item_of = [](const Violation& v) { return v.items[0].kind == ItemKind::Edge ? v.items[1] : v.items[0]; };
+        auto at_end = [&](const Violation& v) {
+            ItemRef e = edge_of(v);
+            if (e.kind != ItemKind::Edge) return false;
+            const EdgeSeg& seg = board.edges[static_cast<std::size_t>(e.index)];
+            return length(v.pos - seg.a) < 1 || length(v.pos - seg.b) < 1;
+        };
+        std::map<std::tuple<int, int, int>, std::size_t> best;
+        std::vector<char> drop(res.violations.size(), 0);
+        for (std::size_t k = 0; k < res.violations.size(); ++k) {
+            const Violation& v = res.violations[k];
+            if (v.type != std::string(vt::kEdgeClearance) || v.items.size() != 2) continue;
+            ItemRef it = item_of(v);
+            if (it.kind == ItemKind::Track) continue;
+            auto key = std::make_tuple(static_cast<int>(it.kind), it.index, v.layer);
+            auto [pos, added] = best.emplace(key, k);
+            if (added) continue;
+            const Violation& w = res.violations[pos->second];
+            bool better = v.gap < w.gap || (v.gap == w.gap && !at_end(v) && at_end(w));
+            if (better) {
+                drop[pos->second] = 1;
+                pos->second = k;
+            } else {
+                drop[k] = 1;
+            }
+        }
+        std::size_t o = 0;
+        for (std::size_t k = 0; k < res.violations.size(); ++k)
+            if (!drop[k]) {
+                if (o != k) res.violations[o] = std::move(res.violations[k]);
+                ++o;
+            }
+        res.violations.resize(o);
+    }
 
     // Severities: a type the board ignores is never reported (KiCad doesn't run it); otherwise
     // the custom rule's severity wins over the board's, as on KiCad's markers.

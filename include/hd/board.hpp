@@ -142,6 +142,34 @@ struct Footprint {
     bool has_attribute(std::string_view a) const;
 };
 
+// One filled polygon of a zone's fill on one layer (KiCad stores fills "fractured": one ring
+// per polygon, holes joined to the outline by slits).
+struct ZoneFill {
+    int layer = 0;
+    Polygon poly;
+};
+
+// A zone: a copper pour (with its fill as KiCad last made it; HyperDRC doesn't refill) or a
+// rule area (keepout).
+struct Zone {
+    int net = 0;
+    std::uint64_t layers = 0;     // copper layers
+    std::string name;
+    std::string uuid;
+    int priority = 0;
+    std::optional<double> clearance;  // (connect_pads (clearance x)), nm
+    bool rule_area = false;       // (keepout ...)
+    bool teardrop = false;        // a teardrop: checked like a track against other zones
+    bool filled = false;          // (fill yes): KiCad filled it
+    bool thick_outline = false;   // pre-KiCad-6 fills drawn with a thick outline
+    // Rule areas: what they keep out.
+    bool no_tracks = false, no_vias = false, no_pads = false, no_pours = false, no_footprints = false;
+    std::vector<std::vector<Vec>> outline;  // the zone's outline rings, board coordinates
+    std::vector<ZoneFill> fills;
+    int footprint = -1;           // a footprint's own zone
+    int line = 0;
+};
+
 struct Board {
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
@@ -153,7 +181,7 @@ struct Board {
     std::size_t edge_items = 0;             // source outline graphics (board and footprints)
     std::vector<Footprint> footprints;
     std::vector<Pad> pads;
-    std::size_t zones = 0;                  // present but not checked yet
+    std::vector<Zone> zones;
     std::vector<std::string> notes;         // things read approximately or skipped
 
     int copper_index(std::string_view name) const;  // -1 if not a copper layer of this board

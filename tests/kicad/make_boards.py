@@ -373,9 +373,76 @@ def pad_holes():
 BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes]
 
 
+def zone(b, net, layer, pts, priority=0, clearance=0.2, name=None):
+    """A copper pour (unfilled: zones_board has KiCad fill it)."""
+    body = " ".join("(xy %g %g)" % p for p in pts)
+    b.items.append('\t(zone (net %d) (net_name "%s") (layer "%s") (uuid "%s")%s (hatch edge 0.5) (priority %d)'
+                   ' (connect_pads (clearance %g)) (min_thickness 0.25) (filled_areas_thickness no)'
+                   ' (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts %s)))' % (
+                       b.net(net), net, layer, b.uuid(), ' (name "%s")' % name if name else "", priority, clearance, body))
+
+
+def zones_board():
+    """Item 7: zone fills. KiCad fills the pours (kicad-cli --refill-zones --save-board), then
+    items are added on top of the fills without refilling, and the edge clearance is raised:
+    a track and a via over a pour (clearance and hole clearance), a track 0.1 mm from a fill,
+    a no-net track over a no-net pour (checked), a track of the pour's net (not), a copy of a
+    fill on another net overlapping the first (edges close: clearance), another wholly inside a
+    pour of another net (no edges near: KiCad doesn't report it), and every fill 0.5 mm from the
+    outline against a 0.8 mm edge clearance (one finding per zone)."""
+    import shutil
+    import subprocess
+    import tempfile
+    kicad = shutil.which("kicad-cli")
+    out = os.path.join(HERE, "zones.kicad_pcb")
+    if not kicad:
+        print("kicad-cli not found: zones.kicad_pcb left as it is")
+        return
+    b = Board("zones", inner=2, rules={"min_copper_edge_clearance": 0.5, "min_hole_clearance": 0.25})
+    b.outline(0, 0, 60, 40)
+    zone(b, "GND", "F.Cu", [(0, 0), (30, 0), (30, 40), (0, 40)])
+    zone(b, "", "B.Cu", [(0, 0), (30, 0), (30, 40), (0, 40)])
+    zone(b, "VCC", "In1.Cu", [(32, 2), (58, 2), (58, 38), (32, 38)], clearance=0.5)
+    zone(b, "GND", "In2.Cu", [(32, 2), (44, 2), (44, 38), (32, 38)])
+    b.track(5, 5, 15, 5, 0.2, "F.Cu", "GND")          # the pour's own net
+    with tempfile.TemporaryDirectory() as tmp:
+        b.write(tmp)
+        subprocess.run([kicad, "pcb", "drc", "--refill-zones", "--save-board", "-o", os.path.join(tmp, "r.json"),
+                        os.path.join(tmp, "zones.kicad_pcb")], check=True, capture_output=True)
+        with open(os.path.join(tmp, "zones.kicad_pcb"), encoding="utf-8") as f:
+            text = f.read()
+    import re
+    extra = []
+    def track(x0, y0, x1, y1, layer, n, uid):
+        extra.append('\t(segment (start %g %g) (end %g %g) (width 0.2) (layer "%s") (net "%s") (uuid "%s"))' % (x0, y0, x1, y1, layer, n, uid))
+    track(10, 20, 20, 20, "F.Cu", "SIG", "00000000-0000-4000-8000-0000000000a1")      # over the GND pour
+    extra.append('\t(via (at 20 20) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "SIG") (uuid "00000000-0000-4000-8000-0000000000a2"))')
+    track(10, 10, 20, 10, "B.Cu", "", "00000000-0000-4000-8000-0000000000a3")         # no net over the no-net pour
+    track(31.1, 5, 31.1, 35, "In1.Cu", "SIG", "00000000-0000-4000-8000-0000000000a4")  # beside the VCC fill
+    # A copy of the In2.Cu GND fill on another net, shifted 6 mm: the fills overlap.
+    m = re.search(r'\t\(zone\n\t\t\(net "GND"\)\n\t\t\(layer "In2.Cu"\).*?\n\t\)\n', text, re.S)
+    copy = m.group(0).replace('(net "GND")', '(net "AUX")', 1)
+    copy = re.sub(r'\(uuid "[^"]+"\)', '(uuid "00000000-0000-4000-8000-0000000000a5")', copy, count=1)
+    copy = re.sub(r'\(xy ([-\d.]+) ([-\d.]+)\)', lambda q: "(xy %s %s)" % (round(float(q.group(1)) + 6, 6), q.group(2)), copy)
+    extra.append(copy.rstrip("\n"))
+    # A small pour of another net inside the VCC fill, far from its edges.
+    extra.append('\t(zone (net "AUX2") (layer "In1.Cu") (uuid "00000000-0000-4000-8000-0000000000a6") (hatch edge 0.5) '
+                 '(priority 5) (connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes) '
+                 '(polygon (pts (xy 50 15) (xy 52 15) (xy 52 17) (xy 50 17))) '
+                 '(filled_polygon (layer "In1.Cu") (pts (xy 50 15) (xy 52 15) (xy 52 17) (xy 50 17))))')
+    text = text.rstrip().rstrip(")") + "\n" + "\n".join(extra) + "\n)\n"
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    b.rules["min_copper_edge_clearance"] = 0.8
+    with open(os.path.join(HERE, "zones.kicad_pro"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(b.project(), f, indent=2)
+        f.write("\n")
+
+
 def main():
     for make in BOARDS:
         make().write()
+    zones_board()
 
 
 if __name__ == "__main__":

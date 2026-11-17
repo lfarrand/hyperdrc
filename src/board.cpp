@@ -141,7 +141,7 @@ bool is_unsigned_int(const std::string& s) {
 
 class Loader {
 public:
-    explicit Loader(Board& b) : b_(b) {}
+    Loader(Board& b, std::string_view text) : b_(b), text_(text) {}
 
     void load(const SNode& root) {
         if (root.head() != "kicad_pcb") throw ParseError("not a KiCad board (expected 'kicad_pcb')", root.line);
@@ -163,17 +163,22 @@ public:
             else if (h == "via") read_via(c);
             else if (h == "gr_line" || h == "gr_arc" || h == "gr_circle" || h == "gr_rect" || h == "gr_poly") read_graphic(c);
             else if (h == "footprint" || h == "module") read_footprint(c);
-            else if (h == "zone") ++b_.zones;
+            else if (h == "zone") read_zone(c, -1, Placement{});
         }
-        if (!b_.pads.empty())
-            b_.notes.push_back(std::to_string(b_.pads.size()) + " pads in " + std::to_string(b_.footprints.size()) +
-                               " footprints read, not checked yet");
-        if (b_.zones) b_.notes.push_back(std::to_string(b_.zones) + " zones not checked yet (copper pours and rule areas)");
+        std::size_t areas = 0, unfilled = 0;
+        for (const auto& z : b_.zones) {
+            if (z.rule_area) ++areas;
+            else if (!z.filled && z.layers) ++unfilled;
+        }
+        if (areas) b_.notes.push_back(std::to_string(areas) + " rule areas (keepouts) not checked yet");
+        if (unfilled)
+            b_.notes.push_back(std::to_string(unfilled) + " zones not filled: not checked (fill them in KiCad, then check again)");
         notes_.flush(b_.notes);
     }
 
 private:
     Board& b_;
+    std::string_view text_;
     Notes notes_;
     std::map<std::string, std::string> net_table_;
     int next_edge_item_ = 0;
@@ -782,6 +787,110 @@ private:
         pad.layer_shape.assign(entry.begin(), entry.end());
     }
 
+    // ---- zones ----
+
+    // The points of a (pts (xy x y) ...) list in the raw text, quickly: fills are most of the
+    // coordinates in a large board.
+    void raw_points(std::string_view raw, int line, std::vector<Vec>& out) {
+        std::size_t at = raw.find("(pts");
+        if (at == std::string_view::npos) return;
+        for (;;) {
+            at = raw.find("(xy", at);
+            if (at == std::string_view::npos) break;
+            at += 3;
+            double v[2];
+            for (double& d : v) {
+                while (at < raw.size() && (raw[at] == ' ' || raw[at] == '\t' || raw[at] == '\n' || raw[at] == '\r')) ++at;
+                std::size_t end = at;
+                while (end < raw.size() && raw[end] != ' ' && raw[end] != ')' && raw[end] != '\t' && raw[end] != '\n' && raw[end] != '\r') ++end;
+                if (!parse_number(raw.substr(at, end - at), d) || std::abs(d) > kMaxMm)
+                    throw ParseError("filled_polygon: bad coordinate", line);
+                at = end;
+            }
+            out.push_back({to_nm(v[0]), to_nm(v[1])});
+        }
+    }
+
+    // The layer of a filled_polygon in the raw text, or -1.
+    int raw_layer(std::string_view raw) const {
+        std::size_t at = raw.find("(layer");
+        if (at == std::string_view::npos) return -1;
+        std::size_t q = raw.find('"', at);
+        std::size_t close = raw.find(')', at);
+        if (q == std::string_view::npos || q > close) {  // unquoted
+            std::size_t b = at + 6;
+            while (b < raw.size() && raw[b] == ' ') ++b;
+            return b_.copper_index(raw.substr(b, close - b));
+        }
+        std::size_t e = raw.find('"', q + 1);
+        if (e == std::string_view::npos) return -1;
+        return b_.copper_index(raw.substr(q + 1, e - q - 1));
+    }
+
+    void read_zone(const SNode& n, int footprint, const Placement& place) {
+        Zone z;
+        z.footprint = footprint;
+        z.line = n.line;
+        z.uuid = uuid_of(n);
+        z.net = net_of(n);
+        if (z.net == 0)
+            if (const SNode* nn = n.find("net_name"); nn && nn->size() > 1 && !nn->items[1].is_list && !nn->items[1].atom.empty())
+                z.net = b_.net_id(nn->items[1].atom);
+        if (const SNode* l = n.find("layer")) z.layers = layer_mask(l);
+        if (const SNode* l = n.find("layers")) z.layers |= layer_mask(l);
+        if (const SNode* nm = n.find("name"); nm && nm->size() > 1 && !nm->items[1].is_list) z.name = nm->items[1].atom;
+        if (const SNode* pr = n.find("priority"); pr && pr->size() > 1) z.priority = static_cast<int>(std::clamp(pr->number_at(1), -1e9, 1e9));
+        if (const SNode* cp = n.find("connect_pads"))
+            if (const SNode* cl = cp->find("clearance")) z.clearance = size_of(*cl);
+        if (const SNode* k = n.find("keepout")) {
+            z.rule_area = true;
+            auto barred = [&](std::string_view what) {
+                const SNode* c = k->find(what);
+                return c && c->size() > 1 && !c->items[1].is_list && c->items[1].atom == "not_allowed";
+            };
+            z.no_tracks = barred("tracks");
+            z.no_vias = barred("vias");
+            z.no_pads = barred("pads");
+            z.no_pours = barred("copperpour");
+            z.no_footprints = barred("footprints");
+        }
+        if (const SNode* a = n.find("attr"); a && a->find("teardrop")) z.teardrop = true;
+        if (const SNode* f = n.find("fill"))
+            for (std::size_t i = 1; i < f->size(); ++i)
+                if (!f->items[i].is_list && f->items[i].atom == "yes") z.filled = true;
+        if (const SNode* t = n.find("filled_areas_thickness"); t && flag(t)) z.thick_outline = true;
+        for (const SNode* poly : n.find_all("polygon")) {
+            std::vector<Vec> ring;
+            if (const SNode* pts = poly->find("pts"))
+                for (const auto& p : pts->items)
+                    if (p.is_list && p.head() == "xy") ring.push_back(place(point(p)));
+            if (!ring.empty()) z.outline.push_back(std::move(ring));
+        }
+        // Fills: built nodes (footprint zones), or skipped ones read from the raw text. A
+        // footprint's zone fill is in board coordinates already, like its outline in files
+        // before KiCad 11.
+        for (const auto& c : n.items) {
+            if (!c.is_list || c.head() != "filled_polygon") continue;
+            std::vector<Vec> ring;
+            int layer = -1;
+            if (c.skipped) {
+                std::string_view raw = text_.substr(c.raw_begin, c.raw_end - c.raw_begin);
+                layer = raw_layer(raw);
+                raw_points(raw, c.line, ring);
+            } else {
+                if (const SNode* l = c.find("layer"); l && l->size() > 1) layer = b_.copper_index(l->atom_at(1));
+                if (const SNode* pts = c.find("pts"))
+                    for (const auto& p : pts->items)
+                        if (p.is_list && p.head() == "xy") ring.push_back(point(p));
+            }
+            if (layer < 0 || ring.size() < 3) continue;
+            z.fills.push_back({layer, Polygon({std::move(ring)})});
+        }
+        if (n.find("fill_segments")) notes_.add("zone filled with segments (pre-KiCad-6) not checked", n.line);
+        if (z.thick_outline && !z.fills.empty()) notes_.add("zone fill drawn with a thick outline (pre-KiCad-6) read without it", n.line);
+        b_.zones.push_back(std::move(z));
+    }
+
     void read_footprint(const SNode& n) {
         Footprint fp;
         fp.line = n.line;
@@ -841,7 +950,7 @@ private:
         Placement place{fp.at, fp.angle};
         const int index = static_cast<int>(b_.footprints.size());
         fp.first_pad = static_cast<int>(b_.pads.size());
-        int copper_graphics = 0, zones = 0, copper_text = 0;
+        int copper_graphics = 0, copper_text = 0;
         for (const auto& c : n.items) {
             if (!c.is_list || c.skipped) continue;
             const std::string& h = c.head();
@@ -853,7 +962,8 @@ private:
             } else if (h == "pad") {
                 read_pad(c, fp, place, index, usable);
             } else if (h == "zone") {
-                ++zones;
+                // Files before KiCad 11 keep a footprint's zone in board coordinates.
+                if (usable) read_zone(c, index, version_ < 20260616 ? Placement{} : place);
             } else if (h.rfind("fp_", 0) == 0 && usable) {
                 const SNode* l = c.find("layer");
                 const std::string layer = l && l->size() > 1 ? l->atom_at(1) : std::string();
@@ -876,7 +986,6 @@ private:
             }
         if (copper_graphics) notes_.add("footprint graphics on copper layers not checked yet", n.line);
         if (copper_text) notes_.add("footprint text on copper layers not checked yet", n.line);
-        if (zones) notes_.add("zones and rule areas inside footprints not checked yet", n.line);
         b_.footprints.push_back(std::move(fp));
     }
 };
@@ -888,7 +997,7 @@ namespace {
 // scanned past, which is most of a large board file.
 bool keep_item(std::string_view kw) {
     static constexpr std::string_view kKeep[] = {"version", "layers", "net",      "segment", "arc",     "via",    "gr_line",
-                                                 "gr_arc",  "gr_circle", "gr_rect", "gr_poly", "footprint", "module"};
+                                                 "gr_arc",  "gr_circle", "gr_rect", "gr_poly", "footprint", "module", "zone"};
     for (auto k : kKeep)
         if (kw == k) return true;
     return false;
@@ -918,16 +1027,22 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw) {
         return contains(raw.substr(0, 40), "\"Reference\"") || contains(raw.substr(0, 40), "reference") || contains(raw, ".Cu\"");
     return false;
 }
+
+bool keep_nested(std::string_view parent, std::string_view kw, std::string_view raw) {
+    if (parent == "zone") return kw != "filled_polygon" && kw != "fill_segments";  // fills: read from the text
+    return keep_in_footprint(kw, raw);
+}
 }  // namespace
 
 Board read_board(std::string_view text) {
     ParseFilter filter;
     filter.top = keep_item;
-    filter.parent = "footprint";
-    filter.nested = keep_in_footprint;
+    filter.parents[0] = "footprint";
+    filter.parents[1] = "zone";
+    filter.nested = keep_nested;
     SNode root = parse_sexpr(text, filter);
     Board b;
-    Loader(b).load(root);
+    Loader(b, text).load(root);
     return b;
 }
 

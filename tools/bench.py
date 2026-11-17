@@ -122,8 +122,8 @@ def child(node, key):
     return None
 
 
-CHECKED = {"segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly"}
-FOOTPRINT_CHECKED = {"pad", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly"}
+CHECKED = {"segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "zone"}
+FOOTPRINT_CHECKED = {"pad", "zone", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly"}
 
 
 def checked_uuids(board_text):

@@ -55,5 +55,13 @@
       "holes_co_located/error": 1,
       "shorting_items/error": 10
     }
+  },
+  "zones": {
+    "why": "zone fills as KiCad left them: an item over a pour is a clearance violation (never a short) and its hole a hole clearance one, a no-net item against a no-net pour is checked, pours of two nets are compared only when their fills' boxes meet and only by their edges (one inside another isn't reported), one outline finding per zone",
+    "kicad": {
+      "clearance/error": 5,
+      "copper_edge_clearance/error": 2,
+      "hole_clearance/error": 2
+    }
   }
 }

@@ -31,11 +31,11 @@ inline constexpr const char* kMicroviaDrill = "microvia_drill_out_of_range";
 inline constexpr const char* kAnnular = "annular_width";
 }  // namespace vt
 
-enum class ItemKind { Track, Via, Edge, Pad };
+enum class ItemKind { Track, Via, Edge, Pad, Zone };
 
 struct ItemRef {
     ItemKind kind = ItemKind::Track;
-    int index = 0;  // into Board::tracks, Board::vias, Board::edges (first piece of the item) or Board::pads
+    int index = 0;  // into Board::tracks, Board::vias, Board::edges (first piece of the item) Board::pads or Board::zones
 };
 
 struct Violation {
