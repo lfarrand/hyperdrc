@@ -481,9 +481,12 @@ private:
         }
         double step = 2 * std::acos(std::max(-1.0, 1 - 10.0 / std::max(a.r, 10.0)));
         int n = std::clamp(static_cast<int>(std::ceil(a.sweep / std::max(step, 1e-6))), 1, 4096);
+        // make_arc stores the arc counter-clockwise, from `e` when the input runs clockwise:
+        // sample it in the input's direction, from s to e.
+        const bool backwards = a.s.x != s.x || a.s.y != s.y;
         out.push_back(s);
         for (int i = 1; i < n; ++i) {
-            double t = a.a0 + a.sweep * i / n;
+            double t = a.a0 + a.sweep * (backwards ? n - i : i) / n;
             out.push_back({a.c.x + a.r * std::cos(t), a.c.y + a.r * std::sin(t)});
         }
         out.push_back(e);
