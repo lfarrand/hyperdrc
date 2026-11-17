@@ -14,6 +14,8 @@
 
 namespace hd {
 
+struct RuleFile;
+
 // KiCad's DRC epsilon (its advanced-config DRCEpsilon, 0.5 um): distance rules are relaxed
 // by this much, so geometry that misses a rule by less is not a violation.
 constexpr double kKicadDrcEpsilonNm = 500.0;
@@ -37,6 +39,8 @@ struct Rules {
     double min_via_diameter = 0;      // 0 = not checked
     double min_drill = 0;             // via hole; 0 = not checked
     double min_annular = 0;           // via (size - drill) / 2; 0 = not checked
+    double min_microvia_diameter = 0; // 0 = not checked
+    double min_microvia_drill = 0;    // 0 = not checked
     double hole_to_hole = 250000;     // drill edge to drill edge, any nets; 0 = only co-located holes
     double hole_clearance = 250000;   // drill edge to other-net copper; 0 = only holes cutting copper
     double edge_clearance = 500000;   // copper to board outline; 0 = only copper crossing it
@@ -62,6 +66,8 @@ struct Rules {
     // (all of them, as KiCad 9 combines them), the highest-priority one that sets a clearance;
     // otherwise Default. Never below min_clearance. The empty net is always Default.
     double clearance_for(const std::string& net) const;
+    // The same before the min_clearance floor (a custom rule overriding it isn't floored).
+    double class_clearance_for(const std::string& net) const;
     // The classes a net belongs to: its explicit assignments plus every matching pattern,
     // without duplicates (empty: Default).
     std::vector<std::string> classes_of(const std::string& net) const;
@@ -69,10 +75,19 @@ struct Rules {
     // has none) whose diff pair gap is smaller than its clearance, that gap applies between
     // the net and its partner. Returns the gap, or nullopt.
     std::optional<double> diff_pair_gap_for(const std::string& net) const;
+    // The same before the min_clearance floor.
+    std::optional<double> class_diff_pair_gap_for(const std::string& net) const;
+    // The classes of a net in KiCad's order for a composite class: by priority, then name.
+    std::vector<std::string> classes_by_priority(const std::string& net) const;
     // The severity of a violation type.
     const std::string& severity(const std::string& type) const;
-    // The largest distance any rule can require (sizes the spatial grid).
+    // The largest distance any rule can require (sizes the spatial grid), custom rules
+    // included.
     double max_distance() const;
+
+    // Custom rules from the board's .kicad_dru (null: none), and the file's name.
+    std::shared_ptr<const RuleFile> custom;
+    std::string custom_source;
 };
 
 // KiCad-style wildcard over the whole text: '*' any run, '?' one character, case-sensitive.

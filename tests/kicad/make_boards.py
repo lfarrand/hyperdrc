@@ -32,6 +32,7 @@ class Board:
         self.severities = severities
         self.classes = classes or []
         self.dru = dru
+        self.project_patterns = []
 
     def uuid(self, fixed=None):
         if fixed:
@@ -93,8 +94,11 @@ class Board:
             ds["rule_severities"] = self.severities
         classes = [{"name": "Default", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
                     "diff_pair_gap": 0.25, "diff_pair_width": 0.2, "priority": 2147483647}] + self.classes
+        ns = {"classes": classes, "meta": {"version": 4}}
+        if self.project_patterns:
+            ns["netclass_patterns"] = self.project_patterns
         return {"board": {"design_settings": ds}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
-                "net_settings": {"classes": classes, "meta": {"version": 4}}}
+                "net_settings": ns}
 
     def write(self, folder=HERE):
         with open(os.path.join(folder, self.name + ".kicad_pcb"), "w", encoding="utf-8", newline="\n") as f:
@@ -159,7 +163,44 @@ def colocated():
     return b
 
 
-BOARDS = [kicad_limits, via_over_via, arc_touch, colocated]
+def custom_rules():
+    """Item 9: custom rules whose conditions use nets, classes, item types and layers, applied to
+    tracks and vias. One pair per rule, 10 mm apart."""
+    dru = """(version 1)
+# a class relaxed against itself
+(rule hs_relax (condition "A.NetClass == 'HS' && B.NetClass == 'HS'") (constraint clearance (min 0.1mm)))
+# tighter on inner layers only
+(rule inner_tight (layer inner) (condition "A.NetName == 'SIG*'") (constraint clearance (min 0.4mm)))
+# || binds tighter than && in KiCad: X && (Y || P2), never true; read the usual way it would be
+(rule precedence (condition "A.NetName == 'X' && A.NetName == 'Y' || A.NetName == 'P2'") (constraint clearance (min 0.5mm)))
+(rule widths (condition "A.NetName == 'GND'") (constraint track_width (min 0.2mm) (max 0.3mm)))
+(rule vias (layer outer) (condition "A.Type == 'Via'") (constraint via_diameter (min 0.7mm)))
+(rule holes (condition "A.Via_Type != 'Micro'") (constraint hole_size (max 0.25mm)))
+(rule warn (severity warning) (condition "A.NetName == 'W1'") (constraint clearance (min 0.5mm)))
+(rule dp (condition "AB.isCoupledDiffPair()") (constraint clearance (min 0.05mm)))
+# a property tracks don't have is undefined: != is false too, so this never applies to them
+(rule undefined (condition "A.Via_Type != 'Through'") (constraint clearance (min 1mm)))
+# a rule HyperDRC can't apply yet must not stop the rest
+(rule later (condition "A.fromTo('U1-1', 'U2-1')") (constraint clearance (min 3mm)))
+"""
+    b = Board("custom_rules", inner=2, dru=dru,
+              classes=[{"name": "HS", "clearance": 0.3, "priority": 0}])
+    b.project_patterns = [{"netclass": "HS", "pattern": "HS_*"}]
+    b.outline(-5, -5, 115, 25)
+    b.track(0, 0, 5, 0, 0.2, "F.Cu", "HS_A").track(0, 0.35, 5, 0.35, 0.2, "F.Cu", "HS_B")         # gap 0.15: ok
+    b.track(10, 0, 15, 0, 0.2, "F.Cu", "HS_C").track(10, 0.35, 15, 0.35, 0.2, "F.Cu", "N1")       # gap 0.15 < 0.3
+    b.track(20, 0, 25, 0, 0.2, "In1.Cu", "SIG1").track(20, 0.5, 25, 0.5, 0.2, "In1.Cu", "N2")    # gap 0.3 < 0.4
+    b.track(20, 5, 25, 5, 0.2, "F.Cu", "SIG2").track(20, 5.5, 25, 5.5, 0.2, "F.Cu", "N3")        # gap 0.3: ok outer
+    b.track(30, 0, 35, 0, 0.2, "F.Cu", "P2").track(30, 0.5, 35, 0.5, 0.2, "F.Cu", "N4")          # gap 0.3: ok
+    b.track(40, 0, 45, 0, 0.4, "F.Cu", "GND").track(40, 5, 45, 5, 0.25, "F.Cu", "GND")           # 0.4 > max 0.3
+    b.via(50, 0, 0.6, 0.3, "N5")                                                                   # dia < 0.7, drill > 0.25
+    b.track(60, 0, 65, 0, 0.2, "F.Cu", "W1").track(60, 0.5, 65, 0.5, 0.2, "F.Cu", "W2")          # 0.3 < 0.5: warning
+    b.track(70, 0, 75, 0, 0.2, "F.Cu", "USB_DP").track(70, 0.3, 75, 0.3, 0.2, "F.Cu", "USB_DN")  # 0.1: ok as a pair
+    b.track(80, 0, 85, 0, 0.2, "F.Cu", "U1").track(80, 0.5, 85, 0.5, 0.2, "F.Cu", "U2")          # 0.3: ok
+    return b
+
+
+BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules]
 
 
 def main():

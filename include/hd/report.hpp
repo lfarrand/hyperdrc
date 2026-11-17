@@ -26,4 +26,11 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
 // JSON string literal with escapes.
 std::string json_string(const std::string& s);
 
+// The custom rule behind a violation ("" if none).
+std::string rule_name(const Rules& rules, const Violation& v);
+// Whether every custom rule HyperDRC should check was applied (true without custom rules).
+bool custom_rules_complete(const Rules& rules);
+// The "custom_rules" object of the JSON report ("null" without a rule file).
+std::string custom_rules_json(const Rules& rules);
+
 }  // namespace hd

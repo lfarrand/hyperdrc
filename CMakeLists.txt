@@ -21,6 +21,8 @@ add_library(hd_core STATIC
   src/rules.cpp
   src/json.cpp
   src/project.cpp
+  src/dru.cpp
+  src/constraints.cpp
   src/drc.cpp
   src/report.cpp
   src/cli.cpp

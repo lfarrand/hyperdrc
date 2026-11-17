@@ -2,16 +2,19 @@
 // Copyright (C) 2026 Lee Farrand
 #include "hd/cli.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <system_error>
 
 #include "hd/board.hpp"
 #include "hd/drc.hpp"
+#include "hd/dru.hpp"
 #include "hd/json.hpp"
 #include "hd/project.hpp"
 #include "hd/report.hpp"
@@ -33,10 +36,13 @@ Checks tracks, arcs and vias against each other and the board outline, with KiCa
 and semantics. Pads, zones and footprint graphics are not checked yet (the report says how
 many were skipped).
 
-Rules come from the project file next to the board (board.kicad_pro), like KiCad. Any
-option below overrides the project. Distances are in micrometres.
+Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
+custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
+notes and the report, and the exit code says so. Any option below overrides the project.
+Distances are in micrometres.
   --project FILE            read the rules from FILE instead
   --no-project              ignore the project: hyperdrc defaults plus the options below
+  --no-custom-rules         ignore board.kicad_dru
   --clearance-um N          Default net class clearance (default 200)
   --min-clearance-um N      board-wide minimum clearance floor (default 0)
   --netclass NAME=N         clearance of net class NAME (repeatable)
@@ -64,7 +70,8 @@ Other options:
   -h, --help                this text
   --version                 print version
 
-Exit codes: 0 no violations, 2 violations found, 1 error, 64 bad command line.
+Exit codes: 0 no violations, 2 violations found, 3 no violations but some custom rules
+not applied (the board isn't proven clean), 1 error, 64 bad command line.
 )";
 
 bool to_number(const std::string& s, double& v) {
@@ -88,6 +95,7 @@ bool split_eq(const std::string& s, std::string& k, std::string& v) {
 struct Options {
     std::string input, report, project;
     bool no_project = false;
+    bool no_custom_rules = false;
     // Rule overrides, applied after the project: option name -> nm.
     std::vector<std::pair<std::string, double>> overrides;
     std::vector<std::pair<std::string, double>> class_clearances;
@@ -155,6 +163,8 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             if (!value(o.project)) return usage_error("--project needs a file");
         } else if (a == "--no-project") {
             o.no_project = true;
+        } else if (a == "--no-custom-rules") {
+            o.no_custom_rules = true;
         } else if (a == "--all-track-errors") {
             o.all_track_errors = true;
         } else if (Rules probe; rule_field(probe, a)) {
@@ -195,6 +205,45 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
     return std::nullopt;
 }
 
+// Read the custom rules, note what can't be applied; true if some can't (or the file is
+// rejected), so the board can't be called clean.
+bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::vector<std::string>& notes) {
+    std::error_code ec;
+    std::ifstream f(path, std::ios::binary);
+    if (!f || !fs::is_regular_file(path, ec)) throw std::runtime_error("cannot read " + path.string());
+    std::ostringstream text;
+    text << f.rdbuf();
+    std::vector<std::vector<std::string>> names;
+    for (std::size_t l = 0; l < b.copper_layers.size(); ++l) {
+        names.push_back({b.copper_layers[l]});
+        if (l < b.copper_user_names.size() && !b.copper_user_names[l].empty()) names.back().push_back(b.copper_user_names[l]);
+    }
+    auto file = std::make_shared<RuleFile>(parse_rule_file(text.str(), names));
+    const std::string name = path.filename().string();
+    bool incomplete = false;
+    if (!file->errors.empty()) {
+        notes.push_back("custom rules in " + name + " not applied: KiCad rejects the file (" + file->errors.front() +
+                        (file->errors.size() > 1 ? ", and " + std::to_string(file->errors.size() - 1) + " more" : std::string()) + ")");
+        incomplete = true;  // what KiCad would make of it is unknown: fail closed
+    } else {
+        std::size_t applied = 0, not_applied = 0, other = 0;
+        for (const auto& r : file->rules) {
+            if (r.applied()) ++applied;
+            else if (r.checked()) ++not_applied;
+            else ++other;
+        }
+        notes.push_back("custom rules in " + name + ": " + std::to_string(applied) + " applied, " + std::to_string(not_applied) +
+                        " not applied, " + std::to_string(other) + " only with constraints HyperDRC doesn't check");
+        for (const auto& r : file->rules) {
+            if (!r.checked() || r.applied()) continue;
+            incomplete = true;
+            notes.push_back("custom rule '" + r.name + "' (line " + std::to_string(r.line) + ") not applied: " + r.not_applied.front());
+        }
+    }
+    rules.custom = std::move(file);
+    return incomplete;
+}
+
 bool same_file(const std::string& a, const std::string& b) {
     std::error_code ec;
     if (fs::exists(a, ec) && fs::exists(b, ec)) return fs::equivalent(a, b, ec);
@@ -228,10 +277,14 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             }
         }
         apply_overrides(o, rules);
-        {
+        bool incomplete = false;
+        if (!o.no_custom_rules) {
             fs::path dru = fs::path(o.input).replace_extension(".kicad_dru");
             std::error_code ec;
-            if (fs::exists(dru, ec)) rule_notes.push_back("custom rules in " + dru.filename().string() + " are not applied yet");
+            if (fs::exists(dru, ec)) {
+                incomplete = load_custom_rules(dru, b, rules, rule_notes);
+                rules.custom_source = dru.filename().string();
+            }
         }
         b.notes.insert(b.notes.begin(), rule_notes.begin(), rule_notes.end());
         DrcOptions dopt;
@@ -292,7 +345,8 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             if (b.footprints || b.zones)
                 out << "not checked yet: " << b.footprints << " footprints, " << b.zones << " zones\n";
         }
-        return r.violations.empty() ? kExitClean : kExitViolations;
+        if (!r.violations.empty()) return kExitViolations;
+        return incomplete ? kExitIncomplete : kExitClean;
     } catch (const ParseError& e) {
         err << "hyperdrc: " << o.input << ": " << e.what() << "\n";
     } catch (const JsonError& e) {

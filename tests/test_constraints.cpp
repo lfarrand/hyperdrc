@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <memory>
+
+#include "fixtures.hpp"
+#include "hd/board.hpp"
+#include "hd/constraints.hpp"
+#include "hd/drc.hpp"
+#include "hd/dru.hpp"
+
+using namespace hd;
+using hd::test::Pcb;
+
+namespace {
+
+Rules base_rules() {
+    Rules r;
+    r.clearance = 200000;
+    r.hole_to_hole = 0;
+    r.hole_clearance = 0;
+    r.edge_clearance = 0;
+    return r;
+}
+
+std::shared_ptr<const RuleFile> rules_file(const std::string& text, int copper = 2) {
+    std::vector<std::vector<std::string>> names = {{"F.Cu"}};
+    for (int i = 1; i + 1 < copper; ++i) names.push_back({"In" + std::to_string(i) + ".Cu"});
+    names.push_back({"B.Cu"});
+    auto f = std::make_shared<RuleFile>(parse_rule_file(text, names));
+    INFO((f->errors.empty() ? std::string() : f->errors[0]));
+    REQUIRE(f->errors.empty());
+    return f;
+}
+
+DrcResult check(const std::string& board, const Rules& r) {
+    Board b = read_board(board);
+    return run_drc(b, r, {1});
+}
+
+std::size_t count(const DrcResult& r, const std::string& type) {
+    return static_cast<std::size_t>(
+        std::count_if(r.violations.begin(), r.violations.end(), [&](const Violation& v) { return v.type == type; }));
+}
+
+// Two tracks 0.15 mm apart: GND on top, +5V below.
+std::string pair_board(const std::string& layer = "F.Cu", int inner = 0) {
+    Pcb p(true, inner);
+    p.segment(0, 0, 10, 0, 0.25, layer, "GND").segment(0, 0.4, 10, 0.4, 0.25, layer, "+5V");
+    return p.str();
+}
+
+}  // namespace
+
+TEST_CASE("custom clearance rules override the net classes, the last match winning", "[constraints]") {
+    Rules r = base_rules();
+    CHECK(check(pair_board(), r).violations.size() == 1);
+    // relaxed for these nets: clean
+    r.custom = rules_file("(version 1) (rule a (condition \"A.NetName == 'GND'\") (constraint clearance (min 0.1mm)))");
+    CHECK(check(pair_board(), r).violations.empty());
+    // a later rule wins over an earlier one
+    r.custom = rules_file(
+        "(version 1) (rule a (condition \"A.NetName == 'GND'\") (constraint clearance (min 0.1mm)))"
+        " (rule b (constraint clearance (min 0.3mm)))");
+    DrcResult rb = check(pair_board(), r);
+    REQUIRE(rb.violations.size() == 1);
+    CHECK(rb.violations[0].required == 300000);
+    CHECK(rb.violations[0].rule == 1);
+    r.custom = rules_file(
+        "(version 1) (rule b (constraint clearance (min 0.3mm)))"
+        " (rule a (condition \"A.NetName == 'GND'\") (constraint clearance (min 0.1mm)))");
+    CHECK(check(pair_board(), r).violations.empty());
+    // a rule that doesn't match leaves the net class clearance
+    r.custom = rules_file("(version 1) (rule a (condition \"A.NetName == 'VCC'\") (constraint clearance (min 0.1mm)))");
+    DrcResult rn = check(pair_board(), r);
+    REQUIRE(rn.violations.size() == 1);
+    CHECK(rn.violations[0].rule == -1);
+}
+
+TEST_CASE("a custom clearance is final: the board minimum is not a floor for it", "[constraints]") {
+    Rules r = base_rules();
+    r.min_clearance = 300000;
+    r.custom = rules_file("(version 1) (rule a (constraint clearance (min 0.1mm)))");
+    CHECK(check(pair_board(), r).violations.empty());
+    // a matching rule with only a max still makes the result custom: no floor, the net class
+    // clearance stays
+    r.custom = rules_file("(version 1) (rule a (constraint clearance (max 1mm)))");
+    DrcResult rm = check(pair_board(), r);
+    REQUIRE(rm.violations.size() == 1);
+    CHECK(rm.violations[0].required == 200000);
+    // without a matching custom rule the floor applies
+    r.custom = rules_file("(version 1) (rule a (condition \"A.NetName == 'X'\") (constraint clearance (min 0.1mm)))");
+    DrcResult rf = check(pair_board(), r);
+    REQUIRE(rf.violations.size() == 1);
+    CHECK(rf.violations[0].required == 300000);
+}
+
+TEST_CASE("layer-scoped rules apply on their layers only", "[constraints]") {
+    Rules r = base_rules();
+    r.custom = rules_file("(version 1) (rule inner (layer inner) (constraint clearance (min 0.1mm)))", 4);
+    CHECK(check(pair_board("F.Cu", 2), r).violations.size() == 1);
+    CHECK(check(pair_board("In1.Cu", 2), r).violations.empty());
+    r.custom = rules_file("(version 1) (rule l (condition \"A.Layer == 'In2.Cu'\") (constraint clearance (min 0.1mm)))", 4);
+    CHECK(check(pair_board("In2.Cu", 2), r).violations.empty());
+    CHECK(check(pair_board("In1.Cu", 2), r).violations.size() == 1);
+    // two through vias meet on every layer: the layer that requires the most decides
+    Pcb v(true, 2);
+    v.via(0, 0, 0.6, 0.3, "GND").via(0.75, 0, 0.6, 0.3, "+5V");  // gap 0.15
+    r.custom = rules_file("(version 1) (rule inner (layer inner) (constraint clearance (min 0.1mm)))", 4);
+    DrcResult rv = check(v.str(), r);
+    REQUIRE(rv.violations.size() == 1);
+    CHECK(rv.violations[0].required == 200000);
+    r.custom = rules_file(
+        "(version 1) (rule all (constraint clearance (min 0.1mm))) (rule outer (layer outer) (constraint clearance (min 0.3mm)))", 4);
+    DrcResult ro = check(v.str(), r);
+    REQUIRE(ro.violations.size() == 1);
+    CHECK(ro.violations[0].required == 300000);
+    CHECK(ro.violations[0].rule == 1);
+    // a rule naming a layer the board doesn't have applies nowhere
+    r.custom = rules_file("(version 1) (rule gone (layer \"In7.Cu\") (constraint clearance (min 0.1mm)))", 4);
+    CHECK(check(pair_board("In1.Cu", 2), r).violations.size() == 1);
+}
+
+TEST_CASE("rule severities: warning labels, ignore skips", "[constraints]") {
+    Rules r = base_rules();
+    r.custom = rules_file("(version 1) (rule w (severity warning) (constraint clearance (min 0.3mm)))");
+    DrcResult rw = check(pair_board(), r);
+    REQUIRE(rw.violations.size() == 1);
+    CHECK(rw.violations[0].severity == "warning");
+    r.custom = rules_file("(version 1) (rule i (severity ignore) (constraint clearance (min 0.3mm)))");
+    CHECK(check(pair_board(), r).violations.empty());
+    // the board ignoring the type wins over a rule's severity
+    r.custom = rules_file("(version 1) (rule e (severity error) (constraint clearance (min 0.3mm)))");
+    r.severities["clearance"] = "ignore";
+    CHECK(check(pair_board(), r).violations.empty());
+}
+
+TEST_CASE("hole, edge and hole-to-hole rules", "[constraints]") {
+    Rules r = base_rules();
+    Pcb h;
+    h.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").via(5, 1.0, 0.6, 0.3, "+5V");  // drill edge 0.725 from the track
+    r.custom = rules_file("(version 1) (rule hc (condition \"A.Type == 'Via'\") (constraint hole_clearance (min 0.8mm)))");
+    CHECK(count(check(h.str(), r), vt::kHoleClearance) == 1);
+    r.custom = rules_file("(version 1) (rule hc (condition \"A.Type == 'Pad'\") (constraint hole_clearance (min 0.8mm)))");
+    CHECK(check(h.str(), r).violations.empty());
+
+    Pcb e;
+    e.edge_rect(0, 0, 20, 20).segment(1, 1, 19, 1, 0.2, "F.Cu", "GND");  // 0.9 from the edge
+    r.custom = rules_file("(version 1) (rule ec (constraint edge_clearance (min 1mm)))");
+    DrcResult re = check(e.str(), r);
+    REQUIRE(count(re, vt::kEdgeClearance) == 1);
+    r.custom = rules_file("(version 1) (rule ec (condition \"A.NetName == 'VCC'\") (constraint edge_clearance (min 1mm)))");
+    CHECK(check(e.str(), r).violations.empty());
+
+    Pcb hh;
+    hh.via(0, 0, 0.6, 0.3, "GND").via(0.8, 0, 0.6, 0.3, "GND");  // holes 0.5 apart
+    r.custom = rules_file("(version 1) (rule hh (constraint hole_to_hole (min 0.6mm)))");
+    DrcResult rh = check(hh.str(), r);
+    REQUIRE(count(rh, vt::kHoleToHole) == 1);
+    CHECK(rh.violations[0].severity == "warning");  // KiCad's default for the type
+    r.custom = rules_file("(version 1) (rule hh (severity ignore) (constraint hole_to_hole (min 0.6mm)))");
+    CHECK(check(hh.str(), r).violations.empty());
+}
+
+TEST_CASE("size rules: min and max, net and type conditions", "[constraints]") {
+    Rules r = base_rules();
+    Pcb p;
+    p.segment(0, 0, 1, 0, 0.3, "F.Cu", "GND").segment(0, 5, 1, 5, 0.1, "F.Cu", "+5V").via(10, 10, 0.6, 0.3, "GND");
+    r.custom = rules_file("(version 1) (rule w (condition \"A.NetName == 'GND'\") (constraint track_width (min 0.1mm) (max 0.2mm)))");
+    DrcResult rw = check(p.str(), r);
+    REQUIRE(count(rw, vt::kTrackWidth) == 1);
+    CHECK(rw.violations[0].required == 200000);
+    CHECK(rw.violations[0].actual == 300000);
+    r.min_track_width = 150000;  // the board minimum still applies to nets the rule doesn't match
+    CHECK(count(check(p.str(), r), vt::kTrackWidth) == 2);
+    r.custom = rules_file(
+        "(version 1) (rule v (condition \"A.Type == 'Via'\") (constraint via_diameter (min 0.7mm))"
+        " (constraint hole_size (max 0.25mm)) (constraint annular_width (min 0.2mm)))");
+    DrcResult rv = check(p.str(), r);
+    CHECK(count(rv, vt::kViaDiameter) == 1);
+    CHECK(count(rv, vt::kDrill) == 1);
+    CHECK(count(rv, vt::kAnnular) == 1);
+    // a hole size rule on a non-copper layer still applies: holes aren't on a layer
+    r.custom = rules_file("(version 1) (rule s (layer \"F.SilkS\") (constraint hole_size (min 0.4mm)))");
+    CHECK(count(check(p.str(), r), vt::kDrill) == 1);
+    // but not to a via diameter, checked on F.Cu
+    r.custom = rules_file("(version 1) (rule s (layer \"F.SilkS\") (constraint via_diameter (min 0.7mm)))");
+    CHECK(count(check(p.str(), r), vt::kViaDiameter) == 0);
+    // microvias: the implicit micro rule, then custom rules on their type
+    Pcb m;
+    m.raw("(via micro (at 0 0) (size 0.2) (drill 0.1) (layers \"F.Cu\" \"B.Cu\") (net 1))");
+    Rules rm = base_rules();
+    rm.min_via_diameter = 500000;  // doesn't apply to microvias
+    rm.min_microvia_diameter = 150000;
+    CHECK(check(m.str(), rm).violations.empty());
+    rm.custom = rules_file("(version 1) (rule mv (condition \"A.Via_Type == 'Micro'\") (constraint hole_size (min 0.15mm)))");
+    DrcResult rmv = check(m.str(), rm);
+    REQUIRE(rmv.violations.size() == 1);
+    CHECK(rmv.violations[0].type == vt::kMicroviaDrill);
+}
+
+TEST_CASE("custom rules the checker can't apply are ignored, and so is a rejected file", "[constraints]") {
+    Rules r = base_rules();
+    r.custom = rules_file("(version 1) (rule a (condition \"A.fromTo('x', 'y')\") (constraint clearance (min 0.1mm)))");
+    CHECK(check(pair_board(), r).violations.size() == 1);
+    auto bad = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule a (constraint clearance (min 0.1)))", {{"F.Cu"}, {"B.Cu"}}));
+    REQUIRE_FALSE(bad->errors.empty());
+    r.custom = bad;
+    CHECK(check(pair_board(), r).violations.size() == 1);
+    CHECK(r.max_distance() == 200000);  // a rejected file adds nothing
+}
+
+TEST_CASE("a large custom clearance widens the spatial grid", "[constraints]") {
+    Rules r = base_rules();
+    Pcb p;
+    p.segment(0, 0, 1, 0, 0.2, "F.Cu", "GND").segment(0, 3, 1, 3, 0.2, "F.Cu", "+5V");  // 2.8 mm apart
+    for (int i = 0; i < 200; ++i) p.segment(50 + i, 50, 50.2 + i, 50, 0.1, "F.Cu", "SIG");  // small shapes: small cells
+    r.custom = rules_file("(version 1) (rule hv (condition \"A.NetName == '+5V'\") (constraint clearance (min 5mm)))");
+    CHECK(r.max_distance() == 5000000);
+    DrcResult res = check(p.str(), r);
+    REQUIRE(count(res, vt::kClearance) == 1);
+    CHECK(res.violations[0].required == 5000000);
+}
+
+TEST_CASE("the diff pair gap override comes before custom rules", "[constraints]") {
+    Pcb p(false);
+    p.segment(0, 0, 10, 0, 0.1, "F.Cu", "USB_DP").segment(0, 0.25, 10, 0.25, 0.1, "F.Cu", "USB_DN");  // gap 0.15
+    Rules r = base_rules();
+    NetClass usb;
+    usb.clearance = 200000;
+    usb.diff_pair_gap = 150000;
+    r.classes["USB"] = usb;
+    r.add_pattern("USB_D?", "USB");
+    r.custom = rules_file("(version 1) (rule nothing (condition \"A.NetName == 'X'\") (constraint clearance (min 1mm)))");
+    CHECK(check(p.str(), r).violations.empty());
+    r.custom = rules_file("(version 1) (rule usb (condition \"AB.isCoupledDiffPair()\") (constraint clearance (min 0.2mm)))");
+    CHECK(check(p.str(), r).violations.size() == 1);
+    r.custom = rules_file("(version 1) (rule usb (condition \"A.inDiffPair('USB_D') && A.NetClass == 'USB'\") (constraint clearance (min 0.2mm)))");
+    CHECK(check(p.str(), r).violations.size() == 1);
+}
+
+TEST_CASE("the resolver on its own", "[constraints]") {
+    class W : public RuleWorld {
+    public:
+        std::string_view net_name(int n) const override { return n == 1 ? "A" : n == 2 ? "B" : ""; }
+        const std::vector<std::string>& net_classes(int) const override { return none_; }
+        bool net_exists(std::string_view) const override { return true; }
+        int copper_layers() const override { return 2; }
+        std::vector<std::string_view> layer_names(int l) const override {
+            return {l == 0 ? std::string_view("F.Cu") : std::string_view("B.Cu")};
+        }
+        std::string_view footprint_reference(int) const override { return {}; }
+        std::string_view footprint_lib_id(int) const override { return {}; }
+        std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
+
+    private:
+        std::vector<std::string> none_;
+    } w;
+    Rules r = base_rules();
+    r.min_clearance = 100000;
+    r.hole_clearance = 250000;
+    auto f = rules_file("(version 1) (rule a (layer \"F.Cu\") (condition \"A.NetName == 'A'\") (constraint clearance (min 0.05mm)))");
+    ConstraintResolver cr(r, f.get(), w);
+    CHECK(cr.has_custom(Constraint::Clearance));
+    CHECK_FALSE(cr.has_custom(Constraint::HoleClearance));
+    CHECK(cr.layer_dependent());
+    CHECK(cr.max_distance() == 50000);
+    RuleItem a;
+    a.connected = true;
+    a.net = 1;
+    RuleItem b = a;
+    b.net = 2;
+    CHECK(*cr.resolve(Constraint::Clearance, a, &b, 0).min == 50000);
+    CHECK(*cr.resolve(Constraint::Clearance, a, &b, 1).min == 200000);
+    CHECK(*cr.resolve(Constraint::Clearance, b, &b, 0).min == 200000);
+    CHECK(*cr.resolve(Constraint::HoleClearance, a, &b, 0).min == 250000);
+    CHECK_FALSE(cr.resolve(Constraint::Disallow, a, nullptr, 0).min);
+    ConstraintResolver none(r, nullptr, w);
+    CHECK_FALSE(none.has_custom(Constraint::Clearance));
+    CHECK_FALSE(none.layer_dependent());
+    CHECK(none.max_distance() == 0);
+    RuleItem nonet;
+    CHECK(*none.resolve(Constraint::Clearance, nonet, &a, 0).min == 200000);
+}

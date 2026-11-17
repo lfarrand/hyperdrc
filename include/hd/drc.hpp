@@ -27,6 +27,7 @@ inline constexpr const char* kEdgeClearance = "copper_edge_clearance";
 inline constexpr const char* kTrackWidth = "track_width";
 inline constexpr const char* kViaDiameter = "via_diameter";
 inline constexpr const char* kDrill = "drill_out_of_range";
+inline constexpr const char* kMicroviaDrill = "microvia_drill_out_of_range";
 inline constexpr const char* kAnnular = "annular_width";
 }  // namespace vt
 
@@ -44,7 +45,9 @@ struct Violation {
     int layer = -1;       // copper layer index, or -1 when it applies to several
     Vec pos;              // where to look, nm
     std::vector<ItemRef> items;
-    std::string severity = "error";  // from the rules: "error" or "warning"
+    std::string severity = "error";  // from the rules: "error", "warning" (or "exclusion")
+    int rule = -1;                   // the custom rule that set the requirement (index), or -1
+    std::string rule_severity;       // that rule's severity, if it sets one
 };
 
 struct DrcOptions {

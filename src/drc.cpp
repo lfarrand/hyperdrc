@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Lee Farrand
 #include "hd/drc.hpp"
 
+#include "hd/constraints.hpp"
+#include "hd/dru.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -15,6 +18,7 @@
 #include <set>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 
 namespace hd {
 
@@ -47,6 +51,7 @@ struct Shape {
     std::uint64_t layers = 0;
     int net = 0;
     bool straight = false;  // a straight track (not an arc, via or outline)
+    int rkey = 0;           // what rule conditions see of its item (an interned RuleItem)
     BBox box;
 };
 
@@ -134,6 +139,54 @@ private:
     }
 };
 
+// What custom rule conditions see of the board.
+class BoardWorld : public RuleWorld {
+public:
+    BoardWorld(const Board& b, const Rules& r) : b_(b) {
+        classes_.resize(std::max<std::size_t>(b.nets.size(), 1));
+        for (std::size_t n = 1; n < b.nets.size(); ++n) {
+            classes_[n] = r.classes_by_priority(b.nets[n]);
+            if (classes_[n].size() == 1 && classes_[n][0] == "Default") classes_[n].clear();
+            names_.emplace(b.nets[n], static_cast<int>(n));
+        }
+    }
+    std::string_view net_name(int n) const override {
+        return n >= 0 && static_cast<std::size_t>(n) < b_.nets.size() ? std::string_view(b_.nets[static_cast<std::size_t>(n)]) : std::string_view();
+    }
+    const std::vector<std::string>& net_classes(int n) const override {
+        return n >= 0 && static_cast<std::size_t>(n) < classes_.size() ? classes_[static_cast<std::size_t>(n)] : classes_[0];
+    }
+    bool net_exists(std::string_view name) const override { return names_.count(std::string(name)) > 0; }
+    int copper_layers() const override { return static_cast<int>(b_.copper_layers.size()); }
+    std::vector<std::string_view> layer_names(int l) const override {
+        std::vector<std::string_view> out;
+        if (l < 0 || static_cast<std::size_t>(l) >= b_.copper_layers.size()) return out;
+        out.emplace_back(b_.copper_layers[static_cast<std::size_t>(l)]);
+        if (static_cast<std::size_t>(l) < b_.copper_user_names.size() && !b_.copper_user_names[static_cast<std::size_t>(l)].empty())
+            out.emplace_back(b_.copper_user_names[static_cast<std::size_t>(l)]);
+        return out;
+    }
+    std::string_view footprint_reference(int) const override { return {}; }
+    std::string_view footprint_lib_id(int) const override { return {}; }
+    std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
+
+private:
+    const Board& b_;
+    std::vector<std::vector<std::string>> classes_;
+    std::map<std::string, int> names_;
+};
+
+// Resolved constraints for one worker thread, by (constraint, layer, item, item).
+using ResolveCache = std::unordered_map<std::uint64_t, Resolved>;
+
+// The value a distance rule requires between two shapes, and the custom rule behind it.
+struct Requirement {
+    double value = 0;
+    int layer = -1;              // the layer it was found on (when rules depend on the layer)
+    const Resolved* res = nullptr;
+    bool skip = false;           // a custom rule set the severity to ignore
+};
+
 struct Checker {
     const Board& board;
     const Rules& rules;
@@ -142,8 +195,18 @@ struct Checker {
     std::vector<int> partner;                          // diff pair partner net id, or -1
     std::vector<std::optional<double>> pair_gap;       // diff pair clearance override
     std::vector<int> first_edge;
+    BoardWorld world;
+    ConstraintResolver resolver;
+    std::vector<RuleItem> rule_items;            // interned: what conditions see of an item
+    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int>, int> rule_index;
+    std::vector<int> track_key, via_key;
+    int edge_key = 0;
+    bool custom[static_cast<int>(Constraint::Other) + 1] = {};
 
-    Checker(const Board& b, const Rules& r) : board(b), rules(r) {
+    Checker(const Board& b, const Rules& r)
+        : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world) {
+        for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
+        make_rule_items();
         net_clearance.resize(std::max<std::size_t>(b.nets.size(), 1));
         net_clearance[0] = std::max(r.clearance, r.min_clearance);
         for (std::size_t n = 1; n < b.nets.size(); ++n) net_clearance[n] = r.clearance_for(b.nets[n]);
@@ -160,6 +223,102 @@ struct Checker {
             pair_gap[n] = r.diff_pair_gap_for(b.nets[n]);
         }
         build_shapes();
+    }
+
+    // Items that look the same to every rule condition share one key, so resolved constraints
+    // are cached per kind of item, not per item. Sizes only count when a condition asks.
+    bool sizes_matter = true;
+    int intern(const RuleItem& it) {
+        auto key = std::make_tuple(static_cast<int>(it.type), it.connected, it.net, it.layer, it.layers, it.via_type,
+                                   sizes_matter ? it.width : 0.0, sizes_matter ? it.diameter : 0.0, sizes_matter ? it.hole : 0.0,
+                                   it.footprint);
+        auto [pos, added] = rule_index.emplace(key, static_cast<int>(rule_items.size()));
+        if (added) rule_items.push_back(it);
+        return pos->second;
+    }
+
+    void make_rule_items() {
+        sizes_matter = false;
+        if (rules.custom)
+            for (const auto& r : rules.custom->rules)
+                if (r.condition && r.condition->uses_sizes) sizes_matter = true;
+        const int nl = static_cast<int>(board.copper_layers.size());
+        for (const Track& t : board.tracks) {
+            RuleItem it;
+            it.type = t.arc ? RuleItemType::Arc : RuleItemType::Track;
+            it.connected = true;
+            it.net = t.net;
+            it.layer = t.layer;
+            it.layers = span_mask(t.layer, t.layer);
+            it.width = t.width;
+            track_key.push_back(intern(it));
+        }
+        for (const Via& v : board.vias) {
+            RuleItem it;
+            it.type = RuleItemType::Via;
+            it.connected = true;
+            it.net = v.net;
+            it.layers = span_mask(v.layer_from, v.layer_to);
+            it.via_type = static_cast<int>(v.type);
+            it.diameter = v.size;
+            it.hole = v.drill;
+            via_key.push_back(intern(it));
+        }
+        RuleItem edge;
+        edge.type = RuleItemType::Graphic;
+        edge_key = intern(edge);
+        (void)nl;
+    }
+
+    const Resolved& resolved(Constraint c, int ka, int kb, int layer, ResolveCache& cache) const {
+        std::uint64_t key = (static_cast<std::uint64_t>(c) << 59) | (static_cast<std::uint64_t>((layer + 1) & 0x7F) << 52) |
+                            (static_cast<std::uint64_t>(ka & 0x3FFFFFF) << 26) | static_cast<std::uint64_t>((kb + 1) & 0x3FFFFFF);
+        auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+        const RuleItem& a = rule_items[static_cast<std::size_t>(ka)];
+        const RuleItem* b = kb >= 0 ? &rule_items[static_cast<std::size_t>(kb)] : nullptr;
+        return cache.emplace(key, resolver.resolve(c, a, b, layer)).first->second;
+    }
+
+    // What constraint c requires between shapes a and b (b null for one item), from the custom
+    // rules when there are any for it and from `implicit` otherwise. With rules that depend on
+    // the layer, the layer requiring the most decides. `layers` are the copper layers to look at
+    // (0: the check isn't about a layer).
+    template <class F>
+    Requirement requirement(Constraint c, const Shape& a, const Shape* b, std::uint64_t layers, ResolveCache& cache,
+                            F implicit) const {
+        Requirement q;
+        if (!custom[static_cast<int>(c)]) {
+            q.value = implicit();
+            q.layer = lowest_layer(layers);
+            return q;
+        }
+        auto take = [&](int layer) {
+            const Resolved& r = resolved(c, a.rkey, b ? b->rkey : -1, layer, cache);
+            if (r.severity == "ignore") return;
+            double v = r.min.value_or(0.0);
+            if (!q.res || v > q.value) {
+                q.value = v;
+                q.layer = layer;
+                q.res = &r;
+            }
+        };
+        if (layers == 0) {
+            take(-1);
+        } else if (!resolver.layer_dependent()) {
+            take(lowest_layer(layers));
+        } else {
+            for (std::uint64_t m = layers; m; m &= m - 1) take(std::countr_zero(m));
+        }
+        q.skip = !q.res;
+        return q;
+    }
+
+    static void tag(Violation& v, const Requirement& q) {
+        if (q.res && q.res->rule >= 0) {
+            v.rule = q.res->rule;
+            v.rule_severity = q.res->severity;
+        }
     }
 
     void build_shapes() {
@@ -181,6 +340,7 @@ struct Checker {
             s.layers = span_mask(t.layer, t.layer);
             s.net = t.net;
             s.straight = !t.arc;
+            s.rkey = track_key[i];
             shapes.push_back(s);
         }
         for (std::size_t i = 0; i < board.vias.size(); ++i) {
@@ -192,6 +352,7 @@ struct Checker {
             s.a = s.b = v.at;
             s.layers = span_mask(v.layer_from, v.layer_to);
             s.net = v.net;
+            s.rkey = via_key[i];
             s.kind = SKind::Copper;
             s.r = v.size / 2;
             shapes.push_back(s);
@@ -213,6 +374,7 @@ struct Checker {
             s.curved = e.curved;
             s.arc = e.geom;
             s.layers = all_layers;
+            s.rkey = edge_key;
             shapes.push_back(s);
         }
         for (auto& s : shapes) s.box = s.curved ? arc_box(s.arc, s.r + margin) : segment_box(s.a, s.b, s.r + margin);
@@ -232,7 +394,7 @@ struct Checker {
     // rules are relaxed by the DRC epsilon, items of the same net (no net included) never
     // conflict, and overlapping copper is a short (or, for two straight tracks whose centre
     // lines meet, a crossing) rather than a clearance violation.
-    void test(const Shape& p, const Shape& q, std::vector<Violation>& out) const {
+    void test(const Shape& p, const Shape& q, std::vector<Violation>& out, ResolveCache& cache) const {
         const Shape* a = &p;
         const Shape* b = &q;
         if (a->kind > b->kind) std::swap(a, b);
@@ -241,7 +403,7 @@ struct Checker {
         if (!common) return;
         auto limit = [&](double required) { return std::max(0.0, required - rules.epsilon); };
         const char* type = nullptr;
-        double required = 0;
+        Requirement req;
         Closest c;
         double gap = 0;
         auto measure = [&] {
@@ -250,23 +412,25 @@ struct Checker {
         };
         if (a->kind == SKind::Copper && b->kind == SKind::Copper) {
             if (a->net == b->net) return;
-            required = copper_clearance(a->net, b->net);
-            if (required <= 0) return;
+            req = requirement(Constraint::Clearance, *a, b, common, cache, [&] { return copper_clearance(a->net, b->net); });
+            if (req.skip || req.value <= 0) return;
             measure();
-            if (gap >= limit(required)) return;
+            if (gap >= limit(req.value)) return;
             if (a->straight && b->straight && c.dist < kEps) type = vt::kTracksCrossing;
             else if (gap <= 0) type = vt::kShorting;
             else type = vt::kClearance;
         } else if (a->kind == SKind::Copper && b->kind == SKind::Hole) {
             if (a->net == b->net) return;
-            required = rules.hole_clearance;
+            req = requirement(Constraint::HoleClearance, *a, b, common, cache, [&] { return rules.hole_clearance; });
+            if (req.skip) return;
             measure();
-            if (gap >= limit(required)) return;
+            if (gap >= limit(req.value)) return;
             type = vt::kHoleClearance;
         } else if (a->kind == SKind::Copper && b->kind == SKind::Edge) {
-            required = rules.edge_clearance;
+            req = requirement(Constraint::EdgeClearance, *a, b, a->layers, cache, [&] { return rules.edge_clearance; });
+            if (req.skip) return;
             measure();
-            if (gap >= limit(required)) return;
+            if (gap >= limit(req.value)) return;
             type = vt::kEdgeClearance;
             common = a->layers;
         } else if (a->kind == SKind::Hole && b->kind == SKind::Hole) {
@@ -274,8 +438,8 @@ struct Checker {
             if (c.dist < rules.epsilon) {
                 type = vt::kHolesColocated;
             } else {
-                required = rules.hole_to_hole;
-                if (required <= 0 || std::max(0.0, gap) >= limit(required)) return;
+                req = requirement(Constraint::HoleToHole, *a, b, 0, cache, [&] { return rules.hole_to_hole; });
+                if (req.skip || req.value <= 0 || std::max(0.0, gap) >= limit(req.value)) return;
                 type = vt::kHoleToHole;
             }
         } else {
@@ -284,35 +448,63 @@ struct Checker {
         Violation v;
         v.type = type;
         v.actual = std::max(0.0, gap);
-        v.required = required;
+        v.required = req.value;
         v.layer = std::popcount(common) == 1 ? lowest_layer(common) : -1;
         v.pos = (c.pa + c.pb) * 0.5;
         ItemRef ra = ref_of(*a, first_edge), rb = ref_of(*b, first_edge);
         if (ref_key(rb) < ref_key(ra)) std::swap(ra, rb);
         v.items = {ra, rb};
+        tag(v, req);
         out.push_back(std::move(v));
     }
 
-    void single_item_checks(std::vector<Violation>& out) const {
-        if (rules.min_track_width > 0) {
-            for (std::size_t i = 0; i < board.tracks.size(); ++i) {
-                const Track& t = board.tracks[i];
-                if (t.width < rules.min_track_width - kEps)
-                    out.push_back({vt::kTrackWidth, t.width, rules.min_track_width, t.layer, (t.a + t.b) * 0.5,
-                                   {{ItemKind::Track, static_cast<int>(i)}}});
+    // Track width, via diameter, via drill and annular ring, as KiCad checks them: against the
+    // min and the max of the constraint that applies, with no epsilon (sizes are whole nm).
+    // Microvias get the board's microvia minimums, and their drill its own violation type.
+    void single_item_checks(std::vector<Violation>& out, ResolveCache& cache) const {
+        auto check = [&](Constraint c, double actual, int key, int layer, const char* type, int vlayer, Vec pos, ItemRef ref) {
+            Requirement q;
+            double minimum = 0;
+            std::optional<double> maximum;
+            if (custom[static_cast<int>(c)]) {
+                const Resolved& r = resolved(c, key, -1, layer, cache);
+                if (r.severity == "ignore") return;
+                q.res = &r;
+                minimum = r.min.value_or(0.0);
+                maximum = r.max;
+            } else {
+                const Resolved r = resolver.resolve(c, rule_items[static_cast<std::size_t>(key)], nullptr, layer);
+                minimum = r.min.value_or(0.0);
             }
+            double required = 0;
+            if (minimum > 0 && actual < minimum) required = minimum;
+            else if (maximum && actual > *maximum) required = *maximum;
+            else return;
+            Violation v;
+            v.type = type;
+            v.actual = actual;
+            v.required = required;
+            v.layer = vlayer;
+            v.pos = pos;
+            v.items = {ref};
+            tag(v, q);
+            out.push_back(std::move(v));
+        };
+        for (std::size_t i = 0; i < board.tracks.size(); ++i) {
+            const Track& t = board.tracks[i];
+            Vec pos = t.arc ? t.a : (t.a + t.b) * 0.5;  // KiCad marks an arc at its start
+            check(Constraint::TrackWidth, t.width, track_key[i], t.layer, vt::kTrackWidth, t.layer, pos,
+                  {ItemKind::Track, static_cast<int>(i)});
         }
         for (std::size_t i = 0; i < board.vias.size(); ++i) {
             const Via& v = board.vias[i];
-            if (v.micro) continue;
             ItemRef r{ItemKind::Via, static_cast<int>(i)};
-            if (rules.min_via_diameter > 0 && v.size < rules.min_via_diameter - kEps)
-                out.push_back({vt::kViaDiameter, v.size, rules.min_via_diameter, -1, v.at, {r}});
-            if (rules.min_drill > 0 && v.drill < rules.min_drill - kEps)
-                out.push_back({vt::kDrill, v.drill, rules.min_drill, -1, v.at, {r}});
-            double annular = (v.size - v.drill) / 2;
-            if (rules.min_annular > 0 && annular < rules.min_annular - kEps)
-                out.push_back({vt::kAnnular, annular, rules.min_annular, -1, v.at, {r}});
+            // KiCad checks a via's size and ring on its first padstack layer (F.Cu for a
+            // plain via) and its hole on no layer in particular.
+            check(Constraint::ViaDiameter, v.size, via_key[i], 0, vt::kViaDiameter, -1, v.at, r);
+            check(Constraint::HoleSize, v.drill, via_key[i], -1, v.micro ? vt::kMicroviaDrill : vt::kDrill, -1, v.at, r);
+            double annular = std::abs(std::floor(v.size / 2) - std::floor(v.drill / 2));
+            check(Constraint::AnnularWidth, annular, via_key[i], 0, vt::kAnnular, -1, v.at, r);
         }
     }
 };
@@ -337,7 +529,10 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     auto t0 = std::chrono::steady_clock::now();
     DrcResult res;
     Checker ck(board, rules);
-    ck.single_item_checks(res.violations);
+    {
+        ResolveCache cache;
+        ck.single_item_checks(res.violations, cache);
+    }
     res.shapes = ck.shapes.size();
 
     if (!ck.shapes.empty()) {
@@ -359,6 +554,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         auto work = [&](int w) {
             try {
                 auto& out = found[static_cast<std::size_t>(w)];
+                ResolveCache cache;
                 std::size_t n = 0;
                 for (;;) {
                     std::size_t chunk = next.fetch_add(1);
@@ -377,7 +573,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
                                 if (grid.cell_of(std::max(si.box.minx, sj.box.minx), std::max(si.box.miny, sj.box.miny)) != c)
                                     continue;
                                 ++n;
-                                ck.test(si, sj, out);
+                                ck.test(si, sj, out, cache);
                             }
                         }
                     }
@@ -432,11 +628,12 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
                                             }),
                              res.violations.end());
 
-    // Severities: drop ignored types, label the rest.
+    // Severities: a type the board ignores is never reported (KiCad doesn't run it); otherwise
+    // the custom rule's severity wins over the board's, as on KiCad's markers.
     res.violations.erase(std::remove_if(res.violations.begin(), res.violations.end(),
                                         [&](const Violation& v) { return rules.severity(v.type) == "ignore"; }),
                          res.violations.end());
-    for (auto& v : res.violations) v.severity = rules.severity(v.type);
+    for (auto& v : res.violations) v.severity = v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity;
 
     res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return res;

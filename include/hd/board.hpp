@@ -70,6 +70,7 @@ struct EdgeSeg {
 struct Board {
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
+    std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
     std::vector<std::string> nets;          // nets[0] == "" (no net)
     std::vector<Track> tracks;
     std::vector<Via> vias;

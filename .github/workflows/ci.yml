@@ -64,15 +64,19 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1
         run: ctest --test-dir build --output-on-failure ${{ matrix.tests }} -E python
   fuzz:
-    # A short libFuzzer run over the board reader, checker and project reader.
+    # Short libFuzzer runs over the board reader, checker and project reader, and over the
+    # custom rule reader, condition language and their application.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build --parallel 4 --target fuzz_board
+      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules
       - run: |
           mkdir -p corpus && cp fuzz/corpus/* corpus/
           build/fuzz/fuzz_board -max_total_time=120 -max_len=8192 -rss_limit_mb=2048 corpus
+      - run: |
+          mkdir -p corpus_rules && cp fuzz/corpus_rules/* corpus_rules/
+          build/fuzz/fuzz_rules -max_total_time=120 -max_len=4096 -rss_limit_mb=2048 corpus_rules
   kicad-compare:
     # Real KiCad 10: check the demo boards and the purpose-made boards in tests/kicad with
     # hyperdrc and with kicad-cli, and compare findings and speed. A gate: it fails on any KiCad

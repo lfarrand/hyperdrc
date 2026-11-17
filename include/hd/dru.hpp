@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#pragma once
+// Custom design rules: KiCad's .kicad_dru files. The reader takes the rule file language
+// ((version), (rule name (layer ...) (severity ...) (condition "...") (constraint ...))), and
+// the condition language is compiled to a small tree and evaluated with KiCad's semantics:
+// || binds tighter than &&, string == is case-insensitive and a wildcard match when the
+// right-hand literal has * or ?, a property an item doesn't have is "undefined" (equal to
+// nothing, and unequal to nothing either), and conditions are tried both ways round.
+//
+// Conditions see the board only through RuleWorld, so the checker decides what each item
+// exposes. Anything HyperDRC can't evaluate is recorded on the rule, which is then "not
+// applied": never silently dropped and never half-applied.
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace hd {
+
+// The constraint types HyperDRC applies, and Other for the rest (kept so a rule's scope is
+// known). Names as in the rule file.
+enum class Constraint : std::uint8_t {
+    Clearance,
+    HoleClearance,
+    EdgeClearance,
+    HoleToHole,
+    TrackWidth,
+    ViaDiameter,
+    HoleSize,
+    AnnularWidth,
+    Disallow,
+    PhysicalClearance,
+    PhysicalHoleClearance,
+    Other,
+};
+const char* constraint_name(Constraint c);
+// Whether HyperDRC checks this constraint type (Other and the physical ones: not yet).
+bool constraint_checked(Constraint c);
+
+// Disallow flags, as KiCad's (DRC_DISALLOW_*).
+namespace disallow {
+inline constexpr std::uint32_t kThroughVias = 1u << 0;
+inline constexpr std::uint32_t kMicroVias = 1u << 1;
+inline constexpr std::uint32_t kBlindVias = 1u << 2;
+inline constexpr std::uint32_t kBuriedVias = 1u << 3;
+inline constexpr std::uint32_t kTracks = 1u << 4;
+inline constexpr std::uint32_t kPads = 1u << 5;
+inline constexpr std::uint32_t kZones = 1u << 6;
+inline constexpr std::uint32_t kTexts = 1u << 7;
+inline constexpr std::uint32_t kGraphics = 1u << 8;
+inline constexpr std::uint32_t kHoles = 1u << 9;
+inline constexpr std::uint32_t kFootprints = 1u << 10;
+inline constexpr std::uint32_t kVias = kThroughVias | kMicroVias | kBlindVias | kBuriedVias;
+}  // namespace disallow
+
+// What a condition can ask about one item. The checker fills one per item (or per kind of
+// item: conditions see nothing else, so items with equal RuleItems get equal answers).
+enum class RuleItemType : std::uint8_t { Track, Arc, Via, Pad, Zone, Footprint, Graphic, Other };
+
+struct RuleItem {
+    RuleItemType type = RuleItemType::Other;
+    bool connected = false;  // tracks, vias, pads, copper zones (a net, possibly "no net")
+    int net = 0;             // board net id; 0 = no net
+    int layer = -1;          // its own copper layer (tracks, single-layer zones); -1 = none
+    std::uint64_t layers = 0;  // copper layers it is on
+    int via_type = -1;       // ViaType as int, for vias
+    double width = -1;       // tracks: width, nm
+    double diameter = -1;    // vias: diameter, nm
+    double hole = -1;        // vias: drill, nm
+    int footprint = -1;      // parent footprint (or itself), -1 = none
+    int pad_type = -1;       // pads: 0 through-hole, 1 SMD, 2 edge connector, 3 NPTH
+    int pad_shape = -1;      // pads: 0 circle, 1 rect, 2 oval, 3 trapezoid, 4 round-rect, 5 chamfered, 6 custom
+    std::string_view pad_number;
+    int zone = -1;           // zones: board zone index
+    int id = -1;             // the checker's own id for the item, passed back to RuleWorld
+};
+
+// Area and courtyard functions (geometry-dependent): the checker answers them.
+enum class AreaFn : std::uint8_t {
+    IntersectsArea,        // intersectsArea('name')
+    EnclosedByArea,        // enclosedByArea('name')
+    IntersectsKeepout,     // intersectsKeepout('name') and the deprecated insideArea('name')
+    IntersectsCourtyard,   // intersectsCourtyard('ref') and insideCourtyard
+    IntersectsFrontCourtyard,
+    IntersectsBackCourtyard,
+};
+
+class RuleWorld {
+public:
+    virtual ~RuleWorld() = default;
+    virtual std::string_view net_name(int net) const = 0;
+    // The net's classes, highest priority first; empty for a net in no class (Default).
+    virtual const std::vector<std::string>& net_classes(int net) const = 0;
+    virtual bool net_exists(std::string_view name) const = 0;
+    virtual int copper_layers() const = 0;
+    // Names a copper layer goes by (canonical, and the board's own name if it has one).
+    virtual std::vector<std::string_view> layer_names(int layer) const = 0;
+    virtual std::string_view footprint_reference(int fp) const = 0;
+    virtual std::string_view footprint_lib_id(int fp) const = 0;
+    // Area and courtyard tests; nullopt when the checker can't answer (the rule is then not
+    // applied, which compile-time checks normally catch first).
+    virtual std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int layer) const = 0;
+};
+
+// One compiled condition expression.
+struct Expr;
+
+struct Condition {
+    std::string text;
+    std::shared_ptr<const Expr> root;
+    std::string error;                     // a syntax error: KiCad rejects the whole rule file
+    std::vector<std::string> unsupported;  // properties or functions HyperDRC can't evaluate yet
+    bool geometry = false;                 // uses area or courtyard functions
+    bool uses_b = false;                   // refers to item B (B. or AB.)
+    bool uses_footprint = false;           // memberOfFootprint, Reference, ...
+    bool uses_sizes = false;               // Width, Diameter or Hole
+};
+
+Condition compile_condition(std::string_view text);
+
+// Evaluate for items A and B (B may be null) on copper layer `layer` (-1: no particular
+// layer), as KiCad does: (A, B), then (B, A) if that fails. `constraint` matters only to
+// isCoupledDiffPair().
+bool evaluate(const Condition& c, const RuleWorld& w, const RuleItem& a, const RuleItem* b, int layer,
+              Constraint constraint = Constraint::Other);
+
+// A numeric expression with units, as in (min 0.2mm): the value in nm (mm, mil, in), or as
+// written for unitless numbers. nullopt if it isn't one.
+std::optional<double> evaluate_number(std::string_view text);
+
+struct RuleConstraint {
+    Constraint type = Constraint::Other;
+    std::string name;  // as written
+    std::optional<double> min, opt, max;  // nm
+    std::uint32_t disallow = 0;
+};
+
+// Where a rule applies: (layer outer|inner|NAME), else everywhere.
+struct RuleLayers {
+    bool any = true;                  // no (layer ...) item
+    std::uint64_t copper = 0;         // the copper layers it names
+    bool non_copper = false;          // it names a non-copper layer (enabled on the board)
+    std::string source;               // as written
+};
+
+struct DruRule {
+    std::string name;
+    int line = 0;
+    RuleLayers layers;
+    std::string severity;             // "", "error", "warning", "ignore" or "exclusion"
+    std::vector<RuleConstraint> constraints;
+    std::optional<Condition> condition;
+    // Why the rule can't be applied (empty: it can, or it has nothing HyperDRC checks).
+    std::vector<std::string> not_applied;
+    bool checked() const;             // has a constraint of a type HyperDRC checks
+    bool applied() const { return checked() && not_applied.empty(); }
+};
+
+struct RuleFile {
+    int version = 0;
+    std::vector<DruRule> rules;
+    std::vector<std::string> errors;  // problems with the file itself (KiCad would reject it)
+};
+
+// Parse rule file text. Copper layer names resolve (layer ...) items (index order); names
+// not in it are matched against KiCad's non-copper layers. Never throws: problems go to
+// RuleFile::errors or the rule's not_applied list.
+RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names);
+
+// KiCad's wildcard match (wxString::Matches): '*' and '?', case-sensitive unless told not.
+bool kicad_matches(std::string_view pattern, std::string_view text, bool case_sensitive = true);
+
+// KiCad's diff pair suffix match: polarity (+1 for P/+, -1 for N/-, 0 for none), the
+// complementary net and the base name (DRC_ENGINE::MatchDpSuffix).
+int match_dp_suffix(std::string_view net, std::string& complement, std::string& base);
+
+}  // namespace hd

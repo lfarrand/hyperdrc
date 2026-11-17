@@ -51,7 +51,8 @@ import time
 
 # Violation types hyperdrc reports (KiCad's names).
 TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "holes_co_located",
-         "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "annular_width"]
+         "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "microvia_drill_out_of_range",
+         "annular_width"]
 
 # KiCad stops reporting a violation type after this many findings (pcbnew/drc/drc_engine.cpp:
 # ERROR_LIMIT 199, EXTENDED_ERROR_LIMIT 499 for clearance and unconnected items).
@@ -406,7 +407,7 @@ def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run):
     p = runner([binary, "--input", board, "--report", report, "-q", "--all-track-errors"] + list(extra),
                capture_output=True, text=True)
     secs = time.perf_counter() - t0
-    if p.returncode not in (0, 2) or not os.path.exists(report):
+    if p.returncode not in (0, 2, 3) or not os.path.exists(report):
         raise RuntimeError("hyperdrc failed on %s: %s" % (board, (p.stderr or "no report").strip()))
     return secs
 

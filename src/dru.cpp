@@ -1,0 +1,1213 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include "hd/dru.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <map>
+
+#include "hd/sexpr.hpp"
+
+namespace hd {
+
+const char* constraint_name(Constraint c) {
+    switch (c) {
+        case Constraint::Clearance: return "clearance";
+        case Constraint::HoleClearance: return "hole_clearance";
+        case Constraint::EdgeClearance: return "edge_clearance";
+        case Constraint::HoleToHole: return "hole_to_hole";
+        case Constraint::TrackWidth: return "track_width";
+        case Constraint::ViaDiameter: return "via_diameter";
+        case Constraint::HoleSize: return "hole_size";
+        case Constraint::AnnularWidth: return "annular_width";
+        case Constraint::Disallow: return "disallow";
+        case Constraint::PhysicalClearance: return "physical_clearance";
+        case Constraint::PhysicalHoleClearance: return "physical_hole_clearance";
+        case Constraint::Other: break;
+    }
+    return "other";
+}
+
+bool constraint_checked(Constraint c) {
+    return c != Constraint::Other && c != Constraint::PhysicalClearance && c != Constraint::PhysicalHoleClearance;
+}
+
+namespace {
+
+char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
+
+bool iequals(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (lower(a[i]) != lower(b[i])) return false;
+    return true;
+}
+
+}  // namespace
+
+bool kicad_matches(std::string_view p, std::string_view t, bool case_sensitive) {
+    auto eq = [&](char x, char y) { return case_sensitive ? x == y : lower(x) == lower(y); };
+    std::size_t pi = 0, ti = 0, star = std::string_view::npos, mark = 0;
+    while (ti < t.size()) {
+        if (pi < p.size() && (p[pi] == '?' || (p[pi] != '*' && eq(p[pi], t[ti])))) {
+            ++pi;
+            ++ti;
+        } else if (pi < p.size() && p[pi] == '*') {
+            star = pi++;
+            mark = ti;
+        } else if (star != std::string_view::npos) {
+            pi = star + 1;
+            ti = ++mark;
+        } else {
+            return false;
+        }
+    }
+    while (pi < p.size() && p[pi] == '*') ++pi;
+    return pi == p.size();
+}
+
+int match_dp_suffix(std::string_view net, std::string& complement, std::string& base) {
+    int rv = 0;
+    std::size_t count = 0;
+    std::string comp;
+    for (auto it = net.rbegin(); it != net.rend() && rv == 0; ++it, ++count) {
+        char ch = *it;
+        if ((ch >= '0' && ch <= '9') || ch == '_') continue;
+        if (ch == '+') {
+            comp = "-";
+            rv = 1;
+        } else if (ch == '-') {
+            comp = "+";
+            rv = -1;
+        } else if (ch == 'N') {
+            comp = "P";
+            rv = -1;
+        } else if (ch == 'P') {
+            comp = "N";
+            rv = 1;
+        } else {
+            break;
+        }
+    }
+    if (rv != 0 && count >= 1) {
+        base = std::string(net.substr(0, net.size() - count));
+        complement = base + comp + std::string(net.substr(net.size() - (count - 1)));
+    }
+    return rv;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Expressions
+
+namespace {
+
+enum class Op : std::uint8_t {
+    Number, String, Null,
+    Prop,       // A./B. property
+    LayerL,     // L.Layer
+    Call,       // A./B./AB. function
+    Unsupported,
+    Add, Sub, Mul, Div, Less, Greater, LessEq, GreaterEq, Eq, NotEq, And, Or, Not,
+};
+
+enum class Prop : std::uint8_t {
+    NetName, NetClass, Type, Layer, ViaType, Width, Diameter, Hole, PadType, PadShape, PadNumber, Reference,
+};
+
+enum class Fn : std::uint8_t {
+    InDiffPair, IsCoupledDiffPair, HasNetclass, HasExactNetclass, IsPlated, IsMicroVia, IsBlindVia, IsBuriedVia,
+    IsBlindBuriedVia, ExistsOnLayer, MemberOfFootprint, Area,
+};
+
+}  // namespace
+
+struct Expr {
+    Op op = Op::Number;
+    double number = 0;
+    std::string str;
+    bool wildcard = false;  // string literal holding * or ?
+    int item = 0;           // 0 = A, 1 = B, 2 = AB
+    Prop prop = Prop::NetName;
+    Fn fn = Fn::InDiffPair;
+    AreaFn area = AreaFn::IntersectsArea;
+    std::vector<std::shared_ptr<Expr>> kids;
+};
+
+namespace {
+
+// --- lexer (LIBEVAL::COMPILER::lexDefault) ---
+
+enum class Tok : std::uint8_t {
+    End, Number, Unit, String, Ident, Eq, NotEq, LessEq, GreaterEq, And, Or, Plus, Minus, Mul, Div, Less, Greater,
+    Not, LParen, RParen, Dot, Comma, Semi, Bad,
+};
+
+struct Token {
+    Tok t = Tok::End;
+    std::string text;
+    double scale = 1;  // a unit's factor to nm (0 for degrees and time: kept as written)
+};
+
+class Lexer {
+public:
+    explicit Lexer(std::string_view s) : s_(s) {}
+
+    Token next() {
+        while (i_ < s_.size() && std::isspace(static_cast<unsigned char>(s_[i_]))) ++i_;
+        Token tk;
+        if (i_ >= s_.size()) return tk;
+        char c = s_[i_];
+        if (std::isdigit(static_cast<unsigned char>(c))) {
+            bool sep = false;
+            std::string num;
+            while (i_ < s_.size()) {
+                char d = s_[i_];
+                bool is_sep = d == '.' || d == ',';
+                if (std::isdigit(static_cast<unsigned char>(d))) {
+                    num += d;
+                } else if (is_sep && !sep) {
+                    num += '.';
+                    sep = true;
+                } else {
+                    break;
+                }
+                ++i_;
+            }
+            tk.t = Tok::Number;
+            tk.text = num;
+            return tk;
+        }
+        static const struct {
+            const char* name;
+            double scale;
+        } kUnits[] = {{"mil", 25400}, {"mm", 1e6}, {"in", 25.4e6}, {"deg", 0}, {"fs", 0}, {"ps", 0}};
+        for (const auto& u : kUnits) {
+            std::size_t n = std::char_traits<char>::length(u.name);
+            if (s_.substr(i_, n) == u.name && (i_ + n >= s_.size() || !std::isalnum(static_cast<unsigned char>(s_[i_ + n])))) {
+                i_ += n;
+                tk.t = Tok::Unit;
+                tk.text = u.name;
+                tk.scale = u.scale;
+                return tk;
+            }
+        }
+        if (c == '\'') {
+            std::size_t end = s_.find('\'', i_ + 1);
+            if (end == std::string_view::npos) {
+                tk.t = Tok::Bad;
+                tk.text = "unterminated string";
+                i_ = s_.size();
+                return tk;
+            }
+            tk.t = Tok::String;
+            tk.text = std::string(s_.substr(i_ + 1, end - i_ - 1));
+            i_ = end + 1;
+            return tk;
+        }
+        if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
+            std::size_t st = i_;
+            while (i_ < s_.size() && (std::isalnum(static_cast<unsigned char>(s_[i_])) || s_[i_] == '_')) ++i_;
+            tk.t = Tok::Ident;
+            tk.text = std::string(s_.substr(st, i_ - st));
+            return tk;
+        }
+        static const struct {
+            const char* text;
+            Tok t;
+        } kTwo[] = {{"==", Tok::Eq}, {"!=", Tok::NotEq}, {"<=", Tok::LessEq}, {">=", Tok::GreaterEq}, {"&&", Tok::And}, {"||", Tok::Or}};
+        for (const auto& o : kTwo) {
+            if (s_.substr(i_, 2) == o.text) {
+                i_ += 2;
+                tk.t = o.t;
+                return tk;
+            }
+        }
+        ++i_;
+        switch (c) {
+            case '+': tk.t = Tok::Plus; break;
+            case '-': tk.t = Tok::Minus; break;
+            case '*': tk.t = Tok::Mul; break;
+            case '/': tk.t = Tok::Div; break;
+            case '<': tk.t = Tok::Less; break;
+            case '>': tk.t = Tok::Greater; break;
+            case '!': tk.t = Tok::Not; break;
+            case '(': tk.t = Tok::LParen; break;
+            case ')': tk.t = Tok::RParen; break;
+            case '.': tk.t = Tok::Dot; break;
+            case ',': tk.t = Tok::Comma; break;
+            case ';': tk.t = Tok::Semi; break;
+            default:
+                tk.t = Tok::Bad;
+                tk.text = std::string("unrecognized character '") + c + "'";
+        }
+        return tk;
+    }
+
+private:
+    std::string_view s_;
+    std::size_t i_ = 0;
+};
+
+// --- parser: KiCad's grammar.lemon precedences, lowest first ---
+//   ,  &&  ||  (comparisons, non-associative)  !  (+ -)  (* /)  (. non-associative)
+// Note || binds tighter than &&, as in KiCad.
+
+struct SyntaxError {
+    std::string what;
+};
+
+// A parse tree node before code generation.
+struct Node {
+    enum Kind { Num, Str, Ident, Call, Bin, Unary, Ref } kind = Num;
+    Tok op = Tok::End;
+    std::string text;
+    double scale = 1;
+    bool has_unit = false;
+    std::vector<std::unique_ptr<Node>> kids;
+};
+using NodeP = std::unique_ptr<Node>;
+
+int precedence(Tok t) {
+    switch (t) {
+        case Tok::Comma: return 1;
+        case Tok::And: return 2;
+        case Tok::Or: return 3;
+        case Tok::Eq: case Tok::NotEq: case Tok::Less: case Tok::Greater: case Tok::LessEq: case Tok::GreaterEq: return 5;
+        case Tok::Plus: case Tok::Minus: return 7;
+        case Tok::Mul: case Tok::Div: return 8;
+        case Tok::Dot: return 9;
+        default: return -1;
+    }
+}
+
+class Parser {
+public:
+    explicit Parser(std::string_view s) : lex_(s) { advance(); }
+
+    NodeP parse() {
+        NodeP n = expr(1);
+        while (cur_.t == Tok::Semi) advance();
+        if (cur_.t != Tok::End) fail("unexpected input");
+        return n;
+    }
+
+private:
+    Lexer lex_;
+    Token cur_;
+    int depth_ = 0;
+
+    void advance() {
+        cur_ = lex_.next();
+        if (cur_.t == Tok::Bad) fail(cur_.text);
+    }
+    [[noreturn]] static void fail(const std::string& w) { throw SyntaxError{w}; }
+
+    NodeP expr(int min_prec) {
+        if (++depth_ > 200) fail("expression too deep");
+        NodeP left = prefix();
+        for (;;) {
+            int p = precedence(cur_.t);
+            if (p < min_prec || p < 0) break;
+            Tok op = cur_.t;
+            advance();
+            bool nonassoc = p == 5 || p == 9;
+            NodeP right = expr(p + 1);
+            auto n = std::make_unique<Node>();
+            n->kind = op == Tok::Dot ? Node::Ref : Node::Bin;
+            n->op = op;
+            n->kids.push_back(std::move(left));
+            n->kids.push_back(std::move(right));
+            left = std::move(n);
+            if (nonassoc && precedence(cur_.t) == p) fail("operators that can't be chained");
+        }
+        --depth_;
+        return left;
+    }
+
+    NodeP prefix() {
+        if (cur_.t == Tok::Not) {
+            advance();
+            auto n = std::make_unique<Node>();
+            n->kind = Node::Unary;
+            n->op = Tok::Not;
+            n->kids.push_back(expr(7));  // binds tighter than comparisons
+            return n;
+        }
+        if (cur_.t == Tok::Minus) {
+            advance();
+            auto n = std::make_unique<Node>();
+            n->kind = Node::Unary;
+            n->op = Tok::Minus;
+            n->kids.push_back(expr(8));
+            return n;
+        }
+        if (cur_.t == Tok::Plus) {
+            advance();
+            return expr(8);
+        }
+        return primary();
+    }
+
+    NodeP primary() {
+        auto n = std::make_unique<Node>();
+        switch (cur_.t) {
+            case Tok::Number:
+                n->kind = Node::Num;
+                n->text = cur_.text;
+                advance();
+                if (cur_.t == Tok::Unit) {
+                    n->has_unit = true;
+                    n->scale = cur_.scale;
+                    advance();
+                }
+                return n;
+            case Tok::String:
+                n->kind = Node::Str;
+                n->text = cur_.text;
+                advance();
+                return n;
+            case Tok::Ident:
+                n->kind = Node::Ident;
+                n->text = cur_.text;
+                advance();
+                if (cur_.t == Tok::LParen) {
+                    advance();
+                    n->kind = Node::Call;
+                    if (cur_.t != Tok::RParen) {
+                        NodeP args = expr(1);
+                        flatten_args(std::move(args), n->kids);
+                    }
+                    if (cur_.t != Tok::RParen) fail("missing ')'");
+                    advance();
+                }
+                return n;
+            case Tok::LParen: {
+                advance();
+                NodeP inner = expr(1);
+                if (cur_.t != Tok::RParen) fail("missing ')'");
+                advance();
+                return inner;
+            }
+            default: fail("unexpected token");
+        }
+    }
+
+    static void flatten_args(NodeP a, std::vector<NodeP>& out) {
+        if (a->kind == Node::Bin && a->op == Tok::Comma) {
+            flatten_args(std::move(a->kids[0]), out);
+            flatten_args(std::move(a->kids[1]), out);
+        } else {
+            out.push_back(std::move(a));
+        }
+    }
+};
+
+// KiCad's canonical names of the non-copper layers (for (layer ...) and existsOnLayer()).
+const char* const kNonCopper[] = {"F.Adhes", "B.Adhes", "F.Paste", "B.Paste", "F.SilkS", "B.SilkS", "F.Mask", "B.Mask",
+                                  "Dwgs.User", "Cmts.User", "Eco1.User", "Eco2.User", "Edge.Cuts", "Margin", "F.CrtYd",
+                                  "B.CrtYd", "F.Fab", "B.Fab"};
+
+// --- code generation ---
+
+struct PropInfo {
+    const char* name;  // KiCad's property name, '_' for ' '
+    Prop prop;
+};
+const PropInfo kProps[] = {
+    {"NetName", Prop::NetName}, {"NetClass", Prop::NetClass}, {"Type", Prop::Type}, {"Layer", Prop::Layer},
+    {"Via_Type", Prop::ViaType}, {"Width", Prop::Width}, {"Diameter", Prop::Diameter}, {"Hole", Prop::Hole},
+    {"Pad_Type", Prop::PadType}, {"Pad_Shape", Prop::PadShape}, {"Pad_Number", Prop::PadNumber}, {"Reference", Prop::Reference},
+};
+
+bool same_property(std::string_view field, std::string_view name) {
+    if (field.size() != name.size()) return false;
+    for (std::size_t i = 0; i < field.size(); ++i) {
+        char a = field[i] == ' ' ? '_' : field[i], b = name[i];
+        if (lower(a) != lower(b)) return false;
+    }
+    return true;
+}
+
+struct FnInfo {
+    const char* name;  // lower case
+    Fn fn;
+    AreaFn area;
+    int args;
+};
+const FnInfo kFns[] = {
+    {"indiffpair", Fn::InDiffPair, AreaFn::IntersectsArea, 1},
+    {"iscoupleddiffpair", Fn::IsCoupledDiffPair, AreaFn::IntersectsArea, 0},
+    {"hasnetclass", Fn::HasNetclass, AreaFn::IntersectsArea, 1},
+    {"hasexactnetclass", Fn::HasExactNetclass, AreaFn::IntersectsArea, 1},
+    {"isplated", Fn::IsPlated, AreaFn::IntersectsArea, 0},
+    {"ismicrovia", Fn::IsMicroVia, AreaFn::IntersectsArea, 0},
+    {"isblindvia", Fn::IsBlindVia, AreaFn::IntersectsArea, 0},
+    {"isburiedvia", Fn::IsBuriedVia, AreaFn::IntersectsArea, 0},
+    {"isblindburiedvia", Fn::IsBlindBuriedVia, AreaFn::IntersectsArea, 0},
+    {"existsonlayer", Fn::ExistsOnLayer, AreaFn::IntersectsArea, 1},
+    {"memberoffootprint", Fn::MemberOfFootprint, AreaFn::IntersectsArea, 1},
+    {"intersectsarea", Fn::Area, AreaFn::IntersectsArea, 1},
+    {"enclosedbyarea", Fn::Area, AreaFn::EnclosedByArea, 1},
+    {"intersectskeepout", Fn::Area, AreaFn::IntersectsKeepout, 1},
+    {"insidearea", Fn::Area, AreaFn::IntersectsKeepout, 1},
+    {"intersectscourtyard", Fn::Area, AreaFn::IntersectsCourtyard, 1},
+    {"insidecourtyard", Fn::Area, AreaFn::IntersectsCourtyard, 1},
+    {"intersectsfrontcourtyard", Fn::Area, AreaFn::IntersectsFrontCourtyard, 1},
+    {"insidefrontcourtyard", Fn::Area, AreaFn::IntersectsFrontCourtyard, 1},
+    {"intersectsbackcourtyard", Fn::Area, AreaFn::IntersectsBackCourtyard, 1},
+    {"insidebackcourtyard", Fn::Area, AreaFn::IntersectsBackCourtyard, 1},
+};
+// Functions KiCad has that HyperDRC doesn't evaluate yet.
+const char* const kKnownFns[] = {"fromto", "memberof", "memberofgroup", "memberofsheet", "memberofsheetorchildren",
+                                  "getfield", "innetchain", "hasnetchain", "innetchainclass", "hascomponentclass",
+                                  "customproperty", "hascustomproperty", "isstackedvia"};
+
+class CodeGen {
+public:
+    explicit CodeGen(Condition& c) : c_(c) {}
+
+    std::shared_ptr<Expr> gen(const Node& n) {
+        auto e = std::make_shared<Expr>();
+        switch (n.kind) {
+            case Node::Num: {
+                double v = 0;
+                parse_number(n.text, v);
+                e->op = Op::Number;
+                e->number = n.has_unit && n.scale > 0 ? std::round(v * n.scale) : v;
+                return e;
+            }
+            case Node::Str:
+                e->op = Op::String;
+                e->str = n.text;
+                e->wildcard = n.text.find_first_of("*?") != std::string::npos;
+                return e;
+            case Node::Ident:
+                if (iequals(n.text, "null")) {
+                    e->op = Op::Null;
+                    return e;
+                }
+                return unsupported("'" + n.text + "' on its own");
+            case Node::Call: return unsupported(n.text + "() without an item");
+            case Node::Unary:
+                if (n.op == Tok::Not) {
+                    e->op = Op::Not;
+                    e->kids.push_back(gen(*n.kids[0]));
+                } else {  // unary minus: 0 - x
+                    e->op = Op::Sub;
+                    auto zero = std::make_shared<Expr>();
+                    e->kids.push_back(zero);
+                    e->kids.push_back(gen(*n.kids[0]));
+                }
+                return e;
+            case Node::Bin:
+                switch (n.op) {
+                    case Tok::Plus: e->op = Op::Add; break;
+                    case Tok::Minus: e->op = Op::Sub; break;
+                    case Tok::Mul: e->op = Op::Mul; break;
+                    case Tok::Div: e->op = Op::Div; break;
+                    case Tok::Less: e->op = Op::Less; break;
+                    case Tok::Greater: e->op = Op::Greater; break;
+                    case Tok::LessEq: e->op = Op::LessEq; break;
+                    case Tok::GreaterEq: e->op = Op::GreaterEq; break;
+                    case Tok::Eq: e->op = Op::Eq; break;
+                    case Tok::NotEq: e->op = Op::NotEq; break;
+                    case Tok::And: e->op = Op::And; break;
+                    case Tok::Or: e->op = Op::Or; break;
+                    default: throw SyntaxError{"argument list outside a function call"};
+                }
+                e->kids.push_back(gen(*n.kids[0]));
+                e->kids.push_back(gen(*n.kids[1]));
+                return e;
+            case Node::Ref: return ref(n);
+        }
+        return unsupported("expression");  // not reached
+    }
+
+private:
+    Condition& c_;
+
+    std::shared_ptr<Expr> unsupported(const std::string& what) {
+        if (std::find(c_.unsupported.begin(), c_.unsupported.end(), what) == c_.unsupported.end()) c_.unsupported.push_back(what);
+        auto e = std::make_shared<Expr>();
+        e->op = Op::Unsupported;
+        return e;
+    }
+
+    std::shared_ptr<Expr> ref(const Node& n) {
+        const Node& base = *n.kids[0];
+        const Node& field = *n.kids[1];
+        if (base.kind != Node::Ident) throw SyntaxError{"expected A, B, AB or L before '.'"};
+        const std::string& var = base.text;
+        int item;
+        if (var == "A") item = 0;
+        else if (var == "B") item = 1;
+        else if (var == "AB") item = 2;
+        else if (var == "L") item = 3;
+        else throw SyntaxError{"unrecognized item '" + var + "'"};
+        if (item == 1 || item == 2) c_.uses_b = true;
+        auto e = std::make_shared<Expr>();
+        if (field.kind == Node::Ident) {
+            if (item == 3) {
+                if (!iequals(field.text, "Layer")) throw SyntaxError{"L has only a Layer"};
+                e->op = Op::LayerL;
+                return e;
+            }
+            if (item == 2) throw SyntaxError{"AB has no properties"};
+            for (const auto& p : kProps) {
+                if (same_property(field.text, p.name)) {
+                    e->op = Op::Prop;
+                    e->prop = p.prop;
+                    e->item = item;
+                    if (p.prop == Prop::Reference) c_.uses_footprint = true;
+                    if (p.prop == Prop::Width || p.prop == Prop::Diameter || p.prop == Prop::Hole) c_.uses_sizes = true;
+                    return e;
+                }
+            }
+            return unsupported("property " + var + "." + field.text);
+        }
+        if (field.kind != Node::Call) throw SyntaxError{"expected a property or function after '.'"};
+        if (item == 3) return unsupported("L." + field.text + "()");
+        std::string name;
+        for (char ch : field.text) name += lower(ch);
+        for (const auto& f : kFns) {
+            if (name != f.name) continue;
+            if (static_cast<int>(field.kids.size()) != f.args) return unsupported(field.text + "() with " + std::to_string(field.kids.size()) + " arguments");
+            e->op = Op::Call;
+            e->fn = f.fn;
+            e->area = f.area;
+            e->item = item;
+            for (const auto& k : field.kids) {
+                if (k->kind != Node::Str) return unsupported(field.text + "() with an argument that isn't a string");
+                e->str = k->text;
+            }
+            if (f.fn == Fn::Area) c_.geometry = true;
+            if (f.fn == Fn::ExistsOnLayer)
+                for (const char* nc : kNonCopper)
+                    if (kicad_matches(e->str, nc)) return unsupported("existsOnLayer('" + e->str + "') (a non-copper layer)");
+            if (f.fn == Fn::MemberOfFootprint) {
+                c_.uses_footprint = true;
+                if (e->str.size() > 1 && e->str[0] == '$') return unsupported("memberOfFootprint('" + e->str + "')");
+            }
+            if (f.fn == Fn::Area && f.area >= AreaFn::IntersectsCourtyard && e->str.size() > 1 && e->str[0] == '$')
+                return unsupported(field.text + "('" + e->str + "')");
+            return e;
+        }
+        for (const char* k : kKnownFns)
+            if (name == k) return unsupported(field.text + "()");
+        throw SyntaxError{"unrecognized function '" + field.text + "'"};
+    }
+};
+
+// --- evaluation ---
+
+enum class VK : std::uint8_t { Undefined, Null, Num, Str, NetClass, Net, Layer };
+
+struct Value {
+    VK k = VK::Undefined;
+    double num = 0;
+    std::string str;
+    bool wildcard = false;
+    const RuleItem* item = nullptr;  // NetClass / Net
+    int layer = -1;                  // Layer
+};
+
+struct Ctx {
+    const RuleWorld& w;
+    const RuleItem* items[2];
+    int layer;
+    Constraint constraint;
+};
+
+const char* type_name(RuleItemType t) {
+    switch (t) {
+        case RuleItemType::Track:
+        case RuleItemType::Arc: return "Track";
+        case RuleItemType::Via: return "Via";
+        case RuleItemType::Pad: return "Pad";
+        case RuleItemType::Zone: return "Zone";
+        case RuleItemType::Footprint: return "Footprint";
+        case RuleItemType::Graphic: return "Graphic";
+        case RuleItemType::Other: break;
+    }
+    return "";
+}
+
+const char* via_type_name(int t) {
+    static const char* const kNames[] = {"Through", "Blind", "Buried", "Micro"};
+    return t >= 0 && t < 4 ? kNames[t] : "";
+}
+
+const char* pad_type_name(int t) {
+    static const char* const kNames[] = {"Through-hole", "SMD", "Edge connector", "NPTH, mechanical"};
+    return t >= 0 && t < 4 ? kNames[t] : "";
+}
+
+const char* pad_shape_name(int t) {
+    static const char* const kNames[] = {"Circle", "Rectangle", "Oval", "Trapezoid", "Rounded rectangle", "Chamfered rectangle", "Custom"};
+    return t >= 0 && t < 7 ? kNames[t] : "";
+}
+
+// The effective net class name: the class, or the classes joined with ',' (KiCad 9 composite
+// classes), or Default.
+std::string effective_class(const RuleWorld& w, int net) {
+    const auto& cls = w.net_classes(net);
+    if (cls.empty()) return "Default";
+    std::string s;
+    for (std::size_t i = 0; i < cls.size(); ++i) s += (i ? "," : "") + cls[i];
+    return s;
+}
+
+std::string as_string(const Ctx& c, const Value& v) {
+    switch (v.k) {
+        case VK::Str: return v.str;
+        case VK::NetClass: return effective_class(c.w, v.item->net);
+        case VK::Net: return std::string(c.w.net_name(v.item->net));
+        case VK::Layer: {
+            auto names = c.w.layer_names(v.layer);
+            return names.empty() ? std::string() : std::string(names[0]);
+        }
+        default: return {};
+    }
+}
+
+double as_double(const Value& v) { return v.k == VK::Num ? v.num : 0.0; }
+
+bool is_stringish(VK k) { return k == VK::Str || k == VK::NetClass || k == VK::Net || k == VK::Layer; }
+
+// LIBEVAL::VALUE::EqualTo
+bool base_equal(const Ctx& c, const Value& a, const Value& b) {
+    if (a.k == VK::Undefined || b.k == VK::Undefined) return false;
+    if (a.k == VK::Null && b.k == VK::Null) return true;
+    if (a.k == VK::Num && b.k == VK::Num) return a.num == b.num;
+    if (is_stringish(a.k) && is_stringish(b.k)) {
+        std::string as = as_string(c, a), bs = as_string(c, b);
+        if (b.wildcard) return kicad_matches(bs, as, false);
+        return iequals(as, bs);
+    }
+    return false;
+}
+
+bool layer_matches(const Ctx& c, int layer, const std::string& pattern) {
+    if (layer < 0) return false;
+    for (std::string_view n : c.w.layer_names(layer))
+        if (kicad_matches(pattern, n)) return true;
+    return false;
+}
+
+bool equal(const Ctx& c, const Value& a, const Value& b) {
+    if (a.k == VK::NetClass) {
+        if (b.k == VK::NetClass) return effective_class(c.w, a.item->net) == effective_class(c.w, b.item->net);
+        if (is_stringish(b.k)) {
+            std::string bs = as_string(c, b);
+            for (const auto& n : c.w.net_classes(a.item->net))
+                if (b.wildcard ? kicad_matches(bs, n, false) : iequals(n, bs)) return true;
+        }
+        return base_equal(c, a, b);
+    }
+    if (a.k == VK::Net && b.k == VK::Net) return a.item->net == b.item->net;
+    if (a.k == VK::Layer) return layer_matches(c, a.layer, as_string(c, b));
+    return base_equal(c, a, b);
+}
+
+bool not_equal(const Ctx& c, const Value& a, const Value& b) {
+    if (a.k == VK::NetClass && b.k != VK::NetClass && is_stringish(b.k)) {
+        std::string bs = as_string(c, b);
+        for (const auto& n : c.w.net_classes(a.item->net))
+            if (b.wildcard ? kicad_matches(bs, n, false) : iequals(n, bs)) return false;
+        return !base_equal(c, a, b);
+    }
+    if (a.k == VK::Undefined || b.k == VK::Undefined) return false;
+    return !equal(c, a, b);
+}
+
+Value number(double v) {
+    Value r;
+    r.k = VK::Num;
+    r.num = v;
+    return r;
+}
+
+Value string_value(std::string s) {
+    Value r;
+    r.k = VK::Str;
+    r.str = std::move(s);
+    return r;
+}
+
+Value property(const Ctx& c, const Expr& e) {
+    const RuleItem* it = c.items[e.item];
+    Value v;
+    if (!it) return v;
+    switch (e.prop) {
+        case Prop::NetName:
+            if (!it->connected) return v;
+            v.k = VK::Net;
+            v.item = it;
+            return v;
+        case Prop::NetClass:
+            if (!it->connected) return v;
+            v.k = VK::NetClass;
+            v.item = it;
+            return v;
+        case Prop::Type: return string_value(type_name(it->type));
+        case Prop::Layer:
+            if (it->layer < 0) return v;  // vias and pads hide Layer
+            v.k = VK::Layer;
+            v.layer = it->layer;
+            return v;
+        case Prop::ViaType: return it->type == RuleItemType::Via ? string_value(via_type_name(it->via_type)) : v;
+        case Prop::Width: return it->width >= 0 ? number(it->width) : v;
+        case Prop::Diameter: return it->diameter >= 0 ? number(it->diameter) : v;
+        case Prop::Hole: return it->hole >= 0 ? number(it->hole) : v;
+        case Prop::PadType: return it->type == RuleItemType::Pad ? string_value(pad_type_name(it->pad_type)) : v;
+        case Prop::PadShape: return it->type == RuleItemType::Pad ? string_value(pad_shape_name(it->pad_shape)) : v;
+        case Prop::PadNumber: return it->type == RuleItemType::Pad ? string_value(std::string(it->pad_number)) : v;
+        case Prop::Reference:
+            return it->footprint >= 0 ? string_value(std::string(c.w.footprint_reference(it->footprint))) : v;
+    }
+    return v;
+}
+
+bool in_diff_pair(const Ctx& c, const RuleItem* it, const std::string& arg) {
+    if (!it || !it->connected || it->net == 0) return false;
+    std::string comp, base;
+    if (match_dp_suffix(c.w.net_name(it->net), comp, base) == 0 || !c.w.net_exists(comp)) return false;
+    if (kicad_matches(arg, base)) return true;
+    // "D_P_1" has the base "D_": KiCad also tries it without the trailing '_'.
+    return !base.empty() && base.back() == '_' && kicad_matches(arg, base.substr(0, base.size() - 1));
+}
+
+bool fp_selector(const Ctx& c, int fp, const std::string& sel) {
+    if (fp < 0 || sel.empty()) return false;
+    if (kicad_matches(sel, c.w.footprint_reference(fp))) return true;
+    return sel.find(':') != std::string::npos && kicad_matches(sel, c.w.footprint_lib_id(fp));
+}
+
+Value call(const Ctx& c, const Expr& e) {
+    const RuleItem* it = e.item == 2 ? c.items[0] : c.items[e.item];
+    switch (e.fn) {
+        case Fn::InDiffPair: return number(in_diff_pair(c, it, e.str));
+        case Fn::IsCoupledDiffPair: {
+            const RuleItem* a = c.items[0];
+            const RuleItem* b = c.items[1];
+            if (!a || !a->connected || a->net == 0) return number(0);
+            std::string comp, base;
+            if (match_dp_suffix(c.w.net_name(a->net), comp, base) == 0) return number(0);
+            if (c.constraint == Constraint::Other && c.w.net_exists(comp)) return number(1);
+            return number(b && b->connected && c.w.net_name(b->net) == comp);
+        }
+        case Fn::HasNetclass: {
+            if (!it || !it->connected) return number(0);
+            const auto& cls = c.w.net_classes(it->net);
+            if (cls.empty()) return number(e.str == "Default");
+            if (effective_class(c.w, it->net) == e.str) return number(1);
+            return number(std::find(cls.begin(), cls.end(), e.str) != cls.end());
+        }
+        case Fn::HasExactNetclass:
+            return number(it && it->connected && effective_class(c.w, it->net) == e.str);
+        case Fn::IsPlated: return number(it && (it->type == RuleItemType::Via || (it->type == RuleItemType::Pad && it->pad_type == 0)));
+        case Fn::IsMicroVia: return number(it && it->type == RuleItemType::Via && it->via_type == 3);
+        case Fn::IsBlindVia: return number(it && it->type == RuleItemType::Via && it->via_type == 1);
+        case Fn::IsBuriedVia: return number(it && it->type == RuleItemType::Via && it->via_type == 2);
+        case Fn::IsBlindBuriedVia: return number(it && it->type == RuleItemType::Via && (it->via_type == 1 || it->via_type == 2));
+        case Fn::ExistsOnLayer: {
+            if (!it || e.str.empty()) return number(0);
+            for (int l = 0; l < c.w.copper_layers() && l < 64; ++l)
+                if ((it->layers >> l & 1u) && layer_matches(c, l, e.str)) return number(1);
+            return number(0);
+        }
+        case Fn::MemberOfFootprint: return number(it && fp_selector(c, it->footprint, e.str));
+        case Fn::Area: {
+            if (!it) return number(0);
+            std::optional<bool> r = c.w.area(e.area, e.str, *it, c.layer);
+            return number(r.value_or(false));
+        }
+    }
+    return number(0);
+}
+
+Value eval(const Ctx& c, const Expr& e) {
+    switch (e.op) {
+        case Op::Number: return number(e.number);
+        case Op::String: {
+            Value v = string_value(e.str);
+            v.wildcard = e.wildcard;
+            return v;
+        }
+        case Op::Null: {
+            Value v;
+            v.k = VK::Null;
+            return v;
+        }
+        case Op::Prop: return property(c, e);
+        case Op::LayerL: {
+            Value v;
+            if (c.layer < 0) return v;
+            v.k = VK::Layer;
+            v.layer = c.layer;
+            return v;
+        }
+        case Op::Call: return call(c, e);
+        case Op::Unsupported: return Value{};
+        case Op::Not: return number(as_double(eval(c, *e.kids[0])) == 0.0);
+        default: break;
+    }
+    Value a = eval(c, *e.kids[0]);
+    Value b = eval(c, *e.kids[1]);
+    switch (e.op) {
+        case Op::Add: return number(as_double(a) + as_double(b));
+        case Op::Sub: return number(as_double(a) - as_double(b));
+        case Op::Mul: return number(as_double(a) * as_double(b));
+        case Op::Div: return number(as_double(a) / as_double(b));
+        case Op::Less: return number(as_double(a) < as_double(b));
+        case Op::Greater: return number(as_double(a) > as_double(b));
+        case Op::LessEq: return number(as_double(a) <= as_double(b));
+        case Op::GreaterEq: return number(as_double(a) >= as_double(b));
+        case Op::Eq: return number(b.k == VK::Undefined ? false : equal(c, a, b));
+        case Op::NotEq: return number(b.k == VK::Undefined ? false : not_equal(c, a, b));
+        case Op::And: return number(as_double(a) != 0.0 && as_double(b) != 0.0);
+        case Op::Or: return number(as_double(a) != 0.0 || as_double(b) != 0.0);
+        default: return Value{};
+    }
+}
+
+}  // namespace
+
+Condition compile_condition(std::string_view text) {
+    Condition c;
+    c.text = std::string(text);
+    try {
+        Parser p(text);
+        NodeP tree = p.parse();
+        CodeGen g(c);
+        c.root = g.gen(*tree);
+    } catch (const SyntaxError& e) {
+        c.error = e.what;
+        c.root.reset();
+    }
+    return c;
+}
+
+bool evaluate(const Condition& cond, const RuleWorld& w, const RuleItem& a, const RuleItem* b, int layer, Constraint constraint) {
+    if (!cond.root) return false;
+    Ctx c{w, {&a, b}, layer, constraint};
+    if (as_double(eval(c, *cond.root)) != 0.0) return true;
+    if (!b) return false;
+    Ctx r{w, {b, &a}, layer, constraint};
+    return as_double(eval(r, *cond.root)) != 0.0;
+}
+
+namespace {
+// A world with nothing in it, for constant expressions.
+class EmptyWorld : public RuleWorld {
+public:
+    std::string_view net_name(int) const override { return {}; }
+    const std::vector<std::string>& net_classes(int) const override { return none_; }
+    bool net_exists(std::string_view) const override { return false; }
+    int copper_layers() const override { return 0; }
+    std::vector<std::string_view> layer_names(int) const override { return {}; }
+    std::string_view footprint_reference(int) const override { return {}; }
+    std::string_view footprint_lib_id(int) const override { return {}; }
+    std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
+
+private:
+    std::vector<std::string> none_;
+};
+}  // namespace
+
+std::optional<double> evaluate_number(std::string_view text) {
+    Condition c = compile_condition(text);
+    if (!c.root || !c.unsupported.empty()) return std::nullopt;
+    EmptyWorld w;
+    RuleItem none;
+    Ctx ctx{w, {&none, nullptr}, -1, Constraint::Other};
+    Value v = eval(ctx, *c.root);
+    if (v.k != VK::Num || !std::isfinite(v.num)) return std::nullopt;
+    return v.num;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rule files
+
+bool DruRule::checked() const {
+    return std::any_of(constraints.begin(), constraints.end(), [](const RuleConstraint& c) { return constraint_checked(c.type); });
+}
+
+namespace {
+
+// '#' starts a comment when it is the first non-blank character on its line (KiCad's DSN
+// lexer). Comments become spaces, so line numbers stay right.
+std::string strip_comments(std::string_view t) {
+    std::string out(t);
+    bool line_start = true, in_str = false;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        char ch = out[i];
+        if (in_str) {
+            if (ch == '\\' && i + 1 < out.size()) ++i;
+            else if (ch == '"') in_str = false;
+            if (ch == '\n') line_start = true;
+            continue;
+        }
+        if (ch == '\n') {
+            line_start = true;
+        } else if (ch == '#' && line_start) {
+            while (i < out.size() && out[i] != '\n') out[i++] = ' ';
+            --i;
+        } else if (ch == '"') {
+            in_str = true;
+            line_start = false;
+        } else if (ch != ' ' && ch != '\t' && ch != '\r') {
+            line_start = false;
+        }
+    }
+    return out;
+}
+
+Constraint constraint_of(const std::string& name) {
+    static const std::map<std::string, Constraint> kTypes = {
+        {"clearance", Constraint::Clearance},
+        {"hole_clearance", Constraint::HoleClearance},
+        {"edge_clearance", Constraint::EdgeClearance},
+        {"hole_to_hole", Constraint::HoleToHole},
+        {"track_width", Constraint::TrackWidth},
+        {"via_diameter", Constraint::ViaDiameter},
+        {"hole_size", Constraint::HoleSize},
+        {"hole", Constraint::HoleSize},  // KiCad 6 name
+        {"annular_width", Constraint::AnnularWidth},
+        {"disallow", Constraint::Disallow},
+        {"physical_clearance", Constraint::PhysicalClearance},
+        {"mechanical_clearance", Constraint::PhysicalClearance},
+        {"physical_hole_clearance", Constraint::PhysicalHoleClearance},
+        {"mechanical_hole_clearance", Constraint::PhysicalHoleClearance},
+    };
+    auto it = kTypes.find(name);
+    return it == kTypes.end() ? Constraint::Other : it->second;
+}
+
+// Every constraint type KiCad 10 knows (others are errors).
+bool known_constraint(const std::string& n) {
+    static const char* const kAll[] = {
+        "assertion", "clearance", "creepage", "hole_clearance", "edge_clearance", "hole_size", "hole", "hole_to_hole",
+        "courtyard_clearance", "silk_clearance", "line_width", "text_height", "text_thickness", "track_width", "track_angle",
+        "track_segment_length", "connection_width", "annular_width", "via_diameter", "via_dangling", "zone_connection",
+        "thermal_relief_gap", "thermal_spoke_width", "microvia_stack_depth", "hole_aspect_ratio", "min_resolved_spokes",
+        "solder_mask_expansion", "solder_mask_sliver", "solder_paste_abs_margin", "solder_paste_rel_margin", "disallow",
+        "length", "net_chain_length", "stub_length", "return_path", "skew", "via_count", "diff_pair_gap",
+        "diff_pair_uncoupled", "physical_clearance", "physical_hole_clearance", "mechanical_clearance",
+        "mechanical_hole_clearance", "bridged_mask"};
+    return std::find_if(std::begin(kAll), std::end(kAll), [&](const char* k) { return n == k; }) != std::end(kAll);
+}
+
+std::uint32_t disallow_flag(const std::string& w) {
+    if (w == "track") return disallow::kTracks;
+    if (w == "via") return disallow::kVias;
+    if (w == "through_via") return disallow::kThroughVias;
+    if (w == "blind_via") return disallow::kBlindVias;
+    if (w == "buried_via") return disallow::kBuriedVias;
+    if (w == "micro_via") return disallow::kMicroVias;
+    if (w == "pad") return disallow::kPads;
+    if (w == "zone") return disallow::kZones;
+    if (w == "text") return disallow::kTexts;
+    if (w == "graphic") return disallow::kGraphics;
+    if (w == "hole") return disallow::kHoles;
+    if (w == "footprint") return disallow::kFootprints;
+    return 0;
+}
+
+class RuleReader {
+public:
+    RuleReader(RuleFile& f, const std::vector<std::vector<std::string>>& layers) : f_(f), layers_(layers) {}
+
+    void read(const SNode& root) {
+        bool have_version = false;
+        for (std::size_t i = 1; i < root.items.size(); ++i) {
+            const SNode& n = root.items[i];
+            if (!n.is_list) {
+                error(n.line, "unexpected '" + n.atom + "'");
+                continue;
+            }
+            const std::string& h = n.head();
+            if (h == "version") {
+                have_version = true;
+                double v = 0;
+                if (n.size() < 2 || n.items[1].is_list || !parse_number(n.items[1].atom, v)) error(n.line, "missing version number");
+                else f_.version = static_cast<int>(v);
+            } else if (h == "rule") {
+                if (!have_version) {
+                    error(n.line, "missing version statement");
+                    have_version = true;
+                }
+                read_rule(n);
+            } else {
+                error(n.line, "unrecognized item '" + h + "' (expected rule or version)");
+            }
+        }
+    }
+
+private:
+    RuleFile& f_;
+    const std::vector<std::vector<std::string>>& layers_;
+
+    void error(int line, const std::string& what) { f_.errors.push_back("line " + std::to_string(line) + ": " + what); }
+
+    static std::string joined(const SNode& n, std::size_t from) {
+        std::string s;
+        for (std::size_t i = from; i < n.items.size(); ++i) {
+            if (n.items[i].is_list) return {};
+            s += (s.empty() ? "" : " ") + n.items[i].atom;
+        }
+        return s;
+    }
+
+    void read_rule(const SNode& n) {
+        DruRule r;
+        r.line = n.line;
+        if (n.size() < 2 || n.items[1].is_list) {
+            error(n.line, "missing rule name");
+            return;
+        }
+        r.name = n.items[1].atom;
+        for (std::size_t i = 2; i < n.items.size(); ++i) {
+            const SNode& c = n.items[i];
+            if (!c.is_list) {
+                error(c.line, "rule '" + r.name + "': unexpected '" + c.atom + "'");
+                continue;
+            }
+            const std::string& h = c.head();
+            if (h == "constraint") {
+                read_constraint(r, c);
+            } else if (h == "condition") {
+                if (c.size() != 2 || c.items[1].is_list) {
+                    error(c.line, "rule '" + r.name + "': missing condition expression");
+                    continue;
+                }
+                Condition cond = compile_condition(c.items[1].atom);
+                if (!cond.error.empty()) error(c.line, "rule '" + r.name + "': could not parse expression '" + cond.text + "': " + cond.error);
+                r.condition = std::move(cond);
+            } else if (h == "layer") {
+                if (!r.layers.any) error(c.line, "rule '" + r.name + "': 'layer' keyword already present");
+                read_layer(r, c);
+            } else if (h == "severity") {
+                std::string s = c.size() > 1 && !c.items[1].is_list ? c.items[1].atom : "";
+                if (s != "ignore" && s != "warning" && s != "error" && s != "exclusion")
+                    error(c.line, "rule '" + r.name + "': expected ignore, warning, error or exclusion");
+                else r.severity = s;
+            } else {
+                error(c.line, "rule '" + r.name + "': unrecognized item '" + h + "'");
+            }
+        }
+        if (r.condition && r.condition->text.find("${") != std::string::npos)
+            r.not_applied.push_back("condition uses text variables, which HyperDRC doesn't expand");
+        if (r.condition) {
+            for (const auto& u : r.condition->unsupported) r.not_applied.push_back("condition uses " + u + ", which HyperDRC doesn't evaluate yet");
+            if (r.condition->geometry) r.not_applied.push_back("condition depends on areas or courtyards, which HyperDRC doesn't evaluate yet");
+        }
+        f_.rules.push_back(std::move(r));
+    }
+
+    void read_layer(DruRule& r, const SNode& c) {
+        r.layers = RuleLayers{};
+        r.layers.any = false;
+        if (c.size() < 2 || c.items[1].is_list) {
+            error(c.line, "rule '" + r.name + "': missing layer name or type");
+            return;
+        }
+        const std::string& name = c.items[1].atom;
+        r.layers.source = name;
+        const int n = static_cast<int>(layers_.size());
+        if (!c.items[1].quoted && name == "outer") {
+            if (n > 0) r.layers.copper |= 1u;
+            if (n > 1) r.layers.copper |= std::uint64_t{1} << (n - 1);
+            return;
+        }
+        if (!c.items[1].quoted && name == "inner") {
+            for (int l = 1; l + 1 < n && l < 64; ++l) r.layers.copper |= std::uint64_t{1} << l;
+            return;
+        }
+        bool any = false;
+        for (int l = 0; l < n && l < 64; ++l)
+            for (const auto& ln : layers_[static_cast<std::size_t>(l)])
+                if (kicad_matches(name, ln)) {
+                    r.layers.copper |= std::uint64_t{1} << l;
+                    any = true;
+                }
+        for (const char* nc : kNonCopper)
+            if (kicad_matches(name, nc)) any = r.layers.non_copper = true;
+        // Copper layers this board doesn't have still name a layer: the rule applies nowhere.
+        if (!any && kicad_matches(name, "F.Cu")) any = true;
+        if (!any && kicad_matches(name, "B.Cu")) any = true;
+        for (int k = 1; !any && k <= 30; ++k)
+            if (kicad_matches(name, "In" + std::to_string(k) + ".Cu")) any = true;
+        if (!any) error(c.line, "rule '" + r.name + "': unrecognized layer '" + name + "'");
+    }
+
+    void read_constraint(DruRule& r, const SNode& c) {
+        if (c.size() < 2 || c.items[1].is_list) {
+            error(c.line, "rule '" + r.name + "': missing constraint type");
+            return;
+        }
+        RuleConstraint k;
+        k.name = c.items[1].atom;
+        if (!known_constraint(k.name)) {
+            error(c.line, "rule '" + r.name + "': unrecognized constraint '" + k.name + "'");
+            return;
+        }
+        k.type = constraint_of(k.name);
+        for (const auto& e : r.constraints)
+            if (e.name == k.name) error(c.line, "rule '" + r.name + "': rule already has a '" + k.name + "' constraint");
+        if (k.type == Constraint::Disallow) {
+            for (std::size_t i = 2; i < c.items.size(); ++i) {
+                const SNode& w = c.items[i];
+                std::uint32_t f = w.is_list ? 0 : disallow_flag(w.atom);
+                if (!f) error(w.line, "rule '" + r.name + "': unrecognized disallow item");
+                k.disallow |= f;
+            }
+            r.constraints.push_back(std::move(k));
+            return;
+        }
+        if (k.type == Constraint::Other) {  // not checked: its arguments don't matter here
+            r.constraints.push_back(std::move(k));
+            return;
+        }
+        for (std::size_t i = 2; i < c.items.size(); ++i) {
+            const SNode& v = c.items[i];
+            const std::string& h = v.head();
+            if (!v.is_list || (h != "min" && h != "max" && h != "opt")) {
+                error(v.line, "rule '" + r.name + "': expected min, max or opt");
+                continue;
+            }
+            std::string text = joined(v, 1);
+            std::optional<double> val = text.empty() ? std::nullopt : evaluate_number(text);
+            if (!val) {
+                error(v.line, "rule '" + r.name + "': bad " + h + " value '" + text + "'");
+                continue;
+            }
+            // Distances need units (mm, mil, in); KiCad rejects a bare number.
+            if (std::none_of(text.begin(), text.end(), [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)); })) {
+                error(v.line, "rule '" + r.name + "': missing units for '" + text + "'");
+                continue;
+            }
+            (h == "min" ? k.min : h == "max" ? k.max : k.opt) = std::round(*val);
+        }
+        r.constraints.push_back(std::move(k));
+    }
+};
+
+}  // namespace
+
+RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names) {
+    RuleFile f;
+    std::string body = "(kicad_dru " + strip_comments(text) + "\n)";
+    SNode root;
+    try {
+        root = parse_sexpr(body);
+    } catch (const ParseError& e) {
+        f.errors.push_back(e.what());
+        return f;
+    }
+    RuleReader(f, copper_layer_names).read(root);
+    return f;
+}
+
+}  // namespace hd

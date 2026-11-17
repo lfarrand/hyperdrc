@@ -294,10 +294,27 @@ TEST_CASE("size checks run only when their rule is set", "[drc]") {
     CHECK(count(r, vt::kAnnular) == 1);
     auto ann = std::find_if(r.violations.begin(), r.violations.end(), [](const Violation& v) { return v.type == vt::kAnnular; });
     CHECK(ann->actual == Approx(50000));
-    // Microvias have their own size rules, which aren't checked yet.
+    // Microvias have their own size minimums (and drill violation type), as in KiCad; the
+    // annular ring minimum applies to them too.
     Pcb micro;
     micro.raw("(via micro (at 0 0) (size 0.2) (drill 0.1) (layers \"F.Cu\" \"B.Cu\") (net 1))");
-    CHECK(check(micro.str(), on).violations.empty());
+    DrcResult rm = check(micro.str(), on);
+    REQUIRE(rm.violations.size() == 1);
+    CHECK(rm.violations[0].type == vt::kAnnular);
+    on.min_microvia_diameter = 250000;
+    on.min_microvia_drill = 150000;
+    DrcResult rm2 = check(micro.str(), on);
+    CHECK(count(rm2, vt::kViaDiameter) == 1);
+    CHECK(count(rm2, vt::kMicroviaDrill) == 1);
+    CHECK(count(rm2, vt::kDrill) == 0);
+    // The ring is measured as KiCad does, from whole-nm halves: (600001 - 300000) / 2 rounds down.
+    Pcb odd;
+    odd.raw("(via (at 0 0) (size 0.600001) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net 1))");
+    Rules ring = quiet_rules();
+    ring.min_annular = 150001;
+    DrcResult ro = check(odd.str(), ring);
+    REQUIRE(ro.violations.size() == 1);
+    CHECK(ro.violations[0].actual == 150000);
 }
 
 TEST_CASE("results are identical for any thread count and match brute force", "[drc]") {

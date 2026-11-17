@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+// libFuzzer harness for custom rules: any input must parse as a rule file (errors are
+// recorded, never thrown), compile as a condition, and be applied by the checker to a small
+// board, without crashing, hanging or tripping the sanitizers.
+//   build-fuzz/fuzz/fuzz_rules fuzz/corpus_rules
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+
+#include "hd/board.hpp"
+#include "hd/drc.hpp"
+#include "hd/dru.hpp"
+
+namespace {
+const char* kBoard = R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal "top") (4 "In1.Cu" signal) (2 "B.Cu" signal))
+ (net 0 "") (net 1 "GND") (net 2 "USB_DP") (net 3 "USB_DN")
+ (segment (start 0 0) (end 10 0) (width 0.25) (layer "F.Cu") (net 1))
+ (arc (start 0 1) (mid 1 2) (end 2 1) (width 0.2) (layer "In1.Cu") (net 2))
+ (segment (start 0 0.4) (end 10 0.4) (width 0.1) (layer "F.Cu") (net 3))
+ (via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2))
+ (via micro (at 6 5) (size 0.3) (drill 0.1) (layers "F.Cu" "In1.Cu") (net 3))
+ (gr_rect (start -1 -1) (end 11 11) (layer "Edge.Cuts")))
+)";
+}  // namespace
+
+extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
+    std::string_view text(reinterpret_cast<const char*>(data), size);
+    static const hd::Board board = hd::read_board(kBoard);
+    auto rules = std::make_shared<hd::RuleFile>(hd::parse_rule_file(text, {{"F.Cu", "top"}, {"In1.Cu"}, {"B.Cu"}}));
+    hd::Rules r;
+    r.custom = rules;
+    hd::DrcOptions o;
+    o.threads = 1;
+    hd::run_drc(board, r, o);
+    hd::compile_condition(text);
+    hd::evaluate_number(text);
+    return 0;
+}

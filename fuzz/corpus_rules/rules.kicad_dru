@@ -1,0 +1,10 @@
+(version 1)
+# comment
+(rule "a" (layer outer) (severity warning)
+  (condition "A.NetClass == 'HS*' && (B.Type == 'Via' || !A.inDiffPair('USB_D')) && L.Layer == 'top'")
+  (constraint clearance (min 0.1mm)) (constraint hole_size (min 2 * 0.1mm) (max 1mm)))
+(rule b (layer inner) (condition "AB.isCoupledDiffPair() || A.Width < 0.15mm || A.Via_Type == 'Micro'")
+  (constraint track_width (min 4mil) (max 0.01in)) (constraint via_diameter (min 0.45mm)) (constraint annular_width (min 0.1mm)))
+(rule c (condition "A.existsOnLayer('In*.Cu') && A.hasNetclass('Default') && A.isPlated()")
+  (constraint edge_clearance (min 0.5mm)) (constraint hole_to_hole (min 0.25mm)) (constraint hole_clearance (min 0.2mm)))
+(rule d (condition "A.intersectsArea('x')") (constraint disallow track via))

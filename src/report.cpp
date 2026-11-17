@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Lee Farrand
 #include "hd/report.hpp"
 
+#include "hd/dru.hpp"
+
 #include <cstdio>
 #include <sstream>
 
@@ -49,6 +51,39 @@ ItemInfo info(const Board& b, const ItemRef& r) {
     return i;
 }
 }  // namespace
+
+std::string rule_name(const Rules& rules, const Violation& v) {
+    if (v.rule < 0 || !rules.custom || static_cast<std::size_t>(v.rule) >= rules.custom->rules.size()) return "";
+    return rules.custom->rules[static_cast<std::size_t>(v.rule)].name;
+}
+
+bool custom_rules_complete(const Rules& rules) {
+    if (!rules.custom) return true;
+    if (!rules.custom->errors.empty()) return false;
+    for (const auto& r : rules.custom->rules)
+        if (r.checked() && !r.applied()) return false;
+    return true;
+}
+
+std::string custom_rules_json(const Rules& rules) {
+    if (!rules.custom) return "null";
+    const RuleFile& f = *rules.custom;
+    std::ostringstream o;
+    o << "{\"file\": " << json_string(rules.custom_source) << ", \"complete\": " << (custom_rules_complete(rules) ? "true" : "false")
+      << ", \"errors\": [";
+    for (std::size_t i = 0; i < f.errors.size(); ++i) o << (i ? ", " : "") << json_string(f.errors[i]);
+    o << "], \"rules\": [";
+    for (std::size_t i = 0; i < f.rules.size(); ++i) {
+        const DruRule& r = f.rules[i];
+        const char* status = !r.checked() ? "not checked" : (r.applied() && f.errors.empty()) ? "applied" : "not applied";
+        o << (i ? ", " : "") << "{\"name\": " << json_string(r.name) << ", \"line\": " << r.line << ", \"status\": \"" << status
+          << "\", \"why\": [";
+        for (std::size_t k = 0; k < r.not_applied.size(); ++k) o << (k ? ", " : "") << json_string(r.not_applied[k]);
+        o << "]}";
+    }
+    o << "]}";
+    return o.str();
+}
 
 std::string json_string(const std::string& s) {
     std::string o = "\"";
@@ -108,6 +143,7 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
        << ", \"min_drill\": " << mm(rules.min_drill) << ", \"min_annular\": " << mm(rules.min_annular)
        << ", \"hole_to_hole\": " << mm(rules.hole_to_hole) << ", \"hole_clearance\": " << mm(rules.hole_clearance)
        << ", \"edge_clearance\": " << mm(rules.edge_clearance) << "},\n";
+    os << "  \"custom_rules\": " << custom_rules_json(rules) << ",\n";
     os << "  \"counts\": {";
     bool first = true;
     for (const auto& [type, n] : count_by_type(r)) {
@@ -124,7 +160,8 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
         os << (k ? "," : "") << "\n    {\"type\": " << json_string(v.type) << ", \"severity\": " << json_string(v.severity)
            << ", \"actual\": " << mm(v.actual)
            << ", \"required\": " << mm(v.required) << ", \"layer\": " << json_string(layer_name(b, v.layer))
-           << ", \"pos\": [" << mm(v.pos.x) << ", " << mm(v.pos.y) << "], \"description\": " << json_string(describe(b, v))
+           << ", \"pos\": [" << mm(v.pos.x) << ", " << mm(v.pos.y) << "], \"rule\": " << json_string(rule_name(rules, v))
+           << ", \"description\": " << json_string(describe(b, v))
            << ", \"items\": [";
         for (std::size_t j = 0; j < v.items.size(); ++j) {
             ItemInfo i = info(b, v.items[j]);

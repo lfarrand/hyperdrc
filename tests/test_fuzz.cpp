@@ -10,6 +10,7 @@
 #include "fixtures.hpp"
 #include "hd/board.hpp"
 #include "hd/drc.hpp"
+#include "hd/dru.hpp"
 #include "hd/sexpr.hpp"
 
 using namespace hd;
@@ -60,4 +61,39 @@ TEST_CASE("mutated boards never crash the reader or checker", "[fuzz]") {
     }
     CHECK(parsed > 100);
     CHECK(rejected > 100);
+}
+
+TEST_CASE("mutated rule files never crash the reader or the checker", "[fuzz]") {
+    const std::string seed =
+        "(version 1)\n# c\n(rule \"a\" (layer outer) (severity warning)\n"
+        " (condition \"A.NetClass == 'HS*' && (B.Type == 'Via' || !A.inDiffPair('USB_D')) && L.Layer == 'F.Cu'\")\n"
+        " (constraint clearance (min 0.1mm)) (constraint hole_size (min 2 * 0.1mm) (max 1mm)))\n"
+        "(rule b (layer inner) (condition \"AB.isCoupledDiffPair() || A.Width < 0.15mm || A.Via_Type == 'Micro'\")\n"
+        " (constraint track_width (min 4mil) (max 0.01in)) (constraint annular_width (min 0.1mm)))\n";
+    const Board b = read_board(seed_board());
+    std::mt19937 rng(17112026);
+    const std::string alphabet = "()\"' \n0123456789.-|&!=<>*?ABL_mminabc#";
+    std::size_t clean = 0, errors = 0;
+    for (int iter = 0; iter < 2000; ++iter) {
+        std::string s = seed;
+        int edits = 1 + static_cast<int>(rng() % 4);
+        for (int e = 0; e < edits; ++e) {
+            if (s.empty()) break;
+            std::size_t at = rng() % s.size();
+            switch (rng() % 4) {
+                case 0: s.erase(at, 1 + rng() % 8); break;
+                case 1: s.insert(at, 1, alphabet[rng() % alphabet.size()]); break;
+                case 2: s[at] = alphabet[rng() % alphabet.size()]; break;
+                default: s.insert(at, s.substr(rng() % s.size(), rng() % 40)); break;
+            }
+        }
+        auto f = std::make_shared<RuleFile>(parse_rule_file(s, {{"F.Cu"}, {"In1.Cu"}, {"B.Cu"}}));
+        (f->errors.empty() ? clean : errors)++;
+        Rules r;
+        r.custom = f;
+        REQUIRE_NOTHROW(run_drc(b, r, {1}));
+        REQUIRE_NOTHROW(compile_condition(s));
+    }
+    CHECK(clean > 50);
+    CHECK(errors > 50);
 }

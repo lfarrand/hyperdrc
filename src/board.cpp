@@ -9,6 +9,7 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 #include "hd/rules.hpp"
@@ -161,22 +162,27 @@ private:
     int next_edge_item_ = 0;
 
     void read_layers(const SNode& root) {
-        std::vector<std::pair<int, std::string>> cu;
+        std::vector<std::tuple<int, std::string, std::string>> cu;
         if (const SNode* layers = root.find("layers")) {
             for (const auto& l : layers->items) {
                 if (!l.is_list || l.size() < 2) continue;
                 const std::string& name = l.atom_at(1);
                 int key = 0;
-                if (copper_order_key(name, key)) cu.emplace_back(key, name);
+                std::string user = l.size() > 3 && !l.items[3].is_list ? l.items[3].atom : std::string();
+                if (copper_order_key(name, key)) cu.emplace_back(key, name, user);
             }
         }
         if (cu.empty()) {
             notes_.add("no copper layers declared; assuming F.Cu and B.Cu", root.line);
-            cu = {{0, "F.Cu"}, {1 << 20, "B.Cu"}};
+            cu = {{0, "F.Cu", ""}, {1 << 20, "B.Cu", ""}};
         }
         std::sort(cu.begin(), cu.end());
-        cu.erase(std::unique(cu.begin(), cu.end()), cu.end());
-        for (auto& [k, n] : cu) b_.copper_layers.push_back(n);
+        cu.erase(std::unique(cu.begin(), cu.end(), [](const auto& x, const auto& y) { return std::get<0>(x) == std::get<0>(y); }),
+                 cu.end());
+        for (auto& [k, n, u] : cu) {
+            b_.copper_layers.push_back(n);
+            b_.copper_user_names.push_back(u);
+        }
     }
 
     int net_of(const SNode& n) {
@@ -246,7 +252,6 @@ private:
             else if (a.atom == "buried") v.type = ViaType::Buried;
         }
         v.micro = v.type == ViaType::Micro;
-        if (v.micro) notes_.add("microvia size and drill rules not checked yet", n.line);
         const SNode* layers = n.find("layers");
         const int last = static_cast<int>(b_.copper_layers.size()) - 1;
         int from = 0, to = last;

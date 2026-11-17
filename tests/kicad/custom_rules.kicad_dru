@@ -1,0 +1,16 @@
+(version 1)
+# a class relaxed against itself
+(rule hs_relax (condition "A.NetClass == 'HS' && B.NetClass == 'HS'") (constraint clearance (min 0.1mm)))
+# tighter on inner layers only
+(rule inner_tight (layer inner) (condition "A.NetName == 'SIG*'") (constraint clearance (min 0.4mm)))
+# || binds tighter than && in KiCad: X && (Y || P2), never true; read the usual way it would be
+(rule precedence (condition "A.NetName == 'X' && A.NetName == 'Y' || A.NetName == 'P2'") (constraint clearance (min 0.5mm)))
+(rule widths (condition "A.NetName == 'GND'") (constraint track_width (min 0.2mm) (max 0.3mm)))
+(rule vias (layer outer) (condition "A.Type == 'Via'") (constraint via_diameter (min 0.7mm)))
+(rule holes (condition "A.Via_Type != 'Micro'") (constraint hole_size (max 0.25mm)))
+(rule warn (severity warning) (condition "A.NetName == 'W1'") (constraint clearance (min 0.5mm)))
+(rule dp (condition "AB.isCoupledDiffPair()") (constraint clearance (min 0.05mm)))
+# a property tracks don't have is undefined: != is false too, so this never applies to them
+(rule undefined (condition "A.Via_Type != 'Through'") (constraint clearance (min 1mm)))
+# a rule HyperDRC can't apply yet must not stop the rest
+(rule later (condition "A.fromTo('U1-1', 'U2-1')") (constraint clearance (min 3mm)))
