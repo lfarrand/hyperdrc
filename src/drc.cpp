@@ -578,10 +578,11 @@ struct Checker {
                     add_parts(p.copper[static_cast<std::size_t>(edge_variant)], s, shapes);
                 }
             }
-            if (p.has_hole() && on) {
+            // The drill goes through the board, whatever copper layers the pad names.
+            if (p.has_hole()) {
                 Shape s = base;
                 s.kind = SKind::Hole;
-                s.layers = on;
+                s.layers = all_layers;
                 hole_core(s);
                 shapes.push_back(s);
             }
@@ -1572,6 +1573,9 @@ struct Checker {
             type = vt::kEdgeClearance;
         } else if (s.kind == SKind::Copper || s.kind == SKind::Hole) {
             if (!(s.layers & on)) return;
+            // A pad's hole goes through the board, but KiCad tests it against zones only on
+            // the pad's own layers.
+            if (s.kind == SKind::Hole && s.src == ItemKind::Pad && !(board.pads[static_cast<std::size_t>(s.src_index)].layers & on)) return;
             if (z.net != 0 && s.net == z.net) return;
             if (s.kind == SKind::Copper) {
                 req = requirement(Constraint::Clearance, s, &zs, on, cache,

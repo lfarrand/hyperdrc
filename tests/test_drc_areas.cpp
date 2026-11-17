@@ -391,3 +391,22 @@ TEST_CASE("an NPTH hole with no pad around it connects nothing", "[drc][connecti
     DrcResult r = run_drc(b, rules0(), o);
     CHECK(std::count_if(r.violations.begin(), r.violations.end(), [](const Violation& v) { return v.type == "clearance"; }) == 1);
 }
+
+TEST_CASE("a pad's hole goes through the board, but meets zones only on the pad's layers", "[drc][holes]") {
+    // An NPTH pad on F.Cu only, a B.Cu track 0.1 mm from its hole: KiCad reports the hole
+    // clearance on B.Cu. A B.Cu pour over the same hole: not tested (not the pad's layer).
+    Pcb p(false);
+    p.raw("(footprint \"L:H\" (layer \"F.Cu\") (at 5 0) (property \"Reference\" \"H2\") "
+          "(pad \"\" np_thru_hole circle (at 0 0) (size 0.8 0.8) (drill 0.8) (layers \"F.Cu\" \"F.Mask\")))");
+    p.segment(5.55, -3, 5.55, 3, 0.1, "B.Cu", "A");
+    p.raw("(zone (net \"G\") (layer \"B.Cu\") (uuid \"z\") (fill yes) (polygon (pts (xy 3 -1) (xy 5.2 -1) (xy 5.2 1) (xy 3 1))) "
+          "(filled_polygon (layer \"B.Cu\") (pts (xy 3 -1) (xy 5.2 -1) (xy 5.2 1) (xy 3 1))))");
+    Board b = read_board(p.str());
+    Rules r = rules0();
+    r.hole_clearance = 200000;
+    DrcResult res = check(b, r);
+    REQUIRE(res.violations.size() == 1);
+    CHECK(res.violations[0].type == "hole_clearance");
+    CHECK(res.violations[0].layer == 1);
+    CHECK(res.violations[0].items[0].kind == ItemKind::Track);
+}
