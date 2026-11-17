@@ -47,6 +47,8 @@ struct Violation {
     int layer = -1;       // copper layer index, or -1 when it applies to several
     Vec pos;              // where to look, nm
     std::vector<ItemRef> items;
+    int outline = -1;     // copper_edge_clearance: which of `items` is the outline piece (an
+                          // Edge.Cuts graphic, or an NPTH slot acting as one)
     std::string severity = "error";  // from the rules: "error", "warning" (or "exclusion")
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
     std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")

@@ -200,3 +200,15 @@ TEST_CASE("track keepouts: any overlap of the copper, as drawn", "[areas]") {
     CHECK_FALSE(track_overlaps(seg({-500, -500}, {-400, -500}, 50), sq));
     CHECK_FALSE(track_overlaps(seg({0, 0}, {1, 1}, 50), Polygon()));
 }
+
+TEST_CASE("penetrates: outlines on top of each other overlap", "[areas]") {
+    // Every vertex on the other's outline and no crossing edges: still a full overlap.
+    Polygon sq = square(0, 0, 1e6, 1e6);
+    CHECK(penetrates(sq, sq, 500));
+    CHECK(penetrates(poly(sq), sq, 500));
+    // Sharing an edge and overlapping beside it, sharing an edge and lying outside.
+    CHECK(penetrates(square(0, 0, 1e6, 2e5), sq, 500));
+    CHECK_FALSE(penetrates(square(0, -2e5, 1e6, 0), sq, 500));
+    // Overlapping along an edge by less than the depth.
+    CHECK_FALSE(penetrates(square(0, 0, 1e6, 400), sq, 500));
+}

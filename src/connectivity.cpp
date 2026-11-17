@@ -107,7 +107,15 @@ private:
                 box.maxx = std::max(box.maxx, c.box.maxx);
                 box.maxy = std::max(box.maxy, c.box.maxy);
             }
-            pad_id_.push_back(add(Kind::Pad, static_cast<int>(i), box, p.layers, p.net));
+            // An NPTH pad whose hole takes all of its pad has no copper there to connect with
+            // (KiCad leaves tracks ending in such a hole unconnected).
+            std::uint64_t layers = p.layers;
+            if (p.attr == PadAttr::NPTH)
+                for (std::uint64_t r = layers; r; r &= r - 1) {
+                    const int l = std::countr_zero(r);
+                    if (!npth_has_copper(p, p.copper_on(l))) layers &= ~bit(l);
+                }
+            pad_id_.push_back(add(Kind::Pad, static_cast<int>(i), box, layers, p.net));
         }
         adj_.resize(items_.size());
     }

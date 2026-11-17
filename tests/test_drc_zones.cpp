@@ -335,3 +335,14 @@ TEST_CASE("custom rules apply to zones", "[drc][zone][dru]") {
     CHECK(res.violations[0].required == Approx(1e6));
     CHECK(rule_name(r, res.violations[0]) == "pour");
 }
+
+TEST_CASE("a zone's own clearance reaches past the other rules' search distance", "[drc][zone]") {
+    Pcb p(false);
+    p.raw(zone("+5V", "F.Cu", square(0, 0, 10, 10), "(connect_pads (clearance 1))", "pour"));
+    p.segment(2, 10.85, 8, 10.85, 0.2, "F.Cu", "GND", "t");  // 0.75 mm from the fill
+    Board b = read_board(p.str());
+    DrcResult r = check(b, rules0());
+    REQUIRE(r.violations.size() == 1);
+    CHECK(r.violations[0].required == Approx(1e6));
+    CHECK(r.violations[0].actual == Approx(750000).margin(1));
+}

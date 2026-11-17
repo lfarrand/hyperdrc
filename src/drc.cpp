@@ -396,7 +396,7 @@ struct Checker {
         };
         if (layers == 0) {
             take(-1);
-        } else if (!resolver.layer_dependent()) {
+        } else if (!resolver.layer_dependent() && !area_varies(a.rkey) && !(b && area_varies(b->rkey))) {
             take(lowest_layer(layers));
         } else {
             for (std::uint64_t m = layers; m; m &= m - 1) take(std::countr_zero(m));
@@ -436,8 +436,11 @@ struct Checker {
         }
     }
 
+    double shape_margin = 0;  // how far every shape's box is grown for the broad phase
+
     void build_shapes() {
         const double margin = std::max(rules.max_distance(), max_override()) / 2 + kEps;
+        shape_margin = margin;
         const int nl = static_cast<int>(board.copper_layers.size());
         const std::uint64_t all_layers = span_mask(0, nl - 1);
         for (std::size_t i = 0; i < board.tracks.size(); ++i) {
@@ -780,8 +783,10 @@ struct Checker {
         v.layer = std::popcount(common) == 1 ? lowest_layer(common) : -1;
         v.pos = (c.pa + c.pb) * 0.5;
         ItemRef ra = ref_of(*a, first_edge), rb = ref_of(*b, first_edge);
-        if (ref_key(rb) < ref_key(ra)) std::swap(ra, rb);
+        const bool swapped = ref_key(rb) < ref_key(ra);
+        if (swapped) std::swap(ra, rb);
         v.items = {ra, rb};
+        if (b->kind == SKind::Edge) v.outline = swapped ? 0 : 1;
         tag(v, req);
         out.push_back(std::move(v));
     }
@@ -1261,6 +1266,11 @@ struct Checker {
         return m;
     }
 
+    // Rule keys whose area answers differ from layer to layer of the item: rules must then be
+    // resolved on each layer of a pair, not just the first.
+    std::vector<char> key_varies;
+    bool area_varies(int key) const { return key >= 0 && static_cast<std::size_t>(key) < key_varies.size() && key_varies[static_cast<std::size_t>(key)]; }
+
     int area_class_of(ItemKind k, int idx) {
         std::vector<std::uint64_t> masks(areas.calls.size());
         for (std::size_t c = 0; c < masks.size(); ++c) masks[c] = membership(c, k, idx);
@@ -1288,6 +1298,15 @@ struct Checker {
         for (std::size_t i = 0; i < via_key.size(); ++i) reclass(ItemKind::Via, i, via_key[i]);
         for (std::size_t i = 0; i < pad_key.size(); ++i) reclass(ItemKind::Pad, i, pad_key[i]);
         for (std::size_t i = 0; i < zone_key.size(); ++i) reclass(ItemKind::Zone, i, zone_key[i]);
+        key_varies.assign(rule_items.size(), 0);
+        for (std::size_t k = 0; k < rule_items.size(); ++k) {
+            const RuleItem& it = rule_items[k];
+            if (it.area_class < 0) continue;
+            for (std::uint64_t m : areas.classes[static_cast<std::size_t>(it.area_class)]) {
+                const std::uint64_t on = m & it.layers;
+                if (on != 0 && on != it.layers) key_varies[k] = 1;
+            }
+        }
         for (auto& s : shapes) {
             const std::size_t i = static_cast<std::size_t>(s.src_index);
             switch (s.src) {
@@ -1527,8 +1546,10 @@ struct Checker {
         v.required = req.value;
         v.layer = layer;
         v.pos = (c.pa + c.pb) * 0.5;
-        if (ref_key(rb) < ref_key(ra)) std::swap(ra, rb);
+        const bool swapped = ref_key(rb) < ref_key(ra);
+        if (swapped) std::swap(ra, rb);
         v.items = {ra, rb};
+        if (std::string_view(type) == vt::kEdgeClearance) v.outline = swapped ? 1 : 0;  // ra was the outline piece
         tag(v, req);
         out.push_back(std::move(v));
     }
@@ -1794,7 +1815,9 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         for (std::size_t zi = 0; zi < board.zones.size(); ++zi)
             if (!board.zones[zi].rule_area)
                 for (const auto& f : board.zones[zi].fills) fills_todo.emplace_back(zi, &f);
-        const double zm = ck.zone_margin() / 2;
+        // The shapes' boxes are grown by half the largest rule distance; a zone's own clearance
+        // can be larger, so the fill's box makes up the rest.
+        const double zm = std::max(ck.zone_margin() - ck.shape_margin, ck.shape_margin) + kEps;
         std::atomic<std::size_t> next_fill{0};
         std::vector<std::vector<Violation>> zfound(static_cast<std::size_t>(nthreads));
         auto zone_work = [&](int w) {
@@ -1874,8 +1897,15 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     // outline piece it finds. Keep the closest one, preferring a piece the item meets along
     // its length to one it only meets at a corner.
     {
-        auto edge_of = [](const Violation& v) { return v.items[0].kind == ItemKind::Edge ? v.items[0] : v.items[1]; };
-        auto item_of = [](const Violation& v) { return v.items[0].kind == ItemKind::Edge ? v.items[1] : v.items[0]; };
+        // The outline piece and the item: as recorded (an NPTH slot is a pad, like the item).
+        auto edge_of = [](const Violation& v) {
+            if (v.outline >= 0) return v.items[static_cast<std::size_t>(v.outline)];
+            return v.items[0].kind == ItemKind::Edge ? v.items[0] : v.items[1];
+        };
+        auto item_of = [](const Violation& v) {
+            if (v.outline >= 0) return v.items[static_cast<std::size_t>(1 - v.outline)];
+            return v.items[0].kind == ItemKind::Edge ? v.items[1] : v.items[0];
+        };
         auto at_end = [&](const Violation& v) {
             ItemRef e = edge_of(v);
             if (e.kind != ItemKind::Edge) return false;

@@ -16,6 +16,7 @@ ConstraintResolver::ConstraintResolver(const Rules& rules, const RuleFile* custo
         if (!r.applied()) continue;
         applied_.push_back(&r);
         if (!r.layers.any) layer_dependent_ = true;
+        // (Area functions answer per layer too: the checker sees to that, per item.)
         if (r.condition && r.condition->uses_layer) layer_dependent_ = true;
     }
 }

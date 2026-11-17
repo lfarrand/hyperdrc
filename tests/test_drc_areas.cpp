@@ -331,3 +331,63 @@ TEST_CASE("area functions the checker can't answer leave the rule not applied", 
     CHECK_THAT(f.rules[0].not_applied[0], ContainsSubstring("intersectsArea('A')"));
     CHECK_FALSE(f.rules[1].applied());
 }
+
+TEST_CASE("area conditions are evaluated on every layer of a pair", "[drc][dru][area]") {
+    // Two through vias inside an area on B.Cu only: the rule holds on B.Cu, not F.Cu.
+    Pcb p(false);
+    p.raw(area("back", "\"B.Cu\"", 0, 0, 10, 10));
+    p.via(5, 5, 0.6, 0.3, "A");
+    p.via(5.9, 5, 0.6, 0.3, "B");  // 0.3 mm apart
+    Board b = read_board(p.str());
+    Rules r = with_rules(b, "(version 1)\n(rule x (condition \"A.intersectsArea('back')\") (constraint clearance (min 0.5mm)))\n");
+    DrcResult res = check(b, r);
+    REQUIRE(res.violations.size() == 1);
+    CHECK(res.violations[0].required == Approx(5e5));
+}
+
+TEST_CASE("a pad matching a pad keepout's outline is in it", "[drc][keepout]") {
+    Pcb p(false);
+    p.raw(area("p", "\"F.Cu\"", 49.5, 9.5, 50.5, 10.5, "pads"));  // exactly the pad below
+    p.raw(fp("R1", 50, 10, -1, -1, 1, 1));
+    Board b = read_board(p.str());
+    auto v = barred(check(b, rules0()));
+    REQUIRE(v.size() == 1);
+    CHECK(v[0].items[0].kind == ItemKind::Pad);
+}
+
+TEST_CASE("NPTH slots as outline: one finding per pad, whatever the pad order", "[drc][edge]") {
+    // A 1 x 3 mm NPTH slot and two 0.4 mm pads 0.3 mm from it, slot first or last.
+    const std::string slot = "(footprint \"L:S\" (layer \"F.Cu\") (at 0 0) (property \"Reference\" \"S1\") "
+                             "(pad \"\" np_thru_hole oval (at 0 0) (size 1 3) (drill oval 1 3) (layers \"*.Cu\")))";
+    const std::string pads = "(footprint \"L:P\" (layer \"F.Cu\") (at 0 0) (property \"Reference\" \"P1\") "
+                             "(pad \"1\" smd rect (at -1 0) (size 0.4 0.4) (layers \"F.Cu\")) "
+                             "(pad \"2\" smd rect (at 1 0) (size 0.4 0.4) (layers \"F.Cu\")))";
+    for (bool slot_first : {true, false}) {
+        Pcb p(false);
+        p.raw(slot_first ? slot : pads);
+        p.raw(slot_first ? pads : slot);
+        Board b = read_board(p.str());
+        Rules r = rules0();
+        r.edge_clearance = 500000;
+        DrcResult res = check(b, r);
+        const auto n = std::count_if(res.violations.begin(), res.violations.end(),
+                                     [](const Violation& v) { return v.type == "copper_edge_clearance"; });
+        INFO("slot first: " << slot_first);
+        CHECK(n == 2);
+    }
+}
+
+TEST_CASE("an NPTH hole with no pad around it connects nothing", "[drc][connectivity]") {
+    // Two tracks of different nets ending in a 2 mm hole with a 2 mm pad: KiCad leaves them
+    // unconnected (different nets, so 0.1 mm apart is a clearance violation).
+    Pcb p(false);
+    p.raw("(footprint \"L:H\" (layer \"F.Cu\") (at 0 0) (property \"Reference\" \"H1\") "
+          "(pad \"\" np_thru_hole circle (at 0 0) (size 2 2) (drill 2) (layers \"*.Cu\")))");
+    p.segment(-0.05, 0.5, -0.05, 5, 0.1, "F.Cu", "A");
+    p.segment(0.15, 0.5, 0.15, 5, 0.1, "F.Cu", "B");
+    Board b = read_board(p.str());
+    DrcOptions o;
+    o.threads = 1;  // nets propagated, as by default
+    DrcResult r = run_drc(b, rules0(), o);
+    CHECK(std::count_if(r.violations.begin(), r.violations.end(), [](const Violation& v) { return v.type == "clearance"; }) == 1);
+}

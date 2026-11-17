@@ -116,13 +116,36 @@ bool deep_cross(const Polygon& p, const Polygon& q, double depth) {
     return false;
 }
 
+// Outlines that run together (one polygon on top of another, or sharing part of an edge): a
+// point just inside the middle of an edge of one polygon (of p when `from_p`, else of q) that
+// is inside the other too and `depth` inside q.
+bool edge_inside(const Polygon& p, const Polygon& q, double depth, bool from_p) {
+    const Polygon& inner = from_p ? p : q;  // the polygon whose edges are tried
+    const Polygon& other = from_p ? q : p;
+    for (std::uint32_t i : edges_in(inner, other.box())) {
+        const Vec a = inner.edge_a(i), b = inner.edge_b(i);
+        const double l = length(b - a);
+        if (l <= 0) continue;
+        const Vec m = (a + b) * 0.5;
+        const Vec n{-(b.y - a.y) / l, (b.x - a.x) / l};
+        for (double side : {1.0, -1.0}) {
+            const Vec y = m + n * (side * (depth + 1));
+            if (!inner.contains(y) || !other.contains(y)) continue;
+            if (point_boundary_distance(y, q, depth) >= depth) return true;
+        }
+    }
+    return false;
+}
+
 // The filled polygons overlap by at least `depth` (measured inside `q`) somewhere: a vertex of
-// one that deep inside the other, or an edge of p crossing that deep into q. (KiCad shrinks
-// the area by the depth and asks whether anything is left to touch; this finds the same
-// overlaps without building the shrunk polygon.)
+// one that deep inside the other, an edge of p crossing that deep into q, or outlines running
+// together with that much overlap beside them. (KiCad shrinks the area by the depth and asks
+// whether anything is left to touch; this finds the same overlaps without building the
+// shrunk polygon.)
 bool deep_overlap(const Polygon& p, const Polygon& q, double depth) {
     if (depth <= 0) return true;
-    return vertex_inside(p, q, depth) || vertex_inside(q, p, depth) || deep_cross(p, q, depth);
+    return vertex_inside(p, q, depth) || vertex_inside(q, p, depth) || deep_cross(p, q, depth) ||
+           edge_inside(p, q, depth, false) || edge_inside(p, q, depth, true);
 }
 
 }  // namespace
