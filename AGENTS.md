@@ -80,8 +80,15 @@ edit. This file holds the standing rules. What to build next is in
   `cmake --build build --config Release --parallel`,
   `ctest --test-dir build -C Release --output-on-failure`. The `--config Release` and
   `-C Release` matter with Visual Studio, which ignores `CMAKE_BUILD_TYPE`. This needs no KiCad.
-- KiCad comparisons run in CI (`kicad-compare`, `mps-board`), which installs KiCad from the
-  `kicad-10.0-releases` PPA. Do not assume `kicad-cli` exists where you are working; check.
+- KiCad comparisons run in CI (`kicad-compare`, `mps-board`), which installs the KiCad
+  release `ci.yml` names (the one in `tests/kicad/expect.json`) with the
+  `lfarrand/kicad-packages` action: KiCad's Ubuntu packages stored as GitHub release assets,
+  one release per KiCad version, because the KiCad PPA's download server fails for minutes at
+  a time and serves only the newest release. Do not go back to `add-apt-repository`. To
+  install the same KiCad on Ubuntu 24.04 yourself:
+  `python3 kicad_cache.py get --version 10.0.8 --packages "kicad kicad-demos" --dest debs`
+  (`tools/kicad_cache.py` of that repository), then `sudo apt-get install ./debs/*.deb`. Do
+  not assume `kicad-cli` exists where you are working; check.
 - All text files are LF (`.gitattributes`). On Lee's Windows clone (normally
   `D:\github\hyperdrc`, remote over SSH) compare with
   `git -c core.autocrlf=true -c core.fileMode=false`, or every file shows as modified from a
