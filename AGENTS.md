@@ -112,6 +112,10 @@ edit. This file holds the standing rules. What to build next is in
   `continue-on-error`: the MPS board is reported, not gating. Skipped is not a pass either.
 - On 2026-11-17 Actions failed to start for an hour (`startup_failure`) and commits were
   merged without a verdict. If runs do not start, stop and say so.
+- MSVC 19.52 (GitHub's windows-2025-vs2026 image from 2026-11-16) miscompiles
+  `closest_polygons` in `src/polygon.cpp` at /O2; the optimiser is off for that function on
+  19.52 and later (see the comment there). GitHub rolls images out gradually, so one Windows
+  job can pass on 19.51 while the next fails on 19.52: read the compiler version in the log.
 - Profiles in the docs are Callgrind instruction counts from a different machine than the
   benchmark VM. They show where the work is, not milliseconds.
 
