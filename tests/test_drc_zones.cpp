@@ -155,6 +155,23 @@ TEST_CASE("zones: outlines with arcs are read as chords", "[board][zone]") {
     CHECK(right == Approx(15e6).margin(20));
 }
 
+TEST_CASE("zones: arcs either way round are sampled from start to end", "[board][zone]") {
+    for (const char* arc : {"(arc (start 10 0) (mid 15 5) (end 10 10))", "(arc (start 10 0) (mid 5 5) (end 10 10))"}) {
+        Pcb p;
+        p.raw(std::string("(zone (net 0) (layer \"F.Cu\") (uuid \"r\") (keepout (tracks not_allowed)) (polygon (pts (xy 10 -5) ") +
+              arc + " (xy 10 15))))");
+        Board b = read_board(p.str());
+        REQUIRE(b.zones.size() == 1);
+        const auto& ring = b.zones[0].outline[0];
+        REQUIRE(ring.size() > 10);
+        // No jump across the chord: consecutive points along the arc stay close together.
+        double worst = 0;
+        for (std::size_t i = 2; i + 2 < ring.size(); ++i) worst = std::max(worst, length(ring[i] - ring[i - 1]));
+        INFO(arc);
+        CHECK(worst < 0.5e6);
+    }
+}
+
 TEST_CASE("zones: a bad fill coordinate is an error, a fill without points is dropped", "[board][zone]") {
     Pcb bad;
     bad.raw(zone("GND", "F.Cu", "(pts (xy 0 nope) (xy 1 0) (xy 1 1))"));
