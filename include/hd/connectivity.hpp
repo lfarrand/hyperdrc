@@ -36,6 +36,10 @@ struct Connectivity {
     std::vector<std::uint64_t> pad;   // per pad: copper layers where it has copper
     std::vector<int> free_pad_net;    // per pad: the one net of the tracks and vias touching a free pad, else -1
     std::size_t renetted = 0;         // tracks and vias whose net propagation changed
+    // Clusters of copper of several nets with no pad to decide: KiCad gives each the net of the
+    // item it holds first in memory (a std::set of pointers), so its answer for them can change
+    // from run to run; HyperDRC takes the first in the file.
+    std::size_t ambiguous = 0;
 };
 
 // `propagate`: false keeps every item's own net (connections and flashing then use those).

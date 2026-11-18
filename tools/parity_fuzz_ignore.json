@@ -1,0 +1,9 @@
+{
+  "about": "KiCad nondeterminism that tools/parity_fuzz.py reports without failing, each with its reason. {\"side\": \"missed\" or \"extra\", \"type\": KiCad type, \"reason\": why} sets aside a kind of difference; {\"kind\": \"kicad_varies\", \"reason\": why} reruns KiCad on a seed that differs from folders of other name lengths and sets the seed aside when one of KiCad's own answers is exactly hyperdrc's. A deterministic KiCad behaviour hyperdrc doesn't match is a bug, never an entry here.",
+  "ignore": [
+    {
+      "kind": "kicad_varies",
+      "reason": "KiCad 10.0.8 gives a group of touching copper of different nets with no pad the net of the item it holds first in a std::set<CN_ITEM*> (CN_CONNECTIVITY_ALGO::SearchClusters, CN_CLUSTER::Add): by heap address, so its answer can change with the board's folder name. Seed 3473 of tools/parity_fuzz.py gives one net from a folder named hd-fuzz-3473-..., the other from x-...; hyperdrc takes the first in the file and notes such groups in its report."
+    }
+  ]
+}

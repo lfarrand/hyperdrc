@@ -23,7 +23,11 @@ edit. This file holds the standing rules. What to build next is in
   `--max-missed 0 --max-extra 0` against KiCad on the demo boards and on `tests/kicad`. A
   check is done when that holds in the widened scope, not before. When a check is added,
   `TYPES` and `checked_uuids` in `tools/bench.py` are widened in the same pull request, and
-  `tests/kicad/expect.json` gains the new board with a `why`.
+  `tests/kicad/expect.json` gains the new board with a `why`. The same job runs 200 fixed seeds
+  of `tools/parity_fuzz.py` (randomly generated boards, geometry at the rules' thresholds) with
+  the same zero tolerance, and `parity-nightly` runs 5,000 new seeds a night and keeps one issue
+  open while any differ. A new check also extends the generator in the same pull request, so
+  the fuzzer produces what the check reads.
 - **KiCad's behaviour is the specification.** Read it from KiCad's source at the tag CI
   compares against (10.0.8 when this was written), not from `master` and not from the
   documentation. A review finding that KiCad's behaviour contradicts is closed by a fixture
@@ -111,6 +115,24 @@ edit. This file holds the standing rules. What to build next is in
   limit is a floor. `tools/bench.py` reports the rest as *beyond KiCad's limit*.
 - KiCad's `master` is ahead of the release CI installs. "Confirm in KiCad's source" means the
   release tag.
+- Fixtures written to test a reading of KiCad pin that reading, not KiCad. Randomised parity
+  (item 3) overturned three unit-tested beliefs on its first run: a track touching a no-net
+  pad is a short in either uuid order, co-located holes are not reported without a hole to
+  hole rule above 0, and a cluster without pads takes its first item's net, not the most
+  common. When a finding differs, shrink it (`parity_fuzz.py run --seeds N`), read KiCad's
+  code at the tag, and confirm with `kicad-cli` on a board before changing either side.
+- At exact ties KiCad's integer arithmetic decides: `Collide` is `D == 0 || D < T`, segments,
+  circles and holes add their radius to `T` and other shapes don't, gaps are truncated to whole
+  nm, rotations and arc midpoints are rounded. HyperDRC matches ties that are exact in the
+  file's whole-nm coordinates (straight, axis-aligned geometry) and not ties within 1 nm on
+  turned or curved geometry, which the generator therefore avoids. A mismatch only at such a
+  tie is a generator problem, not a checker bug; anything wider is a bug.
+- `parity_fuzz_ignore.json` is for KiCad nondeterminism only (a result the file doesn't
+  decide), each entry with its reason. A deterministic KiCad behaviour HyperDRC doesn't match
+  yet is a bug, never an ignore entry. The one entry so far: KiCad picks the net of a group of
+  touching copper of different nets with no pad by heap address, so its answer changes with the
+  board's folder name (seed 3473). The fuzzer reruns KiCad from other folders before failing a
+  seed, and sets it aside only when one of KiCad's own answers is exactly HyperDRC's.
 - KiCad's creepage check runs out of memory on the MPS board; `bench.py --no-creepage` takes
   those constraints out for the comparison.
 - The `mps-board` job once ended green for a day without a token, having checked nothing.

@@ -75,6 +75,7 @@ struct DrcResult {
     int threads_used = 1;
     double seconds = 0;
     StageTimes times;              // the check stages (connectivity to sort); the rest are 0
+    std::size_t ambiguous_nets = 0;  // Connectivity::ambiguous: clusters whose net KiCad picks by memory layout
 };
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});

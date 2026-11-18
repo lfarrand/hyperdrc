@@ -100,18 +100,32 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - Distance rules are relaxed by KiCad's DRC epsilon (0.5 µm): a gap that misses the rule by
   less than that is not a violation.
 - Items on the same net never conflict, and that includes two items that have no net.
-- Overlapping copper of different nets is a `shorting_items` finding, or `tracks_crossing`
-  when two straight tracks' centre lines meet, rather than a clearance one.
+- Touching or overlapping copper of different nets is a `shorting_items` finding (whichever
+  side has no net; two pads only when both have one), or `tracks_crossing` when two straight
+  tracks' centre lines meet, rather than a clearance one. As in KiCad, a gap under 1 nm counts
+  as touching.
+- At a required distance of 0 (an edge or hole clearance of 0), copper exactly touching the
+  outline or a hole is a finding only where KiCad's geometry says so: a rectangular or
+  polygonal pad or an arc touching the outline is; a track, via or round pad touching it, or
+  anything touching a hole, isn't (1 nm over always is).
 - A hole clearance finding is only reported for two items that have no copper finding.
 - Hole to hole only applies to holes whose layers overlap (never two microvias, never slots);
-  holes closer than the epsilon are `holes_co_located`.
+  holes closer than the epsilon are `holes_co_located`. As in KiCad, neither is checked when
+  no hole to hole rule (the board's or a custom rule's) is above 0.
 - Microvias are held to the board's microvia minimums (diameter and drill) instead of the
   via ones, and a microvia drill out of range is a `microvia_drill_out_of_range` finding; the
   annular ring minimum applies to them as to any via. (Unit-tested; not yet one of the cases
   compared with KiCad in `tests/kicad`.)
 - Tracks and vias first take the net of the pads they touch, as KiCad does before its DRC,
   so a stray track joining a pad to copper of another net is reported where KiCad reports it
-  (`--keep-nets` keeps the nets in the file instead).
+  (`--keep-nets` keeps the nets in the file instead). Copper of several nets touching with no
+  pad among it takes the net of the first of it in the file. KiCad's own choice there depends
+  on memory layout and can change from run to run, so the report notes each such group.
+- Edge clearance custom rules apply whatever their `(layer ...)`: KiCad evaluates them on no
+  particular layer. The board outline has a net (0) in rule conditions, so `A.Net != B.Net`
+  holds between copper and the edge.
+- A turned pad's annular ring is measured as KiCad does, between two points turned with the
+  pad and rounded to whole nm: a ring exactly at the minimum can come out 1 nm short.
 - Vias and pads with "remove unused layers" have copper only where something of their net
   connects; elsewhere their bare hole is checked with the copper clearance.
 - Zone fills are checked as they are in the file: refill your zones in KiCad before checking

@@ -56,7 +56,8 @@ Distances are in micrometres.
   --min-via-diameter-um N   minimum via diameter (default 0 = not checked)
   --min-drill-um N          minimum via drill (default 0 = not checked)
   --min-annular-um N        minimum via annular ring (default 0 = not checked)
-  --hole-to-hole-um N       drill to drill, any nets (default 250)
+  --hole-to-hole-um N       drill to drill, any nets (default 250; 0: no hole to hole
+                            test, co-located holes included, unless a custom rule sets one)
   --hole-clearance-um N     drill to other-net copper (default 250)
   --edge-clearance-um N     copper to board outline (default 500)
   --epsilon-um N            distance rules are relaxed by this much (default 0.5, KiCad's
@@ -329,6 +330,10 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         dopt.all_track_errors = o.all_track_errors;
         dopt.propagate_nets = !o.keep_nets;
         DrcResult r = run_drc(b, rules, dopt);
+        if (r.ambiguous_nets)
+            b.notes.push_back(std::to_string(r.ambiguous_nets) +
+                              " group(s) of touching copper of different nets with no pad: KiCad gives each the net of an "
+                              "item it picks by memory layout (it can differ between runs); HyperDRC uses the first in the file");
         timing.stages.merge(r.times);
         timing.total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
         // Formatting the report is timed when the times are wanted (in the report or on stderr).

@@ -196,12 +196,17 @@ TEST_CASE("via clearance, hole clearance and hole to hole", "[drc]") {
     hhr.hole_to_hole = 0;
     CHECK(check(hh.str(), hhr).violations.empty());
 
-    // Holes at the same place are their own finding, whatever the rule.
+    // Holes at the same place are their own finding, whatever the rule's value, but only when
+    // some hole to hole rule above 0 exists: without one KiCad 10.0.8 skips its hole to hole
+    // test, co-located holes included (QueryWorstConstraint; tools/parity_fuzz.py found it).
     Pcb co;
     co.via(0, 0, 0.6, 0.3, "GND").via(0.0002, 0, 0.6, 0.3, "GND");
+    CHECK(check(co.str(), hhr).violations.empty());
+    hhr.hole_to_hole = 1000;
     DrcResult cores = check(co.str(), hhr);
     REQUIRE(cores.violations.size() == 1);
     CHECK(cores.violations[0].type == vt::kHolesColocated);
+    hhr.hole_to_hole = 0;
 
     // A zero hole clearance still catches a hole cutting other-net copper.
     Pcb cut;

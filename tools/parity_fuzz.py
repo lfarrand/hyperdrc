@@ -1,0 +1,1048 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Lee Farrand
+"""Randomised parity against KiCad (docs/PLAN.md, item 3).
+
+The fixture boards in tests/kicad only prove what they contain. This generates small valid
+boards from a seed, checks each with hyperdrc and with kicad-cli, and compares the findings
+exactly as tools/bench.py does (same scope, same matching, KiCad's own unreported overlaps set
+aside). Geometry is placed near thresholds on purpose: gaps at a rule plus or minus 0.4 and
+0.6 µm (KiCad's DRC epsilon is 0.5 µm), touching, coincident and zero length.
+
+  python3 tools/parity_fuzz.py gen 17 --out case17          # write the board of seed 17
+  python3 tools/parity_fuzz.py run --hyperdrc build/hyperdrc --seeds 0:200 --jobs 4 \\
+      --out fuzz-out --json fuzz.json                        # check seeds 0 to 199
+  python3 tools/parity_fuzz.py issue --summary fuzz.json --repo lfarrand/hyperdrc \\
+      --run-url URL                                          # open or update the mismatch issue
+
+A board is 2, 4 or 6 copper layers with a rectangular or round-cornered outline and a round
+cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, footprints
+with every pad shape at any rotation on either side (custom pads with arcs among them), copper
+pours that KiCad fills (kicad-cli --refill-zones --save-board; both checkers then read the
+saved board), rule areas, net classes and board minimums in the project, and custom rules
+drawn from the grammar hyperdrc supports.
+
+`run` fails (exit 1) on a seed with a missed or extra finding, a checker that fails, or a
+hyperdrc run that can't say the board was fully checked (exit 3: the generator made something
+outside hyperdrc's scope, which is a bug here). Each failing seed is shrunk: items, then
+custom rules, are deleted while the same mismatch persists, and the original and the minimal
+board go to <out>/seed-<N>/ with what was found. A mismatch listed in
+tools/parity_fuzz_ignore.json (a documented KiCad nondeterminism, with its reason) is reported
+and does not fail the run. --time-limit S stops starting new seeds after S seconds and fails
+the run: a time-boxed run never passes with fewer seeds than it was asked for.
+
+`issue` keeps one open GitHub issue (label parity-fuzz) for mismatches found by the nightly
+run: opened when there is none, its body replaced and a comment added when there is, never a
+second one. A summary with no failures changes nothing. Needs GITHUB_TOKEN.
+"""
+import argparse
+import concurrent.futures
+import json
+import math
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench  # noqa: E402
+
+NAMESPACE = uuid.UUID("2b7d8a52-55f1-4d0c-9c1e-5a3f8f0d4e61")
+EPS_NM = 500                                   # KiCad's DRCEpsilon
+DELTAS_NM = [-600, -400, 0, 400, 600]          # around a threshold: either side of the epsilon
+# Exact ties (a gap of exactly 0 or 1 nm, or exactly at a limit) only where the file's whole-nm
+# coordinates make them exact: straight, axis-aligned geometry. Elsewhere KiCad's integer
+# arithmetic (truncated square roots, rounded rotations, arcs through three points) decides a
+# tie within a nanometre, which is noise rather than a rule, so turned or curved geometry
+# keeps a few nm away from every tie.
+INEXACT_DELTAS_NM = [-600, -400, 400, 600]
+TOUCH_NM = [0, 0, -1, 1, -EPS_NM, EPS_NM]
+INEXACT_TOUCH_NM = [-5, 5, -EPS_NM, EPS_NM]
+HERE = os.path.dirname(os.path.abspath(__file__))
+IGNORE_FILE = os.path.join(HERE, "parity_fuzz_ignore.json")
+ISSUE_LABEL = "parity-fuzz"
+
+
+def mm(nm):
+    """nm (int) as a millimetre string, exact to the nanometre (KiCad's internal unit)."""
+    nm = int(round(nm))
+    s = "-" if nm < 0 else ""
+    nm = abs(nm)
+    whole, frac = divmod(nm, 1000000)
+    return "%s%d" % (s, whole) if frac == 0 else ("%s%d.%06d" % (s, whole, frac)).rstrip("0")
+
+
+def rot(x, y, a):
+    """(x, y) turned by a radians about the origin."""
+    c, s = math.cos(a), math.sin(a)
+    return x * c - y * s, x * s + y * c
+
+
+# ---------------------------------------------------------------------------------------------
+# The board
+
+class Case:
+    """A generated board: its items (one top-level s-expression each), nets, project rules, net
+    classes and custom rules. Uuids come from the seed and a counter, so a seed always gives
+    the same text."""
+
+    def __init__(self, seed, inner):
+        self.seed = seed
+        self.inner = inner
+        self.name = "fuzz%d" % seed
+        self.nets = [""]
+        self.items = []
+        self.dru = []                 # custom rules, one string each
+        self.n = 0
+        self.rules = {}
+        self.classes = []
+        self.patterns = []
+        self.default_class = {}
+        self.zones = False
+        self.fixed = 0                # leading items (the board's outline) the shrinker keeps
+
+    def uuid(self):
+        self.n += 1
+        return str(uuid.uuid5(NAMESPACE, "%d/%d" % (self.seed, self.n)))
+
+    def net(self, name):
+        if not name:
+            return 0
+        if name not in self.nets:
+            self.nets.append(name)
+        return self.nets.index(name)
+
+    def copper(self):
+        return ["F.Cu"] + ["In%d.Cu" % i for i in range(1, self.inner + 1)] + ["B.Cu"]
+
+    def add(self, text):
+        self.items.append(text)
+
+    def pcb(self, items=None):
+        items = self.items if items is None else items
+        cu = self.copper()
+        ids = [0] + [4 + 2 * (i - 1) for i in range(1, self.inner + 1)] + [2]
+        layers = "\n".join('\t\t(%d "%s" signal)' % (i, n) for i, n in zip(ids, cu))
+        layers += ('\n\t\t(5 "F.SilkS" user "F.Silkscreen")\n\t\t(7 "B.SilkS" user "B.Silkscreen")'
+                   '\n\t\t(1 "F.Mask" user)\n\t\t(3 "B.Mask" user)\n\t\t(25 "Edge.Cuts" user)'
+                   '\n\t\t(31 "F.CrtYd" user "F.Courtyard")\n\t\t(29 "B.CrtYd" user "B.Courtyard")'
+                   '\n\t\t(35 "F.Fab" user)\n\t\t(33 "B.Fab" user)')
+        nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(self.nets))
+        return ('(kicad_pcb\n\t(version 20241229)\n\t(generator "hyperdrc-parity-fuzz")\n\t(generator_version "9.0")\n'
+                '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")\n'
+                '\t(layers\n%s\n\t)\n\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t)\n%s\n%s\n)\n') % (
+                    layers, nets, "\n".join(items))
+
+    def project(self):
+        default = {"name": "Default", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
+                   "microvia_diameter": 0.3, "microvia_drill": 0.1, "diff_pair_gap": 0.25, "diff_pair_width": 0.2,
+                   "priority": 2147483647}
+        default.update(self.default_class)
+        ns = {"classes": [default] + self.classes, "meta": {"version": 4}}
+        if self.patterns:
+            ns["netclass_patterns"] = self.patterns
+        return {"board": {"design_settings": {"rules": self.rules}}, "meta": {"filename": self.name + ".kicad_pro",
+                                                                               "version": 3},
+                "net_settings": ns}
+
+    def dru_text(self, rules=None):
+        rules = self.dru if rules is None else rules
+        return "(version 1)\n" + "".join(r + "\n" for r in rules) if rules else ""
+
+    def write(self, folder, items=None, rules=None):
+        """Writes <name>.kicad_pcb, .kicad_pro and (if there are custom rules) .kicad_dru into
+        folder; returns the board's path."""
+        os.makedirs(folder, exist_ok=True)
+        base = os.path.join(folder, self.name)
+        with open(base + ".kicad_pcb", "w", encoding="utf-8", newline="\n") as f:
+            f.write(self.pcb(items))
+        with open(base + ".kicad_pro", "w", encoding="utf-8", newline="\n") as f:
+            json.dump(self.project(), f, indent=2)
+            f.write("\n")
+        dru = self.dru_text(rules)
+        if dru:
+            with open(base + ".kicad_dru", "w", encoding="utf-8", newline="\n") as f:
+                f.write(dru)
+        elif os.path.exists(base + ".kicad_dru"):
+            os.remove(base + ".kicad_dru")
+        return base + ".kicad_pcb"
+
+
+# ---------------------------------------------------------------------------------------------
+# Generator
+
+class Gen:
+    """Builds one Case from a seed. All lengths are in nm."""
+
+    W, H, CELL = 80000000, 60000000, 10000000
+
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+        self.c = Case(seed, self.r.choice([0, 2, 4]))
+        self.netnames = ["N1", "N2", "N3", "N4", "HV1", "HV2", "LV1", "D_P", "D_N", ""]
+        self.targets = {"clearance": [], "hole_clearance": [], "edge_clearance": [], "hole_to_hole": [],
+                        "track_width": [], "via_diameter": [], "hole_size": [], "annular_width": []}
+        self.areas = []           # names of rule areas, for intersectsArea()
+        self.cells = [(x, y) for x in range(self.W // self.CELL) for y in range(self.H // self.CELL)]
+        self.r.shuffle(self.cells)
+
+    # -- helpers --
+    def pick(self, seq):
+        return self.r.choice(seq)
+
+    def layer(self):
+        return self.pick(self.c.copper())
+
+    def nets2(self):
+        """Two net names, usually different; sometimes the same or without a net."""
+        a = self.pick(self.netnames)
+        b = self.pick([n for n in self.netnames if n != a]) if self.r.random() < 0.85 else a
+        return a, b
+
+    def width(self):
+        return self.pick([100000, 120000, 150000, 200000, 250000, 300000])
+
+    def gap(self, kind="clearance", exact=True):
+        """A gap near one of the board's thresholds of this kind, touching, or a plain one.
+        exact: the geometry is straight and axis-aligned, so exact ties are allowed."""
+        t = self.targets.get(kind) or [200000]
+        roll = self.r.random()
+        if roll < 0.7:
+            return self.pick(t) + self.pick(DELTAS_NM if exact else INEXACT_DELTAS_NM)
+        if roll < 0.85:
+            return self.pick(TOUCH_NM if exact else INEXACT_TOUCH_NM)
+        g = self.r.randint(-200000, 400000)
+        return g if exact or abs(g) > 5 else 6
+
+    def cell(self):
+        if not self.cells:
+            return (self.r.randint(5000000, self.W - 5000000), self.r.randint(5000000, self.H - 5000000))
+        cx, cy = self.cells.pop()
+        return (cx * self.CELL + self.CELL // 2, cy * self.CELL + self.CELL // 2)
+
+    def angle(self):
+        return self.pick([0.0, math.pi / 2, math.pi, -math.pi / 2, self.r.uniform(-math.pi, math.pi)])
+
+    @staticmethod
+    def axis(a):
+        """Whether an angle from angle() keeps geometry on the axes."""
+        return a in (0.0, math.pi / 2, math.pi, -math.pi / 2)
+
+    # -- items --
+    def track(self, p, q, w, layer, net):
+        self.c.add('\t(segment (start %s %s) (end %s %s) (width %s) (layer "%s") (net %d) (uuid "%s"))' % (
+            mm(p[0]), mm(p[1]), mm(q[0]), mm(q[1]), mm(w), layer, self.c.net(net), self.c.uuid()))
+
+    def arc(self, s, m, e, w, layer, net):
+        self.c.add('\t(arc (start %s %s) (mid %s %s) (end %s %s) (width %s) (layer "%s") (net %d) (uuid "%s"))' % (
+            mm(s[0]), mm(s[1]), mm(m[0]), mm(m[1]), mm(e[0]), mm(e[1]), mm(w), layer, self.c.net(net), self.c.uuid()))
+
+    def via(self, p, size, drill, net, kind=None):
+        """kind: None (through), 'blind', 'buried' or 'micro', with layers to suit."""
+        cu = self.c.copper()
+        if kind is None or self.c.inner == 0:
+            layers, word = (cu[0], cu[-1]), ""
+        elif kind == "micro":
+            layers, word = self.pick([(cu[0], cu[1]), (cu[-2], cu[-1])]), " micro"
+        elif kind == "blind":
+            k = self.r.randint(1, len(cu) - 2)
+            layers, word = self.pick([(cu[0], cu[k]), (cu[k], cu[-1])]), " blind"
+        else:
+            a = self.r.randint(1, len(cu) - 3)
+            layers, word = (cu[a], cu[self.r.randint(a + 1, len(cu) - 2)]), " buried"
+        self.c.add('\t(via%s (at %s %s) (size %s) (drill %s) (layers "%s" "%s") (net %d) (uuid "%s"))' % (
+            word, mm(p[0]), mm(p[1]), mm(size), mm(drill), layers[0], layers[1], self.c.net(net), self.c.uuid()))
+
+    def via_kind(self):
+        return self.pick([None, None, None, "blind", "buried", "micro"])
+
+    def via_dims(self, kind):
+        if kind == "micro":
+            return self.pick([200000, 250000, 300000]), self.pick([100000, 120000])
+        return self.pick([450000, 500000, 600000, 800000]), self.pick([200000, 250000, 300000, 400000])
+
+    def pad_body(self, shape, size, side, net, kind="smd", drill=None, rot_deg=0.0, extra=""):
+        layers = '"%s.Cu" "%s.Mask"' % (side, side) if kind == "smd" else '"*.Cu" "*.Mask"'
+        body = '(size %s %s)' % (mm(size[0]), mm(size[1]))
+        if drill:
+            body += ' (drill %s)' % drill
+        body += ' (layers %s)' % layers
+        if shape == "roundrect":
+            body += ' (roundrect_rratio %s)' % self.pick(["0.1", "0.25", "0.5"])
+        elif shape == "trapezoid":
+            body += ' (rect_delta %s %s)' % self.pick([("0.2", "0"), ("0", "0.2"), ("-0.15", "0")])
+        if extra:
+            body += " " + extra
+        if net:
+            body += ' (net %d "%s")' % (self.c.net(net), net)
+        return body
+
+    def footprint(self, ref, p, angle_deg, back, pads, extra=""):
+        """pads: (number, kind, shape, (local x, local y) nm, local angle, body)."""
+        side = "B" if back else "F"
+        out = ['\t(footprint "fuzz:%s" (layer "%s.Cu") (uuid "%s") (at %s %s %s)' % (
+            ref, side, self.c.uuid(), mm(p[0]), mm(p[1]), fmt_angle(angle_deg)),
+               '\t\t(property "Reference" "%s" (at 0 -3 0) (layer "%s.SilkS") (uuid "%s") (effects (font (size 1 1))))'
+               % (ref, side, self.c.uuid())]
+        if extra:
+            out.append("\t\t" + extra)
+        for number, kind, shape, (px, py), local, body in pads:
+            out.append('\t\t(pad "%s" %s %s (at %s %s %s) %s (uuid "%s"))' % (
+                number, kind, shape, mm(px), mm(py), fmt_angle((angle_deg + local) % 360), body, self.c.uuid()))
+        out.append("\t)")
+        self.c.add("\n".join(out))
+
+    # -- project and rules --
+    def project(self):
+        r = self.r
+        rules = {"min_clearance": self.pick([0.0, 0.0, 0.1, 0.15]),
+                 "min_track_width": self.pick([0.0, 0.1, 0.15]),
+                 "min_via_diameter": self.pick([0.0, 0.4, 0.5]),
+                 "min_through_hole_diameter": self.pick([0.0, 0.2, 0.3]),
+                 "min_via_annular_width": self.pick([0.0, 0.1, 0.13]),
+                 "min_hole_to_hole": self.pick([0.0, 0.25, 0.3]),
+                 "min_hole_clearance": self.pick([0.0, 0.2, 0.25]),
+                 "min_copper_edge_clearance": self.pick([0.0, 0.3, 0.5]),
+                 "min_microvia_diameter": self.pick([0.2, 0.25]),
+                 "min_microvia_drill": self.pick([0.1, 0.12])}
+        self.c.rules = rules
+        dflt = self.pick([0.1, 0.15, 0.2])
+        self.c.default_class = {"clearance": dflt, "microvia_diameter": rules["min_microvia_diameter"],
+                                "microvia_drill": rules["min_microvia_drill"], "diff_pair_gap": self.pick([0.1, 0.15])}
+        self.c.classes = [{"name": "HV", "clearance": self.pick([0.3, 0.45, 0.6]), "priority": 0},
+                          {"name": "LV", "clearance": self.pick([0.08, 0.12]), "priority": 1}]
+        self.c.patterns = [{"netclass": "HV", "pattern": "HV*"}, {"netclass": "LV", "pattern": "LV*"}]
+        nm = lambda v: int(round(v * 1e6))
+        self.targets["clearance"] += [nm(dflt), nm(rules["min_clearance"]), nm(self.c.classes[0]["clearance"]),
+                                      nm(self.c.classes[1]["clearance"]), nm(self.c.default_class["diff_pair_gap"])]
+        self.targets["hole_clearance"].append(nm(rules["min_hole_clearance"]))
+        self.targets["edge_clearance"].append(nm(rules["min_copper_edge_clearance"]))
+        self.targets["hole_to_hole"].append(nm(rules["min_hole_to_hole"]))
+        self.targets["track_width"].append(nm(rules["min_track_width"]))
+        self.targets["via_diameter"] += [nm(rules["min_via_diameter"]), nm(rules["min_microvia_diameter"])]
+        self.targets["hole_size"] += [nm(rules["min_through_hole_diameter"]), nm(rules["min_microvia_drill"])]
+        self.targets["annular_width"].append(nm(rules["min_via_annular_width"]))
+        for _ in range(r.randint(0, 5)):
+            self.custom_rule()
+
+    def custom_rule(self):
+        r = self.r
+        n = len(self.c.dru) + 1
+        v = self.pick([0.05, 0.12, 0.25, 0.35, 0.5])
+        vn = int(round(v * 1e6))
+        net = self.pick([x for x in self.netnames if x])
+        layer = self.pick(["", "", '(layer outer) ', '(layer inner) ', '(layer "F.Cu") ', '(layer "B.Cu") '])
+        sev = self.pick(["", "", "", "(severity warning) "])
+        conds = ["A.NetName == '%s'" % net, "A.NetClass == 'HV'", "A.Type == 'Via'", "A.Type == 'Track'",
+                 "A.Type == 'Pad'", "A.Via_Type == 'Micro'", "A.Via_Type != 'Through'", "A.NetName == 'N*'",
+                 "A.NetClass == 'LV' && B.NetClass == 'LV'", "AB.isCoupledDiffPair()", "A.Net != B.Net",
+                 "A.Pad_Type == 'Through-hole'", "A.existsOnLayer('B.Cu')"]
+        if self.areas:
+            conds.append("A.intersectsArea('%s')" % self.pick(self.areas))
+        cond = self.pick(conds)
+        kind = self.pick(["clearance", "clearance", "clearance", "hole_clearance", "edge_clearance", "hole_to_hole",
+                          "track_width", "via_diameter", "hole_size", "annular_width"])
+        if kind in ("track_width", "via_diameter", "hole_size"):
+            lo = {"track_width": [0.12, 0.2], "via_diameter": [0.45, 0.6], "hole_size": [0.2, 0.3]}[kind]
+            lo = self.pick(lo)
+            body = "(min %smm)" % lo
+            self.targets[kind].append(int(round(lo * 1e6)))
+            if r.random() < 0.5:
+                hi = lo + self.pick([0.05, 0.1, 0.2])
+                body += " (max %gmm)" % hi
+                self.targets[kind].append(int(round(hi * 1e6)))
+        else:
+            body = "(min %gmm)" % v
+            self.targets[kind].append(vn)
+        self.c.dru.append('(rule r%d %s%s(condition "%s") (constraint %s %s))' % (n, sev, layer, cond, kind, body))
+
+    # -- motifs: each places a few items in its own cell, near a threshold --
+    def m_parallel(self):
+        cx, cy = self.cell()
+        a, w1, w2, (n1, n2), lay = self.angle(), self.width(), self.width(), self.nets2(), self.layer()
+        g = self.gap(exact=self.axis(a))
+        L = self.r.randint(1000000, 4000000)
+        off = (w1 + w2) / 2 + g
+        for (y, w, n) in ((0, w1, n1), (off, w2, n2)):
+            p = rot(-L / 2, y, a)
+            q = rot(L / 2 + (self.r.randint(-500000, 500000) if y else 0), y, a)
+            self.track((cx + p[0], cy + p[1]), (cx + q[0], cy + q[1]), w, lay, n)
+
+    def m_end_to_end(self):
+        cx, cy = self.cell()
+        a, w1, w2, (n1, n2), lay = self.angle(), self.width(), self.width(), self.nets2(), self.layer()
+        g = self.gap(exact=self.axis(a))
+        d = (w1 + w2) / 2 + g
+        p0, p1 = rot(-3000000, 0, a), rot(0, 0, a)
+        q0, q1 = rot(d, 0, a), rot(d + 2000000, 0, a)
+        self.track((cx + p0[0], cy + p0[1]), (cx + p1[0], cy + p1[1]), w1, lay, n1)
+        if self.r.random() < 0.2:
+            q1 = q0                                  # zero length
+        self.track((cx + q0[0], cy + q0[1]), (cx + q1[0], cy + q1[1]), w2, lay, n2)
+
+    def m_cross(self):
+        cx, cy = self.cell()
+        a, (n1, n2), lay = self.angle(), self.nets2(), self.layer()
+        b = a + self.pick([math.pi / 2, math.pi / 3, 0.0])     # 0: coincident
+        for ang, n in ((a, n1), (b, n2)):
+            p, q = rot(-2000000, 0, ang), rot(2000000 if self.r.random() < 0.8 else 0, 0, ang)
+            self.track((cx + p[0], cy + p[1]), (cx + q[0], cy + q[1]), self.width(), lay, n)
+
+    def arc_points(self, cx, cy, R, a0, span, ccw):
+        """start, mid, end of an arc of radius R from angle a0 through span (radians)."""
+        angs = [a0, a0 + span / 2, a0 + span]
+        if not ccw:
+            angs = angs[::-1]
+        return [(cx + R * math.cos(t), cy + R * math.sin(t)) for t in angs]
+
+    def m_arc_track(self):
+        cx, cy = self.cell()
+        R = self.r.randint(800000, 3000000)
+        w1, w2, (n1, n2), lay = self.width(), self.width(), self.nets2(), self.layer()
+        a0, span = self.r.uniform(-math.pi, math.pi), self.r.uniform(0.5, 4.5)
+        s, m, e = self.arc_points(cx, cy, R, a0, span, self.r.random() < 0.5)
+        self.arc(s, m, e, w1, lay, n1)
+        g = self.gap(exact=False)
+        t = a0 + span * self.r.uniform(0.2, 0.8)
+        inside = self.r.random() < 0.3 and R > 1500000
+        d = R - (w1 + w2) / 2 - g if inside else R + (w1 + w2) / 2 + g
+        px, py = cx + d * math.cos(t), cy + d * math.sin(t)
+        tx, ty = -math.sin(t), math.cos(t)
+        L = self.r.randint(100000, 600000) if inside else self.r.randint(200000, 2000000)
+        self.track((px - tx * L, py - ty * L), (px + tx * L, py + ty * L), w2, lay, n2)
+
+    def m_arc_arc(self):
+        cx, cy = self.cell()
+        R1 = self.r.randint(800000, 2500000)
+        w1, w2, (n1, n2), lay = self.width(), self.width(), self.nets2(), self.layer()
+        R2 = R1 + (w1 + w2) / 2 + self.gap(exact=False)
+        a0, span = self.r.uniform(-math.pi, math.pi), self.r.uniform(0.5, 3.5)
+        self.arc(*self.arc_points(cx, cy, R1, a0, span, self.r.random() < 0.5), w=w1, layer=lay, net=n1)
+        b0 = a0 + self.r.uniform(-0.5, 0.5)
+        self.arc(*self.arc_points(cx, cy, R2, b0, self.r.uniform(0.5, 3.5), self.r.random() < 0.5), w=w2, layer=lay,
+                 net=n2)
+
+    def m_via_track(self):
+        cx, cy = self.cell()
+        kind = self.via_kind()
+        size, drill = self.via_dims(kind)
+        (n1, n2), w = self.nets2(), self.width()
+        a = self.angle()
+        if self.r.random() < 0.5:
+            d = size / 2 + w / 2 + self.gap(exact=self.axis(a))
+        else:
+            d = drill / 2 + w / 2 + self.gap("hole_clearance", exact=self.axis(a))
+        self.via((cx, cy), size, drill, n1, kind)
+        p, q = rot(-1500000, d, a), rot(1500000, d, a)
+        self.track((cx + p[0], cy + p[1]), (cx + q[0], cy + q[1]), w, self.layer(), n2)
+
+    def m_via_via(self):
+        cx, cy = self.cell()
+        k1, k2 = self.via_kind(), self.via_kind()
+        (s1, d1), (s2, d2) = self.via_dims(k1), self.via_dims(k2)
+        n1, n2 = self.nets2()
+        a = self.angle()
+        roll = self.r.random()
+        if roll < 0.4:
+            d = (d1 + d2) / 2 + self.gap("hole_to_hole", exact=self.axis(a))
+        elif roll < 0.8:
+            d = (s1 + s2) / 2 + self.gap(exact=self.axis(a))
+        else:
+            d = self.pick([0, 100, 200, 499, 501, 1000] if self.axis(a) else [0, 100, 200, 490, 510, 1000])
+        self.via((cx, cy), s1, d1, n1, k1)
+        p = rot(d, 0, a)
+        self.via((cx + p[0], cy + p[1]), s2, d2, n2, k2)
+
+    def m_sizes(self):
+        """Size rules: a track width, via diameter, drill and annular ring at a minimum (or a
+        custom rule's maximum) plus or minus the deltas."""
+        cx, cy = self.cell()
+        net = self.pick(self.netnames)
+        tw = max(10000, self.pick(self.targets["track_width"] or [150000]) + self.pick(DELTAS_NM))
+        self.track((cx - 2000000, cy - 2000000), (cx + 2000000, cy - 2000000), tw, self.layer(), net)
+        kind = self.via_kind()
+        size, drill = self.via_dims(kind)
+        which = self.pick(["via_diameter", "hole_size", "annular_width"])
+        t = self.pick(self.targets[which] or [0]) + self.pick(DELTAS_NM)
+        if which == "via_diameter":
+            size = max(drill + 20000, t)
+        elif which == "hole_size":
+            drill = max(20000, min(t, size - 20000))
+        else:
+            drill = max(20000, size - 2 * max(t, 1000))
+        self.via((cx, cy + 1000000), size, drill, net, kind)
+
+    PAD_SHAPES = ["rect", "roundrect", "oval", "circle", "trapezoid", "chamfer", "custom"]
+
+    def pad_spec(self, shape, side, net, kind, exact=True):
+        """(kicad shape word, body, half extent along local y for the flat side or None). A
+        plated hole leaves a ring at the board's annular minimum plus or minus the deltas
+        (exactly at it only when exact: KiCad measures other shapes' rings on a polygon)."""
+        sx, sy = self.pick([800000, 1000000, 1500000]), self.pick([500000, 700000, 1000000])
+        drill = None
+        if kind == "thru_hole":
+            sy = max(sy, 800000)
+            ring = self.pick(self.targets["annular_width"] or [100000]) + self.pick(
+                DELTAS_NM if exact else INEXACT_DELTAS_NM)
+            if self.r.random() < 0.3:
+                ring = self.pick([100000, 150000]) + (0 if exact else self.pick(INEXACT_DELTAS_NM))
+            dmm = max(100000, min(sx, sy) - 2 * max(ring, 1000))
+            drill = mm(dmm)
+            if shape == "oval" and self.r.random() < 0.3:
+                drill = "oval %s %s" % (mm(sx - 300000), mm(sy - 300000))
+        if shape == "circle":
+            sy = sx
+        if shape == "chamfer":
+            body = self.pad_body("rect", (sx, sy), side, net, kind, drill,
+                                 extra="(chamfer_ratio %s) (chamfer %s)" % (
+                                     self.pick(["0.2", "0.3"]), self.pick(["top_left", "top_left bottom_right",
+                                                                           "top_right bottom_left bottom_right"])))
+            return "rect", body, None
+        if shape == "custom":
+            # A box with an arched top, its outline run one way or the other (so the arc runs
+            # clockwise or counter-clockwise), and a stroked arc drawn either way.
+            if self.r.random() < 0.5:
+                poly = "(xy -0.5 0.4) (xy 0.5 0.4) (arc (start 0.5 -0.3) (mid 0 -0.6) (end -0.5 -0.3))"
+            else:
+                poly = "(xy 0.5 0.4) (xy -0.5 0.4) (arc (start -0.5 -0.3) (mid 0 -0.6) (end 0.5 -0.3))"
+            # (starting inside the box, so KiCad merges the primitives into one polygon)
+            arc = self.pick(["(start 0.3 0.3) (mid 0.8 0.7) (end 1.2 0.4)", "(start 1.2 0.4) (mid 0.8 0.7) (end 0.3 0.3)"])
+            prims = "(primitives (gr_poly (pts %s) (width 0) (fill yes)) (gr_arc %s (width 0.15)))" % (poly, arc)
+            body = self.pad_body("custom", (400000, 400000), side, net, "smd", None,
+                                 extra="(options (clearance outline) (anchor %s)) %s" % (
+                                     self.pick(["circle", "rect"]), prims))
+            return "custom", body, None
+        body = self.pad_body(shape, (sx, sy), side, net, kind, drill)
+        flat = None if shape == "trapezoid" else (sx / 2 if shape == "circle" else sy / 2)
+        return shape, body, flat
+
+    def m_pad_track(self):
+        cx, cy = self.cell()
+        back = self.r.random() < 0.3
+        side = "B" if back else "F"
+        shape = self.pick(self.PAD_SHAPES)
+        kind = "thru_hole" if shape not in ("custom", "trapezoid", "chamfer") and self.r.random() < 0.35 else "smd"
+        if kind == "smd" and shape not in ("custom",) and self.r.random() < 0.1:
+            kind = "np_thru_hole" if shape in ("circle", "oval") else kind
+        n1, n2 = self.nets2()
+        if kind == "np_thru_hole":
+            n1 = ""
+        ang = self.pick([0, 90, 180, 270, 45, round(self.r.uniform(0, 360), 1)])
+        # The track beside the pad is turned with it: exact only on the axes. The ring is
+        # measured the way KiCad does (turned points, rounded) for the shapes of its fast path.
+        exact = ang % 90 == 0 and shape in ("rect", "oval", "circle")
+        ring_exact = shape in ("rect", "oval", "circle", "roundrect")
+        word, body, flat = self.pad_spec(shape, side, n1, "smd" if kind == "np_thru_hole" else kind, ring_exact)
+        if kind == "np_thru_hole":
+            body = body.replace('"%s.Cu" "%s.Mask"' % (side, side), '"*.Cu" "*.Mask"')
+            body = body.replace("(layers", "(drill %s) (layers" % mm(500000), 1)
+        self.footprint("P%d" % len(self.c.items), (cx, cy), ang, back, [("1", kind, word, (0, 0), 0, body)])
+        w = self.width()
+        a = math.radians(-ang)          # KiCad's y axis points down: positive angles turn clockwise on screen
+        if flat is not None:
+            d = flat + w / 2 + self.gap("hole_clearance" if kind != "smd" and self.r.random() < 0.3 else "clearance",
+                                        exact=exact)
+        else:
+            d = self.r.randint(500000, 1500000)
+        L = self.r.randint(100000, 400000) if word in ("rect", "roundrect", "oval") else self.r.randint(0, 300000)
+        p, q = rot(-L, d, a), rot(L, d, a)
+        lay = (side + ".Cu") if kind == "smd" else self.layer()
+        self.track((cx + p[0], cy + p[1]), (cx + q[0], cy + q[1]), w, lay, n2)
+
+    def m_pad_pad(self):
+        cx, cy = self.cell()
+        back = self.r.random() < 0.3
+        side = "B" if back else "F"
+        n1, n2 = self.nets2()
+        s1, s2 = self.pick(["rect", "roundrect", "oval", "circle"]), self.pick(["rect", "roundrect", "oval", "circle"])
+        ang = self.pick([0, 90, 30, round(self.r.uniform(0, 360), 1)])
+        exact = ang % 90 == 0 and "roundrect" not in (s1, s2)
+        w1, b1, f1 = self.pad_spec(s1, side, n1, "smd", exact)
+        w2, b2, f2 = self.pad_spec(s2, side, n2, "smd", exact)
+        d = f1 + f2 + self.gap(exact=exact)
+        self.footprint("Q%d" % len(self.c.items), (cx, cy), ang, back,
+                       [("1", "smd", w1, (0, 0), 0, b1), ("2", "smd", w2, (0, d), 0, b2)])
+
+    def m_edge(self):
+        """A track or via near the outline: a straight edge, a rounded corner or the cutout."""
+        w, net = self.width(), self.pick(self.netnames)
+        where = self.pick(["side", "side", "corner", "hole"] if self.corner else ["side", "side", "hole"])
+        a = self.angle()
+        g = self.gap("edge_clearance", exact=where == "side" or (where == "hole" and self.axis(a)))
+        if where == "side":
+            x = self.r.randint(10000000, self.W - 10000000)
+            y = w / 2 + g
+            self.track((x - 1000000, y), (x + 1000000, y), w, self.layer(), net)
+        elif where == "corner":
+            R = self.corner
+            t = self.r.uniform(math.pi * 1.05, math.pi * 1.45)
+            d = R - w / 2 - g
+            px, py = R + d * math.cos(t), R + d * math.sin(t)
+            tx, ty = -math.sin(t), math.cos(t)
+            self.track((px - tx * 200000, py - ty * 200000), (px + tx * 200000, py + ty * 200000), w, self.layer(), net)
+        else:
+            hx, hy, hr = self.hole
+            kind = self.via_kind()
+            size, drill = self.via_dims(kind)
+            d = hr + size / 2 + g
+            self.via((hx + d * math.cos(a), hy + d * math.sin(a)), size, drill, net, kind)
+
+    def zone_text(self, net, layer, pts, priority=0, clearance=0.2):
+        body = " ".join("(xy %s %s)" % (mm(x), mm(y)) for x, y in pts)
+        return ('\t(zone (net %d) (net_name "%s") (layer "%s") (uuid "%s") (hatch edge 0.5) (priority %d)'
+                ' (connect_pads (clearance %g)) (min_thickness 0.25) (filled_areas_thickness no)'
+                ' (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts %s)))' % (
+                    self.c.net(net), net, layer, self.c.uuid(), priority, clearance, body))
+
+    def m_zone(self):
+        cx, cy = self.cell()
+        net = self.pick([n for n in self.netnames if n] + [""])
+        lay = self.layer()
+        h = self.r.randint(3000000, 4500000)
+        pts = [(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)]
+        self.c.add(self.zone_text(net, lay, pts, self.r.randint(0, 3), self.pick([0.2, 0.3, 0.5])))
+        self.c.zones = True
+        # Something of another net inside it, which the fill must avoid.
+        other = self.pick([n for n in self.netnames if n != net])
+        if self.r.random() < 0.5:
+            self.track((cx - 1000000, cy), (cx + 1000000, cy), self.width(), lay, other)
+        else:
+            kind = self.via_kind()
+            s, d = self.via_dims(kind)
+            self.via((cx, cy), s, d, other, kind)
+
+    def m_area(self):
+        """A rule area: a keepout barring some kinds of item, or a named area for custom rules,
+        with an item crossing it or ending at its outline."""
+        cx, cy = self.cell()
+        h = self.r.randint(1500000, 3500000)
+        keepout = self.r.random() < 0.7
+        name = "area%d" % len(self.areas)
+        self.areas.append(name)
+        bar = {k: keepout and self.r.random() < 0.6 for k in ("tracks", "vias", "pads", "copperpour", "footprints")}
+        layers = self.pick([["F.Cu"], ["B.Cu"], self.c.copper(), [self.layer()]])
+        flag = lambda b: "not_allowed" if b else "allowed"
+        body = " ".join("(xy %s %s)" % (mm(x), mm(y)) for x, y in
+                        [(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)])
+        self.c.add('\t(zone (net 0) (net_name "") (layers %s) (uuid "%s") (name "%s") (hatch edge 0.5)'
+                   ' (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no)'
+                   ' (keepout (tracks %s) (vias %s) (pads %s) (copperpour %s) (footprints %s))'
+                   ' (placement (enabled no) (sheetname "")) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+                   ' (polygon (pts %s)))' % (" ".join('"%s"' % l for l in layers), self.c.uuid(), name,
+                                             flag(bar["tracks"]), flag(bar["vias"]), flag(bar["pads"]),
+                                             flag(bar["copperpour"]), flag(bar["footprints"]), body))
+        w, net = self.width(), self.pick(self.netnames)
+        edge_x = cx + h + w / 2 + self.pick([-600, -400, 0, 400, 600, -300000])
+        self.track((edge_x, cy - 500000), (edge_x + 2000000, cy - 500000), w, self.pick(layers), net)
+        kind = self.via_kind()
+        s, d = self.via_dims(kind)
+        self.via((cx - h - s / 2 - self.pick([-600, 0, 600, 200000]), cy + 500000), s, d, net, kind)
+
+    MOTIFS = ["m_parallel", "m_parallel", "m_end_to_end", "m_cross", "m_arc_track", "m_arc_track", "m_arc_arc",
+              "m_via_track", "m_via_via", "m_via_via", "m_sizes", "m_pad_track", "m_pad_track", "m_pad_pad",
+              "m_edge", "m_edge", "m_zone", "m_area"]
+
+    def outline(self):
+        W, H = self.W, self.H
+        stroke = '(stroke (width 0.05) (type default))'
+        self.corner = 0
+        if self.r.random() < 0.5:
+            self.c.add('\t(gr_rect (start 0 0) (end %s %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+                mm(W), mm(H), stroke, self.c.uuid()))
+        else:
+            R = self.corner = self.pick([2000000, 3000000])
+            k = R * (1 - math.sqrt(0.5))
+            lines = [((R, 0), (W - R, 0)), ((W, R), (W, H - R)), ((W - R, H), (R, H)), ((0, H - R), (0, R))]
+            arcs = [((W - R, 0), (W - k, k), (W, R)), ((W, H - R), (W - k, H - k), (W - R, H)),
+                    ((R, H), (k, H - k), (0, H - R)), ((0, R), (k, k), (R, 0))]
+            for (p, q) in lines:
+                self.c.add('\t(gr_line (start %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
+                    mm(p[0]), mm(p[1]), mm(q[0]), mm(q[1]), stroke, self.c.uuid()))
+            for (s, m, e) in arcs:
+                if self.r.random() < 0.5:      # either direction
+                    s, e = e, s
+                self.c.add('\t(gr_arc (start %s %s) (mid %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
+                    mm(s[0]), mm(s[1]), mm(m[0]), mm(m[1]), mm(e[0]), mm(e[1]), stroke, self.c.uuid()))
+        self.c.fixed = len(self.c.items)
+        cx, cy = self.cell()
+        self.hole = (cx, cy, self.pick([1000000, 1500000]))
+        self.c.add('\t(gr_circle (center %s %s) (end %s %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+            mm(cx), mm(cy), mm(cx + self.hole[2]), mm(cy), stroke, self.c.uuid()))
+
+    def build(self):
+        self.outline()
+        n_areas = self.r.randint(0, 2)
+        for _ in range(n_areas):
+            self.m_area()
+        self.project()
+        for _ in range(self.r.randint(6, 16)):
+            getattr(self, self.pick(self.MOTIFS))()
+        return self.c
+
+
+def fmt_angle(a):
+    a = round(a, 3)
+    return ("%g" % a) if a != int(a) else "%d" % int(a)
+
+
+def generate(seed):
+    """The Case of a seed. Equal seeds give byte-identical boards, projects and rules."""
+    return Gen(seed).build()
+
+
+# ---------------------------------------------------------------------------------------------
+# Checking one board
+
+# Folders of other name lengths to rerun KiCad from (the "kicad_varies" ignore entry): the path
+# changes KiCad's heap layout, and with it any answer that depends on memory order.
+VARIANT_PREFIXES = ["v-", "kicad-variant-two-", "a-third-and-much-longer-folder-name-for-kicad-"]
+
+
+def load_ignore(path=IGNORE_FILE):
+    """The ignore list, each entry a documented KiCad nondeterminism with its reason: {"side":
+    "missed"|"extra", "type": KiCad type, "reason": why} sets aside a kind of difference, and
+    {"kind": "kicad_varies", "reason": why} reruns KiCad on a seed that differs, from folders of
+    other name lengths, and sets the seed aside when one of KiCad's own answers is exactly
+    hyperdrc's. A missing file is an empty list; an entry without a reason is refused."""
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    entries = data.get("ignore", []) if isinstance(data, dict) else data
+    for e in entries:
+        if not e.get("reason"):
+            raise ValueError("ignore entry needs a reason: %r" % (e,))
+        if e.get("kind") == "kicad_varies":
+            continue
+        if e.get("side") not in ("missed", "extra") or not e.get("type"):
+            raise ValueError("ignore entry needs side (missed/extra), type and reason, or kind kicad_varies: %r" % (e,))
+    return entries
+
+
+def signature(cmp):
+    """The mismatch of a compare() result as a sorted list of (side, type)."""
+    sig = set()
+    for t, c in cmp.get("by_type", {}).items():
+        for side in ("missed", "extra"):
+            if c.get(side):
+                sig.add((side, t))
+    return sorted(sig)
+
+
+def classify(cmp, ignore):
+    """(unexplained signature, ignored signature)."""
+    sig = signature(cmp)
+    ign = {(e["side"], e["type"]) for e in ignore if "side" in e}
+    return [s for s in sig if s not in ign], [s for s in sig if s in ign]
+
+
+def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
+    """Both checkers on `board` (KiCad first; with refill it fills the zones and saves the board,
+    which hyperdrc then reads). Returns {"status": "ok"|"mismatch"|"error"|"incomplete", ...}."""
+    folder = os.path.dirname(board)
+    krep, hrep = os.path.join(folder, "kicad.json"), os.path.join(folder, "hyperdrc.json")
+    try:
+        bench.run_kicad(cli, board, krep, runner, ("--refill-zones", "--save-board") if refill else ())
+    except (OSError, RuntimeError) as e:
+        return {"status": "error", "error": "kicad: %s" % e, "signature": [["error", "kicad"]]}
+    bench.fresh(hrep)
+    p = runner([hyperdrc, "--input", board, "--report", hrep, "-q", "--all-track-errors", "--threads", "1"],
+               capture_output=True, text=True)
+    if p.returncode not in (0, 2, 3) or not os.path.exists(hrep):
+        return {"status": "error", "error": "hyperdrc exit %s: %s" % (p.returncode, (p.stderr or "").strip()[-2000:]),
+                "signature": [["error", "hyperdrc"]]}
+    with open(krep, encoding="utf-8") as f:
+        kicad = json.load(f)
+    with open(hrep, encoding="utf-8") as f:
+        ours = json.load(f)
+    with open(board, encoding="utf-8") as f:
+        scope = bench.checked_uuids(f.read())
+    cmp = bench.compare_reports(kicad, ours, scope)
+    out = {"compare": cmp, "signature": [list(s) for s in signature(cmp)], "exit": p.returncode}
+    if p.returncode == 3:
+        out.update(status="incomplete", notes=ours.get("notes", []))
+        out["signature"].append(["incomplete", "hyperdrc"])
+    else:
+        out["status"] = "mismatch" if out["signature"] else "ok"
+    return out
+
+
+def ddmin(seq, test):
+    """The shortest sublist of seq found by deleting chunks (halves, then quarters, down to
+    single elements) while test(sublist) stays true. seq itself is assumed to pass."""
+    seq, n = list(seq), 2
+    while seq:
+        chunk = max(1, math.ceil(len(seq) / n))
+        for i in range(0, len(seq), chunk):
+            cand = seq[:i] + seq[i + chunk:]
+            if test(cand):
+                seq, n = cand, max(2, n - 1)
+                break
+        else:
+            if chunk == 1:
+                break
+            n = min(len(seq), n * 2)
+    return seq
+
+
+def shrink(items, rules, failing, keep=0):
+    """Delete items, then custom rules, while failing(items, rules) stays true; the first `keep`
+    items (the board's outline: without one KiCad checks less) are never deleted. Returns
+    (items, rules, number of checks made)."""
+    checks = [0]
+    head = list(items[:keep])
+
+    def test(it, ru):
+        checks[0] += 1
+        return failing(it, ru)
+
+    items = head + ddmin(items[keep:], lambda c: test(head + c, rules))
+    rules = ddmin(rules, lambda c: test(items, c))
+    return items, rules, checks[0]
+
+
+def run_seed(seed, hyperdrc, cli, out, ignore, do_shrink=True, runner=subprocess.run):
+    """Generate, check and (on a failure) shrink one seed. Returns its summary row."""
+    case = generate(seed)
+    tmp = tempfile.mkdtemp(prefix="hd-fuzz-%d-" % seed)
+    try:
+        board = case.write(tmp)
+        res = check_board(board, hyperdrc, cli, case.zones, runner)
+        res["seed"] = seed
+        want = {tuple(s) for s in res["signature"]}
+        if res["status"] == "mismatch":
+            unexplained, ignored = classify(res["compare"], ignore)
+            res["ignored"] = [list(s) for s in ignored]
+            if not unexplained:
+                res["status"] = "ignored"
+            want = set(unexplained)     # shrink towards what isn't explained
+        if res["status"] == "mismatch" and any(e.get("kind") == "kicad_varies" for e in ignore):
+            for prefix in VARIANT_PREFIXES:
+                d = tempfile.mkdtemp(prefix=prefix)
+                try:
+                    again = check_board(case.write(d), hyperdrc, cli, case.zones, runner)
+                finally:
+                    shutil.rmtree(d, ignore_errors=True)
+                if again["status"] == "ok":
+                    res["status"] = "kicad_varies"
+                    res["kicad_varies"] = {"matched_from": prefix}
+                    break
+        if res["status"] in ("ok", "ignored", "kicad_varies"):
+            return res
+        dest = os.path.join(out, "seed-%d" % seed)
+        case.write(os.path.join(dest, "original"))
+        if do_shrink:
+            tries = iter(range(1, 1 << 30))
+
+            def failing(it, ru):
+                d = os.path.join(tmp, "s%d" % next(tries))
+                r = check_board(case.write(d, it, ru), hyperdrc, cli, case.zones, runner)
+                shutil.rmtree(d, ignore_errors=True)
+                return bool(want & {tuple(s) for s in r.get("signature", [])})
+            items, rules, n = shrink(case.items, case.dru, failing, case.fixed)
+            minimal = case.write(os.path.join(dest, "minimal"), items, rules)
+            res["shrunk"] = {"items": len(items), "from_items": len(case.items), "rules": len(rules),
+                             "from_rules": len(case.dru), "checks": n}
+            final = check_board(minimal, hyperdrc, cli, case.zones, runner)
+            res["minimal"] = {k: final.get(k) for k in ("status", "signature", "compare", "error", "notes") if k in final}
+        with open(os.path.join(dest, "result.json"), "w", encoding="utf-8") as f:
+            json.dump(res, f, indent=2, sort_keys=True)
+        return res
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def parse_seeds(text):
+    """'0:200' (start:stop), '5' or '1,7,9'."""
+    if ":" in text:
+        a, b = text.split(":", 1)
+        return list(range(int(a), int(b)))
+    return [int(s) for s in text.split(",") if s.strip()]
+
+
+def run(seeds, hyperdrc, cli, out, jobs=1, time_limit=None, do_shrink=True, ignore=None, runner=subprocess.run,
+        clock=time.monotonic, log=None):
+    """Every seed (in parallel with jobs > 1). Returns the summary: counts, the failing rows
+    and whether the time limit stopped the run early."""
+    ignore = load_ignore() if ignore is None else ignore
+    os.makedirs(out, exist_ok=True)
+    start, rows, stopped = clock(), [], False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        pending, it, seed_of = set(), iter(seeds), {}
+        while True:
+            while len(pending) < max(1, jobs) and not stopped:
+                if time_limit is not None and clock() - start > time_limit:
+                    stopped = True
+                    break
+                s = next(it, None)
+                if s is None:
+                    break
+                f = pool.submit(run_seed, s, hyperdrc, cli, out, ignore, do_shrink, runner)
+                seed_of[f] = s
+                pending.add(f)
+            if not pending:
+                break
+            done, pending = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+            for f in done:
+                try:
+                    r = f.result()
+                except Exception as e:  # noqa: BLE001 - one seed's failure must not end the run unreported
+                    r = {"seed": seed_of[f], "status": "error", "error": "%s: %s" % (type(e).__name__, e),
+                         "signature": [["error", "parity_fuzz"]]}
+                rows.append(r)
+                if log and r["status"] not in ("ok",):
+                    log("seed %d: %s %s" % (r["seed"], r["status"], r.get("signature") or r.get("ignored")))
+    rows.sort(key=lambda r: r["seed"])
+    counts = {}
+    for r in rows:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    failing = [r for r in rows if r["status"] not in ("ok", "ignored", "kicad_varies")]
+    return {"seeds_asked": len(seeds), "seeds_run": len(rows), "stopped_by_time_limit": stopped,
+            "seconds": round(clock() - start, 1), "counts": counts,
+            "failures": [{k: r.get(k) for k in ("seed", "status", "signature", "error", "notes", "shrunk", "minimal")
+                          if r.get(k) is not None} for r in failing],
+            "ignored": [{"seed": r["seed"], "status": r["status"], "signature": r.get("ignored") or r.get("signature")}
+                        for r in rows if r["status"] in ("ignored", "kicad_varies")]}
+
+
+def summary_markdown(summary, run_url=None):
+    lines = ["Randomised parity against KiCad: %d of %d seeds run in %s s%s." % (
+        summary["seeds_run"], summary["seeds_asked"], summary["seconds"],
+        " (stopped by the time limit)" if summary["stopped_by_time_limit"] else "")]
+    lines.append("")
+    lines.append("| Outcome | Seeds |")
+    lines.append("|---|---:|")
+    for k in sorted(summary["counts"]):
+        lines.append("| %s | %d |" % (k, summary["counts"][k]))
+    if summary["failures"]:
+        lines += ["", "| Seed | Status | Mismatch | Shrunk to |", "|---:|---|---|---|"]
+        for f in summary["failures"][:50]:
+            sh = f.get("shrunk")
+            lines.append("| %d | %s | %s | %s |" % (
+                f["seed"], f["status"], ", ".join("%s %s" % tuple(s) for s in f.get("signature") or []) or
+                (f.get("error") or "")[:120],
+                "%d of %d items, %d of %d rules" % (sh["items"], sh["from_items"], sh["rules"], sh["from_rules"])
+                if sh else "-"))
+        if len(summary["failures"]) > 50:
+            lines.append("")
+            lines.append("... and %d more." % (len(summary["failures"]) - 50))
+    if run_url:
+        lines += ["", "Run: %s (the boards are in its artifact)." % run_url]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------------
+# The nightly issue
+
+def github_api(token, base="https://api.github.com", opener=urllib.request.urlopen):
+    """A function (method, path, body) -> decoded JSON, for the GitHub REST API."""
+    def call(method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(base + path, data=data, method=method, headers={
+            "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "hyperdrc-parity-fuzz"})
+        with opener(req) as resp:
+            text = resp.read().decode()
+        return json.loads(text) if text else None
+    return call
+
+
+ISSUE_MARKER = "<!-- hyperdrc parity-fuzz -->"
+
+
+def find_issue(repo, api):
+    """The number of the open parity-fuzz issue, or None: by its label, else by the marker in
+    its body (the label may have been dropped or renamed)."""
+    for query in ("state=open&labels=%s&per_page=100" % ISSUE_LABEL, "state=open&per_page=100"):
+        issues = [i for i in api("GET", "/repos/%s/issues?%s" % (repo, query)) or [] if "pull_request" not in i]
+        if "labels=" not in query:
+            issues = [i for i in issues if ISSUE_MARKER in (i.get("body") or "")]
+        if issues:
+            return min(i["number"] for i in issues)
+    return None
+
+
+def report_issue(summary, repo, api, run_url=None):
+    """Opens the one parity-fuzz issue, or updates the open one (title and body replaced, a
+    comment added). Does nothing when the summary has no failures. Returns ("none" | "opened"
+    | "updated", number)."""
+    if not summary["failures"]:
+        return "none", None
+    body = ISSUE_MARKER + "\n" + summary_markdown(summary, run_url)
+    title = "Randomised parity: %d seed(s) differ from KiCad" % len(summary["failures"])
+    n = find_issue(repo, api)
+    if n is not None:
+        api("PATCH", "/repos/%s/issues/%d" % (repo, n), {"title": title, "body": body})
+        api("POST", "/repos/%s/issues/%d/comments" % (repo, n),
+            {"body": "Another run found mismatches.\n\n" + summary_markdown(summary, run_url)})
+        return "updated", n
+    made = api("POST", "/repos/%s/issues" % repo, {"title": title, "body": body, "labels": [ISSUE_LABEL]})
+    return "opened", made["number"]
+
+
+# ---------------------------------------------------------------------------------------------
+
+def main(argv=None, runner=subprocess.run, api=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    g = sub.add_parser("gen", help="write the board of a seed")
+    g.add_argument("seed", type=int)
+    g.add_argument("--out", required=True)
+    r = sub.add_parser("run", help="check seeds with hyperdrc and kicad-cli")
+    r.add_argument("--hyperdrc", required=True)
+    r.add_argument("--seeds", default="0:200", help="start:stop, or a comma-separated list (default 0:200)")
+    r.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    r.add_argument("--out", default="fuzz-out", help="folder for failing seeds (default fuzz-out)")
+    r.add_argument("--json", help="write the summary here")
+    r.add_argument("--markdown", help="write the summary as Markdown here")
+    r.add_argument("--time-limit", type=float, help="stop starting seeds after this many seconds (and fail)")
+    r.add_argument("--no-shrink", action="store_true")
+    i = sub.add_parser("issue", help="open or update the parity-fuzz issue from a summary")
+    i.add_argument("--summary", required=True)
+    i.add_argument("--repo", required=True)
+    i.add_argument("--run-url")
+    a = ap.parse_args(argv)
+    if a.cmd == "gen":
+        path = generate(a.seed).write(a.out)
+        print(path)
+        return 0
+    if a.cmd == "issue":
+        with open(a.summary, encoding="utf-8") as f:
+            summary = json.load(f)
+        if api is None:
+            token = os.environ.get("GITHUB_TOKEN")
+            if not token:
+                print("GITHUB_TOKEN is not set", file=sys.stderr)
+                return 1
+            api = github_api(token)
+        what, n = report_issue(summary, a.repo, api, a.run_url)
+        print("issue: %s%s" % (what, " #%d" % n if n else ""))
+        return 0
+    cli = bench.find_kicad_cli()
+    if not cli:
+        ap.error("kicad-cli not found: put it on the PATH or set KICAD_CLI")
+    summary = run(parse_seeds(a.seeds), a.hyperdrc, cli, a.out, a.jobs, a.time_limit, not a.no_shrink,
+                  runner=runner, log=lambda m: print(m, file=sys.stderr))
+    md = summary_markdown(summary)
+    print(md)
+    if a.json:
+        with open(a.json, "w", encoding="utf-8") as f:
+            json.dump(summary, f, indent=2, sort_keys=True)
+    if a.markdown:
+        with open(a.markdown, "w", encoding="utf-8") as f:
+            f.write(md + "\n")
+    if summary["stopped_by_time_limit"]:
+        print("the time limit stopped the run after %d of %d seeds" % (summary["seeds_run"], summary["seeds_asked"]),
+              file=sys.stderr)
+        return 1
+    return 1 if summary["failures"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

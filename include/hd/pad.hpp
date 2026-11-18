@@ -72,6 +72,17 @@ struct PadCopper {
 // KiCad's half of an integer size (C++ integer division, so odd sizes round toward zero).
 inline double half_of(double v) { return std::trunc(v / 2); }
 
+// KiCad's sine and cosine of an angle in degrees (EDA_ANGLE::Sin, Cos): exact at multiples of
+// 45 degrees, std::sin and std::cos of the angle in radians otherwise.
+double kicad_sin(double deg);
+double kicad_cos(double deg);
+
+// The distance KiCad measures between two points given relative to a pad's centre after
+// turning both by the pad's angle: each turned and rounded to whole nm (RotatePoint), the
+// distance rounded too (VECTOR2I::EuclideanNorm). KiCad's annular width test measures a
+// turned pad's ring this way, so a ring exactly at the minimum can come out 1 nm short.
+double kicad_rotated_distance(Vec a, Vec b, double angle_deg);
+
 // The copper of a pad at board position `pos` with board-frame rotation `angle_deg`.
 PadCopper build_pad_copper(const PadGeom& g, Vec pos, double angle_deg);
 

@@ -167,4 +167,13 @@ double Rules::max_distance() const {
     return m;
 }
 
+bool Rules::hole_to_hole_tested() const {
+    if (hole_to_hole > 0) return true;
+    if (custom && custom->errors.empty())
+        for (const auto& r : custom->rules)
+            for (const auto& c : r.constraints)
+                if (c.type == Constraint::HoleToHole && c.min && *c.min > 0) return true;
+    return false;
+}
+
 }  // namespace hd

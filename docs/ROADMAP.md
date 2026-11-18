@@ -48,9 +48,10 @@ The working plan is [PLAN.md](PLAN.md): twenty numbered items with what to do, t
 what counts as done for each, kept current by the pull request that completes an item. It
 replaces the ten-item list that stood here. In order:
 
-- **A. Measurement and guardrails** (1 to 3): a ledger of what KiCad finds that HyperDRC
-  doesn't check, stage timings; fixtures for what is only verified by hand, and gates that
-  cannot pass without checking; randomised parity against KiCad, nightly.
+- **A. Measurement and guardrails** (1 to 3, done): a ledger of what KiCad finds that
+  HyperDRC doesn't check, stage timings; fixtures for what is only verified by hand, and gates
+  that cannot pass without checking; randomised parity against KiCad on every pull request
+  and nightly (`tools/parity_fuzz.py`).
 - **F. Creepage** (14, 15), second since 2026-11-18: an exact surface-path engine, then the
   check. Design notes and two
   reference implementations are in

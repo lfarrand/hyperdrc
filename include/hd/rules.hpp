@@ -41,7 +41,7 @@ struct Rules {
     double min_annular = 0;           // via (size - drill) / 2; 0 = not checked
     double min_microvia_diameter = 0; // 0 = not checked
     double min_microvia_drill = 0;    // 0 = not checked
-    double hole_to_hole = 250000;     // drill edge to drill edge, any nets; 0 = only co-located holes
+    double hole_to_hole = 250000;     // drill edge to drill edge, any nets; 0 = off unless a custom rule sets one
     double hole_clearance = 250000;   // drill edge to other-net copper; 0 = only holes cutting copper
     double edge_clearance = 500000;   // copper to board outline; 0 = only copper crossing it
     double epsilon = kKicadDrcEpsilonNm;
@@ -84,6 +84,10 @@ struct Rules {
     // The largest distance any rule can require (sizes the spatial grid), custom rules
     // included.
     double max_distance() const;
+    // Whether KiCad runs its hole to hole test at all: only when some hole to hole constraint,
+    // the board's or a custom rule's, is above 0 (DRC_ENGINE::QueryWorstConstraint). Without
+    // one, co-located holes aren't reported either.
+    bool hole_to_hole_tested() const;
 
     // Custom rules from the board's .kicad_dru (null: none), and the file's name.
     std::shared_ptr<const RuleFile> custom;

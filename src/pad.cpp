@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace hd {
 
@@ -244,6 +245,58 @@ HoleShape build_pad_hole(Vec drill, bool oblong, Vec pos, double angle) {
     h.a = pos - half_len;
     h.b = pos + half_len;
     return h;
+}
+
+namespace {
+// KiCad's M_SQRT1_2 (halving a double is exact, so this equals it).
+constexpr double kSqrt1_2 = std::numbers::sqrt2 / 2;
+}  // namespace
+
+double kicad_sin(double deg) {
+    double d = std::fmod(deg, 360.0);
+    if (d < 0) d += 360.0;
+    if (d == 0.0 || d == 180.0) return 0.0;
+    if (d == 45.0 || d == 135.0) return kSqrt1_2;
+    if (d == 225.0 || d == 315.0) return -kSqrt1_2;
+    if (d == 90.0) return 1.0;
+    if (d == 270.0) return -1.0;
+    return std::sin(d * (std::numbers::pi / 180.0));  // EDA_ANGLE::AsRadians: the constant first
+}
+
+double kicad_cos(double deg) {
+    double d = std::fmod(deg, 360.0);
+    if (d < 0) d += 360.0;
+    if (d == 0.0) return 1.0;
+    if (d == 180.0) return -1.0;
+    if (d == 90.0 || d == 270.0) return 0.0;
+    if (d == 45.0 || d == 315.0) return kSqrt1_2;
+    if (d == 135.0 || d == 225.0) return -kSqrt1_2;
+    return std::cos(d * (std::numbers::pi / 180.0));
+}
+
+namespace {
+
+// RotatePoint (libs/kimath trigo.cpp) of an integer point about the origin.
+Vec kicad_rotate(Vec p, double deg) {
+    double d = std::fmod(deg, 360.0);
+    if (d < 0) d += 360.0;
+    if (d == 0.0) return p;
+    if (d == 90.0) return {p.y, -p.x};
+    if (d == 180.0) return {-p.x, -p.y};
+    if (d == 270.0) return {-p.y, p.x};
+    const double s = kicad_sin(d), c = kicad_cos(d);
+    return {std::round(p.y * s + p.x * c), std::round(p.y * c - p.x * s)};  // KiROUND: half away from 0
+}
+
+}  // namespace
+
+double kicad_rotated_distance(Vec a, Vec b, double angle_deg) {
+    const Vec ra = kicad_rotate(a, angle_deg), rb = kicad_rotate(b, angle_deg);
+    const double x = std::abs(ra.x - rb.x), y = std::abs(ra.y - rb.y);
+    if (x == y) return std::round(x * std::numbers::sqrt2);  // EuclideanNorm's 45 degree shortcut
+    if (x == 0) return y;
+    if (y == 0) return x;
+    return std::round(std::hypot(x, y));
 }
 
 }  // namespace hd

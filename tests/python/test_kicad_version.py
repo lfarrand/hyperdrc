@@ -146,6 +146,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("ppa:", self.code)
         self.assertIsNone(re.search(r"apt-get[^\n]*install[^\n]*\bkicad", self.code))
 
+    def test_the_nightly_parity_run_installs_the_same_kicad(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "parity-nightly.yml"), encoding="utf-8") as f:
+            nightly = f.read()
+        found = self.USES.findall(nightly)
+        self.assertEqual(len(found), 1)
+        ref, version, packages = found[0]
+        self.assertEqual(version, '"%s"' % kv.recorded())
+        self.assertEqual(ref, self.USES.findall(self.ci)[0][0])     # the same pin as ci.yml
+        self.assertEqual(packages, "kicad")
+        self.assertIn("python3 tools/kicad_version.py", nightly)
+        code = "\n".join(line for line in nightly.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotIn("add-apt-repository", code)
+
 
 if __name__ == "__main__":
     unittest.main()

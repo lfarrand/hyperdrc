@@ -103,6 +103,28 @@
         "clearance/error": 1,
         "items_not_allowed/error": 3
       }
+    },
+    "touching": {
+      "why": "KiCad 10.0.8 at a required distance of 0: exactly touching copper is an edge or hole clearance finding only for shapes measured from their outline (a rectangular pad, an arc; a via against a circle on the outline), never for tracks, vias, round pads or holes, and 1 nm over always is; copper of other nets touching is a short whichever side has no net (two tracks in each uuid order, a track over a pad without a net); turned tracks 0.41 nm apart are a short, tracks 1 nm apart a clearance finding (found by tools/parity_fuzz.py)",
+      "kicad": {
+        "copper_edge_clearance/error": 10,
+        "hole_clearance/error": 1,
+        "shorting_items/error": 8,
+        "clearance/error": 1
+      }
+    },
+    "fuzz_found": {
+      "why": "KiCad 10.0.8: a cluster of copper without pads takes the net of its first item in the file (a GND via over two +5V vias makes them GND, so the +5V track is too close); an F.Cu-only edge clearance rule holds a buried via (edge rules are evaluated on no layer); \"A.Net != B.Net\" holds between a track and the outline (net 0) and relaxes the board minimum; a round plated pad turned 67.6 degrees with a ring of exactly the minimum measures 0.099999 mm (found by tools/parity_fuzz.py)",
+      "kicad": {
+        "copper_edge_clearance/error": 1,
+        "clearance/error": 1,
+        "shorting_items/error": 1,
+        "annular_width/error": 1
+      }
+    },
+    "no_hole_to_hole": {
+      "why": "KiCad 10.0.8 skips its hole to hole test, co-located holes included, when no hole to hole rule is above 0 (found by tools/parity_fuzz.py)",
+      "kicad": {}
     }
   }
 }
