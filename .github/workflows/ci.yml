@@ -124,9 +124,13 @@ jobs:
         # changed: a board edited by hand, or a generator change whose boards weren't committed.
         run: |
           python3 tests/kicad/make_boards.py
-          if [ -n "$(git status --porcelain)" ]; then
-            git status --porcelain
-            git --no-pager diff --stat
+          changed=$(git status --porcelain -- tests/kicad)
+          if [ -n "$changed" ]; then
+            echo "$changed"
+            git --no-pager diff -- tests/kicad | head -300
+            # The rewritten files go into the artifact (drift/), to compare or commit.
+            mkdir -p drift
+            git status --porcelain -- tests/kicad | cut -c4- | xargs -I{} cp {} drift/
             echo "::error::tests/kicad differs from what make_boards.py writes: run it and commit the boards"
             exit 1
           fi
@@ -154,6 +158,7 @@ jobs:
             bench.md
             kicad-io.json
             bench-out/*.json
+            drift/
   mps-token:
     # Whether MPS_REPO_TOKEN is set. A job's own `if:` can't read secrets, so mps-board asks this
     # job: without the secret (a fork, or the secret removed) mps-board shows as skipped rather
