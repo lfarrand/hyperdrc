@@ -95,7 +95,7 @@ jobs:
         # time and serves only the newest release. Moving to a new KiCad: change `version` here
         # and in mps-board, with expect.json (tests/python/test_kicad_version.py holds them
         # together).
-        uses: lfarrand/kicad-packages@9c433a2929a7e18abea88e0f1a283cd5185ecf5f
+        uses: lfarrand/kicad-packages@ae141b87213936c3b8d472889a5ad0f48c2a652a
         with:
           version: "10.0.8"
           packages: kicad kicad-demos
@@ -204,7 +204,7 @@ jobs:
           echo "LIVE_SHA=$(git -C mps rev-parse --short HEAD)" >> "$GITHUB_ENV"
       - name: Install KiCad 10
         # The same KiCad as kicad-compare, from the package store (see there).
-        uses: lfarrand/kicad-packages@9c433a2929a7e18abea88e0f1a283cd5185ecf5f
+        uses: lfarrand/kicad-packages@ae141b87213936c3b8d472889a5ad0f48c2a652a
         with:
           version: "10.0.8"
           packages: kicad
