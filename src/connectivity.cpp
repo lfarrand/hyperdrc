@@ -318,6 +318,15 @@ private:
         });
     }
 
+    int line_of(const Item& it) const {
+        switch (it.kind) {
+            case Kind::Track: return b_.tracks[static_cast<std::size_t>(it.index)].line;
+            case Kind::Via: return b_.vias[static_cast<std::size_t>(it.index)].line;
+            case Kind::Pad: return b_.pads[static_cast<std::size_t>(it.index)].line;
+        }
+        return 0;
+    }
+
     bool free_pad(const Item& it) const {
         if (it.kind != Kind::Pad) return false;
         const Pad& p = b_.pads[static_cast<std::size_t>(it.index)];
@@ -354,13 +363,21 @@ private:
             }
             if (conflict || votes.empty()) continue;
             int origin = pad_net;
+            if (!origin && votes.size() > 1) ++out.ambiguous;
             if (!origin) {
-                int best = 0;
-                for (const auto& [n, c] : votes)
-                    if (c > best) {
-                        best = c;
-                        origin = n;
+                // No pad decides: KiCad takes the net of the first item with one in its cluster
+                // search (CN_CLUSTER::Add), which starts from the item it built first: tracks
+                // and vias in file order, then pads (CN_CONNECTIVITY_ALGO::Build; strictly the
+                // lowest CN_ITEM address in a std::set, which follows that order).
+                std::pair<int, int> first{2, 0};
+                for (std::uint32_t m : members) {
+                    if (net_[m] <= 0) continue;
+                    const std::pair<int, int> key{items_[m].kind == Kind::Pad ? 1 : 0, line_of(items_[m])};
+                    if (key < first) {
+                        first = key;
+                        origin = net_[m];
                     }
+                }
             }
             for (std::uint32_t m : members)
                 if (can_change_net(items_[m]) && net_[m] != origin) {

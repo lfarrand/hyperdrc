@@ -18,10 +18,11 @@ first gives tracks and vias the net of the pads they touch and works out where v
 have copper.
 
 Against KiCad 10.0.8's own DRC it now finds exactly what KiCad finds, in its scope, on every
-one of KiCad's 13 demo boards, 14 purpose-made fixture boards and the 12-layer MPS Switching
-Cell board: no missed findings and no extra ones. CI fails on either for the demos and the
-fixtures; the MPS board, still being routed and private, is compared in CI and reported, not
-gating. It is 25 to 170
+one of KiCad's 13 demo boards, 17 purpose-made fixture boards and the 12-layer MPS Switching
+Cell board: no missed findings and no extra ones, and on 5,000 randomly generated boards with
+geometry placed at the rules' thresholds. CI fails on either for the demos, the fixtures and
+200 generated boards; the MPS board, still being routed and private, is compared in CI and
+reported, not gating. It is 25 to 170
 times faster than `kicad-cli pcb drc` on the same machine: the 85 MB Jetson baseboard takes
 0.66 s against KiCad's 48 s, the 70 MB vme-wren board 0.80 s against 114 s
 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)). Not checked yet: connectivity (unconnected and
@@ -73,7 +74,7 @@ Any option overrides the project.
 | `--min-via-diameter-um N` | 0 (off) | Minimum via diameter. |
 | `--min-drill-um N` | 0 (off) | Minimum via drill (KiCad's minimum through hole). |
 | `--min-annular-um N` | 0 (off) | Minimum via annular ring. |
-| `--hole-to-hole-um N` | 250 | Drill to drill, any nets (0 = only co-located holes). |
+| `--hole-to-hole-um N` | 250 | Drill to drill, any nets (0 = off, co-located holes included, unless a custom rule sets one: KiCad skips the test). |
 | `--hole-clearance-um N` | 250 | Drill to other-net copper (0 = only holes cutting copper). |
 | `--edge-clearance-um N` | 500 | Copper to board outline (0 = only copper crossing it). |
 | `--epsilon-um N` | 0.5 | Distance rules are relaxed by this much (KiCad's `DRCEpsilon`). |
@@ -116,6 +117,14 @@ of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exac
 `make_boards.py` writes. Releases are built only from a commit `ci` passed
 (`tools/release_gate.py`).
 
+`tools/parity_fuzz.py` adds randomised parity: it generates small boards from a seed (2 to 6
+layers, tracks, arcs both ways, every via type, every pad shape at any rotation, filled pours,
+rule areas, net classes and custom rules), with geometry placed at the rules' thresholds, and
+compares both checkers' findings the same way. `kicad-compare` runs 200 fixed seeds and fails
+on any difference; the `parity-nightly` workflow runs 5,000 new seeds a night and opens (or
+updates) one issue when they differ, with the failing boards shrunk to the few items that
+still differ in its artifact.
+
 Every KiCad finding outside that scope goes into a ledger, printed as the table "What KiCad
 finds that HyperDRC doesn't check" and kept per board in the JSON with hyperdrc's stage times.
 `tools/kicad_io_timing.py --demos` times KiCad's own load and save of each board with its
@@ -129,7 +138,7 @@ Python module, the cost of the save the action plugin forces before every check.
 | `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tool, plugin and plan-consistency tests |
 | `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
 | `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests (`-DHD_FUZZ=ON`, Clang) |
-| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `release_gate.py`: the release workflow's check for a green `ci` run; `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
+| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |
 | `docs/research/` | Reference material, not built: the DRC and creepage work from the MPS Switching Cell project |

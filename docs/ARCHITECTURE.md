@@ -44,8 +44,12 @@ its line.
 Before checking, `compute_connectivity` repeats KiCad's `RecalculateRatsnest`: items whose
 copper overlaps (strictly; cores meeting at a distance of 0 count) are connected, except two
 items whose nets differ and that can't change net (pads, free vias). In each connected cluster
-(zones excluded), if the pads agree on a net, tracks and vias take it; with no pad the most
-common net wins. This is why KiCad never reports two touching tracks of different nets
+(zones excluded), if the pads agree on a net, tracks and vias take it; with no pad, the net of
+the cluster's first item with one, in the order KiCad builds its items (tracks and vias in
+file order, then pads: `CN_CLUSTER::Add`), not the most common net. KiCad really takes the
+item it holds first in a `std::set` of pointers, by heap address, so for such a cluster its
+answer can change between runs; `Connectivity::ambiguous` counts them and the report notes
+them. This is why KiCad never reports two touching tracks of different nets
 when a pad settles them, and `--keep-nets` turns it off. It also decides flashing: a via or
 pad with `remove_unused_layers` has copper only on layers where something of its net
 connects (or a zone layer connection forces it), else its bare hole is its copper there.
@@ -72,7 +76,7 @@ atomic counter; each thread appends to its own list.
 
 | Pair | Skipped when | Rule | Finding |
 |---|---|---|---|
-| copper / copper | same net (tracks and vias: no net too; pads: a nonzero net), same item, pads of one net tie or one logical pad (those within the larger clearance are shorts) | clearance from the rules, raised by a pad's or footprint's override, a zone's own clearance; diff pair gap within a pair | `tracks_crossing`, `shorting_items` (overlap, with a net on the second item), else `clearance` |
+| copper / copper | same net (tracks and vias: no net too; pads: a nonzero net), same item, pads of one net tie or one logical pad (those within the larger clearance are shorts) | clearance from the rules, raised by a pad's or footprint's override, a zone's own clearance; diff pair gap within a pair | `tracks_crossing`, `shorting_items` (touching copper; two pads only when both have a net), else `clearance` |
 | copper / hole | same net, the item's own hole, a pad's unflashed layer | hole clearance (above 0) | `hole_clearance` |
 | copper / outline | connector and castellated pads; an NPTH slot counts as outline | copper to edge clearance; touching counts | `copper_edge_clearance` (one per via, pad or zone and layer) |
 | hole / hole | layers don't overlap; two microvias; slots | hole to hole | `holes_co_located`, else `hole_to_hole` |
@@ -138,6 +142,17 @@ nothing), shrunk by 5 µm.
   into place; `--report` may not name the board or its project.
 - Coordinates beyond ±1 km and negative sizes are rejected as corrupt input.
 - The S-expression and JSON readers cap nesting depth (512 and 256).
+- Randomised parity: `tools/parity_fuzz.py` generates small boards with geometry at the rules'
+  thresholds and compares both checkers' findings, 200 fixed seeds on every pull request and
+  5,000 new ones nightly ([PLAN.md](PLAN.md), item 3). What it found is in the checker:
+  KiCad's `Collide` reports a distance of 0 or below the threshold, and segments, circles and
+  holes add their radius to the threshold while rectangles, polygons, fills and arcs are
+  measured from their outline, so exactly touching shapes collide only when neither adds a
+  radius (`collides` in `drc.cpp`); KiCad truncates the gap to whole nm, so under 1 nm is a
+  short; it measures a turned pad's annular ring between rounded turned points
+  (`kicad_rotated_distance`). Ties within a nanometre on turned or curved geometry depend on
+  KiCad's integer arithmetic and are not matched; the generator keeps such geometry a few nm
+  away from every tie.
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, and the polygon
   kernel and area tests, and the whole suite under ASan/UBSan and TSan.

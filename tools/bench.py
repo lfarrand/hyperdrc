@@ -505,11 +505,13 @@ def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run):
     return secs
 
 
-def run_kicad(cli, board, report, runner=subprocess.run):
+def run_kicad(cli, board, report, runner=subprocess.run, extra=()):
+    """kicad-cli's DRC of `board` into `report`; `extra` adds options (tools/parity_fuzz.py passes
+    --refill-zones --save-board)."""
     fresh(report)
     t0 = time.perf_counter()
-    p = runner([cli, "pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--all-track-errors",
-                "--output", report, board], capture_output=True, text=True)
+    p = runner([cli, "pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--all-track-errors"]
+               + list(extra) + ["--output", report, board], capture_output=True, text=True)
     secs = time.perf_counter() - t0
     if not os.path.exists(report):
         raise RuntimeError("kicad-cli failed on %s: %s" % (board, (p.stderr or p.stdout or "").strip()))
@@ -548,10 +550,16 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
             kicad = json.load(f)
         with open(board, encoding="utf-8") as f:
             scope = checked_uuids(f.read())
-        row["compare"] = compare(kicad_findings(kicad, scope), hyperdrc_findings(ours), kicad_capped(kicad),
-                                 severities(kicad), severities(ours), overlaps(ours))
+        row["compare"] = compare_reports(kicad, ours, scope)
         row["ledger"] = ledger(kicad, scope)
     return row
+
+
+def compare_reports(kicad, ours, scope):
+    """compare() of a KiCad report and a hyperdrc report of the same board, whose checked items
+    are `scope` (checked_uuids of the board's text)."""
+    return compare(kicad_findings(kicad, scope), hyperdrc_findings(ours), kicad_capped(kicad),
+                   severities(kicad), severities(ours), overlaps(ours))
 
 
 def check_extras(rows, allowed):

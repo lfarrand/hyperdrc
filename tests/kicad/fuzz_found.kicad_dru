@@ -1,0 +1,3 @@
+(version 1)
+(rule other_net (condition "A.Net != B.Net") (constraint edge_clearance (min 0.1mm)))
+(rule front_only (layer "F.Cu") (condition "A.NetName == 'GND'") (constraint edge_clearance (min 0.8mm)))

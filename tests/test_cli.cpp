@@ -138,6 +138,17 @@ TEST_CASE("cli --all-track-errors keeps a pair's hole clearance finding", "[cli]
     CHECK_THAT(kicad.out, ContainsSubstring("0 violations"));
 }
 
+TEST_CASE("cli notes copper of several nets that no pad settles", "[cli]") {
+    Pcb p;
+    p.via(10, 10, 0.8, 0.3, "GND").via(10, 10.5, 0.6, 0.3, "+5V");
+    auto in = hd::test::write_tmp("cli_ambiguous.kicad_pcb", p.str());
+    Run r = run({"--input", in.string(), "--no-project", "-v"});
+    CHECK_THAT(r.err, ContainsSubstring("1 group(s) of touching copper of different nets with no pad"));
+    CHECK_THAT(r.err, ContainsSubstring("HyperDRC uses the first in the file"));
+    Run kept = run({"--input", in.string(), "--no-project", "-v", "--keep-nets"});
+    CHECK_THAT(kept.err, !ContainsSubstring("group(s) of touching copper"));
+}
+
 TEST_CASE("cli writes the JSON report to a file or stdout", "[cli]") {
     auto in = hd::test::write_tmp("cli_report.kicad_pcb", bad_board());
     auto rep = hd::test::tmp_dir() / "cli_report.json";

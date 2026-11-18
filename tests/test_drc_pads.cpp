@@ -95,8 +95,8 @@ TEST_CASE("pads against tracks: clearance, shorts, nets", "[drc][pads]") {
     Board pb = read_board(prop.str());
     CHECK(check(pb, rules0()).violations.empty());
     CHECK(compute_connectivity(pb).track_net[0] == pb.net_id("GND"));
-    // ...unless it also touches a pad of a third net: then a short, when the item with the
-    // larger uuid has a net.
+    // ...unless it also touches a pad of a third net: then a short (KiCad 10.0.8, whatever
+    // the uuids).
     auto crossing = [](const std::string& pad_net, const std::string& uuid) {
         Pcb s;
         s.raw(fp("R1", 0, 0, smd("1", 0, 0, pad_net) + smd("2", 3, 0, "SIG")));
@@ -105,11 +105,13 @@ TEST_CASE("pads against tracks: clearance, shorts, nets", "[drc][pads]") {
     };
     DrcResult rs = crossing("GND", "00-track");     // "00-track" < "1-GND-...": the pad decides
     CHECK(count(rs, vt::kShorting) == 2);
-    // With the other pad without a net, the track takes SIG; over the no-net pad, the pad
-    // (larger uuid) has no net: clearance; with the track's uuid larger: a short.
+    // With the other pad without a net, the track takes SIG; over the no-net pad it is a short
+    // too, whichever uuid is larger: KiCad's track test treats "no net" as a net of its own
+    // (checked with kicad-cli 10.0.8 by tools/parity_fuzz.py; an earlier model made it a
+    // clearance finding when the pad's uuid was the larger).
     DrcResult rt = crossing("", "00-track");
-    CHECK(count(rt, vt::kShorting) == 0);
-    CHECK(count(rt, vt::kClearance) == 1);
+    CHECK(count(rt, vt::kShorting) == 1);
+    CHECK(count(rt, vt::kClearance) == 0);
     DrcResult ru = crossing("", "zz-track");
     CHECK(count(ru, vt::kShorting) == 1);
 }

@@ -516,8 +516,107 @@ def cw_arcs():
     return b
 
 
+def touching():
+    """Item 3 (plan), found by tools/parity_fuzz.py: copper exactly touching at a required distance
+    of 0. KiCad's Collide reports a distance of 0 or below the threshold, and segments (tracks,
+    holes) and circles (vias, round pads) add their radius to the threshold, so touching collides
+    only for shapes measured from their outline (rectangles, arcs; a via against a circle on the
+    outline, which KiCad holds as an arc). One case per column, 8 mm apart: touching, then 1 nm
+    clear (nothing), then 1 nm over (always a finding). Then copper of other nets touching: a
+    short whichever side has no net (KiCad's track test; two pads need a net each); a gap of
+    0.41 nm on turned tracks is a short too (KiCad truncates the gap to whole nm); 1 nm apart is
+    a clearance finding."""
+    b = Board("touching", rules={"min_clearance": 0.0}, default_class={"clearance": 0.1})
+    b.outline(0, 0, 260, 60)
+    def via(x, y, net="V"):
+        b.via(x, y, 0.6, 0.3, net)
+    x = 0
+    for eps in (0, 0.000001, -0.000001):
+        x += 8; b.raw('\t(segment (start %g %.6f) (end %g %.6f) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))' % (
+            x, 0.1 + eps, x + 2, 0.1 + eps, b.net("T"), b.uuid()))                                  # track at the edge
+        x += 8; b.raw('\t(via (at %g %.6f) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net %d) (uuid "%s"))' % (
+            x, 0.3 + eps, b.net("V"), b.uuid()))                                                     # via at the edge
+        x += 8; b.footprint("R%d" % x, x, 0.5 + eps, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask")')])
+        x += 8; b.footprint("C%d" % x, x, 0.5 + eps, 0, [("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask")')])
+        x += 8; b.raw('\t(arc (start %g %.6f) (mid %g %.6f) (end %g %.6f) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))' % (
+            x - 1, 1.1 + eps, x, 0.1 + eps, x + 1, 1.1 + eps, b.net("A"), b.uuid()))                # arc at the edge
+        for kind in ("via", "track"):                                                                # at a circle cut out
+            x += 8
+            b.raw('\t(gr_circle (center %g 20) (end %g 20) (stroke (width 0.05) (type default)) (fill no) '
+                  '(layer "Edge.Cuts") (uuid "%s"))' % (x, x + 1, b.uuid()))
+            if kind == "via":
+                b.raw('\t(via (at %g %.6f) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net %d) (uuid "%s"))' % (
+                    x, 18.7 - eps, b.net("V"), b.uuid()))
+            else:
+                b.raw('\t(segment (start %g %.6f) (end %g %.6f) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))' % (
+                    x - 1, 18.9 - eps, x + 1, 18.9 - eps, b.net("T"), b.uuid()))
+        x += 8                                                                                       # track at an NPTH hole
+        b.footprint("H%d" % x, x, 30, 0, [("", "np_thru_hole", "circle", (0, 0), 0, '(size 1 1) (drill 1) (layers "*.Cu" "*.Mask")')])
+        b.raw('\t(segment (start %g %.6f) (end %g %.6f) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))' % (
+            x - 1, 29.4 + eps, x + 1, 29.4 + eps, b.net("T"), b.uuid()))
+    # Shorts: touching tracks, the first or the second without a net, each uuid order.
+    k = 0
+    for na, nb in (("S1", ""), ("", "S1"), ("S1", "S2")):
+        for lo in (True, False):
+            k += 1
+            ua = "00000000-0000-4000-8000-0000000003%02d" % k
+            ub = "ffffffff-0000-4000-8000-0000000003%02d" % k
+            b.track(10 * k, 40, 10 * k, 44, 0.2, "F.Cu", na, uid=ua if lo else ub)
+            b.track(10 * k + 0.2, 40, 10 * k + 0.2, 44, 0.2, "F.Cu", nb, uid=ub if lo else ua)
+    # A track over a pad without a net (the track's uuid smaller): a short.
+    b.footprint("P1", 80, 42, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask")')])
+    b.track(79, 42.6, 81, 42.6, 0.2, "F.Cu", "S1", uid="00000000-0000-4000-8000-000000000390")
+    # Turned tracks 0.41 nm apart (tools/parity_fuzz.py seed 4): a short. On the axes 1 nm apart:
+    # a clearance finding.
+    b.raw('\t(segment (start 103.211662 44.465418) (end 106.788338 45.534582) (width 0.12) (layer "F.Cu") (net %d) (uuid "%s"))'
+          % (b.net("S1"), b.uuid()))
+    b.raw('\t(segment (start 103.172997 44.594763) (end 106.471811 45.580868) (width 0.15) (layer "F.Cu") (net 0) (uuid "%s"))'
+          % b.uuid())
+    b.raw('\t(segment (start 110 40) (end 114 40) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))' % (b.net("S1"), b.uuid()))
+    b.raw('\t(segment (start 110 40.200001) (end 114 40.200001) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))' % (
+        b.net("S2"), b.uuid()))
+    return b
+
+
+def fuzz_found():
+    """Item 3 (plan), found by tools/parity_fuzz.py. A cluster of copper without pads takes the
+    net of its first item in the file, not the most common one (CN_CLUSTER::Add): a GND via
+    overlapping two +5V vias makes them GND, so the +5V track 0.1 mm from them is too close.
+    Edge clearance rules are evaluated on no layer (UNDEFINED_LAYER), so an F.Cu-only rule holds
+    a buried In1-In2 via; and the outline is a connected item with net 0, so "A.Net != B.Net"
+    holds between a track and it and relaxes the board's 0.5 mm. A round plated pad turned by
+    67.6 degrees whose ring is exactly the 0.1 mm minimum: KiCad measures it between turned,
+    rounded points, 0.099999 mm."""
+    dru = """(version 1)
+(rule other_net (condition "A.Net != B.Net") (constraint edge_clearance (min 0.1mm)))
+(rule front_only (layer "F.Cu") (condition "A.NetName == 'GND'") (constraint edge_clearance (min 0.8mm)))
+"""
+    b = Board("fuzz_found", inner=2, dru=dru, rules={"min_copper_edge_clearance": 0.5, "min_via_annular_width": 0.1})
+    b.outline(0, 0, 60, 30)
+    b.via(10, 10, 0.8, 0.3, "GND").via(10, 10.5, 0.6, 0.3, "+5V").via(10, 11, 0.6, 0.3, "+5V")
+    b.footprint("N1", 10, 9.6, 0, [("1", "smd", "rect", (0, 0), 0, '(size 0.4 0.4) (layers "F.Cu" "F.Mask")')])
+    b.track(10.6, 9, 10.6, 12, 0.2, "F.Cu", "+5V")                      # 0.1 from the vias' copper
+    b.via(30, 0.6, 0.6, 0.3, "GND", ("In1.Cu", "In2.Cu"), extra=" buried")  # 0.3 from the edge < 0.8
+    b.track(40, 0.3, 45, 0.3, 0.2, "F.Cu", "SIG")                       # 0.2 from the edge: fine at 0.1
+    pth = '(size 0.8 0.8) (drill 0.6) (layers "*.Cu" "*.Mask") (net %d "PAD")' % b.net("PAD")
+    b.footprint("A1", 50, 15, 67.6, [("1", "thru_hole", "circle", (0, 0), 0, pth)])
+    b.footprint("A2", 55, 15, 0, [("1", "thru_hole", "circle", (0, 0), 0, pth)])     # on the axes: exactly 0.1, fine
+    return b
+
+
+def no_hole_to_hole():
+    """Item 3 (plan), found by tools/parity_fuzz.py: with no hole to hole rule above 0 (the board's
+    minimum 0, no custom rule) KiCad 10.0.8 doesn't run its hole to hole test at all
+    (QueryWorstConstraint), so neither co-located holes nor holes 0.1 mm apart are reported."""
+    b = Board("no_hole_to_hole", rules={"min_hole_to_hole": 0.0})
+    b.outline(-5, -5, 25, 25)
+    b.via(0, 0, 0.6, 0.3, "A").via(0, 0, 0.6, 0.3, "A")
+    b.via(10, 0, 0.6, 0.3, "A").via(10.4, 0, 0.6, 0.3, "A")
+    return b
+
+
 BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
-          codex_pins, cw_arcs]
+          codex_pins, cw_arcs, touching, fuzz_found, no_hole_to_hole]
 
 
 def stable_uuids(text, given, name):

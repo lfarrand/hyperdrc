@@ -114,6 +114,15 @@ jobs:
             --json bench.json --max-missed 0 --max-extra 0 | tee bench.md
       - name: KiCad's answers on the purpose-made boards
         run: python3 tests/kicad/check_kicad.py bench-out
+      - name: Randomised parity (200 fixed seeds)
+        # tools/parity_fuzz.py: small generated boards, geometry placed at rule thresholds,
+        # checked with both and compared like the boards above. A gate: any missed or extra
+        # finding fails, and so does running out of time before all 200 seeds are checked.
+        # Failing seeds are shrunk and kept in the artifact (fuzz-out/).
+        run: |
+          set -o pipefail
+          python3 tools/parity_fuzz.py run --hyperdrc build/hyperdrc --seeds 0:200 --jobs 4 --time-limit 600 \
+            --out fuzz-out --json fuzz.json --markdown fuzz.md
       - name: Pads as KiCad reads them
         # Every pad of the demo boards and of tests/kicad/pad_shapes against KiCad's own (its
         # Python module): position, layers, hole, and copper shape at sample points.
@@ -148,7 +157,9 @@ jobs:
           } | tee -a bench.md
       - name: Summary
         if: always()
-        run: cat bench.md >> "$GITHUB_STEP_SUMMARY" || true
+        run: |
+          cat bench.md >> "$GITHUB_STEP_SUMMARY" || true
+          if [ -f fuzz.md ]; then { echo; cat fuzz.md; } >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
@@ -160,6 +171,9 @@ jobs:
             kicad-io.json
             bench-out/*.json
             drift/
+            fuzz.json
+            fuzz.md
+            fuzz-out/
   mps-token:
     # Whether MPS_REPO_TOKEN is set. A job's own `if:` can't read secrets, so mps-board asks this
     # job: without the secret (a fork, or the secret removed) mps-board shows as skipped rather

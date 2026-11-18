@@ -45,6 +45,10 @@ namespace {
 // Board values are whole nanometres: sizes closer than half of one are equal, and centre
 // lines closer than that touch.
 constexpr double kEps = 0.5;
+constexpr double kTouch = 1e-6;  // nm: a gap this close to 0 is touching
+// KiCad's Collide gives the actual gap in whole nm, truncated ((int) sqrt(d^2) less the radii),
+// and calls copper with an actual gap of 0 a short: so does any gap under 1 nm.
+constexpr double kShortGap = 1.0;
 
 // Copper and holes are tested against each other; a probe is the copper KiCad tests against
 // the board outline when that isn't one of the item's copper shapes (KiCad tests a via or pad
@@ -246,6 +250,7 @@ struct Checker {
     Connectivity flash;                          // propagated nets; where vias and pads have copper
     std::vector<int> castellated;                // pads whose holes tracks may cross the edge in
     int edge_key = 0;
+    bool hole_to_hole_tested = rules.hole_to_hole_tested();  // KiCad's hole to hole test runs at all
     bool custom[static_cast<int>(Constraint::Other) + 1] = {};
 
     static Connectivity timed_connectivity(const Board& b, bool propagate, StageTimes* times) {
@@ -349,8 +354,13 @@ struct Checker {
             it.footprint = z.footprint;
             zone_key.push_back(intern(it));
         }
+        // A board outline graphic is a PCB_SHAPE, which in KiCad 10 is a connected item: its
+        // Net, NetName and NetClass are defined (net 0) for rule conditions, so
+        // "A.Net != B.Net" holds between a track and the edge (tools/parity_fuzz.py).
         RuleItem edge;
         edge.type = RuleItemType::Graphic;
+        edge.connected = true;
+        edge.net = 0;
         edge_key = intern(edge);
         (void)nl;
     }
@@ -619,17 +629,25 @@ struct Checker {
         return s.src == ItemKind::Pad ? &board.pads[static_cast<std::size_t>(s.src_index)] : nullptr;
     }
 
-    const std::string& uuid_of(const Shape& s) const {
-        static const std::string none;
-        switch (s.src) {
-            case ItemKind::Track: return board.tracks[static_cast<std::size_t>(s.src_index)].uuid;
-            case ItemKind::Via: return board.vias[static_cast<std::size_t>(s.src_index)].uuid;
-            case ItemKind::Pad: return board.pads[static_cast<std::size_t>(s.src_index)].uuid;
-            case ItemKind::Edge: return board.edges[static_cast<std::size_t>(s.src_index)].uuid;
-            case ItemKind::Zone: return board.zones[static_cast<std::size_t>(s.src_index)].uuid;
-            case ItemKind::Footprint: return board.footprints[static_cast<std::size_t>(s.src_index)].uuid;
-        }
-        return none;
+    // KiCad's Collide (libs/kimath shape_collisions.cpp, 10.0.8) reports two shapes when the
+    // distance D between them is 0 or below a threshold T. Segments (tracks, oval pads,
+    // holes) and circles (vias, round pads) add their radius to T and measure D from their
+    // centre line or centre; rectangles, polygons, zone fills and arcs measure D from their
+    // outline (an arc against a circle too: SHAPE_ARC::NearestPoints). So copper exactly
+    // touching another shape at a required distance of 0 collides only when neither side adds
+    // a radius to T; below the required distance anything collides
+    // (tools/parity_fuzz.py found the difference; tests/kicad/touching pins it).
+    static bool adds_radius(const Shape& s) { return s.r > 0 && !s.curved && !s.poly; }
+    static bool is_point(const Shape& s) { return !s.curved && !s.poly && s.a.x == s.b.x && s.a.y == s.b.y; }
+    static bool touching_collides(const Shape& a, const Shape& b) {
+        if (!adds_radius(a) && !adds_radius(b)) return true;
+        return (a.curved && is_point(b)) || (b.curved && is_point(a));
+    }
+    // Whether a gap (core distance minus the radii) collides against a limit (the required
+    // distance less the epsilon, never below 0), as KiCad's Collide decides it.
+    static bool collides(double gap, double lim, const Shape& a, const Shape& b) {
+        if (std::abs(gap) <= kTouch) return lim > 0 || touching_collides(a, b);
+        return gap < lim;
     }
 
     // Pads of one footprint with the same number are one logical pad (PAD::SameLogicalPadAs).
@@ -665,9 +683,9 @@ struct Checker {
     // Narrow phase for one pair; appends at most one violation. Follows KiCad's DRC
     // (drc_test_provider_copper_clearance.cpp): distance rules are relaxed by the DRC epsilon;
     // tracks and vias never conflict with items of their own net (no net included), pads only
-    // with pads of the same real net; overlapping copper is a short when the right item has
-    // a net (or, for two straight tracks whose centre lines meet, a crossing), else a
-    // clearance violation.
+    // with pads of the same real net; touching copper is a short (two pads: when both have a
+    // net), or for two straight tracks whose centre lines meet a crossing, else a clearance
+    // violation.
     void test(const Shape& p, const Shape& q, std::vector<Violation>& out, ResolveCache& cache) const {
         const Shape* a = &p;
         const Shape* b = &q;
@@ -712,7 +730,7 @@ struct Checker {
                 req = requirement(Constraint::Clearance, *a, b, common, cache, [&] { return copper_clearance(a->net, b->net); });
                 if (req.skip || req.value <= 0) return;
                 measure();
-                if (gap >= limit(req.value)) return;
+                if (!collides(gap, limit(req.value), *a, *b)) return;
                 // A free pad takes the net of the track or via touching it.
                 if (gap <= 0) {
                     if (pa && !pb && flash.free_pad_net[static_cast<std::size_t>(a->src_index)] == b->net) return;
@@ -722,13 +740,13 @@ struct Checker {
                 if ((a->net && net_tie_exempt(a->net, common, pos, *b)) || (b->net && net_tie_exempt(b->net, common, pos, *a))) return;
                 if (a->straight && b->straight && c.dist < kEps) {
                     type = vt::kTracksCrossing;
-                } else if (gap <= 0) {
-                    // A short needs a net on the item KiCad tests second: for two pads both,
-                    // otherwise the one with the larger uuid.
-                    bool shorting;
-                    if (both_pads) shorting = a->net && b->net;
-                    else shorting = (uuid_of(*a) > uuid_of(*b) ? a->net : b->net) != 0;
-                    type = shorting ? vt::kShorting : vt::kClearance;
+                } else if (gap < kShortGap) {
+                    // Two pads short only when both have a net (KiCad's pad test compares net
+                    // codes). Any other pair is a track, arc or via against something: KiCad's
+                    // track test reports it first, and there "no net" is a net of its own (a
+                    // connected item's net is never null), so touching copper is a short
+                    // whichever side has no net (tools/parity_fuzz.py, KiCad 10.0.8).
+                    type = (!both_pads || (a->net && b->net)) ? vt::kShorting : vt::kClearance;
                 } else {
                     type = vt::kClearance;
                 }
@@ -747,15 +765,17 @@ struct Checker {
             // same no net) only runs with a clearance to keep.
             if (pa && (both_pads || a->net == b->net) && req.value <= 0) return;
             measure();
-            if (gap >= limit(req.value) && gap > 0) return;  // KiCad's Collide: touching counts
+            if (!collides(gap, limit(req.value), *a, *b)) return;
             if (b->net && net_tie_exempt(b->net, common, (b->a + b->b) * 0.5, *a)) return;
             type = vt::kHoleClearance;
         } else if ((a->kind == SKind::Copper && a->edge_test) || a->kind == SKind::Probe) {
             if (b->kind != SKind::Edge) return;
-            req = requirement(Constraint::EdgeClearance, *a, b, a->layers, cache, [&] { return rules.edge_clearance; });
+            // KiCad evaluates edge clearance rules on no particular layer (UNDEFINED_LAYER), so
+            // a rule's (layer ...) clause doesn't limit it (DRC_ENGINE::EvalRules).
+            req = requirement(Constraint::EdgeClearance, *a, b, 0, cache, [&] { return rules.edge_clearance; });
             if (req.skip) return;
             measure();
-            if (gap >= limit(req.value) && gap > 0) return;  // KiCad's Collide: touching counts
+            if (!collides(gap, limit(req.value), *a, *b)) return;
             // Tracks may run off the board inside the holes of castellated pads.
             if (a->src == ItemKind::Track)
                 for (int ci : castellated) {
@@ -765,8 +785,10 @@ struct Checker {
             type = vt::kEdgeClearance;
             common = a->layers;
         } else if (a->kind == SKind::Hole && b->kind == SKind::Hole) {
-            // KiCad's hole to hole test: drilled holes only (round pad holes; slots are milled
-            // later), and not two laser-drilled microvias.
+            // KiCad's hole to hole test: only when a hole to hole constraint above 0 exists;
+            // drilled holes only (round pad holes; slots are milled later), and not two
+            // laser-drilled microvias.
+            if (!hole_to_hole_tested) return;
             if ((pa && pa->drill.x != pa->drill.y) || (pb && pb->drill.x != pb->drill.y)) return;
             if (!pa && !pb && board.vias[static_cast<std::size_t>(a->src_index)].micro &&
                 board.vias[static_cast<std::size_t>(b->src_index)].micro)
@@ -932,8 +954,10 @@ struct Checker {
             double width = 0;
             if (c.offset.x == 0 && c.offset.y == 0) {
                 const double xdist = std::round((front.size.x - p.drill.x) / 2), ydist = std::round((front.size.y - p.drill.y) / 2);
-                width = ydist < xdist ? std::abs(half_of(p.drill.y) - half_of(front.size.y))
-                                      : std::abs(half_of(p.drill.x) - half_of(front.size.x));
+                // Measured as KiCad does: between the hole's and the pad's edge on one axis,
+                // both points turned with the pad and rounded to whole nm.
+                width = ydist < xdist ? kicad_rotated_distance({0, -half_of(p.drill.y)}, {0, -half_of(front.size.y)}, p.angle)
+                                      : kicad_rotated_distance({-half_of(p.drill.x), 0}, {-half_of(front.size.x), 0}, p.angle);
                 switch (c.kind) {
                     case PadShapeKind::Circle:
                     case PadShapeKind::Oval:
@@ -1574,7 +1598,7 @@ struct Checker {
         Requirement req;
         const char* type = nullptr;
         if (s.kind == SKind::Edge) {
-            req = requirement(Constraint::EdgeClearance, zs, &s, on, cache, [&] { return rules.edge_clearance; });
+            req = requirement(Constraint::EdgeClearance, zs, &s, 0, cache, [&] { return rules.edge_clearance; });  // no layer, as above
             if (req.skip) return;
             type = vt::kEdgeClearance;
         } else if (s.kind == SKind::Copper || s.kind == SKind::Hole) {
@@ -1598,7 +1622,8 @@ struct Checker {
         const double lim = limit(req.value);
         Closest c = closest_cores(s, fill, lim + s.r + 1);
         const double gap = c.dist - s.r;
-        if (gap >= lim && gap > 0) return;  // KiCad's Collide: touching counts
+        // A zone's fill measures from its outline (see collides()).
+        if (std::abs(gap) <= kTouch ? !(lim > 0 || !adds_radius(s)) : gap >= lim) return;
         zone_violation(type, gap, req, f.layer, c, ref_of(s, first_edge), {ItemKind::Zone, static_cast<int>(zi)}, out);
     }
 
@@ -1755,6 +1780,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     Checker ck(board, rules, opt.propagate_nets, times);
     build.stop();
     res.times[Stage::BuildShapes] -= res.times[Stage::Connectivity] + res.times[Stage::AreaClasses];
+    res.ambiguous_nets = ck.flash.ambiguous;
     {
         StageTimer t(times, Stage::SingleItemChecks);
         ResolveCache cache;

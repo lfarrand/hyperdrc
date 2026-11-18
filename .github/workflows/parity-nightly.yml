@@ -1,0 +1,95 @@
+name: parity-nightly
+# Randomised parity against KiCad (tools/parity_fuzz.py, docs/PLAN.md item 3): 5,000 generated
+# boards a night, checked with hyperdrc and with KiCad's DRC. The seeds move on every night
+# (5,000 a day from the date), so each run checks boards no run has checked before; a manual run
+# can name its own. A mismatch fails the run and, on the schedule or a manual run, opens the one
+# parity-fuzz issue, or updates it when one is already open (never a second). The shrunk boards
+# are in the run's artifact.
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  # A pull request that changes the fuzzer or this workflow gets the full run too (no issue).
+  pull_request:
+    paths:
+      - tools/parity_fuzz.py
+      - tools/parity_fuzz_ignore.json
+      - .github/workflows/parity-nightly.yml
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: "Seeds (start:stop or a comma-separated list); empty: tonight's 5,000"
+        required: false
+        default: ""
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: parity-nightly
+  cancel-in-progress: false
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install KiCad 10
+        # The same KiCad as ci.yml's kicad-compare (tests/python/test_kicad_version.py holds
+        # the pins and versions together).
+        uses: lfarrand/kicad-packages@9c433a2929a7e18abea88e0f1a283cd5185ecf5f
+        with:
+          version: "10.0.8"
+          packages: kicad
+      - name: KiCad version
+        run: python3 tools/kicad_version.py
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
+          cmake --build build --parallel 4
+      - name: Seeds
+        id: seeds
+        env:
+          ASKED: ${{ inputs.seeds }}
+        run: |
+          if [ -n "$ASKED" ]; then
+            seeds="$ASKED"
+          else
+            day=$(( $(date -u +%s) / 86400 ))
+            seeds="$(( day * 5000 )):$(( day * 5000 + 5000 ))"
+          fi
+          echo "seeds=$seeds" >> "$GITHUB_OUTPUT"
+          echo "Seeds $seeds"
+      - name: Randomised parity
+        id: fuzz
+        env:
+          SEEDS: ${{ steps.seeds.outputs.seeds }}
+        run: |
+          set +e
+          python3 tools/parity_fuzz.py run --hyperdrc build/hyperdrc --seeds "$SEEDS" --jobs 4 --time-limit 7200 \
+            --out fuzz-out --json fuzz.json --markdown fuzz.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Open or update the parity-fuzz issue
+        if: always() && steps.fuzz.outcome == 'success' && github.event_name != 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f fuzz.json ]; then echo "::error::no summary (fuzz.json): the fuzz run failed before checking"; exit 1; fi
+          python3 tools/parity_fuzz.py issue --summary fuzz.json --repo "${{ github.repository }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+      - name: Summary
+        if: always()
+        run: if [ -f fuzz.md ]; then cat fuzz.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-nightly
+          path: |
+            fuzz.json
+            fuzz.md
+            fuzz-out/
+      - name: Verdict
+        # The fuzz step records its exit code instead of failing, so the issue step runs first.
+        if: always()
+        run: |
+          rc="${{ steps.fuzz.outputs.rc }}"
+          if [ "$rc" != "0" ]; then echo "::error::randomised parity failed (exit ${rc:-none}): see fuzz.md"; exit 1; fi
