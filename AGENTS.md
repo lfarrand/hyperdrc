@@ -1,0 +1,118 @@
+# Brief for agents working on HyperDRC
+
+HyperDRC is a fast design rule checker for KiCad boards. Its promise is KiCad's own DRC
+results, in its scope, with no missed and no extra findings, fast enough to run after every
+edit. This file holds the standing rules. What to build next is in
+[docs/PLAN.md](docs/PLAN.md); this file does not repeat it.
+
+## Read in this order
+
+1. This file.
+2. [docs/PLAN.md](docs/PLAN.md): the numbered items, their order, and the decisions that are
+   Lee's. Continue from the first item not marked done.
+3. [README.md](README.md) and [docs/ROADMAP.md](docs/ROADMAP.md): what is checked today.
+4. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before changing the reader, the broad phase
+   or the checker.
+5. [docs/BENCHMARKS.md](docs/BENCHMARKS.md) before and after anything that can change speed.
+6. [docs/research/mps-switching-cell/README.md](docs/research/mps-switching-cell/README.md)
+   before creepage work. That code is reference only and is not built or reused.
+
+## Gates
+
+- **Parity.** The `kicad-compare` CI job runs `tools/bench.py` with
+  `--max-missed 0 --max-extra 0` against KiCad on the demo boards and on `tests/kicad`. A
+  check is done when that holds in the widened scope, not before. When a check is added,
+  `TYPES` and `checked_uuids` in `tools/bench.py` are widened in the same pull request, and
+  `tests/kicad/expect.json` gains the new board with a `why`.
+- **KiCad's behaviour is the specification.** Read it from KiCad's source at the tag CI
+  compares against (10.0.8 when this was written), not from `master` and not from the
+  documentation. A review finding that KiCad's behaviour contradicts is closed by a fixture
+  showing KiCad's answer, not by a comment.
+- **Fail closed.** Anything not evaluated is listed as not checked and keeps the exit code
+  from 0. Never approximate silently.
+- **Deterministic.** The report is byte-identical for any thread count and from run to run,
+  once the fields that describe the run itself are taken out (`seconds`, `threads`, and any
+  timing added later). Findings, notes, statistics and their order may not vary.
+- **Coverage.** CI fails under 90% line coverage (C++ and Python). New code is tested to 90%
+  or more, and the totals on `main` must not drop. New parsers and geometry get a fuzz target
+  or join an existing one. The ASan/UBSan, TSan and fuzz jobs stay green.
+- **A run that did nothing is not a pass.** Wait for the Actions run on the pull request's
+  head commit to complete, and read what each job did. `startup_failure`, a skipped job and a
+  job that printed a notice and stopped do not count.
+- **Do not merge, tag or release.** Lee merges pull requests and pushes release tags. `main`
+  has no branch protection, so this rule is the only thing enforcing it.
+- **The MPS Switching Cell board is private.** Its nets, positions and item ids must not
+  leave the `mps-board` job (summary numbers only) and must not be committed here.
+
+## How Lee wants work done
+
+- Take a reasonable guess, write down the assumption, and keep working. Ask only when one
+  action of his unblocks you and guessing costs more than the round trip.
+- One branch and one pull request per group in the plan. The pull request that completes an
+  item updates `docs/PLAN.md` (the table row and the item's heading) in the same change.
+- Tests are written with the code, exhaustively: 80% coverage of the change at the very
+  least, 90% or more expected.
+- Keep every Markdown file true to the code in the same pull request: `README.md`, everything
+  in `docs/`, this file if a standing rule changed, and the CLI `--help` text.
+- Re-run `tools/bench.py` after anything that can change speed, and state any slowdown with
+  its number. Mark estimates as targets; never write a target as a measurement.
+- Before calling work done:
+  1. Sanity check: build, run the tests, re-read the item's text. Say what you checked and
+     what you could not run.
+  2. Review your own work and flag anything you would fix before it ships.
+  3. One more pass as a fresh reviewer. Read every hunk of the diff line by line, then the
+     whole enclosing function of each hunk (bugs in unchanged lines of a touched function
+     are in scope). For every line ask what input, state, timing or platform makes it wrong:
+     inverted or wrong condition, off by one, null or empty input, zero treated as missing,
+     wrong variable from copy and paste, error swallowed in a catch, missing await,
+     unescaped regex metacharacter. Report only defects not already listed.
+- Final report: lead with what now exists. End with one of these on its own line:
+  - `result:` a self-contained one-line headline, when the work is complete.
+  - `needs input:` exactly what is needed, only when one action of Lee's unblocks you.
+  - `failed:` the reason, when the task is impossible as framed.
+- Write plainly. No effort estimates unless asked.
+
+## Environment
+
+- Build and test (CMake 3.20+, a C++20 compiler; Catch2 is fetched if missing):
+  `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`,
+  `cmake --build build --config Release --parallel`,
+  `ctest --test-dir build -C Release --output-on-failure`. The `--config Release` and
+  `-C Release` matter with Visual Studio, which ignores `CMAKE_BUILD_TYPE`. This needs no KiCad.
+- KiCad comparisons run in CI (`kicad-compare`, `mps-board`), which installs KiCad from the
+  `kicad-10.0-releases` PPA. Do not assume `kicad-cli` exists where you are working; check.
+- All text files are LF (`.gitattributes`). On Lee's Windows clone (normally
+  `D:\github\hyperdrc`, remote over SSH) compare with
+  `git -c core.autocrlf=true -c core.fileMode=false`, or every file shows as modified from a
+  Linux shell. Check how far behind `origin/main` a local clone is before trusting it.
+- In Claude cloud sessions GitHub's GraphQL API is refused, so `gh pr list` and
+  `gh issue list` fail. Use REST: `gh api repos/lfarrand/hyperdrc/pulls`, and
+  `gh api repos/lfarrand/hyperdrc/pulls/N/ccr/review_threads` for review threads.
+- Pull requests are reviewed by Codex. Wait for its review, and verify each finding before
+  acting on it.
+
+## Traps learned so far
+
+- The parity gate proves the fixtures, not the code. A clockwise arc in a polygon outline was
+  sampled backwards and reached `main` because no compared board had one.
+- "Verified by hand with kicad-cli" is not a test. Pin it with a board in `tests/kicad`.
+- KiCad stops at 199 findings of a type per board, and at 499 for `clearance` and
+  `unconnected_items` (`KICAD_LIMITS` in `tools/bench.py`). A count that reaches its type's
+  limit is a floor. `tools/bench.py` reports the rest as *beyond KiCad's limit*.
+- KiCad's `master` is ahead of the release CI installs. "Confirm in KiCad's source" means the
+  release tag.
+- KiCad's creepage check runs out of memory on the MPS board; `bench.py --no-creepage` takes
+  those constraints out for the comparison.
+- The `mps-board` job is `continue-on-error` and report-only. It once ended green for a day
+  without a token, having checked nothing.
+- On 2026-11-17 Actions failed to start for an hour (`startup_failure`) and commits were
+  merged without a verdict. If runs do not start, stop and say so.
+- Profiles in the docs are Callgrind instruction counts from a different machine than the
+  benchmark VM. They show where the work is, not milliseconds.
+
+## Every pull request
+
+- The title names the plan group and items. The description carries the line
+  `Plan: item N` (or `Plan: items N to M`), then what was checked, what was not run, and what
+  Lee should look at before merging.
+- End commits and the description with the attribution lines your own session specifies.
