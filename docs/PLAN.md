@@ -156,7 +156,7 @@ KiCad's editor.
 | # | Item | Where | Touches | Depends on | Status |
 |---:|---|---|---|---|---|
 | 1 | Scope ledger, stage timings, loop timing | agent, CI | `tools/bench.py`, `src/cli.cpp`, `src/report.cpp`, `docs/BENCHMARKS.md` | none | done 2026-11-18 |
-| 2 | Pin what is only verified by hand; honest gates | agent, CI | `tests/kicad`, `.github/workflows`, `README.md` | 1 | not started |
+| 2 | Pin what is only verified by hand; honest gates | agent, CI | `tests/kicad`, `.github/workflows`, `README.md` | 1 | in progress |
 | 3 | Randomised parity against KiCad | agent, CI | `tools/parity_fuzz.py`, `.github/workflows` | 2 | not started |
 | 4 | Per-item broad-phase margin, flat constraint cache | agent | `src/drc.cpp`, `src/constraints.cpp` | 1 | not started |
 | 5 | Reader: one pass, wide scanning | agent | `src/sexpr.cpp`, `src/board.cpp`, `src/cli.cpp` | 1 | not started |
@@ -269,6 +269,16 @@ from `tests/python`); the three fixtures in `expect.json` with a `why` each.
 **Done when:** all three fixtures match KiCad in `kicad-compare`; the three threads are
 resolved; the `mps-board` job shows *skipped* on a fork or with the secret removed and runs
 with it; the drift and version steps are in the workflow and green.
+
+**Progress (2026-11-18):** in KiCad 10.0.8 the board-level "allow microvias / blind and
+buried vias" settings are read from old files and ignored (`T_uvias_allowed`,
+`T_blind_buried_vias_allowed` in the parser; no setting in `board_design_settings.cpp`), so
+there is nothing to apply. The three fixtures are written (`via_types`, `codex_pins`,
+`cw_arcs`; `cw_arcs` flags all six area hollows when built from before #5, and none now);
+`expect.json` records `kicad_version` (`tools/kicad_version.py`); `mps-token` and
+`mps-board` are split; the drift step, the version step and the release gate
+(`tools/release_gate.py`) are in. Open: KiCad's answers on the fixtures in `kicad-compare`,
+the three review threads, and seeing `mps-board` skipped without the secret.
 
 #### 3. Randomised parity against KiCad
 

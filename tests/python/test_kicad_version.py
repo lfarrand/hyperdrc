@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Lee Farrand
+"""Tests for tools/kicad_version.py: runs without KiCad."""
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import kicad_version as kv  # noqa: E402
+
+
+def fake_run(stdout="10.0.8\n", returncode=0, raises=None):
+    calls = []
+
+    def run(cmd, capture_output=True, text=True):
+        calls.append(cmd)
+        if raises:
+            raise raises
+        return subprocess.CompletedProcess(cmd, returncode, stdout, "")
+    run.calls = calls
+    return run
+
+
+class ParseTests(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(kv.parse("10.0.8\n"), "10.0.8")
+        self.assertEqual(kv.parse("10.0.8~ubuntu24.04.1"), "10.0.8")
+        self.assertEqual(kv.parse("KiCad 10.0.9-rc1 (build)"), "10.0.9")
+        self.assertEqual(kv.parse("10.1"), "10.1")
+        self.assertIsNone(kv.parse("no version here"))
+        self.assertIsNone(kv.parse("10"))   # a bare number is no version
+        self.assertIsNone(kv.parse(""))
+        self.assertIsNone(kv.parse(None))
+
+
+class CompareTests(unittest.TestCase):
+    def test_match(self):
+        self.assertEqual(kv.compare("10.0.8", "10.0.8\n"), (True, "KiCad 10.0.8, as expect.json"))
+
+    def test_mismatch_names_both_versions(self):
+        ok, msg = kv.compare("10.0.8", "10.0.9\n")
+        self.assertFalse(ok)
+        self.assertEqual(msg, "KiCad 10.0.9 is installed, but tests/kicad/expect.json holds KiCad 10.0.8's answers. "
+                              "Rerun the boards in tests/kicad with KiCad 10.0.9 and update expect.json (and its "
+                              "\"kicad_version\") in a pull request of its own, or install KiCad 10.0.8.")
+        # exact, not a prefix: 10.0.80 is not 10.0.8, nor is 10.0
+        self.assertFalse(kv.compare("10.0.8", "10.0.80")[0])
+        self.assertFalse(kv.compare("10.0.8", "10.0")[0])
+
+    def test_unreadable(self):
+        self.assertEqual(kv.compare("10.0.8", "  garbage \n"), (False, "could not read KiCad's version from 'garbage'"))
+        self.assertEqual(kv.compare("10.0.8", None), (False, "could not read KiCad's version from ''"))
+
+
+class InstalledTests(unittest.TestCase):
+    def test_installed_text(self):
+        run = fake_run("10.0.8\n")
+        self.assertEqual(kv.installed_text("kc", run), "10.0.8\n")
+        self.assertEqual(run.calls, [["kc", "version"]])
+        self.assertIsNone(kv.installed_text("kc", fake_run(returncode=1)))
+        self.assertIsNone(kv.installed_text("kc", fake_run(raises=FileNotFoundError("kc"))))
+
+    def test_recorded(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp, "e.json")
+            with open(path, "w") as f:
+                json.dump({"kicad_version": "9.9.9", "boards": {}}, f)
+            self.assertEqual(kv.recorded(path), "9.9.9")
+        finally:
+            shutil.rmtree(tmp)
+        # the repository's own expect.json records one
+        self.assertIsNotNone(kv.parse(kv.recorded()))
+
+
+class MainTests(unittest.TestCase):
+    def run_main(self, argv, run):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = kv.main(argv, run=run)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_match(self):
+        rc, out, err = self.run_main(["--expect", "10.0.8"], fake_run("10.0.8\n"))
+        self.assertEqual((rc, out, err), (0, "KiCad 10.0.8, as expect.json\n", ""))
+
+    def test_mismatch(self):
+        rc, out, err = self.run_main(["--expect", "10.0.8"], fake_run("10.0.9\n"))
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, "")
+        self.assertIn("KiCad 10.0.9 is installed", err)
+
+    def test_cannot_run(self):
+        run = fake_run(raises=FileNotFoundError("x"))
+        rc, out, err = self.run_main(["--expect", "10.0.8", "--kicad-cli", "/no/kicad-cli"], run)
+        self.assertEqual(rc, 2)
+        self.assertIn("could not run '/no/kicad-cli version'", err)
+
+    def test_default_expectation_from_expect_json(self):
+        want = kv.recorded()
+        rc, out, _ = self.run_main([], fake_run(want + "\n"))
+        self.assertEqual(rc, 0)
+        self.assertIn(want, out)
+
+    def test_reads_sys_argv(self):
+        with mock.patch.object(sys, "argv", ["kicad_version.py", "--expect", "1.2.3"]):
+            rc, _, _ = self.run_main(None, fake_run("1.2.3"))
+        self.assertEqual(rc, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -104,8 +104,10 @@ edit. This file holds the standing rules. What to build next is in
   release tag.
 - KiCad's creepage check runs out of memory on the MPS board; `bench.py --no-creepage` takes
   those constraints out for the comparison.
-- The `mps-board` job is `continue-on-error` and report-only. It once ended green for a day
-  without a token, having checked nothing.
+- The `mps-board` job once ended green for a day without a token, having checked nothing.
+  Since item 2 of the plan it runs only when `mps-token` finds `MPS_REPO_TOKEN` (otherwise it
+  shows as skipped), a rejected token fails it, and only its comparison step is
+  `continue-on-error`: the MPS board is reported, not gating. Skipped is not a pass either.
 - On 2026-11-17 Actions failed to start for an hour (`startup_failure`) and commits were
   merged without a verdict. If runs do not start, stop and say so.
 - Profiles in the docs are Callgrind instruction counts from a different machine than the

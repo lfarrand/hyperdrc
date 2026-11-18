@@ -98,7 +98,10 @@ jobs:
             [ "$attempt" = 4 ] && exit 1
             echo "apt failed (attempt $attempt), retrying in 60 s"; sleep 60
           done
-          kicad-cli version
+      - name: KiCad version
+        # tests/kicad/expect.json holds the answers of one KiCad release: a different one fails
+        # here, naming both, before any comparison.
+        run: python3 tools/kicad_version.py
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
@@ -116,6 +119,17 @@ jobs:
         run: |
           python3 tests/kicad/check_pads.py --grid 41 --dump build/hd_dump_pads tests/kicad/pad_shapes.kicad_pcb
           find /usr/share/kicad/demos -name '*.kicad_pcb' -print0 | xargs -0 python3 tests/kicad/check_pads.py --dump build/hd_dump_pads
+      - name: The boards are what make_boards.py writes
+        # Rewrites tests/kicad (zones and keepouts through KiCad's own fill) and fails if any file
+        # changed: a board edited by hand, or a generator change whose boards weren't committed.
+        run: |
+          python3 tests/kicad/make_boards.py
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            git --no-pager diff --stat
+            echo "::error::tests/kicad differs from what make_boards.py writes: run it and commit the boards"
+            exit 1
+          fi
       - name: KiCad's own load and save times
         # What the save the action plugin forces before every check costs (docs/BENCHMARKS.md).
         # After the gates, so a failure here can't hide theirs.
@@ -140,32 +154,36 @@ jobs:
             bench.md
             kicad-io.json
             bench-out/*.json
+  mps-token:
+    # Whether MPS_REPO_TOKEN is set. A job's own `if:` can't read secrets, so mps-board asks this
+    # job: without the secret (a fork, or the secret removed) mps-board shows as skipped rather
+    # than green after checking nothing.
+    runs-on: ubuntu-24.04
+    outputs:
+      have: ${{ steps.token.outputs.have }}
+    steps:
+      - id: token
+        env:
+          MPS_TOKEN: ${{ secrets.MPS_REPO_TOKEN }}
+        run: |
+          if [ -n "$MPS_TOKEN" ]; then echo "have=yes" >> "$GITHUB_OUTPUT"; else echo "have=no" >> "$GITHUB_OUTPUT"; fi
   mps-board:
     # The board HyperDRC is for (lfarrand/mps-switching-cell, private), still being routed, so
-    # reported and never gating: the pinned snapshot (05f48ec) for before/after comparisons that
-    # board edits can't disturb, and the live head, where a new rule construct or kind of
-    # geometry is a signal to act on. KiCad runs without the creepage rules, which run it out of
-    # memory there. Needs a token that can read that repository in the MPS_REPO_TOKEN secret;
-    # without one the job says so and stops.
+    # compared and reported, never gating: the pinned snapshot (05f48ec) for before/after
+    # comparisons that board edits can't disturb, and the live head, where a new rule construct
+    # or kind of geometry is a signal to act on. KiCad runs without the creepage rules, which run
+    # it out of memory there. Runs only when MPS_REPO_TOKEN is set (mps-token). A token that is
+    # set but rejected (expired, or without access) fails this job and the run: only the
+    # comparison step may fail without failing the job.
+    needs: mps-token
+    if: needs.mps-token.outputs.have == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    continue-on-error: true
     env:
-      MPS_TOKEN: ${{ secrets.MPS_REPO_TOKEN }}
       MPS_PINNED: 05f48ec
     steps:
       - uses: actions/checkout@v5
-      - name: Token
-        id: token
-        run: |
-          if [ -z "$MPS_TOKEN" ]; then
-            echo "::notice::MPS_REPO_TOKEN is not set, so the MPS Switching Cell board is not checked"
-            echo "have=no" >> "$GITHUB_OUTPUT"
-          else
-            echo "have=yes" >> "$GITHUB_OUTPUT"
-          fi
       - name: Fetch the board
-        if: steps.token.outputs.have == 'yes'
         uses: actions/checkout@v5
         with:
           repository: lfarrand/mps-switching-cell
@@ -173,14 +191,12 @@ jobs:
           path: mps
           fetch-depth: 0
       - name: Pinned snapshot and live head
-        if: steps.token.outputs.have == 'yes'
         run: |
           git -C mps worktree add ../mps-pinned "$MPS_PINNED"
           echo "PINNED=$(find mps-pinned -name MPS_Switching_Cell.kicad_pcb | head -1)" >> "$GITHUB_ENV"
           echo "LIVE=$(find mps -name MPS_Switching_Cell.kicad_pcb | head -1)" >> "$GITHUB_ENV"
           echo "LIVE_SHA=$(git -C mps rev-parse --short HEAD)" >> "$GITHUB_ENV"
       - name: Install KiCad 10
-        if: steps.token.outputs.have == 'yes'
         run: |
           sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
           for attempt in 1 2 3 4; do
@@ -190,12 +206,11 @@ jobs:
             echo "apt failed (attempt $attempt), retrying in 60 s"; sleep 60
           done
       - name: Build
-        if: steps.token.outputs.have == 'yes'
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
           cmake --build build --parallel 4
       - name: Compare (report only)
-        if: steps.token.outputs.have == 'yes'
+        continue-on-error: true
         run: |
           {
             echo "### MPS Switching Cell, pinned snapshot $MPS_PINNED"

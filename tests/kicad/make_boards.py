@@ -19,7 +19,7 @@ NAMESPACE = uuid.UUID("6f0c6d3e-1c39-4a3c-9a49-6d1f0c2a7e11")
 
 
 class Board:
-    def __init__(self, name, inner=0, rules=None, severities=None, classes=None, dru=None):
+    def __init__(self, name, inner=0, rules=None, severities=None, classes=None, dru=None, default_class=None):
         self.name = name
         self.inner = inner
         self.nets = [""]
@@ -32,6 +32,7 @@ class Board:
         self.severities = severities
         self.classes = classes or []
         self.dru = dru
+        self.default_class = default_class or {}
         self.project_patterns = []
 
     def uuid(self, fixed=None):
@@ -109,8 +110,10 @@ class Board:
         ds = {"rules": self.rules}
         if self.severities is not None:
             ds["rule_severities"] = self.severities
-        classes = [{"name": "Default", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
-                    "diff_pair_gap": 0.25, "diff_pair_width": 0.2, "priority": 2147483647}] + self.classes
+        default = {"name": "Default", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
+                   "diff_pair_gap": 0.25, "diff_pair_width": 0.2, "priority": 2147483647}
+        default.update(self.default_class)
+        classes = [default] + self.classes
         ns = {"classes": classes, "meta": {"version": 4}}
         if self.project_patterns:
             ns["netclass_patterns"] = self.project_patterns
@@ -370,7 +373,149 @@ def pad_holes():
     return b
 
 
-BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes]
+def via_types():
+    """Item 2 (plan): micro, blind and buried vias, which KiCad checks against their own
+    minimums. KiCad 10.0.8 applies min_microvia_diameter and min_microvia_drill to microvias
+    (an implicit rule "A.Via_Type == 'Micro'") and the through-via minimums to blind and buried
+    vias; the old "allow microvias / blind and buried vias" settings are read and ignored. The
+    Default class's microvia sizes equal the board's, so its netclass rule for microvias (whose
+    minimum is the class's microvia diameter) gives the same answer. Hole to hole: two vias are
+    tested only when they share a copper layer (blind and buried holes are drilled before
+    lamination), and two microvias never. Every pair is on one net, so only holes are tested."""
+    b = Board("via_types", inner=4,
+              rules={"min_via_diameter": 0.5, "min_through_hole_diameter": 0.3, "min_microvia_diameter": 0.2,
+                     "min_microvia_drill": 0.1, "min_via_annular_width": 0.1, "min_hole_to_hole": 0.25},
+              default_class={"microvia_diameter": 0.2, "microvia_drill": 0.1})
+    b.outline(-5, -5, 55, 25)
+    micro = ("F.Cu", "In1.Cu")
+    # Sizes, one via each.
+    b.via(0, 0, 0.15, 0.1, "M1", micro, extra=" micro")      # diameter < 0.2; ring 0.025 < 0.1
+    b.via(5, 0, 0.3, 0.08, "M2", micro, extra=" micro")      # drill < 0.1: microvia_drill_out_of_range
+    b.via(10, 0, 0.3, 0.1, "M3", micro, extra=" micro")      # fine as a microvia (too small for a through via)
+    b.via(15, 0, 0.45, 0.25, "B1", ("F.Cu", "In2.Cu"), extra=" blind")    # diameter < 0.5, drill < 0.3
+    b.via(20, 0, 0.6, 0.3, "B2", ("In4.Cu", "B.Cu"), extra=" blind")      # fine
+    b.via(25, 0, 0.6, 0.3, "U1", ("In1.Cu", "In4.Cu"), extra=" buried")   # fine
+    b.via(30, 0, 0.6, 0.45, "U2", ("In1.Cu", "In3.Cu"), extra=" buried")  # ring 0.075 < 0.1
+    # Hole to hole, holes 0.2 apart (< 0.25) unless said otherwise.
+    b.via(0, 10, 0.6, 0.3, "H1", ("F.Cu", "In1.Cu"), extra=" blind")      # no shared layer: not tested
+    b.via(0.5, 10, 0.6, 0.3, "H1", ("In2.Cu", "B.Cu"), extra=" blind")
+    b.via(5, 10, 0.6, 0.3, "H2", ("F.Cu", "In2.Cu"), extra=" blind")      # In1 and In2 shared: tested
+    b.via(5.5, 10, 0.6, 0.3, "H2", ("In1.Cu", "B.Cu"), extra=" blind")
+    b.via(10, 10, 0.3, 0.1, "H3", micro, extra=" micro")                  # two microvias: never
+    b.via(10.3, 10, 0.3, 0.1, "H3", micro, extra=" micro")
+    b.via(15, 10, 0.3, 0.1, "H4", micro, extra=" micro")                  # microvia and through via: tested
+    b.via(15.4, 10, 0.6, 0.3, "H4")
+    b.via(20, 10, 0.3, 0.1, "H5", micro, extra=" micro")                  # microvia, buried below it: not tested
+    b.via(20.4, 10, 0.6, 0.3, "H5", ("In2.Cu", "In4.Cu"), extra=" buried")
+    b.via(25, 10, 0.6, 0.3, "H6", ("In1.Cu", "In3.Cu"), extra=" buried")  # buried and blind sharing In1: tested
+    b.via(25.5, 10, 0.6, 0.3, "H6", ("F.Cu", "In1.Cu"), extra=" blind")
+    # A pad's hole against a microvia: tested (pads are drilled after lamination).
+    b.footprint("J1", 35, 10, 0, [("1", "thru_hole", "circle", (0, 0), 0,
+                                   '(size 1.2 1.2) (drill 0.8) (layers "*.Cu" "*.Mask") (net %d "H7")' % b.net("H7"))])
+    b.via(35.7, 10, 0.3, 0.1, "H7", micro, extra=" micro")                 # holes 0.25 apart: fine
+    b.via(34.35, 10, 0.3, 0.1, "H7", micro, extra=" micro")                # holes 0.2 apart: hole_to_hole
+    return b
+
+
+def codex_pins():
+    """Item 2 (plan), review threads of pull request #3 that were answered by hand. A front
+    footprint whose B.CrtYd courtyard lies inside a B.Cu keepout barring footprints: KiCad 10.0.8
+    reports nothing (a footprint is on its own layer only, so the area and the footprint share
+    no layer); the same footprint mounted on the back is reported. And an annular width rule:
+    KiCad checks a normal padstack's ring on its first layer only (F.Cu), so a B.Cu-only rule
+    gives no finding on a plain through-hole pad and the same rule on F.Cu gives one."""
+    dru = """(version 1)
+(rule ring_back (layer "B.Cu") (condition "A.NetName == 'R1'") (constraint annular_width (min 0.3mm)))
+(rule ring_front (layer "F.Cu") (condition "A.NetName == 'R2'") (constraint annular_width (min 0.3mm)))
+"""
+    b = Board("codex_pins", dru=dru)
+    b.outline(0, 0, 60, 30)
+    rule_area(b, "no_fp_back", ["B.Cu"], [(5, 5), (25, 5), (25, 25), (5, 25)],
+              tracks=False, vias=False, pads=False, pours=False)
+    # Front footprint, courtyard drawn on B.CrtYd inside the keepout: no finding.
+    b.footprint("F1", 10, 15, 0, [("1", "smd", "rect", (0, 0), 0, SMD)], extra=courtyard(b, -2, -2, 2, 2, "B"))
+    # The same on the back: items_not_allowed.
+    b.footprint("F2", 20, 15, 0, [("1", "smd", "rect", (0, 0), 0, SMD)], back=True, extra=courtyard(b, -2, -2, 2, 2, "B"))
+    pth = '(size 1 1) (drill 0.6) (layers "*.Cu" "*.Mask") (net %d "%s")'
+    b.footprint("R1", 40, 10, 0, [("1", "thru_hole", "circle", (0, 0), 0, pth % (b.net("R1"), "R1"))])  # ring 0.2: B.Cu rule not checked
+    b.footprint("R2", 50, 10, 0, [("1", "thru_hole", "circle", (0, 0), 0, pth % (b.net("R2"), "R2"))])  # ring 0.2 < 0.3 on F.Cu
+    return b
+
+
+def c_ring(cx, cy, r_in, r_out, reverse=False):
+    """Half a ring (the half above cy) as polygon points: the outer arc from the right foot over
+    the top to the left foot, the inner arc back. reverse runs it the other way round, so every
+    arc runs in the opposite direction (clockwise against counter-clockwise). Each arc's chord
+    is the ring's base line, which crosses the hollow."""
+    outer = ((cx + r_out, cy), (cx, cy - r_out), (cx - r_out, cy))
+    inner = ((cx - r_in, cy), (cx, cy - r_in), (cx + r_in, cy))
+    if reverse:
+        outer, inner = inner[::-1], outer[::-1]
+    def arc(p):
+        return "(arc (start %g %g) (mid %g %g) (end %g %g))" % (p[0] + p[1] + p[2])
+    def xy(q):
+        return "(xy %g %g)" % q
+    return "(pts %s %s %s %s)" % (xy(outer[0]), arc(outer), xy(inner[0]), arc(inner))
+
+
+def cw_arcs():
+    """Item 2 (plan), the bug of pull request #5: arcs in polygon outlines, in both directions.
+    Half rings (inner radius 1, outer 2) whose outlines are two arcs: a custom pad, a rule area
+    barring tracks, a courtyard named by a rule barring tracks, and a footprint's own rule area
+    barring tracks; each drawn counter-clockwise and clockwise (one of its two arcs runs each
+    way). A track of another net crosses the hollow of every ring through its centre, over the
+    ring's base line, 0.65 mm from its copper: no finding. An arc read backwards (the bug)
+    adds its chord to the outline, along that base line, and the track is flagged. One track
+    per kind shows the check runs: inside the ring's left side for the three areas, and
+    0.1 mm above the pad's ring (not touching it: a track touching a pad takes the pad's net
+    when KiCad reads the board)."""
+    dru = """(version 1)
+(rule no_track_c1 (condition "A.Type == 'Track' && A.intersectsCourtyard('C1')") (constraint disallow track))
+(rule no_track_c2 (condition "A.Type == 'Track' && A.intersectsCourtyard('C2')") (constraint disallow track))
+"""
+    b = Board("cw_arcs", dru=dru)
+    b.outline(0, 0, 100, 30)
+    def hollow(cx, cy):
+        b.track(cx, cy - 0.3, cx, cy + 0.3, 0.1, "F.Cu", "T")              # across the base line
+    def crossing(cx, cy):
+        b.track(cx - 1.5, cy - 0.5, cx - 1.5, cy - 0.1, 0.1, "F.Cu", "T")  # inside the ring's left side
+    for i, rev in enumerate((False, True)):
+        y = 8 + 14 * i
+        # Custom pad: the ring around (-1.5, 0) from the pad, whose anchor sits in the ring's foot.
+        prims = '(primitives (gr_poly %s (width 0) (fill yes)))' % c_ring(-1.5, 0, 1, 2, rev)
+        b.footprint("P%d" % (i + 1), 11.5, y, 0, [("1", "smd", "custom", (0, 0), 0,
+                    '(size 0.3 0.3) (layers "F.Cu" "F.Mask") (net %d "P") (options (clearance outline) (anchor circle)) %s'
+                    % (b.net("P"), prims))])
+        hollow(10, y)
+        # A rule area barring tracks.
+        b.items.append('	(zone (net 0) (net_name "") (layers "F.Cu") (uuid "%s") (name "ring%d") (hatch edge 0.5)'
+                       ' (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no)'
+                       ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+                       ' (placement (enabled no) (sheetname "")) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+                       ' (polygon %s))' % (b.uuid(), i + 1, c_ring(35, y, 1, 2, rev)))
+        hollow(35, y)
+        # A courtyard named by a rule barring tracks.
+        cy_ = '(fp_poly %s (stroke (width 0.05) (type default)) (fill no) (layer "F.CrtYd") (uuid "%s"))' % (
+            c_ring(0, 0, 1, 2, rev), b.uuid())
+        b.footprint("C%d" % (i + 1), 60, y, 0, [("1", "smd", "rect", (0, 2.5), 0, SMD)], extra=cy_)
+        hollow(60, y)
+        # A footprint's own rule area barring tracks (its outline is in board coordinates).
+        own = ('(zone (net 0) (net_name "") (layers "F.Cu") (uuid "%s") (hatch edge 0.5) (connect_pads (clearance 0))'
+               ' (min_thickness 0.25) (filled_areas_thickness no)'
+               ' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+               ' (placement (enabled no) (sheetname "")) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+               ' (polygon %s))' % (b.uuid(), c_ring(85, y, 1, 2, rev)))
+        b.footprint("K%d" % (i + 1), 85, y, 0, [("1", "smd", "rect", (0, 2.5), 0, SMD)], extra=own)
+        hollow(85, y)
+        if not rev:
+            b.track(9.5, y - 2.15, 10.5, y - 2.15, 0.1, "F.Cu", "T")   # 0.1 from the pad's ring: clearance
+            for cx in (35, 60, 85):
+                crossing(cx, y)
+    return b
+
+
+BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
+          codex_pins, cw_arcs]
 
 
 def zone(b, net, layer, pts, priority=0, clearance=0.2, name=None):

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -237,6 +238,29 @@ class CheckKicadTests(unittest.TestCase):
             with redirect_stderr(io.StringIO()):
                 self.assertEqual(check_kicad.main([]), 2)
                 self.assertEqual(check_kicad.main([tmp]), 1)  # the real expectations: no reports here
+            # A report for every board, as KiCad gave them: then only the version decides.
+            with open(os.path.join(ROOT, "tests", "kicad", "expect.json")) as f:
+                expect = json.load(f)
+            for board, want in expect["boards"].items():
+                vs = []
+                for key, n in want["kicad"].items():
+                    t, sev = key.split("/")
+                    vs += [{"type": t, "severity": sev}] * n
+                with open(os.path.join(tmp, board + ".kicad.json"), "w") as f:
+                    json.dump({"violations": vs}, f)
+            same = expect["kicad_version"] + "\n"
+            for installed, rc, said in ((same, 0, ""), ("10.99.1\n", 1, "KiCad 10.99.1 is installed, but"),
+                                        (None, 1, "could not run 'kicad-cli version'")):
+                err = io.StringIO()
+                with mock.patch.object(check_kicad.kicad_version, "installed_text", return_value=installed), \
+                        redirect_stderr(err):
+                    self.assertEqual(check_kicad.main([tmp]), rc)
+                self.assertIn(said, err.getvalue())
+                if said:
+                    self.assertIn(expect["kicad_version"] + "'s answers" if installed else "kicad-cli", err.getvalue())
+            # --no-version-check skips it (for a run without KiCad installed)
+            with mock.patch.object(check_kicad.kicad_version, "installed_text", return_value=None):
+                self.assertEqual(check_kicad.main(["--no-version-check", tmp]), 0)
         finally:
             shutil.rmtree(tmp)
 

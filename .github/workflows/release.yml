@@ -2,6 +2,8 @@ name: release
 # Push a tag like v0.2.0 to build every platform and publish a GitHub release with:
 #   hyperdrc-<tag>-<os>.zip               the command-line checker
 #   hyperdrc-kicad-plugin-<tag>-<os>.zip  the KiCad action plugin with the checker inside
+# Only from a commit the ci workflow passed: the gate waits for ci on the tagged commit (the
+# tag's push starts a run) and stops the release unless one completes with success.
 on:
   push:
     tags: ["v*"]
@@ -10,7 +12,21 @@ permissions:
   contents: write
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - name: ci passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_gate.py --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --wait-minutes 120
+
   build:
+    needs: gate
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +51,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --config Release --parallel 4
-          ctest --test-dir build -C Release --output-on-failure -E python
+          ctest --test-dir build -C Release --output-on-failure
       - name: Package
         shell: bash
         run: |
