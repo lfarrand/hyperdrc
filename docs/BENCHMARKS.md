@@ -74,26 +74,28 @@ Notes:
 Every KiCad finding outside the comparison's scope (a type hyperdrc doesn't check, an item it
 doesn't read, and every unconnected item) is counted per board by `tools/bench.py` (`ledger`
 in its JSON, by type and severity) and summed by family in a table under the comparison, so
-the `kicad-compare` job's summary and artifact carry it on every run. The table below is from
-run 44250996838 on `d1eb284` (KiCad 10.0.8, 13 demo boards and 11 fixture boards), the
-baseline of [PLAN.md](PLAN.md). KiCad stops at 199 findings per type per board (499 for
-`clearance` and `unconnected_items`), so a count that includes a board at the limit is a floor
-(the script marks it ≥).
+the `kicad-compare` job's summary and artifact carry it on every run. From run 44312242400 on
+`6d4ceb6` (KiCad 10.0.8, 13 demo boards and 11 fixture boards). KiCad stops at 199 findings
+per type per board (499 for `clearance` and `unconnected_items`), so a count that includes a
+board at the limit is a floor, marked ≥.
 
 | Family | KiCad types (count) | Total | Boards |
 |---|---|---:|---:|
-| Library parity | `lib_footprint_issues` 1,139, `lib_footprint_mismatch` 1 | 1,140 | 13 |
-| Silkscreen | `silk_overlap` 450, `silk_edge_clearance` 210, `silk_over_copper` 91 | 751 | 7 |
-| Connectivity | `via_dangling` 321, `unconnected_items` 257, `track_dangling` 52, `isolated_copper` 10, `starved_thermal` 2 | 642 | 14 |
+| Library parity | `lib_footprint_issues` ≥1,139, `lib_footprint_mismatch` 1 | ≥1,140 | 13 |
+| Silkscreen | `silk_overlap` ≥450, `silk_edge_clearance` 210, `silk_over_copper` 91 | ≥751 | 7 |
+| Connectivity | `via_dangling` ≥321, `unconnected_items` 257, `track_dangling` 52, `isolated_copper` 10, `starved_thermal` 2 | ≥642 | 14 |
 | Neck width | `connection_width` 193 | 193 | 1 |
 | Text | `text_height` 39, `text_thickness` 28, `nonmirrored_text_on_back_layer` 16 | 83 | 5 |
 | Solder mask | `solder_mask_bridge` 79 | 79 | 5 |
 | Length and pairs | `length_out_of_range` 34, `diff_pair_gap_out_of_range` 28, `diff_pair_uncoupled_length_too_long` 6 | 68 | 1 |
-| Courtyards | `courtyards_overlap` 47, `pth_inside_courtyard` 2, `npth_inside_courtyard` 2 | 51 | 6 |
+| Courtyards | `courtyards_overlap` 47, `npth_inside_courtyard` 2, `pth_inside_courtyard` 2 | 51 | 6 |
 | Padstack and footprint | `padstack_invalid` 24, `padstack` 13, `footprint_type_mismatch` 1 | 38 | 5 |
 | Zone outlines | `zones_intersect` 14 | 14 | 3 |
+| Other | `clearance` 2 | 2 | 1 |
 
-This seed was counted by hand from the artifact; the script's first run replaces it.
+It agrees with the count made by hand for [PLAN.md](PLAN.md) section 1.1 and adds two
+`clearance` findings on One-Air-Max that the hand count missed: F2's pads against a copper
+segment drawn inside that footprint on B.Cu, a footprint graphic on a copper layer (item 10).
 
 ## Stage times
 
@@ -139,13 +141,19 @@ save plus hyperdrc's run. `tools/kicad_io_timing.py` times `pcbnew.LoadBoard` an
 `pcbnew.SaveBoard` on the demo boards (best of three, into a temporary folder), in the
 `kicad-compare` job (`kicad-io.json` in its artifact).
 
-| Board | KiCad load (s) | KiCad save (s) |
-|---|---:|---:|
-| jetson-agx-thor-baseboard | not yet measured | not yet measured |
-| vme-wren | not yet measured | not yet measured |
+From run 44312242400 (`kicad-io.json`), on the GitHub Actions runner, not the benchmark VM:
 
-Not yet measured: these come from the first `kicad-compare` run with the script, on the CI
-runner, not the benchmark VM.
+| Board | File (MB) | KiCad load (s) | KiCad save (s) |
+|---|---:|---:|---:|
+| jetson-agx-thor-baseboard | 84.8 | 6.51 | 3.04 |
+| vme-wren | 69.6 | 17.39 | 2.29 |
+| video | 5.8 | 0.96 | 0.28 |
+| tinytapeout-demo | 4.5 | 0.67 | 0.21 |
+
+The save the plugin forces costs 2 to 3 s on the large boards, more than twice hyperdrc's whole
+run on the same runner (0.85 s Jetson, 0.93 s vme-wren). vme-wren takes longer to load than
+the larger Jetson file; this is not investigated here. The other demo boards are in the
+artifact.
 
 ## Where the time goes
 
