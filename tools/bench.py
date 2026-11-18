@@ -35,6 +35,12 @@ has no entry); --max-extra N fails it when all the boards together have more tha
 findings (CI: 0, an exact match on every board), and --max-missed N when more than N KiCad
 findings are missed.
 
+Every KiCad finding outside that scope (a type hyperdrc doesn't check, or an item it doesn't
+read; and every unconnected item) goes into the board's ledger: counts by type and severity, in
+the JSON (`ledger`) and as the table "What KiCad finds that HyperDRC doesn't check", grouped by
+family. A type whose count reached KiCad's per-type limit is marked: its count is a floor.
+hyperdrc runs with --timing, and its stage times go into the JSON (`hyperdrc_timing`).
+
 --no-creepage runs KiCad on a temporary copy whose custom rules (.kicad_dru) have their
 creepage constraints removed: KiCad's creepage engine can run out of memory on large boards
 (it did on the 12-layer MPS Switching Cell board), and hyperdrc doesn't check creepage, so the
@@ -195,6 +201,78 @@ def kicad_findings(report, scope):
         if t in TYPES and uu and all(u in scope for u in uu):
             found.add((t, uu))
     return found
+
+
+# Families of KiCad violation types, for the ledger table (docs/PLAN.md, section 1.1). A type not
+# listed here is shown under "Other".
+FAMILIES = {
+    "Library parity": ["lib_footprint_issues", "lib_footprint_mismatch"],
+    "Silkscreen": ["silk_overlap", "silk_edge_clearance", "silk_over_copper"],
+    "Connectivity": ["via_dangling", "unconnected_items", "track_dangling", "isolated_copper", "starved_thermal"],
+    "Neck width": ["connection_width"],
+    "Solder mask": ["solder_mask_bridge"],
+    "Text": ["text_height", "text_thickness", "nonmirrored_text_on_back_layer", "mirrored_text_on_front_layer"],
+    "Length and pairs": ["length_out_of_range", "diff_pair_gap_out_of_range", "diff_pair_uncoupled_length_too_long",
+                         "skew_out_of_range", "too_many_vias"],
+    "Courtyards": ["courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard", "malformed_courtyard",
+                   "missing_courtyard"],
+    "Padstack and footprint": ["padstack_invalid", "padstack", "footprint_type_mismatch", "footprint"],
+    "Zone outlines": ["zones_intersect"],
+    "Creepage": ["creepage"],
+}
+FAMILY_OF = {t: f for f, ts in FAMILIES.items() for t in ts}
+
+# The lists of findings in a kicad-cli JSON report. Unconnected items are reported apart from
+# the violations; schematic parity only with --schematic-parity.
+KICAD_LISTS = ["violations", "unconnected_items", "schematic_parity"]
+
+
+def ledger(report, scope):
+    """KiCad findings outside hyperdrc's scope: those of a type it doesn't check, with no items,
+    or naming an item it doesn't read (the complement of kicad_findings), and every unconnected
+    item or schematic parity finding. {"total": n, "by_type": {type: {severity: n}},
+    "floor_types": [types whose count reached KiCad's limit: a floor]}."""
+    by_type, counts = {}, {}
+    for key in KICAD_LISTS:
+        for v in report.get(key, []) or []:
+            t = v.get("type") or ("unconnected_items" if key == "unconnected_items" else "unknown")
+            counts[t] = counts.get(t, 0) + 1
+            uu = [i.get("uuid", "") for i in v.get("items", [])]
+            if key == "violations" and t in TYPES and uu and all(u in scope for u in uu):
+                continue  # in scope: compared, not in the ledger
+            sev = v.get("severity") or "unknown"
+            by_type.setdefault(t, {})
+            by_type[t][sev] = by_type[t].get(sev, 0) + 1
+    total = sum(n for sevs in by_type.values() for n in sevs.values())
+    floors = sorted(t for t in by_type if counts[t] >= KICAD_LIMITS.get(t, KICAD_LIMIT))
+    return {"total": total, "by_type": {t: by_type[t] for t in sorted(by_type)}, "floor_types": floors}
+
+
+def ledger_table(rows):
+    """The ledger of every board, summed by family: the types with their counts, the total and
+    how many boards have any. A count that includes a board at KiCad's limit is a floor (≥)."""
+    fam = {}
+    for r in rows:
+        led = r.get("ledger")
+        if not led:
+            continue
+        for t, sevs in led["by_type"].items():
+            f = fam.setdefault(FAMILY_OF.get(t, "Other"), {"types": {}, "floor": set(), "boards": set()})
+            f["types"][t] = f["types"].get(t, 0) + sum(sevs.values())
+            f["boards"].add(r["board"])
+            if t in led["floor_types"]:
+                f["floor"].add(t)
+    lines = ["| Family | KiCad types (count) | Total | Boards |", "|---|---|---:|---:|"]
+    if not fam:
+        return "\n".join(lines + ["| (none) | | 0 | 0 |"])
+    order = sorted(fam.items(), key=lambda kv: (-sum(kv[1]["types"].values()), kv[0]))
+    for name, f in order:
+        types = sorted(f["types"].items(), key=lambda kv: (-kv[1], kv[0]))
+        cells = ", ".join("`%s` %s%s" % (t, "≥" if t in f["floor"] else "", "{:,}".format(n)) for t, n in types)
+        total = sum(f["types"].values())
+        lines.append("| %s | %s | %s%s | %d |" % (name, cells, "≥" if f["floor"] else "", "{:,}".format(total),
+                                                   len(f["boards"])))
+    return "\n".join(lines)
 
 
 def hyperdrc_findings(report):
@@ -419,7 +497,7 @@ def fresh(report):
 def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run):
     fresh(report)
     t0 = time.perf_counter()
-    p = runner([binary, "--input", board, "--report", report, "-q", "--all-track-errors"] + list(extra),
+    p = runner([binary, "--input", board, "--report", report, "-q", "--all-track-errors", "--timing"] + list(extra),
                capture_output=True, text=True)
     secs = time.perf_counter() - t0
     if p.returncode not in (0, 2, 3) or not os.path.exists(report):
@@ -447,6 +525,7 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
         ours = json.load(f)
     row["hyperdrc_internal_s"] = ours.get("seconds")
     row["hyperdrc_counts"] = ours.get("counts", {})
+    row["hyperdrc_timing"] = ours.get("timing")
     krep = None
     if kicad_reports:
         krep = os.path.join(kicad_reports, name + ".kicad.json")
@@ -471,6 +550,7 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
             scope = checked_uuids(f.read())
         row["compare"] = compare(kicad_findings(kicad, scope), hyperdrc_findings(ours), kicad_capped(kicad),
                                  severities(kicad), severities(ours), overlaps(ours))
+        row["ledger"] = ledger(kicad, scope)
     return row
 
 
@@ -546,6 +626,11 @@ def main(argv=None, runner=subprocess.run):
         except (OSError, RuntimeError, ValueError) as e:
             rows.append({"board": os.path.splitext(os.path.basename(b))[0], "path": b, "error": str(e)})
     print(table(rows))
+    if any(r.get("ledger") for r in rows):
+        print()
+        print("What KiCad finds that HyperDRC doesn't check:")
+        print()
+        print(ledger_table(rows))
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump({"rows": rows}, f, indent=2)

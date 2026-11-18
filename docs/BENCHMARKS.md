@@ -69,6 +69,92 @@ Notes:
   zone fills; its 34 footprint keepouts bar copper pours and footprints, and nothing breaks
   them.
 
+## What KiCad finds that HyperDRC doesn't check
+
+Every KiCad finding outside the comparison's scope (a type hyperdrc doesn't check, an item it
+doesn't read, and every unconnected item) is counted per board by `tools/bench.py` (`ledger`
+in its JSON, by type and severity) and summed by family in a table under the comparison, so
+the `kicad-compare` job's summary and artifact carry it on every run. From run 44312242400 on
+`6d4ceb6` (KiCad 10.0.8, 13 demo boards and 11 fixture boards). KiCad stops at 199 findings
+per type per board (499 for `clearance` and `unconnected_items`), so a count that includes a
+board at the limit is a floor, marked ≥.
+
+| Family | KiCad types (count) | Total | Boards |
+|---|---|---:|---:|
+| Library parity | `lib_footprint_issues` ≥1,139, `lib_footprint_mismatch` 1 | ≥1,140 | 13 |
+| Silkscreen | `silk_overlap` ≥450, `silk_edge_clearance` 210, `silk_over_copper` 91 | ≥751 | 7 |
+| Connectivity | `via_dangling` ≥321, `unconnected_items` 257, `track_dangling` 52, `isolated_copper` 10, `starved_thermal` 2 | ≥642 | 14 |
+| Neck width | `connection_width` 193 | 193 | 1 |
+| Text | `text_height` 39, `text_thickness` 28, `nonmirrored_text_on_back_layer` 16 | 83 | 5 |
+| Solder mask | `solder_mask_bridge` 79 | 79 | 5 |
+| Length and pairs | `length_out_of_range` 34, `diff_pair_gap_out_of_range` 28, `diff_pair_uncoupled_length_too_long` 6 | 68 | 1 |
+| Courtyards | `courtyards_overlap` 47, `npth_inside_courtyard` 2, `pth_inside_courtyard` 2 | 51 | 6 |
+| Padstack and footprint | `padstack_invalid` 24, `padstack` 13, `footprint_type_mismatch` 1 | 38 | 5 |
+| Zone outlines | `zones_intersect` 14 | 14 | 3 |
+| Other | `clearance` 2 | 2 | 1 |
+
+It agrees with the count made by hand for [PLAN.md](PLAN.md) section 1.1 and adds two
+`clearance` findings on One-Air-Max that the hand count missed: F2's pads against a copper
+segment drawn inside that footprint on B.Cu, a footprint graphic on a copper layer (item 10).
+
+## Stage times
+
+`hyperdrc --timing` puts the time of each stage in the report, and `tools/bench.py` carries
+them into its JSON (`hyperdrc_timing`). Measured on 2026-11-18 in a 2-core Intel Xeon 2.1 GHz
+cloud container (not the benchmark VM above, and noisier: totals vary by about 10% from run to
+run), the 10.0.8 demo files, 2 threads, `--all-track-errors`, the run with the lowest total of
+five. Milliseconds:
+
+| Stage | jetson-agx-thor-baseboard | vme-wren |
+|---|---:|---:|
+| map_file | 65.0 | 58.3 |
+| scan | 94.2 | 117.7 |
+| parse | 196.0 | 258.3 |
+| build_board | 47.6 | 64.4 |
+| read_fills | 105.5 | 151.2 |
+| read_rules | 2.7 | 3.9 |
+| *reading* | *511.0* | *653.8* |
+| connectivity | 44.1 | 49.0 |
+| area_classes | 0.0 | 9.6 |
+| build_shapes | 16.6 | 45.5 |
+| broad_phase | 2.5 | 3.2 |
+| narrow_phase | 92.2 | 61.0 |
+| zones | 113.5 | 178.1 |
+| single_item_checks | 11.4 | 2.8 |
+| keepouts | 8.0 | 2.3 |
+| sort | 0.4 | 0.0 |
+| *checking (`seconds`)* | *288.6* | *351.5* |
+| write | 2.1 | 0.1 |
+| **total** | **803.2** | **1008.3** |
+
+Reading is about two thirds of the run on both, as the Callgrind profile in
+[PLAN.md](PLAN.md) found; the serial `scan` alone is 12% of Jetson's run and 12% of vme-wren's.
+The stages add up to the total within 0.3%. The timers themselves cost nothing measurable:
+under Callgrind, video.kicad_pcb on one thread executes 731.96 million instructions against
+731.81 million before (+0.02%), and the best of 30 interleaved Jetson runs is 0.768 s against
+0.769 s.
+
+## KiCad's own load and save
+
+The action plugin saves the board before every check, so a check from KiCad's editor costs a
+save plus hyperdrc's run. `tools/kicad_io_timing.py` times `pcbnew.LoadBoard` and
+`pcbnew.SaveBoard` on the demo boards (best of three, into a temporary folder), in the
+`kicad-compare` job (`kicad-io.json` in its artifact).
+
+From run 44312242400 (`kicad-io.json`), on the GitHub Actions runner, not the benchmark VM:
+
+| Board | File (MB) | KiCad load (s) | KiCad save (s) |
+|---|---:|---:|---:|
+| jetson-agx-thor-baseboard | 84.8 | 6.51 | 3.04 |
+| vme-wren | 69.6 | 17.39 | 2.29 |
+| video | 5.8 | 0.96 | 0.28 |
+| tinytapeout-demo | 4.5 | 0.67 | 0.21 |
+
+The save the plugin forces costs 2 to 3 s on the large boards, more than twice hyperdrc's whole
+run on the same runner (0.85 s Jetson, 0.93 s vme-wren). vme-wren takes longer to load than
+the larger Jetson file; this is not investigated here. The other demo boards are in the
+artifact.
+
 ## Where the time goes
 
 On the large boards the file is most of the cost: the Jetson board's 85 MB are 77% footprints
@@ -88,4 +174,6 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 python3 tools/bench.py --hyperdrc build/hyperdrc --demos tests/kicad/*.kicad_pcb --json bench.json   # with kicad-cli
 python3 tools/bench.py --hyperdrc build/hyperdrc --no-kicad path/to/*.kicad_pcb                       # hyperdrc only
 python3 tools/bench.py --hyperdrc build/hyperdrc --no-creepage board.kicad_pcb                         # KiCad without its creepage rules
+build/hyperdrc --input board.kicad_pcb -q -v                                                           # stage times on stderr
+python3 tools/kicad_io_timing.py --demos --json kicad-io.json                                          # KiCad's load and save (pcbnew)
 ```

@@ -141,7 +141,7 @@ bool is_unsigned_int(const std::string& s) {
 
 class Loader {
 public:
-    Loader(Board& b, std::string_view text) : b_(b), text_(text) {}
+    Loader(Board& b, std::string_view text, StageTimes* times = nullptr) : b_(b), text_(text), times_(times) {}
 
     void load(const SNode& root) {
         if (root.head() != "kicad_pcb") throw ParseError("not a KiCad board (expected 'kicad_pcb')", root.line);
@@ -176,6 +176,7 @@ public:
 private:
     Board& b_;
     std::string_view text_;
+    StageTimes* times_ = nullptr;  // fills are timed on their own
     Notes notes_;
     std::map<std::string, std::string> net_table_;
     int next_edge_item_ = 0;
@@ -882,6 +883,7 @@ private:
                 }
             if (!ring.empty()) z.outline.push_back(std::move(ring));
         }
+        StageTimer fill_timer(times_, Stage::ReadFills);
         // Fills: built nodes (footprint zones), or skipped ones read from the raw text. A
         // footprint's zone fill is in board coordinates already, like its outline in files
         // before KiCad 11.
@@ -902,6 +904,7 @@ private:
             if (layer < 0 || ring.size() < 3) continue;
             z.fills.push_back({layer, Polygon({std::move(ring)})});
         }
+        fill_timer.stop();
         if (n.find("fill_segments")) notes_.add("zone filled with segments (pre-KiCad-6) not checked", n.line);
         if (z.thick_outline && !z.fills.empty()) notes_.add("zone fill drawn with a thick outline (pre-KiCad-6) read without it", n.line);
         b_.zones.push_back(std::move(z));
@@ -1050,25 +1053,40 @@ bool keep_nested(std::string_view parent, std::string_view kw, std::string_view 
 }
 }  // namespace
 
-Board read_board(std::string_view text) {
+Board read_board(std::string_view text, StageTimes* times) {
     ParseFilter filter;
     filter.top = keep_item;
     filter.parents[0] = "footprint";
     filter.parents[1] = "zone";
     filter.nested = keep_nested;
-    SNode root = parse_sexpr(text, filter);
+    SNode root = parse_sexpr(text, filter, times);
     Board b;
-    Loader(b, text).load(root);
+    // Building the board: its whole time, less the fills timed inside it.
+    const double fills_before = times ? (*times)[Stage::ReadFills] : 0;
+    StageTimer build(times, Stage::BuildBoard);
+    Loader(b, text, times).load(root);
+    build.stop();
+    if (times) (*times)[Stage::BuildBoard] -= (*times)[Stage::ReadFills] - fills_before;
+    {
+        // Freeing the tree is part of parsing it (tens of ms on the largest boards).
+        StageTimer free_tree(times, Stage::Parse);
+        SNode gone = std::move(root);
+    }
     return b;
 }
 
-Board load_board(const std::filesystem::path& path) {
+Board load_board(const std::filesystem::path& path, StageTimes* times) {
+    StageTimer map(times, Stage::MapFile);
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) throw std::runtime_error("cannot open " + path.string());
     std::string text(static_cast<std::size_t>(std::max<std::streamoff>(f.tellg(), 0)), '\0');
     f.seekg(0);
     if (!f.read(text.data(), static_cast<std::streamsize>(text.size()))) throw std::runtime_error("cannot read " + path.string());
-    return read_board(text);
+    map.stop();
+    Board b = read_board(text, times);
+    StageTimer unmap(times, Stage::MapFile);  // releasing the file's text is part of reading it
+    std::string().swap(text);
+    return b;
 }
 
 }  // namespace hd

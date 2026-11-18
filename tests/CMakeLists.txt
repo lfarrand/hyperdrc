@@ -16,6 +16,7 @@ add_executable(hd_tests
   test_drc_areas.cpp
   test_report.cpp
   test_cli.cpp
+  test_timing.cpp
   test_fuzz.cpp
 )
 target_link_libraries(hd_tests PRIVATE hd_core Catch2::Catch2WithMain)
@@ -30,5 +31,6 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(python_tools PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
   add_test(NAME python_plugin COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_plugin.py)
   set_tests_properties(python_plugin PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_kicad_io COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_kicad_io.py)
   add_test(NAME python_docs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_docs.py)
 endif()

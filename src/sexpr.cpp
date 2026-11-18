@@ -4,6 +4,7 @@
 
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <algorithm>
@@ -29,7 +30,7 @@ bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' |
 
 class Reader {
 public:
-    friend SNode parallel_parse(std::string_view, const ParseFilter&, unsigned);
+    friend SNode parallel_parse(std::string_view, const ParseFilter&, unsigned, double&);
     Reader(std::string_view t, KeepFn keep) : text_(t), keep_(keep) {}
     Reader(std::string_view t, const ParseFilter& f) : text_(t), keep_(f.top), nested_(f.nested) {
         for (int i = 0; i < 4; ++i) parents_[i] = f.parents[i];
@@ -291,7 +292,8 @@ namespace {
 
 // Large files are parsed on several threads: a quick scan finds where each element of the
 // top-level list starts (and on which line), and runs of them are read in parallel.
-SNode parallel_parse(std::string_view text, const ParseFilter& filter, unsigned threads) {
+SNode parallel_parse(std::string_view text, const ParseFilter& filter, unsigned threads, double& scan_seconds) {
+    const auto t0 = std::chrono::steady_clock::now();
     const char* d = text.data();
     const std::size_t n = text.size();
     std::size_t pos = 0;
@@ -351,6 +353,7 @@ SNode parallel_parse(std::string_view text, const ParseFilter& filter, unsigned 
     }
     space();
     if (pos < n) throw ParseError("unexpected data after top-level list", line);
+    scan_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     // Runs of about equal size in bytes, one per thread.
     std::vector<std::size_t> cut{0};
     for (unsigned t = 1; t < threads; ++t) {
@@ -383,16 +386,31 @@ SNode parallel_parse(std::string_view text, const ParseFilter& filter, unsigned 
 
 }  // namespace
 
-SNode parse_sexpr(std::string_view text, const ParseFilter& filter) {
+SNode parse_sexpr(std::string_view text, const ParseFilter& filter) { return parse_sexpr(text, filter, nullptr); }
+
+SNode parse_sexpr(std::string_view text, const ParseFilter& filter, StageTimes* times) {
+    const auto t0 = std::chrono::steady_clock::now();
+    double scan = 0;
+    // The scan is its own stage; the rest of the time (building the tree) is parsing.
+    auto account = [&] {
+        if (!times) return;
+        const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        (*times)[Stage::Scan] += scan;
+        (*times)[Stage::Parse] += std::max(0.0, total - scan);
+    };
     unsigned hw = std::thread::hardware_concurrency();
     if (text.size() >= (std::size_t{4} << 20) && hw > 1) {
         try {
-            return parallel_parse(text, filter, std::min(hw, 8u));
+            SNode root = parallel_parse(text, filter, std::min(hw, 8u), scan);
+            account();
+            return root;
         } catch (const ParseError&) {
             // fall through: the plain reader reports the error precisely
         }
     }
-    return Reader(text, filter).read_top();
+    SNode root = Reader(text, filter).read_top();
+    account();
+    return root;
 }
 
 }  // namespace hd

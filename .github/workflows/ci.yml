@@ -116,6 +116,17 @@ jobs:
         run: |
           python3 tests/kicad/check_pads.py --grid 41 --dump build/hd_dump_pads tests/kicad/pad_shapes.kicad_pcb
           find /usr/share/kicad/demos -name '*.kicad_pcb' -print0 | xargs -0 python3 tests/kicad/check_pads.py --dump build/hd_dump_pads
+      - name: KiCad's own load and save times
+        # What the save the action plugin forces before every check costs (docs/BENCHMARKS.md).
+        # After the gates, so a failure here can't hide theirs.
+        run: |
+          set -o pipefail
+          {
+            echo
+            echo "KiCad's load and save times (pcbnew, best of 3):"
+            echo
+            python3 tools/kicad_io_timing.py --demos --repeat 3 --json kicad-io.json
+          } | tee -a bench.md
       - name: Summary
         if: always()
         run: cat bench.md >> "$GITHUB_STEP_SUMMARY" || true
@@ -127,6 +138,7 @@ jobs:
           path: |
             bench.json
             bench.md
+            kicad-io.json
             bench-out/*.json
   mps-board:
     # The board HyperDRC is for (lfarrand/mps-switching-cell, private), still being routed, so
