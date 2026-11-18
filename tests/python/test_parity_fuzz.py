@@ -283,6 +283,29 @@ class CheckBoardTests(Tmp):
         r = pf.check_board(self.board, "hd", "kicad-cli", False, FakeTools(hd_writes=False))
         self.assertEqual(r["status"], "error")
 
+    def test_incomplete_with_findings(self):
+        # hyperdrc exits 2 when it found something, even if it couldn't check everything: the
+        # report's fields count too.
+        for report in ({"stats": {"zones_not_checked": 1}}, {"custom_rules": {"complete": False}}):
+            tools = FakeTools(hd_rc=2)
+            orig = tools.__call__
+
+            def call(cmd, capture_output=True, text=True, _orig=orig, _extra=report):
+                p = _orig(cmd, capture_output, text)
+                if "--report" in cmd:
+                    path = cmd[cmd.index("--report") + 1]
+                    with open(path) as f:
+                        data = json.load(f)
+                    data.update(_extra)
+                    with open(path, "w") as f:
+                        json.dump(data, f)
+                return p
+            r = pf.check_board(self.board, "hd", "kicad-cli", False, call)
+            self.assertEqual(r["status"], "incomplete", report)
+        r = pf.check_board(self.board, "hd", "kicad-cli", False,
+                           FakeTools(hd_rc=2, ours=[]))
+        self.assertEqual(r["status"], "ok")
+
     def test_incomplete(self):
         r = pf.check_board(self.board, "hd", "kicad-cli", False, FakeTools(hd_rc=3))
         self.assertEqual(r["status"], "incomplete")

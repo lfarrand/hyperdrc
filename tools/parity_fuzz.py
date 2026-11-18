@@ -765,7 +765,10 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
         scope = bench.checked_uuids(f.read())
     cmp = bench.compare_reports(kicad, ours, scope)
     out = {"compare": cmp, "signature": [list(s) for s in signature(cmp)], "exit": p.returncode}
-    if p.returncode == 3:
+    # Not fully checked: exit 3 says so only when nothing was found (with findings hyperdrc exits
+    # 2), so the report's own fields decide too.
+    if (p.returncode == 3 or (ours.get("stats") or {}).get("zones_not_checked", 0) > 0
+            or (ours.get("custom_rules") or {}).get("complete") is False):
         out.update(status="incomplete", notes=ours.get("notes", []))
         out["signature"].append(["incomplete", "hyperdrc"])
     else:
