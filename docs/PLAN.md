@@ -1,0 +1,701 @@
+# HyperDRC: the next 20 items
+
+Planned 2026-11-18 against `main` at `d1eb284` (pull requests #1 to #5 merged, CI green).
+Written to be handed to an implementing agent (Opus 5.5) that has only this repository.
+
+**Keeping this file current:** the pull request that completes an item changes its row in the
+table in section 4 to `done YYYY-MM-DD` and adds `(done YYYY-MM-DD)` to the item's heading in
+section 5. `tests/python/test_docs.py` fails when the two disagree.
+
+## 1. Reassessment
+
+### 1.1 What KiCad finds that HyperDRC doesn't check (measured)
+
+From the `kicad-compare` artifact of run 44250996838 on `d1eb284` (KiCad 10.0.8, 13 demo
+boards and 11 fixture boards). Counts are KiCad findings outside HyperDRC's scope. KiCad
+stops at 199 per type per board, so 199s are floors.
+
+| Family | KiCad types (count) | Total | Boards | In this plan |
+|---|---|---:|---:|---|
+| Library parity | `lib_footprint_issues` 1,139, `lib_footprint_mismatch` 1 | 1,140 | 13 | No: needs the footprint libraries. Out of scope. |
+| Silkscreen | `silk_overlap` 450, `silk_edge_clearance` 210, `silk_over_copper` 91 | 751 | 7 | Item 19 |
+| Connectivity | `via_dangling` 321, `unconnected_items` 257, `track_dangling` 52, `isolated_copper` 10, `starved_thermal` 2 | 642 | 14 | Items 7 to 9 |
+| Neck width | `connection_width` 193 | 193 | 1 (vme-wren) | Item 18 |
+| Solder mask | `solder_mask_bridge` 79 | 79 | 5 | Item 20 |
+| Text | `text_height` 39, `text_thickness` 28, `nonmirrored_text_on_back_layer` 16 | 83 | 5 | Item 11 |
+| Length and pairs | `length_out_of_range` 34, `diff_pair_gap_out_of_range` 28, `diff_pair_uncoupled_length_too_long` 6 | 68 | 1 (vme-wren) | After this plan |
+| Courtyards | `courtyards_overlap` 47, `pth_inside_courtyard` 2, `npth_inside_courtyard` 2 | 51 | 6 | Item 13 |
+| Padstack and footprint | `padstack_invalid` 24, `padstack` 13, `footprint_type_mismatch` 1 | 38 | 5 | After this plan |
+| Zone outlines | `zones_intersect` 14 | 14 | 3 | Item 18 |
+
+- Copper graphics and copper text cost nothing in parity today: every KiCad finding of a type
+  HyperDRC checks is matched on all 24 boards. They remain a hole in "proven clean" (the note
+  "footprint graphics on copper layers not checked yet" appears on vme-wren 11 times,
+  tinytapeout 9, One-Air-Max 3, and on the MPS board 6), so they stay in the plan but behind
+  connectivity.
+- Connectivity is the most widespread family HyperDRC can check (14 of 24 boards), and its
+  findings are the ones a routing edit creates.
+
+### 1.2 Where the Jetson board's time goes (measured)
+
+Callgrind, one checker thread, Release with debug info, the 84.8 MB Jetson demo, in a 2-core
+cloud container. Shares are of instructions executed, not wall time.
+
+| Stage | Share |
+|---|---:|
+| Reading the board | about 66% |
+| of which the serial scan for top-level item starts (`parallel_parse`, `sexpr.cpp`) | 14.8% |
+| of which `Reader::skip_list` (byte at a time, the same bytes a second time) | 12.4% |
+| of which `malloc`/`free`/`SNode` vector growth | about 15% |
+| of which `Loader::read_zone` | 13.3% |
+| Checking (`run_drc`) | about 33% |
+| of which custom-rule `eval` and `Checker::resolved` | 8.5% + 4.2% |
+| of which `Polygon` construction and `build_index` | 5.8% + 5.1% |
+
+The file is walked twice a byte at a time, and the first walk is serial, so more cores cannot
+help it. `--threads N` does not reach the reader, which always uses `hardware_concurrency()`
+(`sexpr.cpp:387`, confirmed in the source on 2026-11-18).
+
+### 1.3 The MPS board is now checked in CI (2026-11-18)
+
+Until 2026-11-18 the `mps-board` job had no token, logged a notice and ended green. Lee set
+`MPS_REPO_TOKEN`; run 44250996838 attempt 2 then checked the board with KiCad 10.0.8: pinned
+`05f48ec` 0 missed, 0 extra, 26 rules applied, 0.789 s against 73.7 s; live head `c2a6e6a`
+0 missed, 0 extra, 24 rules applied, 0.735 s against 70.4 s. On both, 7 rules have only
+constraints HyperDRC doesn't check. The token has an expiry date, and the job is
+`continue-on-error`, so an expired token would again pass silently (item 2).
+
+### 1.4 What block 1's reviews showed
+
+- The clockwise-arc bug (pull request #5) reached `main` because no KiCad-compared board had
+  a clockwise arc in a polygon outline. The gate proves the fixtures, not the code. Item 3
+  (randomised parity) is the answer.
+- Three review threads on pull request #3 are still unresolved (checked through the API on
+  2026-11-18): `src/drc.cpp:1478` (courtyard layers against a one-sided keepout),
+  `src/drc.cpp:916` (annular rule on one layer), `src/board.cpp:487` (clockwise arcs, fixed
+  by #5). The first two were answered "matches KiCad, verified by hand" and have no fixture.
+  Item 2 pins all three.
+
+### 1.5 Found by inspecting the repository on 2026-11-18
+
+Each was verified by reading the named file or running the named command.
+
+| Finding | How it was obtained | Goes to |
+|---|---|---|
+| Nothing checks that the boards in `tests/kicad` are what `make_boards.py` writes. Today they are: running it leaves `git status` clean. | Ran it; read `ci.yml` | Item 2 |
+| CI installs whatever KiCad the `kicad-10.0-releases` PPA serves and never asserts the version. A 10.0.9 would move the baseline, and `expect.json` would fail without saying why. | Read `ci.yml`, `check_kicad.py`, `bench.py` | Item 2 |
+| `release.yml` builds from any `v*` tag: no check that the commit has a green `ci` run, and it skips the Python tests. | Read `release.yml` | Item 2 |
+| `README.md` says CI fails on a missed or extra finding on the MPS board. It does not: the job is report-only (`continue-on-error`, `\|\| true`). | Read `README.md`, `ci.yml` | Item 2 |
+| `main` has no branch protection, so "no merge without a completed green run" is a convention. | `gh api .../branches/main/protection` returned 404 | Section 3 |
+| `docs/ROADMAP.md` listed the superseded ten-item block as *Next*. | Read it | Fixed with this plan |
+| The Python coverage gate covers `tools/` and `kicad_plugin/` only; `tests/kicad/*.py` (`make_boards.py`, `check_kicad.py`, `check_pads.py`) have no unit tests. | Read `ci.yml` | Not planned; new tools go in `tools/` |
+| MSVC warnings are not errors (`HD_WERROR=OFF` on Windows). | Read `ci.yml` | Not planned |
+
+### 1.6 What this does to the order
+
+The order of the plan written earlier on 2026-11-18 stands. The findings in 1.5 are cheap and
+all protect the gate, so they join item 2 and do not become items of their own.
+
+The expensive checks are the `kicad-compare` job (about 7 minutes, 45-minute limit), the
+benchmark tables in `BENCHMARKS.md` (re-measured by hand on a benchmark VM), and item 3's
+5,000-seed nightly run. So:
+
+1. **Trust first** (items 1 to 3): everything after depends on the gate meaning what it says.
+   Item 3 can still force rework in anything already built, so it comes before new checks.
+2. **Speed** (items 4 to 6), from the profile. Re-measure the benchmark tables once, at the
+   end of the group, not per item.
+3. **Connectivity** (items 7 to 9).
+4. **Copper completeness** (items 10 to 12). Text is split so sizes and mirroring (83
+   findings) do not wait for the stroke font.
+5. **Courtyards** (item 13).
+6. **Creepage** (items 14, 15): the check KiCad cannot finish on the MPS board.
+7. **The edit loop** (items 16, 17), last among the engine work so it caches a settled set of
+   checks and is not built on a reader and broad phase that items 4 to 6 are about to change.
+8. **The long tail by count** (items 18 to 20).
+
+Creepage is only as complete as the copper that is read. If it ever lands before items 10 and
+12, a board with copper graphics or text on an outer layer must report creepage as not fully
+checked (exit 3).
+
+## 2. Rules for the implementer
+
+The standing rules (gates, how work is done, the report format, traps) are in
+[AGENTS.md](../AGENTS.md) and are not repeated here. Speed figures below marked *target* are
+estimates, not measurements.
+
+## 3. Decisions that are Lee's
+
+Settled: KiCad's stroke-font glyph data may be included, with attribution in `NOTICE`
+(2026-11-17); connectivity before creepage (2026-11-18); the nightly parity workflow that
+opens an issue is wanted (2026-11-18); `MPS_REPO_TOKEN` is set (2026-11-18).
+
+Open. None blocks work: build on the working assumption.
+
+| Decision | Working assumption | What reverses it |
+|---|---|---|
+| Protect `main` (require the `ci` checks before merge)? | Not protected; the implementer waits for a completed green run and Lee merges. | Lee enables protection. Nothing in the plan changes. |
+| What happens when the PPA moves past KiCad 10.0.8? | Item 2 makes CI fail with a message naming the installed and expected versions. Moving the baseline is its own pull request that updates `expect.json` and the docs. | Lee prefers pinning the apt package version, or following the latest release automatically. |
+| Should a release tag need a green `ci` run on its commit? | Yes: item 2 makes `release.yml` refuse otherwise. | Lee wants to be able to release from any commit. |
+| The two open Codex threads on #3 where HyperDRC matches KiCad but Codex suggested otherwise. | KiCad's behaviour wins; item 2 pins it with fixtures and resolves the threads. | Lee wants HyperDRC to differ from KiCad there (it would then need an allowed-difference list in the gate). |
+| `connection_width`, `solder_mask_bridge` if exact parity needs KiCad's polygon union (items 18, 20). | Stop and report the options before building a union. | Lee approves a polygon union in the kernel, or a dependency. |
+
+## 4. The items
+
+*Where*: **agent** means buildable and testable with CMake and Python alone; **CI** means the
+proof needs KiCad, which the `kicad-compare` job provides; **Lee's machine** means it needs
+KiCad's editor.
+
+| # | Item | Where | Touches | Depends on | Status |
+|---:|---|---|---|---|---|
+| 1 | Scope ledger, stage timings, loop timing | agent, CI | `tools/bench.py`, `src/cli.cpp`, `src/report.cpp`, `docs/BENCHMARKS.md` | none | not started |
+| 2 | Pin what is only verified by hand; honest gates | agent, CI | `tests/kicad`, `.github/workflows`, `README.md` | 1 | not started |
+| 3 | Randomised parity against KiCad | agent, CI | `tools/parity_fuzz.py`, `.github/workflows` | 2 | not started |
+| 4 | Per-item broad-phase margin, flat constraint cache | agent | `src/drc.cpp`, `src/constraints.cpp` | 1 | not started |
+| 5 | Reader: one pass, wide scanning | agent | `src/sexpr.cpp`, `src/board.cpp`, `src/cli.cpp` | 1 | not started |
+| 6 | Reader: build less | agent | `src/board.cpp`, `src/sexpr.cpp`, `src/polygon.cpp` | 5 | not started |
+| 7 | Zone islands in connectivity; dangling tracks and vias | agent, CI | `src/connectivity.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
+| 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | not started |
+| 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | not started |
+| 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/rules.cpp` | none | not started |
+| 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | not started |
+| 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
+| 13 | Courtyard checks | agent, CI | `src/areas.cpp`, `src/drc.cpp` | none | not started |
+| 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | not started |
+| 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | not started |
+| 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | not started |
+| 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py` | 16, 1 | not started |
+| 18 | Connection width, intersecting zones | agent, CI | `src/drc.cpp`, `src/polygon.cpp` | none | not started |
+| 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
+| 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
+
+One branch and pull request per group:
+
+| Group | Items | Theme |
+|---|---|---|
+| A | 1, 2, 3 | Measurement and guardrails |
+| B | 4, 5, 6 | Speed |
+| C | 7, 8, 9 | Connectivity |
+| D | 10, 11, 12 | Copper graphics and text |
+| E | 13 | Courtyards |
+| F | 14, 15 | Creepage |
+| G | 16, 17 | Incremental checking and the plugin |
+| H | 18, 19, 20 | Neck width, silkscreen, solder mask |
+
+**Can start at once:** items 1, 7, 10, 13, 14 and 18 depend on nothing unbuilt. Start with
+item 1 and keep the group order unless Lee says otherwise.
+
+Every item is also bound by the gates in [AGENTS.md](../AGENTS.md): the parity gate in the
+widened scope, fail closed, byte-identical output for any thread count, coverage, and the
+Markdown files brought up to date. The sections below do not repeat them.
+
+## 5. Item details
+
+### Group A: measurement and guardrails
+
+#### 1. Scope ledger, stage timings, loop timing
+
+**Why:** the table in 1.1 was computed by hand from a CI artifact; it should be produced on
+every run. Items 4 to 6 need per-stage numbers, and item 17 needs to know what a save costs.
+
+**Do:**
+- `tools/bench.py`: per board, count KiCad findings that are outside `TYPES` or name an item
+  outside `checked_uuids`, by type and severity, and `unconnected_items`. Into the bench JSON
+  (`ledger`) and a table "What KiCad finds that HyperDRC doesn't check" in `BENCHMARKS.md`,
+  seeded with the table in 1.1.
+- `hyperdrc --timing`: stage times in the JSON report under `timing` (map file, scan, parse,
+  build board, read fills, connectivity, area classes, build shapes, broad phase, narrow
+  phase, zones, single-item checks, keepouts, sort, write). `-v` prints them. `bench.py`
+  carries them into its JSON.
+- A script in `tools/` that times `pcbnew.LoadBoard` and `SaveBoard` on the demo boards with
+  KiCad's Python module (already used by `tests/kicad/check_pads.py`), run in `kicad-compare`.
+
+**Tests:** Python unit tests for the ledger on canned reports; a CLI test that the `timing`
+keys exist and sum to within 10% of `seconds`; unit tests of the timing script with a fake
+`pcbnew`.
+
+**Done when:** the ledger and timings are in the `kicad-compare` artifact for all 24 boards,
+and save and load times for Jetson and vme-wren are recorded in `BENCHMARKS.md`.
+
+#### 2. Pin what is only verified by hand; honest gates
+
+**Why:** sections 1.3, 1.4 and 1.5. Parity claims with no fixture can be broken by a later
+"fix" unnoticed, and several gates can pass without having checked anything.
+
+**Do:**
+- Fixtures in `tests/kicad` (written by `make_boards.py`, KiCad's answers in `expect.json`):
+  - `via_types`: micro, blind and buried vias: diameter, drill, annular ring, hole to hole,
+    two microvias. The minimums are applied (`constraints.cpp`, `drc.cpp`) and unit-tested but
+    have no KiCad-checked board. Confirm in 10.0.8 whether the board-level "allow microvias /
+    blind and buried vias" settings still exist; apply them if so.
+  - `codex_pins`: a front footprint with a B.CrtYd rectangle inside a B.Cu footprint keepout
+    (KiCad: no finding); a B.Cu-only annular rule on a plain through-hole pad (KiCad: no
+    finding) and the same rule on F.Cu (one finding).
+  - `cw_arcs`: clockwise and counter-clockwise arcs in a custom pad, a zone outline, a
+    courtyard and a footprint polygon, each with a track in the hollow that must not be
+    flagged.
+- Reply on the three open threads of pull request #3 with links to the fixtures and resolve
+  them.
+- `mps-board`: split into a `mps-token` job that outputs whether the secret exists and an
+  `mps-board` job with `if:` on it, so a missing token shows as *skipped*. A token that is set
+  but rejected (expired) must fail the job and the run: `continue-on-error` may cover the
+  comparison step only, not the checkout of the board. Correct `README.md`: the MPS board is compared in CI and reported, not gating.
+- Fixture drift: a CI step that runs `make_boards.py` and fails if `git status --porcelain`
+  is not empty.
+- KiCad version: `tests/kicad/expect.json` records the KiCad version its answers came from;
+  `check_kicad.py` compares it with `kicad-cli version` and fails with both versions named.
+- `release.yml`: before building, query the `ci` workflow's runs for the tagged commit and
+  stop unless one completed with success; run the Python tests too.
+
+**Tests:** unit tests for the version comparison and its message (in `tools/` or testable
+from `tests/python`); the three fixtures in `expect.json` with a `why` each.
+
+**Done when:** all three fixtures match KiCad in `kicad-compare`; the three threads are
+resolved; the `mps-board` job shows *skipped* on a fork or with the secret removed and runs
+with it; the drift and version steps are in the workflow and green.
+
+#### 3. Randomised parity against KiCad
+
+**Why:** the gate only proves what the fixtures contain (1.4).
+
+**Do:**
+- `tools/parity_fuzz.py`: from a seed, generate a small valid board (2 to 6 layers; tracks,
+  arcs both ways, all via types, every pad shape and rotation, custom pads with arcs, zones
+  with fills taken from `kicad-cli`'s refill if 10.0.8 has it, otherwise zones left out;
+  keepouts; a rule file drawn from the supported grammar). Run both checkers and compare with
+  `bench.compare`.
+- Place geometry near thresholds on purpose: gaps at the rule ± 0.4 µm and ± 0.6 µm (the
+  epsilon is 0.5 µm), tangent, coincident, zero length.
+- A shrinker: on a mismatch, delete items while the mismatch persists, and write the minimal
+  board and seed to an artifact.
+- CI: 200 fixed seeds on every pull request inside `kicad-compare` (time-boxed to about 3
+  minutes); a scheduled nightly workflow with 5,000 seeds that opens an issue on a mismatch,
+  one open issue at a time, updated and not duplicated.
+- Every mismatch found becomes a fixture and a fix, or a documented KiCad nondeterminism on
+  an ignore list with its reason.
+
+**Tests:** the generator is deterministic per seed; the shrinker reduces a planted mismatch
+to at most 3 items; the issue step is tested against a fake API (opens one, then updates it).
+
+**Done when:** both jobs are in place and the first 5,000-seed run is triaged to zero
+unexplained mismatches. Expect this item to produce bug-fix work of unknown size; that is its
+purpose.
+
+### Group B: speed
+
+#### 4. Per-item broad-phase margin, flat constraint cache
+
+**Why:** `build_shapes` grows every box by half of the largest distance any rule can require
+(`drc.cpp`). On the MPS board that is 8 mm, giving 1.6 million pairs and a 557 ms check. On
+Jetson, rule evaluation and `Checker::resolved` are 12.7% of all instructions.
+
+**Do:**
+- `m(x)` per interned `RuleItem`: half the largest distance any constraint can require
+  between `x` and anything. Evaluate each rule's condition one-sidedly with the other operand
+  unknown (three-valued logic); a rule widens only items that can match its A or B side. Keep
+  the correctness argument in the code: `m(a) + m(b) ≥ d(a,b)`.
+- Two grids: shapes with `m` above a threshold go in a coarse grid. Test fine×fine,
+  coarse×coarse and coarse×fine. The pair-ownership rule (low corner of the overlap) and the
+  output order must survive. The early exit in the narrow phase and `zone_margin()` use the
+  pair's own bound.
+- Replace the per-thread `unordered_map` in `Checker::resolved` with a flat table indexed by
+  (constraint, rule item a, rule item b, layer) when the product is small, falling back to
+  the map.
+
+**Tests:** a randomised differential test against a uniform-margin reference build flag
+(identical findings over generated boards with mixed clearances, including a pair where only
+one side matches a wide rule); thread-count invariance; TSan.
+
+**Done when:** reports are byte-identical on every board, and the MPS pair count and check
+time are recorded. *Target:* MPS check at 150 ms or less.
+
+#### 5. Reader: one pass, wide scanning
+
+**Why:** 27% of Jetson's instructions are two byte-at-a-time walks of the file, the first of
+them serial (1.2).
+
+**Do:**
+- A structural scan with SSE2/NEON (portable fallback: 8-byte SWAR) that finds the next of
+  `(`, `)`, `"`, newline; used by both the top-level scan and `skip_list`. Quoted strings
+  handled exactly as now, including `\"` and `\\`.
+- The top-level scan already knows where each top-level item ends: record it, so a worker
+  that skips an item jumps without rescanning, and line numbers come from the scan.
+- Make the top-level scan parallel: split the file into chunks, scan each speculatively from
+  "not in a string", stitch, verify at the joins, and fall back to the serial scan if a chunk
+  began inside a string. Measure before keeping it; it only pays above 2 cores.
+- Map the file (`mmap` / `MapViewOfFile`) with a read fallback.
+- `--threads` governs the reader too.
+
+**Tests:** the wide scan against the scalar one on the fuzz corpus and on random buffers at
+every alignment and length 0 to 130; the reader fuzz target unchanged; `check_pads.py` still
+matches every pad; a test that `--threads 1` uses one reader thread; the mapping path built
+and tested on Windows in CI.
+
+**Done when:** reports are byte-identical on all boards and stage timings before and after
+are in `BENCHMARKS.md`. *Target:* Jetson at 0.55 s or less on the benchmark VM.
+
+#### 6. Reader: build less
+
+**Why:** allocation and `SNode` growth are about 15%, `read_zone` 13%, polygon construction
+and indexing 11% (1.2).
+
+**Do:**
+- Re-profile after item 5 first; drop any part below that the profile no longer supports.
+- Pads and footprint headers parsed straight from the text into `Pad` and `Footprint`, as
+  fills already are, with no node tree. Keep the tree path for rare constructs (custom pad
+  primitives, padstacks) if that is simpler, behind one switch.
+- A bump arena per worker for the nodes that remain.
+- Zone fills: reserve from a count of `xy` in the block; build `Polygon` indexes lazily, on
+  first distance query, or in parallel across fills.
+
+**Tests:** as item 5, plus the mutation tests in `test_board.cpp`.
+
+**Done when:** reports are byte-identical and the benchmark tables are re-measured once for
+the whole group. *Target:* Jetson at 0.5 s or less and vme-wren at 0.6 s or less end to end.
+If the floor is higher, record the floor and the stage that sets it.
+
+### Group C: connectivity
+
+Confirm every rule below in `connectivity_data.cpp`, `connectivity_algo.cpp`,
+`connectivity_items.cpp` and `drc_test_provider_connectivity.cpp` at the 10.0.8 tag before
+coding.
+
+#### 7. Zone islands in connectivity; dangling tracks and vias
+
+**Why:** `via_dangling` 321 and `track_dangling` 52: the most common findings HyperDRC lacks.
+
+**Do:**
+- `compute_connectivity` clusters tracks, vias and pads and leaves zones out. Add each island
+  of each fill (an outer ring with its holes, per layer) as a node, connected to same-net
+  items whose copper overlaps it on that layer. Expose the graph: clusters per net, and per
+  item its neighbours by layer.
+- `track_dangling` (`TestTrackEndpointDangling`, with tracks inside pads ignored): a track
+  end that touches no pad, via, zone or other track. Reproduce KiCad's anchor rules for ends
+  inside pads, for arcs and for zero-length tracks.
+- `via_dangling`: a via connected on fewer than two layers, by its span for blind and buried
+  vias.
+- Default severities from the `.kicad_pro` (both are warnings by default).
+- Fixture `dangling`: every end case (in a pad, on a via, on a track end, on a track middle,
+  in a zone, in air), blind and buried vias reaching one layer, a via connected only through
+  a zone on an inner layer.
+
+**Tests:** unit tests per end case on synthetic boards; the graph against a brute-force
+overlap check; thread-count invariance.
+
+**Done when:** 0 missed and 0 extra for both types on all boards, with connectivity time on
+Jetson and vme-wren recorded. KiCad's 199 limit goes to the existing "beyond KiCad's limit"
+count.
+
+#### 8. Unconnected items
+
+**Why:** 257 findings on 9 boards; a board cannot be called routed without this check.
+
+**Do:**
+- Per net: (clusters − 1) missing connections.
+- KiCad names two items per missing connection from its ratsnest (a minimum spanning tree
+  over anchors, `ratsnest_data.cpp`). Reproduce it, ties included.
+- Gate on what is certain: every net's partition into clusters is identical, and the count
+  per net is identical. Item-pair identity is a gate only if the reproduction is stable over
+  item 3's random boards; otherwise `bench.py` gets a comparison mode for this type that
+  checks the two named items are in different clusters of the same net.
+- KiCad's limit for this type is 499 (already in `bench.py`).
+- Fixture `unconnected`: split planes, a zone island bridging two tracks, a via reaching a
+  zone only on an inner layer, an unflashed via layer, a net of one pad.
+
+**Tests:** unit tests of the partition and count; Python tests of the new comparison mode if
+it is needed; unconnected items added to item 3's generator.
+
+**Done when:** partitions and counts are identical to KiCad's on all boards.
+
+#### 9. Isolated copper, starved thermals
+
+**Why:** 12 findings; few, but both are real manufacturing faults on a power board.
+
+**Do:**
+- `isolated_copper`: a fill island with no pad or via of its net connected (KiCad's
+  `FillIsolatedIslandsMap`). The stored fill decides; islands KiCad removed are not there to
+  report.
+- `starved_thermal` (`drc_test_provider_zone_connections.cpp`): for each pad connected to a
+  zone by thermal relief, count the spokes that reach the fill against `min_resolved_spokes`
+  (parsed in `dru.cpp`, resolved per pad, zone and layer). Needs the pad's connection type,
+  thermal gap and spoke width as KiCad resolves them through pad, footprint, zone and rule.
+  `Pad::zone_connect` and `Footprint::zone_connect` are read already; the thermal fields are
+  not.
+- Fixtures: `isolated` (islands with and without a via, on outer and inner layers) and
+  `thermals` (2, 3 and 4 spokes surviving; a pad set solid; a rule raising the minimum).
+
+**Tests:** unit tests of spoke counting and of the thermal-field resolution order.
+
+**Done when:** 0 missed and 0 extra for both types.
+
+### Group D: copper graphics and text
+
+#### 10. Copper graphics
+
+**Why:** closes "footprint graphics on copper layers not checked yet" (`board.cpp:1003`) on
+vme-wren, tinytapeout, One-Air-Max and the MPS board. No parity gain is expected (1.1); the
+gain is that "clean" becomes true for those boards.
+
+**Do:**
+- Read `gr_line/rect/circle/arc/poly/curve` on copper layers at board level and `fp_*` in
+  footprints: stroke width, fill, net where the format carries one.
+- Shapes: a stroked outline as segment or arc cores with a radius; a filled one as a polygon
+  plus the stroke radius. Beziers flattened as KiCad flattens them (confirm the tolerance).
+- Checks: clearance, shorts, hole clearance, copper to edge, zone fills against them;
+  `RuleItemType::Graphic` in custom rules and `disallow`; graphics in net propagation as
+  KiCad's connectivity has them (confirm which shapes are connectivity items).
+- Fixture `copper_graphics`; add graphics to item 3's generator.
+
+**Tests:** unit tests per shape and fill; the reader fuzz corpus gains a board with each.
+
+**Done when:** 0 missed and 0 extra with graphics in scope, and the note is gone from the
+three demo boards and from the MPS job's summary.
+
+#### 11. Text items: sizes and mirroring
+
+**Why:** 83 findings on 5 boards, none of which need glyph outlines.
+
+**Do:**
+- Read `gr_text`, `fp_text`, `gr_text_box`, footprint `property` text and dimension text on
+  every layer: size, thickness, mirror, layer, visibility, uuid.
+- `text_height` and `text_thickness` (`drc_test_provider_text_dims.cpp`; constraints from
+  board setup and custom rules, including which layers they apply to), and
+  `nonmirrored_text_on_back_layer` / `mirrored_text_on_front_layer`
+  (`drc_test_provider_text_mirroring.cpp`).
+- Copper text is still reported as not checked until item 12 (a new note replacing the old
+  one; exit 3 only when such text exists).
+- Fixture `text_dims`.
+
+**Tests:** unit tests per text kind and per constraint source.
+
+**Done when:** 0 missed and 0 extra for the four types.
+
+#### 12. Copper text geometry
+
+**Why:** the remaining "not checked" note. Lee approved including KiCad's stroke-font glyph
+data (2026-11-17).
+
+**Do:**
+- Outline (TrueType) fonts: use the `render_cache` polygons stored in the file. No cache: not
+  checked, exit 3.
+- Stroke font: KiCad's glyph table (GPL-3.0-or-later, compatible with AGPL-3.0-or-later),
+  added as generated data with attribution in `NOTICE`; layout as KiCad does it (size,
+  thickness, bold, italic, mirror, rotation, justification, multi-line, overbar).
+- Knockout text: the box is copper and the glyphs are holes.
+- Checks: the pair checks of item 10, and text as a `RuleItemType` in rules and `disallow`.
+- Fixture: every glyph at two sizes, mirrored, rotated, bold, italic, multi-line, each
+  justification, checked by clearance findings against a comb of tracks.
+- If exact stroke parity is not reached for some feature, text using that feature stays "not
+  checked". Never approximated silently.
+
+**Tests:** unit tests of layout against positions taken from KiCad for a sample of strings; a
+test that the generated glyph data matches its source hash.
+
+**Done when:** 0 missed and 0 extra with text in scope, and any feature left unchecked is
+named in `ROADMAP.md`.
+
+### Group E: courtyards
+
+#### 13. Courtyard checks
+
+**Why:** 51 findings on 6 boards, and `areas.cpp` already builds courtyards from their
+graphics.
+
+**Do:**
+- `drc_test_provider_courtyard_clearance.cpp`: `courtyards_overlap`, `pth_inside_courtyard`,
+  `npth_inside_courtyard`, `malformed_courtyard`, `missing_courtyard`, and the
+  `courtyard_clearance` constraint from custom rules.
+- Footprint pairs through the existing grid (a courtyard box per footprint and side).
+- Confirm in KiCad: the 5 µm shrink already used by the area functions, front against front
+  and back against back only, which footprint attributes exempt a footprint, how a hole
+  counts as inside.
+- Fixture `courtyards`.
+
+**Tests:** unit tests per type, including an open (malformed) courtyard and a footprint with
+none.
+
+**Done when:** 0 missed and 0 extra for the five types.
+
+### Group F: creepage
+
+Design constraints are in
+[research/mps-switching-cell/README.md](research/mps-switching-cell/README.md). That code is
+reference only and is not reused. Read `drc_creepage_engine.cpp`, `drc_creepage_utils.cpp`
+and `drc_test_provider_creepage.cpp` at 10.0.8 before starting: KiCad's creepage semantics
+have so far been taken from the research notes, not from its source.
+
+#### 14. Creepage engine
+
+**Why:** KiCad's creepage check is the slowest part of its DRC on high-voltage boards and
+runs out of memory on the MPS board.
+
+**Do:**
+- Physics: outer faces only; paths along a face, over the board edge, and down slot and
+  unplated-hole walls through the thickness; floating copper is a free bridge; a conductor on
+  both faces joins them.
+- Exact, not raster: a visibility graph over the insulating region with copper, outline, slot
+  and hole boundaries as obstacles and portals. Arcs exact where the kernel allows, otherwise
+  chorded with a stated bound that can only shorten a path, so an error can cause a false
+  finding and never a missed one.
+- Dijkstra from each source net's copper, cut off at the largest distance required for that
+  net; candidates from item 4's per-item margins if it has landed.
+- Parallel by net pair, all layers of a pair together; the witness chosen deterministically
+  (shortest path, then lowest uuids).
+
+**Tests:** analytic cases (straight gap, slot between pads, round a slot end, over the edge,
+through a floating island, a face change at a via); the raster checker's calibration cases
+re-derived as unit tests; a fuzz target.
+
+**Done when:** the analytic cases are exact to 1 nm. No KiCad comparison yet.
+
+#### 15. Creepage as a check
+
+**Why:** the engine has to answer the board's own `creepage` rules and agree with KiCad where
+KiCad can finish.
+
+**Do:**
+- `creepage` constraints from `.kicad_dru` through the constraint cache; each creepage rule
+  applied or listed as not applied (exit 3).
+- Parity on 12 or more small fixtures checked by stock KiCad. The comparison is tie-aware
+  (rule, net pair, distance within a tolerance), because KiCad's witness items vary between
+  runs for equal paths.
+- Where HyperDRC is deliberately stricter (zone fills included), `--creepage-kicad`
+  reproduces KiCad for the comparison and the default stays strict.
+- MPS board: the references are the sharded-KiCad prototype (0 violations at `05f48ec`) and
+  the raster checker's lower bounds. Report only.
+- `bench.py`: `creepage` joins `TYPES`; `--no-creepage` stays for boards KiCad cannot finish.
+
+**Tests:** Python tests of the tie-aware comparison; unit tests of rule bookkeeping.
+
+**Done when:** the fixtures match KiCad, the MPS pinned snapshot agrees with both references,
+and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
+
+### Group G: the edit loop
+
+#### 16. Incremental re-check
+
+**Why:** reading is two thirds of a run (1.2), so incremental checking is first incremental
+reading.
+
+**Do:**
+- `hyperdrc --watch BOARD` and `--serve` (JSON over stdin/stdout): one process keeps the
+  board, connectivity, grid and findings.
+- On change: hash the text of each top-level item (item 5's scan gives the extents); re-parse
+  only changed items; diff by uuid into added, removed, changed.
+- Re-check only what the change can reach: pairs in the grid cells the changed shapes touch
+  (old and new position), their single-item checks, the connectivity clusters they are or
+  were in, fills they lie under. Findings are kept per item pair so removed ones drop out.
+- Full re-check, by rule, when the change touches anything global: rule files, stackup, net
+  classes, a rule area or courtyard used by an area function, or more than a set fraction of
+  the board.
+
+**Tests:** the correctness gate: random edit sequences (move, add, delete, re-net, refill),
+each step's report byte-identical to a fresh full run; the same under TSan and as a fuzz
+target; protocol tests for `--serve` (malformed request, board deleted, board replaced).
+
+**Done when:** the differential test is green in CI. *Target:* Jetson, one track moved, 50 ms
+or less from file change to report.
+
+#### 17. Plugin on the serve mode; IPC spike
+
+**Why:** the plugin starts a new process and forces a save for every check; item 16 removes
+the first cost, and item 1 measures the second.
+
+**Do:**
+- The action plugin (`kicad_plugin/hyperdrc/action.py`) keeps a `--serve` process per board
+  and reuses it between runs.
+- Findings shown as a list that selects and zooms to the items; markers if the API allows.
+- A spike, time-boxed to a day and decided by item 1's save timings: read the board through
+  KiCad 10's IPC API with no save, and measure it against save plus incremental read on
+  Jetson. Write the result in `BENCHMARKS.md` and a recommendation in `ROADMAP.md`; build it
+  only if it wins.
+
+**Tests:** plugin unit tests with a fake serve process (start, reuse, crash and restart,
+board switched).
+
+**Done when:** the unit tests pass, the spike result is recorded, and a second run from
+KiCad's editor on an unchanged board answers from cache. The last needs KiCad's editor: say
+plainly in the pull request whether it was tried, and ask Lee to try it if not.
+
+### Group H: the long tail, by count
+
+#### 18. Connection width, intersecting zones
+
+**Why:** 193 `connection_width` findings on vme-wren, and necks in pours matter on a 123 A
+board. `zones_intersect` 14.
+
+**Do:**
+- `connection_width` (`drc_test_provider_connection_width.cpp`): narrow necks in same-net
+  copper, with tracks, pads and fills taken together per net and layer. Read KiCad's
+  algorithm first; it works on merged polygons and may need a polygon union the kernel lacks.
+  If it does, stop and report the options (section 3).
+- `zones_intersect`: copper zone outlines of different nets that intersect on a shared layer
+  (confirm the priority and same-net rules).
+- Fixtures for both.
+
+**Tests:** unit tests per neck shape (track to pad, pad to fill, fill to fill).
+
+**Done when:** 0 missed and 0 extra for both types, or the options are reported and
+`zones_intersect` alone is done.
+
+#### 19. Silkscreen
+
+**Why:** 751 findings on 7 boards, the largest checkable family by count, all warnings.
+
+**Do:**
+- Read silkscreen graphics and text (text geometry from item 12).
+- `silk_overlap`, `silk_over_copper`, `silk_edge_clearance`
+  (`drc_test_provider_silk_clearance.cpp` and the silk part of `edge_clearance`), including
+  the solder-mask apertures of pads where KiCad tests silk against them.
+- Fixture `silk`.
+
+**Tests:** unit tests per type and per silk item kind.
+
+**Done when:** 0 missed and 0 extra for the three types.
+
+#### 20. Solder mask bridges
+
+**Why:** 79 findings on 5 boards; errors on three of them (One-Air-Max and two fixtures).
+
+**Do:**
+- `drc_test_provider_solder_mask.cpp`: mask apertures of pads, vias and graphics with
+  expansion as KiCad resolves it (board, footprint, pad), `solder_mask_min_width`, bridges
+  between apertures of different nets, and the board's "allow bridged apertures in
+  footprints" setting.
+- Fixture `mask`.
+- The same stop-and-report rule as item 18 if it needs a polygon union.
+
+**Tests:** unit tests of expansion resolution and of each bridge case.
+
+**Done when:** 0 missed and 0 extra for `solder_mask_bridge`, or the options are reported.
+
+## 6. Left out, and findings for elsewhere
+
+- After these 20: length, skew, via count and diff-pair coupling (68 findings on vme-wren);
+  padstack and footprint checks (38); the remaining condition functions (`fromTo`,
+  `memberOfGroup`, `memberOfSheet`, `getField`, component classes) and the `A`/`B` forms of
+  the area functions; GPU broad phase. Library parity stays out of scope.
+- For `lfarrand/mps-switching-cell`: the board has footprint graphics on copper layers that
+  no HyperDRC run checks until item 10 lands, so KiCad's DRC stays its sign-off; and
+  `MPS_REPO_TOKEN` (a secret of this repository that reads that one) expires.
+- Not planned, noted in 1.5: unit tests for `tests/kicad/*.py`; MSVC warnings as errors.
+
+## 7. What this plan rests on, and what was not checked
+
+- Checked on 2026-11-18 from a fresh clone of `main` at `d1eb284`: a Release build with GCC;
+  159 of 159 tests pass (the C++ suite and both Python suites, no KiCad needed);
+  `make_boards.py` reproduces the committed boards; pull requests #1 to #5 are merged, none
+  are open and there are no open issues; run 44250996838 on `d1eb284` is green.
+- Not run here: anything needing KiCad (`kicad-compare`, `check_pads.py`, the MPS job), the
+  sanitizer, coverage and fuzz jobs, and the Windows and macOS builds. Their state is taken
+  from that CI run.
+- The figures in 1.1 to 1.3 are carried from the measurements of earlier on 2026-11-18 and
+  were not re-measured for this revision.
+- KiCad's source was not read for this plan. Every item says which file to read first, and
+  creepage semantics (items 14, 15) in particular rest on research notes.
+- Ratsnest reproduction (item 8) may not be exact; the fallback comparison is defined there.
+- A polygon union may be needed by items 18 and 20, and by item 7's islands if stored fills
+  overlap. The kernel has none.
+- Speed targets are estimates. The profile in 1.2 is instruction counts under Callgrind on a
+  different machine from the benchmark VM, and its demo files came from KiCad's `master`
+  mirror (`3f3d8fb`), the same sizes as the 10.0.8 package but not verified identical.
+- Item 3 will find bugs. Its cost is the fixes, not the harness.

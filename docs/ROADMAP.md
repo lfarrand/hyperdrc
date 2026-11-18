@@ -44,42 +44,35 @@ Missed: the Jetson board's 0.6 s target (0.66 s on the 2-core benchmark VM,
 
 ## Next
 
-In this order. Items 8 and 9 don't depend on 6 and 7 and can come first if high-voltage
-sign-off matters more than routing completeness. Every speed figure below is a target, not a
-measurement.
+The working plan is [PLAN.md](PLAN.md): twenty numbered items with what to do, the tests and
+what counts as done for each, kept current by the pull request that completes an item. It
+replaces the ten-item list that stood here. In order:
 
-1. **Scope ledger, stage timings, microvia fixture.** `tools/bench.py` counts, per board,
-   what KiCad finds that HyperDRC doesn't check yet, by type; a machine-readable timing of
-   each stage; and a KiCad-checked board for micro, blind and buried vias (the microvia
-   diameter and drill minimums are already applied and unit-tested, but have no such board).
-2. **Per-item broad-phase margin**, so that a few nets with large custom clearances (the MPS
-   board's 8 mm) don't widen the search for every shape. Target: that board's check at 150 ms
-   or less (557 ms today).
-3. **Reader speed.** Footprints and fills are most of the time on large boards. Target: the
-   Jetson board at 0.6 s or less end to end (0.66 s today).
-4. **Copper graphics**, on the board and in footprints, and the `graphic` disallow rule.
-5. **Copper text**: KiCad's stroke font (its glyph data, GPL-3.0-or-later, included with
-   attribution in `NOTICE`), outline fonts from the cache KiCad stores, knockout text; the
-   `text` disallow rule; text height and thickness.
-6. **Unconnected items**, with zone fills added to the net propagation that is already there.
-7. **Dangling tracks and vias, isolated copper, starved thermals.**
-8. **Creepage engine.** KiCad's creepage check is the slowest part of its DRC on high-voltage
-   boards and ran out of memory on the MPS Switching Cell board. An exact surface-path check
-   (a visibility graph, not a raster), parallel by net pair. Design notes and two reference
-   implementations are in [research/mps-switching-cell](research/mps-switching-cell/README.md).
-9. **Creepage as a check**: `creepage` constraints from custom rules, with fail-closed rule
-   bookkeeping; compared with KiCad on small boards (tie-aware, since KiCad's witness items
-   vary between runs); the raster checker becomes a test oracle for the MPS board.
-10. **Incremental checking.** `--watch` and a serve mode that keep the board, grid and
-    findings between runs, re-read only the items whose text changed and re-check only what
-    they can affect; the incremental report must be byte-identical to a full run. The KiCad
-    plugin moves to it.
+- **A. Measurement and guardrails** (1 to 3): a ledger of what KiCad finds that HyperDRC
+  doesn't check, stage timings; fixtures for what is only verified by hand, and gates that
+  cannot pass without checking; randomised parity against KiCad, nightly.
+- **B. Speed** (4 to 6): per-item broad-phase margin; a one-pass, wide-scanning reader; a
+  reader that builds less. Targets, not measurements: the MPS board's check at 150 ms or less
+  (557 ms today), the Jetson board at 0.5 s or less end to end (0.66 s today).
+- **C. Connectivity** (7 to 9): dangling tracks and vias, unconnected items, isolated copper,
+  starved thermals.
+- **D. Copper graphics and text** (10 to 12): graphics, text sizes and mirroring, text
+  geometry with KiCad's stroke font (its glyph data, GPL-3.0-or-later, with attribution in
+  `NOTICE`).
+- **E. Courtyards** (13).
+- **F. Creepage** (14, 15): an exact surface-path engine, then the check. Design notes and two
+  reference implementations are in
+  [research/mps-switching-cell](research/mps-switching-cell/README.md).
+- **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
+  top of it, and a measured answer on KiCad's IPC API.
+- **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
+  solder mask bridges.
 
 ## Later
 
-- An IPC API plugin for KiCad 9+: live markers, with no save in between.
-- Silkscreen, solder mask and courtyard overlap checks.
-- Length, skew, via count and diff pair coupling; minimum connection width.
+- Length, skew, via count and diff pair coupling.
+- Padstack and footprint checks.
 - The remaining condition functions (`fromTo`, `memberOfGroup`, `memberOfSheet`,
   `getField`, component classes) and the `A`/`B` forms of the area functions.
 - GPU broad phase, once the CPU path is complete enough to measure it against.
+- Not planned: library parity (it needs the footprint libraries).
