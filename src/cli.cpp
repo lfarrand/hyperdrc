@@ -3,7 +3,9 @@
 #include "hd/cli.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -20,6 +22,7 @@
 #include "hd/report.hpp"
 #include "hd/rules.hpp"
 #include "hd/sexpr.hpp"
+#include "hd/timing.hpp"
 
 namespace fs = std::filesystem;
 
@@ -69,7 +72,9 @@ Other options:
   --threads N               worker threads (default: all cores; output is the same for any N)
   --max-print N             violations listed on stdout (default 20, 0 = none)
   -q, --quiet               no summary on stdout
-  -v, --verbose             notes and timing on stderr
+  -v, --verbose             notes and the time of each stage on stderr
+  --timing                  add the time of each stage to the report ("timing", in seconds;
+                            it describes the run, so it varies from run to run)
   -h, --help                this text
   --version                 print version
 
@@ -109,6 +114,7 @@ struct Options {
     bool keep_nets = false;
     long max_print = 20;
     bool quiet = false, verbose = false;
+    bool timing = false;
 };
 
 double* rule_field(Rules& r, const std::string& opt) {
@@ -160,6 +166,8 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             o.quiet = true;
         } else if (a == "-v" || a == "--verbose") {
             o.verbose = true;
+        } else if (a == "--timing") {
+            o.timing = true;
         } else if (a == "--input") {
             if (!value(o.input)) return usage_error("--input needs a file");
         } else if (a == "--report") {
@@ -251,6 +259,21 @@ bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::
     return incomplete;
 }
 
+// The stages for -v, one per line, in milliseconds, after the report is written (formatting it
+// is a stage; with no report it is 0).
+std::string verbose_timing(const ReportTiming& t) {
+    std::ostringstream o;
+    char buf[96];
+    o << "timing (ms):\n";
+    for (std::size_t i = 0; i < kStageCount; ++i) {
+        std::snprintf(buf, sizeof buf, "  %-20s %10.3f\n", kStageNames[i], t.stages.seconds[i] * 1e3);
+        o << buf;
+    }
+    std::snprintf(buf, sizeof buf, "  %-20s %10.3f\n", "total", t.total * 1e3);
+    o << buf;
+    return o.str();
+}
+
 bool same_file(const std::string& a, const std::string& b) {
     std::error_code ec;
     if (fs::exists(a, ec) && fs::exists(b, ec)) return fs::equivalent(a, b, ec);
@@ -270,7 +293,10 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         }
     }
     try {
-        Board b = load_board(o.input);
+        const auto t_start = std::chrono::steady_clock::now();
+        ReportTiming timing;
+        Board b = load_board(o.input, &timing.stages);
+        StageTimer read_rules(&timing.stages, Stage::ReadRules);
         Rules rules;
         std::vector<std::string> rule_notes;
         if (!o.no_project) {
@@ -293,6 +319,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                 rules.custom_source = dru.filename().string();
             }
         }
+        read_rules.stop();
         b.notes.insert(b.notes.begin(), rule_notes.begin(), rule_notes.end());
         // A copper zone KiCad hasn't filled has no copper to check yet: not proven clean.
         for (const auto& z : b.zones)
@@ -302,6 +329,10 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         dopt.all_track_errors = o.all_track_errors;
         dopt.propagate_nets = !o.keep_nets;
         DrcResult r = run_drc(b, rules, dopt);
+        timing.stages.merge(r.times);
+        timing.total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+        // Formatting the report is timed when the times are wanted (in the report or on stderr).
+        ReportTiming* report_timing = (o.timing || o.verbose) ? &timing : nullptr;
 
         if (o.verbose) {
             for (const auto& n : b.notes) err << "note: " << n << "\n";
@@ -310,7 +341,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         }
         if (!o.report.empty()) {
             if (o.report == "-") {
-                write_json(out, b, rules, r, o.input);
+                write_json(out, b, rules, r, o.input, report_timing, o.timing);
             } else {
                 // Write a temporary file next to the report and rename it into place, so a
                 // failed write never leaves a truncated report behind.
@@ -318,7 +349,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                 std::error_code ec;
                 {
                     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-                    if (f) write_json(f, b, rules, r, o.input);
+                    if (f) write_json(f, b, rules, r, o.input, report_timing, o.timing);
                     if (f) f.close();
                     if (!f) {
                         fs::remove(tmp, ec);
@@ -332,6 +363,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                 }
             }
         }
+        if (o.verbose) err << verbose_timing(timing);
         if (!o.quiet && o.report != "-") {
             out << r.violations.size() << " violation" << (r.violations.size() == 1 ? "" : "s");
             auto counts = count_by_type(r);

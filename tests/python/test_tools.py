@@ -256,6 +256,86 @@ class CheckKicadTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(ROOT, "tools", "expected_extras.json")))
 
 
+class LedgerTests(unittest.TestCase):
+    SCOPE = {"t1", "t2", "v1", "pad"}
+
+    def kicad(self):
+        return {
+            "violations": [
+                # in scope: compared, not in the ledger
+                {"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "t2"}]},
+                # a type hyperdrc checks, naming an item it doesn't read
+                {"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "silk"}]},
+                # a checked type with no items
+                {"type": "hole_clearance", "severity": "warning", "items": []},
+                # types hyperdrc doesn't check
+                {"type": "via_dangling", "severity": "warning", "items": [{"uuid": "v1"}]},
+                {"type": "via_dangling", "severity": "error", "items": [{"uuid": "v1"}]},
+                {"type": "silk_overlap", "severity": "warning", "items": [{"uuid": "s1"}, {"uuid": "s2"}]},
+                {"type": "made_up_type", "items": [{"uuid": "x"}]},     # no severity
+                {"severity": "error", "items": []},                    # no type
+            ],
+            "unconnected_items": [
+                {"type": "unconnected_items", "severity": "error", "items": [{"uuid": "pad"}, {"uuid": "t1"}]},
+                {"severity": "error", "items": []},  # no type: it is in the unconnected list
+            ],
+            "schematic_parity": None,
+        }
+
+    def test_ledger_is_the_complement_of_the_comparison(self):
+        k = self.kicad()
+        led = bench.ledger(k, self.SCOPE)
+        self.assertEqual(led["by_type"], {
+            "clearance": {"error": 1}, "hole_clearance": {"warning": 1}, "made_up_type": {"unknown": 1},
+            "silk_overlap": {"warning": 1}, "unconnected_items": {"error": 2}, "unknown": {"error": 1},
+            "via_dangling": {"warning": 1, "error": 1}})
+        self.assertEqual(list(led["by_type"]), sorted(led["by_type"]))   # stable order
+        self.assertEqual(led["total"], 9)
+        self.assertEqual(led["floor_types"], [])
+        compared = len(bench.kicad_findings(k, self.SCOPE))
+        self.assertEqual(compared + led["total"], len(k["violations"]) + len(k["unconnected_items"]))
+        self.assertEqual(bench.ledger({}, set()), {"total": 0, "by_type": {}, "floor_types": []})
+
+    def test_ledger_marks_counts_at_kicads_limit(self):
+        dangling = [{"type": "via_dangling", "severity": "warning", "items": [{"uuid": "v%d" % i}]}
+                    for i in range(bench.KICAD_LIMIT)]
+        # 498 unconnected items is under the extended limit; clearance counts every finding,
+        # in scope or not, toward its limit of 499.
+        unconnected = [{"type": "unconnected_items", "severity": "error", "items": []}] * 498
+        clearance = [{"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "t2"}]}] * 498
+        clearance.append({"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "out"}]})
+        led = bench.ledger({"violations": dangling + clearance, "unconnected_items": unconnected}, self.SCOPE)
+        self.assertEqual(led["floor_types"], ["clearance", "via_dangling"])
+        self.assertEqual(led["by_type"]["clearance"], {"error": 1})
+        self.assertEqual(led["by_type"]["unconnected_items"], {"error": 498})
+        led = bench.ledger({"violations": dangling[:-1]}, self.SCOPE)
+        self.assertEqual(led["floor_types"], [])
+
+    def test_ledger_table(self):
+        rows = [
+            {"board": "a", "ledger": bench.ledger(self.kicad(), self.SCOPE)},
+            {"board": "b", "ledger": {"total": 1300, "by_type": {"lib_footprint_issues": {"warning": 1100},
+                                                                   "via_dangling": {"warning": 200}},
+                                      "floor_types": ["via_dangling"]}},
+            {"board": "c"},                                 # hyperdrc only: no ledger
+            {"board": "d", "error": "failed"},
+        ]
+        t = bench.ledger_table(rows).splitlines()
+        self.assertEqual(t[0], "| Family | KiCad types (count) | Total | Boards |")
+        self.assertEqual(t[2], "| Library parity | `lib_footprint_issues` 1,100 | 1,100 | 1 |")
+        self.assertEqual(t[3], "| Connectivity | `via_dangling` ≥202, `unconnected_items` 2 | ≥204 | 2 |")
+        # families of equal total in name order; unknown types under Other
+        self.assertEqual(t[4], "| Other | `clearance` 1, `hole_clearance` 1, `made_up_type` 1, `unknown` 1 | 4 | 1 |")
+        self.assertEqual(t[5], "| Silkscreen | `silk_overlap` 1 | 1 | 1 |")
+        self.assertEqual(len(t), 6)
+        self.assertEqual(bench.ledger_table([{"board": "x"}]).splitlines()[-1], "| (none) | | 0 | 0 |")
+
+    def test_every_family_type_is_unique(self):
+        listed = [t for ts in bench.FAMILIES.values() for t in ts]
+        self.assertEqual(len(listed), len(set(listed)))
+        self.assertTrue(not set(listed) & set(bench.TYPES))  # checked types are never in a family
+
+
 class RunTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -271,6 +351,8 @@ class RunTests(unittest.TestCase):
     def fake_runner(self, ours, kicad, hd_rc=2, kicad_writes=True):
         def run(cmd, capture_output=True, text=True):
             self.assertIn("--all-track-errors", cmd)  # both checkers, always
+            if cmd[1:3] != ["pcb", "drc"]:
+                self.assertIn("--timing", cmd)        # hyperdrc's stage times, always
             if cmd[1:3] == ["pcb", "drc"]:
                 if kicad_writes:
                     with open(cmd[cmd.index("--output") + 1], "w") as f:
@@ -283,18 +365,26 @@ class RunTests(unittest.TestCase):
         return run
 
     def test_bench_board_with_fake_checkers(self):
-        ours = {"seconds": 0.001, "counts": {"clearance": 1},
+        ours = {"seconds": 0.001, "counts": {"clearance": 1}, "timing": {"total": 0.002, "parse": 0.001},
                 "violations": [{"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": "t2"}]}]}
         kicad = {"violations": [{"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": "t2"}]},
-                                {"type": "hole_clearance", "items": [{"uuid": "v1"}, {"uuid": "t1"}]}]}
+                                {"type": "hole_clearance", "items": [{"uuid": "v1"}, {"uuid": "t1"}]},
+                                {"type": "silk_overlap", "severity": "warning", "items": [{"uuid": "silk"}]}],
+                 "unconnected_items": [{"type": "unconnected_items", "severity": "error", "items": []}]}
         row = bench.bench_board(self.board, "hd", self.out, "kicad-cli", ["-v"], self.fake_runner(ours, kicad))
         self.assertEqual(row["board"], "b")
         self.assertEqual(row["hyperdrc_counts"], {"clearance": 1})
+        self.assertEqual(row["hyperdrc_timing"], {"total": 0.002, "parse": 0.001})
         self.assertEqual((row["compare"]["both"], row["compare"]["missed"], row["compare"]["extra"]), (1, 1, 0))
+        self.assertEqual(row["ledger"]["by_type"], {"silk_overlap": {"warning": 1}, "unconnected_items": {"error": 1}})
         self.assertIn("kicad_s", row)
-        # without kicad-cli: hyperdrc only
+        # without kicad-cli: hyperdrc only, no ledger
         row = bench.bench_board(self.board, "hd", self.out, None, [], self.fake_runner(ours, kicad))
         self.assertNotIn("compare", row)
+        self.assertNotIn("ledger", row)
+        # a report from an older hyperdrc without timing
+        row = bench.bench_board(self.board, "hd", self.out, None, [], self.fake_runner({"violations": []}, kicad))
+        self.assertIsNone(row["hyperdrc_timing"])
 
     def test_no_creepage_runs_kicad_on_a_stripped_copy(self):
         with open(os.path.join(self.tmp, "b.kicad_dru"), "w") as f:
@@ -363,8 +453,12 @@ class RunTests(unittest.TestCase):
                                  "--", "--threads", "1"], runner=self.fake_runner(ours, kicad, hd_rc=0))
             self.assertEqual(rc, 1)  # one missed finding, none allowed
             self.assertIn("missed 1 KiCad findings", err.getvalue())
+            self.assertIn("What KiCad finds that HyperDRC doesn't check:", out.getvalue())
+            self.assertIn("| (none) | | 0 | 0 |", out.getvalue())
             with open(js) as f:
-                self.assertEqual(json.load(f)["rows"][0]["compare"]["missed"], 1)
+                saved = json.load(f)["rows"][0]
+            self.assertEqual(saved["compare"]["missed"], 1)
+            self.assertEqual(saved["ledger"]["total"], 0)
             with redirect_stdout(io.StringIO()):
                 rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--no-creepage"],
                                 runner=self.fake_runner(ours, kicad, hd_rc=0))
@@ -382,10 +476,12 @@ class RunTests(unittest.TestCase):
                 rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--max-extra", "1"],
                                 runner=self.fake_runner(extra, {"violations": []}, hd_rc=2))
             self.assertEqual(rc, 0)
-            with redirect_stdout(io.StringIO()):  # a board that fails: exit 1, row has the error
+            out = io.StringIO()
+            with redirect_stdout(out):  # a board that fails: exit 1, row has the error
                 rc = bench.main([self.board, "--hyperdrc", "hd", "--out", self.out, "--no-kicad"],
                                 runner=self.fake_runner(ours, kicad, hd_rc=1))
             self.assertEqual(rc, 1)
+            self.assertNotIn("What KiCad finds", out.getvalue())  # no KiCad: no ledger
         finally:
             if old is None:
                 del os.environ["KICAD_CLI"]
@@ -465,6 +561,11 @@ class RunTests(unittest.TestCase):
         with open(os.path.join(self.out, "b.hyperdrc.json")) as f:
             found = bench.hyperdrc_findings(json.load(f))
         self.assertIn(("clearance", ("t1", "t2")), found)
+        # the stage times came through, every stage
+        self.assertEqual(set(row["hyperdrc_timing"]), {"total", "map_file", "scan", "parse", "build_board",
+                                                       "read_fills", "read_rules", "connectivity", "area_classes",
+                                                       "build_shapes", "broad_phase", "narrow_phase", "zones",
+                                                       "single_item_checks", "keepouts", "sort", "write"})
 
 
 if __name__ == "__main__":

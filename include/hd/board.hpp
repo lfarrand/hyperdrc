@@ -16,6 +16,7 @@
 
 #include "hd/geometry.hpp"
 #include "hd/pad.hpp"
+#include "hd/timing.hpp"
 
 namespace hd {
 
@@ -194,10 +195,11 @@ private:
     std::unordered_map<std::string, int> net_index_;
 };
 
-// Parse the text of a .kicad_pcb file. Throws ParseError on malformed input.
-Board read_board(std::string_view text);
+// Parse the text of a .kicad_pcb file. Throws ParseError on malformed input. With `times`,
+// adds the time of each reading stage to it.
+Board read_board(std::string_view text, StageTimes* times = nullptr);
 // Read and parse a file. Throws std::runtime_error if it can't be read.
-Board load_board(const std::filesystem::path& path);
+Board load_board(const std::filesystem::path& path, StageTimes* times = nullptr);
 
 // Stack order of KiCad copper layer names: F.Cu first, In1.Cu.. by number, B.Cu last.
 // Returns false for names that aren't copper layers.

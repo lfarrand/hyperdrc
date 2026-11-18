@@ -23,7 +23,8 @@ nanometre, and every value read from a file is rounded to one).
 | `constraints.hpp/.cpp` | Which value of a constraint applies to an item or a pair (`DRC_ENGINE::EvalRules`): implicit rules, then custom rules in file order. |
 | `json.hpp/.cpp`, `rules.hpp/.cpp`, `project.hpp/.cpp` | The `.kicad_pro` reader: constraints, net classes, assignments, patterns, priorities, diff pair gaps, severities. |
 | `drc.hpp/.cpp` | The checker. |
-| `report.hpp/.cpp` | Text lines and the JSON report. |
+| `report.hpp/.cpp` | Text lines and the JSON report (with `--timing`, its `timing` object). |
+| `timing.hpp` | The stages of a run and a scoped timer. The reader, `run_drc` and the report each add their own stages; the CLI merges them for `--timing` and `-v`. |
 | `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, atomic report writing, exit codes. |
 
 ## Reading a board fast

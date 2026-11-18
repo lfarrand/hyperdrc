@@ -155,7 +155,7 @@ KiCad's editor.
 
 | # | Item | Where | Touches | Depends on | Status |
 |---:|---|---|---|---|---|
-| 1 | Scope ledger, stage timings, loop timing | agent, CI | `tools/bench.py`, `src/cli.cpp`, `src/report.cpp`, `docs/BENCHMARKS.md` | none | not started |
+| 1 | Scope ledger, stage timings, loop timing | agent, CI | `tools/bench.py`, `src/cli.cpp`, `src/report.cpp`, `docs/BENCHMARKS.md` | none | in progress |
 | 2 | Pin what is only verified by hand; honest gates | agent, CI | `tests/kicad`, `.github/workflows`, `README.md` | 1 | not started |
 | 3 | Randomised parity against KiCad | agent, CI | `tools/parity_fuzz.py`, `.github/workflows` | 2 | not started |
 | 4 | Per-item broad-phase margin, flat constraint cache | agent | `src/drc.cpp`, `src/constraints.cpp` | 1 | not started |
@@ -226,6 +226,13 @@ keys exist and sum to within 10% of `seconds`; unit tests of the timing script w
 
 **Done when:** the ledger and timings are in the `kicad-compare` artifact for all 24 boards,
 and save and load times for Jetson and vme-wren are recorded in `BENCHMARKS.md`.
+
+**Progress (2026-11-18):** built and tested without KiCad: the ledger in `bench.py`,
+`--timing` and `-v` stage times (plus a `read_rules` stage the list above lacked, so the stages
+add up to the run; `total` is the run's wall time, and the check stages add up to `seconds`),
+and `tools/kicad_io_timing.py` in `kicad-compare`. Stage times for Jetson and vme-wren are in
+`BENCHMARKS.md`. Open: the first `kicad-compare` run, to confirm the ledger and timings for all
+24 boards, replace the hand-counted ledger seed and record KiCad's load and save times.
 
 #### 2. Pin what is only verified by hand; honest gates
 

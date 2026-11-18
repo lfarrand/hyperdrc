@@ -8,6 +8,7 @@
 #include "hd/board.hpp"
 #include "hd/drc.hpp"
 #include "hd/rules.hpp"
+#include "hd/timing.hpp"
 
 namespace hd {
 
@@ -20,8 +21,21 @@ std::map<std::string, std::size_t> count_by_type(const DrcResult& r);
 //   clearance: 0.150 mm < 0.200 mm on F.Cu at (10.000, 20.000) mm: track GND / via +5V
 std::string describe(const Board& b, const Violation& v);
 
-// The JSON report (schema in docs/USER_GUIDE.md). Distances and positions are in mm.
-void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source);
+// Stage times for the report's "timing" object (hyperdrc --timing). `total` is the run's wall
+// time up to the report; write_json measures the Write stage itself and adds it to both.
+struct ReportTiming {
+    StageTimes stages;
+    double total = 0;
+};
+
+// The JSON report (schema in docs/USER_GUIDE.md). Distances and positions are in mm. With
+// `timing`, the time taken to format the report is added to timing->stages[Stage::Write] and
+// to timing->total, and with `emit_timing` the report has a "timing" object.
+void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source,
+                ReportTiming* timing = nullptr, bool emit_timing = true);
+
+// The "timing" object: {"total": s, "map_file": s, ...} with every stage, in stage order.
+std::string timing_json(const ReportTiming& t);
 
 // JSON string literal with escapes.
 std::string json_string(const std::string& s);

@@ -14,6 +14,8 @@
 #include <string_view>
 #include <vector>
 
+#include "hd/timing.hpp"
+
 namespace hd {
 
 class ParseError : public std::runtime_error {
@@ -70,6 +72,9 @@ struct ParseFilter {
     NestedKeepFn nested = nullptr;
 };
 SNode parse_sexpr(std::string_view text, const ParseFilter& filter);
+// As above, adding the time of the scan for top-level items (parallel reader only) and of the
+// rest of the parse to `times` (may be null).
+SNode parse_sexpr(std::string_view text, const ParseFilter& filter, StageTimes* times);
 
 // True if `s` parses completely as a finite floating point number.
 bool parse_number(std::string_view s, double& out);

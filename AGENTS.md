@@ -31,8 +31,9 @@ edit. This file holds the standing rules. What to build next is in
 - **Fail closed.** Anything not evaluated is listed as not checked and keeps the exit code
   from 0. Never approximate silently.
 - **Deterministic.** The report is byte-identical for any thread count and from run to run,
-  once the fields that describe the run itself are taken out (`seconds`, `threads`, and any
-  timing added later). Findings, notes, statistics and their order may not vary.
+  once the fields that describe the run itself are taken out (`seconds`, `threads` and
+  `timing`, and any timing added later). Findings, notes, statistics and their order may not
+  vary.
 - **Coverage.** CI fails under 90% line coverage (C++ and Python). New code is tested to 90%
   or more, and the totals on `main` must not drop. New parsers and geometry get a fuzz target
   or join an existing one. The ASan/UBSan, TSan and fuzz jobs stay green.

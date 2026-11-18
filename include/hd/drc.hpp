@@ -74,6 +74,7 @@ struct DrcResult {
     std::size_t pairs_tested = 0;  // narrow-phase tests run
     int threads_used = 1;
     double seconds = 0;
+    StageTimes times;              // the check stages (connectivity to sort); the rest are 0
 };
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});

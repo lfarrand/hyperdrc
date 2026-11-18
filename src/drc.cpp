@@ -248,8 +248,13 @@ struct Checker {
     int edge_key = 0;
     bool custom[static_cast<int>(Constraint::Other) + 1] = {};
 
-    Checker(const Board& b, const Rules& r, bool propagate)
-        : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world), flash(compute_connectivity(b, propagate)) {
+    static Connectivity timed_connectivity(const Board& b, bool propagate, StageTimes* times) {
+        StageTimer t(times, Stage::Connectivity);
+        return compute_connectivity(b, propagate);
+    }
+
+    Checker(const Board& b, const Rules& r, bool propagate, StageTimes* times = nullptr)
+        : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world), flash(timed_connectivity(b, propagate, times)) {
         for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
         resolver.cache_nets(static_cast<int>(b.nets.size()));
         make_rule_items();
@@ -269,6 +274,7 @@ struct Checker {
             pair_gap[n] = r.diff_pair_gap_for(b.nets[n]);
         }
         build_shapes();
+        StageTimer t(times, Stage::AreaClasses);
         prepare_areas();
     }
 
@@ -1743,16 +1749,28 @@ auto violation_key(const Violation& v) {
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt) {
     auto t0 = std::chrono::steady_clock::now();
     DrcResult res;
-    Checker ck(board, rules, opt.propagate_nets);
+    StageTimes* times = &res.times;
+    // Building the checker: its whole time, less connectivity and area classes timed inside.
+    StageTimer build(times, Stage::BuildShapes);
+    Checker ck(board, rules, opt.propagate_nets, times);
+    build.stop();
+    res.times[Stage::BuildShapes] -= res.times[Stage::Connectivity] + res.times[Stage::AreaClasses];
     {
+        StageTimer t(times, Stage::SingleItemChecks);
         ResolveCache cache;
         ck.single_item_checks(res.violations, cache);
     }
-    ck.keepout_checks(res.violations);
+    {
+        StageTimer t(times, Stage::Keepouts);
+        ck.keepout_checks(res.violations);
+    }
     res.shapes = ck.shapes.size();
 
     if (!ck.shapes.empty()) {
+        StageTimer broad(times, Stage::BroadPhase);
         Grid grid(ck.shapes);
+        broad.stop();
+        StageTimer narrow(times, Stage::NarrowPhase);
         const std::size_t ncells = grid.cells();
         unsigned hw = std::max(1u, std::thread::hardware_concurrency());
         std::size_t want = opt.threads > 0 ? static_cast<std::size_t>(opt.threads) : hw;
@@ -1813,7 +1831,9 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
             res.pairs_tested += tested[w];
             for (auto& v : found[w]) res.violations.push_back(std::move(v));
         }
+        narrow.stop();
 
+        StageTimer zones(times, Stage::Zones);
         // Zone fills against everything near them: each fill looks at the grid cells under it.
         std::vector<std::pair<std::size_t, const ZoneFill*>> fills_todo;
         for (std::size_t zi = 0; zi < board.zones.size(); ++zi)
@@ -1859,9 +1879,11 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
             for (auto& v : f) res.violations.push_back(std::move(v));
     }
     {
+        StageTimer t(times, Stage::Zones);
         ResolveCache cache;
         ck.zone_pairs(res.violations, cache);
     }
+    StageTimer sort_timer(times, Stage::Sort);
 
     // One violation per item pair and type (an outline is several pieces): keep the worst,
     // then sort so the output doesn't depend on the thread count.
@@ -1951,6 +1973,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
                          res.violations.end());
     for (auto& v : res.violations) v.severity = v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity;
 
+    sort_timer.stop();
     res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return res;
 }

@@ -52,7 +52,8 @@ hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
 ```
 
 `-v` adds notes (which project and rule files were read, what was skipped or read
-approximately) and timing on stderr.
+approximately) and the time of each stage on stderr. `--timing` puts the same stage times in
+the JSON report (section 6).
 
 ## 4. Rules
 
@@ -149,6 +150,34 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   ]
 }
 ```
+
+With `--timing` the report also has a `timing` object, right after `threads`: the run's
+wall time in seconds (`total`), and the seconds spent in each stage, in this order:
+
+| Key | Stage |
+|---|---|
+| `map_file` | reading the file into memory, and releasing it |
+| `scan` | the serial scan for top-level items, on files of 4 MB and more read on several threads (0 otherwise: there it is part of `parse`) |
+| `parse` | building the S-expression tree, and freeing it once the board is built |
+| `build_board` | turning the tree into tracks, vias, pads, footprints and zones, fills excepted |
+| `read_fills` | zone fills: their coordinates and polygons |
+| `read_rules` | the project file and the custom rules |
+| `connectivity` | net propagation, and on which layers vias and pads have copper |
+| `area_classes` | the custom-rule area and courtyard functions, answered for every item |
+| `build_shapes` | rule keys, shapes and their boxes |
+| `broad_phase` | the grid |
+| `narrow_phase` | the pair tests |
+| `zones` | zone fills against the shapes, and zone against zone |
+| `single_item_checks` | track widths, via diameters, drills, annular rings, hole sizes |
+| `keepouts` | rule areas and `disallow` rules |
+| `sort` | ordering, de-duplication and severities |
+| `write` | formatting the report (writing it to disk comes after, and isn't in it) |
+
+`connectivity` to `sort` are the checker's own stages and add up to `seconds`; all of them add
+up to `total`, less a little glue between stages. The stages run in a different order from the
+list (single-item checks and keepouts run before the broad phase). Like `seconds` and
+`threads`, `timing` describes the run, not the board: leave all three out when comparing two
+reports. Without `--timing` the report has no `timing` object.
 
 Distances and positions are in mm. `actual` is clamped at 0 for overlapping items, as in
 KiCad's reports. `rule` names the custom rule (or keepout) behind a finding, when there is

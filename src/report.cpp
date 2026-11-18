@@ -4,6 +4,7 @@
 
 #include "hd/dru.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <sstream>
 
@@ -164,7 +165,33 @@ std::string describe(const Board& b, const Violation& v) {
     return s.str();
 }
 
-void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source) {
+std::string timing_json(const ReportTiming& t) {
+    std::ostringstream o;
+    o.precision(9);
+    o << "{\"total\": " << std::fixed << t.total;
+    for (std::size_t i = 0; i < kStageCount; ++i) o << ", \"" << kStageNames[i] << "\": " << t.stages.seconds[i];
+    o << "}";
+    return o.str();
+}
+
+void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source,
+                ReportTiming* timing, bool emit_timing) {
+    if (timing) {
+        // Format the report without the timing first, timing it; then write it with the timing.
+        const auto t0 = std::chrono::steady_clock::now();
+        std::ostringstream body;
+        write_json(body, b, rules, r, source, nullptr, false);
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        timing->stages[Stage::Write] += secs;
+        timing->total += secs;
+        std::string text = body.str();
+        // The timing object goes right after "threads", with the other fields about the run.
+        const std::string key = "\n  \"stats\": ";
+        const std::size_t at = text.find(key);  // always there: strings escape newlines
+        if (emit_timing && at != std::string::npos) text.insert(at + 1, "  \"timing\": " + timing_json(*timing) + ",\n");
+        os << text;
+        return;
+    }
     os << "{\n";
     os << "  \"hyperdrc_version\": " << json_string(kVersion) << ",\n";
     os << "  \"source\": " << json_string(source) << ",\n";

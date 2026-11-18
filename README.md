@@ -79,7 +79,8 @@ Any option overrides the project.
 | `--keep-nets` | | Keep every track's and via's net as in the file (KiCad gives them the net of the pads they touch first). |
 | `--threads N` | all cores | Worker threads. The output is identical for any N. |
 | `--max-print N` | 20 | Violations listed on stdout (0 = none). |
-| `-q`, `-v` | | Quiet (no summary); verbose (notes and timing on stderr). |
+| `-q`, `-v` | | Quiet (no summary); verbose (notes, and the time of each stage, on stderr). |
+| `--timing` | | Add the time of each stage to the report (`timing`, in seconds). It describes the run, so it differs from run to run. |
 
 Exit codes: `0` no violations, `2` violations found, `3` no violations but the board isn't
 proven clean (a custom rule HyperDRC can't apply, or a zone KiCad hasn't filled), `1` error
@@ -109,6 +110,11 @@ taken out of the board's custom rules, for boards where KiCad's creepage check r
 memory (hyperdrc doesn't check creepage, so the comparison is unchanged). Reports are deleted
 before each run, so a failed checker can never leave an old report standing in.
 
+Every KiCad finding outside that scope goes into a ledger, printed as the table "What KiCad
+finds that HyperDRC doesn't check" and kept per board in the JSON with hyperdrc's stage times.
+`tools/kicad_io_timing.py --demos` times KiCad's own load and save of each board with its
+Python module, the cost of the save the action plugin forces before every check.
+
 ## Repository layout
 
 | Path | What |
@@ -117,7 +123,7 @@ before each run, so a failed checker can never leave an old report standing in.
 | `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tool, plugin and plan-consistency tests |
 | `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
 | `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests (`-DHD_FUZZ=ON`, Clang) |
-| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`; `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
+| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `kicad_io_timing.py`: KiCad's load and save times; `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |
 | `docs/research/` | Reference material, not built: the DRC and creepage work from the MPS Switching Cell project |
