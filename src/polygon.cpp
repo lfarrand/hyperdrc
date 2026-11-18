@@ -227,6 +227,19 @@ Closest closest_arc_polygon(const Arc& arc, const Polygon& poly, double limit) {
     return best;
 }
 
+// MSVC 19.52 (Visual Studio 2026, toolset 14.52) miscompiles this function at /O2: with an
+// indexed polygon it misses edges that cross, so overlapping polygons come out apart
+// (tests/test_polygon.cpp, "distances to polygons match dense sampling" and "a search limit
+// skips far edges"). Found on GitHub's windows-2025-vs2026 image 20261116; 19.51 is correct,
+// as are GCC and Clang. Containment, closest_segments and edges_near each give the right
+// answer on their own, the inner loop is not vectorised, and the infinity tests are not the
+// cause; turning the optimiser off for this function alone fixes it, so that is done for
+// MSVC 19.52 and later (its callees stay optimised). Remove when a later MSVC is shown
+// correct.
+#if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1952
+#pragma optimize("", off)
+#define HD_MSVC_1952_OPTIMIZE_OFF 1
+#endif
 Closest closest_polygons(const Polygon& p, const Polygon& q, double limit) {
     // Walk the polygon with fewer edges; look up the other's near edges.
     const bool flip = p.edge_count() > q.edge_count();
@@ -251,6 +264,10 @@ Closest closest_polygons(const Polygon& p, const Polygon& q, double limit) {
     }
     return flip ? swapped(best) : best;
 }
+#if defined(HD_MSVC_1952_OPTIMIZE_OFF)
+#pragma optimize("", on)
+#undef HD_MSVC_1952_OPTIMIZE_OFF
+#endif
 
 Vec rotate_board(Vec p, double deg) {
     if (deg == 0) return p;
