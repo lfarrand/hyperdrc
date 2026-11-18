@@ -89,15 +89,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install KiCad 10
-        run: |
-          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
-          # The KiCad PPA sometimes answers 503 for minutes at a time: retry before failing.
-          for attempt in 1 2 3 4; do
-            sudo apt-get -o Acquire::Retries=5 update &&
-              sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends kicad kicad-demos && break
-            [ "$attempt" = 4 ] && exit 1
-            echo "apt failed (attempt $attempt), retrying in 60 s"; sleep 60
-          done
+        # The KiCad whose answers tests/kicad/expect.json holds, from the package store
+        # (lfarrand/kicad-packages: KiCad's .deb files as release assets, one release per KiCad
+        # version), not from the KiCad PPA, whose download server answers 503 for minutes at a
+        # time and serves only the newest release. Moving to a new KiCad: change `version` here
+        # and in mps-board, with expect.json (tests/python/test_kicad_version.py holds them
+        # together).
+        uses: lfarrand/kicad-packages@9c433a2929a7e18abea88e0f1a283cd5185ecf5f
+        with:
+          version: "10.0.8"
+          packages: kicad kicad-demos
       - name: KiCad version
         # tests/kicad/expect.json holds the answers of one KiCad release: a different one fails
         # here, naming both, before any comparison.
@@ -202,14 +203,11 @@ jobs:
           echo "LIVE=$(find mps -name MPS_Switching_Cell.kicad_pcb | head -1)" >> "$GITHUB_ENV"
           echo "LIVE_SHA=$(git -C mps rev-parse --short HEAD)" >> "$GITHUB_ENV"
       - name: Install KiCad 10
-        run: |
-          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
-          for attempt in 1 2 3 4; do
-            sudo apt-get -o Acquire::Retries=5 update &&
-              sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends kicad && break
-            [ "$attempt" = 4 ] && exit 1
-            echo "apt failed (attempt $attempt), retrying in 60 s"; sleep 60
-          done
+        # The same KiCad as kicad-compare, from the package store (see there).
+        uses: lfarrand/kicad-packages@9c433a2929a7e18abea88e0f1a283cd5185ecf5f
+        with:
+          version: "10.0.8"
+          packages: kicad
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF

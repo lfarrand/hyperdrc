@@ -5,6 +5,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -115,6 +116,35 @@ class MainTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["kicad_version.py", "--expect", "1.2.3"]):
             rc, _, _ = self.run_main(None, fake_run("1.2.3"))
         self.assertEqual(rc, 0)
+
+
+class WorkflowTests(unittest.TestCase):
+    """ci.yml installs KiCad from the package store, at the version expect.json records."""
+
+    USES = re.compile(r"^\s*uses:\s*lfarrand/kicad-packages@(\S+)\s*\n\s*with:\s*\n\s*version:\s*(\S+)\s*\n"
+                      r"\s*packages:\s*(.+?)\s*$", re.M)
+
+    def setUp(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            self.ci = f.read()
+        self.code = "\n".join(line for line in self.ci.splitlines() if not line.lstrip().startswith("#"))
+
+    def test_both_kicad_jobs_install_the_recorded_version(self):
+        found = self.USES.findall(self.ci)
+        self.assertEqual([packages for _, _, packages in found], ["kicad kicad-demos", "kicad"])
+        for ref, version, _ in found:
+            self.assertEqual(version, '"%s"' % kv.recorded())       # quoted: YAML would read 10.0 as a number
+            self.assertRegex(ref, r"^[0-9a-f]{40}$")                # pinned by commit, not by a branch or tag
+        self.assertEqual(len({ref for ref, _, _ in found}), 1)
+
+    def test_every_install_of_kicad_goes_through_the_store(self):
+        self.assertEqual(self.code.count("name: Install KiCad"), len(self.USES.findall(self.ci)))
+        self.assertEqual(self.code.count("lfarrand/kicad-packages@"), 2)
+
+    def test_the_ppa_is_not_used(self):
+        self.assertNotIn("add-apt-repository", self.code)
+        self.assertNotIn("ppa:", self.code)
+        self.assertIsNone(re.search(r"apt-get[^\n]*install[^\n]*\bkicad", self.code))
 
 
 if __name__ == "__main__":

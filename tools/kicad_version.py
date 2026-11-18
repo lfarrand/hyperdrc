@@ -6,10 +6,12 @@
   python3 tools/kicad_version.py                 # against expect.json's "kicad_version"
   python3 tools/kicad_version.py --expect 10.0.8
 
-CI installs whatever KiCad 10 release the PPA serves. When that moves (10.0.9, say), KiCad's
-answers on the purpose-made boards may move with it, and the comparison would fail without
+CI installs the KiCad release that .github/workflows/ci.yml names, from the package store
+(lfarrand/kicad-packages), so the version moves only when that file does. KiCad's answers on
+the purpose-made boards may move with a new release, and the comparison would fail without
 saying why. This names both versions instead. Moving the baseline is its own change: rerun
-the boards with the new KiCad, update expect.json and its "kicad_version", and the docs.
+the boards with the new KiCad, update expect.json and its "kicad_version", the `version` of
+both KiCad installs in ci.yml, and the docs.
 
 Exit 0 when they match, 1 when they don't, 2 when the installed version can't be read.
 """
