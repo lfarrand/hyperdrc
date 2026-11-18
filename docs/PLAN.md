@@ -13,7 +13,8 @@ section 5. `tests/python/test_docs.py` fails when the two disagree.
 
 From the `kicad-compare` artifact of run 44250996838 on `d1eb284` (KiCad 10.0.8, 13 demo
 boards and 11 fixture boards). Counts are KiCad findings outside HyperDRC's scope. KiCad
-stops at 199 per type per board, so 199s are floors.
+stops at 199 per type per board (499 for `clearance` and `unconnected_items`), so a board's
+count that reaches its limit is a floor, and so are the totals below that include one.
 
 | Family | KiCad types (count) | Total | Boards | In this plan |
 |---|---|---:|---:|---|
@@ -186,7 +187,9 @@ item 1 and keep the group order unless Lee says otherwise.
 
 Every item is also bound by the gates in [AGENTS.md](../AGENTS.md): the parity gate in the
 widened scope, fail closed, byte-identical output for any thread count, coverage, and the
-Markdown files brought up to date. The sections below do not repeat them.
+Markdown files brought up to date. The sections below do not repeat them. Where they say
+reports are *byte-identical*, that is with the fields describing the run itself taken out
+(`seconds`, `threads`, and item 1's `timing`).
 
 ## 5. Item details
 

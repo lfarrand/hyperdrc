@@ -30,7 +30,9 @@ edit. This file holds the standing rules. What to build next is in
   showing KiCad's answer, not by a comment.
 - **Fail closed.** Anything not evaluated is listed as not checked and keeps the exit code
   from 0. Never approximate silently.
-- **Deterministic.** The report is byte-identical for any thread count.
+- **Deterministic.** The report is byte-identical for any thread count and from run to run,
+  once the fields that describe the run itself are taken out (`seconds`, `threads`, and any
+  timing added later). Findings, notes, statistics and their order may not vary.
 - **Coverage.** CI fails under 90% line coverage (C++ and Python). New code is tested to 90%
   or more, and the totals on `main` must not drop. New parsers and geometry get a fuzz target
   or join an existing one. The ASan/UBSan, TSan and fuzz jobs stay green.
@@ -73,8 +75,10 @@ edit. This file holds the standing rules. What to build next is in
 ## Environment
 
 - Build and test (CMake 3.20+, a C++20 compiler; Catch2 is fetched if missing):
-  `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`, `cmake --build build --parallel`,
-  `ctest --test-dir build --output-on-failure`. This needs no KiCad.
+  `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`,
+  `cmake --build build --config Release --parallel`,
+  `ctest --test-dir build -C Release --output-on-failure`. The `--config Release` and
+  `-C Release` matter with Visual Studio, which ignores `CMAKE_BUILD_TYPE`. This needs no KiCad.
 - KiCad comparisons run in CI (`kicad-compare`, `mps-board`), which installs KiCad from the
   `kicad-10.0-releases` PPA. Do not assume `kicad-cli` exists where you are working; check.
 - All text files are LF (`.gitattributes`). On Lee's Windows clone (normally
@@ -92,8 +96,9 @@ edit. This file holds the standing rules. What to build next is in
 - The parity gate proves the fixtures, not the code. A clockwise arc in a polygon outline was
   sampled backwards and reached `main` because no compared board had one.
 - "Verified by hand with kicad-cli" is not a test. Pin it with a board in `tests/kicad`.
-- KiCad stops at 199 findings of a type per board (499 for `unconnected_items`). A count of
-  199 is a floor. `tools/bench.py` reports the rest as *beyond KiCad's limit*.
+- KiCad stops at 199 findings of a type per board, and at 499 for `clearance` and
+  `unconnected_items` (`KICAD_LIMITS` in `tools/bench.py`). A count that reaches its type's
+  limit is a floor. `tools/bench.py` reports the rest as *beyond KiCad's limit*.
 - KiCad's `master` is ahead of the release CI installs. "Confirm in KiCad's source" means the
   release tag.
 - KiCad's creepage check runs out of memory on the MPS board; `bench.py --no-creepage` takes
