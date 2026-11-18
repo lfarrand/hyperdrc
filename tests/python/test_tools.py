@@ -264,6 +264,21 @@ class CheckKicadTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def test_stable_uuids(self):
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        import make_boards
+        given = '(a (uuid "keep-1")) (b (uuid "keep-2"))'
+        saved = ('(a (uuid "keep-1")) (p (uuid "rand-x")) (b (uuid "keep-2")) (p (uuid "rand-y")) '
+                 '(q (uuid "rand-x"))')
+        out = make_boards.stable_uuids(saved, given, "brd")
+        first = str(make_boards.uuid.uuid5(make_boards.NAMESPACE, "brd/kicad/1"))
+        second = str(make_boards.uuid.uuid5(make_boards.NAMESPACE, "brd/kicad/2"))
+        self.assertEqual(out, '(a (uuid "keep-1")) (p (uuid "%s")) (b (uuid "keep-2")) (p (uuid "%s")) '
+                              '(q (uuid "%s"))' % (first, second, first))   # a repeated uuid maps alike
+        # the same however KiCad numbered them this time
+        self.assertEqual(make_boards.stable_uuids(saved.replace("rand-x", "other"), given, "brd"), out)
+        self.assertEqual(make_boards.stable_uuids(given, given, "brd"), given)
+
     def test_load_allowed(self):
         tmp = tempfile.mkdtemp()
         try:

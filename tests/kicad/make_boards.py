@@ -518,6 +518,25 @@ BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_sh
           codex_pins, cw_arcs]
 
 
+def stable_uuids(text, given, name):
+    """KiCad's saved board with the uuids KiCad made up itself (for footprint properties the
+    input lacks, new on every save) replaced by ones derived from the board name and their
+    order, so the file is the same every time it is written. Uuids in `given`, the text KiCad
+    was given, are kept."""
+    import re
+    keep = set(re.findall(r'\(uuid "([^"]+)"\)', given))
+    made = {}
+
+    def stable(m):
+        u = m.group(1)
+        if u in keep:
+            return m.group(0)
+        if u not in made:
+            made[u] = str(uuid.uuid5(NAMESPACE, "%s/kicad/%d" % (name, len(made) + 1)))
+        return '(uuid "%s")' % made[u]
+    return re.sub(r'\(uuid "([^"]+)"\)', stable, text)
+
+
 def zone(b, net, layer, pts, priority=0, clearance=0.2, name=None):
     """A copper pour (unfilled: zones_board has KiCad fill it)."""
     body = " ".join("(xy %g %g)" % p for p in pts)
@@ -555,7 +574,7 @@ def zones_board():
         subprocess.run([kicad, "pcb", "drc", "--refill-zones", "--save-board", "-o", os.path.join(tmp, "r.json"),
                         os.path.join(tmp, "zones.kicad_pcb")], check=True, capture_output=True)
         with open(os.path.join(tmp, "zones.kicad_pcb"), encoding="utf-8") as f:
-            text = f.read()
+            text = stable_uuids(f.read(), b.pcb(), "zones")
     import re
     extra = []
     def track(x0, y0, x1, y1, layer, n, uid):
@@ -655,7 +674,7 @@ def keepouts_board():
         subprocess.run([kicad, "pcb", "drc", "--refill-zones", "--save-board", "-o", os.path.join(tmp, "r.json"),
                         os.path.join(tmp, "keepouts.kicad_pcb")], check=True, capture_output=True)
         with open(os.path.join(tmp, "keepouts.kicad_pcb"), encoding="utf-8") as f:
-            text = f.read()
+            text = stable_uuids(f.read(), b.pcb(), "keepouts")
     # A pour filled before the keepout was drawn: its fill runs into it.
     extra = ['\t(zone (net "GND") (layer "In2.Cu") (uuid "00000000-0000-4000-8000-0000000000b1") (hatch edge 0.5) '
              '(connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes) '

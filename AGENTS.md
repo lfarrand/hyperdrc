@@ -88,7 +88,9 @@ edit. This file holds the standing rules. What to build next is in
   Linux shell. Check how far behind `origin/main` a local clone is before trusting it.
 - In Claude cloud sessions GitHub's GraphQL API is refused, so `gh pr list` and
   `gh issue list` fail. Use REST: `gh api repos/lfarrand/hyperdrc/pulls`, and
-  `gh api repos/lfarrand/hyperdrc/pulls/N/ccr/review_threads` for review threads.
+  `gh api repos/lfarrand/hyperdrc/pulls/N/ccr/review_threads` for review threads; resolve one
+  with `gh api -X POST repos/lfarrand/hyperdrc/pulls/N/ccr/comments/COMMENT_ID/resolve`
+  (any comment id of the thread).
 - Pull requests are reviewed by Codex. Wait for its review, and verify each finding before
   acting on it.
 
