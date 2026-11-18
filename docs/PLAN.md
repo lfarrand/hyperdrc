@@ -157,7 +157,7 @@ KiCad's editor.
 |---:|---|---|---|---|---|
 | 1 | Scope ledger, stage timings, loop timing | agent, CI | `tools/bench.py`, `src/cli.cpp`, `src/report.cpp`, `docs/BENCHMARKS.md` | none | done 2026-11-18 |
 | 2 | Pin what is only verified by hand; honest gates | agent, CI | `tests/kicad`, `.github/workflows`, `README.md` | 1 | done 2026-11-18 |
-| 3 | Randomised parity against KiCad | agent, CI | `tools/parity_fuzz.py`, `.github/workflows` | 2 | not started |
+| 3 | Randomised parity against KiCad | agent, CI | `tools/parity_fuzz.py`, `.github/workflows` | 2 | in progress |
 | 4 | Per-item broad-phase margin, flat constraint cache | agent | `src/drc.cpp`, `src/constraints.cpp` | 1 | not started |
 | 5 | Reader: one pass, wide scanning | agent | `src/sexpr.cpp`, `src/board.cpp`, `src/cli.cpp` | 1 | not started |
 | 6 | Reader: build less | agent | `src/board.cpp`, `src/sexpr.cpp`, `src/polygon.cpp` | 5 | not started |
@@ -311,6 +311,27 @@ to at most 3 items; the issue step is tested against a fake API (opens one, then
 **Done when:** both jobs are in place and the first 5,000-seed run is triaged to zero
 unexplained mismatches. Expect this item to produce bug-fix work of unknown size; that is its
 purpose.
+
+**In progress (2026-11-18, pull request #13):** `tools/parity_fuzz.py`, the 200-seed step in
+`kicad-compare`, the `parity-nightly` workflow (it also runs on pull requests that change the
+fuzzer) and the issue step are written and tested (`tests/python/test_parity_fuzz.py`, 99% of
+the module). The first runs, against KiCad 10.0.8 installed from the package store in a cloud
+container, found seven ways HyperDRC differed from KiCad, each read in KiCad's source at the
+tag, confirmed with `kicad-cli`, fixed, and pinned by `tests/kicad/touching`, `fuzz_found` and
+`no_hole_to_hole` (and `tests/test_kicad_ties.cpp`): touching copper of other nets is a short
+whichever side has no net (a unit test had pinned the opposite); at a required distance of 0
+exact touching collides only for shapes KiCad measures from their outline; a gap under 1 nm is
+a short; with no hole to hole rule above 0 KiCad skips the hole to hole test, co-located holes
+included; a cluster without pads takes its first item's net, not the most common; edge rules
+apply on no layer and the outline has net 0 in conditions; a turned pad's annular ring is
+measured between rounded turned points. Seeds 0 to 4999 then matched 53,352 findings across 12
+types; seed 3473 differs only by a KiCad nondeterminism (a pad-less cluster's net is picked by
+heap address, so KiCad's answer changes with the board's folder name), the one entry in
+`tools/parity_fuzz_ignore.json`, which reruns KiCad from other folders before failing a seed.
+The 13 demos and 17 fixtures still match exactly; the previous `main` fails the new fixtures (7
+missed, 12 extra) and 26 of the 200 pull-request seeds. Not yet done: the first runs in CI. On
+2026-11-18 from 23:29 every new Actions run in the repository ended in `startup_failure`, a
+branch identical to `main` included, so neither job has run there yet.
 
 ### Group B: speed
 
