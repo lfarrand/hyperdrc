@@ -130,7 +130,7 @@ jobs:
             git --no-pager diff -- tests/kicad | head -300
             # The rewritten files go into the artifact (drift/), to compare or commit.
             mkdir -p drift
-            git status --porcelain -- tests/kicad | cut -c4- | xargs -I{} cp {} drift/
+            git status --porcelain -- tests/kicad | cut -c4- | while read -r f; do [ -f "$f" ] && cp "$f" drift/ || true; done
             echo "::error::tests/kicad differs from what make_boards.py writes: run it and commit the boards"
             exit 1
           fi

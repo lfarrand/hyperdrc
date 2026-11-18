@@ -465,7 +465,9 @@ def cw_arcs():
     barring tracks; each drawn counter-clockwise and clockwise (one of its two arcs runs each
     way). A track of another net crosses the hollow of every ring through its centre, over the
     ring's base line, 0.65 mm from its copper: no finding. An arc read backwards (the bug)
-    adds its chord to the outline, along that base line, and the track is flagged. One track
+    adds its chord to the outline, along that base line, and the tracks in the three areas are
+    flagged (a custom pad's primitives are merged into one polygon, where the doubled chord
+    cancels, so the pad pins KiCad's answer but did not show the bug). One track
     per kind shows the check runs: inside the ring's left side for the three areas, and
     0.1 mm above the pad's ring (not touching it: a track touching a pad takes the pad's net
     when KiCad reads the board)."""

@@ -23,7 +23,8 @@ jobs:
       - name: ci passed on this commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/release_gate.py --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --wait-minutes 120
+        # The commit the tag points to (for an annotated tag GITHUB_SHA may name the tag itself).
+        run: python3 tools/release_gate.py --repo "$GITHUB_REPOSITORY" --sha "$(git rev-parse HEAD)" --wait-minutes 120
 
   build:
     needs: gate
