@@ -156,7 +156,7 @@ KiCad's editor.
 | # | Item | Where | Touches | Depends on | Status |
 |---:|---|---|---|---|---|
 | 1 | Scope ledger, stage timings, loop timing | agent, CI | `tools/bench.py`, `src/cli.cpp`, `src/report.cpp`, `docs/BENCHMARKS.md` | none | done 2026-11-18 |
-| 2 | Pin what is only verified by hand; honest gates | agent, CI | `tests/kicad`, `.github/workflows`, `README.md` | 1 | not started |
+| 2 | Pin what is only verified by hand; honest gates | agent, CI | `tests/kicad`, `.github/workflows`, `README.md` | 1 | done 2026-11-18 |
 | 3 | Randomised parity against KiCad | agent, CI | `tools/parity_fuzz.py`, `.github/workflows` | 2 | not started |
 | 4 | Per-item broad-phase margin, flat constraint cache | agent | `src/drc.cpp`, `src/constraints.cpp` | 1 | not started |
 | 5 | Reader: one pass, wide scanning | agent | `src/sexpr.cpp`, `src/board.cpp`, `src/cli.cpp` | 1 | not started |
@@ -233,7 +233,7 @@ times (plus a `read_rules` stage the list above lacked, so the stages add up to 
 `tools/kicad_io_timing.py` in `kicad-compare`. Run 44312242400 has the ledger and timings for
 all 24 boards; KiCad's load and save times for Jetson and vme-wren are in `BENCHMARKS.md`.
 
-#### 2. Pin what is only verified by hand; honest gates
+#### 2. Pin what is only verified by hand; honest gates (done 2026-11-18)
 
 **Why:** sections 1.3, 1.4 and 1.5. Parity claims with no fixture can be broken by a later
 "fix" unnoticed, and several gates can pass without having checked anything.
@@ -269,6 +269,21 @@ from `tests/python`); the three fixtures in `expect.json` with a `why` each.
 **Done when:** all three fixtures match KiCad in `kicad-compare`; the three threads are
 resolved; the `mps-board` job shows *skipped* on a fork or with the secret removed and runs
 with it; the drift and version steps are in the workflow and green.
+
+**Done (2026-11-18, pull request #9):** in KiCad 10.0.8 the board-level "allow microvias /
+blind and buried vias" settings are read from old files and ignored (`T_uvias_allowed`,
+`T_blind_buried_vias_allowed` in the parser; no setting in `board_design_settings.cpp`), so
+there was nothing to apply. `via_types`, `codex_pins` and `cw_arcs` match KiCad in
+`kicad-compare` (run 44362242046: 16 findings both, none missed or extra); `cw_arcs` flags
+all six area hollows when built from before #5 and none now (the custom pad's merged polygon
+cancels the doubled chord, so it pins KiCad's answer without showing that bug). Pull request
+#3's three threads are answered with links and resolved. `mps-board` ran with the secret and
+showed *skipped* without it (run 44365675181, a throwaway branch whose `mps-token` read an
+unset secret). The version step (`tools/kicad_version.py`) and the drift step are green; the
+drift step first showed that KiCad gives footprint properties new random uuids on every save,
+so `make_boards.py` now renumbers those. The release gate is `tools/release_gate.py`. Not
+modelled, found while reading KiCad: a netclass's microvia diameter replaces the board's
+microvia minimum for microvias of that class (`drc_engine.cpp`); `via_types` sets them equal.
 
 #### 3. Randomised parity against KiCad
 

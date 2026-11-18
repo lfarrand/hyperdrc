@@ -1,81 +1,108 @@
 {
-  "kicad_limits": {
-    "why": "KiCad stops at 199 findings of a type (210 vias here); with --all-track-errors both tracks at the joint are reported",
-    "kicad": {
-      "drill_out_of_range/error": 199,
-      "clearance/error": 2
-    }
-  },
-  "via_over_via": {
-    "why": "a via pair short of the clearance is reported once per shared copper layer (4); unmarked vias are through vias whatever their layer pair; overlapping vias are not reported",
-    "kicad": {
-      "clearance/error": 8
-    }
-  },
-  "arc_touch": {
-    "why": "KiCad 10.0.8 reports no overlap between tracks or arcs of different nets (crossing, end on track, T junction)",
-    "kicad": {}
-  },
-  "colocated": {
-    "why": "holes at one place are holes_co_located; with no severity in the project both hole types are warnings",
-    "kicad": {
-      "holes_co_located/warning": 2,
-      "hole_to_hole/warning": 1
-    }
-  },
-  "custom_rules": {
-    "why": "custom rules on nets, classes, types and layers: KiCad's || binds tighter than && (the 'precedence' rule never matches), a property an item lacks is unequal to nothing, the rule's severity labels the finding, a rule's max is checked, hole sizes for vias",
-    "kicad": {
-      "via_diameter/error": 1,
-      "track_width/error": 1,
-      "drill_out_of_range/error": 1,
-      "clearance/error": 2,
-      "clearance/warning": 1
-    }
-  },
-  "pad_shapes": {
-    "why": "every pad shape, front and back, at five angles, nothing close to anything: KiCad finds nothing HyperDRC checks (its own padstack and library warnings aside); check_pads.py compares the pads themselves",
-    "kicad": {}
-  },
-  "pad_rules": {
-    "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net",
-    "kicad": {
-      "clearance/error": 8,
-      "copper_edge_clearance/error": 2,
-      "hole_clearance/error": 2,
-      "shorting_items/error": 2
-    }
-  },
-  "pad_holes": {
-    "why": "pad holes: hole to hole between pads and vias but not slots or two microvias, pads drilled at one place, hole size min against a slot's narrow side and max against the long side (also for NPTH), annular rings of simple pads by KiCad's formula and of offset and custom pads measured, two same-number pads sharing a hole have none; two microvias exactly touching are a short (KiCad's connectivity needs overlap)",
-    "kicad": {
-      "annular_width/error": 7,
-      "drill_out_of_range/error": 3,
-      "hole_to_hole/error": 3,
-      "holes_co_located/error": 1,
-      "shorting_items/error": 10
-    }
-  },
-  "zones": {
-    "why": "zone fills as KiCad left them: an item over a pour is a clearance violation (never a short) and its hole a hole clearance one, a no-net item against a no-net pour is checked, pours of two nets are compared only when their fills' boxes meet and only by their edges (one inside another isn't reported), one outline finding per zone",
-    "kicad": {
-      "clearance/error": 5,
-      "copper_edge_clearance/error": 2,
-      "hole_clearance/error": 2
-    }
-  },
-  "keepouts": {
-    "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it)",
-    "kicad": {
-      "items_not_allowed/error": 6
-    }
-  },
-  "area_rules": {
-    "why": "custom rules with intersectsArea, enclosedByArea and intersectsCourtyard conditions, and disallow rules for vias, footprints and holes",
-    "kicad": {
-      "clearance/error": 2,
-      "items_not_allowed/error": 3,
-      "track_width/error": 2
+  "kicad_version": "10.0.8",
+  "boards": {
+    "kicad_limits": {
+      "why": "KiCad stops at 199 findings of a type (210 vias here); with --all-track-errors both tracks at the joint are reported",
+      "kicad": {
+        "drill_out_of_range/error": 199,
+        "clearance/error": 2
+      }
+    },
+    "via_over_via": {
+      "why": "a via pair short of the clearance is reported once per shared copper layer (4); unmarked vias are through vias whatever their layer pair; overlapping vias are not reported",
+      "kicad": {
+        "clearance/error": 8
+      }
+    },
+    "arc_touch": {
+      "why": "KiCad 10.0.8 reports no overlap between tracks or arcs of different nets (crossing, end on track, T junction)",
+      "kicad": {}
+    },
+    "colocated": {
+      "why": "holes at one place are holes_co_located; with no severity in the project both hole types are warnings",
+      "kicad": {
+        "holes_co_located/warning": 2,
+        "hole_to_hole/warning": 1
+      }
+    },
+    "custom_rules": {
+      "why": "custom rules on nets, classes, types and layers: KiCad's || binds tighter than && (the 'precedence' rule never matches), a property an item lacks is unequal to nothing, the rule's severity labels the finding, a rule's max is checked, hole sizes for vias",
+      "kicad": {
+        "via_diameter/error": 1,
+        "track_width/error": 1,
+        "drill_out_of_range/error": 1,
+        "clearance/error": 2,
+        "clearance/warning": 1
+      }
+    },
+    "pad_shapes": {
+      "why": "every pad shape, front and back, at five angles, nothing close to anything: KiCad finds nothing HyperDRC checks (its own padstack and library warnings aside); check_pads.py compares the pads themselves",
+      "kicad": {}
+    },
+    "pad_rules": {
+      "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net",
+      "kicad": {
+        "clearance/error": 8,
+        "copper_edge_clearance/error": 2,
+        "hole_clearance/error": 2,
+        "shorting_items/error": 2
+      }
+    },
+    "pad_holes": {
+      "why": "pad holes: hole to hole between pads and vias but not slots or two microvias, pads drilled at one place, hole size min against a slot's narrow side and max against the long side (also for NPTH), annular rings of simple pads by KiCad's formula and of offset and custom pads measured, two same-number pads sharing a hole have none; two microvias exactly touching are a short (KiCad's connectivity needs overlap)",
+      "kicad": {
+        "annular_width/error": 7,
+        "drill_out_of_range/error": 3,
+        "hole_to_hole/error": 3,
+        "holes_co_located/error": 1,
+        "shorting_items/error": 10
+      }
+    },
+    "zones": {
+      "why": "zone fills as KiCad left them: an item over a pour is a clearance violation (never a short) and its hole a hole clearance one, a no-net item against a no-net pour is checked, pours of two nets are compared only when their fills' boxes meet and only by their edges (one inside another isn't reported), one outline finding per zone",
+      "kicad": {
+        "clearance/error": 5,
+        "copper_edge_clearance/error": 2,
+        "hole_clearance/error": 2
+      }
+    },
+    "keepouts": {
+      "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it)",
+      "kicad": {
+        "items_not_allowed/error": 6
+      }
+    },
+    "area_rules": {
+      "why": "custom rules with intersectsArea, enclosedByArea and intersectsCourtyard conditions, and disallow rules for vias, footprints and holes",
+      "kicad": {
+        "clearance/error": 2,
+        "items_not_allowed/error": 3,
+        "track_width/error": 2
+      }
+    },
+    "via_types": {
+      "why": "micro, blind and buried vias in KiCad 10.0.8: microvias get min_microvia_diameter and min_microvia_drill (their drill its own type), blind and buried vias the through-via minimums, and every via the annular ring minimum; hole to hole only between vias sharing a copper layer, never between two microvias, and between a pad's hole and a microvia",
+      "kicad": {
+        "via_diameter/error": 2,
+        "annular_width/error": 2,
+        "drill_out_of_range/error": 1,
+        "microvia_drill_out_of_range/error": 1,
+        "hole_to_hole/warning": 4
+      }
+    },
+    "codex_pins": {
+      "why": "pull request #3's review threads: a front footprint's B.CrtYd inside a B.Cu footprint keepout is not reported, the same footprint on the back is; a normal padstack's annular ring is checked on F.Cu only, so a B.Cu-only rule finds nothing and the same rule on F.Cu one",
+      "kicad": {
+        "items_not_allowed/error": 1,
+        "annular_width/error": 1
+      }
+    },
+    "cw_arcs": {
+      "why": "arcs in a custom pad, a rule area, a courtyard and a footprint's rule area, both directions: tracks in the hollows are not flagged (an arc read backwards adds its chord across them); one track per kind is",
+      "kicad": {
+        "clearance/error": 1,
+        "items_not_allowed/error": 3
+      }
     }
   }
 }

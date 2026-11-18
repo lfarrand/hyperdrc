@@ -88,7 +88,9 @@ edit. This file holds the standing rules. What to build next is in
   Linux shell. Check how far behind `origin/main` a local clone is before trusting it.
 - In Claude cloud sessions GitHub's GraphQL API is refused, so `gh pr list` and
   `gh issue list` fail. Use REST: `gh api repos/lfarrand/hyperdrc/pulls`, and
-  `gh api repos/lfarrand/hyperdrc/pulls/N/ccr/review_threads` for review threads.
+  `gh api repos/lfarrand/hyperdrc/pulls/N/ccr/review_threads` for review threads; resolve one
+  with `gh api -X POST repos/lfarrand/hyperdrc/pulls/N/ccr/comments/COMMENT_ID/resolve`
+  (any comment id of the thread).
 - Pull requests are reviewed by Codex. Wait for its review, and verify each finding before
   acting on it.
 
@@ -104,8 +106,10 @@ edit. This file holds the standing rules. What to build next is in
   release tag.
 - KiCad's creepage check runs out of memory on the MPS board; `bench.py --no-creepage` takes
   those constraints out for the comparison.
-- The `mps-board` job is `continue-on-error` and report-only. It once ended green for a day
-  without a token, having checked nothing.
+- The `mps-board` job once ended green for a day without a token, having checked nothing.
+  Since item 2 of the plan it runs only when `mps-token` finds `MPS_REPO_TOKEN` (otherwise it
+  shows as skipped), a rejected token fails it, and only its comparison step is
+  `continue-on-error`: the MPS board is reported, not gating. Skipped is not a pass either.
 - On 2026-11-17 Actions failed to start for an hour (`startup_failure`) and commits were
   merged without a verdict. If runs do not start, stop and say so.
 - Profiles in the docs are Callgrind instruction counts from a different machine than the
