@@ -94,7 +94,8 @@ Each was verified by reading the named file or running the named command.
 
 ### 1.6 What this does to the order
 
-The order of the plan written earlier on 2026-11-18 stands. The findings in 1.5 are cheap and
+The order of the plan written earlier on 2026-11-18 stands, with one change made later the
+same day: creepage moves up to second place (below). The findings in 1.5 are cheap and
 all protect the gate, so they join item 2 and do not become items of their own.
 
 The expensive checks are the `kicad-compare` job (about 7 minutes, 45-minute limit), the
@@ -103,20 +104,25 @@ benchmark tables in `BENCHMARKS.md` (re-measured by hand on a benchmark VM), and
 
 1. **Trust first** (items 1 to 3): everything after depends on the gate meaning what it says.
    Item 3 can still force rework in anything already built, so it comes before new checks.
-2. **Speed** (items 4 to 6), from the profile. Re-measure the benchmark tables once, at the
+2. **Creepage** (items 14, 15): the check KiCad cannot finish on the MPS board in less than
+   3 h 20 min. Moved here from sixth place on 2026-11-18 (Lee): his KiCad projects now run DRC
+   in three tiers, HyperDRC and a creepage-free KiCad DRC on every push and the stock full-rule
+   DRC nightly (`lfarrand/shared-github-actions`), and creepage is the one check the fast tiers
+   cannot give. Until item 15 lands, a high-voltage board's creepage is proven only overnight.
+3. **Speed** (items 4 to 6), from the profile. Re-measure the benchmark tables once, at the
    end of the group, not per item.
-3. **Connectivity** (items 7 to 9).
-4. **Copper completeness** (items 10 to 12). Text is split so sizes and mirroring (83
+4. **Connectivity** (items 7 to 9).
+5. **Copper completeness** (items 10 to 12). Text is split so sizes and mirroring (83
    findings) do not wait for the stroke font.
-5. **Courtyards** (item 13).
-6. **Creepage** (items 14, 15): the check KiCad cannot finish on the MPS board.
+6. **Courtyards** (item 13).
 7. **The edit loop** (items 16, 17), last among the engine work so it caches a settled set of
    checks and is not built on a reader and broad phase that items 4 to 6 are about to change.
 8. **The long tail by count** (items 18 to 20).
 
-Creepage is only as complete as the copper that is read. If it ever lands before items 10 and
-12, a board with copper graphics or text on an outer layer must report creepage as not fully
-checked (exit 3).
+Creepage is only as complete as the copper that is read, and it now lands before items 10 and
+12. So until they are done, a board with copper graphics or text on an outer layer must report
+creepage as not fully checked (exit 3); item 15's tests cover that case. Item 14 does not
+depend on item 4 (it only helps), so nothing in group B has to come first.
 
 ## 2. Rules for the implementer
 
@@ -127,7 +133,8 @@ estimates, not measurements.
 ## 3. Decisions that are Lee's
 
 Settled: KiCad's stroke-font glyph data may be included, with attribution in `NOTICE`
-(2026-11-17); connectivity before creepage (2026-11-18); the nightly parity workflow that
+(2026-11-17); creepage second, straight after the guardrails and ahead of speed and connectivity (2026-11-18,
+replacing "connectivity before creepage" decided earlier that day); the nightly parity workflow that
 opens an issue is wanted (2026-11-18); `MPS_REPO_TOKEN` is set (2026-11-18).
 
 Open. None blocks work: build on the working assumption.
@@ -183,7 +190,8 @@ One branch and pull request per group:
 | H | 18, 19, 20 | Neck width, silkscreen, solder mask |
 
 **Can start at once:** items 1, 7, 10, 13, 14 and 18 depend on nothing unbuilt. Start with
-item 1 and keep the group order unless Lee says otherwise.
+item 1. The groups are worked in the order A, F, B, C, D, E, G, H (section 1.6): the letters
+and item numbers are kept as they were so that references to them stay valid.
 
 Every item is also bound by the gates in [AGENTS.md](../AGENTS.md): the parity gate in the
 widened scope, fail closed, byte-identical output for any thread count, coverage, and the

@@ -51,6 +51,10 @@ replaces the ten-item list that stood here. In order:
 - **A. Measurement and guardrails** (1 to 3): a ledger of what KiCad finds that HyperDRC
   doesn't check, stage timings; fixtures for what is only verified by hand, and gates that
   cannot pass without checking; randomised parity against KiCad, nightly.
+- **F. Creepage** (14, 15), second since 2026-11-18: an exact surface-path engine, then the
+  check. Design notes and two
+  reference implementations are in
+  [research/mps-switching-cell](research/mps-switching-cell/README.md).
 - **B. Speed** (4 to 6): per-item broad-phase margin; a one-pass, wide-scanning reader; a
   reader that builds less. Targets, not measurements: the MPS board's check at 150 ms or less
   (557 ms today), the Jetson board at 0.5 s or less end to end (0.66 s today).
@@ -60,9 +64,6 @@ replaces the ten-item list that stood here. In order:
   geometry with KiCad's stroke font (its glyph data, GPL-3.0-or-later, with attribution in
   `NOTICE`).
 - **E. Courtyards** (13).
-- **F. Creepage** (14, 15): an exact surface-path engine, then the check. Design notes and two
-  reference implementations are in
-  [research/mps-switching-cell](research/mps-switching-cell/README.md).
 - **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
   top of it, and a measured answer on KiCad's IPC API.
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
