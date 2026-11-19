@@ -23,6 +23,7 @@ nanometre, and every value read from a file is rounded to one).
 | `constraints.hpp/.cpp` | Which value of a constraint applies to an item or a pair (`DRC_ENGINE::EvalRules`): implicit rules, then custom rules in file order. |
 | `json.hpp/.cpp`, `rules.hpp/.cpp`, `project.hpp/.cpp` | The `.kicad_pro` reader: constraints, net classes, assignments, patterns, priorities, diff pair gaps, severities. |
 | `drc.hpp/.cpp` | The checker. |
+| `creepage.hpp/.cpp` | The creepage engine (not yet a check): the shortest surface path between two conductors, exact, by a tangent visibility graph and Dijkstra. |
 | `report.hpp/.cpp` | Text lines and the JSON report (with `--timing`, its `timing` object). |
 | `timing.hpp` | The stages of a run and a scoped timer. The reader, `run_drc` and the report each add their own stages; the CLI merges them for `--timing` and `-v`. |
 | `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, atomic report writing, exit codes. |
@@ -136,6 +137,22 @@ along a keepout doesn't count), a zone is tested by its outline (by its fill for
 graphics make (lines and arcs chained within 20 µm; an open chain is malformed and matches
 nothing), shrunk by 5 µm.
 
+## Creepage
+
+`creep::shortest` (item 14 of [PLAN.md](PLAN.md); not yet wired to a check) finds the shortest
+path along an insulating sheet from a source conductor to a target, around holes, slots and
+cutouts, inside the outline, with other conductors crossed for free. It is exact rather than a
+raster: the atoms are points (outline and cutout corners) and circles (holes, slot ends), and
+the graph's edges are the straight segments between them that are clear of every obstacle:
+point to point, the tangents from a point to a circle, the four common tangents of two
+circles, perpendiculars and end tangents to capsule conductors, and the arcs along each circle
+between its tangent points. Conductors are group nodes; Dijkstra runs from the source and stops
+at the limit, and atoms whose straight-line lower bound (to the source or a bridge, and to the
+target or a bridge) is over the limit are not built. Approximations only shorten a path: an arc
+that isn't a whole circle is given as chords inside the obstacle, and overlapping obstacles are
+not merged. A tie keeps the predecessor settled first, so the path is deterministic. Faces,
+walls and the board edge are the next slice.
+
 ## Robustness
 
 - The input files are never written. The report is written to a temporary file and renamed
@@ -154,5 +171,6 @@ nothing), shrunk by 5 µm.
   KiCad's integer arithmetic and are not matched; the generator keeps such geometry a few nm
   away from every tie.
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
-  harnesses over the board reader and checker, the rule reader and evaluator, and the polygon
-  kernel and area tests, and the whole suite under ASan/UBSan and TSan.
+  harnesses over the board reader and checker, the rule reader and evaluator, the polygon
+  kernel and area tests, and the creepage engine (determinism, the limit, path lengths, the
+  straight-gap lower bound), and the whole suite under ASan/UBSan and TSan.

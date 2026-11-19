@@ -35,7 +35,7 @@ jobs:
       - name: Install KiCad 10
         # The same KiCad as ci.yml's kicad-compare (tests/python/test_kicad_version.py holds
         # the pins and versions together).
-        uses: lfarrand/kicad-packages@9c433a2929a7e18abea88e0f1a283cd5185ecf5f
+        uses: lfarrand/kicad-packages@ae141b87213936c3b8d472889a5ad0f48c2a652a
         with:
           version: "10.0.8"
           packages: kicad

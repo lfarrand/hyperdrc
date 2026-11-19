@@ -168,7 +168,7 @@ KiCad's editor.
 | 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | not started |
 | 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
 | 13 | Courtyard checks | agent, CI | `src/areas.cpp`, `src/drc.cpp` | none | not started |
-| 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | not started |
+| 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | in progress |
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | not started |
 | 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | not started |
 | 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py` | 16, 1 | not started |
@@ -599,6 +599,15 @@ through a floating island, a face change at a via); the raster checker's calibra
 re-derived as unit tests; a fuzz target.
 
 **Done when:** the analytic cases are exact to 1 nm. No KiCad comparison yet.
+
+**Progress (2026-11-19):** one flat sheet is built (`src/creepage.cpp`, `creep::shortest`):
+straight gap, round a hole, round a slot end, along a slot, between holes, cutout corners, an
+L-shaped outline, floating bridges, exact to 1 nm against independent formulas
+(`tests/test_creepage.cpp`), and `fuzz_creepage` in CI. The fuzzer found that pruning atoms
+by their distance to source and target alone drops corners reachable through a bridge; the
+bound now measures to the nearest of source or bridge and of target or bridge. Still to do:
+both faces, over the board edge, down slot and hole walls, a face change at a via or a
+conductor on both faces, and the raster checker's calibration cases.
 
 #### 15. Creepage as a check
 
