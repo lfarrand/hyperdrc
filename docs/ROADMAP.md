@@ -53,7 +53,8 @@ replaces the ten-item list that stood here. In order:
   that cannot pass without checking; randomised parity against KiCad on every pull request
   and nightly (`tools/parity_fuzz.py`).
 - **F. Creepage** (14, 15), second since 2026-11-18, in progress: an exact surface-path
-  engine over both faces and the walls (item 14, done), then the check (item 15). Design
+  engine over both faces and the walls (item 14, done), then the check (item 15, in
+  progress: both models, 15 fixtures matching KiCad; the MPS board next). Design
   notes and two reference implementations are in
   [research/mps-switching-cell](research/mps-switching-cell/README.md).
 - **B. Speed** (4 to 6): per-item broad-phase margin; a one-pass, wide-scanning reader; a

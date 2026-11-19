@@ -13,12 +13,14 @@ and zone fills against each other, the board outline and rule areas: copper clea
 classes, diff pair gaps, pad and footprint overrides, net ties), shorts, crossing tracks, hole
 clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, drill
 size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), and the
-board's custom rules (`.kicad_dru`), area and courtyard conditions included. Like KiCad, it
+board's custom rules (`.kicad_dru`), area and courtyard conditions included, and creepage
+(exact shortest paths over the board's surface: the physical one by default, KiCad's with
+`--creepage-kicad`). Like KiCad, it
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
 Against KiCad 10.0.8's own DRC it now finds exactly what KiCad finds, in its scope, on every
-one of KiCad's 13 demo boards, 17 purpose-made fixture boards and the 12-layer MPS Switching
+one of KiCad's 13 demo boards, 32 purpose-made fixture boards (15 of them creepage) and the 12-layer MPS Switching
 Cell board: no missed findings and no extra ones, and on 5,000 randomly generated boards with
 geometry placed at the rules' thresholds. CI fails on either for the demos, the fixtures and
 200 generated boards; the MPS board, still being routed and private, is compared in CI and
@@ -27,7 +29,7 @@ times faster than `kicad-cli pcb drc` on the same machine: the 85 MB Jetson base
 0.66 s against KiCad's 48 s, the 70 MB vme-wren board 0.80 s against 114 s
 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)). Not checked yet: connectivity (unconnected and
 dangling items, isolated copper, starved thermals), copper graphics and text in footprints,
-silkscreen, solder mask, courtyard overlap and creepage. Use it for fast iteration and KiCad's
+silkscreen, solder mask and courtyard overlap. Use it for fast iteration and KiCad's
 DRC as the final sign-off; see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
 New here? Start with the [user guide](docs/USER_GUIDE.md).
@@ -108,9 +110,11 @@ Runs hyperdrc and `kicad-cli pcb drc` on the same boards and reports both times 
 violation types and items hyperdrc covers, which findings both report, which KiCad reports
 but hyperdrc misses, and which hyperdrc reports alone. The `kicad-compare` CI job runs it
 with KiCad 10 on the bundled demos and the boards in `tests/kicad`, and fails on any missed
-or extra finding (`--max-missed 0 --max-extra 0`). `--no-creepage` runs KiCad with the creepage constraints
+or extra finding (`--max-missed 0 --max-extra 0`). Creepage is compared in KiCad's model
+(`--creepage-kicad`) and matched by rule, net pair and distance, because KiCad's witness items
+for equal paths vary between runs. `--no-creepage` runs KiCad with the creepage constraints
 taken out of the board's custom rules, for boards where KiCad's creepage check runs out of
-memory (hyperdrc doesn't check creepage, so the comparison is unchanged). Reports are deleted
+memory; hyperdrc's creepage findings are then counted apart, not compared. Reports are deleted
 before each run, so a failed checker can never leave an old report standing in. The same job
 fails when the installed KiCad is not the release `tests/kicad/expect.json` holds the answers
 of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exactly what
@@ -138,7 +142,7 @@ Python module, the cost of the save the action plugin forces before every check.
 | `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tool, plugin and plan-consistency tests |
 | `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
 | `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests; the creepage engine (`-DHD_FUZZ=ON`, Clang) |
-| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
+| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |
 | `docs/research/` | Reference material, not built: the DRC and creepage work from the MPS Switching Cell project |

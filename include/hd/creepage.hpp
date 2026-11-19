@@ -26,6 +26,7 @@
 
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,10 @@ struct Surface {
     double thickness = 0;                // the board's, for its walls (>= 0)
     std::vector<Piece> source, target;   // the two conductors
     std::vector<std::vector<Piece>> bridges;  // other conductors: crossing one costs nothing
+    // Lines a path may not cross or touch, and may not bend round either (KiCad's creepage
+    // check blocks paths at the centre lines of tracks on the layer, and only bends paths at
+    // board edges and at the two nets' copper). Leave empty for the physical surface.
+    std::vector<std::pair<Vec, Vec>> barriers;
 };
 
 constexpr int kWall = -1;       // Step::face of a step across a wall
@@ -81,6 +86,9 @@ struct Result {
     bool found = false;                  // a path no longer than the limit exists
     double distance = std::numeric_limits<double>::infinity();
     std::vector<Step> path;              // from the source to the target
+    // The pieces of the source and of the target the path starts and ends on (indices into
+    // Surface::source and Surface::target; the lowest index when several are equally close).
+    int source_piece = -1, target_piece = -1;
 };
 
 // The shortest path from the source to the target no longer than `limit` (paths longer than
@@ -88,5 +96,24 @@ struct Result {
 // std::invalid_argument for a piece on a face other than 0 or 1, or a thickness that is
 // negative or not a number.
 Result shortest(const Surface& surface, double limit);
+
+// Many searches on one surface: every conductor is a node, built once (with the largest limit
+// any search will use); a search from one to another crosses the rest for free, exactly as
+// shortest() with the others as bridges. The surface's own source, target and bridges are
+// not used.
+class Network {
+public:
+    Network(const Surface& body, std::vector<std::vector<Piece>> conductors, double limit);
+    ~Network();
+    Network(const Network&) = delete;
+    Network& operator=(const Network&) = delete;
+    // From conductor a to conductor b, no longer than `limit` (capped at the network's).
+    // Result::source_piece and target_piece index conductors a and b.
+    Result shortest(std::size_t a, std::size_t b, double limit) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 }  // namespace hd::creep

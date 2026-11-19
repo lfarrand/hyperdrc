@@ -293,6 +293,20 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     rules("(rule");
     CHECK(run({"--input", in.string(), "--clearance-um", "100"}).rc == kExitIncomplete);
 
+    // creepage: checked, in the physical model or KiCad's; --no-creepage leaves its rules not
+    // applied, so the board isn't proven clean
+    rules("(version 1)\n(rule hv (condition \"A.NetName == 'GND' || B.NetName == 'GND'\") (constraint creepage (min 1mm)))\n");
+    Run cr = run({"--input", in.string(), "--clearance-um", "100", "--report", "-"});
+    CHECK(cr.rc == kExitViolations);
+    CHECK_THAT(cr.out, ContainsSubstring("\"type\": \"creepage\""));
+    CHECK_THAT(cr.out, ContainsSubstring("\"actual\": 0.150000"));
+    CHECK(run({"--input", in.string(), "--clearance-um", "100", "--creepage-kicad"}).rc == kExitViolations);
+    Run nc = run({"--input", in.string(), "--clearance-um", "100", "--no-creepage", "-v", "--report", "-"});
+    CHECK(nc.rc == kExitIncomplete);
+    CHECK_THAT(nc.err, ContainsSubstring("custom rule 'hv' (line 2) not applied: creepage is not checked (--no-creepage)"));
+    CHECK_THAT(nc.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(run({"--help"}).out, ContainsSubstring("--creepage-kicad"));
+
     // an unreadable rule file is an error
     fs::remove(dru);
     fs::create_directory(dru);

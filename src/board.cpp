@@ -151,6 +151,8 @@ public:
             if (parse_number(b_.version, n)) version_ = static_cast<long>(std::clamp(n, 0.0, 1e9));
         }
         read_layers(root);
+        if (const SNode* g = root.find("general"))
+            if (const SNode* t = g->find("thickness"); t && t->size() >= 2) b_.thickness = coord(*t, 1);
         for (const SNode* n : root.find_all("net")) {
             if (n->size() >= 3) net_table_[n->atom_at(1)] = n->atom_at(2);
         }
@@ -1015,8 +1017,8 @@ namespace {
 // Top-level items the loader reads; everything else (footprints, zones, text, ...) is only
 // scanned past, which is most of a large board file.
 bool keep_item(std::string_view kw) {
-    static constexpr std::string_view kKeep[] = {"version", "layers", "net",      "segment", "arc",     "via",    "gr_line",
-                                                 "gr_arc",  "gr_circle", "gr_rect", "gr_poly", "footprint", "module", "zone"};
+    static constexpr std::string_view kKeep[] = {"version", "general", "layers",  "net",     "segment",   "arc",    "via",
+                                                 "gr_line", "gr_arc",  "gr_circle", "gr_rect", "gr_poly", "footprint", "module", "zone"};
     for (auto k : kKeep)
         if (kw == k) return true;
     return false;

@@ -1,0 +1,3 @@
+(version 1)
+(rule hv (condition "A.NetName == 'HV*' || B.NetName == 'HV*'") (constraint creepage (min 6mm)))
+(rule outer_lv (layer outer) (condition "A.NetName == 'LV*' && B.NetName == 'LV*'") (constraint creepage (min 3mm)))

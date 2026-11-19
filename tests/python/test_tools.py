@@ -195,6 +195,66 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(bench.kicad_capped({"violations": clr[:498]}), set())
         self.assertEqual(bench.kicad_capped({"violations": clr}), {"clearance"})
 
+    def test_creepage_records(self):
+        kicad = {"violations": [
+            {"type": "creepage", "severity": "error",
+             "description": "Creepage violation (rule 'hv' creepage 6.0000 mm; actual 4.8000 mm)",
+             "items": [{"uuid": "t1", "description": "Track [LV] on F.Cu, length 10.0000 mm"},
+                       {"uuid": "p1", "description": "Pad 1 [HV] of P1 on F.Cu"}]},
+            {"type": "creepage", "severity": "error",                  # an item out of scope
+             "description": "Creepage violation (rule 'hv' creepage 6.0000 mm; actual 1.0000 mm)",
+             "items": [{"uuid": "t1", "description": "Track [LV] on F.Cu"}, {"uuid": "x", "description": "Text"}]},
+            {"type": "creepage", "description": "Creepage violation", "items": [{"uuid": "t1"}]},  # no numbers
+            {"type": "creepage", "severity": "warning",
+             "description": "Creepage violation (rule 'w' creepage 6.0000 mm; actual 3.0000 mm)",
+             "items": [{"uuid": "t1", "description": "Track [<no net>] on F.Cu"}, {"uuid": "p1", "description": "Pad"}]},
+            {"type": "clearance", "items": [{"uuid": "t1"}]}]}
+        scope = {"t1", "p1"}
+        self.assertEqual(bench.kicad_creepage(kicad, scope), [
+            (("HV", "LV"), "hv", 4.8, "error"), (("<no net>", "?"), "w", 3.0, "warning")])
+        # creepage is never matched by uuid
+        self.assertEqual(bench.kicad_findings(kicad, scope), {("clearance", ("t1",))})
+        ours = {"violations": [
+            {"type": "creepage", "rule": "hv", "actual": 4.8004, "severity": "error",
+             "items": [{"uuid": "t9", "net": "HV"}, {"uuid": "t8", "net": "LV"}]},
+            {"type": "creepage", "rule": "hv", "actual": 2.0, "severity": "error",
+             "items": [{"uuid": "t9", "net": "HV"}, {"uuid": "t7", "net": ""}]}]}
+        self.assertEqual(bench.hyperdrc_creepage(ours), [(("HV", "LV"), "hv", 4.8004, "error"),
+                                                         (("<no net>", "HV"), "hv", 2.0, "error")])
+        self.assertEqual(bench.hyperdrc_findings(ours), set())
+
+    def test_creepage_keys_tie_aware(self):
+        k = [(("A", "B"), "r", 4.8, "error"), (("A", "B"), "r", 5.0, "error"), (("A", "C"), "r", 1.0, "warning")]
+        o = [(("A", "B"), "r", 5.0004, "error"), (("A", "B"), "r", 4.8, "warning"), (("A", "C"), "r", 1.5, "warning"),
+             (("A", "C"), "x", 1.0, "warning")]
+        kk, ok, ks, os_ = bench.creepage_keys(k, o)
+        both, missed, extra = kk & ok, kk - ok, ok - kk
+        self.assertEqual(len(both), 2)            # A-B: 4.8 with 4.8, 5.0 with 5.0004
+        self.assertEqual(len(missed), 1)          # A-C 1.0 under rule r: ours is 1.5
+        self.assertEqual(len(extra), 2)           # A-C 1.5 (r), and 1.0 under another rule
+        sev = {key for key in both if ks[key] != os_[key]}
+        self.assertEqual(len(sev), 1)             # 4.8: error against warning
+        # nearest first: one KiCad distance between two of ours takes the closer
+        kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", 1.0, None)], [(("A", "B"), "r", 1.0009, None),
+                                                                           (("A", "B"), "r", 1.0002, None)])
+        self.assertEqual(len(kk & ok), 1)
+        self.assertIn(("creepage", ("A", "B", "r", "hyperdrc 1.0009")), ok - kk)
+        self.assertEqual(bench.creepage_keys([], []), (set(), set(), {}, {}))
+
+    def test_compare_reports_creepage(self):
+        kicad = {"violations": [{"type": "creepage", "severity": "error",
+                                 "description": "Creepage violation (rule 'hv' creepage 6.0000 mm; actual 4.8000 mm)",
+                                 "items": [{"uuid": "a", "description": "Track [HV]"}, {"uuid": "b", "description": "Track [LV]"}]}]}
+        ours = {"violations": [{"type": "creepage", "rule": "hv", "actual": 4.8, "severity": "error",
+                                "items": [{"uuid": "c", "net": "HV"}, {"uuid": "b", "net": "LV"}]}]}
+        c = bench.compare_reports(kicad, ours, {"a", "b", "c"})
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["severity_diff"]), (1, 0, 0, 0))
+        self.assertEqual(c["by_type"]["creepage"]["both"], 1)
+        # KiCad didn't check creepage (--no-creepage): ours are counted apart, not extra
+        c = bench.compare_reports({"violations": []}, ours, {"a", "b", "c"}, creepage=False)
+        self.assertEqual((c["both"], c["extra"], c["creepage_unchecked"]), (0, 0, 1))
+        self.assertIn("creepage", bench.TYPES)
+
     def test_check_extras(self):
         rows = [{"board": "a", "compare": {"extra": 3}}, {"board": "b", "compare": {"extra": 1}},
                 {"board": "c", "compare": {"extra": 0}}, {"board": "d"}]
@@ -609,3 +669,57 @@ class RunTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import creepage_summary  # noqa: E402
+
+
+class CreepageSummaryTests(unittest.TestCase):
+    REPORT = {"counts": {"creepage": 3, "clearance": 9}, "stats": {"creepage_pairs": 12, "creepage_searches": 20},
+              "timing": {"creepage": 0.25}, "custom_rules": {"rules": [{"status": "applied"}, {"status": "not applied"},
+                                                                        {"status": "not checked"}]}}
+
+    def fake(self, code=2, write=True, out=None, slow=False):
+        def run(cmd, capture_output=True, text=True, timeout=None):
+            if slow:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            self.assertEqual(cmd[1], "-c")                       # measured in a process of its own
+            self.assertIn("--timing", cmd)
+            if write:
+                with open(cmd[cmd.index("--report") + 1], "w") as f:
+                    json.dump(self.REPORT, f)
+            return Proc(0, out if out is not None else "%d 51200\n" % code)
+        return run
+
+    def test_run_and_row(self):
+        code, rep, secs, mb = creepage_summary.run("hd", "b.kicad_pcb", ["--creepage-kicad"], self.fake())
+        self.assertEqual((code, mb), (2, 50.0))
+        self.assertEqual(rep["counts"]["creepage"], 3)
+        self.assertGreaterEqual(secs, 0)
+        self.assertEqual(creepage_summary.row("pinned", "physical", code, rep, 1.234, mb),
+                         "| pinned | physical | 3 | 12 | 20 | 0.25 | 1.23 | 50 | 1 applied, 1 not applied |")
+        # a failed run: no report, and the row says so
+        code, rep, _, _ = creepage_summary.run("hd", "b", [], self.fake(code=1, write=False))
+        self.assertEqual((code, rep), (1, None))
+        self.assertEqual(creepage_summary.row("x", "m", 1, None, 0, 0), "| x | m | failed (exit 1) | | | | | | |")
+        # the measuring process printed nothing usable
+        code, rep, _, mb = creepage_summary.run("hd", "b", [], self.fake(out=""))
+        self.assertEqual((code, rep, mb), (1, None, 0.0))
+        # out of time
+        code, rep, secs, mb = creepage_summary.run("hd", "b", [], self.fake(slow=True), timeout=5)
+        self.assertEqual((code, rep, mb), (None, None, 0.0))
+        self.assertEqual(creepage_summary.row("z", "m", None, None, 1200.4, 0), "| z | m | out of time after 1200 s | | | | | | |")
+        # a report without the optional parts
+        self.assertEqual(creepage_summary.row("y", "m", 0, {}, 0, 0), "| y | m | 0 | 0 | 0 | 0.00 | 0.00 | 0 | 0 applied, 0 not applied |")
+
+    def test_main(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = creepage_summary.main(["--hyperdrc", "hd", "pinned=a.kicad_pcb", "b.kicad_pcb"], self.fake())
+        self.assertEqual(rc, 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 2 + 4)
+        self.assertIn("| pinned | KiCad's model | 3 |", lines[2])
+        self.assertIn("| b.kicad_pcb | physical | 3 |", lines[5])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "a=b"], self.fake(code=1, write=False)), 1)

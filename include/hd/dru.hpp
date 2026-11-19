@@ -36,6 +36,7 @@ enum class Constraint : std::uint8_t {
     Disallow,
     PhysicalClearance,
     PhysicalHoleClearance,
+    Creepage,
     Other,
 };
 const char* constraint_name(Constraint c);
@@ -124,6 +125,10 @@ struct Condition {
     bool uses_footprint = false;           // memberOfFootprint, Reference, ...
     bool uses_sizes = false;               // Width, Diameter or Hole
     bool uses_layer = false;               // Layer, L.Layer or existsOnLayer()
+    // Looks at the item itself, not only at its net: any property or function other than
+    // NetName, NetClass, Net, inDiffPair, isCoupledDiffPair, hasNetclass and hasExactNetclass.
+    // Otherwise every item of a net gets the same answer.
+    bool per_item = false;
     // Every area or courtyard function call: (function, argument), each once.
     std::vector<std::pair<AreaFn, std::string>> area_calls;
 };

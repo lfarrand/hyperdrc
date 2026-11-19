@@ -30,6 +30,7 @@ inline constexpr const char* kViaDiameter = "via_diameter";
 inline constexpr const char* kDrill = "drill_out_of_range";
 inline constexpr const char* kMicroviaDrill = "microvia_drill_out_of_range";
 inline constexpr const char* kAnnular = "annular_width";
+inline constexpr const char* kCreepage = "creepage";
 }  // namespace vt
 
 enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint };
@@ -53,6 +54,7 @@ struct Violation {
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
     std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")
     std::string rule_severity;       // that rule's severity, if it sets one
+    std::vector<Vec> path;           // creepage: the path found, as the points it runs through
 };
 
 struct DrcOptions {
@@ -66,6 +68,14 @@ struct DrcOptions {
     // (see connectivity.hpp), so copper of two nets that touches with no pad to settle it is
     // never reported. Off: every item keeps the net in the file, and such copper is a short.
     bool propagate_nets = true;
+    // Creepage (custom rules' creepage constraints). Off: not checked, and the caller reports
+    // those rules as not applied.
+    bool creepage = true;
+    // KiCad's model of creepage instead of the physical one: each copper layer alone, only
+    // the two nets' copper, track centre lines blocking paths. The physical one (default)
+    // joins the outer faces over the board's walls and crosses other copper for free, so it is
+    // never longer.
+    bool creepage_kicad = false;
 };
 
 struct DrcResult {
@@ -76,6 +86,8 @@ struct DrcResult {
     double seconds = 0;
     StageTimes times;              // the check stages (connectivity to sort); the rest are 0
     std::size_t ambiguous_nets = 0;  // Connectivity::ambiguous: clusters whose net KiCad picks by memory layout
+    std::size_t creepage_pairs = 0;     // net pairs within the largest creepage of each other
+    std::size_t creepage_searches = 0;  // shortest-path searches run for them
 };
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});

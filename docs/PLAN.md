@@ -169,7 +169,7 @@ KiCad's editor.
 | 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
 | 13 | Courtyard checks | agent, CI | `src/areas.cpp`, `src/drc.cpp` | none | not started |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
-| 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | not started |
+| 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | in progress |
 | 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | not started |
 | 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py` | 16, 1 | not started |
 | 18 | Connection width, intersecting zones | agent, CI | `src/drc.cpp`, `src/polygon.cpp` | none | not started |
@@ -649,6 +649,48 @@ KiCad can finish.
 
 **Done when:** the fixtures match KiCad, the MPS pinned snapshot agrees with both references,
 and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
+
+**Progress (2026-11-19, pull request #15):**
+- **Rules.** `creepage` is a checked constraint, with no implicit value, as in KiCad.
+  `ConstraintResolver::bound` gives each net pair the most any rule can ask:
+  - Conditions that look only at nets (the new `Condition::per_item` is false) are evaluated
+    with placeholder tracks, as KiCad does.
+  - Any other condition might hold, so its rule counts.
+
+  The value that applies is resolved for the witness items when a rule is conditional, and for
+  placeholder tracks otherwise (KiCad's `HasConditionalConstraint` split). A rule with severity
+  ignore asks nothing. `--no-creepage` lists the rules as not applied (exit 3).
+- **Two models.**
+  - KiCad's (`--creepage-kicad`): each copper layer alone, only the two nets' copper, and
+    straight track centre lines as barriers a path may not cross, touch or turn round.
+  - The physical one, the default: both outer faces joined by the walls, other copper crossed
+    for free, inner layers alone. It is never longer than KiCad's.
+
+  Findings carry their path. KiCad's item-pair deduplication is kept, and so are the
+  lowest-uuid witnesses. The engine gained barriers, witness pieces, pruning of cores far from
+  every other conductor, a grid over cores, and the shortest clear link per conductor pair.
+  It also gained `creep::Network`: one graph per sheet, so the physical model builds once,
+  not once per pair (`pic_programmer` with a 1 mm rule on every pair went from over 600 s to
+  0.03 s). The reader now keeps `(general (thickness))` for the walls.
+- **Parity.** 15 fixtures (`tests/kicad/creep_*`): 26 findings, all matched within 1 um, and
+  with the demos and the other fixtures `kicad-compare` gives 0 missed and 0 extra locally.
+  `bench.py` matches creepage by rule, net pair and distance, because KiCad's witness items
+  for equal paths vary between runs.
+- **Wrong premise.** The plan assumed KiCad leaves zone fills out. It doesn't: KiCad 10.0.8
+  includes them (`creep_zones`), so there is no stricter-than-KiCad zone handling to mirror.
+- **KiCad limitation.** KiCad measures nothing from an arc track to a track that crosses the
+  arc's whole circle (an early return in `CU_SHAPE_SEGMENT::Paths(CU_SHAPE_ARC)`). HyperDRC
+  measures it in both models, so it is not a parity fixture; it is documented in the user
+  guide.
+- **Still to do.**
+  - The MPS board: `tools/creepage_summary.py` in the `mps-board` job prints summary numbers
+    (findings in each model, pairs, searches, times, peak memory) to compare with the two
+    references; the first run has not been read yet.
+  - Recording the times in BENCHMARKS.
+- **Settled from item 14.**
+  - Chorded arcs on walls: chords stay within 0.1 um of the arc (`kChordError`), so a wall's
+    excess is negligible.
+  - Speed: the pruning and the network above.
 
 ### Group G: the edit loop
 

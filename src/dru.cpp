@@ -24,6 +24,7 @@ const char* constraint_name(Constraint c) {
         case Constraint::Disallow: return "disallow";
         case Constraint::PhysicalClearance: return "physical_clearance";
         case Constraint::PhysicalHoleClearance: return "physical_hole_clearance";
+        case Constraint::Creepage: return "creepage";
         case Constraint::Other: break;
     }
     return "other";
@@ -565,6 +566,7 @@ private:
                     if (p.prop == Prop::Reference || p.prop == Prop::PadNumber) c_.uses_footprint = true;
                     if (p.prop == Prop::Width || p.prop == Prop::Diameter || p.prop == Prop::Hole) c_.uses_sizes = true;
                     if (p.prop == Prop::Layer) c_.uses_layer = true;
+                    if (p.prop != Prop::NetName && p.prop != Prop::NetClass && p.prop != Prop::Net) c_.per_item = true;
                     return e;
                 }
             }
@@ -587,6 +589,8 @@ private:
             }
             if (f.fn == Fn::Area) c_.geometry = true;
             if (f.fn == Fn::ExistsOnLayer) c_.uses_layer = true;
+            if (f.fn != Fn::InDiffPair && f.fn != Fn::IsCoupledDiffPair && f.fn != Fn::HasNetclass && f.fn != Fn::HasExactNetclass)
+                c_.per_item = true;
             if (f.fn == Fn::ExistsOnLayer)
                 for (const char* nc : kNonCopper)
                     if (kicad_matches(e->str, nc)) return unsupported("existsOnLayer('" + e->str + "') (a non-copper layer)");
@@ -1007,6 +1011,7 @@ Constraint constraint_of(const std::string& name) {
         {"mechanical_clearance", Constraint::PhysicalClearance},
         {"physical_hole_clearance", Constraint::PhysicalHoleClearance},
         {"mechanical_hole_clearance", Constraint::PhysicalHoleClearance},
+        {"creepage", Constraint::Creepage},
     };
     auto it = kTypes.find(name);
     return it == kTypes.end() ? Constraint::Other : it->second;

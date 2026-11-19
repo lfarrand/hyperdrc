@@ -3,9 +3,9 @@
 HyperDRC checks a KiCad board against its design rules in a fraction of the time KiCad's
 full DRC takes, so you can re-check after every change. It checks the copper of tracks, arcs,
 vias, pads and zone fills against each other, the board outline and rule areas, with the
-board's net classes and custom rules, and finds exactly what KiCad's DRC finds for those
-checks on every board it has been compared on. It is a fast first pass, not yet a
-replacement: connectivity, silkscreen, solder mask, courtyard overlap and creepage are left to
+board's net classes and custom rules (creepage included), and finds exactly what KiCad's DRC
+finds for those checks on every board it has been compared on. It is a fast first pass, not
+yet a replacement: connectivity, silkscreen, solder mask and courtyard overlap are left to
 KiCad (see [What it doesn't check yet](#what-it-doesnt-check-yet)).
 
 ## 1. Get it
@@ -82,7 +82,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `isCoupledDiffPair()`), and areas and courtyards (`A.intersectsArea('underBGA')`,
   `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
-  `track_width`, `via_diameter`, `hole_size`, `annular_width` and `disallow`. A rule using
+  `track_width`, `via_diameter`, `hole_size`, `annular_width`, `disallow` and `creepage`
+  (section 5a). A rule using
   something HyperDRC can't evaluate yet (`fromTo()`, `memberOfGroup()`, text variables, ...)
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
   `--no-custom-rules` ignores the file.
@@ -137,6 +138,49 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   nanometre.
 - One finding per pair of items: a board outline made of many pieces counts as one item.
 
+## 5a. Creepage
+
+A `creepage` constraint in a custom rule asks for a minimum distance between two nets
+measured along the board's surface, around slots, holes and the board edge, not straight
+through the air. HyperDRC checks every pair of nets (copper with no net counts as a net, as in
+KiCad) whose copper comes within the largest creepage any rule asks for, and reports a
+`creepage` finding when the shortest path is shorter than the rule that applies to it. There
+are no default creepage values: only custom rules set them.
+
+It measures one of two ways:
+
+- **Physical (the default).** The two outer faces are one surface joined over the board
+  edge and down the walls of slots, cutouts and unplated holes, each the board's thickness
+  high (from the board file). Copper of every other net, and floating copper, is crossed for
+  free: a path from A to B may jump from A to a third net's track and on to B, and only the
+  gaps count. A via or plated pad on both faces lets a path change face. Inner layers are
+  each checked on their own, with other copper free there too. This is never longer than
+  KiCad's measure, so it never misses a finding KiCad would make. On a dense board, a rule
+  that applies to every pair of nets reports far more here than in KiCad, because chains of
+  short gaps between other nets' copper count; rules usually name the nets that matter
+  (high-voltage nets against the rest).
+- **KiCad's model (`--creepage-kicad`).** What KiCad 10.0.8 measures: each copper layer on its
+  own, only the two nets' copper, and a path may not cross or touch the centre line of any
+  track on the layer, nor bend round a track's end. `tools/bench.py` uses it to compare with
+  KiCad.
+
+Either way the rule is KiCad's: with no conditional creepage rule, each pair of nets gets the
+value for two plain tracks of those nets; with one, the value for the two items the path
+starts and ends on. Of equally short paths, the witnesses are the items with the lowest
+uuids. One item pair is reported once, on the first layer where it fails. The report adds the
+path to each creepage finding (`path`: its points, mm) and the counts `creepage_pairs` and
+`creepage_searches` to `stats`. `--no-creepage` skips creepage: its rules are then listed as
+not applied and the exit code is 3.
+
+Known differences from KiCad, by design or KiCad's:
+
+- KiCad 10.0.8 measures nothing from an arc track to a track that crosses the arc's whole
+  circle, so it misses an arc's ends facing a track; HyperDRC measures them in both models.
+- Curved board edges and arc tracks are measured through chords, at most 0.1 µm from the
+  true curve and always on the side that shortens a path (the board grows, copper grows).
+- On a panel with several board outlines, the physical model doesn't bound paths by any
+  outline (shorter, never longer); KiCad's bounds each pair by its own outline.
+
 ## 6. The JSON report
 
 `--report drc.json` writes:
@@ -184,6 +228,7 @@ wall time in seconds (`total`), and the seconds spent in each stage, in this ord
 | `zones` | zone fills against the shapes, and zone against zone |
 | `single_item_checks` | track widths, via diameters, drills, annular rings, hole sizes |
 | `keepouts` | rule areas and `disallow` rules |
+| `creepage` | creepage: the board as a surface, and the shortest paths between nets |
 | `sort` | ordering, de-duplication and severities |
 | `write` | formatting the report (writing it to disk comes after, and isn't in it) |
 
@@ -206,8 +251,6 @@ order is fixed: sorted by type and then by item, identical for any thread count.
   thermal reliefs.
 - **Copper graphics and text inside footprints** (noted in the report when present), and
   custom `disallow text` / `disallow graphic` rules (reported as not applied).
-- **Creepage** constraints in custom rules (ignored: listed among the constraints HyperDRC
-  doesn't check).
 - Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
 - A few custom rule functions: `fromTo()`, `memberOfGroup()`, `memberOfSheet()`,
   `getField()`, component classes, and the `'A'`/`'B'` forms of the area functions. A rule

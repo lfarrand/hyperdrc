@@ -4,6 +4,8 @@
 
 #include "areas.hpp"
 #include "core_shape.hpp"
+#include "creepage_board.hpp"
+#include "hd/creepage.hpp"
 #include "hd/connectivity.hpp"
 #include "hd/constraints.hpp"
 #include "hd/dru.hpp"
@@ -21,6 +23,7 @@
 #include <mutex>
 #include <numbers>
 #include <optional>
+#include <queue>
 #include <set>
 #include <thread>
 #include <tuple>
@@ -1396,6 +1399,270 @@ struct Checker {
         return "rule '" + rules.custom->rules[static_cast<std::size_t>(rule)].name + "'";
     }
 
+    // ---- Creepage (docs/PLAN.md, item 15) ----
+    //
+    // Every pair of nets (no net included, as in KiCad) on every sheet, with the creepage
+    // that the custom rules ask for. KiCad's model (kicad_mode): each copper layer alone, only
+    // the two nets' copper, track centre lines on the layer as barriers. The default is the
+    // physical surface: the two outer faces together, joined by the board's walls, with other
+    // copper crossed for free; inner layers each alone, other copper free too. The default is
+    // never longer than KiCad's for the same pair (it allows more and blocks less).
+    struct CreepCopper {
+        creep::Piece piece;
+        ItemRef ref;
+        int rkey = 0;
+    };
+    struct CreepSheet {
+        std::vector<int> layers;  // by face: [front] or [front, back]
+        std::vector<std::vector<CreepCopper>> nets;  // per net
+        std::vector<std::pair<Vec, Vec>> barriers;
+    };
+    struct CreepStats {
+        std::size_t pairs = 0;     // net pairs within the largest creepage of each other
+        std::size_t searches = 0;  // engine runs
+    };
+
+    static double box_gap(const BBox& a, const BBox& b) {
+        const double dx = std::max({0.0, b.minx - a.maxx, a.minx - b.maxx}), dy = std::max({0.0, b.miny - a.maxy, a.miny - b.maxy});
+        return std::hypot(dx, dy);
+    }
+    static void grow(BBox& b, const creep::Piece& p) {
+        auto add = [&](Vec v, double r) {
+            b.minx = std::min(b.minx, v.x - r);
+            b.miny = std::min(b.miny, v.y - r);
+            b.maxx = std::max(b.maxx, v.x + r);
+            b.maxy = std::max(b.maxy, v.y + r);
+        };
+        if (p.poly.size() >= 3) {
+            for (Vec v : p.poly) add(v, 0);
+        } else {
+            add(p.a, p.r);
+            add(p.b, p.r);
+        }
+    }
+    static BBox empty_box() {
+        const double inf = std::numeric_limits<double>::infinity();
+        return {inf, inf, -inf, -inf};
+    }
+
+    std::vector<CreepSheet> creep_sheets(bool kicad_mode) const {
+        const int nl = static_cast<int>(board.copper_layers.size());
+        std::vector<CreepSheet> sheets;
+        std::vector<std::pair<int, int>> where(static_cast<std::size_t>(std::max(nl, 1)));  // layer -> (sheet, face)
+        if (kicad_mode || nl < 2) {
+            for (int l = 0; l < nl; ++l) {
+                where[static_cast<std::size_t>(l)] = {static_cast<int>(sheets.size()), 0};
+                sheets.push_back({{l}, {}, {}});
+            }
+        } else {
+            sheets.push_back({{0, nl - 1}, {}, {}});
+            where[0] = {0, 0};
+            where[static_cast<std::size_t>(nl - 1)] = {0, 1};
+            for (int l = 1; l < nl - 1; ++l) {
+                where[static_cast<std::size_t>(l)] = {static_cast<int>(sheets.size()), 0};
+                sheets.push_back({{l}, {}, {}});
+            }
+        }
+        for (auto& s : sheets) s.nets.resize(std::max<std::size_t>(board.nets.size(), 1));
+        auto put = [&](int layer, const CoreShape& core, ItemRef ref, int net, int rkey) {
+            const auto [si, face] = where[static_cast<std::size_t>(layer)];
+            auto& list = sheets[static_cast<std::size_t>(si)].nets[static_cast<std::size_t>(net)];
+            std::vector<creep::Piece> ps;
+            add_pieces(core, face, ps);
+            for (auto& p : ps) list.push_back({std::move(p), ref, rkey});
+        };
+        for (const Shape& s : shapes) {
+            if (s.kind != SKind::Copper) continue;
+            for (std::uint64_t m = s.layers; m; m &= m - 1) {
+                const int l = std::countr_zero(m);
+                if (l < nl) put(l, s, ref_of(s, first_edge), s.net, s.rkey);
+            }
+        }
+        for (std::size_t zi = 0; zi < board.zones.size(); ++zi) {
+            const Zone& z = board.zones[zi];
+            if (z.rule_area) continue;
+            for (const auto& f : z.fills) {
+                if (f.layer < 0 || f.layer >= nl) continue;
+                CoreShape core;
+                core.poly = &f.poly;
+                put(f.layer, core, {ItemKind::Zone, static_cast<int>(zi)}, z.net, zone_key[zi]);
+            }
+        }
+        if (kicad_mode)
+            for (const Track& t : board.tracks)
+                if (!t.arc && t.layer >= 0 && t.layer < nl)
+                    sheets[static_cast<std::size_t>(where[static_cast<std::size_t>(t.layer)].first)].barriers.emplace_back(t.a, t.b);
+        // Lowest uuid first, so the witness of equal paths is the lowest uuid (the engine takes
+        // the lowest index of equally near pieces).
+        auto uuid_of = [&](const ItemRef& r) -> const std::string& {
+            switch (r.kind) {
+                case ItemKind::Track: return board.tracks[static_cast<std::size_t>(r.index)].uuid;
+                case ItemKind::Via: return board.vias[static_cast<std::size_t>(r.index)].uuid;
+                case ItemKind::Pad: return board.pads[static_cast<std::size_t>(r.index)].uuid;
+                case ItemKind::Zone: return board.zones[static_cast<std::size_t>(r.index)].uuid;
+                default: return board.edges[static_cast<std::size_t>(std::max(r.index, 0))].uuid;
+            }
+        };
+        for (auto& s : sheets)
+            for (auto& list : s.nets)
+                std::stable_sort(list.begin(), list.end(),
+                                 [&](const CreepCopper& x, const CreepCopper& y) { return uuid_of(x.ref) < uuid_of(y.ref); });
+        return sheets;
+    }
+
+    // What the rules ask between items x and y on `layer` (KiCad's EvalRules); severity
+    // "ignore" asks nothing.
+    Resolved creep_resolve(int kx, int ky, int layer) const {
+        return resolver.resolve(Constraint::Creepage, rule_items[static_cast<std::size_t>(kx)], &rule_items[static_cast<std::size_t>(ky)], layer);
+    }
+    Resolved creep_placeholder(int na, int nb, int layer) const {
+        RuleItem a, b;
+        a.type = b.type = RuleItemType::Track;
+        a.connected = b.connected = true;
+        a.net = na;
+        b.net = nb;
+        a.layer = b.layer = layer;
+        a.layers = b.layers = span_mask(layer, layer);
+        return resolver.resolve(Constraint::Creepage, a, &b, layer);
+    }
+
+    CreepStats creepage_checks(std::vector<Violation>& out, bool kicad_mode) const {
+        CreepStats stats;
+        if (!custom[static_cast<int>(Constraint::Creepage)]) return stats;
+        const double worst = resolver.worst(Constraint::Creepage);
+        if (worst <= 0) return stats;
+        const bool conditional = resolver.has_conditional(Constraint::Creepage);
+        const CreepBody body = creep_body(board);
+        const std::vector<CreepSheet> sheets = creep_sheets(kicad_mode);
+        const std::size_t nn = std::max<std::size_t>(board.nets.size(), 1);
+        // Each net's box over every sheet (KiCad: NETINFO_ITEM::GetBoundingBox).
+        std::vector<BBox> net_box(nn, empty_box());
+        std::vector<bool> has(nn, false);
+        for (const auto& s : sheets)
+            for (std::size_t n = 0; n < nn; ++n)
+                for (const auto& c : s.nets[n]) {
+                    grow(net_box[n], c.piece);
+                    has[n] = true;
+                }
+        // The searches, pair by pair (in KiCad's order: by net, then layer), each with the most
+        // any rule can ask of it.
+        struct Job {
+            std::size_t na, nb, sheet;
+            double target;
+        };
+        std::vector<Job> jobs;
+        std::vector<double> sheet_limit(sheets.size(), 0);
+        for (std::size_t na = 0; na < nn; ++na) {
+            if (!has[na]) continue;
+            for (std::size_t nb = na + 1; nb < nn; ++nb) {
+                if (!has[nb] || box_gap(net_box[na], net_box[nb]) > worst) continue;
+                ++stats.pairs;
+                for (std::size_t si = 0; si < sheets.size(); ++si) {
+                    const CreepSheet& sheet = sheets[si];
+                    if (sheet.nets[na].empty() || sheet.nets[nb].empty()) continue;
+                    double target = 0;
+                    for (int l : sheet.layers)
+                        target = std::max(target, conditional ? resolver.bound(Constraint::Creepage, static_cast<int>(na), static_cast<int>(nb), l)
+                                                              : creep_placeholder(static_cast<int>(na), static_cast<int>(nb), l).min.value_or(0.0));
+                    if (target <= 0 || box_gap(net_box[na], net_box[nb]) > target) continue;
+                    jobs.push_back({na, nb, si, target});
+                    sheet_limit[si] = std::max(sheet_limit[si], target);
+                }
+            }
+        }
+        const double thickness = std::max(0.0, board.thickness);
+        // The physical model: one network per sheet, every net's copper a conductor, so other
+        // copper is crossed for free; built once, at the largest target on the sheet. With
+        // several board outlines (a panel), the body is left unbounded (shorter, never longer).
+        std::vector<std::unique_ptr<creep::Network>> networks(sheets.size());
+        auto network = [&](std::size_t si) -> const creep::Network& {
+            if (!networks[si]) {
+                creep::Surface b;
+                if (body.outlines.size() == 1) b.outline = body.outlines[0];
+                b.obstacles = body.holes;
+                b.thickness = thickness;
+                std::vector<std::vector<creep::Piece>> conductors(nn);
+                for (std::size_t n = 0; n < nn; ++n)
+                    for (const auto& c : sheets[si].nets[n]) conductors[n].push_back(c.piece);
+                networks[si] = std::make_unique<creep::Network>(b, std::move(conductors), sheet_limit[si]);
+            }
+            return *networks[si];
+        };
+        std::set<std::pair<std::tuple<int, int>, std::tuple<int, int>>> reported;
+        for (const Job& job : jobs) {
+            const CreepSheet& sheet = sheets[job.sheet];
+            const auto& ca = sheet.nets[job.na];
+            const auto& cb = sheet.nets[job.nb];
+            ++stats.searches;
+            creep::Result r;
+            if (kicad_mode) r = creep::shortest(kicad_surface(body, sheet, ca, cb, job.target), job.target);
+            else r = network(job.sheet).shortest(job.na, job.nb, job.target);
+            if (!r.found || r.source_piece < 0 || r.target_piece < 0) continue;
+            const CreepCopper& wa = ca[static_cast<std::size_t>(r.source_piece)];
+            const CreepCopper& wb = cb[static_cast<std::size_t>(r.target_piece)];
+            const int layer = sheet.layers[static_cast<std::size_t>(std::clamp(wa.piece.face, 0, static_cast<int>(sheet.layers.size()) - 1))];
+            const Resolved res = conditional ? creep_resolve(wa.rkey, wb.rkey, layer)
+                                             : creep_placeholder(static_cast<int>(job.na), static_cast<int>(job.nb), layer);
+            if (res.severity == "ignore") continue;
+            const double value = res.min.value_or(0.0);
+            if (value <= 0 || r.distance >= value) continue;
+            if (!reported.insert({ref_key(wa.ref), ref_key(wb.ref)}).second) continue;
+            Violation v;
+            v.type = vt::kCreepage;
+            v.actual = v.gap = r.distance;
+            v.required = value;
+            v.layer = layer;
+            v.pos = r.path.empty() ? Vec{} : r.path.front().from;
+            v.items = {wa.ref, wb.ref};
+            if (res.rule >= 0) {
+                v.rule = res.rule;
+                v.rule_severity = res.severity;
+            }
+            for (const auto& st : r.path) {
+                if (v.path.empty()) v.path.push_back(st.from);
+                v.path.push_back(st.to);
+            }
+            out.push_back(std::move(v));
+        }
+        return stats;
+    }
+
+    // KiCad's model for one pair on one layer: the two nets' copper, the board body near them,
+    // and the centre lines of the layer's tracks near them as barriers.
+    static creep::Surface kicad_surface(const CreepBody& body, const CreepSheet& sheet, const std::vector<CreepCopper>& ca,
+                                        const std::vector<CreepCopper>& cb, double target) {
+        creep::Surface surf;
+        BBox ba = empty_box(), bb = empty_box();
+        for (const auto& c : ca) {
+            surf.source.push_back(c.piece);
+            grow(ba, c.piece);
+        }
+        for (const auto& c : cb) {
+            surf.target.push_back(c.piece);
+            grow(bb, c.piece);
+        }
+        const Vec probe = surf.source[0].poly.size() >= 3 ? surf.source[0].poly[0] : surf.source[0].a;
+        if (const auto* o = outline_around(body, probe)) surf.outline = *o;
+        // A path no longer than the target stays within it of both ends.
+        const BBox near{std::max(ba.minx, bb.minx) - target, std::max(ba.miny, bb.miny) - target,
+                        std::min(ba.maxx, bb.maxx) + target, std::min(ba.maxy, bb.maxy) + target};
+        for (const auto& h : body.holes) {
+            BBox hb = empty_box();
+            if (h.poly.size() >= 3) {
+                for (Vec v : h.poly) grow(hb, {v, v, 0, {}, 0});
+            } else {
+                grow(hb, {h.a, h.b, h.r, {}, 0});
+            }
+            if (box_gap(hb, near) <= 0) surf.obstacles.push_back(h);
+        }
+        for (const auto& [p, q] : sheet.barriers) {
+            BBox kb = empty_box();
+            grow(kb, {p, q, 0, {}, 0});
+            if (box_gap(kb, near) <= 0) surf.barriers.emplace_back(p, q);
+        }
+        return surf;
+    }
+
     void keepout_checks(std::vector<Violation>& out) {
         std::vector<std::size_t> keepouts;  // board rule areas first, then footprints', as KiCad
         for (int pass = 0; pass < 2; ++pass)
@@ -1789,6 +2056,12 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     {
         StageTimer t(times, Stage::Keepouts);
         ck.keepout_checks(res.violations);
+    }
+    if (opt.creepage) {
+        StageTimer t(times, Stage::Creepage);
+        const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad);
+        res.creepage_pairs = st.pairs;
+        res.creepage_searches = st.searches;
     }
     res.shapes = ck.shapes.size();
 

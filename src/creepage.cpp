@@ -3,7 +3,11 @@
 #include "hd/creepage.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
+#include <map>
+#include <memory>
 #include <numbers>
 #include <queue>
 #include <stdexcept>
@@ -37,6 +41,46 @@ bool inside_polygon(const std::vector<Vec>& poly, Vec p) {
     return in;
 }
 
+// Point in polygon for big rings (zone fills, chorded outlines): the ring's edges by horizontal
+// band, so a test looks only at the edges crossing the point's band.
+class PolyIndex {
+public:
+    explicit PolyIndex(const std::vector<Vec>& poly) : poly_(poly) {
+        y0_ = kInf;
+        double y1 = -kInf;
+        for (Vec v : poly) {
+            y0_ = std::min(y0_, v.y);
+            y1 = std::max(y1, v.y);
+        }
+        n_ = std::max<std::size_t>(1, static_cast<std::size_t>(std::sqrt(static_cast<double>(poly.size()))));
+        h_ = std::max((y1 - y0_) / static_cast<double>(n_), 1e-9);
+        bands_.assign(n_, {});
+        for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+            const double lo = std::min(poly[i].y, poly[j].y), hi = std::max(poly[i].y, poly[j].y);
+            for (std::size_t b = band(lo); b <= band(hi); ++b) bands_[b].push_back(static_cast<std::uint32_t>(i));
+        }
+    }
+    bool inside(Vec p) const {
+        if (p.y < y0_ || p.y > y0_ + h_ * static_cast<double>(n_)) return false;
+        bool in = false;
+        const std::size_t m = poly_.size();
+        for (std::uint32_t i : bands_[band(p.y)]) {
+            const Vec a = poly_[i], b = poly_[(i + m - 1) % m];
+            if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) in = !in;
+        }
+        return in;
+    }
+
+private:
+    const std::vector<Vec>& poly_;
+    double y0_ = 0, h_ = 1;
+    std::size_t n_ = 1;
+    std::vector<std::vector<std::uint32_t>> bands_;
+    std::size_t band(double y) const {
+        return std::min(n_ - 1, static_cast<std::size_t>(std::max(0.0, (y - y0_) / h_)));
+    }
+};
+
 double polygon_boundary_distance(const std::vector<Vec>& poly, Vec p) {
     double d = kInf;
     for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
@@ -61,6 +105,11 @@ void meet_params(Vec u, Vec v, Vec a, Vec b, std::vector<double>& ts) {
         const double t = dot(w - u, d) / dd;
         if (t > 0 && t < 1) ts.push_back(t);
     }
+}
+
+// Do segments u-v and p-q meet (cross, touch or overlap)? KiCad's SEG::Intersects.
+bool segments_meet(Vec u, Vec v, Vec p, Vec q) {
+    return closest_segments(u, v, p, q).dist <= 0.5;
 }
 
 // The minimum of f over [lo, hi] by golden-section search (exact for a convex f), with its
@@ -144,7 +193,7 @@ struct Core {
 struct Group {
     std::vector<Core> cores[2];
     std::vector<const std::vector<Vec>*> polys[2];  // any point inside is on the conductor
-    bool on(int f) const { return !cores[f].empty(); }
+    bool on(int f) const { return !cores[f].empty() || !polys[f].empty(); }
 };
 
 Group make_group(const std::vector<Piece>& pieces) {
@@ -162,46 +211,20 @@ Group make_group(const std::vector<Piece>& pieces) {
     return g;
 }
 
-// The straight distance from x to the group's copper on face f, and the point reached (the
-// caller checks the line is clear).
-std::pair<double, Vec> group_reach(const Group& g, int f, Vec x) {
-    for (const auto* poly : g.polys[f])
-        if (inside_polygon(*poly, x)) return {0, x};
-    double best = kInf;
-    Vec at = x;
-    for (const Core& c : g.cores[f]) {
-        const Closest k = closest_point_segment(x, c.a, c.b);
-        if (k.dist <= c.r) return {0, x};
-        if (k.dist - c.r < best) {
-            best = k.dist - c.r;
-            at = k.pb + unit(x - k.pb) * c.r;
-        }
+// A box (empty: infinitely far from everything).
+struct Box {
+    double x0 = kInf, y0 = kInf, x1 = -kInf, y1 = -kInf;
+    void add(Vec p, double r) {
+        x0 = std::min(x0, p.x - r);
+        y0 = std::min(y0, p.y - r);
+        x1 = std::max(x1, p.x + r);
+        y1 = std::max(y1, p.y + r);
     }
-    return {best, at};
-}
-
-// From point p to the group on face f: the length and the point reached, by the straight line
-// to the nearest point of each core (the caller checks it is clear).
-struct Reach {
-    double len;
-    Vec at;
+    double gap(const Box& o) const {
+        const double dx = std::max({0.0, o.x0 - x1, x0 - o.x1}), dy = std::max({0.0, o.y0 - y1, y0 - o.y1});
+        return std::hypot(dx, dy);
+    }
 };
-
-void reaches_from_point(Vec p, const Group& g, int f, std::vector<Reach>& out) {
-    for (const auto* poly : g.polys[f])
-        if (inside_polygon(*poly, p)) {
-            out.push_back({0, p});
-            return;
-        }
-    for (const Core& c : g.cores[f]) {
-        const Closest k = closest_point_segment(p, c.a, c.b);
-        if (k.dist <= c.r) {
-            out.push_back({0, p});
-            continue;
-        }
-        out.push_back({k.dist - c.r, k.pb + unit(p - k.pb) * c.r});
-    }
-}
 
 // A wall: a closed loop in the plane (the board edge, a cutout, a hole or slot) as straight
 // pieces and counter-clockwise arcs, by arclength.
@@ -222,6 +245,19 @@ struct WallPiece {
         return arc ? closest_segment_arc(p, q, circle).dist : closest_segments(p, q, a, a + e * len).dist;
     }
 };
+
+Box piece_box(const WallPiece& w) {
+    Box b;
+    if (w.arc) {
+        const BBox a = arc_box(w.circle, 0);
+        b.add({a.minx, a.miny}, 0);
+        b.add({a.maxx, a.maxy}, 0);
+    } else {
+        b.add(w.a, 0);
+        b.add(w.a + w.e * w.len, 0);
+    }
+    return b;
+}
 
 struct Loop {
     std::vector<WallPiece> pieces;
@@ -289,10 +325,29 @@ struct Edge {
 
 class Graph {
 public:
-    Graph(const Surface& s, double limit) : surface_(s), limit_(limit) {
-        groups_.push_back(make_group(s.source));
-        groups_.push_back(make_group(s.target));
-        for (const auto& b : s.bridges) groups_.push_back(make_group(b));
+    // Between the surface's source and target, or (`network` given) between any two of the
+    // conductors in it, each the node of its index.
+    Graph(const Surface& s, double limit, const std::vector<std::vector<Piece>>* network = nullptr)
+        : surface_(s), limit_(limit), network_(network != nullptr) {
+        if (network) {
+            for (const auto& c : *network) groups_.push_back(make_group(c));
+        } else {
+            groups_.push_back(make_group(s.source));
+            groups_.push_back(make_group(s.target));
+            for (const auto& b : s.bridges) groups_.push_back(make_group(b));
+        }
+        prune_cores();
+        face_box_.resize(groups_.size());
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (int f = 0; f < 2; ++f) {
+                for (const Core& c : groups_[g].cores[f]) {
+                    face_box_[g][f].add(c.a, c.r);
+                    face_box_[g][f].add(c.b, c.r);
+                }
+                for (const auto* poly : groups_[g].polys[f])
+                    for (Vec v : *poly) face_box_[g][f].add(v, 0);
+            }
+        build_grid();
         for (std::size_t g = 0; g < groups_.size(); ++g) nodes_.push_back({});  // group nodes 0..G-1
         for (int f = 0; f < 2; ++f)
             for (const Group& g : groups_) active_[f] = active_[f] || g.on(f);
@@ -304,8 +359,9 @@ public:
 
     Result solve() {
         build_edges();
-        return dijkstra();
+        return dijkstra(0, 1, limit_);
     }
+    void build() { build_edges(); }
 
 private:
     struct Circle {
@@ -321,15 +377,17 @@ private:
 
     const Surface& surface_;
     double limit_;
+    bool network_ = false;  // any two conductors, not a source and a target
     bool active_[2] = {false, false};  // faces with copper on them
     std::vector<Group> groups_;
+    std::vector<std::array<Box, 2>> face_box_;  // per group and face, after pruning
     std::vector<Loop> loops_;
     std::vector<int> obstacle_loop_;   // per obstacle, its loop or -1
     int outline_loop_ = -1;
     std::vector<Node> nodes_;
     std::vector<Point> points_;        // point atoms
     std::vector<Circle> circles_;      // circle atoms
-    std::vector<std::vector<int>> on_circle_;  // tangent nodes per circle
+    std::vector<std::map<double, int>> on_circle_;  // tangent nodes per circle, by angle
     std::vector<std::vector<Edge>> adj_;
     std::vector<Step> steps_;
 
@@ -337,24 +395,83 @@ private:
     // bridge (bridges are free to cross) and leaves it for the target or a bridge, so each half is
     // at least the straight distance to the nearest of those conductors on either face (a wall
     // only lengthens a path, and the plan view of a path is no longer than the path).
+    // (Cores further than the limit, plus `extra`, can't bring it under the limit, so only
+    // those nearer are looked at.)
     double through(Vec p, double extra = 0) const {
-        auto d = [&](const Group& g) {
-            double best = kInf;
-            for (int f = 0; f < 2; ++f) {
-                for (const auto* poly : g.polys[f])
-                    if (inside_polygon(*poly, p)) return 0.0;
-                for (const Core& c : g.cores[f])
-                    best = std::min(best, std::max(0.0, closest_point_segment(p, c.a, c.b).dist - c.r));
-            }
-            return best;
+        double ds = kInf, dt = kInf, bridge = kInf;
+        auto take = [&](std::size_t g, double d) {
+            if (g == 0) ds = std::min(ds, d);
+            else if (g == 1) dt = std::min(dt, d);
+            else bridge = std::min(bridge, d);
         };
-        double bridge = kInf;
-        for (std::size_t g = 2; g < groups_.size(); ++g) bridge = std::min(bridge, d(groups_[g]));
-        return std::min(d(groups_[0]), bridge) + std::min(d(groups_[1]), bridge) - 2 * extra;
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (int f = 0; f < 2; ++f)
+                for (const auto* poly : groups_[g].polys[f])
+                    if (inside(*poly, p)) take(g, 0);
+        for (int f = 0; f < 2; ++f)
+            near_cores(f, p.x, p.y, p.x, p.y, limit_ + extra + kTol, [&](const CoreRef& r) {
+                take(static_cast<std::size_t>(r.g), std::max(0.0, closest_point_segment(p, r.c->a, r.c->b).dist - r.c->r));
+            });
+        if (network_) return 2 * std::min({ds, dt, bridge}) - 2 * extra;  // either end may be any conductor
+        return std::min(ds, bridge) + std::min(dt, bridge) - 2 * extra;
     }
     bool useful(Vec p, double extra = 0) const { return through(p, extra) <= limit_ + kTol; }
 
     bool walls() const { return active_[0] && active_[1]; }
+
+    // Point in polygon, through an index for big rings (built once per ring).
+    mutable std::map<const std::vector<Vec>*, std::unique_ptr<PolyIndex>> poly_index_;
+    bool inside(const std::vector<Vec>& poly, Vec p) const {
+        if (poly.size() < 32) return inside_polygon(poly, p);
+        auto& idx = poly_index_[&poly];
+        if (!idx) idx = std::make_unique<PolyIndex>(poly);
+        return idx->inside(p);
+    }
+
+    // The straight distance from x to the group's copper on face f, and the point reached (the
+    // caller checks the line is clear).
+    std::pair<double, Vec> group_reach(const Group& g, int f, Vec x) const {
+        for (const auto* poly : g.polys[f])
+            if (inside(*poly, x)) return {0, x};
+        double best = kInf;
+        Vec at = x;
+        for (const Core& c : g.cores[f]) {
+            const Closest k = closest_point_segment(x, c.a, c.b);
+            if (k.dist <= c.r) return {0, x};
+            if (k.dist - c.r < best) {
+                best = k.dist - c.r;
+                at = k.pb + unit(x - k.pb) * c.r;
+            }
+        }
+        return {best, at};
+    }
+
+    // A path no longer than the limit leaves a conductor's core for another conductor no further
+    // than the limit away (in plan, which is never longer than along the surface), so a core
+    // further than that from every other conductor's box takes no part. Big copper (a zone fill
+    // with thousands of edges) keeps only its edges near the others. Polygons stay whole for
+    // the inside tests.
+    void prune_cores() {
+        std::vector<Box> boxes(groups_.size());
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (int f = 0; f < 2; ++f)
+                for (const Core& c : groups_[g].cores[f]) {
+                    boxes[g].add(c.a, c.r);
+                    boxes[g].add(c.b, c.r);
+                }
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (int f = 0; f < 2; ++f) {
+                auto& cores = groups_[g].cores[f];
+                std::erase_if(cores, [&](const Core& c) {
+                    Box b;
+                    b.add(c.a, c.r);
+                    b.add(c.b, c.r);
+                    for (std::size_t h = 0; h < groups_.size(); ++h)
+                        if (h != g && b.gap(boxes[h]) <= limit_ + kTol) return false;
+                    return true;
+                });
+            }
+    }
 
     void build_loops() {
         if (surface_.outline.size() >= 3) {
@@ -399,21 +516,25 @@ private:
         on_circle_.resize(circles_.size());
     }
 
+    // The node at p on circle ci (made once per angle).
     int tangent_node(int ci, Vec p) {
         const Circle& C = circles_[static_cast<std::size_t>(ci)];
         const double a = angle_of(p - C.c);
-        for (int n : on_circle_[static_cast<std::size_t>(ci)])
-            if (std::abs(nodes_[static_cast<std::size_t>(n)].angle - a) < 1e-12) return n;
+        auto& on = on_circle_[static_cast<std::size_t>(ci)];
+        auto it = on.lower_bound(a - 1e-12);
+        if (it != on.end() && it->first <= a + 1e-12) return it->second;
         const int id = static_cast<int>(nodes_.size());
         nodes_.push_back({p, C.face, ci, a});
         adj_.emplace_back();
-        on_circle_[static_cast<std::size_t>(ci)].push_back(id);
+        on.emplace(a, id);
         return id;
     }
 
     // Is the straight segment u-v clear of every obstacle and inside the outline? The board's
     // body is the same on both faces.
     bool clear(Vec u, Vec v) const {
+        for (const auto& [p, q] : surface_.barriers)
+            if (segments_meet(u, v, p, q)) return false;
         if (length(v - u) <= kTol) return true;
         std::vector<double> ts{0, 1};
         auto cuts = [&](const std::vector<Vec>& poly) {
@@ -431,11 +552,11 @@ private:
         for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
             if (ts[i + 1] - ts[i] < 1e-12) continue;
             const Vec m = u + (v - u) * ((ts[i] + ts[i + 1]) / 2);
-            if (surface_.outline.size() >= 3 && !inside_polygon(surface_.outline, m) &&
+            if (surface_.outline.size() >= 3 && !inside(surface_.outline, m) &&
                 polygon_boundary_distance(surface_.outline, m) > kTol)
                 return false;
             for (const Obstacle& o : surface_.obstacles)
-                if (o.poly.size() >= 3 && inside_polygon(o.poly, m) && polygon_boundary_distance(o.poly, m) > kTol) return false;
+                if (o.poly.size() >= 3 && inside(o.poly, m) && polygon_boundary_distance(o.poly, m) > kTol) return false;
         }
         return true;
     }
@@ -452,9 +573,84 @@ private:
         }
     }
 
+    // Can a straight step from pa to pb costing `cost` be on a path?
+    bool usable(Vec pa, Vec pb, double cost) const { return cost <= limit_ + kTol && clear(pa, pb); }
+    void add_straight(int a, int b, Vec pa, Vec pb, double cost, int f) { add_edge(a, b, cost, {Step{pa, pb, false, {}, 0, cost, f}}); }
     void link(int a, int b, Vec pa, Vec pb, double cost, int f) {
-        if (cost > limit_ + kTol || !clear(pa, pb)) return;
-        add_edge(a, b, cost, {Step{pa, pb, false, {}, 0, cost, f}});
+        if (usable(pa, pb, cost)) add_straight(a, b, pa, pb, cost, f);
+    }
+
+    // ---- Conductor cores on a grid, so a query sees only those that can be within the limit ----
+    struct CoreRef {
+        int g, f;
+        const Core* c;
+    };
+    std::vector<CoreRef> refs_;
+    double cell_ = 1, gx0_ = 0, gy0_ = 0;
+    std::size_t nx_ = 1, ny_ = 1;
+    std::vector<std::vector<std::uint32_t>> cells_;
+    mutable std::vector<std::uint32_t> seen_;
+    mutable std::uint32_t epoch_ = 0;
+    mutable std::vector<std::vector<std::uint32_t>> hit_buffers_;  // one per nesting depth of near_cores
+    mutable std::size_t depth_ = 0;
+
+    void build_grid() {
+        double x0 = kInf, y0 = kInf, x1 = -kInf, y1 = -kInf;
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (int f = 0; f < 2; ++f)
+                for (const Core& c : groups_[g].cores[f]) {
+                    refs_.push_back({static_cast<int>(g), f, &c});
+                    x0 = std::min({x0, c.a.x - c.r, c.b.x - c.r});
+                    y0 = std::min({y0, c.a.y - c.r, c.b.y - c.r});
+                    x1 = std::max({x1, c.a.x + c.r, c.b.x + c.r});
+                    y1 = std::max({y1, c.a.y + c.r, c.b.y + c.r});
+                }
+        seen_.assign(refs_.size(), 0);
+        if (refs_.empty()) return;
+        cell_ = std::max({limit_, (x1 - x0) / 512, (y1 - y0) / 512, 1.0});
+        gx0_ = x0;
+        gy0_ = y0;
+        nx_ = static_cast<std::size_t>((x1 - x0) / cell_) + 1;
+        ny_ = static_cast<std::size_t>((y1 - y0) / cell_) + 1;
+        cells_.assign(nx_ * ny_, {});
+        for (std::size_t i = 0; i < refs_.size(); ++i) {
+            const Core& c = *refs_[i].c;
+            each_cell(std::min(c.a.x, c.b.x) - c.r, std::min(c.a.y, c.b.y) - c.r, std::max(c.a.x, c.b.x) + c.r,
+                      std::max(c.a.y, c.b.y) + c.r, [&](std::size_t k) { cells_[k].push_back(static_cast<std::uint32_t>(i)); });
+        }
+    }
+    template <class F>
+    void each_cell(double x0, double y0, double x1, double y1, F&& fn) const {
+        if (cells_.empty()) return;
+        auto ix = [&](double x) { return static_cast<std::size_t>(std::clamp((x - gx0_) / cell_, 0.0, static_cast<double>(nx_ - 1))); };
+        auto iy = [&](double y) { return static_cast<std::size_t>(std::clamp((y - gy0_) / cell_, 0.0, static_cast<double>(ny_ - 1))); };
+        if (x1 < gx0_ - cell_ || y1 < gy0_ - cell_ || x0 > gx0_ + cell_ * static_cast<double>(nx_ + 1) ||
+            y0 > gy0_ + cell_ * static_cast<double>(ny_ + 1))
+            return;
+        for (std::size_t y = iy(y0); y <= iy(y1); ++y)
+            for (std::size_t x = ix(x0); x <= ix(x1); ++x) fn(y * nx_ + x);
+    }
+    // Every core on face f whose box comes within `reach` of the box (x0, y0)-(x1, y1), each
+    // once, in a fixed order.
+    template <class F>
+    void near_cores(int f, double x0, double y0, double x1, double y1, double reach, F&& fn) const {
+        if (refs_.empty()) return;
+        ++epoch_;
+        if (hit_buffers_.size() <= depth_) hit_buffers_.resize(depth_ + 1);
+        std::vector<std::uint32_t>& hits = hit_buffers_[depth_];
+        hits.clear();
+        each_cell(x0 - reach, y0 - reach, x1 + reach, y1 + reach, [&](std::size_t k) {
+            for (std::uint32_t i : cells_[k]) {
+                if (seen_[i] == epoch_ || refs_[i].f != f) continue;
+                seen_[i] = epoch_;
+                hits.push_back(i);
+            }
+        });
+        std::sort(hits.begin(), hits.end());
+        // A callback may query again (one buffer per depth); index afresh, as the buffers may move.
+        const std::size_t mine = depth_++;
+        for (std::size_t k = 0; k < hit_buffers_[mine].size(); ++k) fn(refs_[hit_buffers_[mine][k]]);
+        --depth_;
     }
 
     // Tangent points on circle (c, r) of the lines from p.
@@ -471,15 +667,48 @@ private:
         return 2;
     }
 
-    void edges_point_group(int pn, Vec p, int g, int f) {
-        std::vector<Reach> rs;
-        reaches_from_point(p, groups_[static_cast<std::size_t>(g)], f, rs);
-        for (const Reach& r : rs) link(pn, g, p, r.at, r.len, f);
+    // From point atom pn at p to each conductor on face f: straight to the nearest point of each
+    // core near enough, or nothing at all when p is inside the conductor's polygon.
+    void edges_point_groups(int pn, Vec p, int f) {
+        const auto F = static_cast<std::size_t>(f);
+        std::vector<char> in_poly(groups_.size(), 0);
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (const auto* poly : groups_[g].polys[F])
+                if (!in_poly[g] && inside(*poly, p)) {
+                    in_poly[g] = 1;
+                    link(pn, static_cast<int>(g), p, p, 0, f);
+                }
+        // Crossing a conductor is free, so of the straight links to one only the shortest clear
+        // one matters.
+        std::vector<std::tuple<int, double, Vec>> cand;  // group, length, where it lands
+        near_cores(f, p.x, p.y, p.x, p.y, limit_ + kTol, [&](const CoreRef& r) {
+            if (in_poly[static_cast<std::size_t>(r.g)]) return;
+            const Core& c = *r.c;
+            const Closest k = closest_point_segment(p, c.a, c.b);
+            if (k.dist <= c.r) cand.emplace_back(r.g, 0.0, p);
+            else if (k.dist - c.r <= limit_ + kTol) cand.emplace_back(r.g, k.dist - c.r, k.pb + unit(p - k.pb) * c.r);
+        });
+        std::stable_sort(cand.begin(), cand.end(), [](const auto& x, const auto& y) {
+            return std::tie(std::get<0>(x), std::get<1>(x)) < std::tie(std::get<0>(y), std::get<1>(y));
+        });
+        int done = -1;
+        for (const auto& [g, len, at] : cand) {
+            if (g == done || !usable(p, at, len)) continue;
+            add_straight(pn, g, p, at, len, f);
+            done = g;
+        }
     }
 
-    void edges_circle_group(int ci, int g) {
+    void edges_circle_groups(int ci) {
         const Circle& C = circles_[static_cast<std::size_t>(ci)];
-        for (const Core& k : groups_[static_cast<std::size_t>(g)].cores[C.face]) {
+        near_cores(C.face, C.c.x - C.r, C.c.y - C.r, C.c.x + C.r, C.c.y + C.r, limit_ + kTol, [&](const CoreRef& r) {
+            edges_circle_core(ci, r.g, *r.c);
+        });
+    }
+
+    void edges_circle_core(int ci, int g, const Core& k) {
+        const Circle& C = circles_[static_cast<std::size_t>(ci)];
+        {
             // Tangents from the core's ends, stopped at the conductor.
             for (Vec e : {k.a, k.b}) {
                 Vec t[2];
@@ -489,13 +718,13 @@ private:
                     if (d <= k.r) continue;
                     const Vec at = e + unit(t[i] - e) * k.r;
                     if (closest_point_segment(at, k.a, k.b).dist < k.r - kTol) continue;  // the line leaves through the capsule's side
-                    link(tangent_node(ci, t[i]), g, t[i], at, d - k.r, C.face);
+                    if (usable(t[i], at, d - k.r)) add_straight(tangent_node(ci, t[i]), g, t[i], at, d - k.r, C.face);
                 }
             }
             // Perpendicular to the core's side: leaving the circle tangentially where its radius
             // runs along the core, so the tangent line meets the core at a right angle.
             const Vec d = k.b - k.a;
-            if (length(d) <= 0) continue;
+            if (length(d) <= 0) return;
             const Vec u = unit(d);
             for (double sgn : {1.0, -1.0}) {
                 const Vec t = C.c + u * (C.r * sgn);
@@ -504,37 +733,70 @@ private:
                 const Vec foot = k.a + u * s;
                 const double dist = length(t - foot);
                 if (dist <= k.r) continue;
-                link(tangent_node(ci, t), g, t, foot + unit(t - foot) * k.r, dist - k.r, C.face);
+                const Vec at = foot + unit(t - foot) * k.r;
+                if (usable(t, at, dist - k.r)) add_straight(tangent_node(ci, t), g, t, at, dist - k.r, C.face);
             }
         }
     }
 
     void edges_on_face(int f) {
-        const int G = static_cast<int>(groups_.size());
         const auto F = static_cast<std::size_t>(f);
-        // Conductor to conductor, straight.
-        for (int g = 0; g < G; ++g)
-            for (int h = g + 1; h < G; ++h)
-                for (const Core& x : groups_[static_cast<std::size_t>(g)].cores[F]) {
-                    for (const auto* poly : groups_[static_cast<std::size_t>(h)].polys[F])
-                        if (inside_polygon(*poly, x.a)) link(g, h, x.a, x.a, 0, f);
-                    for (const Core& y : groups_[static_cast<std::size_t>(h)].cores[F]) {
-                        const Closest k = closest_segments(x.a, x.b, y.a, y.b);
-                        const double len = std::max(0.0, k.dist - x.r - y.r);
-                        const Vec u = unit(k.pb - k.pa);
-                        link(g, h, k.pa + u * std::min(x.r, k.dist), k.pb - u * std::min(y.r, k.dist), len, f);
-                    }
-                    for (const auto* poly : groups_[static_cast<std::size_t>(g)].polys[F])
-                        for (const Core& y : groups_[static_cast<std::size_t>(h)].cores[F])
-                            if (inside_polygon(*poly, y.a)) link(g, h, y.a, y.a, 0, f);
+        // Conductor to conductor. One inside the other's polygon (its edges may all have been
+        // pruned), then straight between cores near each other.
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (const auto* poly : groups_[g].polys[F]) {
+                double x0 = kInf, y0 = kInf, x1 = -kInf, y1 = -kInf;
+                for (Vec v : *poly) {
+                    x0 = std::min(x0, v.x);
+                    y0 = std::min(y0, v.y);
+                    x1 = std::max(x1, v.x);
+                    y1 = std::max(y1, v.y);
                 }
+                near_cores(f, x0, y0, x1, y1, 0, [&](const CoreRef& r) {
+                    if (static_cast<std::size_t>(r.g) != g && inside(*poly, r.c->a)) link(static_cast<int>(g), r.g, r.c->a, r.c->a, 0, f);
+                });
+            }
+        // Straight between cores near each other: crossing a conductor is free, so of the links
+        // between two only the shortest clear one matters.
+        struct Cand {
+            int g, h;
+            double len;
+            Vec pa, pb;
+        };
+        std::vector<Cand> cand;
+        for (const CoreRef& x : refs_) {
+            if (x.f != f) continue;
+            const Core& cx = *x.c;
+            near_cores(f, std::min(cx.a.x, cx.b.x), std::min(cx.a.y, cx.b.y), std::max(cx.a.x, cx.b.x), std::max(cx.a.y, cx.b.y),
+                       cx.r + limit_ + kTol, [&](const CoreRef& y) {
+                           if (y.g <= x.g) return;
+                           const Core& cy = *y.c;
+                           const Closest k = closest_segments(cx.a, cx.b, cy.a, cy.b);
+                           const double len = std::max(0.0, k.dist - cx.r - cy.r);
+                           if (len > limit_ + kTol) return;
+                           const Vec u = unit(k.pb - k.pa);
+                           cand.push_back({x.g, y.g, len, k.pa + u * std::min(cx.r, k.dist), k.pb - u * std::min(cy.r, k.dist)});
+                       });
+        }
+        std::stable_sort(cand.begin(), cand.end(),
+                         [](const Cand& x, const Cand& y) { return std::tie(x.g, x.h, x.len) < std::tie(y.g, y.h, y.len); });
+        for (std::size_t i = 0; i < cand.size();) {
+            std::size_t j = i;
+            bool done = false;
+            for (; j < cand.size() && cand[j].g == cand[i].g && cand[j].h == cand[i].h; ++j) {
+                if (done || !usable(cand[j].pa, cand[j].pb, cand[j].len)) continue;
+                add_straight(cand[j].g, cand[j].h, cand[j].pa, cand[j].pb, cand[j].len, f);
+                done = true;
+            }
+            i = j;
+        }
         // Point atoms.
         for (std::size_t i = 0; i < points_.size(); ++i) {
             const int pn = points_[i].node;
             const Node& P = nodes_[static_cast<std::size_t>(pn)];
             if (P.face != f) continue;
             const Vec p = P.at;
-            for (int g = 0; g < G; ++g) edges_point_group(pn, p, g, f);
+            edges_point_groups(pn, p, f);
             for (std::size_t j = i + 1; j < points_.size(); ++j) {
                 const Node& Q = nodes_[static_cast<std::size_t>(points_[j].node)];
                 if (Q.face == f) link(pn, points_[j].node, p, Q.at, length(Q.at - p), f);
@@ -543,13 +805,14 @@ private:
                 if (circles_[c].face != f) continue;
                 Vec t[2];
                 const int n = point_tangents(p, circles_[c].c, circles_[c].r, t);
-                for (int k = 0; k < n; ++k) link(pn, tangent_node(static_cast<int>(c), t[k]), p, t[k], length(t[k] - p), f);
+                for (int k = 0; k < n; ++k)
+                    if (usable(p, t[k], length(t[k] - p))) add_straight(pn, tangent_node(static_cast<int>(c), t[k]), p, t[k], length(t[k] - p), f);
             }
         }
         // Circle atoms: to conductors and to each other (the four common tangents).
         for (std::size_t c = 0; c < circles_.size(); ++c) {
             if (circles_[c].face != f) continue;
-            for (int g = 0; g < G; ++g) edges_circle_group(static_cast<int>(c), g);
+            edges_circle_groups(static_cast<int>(c));
             for (std::size_t e = c + 1; e < circles_.size(); ++e) {
                 if (circles_[e].face != f) continue;
                 const Circle &A = circles_[c], &B = circles_[e];
@@ -561,7 +824,8 @@ private:
                     for (double s : {1.0, -1.0}) {
                         const Vec n = dir(phi + s * al);
                         const Vec pa = A.c + n * A.r, pb = B.c + n * (inner ? -B.r : B.r);
-                        link(tangent_node(static_cast<int>(c), pa), tangent_node(static_cast<int>(e), pb), pa, pb, length(pb - pa), f);
+                        if (usable(pa, pb, length(pb - pa)))
+                            add_straight(tangent_node(static_cast<int>(c), pa), tangent_node(static_cast<int>(e), pb), pa, pb, length(pb - pa), f);
                     }
                 }
             }
@@ -615,14 +879,7 @@ private:
             const Circle& C = circles_[static_cast<std::size_t>(e.id)];
             return std::max(0.0, w.distance(C.c) - C.r);
         }
-        case End::kGroup: {
-            const Group& g = groups_[static_cast<std::size_t>(e.id)];
-            for (const auto* poly : g.polys[f])
-                if (inside_polygon(*poly, w.at(0)) || inside_polygon(*poly, w.at(w.len))) return 0;
-            double best = kInf;
-            for (const Core& c : g.cores[f]) best = std::min(best, std::max(0.0, w.distance(c.a, c.b) - c.r));
-            return best;
-        }
+        case End::kGroup: return piece_box(w).gap(face_box_[static_cast<std::size_t>(e.id)][f]);
         }
         return kInf;
     }
@@ -683,9 +940,21 @@ private:
                 for (const End& e : ends[f])
                     for (const WallPiece& w : L.pieces) bound[f].push_back(end_bound(e, f, w));
             const std::size_t np = L.pieces.size();
+            // A piece no path within the limit can reach: from the source or a bridge, and on to
+            // the target or a bridge (by boxes, either face).
+            std::vector<char> far(np, 0);
+            for (std::size_t i = 0; i < np; ++i) {
+                const Box pb = piece_box(L.pieces[i]);
+                auto gap_to = [&](std::size_t g) { return std::min(pb.gap(face_box_[g][0]), pb.gap(face_box_[g][1])); };
+                double bridge = kInf;
+                for (std::size_t g = network_ ? 0 : 2; g < groups_.size(); ++g) bridge = std::min(bridge, gap_to(g));
+                far[i] = network_ ? 2 * bridge > limit_ + kTol
+                                  : std::min(gap_to(0), bridge) + std::min(gap_to(1), bridge) > limit_ + kTol;
+            }
             for (std::size_t i = 0; i < np; ++i)
                 for (std::size_t j = 0; j < np; ++j)
                     for (int wrap = -1; wrap <= 1; ++wrap) {
+                        if (far[i] || far[j]) continue;
                         const WallPiece &A = L.pieces[i], &B = L.pieces[j];
                         // ds = (B.start + s2) - (A.start + s1) + wrap * perimeter.
                         const double base = B.start - A.start + wrap * L.perimeter;
@@ -748,10 +1017,8 @@ private:
         if (walls()) wall_edges();
         // Along each circle, between neighbouring tangent points.
         for (std::size_t c = 0; c < circles_.size(); ++c) {
-            auto& ns = on_circle_[c];
-            std::sort(ns.begin(), ns.end(), [&](int a, int b) {
-                return nodes_[static_cast<std::size_t>(a)].angle < nodes_[static_cast<std::size_t>(b)].angle;
-            });
+            std::vector<int> ns;
+            for (const auto& [angle, n] : on_circle_[c]) ns.push_back(n);
             for (std::size_t i = 0; i < ns.size() && ns.size() > 1; ++i) {
                 const int a = ns[i], b = ns[(i + 1) % ns.size()];
                 double da = nodes_[static_cast<std::size_t>(b)].angle - nodes_[static_cast<std::size_t>(a)].angle;
@@ -764,24 +1031,26 @@ private:
         }
     }
 
-    Result dijkstra() const {
+public:
+    // The shortest path from node `src` to node `dst` no longer than `cutoff` (<= the limit).
+    Result dijkstra(int src, int dst, double cutoff) const {
         const std::size_t n = nodes_.size();
         std::vector<double> dist(n, kInf);
         std::vector<std::pair<int, std::size_t>> from(n, {-1, 0});  // previous node, edge index there
         using QE = std::tuple<double, int>;
         std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
-        dist[0] = 0;
-        q.push({0.0, 0});
+        dist[static_cast<std::size_t>(src)] = 0;
+        q.push({0.0, src});
         while (!q.empty()) {
             auto [d, u] = q.top();
             q.pop();
             if (d > dist[static_cast<std::size_t>(u)]) continue;
-            if (u == 1) break;
+            if (u == dst) break;
             const auto& es = adj_[static_cast<std::size_t>(u)];
             for (std::size_t i = 0; i < es.size(); ++i) {
                 const double nd = d + es[i].cost;
                 const auto v = static_cast<std::size_t>(es[i].to);
-                if (nd > limit_ + kTol) continue;
+                if (nd > cutoff + kTol) continue;
                 // Strictly shorter only: replacing a predecessor on a tie could close a loop
                 // through zero-length edges (touching conductors). Ties go to the node settled
                 // first, which is deterministic.
@@ -793,10 +1062,11 @@ private:
             }
         }
         Result r;
-        if (!(dist[1] <= limit_ + kTol)) return r;
+        const auto D = static_cast<std::size_t>(dst);
+        if (!(dist[D] <= cutoff + kTol)) return r;
         r.found = true;
-        r.distance = dist[1];
-        for (int v = 1, hops = 0; v != 0 && static_cast<std::size_t>(hops) <= n; ++hops) {
+        r.distance = dist[D];
+        for (int v = dst, hops = 0; v != src && static_cast<std::size_t>(hops) <= n; ++hops) {
             const auto [u, i] = from[static_cast<std::size_t>(v)];
             const Edge& e = adj_[static_cast<std::size_t>(u)][i];
             for (int k = e.count - 1; k >= 0; --k) r.path.push_back(steps_[static_cast<std::size_t>(e.first + k)]);
@@ -817,6 +1087,26 @@ private:
 
 }  // namespace
 
+// How far point x is from a piece's copper (0 inside it).
+static double piece_distance(const Piece& p, Vec x) {
+    if (p.poly.size() >= 3) return inside_polygon(p.poly, x) ? 0 : polygon_boundary_distance(p.poly, x);
+    if (!p.poly.empty()) return kInf;
+    return std::max(0.0, closest_point_segment(x, p.a, p.b).dist - p.r);
+}
+
+static int nearest_piece(const std::vector<Piece>& ps, Vec x) {
+    int best = -1;
+    double d = kInf;
+    for (std::size_t i = 0; i < ps.size(); ++i) {
+        const double e = piece_distance(ps[i], x);
+        if (e < d - kTol) {
+            d = e;
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
+}
+
 Result shortest(const Surface& surface, double limit) {
     if (!(surface.thickness >= 0)) throw std::invalid_argument("creepage: the board's thickness must be 0 or more");
     if (surface.source.empty() || surface.target.empty() || !(limit >= 0)) {
@@ -826,7 +1116,48 @@ Result shortest(const Surface& surface, double limit) {
         return {};
     }
     Graph g(surface, limit);
-    return g.solve();
+    Result r = g.solve();
+    if (r.found && !r.path.empty()) {
+        r.source_piece = nearest_piece(surface.source, r.path.front().from);
+        r.target_piece = nearest_piece(surface.target, r.path.back().to);
+    }
+    return r;
+}
+
+struct Network::Impl {
+    Surface body;
+    std::vector<std::vector<Piece>> conductors;
+    double limit;
+    std::unique_ptr<Graph> graph;
+};
+
+Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors, double limit) : impl_(std::make_unique<Impl>()) {
+    if (!(body.thickness >= 0)) throw std::invalid_argument("creepage: the board's thickness must be 0 or more");
+    impl_->body.outline = body.outline;
+    impl_->body.obstacles = body.obstacles;
+    impl_->body.thickness = body.thickness;
+    impl_->body.barriers = body.barriers;
+    impl_->conductors = std::move(conductors);
+    impl_->limit = std::max(0.0, limit);
+    if (!(limit >= 0)) {
+        for (const auto& c : impl_->conductors) make_group(c);  // still reject bad pieces
+        impl_->conductors.clear();
+    }
+    impl_->graph = std::make_unique<Graph>(impl_->body, impl_->limit, &impl_->conductors);
+    impl_->graph->build();
+}
+
+Network::~Network() = default;
+
+Result Network::shortest(std::size_t a, std::size_t b, double limit) const {
+    const auto& cs = impl_->conductors;
+    if (a >= cs.size() || b >= cs.size() || a == b || cs[a].empty() || cs[b].empty() || !(limit >= 0)) return {};
+    Result r = impl_->graph->dijkstra(static_cast<int>(a), static_cast<int>(b), std::min(limit, impl_->limit));
+    if (r.found && !r.path.empty()) {
+        r.source_piece = nearest_piece(cs[a], r.path.front().from);
+        r.target_piece = nearest_piece(cs[b], r.path.back().to);
+    }
+    return r;
 }
 
 }  // namespace hd::creep

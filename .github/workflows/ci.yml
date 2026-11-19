@@ -244,3 +244,12 @@ jobs:
           # Only the summary leaves the job: the reports hold the private board's nets,
           # positions and item ids, which this repository's readers may not be entitled to.
           cat mps.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Creepage (report only)
+        # HyperDRC's creepage on both snapshots, in KiCad's model (--creepage-kicad) and the
+        # physical one (the default), with its time and peak memory. References for the pinned
+        # snapshot: KiCad's own creepage, sharded over processes, found 0 violations; the raster
+        # checker (docs/research/mps-switching-cell) gave lower bounds. Summary numbers only.
+        continue-on-error: true
+        run: |
+          python3 tools/creepage_summary.py --hyperdrc build/hyperdrc "pinned $MPS_PINNED=$PINNED" "live $LIVE_SHA=$LIVE" | tee mps-creepage.md
+          cat mps-creepage.md >> "$GITHUB_STEP_SUMMARY"

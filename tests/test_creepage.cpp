@@ -554,3 +554,111 @@ TEST_CASE("creepage: round a hole on one face, then over the edge, or down its w
     const double helix4 = through_hole({0, 6 * MM}, {0, 0.5 * MM}, {0, 3 * MM}, 1 * MM, 4 * MM);
     CHECK(std::abs(shortest(s, 20 * MM).distance - std::min(edge4, helix4)) < kExact);
 }
+
+TEST_CASE("creepage: barriers block paths and aren't turned round", "[creepage]") {
+    // KiCad's model: a track's centre line between the conductors may not be crossed or touched,
+    // and the path may not bend round its ends.
+    Surface s;
+    s.source = {disc(0, 0, 0.5)};
+    s.target = {disc(10, 0, 0.5)};
+    s.barriers = {{{5 * MM, -1 * MM}, {5 * MM, 1 * MM}}};
+    CHECK_FALSE(shortest(s, 30 * MM).found);
+    // A cutout corner beyond the barrier's end lets it through.
+    s.obstacles = {cutout({{4, 2}, {6, 2}, {6, 3}, {4, 3}})};
+    Result r = shortest(s, 30 * MM);
+    REQUIRE(r.found);
+    CHECK(r.distance > 9 * MM);
+    // Touching counts: a barrier ending exactly on the straight line blocks it too.
+    Surface t;
+    t.source = {disc(0, 0, 0.5)};
+    t.target = {disc(10, 0, 0.5)};
+    t.barriers = {{{5 * MM, 0}, {5 * MM, 3 * MM}}};
+    CHECK_FALSE(shortest(t, 30 * MM).found);
+    t.barriers = {{{5 * MM, 0.01 * MM}, {5 * MM, 3 * MM}}};
+    CHECK(shortest(t, 30 * MM).distance == Approx(9 * MM).margin(kExact));
+}
+
+TEST_CASE("creepage: the pieces the path starts and ends on", "[creepage]") {
+    Surface s;
+    s.source = {disc(0, 20, 0.5), disc(0, 0, 0.5), disc(0, 0.2, 0.5)};  // the last two equally near
+    s.target = {disc(30, 0, 0.5), disc(10, 0, 0.5)};
+    Result r = shortest(s, 30 * MM);
+    REQUIRE(r.found);
+    CHECK(r.distance == Approx(9 * MM).margin(kExact));
+    CHECK(r.source_piece == 1);
+    CHECK(r.target_piece == 1);
+    // A polygon piece holds the start when the path leaves from inside it.
+    Surface p;
+    p.source = {disc(50, 50, 0.5), rect(-1, -1, 1, 1)};
+    p.target = {disc(5, 0, 0.5)};
+    Result q = shortest(p, 30 * MM);
+    REQUIRE(q.found);
+    CHECK(q.source_piece == 1);
+    CHECK(q.target_piece == 0);
+    // Not found: no pieces.
+    Surface far;
+    far.source = {disc(0, 0, 0.5)};
+    far.target = {disc(100, 0, 0.5)};
+    Result n = shortest(far, 10 * MM);
+    CHECK(n.source_piece == -1);
+    CHECK(n.target_piece == -1);
+}
+
+TEST_CASE("creepage: copper far from every other conductor is left out", "[creepage]") {
+    // A big polygon (a zone fill) with a pad of another net in a hole near one edge: only its
+    // near edges take part, and the answer is the same as with all of them.
+    Surface s;
+    s.source = {Piece{{}, {}, 0, {{0, 0}, {100 * MM, 0}, {100 * MM, 100 * MM}, {0, 100 * MM}}, 0}};
+    s.target = {disc(50, -3, 0.5)};
+    Result r = shortest(s, 5 * MM);
+    REQUIRE(r.found);
+    CHECK(r.distance == Approx(2.5 * MM).margin(kExact));
+    // Inside the polygon, far from its edges: 0, though every edge is left out.
+    Surface in;
+    in.source = s.source;
+    in.target = {disc(50, 50, 0.5)};
+    Result i = shortest(in, 1 * MM);
+    REQUIRE(i.found);
+    CHECK(i.distance == 0);
+}
+
+TEST_CASE("creepage: a network answers like single searches", "[creepage]") {
+    // Three conductors on one board with a slot and a hole: each pair through the network is the
+    // same as shortest() with the third as a bridge.
+    Surface body;
+    body.outline = square(0, 0, 30, 20);
+    body.obstacles = {slot(10, 2, 10, 12, 0.5), hole(20, 8, 1)};
+    body.thickness = 1.6 * MM;
+    std::vector<std::vector<Piece>> cs = {{disc(5, 5, 0.5)}, {disc(15, 5, 0.5), Piece{{15 * MM, 5 * MM}, {15 * MM, 5 * MM}, 0.5 * MM, {}, 1}},
+                                          {rect(24, 4, 26, 10)}, {}};
+    creep::Network net(body, cs, 25 * MM);
+    for (std::size_t a = 0; a < 3; ++a)
+        for (std::size_t b = 0; b < 3; ++b) {
+            if (a == b) continue;
+            Surface s = body;
+            s.source = cs[a];
+            s.target = cs[b];
+            for (std::size_t c = 0; c < 3; ++c)
+                if (c != a && c != b) s.bridges.push_back(cs[c]);
+            INFO(a << " to " << b);
+            const Result one = shortest(s, 25 * MM);
+            const Result many = net.shortest(a, b, 25 * MM);
+            REQUIRE(one.found == many.found);
+            CHECK(std::abs(one.distance - many.distance) < kExact);
+            CHECK(many.source_piece >= 0);
+            CHECK(many.target_piece >= 0);
+            // A smaller limit cuts the search off.
+            CHECK_FALSE(net.shortest(a, b, many.distance - 1000).found);
+        }
+    // Not searches: the same conductor, one out of range, an empty one, a bad limit.
+    CHECK_FALSE(net.shortest(0, 0, 25 * MM).found);
+    CHECK_FALSE(net.shortest(0, 9, 25 * MM).found);
+    CHECK_FALSE(net.shortest(0, 3, 25 * MM).found);
+    CHECK_FALSE(net.shortest(0, 1, -1).found);
+    // Bad input is rejected, as by shortest().
+    Surface bad = body;
+    bad.thickness = -1;
+    CHECK_THROWS_AS(creep::Network(bad, cs, MM), std::invalid_argument);
+    CHECK_THROWS_AS(creep::Network(body, {{on(disc(0, 0, 1), 3)}}, MM), std::invalid_argument);
+    CHECK_THROWS_AS(creep::Network(body, {{on(disc(0, 0, 1), 3)}}, -1), std::invalid_argument);
+}

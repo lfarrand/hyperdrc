@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include "creepage_board.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+namespace hd {
+namespace {
+
+constexpr double kJoin = 1000;  // nm: outline pieces whose ends are this close join
+constexpr double kPi = std::numbers::pi;
+
+Vec polar(Vec c, double r, double a) { return {c.x + r * std::cos(a), c.y + r * std::sin(a)}; }
+
+// The angle step for chords of a circle of radius r that stray at most e from it.
+double chord_step(double r, double e) {
+    if (r <= e) return kPi / 2;
+    return std::min(kPi / 8, 2 * std::acos(1 - e / r));
+}
+
+bool inside(const std::vector<Vec>& poly, Vec p) {
+    bool in = false;
+    for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+        const Vec a = poly[i], b = poly[j];
+        if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) in = !in;
+    }
+    return in;
+}
+
+double signed_area(const std::vector<Vec>& p) {
+    double s = 0;
+    for (std::size_t i = 0, j = p.size() - 1; i < p.size(); j = i++) s += cross(p[j], p[i]);
+    return s / 2;
+}
+
+// One piece of a loop, as travelled: a straight run, or an arc from angle `from` turning
+// `turn` radians (positive counter-clockwise) round `c`.
+struct Run {
+    bool arc = false;
+    Vec a, b;
+    Vec c;
+    double r = 0, from = 0, turn = 0;
+};
+
+Run run_of(const EdgeSeg& e, bool reversed) {
+    Run r;
+    if (e.curved) {
+        r.arc = true;
+        r.c = e.geom.c;
+        r.r = e.geom.r;
+        r.a = reversed ? e.geom.e : e.geom.s;
+        r.b = reversed ? e.geom.s : e.geom.e;
+        r.from = reversed ? e.geom.a0 + e.geom.sweep : e.geom.a0;
+        r.turn = reversed ? -e.geom.sweep : e.geom.sweep;
+    } else {
+        r.a = reversed ? e.b : e.a;
+        r.b = reversed ? e.a : e.b;
+    }
+    return r;
+}
+
+// The loop's corners, arcs chorded: outside the circle (corners where tangents meet) when
+// `outside`, else on it. The last point is not repeated.
+std::vector<Vec> chord_loop(const std::vector<Run>& runs, bool outer) {
+    // Orientation first, from a fine sampling.
+    std::vector<Vec> rough;
+    for (const Run& r : runs) {
+        rough.push_back(r.a);
+        if (r.arc)
+            for (int k = 1; k < 8; ++k) rough.push_back(polar(r.c, r.r, r.from + r.turn * k / 8));
+    }
+    const bool ccw = signed_area(rough) > 0;
+    std::vector<Vec> out;
+    for (const Run& r : runs) {
+        out.push_back(r.a);
+        if (!r.arc) continue;
+        // The material is left of travel on a counter-clockwise outer loop and right of it on a
+        // counter-clockwise cutout. The centre is in the material when the arc turns towards it;
+        // then the chords go outside the circle, else on it.
+        const bool turns_left = (r.turn > 0) == ccw;  // relative to a counter-clockwise loop
+        const bool centre_in_material = outer ? turns_left : !turns_left;
+        const double step = chord_step(r.r, kChordError);
+        const int n = std::max(1, static_cast<int>(std::ceil(std::abs(r.turn) / step)));
+        const double d = r.turn / n;
+        if (centre_in_material) {
+            const double far = r.r / std::cos(d / 2);
+            for (int k = 0; k < n; ++k) out.push_back(polar(r.c, far, r.from + d * (k + 0.5)));
+        } else {
+            for (int k = 1; k < n; ++k) out.push_back(polar(r.c, r.r, r.from + d * k));
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+CreepBody creep_body(const Board& b) {
+    CreepBody body;
+    // Join the outline pieces into loops.
+    const std::size_t n = b.edges.size();
+    std::vector<bool> used(n, false);
+    struct Loop {
+        std::vector<Run> runs;
+        bool circle = false;
+        Vec c;
+        double r = 0;
+    };
+    std::vector<Loop> loops;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (used[i]) continue;
+        const EdgeSeg& e = b.edges[i];
+        used[i] = true;
+        if (e.curved && std::abs(e.geom.sweep) >= 2 * kPi - 1e-9) {
+            loops.push_back({{}, true, e.geom.c, e.geom.r});
+            continue;
+        }
+        Loop l;
+        l.runs.push_back(run_of(e, false));
+        const Vec start = l.runs.front().a;
+        bool closed = false;
+        while (true) {
+            const Vec end = l.runs.back().b;
+            if (l.runs.size() > 1 && length(end - start) <= kJoin) {
+                closed = true;
+                break;
+            }
+            std::size_t best = n;
+            bool rev = false;
+            double bd = kJoin;
+            for (std::size_t j = 0; j < n; ++j) {
+                if (used[j]) continue;
+                const EdgeSeg& f = b.edges[j];
+                if (f.curved && std::abs(f.geom.sweep) >= 2 * kPi - 1e-9) continue;
+                const Vec fa = f.curved ? f.geom.s : f.a, fb = f.curved ? f.geom.e : f.b;
+                if (const double d = length(fa - end); d <= bd) {
+                    bd = d;
+                    best = j;
+                    rev = false;
+                }
+                if (const double d = length(fb - end); d < bd) {
+                    bd = d;
+                    best = j;
+                    rev = true;
+                }
+            }
+            if (best == n) break;
+            used[best] = true;
+            l.runs.push_back(run_of(b.edges[best], rev));
+        }
+        if (closed && l.runs.size() >= 2) loops.push_back(std::move(l));
+        else body.open_pieces += static_cast<int>(l.runs.size());
+    }
+    // A loop inside another (an odd number of others) is a cutout.
+    std::vector<std::vector<Vec>> rough(loops.size());
+    for (std::size_t i = 0; i < loops.size(); ++i) {
+        if (loops[i].circle) {
+            for (int k = 0; k < 16; ++k) rough[i].push_back(polar(loops[i].c, loops[i].r, 2 * kPi * k / 16));
+        } else {
+            for (const Run& r : loops[i].runs) rough[i].push_back(r.a);
+        }
+    }
+    for (std::size_t i = 0; i < loops.size(); ++i) {
+        const Vec probe = loops[i].circle ? polar(loops[i].c, loops[i].r, 0) : loops[i].runs.front().a;
+        int depth = 0;
+        for (std::size_t j = 0; j < loops.size(); ++j)
+            if (j != i && rough[j].size() >= 3 && inside(rough[j], probe)) ++depth;
+        const bool outer = depth % 2 == 0;
+        if (loops[i].circle) {
+            if (outer) {
+                Run full;
+                full.arc = true;
+                full.c = loops[i].c;
+                full.r = loops[i].r;
+                full.a = full.b = polar(full.c, full.r, 0);
+                full.turn = 2 * kPi;
+                body.outlines.push_back(chord_loop({full}, true));
+            } else {
+                body.holes.push_back({loops[i].c, loops[i].c, loops[i].r, {}});
+            }
+            continue;
+        }
+        std::vector<Vec> poly = chord_loop(loops[i].runs, outer);
+        if (poly.size() < 3) continue;
+        if (outer) body.outlines.push_back(std::move(poly));
+        else body.holes.push_back({{}, {}, 0, std::move(poly)});
+    }
+    // Unplated holes go through the board.
+    for (const Pad& p : b.pads)
+        if (p.attr == PadAttr::NPTH && p.has_hole()) body.holes.push_back({p.hole.a, p.hole.b, p.hole.radius, {}});
+    return body;
+}
+
+const std::vector<Vec>* outline_around(const CreepBody& body, Vec p) {
+    for (const auto& o : body.outlines)
+        if (inside(o, p)) return &o;
+    return nullptr;
+}
+
+void add_pieces(const CoreShape& s, int face, std::vector<creep::Piece>& out) {
+    if (s.poly) {
+        for (const auto& ring : s.poly->rings()) {
+            if (ring.size() < 3) continue;
+            creep::Piece p;
+            p.poly = ring;
+            p.face = face;
+            out.push_back(p);
+            if (s.r > 0)
+                for (std::size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++) out.push_back({ring[j], ring[i], s.r, {}, face});
+        }
+        return;
+    }
+    if (!s.curved) {
+        out.push_back({s.a, s.b, s.r, {}, face});
+        return;
+    }
+    const Arc& a = s.arc;
+    const double step = chord_step(a.r, kChordError);
+    const int n = std::max(1, static_cast<int>(std::ceil(a.sweep / step)));
+    const double d = a.sweep / n, sag = a.r * (1 - std::cos(d / 2));
+    Vec prev = polar(a.c, a.r, a.a0);
+    for (int k = 1; k <= n; ++k) {
+        const Vec next = polar(a.c, a.r, a.a0 + d * k);
+        out.push_back({prev, next, s.r + sag, {}, face});
+        prev = next;
+    }
+}
+
+}  // namespace hd

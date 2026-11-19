@@ -134,7 +134,15 @@ edit. This file holds the standing rules. What to build next is in
   board's folder name (seed 3473). The fuzzer reruns KiCad from other folders before failing a
   seed, and sets it aside only when one of KiCad's own answers is exactly HyperDRC's.
 - KiCad's creepage check runs out of memory on the MPS board; `bench.py --no-creepage` takes
-  those constraints out for the comparison.
+  those constraints out for the comparison (hyperdrc's creepage findings are then counted
+  apart, not compared).
+- Creepage parity is in KiCad's model (`--creepage-kicad`, which `bench.py` passes) and
+  tie-aware: for equal paths KiCad's witness items vary between runs, so findings are matched
+  by rule, net pair and distance. KiCad 10.0.8 includes zone fills; it measures nothing from
+  an arc track to a track crossing the arc's whole circle (so an arc's ends facing a track are
+  missed there: not a parity case); and in its model other nets' tracks block paths (their
+  centre lines may not be crossed or touched) while other copper is ignored. The physical
+  model (the default) crosses other copper for free and is never longer.
 - The `mps-board` job once ended green for a day without a token, having checked nothing.
   Since item 2 of the plan it runs only when `mps-token` finds `MPS_REPO_TOKEN` (otherwise it
   shows as skipped), a rejected token fails it, and only its comparison step is
