@@ -54,6 +54,13 @@ bool ConstraintResolver::has_conditional(Constraint c) const {
     return false;
 }
 
+bool ConstraintResolver::has_layered(Constraint c) const {
+    for (const DruRule* r : applied_)
+        for (const auto& k : r->constraints)
+            if (k.type == c && !r->layers.any) return true;
+    return false;
+}
+
 double ConstraintResolver::bound(Constraint c, int na, int nb, int layer) const {
     RuleItem a, b;
     a.type = b.type = RuleItemType::Track;
@@ -80,8 +87,12 @@ double ConstraintResolver::bound(Constraint c, int na, int nb, int layer) const 
                 if (!applies(r, c, a, &b, layer)) break;
                 sure = true;
             }
-            m = std::max(m, k.min.value_or(0.0));
-            if (sure) return m;
+            // A constraint without a minimum (only a maximum) leaves the minimum of the rules
+            // before it standing, as resolve() does: keep looking.
+            if (k.min) {
+                m = std::max(m, *k.min);
+                if (sure) return m;
+            }
             break;
         }
     }

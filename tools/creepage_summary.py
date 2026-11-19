@@ -22,11 +22,21 @@ MODES = [("KiCad's model", ["--creepage-kicad"]), ("physical", [])]
 # Runs a command and prints its exit code and peak memory (KB): a process of its own per run,
 # since a process's children's peak covers every child it ever had. The first argument caps the
 # command's address space in MB (0: no cap), so a run that would exhaust the machine fails on
-# its own instead of taking the runner down with it.
-MEASURE = ("import resource, subprocess, sys; m = int(sys.argv[1]) << 20; "
-           "cap = (lambda: resource.setrlimit(resource.RLIMIT_AS, (m, m))) if m > 0 else None; "
-           "c = subprocess.run(sys.argv[2:], preexec_fn=cap).returncode; "
+# its own instead of taking the runner down with it. The second is the seconds it may take (0:
+# no limit): the wrapper itself stops and reaps the command then (subprocess.run kills its
+# child on a timeout and waits for it) and prints "timeout", so nothing is left running to
+# disturb the next measurement.
+MEASURE = ("import resource, subprocess, sys; m = int(sys.argv[1]) << 20; t = float(sys.argv[2]) or None; "
+           "cap = (lambda: resource.setrlimit(resource.RLIMIT_AS, (m, m))) if m > 0 else None\n"
+           "try:\n"
+           "    c = subprocess.run(sys.argv[3:], preexec_fn=cap, timeout=t).returncode\n"
+           "except subprocess.TimeoutExpired:\n"
+           "    c = 'timeout'\n"
            "print(c, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)")
+
+# How much longer than the command's own limit the wrapper is given before it is stopped from
+# outside (which could leave the command running: the last resort, not the timeout).
+GRACE = 30
 
 
 def run(binary, board, extra, runner=subprocess.run, clock=time.perf_counter, timeout=None, max_mb=0):
@@ -36,15 +46,19 @@ def run(binary, board, extra, runner=subprocess.run, clock=time.perf_counter, ti
         report = os.path.join(tmp, "r.json")
         t0 = clock()
         try:
-            p = runner([sys.executable, "-c", MEASURE, str(int(max_mb)), binary, "--input", board, "--report", report, "-q", "--timing"] + list(extra),
-                       capture_output=True, text=True, timeout=timeout)
+            p = runner([sys.executable, "-c", MEASURE, str(int(max_mb)), "%g" % (timeout or 0), binary, "--input", board,
+                        "--report", report, "-q", "--timing"] + list(extra),
+                       capture_output=True, text=True, timeout=timeout + GRACE if timeout else None)
         except subprocess.TimeoutExpired:
             return None, None, clock() - t0, 0.0
         secs = clock() - t0
         code, mb = 1, 0.0
         try:
             c, kb = (p.stdout or "").split()[-2:]
-            code, mb = int(c), int(kb) / 1024
+            mb = int(kb) / 1024
+            if c == "timeout":
+                return None, None, secs, mb
+            code = int(c)
         except ValueError:
             pass
         rep = None

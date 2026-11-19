@@ -788,8 +788,70 @@ def creep_no_net():
     return b
 
 
+# Cases from the review of pull request #16: each pins KiCad's answer where the first version of
+# the check got it wrong or where it was only argued.
+
+def creep_panel():
+    """Two boards in one file, the same two nets on both: 9 mm apart on one board, 4 mm on the
+    other. Each board is searched."""
+    b = creep_board("creep_panel", HV_RULE, outline=(0, 0, 30, 30))
+    b.raw('\t(gr_rect (start 40 0) (end 70 30) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    smd_pad(b, "P1", 5, 15, 1, 1, "HV")
+    smd_pad(b, "P2", 15, 15, 1, 1, "LV")
+    smd_pad(b, "P3", 50, 15, 1, 1, "HV")
+    smd_pad(b, "P4", 55, 15, 1, 1, "LV")
+    return b
+
+
+def creep_round():
+    """A round board drawn as two half-circle arcs, with a round cutout between two pads: the
+    cutout is a hole in the board (round it, 5.10 mm), not a second board (5 mm straight)."""
+    b = creep_board("creep_round", HV_RULE, outline=None)
+    for start, mid, end in [((0, 15), (20, -5), (40, 15)), ((40, 15), (20, 35), (0, 15))]:
+        b.raw('\t(gr_arc (start %g %g) (mid %g %g) (end %g %g) (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "%s"))' % (
+            start + mid + end + (b.uuid(),)))
+    b.raw('\t(gr_circle (center 20 15) (end 21 15) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    smd_pad(b, "P1", 17, 15, 1, 1, "HV")
+    smd_pad(b, "P2", 23, 15, 1, 1, "LV")
+    return b
+
+
+def creep_max_only():
+    """A later rule that matches and sets only a maximum leaves the earlier rule's minimum
+    standing: 4.8 mm < 6 mm."""
+    b = creep_board("creep_max_only", "(rule base (constraint creepage (min 6mm)))\n"
+                                      "(rule cap (condition \"A.NetName == 'HV' || B.NetName == 'HV'\") (constraint creepage (max 10mm)))\n")
+    b.track(5, 5, 15, 5, 0.2, "F.Cu", "HV").track(5, 10, 15, 10, 0.2, "F.Cu", "LV")
+    return b
+
+
+def creep_back_rule():
+    """A rule for the back layer only, the two nets nearer on the front (1 mm, nothing asked)
+    than on the back (4 mm < 6 mm): the back is checked on its own."""
+    b = creep_board("creep_back_rule", '(rule back (layer "B.Cu") (constraint creepage (min 6mm)))\n', outline=(0, 0, 60, 30))
+    smd_pad(b, "P1", 10, 15, 1, 1, "A")
+    smd_pad(b, "P2", 12, 15, 1, 1, "B")
+    smd_pad(b, "P3", 40, 15, 1, 1, "A", layer="B")
+    smd_pad(b, "P4", 45, 15, 1, 1, "B", layer="B")
+    return b
+
+
+def creep_hole_track():
+    """An unplated hole between two pads with a third net's track through its middle: the way
+    round the hole crosses the track's centre line at the rim, which KiCad's paths may not."""
+    b = creep_board("creep_hole_track", HV_RULE)
+    smd_pad(b, "P1", 10, 15, 1, 1, "HV", shape="circle")
+    smd_pad(b, "P2", 16, 15, 1, 1, "LV", shape="circle")
+    b.footprint("H1", 13, 15, 0, [("", "np_thru_hole", "circle", (0, 0), 0, '(size 2 2) (drill 2) (layers "*.Cu" "*.Mask")')])
+    b.track(13, 1, 13, 29, 0.2, "F.Cu", "GND")
+    return b
+
+
+REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track]
+
 CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_npth_slot, creep_notch, creep_arcs,
-                   creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks, creep_no_net]
+                   creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
+                   creep_no_net] + REVIEW_CREEPAGE_BOARDS
 
 BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
           codex_pins, cw_arcs, touching, fuzz_found, no_hole_to_hole] + CREEPAGE_BOARDS

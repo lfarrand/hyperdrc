@@ -142,10 +142,10 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 
 A `creepage` constraint in a custom rule asks for a minimum distance between two nets
 measured along the board's surface, around slots, holes and the board edge, not straight
-through the air. HyperDRC checks every pair of nets (copper with no net counts as a net, as in
-KiCad) whose copper comes within the largest creepage any rule asks for, and reports a
-`creepage` finding when the shortest path is shorter than the rule that applies to it. There
-are no default creepage values: only custom rules set them.
+through the air. HyperDRC checks every pair of nets (copper with no net counts too, as in
+KiCad) that a path no longer than the largest creepage any rule asks for could join, and
+reports a `creepage` finding when the shortest path is shorter than the rule that applies to
+it. There are no default creepage values: only custom rules set them.
 
 It measures one of two ways:
 
@@ -153,9 +153,15 @@ It measures one of two ways:
   edge and down the walls of slots, cutouts and unplated holes, each the board's thickness
   high (from the board file). Copper of every other net, and floating copper, is crossed for
   free: a path from A to B may jump from A to a third net's track and on to B, and only the
-  gaps count. A via or plated pad on both faces lets a path change face. Inner layers are
-  each checked on their own, with other copper free there too. This is never longer than
-  KiCad's measure, so it never misses a finding KiCad would make. On a dense board, a rule
+  gaps count. So two nets far apart are still checked when other copper lies between them.
+  A via or plated pad on both faces lets a path change face. Floating copper is a bridge
+  item by item: two unconnected no-net pads are not one conductor, and a net is measured to
+  the nearest floating item it can reach. Inner layers are each checked on their own, with
+  other copper free there too. When the rules can ask different amounts on the two outer
+  faces (a rule names layers, or looks at the items), each outer face is also searched by
+  itself, so a rule for one face is not hidden by a shorter path on the other; a path that
+  starts on one face and ends on the other is asked the larger of the two. This is never
+  longer than KiCad's measure. On a dense board, a rule
   that applies to every pair of nets reports far more here than in KiCad, because chains of
   short gaps between other nets' copper count; rules usually name the nets that matter
   (high-voltage nets against the rest).
@@ -172,14 +178,28 @@ path to each creepage finding (`path`: its points, mm) and the counts `creepage_
 `creepage_searches` to `stats`. `--no-creepage` skips creepage: its rules are then listed as
 not applied and the exit code is 3.
 
+Creepage depends on all the copper being there, because other copper bridges a path.
+Graphics and text on copper layers are not read yet, so on a board that has any (on the board
+or in a footprint; hidden text doesn't count) a run with a creepage rule adds the note
+"creepage not fully checked" and exits 3 when it finds nothing, not 0.
+
 Known differences from KiCad, by design or KiCad's:
 
-- KiCad 10.0.8 measures nothing from an arc track to a track that crosses the arc's whole
-  circle, so it misses an arc's ends facing a track; HyperDRC measures them in both models.
+- Arc tracks. KiCad 10.0.8 measures nothing from an arc track to a track that crosses the
+  arc's whole circle, so it misses an arc's ends facing a track, and between two arc tracks
+  it can give another distance than the surface one. HyperDRC measures the surface in both
+  models, so on a board with arc tracks under a creepage rule `--creepage-kicad` can differ
+  from KiCad. This is the one known place where it does.
+- Where two nets' copper touches or overlaps (a short), HyperDRC's creepage is 0; KiCad
+  reports some small number there (a nanometre, or a few hundredths of a millimetre between
+  overlapping pads).
+- A path round an unplated hole may cross the centre line of a track that runs through the
+  hole, in KiCad and so in KiCad's model here.
 - Curved board edges and arc tracks are measured through chords, at most 0.1 µm from the
   true curve and always on the side that shortens a path (the board grows, copper grows).
-- On a panel with several board outlines, both models bound a pair's paths by one outline:
-  the one around the first piece of its first net on the layer (none if no outline holds it).
+- On a panel with several board outlines, both models search a pair on every board that
+  holds copper of both nets, each bounded by its own outline (copper outside every outline
+  is searched unbounded).
 
 ## 6. The JSON report
 
@@ -249,8 +269,9 @@ order is fixed: sorted by type and then by item, identical for any thread count.
 
 - **Connectivity**: unconnected items, dangling tracks and vias, isolated copper, starved
   thermal reliefs.
-- **Copper graphics and text inside footprints** (noted in the report when present), and
-  custom `disallow text` / `disallow graphic` rules (reported as not applied).
+- **Graphics and text on copper layers**, on the board or inside footprints (noted in the
+  report when present, and creepage then says it is not fully checked), and custom
+  `disallow text` / `disallow graphic` rules (reported as not applied).
 - Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
 - A few custom rule functions: `fromTo()`, `memberOfGroup()`, `memberOfSheet()`,
   `getField()`, component classes, and the `'A'`/`'B'` forms of the area functions. A rule

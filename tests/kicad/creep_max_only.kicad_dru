@@ -1,0 +1,3 @@
+(version 1)
+(rule base (constraint creepage (min 6mm)))
+(rule cap (condition "A.NetName == 'HV' || B.NetName == 'HV'") (constraint creepage (max 10mm)))

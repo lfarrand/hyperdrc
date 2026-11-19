@@ -146,6 +146,9 @@ Open. None blocks work: build on the working assumption.
 | Should a release tag need a green `ci` run on its commit? | Yes: item 2 makes `release.yml` refuse otherwise. | Lee wants to be able to release from any commit. |
 | The two open Codex threads on #3 where HyperDRC matches KiCad but Codex suggested otherwise. | KiCad's behaviour wins; item 2 pins it with fixtures and resolves the threads. | Lee wants HyperDRC to differ from KiCad there (it would then need an allowed-difference list in the gate). |
 | `connection_width`, `solder_mask_bridge` if exact parity needs KiCad's polygon union (items 18, 20). | Stop and report the options before building a union. | Lee approves a polygon union in the kernel, or a dependency. |
+| Creepage from arc tracks in KiCad's model (item 15): KiCad 10.0.8 gives no distance, or another distance than the surface one, in several cases. | Not matched: `--creepage-kicad` measures the surface, the difference is in the user guide, and generated boards with creepage rules have no arc tracks. Item 15 is not done while this stands. | Lee accepts the difference for good (item 15 can then be closed without it), or wants KiCad's arc cases reproduced (`CU_SHAPE_ARC::Paths` and the rest in `drc_creepage_utils.cpp`, case by case). |
+| Creepage where two nets' copper touches (a short): KiCad's distance is a small number of its own, HyperDRC's is 0. | The comparison pairs the two by rule and nets when ours is exactly 0 (`bench.creepage_keys`). | Lee wants KiCad's number reproduced. |
+| The physical model when the rules ask different amounts on the two outer faces. | Each face is also searched by itself and judged by its own rules; a path from one face to the other is asked the larger amount. | Lee wants a rule for one face to apply only to paths wholly on that face, or to every path between the nets. |
 
 ## 4. The items
 
@@ -724,9 +727,80 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
   step, probably out of memory. `creepage_summary.py` now prints each row as soon as it is
   known, caps each run's memory (`--max-memory`, 5,000 MB by default) and is given 900 s per
   run in CI.
+- **Review of pull request #16 (2026-11-19).** Codex raised 14 findings; each was reproduced
+  first (KiCad 10.0.8 was installed locally from `lfarrand/kicad-packages`, so KiCad's answers
+  below are KiCad's, not arguments).
+  - *Missed findings in the physical model, fixed:*
+    - Pairs were dropped by the two nets' direct gap, which bounds nothing when other copper
+      is crossed for free: two pads 12 mm apart with floating copper between them were never
+      searched under a 6 mm rule. Pairs are now dropped only when no chain of conductors,
+      each within the largest creepage of the next, joins them; the same chains decide which
+      copper a network holds (it had kept only nets near the two ends, which loses a bridge in
+      the middle of a chain).
+    - A rule for one outer face was hidden by a shorter path on the other. Each outer face is
+      now also searched by itself when a rule names layers or looks at the items.
+    - Every no-net item was one conductor, joining floating copper across the board and
+      through it. Each floating item is now its own conductor.
+    - Over a wall, a conductor of several pieces could come out too long (226 of 4,000 random
+      cases against the best single pair), because its distance isn't convex along the wall.
+      The search is now piece by piece and exact on boards whose copper is all on the board
+      (0 of 3,000 and 0 of 4,000 random cases differ).
+    - The witness of a path was taken by position alone, so copper at one place on both faces
+      could give the item on the wrong face, and with it the wrong layer's rule.
+  - *Missed findings in both models, fixed:* on a panel only the board holding the first net's
+    first piece was searched (`creep_panel`); a round board drawn as two arcs took its cutout
+    for a second board (`creep_round`); a later matching rule with only a maximum hid an
+    earlier minimum from the search (`creep_max_only`). A rule for the back layer alone is
+    pinned by `creep_back_rule`. KiCad agrees with HyperDRC on all four.
+  - *Contradicted by KiCad:* "a path round a hole must not cross a track's centre line".
+    KiCad's does (`creep_hole_track`: 5.3365 mm with a track through the hole), so nothing
+    changed.
+  - *Fail closed:* a creepage rule on a board with graphics or text on copper layers, which
+    are not read (items 10 to 12), now gives the note "creepage not fully checked" and exit
+    3. Board-level copper graphics and text were not even noted before; they are now.
+  - *Tools:* `bench.py --no-creepage` gave the two checkers different rules (a rule with
+    creepage and another constraint was dropped whole by hyperdrc, in part by KiCad): both now
+    read one stripped copy. `creepage_summary.py`'s timeout stopped the measuring process and
+    left hyperdrc running; the measuring process now stops and reaps it. `bench.py` could not
+    read KiCad's distances in exponent form ("actual 1.000e-06 mm") and left such findings out
+    of the comparison without a word: it reads them now, and a creepage finding it can't read
+    is an error. `fuzz_creepage` asserted the straight gap on surfaces with barriers.
+    `test_tools.py` ran its tests from the middle of the file, so the summary tool's tests
+    never ran under `ctest`.
+  - *Randomised parity:* `parity_fuzz.py` now writes creepage rules on about a third of its
+    boards and compares in KiCad's model. Its first 200 seeds found nine mismatches of two
+    kinds, both KiCad's:
+    - Arc tracks (five seeds). KiCad's creepage from an arc track is not the surface distance
+      in more cases than the one known: between two facing arcs it gave 0.2244 mm where the
+      copper is 0.149 mm apart. **Not matched.** Boards with creepage rules are generated
+      without arc tracks until it is (a decision for Lee, section 3).
+    - Touching copper (four seeds). Where two nets' copper touches or overlaps, KiCad reports
+      1 nm, 5 nm or, between overlapping rounded pads, 0.0315 mm; HyperDRC reports 0. The
+      comparison pairs our finding at exactly 0 with KiCad's of the same rule and nets.
+
+    After that, seeds 0 to 399 all pass (119 of them with creepage rules; 87 creepage
+    findings matched on the first 60 of those).
+  - *Cost* (this session's 4-core cloud container, one run each; not the benchmark VM). KiCad's
+    model is unchanged in time and findings. The physical model searches more and finds more:
+
+    | Board and rule | Before | After |
+    |---|---|---|
+    | Jetson, 2 mm on one high-voltage net | 3.2 s, 2,408 findings | 4.0 s, 4,992 findings |
+    | `video`, 1 mm on every pair | 1.5 s, 64,956 findings, 268 MB | 4.7 s, 250,671 findings, 943 MB |
+    | Jetson, also 0.5 mm on every pair | 7.1 s, 200,016 findings, 0.9 GB | 21.8 s, 898,725 findings, 3.4 GB |
+
+    The findings added are ones the direct-gap test had dropped. A rule on every pair of a
+    dense board is the worst case: nearly every pair is joined through a pour.
+  - *Known limit, not fixed:* over a wall, a piece of a conductor that is never its nearest
+    copper to a wall piece is left out even where everything nearer is cut off from that wall
+    by a slot or cutout (see `Graph::Local` in `creepage.cpp`). Copper lying wholly inside a
+    hole does the same. The distance can then come out too long.
 - **Still to do.**
-  - The MPS board again, with the faster engine.
-  - Recording the times in BENCHMARKS.
+  - Arc tracks in KiCad's model, or Lee's decision to leave them (section 3).
+  - The MPS board again: the physical model ran out of time there before this review, and it
+    now searches more pairs, not fewer. A pruning bound tighter than "in one chain" needs the
+    per-item margins of item 4.
+  - Recording the times in BENCHMARKS, on the benchmark VM.
 - **Settled from item 14.**
   - Chorded arcs on walls: chords stay within 0.1 um of the arc (`kChordError`), so a wall's
     excess is negligible.

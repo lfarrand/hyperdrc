@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <sstream>
+#include <tuple>
 
 #include "fixtures.hpp"
 #include "hd/cli.hpp"
@@ -316,3 +317,49 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     fs::remove(dru);
     CHECK(run({"--input", in.string(), "--no-custom-rules"}).rc == kExitViolations);
 }
+
+TEST_CASE("cli: creepage is not fully checked while copper graphics or text are unread", "[cli][review]") {
+    // Two pads 9 mm apart with a floating copper line between them, drawn in a footprint: that
+    // line isn't read, so the 6 mm creepage rule finds nothing, and the run must not say clean.
+    auto board = [](bool graphic) {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        for (auto [ref, x, net] : {std::tuple<const char*, double, const char*>{"P1", 10, "HV"}, {"P2", 20, "LV"}}) {
+            std::ostringstream o;
+            o << "(footprint \"L:" << ref << "\" (layer \"F.Cu\") (uuid \"fp-" << ref << "\") (at " << x << " 15) (pad \"1\" smd rect (at 0 0)"
+              << " (size 1 1) (layers \"F.Cu\") (net \"" << net << "\") (uuid \"pad-" << ref << "\")))";
+            p.raw(o.str());
+        }
+        if (graphic)
+            p.raw("(footprint \"L:G\" (layer \"F.Cu\") (uuid \"fp-g\") (at 15 15) (fp_line (start -3.5 0) (end 3.5 0) (stroke (width 0.2))"
+                  " (layer \"F.Cu\") (uuid \"line\")))");
+        return p.str();
+    };
+    const std::string hv = "(version 1)\n(rule hv (condition \"A.NetName == 'HV'\") (constraint creepage (min 6mm)))\n";
+    auto in = hd::test::write_tmp("creep_unread.kicad_pcb", board(true));
+    hd::test::write_tmp("creep_unread.kicad_dru", hv);
+    for (const char* model : {"--creepage-kicad", "-q"}) {
+        INFO(model);
+        Run r = run({"--input", in.string(), "--no-project", "-v", model});
+        CHECK(r.rc == kExitIncomplete);
+        CHECK_THAT(r.err, ContainsSubstring("creepage not fully checked: 1 graphics or text item(s) on copper layers are not read"));
+    }
+    // Not when creepage isn't asked for: no creepage rule, one that asks nothing, or one that
+    // isn't applied.
+    hd::test::write_tmp("creep_unread.kicad_dru", "(version 1)\n(rule c (constraint clearance (min 0.1mm)))\n");
+    Run none = run({"--input", in.string(), "--no-project", "-v"});
+    CHECK(none.rc == kExitClean);
+    CHECK_THAT(none.err, !ContainsSubstring("creepage not fully checked"));
+    hd::test::write_tmp("creep_unread.kicad_dru", "(version 1)\n(rule z (constraint creepage (min 0mm)))\n(rule m (constraint creepage (max 9mm)))\n");
+    CHECK(run({"--input", in.string(), "--no-project"}).rc == kExitClean);
+    hd::test::write_tmp("creep_unread.kicad_dru", hv);
+    Run off = run({"--input", in.string(), "--no-project", "-v", "--no-creepage"});
+    CHECK(off.rc == kExitIncomplete);  // the rule is not applied: said on its own
+    CHECK_THAT(off.err, !ContainsSubstring("creepage not fully checked"));
+    CHECK(run({"--input", in.string(), "--no-project", "--no-custom-rules"}).rc == kExitClean);
+    // Nor on a board whose copper is all read.
+    auto clean = hd::test::write_tmp("creep_read.kicad_pcb", board(false));
+    hd::test::write_tmp("creep_read.kicad_dru", hv);
+    CHECK(run({"--input", clean.string(), "--no-project"}).rc == kExitClean);
+}
+

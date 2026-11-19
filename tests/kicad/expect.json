@@ -215,6 +215,37 @@
       "kicad": {
         "creepage/error": 2
       }
+    },
+    "creep_panel": {
+      "why": "two boards in one file, the same two nets on both: each board is searched, and the nearer pair (4 mm < 6 mm) is on the second (review of #16)",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_round": {
+      "why": "a round board drawn as two arcs with a round cutout between the pads: the cutout is a hole, so round it, 5.1017 mm < 6 mm, not 5 mm straight (review of #16)",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_max_only": {
+      "why": "a later matching rule with only a maximum leaves the earlier minimum standing: 4.8 mm < 6 mm, reported under the later rule's name (review of #16)",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_back_rule": {
+      "why": "a rule for B.Cu only: 4 mm < 6 mm on the back, though the nets are 1 mm apart on the front where nothing is asked (review of #16)",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_hole_track": {
+      "why": "a third net's track through an unplated hole between two pads: KiCad's path still goes round the hole (5.3365 mm < 6 mm), crossing the track's centre line along the rim; the track in the hole is a hole clearance finding (review of #16)",
+      "kicad": {
+        "hole_clearance/error": 1,
+        "creepage/error": 1
+      }
     }
   }
 }

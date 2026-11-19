@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
@@ -17,6 +18,7 @@ from contextlib import redirect_stderr, redirect_stdout
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import bench  # noqa: E402
+import creepage_summary  # noqa: E402
 
 BOARD = """(kicad_pcb (version 20241229) (generator "pcbnew")
  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
@@ -204,14 +206,22 @@ class CompareTests(unittest.TestCase):
             {"type": "creepage", "severity": "error",                  # an item out of scope
              "description": "Creepage violation (rule 'hv' creepage 6.0000 mm; actual 1.0000 mm)",
              "items": [{"uuid": "t1", "description": "Track [LV] on F.Cu"}, {"uuid": "x", "description": "Text"}]},
-            {"type": "creepage", "description": "Creepage violation", "items": [{"uuid": "t1"}]},  # no numbers
+            {"type": "creepage", "severity": "error",                  # a tiny distance, as KiCad writes it
+             "description": "Creepage violation (rule 'hv' creepage 6.0000 mm; actual 1.000e-06 mm)",
+             "items": [{"uuid": "t1", "description": "Track [LV] on F.Cu"}, {"uuid": "p1", "description": "Pad 1 [HV2] of P1 on F.Cu"}]},
             {"type": "creepage", "severity": "warning",
              "description": "Creepage violation (rule 'w' creepage 6.0000 mm; actual 3.0000 mm)",
              "items": [{"uuid": "t1", "description": "Track [<no net>] on F.Cu"}, {"uuid": "p1", "description": "Pad"}]},
             {"type": "clearance", "items": [{"uuid": "t1"}]}]}
         scope = {"t1", "p1"}
         self.assertEqual(bench.kicad_creepage(kicad, scope), [
-            (("HV", "LV"), "hv", 4.8, "error"), (("<no net>", "?"), "w", 3.0, "warning")])
+            (("HV", "LV"), "hv", 4.8, "error"), (("HV2", "LV"), "hv", 1e-06, "error"), (("<no net>", "?"), "w", 3.0, "warning")])
+        # a creepage finding that can't be read is an error, not a finding left out
+        unreadable = {"violations": [{"type": "creepage", "description": "Creepage violation", "items": [{"uuid": "t1"}]}]}
+        with self.assertRaises(RuntimeError) as e:
+            bench.kicad_creepage(unreadable, scope)
+        self.assertIn("not understood", str(e.exception))
+        self.assertEqual(bench.kicad_creepage(unreadable, {"other"}), [])    # out of scope: not looked at
         # creepage is never matched by uuid
         self.assertEqual(bench.kicad_findings(kicad, scope), {("clearance", ("t1",))})
         ours = {"violations": [
@@ -240,6 +250,19 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(len(kk & ok), 1)
         self.assertIn(("creepage", ("A", "B", "r", "hyperdrc 1.0009")), ok - kk)
         self.assertEqual(bench.creepage_keys([], []), (set(), set(), {}, {}))
+        # touching copper: ours is exactly 0, KiCad's some small number: matched by rule and nets
+        kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", 0.0315, None), (("A", "B"), "r", 2.0, None)],
+                                           [(("A", "B"), "r", 0.0, None), (("A", "B"), "r", 2.0, None)])
+        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (2, 0, 0))
+        # only at exactly 0, only once each, and an exact match is used first
+        kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", 0.0315, None), (("A", "B"), "r", 0.5, None)],
+                                           [(("A", "B"), "r", 0.0, None), (("A", "B"), "r", 0.002, None)])
+        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (1, 1, 1))
+        kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", 0.0, None), (("A", "B"), "r", 0.3, None)],
+                                           [(("A", "B"), "r", 0.0, None), (("A", "B"), "r", 0.0, None)])
+        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (2, 0, 0))
+        kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", 0.3, None)], [(("A", "C"), "r", 0.0, None)])
+        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (0, 1, 1))
 
     def test_compare_reports_creepage(self):
         kicad = {"violations": [{"type": "creepage", "severity": "error",
@@ -485,7 +508,7 @@ class RunTests(unittest.TestCase):
         row = bench.bench_board(self.board, "hd", self.out, None, [], self.fake_runner({"violations": []}, kicad))
         self.assertIsNone(row["hyperdrc_timing"])
 
-    def test_no_creepage_runs_kicad_on_a_stripped_copy(self):
+    def test_no_creepage_runs_both_on_a_stripped_copy(self):
         with open(os.path.join(self.tmp, "b.kicad_dru"), "w") as f:
             f.write(DRU)
         with open(os.path.join(self.tmp, "b.kicad_pro"), "w") as f:
@@ -509,7 +532,9 @@ class RunTests(unittest.TestCase):
         self.assertEqual(os.path.basename(seen["board"]), "b.kicad_pcb")
         self.assertTrue(seen["pro"])
         self.assertNotIn("creepage (min", seen["dru"])
-        self.assertIn("--no-creepage", seen["hd"])                      # hyperdrc skips it too
+        # hyperdrc reads the same copy (the same rules as KiCad), not the board with a flag
+        self.assertNotIn("--no-creepage", seen["hd"])
+        self.assertEqual(seen["hd"][seen["hd"].index("--input") + 1], seen["board"])
         self.assertFalse(os.path.exists(os.path.dirname(seen["board"])))  # cleaned up
         self.assertEqual(row["kicad_rules"], "custom rules without creepage")
         with open(os.path.join(self.tmp, "b.kicad_dru")) as f:
@@ -520,6 +545,20 @@ class RunTests(unittest.TestCase):
         seen.clear()
         base2 = self.fake_runner({"violations": []}, {"violations": []})
         bench.bench_board(self.board, "hd", self.out, "kicad-cli", [], base2, no_creepage=True)
+        # hyperdrc alone: still the stripped copy, removed afterwards
+        with open(os.path.join(self.tmp, "b.kicad_dru"), "w") as f:
+            f.write(DRU)
+        seen.clear()
+
+        def alone(cmd, capture_output=True, text=True):
+            seen["input"] = cmd[cmd.index("--input") + 1]
+            with open(os.path.splitext(seen["input"])[0] + ".kicad_dru") as f:
+                seen["dru"] = f.read()
+            return base2(cmd)
+        row = bench.bench_board(self.board, "hd", self.out, None, [], alone, no_creepage=True)
+        self.assertNotIn("creepage (min", seen["dru"])
+        self.assertFalse(os.path.exists(os.path.dirname(seen["input"])))
+        self.assertNotIn("kicad_rules", row)
 
     def test_stale_reports_never_stand_in(self):
         stale = os.path.join(self.out, "b.hyperdrc.json")
@@ -670,25 +709,24 @@ class RunTests(unittest.TestCase):
                                                        "single_item_checks", "keepouts", "creepage", "sort", "write"})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-import creepage_summary  # noqa: E402
-
 
 class CreepageSummaryTests(unittest.TestCase):
     REPORT = {"counts": {"creepage": 3, "clearance": 9}, "stats": {"creepage_pairs": 12, "creepage_searches": 20},
               "timing": {"creepage": 0.25}, "custom_rules": {"rules": [{"status": "applied"}, {"status": "not applied"},
                                                                         {"status": "not checked"}]}}
 
-    def fake(self, code=2, write=True, out=None, slow=False):
+    def fake(self, code=2, write=True, out=None, slow=False, seen=None):
+        seen = [] if seen is None else seen
+
         def run(cmd, capture_output=True, text=True, timeout=None):
             if slow:
                 raise subprocess.TimeoutExpired(cmd, timeout)
             self.assertEqual(cmd[1], "-c")                       # measured in a process of its own
             self.assertTrue(cmd[3].isdigit())                    # the memory cap
+            self.assertGreaterEqual(float(cmd[4]), 0)            # the command's own time limit
+            self.assertEqual(cmd[5], "hd")
             self.assertIn("--timing", cmd)
+            seen.append((float(cmd[4]), timeout))
             if write:
                 with open(cmd[cmd.index("--report") + 1], "w") as f:
                     json.dump(self.REPORT, f)
@@ -709,7 +747,16 @@ class CreepageSummaryTests(unittest.TestCase):
         # the measuring process printed nothing usable
         code, rep, _, mb = creepage_summary.run("hd", "b", [], self.fake(out=""))
         self.assertEqual((code, rep, mb), (1, None, 0.0))
-        # out of time
+        # out of time: the measuring process says so, having stopped the checker itself
+        seen = []
+        code, rep, secs, mb = creepage_summary.run("hd", "b", [], self.fake(out="timeout 2048\n", seen=seen), timeout=5)
+        self.assertEqual((code, rep, mb), (None, None, 2.0))
+        self.assertEqual(seen, [(5.0, 5 + creepage_summary.GRACE)])   # the wrapper is given longer than the checker
+        # no limit: none for either
+        seen.clear()
+        creepage_summary.run("hd", "b", [], self.fake(seen=seen))
+        self.assertEqual(seen, [(0.0, None)])
+        # the measuring process itself hung: stopped from outside
         code, rep, secs, mb = creepage_summary.run("hd", "b", [], self.fake(slow=True), timeout=5)
         self.assertEqual((code, rep, mb), (None, None, 0.0))
         self.assertEqual(creepage_summary.row("z", "m", None, None, 1200.4, 0), "| z | m | out of time after 1200 s | | | | | | |")
@@ -730,9 +777,29 @@ class CreepageSummaryTests(unittest.TestCase):
 
     def test_measure_caps_memory(self):
         # The real measuring process: a run within its cap succeeds; one past it fails.
-        ok = subprocess.run([sys.executable, "-c", creepage_summary.MEASURE, "0", sys.executable, "-c", "pass"],
+        ok = subprocess.run([sys.executable, "-c", creepage_summary.MEASURE, "0", "0", sys.executable, "-c", "pass"],
                             capture_output=True, text=True)
         self.assertEqual(ok.stdout.split()[0], "0")
-        big = subprocess.run([sys.executable, "-c", creepage_summary.MEASURE, "200", sys.executable, "-c", "x = bytearray(400 << 20)"],
+        big = subprocess.run([sys.executable, "-c", creepage_summary.MEASURE, "200", "0", sys.executable, "-c", "x = bytearray(400 << 20)"],
                              capture_output=True, text=True)
         self.assertNotEqual(big.stdout.split()[0], "0")
+
+    def test_measure_stops_the_command_when_out_of_time(self):
+        # The real measuring process with a command that would run for a minute: it reports the
+        # timeout, and the command is gone (not left running into the next measurement).
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = os.path.join(tmp, "pid")
+            child = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(60)"
+            t0 = time.perf_counter()
+            p = subprocess.run([sys.executable, "-c", creepage_summary.MEASURE, "0", "1", sys.executable, "-c", child, pid_file],
+                               capture_output=True, text=True, timeout=30)
+            self.assertLess(time.perf_counter() - t0, 20)
+            self.assertEqual(p.stdout.split()[0], "timeout")
+            with open(pid_file) as f:
+                pid = int(f.read())
+            with self.assertRaises(ProcessLookupError):   # reaped: no such process
+                os.kill(pid, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

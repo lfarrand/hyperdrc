@@ -155,6 +155,35 @@ class GeneratorTests(Tmp):
                    '(layer "B.Cu") (uuid', "(drill oval", "zones", "rules", "6 layers", "2 layers"} - seen
         self.assertEqual(missing, set())
 
+    def test_creepage_rules(self):
+        # About a third of the boards have creepage rules, with and without conditions, layers
+        # and severities; those boards have no arc tracks (KiCad's creepage from an arc track is
+        # a known difference), and the others do.
+        with_rules, arcs_without, words = 0, 0, set()
+        for seed in range(150):
+            case = pf.generate(seed)
+            rules = [r for r in case.dru if "constraint creepage" in r]
+            if not rules:
+                arcs_without += "\n\t(arc (start" in case.pcb()
+                continue
+            with_rules += 1
+            self.assertNotIn("\n\t(arc (start", case.pcb(), "seed %d" % seed)   # an arc track (pads may have arcs)
+            self.assertLessEqual(len(rules), 2)
+            self.assertEqual(case.dru[-len(rules):], rules)       # after the other rules
+            for r in rules:
+                self.assertRegex(r, r"^\(rule c\d+ .*\(constraint creepage \((min|max) [0-9.]+mm\)\)\)$")
+                for w in ("(condition ", "(layer ", "(severity warning)", "(max ", "(min "):
+                    if w in r:
+                        words.add(w)
+                if "(condition " not in r:
+                    words.add("no condition")
+        self.assertGreater(with_rules, 30)
+        self.assertLess(with_rules, 75)
+        self.assertGreater(arcs_without, 30)
+        self.assertEqual(words, {"(condition ", "(layer ", "(severity warning)", "(max ", "(min ", "no condition"})
+        # the same rules every time
+        self.assertEqual(pf.generate(7).dru, pf.generate(7).dru)
+
     def test_arcs_run_both_ways(self):
         cw = ccw = 0
         for seed in range(40):
@@ -270,6 +299,21 @@ class CheckBoardTests(Tmp):
         self.assertIn("--refill-zones", tools.calls[0])
         self.assertIn("--save-board", tools.calls[0])
         self.assertIn("--threads", tools.calls[1])        # hyperdrc runs on one thread
+        self.assertIn("--creepage-kicad", tools.calls[1]) # creepage as KiCad measures it
+
+    def test_creepage_is_compared(self):
+        # KiCad reports a creepage finding hyperdrc lacks: a mismatch like any other.
+        seg = self.segs[0]
+        kicad = [{"type": "creepage", "severity": "error",
+                  "description": "Creepage violation (rule 'c1' creepage 1.0000 mm; actual 2.000e-01 mm)",
+                  "items": [{"uuid": seg, "description": "Track [N1] on F.Cu"}, {"uuid": seg, "description": "Track [N2] on F.Cu"}]}]
+        r = pf.check_board(self.board, "hd", "kicad-cli", False, FakeTools(kicad_extra=kicad))
+        self.assertEqual(r["status"], "mismatch")
+        self.assertEqual(r["signature"], [["missed", "creepage"]])
+        ours = [{"type": "creepage", "rule": "c1", "actual": 0.2, "severity": "error",
+                 "items": [{"uuid": seg, "net": "N1"}, {"uuid": seg, "net": "N2"}]}]
+        r = pf.check_board(self.board, "hd", "kicad-cli", False, FakeTools(kicad_extra=kicad, ours=ours))
+        self.assertEqual(r["status"], "ok")
 
     def test_kicad_error(self):
         r = pf.check_board(self.board, "hd", "kicad-cli", False, FakeTools(kicad_writes=False))

@@ -153,6 +153,10 @@ arclength s1 along its loop to s2 costs exactly sqrt(ds^2 + T^2); for each pair 
 point, a circle left along a tangent, or a conductor) and pair of wall pieces, where the path
 meets the wall is minimised by a grid and nested golden-section search (exact for point and
 disc ends, whose cost is jointly convex), and the edge is kept if both face legs are clear.
+A conductor's distance is the least over its pieces, which is not convex along the wall, so
+for a conductor the search runs piece by piece (each core, and each stretch of the wall that
+lies inside one of its polygons, is convex) over the pairs of pieces in the order of a lower
+bound of each, and stops when no pair left can beat the best crossing whose legs are clear.
 Conductors are group nodes, so one with copper on both faces joins them for free, and between
 two conductors (or a point and a conductor) only the shortest clear straight link is kept:
 crossing a conductor is free, so any other link between them can be swapped for it.
@@ -174,20 +178,40 @@ bridges, it ignores the rest, exactly as `shortest` with the two alone (KiCad's 
 search from a conductor answers for many targets at once, each exactly as its own search.
 
 **The check** (item 15, `Checker::creepage_checks` in `drc.cpp`) takes the custom rules'
-creepage constraints: pairs of nets (no net included) whose boxes come within the largest
-one, and for each pair and sheet the most any rule can ask
-(`ConstraintResolver::bound`: conditions that look only at nets are evaluated with
-placeholder tracks, as KiCad does; one that looks at items might hold, so it counts). Sheets
-are each copper layer for KiCad's model (`--creepage-kicad`: the two nets' copper, the body,
-the layer's straight track centre lines as barriers) and, for the physical model, the two
-outer faces together plus each inner layer. Both search through one `Network` per sheet and
-board outline, built at the largest target it serves, with one search per net to all its
-partners there; a pair uses the outline around its
-first net's first piece on the sheet (none if none holds it), so each board of a panel is
-apart. The witness items are the pieces the path starts and ends on (the
-lowest uuid of equally near ones); the value that applies is resolved for them (or for
-placeholder tracks when no rule is conditional), and a finding needs the path shorter than
+creepage constraints and, for each pair of nets (no net included) and sheet, the most any rule
+can ask (`ConstraintResolver::bound`: conditions that look only at nets are evaluated with
+placeholder tracks, as KiCad does; one that looks at items might hold, so it counts; a
+constraint with only a maximum leaves an earlier minimum standing).
+
+Which pairs are searched differs by model. In KiCad's, other copper is passed by, so a pair
+whose nets' boxes are further apart than the largest creepage is dropped. In the physical one
+other copper is crossed for free and the direct gap bounds nothing: there the conductors
+(each net, and each floating item) are grouped by chaining those whose boxes are within the
+largest creepage of each other, and only pairs in one group are searched, since a path no
+longer than that can't leave its group. The same groups decide which copper goes into a
+network.
+
+Sheets are each copper layer for KiCad's model (`--creepage-kicad`: the two nets' copper, the
+body, the layer's straight track centre lines as barriers). For the physical model they are
+the two outer faces joined, each inner layer, and, when a rule names layers or looks at the
+items (so the two faces can be asked different amounts), each outer face by itself as well.
+Copper with no net is one more net in KiCad's model; in the physical one each such item is a
+conductor of its own (a floating pad bridges where it is, and joins the faces only if it is
+on both), and a net is measured to the nearest floating item it can reach.
+
+Both models search through one `Network` per sheet and board outline, built at the largest
+target it serves, with one search per net to all its partners there. On a panel a pair is
+searched within every outline that holds copper of both nets, the network holding only the
+copper inside that outline; copper outside every outline is searched unbounded. The witness
+items are the pieces the path starts and ends on (on the face it runs on; the lowest uuid of
+equally near ones). The value that applies is resolved for them (or for placeholder tracks
+when no rule is conditional) on the layer the path starts and ends on, or the larger of the
+two for a path from one outer face to the other, and a finding needs the path shorter than
 it, with one finding per item pair, as KiCad reports.
+
+Creepage needs all the copper: the reader counts the graphics and visible text on copper
+layers that it doesn't read (`Board::unread_copper`), and the command line reports creepage
+as not fully checked (exit 3) when a creepage rule is applied to a board that has any.
 
 ## Robustness
 

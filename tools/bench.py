@@ -46,12 +46,13 @@ tie-aware: by rule, net pair and distance (within CREEPAGE_TOL_MM), because for 
 KiCad's witness items vary from run to run. Within a rule and pair, distances are paired
 nearest first; the rest are missed or extra.
 
---no-creepage runs KiCad on a temporary copy whose custom rules (.kicad_dru) have their
+--no-creepage runs both checkers on a temporary copy whose custom rules (.kicad_dru) have their
 creepage constraints removed: KiCad's creepage engine can run out of memory on large boards
-(it did on the 12-layer MPS Switching Cell board). hyperdrc is run with --no-creepage too, so
-the comparison doesn't wait on a check KiCad didn't make (tools/creepage_summary.py times
-creepage on its own, under a timeout); any creepage findings in its report are left out of the
-comparison and counted on their own (`creepage_unchecked`). Every report is deleted before its checker runs, so a report left by
+(it did on the 12-layer MPS Switching Cell board), and the comparison shouldn't wait on a check
+KiCad didn't make (tools/creepage_summary.py times creepage on its own, under a timeout). Both
+on the same copy, so a rule with creepage and another constraint keeps the other for both. Any
+creepage findings in hyperdrc's report are left out of the comparison and counted on their own
+(`creepage_unchecked`). Every report is deleted before its checker runs, so a report left by
 an earlier run can never stand in for a failed one.
 """
 import argparse
@@ -294,13 +295,15 @@ def hyperdrc_findings(report):
             if v["type"] != "creepage"}
 
 
-KICAD_CREEPAGE = re.compile(r"\(rule '(.*)' creepage ([-\d.]+) mm; actual ([-\d.]+) mm\)")
+# KiCad writes very small distances in exponent form ("actual 1.000e-06 mm").
+KICAD_CREEPAGE = re.compile(r"\(rule '(.*)' creepage ([-+\d.eE]+) mm; actual ([-+\d.eE]+) mm\)")
 NO_NET = "<no net>"
 
 
 def kicad_creepage(report, scope):
     """[(nets, rule, distance mm, severity)] for KiCad's creepage findings whose items are in
-    `scope`. Nets from the items' descriptions ("Track [HV] on F.Cu"; "<no net>")."""
+    `scope`. Nets from the items' descriptions ("Track [HV] on F.Cu"; "<no net>"). Raises
+    RuntimeError for a finding whose description doesn't give its rule and distance."""
     out = []
     for v in report.get("violations", []):
         if v.get("type") != "creepage":
@@ -310,7 +313,8 @@ def kicad_creepage(report, scope):
             continue
         m = KICAD_CREEPAGE.search(v.get("description", ""))
         if not m:
-            continue
+            # A finding that can't be read must not drop out of the comparison unnoticed.
+            raise RuntimeError("KiCad creepage finding not understood: %r" % v.get("description", ""))
         nets = []
         for i in items:
             n = re.search(r"\[([^\]]*)\]", i.get("description", ""))
@@ -328,7 +332,13 @@ def hyperdrc_creepage(report):
 def creepage_keys(kicad, ours, tol=CREEPAGE_TOL_MM):
     """Finding keys for the two lists of creepage records, equal where they match: same rule and
     net pair, distances within `tol`, paired nearest first. Returns (kicad keys, our keys,
-    {key: kicad severity}, {key: our severity})."""
+    {key: kicad severity}, {key: our severity}).
+
+    Where the two nets' copper touches or overlaps (a short, which both report as one), the
+    distance is 0, and hyperdrc says 0. KiCad's graph over overlapping shapes gives some small
+    number instead (0.0315 mm between two overlapping rounded pads, say), so one of our findings
+    at exactly 0 that is left over pairs with a KiCad finding of the same rule and nets that is
+    left over, whatever KiCad's distance."""
     groups = {}
     for side, recs in ((0, kicad), (1, ours)):
         for nets, rule, dist, sev in recs:
@@ -337,18 +347,27 @@ def creepage_keys(kicad, ours, tol=CREEPAGE_TOL_MM):
     for (nets, rule), (ka, oa) in sorted(groups.items()):
         ka, oa = sorted(ka), sorted(oa)
         used = [False] * len(oa)
-        for dist, sev in ka:
+        match = [None] * len(ka)
+        for i, (dist, _) in enumerate(ka):
             best = None
             for j, (d2, _) in enumerate(oa):
                 if not used[j] and abs(d2 - dist) <= tol and (best is None or abs(d2 - dist) < abs(oa[best][0] - dist)):
                     best = j
-            if best is None:
+            if best is not None:
+                used[best] = True
+                match[i] = best
+        touching = [j for j, (d2, _) in enumerate(oa) if not used[j] and d2 == 0]
+        for i in range(len(ka)):
+            if match[i] is None and touching:
+                match[i] = touching.pop(0)
+                used[match[i]] = True
+        for i, (dist, sev) in enumerate(ka):
+            if match[i] is None:
                 key = ("creepage", nets + (rule, "kicad %.4f" % dist))
             else:
-                used[best] = True
                 key = ("creepage", nets + (rule, "%.4f" % dist))
                 ok.add(key)
-                os_[key] = oa[best][1]
+                os_[key] = oa[match[i]][1]
             kk.add(key)
             ks[key] = sev
         for j, (dist, sev) in enumerate(oa):
@@ -602,29 +621,32 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
     name = os.path.splitext(os.path.basename(board))[0]
     row = {"board": name, "path": board}
     hrep = os.path.join(out, name + ".hyperdrc.json")
-    row["hyperdrc_s"] = run_hyperdrc(binary, board, hrep, list(extra) + (["--no-creepage"] if no_creepage else []), runner)
-    with open(hrep, encoding="utf-8") as f:
-        ours = json.load(f)
-    row["hyperdrc_internal_s"] = ours.get("seconds")
-    row["hyperdrc_counts"] = ours.get("counts", {})
-    row["hyperdrc_timing"] = ours.get("timing")
-    krep = None
-    if kicad_reports:
-        krep = os.path.join(kicad_reports, name + ".kicad.json")
-        if not os.path.exists(krep):
-            raise RuntimeError("no KiCad report %s" % krep)
-        row["kicad_rules"] = "report made earlier"
-    elif cli:
-        krep = os.path.join(out, name + ".kicad.json")
-        if no_creepage:
-            tmp = tempfile.mkdtemp(prefix="hyperdrc-bench-")
-            try:
-                row["kicad_s"] = run_kicad(cli, without_creepage(board, tmp), krep, runner)
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)
-            row["kicad_rules"] = "custom rules without creepage"
-        else:
-            row["kicad_s"] = run_kicad(cli, board, krep, runner)
+    # Without creepage: both checkers read one copy with those constraints taken out, so they
+    # are given the same rules (hyperdrc's own --no-creepage would set a whole rule aside for
+    # its creepage constraint, the rule's other constraints with it).
+    tmp = tempfile.mkdtemp(prefix="hyperdrc-bench-") if no_creepage else None
+    try:
+        target = without_creepage(board, tmp) if no_creepage else board
+        row["hyperdrc_s"] = run_hyperdrc(binary, target, hrep, list(extra), runner)
+        with open(hrep, encoding="utf-8") as f:
+            ours = json.load(f)
+        row["hyperdrc_internal_s"] = ours.get("seconds")
+        row["hyperdrc_counts"] = ours.get("counts", {})
+        row["hyperdrc_timing"] = ours.get("timing")
+        krep = None
+        if kicad_reports:
+            krep = os.path.join(kicad_reports, name + ".kicad.json")
+            if not os.path.exists(krep):
+                raise RuntimeError("no KiCad report %s" % krep)
+            row["kicad_rules"] = "report made earlier"
+        elif cli:
+            krep = os.path.join(out, name + ".kicad.json")
+            row["kicad_s"] = run_kicad(cli, target, krep, runner)
+            if no_creepage:
+                row["kicad_rules"] = "custom rules without creepage"
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
     if krep:
         with open(krep, encoding="utf-8") as f:
             kicad = json.load(f)
@@ -703,7 +725,7 @@ def main(argv=None, runner=subprocess.run):
     ap.add_argument("--json", help="write the results here too")
     ap.add_argument("--no-kicad", action="store_true", help="time hyperdrc only")
     ap.add_argument("--no-creepage", action="store_true",
-                    help="run KiCad without the creepage constraints of the custom rules")
+                    help="run both checkers without the creepage constraints of the custom rules")
     ap.add_argument("--max-missed", type=int, help="exit 1 if more than this many KiCad findings are missed")
     ap.add_argument("--max-extra", type=int, help="exit 1 if the boards have more than this many extra findings in all")
     ap.add_argument("--expected-extras", help='JSON {"boards": {board: allowed extra findings}}; exit 1 if a board has more')

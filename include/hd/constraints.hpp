@@ -45,6 +45,9 @@ public:
     // Whether an applied custom rule with constraint c has a condition (KiCad's
     // DRC_ENGINE::HasConditionalConstraint).
     bool has_conditional(Constraint c) const;
+    // Whether an applied rule with a constraint of this type names layers (so it can ask
+    // different amounts on different layers of the same items).
+    bool has_layered(Constraint c) const;
     // An upper bound of resolve(c, a, b, layer).min over every item a of net `na` and b of net
     // `nb` (0 where no rule applies; implicit values are not included, so use it for
     // constraints that have none, like creepage). Conditions that look only at nets are

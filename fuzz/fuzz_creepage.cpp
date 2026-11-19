@@ -156,7 +156,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     bool one_face = true;
     for (const auto* g : {&s.source, &s.target})
         for (const auto& q : *g) one_face = one_face && q.face == s.source[0].face;
-    if (one_face && s.outline.empty() && s.obstacles.empty() && s.bridges.empty() &&
+    // (A barrier can block the straight gap's own line and leave a longer one, so not then.)
+    if (one_face && s.outline.empty() && s.obstacles.empty() && s.bridges.empty() && s.barriers.empty() &&
         std::abs(r.distance - gap(s.source, s.target)) > 1)
         std::abort();
     return 0;

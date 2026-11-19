@@ -136,13 +136,29 @@ edit. This file holds the standing rules. What to build next is in
 - KiCad's creepage check runs out of memory on the MPS board; `bench.py --no-creepage` takes
   those constraints out for the comparison (hyperdrc's creepage findings are then counted
   apart, not compared).
-- Creepage parity is in KiCad's model (`--creepage-kicad`, which `bench.py` passes) and
-  tie-aware: for equal paths KiCad's witness items vary between runs, so findings are matched
-  by rule, net pair and distance. KiCad 10.0.8 includes zone fills; it measures nothing from
-  an arc track to a track crossing the arc's whole circle (so an arc's ends facing a track are
-  missed there: not a parity case); and in its model other nets' tracks block paths (their
-  centre lines may not be crossed or touched) while other copper is ignored. The physical
-  model (the default) crosses other copper for free and is never longer.
+- Creepage parity is in KiCad's model (`--creepage-kicad`, which `bench.py` and
+  `parity_fuzz.py` pass) and tie-aware: for equal paths KiCad's witness items vary between
+  runs, so findings are matched by rule, net pair and distance. KiCad 10.0.8 includes zone
+  fills; in its model other nets' tracks block paths (their centre lines may not be crossed
+  or touched, except by the way round a hole they run through: `tests/kicad/creep_hole_track`)
+  while other copper is ignored; a later matching rule with only a maximum leaves an earlier
+  minimum standing; and where two nets' copper touches it reports a small number of its own
+  (1 nm, 0.03 mm) where HyperDRC reports 0, which the comparison pairs by rule and nets. The
+  physical model (the default) crosses other copper for free and is never longer.
+- Creepage from arc tracks is the one known place where `--creepage-kicad` is not KiCad:
+  KiCad 10.0.8 measures nothing from an arc track to a track crossing the arc's whole circle,
+  and another distance than the surface one between two facing arcs. Generated boards with
+  creepage rules therefore have no arc tracks. That is a gap written down, not parity:
+  `docs/PLAN.md` section 3 has the decision, and item 15 is open while it stands.
+- In the physical creepage model the gap between two nets bounds nothing, because a path
+  crosses other copper for free: never drop a pair, or leave copper out of a network, by how
+  far the two ends are from each other. What bounds a path is the chain of conductors it can
+  step along (`creepage_checks` in `drc.cpp`).
+- KiCad writes small distances in exponent form ("actual 1.000e-06 mm"). A parser that expects
+  digits and a point drops the finding from the comparison without a word, which looks like
+  an extra finding of ours. Read what KiCad can write, and make what can't be read an error.
+- A Python test file run by `ctest` is run as a script: `unittest.main()` must be the last
+  thing in it, or the tests after it never run there (they did in `test_tools.py`).
 - The `mps-board` job once ended green for a day without a token, having checked nothing.
   Since item 2 of the plan it runs only when `mps-token` finds `MPS_REPO_TOKEN` (otherwise it
   shows as skipped), a rejected token fails it, and only its comparison step is

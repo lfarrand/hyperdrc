@@ -36,8 +36,9 @@ Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
 
 Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
-rule areas (keepouts), with KiCad's rules and semantics. Copper graphics in footprints are
-not checked yet, nor zones KiCad hasn't filled (the report says how many were skipped).
+rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
+are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
+filled (the report says how many were skipped).
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
@@ -343,6 +344,18 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         // A copper zone KiCad hasn't filled has no copper to check yet: not proven clean.
         for (const auto& z : b.zones)
             if (!z.rule_area && !z.filled && z.layers) incomplete = true;
+        // Creepage runs over all the copper there is, and other copper bridges a path: with
+        // copper that is not read (graphics and text on copper layers) it isn't fully checked.
+        if (!o.no_creepage && b.unread_copper > 0 && rules.custom) {
+            bool asked = false;
+            for (const auto& rule : rules.custom->rules)
+                for (const auto& k : rule.constraints) asked = asked || (rule.applied() && k.type == Constraint::Creepage && k.min.value_or(0.0) > 0);
+            if (asked) {
+                incomplete = true;
+                b.notes.push_back("creepage not fully checked: " + std::to_string(b.unread_copper) +
+                                  " graphics or text item(s) on copper layers are not read, and a path can run through such copper");
+            }
+        }
         DrcOptions dopt;
         dopt.threads = o.threads;
         dopt.all_track_errors = o.all_track_errors;

@@ -155,7 +155,24 @@ TEST_CASE("creepage: the resolver's worst, conditional and bound", "[creepage][d
                 "(rule inner (layer inner) (constraint creepage (min 2mm)))\n",
                 [&](auto& res) {
                     CHECK(res.bound(Constraint::Creepage, hv, lv, 0) == Approx(5 * MM));
+                    CHECK(res.has_layered(Constraint::Creepage));
+                    CHECK_FALSE(res.has_layered(Constraint::Clearance));
                 });
+    // A rule naming no layers asks the same on every layer.
+    resolver_of("(version 1)\n(rule all (constraint creepage (min 2mm)))\n(rule c (layer outer) (constraint clearance (min 1mm)))\n",
+                [&](auto& res) {
+                    CHECK_FALSE(res.has_layered(Constraint::Creepage));
+                    CHECK(res.has_layered(Constraint::Clearance));
+                });
+    // A constraint with only a maximum leaves an earlier minimum standing, where the rule
+    // surely matches (a condition on the nets) and where it might (one on the items).
+    resolver_of("(version 1)\n(rule base (constraint creepage (min 6mm)))\n"
+                "(rule cap (condition \"A.Net != B.Net\") (constraint creepage (max 10mm)))\n",
+                [&](auto& res) { CHECK(res.bound(Constraint::Creepage, hv, lv, 0) == Approx(6 * MM)); });
+    resolver_of("(version 1)\n(rule base (constraint creepage (min 6mm)))\n"
+                "(rule cap (condition \"A.Type == 'Pad'\") (constraint creepage (max 10mm)))\n"
+                "(rule more (condition \"A.Type == 'Via'\") (constraint creepage (min 7mm)))\n",
+                [&](auto& res) { CHECK(res.bound(Constraint::Creepage, hv, lv, 0) == Approx(7 * MM)); });
 }
 
 TEST_CASE("creepage: KiCad's model, a straight gap", "[creepage][drc]") {
@@ -455,4 +472,160 @@ TEST_CASE("creepage: rules without a condition, arcs, vias and zones as conducto
                 CHECK(b.zones[static_cast<std::size_t>(zone.index)].uuid == "z-0");  // equal: the lower uuid
             }
     }
+}
+
+// ---- Cases found in review (pull request #16) ----
+
+TEST_CASE("creepage: a floating conductor between far pads shortens the physical path", "[creepage][drc][review]") {
+    // Two pads 12 mm apart with 10 mm of floating track between them: 1 mm + 1 mm over the
+    // surface. The nets' direct gap is beyond the rule, so only a bound that knows of bridges
+    // may drop the pair.
+    Pcb p(false);
+    p.edge_rect(0, 0, 40, 30);
+    p.raw(pad("P1", 10, 15, 1, 1, "HV")).raw(pad("P2", 23, 15, 1, 1, "LV"));
+    p.segment(11.6, 15, 21.4, 15, 0.2, "F.Cu", "FLOAT");
+    Board b = read_board(p.str());
+    Rules r = with_rules(b, kHv);
+    {
+        auto k = creepage(check(b, r, true));  // KiCad: HV to LV is 12 mm, the float passed by
+        REQUIRE(k.size() == 1);
+        CHECK(k[0].actual == Approx(1 * MM).margin(1));  // HV to the float
+    }
+    auto c = creepage(check(b, r, false));
+    std::vector<long> got;
+    for (const auto& v : c) got.push_back(std::lround(v.actual / 1000));
+    std::sort(got.begin(), got.end());
+    // HV to LV across the float (1 + 1), and HV to the float itself (1).
+    CHECK(got == std::vector<long>{1000, 2000});
+    // A chain of two floats, the second out of reach of both ends' boxes at the rule.
+    Pcb q(false);
+    q.edge_rect(0, 0, 60, 30);
+    q.raw(pad("P1", 5, 15, 1, 1, "HV")).raw(pad("P2", 40, 15, 1, 1, "LV"));
+    q.segment(6.6, 15, 16, 15, 0.2, "F.Cu", "F1").segment(17, 15, 27, 15, 0.2, "F.Cu", "F2").segment(28, 15, 38.4, 15, 0.2, "F.Cu", "F3");
+    Board bq = read_board(q.str());
+    auto cq = creepage(check(bq, with_rules(bq, "(version 1)\n(rule hv (condition \"A.NetName == 'HV' && B.NetName == 'LV'\") (constraint creepage (min 6mm)))\n"), false));
+    REQUIRE(cq.size() == 1);
+    CHECK(cq[0].actual == Approx((1 + 0.8 + 0.8 + 1) * MM).margin(1));
+}
+
+TEST_CASE("creepage: a rule on one outer layer is checked on that layer", "[creepage][drc][review]") {
+    const std::string back = "(version 1)\n(rule back (layer \"B.Cu\") (constraint creepage (min 6mm)))\n";
+    {
+        // Net A has a pad on each face at one place; B's pad is on the back, 4 mm away. The
+        // witness must be A's back pad whichever uuid sorts first.
+        for (const char* front_ref : {"A0", "A9"}) {
+            INFO(front_ref);
+            Pcb p(false);
+            p.edge_rect(0, 0, 40, 30);
+            p.raw(pad(front_ref, 10, 15, 1, 1, "A")).raw(pad("A5", 10, 15, 1, 1, "A", "\"B.Cu\"")).raw(pad("B5", 15, 15, 1, 1, "B", "\"B.Cu\""));
+            Board b = read_board(p.str());
+            for (bool kicad : {true, false}) {
+                INFO(kicad);
+                auto c = creepage(check(b, with_rules(b, back), kicad));
+                REQUIRE(c.size() == 1);
+                CHECK(c[0].actual == Approx(4 * MM).margin(1));
+                CHECK(c[0].layer == 1);
+                for (const auto& it : c[0].items) CHECK(b.pads[static_cast<std::size_t>(it.index)].uuid != std::string("pad-") + front_ref);
+            }
+        }
+    }
+    {
+        // Apart on each face: 1 mm on the front, where no rule asks anything, and 4 mm on the
+        // back, where one asks 6.
+        Pcb p(false);
+        p.edge_rect(0, 0, 60, 30);
+        p.raw(pad("A1", 10, 15, 1, 1, "A")).raw(pad("B1", 12, 15, 1, 1, "B"));
+        p.raw(pad("A2", 40, 15, 1, 1, "A", "\"B.Cu\"")).raw(pad("B2", 45, 15, 1, 1, "B", "\"B.Cu\""));
+        Board b = read_board(p.str());
+        for (bool kicad : {true, false}) {
+            INFO(kicad);
+            auto c = creepage(check(b, with_rules(b, back), kicad));
+            REQUIRE(c.size() == 1);
+            CHECK(c[0].actual == Approx(4 * MM).margin(1));
+            CHECK(c[0].layer == 1);
+        }
+        // Different amounts on the two faces: each face against its own.
+        auto c = creepage(check(b, with_rules(b, "(version 1)\n(rule front (layer \"F.Cu\") (constraint creepage (min 0.5mm)))\n"
+                                                 "(rule back (layer \"B.Cu\") (constraint creepage (min 6mm)))\n"), false));
+        REQUIRE(c.size() == 1);
+        CHECK(c[0].actual == Approx(4 * MM).margin(1));
+    }
+}
+
+TEST_CASE("creepage: every board of a panel is searched", "[creepage][drc][review]") {
+    // The same two nets on two boards: 9 mm apart on the one holding the lowest uuid, 4 mm on
+    // the other.
+    Pcb p(false);
+    p.edge_rect(0, 0, 30, 30);
+    p.raw("(gr_rect (start 40 0) (end 70 30) (layer \"Edge.Cuts\") (uuid \"board-b\"))");
+    p.raw(pad("A1", 5, 15, 1, 1, "HV")).raw(pad("B1", 15, 15, 1, 1, "LV"));
+    p.raw(pad("A2", 50, 15, 1, 1, "HV")).raw(pad("B2", 55, 15, 1, 1, "LV"));
+    Board b = read_board(p.str());
+    for (bool kicad : {true, false}) {
+        INFO(kicad);
+        auto c = creepage(check(b, with_rules(b, kHv), kicad));
+        REQUIRE(c.size() == 1);
+        CHECK(c[0].actual == Approx(4 * MM).margin(1));
+    }
+    // Both too near: one finding on each board.
+    for (bool kicad : {true, false}) {
+        auto c = creepage(check(b, with_rules(b, "(version 1)\n(rule hv (condition \"A.NetName == 'HV'\") (constraint creepage (min 12mm)))\n"), kicad));
+        CHECK(c.size() == 2);
+    }
+}
+
+TEST_CASE("creepage: floating copper with no net is not one conductor", "[creepage][drc][review]") {
+    // A on the front and B on the back, each 0.25 mm from its own no-net pad, mid board: the
+    // two no-net pads aren't joined, so there is no way from one face to the other near them.
+    Pcb p(false);
+    p.edge_rect(0, 0, 40, 30);
+    p.raw(pad("A1", 20, 15, 1, 1, "A")).raw(pad("N1", 21.25, 15, 1, 1, ""));
+    p.raw(pad("B1", 22.5, 15, 1, 1, "B", "\"B.Cu\"")).raw(pad("N2", 21.25, 15, 1, 1, "", "\"B.Cu\""));
+    Board b = read_board(p.str());
+    Rules r = with_rules(b, "(version 1)\n(rule ab (condition \"A.NetName == 'A' && B.NetName == 'B'\") (constraint creepage (min 2mm)))\n");
+    CHECK(creepage(check(b, r, false)).empty());
+    // A net to copper with no net is still measured, to the nearest such item.
+    auto c = creepage(check(b, with_rules(b, "(version 1)\n(rule a (condition \"A.NetName == 'A' || B.NetName == 'A'\") (constraint creepage (min 2mm)))\n"), false));
+    REQUIRE(c.size() == 1);
+    CHECK(c[0].actual == Approx(0.25 * MM).margin(1));
+    // A plated no-net pad through the board does join the faces.
+    Pcb q(false);
+    q.edge_rect(0, 0, 40, 30);
+    q.raw(pad("A1", 20, 15, 1, 1, "A")).raw(pad("B1", 22.5, 15, 1, 1, "B", "\"B.Cu\""));
+    q.raw(pad("N1", 21.25, 15, 1, 1, "", "\"*.Cu\"", "thru_hole", " (drill 0.5)"));
+    Board bq = read_board(q.str());
+    auto cq = creepage(check(bq, r, false));
+    REQUIRE(cq.size() == 1);
+    CHECK(cq[0].actual == Approx(0.5 * MM).margin(1));
+}
+
+TEST_CASE("creepage: a rule that sets only a maximum doesn't hide an earlier minimum", "[creepage][dru][review]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 40, 30);
+    p.segment(5, 5, 15, 5, 0.2, "F.Cu", "HV").segment(5, 10, 15, 10, 0.2, "F.Cu", "LV");
+    Board b = read_board(p.str());
+    Rules r = with_rules(b, "(version 1)\n(rule base (constraint creepage (min 6mm)))\n"
+                            "(rule cap (condition \"A.Net != B.Net\") (constraint creepage (max 10mm)))\n");
+    for (bool kicad : {true, false}) {
+        INFO(kicad);
+        auto c = creepage(check(b, r, kicad));
+        REQUIRE(c.size() == 1);
+        CHECK(c[0].actual == Approx(4.8 * MM).margin(1));
+    }
+}
+
+TEST_CASE("creepage: a round board drawn as two arcs has its cutout", "[creepage][drc][review]") {
+    auto run = [&](const std::string& outline) {
+        Pcb p(false);
+        p.raw(outline);
+        p.raw("(gr_circle (center 20 15) (end 21 15) (layer \"Edge.Cuts\"))");
+        p.raw(pad("P1", 17, 15, 1, 1, "HV")).raw(pad("P2", 23, 15, 1, 1, "LV"));
+        Board b = read_board(p.str());
+        auto c = creepage(check(b, with_rules(b, "(version 1)\n(rule hv (condition \"A.NetName == 'HV'\") (constraint creepage (min 30mm)))\n"), true));
+        return c.empty() ? -1.0 : c[0].actual / MM;
+    };
+    const double circle = run("(gr_circle (center 20 15) (end 40 15) (layer \"Edge.Cuts\"))");
+    const double arcs = run("(gr_arc (start 0 15) (mid 20 -5) (end 40 15) (layer \"Edge.Cuts\")) (gr_arc (start 40 15) (mid 20 35) (end 0 15) (layer \"Edge.Cuts\"))");
+    CHECK(circle > 5.05);  // round the 1 mm cutout, not the 5 mm straight through it
+    CHECK(arcs == Approx(circle).margin(1e-3));
 }

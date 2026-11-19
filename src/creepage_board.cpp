@@ -61,17 +61,23 @@ Run run_of(const EdgeSeg& e, bool reversed) {
     return r;
 }
 
-// The loop's corners, arcs chorded: outside the circle (corners where tangents meet) when
-// `outside`, else on it. The last point is not repeated.
-std::vector<Vec> chord_loop(const std::vector<Run>& runs, bool outer) {
-    // Orientation first, from a fine sampling.
+// The loop sampled, arcs included (a round board drawn as two arcs has only two corners): for
+// its orientation and for telling which loops are inside which.
+std::vector<Vec> rough_loop(const std::vector<Run>& runs) {
     std::vector<Vec> rough;
     for (const Run& r : runs) {
         rough.push_back(r.a);
         if (r.arc)
             for (int k = 1; k < 8; ++k) rough.push_back(polar(r.c, r.r, r.from + r.turn * k / 8));
     }
-    const bool ccw = signed_area(rough) > 0;
+    return rough;
+}
+
+// The loop's corners, arcs chorded: outside the circle (corners where tangents meet) when
+// `outside`, else on it. The last point is not repeated.
+std::vector<Vec> chord_loop(const std::vector<Run>& runs, bool outer) {
+    // Orientation first, from a fine sampling.
+    const bool ccw = signed_area(rough_loop(runs)) > 0;
     std::vector<Vec> out;
     for (const Run& r : runs) {
         out.push_back(r.a);
@@ -158,7 +164,7 @@ CreepBody creep_body(const Board& b) {
         if (loops[i].circle) {
             for (int k = 0; k < 16; ++k) rough[i].push_back(polar(loops[i].c, loops[i].r, 2 * kPi * k / 16));
         } else {
-            for (const Run& r : loops[i].runs) rough[i].push_back(r.a);
+            rough[i] = rough_loop(loops[i].runs);
         }
     }
     for (std::size_t i = 0; i < loops.size(); ++i) {

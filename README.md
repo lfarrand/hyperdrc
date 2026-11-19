@@ -20,7 +20,7 @@ first gives tracks and vias the net of the pads they touch and works out where v
 have copper.
 
 Against KiCad 10.0.8's own DRC it now finds exactly what KiCad finds, in its scope, on every
-one of KiCad's 13 demo boards, 32 purpose-made fixture boards (15 of them creepage) and the 12-layer MPS Switching
+one of KiCad's 13 demo boards, 37 purpose-made fixture boards (20 of them creepage) and the 12-layer MPS Switching
 Cell board: no missed findings and no extra ones, and on 5,000 randomly generated boards with
 geometry placed at the rules' thresholds. CI fails on either for the demos, the fixtures and
 200 generated boards; the MPS board, still being routed and private, is compared in CI and
@@ -28,8 +28,9 @@ reported, not gating. It is 25 to 170
 times faster than `kicad-cli pcb drc` on the same machine: the 85 MB Jetson baseboard takes
 0.66 s against KiCad's 48 s, the 70 MB vme-wren board 0.80 s against 114 s
 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)). Not checked yet: connectivity (unconnected and
-dangling items, isolated copper, starved thermals), copper graphics and text in footprints,
-silkscreen, solder mask and courtyard overlap. Use it for fast iteration and KiCad's
+dangling items, isolated copper, starved thermals), copper graphics and text (on the board or
+in footprints: a board that has any is not called clean by the creepage check), silkscreen,
+solder mask and courtyard overlap. Use it for fast iteration and KiCad's
 DRC as the final sign-off; see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
 New here? Start with the [user guide](docs/USER_GUIDE.md).
@@ -112,9 +113,11 @@ but hyperdrc misses, and which hyperdrc reports alone. The `kicad-compare` CI jo
 with KiCad 10 on the bundled demos and the boards in `tests/kicad`, and fails on any missed
 or extra finding (`--max-missed 0 --max-extra 0`). Creepage is compared in KiCad's model
 (`--creepage-kicad`) and matched by rule, net pair and distance, because KiCad's witness items
-for equal paths vary between runs. `--no-creepage` runs KiCad with the creepage constraints
-taken out of the board's custom rules, for boards where KiCad's creepage check runs out of
-memory; hyperdrc's creepage findings are then counted apart, not compared. Reports are deleted
+for equal paths vary between runs (and by rule and net pair alone where the two nets' copper
+touches: hyperdrc says 0 there, KiCad some small number). `--no-creepage` runs both checkers on
+a copy of the board whose custom rules have their creepage constraints taken out, for boards
+where KiCad's creepage check runs out of memory; any creepage findings of hyperdrc's are then
+counted apart, not compared. Reports are deleted
 before each run, so a failed checker can never leave an old report standing in. The same job
 fails when the installed KiCad is not the release `tests/kicad/expect.json` holds the answers
 of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exactly what
