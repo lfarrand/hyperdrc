@@ -48,9 +48,10 @@ nearest first; the rest are missed or extra.
 
 --no-creepage runs KiCad on a temporary copy whose custom rules (.kicad_dru) have their
 creepage constraints removed: KiCad's creepage engine can run out of memory on large boards
-(it did on the 12-layer MPS Switching Cell board). hyperdrc still checks creepage; its
-creepage findings are then left out of the comparison and counted on their own
-(`creepage_unchecked`). Every report is deleted before its checker runs, so a report left by
+(it did on the 12-layer MPS Switching Cell board). hyperdrc is run with --no-creepage too, so
+the comparison doesn't wait on a check KiCad didn't make (tools/creepage_summary.py times
+creepage on its own, under a timeout); any creepage findings in its report are left out of the
+comparison and counted on their own (`creepage_unchecked`). Every report is deleted before its checker runs, so a report left by
 an earlier run can never stand in for a failed one.
 """
 import argparse
@@ -601,7 +602,7 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
     name = os.path.splitext(os.path.basename(board))[0]
     row = {"board": name, "path": board}
     hrep = os.path.join(out, name + ".hyperdrc.json")
-    row["hyperdrc_s"] = run_hyperdrc(binary, board, hrep, extra, runner)
+    row["hyperdrc_s"] = run_hyperdrc(binary, board, hrep, list(extra) + (["--no-creepage"] if no_creepage else []), runner)
     with open(hrep, encoding="utf-8") as f:
         ours = json.load(f)
     row["hyperdrc_internal_s"] = ours.get("seconds")

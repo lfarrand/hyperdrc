@@ -494,6 +494,8 @@ class RunTests(unittest.TestCase):
         base = self.fake_runner({"violations": []}, {"violations": []})
 
         def run(cmd, capture_output=True, text=True):
+            if cmd[0] == "hd":
+                seen["hd"] = cmd
             if cmd[1:3] == ["pcb", "drc"]:
                 board = cmd[-1]
                 stem = os.path.splitext(board)[0]
@@ -507,6 +509,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(os.path.basename(seen["board"]), "b.kicad_pcb")
         self.assertTrue(seen["pro"])
         self.assertNotIn("creepage (min", seen["dru"])
+        self.assertIn("--no-creepage", seen["hd"])                      # hyperdrc skips it too
         self.assertFalse(os.path.exists(os.path.dirname(seen["board"])))  # cleaned up
         self.assertEqual(row["kicad_rules"], "custom rules without creepage")
         with open(os.path.join(self.tmp, "b.kicad_dru")) as f:
