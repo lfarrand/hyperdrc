@@ -1,18 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #pragma once
-// The creepage engine (docs/PLAN.md, item 14): the shortest path along an insulating surface
-// from one conductor to another, around the places the path can't go, with other conductors
-// as free bridges. Exact, not a raster: a tangent visibility graph whose atoms are points and
-// circles, searched with Dijkstra from the source and cut off at a limit. Lengths in nm.
+// The creepage engine (docs/PLAN.md, item 14): the shortest path along the board's insulating
+// surface from one conductor to another, around the places the path can't go, with other
+// conductors as free bridges. Exact, not a raster: a visibility graph searched with Dijkstra
+// from the source and cut off at a limit. Lengths in nm.
 //
-// This first slice is one flat sheet (one face of the board). Paths along it are straight
-// segments, which may wrap round circular obstacles (holes, slot ends) along their arcs and
-// turn at polygon corners. Straight edges and circles are exact; an arc that isn't a whole
-// circle must be given as chords inside the obstacle (the caller's job), which can only
-// shorten a path. Overlapping obstacles are not merged: a path may follow a circle's boundary
-// through another obstacle, which again can only shorten it. So the engine can report a
-// distance too short (a false finding), never one too long (a missed finding).
+// The surface is the board's two outer faces (front 0, back 1) joined by its walls: the board
+// edge and the walls of cutouts, slots and unplated holes, each `thickness` high. On a face a
+// path is straight segments that wrap round circular obstacles (holes, slot ends) along their
+// arcs and turn at polygon corners. A wall is a developable band, so crossing one from the
+// point at arclength s1 along its loop to the point at s2 costs exactly sqrt(ds^2 + T^2); where
+// the path meets the wall is minimised numerically (convex for point and disc ends, to well
+// under 1 nm). A conductor with pieces on both faces (a via, a plated hole) joins them: its
+// group is one node, so changing face there is free.
+//
+// Straight edges and circles are exact; an arc that isn't a whole circle must be given as chords
+// inside the obstacle (the caller's job), which can only shorten a path on a face. Overlapping
+// obstacles are not merged: a path may follow a circle's boundary through another obstacle,
+// which again can only shorten it. So on a face the engine can report a distance too short (a
+// false finding), never one too long (a missed finding). On a wall, chords make the band as
+// long as the chord polygon's perimeter, which for chords outside a true arc is longer than the
+// arc: a path along such a wall may come out longer by up to that excess (for chords of angle
+// a, a factor tan(a/2) / (a/2) on the distance travelled along the wall).
 
 #include <cstddef>
 #include <limits>
@@ -23,39 +33,48 @@
 
 namespace hd::creep {
 
-// A piece of conductor: a capsule (every point within r of segment a-b; a == b is a disc) or,
-// when `poly` is not empty, a filled polygon (its outline, any orientation; r is ignored). A
-// `poly` of one or two points is not a shape and the piece is ignored.
+// A piece of conductor on one face: a capsule (every point within r of segment a-b; a == b is
+// a disc) or, when `poly` is not empty, a filled polygon (its outline, any orientation; r is
+// ignored). A `poly` of one or two points is not a shape and the piece is ignored.
 struct Piece {
     Vec a, b;
     double r = 0;
     std::vector<Vec> poly;
+    int face = 0;  // 0 front, 1 back; anything else is rejected
 };
 
-// Somewhere the path can't go: a capsule (a round hole when a == b, a slot otherwise) or a
-// polygon (a cutout, three points or more). Anything else (r <= 0, a polygon of fewer than
-// three points) is ignored.
+// Somewhere the path can't go, through the whole board: a capsule (a round hole when a == b, a
+// slot otherwise) or a polygon (a cutout, three points or more). Anything else (r <= 0, a
+// polygon of fewer than three points) is ignored. Each has a wall.
 struct Obstacle {
     Vec a, b;
     double r = 0;
     std::vector<Vec> poly;
 };
 
-struct Sheet {
+struct Surface {
     std::vector<Vec> outline;            // the board's outline (inside is allowed); empty: unbounded
     std::vector<Obstacle> obstacles;
+    double thickness = 0;                // the board's, for its walls (>= 0)
     std::vector<Piece> source, target;   // the two conductors
     std::vector<std::vector<Piece>> bridges;  // other conductors: crossing one costs nothing
 };
 
+constexpr int kWall = -1;       // Step::face of a step across a wall
+constexpr int kConductor = -2;  // Step::face of a step through a conductor: free, length 0
+
 // One step of a path: a straight segment from `from` to `to`, or an arc along the circle
-// (centre, radius) from `from` to `to` (radius > 0; the shorter way the path takes).
+// (centre, radius) from `from` to `to` (radius > 0; the shorter way the path takes), on a face;
+// or across a wall (face kWall) from `from` on one face's rim to `to` on the other's; or
+// through a conductor (face kConductor, length 0) from where the path reaches it to where it
+// leaves, so that a path is continuous.
 struct Step {
     Vec from, to;
     bool arc = false;
     Vec centre;
     double radius = 0;
     double length = 0;
+    int face = 0;
 };
 
 struct Result {
@@ -65,7 +84,9 @@ struct Result {
 };
 
 // The shortest path from the source to the target no longer than `limit` (paths longer than
-// the limit are not explored). Deterministic: equal inputs give equal results.
-Result shortest(const Sheet& sheet, double limit);
+// the limit are not explored). Deterministic: equal inputs give equal results. Throws
+// std::invalid_argument for a piece on a face other than 0 or 1, or a thickness that is
+// negative or not a number.
+Result shortest(const Surface& surface, double limit);
 
 }  // namespace hd::creep

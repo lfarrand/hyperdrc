@@ -168,7 +168,7 @@ KiCad's editor.
 | 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | not started |
 | 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
 | 13 | Courtyard checks | agent, CI | `src/areas.cpp`, `src/drc.cpp` | none | not started |
-| 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | in progress |
+| 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | not started |
 | 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | not started |
 | 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py` | 16, 1 | not started |
@@ -576,7 +576,7 @@ reference only and is not reused. Read `drc_creepage_engine.cpp`, `drc_creepage_
 and `drc_test_provider_creepage.cpp` at 10.0.8 before starting: KiCad's creepage semantics
 have so far been taken from the research notes, not from its source.
 
-#### 14. Creepage engine
+#### 14. Creepage engine (done 2026-11-19)
 
 **Why:** KiCad's creepage check is the slowest part of its DRC on high-voltage boards and
 runs out of memory on the MPS board.
@@ -600,14 +600,33 @@ re-derived as unit tests; a fuzz target.
 
 **Done when:** the analytic cases are exact to 1 nm. No KiCad comparison yet.
 
-**Progress (2026-11-19):** one flat sheet is built (`src/creepage.cpp`, `creep::shortest`):
-straight gap, round a hole, round a slot end, along a slot, between holes, cutout corners, an
-L-shaped outline, floating bridges, exact to 1 nm against independent formulas
-(`tests/test_creepage.cpp`), and `fuzz_creepage` in CI. The fuzzer found that pruning atoms
-by their distance to source and target alone drops corners reachable through a bridge; the
-bound now measures to the nearest of source or bridge and of target or bridge. Still to do:
-both faces, over the board edge, down slot and hole walls, a face change at a via or a
-conductor on both faces, and the raster checker's calibration cases.
+**Done (2026-11-19, pull request #15):** `creep::shortest` (`src/creepage.cpp`) on both outer
+faces joined by the board edge and the walls of cutouts, slots and unplated holes. On a face:
+a tangent visibility graph over point atoms (outline and cutout corners) and circle atoms
+(holes, slot ends), with arcs along each circle. A wall is a developable band, so crossing it
+from arclength s1 to s2 costs exactly sqrt(ds^2 + T^2); where the path meets each wall is found
+by a grid then nested golden-section search, which is exact for point and disc ends (the cost
+is jointly convex). A conductor on both faces is one node, so a via or plated pad changes
+face for free; a path crossing a conductor gets a zero-length step, so it is continuous.
+Dijkstra from the source, cut off at the limit; atoms whose lower bound (to source or bridge,
+and to target or bridge) is over the limit are not built; ties keep the first-settled
+predecessor, so results are deterministic. Tests (`tests/test_creepage.cpp`, 19 cases, all
+exact to 1 nm): straight gap, slot between pads, round a slot end, over the edge (square on
+and on the slant), round a convex corner of the wall, through a floating island, a face change
+at a via, down a slot's and a cutout's wall, through an unplated hole on a helix (against an
+independent brute-force minimisation), and the raster checker's calibration cases re-derived.
+`fuzz_creepage` (both faces, a thickness) runs in CI; it found two bugs, both fixed with
+regression tests: pruning that ignored bridges, and paths that jumped across a conductor.
+
+Moved to item 15, because they need the board's nets: running net pairs in parallel, the cutoff
+per source net, and the witness tie-break on uuids. Two things item 15 has to settle:
+- Speed: a wall crossing costs a few thousand cost evaluations per pair of ends and wall
+  pieces (the fuzzer runs about 130 inputs a second with walls against 3,000 without). The
+  candidate ends need a spatial prune before the MPS board.
+- Chorded arcs on walls: chords outside a true arc keep the face exact-or-shorter but make the
+  wall's band longer than the arc, by a factor tan(a/2) / (a/2) on the distance along the wall
+  for chords of angle a. Item 15 must choose a so that this sits inside the stated tolerance,
+  or give the engine true arcs for the outline.
 
 #### 15. Creepage as a check
 

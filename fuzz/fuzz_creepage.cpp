@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
-// libFuzzer harness for the creepage engine (docs/PLAN.md, item 14): any bytes become a sheet
-// (outline, holes, slots, cutouts, conductors, bridges) and a limit. A path found is no longer
-// than the limit, its steps add up to its distance, it is never shorter than the straight gap
-// between the conductors, the same input gives the same answer, a larger limit finds the same
-// distance, and with nothing in the way the distance is the straight gap.
+// libFuzzer harness for the creepage engine (docs/PLAN.md, item 14): any bytes become a board
+// surface (outline, holes, slots, cutouts, a thickness, conductors and bridges on either face)
+// and a limit. A path found is no longer than the limit, its steps add up to its distance and
+// join end to end, it is never shorter than the straight gap between the conductors in plan,
+// the same input gives the same answer, a larger limit finds the same distance, and with
+// nothing in the way on one face the distance is the straight gap.
 //   build-fuzz/fuzz/fuzz_creepage
 #include <cmath>
 #include <cstddef>
@@ -39,6 +40,7 @@ std::vector<hd::Vec> poly(Bytes& b) {
 
 hd::creep::Piece piece(Bytes& b) {
     hd::creep::Piece p;
+    p.face = b.small(2);
     if (b.small(4) == 0) {
         p.poly = poly(b);
     } else {
@@ -85,8 +87,9 @@ double gap(const std::vector<hd::creep::Piece>& x, const std::vector<hd::creep::
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     Bytes b{data, size};
-    hd::creep::Sheet s;
+    hd::creep::Surface s;
     if (b.small(2)) s.outline = poly(b);
+    s.thickness = b.small(5) * 400000.0;
     for (int k = b.small(5); k > 0; --k) {
         hd::creep::Obstacle o;
         if (b.small(3) == 0) {
@@ -111,10 +114,15 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     double sum = 0;
     for (const auto& st : r.path) sum += st.length;
     if (std::abs(sum - r.distance) > 1e-6 * (1 + r.distance)) std::abort();
+    for (std::size_t k = 1; k < r.path.size(); ++k)
+        if (hd::length(r.path[k].from - r.path[k - 1].to) > 1) std::abort();
     if (s.bridges.empty() && r.distance < gap(s.source, s.target) - 1) std::abort();
     const hd::creep::Result wide = hd::creep::shortest(s, limit * 2 + 1);
     if (!wide.found || std::abs(wide.distance - r.distance) > 1) std::abort();
-    if (s.outline.empty() && s.obstacles.empty() && s.bridges.empty() &&
+    bool one_face = true;
+    for (const auto* g : {&s.source, &s.target})
+        for (const auto& q : *g) one_face = one_face && q.face == s.source[0].face;
+    if (one_face && s.outline.empty() && s.obstacles.empty() && s.bridges.empty() &&
         std::abs(r.distance - gap(s.source, s.target)) > 1)
         std::abort();
     return 0;

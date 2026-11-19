@@ -6,7 +6,9 @@
 
 #include <cmath>
 #include <numbers>
+#include <limits>
 #include <random>
+#include <stdexcept>
 
 #include "hd/creepage.hpp"
 
@@ -53,7 +55,7 @@ double total(const Result& r) {
 }  // namespace
 
 TEST_CASE("creepage: a straight gap between conductors", "[creepage]") {
-    Sheet s;
+    Surface s;
     s.source = {disc(0, 0, 0.5)};
     s.target = {disc(5, 0, 0.5)};
     Result r = shortest(s, 10 * MM);
@@ -61,38 +63,38 @@ TEST_CASE("creepage: a straight gap between conductors", "[creepage]") {
     CHECK(std::abs(r.distance - 4 * MM) < kExact);
     CHECK(std::abs(total(r) - r.distance) < kExact);
     // Pads: rectangles 2 mm apart, and a track (capsule) to a pad.
-    Sheet p;
+    Surface p;
     p.source = {rect(0, 0, 1, 1)};
     p.target = {rect(3, 0.5, 4, 2)};
     CHECK(std::abs(shortest(p, 10 * MM).distance - 2 * MM) < kExact);
-    Sheet t;
+    Surface t;
     t.source = {capsule(0, 0, 0, 10, 0.1)};
     t.target = {rect(1, 4, 2, 6)};
     CHECK(std::abs(shortest(t, 10 * MM).distance - 0.9 * MM) < kExact);
 }
 
 TEST_CASE("creepage: the limit cuts the search off", "[creepage]") {
-    Sheet s;
+    Surface s;
     s.source = {disc(0, 0, 0.5)};
     s.target = {disc(5, 0, 0.5)};
     CHECK_FALSE(shortest(s, 3.9 * MM).found);
     CHECK(shortest(s, 4 * MM).found);  // exactly at the limit: found
     CHECK_FALSE(shortest(s, -1).found);
-    Sheet empty;
+    Surface empty;
     empty.source = {disc(0, 0, 1)};
     CHECK_FALSE(shortest(empty, 10 * MM).found);
 }
 
 TEST_CASE("creepage: touching and overlapping conductors are 0 apart", "[creepage]") {
-    Sheet s;
+    Surface s;
     s.source = {disc(0, 0, 1)};
     s.target = {disc(1.5, 0, 1)};
     CHECK(shortest(s, MM).distance == 0);
-    Sheet in;
+    Surface in;
     in.source = {rect(0, 0, 10, 10)};
     in.target = {disc(5, 5, 0.1)};  // inside the pad
     CHECK(shortest(in, MM).distance == 0);
-    Sheet in2;
+    Surface in2;
     in2.source = {disc(5, 5, 0.1)};
     in2.target = {rect(0, 0, 10, 10)};
     CHECK(shortest(in2, MM).distance == 0);
@@ -101,7 +103,7 @@ TEST_CASE("creepage: touching and overlapping conductors are 0 apart", "[creepag
 TEST_CASE("creepage: round the end of a slot between two pads", "[creepage]") {
     // Pads at (0, 0) and (10, 0); a 1 mm slot from (5, -3) to (5, 3) between them. The path goes
     // round the slot's end at (5, 3): tangent, arc, tangent.
-    Sheet s;
+    Surface s;
     s.source = {disc(0, 0, 0.5)};
     s.target = {disc(10, 0, 0.5)};
     s.obstacles = {slot(5, -3, 5, 3, 0.5)};
@@ -114,11 +116,11 @@ TEST_CASE("creepage: round the end of a slot between two pads", "[creepage]") {
     for (const Step& st : r.path) arc = arc || st.arc;
     CHECK(arc);
     // Shorter the other way round when the slot is moved up: the same answer, mirrored.
-    Sheet m = s;
+    Surface m = s;
     m.obstacles = {slot(5, 3, 5, -3, 0.5)};
     CHECK(std::abs(shortest(m, 20 * MM).distance - want) < kExact);
     // A round hole in the way.
-    Sheet h;
+    Surface h;
     h.source = {disc(0, 0, 0.5)};
     h.target = {disc(10, 0, 0.5)};
     h.obstacles = {hole(5, 0, 2)};
@@ -129,20 +131,20 @@ TEST_CASE("creepage: round the end of a slot between two pads", "[creepage]") {
 TEST_CASE("creepage: along a slot's side between two slot ends", "[creepage]") {
     // Two holes side by side touching nothing: a long way round both. A horizontal slot from (2,
     // 0) to (8, 0) between pads above and below it: the path goes round one end.
-    Sheet s;
+    Surface s;
     s.source = {disc(5, 3, 0.5)};
     s.target = {disc(5, -3, 0.5)};
     s.obstacles = {slot(2, 0, 8, 0, 1)};
     const double want = around_circle({5 * MM, 3 * MM}, {5 * MM, -3 * MM}, {2 * MM, 0}, MM) - MM;
     CHECK(std::abs(shortest(s, 30 * MM).distance - want) < kExact);
     // Two holes making a wall with a gap: the path goes through the gap (straight).
-    Sheet g;
+    Surface g;
     g.source = {disc(0, 0, 0.5)};
     g.target = {disc(10, 0, 0.5)};
     g.obstacles = {hole(5, 2.5, 2), hole(5, -2.5, 2)};
     CHECK(std::abs(shortest(g, 30 * MM).distance - 9 * MM) < kExact);
     // Closed up: round the outside of both (the common outer tangent of the two circles).
-    Sheet w;
+    Surface w;
     w.source = {disc(0, 0, 0.5)};
     w.target = {disc(10, 0, 0.5)};
     w.obstacles = {hole(5, 2, 2.2), hole(5, -2, 2.2)};
@@ -155,14 +157,14 @@ TEST_CASE("creepage: along a slot's side between two slot ends", "[creepage]") {
 TEST_CASE("creepage: round a cutout's corner and the outline's inner corner", "[creepage]") {
     // A square cutout from (4, -2) to (6, 2) between pads at (0, 0) and (10, 0): over its top
     // corners.
-    Sheet s;
+    Surface s;
     s.source = {disc(0, 0, 0.5)};
     s.target = {disc(10, 0, 0.5)};
     s.obstacles = {cutout({{4, -2}, {6, -2}, {6, 2}, {4, 2}})};
     const double want = std::hypot(4, 2) * MM + 2 * MM + std::hypot(4, 2) * MM - MM;
     CHECK(std::abs(shortest(s, 20 * MM).distance - want) < kExact);
     // An L-shaped board: pads either side of its inner corner at (5, 5).
-    Sheet l;
+    Surface l;
     l.outline = {{0, 0}, {10 * MM, 0}, {10 * MM, 5 * MM}, {5 * MM, 5 * MM}, {5 * MM, 10 * MM}, {0, 10 * MM}};
     l.source = {disc(8, 4, 0.2)};
     l.target = {disc(4, 8, 0.2)};
@@ -174,23 +176,23 @@ TEST_CASE("creepage: round a cutout's corner and the outline's inner corner", "[
 }
 
 TEST_CASE("creepage: other conductors bridge for free", "[creepage]") {
-    Sheet s;
+    Surface s;
     s.source = {disc(0, 0, 0.5)};
     s.target = {disc(10, 0, 0.5)};
     s.bridges = {{capsule(2, 0, 8, 0, 0.25)}};
     CHECK(std::abs(shortest(s, 20 * MM).distance - 2.5 * MM) < kExact);
     // A bridge off to the side isn't used when going straight is shorter.
-    Sheet side = s;
+    Surface side = s;
     side.bridges = {{capsule(2, 6, 8, 6, 0.25)}};
     CHECK(std::abs(shortest(side, 20 * MM).distance - 9 * MM) < kExact);
     // Two bridges in a row, one a pad: both crossed.
-    Sheet two;
+    Surface two;
     two.source = {disc(0, 0, 0.5)};
     two.target = {disc(10, 0, 0.5)};
     two.bridges = {{rect(2, -1, 4, 1)}, {disc(6, 0, 1)}};
     CHECK(std::abs(shortest(two, 20 * MM).distance - (1.5 + 1 + 2.5) * MM) < kExact);
     // A bridge on the far side of a slot end: round the slot, then across.
-    Sheet sb;
+    Surface sb;
     sb.source = {disc(0, 0, 0.5)};
     sb.target = {disc(10, 0, 0.5)};
     sb.obstacles = {slot(5, -3, 5, 3, 0.5)};
@@ -204,7 +206,7 @@ TEST_CASE("creepage: a corner reached only through a bridge is not pruned", "[cr
     // Source at the origin, a long bridge running out to x = 20, the target just past its end
     // behind a wall whose top corner is at (21, 1). The corner is 21 mm from the source and 2 mm
     // from the target, so a bound that ignored the bridge would prune it at a 6 mm limit.
-    Sheet s;
+    Surface s;
     s.source = {disc(0, 0, 0.5)};
     s.bridges = {{capsule(1, 0, 20, 0, 0.0)}};
     s.target = {disc(22, 0, 0.0)};
@@ -220,7 +222,7 @@ TEST_CASE("creepage: a corner reached only through a bridge is not pruned", "[cr
 TEST_CASE("creepage: obstacle corners inside conductors and on hole edges", "[creepage]") {
     // A cutout from inside the source pad out to x = 3 blocks the straight line: the path runs
     // along its top edge from the pad (1, 0.5) to the corner (3, 0.5), then straight to the disc.
-    Sheet s;
+    Surface s;
     s.source = {rect(0, -1, 1, 1)};
     s.target = {disc(10, 0, 0.5)};
     s.obstacles = {cutout({{0.5, -0.5}, {3, -0.5}, {3, 0.5}, {0.5, 0.5}}),
@@ -237,7 +239,7 @@ TEST_CASE("creepage: obstacle corners inside conductors and on hole edges", "[cr
 
 TEST_CASE("creepage: a path round the inside of an outline's circle hole edge", "[creepage]") {
     // A pad sits right next to a hole, the other across it: tangents start on the pad's side.
-    Sheet s;
+    Surface s;
     s.source = {capsule(-3, -1, -3, 1, 0.2)};
     s.target = {capsule(3, -1, 3, 1, 0.2)};
     s.obstacles = {hole(0, 0, 2)};
@@ -256,7 +258,7 @@ TEST_CASE("creepage: results are deterministic and paths are continuous", "[cree
     std::mt19937 rng(7);
     std::uniform_real_distribution<double> u(0, 20);
     for (int k = 0; k < 40; ++k) {
-        Sheet s;
+        Surface s;
         s.outline = {{-5 * MM, -5 * MM}, {25 * MM, -5 * MM}, {25 * MM, 25 * MM}, {-5 * MM, 25 * MM}};
         s.source = {disc(u(rng), u(rng), 0.3)};
         s.target = {disc(u(rng), u(rng), 0.3)};
@@ -274,4 +276,281 @@ TEST_CASE("creepage: results are deterministic and paths are continuous", "[cree
         for (std::size_t i = 1; i < a.path.size(); ++i)
             CHECK(length(a.path[i].from - a.path[i - 1].to) < kExact);
     }
+}
+
+// ---- Two faces and walls ----
+
+namespace {
+
+Piece on(Piece p, int face) {
+    p.face = face;
+    return p;
+}
+
+std::vector<Vec> square(double x0, double y0, double x1, double y1) {
+    return {{x0 * MM, y0 * MM}, {x1 * MM, y0 * MM}, {x1 * MM, y1 * MM}, {x0 * MM, y1 * MM}};
+}
+
+// A path that changes face crosses a wall: one step on face kWall, and the faces either side.
+bool crosses_wall(const Result& r) {
+    for (const Step& s : r.path)
+        if (s.face == kWall) return true;
+    return false;
+}
+
+void continuous(const Result& r) {
+    CHECK(std::abs(total(r) - r.distance) < kExact);
+    for (std::size_t i = 1; i < r.path.size(); ++i) CHECK(length(r.path[i].from - r.path[i - 1].to) < kExact);
+}
+
+}  // namespace
+
+TEST_CASE("creepage: over the board edge to the other face", "[creepage][walls]") {
+    // Discs 0.25 mm from the bottom edge, one on each face: to the edge, down the wall, back.
+    Surface s;
+    s.outline = square(0, 0, 20, 20);
+    s.thickness = 1.6 * MM;
+    s.source = {disc(10, 0.75, 0.5)};
+    s.target = {on(disc(10, 0.75, 0.5), 1)};
+    Result r = shortest(s, 10 * MM);
+    REQUIRE(r.found);
+    CHECK(std::abs(r.distance - (0.25 + 1.6 + 0.25) * MM) < kExact);
+    CHECK(crosses_wall(r));
+    continuous(r);
+    // Offset along the edge: the wall is crossed on the slant. Unfolded, the target lies
+    // 0.75 + 1.6 + 0.75 mm from the source across the edge and 4 mm along it.
+    s.target = {on(disc(14, 0.75, 0.5), 1)};
+    Result o = shortest(s, 10 * MM);
+    REQUIRE(o.found);
+    CHECK(std::abs(o.distance - (std::hypot(4.0, 0.75 + 1.6 + 0.75) - 1.0) * MM) < kExact);
+    continuous(o);
+    // A thinner board: shorter.
+    s.thickness = 0.8 * MM;
+    CHECK(std::abs(shortest(s, 10 * MM).distance - (std::hypot(4.0, 0.75 + 0.8 + 0.75) - 1.0) * MM) < kExact);
+}
+
+TEST_CASE("creepage: round a convex corner of the wall", "[creepage][walls]") {
+    // Source near the bottom edge, target on the back near the left edge, both 1 mm from the
+    // corner. Unrolling the wall round the corner puts the target 2 mm along and
+    // 0.05 + T + 0.05 across: shorter than over either edge alone (2.815 mm).
+    Surface s;
+    s.outline = square(0, 0, 20, 20);
+    s.thickness = 1.6 * MM;
+    s.source = {disc(1, 0.05, 0)};
+    s.target = {on(disc(0.05, 1, 0), 1)};
+    Result r = shortest(s, 10 * MM);
+    REQUIRE(r.found);
+    CHECK(std::abs(r.distance - std::hypot(2.0, 0.05 + 1.6 + 0.05) * MM) < kExact);
+    continuous(r);
+}
+
+namespace {
+
+// The shortest path from point p on the front through the wall of hole (c, r) to point q on the
+// back, by brute force over where it meets the rim on each face: independent of the engine.
+double through_hole(Vec p, Vec q, Vec c, double r, double T) {
+    auto rim = [&](double a) { return c + Vec{std::cos(a), std::sin(a)} * r; };
+    auto visible = [&](Vec from, double& lo, double& hi) {
+        const double base = std::atan2(from.y - c.y, from.x - c.x), half = std::acos(r / length(from - c));
+        lo = base - half;
+        hi = base + half;
+    };
+    auto cost = [&](double a1, double a2) {
+        double da = std::remainder(a2 - a1, 2 * std::numbers::pi);
+        return length(rim(a1) - p) + std::hypot(r * da, T) + length(rim(a2) - q);
+    };
+    double l1, h1, l2, h2;
+    visible(p, l1, h1);
+    visible(q, l2, h2);
+    double best = std::numeric_limits<double>::infinity(), b1 = 0, b2 = 0;
+    for (int pass = 0; pass < 3; ++pass) {
+        const int n = 600;
+        for (int i = 0; i <= n; ++i)
+            for (int j = 0; j <= n; ++j) {
+                const double a1 = l1 + (h1 - l1) * i / n, a2 = l2 + (h2 - l2) * j / n;
+                if (const double v = cost(a1, a2); v < best) {
+                    best = v;
+                    b1 = a1;
+                    b2 = a2;
+                }
+            }
+        const double w1 = 2 * (h1 - l1) / n, w2 = 2 * (h2 - l2) / n;
+        l1 = std::max(l1, b1 - w1);
+        h1 = std::min(h1, b1 + w1);
+        l2 = std::max(l2, b2 - w2);
+        h2 = std::min(h2, b2 + w2);
+    }
+    return best;
+}
+
+}  // namespace
+
+TEST_CASE("creepage: through an unplated hole's wall", "[creepage][walls]") {
+    Surface s;
+    s.outline = square(-20, -20, 20, 20);
+    s.thickness = 1.6 * MM;
+    s.obstacles = {hole(0, 0, 1)};
+    // Both on the same side of the hole: to the rim, straight down the wall, back.
+    s.source = {disc(-3, 0, 0.5)};
+    s.target = {on(disc(-3, 0, 0.5), 1)};
+    Result r = shortest(s, 10 * MM);
+    REQUIRE(r.found);
+    CHECK(std::abs(r.distance - (2 * 1.5 + 1.6) * MM) < kExact);
+    CHECK(crosses_wall(r));
+    continuous(r);
+    // On opposite sides: round the wall on a helix. Far shorter than over the board edge.
+    s.target = {on(disc(3, 0, 0.5), 1)};
+    Result o = shortest(s, 10 * MM);
+    REQUIRE(o.found);
+    const double want = through_hole({-3 * MM, 0}, {3 * MM, 0}, {0, 0}, 1 * MM, 1.6 * MM) - 1.0 * MM;
+    CHECK(std::abs(o.distance - want) < kExact);
+    continuous(o);
+    // Off the axis too: no symmetry to lean on.
+    s.source = {disc(-2, 2.5, 0.25)};
+    s.target = {on(disc(2.5, -1, 0.25), 1)};
+    Result a = shortest(s, 12 * MM);
+    REQUIRE(a.found);
+    const double wa = through_hole({-2 * MM, 2.5 * MM}, {2.5 * MM, -1 * MM}, {0, 0}, 1 * MM, 1.6 * MM) - 0.5 * MM;
+    CHECK(std::abs(a.distance - wa) < kExact);
+}
+
+TEST_CASE("creepage: down a slot's straight wall", "[creepage][walls]") {
+    // A slot's left side runs along x = -0.5. The target is on the back 3 mm further up:
+    // unfolded across the side it lies 1.5 + T + 1.5 mm away across and 3 mm along.
+    Surface s;
+    s.outline = square(-20, -20, 20, 20);
+    s.thickness = 1.6 * MM;
+    s.obstacles = {slot(0, -5, 0, 5, 0.5)};
+    s.source = {disc(-2, 0, 0.5)};
+    s.target = {on(disc(-2, 3, 0.5), 1)};
+    Result r = shortest(s, 10 * MM);
+    REQUIRE(r.found);
+    CHECK(std::abs(r.distance - (std::hypot(3.0, 1.5 + 1.6 + 1.5) - 1.0) * MM) < kExact);
+    continuous(r);
+    // A cutout's wall works the same way.
+    Surface c = s;
+    c.obstacles = {cutout({{-0.5, -5}, {0.5, -5}, {0.5, 5}, {-0.5, 5}})};
+    CHECK(std::abs(shortest(c, 10 * MM).distance - (std::hypot(3.0, 1.5 + 1.6 + 1.5) - 1.0) * MM) < kExact);
+}
+
+TEST_CASE("creepage: a conductor on both faces carries the path through the board", "[creepage][walls]") {
+    Surface s;
+    s.outline = square(-20, -20, 20, 20);
+    s.thickness = 1.6 * MM;
+    s.source = {disc(0, 0, 0.5)};
+    s.target = {on(disc(10, 0, 0.5), 1)};
+    s.bridges = {{disc(5, 0, 0.5), on(disc(5, 0, 0.5), 1)}};  // a via
+    Result r = shortest(s, 12 * MM);
+    REQUIRE(r.found);
+    CHECK(std::abs(r.distance - 8 * MM) < kExact);
+    CHECK_FALSE(crosses_wall(r));
+    // The same place, but two different conductors: no way through there, and the board edge is
+    // far away.
+    s.bridges = {{disc(5, 0, 0.5)}, {on(disc(5, 0, 0.5), 1)}};
+    CHECK_FALSE(shortest(s, 12 * MM).found);
+    // The source itself on both faces (a plated pad): straight to the target on the back.
+    Surface p;
+    p.thickness = 1.6 * MM;
+    p.source = {disc(0, 0, 0.5), on(disc(0, 0, 0.5), 1)};
+    p.target = {on(disc(10, 0, 0.5), 1)};
+    CHECK(std::abs(shortest(p, 12 * MM).distance - 9 * MM) < kExact);
+}
+
+TEST_CASE("creepage: the raster checker's calibration cases", "[creepage][walls]") {
+    // tests/test_creepage6.py in docs/research/mps-switching-cell, re-derived: a 30 mm board
+    // (the raster's 600 cells of 0.05 mm, less a 0.25 mm border), 2.5 mm thick, 2 mm pads.
+    const double T = 2.5;
+    Surface base;
+    base.outline = square(0.25, 0.25, 29.75, 29.75);
+    base.thickness = T * MM;
+    // Plain gap: 10 mm.
+    Surface s = base;
+    s.source = {rect(5, 14, 7, 16)};
+    s.target = {rect(17, 14, 19, 16)};
+    CHECK(std::abs(shortest(s, 11 * MM).distance - 10 * MM) < kExact);
+    // Diagonal: corner to corner, 8 mm by 5 mm.
+    Surface d = base;
+    d.source = {rect(5, 14, 7, 16)};
+    d.target = {rect(15, 21, 17, 23)};
+    CHECK(std::abs(shortest(d, 11 * MM).distance - std::hypot(8.0, 5.0) * MM) < kExact);
+    // A 1 mm by 10 mm slot across the straight line: corner, slot end, across it, corner.
+    Surface sl = s;
+    sl.obstacles = {cutout({{11.5, 10}, {12.5, 10}, {12.5, 20}, {11.5, 20}})};
+    CHECK(std::abs(shortest(sl, 20 * MM).distance - (2 * std::hypot(4.5, 4.0) + 1.0) * MM) < kExact);
+    // Over the board edge: 0.25 mm to the edge, down the wall, 0.25 mm back.
+    Surface e = base;
+    e.source = {rect(5, 0.5, 7, 1.5)};
+    e.target = {on(rect(5, 0.5, 7, 1.5), 1)};
+    CHECK(std::abs(shortest(e, 11 * MM).distance - (0.25 + T + 0.25) * MM) < kExact);
+    // Floating copper bridges 4 mm of the 10 mm gap.
+    Surface f = s;
+    f.bridges = {{rect(10, 14, 14, 16)}};
+    CHECK(std::abs(shortest(f, 11 * MM).distance - 6 * MM) < kExact);
+    // A 23 mm floating conductor between pads 31 mm apart can't hide the two 4 mm gaps.
+    Surface lng = base;
+    lng.source = {rect(1, 14, 3, 16)};
+    lng.target = {rect(26, 14, 28, 16)};  // 23 mm apart, so 4 + 4 mm either side of a 15 mm conductor
+    lng.bridges = {{rect(7, 14.5, 22, 15.5)}};
+    CHECK(std::abs(shortest(lng, 11 * MM).distance - 8 * MM) < kExact);
+    // A plated pad on both faces between a front pad and a back pad: 3 mm and 3 mm.
+    Surface th = base;
+    th.source = {rect(5, 14, 7, 16)};
+    th.target = {on(rect(15, 14, 17, 16), 1)};
+    th.bridges = {{rect(10, 14.5, 12, 15.5), on(rect(10, 14.5, 12, 15.5), 1)}};
+    CHECK(std::abs(shortest(th, 11 * MM).distance - 6 * MM) < kExact);
+    // An unplated 1 mm hole between a front pad and a back pad: to the hole, through its wall
+    // and on, far less than round the board edge.
+    Surface h = base;
+    h.obstacles = {hole(15, 15, 0.5)};
+    h.source = {rect(12.5, 14, 13.5, 16)};
+    h.target = {on(rect(16.5, 14, 17.5, 16), 1)};
+    Result rh = shortest(h, 11 * MM);
+    REQUIRE(rh.found);
+    CHECK(rh.distance > (1.0 + T) * MM);
+    CHECK(rh.distance < (1.0 + T + 3.5) * MM);
+}
+
+TEST_CASE("creepage: bad input is rejected, not taken as no path", "[creepage][walls]") {
+    Surface s;
+    s.source = {disc(0, 0, 0.5)};
+    s.target = {on(disc(5, 0, 0.5), 2)};
+    CHECK_THROWS_AS(shortest(s, 10 * MM), std::invalid_argument);
+    s.target = {};
+    s.source = {on(disc(0, 0, 0.5), -1)};
+    CHECK_THROWS_AS(shortest(s, 10 * MM), std::invalid_argument);
+    Surface t;
+    t.source = {disc(0, 0, 0.5)};
+    t.target = {disc(5, 0, 0.5)};
+    t.thickness = -1;
+    CHECK_THROWS_AS(shortest(t, 10 * MM), std::invalid_argument);
+    t.thickness = std::numeric_limits<double>::quiet_NaN();
+    CHECK_THROWS_AS(shortest(t, 10 * MM), std::invalid_argument);
+}
+
+TEST_CASE("creepage: round a hole on one face, then over the edge, or down its wall", "[creepage][walls]") {
+    // A hole sits between the source and the bottom edge. Two ways to the target on the back:
+    // wrap the hole on the front and go over the edge (unfolded, the target lies at
+    // (0, -T - 0.5)), or go down the hole's own wall on a helix. Both computed independently;
+    // the helix is shorter here (6.53 mm against 8.37 mm).
+    Surface s;
+    s.outline = square(-20, 0, 20, 20);
+    s.thickness = 1.6 * MM;
+    s.obstacles = {hole(0, 3, 1),
+                   // Not obstacles: ignored, not walls.
+                   Obstacle{{5 * MM, 5 * MM}, {5 * MM, 5 * MM}, 0, {}}, Obstacle{{}, {}, 0, {{1 * MM, 1 * MM}, {2 * MM, 2 * MM}}}};
+    s.source = {disc(0, 6, 0)};
+    s.target = {on(disc(0, 0.5, 0), 1)};
+    Result r = shortest(s, 12 * MM);
+    REQUIRE(r.found);
+    const double edge = around_circle({0, 6 * MM}, {0, -(1.6 + 0.5) * MM}, {0, 3 * MM}, 1 * MM);
+    const double helix = through_hole({0, 6 * MM}, {0, 0.5 * MM}, {0, 3 * MM}, 1 * MM, 1.6 * MM);
+    CHECK(helix < edge - MM);
+    CHECK(std::abs(r.distance - std::min(edge, helix)) < kExact);
+    CHECK(crosses_wall(r));
+    continuous(r);
+    // A thicker board makes both longer; the engine still takes the shorter.
+    s.thickness = 4 * MM;
+    const double edge4 = around_circle({0, 6 * MM}, {0, -(4 + 0.5) * MM}, {0, 3 * MM}, 1 * MM);
+    const double helix4 = through_hole({0, 6 * MM}, {0, 0.5 * MM}, {0, 3 * MM}, 1 * MM, 4 * MM);
+    CHECK(std::abs(shortest(s, 20 * MM).distance - std::min(edge4, helix4)) < kExact);
 }
