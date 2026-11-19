@@ -350,7 +350,7 @@ private:
         for (const SNode* at : {&n, n.find("effects")}) {
             if (!at) continue;
             for (const auto& c : at->items) {
-                if (!c.is_list && c.atom == "hide") return true;
+                if (!c.is_list && !c.quoted && c.atom == "hide") return true;  // not a text that says "hide"
                 if (c.is_list && c.head() == "hide" && !(c.size() > 1 && c.atom_at(1) == "no")) return true;
             }
         }

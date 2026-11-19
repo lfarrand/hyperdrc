@@ -528,6 +528,7 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
     p.raw("(gr_text_box \"box\" (start 0 0) (end 4 2) (layer \"F.Cu\") (uuid \"t6\"))");
     p.raw("(dimension (type aligned) (layer \"F.Cu\") (uuid \"d1\") (pts (xy 0 0) (xy 5 0)))");
     p.raw("(gr_text \"no layer\" (at 5 5) (uuid \"t7\"))");
+    p.raw("(gr_text \"hide\" (at 5 5) (layer \"F.Cu\") (uuid \"t8\"))");  // a text that says "hide" is shown
     p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 20 20) (uuid \"fp\")"
           " (property \"Reference\" \"R1\" (at 0 0) (layer \"F.Cu\") (uuid \"p1\"))"
           " (property \"Value\" \"1k\" (at 0 1) (layer \"F.Cu\") (hide yes) (uuid \"p2\"))"
@@ -535,10 +536,10 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
           " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.Cu\") (uuid \"l1\"))"
           " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.SilkS\") (uuid \"l2\")))");
     Board b = read_board(p.str());
-    // Board: 3 graphics, 2 texts, 1 text box, 1 dimension. Footprint: 2 visible texts, 1 line.
-    CHECK(b.unread_copper == 10);
+    // Board: 3 graphics, 3 texts, 1 text box, 1 dimension. Footprint: 2 visible texts, 1 line.
+    CHECK(b.unread_copper == 11);
     CHECK(has_note(b, "graphics on copper layers not checked yet (3 times"));
-    CHECK(has_note(b, "text on copper layers not checked yet (4 times"));
+    CHECK(has_note(b, "text on copper layers not checked yet (5 times"));
     CHECK(has_note(b, "footprint graphics on copper layers not checked yet"));
     CHECK(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(b.edges.empty());

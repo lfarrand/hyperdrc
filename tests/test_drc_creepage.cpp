@@ -629,3 +629,26 @@ TEST_CASE("creepage: a round board drawn as two arcs has its cutout", "[creepage
     CHECK(circle > 5.05);  // round the 1 mm cutout, not the 5 mm straight through it
     CHECK(arcs == Approx(circle).margin(1e-3));
 }
+
+TEST_CASE("creepage: a small cutout near a curved board edge is a hole", "[creepage][drc][review]") {
+    // A round board of radius 10 mm and a 0.1 mm round cutout at (9.7, 1.93), inside the board
+    // but outside a coarse polygon of it, between two small pads: round the cutout, as round
+    // the same hole drilled unplated, not straight across it. The edge drawn as a circle and
+    // as two arcs.
+    auto run = [&](const std::string& outline, const std::string& hole) {
+        Pcb p(false);
+        p.raw(outline).raw(hole);
+        p.raw(pad("P1", 9.7, 1.73, 0.01, 0.01, "HV")).raw(pad("P2", 9.7, 2.13, 0.01, 0.01, "LV"));
+        Board b = read_board(p.str());
+        auto c = creepage(check(b, with_rules(b, "(version 1)\n(rule hv (condition \"A.NetName == 'HV'\") (constraint creepage (min 2mm)))\n"), true));
+        return c.empty() ? -1.0 : c[0].actual / MM;
+    };
+    const std::string circle = "(gr_circle (center 0 0) (end 10 0) (layer \"Edge.Cuts\"))";
+    const std::string arcs = "(gr_arc (start -10 0) (mid 0 -10) (end 10 0) (layer \"Edge.Cuts\")) (gr_arc (start 10 0) (mid 0 10) (end -10 0) (layer \"Edge.Cuts\"))";
+    const std::string cut = "(gr_circle (center 9.7 1.93) (end 9.8 1.93) (layer \"Edge.Cuts\"))";
+    const std::string drilled = "(footprint \"L:H\" (layer \"F.Cu\") (at 9.7 1.93) (pad \"\" np_thru_hole circle (at 0 0) (size 0.2 0.2) (drill 0.2) (layers \"*.Cu\")))";
+    const double want = run(circle, drilled);
+    CHECK(want > 0.39 + 0.02);  // 0.39 mm is straight across
+    CHECK(run(circle, cut) == Approx(want).margin(1e-3));
+    CHECK(run(arcs, cut) == Approx(want).margin(1e-3));
+}

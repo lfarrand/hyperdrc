@@ -158,20 +158,22 @@ CreepBody creep_body(const Board& b) {
         if (closed && l.runs.size() >= 2) loops.push_back(std::move(l));
         else body.open_pieces += static_cast<int>(l.runs.size());
     }
-    // A loop inside another (an odd number of others) is a cutout.
-    std::vector<std::vector<Vec>> rough(loops.size());
-    for (std::size_t i = 0; i < loops.size(); ++i) {
-        if (loops[i].circle) {
-            for (int k = 0; k < 16; ++k) rough[i].push_back(polar(loops[i].c, loops[i].r, 2 * kPi * k / 16));
-        } else {
-            rough[i] = rough_loop(loops[i].runs);
-        }
-    }
+    // A loop inside another (an odd number of others) is a cutout. Told by one point of the
+    // loop against the others as they are: a circle exactly, a loop with arcs through chords
+    // no further than kChordError outside it (a coarse polygon would put a small cutout near a
+    // curved edge outside the board).
+    std::vector<std::vector<Vec>> fine(loops.size());
+    for (std::size_t i = 0; i < loops.size(); ++i)
+        if (!loops[i].circle) fine[i] = chord_loop(loops[i].runs, true);
+    auto holds = [&](std::size_t j, Vec p) {
+        if (loops[j].circle) return length(p - loops[j].c) < loops[j].r;
+        return fine[j].size() >= 3 && inside(fine[j], p);
+    };
     for (std::size_t i = 0; i < loops.size(); ++i) {
         const Vec probe = loops[i].circle ? polar(loops[i].c, loops[i].r, 0) : loops[i].runs.front().a;
         int depth = 0;
         for (std::size_t j = 0; j < loops.size(); ++j)
-            if (j != i && rough[j].size() >= 3 && inside(rough[j], probe)) ++depth;
+            if (j != i && holds(j, probe)) ++depth;
         const bool outer = depth % 2 == 0;
         if (loops[i].circle) {
             if (outer) {
@@ -187,7 +189,7 @@ CreepBody creep_body(const Board& b) {
             }
             continue;
         }
-        std::vector<Vec> poly = chord_loop(loops[i].runs, outer);
+        std::vector<Vec> poly = outer ? fine[i] : chord_loop(loops[i].runs, false);  // fine[i] is still needed for later loops
         if (poly.size() < 3) continue;
         if (outer) body.outlines.push_back(std::move(poly));
         else body.holes.push_back({{}, {}, 0, std::move(poly)});

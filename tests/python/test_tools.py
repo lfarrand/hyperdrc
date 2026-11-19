@@ -250,6 +250,26 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(len(kk & ok), 1)
         self.assertIn(("creepage", ("A", "B", "r", "hyperdrc 1.0009")), ok - kk)
         self.assertEqual(bench.creepage_keys([], []), (set(), set(), {}, {}))
+        # as many as can be paired are: in order, not nearest first (which would pair 1.0010
+        # with 1.0015, or 1.0000 with 1.0001, and strand one on each side)
+        for k, o in (([1.001, 1.0022], [1.0001, 1.0015]), ([1.0, 1.001], [0.9992, 1.0001])):
+            kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", d, None) for d in k], [(("A", "B"), "r", d, None) for d in o])
+            self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (2, 0, 0), (k, o))
+        # one of ours below every KiCad distance, one of KiCad's above ours
+        kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", d, None) for d in (2.0, 3.0, 9.0)],
+                                           [(("A", "B"), "r", d, None) for d in (1.0, 2.0005, 3.0)])
+        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (2, 1, 1))
+        # equal distances are findings of their own: two missed are two, a pair is one of them
+        two = [(("A", "B"), "r", 4.8, "error"), (("A", "B"), "r", 4.8, "warning")]
+        kk, ok, ks, _ = bench.creepage_keys(two, [])
+        self.assertEqual((len(kk), len(ok)), (2, 0))
+        self.assertEqual(sorted(ks.values()), ["error", "warning"])
+        kk, ok, _, _ = bench.creepage_keys([], two)
+        self.assertEqual((len(kk), len(ok)), (0, 2))
+        kk, ok, ks, os_ = bench.creepage_keys(two, [(("A", "B"), "r", 4.8, "error")])
+        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (1, 1, 0))
+        kk, ok, _, _ = bench.creepage_keys(two, two)
+        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (2, 0, 0))
         # touching copper: ours is exactly 0, KiCad's some small number: matched by rule and nets
         kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", 0.0315, None), (("A", "B"), "r", 2.0, None)],
                                            [(("A", "B"), "r", 0.0, None), (("A", "B"), "r", 2.0, None)])

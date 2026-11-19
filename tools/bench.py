@@ -43,8 +43,8 @@ hyperdrc runs with --timing, and its stage times go into the JSON (`hyperdrc_tim
 
 Creepage: hyperdrc runs with --creepage-kicad (KiCad's model of it), and findings are matched
 tie-aware: by rule, net pair and distance (within CREEPAGE_TOL_MM), because for equal paths
-KiCad's witness items vary from run to run. Within a rule and pair, distances are paired
-nearest first; the rest are missed or extra.
+KiCad's witness items vary from run to run. Within a rule and pair, distances are paired in
+ascending order (as many as can be); the rest are missed or extra.
 
 --no-creepage runs both checkers on a temporary copy whose custom rules (.kicad_dru) have their
 creepage constraints removed: KiCad's creepage engine can run out of memory on large boards
@@ -331,8 +331,14 @@ def hyperdrc_creepage(report):
 
 def creepage_keys(kicad, ours, tol=CREEPAGE_TOL_MM):
     """Finding keys for the two lists of creepage records, equal where they match: same rule and
-    net pair, distances within `tol`, paired nearest first. Returns (kicad keys, our keys,
-    {key: kicad severity}, {key: our severity}).
+    net pair, distances within `tol`. Returns (kicad keys, our keys, {key: kicad severity},
+    {key: our severity}).
+
+    Within a rule and net pair both lists are taken in ascending order of distance and paired
+    as they come, which pairs as many as can be paired (taking the nearest first can leave two
+    unpaired that an ordered pairing matches). Every finding has a key of its own: equal
+    distances between the same nets under the same rule (two item pairs equally far apart) are
+    numbered, and a pair shares its number.
 
     Where the two nets' copper touches or overlaps (a short, which both report as one), the
     distance is 0, and hyperdrc says 0. KiCad's graph over overlapping shapes gives some small
@@ -346,33 +352,39 @@ def creepage_keys(kicad, ours, tol=CREEPAGE_TOL_MM):
     kk, ok, ks, os_ = set(), set(), {}, {}
     for (nets, rule), (ka, oa) in sorted(groups.items()):
         ka, oa = sorted(ka), sorted(oa)
+        match = [None] * len(ka)         # KiCad's i with ours match[i]
         used = [False] * len(oa)
-        match = [None] * len(ka)
-        for i, (dist, _) in enumerate(ka):
-            best = None
-            for j, (d2, _) in enumerate(oa):
-                if not used[j] and abs(d2 - dist) <= tol and (best is None or abs(d2 - dist) < abs(oa[best][0] - dist)):
-                    best = j
-            if best is not None:
-                used[best] = True
-                match[i] = best
+        i = j = 0
+        while i < len(ka) and j < len(oa):
+            if abs(oa[j][0] - ka[i][0]) <= tol:
+                match[i], used[j] = j, True
+                i, j = i + 1, j + 1
+            elif oa[j][0] < ka[i][0]:
+                j += 1
+            else:
+                i += 1
         touching = [j for j, (d2, _) in enumerate(oa) if not used[j] and d2 == 0]
         for i in range(len(ka)):
             if match[i] is None and touching:
                 match[i] = touching.pop(0)
                 used[match[i]] = True
+        seen = {}
+
+        def key_of(label):
+            seen[label] = seen.get(label, 0) + 1
+            return ("creepage", nets + (rule, label if seen[label] == 1 else "%s #%d" % (label, seen[label])))
         for i, (dist, sev) in enumerate(ka):
             if match[i] is None:
-                key = ("creepage", nets + (rule, "kicad %.4f" % dist))
+                key = key_of("kicad %.4f" % dist)
             else:
-                key = ("creepage", nets + (rule, "%.4f" % dist))
+                key = key_of("%.4f" % dist)
                 ok.add(key)
                 os_[key] = oa[match[i]][1]
             kk.add(key)
             ks[key] = sev
         for j, (dist, sev) in enumerate(oa):
             if not used[j]:
-                key = ("creepage", nets + (rule, "hyperdrc %.4f" % dist))
+                key = key_of("hyperdrc %.4f" % dist)
                 ok.add(key)
                 os_[key] = sev
     return kk, ok, ks, os_
