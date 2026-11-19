@@ -1585,6 +1585,18 @@ struct Checker {
         // One network per sheet and outline, every net's copper a conductor, built once at the
         // largest target it serves. The physical model crosses other copper for free; KiCad's
         // passes it by (and has the layer's track centre lines as barriers).
+        // Only the copper a search can use goes in: KiCad's model passes other nets by, so only
+        // the nets searched from or to; the physical one crosses them, so also any net within
+        // the limit of those (a path no longer than the limit stays that near its ends).
+        std::vector<std::vector<std::size_t>> wanted(net_limit.size());
+        for (const Job& j : jobs) {
+            wanted[j.net].push_back(j.na);
+            wanted[j.net].push_back(j.nb);
+        }
+        for (auto& w : wanted) {
+            std::sort(w.begin(), w.end());
+            w.erase(std::unique(w.begin(), w.end()), w.end());
+        }
         std::vector<std::unique_ptr<creep::Network>> networks(net_limit.size());
         auto network = [&](std::size_t ni) -> const creep::Network& {
             if (!networks[ni]) {
@@ -1594,9 +1606,20 @@ struct Checker {
                 b.obstacles = body.holes;
                 b.thickness = thickness;
                 b.barriers = sheets[si].barriers;
+                std::vector<char> keep(nn, 0);
+                for (std::size_t n : wanted[ni]) keep[n] = 1;
+                if (!kicad_mode)
+                    for (std::size_t n = 0; n < nn; ++n)
+                        if (!keep[n] && has[n])
+                            for (std::size_t m : wanted[ni])
+                                if (box_gap(net_box[n], net_box[m]) <= net_limit[ni]) {
+                                    keep[n] = 2;
+                                    break;
+                                }
                 std::vector<std::vector<creep::Piece>> conductors(nn);
                 for (std::size_t n = 0; n < nn; ++n)
-                    for (const auto& c : sheets[si].nets[n]) conductors[n].push_back(c.piece);
+                    if (keep[n])
+                        for (const auto& c : sheets[si].nets[n]) conductors[n].push_back(c.piece);
                 networks[ni] = std::make_unique<creep::Network>(b, std::move(conductors), net_limit[ni]);
             }
             return *networks[ni];
@@ -1607,7 +1630,10 @@ struct Checker {
         {
             std::map<std::pair<std::size_t, std::size_t>, std::vector<std::size_t>> from;  // (network, net A) -> jobs
             for (std::size_t k = 0; k < jobs.size(); ++k) from[{jobs[k].net, jobs[k].na}].push_back(k);
+            std::size_t last = 0;
             for (const auto& [key, ks] : from) {
+                if (key.first != last) networks[last].reset();  // done with it: the map is network-major
+                last = key.first;
                 std::vector<std::pair<std::size_t, double>> targets;
                 for (std::size_t k : ks) targets.emplace_back(jobs[k].nb, jobs[k].target);
                 std::vector<creep::Result> rs = network(key.first).shortest(key.second, targets, !kicad_mode);

@@ -697,9 +697,33 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
   - Per wall piece, only the cores of a conductor that can be nearest to it.
   - Wall crossings skipped when a conductor's nearest core is out of reach.
   - One Dijkstra from each net to all its partners, with work space reused between searches.
+  - Only the copper a search can use goes into a network:
+    - KiCad's model: the nets searched.
+    - The physical model: also the nets within the limit of those.
+  - Core-to-core links are made a conductor at a time, with only the later conductors' cores
+    looked up. The shortest is tried first, and the rest are sorted only when it isn't clear.
+  - Networks are freed when done.
 
-  On `video` with an 8 mm rule on every pair, KiCad's model went from 26.8 s to 4.5 s and the
-  physical model from 143 s to 8.7 s.
+  Timings with an 8 mm rule on every pair, on `video`:
+
+  | Model | Before | After |
+  |---|---|---|
+  | KiCad's | 26.8 s | 2.1 s |
+  | Physical | 143 s | 6.5 s |
+
+  `vme-wren` with a 6 mm rule on the `/FP_IO*` nets, against the first version of this item:
+
+  | Model | Before | After |
+  |---|---|---|
+  | KiCad's | 97 s, 1.8 GB | 5.5 s, 0.4 GB |
+  | Physical | 97 s | 40 s, 1.1 GB |
+
+  A looser stop for the golden-section search (1e-4 to 1e-2 nm) was tried and rejected: it lost
+  paths touching corners on 49 to 50 of the 2,690 fuzz inputs.
+- **MPS job.** The second run (f0d9195) was lost when the runner shut down during the creepage
+  step, probably out of memory. `creepage_summary.py` now prints each row as soon as it is
+  known, caps each run's memory (`--max-memory`, 5,000 MB by default) and is given 900 s per
+  run in CI.
 - **Still to do.**
   - The MPS board again, with the faster engine.
   - Recording the times in BENCHMARKS.

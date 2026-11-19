@@ -113,19 +113,22 @@ bool segments_meet(Vec u, Vec v, Vec p, Vec q) {
 }
 
 // The minimum of f over [lo, hi] by golden-section search (exact for a convex f), with its
-// argument. Deterministic.
+// argument. Deterministic. Arguments are arclengths in nm. The stop is far finer than any
+// length needs, because the legs to the point found are then tested against obstacles at
+// kTol: 1e-4 to 1e-2 lose paths that touch a corner (49 to 50 of 2,690 fuzz inputs differ).
+constexpr double kArgTol = 1e-6;
 template <class F>
 double golden_min(F&& f, double lo, double hi, double& arg) {
     double best = f(lo);
     arg = lo;
-    if (!(hi - lo > 1e-6)) return best;
+    if (!(hi - lo > kArgTol)) return best;
     if (const double v = f(hi); v < best) {
         best = v;
         arg = hi;
     }
     constexpr double g = 0.6180339887498949;
     double a = lo, b = hi, c = b - g * (b - a), d = a + g * (b - a), fc = f(c), fd = f(d);
-    for (int it = 0; it < 200 && b - a > 1e-6; ++it) {
+    for (int it = 0; it < 200 && b - a > kArgTol; ++it) {
         if (fc <= fd) {
             b = d;
             d = c;
@@ -753,9 +756,9 @@ private:
             for (std::size_t x = ix(x0); x <= ix(x1); ++x) fn(y * nx_ + x);
     }
     // Every core on face f whose box comes within `reach` of the box (x0, y0)-(x1, y1), each
-    // once, in a fixed order.
+    // once, in a fixed order (and some further ones); with `min_group`, only of groups from it on.
     template <class F>
-    void near_cores(int f, double x0, double y0, double x1, double y1, double reach, F&& fn) const {
+    void near_cores(int f, double x0, double y0, double x1, double y1, double reach, F&& fn, int min_group = 0) const {
         if (refs_.empty()) return;
         if (++epoch_ == 0) {  // wrapped: forget every mark
             std::fill(seen_.begin(), seen_.end(), 0);
@@ -766,8 +769,13 @@ private:
         hits.clear();
         each_cell(x0 - reach, y0 - reach, x1 + reach, y1 + reach, [&](std::size_t k) {
             for (std::uint32_t i : cells_[k]) {
-                if (seen_[i] == epoch_ || refs_[i].f != f) continue;
+                const CoreRef& r = refs_[i];
+                if (seen_[i] == epoch_ || r.f != f || r.g < min_group) continue;
                 seen_[i] = epoch_;
+                const Core& c = *r.c;
+                if (std::min(c.a.x, c.b.x) - c.r > x1 + reach || std::max(c.a.x, c.b.x) + c.r < x0 - reach ||
+                    std::min(c.a.y, c.b.y) - c.r > y1 + reach || std::max(c.a.y, c.b.y) + c.r < y0 - reach)
+                    continue;
                 hits.push_back(i);
             }
         });
@@ -888,9 +896,54 @@ private:
             double len;
             Vec pa, pb;
         };
-        std::vector<Cand> cand;
+        // A group at a time (refs_ is in group order), so the candidates held are only one
+        // group's: the same links, in the same order, as sorting them all at once.
+        // Per other group h, its candidates in the order found; the shortest (the first of
+        // equals) is nearly always clear, so the rest are sorted only when it isn't.
+        std::vector<std::vector<Cand>> by_h;
+        std::vector<int> slot(groups_.size(), -1);
+        std::vector<int> hs;
+        auto add_cand = [&](const Cand& c) {
+            int& s = slot[static_cast<std::size_t>(c.h)];
+            if (s < 0) {
+                s = static_cast<int>(hs.size());
+                hs.push_back(c.h);
+                if (by_h.size() < hs.size()) by_h.emplace_back();
+            }
+            by_h[static_cast<std::size_t>(s)].push_back(c);
+        };
+        auto flush = [&] {
+            std::vector<int> order = hs;
+            std::sort(order.begin(), order.end());
+            for (int h : order) {
+                auto& cs = by_h[static_cast<std::size_t>(slot[static_cast<std::size_t>(h)])];
+                std::size_t best = 0;
+                for (std::size_t k = 1; k < cs.size(); ++k)
+                    if (cs[k].len < cs[best].len) best = k;
+                if (usable(cs[best].pa, cs[best].pb, cs[best].len)) {
+                    add_straight(cs[best].g, cs[best].h, cs[best].pa, cs[best].pb, cs[best].len, f);
+                } else {
+                    std::stable_sort(cs.begin(), cs.end(), [](const Cand& x, const Cand& y) { return x.len < y.len; });
+                    for (const Cand& c : cs)
+                        if (usable(c.pa, c.pb, c.len)) {
+                            add_straight(c.g, c.h, c.pa, c.pb, c.len, f);
+                            break;
+                        }
+                }
+            }
+            for (std::size_t k = 0; k < hs.size(); ++k) {
+                by_h[k].clear();
+                slot[static_cast<std::size_t>(hs[k])] = -1;
+            }
+            hs.clear();
+        };
+        int current = -1;
         for (const CoreRef& x : refs_) {
             if (x.f != f) continue;
+            if (x.g != current) {
+                flush();
+                current = x.g;
+            }
             const Core& cx = *x.c;
             near_cores(f, std::min(cx.a.x, cx.b.x), std::min(cx.a.y, cx.b.y), std::max(cx.a.x, cx.b.x), std::max(cx.a.y, cx.b.y),
                        cx.r + limit_ + kTol, [&](const CoreRef& y) {
@@ -900,21 +953,11 @@ private:
                            const double len = std::max(0.0, k.dist - cx.r - cy.r);
                            if (len > limit_ + kTol) return;
                            const Vec u = unit(k.pb - k.pa);
-                           cand.push_back({x.g, y.g, len, k.pa + u * std::min(cx.r, k.dist), k.pb - u * std::min(cy.r, k.dist)});
-                       });
+                           add_cand({x.g, y.g, len, k.pa + u * std::min(cx.r, k.dist), k.pb - u * std::min(cy.r, k.dist)});
+                       },
+                       x.g + 1);
         }
-        std::stable_sort(cand.begin(), cand.end(),
-                         [](const Cand& x, const Cand& y) { return std::tie(x.g, x.h, x.len) < std::tie(y.g, y.h, y.len); });
-        for (std::size_t i = 0; i < cand.size();) {
-            std::size_t j = i;
-            bool done = false;
-            for (; j < cand.size() && cand[j].g == cand[i].g && cand[j].h == cand[i].h; ++j) {
-                if (done || !usable(cand[j].pa, cand[j].pb, cand[j].len)) continue;
-                add_straight(cand[j].g, cand[j].h, cand[j].pa, cand[j].pb, cand[j].len, f);
-                done = true;
-            }
-            i = j;
-        }
+        flush();
         // Point atoms.
         for (std::size_t i = 0; i < points_.size(); ++i) {
             const int pn = points_[i].node;

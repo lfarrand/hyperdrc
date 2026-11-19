@@ -251,5 +251,5 @@ jobs:
         # checker (docs/research/mps-switching-cell) gave lower bounds. Summary numbers only.
         continue-on-error: true
         run: |
-          python3 tools/creepage_summary.py --hyperdrc build/hyperdrc "pinned $MPS_PINNED=$PINNED" "live $LIVE_SHA=$LIVE" | tee mps-creepage.md
+          python3 tools/creepage_summary.py --hyperdrc build/hyperdrc --timeout 900 "pinned $MPS_PINNED=$PINNED" "live $LIVE_SHA=$LIVE" | tee mps-creepage.md
           cat mps-creepage.md >> "$GITHUB_STEP_SUMMARY"

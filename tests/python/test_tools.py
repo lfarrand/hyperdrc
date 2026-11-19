@@ -687,6 +687,7 @@ class CreepageSummaryTests(unittest.TestCase):
             if slow:
                 raise subprocess.TimeoutExpired(cmd, timeout)
             self.assertEqual(cmd[1], "-c")                       # measured in a process of its own
+            self.assertTrue(cmd[3].isdigit())                    # the memory cap
             self.assertIn("--timing", cmd)
             if write:
                 with open(cmd[cmd.index("--report") + 1], "w") as f:
@@ -726,3 +727,12 @@ class CreepageSummaryTests(unittest.TestCase):
         self.assertIn("| b.kicad_pcb | physical | 3 |", lines[5])
         with redirect_stdout(io.StringIO()):
             self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "a=b"], self.fake(code=1, write=False)), 1)
+
+    def test_measure_caps_memory(self):
+        # The real measuring process: a run within its cap succeeds; one past it fails.
+        ok = subprocess.run([sys.executable, "-c", creepage_summary.MEASURE, "0", sys.executable, "-c", "pass"],
+                            capture_output=True, text=True)
+        self.assertEqual(ok.stdout.split()[0], "0")
+        big = subprocess.run([sys.executable, "-c", creepage_summary.MEASURE, "200", sys.executable, "-c", "x = bytearray(400 << 20)"],
+                             capture_output=True, text=True)
+        self.assertNotEqual(big.stdout.split()[0], "0")
