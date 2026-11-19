@@ -178,8 +178,8 @@ Known differences from KiCad, by design or KiCad's:
   circle, so it misses an arc's ends facing a track; HyperDRC measures them in both models.
 - Curved board edges and arc tracks are measured through chords, at most 0.1 µm from the
   true curve and always on the side that shortens a path (the board grows, copper grows).
-- On a panel with several board outlines, the physical model doesn't bound paths by any
-  outline (shorter, never longer); KiCad's bounds each pair by its own outline.
+- On a panel with several board outlines, both models bound a pair's paths by one outline:
+  the one around the first piece of its first net on the layer (none if no outline holds it).
 
 ## 6. The JSON report
 

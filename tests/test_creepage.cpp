@@ -649,6 +649,14 @@ TEST_CASE("creepage: a network answers like single searches", "[creepage]") {
             CHECK(many.target_piece >= 0);
             // A smaller limit cuts the search off.
             CHECK_FALSE(net.shortest(a, b, many.distance - 1000).found);
+            // Without bridges: as shortest() with the two alone.
+            Surface two = s;
+            two.bridges.clear();
+            const Result lone = shortest(two, 25 * MM);
+            const Result apart = net.shortest(a, b, 25 * MM, false);
+            REQUIRE(lone.found == apart.found);
+            CHECK(std::abs(lone.distance - apart.distance) < kExact);
+            CHECK(apart.distance >= many.distance - kExact);
         }
     // Not searches: the same conductor, one out of range, an empty one, a bad limit.
     CHECK_FALSE(net.shortest(0, 0, 25 * MM).found);

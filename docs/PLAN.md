@@ -669,9 +669,11 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
   Findings carry their path. KiCad's item-pair deduplication is kept, and so are the
   lowest-uuid witnesses. The engine gained barriers, witness pieces, pruning of cores far from
   every other conductor, a grid over cores, and the shortest clear link per conductor pair.
-  It also gained `creep::Network`: one graph per sheet, so the physical model builds once,
-  not once per pair (`pic_programmer` with a 1 mm rule on every pair went from over 600 s to
-  0.03 s). The reader now keeps `(general (thickness))` for the walls.
+  It also gained `creep::Network`: one graph per sheet and board outline, so both models build
+  once, not once per pair (`pic_programmer` with a 1 mm rule on every pair went from over
+  600 s to 0.03 s in the physical model; `video` in KiCad's from 9.3 s to 1.3 s, with the same
+  findings). KiCad's model asks the network for no bridges. On a panel, a pair is bounded by
+  its own board's outline in both models. The reader now keeps `(general (thickness))` for the walls.
 - **Parity.** 15 fixtures (`tests/kicad/creep_*`): 26 findings, all matched within 1 um, and
   with the demos and the other fixtures `kicad-compare` gives 0 missed and 0 extra locally.
   `bench.py` matches creepage by rule, net pair and distance, because KiCad's witness items

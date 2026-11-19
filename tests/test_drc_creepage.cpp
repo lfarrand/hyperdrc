@@ -337,6 +337,49 @@ TEST_CASE("creepage: holes, slots, cutouts and outlines", "[creepage][drc]") {
         CHECK(run(q) == Approx(9).margin(1e-6));
     }
     {
+        // A panel: a board with a square notch and a second board beside it. The pair is
+        // bounded by its own board's outline, so round the notch, not straight across it.
+        Pcb p(false);
+        for (auto [x0, y0, x1, y1] : std::vector<std::array<double, 4>>{{0, 0, 40, 0},
+                                                                         {40, 0, 40, 30},
+                                                                         {40, 30, 22, 30},
+                                                                         {22, 30, 22, 22},
+                                                                         {22, 22, 18, 22},
+                                                                         {18, 22, 18, 30},
+                                                                         {18, 30, 0, 30},
+                                                                         {0, 30, 0, 0}}) {
+            std::ostringstream o;
+            o << "(gr_line (start " << x0 << " " << y0 << ") (end " << x1 << " " << y1 << ") (layer \"Edge.Cuts\"))";
+            p.raw(o.str());
+        }
+        p.raw("(gr_rect (start 50 0) (end 60 30) (layer \"Edge.Cuts\") (uuid \"board-b\"))");
+        p.raw(pad("P1", 15, 28, 1, 1, "HV")).raw(pad("P2", 25, 28, 1, 1, "LV"));
+        const double around = 2 * std::hypot(2.5, 5.5) + 4;
+        for (bool kicad : {true, false}) CHECK(run(p, kicad) == Approx(around).margin(1e-6));
+        // The same with the other board first in the file.
+        Pcb q(false);
+        q.raw("(gr_rect (start 50 0) (end 60 30) (layer \"Edge.Cuts\") (uuid \"board-a\"))");
+        for (auto [x0, y0, x1, y1] : std::vector<std::array<double, 4>>{{0, 0, 40, 0},
+                                                                         {40, 0, 40, 30},
+                                                                         {40, 30, 22, 30},
+                                                                         {22, 30, 22, 22},
+                                                                         {22, 22, 18, 22},
+                                                                         {18, 22, 18, 30},
+                                                                         {18, 30, 0, 30},
+                                                                         {0, 30, 0, 0}}) {
+            std::ostringstream o;
+            o << "(gr_line (start " << x0 << " " << y0 << ") (end " << x1 << " " << y1 << ") (layer \"Edge.Cuts\"))";
+            q.raw(o.str());
+        }
+        q.raw(pad("P1", 15, 28, 1, 1, "HV")).raw(pad("P2", 25, 28, 1, 1, "LV"));
+        CHECK(run(q) == Approx(around).margin(1e-6));
+        // Copper outside every outline: unbounded, so straight across.
+        Pcb o(false);
+        o.edge_rect(0, 0, 10, 10).raw("(gr_rect (start 50 0) (end 60 30) (layer \"Edge.Cuts\") (uuid \"board-b\"))");
+        o.raw(pad("P1", 15, 28, 1, 1, "HV")).raw(pad("P2", 25, 28, 1, 1, "LV"));
+        CHECK(run(o) == Approx(9).margin(1e-6));
+    }
+    {
         // A circle cut out of the board, and a round board.
         Pcb p(false);
         p.raw("(gr_circle (center 20 15) (end 40 15) (layer \"Edge.Cuts\"))");

@@ -1033,7 +1033,9 @@ private:
 
 public:
     // The shortest path from node `src` to node `dst` no longer than `cutoff` (<= the limit).
-    Result dijkstra(int src, int dst, double cutoff) const {
+    // Without `bridges`, other conductors are passed by, not crossed (KiCad's model).
+    Result dijkstra(int src, int dst, double cutoff, bool bridges = true) const {
+        const int G = static_cast<int>(groups_.size());
         const std::size_t n = nodes_.size();
         std::vector<double> dist(n, kInf);
         std::vector<std::pair<int, std::size_t>> from(n, {-1, 0});  // previous node, edge index there
@@ -1046,6 +1048,7 @@ public:
             q.pop();
             if (d > dist[static_cast<std::size_t>(u)]) continue;
             if (u == dst) break;
+            if (!bridges && u < G && u != src) continue;
             const auto& es = adj_[static_cast<std::size_t>(u)];
             for (std::size_t i = 0; i < es.size(); ++i) {
                 const double nd = d + es[i].cost;
@@ -1149,10 +1152,10 @@ Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors
 
 Network::~Network() = default;
 
-Result Network::shortest(std::size_t a, std::size_t b, double limit) const {
+Result Network::shortest(std::size_t a, std::size_t b, double limit, bool bridges) const {
     const auto& cs = impl_->conductors;
     if (a >= cs.size() || b >= cs.size() || a == b || cs[a].empty() || cs[b].empty() || !(limit >= 0)) return {};
-    Result r = impl_->graph->dijkstra(static_cast<int>(a), static_cast<int>(b), std::min(limit, impl_->limit));
+    Result r = impl_->graph->dijkstra(static_cast<int>(a), static_cast<int>(b), std::min(limit, impl_->limit), bridges);
     if (r.found && !r.path.empty()) {
         r.source_piece = nearest_piece(cs[a], r.path.front().from);
         r.target_piece = nearest_piece(cs[b], r.path.back().to);

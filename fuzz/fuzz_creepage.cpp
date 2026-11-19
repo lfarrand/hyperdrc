@@ -117,6 +117,13 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         const hd::creep::Network net(s, cs, limit);
         const hd::creep::Result n = net.shortest(0, 1, limit);
         if (n.found != r.found || (r.found && std::abs(n.distance - r.distance) > 1)) std::abort();
+        // Without bridges, the others are neither crossed nor in the way (KiCad's model).
+        hd::creep::Surface alone = s;
+        alone.bridges.clear();
+        const hd::creep::Result a = hd::creep::shortest(alone, limit);
+        const hd::creep::Result na = net.shortest(0, 1, limit, false);
+        if (na.found != a.found || (a.found && std::abs(na.distance - a.distance) > 1)) std::abort();
+        if (a.found && r.found && r.distance > a.distance + 1) std::abort();  // bridges never lengthen
     }
     if (!r.found) return 0;
     if (r.source_piece < 0 || r.target_piece < 0) std::abort();

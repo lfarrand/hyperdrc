@@ -99,8 +99,8 @@ Result shortest(const Surface& surface, double limit);
 
 // Many searches on one surface: every conductor is a node, built once (with the largest limit
 // any search will use); a search from one to another crosses the rest for free, exactly as
-// shortest() with the others as bridges. The surface's own source, target and bridges are
-// not used.
+// shortest() with the others as bridges (or, asked to, ignores them). The surface's outline,
+// obstacles, thickness and barriers are used; its own source, target and bridges are not.
 class Network {
 public:
     Network(const Surface& body, std::vector<std::vector<Piece>> conductors, double limit);
@@ -108,8 +108,10 @@ public:
     Network(const Network&) = delete;
     Network& operator=(const Network&) = delete;
     // From conductor a to conductor b, no longer than `limit` (capped at the network's).
-    // Result::source_piece and target_piece index conductors a and b.
-    Result shortest(std::size_t a, std::size_t b, double limit) const;
+    // Result::source_piece and target_piece index conductors a and b. Without `bridges`, the
+    // other conductors are neither crossed nor in the way, as in KiCad's model: exactly
+    // shortest() with a and b alone.
+    Result shortest(std::size_t a, std::size_t b, double limit, bool bridges = true) const;
 
 private:
     struct Impl;

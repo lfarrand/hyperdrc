@@ -1546,12 +1546,22 @@ struct Checker {
                 }
         // The searches, pair by pair (in KiCad's order: by net, then layer), each with the most
         // any rule can ask of it.
+        // A pair's surface is the board outline around net A's first piece on the sheet (on a
+        // panel, each board apart), or none when no outline holds it.
+        const std::size_t no = body.outlines.size();
+        auto outline_of = [&](const creep::Piece& p) -> std::size_t {
+            if (no == 1) return 0;
+            const Vec probe = p.poly.size() >= 3 ? p.poly[0] : p.a;
+            const auto* o = outline_around(body, probe);
+            return o ? static_cast<std::size_t>(o - body.outlines.data()) : no;
+        };
         struct Job {
-            std::size_t na, nb, sheet;
+            std::size_t na, nb, sheet, net;  // net: the network, sheet-major by outline
             double target;
         };
         std::vector<Job> jobs;
-        std::vector<double> sheet_limit(sheets.size(), 0);
+        const std::size_t per_sheet = no + 1;
+        std::vector<double> net_limit(sheets.size() * per_sheet, 0);
         for (std::size_t na = 0; na < nn; ++na) {
             if (!has[na]) continue;
             for (std::size_t nb = na + 1; nb < nn; ++nb) {
@@ -1565,28 +1575,31 @@ struct Checker {
                         target = std::max(target, conditional ? resolver.bound(Constraint::Creepage, static_cast<int>(na), static_cast<int>(nb), l)
                                                               : creep_placeholder(static_cast<int>(na), static_cast<int>(nb), l).min.value_or(0.0));
                     if (target <= 0 || box_gap(net_box[na], net_box[nb]) > target) continue;
-                    jobs.push_back({na, nb, si, target});
-                    sheet_limit[si] = std::max(sheet_limit[si], target);
+                    const std::size_t ni = si * per_sheet + outline_of(sheet.nets[na][0].piece);
+                    jobs.push_back({na, nb, si, ni, target});
+                    net_limit[ni] = std::max(net_limit[ni], target);
                 }
             }
         }
         const double thickness = std::max(0.0, board.thickness);
-        // The physical model: one network per sheet, every net's copper a conductor, so other
-        // copper is crossed for free; built once, at the largest target on the sheet. With
-        // several board outlines (a panel), the body is left unbounded (shorter, never longer).
-        std::vector<std::unique_ptr<creep::Network>> networks(sheets.size());
-        auto network = [&](std::size_t si) -> const creep::Network& {
-            if (!networks[si]) {
+        // One network per sheet and outline, every net's copper a conductor, built once at the
+        // largest target it serves. The physical model crosses other copper for free; KiCad's
+        // passes it by (and has the layer's track centre lines as barriers).
+        std::vector<std::unique_ptr<creep::Network>> networks(net_limit.size());
+        auto network = [&](std::size_t ni) -> const creep::Network& {
+            if (!networks[ni]) {
+                const std::size_t si = ni / per_sheet, oi = ni % per_sheet;
                 creep::Surface b;
-                if (body.outlines.size() == 1) b.outline = body.outlines[0];
+                if (oi < no) b.outline = body.outlines[oi];
                 b.obstacles = body.holes;
                 b.thickness = thickness;
+                b.barriers = sheets[si].barriers;
                 std::vector<std::vector<creep::Piece>> conductors(nn);
                 for (std::size_t n = 0; n < nn; ++n)
                     for (const auto& c : sheets[si].nets[n]) conductors[n].push_back(c.piece);
-                networks[si] = std::make_unique<creep::Network>(b, std::move(conductors), sheet_limit[si]);
+                networks[ni] = std::make_unique<creep::Network>(b, std::move(conductors), net_limit[ni]);
             }
-            return *networks[si];
+            return *networks[ni];
         };
         std::set<std::pair<std::tuple<int, int>, std::tuple<int, int>>> reported;
         for (const Job& job : jobs) {
@@ -1594,9 +1607,7 @@ struct Checker {
             const auto& ca = sheet.nets[job.na];
             const auto& cb = sheet.nets[job.nb];
             ++stats.searches;
-            creep::Result r;
-            if (kicad_mode) r = creep::shortest(kicad_surface(body, sheet, ca, cb, job.target), job.target);
-            else r = network(job.sheet).shortest(job.na, job.nb, job.target);
+            const creep::Result r = network(job.net).shortest(job.na, job.nb, job.target, !kicad_mode);
             if (!r.found || r.source_piece < 0 || r.target_piece < 0) continue;
             const CreepCopper& wa = ca[static_cast<std::size_t>(r.source_piece)];
             const CreepCopper& wb = cb[static_cast<std::size_t>(r.target_piece)];
@@ -1625,42 +1636,6 @@ struct Checker {
             out.push_back(std::move(v));
         }
         return stats;
-    }
-
-    // KiCad's model for one pair on one layer: the two nets' copper, the board body near them,
-    // and the centre lines of the layer's tracks near them as barriers.
-    static creep::Surface kicad_surface(const CreepBody& body, const CreepSheet& sheet, const std::vector<CreepCopper>& ca,
-                                        const std::vector<CreepCopper>& cb, double target) {
-        creep::Surface surf;
-        BBox ba = empty_box(), bb = empty_box();
-        for (const auto& c : ca) {
-            surf.source.push_back(c.piece);
-            grow(ba, c.piece);
-        }
-        for (const auto& c : cb) {
-            surf.target.push_back(c.piece);
-            grow(bb, c.piece);
-        }
-        const Vec probe = surf.source[0].poly.size() >= 3 ? surf.source[0].poly[0] : surf.source[0].a;
-        if (const auto* o = outline_around(body, probe)) surf.outline = *o;
-        // A path no longer than the target stays within it of both ends.
-        const BBox near{std::max(ba.minx, bb.minx) - target, std::max(ba.miny, bb.miny) - target,
-                        std::min(ba.maxx, bb.maxx) + target, std::min(ba.maxy, bb.maxy) + target};
-        for (const auto& h : body.holes) {
-            BBox hb = empty_box();
-            if (h.poly.size() >= 3) {
-                for (Vec v : h.poly) grow(hb, {v, v, 0, {}, 0});
-            } else {
-                grow(hb, {h.a, h.b, h.r, {}, 0});
-            }
-            if (box_gap(hb, near) <= 0) surf.obstacles.push_back(h);
-        }
-        for (const auto& [p, q] : sheet.barriers) {
-            BBox kb = empty_box();
-            grow(kb, {p, q, 0, {}, 0});
-            if (box_gap(kb, near) <= 0) surf.barriers.emplace_back(p, q);
-        }
-        return surf;
     }
 
     void keepout_checks(std::vector<Violation>& out) {

@@ -165,7 +165,8 @@ a path may not cross, touch or turn round) model KiCad's blocking by track centr
 Approximations on a face only shorten a path. A tie keeps the predecessor settled first, so
 the path is deterministic; a path is continuous, with a zero-length step where it crosses a
 conductor. A `Network` builds the graph once for many conductors, each a node, and answers a
-search between any two, the rest crossed for free, exactly as `shortest` would.
+search between any two, the rest crossed for free, exactly as `shortest` would; asked for no
+bridges, it ignores the rest, exactly as `shortest` with the two alone (KiCad's model).
 
 **The check** (item 15, `Checker::creepage_checks` in `drc.cpp`) takes the custom rules'
 creepage constraints: pairs of nets (no net included) whose boxes come within the largest
@@ -174,8 +175,10 @@ one, and for each pair and sheet the most any rule can ask
 placeholder tracks, as KiCad does; one that looks at items might hold, so it counts). Sheets
 are each copper layer for KiCad's model (`--creepage-kicad`: the two nets' copper, the body,
 the layer's straight track centre lines as barriers) and, for the physical model, the two
-outer faces together plus each inner layer, searched through one `Network` per sheet built at
-the largest target on it. The witness items are the pieces the path starts and ends on (the
+outer faces together plus each inner layer. Both search through one `Network` per sheet and
+board outline, built at the largest target it serves; a pair uses the outline around its
+first net's first piece on the sheet (none if none holds it), so each board of a panel is
+apart. The witness items are the pieces the path starts and ends on (the
 lowest uuid of equally near ones); the value that applies is resolved for them (or for
 placeholder tracks when no rule is conditional), and a finding needs the path shorter than
 it, with one finding per item pair, as KiCad reports.
