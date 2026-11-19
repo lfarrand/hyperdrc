@@ -775,6 +775,10 @@ class CreepageSummaryTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "a=b"], self.fake(code=1, write=False)), 1)
 
+    # The measuring process uses the `resource` module and an address-space limit: Linux, where
+    # the tool is run (CI's mps-board job). macOS doesn't enforce the limit and Windows has no
+    # such module.
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the measuring process is for Linux")
     def test_measure_caps_memory(self):
         # The real measuring process: a run within its cap succeeds; one past it fails.
         ok = subprocess.run([sys.executable, "-c", creepage_summary.MEASURE, "0", "0", sys.executable, "-c", "pass"],
@@ -784,6 +788,7 @@ class CreepageSummaryTests(unittest.TestCase):
                              capture_output=True, text=True)
         self.assertNotEqual(big.stdout.split()[0], "0")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the measuring process is for Linux")
     def test_measure_stops_the_command_when_out_of_time(self):
         # The real measuring process with a command that would run for a minute: it reports the
         # timeout, and the command is gone (not left running into the next measurement).
