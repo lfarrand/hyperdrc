@@ -242,6 +242,7 @@ private:
         t.arc = true;
         t.a = point(req(n, "start"));
         Vec m = point(req(n, "mid"));
+        t.mid = m;
         t.b = point(req(n, "end"));
         t.curved = make_arc(t.a, m, t.b, t.geom);
         add_track(n, t, "arc track");

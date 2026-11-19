@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Lee Farrand
 #include "hd/creepage.hpp"
 
+#include "kicad_creep.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -199,15 +201,26 @@ struct Core {
 struct Group {
     std::vector<Core> cores[2];
     std::vector<const std::vector<Vec>*> polys[2];  // any point inside is on the conductor
-    bool on(int f) const { return !cores[f].empty() || !polys[f].empty(); }
+    std::vector<const Piece*> arcs[2];              // KiCad's arc tracks, reached KiCad's way
+    bool on(int f) const { return !cores[f].empty() || !polys[f].empty() || !arcs[f].empty(); }
 };
+
+// How far x is from a KiCad arc track's copper (0 on it).
+double arc_distance(const KicadArc& a, Vec x) {
+    const double dc = length(x - a.c);
+    double d = std::min(length(x - a.p0), length(x - a.p1));
+    if (kicad::angle_in_arc(a, x) < a.end) d = std::min(d, std::abs(dc - a.r));
+    return std::max(0.0, d - a.width / 2);
+}
 
 Group make_group(const std::vector<Piece>& pieces) {
     Group g;
     for (const Piece& p : pieces) {
         if (p.face != 0 && p.face != 1) throw std::invalid_argument("creepage: a piece's face must be 0 (front) or 1 (back)");
         const auto f = static_cast<std::size_t>(p.face);
-        if (p.poly.size() >= 3) {
+        if (p.kicad_arc) {
+            g.arcs[f].push_back(&p);
+        } else if (p.poly.size() >= 3) {
             for (std::size_t i = 0, j = p.poly.size() - 1; i < p.poly.size(); j = i++) g.cores[f].push_back({p.poly[j], p.poly[i], 0});
             g.polys[f].push_back(&p.poly);
         } else if (p.poly.empty()) {
@@ -453,6 +466,10 @@ public:
                 }
                 for (const auto* poly : groups_[g].polys[f])
                     for (Vec v : *poly) face_box_[g][f].add(v, 0);
+                for (const Piece* p : groups_[g].arcs[f]) {
+                    face_box_[g][f].add(p->a, p->r);
+                    face_box_[g][f].add(p->b, p->r);
+                }
             }
         build_grid();
         for (std::size_t g = 0; g < groups_.size(); ++g) nodes_.push_back({});  // group nodes 0..G-1
@@ -520,6 +537,9 @@ private:
             near_cores(f, p.x, p.y, p.x, p.y, limit_ + extra + kTol, [&](const CoreRef& r) {
                 take(static_cast<std::size_t>(r.g), std::max(0.0, closest_point_segment(p, r.c->a, r.c->b).dist - r.c->r));
             });
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (int f = 0; f < 2; ++f)
+                for (const Piece* a : groups_[g].arcs[f]) take(g, arc_distance(a->arc, p));
         if (network_) return 2 * std::min({ds, dt, bridge}) - 2 * extra;  // either end may be any conductor
         return std::min(ds, bridge) + std::min(dt, bridge) - 2 * extra;
     }
@@ -567,6 +587,12 @@ private:
                 for (const Core& c : groups_[g].cores[f]) {
                     boxes[g].add(c.a, c.r);
                     boxes[g].add(c.b, c.r);
+                }
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (int f = 0; f < 2; ++f)
+                for (const Piece* p : groups_[g].arcs[f]) {
+                    boxes[g].add(p->a, p->r);
+                    boxes[g].add(p->b, p->r);
                 }
         for (std::size_t g = 0; g < groups_.size(); ++g)
             for (int f = 0; f < 2; ++f) {
@@ -875,6 +901,82 @@ private:
         }
     }
 
+    // KiCad's arc tracks (KiCad's model only): KiCad's own candidate connections from each arc
+    // to every other conductor's shapes and to the board edge's points, kept where clear, as
+    // KiCad's GeneratePaths keeps them. Pairs are first sifted as KiCad sifts them: by the
+    // distance between the shapes' positions against the limit plus both radii.
+    bool may_link(int, int) const { return true; }  // every pair (a network may be built for some only)
+    // KiCad's candidate connections between two cores (a capsule of no length is a circle),
+    // after KiCad's sifting by position and radius.
+    std::vector<kicad::Connection> kicad_links(const Core& x, const Core& y) const {
+        const bool cx = x.a.x == x.b.x && x.a.y == x.b.y, cy = y.a.x == y.b.x && y.a.y == y.b.y;
+        const kicad::Segment sx{x.a, x.b, 2 * x.r}, sy{y.a, y.b, 2 * y.r};
+        const kicad::Circle ox{x.a, x.r}, oy{y.a, y.r};
+        const Vec px = cx ? ox.c : kicad::position_of(sx), py = cy ? oy.c : kicad::position_of(sy);
+        const double rx = cx ? std::trunc(ox.r) : kicad::radius_of(sx), ry = cy ? std::trunc(oy.r) : kicad::radius_of(sy);
+        const double t = limit_ + rx + ry;
+        if (dot(px - py, px - py) > t * t) return {};
+        if (cx && cy) return kicad::circle_circle(ox, oy, limit_);
+        if (cx) return kicad::circle_segment(ox, sy, limit_);
+        if (cy) return kicad::segment_circle(sx, oy, limit_);
+        return kicad::segment_segment(sx, sy, limit_);
+    }
+    void add_connections(int g, int h, const std::vector<kicad::Connection>& pcs, int f) {
+        for (const kicad::Connection& pc : pcs)
+            if (usable(pc.a1, pc.a2, pc.weight)) add_straight(g, h, pc.a1, pc.a2, pc.weight, f);
+    }
+    void edges_kicad_arcs(int f) {
+        const auto F = static_cast<std::size_t>(f);
+        auto near_enough = [&](Vec p, double r1, Vec q, double r2) {
+            const double t = limit_ + r1 + r2;
+            return dot(p - q, p - q) <= t * t;
+        };
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (const Piece* pa : groups_[g].arcs[F]) {
+                const KicadArc& A = pa->arc;
+                const int gi = static_cast<int>(g);
+                // Other conductors' segments and circles (a capsule of no length is a circle).
+                near_cores(f, A.c.x - A.r, A.c.y - A.r, A.c.x + A.r, A.c.y + A.r, A.width / 2 + limit_ + kTol, [&](const CoreRef& y) {
+                    if (y.g == gi || !may_link(gi, y.g)) return;
+                    const Core& c = *y.c;
+                    if (c.a.x == c.b.x && c.a.y == c.b.y) {
+                        const kicad::Circle k{c.a, c.r};
+                        if (near_enough(A.c, A.r, k.c, std::trunc(k.r))) add_connections(gi, y.g, kicad::arc_circle(A, k, limit_), f);
+                    } else {
+                        const kicad::Segment k{c.a, c.b, 2 * c.r};
+                        if (near_enough(A.c, A.r, kicad::position_of(k), kicad::radius_of(k))) add_connections(gi, y.g, kicad::arc_segment(A, k, limit_), f);
+                    }
+                });
+                // The board edge's points.
+                for (const Point& pt : points_) {
+                    const Node& P = nodes_[static_cast<std::size_t>(pt.node)];
+                    if (P.face != f || !near_enough(A.c, A.r, P.at, 0)) continue;
+                    add_connections(gi, pt.node, kicad::arc_point(A, P.at, limit_), f);
+                }
+            }
+        // Arcs of two conductors, swept by x (sifted pairs are no further apart in x than the
+        // limit plus both radii). KiCad takes a pair in an order of its own; this takes the
+        // earlier conductor's arc first.
+        std::vector<std::pair<int, const Piece*>> all;
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (const Piece* pa : groups_[g].arcs[F]) all.emplace_back(static_cast<int>(g), pa);
+        std::sort(all.begin(), all.end(), [](const auto& x, const auto& y) {
+            const double kx = x.second->arc.c.x - x.second->arc.r, ky = y.second->arc.c.x - y.second->arc.r;
+            return kx != ky ? kx < ky : x.first != y.first ? x.first < y.first : x.second < y.second;
+        });
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const KicadArc& A = all[i].second->arc;
+            for (std::size_t j = i + 1; j < all.size(); ++j) {
+                const KicadArc& B = all[j].second->arc;
+                if (B.c.x - B.r > A.c.x + A.r + limit_) break;
+                auto [g, h] = std::pair{all[i].first, all[j].first};
+                if (g == h || !may_link(g, h) || !near_enough(A.c, A.r, B.c, B.r)) continue;
+                if (g < h) add_connections(g, h, kicad::arc_arc(A, B, limit_), f);
+                else add_connections(h, g, kicad::arc_arc(B, A, limit_), f);
+            }
+        }
+    }
+
     void edges_on_face(int f) {
         const auto F = static_cast<std::size_t>(f);
         // Conductor to conductor. One inside the other's polygon (its edges may all have been
@@ -888,6 +990,7 @@ private:
                     x1 = std::max(x1, v.x);
                     y1 = std::max(y1, v.y);
                 }
+                if (surface_.kicad) continue;  // KiCad has no inside: only shapes' edges meet
                 near_cores(f, x0, y0, x1, y1, 0, [&](const CoreRef& r) {
                     if (static_cast<std::size_t>(r.g) != g && inside(*poly, r.c->a)) link(static_cast<int>(g), r.g, r.c->a, r.c->a, 0, f);
                 });
@@ -915,6 +1018,11 @@ private:
                            cx.r + limit_ + kTol, [&](const CoreRef& y) {
                                if (y.g <= x.g) return;
                                const Core& cy = *y.c;
+                               if (surface_.kicad) {
+                                   for (const kicad::Connection& pc : kicad_links(cx, cy))
+                                       fn(Cand{x.g, y.g, pc.weight, pc.a1, pc.a2});
+                                   return;
+                               }
                                const Closest k = closest_segments(cx.a, cx.b, cy.a, cy.b);
                                const double len = std::max(0.0, k.dist - cx.r - cy.r);
                                if (len > limit_ + kTol) return;
@@ -971,6 +1079,7 @@ private:
             best.clear();
             from = to;
         }
+        edges_kicad_arcs(f);
         // Point atoms.
         for (std::size_t i = 0; i < points_.size(); ++i) {
             const int pn = points_[i].node;
@@ -1579,6 +1688,7 @@ private:
 
 // How far point x is from a piece's copper (0 inside it).
 static double piece_distance(const Piece& p, Vec x) {
+    if (p.kicad_arc) return arc_distance(p.arc, x);
     if (p.poly.size() >= 3) return inside_polygon(p.poly, x) ? 0 : polygon_boundary_distance(p.poly, x);
     if (!p.poly.empty()) return kInf;
     return std::max(0.0, closest_point_segment(x, p.a, p.b).dist - p.r);
@@ -1650,6 +1760,7 @@ Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors
     impl_->body.obstacles = body.obstacles;
     impl_->body.thickness = body.thickness;
     impl_->body.barriers = body.barriers;
+    impl_->body.kicad = body.kicad;
     impl_->conductors = std::move(conductors);
     impl_->limit = std::max(0.0, limit);
     if (!(limit >= 0)) {

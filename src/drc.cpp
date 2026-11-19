@@ -5,6 +5,7 @@
 #include "areas.hpp"
 #include "core_shape.hpp"
 #include "creepage_board.hpp"
+#include "kicad_creep.hpp"
 #include "hd/creepage.hpp"
 #include "hd/connectivity.hpp"
 #include "hd/constraints.hpp"
@@ -1453,6 +1454,24 @@ struct Checker {
         return {inf, inf, -inf, -inf};
     }
 
+    // A rounded polygon (a round-rect pad) as KiCad's creepage check holds it (PAD's effective
+    // shape, then CREEPAGE_GRAPH::Addshape): its edges' strokes, plus the inner polygon's edges
+    // unless that is an axis-aligned rectangle (SHAPE_RECT, which KiCad leaves out of a round
+    // rectangle). A round rect that is nearly a circle is already one (pad.cpp, kMinLen).
+    static void kicad_rounded(std::vector<creep::Piece>& ps) {
+        for (std::size_t i = 0; i < ps.size(); ++i) {
+            const auto& ring = ps[i].poly;
+            if (ring.size() != 4) continue;
+            auto same = [](double a, double b) { return std::round(a) == std::round(b); };
+            const bool rect = ((same(ring[0].y, ring[1].y) && same(ring[1].x, ring[2].x) && same(ring[2].y, ring[3].y) && same(ring[3].x, ring[0].x)) ||
+                               (same(ring[0].x, ring[1].x) && same(ring[1].y, ring[2].y) && same(ring[2].x, ring[3].x) && same(ring[3].y, ring[0].y)));
+            if (rect) {
+                ps.erase(ps.begin() + static_cast<std::ptrdiff_t>(i));
+                --i;
+            }
+        }
+    }
+
     // The sheets: KiCad's model has one per copper layer. The physical model has the two outer
     // faces joined, then (with `faces_alone`) each outer face by itself, then each inner layer.
     std::vector<CreepSheet> creep_sheets(bool kicad_mode, bool faces_alone) const {
@@ -1481,11 +1500,52 @@ struct Checker {
                 auto& list = sheets[static_cast<std::size_t>(si)].nets[static_cast<std::size_t>(net)];
                 std::vector<creep::Piece> ps;
                 add_pieces(core, face, ps);
+                // Only a round-rect pad's own outline: a custom pad's stroked rectangle is a
+                // SHAPE_SIMPLE in KiCad, which keeps its inner polygon.
+                if (kicad_mode && core.poly && core.r > 0 && ref.kind == ItemKind::Pad &&
+                    board.pads[static_cast<std::size_t>(ref.index)].copper_on(layer).kind == PadShapeKind::RoundRect)
+                    kicad_rounded(ps);
                 for (auto& p : ps) list.push_back({std::move(p), ref, rkey});
             }
         };
         for (const Shape& s : shapes) {
             if (s.kind != SKind::Copper) continue;
+            // KiCad's model: copper arcs (arc tracks, a custom pad's stroked arcs: SHAPE_ARC) are
+            // held as KiCad holds them, and reached only the ways KiCad reaches one
+            // (kicad_creep.hpp).
+            if (kicad_mode && s.curved && !s.poly) {
+                const Arc& g = s.arc;
+                const double am = g.a0 + g.sweep / 2;
+                Vec mid{g.c.x + g.r * std::cos(am), g.c.y + g.r * std::sin(am)};
+                Vec start = g.s, end = g.e;
+                if (s.src == ItemKind::Track) {
+                    const Track& t = board.tracks[static_cast<std::size_t>(s.src_index)];
+                    if (t.arc) {
+                        start = t.a;
+                        mid = t.mid;
+                        end = t.b;
+                    }
+                }
+                // KiCad's coordinates are whole nanometres.
+                for (Vec* v : {&start, &mid, &end}) *v = {std::round(v->x), std::round(v->y)};
+                creep::Piece p;
+                p.kicad_arc = true;
+                p.arc = creep::kicad::arc_of_track(start, mid, end, 2 * s.r);
+                // A capsule round the whole arc, for boxes and witnesses.
+                const double half = g.sweep / 2;
+                p.a = start;
+                p.b = end;
+                p.r = s.r + (half <= std::numbers::pi / 2 ? g.r * (1 - std::cos(half)) : 2 * g.r);
+                for (std::uint64_t m = s.layers; m; m &= m - 1) {
+                    const int l = std::countr_zero(m);
+                    if (l >= nl) continue;
+                    for (const auto& [si, face] : where[static_cast<std::size_t>(l)]) {
+                        p.face = face;
+                        sheets[static_cast<std::size_t>(si)].nets[static_cast<std::size_t>(s.net)].push_back({p, ref_of(s, first_edge), s.rkey});
+                    }
+                }
+                continue;
+            }
             for (std::uint64_t m = s.layers; m; m &= m - 1) {
                 const int l = std::countr_zero(m);
                 if (l < nl) put(l, s, ref_of(s, first_edge), s.net, s.rkey);
@@ -1736,6 +1796,7 @@ struct Checker {
                 b.obstacles = body.holes;
                 b.thickness = thickness;
                 b.barriers = sheet.barriers;
+                b.kicad = kicad_mode;
                 std::vector<char> keep(nn, 0);
                 for (std::size_t n : wanted[ni]) keep[n] = 1;
                 std::set<std::size_t> groups;

@@ -71,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage
+      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep
       - run: |
           mkdir -p corpus && cp fuzz/corpus/* corpus/
           build/fuzz/fuzz_board -max_total_time=120 -max_len=8192 -rss_limit_mb=2048 corpus
@@ -80,6 +80,7 @@ jobs:
           build/fuzz/fuzz_rules -max_total_time=120 -max_len=4096 -rss_limit_mb=2048 corpus_rules
       - run: build/fuzz/fuzz_geometry -max_total_time=90 -max_len=2048 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_creepage -max_total_time=90 -max_len=512 -rss_limit_mb=2048
+      - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
   kicad-compare:
     # Real KiCad 10: check the demo boards and the purpose-made boards in tests/kicad with
     # hyperdrc and with kicad-cli, and compare findings and speed. A gate: it fails on any KiCad

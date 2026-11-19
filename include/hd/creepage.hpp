@@ -35,14 +35,31 @@
 
 namespace hd::creep {
 
+// A copper arc track as KiCad's creepage check holds it (CU_SHAPE_ARC): the centre and radius
+// (rounded to the nanometre), the angles it runs between in degrees (start <= end, increasing
+// angle, KiCad's y-down frame), the track's two ends as drawn, and its width.
+struct KicadArc {
+    Vec c;
+    double r = 0;
+    double start = 0, end = 0;
+    Vec p0, p1;
+    double width = 0;
+};
+
 // A piece of conductor on one face: a capsule (every point within r of segment a-b; a == b is
 // a disc) or, when `poly` is not empty, a filled polygon (its outline, any orientation; r is
 // ignored). A `poly` of one or two points is not a shape and the piece is ignored.
+//
+// With `kicad_arc`, the piece is a copper arc track for KiCad's model, and it is reached only
+// the way KiCad 10.0.8 reaches one (kicad_creep.hpp); a, b and r are then a capsule round the
+// whole arc, for boxes and witnesses only.
 struct Piece {
     Vec a, b;
     double r = 0;
     std::vector<Vec> poly;
     int face = 0;  // 0 front, 1 back; anything else is rejected
+    bool kicad_arc = false;
+    KicadArc arc{};
 };
 
 // Somewhere the path can't go, through the whole board: a capsule (a round hole when a == b, a
@@ -64,6 +81,10 @@ struct Surface {
     // check blocks paths at the centre lines of tracks on the layer, and only bends paths at
     // board edges and at the two nets' copper). Leave empty for the physical surface.
     std::vector<std::pair<Vec, Vec>> barriers;
+    // KiCad's model: conductors reach each other only by KiCad 10.0.8's candidate connections
+    // between their shapes (kicad_creep.hpp; segments, circles and arc tracks), so overlapping
+    // or crossing copper is measured as KiCad measures it, not as 0.
+    bool kicad = false;
 };
 
 constexpr int kWall = -1;       // Step::face of a step across a wall

@@ -185,18 +185,18 @@ or in a footprint; hidden text doesn't count) a run with a creepage rule adds th
 
 Known differences from KiCad, by design or KiCad's:
 
-- Arc tracks. KiCad 10.0.8 measures nothing from an arc track to a track that crosses the
-  arc's whole circle, so it misses an arc's ends facing a track, and between two arc tracks
-  it can give another distance than the surface one. HyperDRC measures the surface in both
-  models, so on a board with arc tracks under a creepage rule `--creepage-kicad` can differ
-  from KiCad. This is the one known place where it does.
-- Where two nets' copper touches or overlaps (a short), HyperDRC's creepage is 0; KiCad
-  reports some small number there (a nanometre, or a few hundredths of a millimetre between
-  overlapping pads).
+- Arc tracks and touching copper. KiCad 10.0.8 doesn't measure these by the surface: it tests
+  an arc track's ring and its two end caps apart, so it can find no path from an arc to a
+  track that crosses its circle, or a longer one between two arcs (a custom pad's stroked arc
+  is measured the same way); where two nets' copper
+  overlaps it reports a small number of its own, or nothing (overlapping round pads). With
+  `--creepage-kicad`, HyperDRC measures these exactly as KiCad does. The physical model (the
+  default) measures the surface: the true distance, and 0 for touching copper.
 - A path round an unplated hole may cross the centre line of a track that runs through the
   hole, in KiCad and so in KiCad's model here.
-- Curved board edges and arc tracks are measured through chords, at most 0.1 µm from the
-  true curve and always on the side that shortens a path (the board grows, copper grows).
+- Curved board edges, and arc tracks in the physical model, are measured through chords, at
+  most 0.1 µm from the true curve and always on the side that shortens a path (the board
+  grows, copper grows).
 - On a panel with several board outlines, both models search a pair on every board that
   holds copper of both nets, each bounded by its own outline (copper outside every outline
   is searched unbounded).

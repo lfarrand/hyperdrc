@@ -142,14 +142,18 @@ edit. This file holds the standing rules. What to build next is in
   fills; in its model other nets' tracks block paths (their centre lines may not be crossed
   or touched, except by the way round a hole they run through: `tests/kicad/creep_hole_track`)
   while other copper is ignored; a later matching rule with only a maximum leaves an earlier
-  minimum standing; and where two nets' copper touches it reports a small number of its own
-  (1 nm, 0.03 mm) where HyperDRC reports 0, which the comparison pairs by rule and nets. The
-  physical model (the default) crosses other copper for free and is never longer.
-- Creepage from arc tracks is the one known place where `--creepage-kicad` is not KiCad:
-  KiCad 10.0.8 measures nothing from an arc track to a track crossing the arc's whole circle,
-  and another distance than the surface one between two facing arcs. Generated boards with
-  creepage rules therefore have no arc tracks. That is a gap written down, not parity:
-  `docs/PLAN.md` section 3 has the decision, and item 15 is open while it stands.
+  minimum standing. The physical model (the default) crosses other copper for free and is
+  never longer.
+- `--creepage-kicad` joins copper the way KiCad 10.0.8 does, not by the surface distance:
+  through KiCad's own candidate connections between its shapes (`src/kicad_creep.cpp`, a
+  step-for-step port of the `CU_SHAPE_*::Paths` functions in `drc_creepage_utils.cpp`). That
+  is how arc tracks and custom pads' stroked arcs are measured (KiCad tests an arc's ring and its end caps apart, so it can
+  find no path, or a longer one), how touching copper gets KiCad's small numbers or nothing
+  (overlapping circles have no path; crossing tracks are compared only by their ends'
+  projections), and why a round-rect pad's inner rectangle counts only when the pad isn't
+  axis-aligned (KiCad's SHAPE_SIMPLE against SHAPE_RECT). Keep the port literal, quirks
+  included: `tests/test_kicad_creep.cpp` works each function by hand, and
+  `tests/kicad/creep_kicad_arcs` pins KiCad's answers. Lee's decision (PLAN section 3).
 - In the physical creepage model the gap between two nets bounds nothing, because a path
   crosses other copper for free: never drop a pair, or leave copper out of a network, by how
   far the two ends are from each other. What bounds a path is the chain of conductors it can

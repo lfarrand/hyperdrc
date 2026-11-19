@@ -337,7 +337,7 @@ class Gen:
         """Creepage rules on about a third of the boards, each asking a distance that the board's
         gaps are placed around already (a clearance threshold), so pairs fall just either side
         of it. Drawn from a generator of their own, after the other rules, so the other boards
-        are what they were before creepage was generated (these have no arc tracks: build())."""
+        are what they were before creepage was generated."""
         r = random.Random(self.c.seed * 2654435761 + 15)
         self.creepage = r.random() < 0.35
         if not self.creepage:
@@ -706,14 +706,10 @@ class Gen:
         for _ in range(n_areas):
             self.m_area()
         self.project()
-        # With a creepage rule, no arc tracks: KiCad 10.0.8's creepage from an arc track isn't
-        # the surface distance (it finds nothing from an arc to a track crossing the arc's whole
-        # circle, and other distances where two arcs face each other), which hyperdrc does not
-        # reproduce: a known difference (docs/PLAN.md, item 15), not something the fuzzer should
-        # report afresh on every such board.
-        motifs = [m for m in self.MOTIFS if not (self.creepage and m in ("m_arc_track", "m_arc_arc"))]
+        # Arc tracks on boards with creepage rules too: --creepage-kicad reproduces KiCad
+        # 10.0.8's creepage from them (src/kicad_creep.cpp; docs/PLAN.md section 3).
         for _ in range(self.r.randint(6, 16)):
-            getattr(self, self.pick(motifs))()
+            getattr(self, self.pick(self.MOTIFS))()
         return self.c
 
 
