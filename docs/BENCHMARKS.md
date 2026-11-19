@@ -50,11 +50,13 @@ by type and item uuids (`tools/bench.py`).
 | One-Air-Max | 211 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
 
-and on the 14 fixture boards in `tests/kicad` (each isolating a case where the two must
+and on the 17 fixture boards in `tests/kicad` (each isolating a case where the two must
 agree: KiCad's per-type finding limit, via over via, arcs that touch, co-located holes,
 custom rules, pad shapes, pad rules, pad holes, zone fills, keepouts, area rules, via types,
-two answers once verified only by hand, arcs in both directions), 280 findings both, none
-missed, none extra (run 44359655557). **No missed and no extra findings anywhere**; the
+two answers once verified only by hand, arcs in both directions, touching at a distance of 0,
+what randomised parity found, no hole to hole rule), 304 findings both, none missed, none
+extra (run 44424503460). Randomised parity adds 200 generated boards on every pull request (52
+s in that run) and 5,000 new ones nightly (998 s for the first, run 44424503526). **No missed and no extra findings anywhere**; the
 `kicad-compare` CI job fails on either.
 
 Notes:
