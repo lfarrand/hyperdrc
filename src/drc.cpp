@@ -1777,9 +1777,11 @@ struct Checker {
             std::vector<std::vector<const CreepCopper*>> members;  // per conductor, its pieces as given
         };
         std::vector<std::vector<std::size_t>> wanted(net_limit.size());
+        std::vector<std::vector<std::pair<std::size_t, std::size_t>>> pairs(net_limit.size());  // KiCad's: searched pairs
         for (const Job& j : jobs) {
             if (!j.floats) wanted[j.net].push_back(j.na);
             wanted[j.net].push_back(j.nb);
+            if (kicad_mode) pairs[j.net].emplace_back(j.na, j.nb);
         }
         for (auto& w : wanted) {
             std::sort(w.begin(), w.end());
@@ -1819,7 +1821,7 @@ struct Checker {
                 std::vector<std::vector<creep::Piece>> conductors(net.members.size());
                 for (std::size_t c = 0; c < conductors.size(); ++c)
                     for (const CreepCopper* m : net.members[c]) conductors[c].push_back(m->piece);
-                net.engine = std::make_unique<creep::Network>(b, std::move(conductors), net_limit[ni]);
+                net.engine = std::make_unique<creep::Network>(b, std::move(conductors), net_limit[ni], std::move(pairs[ni]));
             }
             return net;
         };

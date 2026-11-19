@@ -125,7 +125,11 @@ Result shortest(const Surface& surface, double limit);
 // obstacles, thickness and barriers are used; its own source, target and bridges are not.
 class Network {
 public:
-    Network(const Surface& body, std::vector<std::vector<Piece>> conductors, double limit);
+    // `only`, when not empty: the only pairs that will be searched, all without bridges, so
+    // links straight between other conductors are not made (searching any other pair, or
+    // with bridges, throws std::logic_error).
+    Network(const Surface& body, std::vector<std::vector<Piece>> conductors, double limit,
+            std::vector<std::pair<std::size_t, std::size_t>> only = {});
     ~Network();
     Network(const Network&) = delete;
     Network& operator=(const Network&) = delete;

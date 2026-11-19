@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <stdexcept>
 #include <vector>
 
 #include "hd/creepage.hpp"
@@ -124,6 +125,25 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         const hd::creep::Result na = net.shortest(0, 1, limit, false);
         if (na.found != a.found || (a.found && std::abs(na.distance - a.distance) > 1)) std::abort();
         if (a.found && r.found && r.distance > a.distance + 1) std::abort();  // bridges never lengthen
+        // Built only for KiCad's searches from conductor 0: the same answers, and other
+        // searches refused.
+        {
+            std::vector<std::pair<std::size_t, std::size_t>> only;
+            for (std::size_t t = 1; t < cs.size(); ++t) only.emplace_back(t, 0);
+            const hd::creep::Network kicad(s, cs, limit, only);
+            for (std::size_t t = 1; t < cs.size(); ++t) {
+                const hd::creep::Result x = kicad.shortest(0, t, limit, false), y = net.shortest(0, t, limit, false);
+                if (x.found != y.found || x.distance != y.distance || x.path.size() != y.path.size() || x.target_piece != y.target_piece)
+                    std::abort();
+            }
+            bool refused = false;
+            try {
+                (void)kicad.shortest(0, 1, limit, true);
+            } catch (const std::logic_error&) {
+                refused = true;
+            }
+            if (!refused && !cs[1].empty() && !cs[0].empty() && limit >= 0) std::abort();
+        }
         // One search to many targets answers each exactly as its own search does.
         for (bool bridges : {true, false}) {
             std::vector<std::pair<std::size_t, double>> targets;

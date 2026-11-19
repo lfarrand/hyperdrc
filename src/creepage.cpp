@@ -343,8 +343,9 @@ struct Edge {
 };
 
 // The surface's barriers, outline edges and obstacles on a grid, so a straight step is tested
-// only against those whose box comes near its own. Each item is found once per query, in a
-// fixed order; what a query is given back is a superset of what can touch the step.
+// only against those whose box (grown by more than any tolerance a test uses) meets its own.
+// Each item is found once per query, in no particular order: clear() only asks whether any
+// blocks, and sorts the crossings it collects.
 class BodyIndex {
 public:
     enum Kind : std::uint8_t { kBarrier, kOutlineEdge, kObstacleEdge, kRound, kObstacle };
@@ -354,13 +355,15 @@ public:
     };
 
     BodyIndex(const Surface& s, double limit) {
-        std::vector<Box> boxes;
+        std::vector<Box>& boxes = boxes_;
+        std::vector<std::tuple<Vec, Vec, double>> shape;  // a segment and its reach; no reach: by box
         auto add = [&](Kind k, std::uint32_t a, std::uint32_t b, Vec p, Vec q, double r) {
             Box bx;
             bx.add(p, r);
             bx.add(q, r);
             items_.push_back({k, a, b});
             boxes.push_back(bx);
+            shape.emplace_back(p, q, r);
         };
         constexpr double kReach = 1;  // > every tolerance a test uses (0.5 for barriers, kTol)
         for (std::size_t i = 0; i < s.barriers.size(); ++i)
@@ -379,6 +382,7 @@ public:
                 for (Vec v : ob.poly) bx.add(v, kReach);
                 items_.push_back({kObstacle, oi, 0});
                 boxes.push_back(bx);
+                shape.emplace_back(Vec{}, Vec{}, -1.0);
             } else if (ob.poly.empty() && ob.r > 0) {
                 add(kRound, oi, 0, ob.a, ob.b, ob.r + kReach);
             }
@@ -392,15 +396,22 @@ public:
             x1 = std::max(x1, b.x1);
             y1 = std::max(y1, b.y1);
         }
+        // Fine cells, walked along a step rather than over its box, so a long step sees only
+        // the items near its line.
+        (void)limit;
         const double extent = std::max({x1 - x0, y1 - y0, 1.0});
-        cell_ = std::max({extent / 256, std::min(limit, extent / 32), 1.0});
+        cell_ = std::max(extent / 512, 1.0);
         x0_ = x0;
         y0_ = y0;
         nx_ = static_cast<std::size_t>((x1 - x0) / cell_) + 1;
         ny_ = static_cast<std::size_t>((y1 - y0) / cell_) + 1;
         cells_.assign(nx_ * ny_, {});
-        for (std::size_t i = 0; i < items_.size(); ++i)
-            cells(boxes[i].x0, boxes[i].y0, boxes[i].x1, boxes[i].y1, [&](std::size_t k) { cells_[k].push_back(static_cast<std::uint32_t>(i)); });
+        for (std::size_t i = 0; i < items_.size(); ++i) {
+            const auto add_to = [&](std::size_t k) { cells_[k].push_back(static_cast<std::uint32_t>(i)); };
+            const auto& [p, q, r] = shape[i];
+            if (r < 0) cells(boxes[i].x0, boxes[i].y0, boxes[i].x1, boxes[i].y1, add_to);
+            else along(p, q, r, add_to);
+        }
     }
 
     // Every item whose box meets the box of u-v.
@@ -411,14 +422,16 @@ public:
             std::fill(seen_.begin(), seen_.end(), 0);
             epoch_ = 1;
         }
-        cells(std::min(u.x, v.x), std::min(u.y, v.y), std::max(u.x, v.x), std::max(u.y, v.y), [&](std::size_t k) {
+        const double x0 = std::min(u.x, v.x), y0 = std::min(u.y, v.y), x1 = std::max(u.x, v.x), y1 = std::max(u.y, v.y);
+        along(u, v, 1, [&](std::size_t k) {
             for (std::uint32_t i : cells_[k]) {
                 if (seen_[i] == epoch_) continue;
                 seen_[i] = epoch_;
+                const Box& b = boxes_[i];
+                if (b.x0 > x1 || b.x1 < x0 || b.y0 > y1 || b.y1 < y0) continue;
                 hits_.push_back(i);
             }
         });
-        std::sort(hits_.begin(), hits_.end());
         std::vector<std::uint32_t> hits;
         hits.swap(hits_);
         for (std::uint32_t i : hits) fn(items_[i]);
@@ -427,6 +440,24 @@ public:
     }
 
 private:
+    // Every cell within r of segment u-v (and a few more), each once: column by column, the
+    // rows the segment spans across the column's width grown by r.
+    template <class F>
+    void along(Vec u, Vec v, double r, F&& fn) const {
+        if (u.x > v.x) std::swap(u, v);
+        auto ix = [&](double x) { return static_cast<std::size_t>(std::clamp((x - x0_) / cell_, 0.0, static_cast<double>(nx_ - 1))); };
+        auto iy = [&](double y) { return static_cast<std::size_t>(std::clamp((y - y0_) / cell_, 0.0, static_cast<double>(ny_ - 1))); };
+        const double dx = v.x - u.x;
+        auto y_at = [&](double x) { return dx > 0 ? u.y + (v.y - u.y) * std::clamp((x - u.x) / dx, 0.0, 1.0) : u.y; };
+        for (std::size_t c = ix(u.x - r), ce = ix(v.x + r); c <= ce; ++c) {
+            const double cx0 = x0_ + cell_ * static_cast<double>(c), cx1 = cx0 + cell_;
+            // The segment's rows over [cx0 - r, cx1 + r] (clamped to it, so its ends count).
+            const double ya = y_at(cx0 - r), yb = y_at(cx1 + r);
+            const double lo = std::min({ya, yb, dx > 0 ? kInf : std::min(u.y, v.y)}) - r - 1, hi = std::max({ya, yb, dx > 0 ? -kInf : std::max(u.y, v.y)}) + r + 1;
+            for (std::size_t y = iy(lo), ye = iy(hi); y <= ye; ++y) fn(y * nx_ + c);
+        }
+    }
+
     template <class F>
     void cells(double x0, double y0, double x1, double y1, F&& fn) const {
         auto ix = [&](double x) { return static_cast<std::size_t>(std::clamp((x - x0_) / cell_, 0.0, static_cast<double>(nx_ - 1))); };
@@ -436,6 +467,7 @@ private:
     }
 
     std::vector<Item> items_;
+    std::vector<Box> boxes_;  // each item's, grown
     double cell_ = 1, x0_ = 0, y0_ = 0;
     std::size_t nx_ = 1, ny_ = 1;
     std::vector<std::vector<std::uint32_t>> cells_;
@@ -447,8 +479,17 @@ class Graph {
 public:
     // Between the surface's source and target, or (`network` given) between any two of the
     // conductors in it, each the node of its index.
-    Graph(const Surface& s, double limit, const std::vector<std::vector<Piece>>* network = nullptr)
+    Graph(const Surface& s, double limit, const std::vector<std::vector<Piece>>* network = nullptr,
+          const std::vector<std::pair<std::size_t, std::size_t>>* only = nullptr)
         : surface_(s), limit_(limit), network_(network != nullptr) {
+        if (only && !only->empty()) {
+            partners_.resize(network ? network->size() : 0);
+            for (const auto& [a, b] : *only)
+                if (a < partners_.size() && b < partners_.size()) {
+                    partners_[a].push_back(static_cast<int>(b));
+                    partners_[b].push_back(static_cast<int>(a));
+                }
+        }
         if (network) {
             for (const auto& c : *network) groups_.push_back(make_group(c));
         } else {
@@ -501,6 +542,7 @@ private:
 
     const Surface& surface_;
     double limit_;
+    std::vector<std::vector<int>> partners_;  // when not empty: the only groups each links straight to
     BodyIndex body_{surface_, limit_};
     bool network_ = false;  // any two conductors, not a source and a target
     bool active_[2] = {false, false};  // faces with copper on them
@@ -785,9 +827,10 @@ private:
             for (std::size_t x = ix(x0); x <= ix(x1); ++x) fn(y * nx_ + x);
     }
     // Every core on face f whose box comes within `reach` of the box (x0, y0)-(x1, y1), each
-    // once, in a fixed order (and some further ones); with `min_group`, only of groups from it on.
+    // once, in index order unless `ordered` is false; only of groups min_group to max_group.
     template <class F>
-    void near_cores(int f, double x0, double y0, double x1, double y1, double reach, F&& fn, int min_group = 0) const {
+    void near_cores(int f, double x0, double y0, double x1, double y1, double reach, F&& fn, int min_group = 0, bool ordered = true,
+                    int max_group = std::numeric_limits<int>::max()) const {
         if (refs_.empty()) return;
         if (++epoch_ == 0) {  // wrapped: forget every mark
             std::fill(seen_.begin(), seen_.end(), 0);
@@ -799,7 +842,7 @@ private:
         each_cell(x0 - reach, y0 - reach, x1 + reach, y1 + reach, [&](std::size_t k) {
             for (std::uint32_t i : cells_[k]) {
                 const CoreRef& r = refs_[i];
-                if (seen_[i] == epoch_ || r.f != f || r.g < min_group) continue;
+                if (seen_[i] == epoch_ || r.f != f || r.g < min_group || r.g > max_group) continue;
                 seen_[i] = epoch_;
                 const Core& c = *r.c;
                 if (std::min(c.a.x, c.b.x) - c.r > x1 + reach || std::max(c.a.x, c.b.x) + c.r < x0 - reach ||
@@ -808,7 +851,7 @@ private:
                 hits.push_back(i);
             }
         });
-        std::sort(hits.begin(), hits.end());
+        if (ordered) std::sort(hits.begin(), hits.end());
         // A callback may query again (one buffer per depth); index afresh, as the buffers may move.
         const std::size_t mine = depth_++;
         for (std::size_t k = 0; k < hit_buffers_[mine].size(); ++k) fn(refs_[hit_buffers_[mine][k]]);
@@ -905,7 +948,11 @@ private:
     // to every other conductor's shapes and to the board edge's points, kept where clear, as
     // KiCad's GeneratePaths keeps them. Pairs are first sifted as KiCad sifts them: by the
     // distance between the shapes' positions against the limit plus both radii.
-    bool may_link(int, int) const { return true; }  // every pair (a network may be built for some only)
+    bool may_link(int g, int h) const {  // a network built for some pairs links only those
+        if (partners_.empty()) return true;
+        const auto& p = partners_[static_cast<std::size_t>(g)];
+        return std::find(p.begin(), p.end(), h) != p.end();
+    }
     // KiCad's candidate connections between two cores (a capsule of no length is a circle),
     // after KiCad's sifting by position and radius.
     std::vector<kicad::Connection> kicad_links(const Core& x, const Core& y) const {
@@ -1001,83 +1048,110 @@ private:
             int g, h;
             double len;
             Vec pa, pb;
+            std::uint32_t xi, yi;  // the two cores (indices into refs_)
         };
-        // A group at a time (refs_ is in group order), so the candidates held are only one
-        // group's: the same links, in the same order, as sorting them all at once.
-        // A group g at a time (refs_ is in group order, so its cores are a run of it): first
-        // the shortest link to each later group h (the first of equals), which is nearly
-        // always clear; only for an h where it isn't, its links are found again, in the same
-        // order, and tried shortest first. The same links as sorting them all at once, without
-        // holding them all.
-        auto each_link = [&](std::size_t from, std::size_t to, auto&& fn) {
+        auto make = [&](std::uint32_t xi, std::uint32_t yi, Cand& out) {
+            const CoreRef &x = refs_[xi], &y = refs_[yi];
+            const Core &cx = *x.c, &cy = *y.c;
+            if (surface_.kicad) {
+                // KiCad's candidate connection between the two shapes (at most one), never
+                // shorter than their gap, so the box test above still holds.
+                const std::vector<kicad::Connection> pcs = kicad_links(cx, cy);
+                if (pcs.empty()) return false;
+                const kicad::Connection* m = &pcs.front();
+                for (const auto& pc : pcs)
+                    if (pc.weight < m->weight) m = &pc;
+                out = {x.g, y.g, m->weight, m->a1, m->a2, xi, yi};
+                return true;
+            }
+            const Closest k = closest_segments(cx.a, cx.b, cy.a, cy.b);
+            const double len = std::max(0.0, k.dist - cx.r - cy.r);
+            if (len > limit_ + kTol) return false;
+            const Vec u = unit(k.pb - k.pa);
+            out = {x.g, y.g, len, k.pa + u * std::min(cx.r, k.dist), k.pb - u * std::min(cy.r, k.dist), xi, yi};
+            return true;
+        };
+        // Taken in core order (x, then y), the first of equally short links: the least
+        // (len, x, y), so the cores can be met in any order.
+        auto before = [](const Cand& p, const Cand& q) { return std::tie(p.len, p.xi, p.yi) < std::tie(q.len, q.xi, q.yi); };
+        std::vector<std::size_t> start(groups_.size() + 1, refs_.size());  // each group's run in refs_
+        for (std::size_t i = refs_.size(); i-- > 0;) start[static_cast<std::size_t>(refs_[i].g)] = i;
+        for (std::size_t g = groups_.size(); g-- > 0;) start[g] = std::min(start[g], start[g + 1]);
+        std::vector<int> slot(groups_.size(), -1);
+        std::vector<Cand> best;
+        std::vector<char> partner(groups_.size(), 1);  // may g link to h?
+        for (std::size_t g = 0; g < groups_.size(); ++g) {
+            const std::size_t from = start[g], to = start[g + 1];
+            if (!partners_.empty()) {
+                std::fill(partner.begin(), partner.end(), 0);
+                for (int h : partners_[g]) partner[static_cast<std::size_t>(h)] = 1;
+            }
+            // The best link to each later group h. A core can't beat the best so far to h if
+            // its box is further away.
             for (std::size_t i = from; i < to; ++i) {
                 const CoreRef& x = refs_[i];
                 if (x.f != f) continue;
                 const Core& cx = *x.c;
-                near_cores(f, std::min(cx.a.x, cx.b.x), std::min(cx.a.y, cx.b.y), std::max(cx.a.x, cx.b.x), std::max(cx.a.y, cx.b.y),
-                           cx.r + limit_ + kTol, [&](const CoreRef& y) {
-                               if (y.g <= x.g) return;
-                               const Core& cy = *y.c;
-                               if (surface_.kicad) {
-                                   for (const kicad::Connection& pc : kicad_links(cx, cy))
-                                       fn(Cand{x.g, y.g, pc.weight, pc.a1, pc.a2});
-                                   return;
-                               }
-                               const Closest k = closest_segments(cx.a, cx.b, cy.a, cy.b);
-                               const double len = std::max(0.0, k.dist - cx.r - cy.r);
-                               if (len > limit_ + kTol) return;
-                               const Vec u = unit(k.pb - k.pa);
-                               fn(Cand{x.g, y.g, len, k.pa + u * std::min(cx.r, k.dist), k.pb - u * std::min(cy.r, k.dist)});
-                           },
-                           x.g + 1);
+                near_cores(
+                    f, std::min(cx.a.x, cx.b.x), std::min(cx.a.y, cx.b.y), std::max(cx.a.x, cx.b.x), std::max(cx.a.y, cx.b.y), cx.r + limit_ + kTol,
+                    [&](const CoreRef& y) {
+                        if (y.g <= x.g || !partner[static_cast<std::size_t>(y.g)]) return;
+                        int& sl = slot[static_cast<std::size_t>(y.g)];
+                        if (sl >= 0) {
+                            const Core& cy = *y.c;
+                            const double dx = std::max({0.0, std::min(cy.a.x, cy.b.x) - std::max(cx.a.x, cx.b.x), std::min(cx.a.x, cx.b.x) - std::max(cy.a.x, cy.b.x)});
+                            const double dy = std::max({0.0, std::min(cy.a.y, cy.b.y) - std::max(cx.a.y, cx.b.y), std::min(cx.a.y, cx.b.y) - std::max(cy.a.y, cy.b.y)});
+                            if (std::hypot(dx, dy) - cx.r - cy.r > best[static_cast<std::size_t>(sl)].len) return;
+                        }
+                        Cand c;
+                        if (!make(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(&y - refs_.data()), c)) return;
+                        if (sl < 0) {
+                            sl = static_cast<int>(best.size());
+                            best.push_back(c);
+                        } else if (before(c, best[static_cast<std::size_t>(sl)])) {
+                            best[static_cast<std::size_t>(sl)] = c;
+                        }
+                    },
+                    x.g + 1, false);
             }
-        };
-        std::vector<int> slot(groups_.size(), -1);
-        std::vector<Cand> best;
-        std::vector<int> blocked(groups_.size(), 0);
-        for (std::size_t from = 0; from < refs_.size();) {
-            std::size_t to = from;
-            while (to < refs_.size() && refs_[to].g == refs_[from].g) ++to;
-            each_link(from, to, [&](const Cand& c) {
-                int& sl = slot[static_cast<std::size_t>(c.h)];
-                if (sl < 0) {
-                    sl = static_cast<int>(best.size());
-                    best.push_back(c);
-                } else if (c.len < best[static_cast<std::size_t>(sl)].len) {
-                    best[static_cast<std::size_t>(sl)] = c;
-                }
-            });
-            std::sort(best.begin(), best.end(), [](const Cand& x, const Cand& y) { return x.h < y.h; });
-            bool any_blocked = false;
+            std::sort(best.begin(), best.end(), [](const Cand& p, const Cand& q) { return p.h < q.h; });
+            std::vector<int> blocked;
             for (const Cand& c : best) {
-                if (usable(c.pa, c.pb, c.len)) {
-                    add_straight(c.g, c.h, c.pa, c.pb, c.len, f);
-                } else {
-                    blocked[static_cast<std::size_t>(c.h)] = 1;
-                    any_blocked = true;
-                }
+                if (usable(c.pa, c.pb, c.len)) add_straight(c.g, c.h, c.pa, c.pb, c.len, f);
+                else blocked.push_back(c.h);
                 slot[static_cast<std::size_t>(c.h)] = -1;
             }
-            if (any_blocked) {
-                std::vector<Cand> again;
-                each_link(from, to, [&](const Cand& c) {
-                    if (blocked[static_cast<std::size_t>(c.h)]) again.push_back(c);
-                });
-                std::stable_sort(again.begin(), again.end(), [](const Cand& x, const Cand& y) { return std::tie(x.h, x.len) < std::tie(y.h, y.len); });
-                for (std::size_t i = 0; i < again.size();) {
-                    std::size_t j = i;
+            best.clear();
+            // Where the best is blocked: every link to those h, tried shortest first.
+            if (!blocked.empty()) {
+                std::vector<char> want(groups_.size(), 0);
+                for (int h : blocked) want[static_cast<std::size_t>(h)] = 1;
+                std::vector<Cand> all;
+                for (std::size_t i = from; i < to; ++i) {
+                    const CoreRef& x = refs_[i];
+                    if (x.f != f) continue;
+                    const Core& cx = *x.c;
+                    near_cores(
+                        f, std::min(cx.a.x, cx.b.x), std::min(cx.a.y, cx.b.y), std::max(cx.a.x, cx.b.x), std::max(cx.a.y, cx.b.y), cx.r + limit_ + kTol,
+                        [&](const CoreRef& y) {
+                            if (!want[static_cast<std::size_t>(y.g)]) return;
+                            Cand c;
+                            if (make(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(&y - refs_.data()), c)) all.push_back(c);
+                        },
+                        blocked.front(), false, blocked.back());
+                }
+                std::sort(all.begin(), all.end(), [&](const Cand& p, const Cand& q) { return p.h < q.h || (p.h == q.h && before(p, q)); });
+                for (std::size_t k = 0; k < all.size();) {
+                    std::size_t e = k;
                     bool done = false;
-                    for (; j < again.size() && again[j].h == again[i].h; ++j) {
-                        if (done || !usable(again[j].pa, again[j].pb, again[j].len)) continue;
-                        add_straight(again[j].g, again[j].h, again[j].pa, again[j].pb, again[j].len, f);
+                    for (; e < all.size() && all[e].h == all[k].h; ++e) {
+                        if (done || !usable(all[e].pa, all[e].pb, all[e].len)) continue;
+                        add_straight(all[e].g, all[e].h, all[e].pa, all[e].pb, all[e].len, f);
                         done = true;
                     }
-                    i = j;
+                    k = e;
                 }
-                for (const Cand& c : best) blocked[static_cast<std::size_t>(c.h)] = 0;
             }
-            best.clear();
-            from = to;
         }
         edges_kicad_arcs(f);
         // Point atoms.
@@ -1751,10 +1825,18 @@ struct Network::Impl {
     Surface body;
     std::vector<std::vector<Piece>> conductors;
     double limit;
+    std::vector<std::pair<std::size_t, std::size_t>> only;  // sorted (lower, higher)
     std::unique_ptr<Graph> graph;
 };
 
-Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors, double limit) : impl_(std::make_unique<Impl>()) {
+Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors, double limit,
+                 std::vector<std::pair<std::size_t, std::size_t>> only)
+    : impl_(std::make_unique<Impl>()) {
+    for (auto& [a, b] : only)
+        if (a > b) std::swap(a, b);
+    std::sort(only.begin(), only.end());
+    only.erase(std::unique(only.begin(), only.end()), only.end());
+    impl_->only = std::move(only);
     if (!(body.thickness >= 0)) throw std::invalid_argument("creepage: the board's thickness must be 0 or more");
     impl_->body.outline = body.outline;
     impl_->body.obstacles = body.obstacles;
@@ -1767,7 +1849,7 @@ Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors
         for (const auto& c : impl_->conductors) make_group(c);  // still reject bad pieces
         impl_->conductors.clear();
     }
-    impl_->graph = std::make_unique<Graph>(impl_->body, impl_->limit, &impl_->conductors);
+    impl_->graph = std::make_unique<Graph>(impl_->body, impl_->limit, &impl_->conductors, &impl_->only);
     impl_->graph->build();
 }
 
@@ -1790,6 +1872,13 @@ std::vector<Result> Network::shortest(std::size_t a, const std::vector<std::pair
         which.push_back(k);
     }
     if (dsts.empty()) return out;
+    if (!impl_->only.empty())
+        for (const auto& [b, c] : dsts) {
+            const auto bb = static_cast<std::size_t>(b);
+            const std::pair<std::size_t, std::size_t> p{std::min(a, bb), std::max(a, bb)};
+            if (bridges || !std::binary_search(impl_->only.begin(), impl_->only.end(), p))
+                throw std::logic_error("creepage: this network was built for other searches");
+        }
     std::vector<Result> rs = impl_->graph->dijkstra(static_cast<int>(a), dsts, bridges);
     for (std::size_t k = 0; k < rs.size(); ++k) {
         Result& r = rs[k];
