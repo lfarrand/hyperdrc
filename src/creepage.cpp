@@ -12,6 +12,7 @@
 #include <queue>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace hd::creep {
@@ -898,66 +899,76 @@ private:
         };
         // A group at a time (refs_ is in group order), so the candidates held are only one
         // group's: the same links, in the same order, as sorting them all at once.
-        // Per other group h, its candidates in the order found; the shortest (the first of
-        // equals) is nearly always clear, so the rest are sorted only when it isn't.
-        std::vector<std::vector<Cand>> by_h;
+        // A group g at a time (refs_ is in group order, so its cores are a run of it): first
+        // the shortest link to each later group h (the first of equals), which is nearly
+        // always clear; only for an h where it isn't, its links are found again, in the same
+        // order, and tried shortest first. The same links as sorting them all at once, without
+        // holding them all.
+        auto each_link = [&](std::size_t from, std::size_t to, auto&& fn) {
+            for (std::size_t i = from; i < to; ++i) {
+                const CoreRef& x = refs_[i];
+                if (x.f != f) continue;
+                const Core& cx = *x.c;
+                near_cores(f, std::min(cx.a.x, cx.b.x), std::min(cx.a.y, cx.b.y), std::max(cx.a.x, cx.b.x), std::max(cx.a.y, cx.b.y),
+                           cx.r + limit_ + kTol, [&](const CoreRef& y) {
+                               if (y.g <= x.g) return;
+                               const Core& cy = *y.c;
+                               const Closest k = closest_segments(cx.a, cx.b, cy.a, cy.b);
+                               const double len = std::max(0.0, k.dist - cx.r - cy.r);
+                               if (len > limit_ + kTol) return;
+                               const Vec u = unit(k.pb - k.pa);
+                               fn(Cand{x.g, y.g, len, k.pa + u * std::min(cx.r, k.dist), k.pb - u * std::min(cy.r, k.dist)});
+                           },
+                           x.g + 1);
+            }
+        };
         std::vector<int> slot(groups_.size(), -1);
-        std::vector<int> hs;
-        auto add_cand = [&](const Cand& c) {
-            int& s = slot[static_cast<std::size_t>(c.h)];
-            if (s < 0) {
-                s = static_cast<int>(hs.size());
-                hs.push_back(c.h);
-                if (by_h.size() < hs.size()) by_h.emplace_back();
-            }
-            by_h[static_cast<std::size_t>(s)].push_back(c);
-        };
-        auto flush = [&] {
-            std::vector<int> order = hs;
-            std::sort(order.begin(), order.end());
-            for (int h : order) {
-                auto& cs = by_h[static_cast<std::size_t>(slot[static_cast<std::size_t>(h)])];
-                std::size_t best = 0;
-                for (std::size_t k = 1; k < cs.size(); ++k)
-                    if (cs[k].len < cs[best].len) best = k;
-                if (usable(cs[best].pa, cs[best].pb, cs[best].len)) {
-                    add_straight(cs[best].g, cs[best].h, cs[best].pa, cs[best].pb, cs[best].len, f);
-                } else {
-                    std::stable_sort(cs.begin(), cs.end(), [](const Cand& x, const Cand& y) { return x.len < y.len; });
-                    for (const Cand& c : cs)
-                        if (usable(c.pa, c.pb, c.len)) {
-                            add_straight(c.g, c.h, c.pa, c.pb, c.len, f);
-                            break;
-                        }
+        std::vector<Cand> best;
+        std::vector<int> blocked(groups_.size(), 0);
+        for (std::size_t from = 0; from < refs_.size();) {
+            std::size_t to = from;
+            while (to < refs_.size() && refs_[to].g == refs_[from].g) ++to;
+            each_link(from, to, [&](const Cand& c) {
+                int& sl = slot[static_cast<std::size_t>(c.h)];
+                if (sl < 0) {
+                    sl = static_cast<int>(best.size());
+                    best.push_back(c);
+                } else if (c.len < best[static_cast<std::size_t>(sl)].len) {
+                    best[static_cast<std::size_t>(sl)] = c;
                 }
+            });
+            std::sort(best.begin(), best.end(), [](const Cand& x, const Cand& y) { return x.h < y.h; });
+            bool any_blocked = false;
+            for (const Cand& c : best) {
+                if (usable(c.pa, c.pb, c.len)) {
+                    add_straight(c.g, c.h, c.pa, c.pb, c.len, f);
+                } else {
+                    blocked[static_cast<std::size_t>(c.h)] = 1;
+                    any_blocked = true;
+                }
+                slot[static_cast<std::size_t>(c.h)] = -1;
             }
-            for (std::size_t k = 0; k < hs.size(); ++k) {
-                by_h[k].clear();
-                slot[static_cast<std::size_t>(hs[k])] = -1;
+            if (any_blocked) {
+                std::vector<Cand> again;
+                each_link(from, to, [&](const Cand& c) {
+                    if (blocked[static_cast<std::size_t>(c.h)]) again.push_back(c);
+                });
+                std::stable_sort(again.begin(), again.end(), [](const Cand& x, const Cand& y) { return std::tie(x.h, x.len) < std::tie(y.h, y.len); });
+                for (std::size_t i = 0; i < again.size();) {
+                    std::size_t j = i;
+                    bool done = false;
+                    for (; j < again.size() && again[j].h == again[i].h; ++j) {
+                        if (done || !usable(again[j].pa, again[j].pb, again[j].len)) continue;
+                        add_straight(again[j].g, again[j].h, again[j].pa, again[j].pb, again[j].len, f);
+                        done = true;
+                    }
+                    i = j;
+                }
+                for (const Cand& c : best) blocked[static_cast<std::size_t>(c.h)] = 0;
             }
-            hs.clear();
-        };
-        int current = -1;
-        for (const CoreRef& x : refs_) {
-            if (x.f != f) continue;
-            if (x.g != current) {
-                flush();
-                current = x.g;
-            }
-            const Core& cx = *x.c;
-            near_cores(f, std::min(cx.a.x, cx.b.x), std::min(cx.a.y, cx.b.y), std::max(cx.a.x, cx.b.x), std::max(cx.a.y, cx.b.y),
-                       cx.r + limit_ + kTol, [&](const CoreRef& y) {
-                           if (y.g <= x.g) return;
-                           const Core& cy = *y.c;
-                           const Closest k = closest_segments(cx.a, cx.b, cy.a, cy.b);
-                           const double len = std::max(0.0, k.dist - cx.r - cy.r);
-                           if (len > limit_ + kTol) return;
-                           const Vec u = unit(k.pb - k.pa);
-                           add_cand({x.g, y.g, len, k.pa + u * std::min(cx.r, k.dist), k.pb - u * std::min(cy.r, k.dist)});
-                       },
-                       x.g + 1);
+            best.clear();
+            from = to;
         }
-        flush();
         // Point atoms.
         for (std::size_t i = 0; i < points_.size(); ++i) {
             const int pn = points_[i].node;
@@ -1033,14 +1044,17 @@ private:
         std::vector<const std::vector<Vec>*> polys;
     };
     mutable std::map<const std::vector<Vec>*, Box> poly_box_;
+    const Box& poly_box(const std::vector<Vec>* poly) const {
+        auto [it, fresh] = poly_box_.try_emplace(poly);
+        if (fresh)
+            for (Vec v : *poly) it->second.add(v, 0);
+        return it->second;
+    }
     Local local_group(const Group& g, int f, const WallPiece& w) const {
         Local out;
         const Box pb = piece_box(w);
         for (const auto* poly : g.polys[f]) {
-            auto [it, fresh] = poly_box_.try_emplace(poly);
-            if (fresh)
-                for (Vec v : *poly) it->second.add(v, 0);
-            if (it->second.gap(pb) <= kTol) out.polys.push_back(poly);
+            if (poly_box(poly).gap(pb) <= kTol) out.polys.push_back(poly);
         }
         const Vec w0 = w.at(0);
         double cap = limit_;
@@ -1129,7 +1143,34 @@ private:
         return false;
     }
 
+    // Wall crossings between the same two nodes: only the shortest (the first of equals) can be
+    // on a path, so only it is kept. Dijkstra relaxes strictly, so among parallel edges the
+    // first shortest was the one a path took; nothing else depends on edge order.
+    struct WallEdge {
+        int a, b;
+        double cost;
+        std::vector<Step> steps;
+    };
+    std::vector<WallEdge> wall_kept_;
+    std::unordered_map<std::uint64_t, std::size_t> wall_at_;
+    void add_wall_edge(int a, int b, double cost, std::vector<Step>&& steps) {
+        const auto lo = static_cast<std::uint64_t>(std::min(a, b)), hi = static_cast<std::uint64_t>(std::max(a, b));
+        const auto [it, fresh] = wall_at_.try_emplace(lo << 32 | hi, wall_kept_.size());
+        if (fresh) {
+            wall_kept_.push_back({a, b, cost, std::move(steps)});
+        } else if (cost < wall_kept_[it->second].cost) {
+            wall_kept_[it->second] = {a, b, cost, std::move(steps)};
+        }
+    }
+
     void wall_edges() {
+        wall_edges_found();
+        for (const WallEdge& e : wall_kept_) add_edge(e.a, e.b, e.cost, e.steps);
+        wall_kept_.clear();
+        wall_at_.clear();
+    }
+
+    void wall_edges_found() {
         const double T = surface_.thickness;
         for (std::size_t li = 0; li < loops_.size(); ++li) {
             const Loop& L = loops_[li];
@@ -1160,10 +1201,7 @@ private:
                 if (coarse > limit_ + kTol) return coarse;
                 const Box pb = piece_box(w);
                 for (const auto* poly : groups_[static_cast<std::size_t>(g)].polys[f]) {
-                    auto [it, fresh] = poly_box_.try_emplace(poly);
-                    if (fresh)
-                        for (Vec v : *poly) it->second.add(v, 0);
-                    if (it->second.gap(pb) <= kTol) return 0.0;
+                    if (poly_box(poly).gap(pb) <= kTol) return 0.0;
                 }
                 const auto& cn = core_near[f][i];
                 const auto it = std::lower_bound(cn.begin(), cn.end(), std::pair<int, double>{g, -kInf});
@@ -1213,6 +1251,13 @@ private:
                                 if (ba + across + bound[1][b * np + j] > limit_ + kTol) continue;
                                 const End &ea = ends[0][a], &eb = ends[1][b];
                                 if (ea.kind == End::kGroup && eb.kind == End::kGroup && ea.id == eb.id) continue;
+                                // No shorter than a crossing already kept between the same two
+                                // nodes (a circle's node is only known once crossed).
+                                if (ea.kind != End::kCircle && eb.kind != End::kCircle) {
+                                    const auto lo = static_cast<std::uint64_t>(std::min(ea.id, eb.id)), hi = static_cast<std::uint64_t>(std::max(ea.id, eb.id));
+                                    const auto it = wall_at_.find(lo << 32 | hi);
+                                    if (it != wall_at_.end() && ba + across + bound[1][b * np + j] >= wall_kept_[it->second].cost) continue;
+                                }
                                 for (int fa = 0; fa < 2; ++fa)
                                     for (int fb = 0; fb < 2; ++fb) {
                                         double lo1, hi1, lo2, hi2;
@@ -1250,7 +1295,7 @@ private:
                 if (p.len > 0) st.push_back({p.from, x1, false, {}, 0, p.len, 0});
                 st.push_back({x1, x2, false, {}, 0, across, kWall});
                 if (q.len > 0) st.push_back({x2, q.from, false, {}, 0, q.len, 1});
-                add_edge(p.node, q.node, total, st);
+                add_wall_edge(p.node, q.node, total, std::move(st));
             }
         }
     }
