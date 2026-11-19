@@ -39,8 +39,12 @@ public:
         if (make_arc(s, m, e, g)) add({s, e, true, g, -1, r});
         else segment(s, e, r);
     }
-    void full_circle_ring(Vec c, double radius, double r) {
-        Arc g = full_circle(c, radius);
+    // A whole ring starting at `start` (KiCad's SHAPE_ARC(centre, end point, 360 degrees): its
+    // ends, where creepage tests the end caps, are the circle's end point).
+    void full_circle_ring(Vec c, Vec start, double r) {
+        Arc g = full_circle(c, length(start - c));
+        g.a0 = std::atan2(start.y - c.y, start.x - c.x);
+        g.s = g.e = start;
         add({g.s, g.e, true, g, -1, r});
     }
     void polygon(std::vector<Vec> pts, double r) {
@@ -184,7 +188,7 @@ void primitive(Builder& out, const PadPrimitive& p) {
         case PadPrimitive::Kind::Circle: {
             const double radius = length(p.b - p.a);
             if (p.filled) out.point(out.place(p.a), radius + hw);
-            else out.full_circle_ring(out.place(p.a), radius, hw);
+            else out.full_circle_ring(out.place(p.a), out.place(p.b), hw);
             return;
         }
         case PadPrimitive::Kind::Rect: {

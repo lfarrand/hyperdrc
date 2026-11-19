@@ -141,6 +141,10 @@ public:
     // From conductor a to each (conductor, limit) in one search: each answer is the one
     // shortest(a, b, limit, bridges) gives.
     std::vector<Result> shortest(std::size_t a, const std::vector<std::pair<std::size_t, double>>& targets, bool bridges = true) const;
+    // KiCad's model: arc pieces within the limit of a curved board edge or hole on their face.
+    // KiCad joins such an arc to that wall by connections HyperDRC doesn't reproduce (they
+    // test the arc against its own end caps), so a path round the wall is not fully checked.
+    std::size_t kicad_unreached() const;
 
 private:
     struct Impl;

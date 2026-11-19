@@ -69,22 +69,87 @@ double angle_in_arc(const KicadArc& a, Vec p) {
     return angle;
 }
 
+// CalcArcCenter (libs/kimath/src/geometry/trigo.cpp, 10.0.8), step for step: the centre of the
+// circle through three points from the slopes of two chords, snapped to a multiple of 100 or
+// 10 nm when that lies within the propagated rounding error, then clamped and rounded to whole
+// nm (the VECTOR2I overload). A whole circle (start == end) has its centre halfway to the mid.
+static Vec calc_arc_center(Vec aStart, Vec aMid, Vec aEnd) {
+    auto finish = [](Vec c) {
+        auto clampround = [](double v) {
+            constexpr double lo = -2147483648.0 + 100, hi = 2147483647.0 - 100;
+            return std::round(std::clamp(v, lo, hi));
+        };
+        return Vec{clampround(c.x), clampround(c.y)};
+    };
+    constexpr double kCoincidentRadius = 5.0;
+    const auto [minX, maxX] = std::minmax({aStart.x, aMid.x, aEnd.x});
+    const auto [minY, maxY] = std::minmax({aStart.y, aMid.y, aEnd.y});
+    if (maxX - minX < kCoincidentRadius && maxY - minY < kCoincidentRadius)
+        return finish({(aStart.x + aMid.x + aEnd.x) / 3.0, (aStart.y + aMid.y + aEnd.y) / 3.0});
+    double yDelta_21 = aMid.y - aStart.y, xDelta_21 = aMid.x - aStart.x;
+    double yDelta_32 = aEnd.y - aMid.y, xDelta_32 = aEnd.x - aMid.x;
+    if ((xDelta_21 == 0.0 && yDelta_32 == 0.0) || (yDelta_21 == 0.0 && xDelta_32 == 0.0))
+        return finish({(aStart.x + aEnd.x) / 2.0, (aStart.y + aEnd.y) / 2.0});
+    if (xDelta_21 == 0.0) xDelta_21 = std::numeric_limits<double>::epsilon();
+    if (xDelta_32 == 0.0) xDelta_32 = -std::numeric_limits<double>::epsilon();
+    double aSlope = yDelta_21 / xDelta_21;
+    double bSlope = yDelta_32 / xDelta_32;
+    // VECTOR2D::EuclideanNorm, its 45-degree and on-axis cases included.
+    auto enorm = [](double x, double y) {
+        if (std::abs(x) == std::abs(y)) return std::abs(x) * 1.41421356237309504880;  // M_SQRT2
+        if (x == 0) return std::abs(y);
+        if (y == 0) return std::abs(x);
+        return std::hypot(x, y);
+    };
+    const double daSlope = aSlope * enorm(0.5 / yDelta_21, 0.5 / xDelta_21);
+    const double dbSlope = bSlope * enorm(0.5 / yDelta_32, 0.5 / xDelta_32);
+    if (aSlope == bSlope) {
+        if (aStart.x == aEnd.x && aStart.y == aEnd.y)
+            return finish({(aStart.x + aMid.x) / 2.0, (aStart.y + aMid.y) / 2.0});  // 360 degrees
+        aSlope += std::numeric_limits<double>::epsilon();  // collinear: a centre far away
+        bSlope -= std::numeric_limits<double>::epsilon();
+    }
+    if (aSlope == 0.0) aSlope = 1e-10;
+    if (bSlope == 0.0) bSlope = 1e-10;
+    constexpr double h = 0.70710678118654752440;  // M_SQRT1_2
+    const double abSlopeStartEndY = aSlope * bSlope * (aStart.y - aEnd.y);
+    const double dabSlopeStartEndY = abSlopeStartEndY * std::sqrt((daSlope / aSlope * daSlope / aSlope) + (dbSlope / bSlope * dbSlope / bSlope) +
+                                                                  (h / (aStart.y - aEnd.y) * h / (aStart.y - aEnd.y)));
+    const double bSlopeStartMidX = bSlope * (aStart.x + aMid.x);
+    const double dbSlopeStartMidX = bSlopeStartMidX * std::sqrt((dbSlope / bSlope * dbSlope / bSlope) + (h / (aStart.x + aMid.x) * h / (aStart.x + aMid.x)));
+    const double aSlopeMidEndX = aSlope * (aMid.x + aEnd.x);
+    const double daSlopeMidEndX = aSlopeMidEndX * std::sqrt((daSlope / aSlope * daSlope / aSlope) + (h / (aMid.x + aEnd.x) * h / (aMid.x + aEnd.x)));
+    const double twiceBASlopeDiff = 2 * (bSlope - aSlope);
+    const double dtwiceBASlopeDiff = 2 * std::sqrt(dbSlope * dbSlope + daSlope * daSlope);
+    const double centerNumeratorX = abSlopeStartEndY + bSlopeStartMidX - aSlopeMidEndX;
+    const double dCenterNumeratorX = std::sqrt(dabSlopeStartEndY * dabSlopeStartEndY + dbSlopeStartMidX * dbSlopeStartMidX + daSlopeMidEndX * daSlopeMidEndX);
+    const double centerX = (abSlopeStartEndY + bSlopeStartMidX - aSlopeMidEndX) / twiceBASlopeDiff;
+    const double dCenterX = centerX * std::sqrt((dCenterNumeratorX / centerNumeratorX * dCenterNumeratorX / centerNumeratorX) +
+                                                (dtwiceBASlopeDiff / twiceBASlopeDiff * dtwiceBASlopeDiff / twiceBASlopeDiff));
+    const double centerNumeratorY = ((aStart.x + aMid.x) / 2.0 - centerX);
+    const double dCenterNumeratorY = std::sqrt(1.0 / 8.0 + dCenterX * dCenterX);
+    const double centerFirstTerm = centerNumeratorY / aSlope;
+    const double dcenterFirstTermY = centerFirstTerm * std::sqrt((dCenterNumeratorY / centerNumeratorY * dCenterNumeratorY / centerNumeratorY) +
+                                                                 (daSlope / aSlope * daSlope / aSlope));
+    const double centerY = centerFirstTerm + (aStart.y + aMid.y) / 2.0;
+    const double dCenterY = std::sqrt(dcenterFirstTermY * dcenterFirstTermY + 1.0 / 8.0);
+    const double rounded100CenterX = std::floor((centerX + 50.0) / 100.0) * 100.0;
+    const double rounded100CenterY = std::floor((centerY + 50.0) / 100.0) * 100.0;
+    const double rounded10CenterX = std::floor((centerX + 5.0) / 10.0) * 10.0;
+    const double rounded10CenterY = std::floor((centerY + 5.0) / 10.0) * 10.0;
+    if (std::abs(rounded100CenterX - centerX) < dCenterX && std::abs(rounded100CenterY - centerY) < dCenterY)
+        return finish({rounded100CenterX, rounded100CenterY});
+    if (std::abs(rounded10CenterX - centerX) < dCenterX && std::abs(rounded10CenterY - centerY) < dCenterY)
+        return finish({rounded10CenterX, rounded10CenterY});
+    return finish({centerX, centerY});
+}
+
 KicadArc arc_of_track(Vec start, Vec mid, Vec end, double width) {
     KicadArc k;
     k.p0 = start;
     k.p1 = end;
     k.width = to_int(width);
-    // The circumcentre (CalcArcCenter, rounded).
-    const double ax = start.x, ay = start.y, bx = mid.x, by = mid.y, cx = end.x, cy = end.y;
-    const double d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
-    Vec c;
-    if (d == 0) {
-        c = {(ax + cx) / 2, (ay + cy) / 2};
-    } else {
-        const double a2 = ax * ax + ay * ay, b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
-        c = {(a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d, (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d};
-    }
-    k.c = rnd(c);
+    k.c = calc_arc_center(start, mid, end);
     // EDA_SHAPE keeps an arc running by increasing angle from its start: the ends are swapped
     // where the drawn one runs the other way (SetArcGeometry), then CalcArcAngles.
     auto angles = [&](Vec s, Vec e, double& a0, double& a1) {

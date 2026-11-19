@@ -161,6 +161,9 @@ edit. This file holds the standing rules. What to build next is in
   axis-aligned (KiCad's SHAPE_SIMPLE against SHAPE_RECT). Keep the port literal, quirks
   included: `tests/test_kicad_creep.cpp` works each function by hand, and
   `tests/kicad/creep_kicad_arcs` pins KiCad's answers. Lee's decision (PLAN section 3).
+  Two KiCad paths are unsound and not copied (PLAN item 15, "Not reproduced"):
+  - An arc against a curved wall: the run is marked not fully checked.
+  - An arc against a track through freed memory: the defined reading is used.
 - In the physical creepage model the gap between two nets bounds nothing, because a path
   crosses other copper for free: never drop a pair, or leave copper out of a network, by how
   far the two ends are from each other. What bounds a path is the chain of conductors it can

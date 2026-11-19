@@ -868,7 +868,8 @@ def creep_kicad_arcs():
     (no path: KiCad's candidate runs along a centre line), a track inside a round-rect pad (no
     path: KiCad holds the pad as its edges' strokes). A custom pad's stroked arc primitive,
     which KiCad measures as it does an arc track (seed 1744; under this 1 mm rule KiCad does
-    find its 0.5994 mm)."""
+    find its 0.5994 mm). An unfilled circle in a custom pad, a whole ring 0.2 mm from a round
+    pad."""
     b = creep_board("creep_kicad_arcs", "(rule all (constraint creepage (min 1mm)))\n", outline=(0, 0, 60, 40))
     b.arc((14.367868, 12.468093), (16.176874, 12.670813), (17.41325, 14.00684), 0.25, "F.Cu", "A1")
     b.track(15.614796, 12.885524, 16.116525, 13.102012, 0.3, "F.Cu", "B1")
@@ -888,6 +889,12 @@ def creep_kicad_arcs():
             ' (width 0) (fill yes)) (gr_arc (start 0.3 0.3) (mid 0.8 0.7) (end 1.2 0.4) (width 0.15))) (net %d "A8")' % b.net("A8"))
     b.footprint("P5", 25, 10, 45, [("1", "smd", "custom", (0, 0), 0, body)])
     b.track(25.826508, 11.022826, 26.022826, 10.826508, 0.2, "F.Cu", "B8")
+    # An unfilled circle in a custom pad: KiCad's SHAPE_ARC of 360 degrees from the circle's end
+    # point, a whole ring, 0.2 mm from a round pad of another net.
+    body = ('(size 0.4 0.4) (layers "F.Cu" "F.Mask") (options (clearance outline) (anchor circle))'
+            ' (primitives (gr_circle (center 0 0) (end 2 0) (width 0.2) (fill no))) (net %d "A9")' % b.net("A9"))
+    b.footprint("P6", 50, 30, 0, [("1", "smd", "custom", (0, 0), 0, body)])
+    smd_pad(b, "P7", 47.5, 30, 0.4, 0.4, "B9", shape="circle")
     return b
 
 

@@ -888,10 +888,34 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
     - The same runs found pre-existing mismatches in touching copper, unplated pads' labels
       and round-rect pads. These are fixed by the port and by `bench.py` reading an
       unplated pad's missing net as `<no net>`.
+  - *After Codex's review of #18.*
+    - The arc's centre is now KiCad's `CalcArcCenter`, step for step. That is the slopes of
+      two chords, the snap to 100 or 10 nm within the propagated error, then clamp and round.
+      It replaces a textbook circumcentre, so a whole circle (start equal to end) keeps its
+      centre.
+    - A custom pad's unfilled circle starts at the circle's end point, as KiCad's
+      `SHAPE_ARC(centre, end, 360)` does. Its 0.2 mm finding against a round pad was missed
+      before and now matches KiCad (`creep_kicad_arcs` P6, P7).
+    - The fuzz invariant now allows KiCad's unnormalised start angle, in [-180, 180].
   - *Not reproduced.*
     - KiCad's arc track against a board-edge circle or arc. There KiCad compares the arc
       with its own end caps (`CU_SHAPE_ARC::Paths(BE_SHAPE_CIRCLE)` ignores the hole), so
-      our model makes no such connection; KiCad's are bogus and rarely join up.
+      our model makes no such connection; KiCad's are bogus and rarely join up. Such a search
+      is therefore not fully checked. An arc within reach of a curved wall on its face is
+      counted (`Network::kicad_unreached`), and the run says so in a note and exits 3 when it
+      has no finding (Codex on #18).
+      - *Example (kicad-cli 10.0.8).* An arc and a track 5 mm apart with a round NPTH hole
+        between them. KiCad finds nothing under a 6 mm rule, and the physical model finds
+        4.95 mm.
+    - KiCad's arc against a track where the track misses the arc's ring. In that case
+      `CU_SHAPE_SEGMENT::Paths(CU_SHAPE_ARC)` keeps `bestPath`, a pointer into the vectors
+      that each `Paths()` call returns as a temporary. Each vector is freed as its loop ends
+      and its memory is reused by the next loop's, so KiCad's answer depends on the heap.
+      - *Example.* An arc and a track whose ends are 5.76 mm apart: KiCad finds nothing alone,
+        and 9.75 mm (the arc's far end) with more copper on the board.
+      - This takes the defined reading, the shortest of those candidates. It can find a path
+        KiCad misses, never miss one KiCad finds by that route. `circle_arc` keeps its vectors
+        and is ported as it is.
     - KiCad's order for a pair of arc tracks (by heap address); this takes the earlier
       conductor's first.
     - KiCad's per-pair limit. A network uses the largest limit it serves, which can only add

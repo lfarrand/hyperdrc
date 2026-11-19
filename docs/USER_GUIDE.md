@@ -190,8 +190,15 @@ Known differences from KiCad, by design or KiCad's:
   track that crosses its circle, or a longer one between two arcs (a custom pad's stroked arc
   is measured the same way); where two nets' copper
   overlaps it reports a small number of its own, or nothing (overlapping round pads). With
-  `--creepage-kicad`, HyperDRC measures these exactly as KiCad does. The physical model (the
-  default) measures the surface: the true distance, and 0 for touching copper.
+  `--creepage-kicad`, HyperDRC measures these as KiCad does. The physical model (the default)
+  measures the surface: the true distance, and 0 for touching copper. There are two
+  exceptions:
+  - From an arc round a curved board edge or a round hole, KiCad's own connection is
+    unsound, and HyperDRC doesn't reproduce it. Such a run says "creepage not fully checked"
+    and exits 3 when it has no finding. Use the physical model for those paths.
+  - Between an arc and a track that doesn't face the arc's ring, KiCad's answer depends on
+    memory reuse in KiCad itself. HyperDRC takes the shortest candidate, so it can report a
+    distance where KiCad reports none.
 - A path round an unplated hole may cross the centre line of a track that runs through the
   hole, in KiCad and so in KiCad's model here.
 - Curved board edges, and arc tracks in the physical model, are measured through chords, at
