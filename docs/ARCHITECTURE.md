@@ -160,13 +160,18 @@ Dijkstra runs from the source and stops at the limit. What can't be on a path wi
 is never built: cores further than the limit from every other conductor's box, atoms whose
 lower bound (to the source or a bridge, and to the target or a bridge) is over it, wall pieces
 no path can reach. Cores sit on a grid as wide as the limit, so every query sees only those
-that can matter; big polygons get a banded point-in-polygon index. Barriers (zero-width lines
+that can matter; big polygons get a banded point-in-polygon index. Barriers, outline edges
+and obstacles sit on a grid too, so testing a straight step looks only at those near it. A
+wall crossing whose end is a conductor sees only the conductor's cores that can be nearest to
+that wall piece, and is skipped when the conductor's nearest core (from the grid) is out of
+reach. Barriers (zero-width lines
 a path may not cross, touch or turn round) model KiCad's blocking by track centre lines.
 Approximations on a face only shorten a path. A tie keeps the predecessor settled first, so
 the path is deterministic; a path is continuous, with a zero-length step where it crosses a
 conductor. A `Network` builds the graph once for many conductors, each a node, and answers a
 search between any two, the rest crossed for free, exactly as `shortest` would; asked for no
-bridges, it ignores the rest, exactly as `shortest` with the two alone (KiCad's model).
+bridges, it ignores the rest, exactly as `shortest` with the two alone (KiCad's model). One
+search from a conductor answers for many targets at once, each exactly as its own search.
 
 **The check** (item 15, `Checker::creepage_checks` in `drc.cpp`) takes the custom rules'
 creepage constraints: pairs of nets (no net included) whose boxes come within the largest
@@ -176,7 +181,8 @@ placeholder tracks, as KiCad does; one that looks at items might hold, so it cou
 are each copper layer for KiCad's model (`--creepage-kicad`: the two nets' copper, the body,
 the layer's straight track centre lines as barriers) and, for the physical model, the two
 outer faces together plus each inner layer. Both search through one `Network` per sheet and
-board outline, built at the largest target it serves; a pair uses the outline around its
+board outline, built at the largest target it serves, with one search per net to all its
+partners there; a pair uses the outline around its
 first net's first piece on the sheet (none if none holds it), so each board of a panel is
 apart. The witness items are the pieces the path starts and ends on (the
 lowest uuid of equally near ones); the value that applies is resolved for them (or for

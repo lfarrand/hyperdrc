@@ -124,6 +124,23 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         const hd::creep::Result na = net.shortest(0, 1, limit, false);
         if (na.found != a.found || (a.found && std::abs(na.distance - a.distance) > 1)) std::abort();
         if (a.found && r.found && r.distance > a.distance + 1) std::abort();  // bridges never lengthen
+        // One search to many targets answers each exactly as its own search does.
+        for (bool bridges : {true, false}) {
+            std::vector<std::pair<std::size_t, double>> targets;
+            for (std::size_t t = 1; t < cs.size(); ++t) targets.emplace_back(t, limit * static_cast<double>(1 + t % 3) / 3);
+            targets.emplace_back(0, limit);  // itself: no answer
+            const std::vector<hd::creep::Result> many = net.shortest(0, targets, bridges);
+            if (many.size() != targets.size() || many.back().found) std::abort();
+            for (std::size_t k = 0; k + 1 < targets.size(); ++k) {
+                const hd::creep::Result one = net.shortest(0, targets[k].first, targets[k].second, bridges);
+                const hd::creep::Result& m = many[k];
+                if (one.found != m.found || one.distance != m.distance || one.path.size() != m.path.size() ||
+                    one.source_piece != m.source_piece || one.target_piece != m.target_piece)
+                    std::abort();
+                for (std::size_t i = 0; i < one.path.size(); ++i)
+                    if (hd::length(one.path[i].from - m.path[i].from) != 0 || hd::length(one.path[i].to - m.path[i].to) != 0) std::abort();
+            }
+        }
     }
     if (!r.found) return 0;
     if (r.source_piece < 0 || r.target_piece < 0) std::abort();

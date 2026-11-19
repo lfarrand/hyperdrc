@@ -28,6 +28,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "hd/geometry.hpp"
@@ -112,6 +113,9 @@ public:
     // other conductors are neither crossed nor in the way, as in KiCad's model: exactly
     // shortest() with a and b alone.
     Result shortest(std::size_t a, std::size_t b, double limit, bool bridges = true) const;
+    // From conductor a to each (conductor, limit) in one search: each answer is the one
+    // shortest(a, b, limit, bridges) gives.
+    std::vector<Result> shortest(std::size_t a, const std::vector<std::pair<std::size_t, double>>& targets, bool bridges = true) const;
 
 private:
     struct Impl;

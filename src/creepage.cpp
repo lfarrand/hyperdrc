@@ -323,6 +323,107 @@ struct Edge {
     int first, count;  // its steps in steps_, as walked from the edge's origin
 };
 
+// The surface's barriers, outline edges and obstacles on a grid, so a straight step is tested
+// only against those whose box comes near its own. Each item is found once per query, in a
+// fixed order; what a query is given back is a superset of what can touch the step.
+class BodyIndex {
+public:
+    enum Kind : std::uint8_t { kBarrier, kOutlineEdge, kObstacleEdge, kRound, kObstacle };
+    struct Item {
+        Kind kind;
+        std::uint32_t a, b;  // barrier / edge index / obstacle, and the edge within an obstacle
+    };
+
+    BodyIndex(const Surface& s, double limit) {
+        std::vector<Box> boxes;
+        auto add = [&](Kind k, std::uint32_t a, std::uint32_t b, Vec p, Vec q, double r) {
+            Box bx;
+            bx.add(p, r);
+            bx.add(q, r);
+            items_.push_back({k, a, b});
+            boxes.push_back(bx);
+        };
+        constexpr double kReach = 1;  // > every tolerance a test uses (0.5 for barriers, kTol)
+        for (std::size_t i = 0; i < s.barriers.size(); ++i)
+            add(kBarrier, static_cast<std::uint32_t>(i), 0, s.barriers[i].first, s.barriers[i].second, kReach);
+        auto edges = [&](Kind k, std::uint32_t o, const std::vector<Vec>& poly) {
+            for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+                add(k, o, static_cast<std::uint32_t>(i), poly[j], poly[i], kReach);
+        };
+        if (s.outline.size() >= 3) edges(kOutlineEdge, 0, s.outline);
+        for (std::size_t o = 0; o < s.obstacles.size(); ++o) {
+            const Obstacle& ob = s.obstacles[o];
+            const auto oi = static_cast<std::uint32_t>(o);
+            if (ob.poly.size() >= 3) {
+                edges(kObstacleEdge, oi, ob.poly);
+                Box bx;
+                for (Vec v : ob.poly) bx.add(v, kReach);
+                items_.push_back({kObstacle, oi, 0});
+                boxes.push_back(bx);
+            } else if (ob.poly.empty() && ob.r > 0) {
+                add(kRound, oi, 0, ob.a, ob.b, ob.r + kReach);
+            }
+        }
+        seen_.assign(items_.size(), 0);
+        if (items_.empty()) return;
+        double x0 = kInf, y0 = kInf, x1 = -kInf, y1 = -kInf;
+        for (const Box& b : boxes) {
+            x0 = std::min(x0, b.x0);
+            y0 = std::min(y0, b.y0);
+            x1 = std::max(x1, b.x1);
+            y1 = std::max(y1, b.y1);
+        }
+        const double extent = std::max({x1 - x0, y1 - y0, 1.0});
+        cell_ = std::max({extent / 256, std::min(limit, extent / 32), 1.0});
+        x0_ = x0;
+        y0_ = y0;
+        nx_ = static_cast<std::size_t>((x1 - x0) / cell_) + 1;
+        ny_ = static_cast<std::size_t>((y1 - y0) / cell_) + 1;
+        cells_.assign(nx_ * ny_, {});
+        for (std::size_t i = 0; i < items_.size(); ++i)
+            cells(boxes[i].x0, boxes[i].y0, boxes[i].x1, boxes[i].y1, [&](std::size_t k) { cells_[k].push_back(static_cast<std::uint32_t>(i)); });
+    }
+
+    // Every item whose box meets the box of u-v.
+    template <class F>
+    void near(Vec u, Vec v, F&& fn) const {
+        if (items_.empty()) return;
+        if (++epoch_ == 0) {  // wrapped: forget every mark
+            std::fill(seen_.begin(), seen_.end(), 0);
+            epoch_ = 1;
+        }
+        cells(std::min(u.x, v.x), std::min(u.y, v.y), std::max(u.x, v.x), std::max(u.y, v.y), [&](std::size_t k) {
+            for (std::uint32_t i : cells_[k]) {
+                if (seen_[i] == epoch_) continue;
+                seen_[i] = epoch_;
+                hits_.push_back(i);
+            }
+        });
+        std::sort(hits_.begin(), hits_.end());
+        std::vector<std::uint32_t> hits;
+        hits.swap(hits_);
+        for (std::uint32_t i : hits) fn(items_[i]);
+        hits.clear();
+        hits_.swap(hits);
+    }
+
+private:
+    template <class F>
+    void cells(double x0, double y0, double x1, double y1, F&& fn) const {
+        auto ix = [&](double x) { return static_cast<std::size_t>(std::clamp((x - x0_) / cell_, 0.0, static_cast<double>(nx_ - 1))); };
+        auto iy = [&](double y) { return static_cast<std::size_t>(std::clamp((y - y0_) / cell_, 0.0, static_cast<double>(ny_ - 1))); };
+        for (std::size_t y = iy(y0); y <= iy(y1); ++y)
+            for (std::size_t x = ix(x0); x <= ix(x1); ++x) fn(y * nx_ + x);
+    }
+
+    std::vector<Item> items_;
+    double cell_ = 1, x0_ = 0, y0_ = 0;
+    std::size_t nx_ = 1, ny_ = 1;
+    std::vector<std::vector<std::uint32_t>> cells_;
+    mutable std::vector<std::uint32_t> seen_, hits_;
+    mutable std::uint32_t epoch_ = 0;
+};
+
 class Graph {
 public:
     // Between the surface's source and target, or (`network` given) between any two of the
@@ -377,6 +478,7 @@ private:
 
     const Surface& surface_;
     double limit_;
+    BodyIndex body_{surface_, limit_};
     bool network_ = false;  // any two conductors, not a source and a target
     bool active_[2] = {false, false};  // faces with copper on them
     std::vector<Group> groups_;
@@ -430,12 +532,13 @@ private:
 
     // The straight distance from x to the group's copper on face f, and the point reached (the
     // caller checks the line is clear).
-    std::pair<double, Vec> group_reach(const Group& g, int f, Vec x) const {
-        for (const auto* poly : g.polys[f])
+    std::pair<double, Vec> group_reach(const Group& g, int f, Vec x) const { return group_reach(g.cores[f], g.polys[f], x); }
+    std::pair<double, Vec> group_reach(const std::vector<Core>& cores, const std::vector<const std::vector<Vec>*>& polys, Vec x) const {
+        for (const auto* poly : polys)
             if (inside(*poly, x)) return {0, x};
         double best = kInf;
         Vec at = x;
-        for (const Core& c : g.cores[f]) {
+        for (const Core& c : cores) {
             const Closest k = closest_point_segment(x, c.a, c.b);
             if (k.dist <= c.r) return {0, x};
             if (k.dist - c.r < best) {
@@ -533,21 +636,38 @@ private:
     // Is the straight segment u-v clear of every obstacle and inside the outline? The board's
     // body is the same on both faces.
     bool clear(Vec u, Vec v) const {
-        for (const auto& [p, q] : surface_.barriers)
-            if (segments_meet(u, v, p, q)) return false;
-        if (length(v - u) <= kTol) return true;
+        bool blocked = false;
+        const bool point = length(v - u) <= kTol;
         std::vector<double> ts{0, 1};
-        auto cuts = [&](const std::vector<Vec>& poly) {
-            for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) meet_params(u, v, poly[j], poly[i], ts);
+        std::vector<std::uint32_t> polys;  // obstacle polygons near the step
+        auto edge = [&](const std::vector<Vec>& poly, std::uint32_t i) {
+            const std::size_t j = i == 0 ? poly.size() - 1 : i - 1;
+            meet_params(u, v, poly[j], poly[i], ts);
         };
-        if (surface_.outline.size() >= 3) cuts(surface_.outline);
-        for (const Obstacle& o : surface_.obstacles) {
-            if (o.poly.size() >= 3) {
-                cuts(o.poly);
-            } else if (o.poly.empty() && o.r > 0 && closest_segments(u, v, o.a, o.b).dist < o.r - kTol) {
-                return false;
+        body_.near(u, v, [&](const BodyIndex::Item& it) {
+            if (blocked) return;
+            switch (it.kind) {
+            case BodyIndex::kBarrier: {
+                const auto& [p, q] = surface_.barriers[it.a];
+                blocked = segments_meet(u, v, p, q);
+                break;
             }
-        }
+            case BodyIndex::kOutlineEdge:
+                if (!point) edge(surface_.outline, it.b);
+                break;
+            case BodyIndex::kObstacleEdge:
+                if (!point) edge(surface_.obstacles[it.a].poly, it.b);
+                break;
+            case BodyIndex::kRound: {
+                const Obstacle& o = surface_.obstacles[it.a];
+                blocked = !point && closest_segments(u, v, o.a, o.b).dist < o.r - kTol;
+                break;
+            }
+            case BodyIndex::kObstacle: polys.push_back(it.a); break;
+            }
+        });
+        if (blocked) return false;
+        if (point) return true;
         std::sort(ts.begin(), ts.end());
         for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
             if (ts[i + 1] - ts[i] < 1e-12) continue;
@@ -555,8 +675,10 @@ private:
             if (surface_.outline.size() >= 3 && !inside(surface_.outline, m) &&
                 polygon_boundary_distance(surface_.outline, m) > kTol)
                 return false;
-            for (const Obstacle& o : surface_.obstacles)
-                if (o.poly.size() >= 3 && inside(o.poly, m) && polygon_boundary_distance(o.poly, m) > kTol) return false;
+            for (std::uint32_t o : polys) {
+                const auto& poly = surface_.obstacles[o].poly;
+                if (inside(poly, m) && polygon_boundary_distance(poly, m) > kTol) return false;
+            }
         }
         return true;
     }
@@ -635,7 +757,10 @@ private:
     template <class F>
     void near_cores(int f, double x0, double y0, double x1, double y1, double reach, F&& fn) const {
         if (refs_.empty()) return;
-        ++epoch_;
+        if (++epoch_ == 0) {  // wrapped: forget every mark
+            std::fill(seen_.begin(), seen_.end(), 0);
+            epoch_ = 1;
+        }
         if (hit_buffers_.size() <= depth_) hit_buffers_.resize(depth_ + 1);
         std::vector<std::uint32_t>& hits = hit_buffers_[depth_];
         hits.clear();
@@ -856,8 +981,40 @@ private:
         return out;
     }
 
-    // The length from the end to x on face f (infinite where it can't be reached straight).
-    double end_length(const End& e, int f, Vec x) const {
+    // A group's copper on one face that can be nearest to some point of a wall piece within the
+    // limit: the cores whose distance to the piece is at most both the limit and the most any
+    // core is from all of it, and the polygons whose box meets the piece's. group_reach over
+    // it equals group_reach over the whole group wherever that is within the limit.
+    struct Local {
+        std::vector<Core> cores;
+        std::vector<const std::vector<Vec>*> polys;
+    };
+    mutable std::map<const std::vector<Vec>*, Box> poly_box_;
+    Local local_group(const Group& g, int f, const WallPiece& w) const {
+        Local out;
+        const Box pb = piece_box(w);
+        for (const auto* poly : g.polys[f]) {
+            auto [it, fresh] = poly_box_.try_emplace(poly);
+            if (fresh)
+                for (Vec v : *poly) it->second.add(v, 0);
+            if (it->second.gap(pb) <= kTol) out.polys.push_back(poly);
+        }
+        const Vec w0 = w.at(0);
+        double cap = limit_;
+        std::vector<double> lb(g.cores[f].size());
+        for (std::size_t k = 0; k < g.cores[f].size(); ++k) {
+            const Core& c = g.cores[f][k];
+            lb[k] = w.distance(c.a, c.b) - c.r;
+            cap = std::min(cap, closest_point_segment(w0, c.a, c.b).dist - c.r + w.len);
+        }
+        for (std::size_t k = 0; k < g.cores[f].size(); ++k)
+            if (lb[k] <= cap + kTol) out.cores.push_back(g.cores[f][k]);
+        return out;
+    }
+
+    // The length from the end to x on face f (infinite where it can't be reached straight);
+    // `local`, for a group, is its copper near the piece x is on.
+    double end_length(const End& e, int f, Vec x, const Local* local = nullptr) const {
         switch (e.kind) {
         case End::kPoint: return length(x - e.p);
         case End::kCircle: {
@@ -866,7 +1023,8 @@ private:
             if (d < C.r - kTol) return kInf;
             return std::sqrt(std::max(0.0, d * d - C.r * C.r));
         }
-        case End::kGroup: return group_reach(groups_[static_cast<std::size_t>(e.id)], f, x).first;
+        case End::kGroup:
+            return local ? group_reach(local->cores, local->polys, x).first : group_reach(groups_[static_cast<std::size_t>(e.id)], f, x).first;
         }
         return kInf;
     }
@@ -935,11 +1093,44 @@ private:
             const int loop = static_cast<int>(li);
             const std::vector<End> ends[2] = {wall_ends(0, loop), wall_ends(1, loop)};
             // Lower bounds of each end's straight length to each piece.
+            const std::size_t np = L.pieces.size();
+            // For groups, tighter: each group's nearest core within the limit of each piece
+            // (from the grid), or 0 where one of its polygons' boxes meets the piece's.
+            std::vector<std::vector<std::pair<int, double>>> core_near[2];
+            for (int f = 0; f < 2; ++f) {
+                core_near[f].resize(np);
+                for (std::size_t i = 0; i < np; ++i) {
+                    const WallPiece& w = L.pieces[i];
+                    const Box pb = piece_box(w);
+                    auto& out = core_near[f][i];
+                    near_cores(f, pb.x0, pb.y0, pb.x1, pb.y1, limit_ + kTol, [&](const CoreRef& r) {
+                        out.emplace_back(r.g, std::max(0.0, w.distance(r.c->a, r.c->b) - r.c->r));
+                    });
+                    std::sort(out.begin(), out.end());
+                    // Keep each group's least.
+                    out.erase(std::unique(out.begin(), out.end(), [](const auto& x, const auto& y) { return x.first == y.first; }), out.end());
+                }
+            }
+            auto group_bound = [&](int g, int f, std::size_t i) {
+                const WallPiece& w = L.pieces[i];
+                const double coarse = end_bound({End::kGroup, g, {}}, f, w);
+                if (coarse > limit_ + kTol) return coarse;
+                const Box pb = piece_box(w);
+                for (const auto* poly : groups_[static_cast<std::size_t>(g)].polys[f]) {
+                    auto [it, fresh] = poly_box_.try_emplace(poly);
+                    if (fresh)
+                        for (Vec v : *poly) it->second.add(v, 0);
+                    if (it->second.gap(pb) <= kTol) return 0.0;
+                }
+                const auto& cn = core_near[f][i];
+                const auto it = std::lower_bound(cn.begin(), cn.end(), std::pair<int, double>{g, -kInf});
+                return it != cn.end() && it->first == g ? std::max(coarse, it->second) : std::max(coarse, 2 * limit_ + 1);
+            };
             std::vector<double> bound[2];
             for (int f = 0; f < 2; ++f)
                 for (const End& e : ends[f])
-                    for (const WallPiece& w : L.pieces) bound[f].push_back(end_bound(e, f, w));
-            const std::size_t np = L.pieces.size();
+                    for (std::size_t i = 0; i < np; ++i)
+                        bound[f].push_back(e.kind == End::kGroup ? group_bound(e.id, f, i) : end_bound(e, f, L.pieces[i]));
             // A piece no path within the limit can reach: from the source or a bridge, and on to
             // the target or a bridge (by boxes, either face).
             std::vector<char> far(np, 0);
@@ -951,6 +1142,16 @@ private:
                 far[i] = network_ ? 2 * bridge > limit_ + kTol
                                   : std::min(gap_to(0), bridge) + std::min(gap_to(1), bridge) > limit_ + kTol;
             }
+            // Each group end's copper near each piece, made when first needed.
+            std::vector<std::unique_ptr<Local>> near[2] = {std::vector<std::unique_ptr<Local>>(ends[0].size() * np),
+                                                           std::vector<std::unique_ptr<Local>>(ends[1].size() * np)};
+            auto local = [&](int f, std::size_t e, std::size_t p) -> const Local* {
+                const End& end = ends[f][e];
+                if (end.kind != End::kGroup) return nullptr;
+                auto& slot = near[f][e * np + p];
+                if (!slot) slot = std::make_unique<Local>(local_group(groups_[static_cast<std::size_t>(end.id)], f, L.pieces[p]));
+                return slot.get();
+            };
             for (std::size_t i = 0; i < np; ++i)
                 for (std::size_t j = 0; j < np; ++j)
                     for (int wrap = -1; wrap <= 1; ++wrap) {
@@ -973,7 +1174,7 @@ private:
                                     for (int fb = 0; fb < 2; ++fb) {
                                         double lo1, hi1, lo2, hi2;
                                         if (!end_range(ea, loop, L, i, fa, lo1, hi1) || !end_range(eb, loop, L, j, fb, lo2, hi2)) continue;
-                                        cross_wall(ea, eb, A, B, base, lo1, hi1, lo2, hi2);
+                                        cross_wall(ea, eb, A, B, base, lo1, hi1, lo2, hi2, local(0, a, i), local(1, b, j));
                                     }
                             }
                         }
@@ -982,11 +1183,11 @@ private:
     }
 
     void cross_wall(const End& ea, const End& eb, const WallPiece& A, const WallPiece& B, double base, double lo1,
-                    double hi1, double lo2, double hi2) {
+                    double hi1, double lo2, double hi2, const Local* na, const Local* nb) {
         const double T = surface_.thickness;
         auto cost = [&](double s1, double s2) {
             const double ds = base + s2 - s1;
-            return end_length(ea, 0, A.at(s1)) + std::sqrt(ds * ds + T * T) + end_length(eb, 1, B.at(s2));
+            return end_length(ea, 0, A.at(s1), na) + std::sqrt(ds * ds + T * T) + end_length(eb, 1, B.at(s2), nb);
         };
         double s1, s2;
         const double best = box_min(cost, lo1, hi1, lo2, hi2, s1, s2);
@@ -1035,21 +1236,56 @@ public:
     // The shortest path from node `src` to node `dst` no longer than `cutoff` (<= the limit).
     // Without `bridges`, other conductors are passed by, not crossed (KiCad's model).
     Result dijkstra(int src, int dst, double cutoff, bool bridges = true) const {
+        return std::move(dijkstra(src, {{dst, cutoff}}, bridges)[0]);
+    }
+
+    // From node `src` to each (node, cutoff) at once: each answer is the one the search for it
+    // alone gives. Nodes are settled in (distance, index) order whatever else is queued, and a
+    // predecessor changes only for a strictly shorter distance, so the path to a target is
+    // fixed once the target is settled; nodes beyond its cutoff can't improve it.
+    std::vector<Result> dijkstra(int src, const std::vector<std::pair<int, double>>& dsts, bool bridges) const {
         const int G = static_cast<int>(groups_.size());
         const std::size_t n = nodes_.size();
-        std::vector<double> dist(n, kInf);
-        std::vector<std::pair<int, std::size_t>> from(n, {-1, 0});  // previous node, edge index there
+        // Work space kept between searches (per thread), reset where it was touched.
+        struct Work {
+            std::vector<double> dist;
+            std::vector<std::pair<int, std::size_t>> from;  // previous node, edge index there
+            std::vector<std::size_t> touched;
+            std::vector<char> want;
+        };
+        thread_local Work w;
+        if (w.dist.size() < n) {
+            w.dist.assign(n, kInf);
+            w.from.assign(n, {-1, 0});
+            w.want.assign(n, 0);
+        }
+        double cutoff = 0;
+        std::size_t left = 0;
+        for (const auto& [d, c] : dsts) {
+            cutoff = std::max(cutoff, c);
+            auto& m = w.want[static_cast<std::size_t>(d)];
+            if (!m) ++left;
+            m = 1;
+        }
+        auto touch = [&](std::size_t v) {
+            if (w.dist[v] == kInf) w.touched.push_back(v);
+        };
         using QE = std::tuple<double, int>;
         std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
-        dist[static_cast<std::size_t>(src)] = 0;
+        touch(static_cast<std::size_t>(src));
+        w.dist[static_cast<std::size_t>(src)] = 0;
         q.push({0.0, src});
-        while (!q.empty()) {
+        while (!q.empty() && left > 0) {
             auto [d, u] = q.top();
             q.pop();
-            if (d > dist[static_cast<std::size_t>(u)]) continue;
-            if (u == dst) break;
+            const auto U = static_cast<std::size_t>(u);
+            if (d > w.dist[U]) continue;
+            if (w.want[U] == 1) {
+                w.want[U] = 2;
+                --left;
+            }
             if (!bridges && u < G && u != src) continue;
-            const auto& es = adj_[static_cast<std::size_t>(u)];
+            const auto& es = adj_[U];
             for (std::size_t i = 0; i < es.size(); ++i) {
                 const double nd = d + es[i].cost;
                 const auto v = static_cast<std::size_t>(es[i].to);
@@ -1057,13 +1293,29 @@ public:
                 // Strictly shorter only: replacing a predecessor on a tie could close a loop
                 // through zero-length edges (touching conductors). Ties go to the node settled
                 // first, which is deterministic.
-                if (nd < dist[v]) {
-                    dist[v] = nd;
-                    from[v] = {u, i};
+                if (nd < w.dist[v]) {
+                    touch(v);
+                    w.dist[v] = nd;
+                    w.from[v] = {u, i};
                     q.push({nd, es[i].to});
                 }
             }
         }
+        std::vector<Result> out;
+        out.reserve(dsts.size());
+        for (const auto& [dst, cut] : dsts) out.push_back(path_to(src, dst, cut, w.dist, w.from));
+        for (std::size_t v : w.touched) {
+            w.dist[v] = kInf;
+            w.from[v] = {-1, 0};
+        }
+        w.touched.clear();
+        for (const auto& [d, c] : dsts) w.want[static_cast<std::size_t>(d)] = 0;
+        return out;
+    }
+
+private:
+    Result path_to(int src, int dst, double cutoff, const std::vector<double>& dist, const std::vector<std::pair<int, std::size_t>>& from) const {
+        const std::size_t n = nodes_.size();
         Result r;
         const auto D = static_cast<std::size_t>(dst);
         if (!(dist[D] <= cutoff + kTol)) return r;
@@ -1153,14 +1405,32 @@ Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors
 Network::~Network() = default;
 
 Result Network::shortest(std::size_t a, std::size_t b, double limit, bool bridges) const {
+    return std::move(shortest(a, {{b, limit}}, bridges)[0]);
+}
+
+std::vector<Result> Network::shortest(std::size_t a, const std::vector<std::pair<std::size_t, double>>& targets, bool bridges) const {
     const auto& cs = impl_->conductors;
-    if (a >= cs.size() || b >= cs.size() || a == b || cs[a].empty() || cs[b].empty() || !(limit >= 0)) return {};
-    Result r = impl_->graph->dijkstra(static_cast<int>(a), static_cast<int>(b), std::min(limit, impl_->limit), bridges);
-    if (r.found && !r.path.empty()) {
-        r.source_piece = nearest_piece(cs[a], r.path.front().from);
-        r.target_piece = nearest_piece(cs[b], r.path.back().to);
+    std::vector<Result> out(targets.size());
+    if (a >= cs.size() || cs[a].empty()) return out;
+    std::vector<std::pair<int, double>> dsts;
+    std::vector<std::size_t> which;
+    for (std::size_t k = 0; k < targets.size(); ++k) {
+        const auto [b, limit] = targets[k];
+        if (b >= cs.size() || a == b || cs[b].empty() || !(limit >= 0)) continue;
+        dsts.emplace_back(static_cast<int>(b), std::min(limit, impl_->limit));
+        which.push_back(k);
     }
-    return r;
+    if (dsts.empty()) return out;
+    std::vector<Result> rs = impl_->graph->dijkstra(static_cast<int>(a), dsts, bridges);
+    for (std::size_t k = 0; k < rs.size(); ++k) {
+        Result& r = rs[k];
+        if (r.found && !r.path.empty()) {
+            r.source_piece = nearest_piece(cs[a], r.path.front().from);
+            r.target_piece = nearest_piece(cs[static_cast<std::size_t>(dsts[k].first)], r.path.back().to);
+        }
+        out[which[k]] = std::move(r);
+    }
+    return out;
 }
 
 }  // namespace hd::creep

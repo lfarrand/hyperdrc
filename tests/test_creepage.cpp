@@ -658,6 +658,25 @@ TEST_CASE("creepage: a network answers like single searches", "[creepage]") {
             CHECK(std::abs(lone.distance - apart.distance) < kExact);
             CHECK(apart.distance >= many.distance - kExact);
         }
+    // One search to many: as each alone, in the order asked, with the bad ones unanswered.
+    for (bool bridges : {true, false}) {
+        const std::vector<std::pair<std::size_t, double>> targets = {{2, 25 * MM}, {1, 25 * MM}, {1, 1000}, {0, 25 * MM}, {9, MM}, {3, MM}, {2, -1}};
+        const std::vector<Result> many = net.shortest(0, targets, bridges);
+        REQUIRE(many.size() == targets.size());
+        for (std::size_t k = 0; k < targets.size(); ++k) {
+            INFO(k << (bridges ? " with bridges" : " without"));
+            const Result one = net.shortest(0, targets[k].first, targets[k].second, bridges);
+            REQUIRE(one.found == many[k].found);
+            CHECK(one.distance == many[k].distance);
+            CHECK(one.path.size() == many[k].path.size());
+            CHECK(one.target_piece == many[k].target_piece);
+        }
+        CHECK(many[0].found);
+        CHECK_FALSE(many[2].found);
+        CHECK_FALSE(many[3].found);
+    }
+    CHECK(net.shortest(9, {{1, MM}}).size() == 1);
+    CHECK_FALSE(net.shortest(9, {{1, MM}})[0].found);
     // Not searches: the same conductor, one out of range, an empty one, a bad limit.
     CHECK_FALSE(net.shortest(0, 0, 25 * MM).found);
     CHECK_FALSE(net.shortest(0, 9, 25 * MM).found);
@@ -669,4 +688,25 @@ TEST_CASE("creepage: a network answers like single searches", "[creepage]") {
     CHECK_THROWS_AS(creep::Network(bad, cs, MM), std::invalid_argument);
     CHECK_THROWS_AS(creep::Network(body, {{on(disc(0, 0, 1), 3)}}, MM), std::invalid_argument);
     CHECK_THROWS_AS(creep::Network(body, {{on(disc(0, 0, 1), 3)}}, -1), std::invalid_argument);
+}
+
+TEST_CASE("creepage: copper filled to the board edge crosses the wall", "[creepage]") {
+    // A filled polygon on each face along the left edge: over the wall, the thickness. The
+    // polygons' boxes meet the edge's, so their insides count at the wall's ends.
+    Surface s;
+    s.outline = square(0, 0, 30, 20);
+    s.thickness = 1.6 * MM;
+    s.source = {rect(0, 2, 4, 6)};
+    s.target = {on(rect(0, 2, 4, 6), 1)};
+    const Result r = shortest(s, 5 * MM);
+    REQUIRE(r.found);
+    CHECK(std::abs(r.distance - 1.6 * MM) < kExact);
+    // Shifted along the edge: over the wall on the diagonal of the gap.
+    s.target = {on(rect(0, 9, 4, 12), 1)};
+    const Result d = shortest(s, 5 * MM);
+    REQUIRE(d.found);
+    CHECK(std::abs(d.distance - std::hypot(3 * MM, 1.6 * MM)) < kExact);
+    // Through a network, the same.
+    creep::Network net(s, {s.source, s.target}, 5 * MM);
+    CHECK(std::abs(net.shortest(0, 1, 5 * MM).distance - d.distance) < kExact);
 }

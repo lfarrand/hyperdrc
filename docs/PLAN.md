@@ -684,10 +684,24 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
   arc's whole circle (an early return in `CU_SHAPE_SEGMENT::Paths(CU_SHAPE_ARC)`). HyperDRC
   measures it in both models, so it is not a parity fixture; it is documented in the user
   guide.
+- **MPS board, first reading** (CI run 44524844534, commit 8016641, summary numbers only):
+  - KiCad's model: 0 findings on the pinned snapshot `05f48ec`, as the sharded KiCad
+    reference. That covered 6,668 net pairs and 53,000 searches, taking 214 s with a 928 MB
+    peak. The live head `50fe71e` also gave 0 findings, in 357 s.
+  - Physical model: out of time after 1,200 s on both snapshots.
+  - Both are far from the 5 s target.
+- **Speed work after it.** All of it is exact. Findings and paths are byte-identical on
+  `video` with an 8 mm rule on every pair, in both models, and the old and new engine give
+  identical output on 2,690 fuzz inputs.
+  - A grid over barriers, outline edges and obstacles for `clear()`.
+  - Per wall piece, only the cores of a conductor that can be nearest to it.
+  - Wall crossings skipped when a conductor's nearest core is out of reach.
+  - One Dijkstra from each net to all its partners, with work space reused between searches.
+
+  On `video` with an 8 mm rule on every pair, KiCad's model went from 26.8 s to 4.5 s and the
+  physical model from 143 s to 8.7 s.
 - **Still to do.**
-  - The MPS board: `tools/creepage_summary.py` in the `mps-board` job prints summary numbers
-    (findings in each model, pairs, searches, times, peak memory) to compare with the two
-    references; the first run has not been read yet.
+  - The MPS board again, with the faster engine.
   - Recording the times in BENCHMARKS.
 - **Settled from item 14.**
   - Chorded arcs on walls: chords stay within 0.1 um of the arc (`kChordError`), so a wall's

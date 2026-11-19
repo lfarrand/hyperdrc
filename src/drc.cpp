@@ -1601,13 +1601,27 @@ struct Checker {
             }
             return *networks[ni];
         };
+        // One search from each net on each network to all its partners there (the same answers
+        // as one search per pair), then the findings in the jobs' order.
+        std::vector<creep::Result> results(jobs.size());
+        {
+            std::map<std::pair<std::size_t, std::size_t>, std::vector<std::size_t>> from;  // (network, net A) -> jobs
+            for (std::size_t k = 0; k < jobs.size(); ++k) from[{jobs[k].net, jobs[k].na}].push_back(k);
+            for (const auto& [key, ks] : from) {
+                std::vector<std::pair<std::size_t, double>> targets;
+                for (std::size_t k : ks) targets.emplace_back(jobs[k].nb, jobs[k].target);
+                std::vector<creep::Result> rs = network(key.first).shortest(key.second, targets, !kicad_mode);
+                for (std::size_t i = 0; i < ks.size(); ++i) results[ks[i]] = std::move(rs[i]);
+            }
+        }
         std::set<std::pair<std::tuple<int, int>, std::tuple<int, int>>> reported;
-        for (const Job& job : jobs) {
+        for (std::size_t k = 0; k < jobs.size(); ++k) {
+            const Job& job = jobs[k];
             const CreepSheet& sheet = sheets[job.sheet];
             const auto& ca = sheet.nets[job.na];
             const auto& cb = sheet.nets[job.nb];
             ++stats.searches;
-            const creep::Result r = network(job.net).shortest(job.na, job.nb, job.target, !kicad_mode);
+            const creep::Result& r = results[k];
             if (!r.found || r.source_piece < 0 || r.target_piece < 0) continue;
             const CreepCopper& wa = ca[static_cast<std::size_t>(r.source_piece)];
             const CreepCopper& wb = cb[static_cast<std::size_t>(r.target_piece)];
