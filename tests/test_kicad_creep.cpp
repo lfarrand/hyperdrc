@@ -73,9 +73,21 @@ TEST_CASE("kicad creepage: an arc track as KiCad builds it", "[creepage][kicad]"
     const KicadArc c = arc_of_track(e, {-10 * MM, 0}, s, 0);
     CHECK(c.start == 90);
     CHECK(c.end == 360);
-    // Three points on a line: KiCad's centre is then far away; ours is the chord's middle.
+    // Three points on a line: CalcArcCenter nudges the slopes and the centre runs off to the
+    // edge of KiCad's coordinates, where it is clamped.
     const KicadArc d = arc_of_track({0, 0}, {1 * MM, 0}, {2 * MM, 0}, 0);
-    CHECK(near(d.c, {1 * MM, 0}));
+    CHECK(d.c.x == 1 * MM);
+    CHECK(d.c.y == -2147483548.0);
+    // A whole circle (start == end): the centre halfway to the mid point, the ring kept
+    // (CalcArcCenter's 360-degree case).
+    const KicadArc w = arc_of_track({1 * MM, 0}, {-1 * MM, 0}, {1 * MM, 0}, 0.2 * MM);
+    CHECK(near(w.c, {0, 0}));
+    CHECK(w.r == 1 * MM);
+    CHECK(w.start == 0);
+    CHECK(w.end == 360);
+    // KiCad's centre snaps to a multiple of 100 nm when that is within its rounding error.
+    const KicadArc q = arc_of_track({10 * MM + 30, 7}, {6 * MM + 30, 8 * MM + 7}, {30, 10 * MM + 7}, 0);
+    CHECK((q.c.x == std::round(q.c.x) && q.c.y == std::round(q.c.y)));
 }
 
 TEST_CASE("kicad creepage: circles", "[creepage][kicad]") {

@@ -4,9 +4,10 @@
 // and the network in KiCad's model that uses them: any bytes become segments, circles, arcs and
 // points, each paired with each. Every connection is finite with a weight of at least 0, and
 // the same input gives the same connections. An arc made from three points has a radius of at
-// least 1 nm, its start angle in [0, 360) and its end after it by at most a turn. Then the shapes become conductors of a network with
-// `Surface::kicad`: its answer is the same twice and as a fresh network's, no longer than the
-// limit, and its steps add up to it and join end to end.
+// least 1 nm, its start angle in [-180, 180] and its end after it by at most a turn. Then the
+// shapes become conductors of a network with `Surface::kicad`: its answer is the same twice
+// and as a fresh network's, no longer than the limit, and its steps add up to it and join end
+// to end.
 //   build-fuzz/fuzz/fuzz_kicad_creep
 #include <cmath>
 #include <cstddef>
@@ -55,8 +56,9 @@ hd::creep::KicadArc arc(Bytes& b) {
     const hd::Vec s = pt(b), m = pt(b), e = pt(b);
     const hd::creep::KicadArc a = kc::arc_of_track(s, m, e, b.size());
     if (!(a.r >= 1) || !std::isfinite(a.c.x) || !std::isfinite(a.c.y)) std::abort();
-    // CalcArcAngles: the start in [0, 360), the end after it by at most a turn.
-    if (!(a.start >= 0 && a.start < 360) || !(a.end > a.start && a.end <= a.start + 360)) std::abort();
+    // CalcArcAngles: the start as EDA_ANGLE(vector) gives it, in [-180, 180] (not normalised),
+    // the end after it by at most a turn.
+    if (!(a.start >= -180 && a.start <= 180) || !(a.end > a.start && a.end <= a.start + 360)) std::abort();
     return a;
 }
 }  // namespace

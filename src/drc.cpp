@@ -1429,6 +1429,7 @@ struct Checker {
     struct CreepStats {
         std::size_t pairs = 0;     // net pairs within the largest creepage of each other
         std::size_t searches = 0;  // engine runs
+        std::size_t arcs_unreached = 0;  // KiCad's model: arcs near a curved wall (Network::kicad_unreached)
     };
 
     static double box_gap(const BBox& a, const BBox& b) {
@@ -1822,6 +1823,7 @@ struct Checker {
                 for (std::size_t c = 0; c < conductors.size(); ++c)
                     for (const CreepCopper* m : net.members[c]) conductors[c].push_back(m->piece);
                 net.engine = std::make_unique<creep::Network>(b, std::move(conductors), net_limit[ni], std::move(pairs[ni]));
+                stats.arcs_unreached += net.engine->kicad_unreached();
             }
             return net;
         };
@@ -2335,6 +2337,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad);
         res.creepage_pairs = st.pairs;
         res.creepage_searches = st.searches;
+        res.creepage_arcs_unchecked = st.arcs_unreached;
     }
     res.shapes = ck.shapes.size();
 

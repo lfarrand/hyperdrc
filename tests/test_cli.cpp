@@ -318,6 +318,37 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK(run({"--input", in.string(), "--no-custom-rules"}).rc == kExitViolations);
 }
 
+TEST_CASE("cli: KiCad's creepage model is not fully checked where an arc meets a curved edge", "[cli][review]") {
+    // An arc track and a track of another net with a round NPTH hole between them: a path must
+    // go round the hole. KiCad joins an arc to such a wall its own way (testing the arc against
+    // its own end caps), which --creepage-kicad doesn't reproduce, so it finds nothing here and
+    // must not say clean. The physical model finds the 4.95 mm path (kicad-cli finds nothing).
+    auto board = [](bool hole) {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        if (hole)
+            p.raw("(footprint \"L:H1\" (layer \"F.Cu\") (uuid \"fp-h1\") (at 20 15) (pad \"\" np_thru_hole circle (at 0 0)"
+                  " (size 3 3) (drill 3) (layers \"*.Cu\" \"*.Mask\") (uuid \"pad-h1\")))");
+        p.arc(17.5, 14.2, 17.3, 15, 17.5, 15.8, 0.25, "F.Cu", "A");
+        p.segment(22.5, 14.2, 22.5, 15.8, 0.25, "F.Cu", "B");
+        return p.str();
+    };
+    auto in = hd::test::write_tmp("creep_arc_hole.kicad_pcb", board(true));
+    hd::test::write_tmp("creep_arc_hole.kicad_dru", "(version 1)\n(rule all (constraint creepage (min 6mm)))\n");
+    Run kicad = run({"--input", in.string(), "--no-project", "-v", "--creepage-kicad"});
+    CHECK(kicad.rc == kExitIncomplete);
+    CHECK_THAT(kicad.err, ContainsSubstring("creepage not fully checked: 1 arc(s) within reach of a curved board edge or hole"));
+    Run physical = run({"--input", in.string(), "--no-project", "-v"});
+    CHECK(physical.rc == kExitViolations);
+    CHECK_THAT(physical.err, !ContainsSubstring("arc(s) within reach"));
+    // Without the hole there is no curved wall: no note.
+    auto open = hd::test::write_tmp("creep_arc_open.kicad_pcb", board(false));
+    hd::test::write_tmp("creep_arc_open.kicad_dru", "(version 1)\n(rule all (constraint creepage (min 6mm)))\n");
+    Run plain = run({"--input", open.string(), "--no-project", "-v", "--creepage-kicad"});
+    CHECK(plain.rc == kExitViolations);
+    CHECK_THAT(plain.err, !ContainsSubstring("arc(s) within reach"));
+}
+
 TEST_CASE("cli: creepage is not fully checked while copper graphics or text are unread", "[cli][review]") {
     // Two pads 9 mm apart with a floating copper line between them, drawn in a footprint: that
     // line isn't read, so the 6 mm creepage rule finds nothing, and the run must not say clean.

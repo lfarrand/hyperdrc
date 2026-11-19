@@ -527,6 +527,7 @@ public:
         return dijkstra(0, 1, limit_);
     }
     void build() { build_edges(); }
+    std::size_t unreached() const { return unreached_; }
 
 private:
     struct Circle {
@@ -553,6 +554,7 @@ private:
     int outline_loop_ = -1;
     std::vector<Node> nodes_;
     std::vector<Point> points_;        // point atoms
+    std::size_t unreached_ = 0;        // KiCad's model: arcs within reach of a curved wall
     std::vector<Circle> circles_;      // circle atoms
     std::vector<std::map<double, int>> on_circle_;  // tangent nodes per circle, by angle
     std::vector<std::vector<Edge>> adj_;
@@ -1000,6 +1002,17 @@ private:
                     if (P.face != f || !near_enough(A.c, A.r, P.at, 0)) continue;
                     add_connections(gi, pt.node, kicad::arc_point(A, P.at, limit_), f);
                 }
+            }
+        // Curved walls (circle atoms) within reach: KiCad connects an arc to them its own way,
+        // which isn't reproduced here (Network::kicad_unreached).
+        for (std::size_t g = 0; g < groups_.size(); ++g)
+            for (const Piece* pa : groups_[g].arcs[F]) {
+                const KicadArc& A = pa->arc;
+                for (const Circle& w : circles_)
+                    if (w.face == f && near_enough(A.c, A.r + A.width / 2, w.c, w.r)) {
+                        ++unreached_;
+                        break;
+                    }
             }
         // Arcs of two conductors, swept by x (sifted pairs are no further apart in x than the
         // limit plus both radii). KiCad takes a pair in an order of its own; this takes the
@@ -1854,6 +1867,8 @@ Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors
 }
 
 Network::~Network() = default;
+
+std::size_t Network::kicad_unreached() const { return impl_->graph->unreached(); }
 
 Result Network::shortest(std::size_t a, std::size_t b, double limit, bool bridges) const {
     return std::move(shortest(a, {{b, limit}}, bridges)[0]);
