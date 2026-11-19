@@ -59,7 +59,8 @@ agree:
   what randomised parity found, no hole to hole rule;
 - 21 creepage cases.
 
-They give 344 findings both, none missed, none extra (run CI_RUN, KiCad 10.0.8). Randomised
+They give 344 findings both, none missed, none extra (locally on 2026-11-19, KiCad 10.0.8;
+CI could not start that day). Randomised
 parity adds 200 generated boards on every pull request and 5,000 new ones nightly (998 s for
 the first, run 44424503526). **No missed and no extra findings anywhere**; the
 `kicad-compare` CI job fails on either.
