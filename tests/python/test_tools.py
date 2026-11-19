@@ -664,7 +664,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(set(row["hyperdrc_timing"]), {"total", "map_file", "scan", "parse", "build_board",
                                                        "read_fills", "read_rules", "connectivity", "area_classes",
                                                        "build_shapes", "broad_phase", "narrow_phase", "zones",
-                                                       "single_item_checks", "keepouts", "sort", "write"})
+                                                       "single_item_checks", "keepouts", "creepage", "sort", "write"})
 
 
 if __name__ == "__main__":
