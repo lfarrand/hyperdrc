@@ -273,7 +273,9 @@ def pad_rules():
     """Item 5: pads against tracks, vias, pads and the outline, and KiCad's pad exemptions: pads
     without a net, one logical pad on two nets, net ties, clearance overrides, free pads,
     connector and castellated pads at the edge, a non-plated slot as outline, and vias and pads
-    without their pad on unconnected layers. One case per footprint, 10 mm apart."""
+    without their pad on unconnected layers. Free pads take a net only from copper overlapping
+    them: a second track of that net touching (gap 0) or 0.6 nm off is a short. One case per
+    footprint, 10 mm apart."""
     b = Board("pad_rules", inner=2, rules={"min_copper_edge_clearance": 0.5, "min_hole_clearance": 0.25})
     b.outline(-5, -5, 125, 45)
     def pad(num, kind, shape, at, body, net=""):
@@ -318,6 +320,14 @@ def pad_rules():
     b.track(30, 15, 33, 15, 0.2, "F.Cu", "A")
     b.track(18, 15.4, 22, 15.4, 0.2, "In1.Cu", "B")  # over the kept via pad: a short
     b.track(28, 15.4, 32, 15.4, 0.2, "In1.Cu", "B")  # 0.1 from the bare hole: clearance
+    # free pads that take net A from a track overlapping them, and a second track of A that only
+    # touches (a gap of 0 on P15) or is 0.6 nm off (P16, a diagonal end): not connected, a short
+    for ref, x, dx in (("P15", 80, 0.54), ("P16", 90, 0.540001)):
+        b.footprint(ref, x, 30, 0, [pad("1", "thru_hole", "circle", (0, 0), pth + ' (pintype "free")', "unconnected-(%s-Pad1)" % ref)])
+        b.track(x, 30, x + 3, 30, 0.2, "F.Cu", "A")
+        # written out in full: track() writes %g, six digits, which would round 90.540001
+        b.raw('\t(segment (start %.6f 30.72) (end %.6f 31.52) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))' % (
+            x + dx, x + dx + 0.6, b.net("A"), b.uuid()))
     # pads at the edge: plain, connector, castellated; a slot as outline
     b.footprint("E1", 40, -4.7, 0, [pad("1", "smd", "rect", (0, 0), smd, "A")])
     b.footprint("E2", 50, -4.7, 0, [pad("1", "connect", "rect", (0, 0), '(size 1 1) (layers "F.Cu" "F.Mask")', "A")])

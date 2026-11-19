@@ -5,9 +5,14 @@
 // copper or hole shape is all points within `r` of a core: a point or segment a-b, an exact
 // arc, or a polygon.
 
+#include <cmath>
+#include <cstdint>
+#include <optional>
+
 #include "hd/geometry.hpp"
 #include "hd/pad.hpp"
 #include "hd/polygon.hpp"
+#include "kicad_int.hpp"
 
 namespace hd {
 
@@ -17,6 +22,7 @@ struct CoreShape {
     Arc arc;                         // when curved
     const Polygon* poly = nullptr;   // when set, the core is this polygon (a, b unused)
     double r = 0;
+    bool circle = false;             // KiCad holds it as a SHAPE_CIRCLE (a via, a round pad)
 };
 
 inline CoreShape core_of(const PadCopper& c, const PadPart& p) {
@@ -27,6 +33,7 @@ inline CoreShape core_of(const PadCopper& c, const PadPart& p) {
     s.arc = p.geom;
     if (p.poly >= 0) s.poly = &c.polys[static_cast<std::size_t>(p.poly)];
     s.r = p.radius;
+    s.circle = p.poly < 0 && !p.curved && p.a.x == p.b.x && p.a.y == p.b.y;  // a round pad, a disc
     return s;
 }
 
@@ -57,5 +64,19 @@ inline Closest closest_cores(const CoreShape& p, const CoreShape& q, double limi
     if (q.curved) return closest_segment_arc(p.a, p.b, q.arc);
     return swapped(closest_segment_arc(q.a, q.b, p.arc));
 }
+
+// KiCad's integer squared distance between two straight cores (points and segments, not arcs
+// or polygons) when their gap is within 2 nm of `at` or of touching, where KiCad's rounding
+// can decide differently from the exact distance (kicad_int.hpp); otherwise nothing.
+inline std::optional<std::int64_t> kicad_tie(const CoreShape& p, const CoreShape& q, double gap, double at = 0) {
+    if (p.curved || p.poly || q.curved || q.poly) return std::nullopt;
+    if (std::abs(gap - at) > 2 && std::abs(gap) > 2) return std::nullopt;
+    auto ip = [](Vec v) { return kicad_int::P{std::llround(v.x), std::llround(v.y)}; };
+    return kicad_int::collide_squared(ip(p.a), ip(p.b), p.circle, ip(q.a), ip(q.b), q.circle);
+}
+
+// A half width as KiCad holds it: whole nanometres (an odd width's half truncated; KiCad's
+// SHAPE_SEGMENT rounds its own up, which only an odd width in nm can show).
+inline std::int64_t kicad_half(double r) { return static_cast<std::int64_t>(std::floor(r)); }
 
 }  // namespace hd

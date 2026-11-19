@@ -306,7 +306,35 @@ TEST_CASE("free pads take the net of the track touching them", "[drc][pads][conn
                       fp("A", 3, 0, smd("1", 0, 0, "GND")) + fp("B", 0, 3, "(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"B.Cu\") (net \"+5V\"))"));
     CHECK(compute_connectivity(two).free_pad_net[0] == -1);
     CHECK(check(two, rules0()).violations.size() == 2);
+    // A second track of the pad's new net is exempt only where it overlaps the pad, as the
+    // first does. Touching it (a gap of exactly 0) or 0.6 nm off, it isn't connected in KiCad
+    // and is a short (kicad-cli, KiCad 10.0.8; tests/kicad pad_rules P15, P16).
+    const std::string first = "(segment (start 0 0) (end 3 0) (width 0.2) (layer \"F.Cu\") (net 1)) ";
+    for (const auto& [start, end, shorts] : {std::tuple{"0.5 0.6", "1.1 1.4", 0u}, std::tuple{"0.51 0.68", "1.11 1.48", 1u},
+                                             std::tuple{"0.510001 0.68", "1.110001 1.48", 1u}}) {
+        Board b = board(first + "(segment (start " + start + ") (end " + end + ") (width 0.2) (layer \"F.Cu\") (net 1))");
+        std::size_t n = 0;
+        for (const auto& v : check(b, rules0()).violations) n += v.type == std::string(vt::kShorting);
+        CHECK(n == shorts);
+    }
     CHECK(short_net_name("/a/b/c") == "c");
+}
+
+TEST_CASE("a tie within a nanometre on turned copper is decided as KiCad's integers decide it", "[drc][connectivity]") {
+    // parity_fuzz seed 561, with ties allowed on turned geometry: a track ending 0.0116 nm off a
+    // round pad of another net by the exact distance. KiCad's nearest point, rounded to whole
+    // nm, puts it inside (kicad_int.hpp), so KiCad joins it to the pad and it takes the pad's
+    // net: nothing to report. 1 um further out it is a clearance violation (kicad-cli, 10.0.8).
+    for (const auto& [start, end, found] : {std::tuple{"44.176618 44.691586", "44.132224 44.858431", 0u},
+                                            std::tuple{"44.175652 44.691329", "44.131258 44.858174", 1u}}) {
+        Pcb p;
+        p.raw(fp("P28", 45, 45, "(pad \"1\" thru_hole circle (at 0 0) (size 1.5 1.5) (drill 0.5) (layers \"*.Cu\") (net \"GND\"))"));
+        p.raw(std::string("(segment (start ") + start + ") (end " + end + ") (width 0.25) (layer \"F.Cu\") (net 2))");
+        Board b = read_board(p.str());
+        const DrcResult r = check(b, rules0());
+        CHECK(r.violations.size() == found);
+        CHECK(count(r, vt::kShorting) == 0);
+    }
     CHECK(short_net_name("plain") == "plain");
 }
 

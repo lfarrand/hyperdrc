@@ -270,15 +270,26 @@ Closest closest_polygons(const Polygon& p, const Polygon& q, double limit) {
 #endif
 
 Vec rotate_board(Vec p, double deg) {
-    if (deg == 0) return p;
-    double r = deg * std::numbers::pi / 180;
-    double c = std::cos(r), s = std::sin(r);
-    // Exact quarter turns, so rectangles stay on whole nanometres.
-    if (std::fmod(deg, 90.0) == 0) {
-        c = std::round(c);
-        s = std::round(s);
+    // KiCad's RotatePoint (trigo.cpp, y axis down): the angle normalised to [0, 360), exact
+    // at multiples of 45 degrees (EDA_ANGLE::Sin, Cos), the result rounded to whole nm.
+    double a = std::fmod(deg, 360.0);
+    if (a < 0) a += 360.0;
+    if (a == 0) return p;
+    if (a == 90) return {p.y, -p.x};
+    if (a == 180) return {-p.x, -p.y};
+    if (a == 270) return {-p.y, p.x};
+    constexpr double h = 0.70710678118654752440;  // M_SQRT1_2
+    double s = 0, c = 0;
+    if (a == 45) s = h, c = h;
+    else if (a == 135) s = h, c = -h;
+    else if (a == 225) s = -h, c = -h;
+    else if (a == 315) s = -h, c = h;
+    else {
+        const double r = a * std::numbers::pi / 180.0;
+        s = std::sin(r);
+        c = std::cos(r);
     }
-    return {p.x * c + p.y * s, p.y * c - p.x * s};  // KiCad's RotatePoint (y axis down)
+    return {std::round(p.y * s + p.x * c), std::round(p.y * c - p.x * s)};
 }
 
 namespace {

@@ -25,6 +25,7 @@ add_library(hd_core STATIC
   src/pad.cpp
   src/areas.cpp
   src/connectivity.cpp
+  src/kicad_int.cpp
   src/dru.cpp
   src/constraints.cpp
   src/creepage_board.cpp

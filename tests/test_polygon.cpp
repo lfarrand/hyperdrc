@@ -249,9 +249,18 @@ TEST_CASE("pad shapes: rectangles, chamfers and trapezoids as KiCad builds them"
     CHECK(rotate_board({1, 0}, 0).x == 1);
     Vec h = rotate_board({2, 0}, 180);
     CHECK((h.x == -2 && h.y == 0));
-    Vec d = rotate_board({1, 0}, 45);
-    CHECK(d.x == Approx(std::sqrt(0.5)));
-    CHECK(d.y == Approx(-std::sqrt(0.5)));
+    // Rounded to whole nm, as KiCad's RotatePoint rounds (KiROUND), its angle normalised first.
+    Vec d = rotate_board({1000000, 0}, 45);
+    CHECK((d.x == 707107 && d.y == -707107));
+    Vec n = rotate_board({1000000, 0}, -315);
+    CHECK((n.x == d.x && n.y == d.y));
+    CHECK(rotate_board({1000000, 0}, 450).y == -1000000);
+    Vec t = rotate_board({250000, 0}, 181.7);  // parity_fuzz seed 366's oval: whole nm
+    CHECK((t.x == std::round(t.x) && t.y == std::round(t.y)));
+    for (double a : {135.0, 225.0, 315.0, 270.0}) {
+        Vec q = rotate_board({1000000, 0}, a);
+        CHECK((std::abs(q.x) + std::abs(q.y) >= 1000000 && q.x == std::round(q.x)));
+    }
 
     Polygon rect = rect_polygon({10, 20}, 4, 2, 0);
     CHECK(rect.box().minx == 8);

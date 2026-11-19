@@ -17,6 +17,7 @@ nanometre, and every value read from a file is rounded to one).
 | `pad.hpp/.cpp` | Pad copper and holes as exact shapes in board coordinates: circles and ovals as segments with a radius, rectangles, round-rects, chamfered rects, trapezoids and custom pads as polygons (with a radius where rounded). |
 | `polygon.hpp/.cpp` | Polygons with holes (even-odd), with a grid index of edges and a banded point-in-polygon test for large ones; exact distances from points, segments, arcs and other polygons. |
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
+| `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.8's integer distances between straight shapes (`SEG::NearestPoint`, `SquaredDistance`, `Intersects`, the circle and segment `Collide`, an exact `rescale`), for ties within a nanometre. |
 | `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). |
 | `areas.hpp/.cpp` (internal) | Courtyards from their graphics, and the area tests: overlap deeper than the DRC epsilon, enclosure, track keepouts. |
 | `dru.hpp/.cpp` | Custom rules: the `.kicad_dru` reader, the condition language compiled to a small tree, and its evaluation with KiCad's semantics. |
@@ -232,9 +233,14 @@ as not fully checked (exit 3) when a creepage rule is applied to a board that ha
   measured from their outline, so exactly touching shapes collide only when neither adds a
   radius (`collides` in `drc.cpp`); KiCad truncates the gap to whole nm, so under 1 nm is a
   short; it measures a turned pad's annular ring between rounded turned points
-  (`kicad_rotated_distance`). Ties within a nanometre on turned or curved geometry depend on
-  KiCad's integer arithmetic and are not matched; the generator keeps such geometry a few nm
-  away from every tie.
+  (`kicad_rotated_distance`). Ties within a nanometre on turned geometry depend on KiCad's
+  integer arithmetic: turned points are rounded to whole nm as `RotatePoint` rounds them
+  (`rotate_board`), and between straight shapes (tracks, vias, round and oval pads, holes) the
+  checker and the connectivity pass decide such a tie with KiCad's own `SEG` and circle
+  collisions (`kicad_int.hpp`: the nearest point rounded through `rescale`, squared distances
+  compared as integers). Turned polygons (rectangular and round-rect pads off the axes), arcs,
+  curved board edges, hole to hole and creepage are not ported yet; the generator keeps those a
+  few nm away from every tie.
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
   kernel and area tests, and the creepage engine (determinism, the limit, continuous paths whose

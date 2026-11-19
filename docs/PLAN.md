@@ -336,6 +336,39 @@ nondeterminism, none unexplained. Locally, seeds 0 to 4999 matched 53,352 findin
 types. PRs #13 and #12 were merged while Actions could not start (2026-11-18, 23:29 to 23:50,
 billing); #14 repairs the KiCad pin they left mismatched.
 
+**Ties on turned geometry and free pads (2026-11-19, after a review).**
+- *Ties.* Turned points are rounded to whole nm as KiCad's `RotatePoint` rounds them
+  (`rotate_board`). Between straight shapes, a tie within a nanometre is decided with KiCad
+  10.0.8's own `SEG` and circle collisions (`src/kicad_int.cpp`, read at the tag). Straight
+  shapes are tracks, vias, round and oval pads, and holes. The port takes in:
+  - the nearest point rounded through `rescale`, exactly, with no 128-bit type needed;
+  - the point form of `SquaredDistance`, which goes through a double;
+  - `Intersects`.
+
+  The checker uses this for collide, short and the free-pad overlap, and the connectivity pass
+  for joining.
+  - *Measured.* With ties allowed on all turned geometry, 32 of seeds 0 to 599 mismatched
+    before this and 26 after it. None of the 26 is a straight shape: 22 involve arc tracks, one
+    a curved board edge, and two are creepage.
+  - *Generator.* `parity_fuzz.py` now makes exact ties for straight shapes at any angle,
+    except on boards with creepage rules. Turned polygons, arcs, curved edges, hole to hole
+    and creepage still keep a few nm away; those are next if Lee wants them.
+  - *Stacking.* Rounding put a turned rect pad's corner exactly on another net's pad (seed
+    558). Main's KiCad creepage model then linked "inside" copper; #18 removes that link, so
+    this change is stacked on #18.
+- *Free pads.* A free pad takes a net only from copper that overlaps it. kicad-cli reports
+  another track of that net merely touching it (gap 0) as a short, and so it reports one
+  0.6 nm off. HyperDRC exempted the touching one (`gap <= 0`). Now only overlap is exempt
+  (`pad_rules` P15 and P16, a unit test).
+- *Evidence.*
+  - `tests/test_kicad_int.cpp` checks each function by hand. The portable division is checked
+    against `__int128`, 20,000 cases.
+  - The seed-561 tie and the 1 um control are tested, and `fuzz_kicad_int` is in CI.
+  - `check_pads.py` now matches `pad_shapes` with no tolerance at all.
+  - Bench and fixtures: no missed or extra findings.
+  - Parity, with the generator making turned ties: seeds 0 to 3,599 (stacked on #18,
+    1,132 s) gave 3,598 `ok`, 0 mismatches, and 2 `kicad_varies` (seeds 226 and 3473, as before).
+
 ### Group B: speed
 
 #### 4. Per-item broad-phase margin, flat constraint cache
