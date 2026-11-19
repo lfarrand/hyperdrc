@@ -721,8 +721,27 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
   | KiCad's | 97 s, 1.8 GB | 5.5 s, 0.4 GB |
   | Physical | 97 s | 40 s, 1.1 GB |
 
+  After the second MPS reading, more exact work:
+  - In KiCad's model, straight links are made only between the pairs searched.
+  - Core-to-core links: the best per pair is found in any order, so it is a least
+    `(length, core, core)` rather than first found.
+  - Blocked pairs are re-collected once per conductor.
+  - Body tests walk fine cells along the step.
+
+  The fallback through h's side, and a heap in place of the sort, were tried; both were
+  slower and rejected.
+
+  `vme-wren` with GND against every net at 10 mm, in KiCad's model: 130 s -> 14.7 s.
+  `jetson-agx-thor-baseboard`, the same rule: 138 s -> 11 s. Findings and paths are
+  byte-identical to the review's head `2b79961` on every board timed, in both models.
+
   A looser stop for the golden-section search (1e-4 to 1e-2 nm) was tried and rejected: it lost
   paths touching corners on 49 to 50 of the 2,690 fuzz inputs.
+- **MPS, second and third readings** (summary numbers only):
+  - f0d9195: KiCad's model gave 0 findings on both snapshots in 36 s, with a 646 MB peak.
+    The physical model failed at the 5 GB cap.
+  - f8b75f6: KiCad's model gave 0 findings in 49 s (pinned) and 81 s (live) at 178 MB. The
+    physical model ran out of time at 900 s.
 - **MPS job.** The second run (f0d9195) was lost when the runner shut down during the creepage
   step, probably out of memory. `creepage_summary.py` now prints each row as soon as it is
   known, caps each run's memory (`--max-memory`, 5,000 MB by default) and is given 900 s per

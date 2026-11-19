@@ -676,6 +676,20 @@ TEST_CASE("creepage: a network answers like single searches", "[creepage]") {
         CHECK_FALSE(many[2].found);
         CHECK_FALSE(many[3].found);
     }
+    // Built for KiCad's searches of some pairs only: the same answers for those, and no others.
+    {
+        creep::Network only(body, cs, 25 * MM, {{2, 0}, {0, 1}, {0, 1}});
+        for (std::size_t b : {1u, 2u}) {
+            const Result x = only.shortest(0, b, 25 * MM, false), y = net.shortest(0, b, 25 * MM, false);
+            REQUIRE(x.found == y.found);
+            CHECK(x.distance == y.distance);
+            CHECK(x.path.size() == y.path.size());
+        }
+        CHECK(only.shortest(2, 0, 25 * MM, false).found == net.shortest(2, 0, 25 * MM, false).found);
+        CHECK_THROWS_AS(only.shortest(0, 1, 25 * MM, true), std::logic_error);
+        CHECK_THROWS_AS(only.shortest(1, 2, 25 * MM, false), std::logic_error);
+        CHECK_FALSE(only.shortest(0, 9, 25 * MM, false).found);  // not a search at all
+    }
     CHECK(net.shortest(9, {{1, MM}}).size() == 1);
     CHECK_FALSE(net.shortest(9, {{1, MM}})[0].found);
     // Not searches: the same conductor, one out of range, an empty one, a bad limit.
