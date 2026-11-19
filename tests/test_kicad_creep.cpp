@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <numbers>
 
 #include "../src/kicad_creep.hpp"
 
@@ -26,8 +27,8 @@ KicadArc arc(double r, double start, double end, double width) {
     a.r = r;
     a.start = start;
     a.end = end;
-    a.p0 = {std::round(r * std::cos(start * M_PI / 180)), std::round(r * std::sin(start * M_PI / 180))};
-    a.p1 = {std::round(r * std::cos(end * M_PI / 180)), std::round(r * std::sin(end * M_PI / 180))};
+    a.p0 = {std::round(r * std::cos(start * std::numbers::pi / 180)), std::round(r * std::sin(start * std::numbers::pi / 180))};
+    a.p1 = {std::round(r * std::cos(end * std::numbers::pi / 180)), std::round(r * std::sin(end * std::numbers::pi / 180))};
     a.width = width;
     return a;
 }
