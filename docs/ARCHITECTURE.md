@@ -23,7 +23,8 @@ nanometre, and every value read from a file is rounded to one).
 | `constraints.hpp/.cpp` | Which value of a constraint applies to an item or a pair (`DRC_ENGINE::EvalRules`): implicit rules, then custom rules in file order. |
 | `json.hpp/.cpp`, `rules.hpp/.cpp`, `project.hpp/.cpp` | The `.kicad_pro` reader: constraints, net classes, assignments, patterns, priorities, diff pair gaps, severities. |
 | `drc.hpp/.cpp` | The checker. |
-| `creepage.hpp/.cpp` | The creepage engine (not yet a check): the shortest path along both faces and the walls between two conductors, exact, by a tangent visibility graph and Dijkstra. |
+| `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a tangent visibility graph and Dijkstra; a `Network` of many conductors for many searches. |
+| `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops and unplated holes as the body, copper as pieces, curves chorded on the side that shortens a path. |
 | `report.hpp/.cpp` | Text lines and the JSON report (with `--timing`, its `timing` object). |
 | `timing.hpp` | The stages of a run and a scoped timer. The reader, `run_drc` and the report each add their own stages; the CLI merges them for `--timing` and `-v`. |
 | `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, atomic report writing, exit codes. |
@@ -139,26 +140,78 @@ nothing), shrunk by 5 µm.
 
 ## Creepage
 
-`creep::shortest` (item 14 of [PLAN.md](PLAN.md); not yet wired to a check) finds the shortest
-path along the board's insulating surface from a source conductor to a target: both outer
-faces, joined by the walls of the board edge, cutouts, slots and unplated holes, round which
-the path must go on a face, with other conductors crossed for free. It is exact rather than a
-raster. On a face the atoms are points (outline and cutout corners) and circles (holes, slot
-ends), and the graph's edges are the straight segments between them that are clear of every
-obstacle: point to point, the tangents from a point to a circle, the four common tangents of
-two circles, perpendiculars and end tangents to capsule conductors, and the arcs along each
-circle between its tangent points. A wall is a developable band of the board's thickness T,
-so crossing it from arclength s1 along its loop to s2 costs exactly sqrt(ds^2 + T^2); for each
-pair of ends (a point, a circle left along a tangent, or a conductor) and pair of wall pieces,
-where the path meets the wall is minimised by a grid and nested golden-section search (exact
-for point and disc ends, whose cost is jointly convex), and the edge is kept if both face legs
-are clear. Conductors are group nodes, so one with copper on both faces joins them for free.
-Dijkstra runs from the source and stops at the limit, and atoms whose straight-line lower
-bound (to the source or a bridge, and to the target or a bridge) is over the limit are not
-built. Approximations on a face only shorten a path: an arc that isn't a whole circle is given
-as chords inside the obstacle, and overlapping obstacles are not merged. A tie keeps the
-predecessor settled first, so the path is deterministic; a path is continuous, with a
-zero-length step where it crosses a conductor.
+**The engine** (`creep::shortest`, item 14 of [PLAN.md](PLAN.md)) finds the shortest path along the board's insulating surface
+from a source conductor to a target: both outer faces, joined by the walls of the board edge,
+cutouts, slots and unplated holes, round which the path must go on a face, with other
+conductors crossed for free. It is exact rather than a raster. On a face the atoms are points
+(outline and cutout corners) and circles (holes, slot ends), and the graph's edges are the
+straight segments between them that are clear of every obstacle: point to point, the
+tangents from a point to a circle, the four common tangents of two circles, perpendiculars
+and end tangents to capsule conductors, and the arcs along each circle between its tangent
+points. A wall is a developable band of the board's thickness T, so crossing it from
+arclength s1 along its loop to s2 costs exactly sqrt(ds^2 + T^2); for each pair of ends (a
+point, a circle left along a tangent, or a conductor) and pair of wall pieces, where the path
+meets the wall is minimised by a grid and nested golden-section search (exact for point and
+disc ends, whose cost is jointly convex), and the edge is kept if both face legs are clear.
+A conductor's distance is the least over its pieces, which is not convex along the wall, so
+for a conductor the search runs piece by piece (each core, and each stretch of the wall that
+lies inside one of its polygons, is convex) over the pairs of pieces in the order of a lower
+bound of each, and stops when no pair left can beat the best crossing whose legs are clear.
+Conductors are group nodes, so one with copper on both faces joins them for free, and between
+two conductors (or a point and a conductor) only the shortest clear straight link is kept:
+crossing a conductor is free, so any other link between them can be swapped for it.
+Dijkstra runs from the source and stops at the limit. What can't be on a path within the limit
+is never built: cores further than the limit from every other conductor's box, atoms whose
+lower bound (to the source or a bridge, and to the target or a bridge) is over it, wall pieces
+no path can reach. Cores sit on a grid as wide as the limit, so every query sees only those
+that can matter; big polygons get a banded point-in-polygon index. Barriers, outline edges
+and obstacles sit on a grid too, so testing a straight step looks only at those near it. A
+wall crossing whose end is a conductor sees only the conductor's cores that can be nearest to
+that wall piece, and is skipped when the conductor's nearest core (from the grid) is out of
+reach. Barriers (zero-width lines
+a path may not cross, touch or turn round) model KiCad's blocking by track centre lines.
+Approximations on a face only shorten a path. A tie keeps the predecessor settled first, so
+the path is deterministic; a path is continuous, with a zero-length step where it crosses a
+conductor. A `Network` builds the graph once for many conductors, each a node, and answers a
+search between any two, the rest crossed for free, exactly as `shortest` would; asked for no
+bridges, it ignores the rest, exactly as `shortest` with the two alone (KiCad's model). One
+search from a conductor answers for many targets at once, each exactly as its own search.
+
+**The check** (item 15, `Checker::creepage_checks` in `drc.cpp`) takes the custom rules'
+creepage constraints and, for each pair of nets (no net included) and sheet, the most any rule
+can ask (`ConstraintResolver::bound`: conditions that look only at nets are evaluated with
+placeholder tracks, as KiCad does; one that looks at items might hold, so it counts; a
+constraint with only a maximum leaves an earlier minimum standing).
+
+Which pairs are searched differs by model. In KiCad's, other copper is passed by, so a pair
+whose nets' boxes are further apart than the largest creepage is dropped. In the physical one
+other copper is crossed for free and the direct gap bounds nothing: there the conductors
+(each net, and each floating item) are grouped by chaining those whose boxes are within the
+largest creepage of each other, and only pairs in one group are searched, since a path no
+longer than that can't leave its group. The same groups decide which copper goes into a
+network.
+
+Sheets are each copper layer for KiCad's model (`--creepage-kicad`: the two nets' copper, the
+body, the layer's straight track centre lines as barriers). For the physical model they are
+the two outer faces joined, each inner layer, and, when a rule names layers or looks at the
+items (so the two faces can be asked different amounts), each outer face by itself as well.
+Copper with no net is one more net in KiCad's model; in the physical one each such item is a
+conductor of its own (a floating pad bridges where it is, and joins the faces only if it is
+on both), and a net is measured to the nearest floating item it can reach.
+
+Both models search through one `Network` per sheet and board outline, built at the largest
+target it serves, with one search per net to all its partners there. On a panel a pair is
+searched within every outline that holds copper of both nets, the network holding only the
+copper inside that outline; copper outside every outline is searched unbounded. The witness
+items are the pieces the path starts and ends on (on the face it runs on; the lowest uuid of
+equally near ones). The value that applies is resolved for them (or for placeholder tracks
+when no rule is conditional) on the layer the path starts and ends on, or the larger of the
+two for a path from one outer face to the other, and a finding needs the path shorter than
+it, with one finding per item pair, as KiCad reports.
+
+Creepage needs all the copper: the reader counts the graphics and visible text on copper
+layers that it doesn't read (`Board::unread_copper`), and the command line reports creepage
+as not fully checked (exit 3) when a creepage rule is applied to a board that has any.
 
 ## Robustness
 

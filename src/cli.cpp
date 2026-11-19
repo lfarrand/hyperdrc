@@ -36,8 +36,9 @@ Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
 
 Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
-rule areas (keepouts), with KiCad's rules and semantics. Copper graphics in footprints are
-not checked yet, nor zones KiCad hasn't filled (the report says how many were skipped).
+rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
+are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
+filled (the report says how many were skipped).
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
@@ -70,6 +71,12 @@ Other options:
   --keep-nets               keep every track's and via's net as in the file: copper of two
                             nets that touches is a short (KiCad first gives tracks and vias
                             the net of the pads they touch, and reports none there)
+  --creepage-kicad          creepage as KiCad measures it: each copper layer alone, only the
+                            two nets' copper, paths blocked by track centre lines. The default
+                            is the physical surface: both outer faces joined over the board
+                            edge and the walls of slots and unplated holes, other copper
+                            crossed for free (never longer than KiCad's)
+  --no-creepage             don't check creepage (its custom rules are then not applied)
   --threads N               worker threads (default: all cores; output is the same for any N)
   --max-print N             violations listed on stdout (default 20, 0 = none)
   -q, --quiet               no summary on stdout
@@ -113,6 +120,7 @@ struct Options {
     int threads = 0;
     bool all_track_errors = false;
     bool keep_nets = false;
+    bool no_creepage = false, creepage_kicad = false;
     long max_print = 20;
     bool quiet = false, verbose = false;
     bool timing = false;
@@ -183,6 +191,10 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             o.all_track_errors = true;
         } else if (a == "--keep-nets") {
             o.keep_nets = true;
+        } else if (a == "--no-creepage") {
+            o.no_creepage = true;
+        } else if (a == "--creepage-kicad") {
+            o.creepage_kicad = true;
         } else if (Rules probe; rule_field(probe, a)) {
             double n = 0;
             if (!value(v) || !to_number(v, n) || n < 0 || n > kMaxUm)
@@ -223,7 +235,7 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
 
 // Read the custom rules, note what can't be applied; true if some can't (or the file is
 // rejected), so the board can't be called clean.
-bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::vector<std::string>& notes) {
+bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::vector<std::string>& notes, bool creepage) {
     std::error_code ec;
     std::ifstream f(path, std::ios::binary);
     if (!f || !fs::is_regular_file(path, ec)) throw std::runtime_error("cannot read " + path.string());
@@ -235,6 +247,13 @@ bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::
         if (l < b.copper_user_names.size() && !b.copper_user_names[l].empty()) names.back().push_back(b.copper_user_names[l]);
     }
     auto file = std::make_shared<RuleFile>(parse_rule_file(text.str(), names));
+    if (!creepage)
+        for (auto& r : file->rules)
+            for (const auto& k : r.constraints)
+                if (k.type == Constraint::Creepage) {
+                    r.not_applied.push_back("creepage is not checked (--no-creepage)");
+                    break;
+                }
     const std::string name = path.filename().string();
     bool incomplete = false;
     if (!file->errors.empty()) {
@@ -316,7 +335,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             fs::path dru = fs::path(o.input).replace_extension(".kicad_dru");
             std::error_code ec;
             if (fs::exists(dru, ec)) {
-                incomplete = load_custom_rules(dru, b, rules, rule_notes);
+                incomplete = load_custom_rules(dru, b, rules, rule_notes, !o.no_creepage);
                 rules.custom_source = dru.filename().string();
             }
         }
@@ -325,10 +344,24 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         // A copper zone KiCad hasn't filled has no copper to check yet: not proven clean.
         for (const auto& z : b.zones)
             if (!z.rule_area && !z.filled && z.layers) incomplete = true;
+        // Creepage runs over all the copper there is, and other copper bridges a path: with
+        // copper that is not read (graphics and text on copper layers) it isn't fully checked.
+        if (!o.no_creepage && b.unread_copper > 0 && rules.custom) {
+            bool asked = false;
+            for (const auto& rule : rules.custom->rules)
+                for (const auto& k : rule.constraints) asked = asked || (rule.applied() && k.type == Constraint::Creepage && k.min.value_or(0.0) > 0);
+            if (asked) {
+                incomplete = true;
+                b.notes.push_back("creepage not fully checked: " + std::to_string(b.unread_copper) +
+                                  " graphics or text item(s) on copper layers are not read, and a path can run through such copper");
+            }
+        }
         DrcOptions dopt;
         dopt.threads = o.threads;
         dopt.all_track_errors = o.all_track_errors;
         dopt.propagate_nets = !o.keep_nets;
+        dopt.creepage = !o.no_creepage;
+        dopt.creepage_kicad = o.creepage_kicad;
         DrcResult r = run_drc(b, rules, dopt);
         if (r.ambiguous_nets)
             b.notes.push_back(std::to_string(r.ambiguous_nets) +

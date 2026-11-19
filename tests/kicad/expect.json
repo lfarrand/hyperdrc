@@ -125,6 +125,127 @@
     "no_hole_to_hole": {
       "why": "KiCad 10.0.8 skips its hole to hole test, co-located holes included, when no hole to hole rule is above 0 (found by tools/parity_fuzz.py)",
       "kicad": {}
+    },
+    "creep_arc_tracks": {
+      "why": "arc tracks as conductors: an arc bulging towards a track (1.3 mm), two arcs towards each other (1.8 mm)",
+      "kicad": {
+        "creepage/error": 2
+      }
+    },
+    "creep_arcs": {
+      "why": "round a notch with a round end (an Edge.Cuts arc): 18.3196 mm < 25 mm",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_block": {
+      "why": "a track of a third net blocks KiCad's paths (it can't cross a track's centre line, and bends only at edges and the two nets' copper): HV to LV unreported; HV to the track 4.4 mm",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_conditional": {
+      "why": "the last matching rule decides: 4.8 mm < 6 mm (hv), 0.8 mm < 1 mm (base), 1.8 mm passes",
+      "kicad": {
+        "creepage/error": 2
+      }
+    },
+    "creep_gap": {
+      "why": "a rule with no condition: KiCad resolves each net pair with placeholder tracks; 4.8 mm < 5 mm reported, 7.8 mm not",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_layers": {
+      "why": "every copper layer on its own (back, inner), a rule for outer layers only, and plated pads on every layer reported once",
+      "kicad": {
+        "creepage/error": 5
+      }
+    },
+    "creep_no_net": {
+      "why": "copper with no net is a net of its own (KiCad checks every pair of net codes, 0 included): 3.4 mm",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_notch": {
+      "why": "round the two inner corners of a notch in the board edge: 19.8114 mm < 25 mm",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_npth": {
+      "why": "round an unplated hole: 5.3365 mm < 6 mm",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_npth_slot": {
+      "why": "round the end of an unplated slot: 6.2465 mm < 10 mm",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_pads": {
+      "why": "pad shapes as conductors (circle, oval, rounded rectangle, rotated rectangle, trapezoid): 5 findings",
+      "kicad": {
+        "creepage/error": 5
+      }
+    },
+    "creep_severity": {
+      "why": "a rule's severity labels its finding (warning); a rule with severity ignore asks nothing",
+      "kicad": {
+        "creepage/warning": 1
+      }
+    },
+    "creep_slot": {
+      "why": "round the end of a routed slot (an Edge.Cuts rectangle): 13.0416 mm < 15 mm",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_vias": {
+      "why": "a via as a conductor: 3.5 mm < 6 mm",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_zones": {
+      "why": "zone fills are conductors (filled by KiCad first): 3.9 mm and 2.9 mm",
+      "kicad": {
+        "creepage/error": 2
+      }
+    },
+    "creep_panel": {
+      "why": "two boards in one file, the same two nets on both: each board is searched, and the nearer pair (4 mm < 6 mm) is on the second (review of #16)",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_round": {
+      "why": "a round board drawn as two arcs with a round cutout between the pads: the cutout is a hole, so round it, 5.1017 mm < 6 mm, not 5 mm straight (review of #16)",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_max_only": {
+      "why": "a later matching rule with only a maximum leaves the earlier minimum standing: 4.8 mm < 6 mm, reported under the later rule's name (review of #16)",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_back_rule": {
+      "why": "a rule for B.Cu only: 4 mm < 6 mm on the back, though the nets are 1 mm apart on the front where nothing is asked (review of #16)",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_hole_track": {
+      "why": "a third net's track through an unplated hole between two pads: KiCad's path still goes round the hole (5.3365 mm < 6 mm), crossing the track's centre line along the rim; the track in the hole is a hole clearance finding (review of #16)",
+      "kicad": {
+        "hole_clearance/error": 1,
+        "creepage/error": 1
+      }
     }
   }
 }

@@ -11,6 +11,7 @@
 #include <stdexcept>
 
 #include "hd/creepage.hpp"
+#include "hd/geometry.hpp"
 
 using namespace hd;
 using namespace hd::creep;
@@ -554,3 +555,319 @@ TEST_CASE("creepage: round a hole on one face, then over the edge, or down its w
     const double helix4 = through_hole({0, 6 * MM}, {0, 0.5 * MM}, {0, 3 * MM}, 1 * MM, 4 * MM);
     CHECK(std::abs(shortest(s, 20 * MM).distance - std::min(edge4, helix4)) < kExact);
 }
+
+TEST_CASE("creepage: barriers block paths and aren't turned round", "[creepage]") {
+    // KiCad's model: a track's centre line between the conductors may not be crossed or touched,
+    // and the path may not bend round its ends.
+    Surface s;
+    s.source = {disc(0, 0, 0.5)};
+    s.target = {disc(10, 0, 0.5)};
+    s.barriers = {{{5 * MM, -1 * MM}, {5 * MM, 1 * MM}}};
+    CHECK_FALSE(shortest(s, 30 * MM).found);
+    // A cutout corner beyond the barrier's end lets it through.
+    s.obstacles = {cutout({{4, 2}, {6, 2}, {6, 3}, {4, 3}})};
+    Result r = shortest(s, 30 * MM);
+    REQUIRE(r.found);
+    CHECK(r.distance > 9 * MM);
+    // Touching counts: a barrier ending exactly on the straight line blocks it too.
+    Surface t;
+    t.source = {disc(0, 0, 0.5)};
+    t.target = {disc(10, 0, 0.5)};
+    t.barriers = {{{5 * MM, 0}, {5 * MM, 3 * MM}}};
+    CHECK_FALSE(shortest(t, 30 * MM).found);
+    t.barriers = {{{5 * MM, 0.01 * MM}, {5 * MM, 3 * MM}}};
+    CHECK(shortest(t, 30 * MM).distance == Approx(9 * MM).margin(kExact));
+}
+
+TEST_CASE("creepage: the pieces the path starts and ends on", "[creepage]") {
+    Surface s;
+    s.source = {disc(0, 20, 0.5), disc(0, 0, 0.5), disc(0, 0.2, 0.5)};  // the last two equally near
+    s.target = {disc(30, 0, 0.5), disc(10, 0, 0.5)};
+    Result r = shortest(s, 30 * MM);
+    REQUIRE(r.found);
+    CHECK(r.distance == Approx(9 * MM).margin(kExact));
+    CHECK(r.source_piece == 1);
+    CHECK(r.target_piece == 1);
+    // A polygon piece holds the start when the path leaves from inside it.
+    Surface p;
+    p.source = {disc(50, 50, 0.5), rect(-1, -1, 1, 1)};
+    p.target = {disc(5, 0, 0.5)};
+    Result q = shortest(p, 30 * MM);
+    REQUIRE(q.found);
+    CHECK(q.source_piece == 1);
+    CHECK(q.target_piece == 0);
+    // Not found: no pieces.
+    Surface far;
+    far.source = {disc(0, 0, 0.5)};
+    far.target = {disc(100, 0, 0.5)};
+    Result n = shortest(far, 10 * MM);
+    CHECK(n.source_piece == -1);
+    CHECK(n.target_piece == -1);
+}
+
+TEST_CASE("creepage: copper far from every other conductor is left out", "[creepage]") {
+    // A big polygon (a zone fill) with a pad of another net in a hole near one edge: only its
+    // near edges take part, and the answer is the same as with all of them.
+    Surface s;
+    s.source = {Piece{{}, {}, 0, {{0, 0}, {100 * MM, 0}, {100 * MM, 100 * MM}, {0, 100 * MM}}, 0}};
+    s.target = {disc(50, -3, 0.5)};
+    Result r = shortest(s, 5 * MM);
+    REQUIRE(r.found);
+    CHECK(r.distance == Approx(2.5 * MM).margin(kExact));
+    // Inside the polygon, far from its edges: 0, though every edge is left out.
+    Surface in;
+    in.source = s.source;
+    in.target = {disc(50, 50, 0.5)};
+    Result i = shortest(in, 1 * MM);
+    REQUIRE(i.found);
+    CHECK(i.distance == 0);
+}
+
+TEST_CASE("creepage: a network answers like single searches", "[creepage]") {
+    // Three conductors on one board with a slot and a hole: each pair through the network is the
+    // same as shortest() with the third as a bridge.
+    Surface body;
+    body.outline = square(0, 0, 30, 20);
+    body.obstacles = {slot(10, 2, 10, 12, 0.5), hole(20, 8, 1)};
+    body.thickness = 1.6 * MM;
+    std::vector<std::vector<Piece>> cs = {{disc(5, 5, 0.5)}, {disc(15, 5, 0.5), Piece{{15 * MM, 5 * MM}, {15 * MM, 5 * MM}, 0.5 * MM, {}, 1}},
+                                          {rect(24, 4, 26, 10)}, {}};
+    creep::Network net(body, cs, 25 * MM);
+    for (std::size_t a = 0; a < 3; ++a)
+        for (std::size_t b = 0; b < 3; ++b) {
+            if (a == b) continue;
+            Surface s = body;
+            s.source = cs[a];
+            s.target = cs[b];
+            for (std::size_t c = 0; c < 3; ++c)
+                if (c != a && c != b) s.bridges.push_back(cs[c]);
+            INFO(a << " to " << b);
+            const Result one = shortest(s, 25 * MM);
+            const Result many = net.shortest(a, b, 25 * MM);
+            REQUIRE(one.found == many.found);
+            CHECK(std::abs(one.distance - many.distance) < kExact);
+            CHECK(many.source_piece >= 0);
+            CHECK(many.target_piece >= 0);
+            // A smaller limit cuts the search off.
+            CHECK_FALSE(net.shortest(a, b, many.distance - 1000).found);
+            // Without bridges: as shortest() with the two alone.
+            Surface two = s;
+            two.bridges.clear();
+            const Result lone = shortest(two, 25 * MM);
+            const Result apart = net.shortest(a, b, 25 * MM, false);
+            REQUIRE(lone.found == apart.found);
+            CHECK(std::abs(lone.distance - apart.distance) < kExact);
+            CHECK(apart.distance >= many.distance - kExact);
+        }
+    // One search to many: as each alone, in the order asked, with the bad ones unanswered.
+    for (bool bridges : {true, false}) {
+        const std::vector<std::pair<std::size_t, double>> targets = {{2, 25 * MM}, {1, 25 * MM}, {1, 1000}, {0, 25 * MM}, {9, MM}, {3, MM}, {2, -1}};
+        const std::vector<Result> many = net.shortest(0, targets, bridges);
+        REQUIRE(many.size() == targets.size());
+        for (std::size_t k = 0; k < targets.size(); ++k) {
+            INFO(k << (bridges ? " with bridges" : " without"));
+            const Result one = net.shortest(0, targets[k].first, targets[k].second, bridges);
+            REQUIRE(one.found == many[k].found);
+            CHECK(one.distance == many[k].distance);
+            CHECK(one.path.size() == many[k].path.size());
+            CHECK(one.target_piece == many[k].target_piece);
+        }
+        CHECK(many[0].found);
+        CHECK_FALSE(many[2].found);
+        CHECK_FALSE(many[3].found);
+    }
+    CHECK(net.shortest(9, {{1, MM}}).size() == 1);
+    CHECK_FALSE(net.shortest(9, {{1, MM}})[0].found);
+    // Not searches: the same conductor, one out of range, an empty one, a bad limit.
+    CHECK_FALSE(net.shortest(0, 0, 25 * MM).found);
+    CHECK_FALSE(net.shortest(0, 9, 25 * MM).found);
+    CHECK_FALSE(net.shortest(0, 3, 25 * MM).found);
+    CHECK_FALSE(net.shortest(0, 1, -1).found);
+    // Bad input is rejected, as by shortest().
+    Surface bad = body;
+    bad.thickness = -1;
+    CHECK_THROWS_AS(creep::Network(bad, cs, MM), std::invalid_argument);
+    CHECK_THROWS_AS(creep::Network(body, {{on(disc(0, 0, 1), 3)}}, MM), std::invalid_argument);
+    CHECK_THROWS_AS(creep::Network(body, {{on(disc(0, 0, 1), 3)}}, -1), std::invalid_argument);
+}
+
+TEST_CASE("creepage: copper filled to the board edge crosses the wall", "[creepage]") {
+    // A filled polygon on each face along the left edge: over the wall, the thickness. The
+    // polygons' boxes meet the edge's, so their insides count at the wall's ends.
+    Surface s;
+    s.outline = square(0, 0, 30, 20);
+    s.thickness = 1.6 * MM;
+    s.source = {rect(0, 2, 4, 6)};
+    s.target = {on(rect(0, 2, 4, 6), 1)};
+    const Result r = shortest(s, 5 * MM);
+    REQUIRE(r.found);
+    CHECK(std::abs(r.distance - 1.6 * MM) < kExact);
+    // Shifted along the edge: over the wall on the diagonal of the gap.
+    s.target = {on(rect(0, 9, 4, 12), 1)};
+    const Result d = shortest(s, 5 * MM);
+    REQUIRE(d.found);
+    CHECK(std::abs(d.distance - std::hypot(3 * MM, 1.6 * MM)) < kExact);
+    // Through a network, the same.
+    creep::Network net(s, {s.source, s.target}, 5 * MM);
+    CHECK(std::abs(net.shortest(0, 1, 5 * MM).distance - d.distance) < kExact);
+}
+
+// ---- Cases found in review (pull request #16) ----
+
+TEST_CASE("creepage: the witness is on the face the path runs on", "[creepage][review]") {
+    // The source has copper at one place on both faces; the target is on the back. The path
+    // runs on the back, so the back piece is the start whichever comes first.
+    for (int front_first = 0; front_first < 2; ++front_first) {
+        INFO(front_first);
+        Surface s;
+        Piece front = disc(10, 15, 0.5), back = disc(10, 15, 0.5), far = disc(15, 15, 0.5);
+        back.face = far.face = 1;
+        s.outline = {{0, 0}, {40 * MM, 0}, {40 * MM, 30 * MM}, {0, 30 * MM}};
+        s.thickness = 1.6 * MM;
+        s.source = front_first ? std::vector<Piece>{front, back} : std::vector<Piece>{back, front};
+        s.target = {far};
+        Result r = shortest(s, 10 * MM);
+        REQUIRE(r.found);
+        CHECK(r.distance == Approx(4 * MM).margin(kExact));
+        CHECK(s.source[static_cast<std::size_t>(r.source_piece)].face == 1);
+        CHECK(r.target_piece == 0);
+        // The same through a network, and with the two ends swapped.
+        Network net(s, {s.source, s.target}, 10 * MM);
+        Result n = net.shortest(0, 1, 10 * MM);
+        REQUIRE(n.found);
+        CHECK(s.source[static_cast<std::size_t>(n.source_piece)].face == 1);
+        Result back_again = net.shortest(1, 0, 10 * MM);
+        REQUIRE(back_again.found);
+        CHECK(s.source[static_cast<std::size_t>(back_again.target_piece)].face == 1);
+    }
+    // Copper at the board's rim, straight over the wall: the path's first step is the wall, and
+    // the face is the one opposite the step after it.
+    Surface w;
+    w.outline = {{0, 0}, {40 * MM, 0}, {40 * MM, 30 * MM}, {0, 30 * MM}};
+    w.thickness = 1 * MM;
+    Piece rim_front = rect(-1, 10, 1, 20), rim_back = rect(-1, 10, 1, 20), inland = disc(4, 15, 0.5);
+    rim_back.face = inland.face = 1;
+    w.source = {rim_back, rim_front};
+    w.target = {inland};
+    Result direct = shortest(w, 10 * MM);
+    REQUIRE(direct.found);
+    CHECK(direct.distance == Approx(2.5 * MM).margin(kExact));  // on the back, 1 to 3.5
+    CHECK(direct.source_piece == 0);
+    // Only the front copper: down the wall at the rim (1 mm), then 3.5 mm along the back. The
+    // path's first step is the wall itself.
+    w.source = {rim_front};
+    Result over = shortest(w, 10 * MM);
+    REQUIRE(over.found);
+    CHECK(over.distance == Approx(4.5 * MM).margin(kExact));
+    CHECK(over.path.front().face == kWall);
+    CHECK(over.source_piece == 0);
+}
+
+TEST_CASE("creepage: over a wall, a conductor of several pieces is as near as its nearest pair", "[creepage][walls][review]") {
+    // The distance to a conductor is the least over its pieces, which is not convex along the
+    // wall. Against every pair of single pieces (each convex, so exact), on boards whose copper
+    // is all on the board: near an edge, an unplated hole and a slot.
+    std::mt19937 rng(20261119);
+    std::uniform_real_distribution<double> u(0, 1);
+    int found = 0, over_wall = 0;
+    for (int it = 0; it < 150; ++it) {
+        Surface s;
+        s.outline = {{0, 0}, {30 * MM, 0}, {30 * MM, 30 * MM}, {0, 30 * MM}};
+        s.thickness = (it % 3 == 0 ? 0.4 : 1.6) * MM;
+        if (it % 4 == 0) s.obstacles.push_back(hole(15, 15, 2));
+        if (it % 5 == 0) s.obstacles.push_back(slot(8, 20, 14, 20, 1));
+        auto on_board = [&](Vec v, double r) {
+            if (v.x - r < 0.05 * MM || v.y - r < 0.05 * MM || v.x + r > 29.95 * MM || v.y + r > 29.95 * MM) return false;
+            for (const auto& o : s.obstacles)
+                if (closest_point_segment(v, o.a, o.b).dist < o.r + r + 0.05 * MM) return false;
+            return true;
+        };
+        auto piece = [&](int face) {
+            Piece p;
+            double x = u(rng) * 30 * MM, y = u(rng) * 30 * MM;
+            const unsigned kind = rng() % 3;
+            if (rng() % 2) x = u(rng) * 4 * MM;
+            else y = u(rng) * 4 * MM;
+            if (it % 4 == 0 && rng() % 2) {
+                x = (11 + u(rng) * 8) * MM;
+                y = (11 + u(rng) * 8) * MM;
+            }
+            if (kind == 0) {
+                p.a = p.b = {x, y};
+                p.r = (0.1 + u(rng) * 0.5) * MM;
+            } else if (kind == 1) {
+                p.a = {x, y};
+                p.b = {x + (u(rng) - 0.5) * 4 * MM, y + (u(rng) - 0.5) * 4 * MM};
+                p.r = (0.1 + u(rng) * 0.3) * MM;
+            } else {
+                const double w = (0.5 + u(rng) * 2) * MM;
+                p.poly = {{x, y}, {x + w, y + 0.2 * w}, {x + 0.3 * w, y + w}};
+            }
+            bool good = true;
+            if (!p.poly.empty()) {
+                for (std::size_t i = 0; i < 3; ++i) good = good && on_board(p.poly[i], 0) && on_board((p.poly[i] + p.poly[(i + 1) % 3]) * 0.5, 0);
+            } else {
+                for (int k = 0; k <= 8; ++k) good = good && on_board(p.a + (p.b - p.a) * (k / 8.0), p.r);
+            }
+            if (!good) {
+                p.poly.clear();
+                p.a = p.b = {(1 + u(rng) * 2) * MM, (1 + u(rng) * 2) * MM};
+                p.r = 0.2 * MM;
+            }
+            p.face = face;
+            return p;
+        };
+        const unsigned na = 1 + rng() % 4, nb = 1 + rng() % 4;
+        for (unsigned i = 0; i < na; ++i) s.source.push_back(piece(0));
+        for (unsigned i = 0; i < nb; ++i) s.target.push_back(piece(1));
+        const double limit = 10 * MM;
+        const Result r = shortest(s, limit);
+        double best = std::numeric_limits<double>::infinity();
+        for (const auto& a : s.source)
+            for (const auto& b : s.target) {
+                Surface t = s;
+                t.source = {a};
+                t.target = {b};
+                if (const Result q = shortest(t, limit); q.found) best = std::min(best, q.distance);
+            }
+        INFO("case " << it << ": " << na << " and " << nb << " pieces");
+        REQUIRE(r.found == std::isfinite(best));
+        if (!r.found) continue;
+        CHECK(r.distance == Approx(best).margin(kExact));
+        ++found;
+        for (const auto& st : r.path) over_wall += st.face == kWall;
+    }
+    CHECK(found > 100);       // the cases do reach each other,
+    CHECK(over_wall > 100);   // and across a wall
+}
+
+TEST_CASE("creepage: over a wall into copper that reaches the rim", "[creepage][walls][review]") {
+    // The target is a polygon lying over the edge between x = 8 and 12, and a far disc. From a
+    // point at x = 10 on the other face the way is straight down the wall into the polygon.
+    Surface s;
+    s.outline = {{0, 0}, {30 * MM, 0}, {30 * MM, 30 * MM}, {0, 30 * MM}};
+    s.thickness = 1.6 * MM;
+    Piece poly = rect(8, -1, 12, 2), far_disc = disc(25, 3, 0.5);
+    poly.face = far_disc.face = 1;
+    s.source = {disc(10, 3, 0.5), disc(25, 20, 0.5)};
+    s.target = {far_disc, poly};
+    Result r = shortest(s, 10 * MM);
+    REQUIRE(r.found);
+    CHECK(r.distance == Approx((2.5 + 1.6) * MM).margin(kExact));
+    CHECK(r.target_piece == 1);
+    // The same round an unplated hole: a polygon that reaches the hole's rim on the back.
+    Surface h;
+    h.outline = s.outline;
+    h.thickness = 1.6 * MM;
+    h.obstacles.push_back(hole(15, 15, 2));
+    Piece at_rim = rect(16.5, 14, 19, 16), away = disc(15, 25, 0.5);
+    at_rim.face = away.face = 1;
+    h.source = {disc(21, 15, 0.5), disc(3, 3, 0.5)};
+    h.target = {away, at_rim};
+    Result q = shortest(h, 12 * MM);
+    REQUIRE(q.found);
+    // On the front to the rim at (17, 15), 3.5 mm, then down the wall into the copper there.
+    CHECK(q.distance == Approx((3.5 + 1.6) * MM).margin(kExact));
+    CHECK(q.target_piece == 1);
+}
+

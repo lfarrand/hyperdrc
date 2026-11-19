@@ -179,6 +179,7 @@ struct Board {
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
     std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
     std::vector<std::string> nets;          // nets[0] == "" (no net)
+    double thickness = 1600000;             // (general (thickness ...)), nm; KiCad's default 1.6 mm
     std::vector<Track> tracks;
     std::vector<Via> vias;
     std::vector<EdgeSeg> edges;
@@ -187,6 +188,10 @@ struct Board {
     std::vector<Pad> pads;
     std::vector<Zone> zones;
     std::vector<std::string> notes;         // things read approximately or skipped
+    // Graphics and visible text on copper layers, on the board or in footprints, that are not
+    // read yet (docs/PLAN.md, items 10 to 12). They are copper all the same: a check that
+    // depends on all the copper being there (creepage) is not complete while any exist.
+    std::size_t unread_copper = 0;
 
     int copper_index(std::string_view name) const;  // -1 if not a copper layer of this board
     int net_id(const std::string& name);             // interns; "" -> 0

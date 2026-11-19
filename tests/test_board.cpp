@@ -512,3 +512,48 @@ TEST_CASE("footprint filter keeps what matters and skips the rest", "[board][foo
     CHECK(b.footprints[0].reference == "U1");
     CHECK(b.footprints[0].courtyard[0].empty());
 }
+
+TEST_CASE("copper graphics and text that are not read are counted", "[board][review]") {
+    // On the board and in footprints; hidden text is not copper; other layers don't count.
+    Pcb p(false);
+    p.raw("(gr_line (start 0 0) (end 5 0) (stroke (width 0.2)) (layer \"F.Cu\") (uuid \"g1\"))");
+    p.raw("(gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (layer \"B.Cu\") (uuid \"g2\"))");
+    p.raw("(gr_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 2 1)) (layer \"F.Cu\") (uuid \"g3\"))");
+    p.raw("(gr_line (start 0 0) (end 5 0) (layer \"F.SilkS\") (uuid \"g4\"))");
+    p.raw("(gr_text \"HV\" (at 5 5) (layer \"F.Cu\") (uuid \"t1\") (effects (font (size 1 1))))");
+    p.raw("(gr_text \"hidden\" (at 5 5) (layer \"F.Cu\") (uuid \"t2\") (effects (font (size 1 1)) (hide yes)))");
+    p.raw("(gr_text \"old hidden\" (at 5 5) (layer \"F.Cu\") hide (uuid \"t3\"))");
+    p.raw("(gr_text \"shown\" (at 5 5) (layer \"B.Cu\") (uuid \"t4\") (hide no))");
+    p.raw("(gr_text \"silk\" (at 5 5) (layer \"F.SilkS\") (uuid \"t5\"))");
+    p.raw("(gr_text_box \"box\" (start 0 0) (end 4 2) (layer \"F.Cu\") (uuid \"t6\"))");
+    p.raw("(dimension (type aligned) (layer \"F.Cu\") (uuid \"d1\") (pts (xy 0 0) (xy 5 0)))");
+    p.raw("(gr_text \"no layer\" (at 5 5) (uuid \"t7\"))");
+    p.raw("(gr_text \"hide\" (at 5 5) (layer \"F.Cu\") (uuid \"t8\"))");  // a text that says "hide" is shown
+    p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 20 20) (uuid \"fp\")"
+          " (property \"Reference\" \"R1\" (at 0 0) (layer \"F.Cu\") (uuid \"p1\"))"
+          " (property \"Value\" \"1k\" (at 0 1) (layer \"F.Cu\") (hide yes) (uuid \"p2\"))"
+          " (fp_text user \"x\" (at 0 2) (layer \"B.Cu\") (uuid \"p3\"))"
+          " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.Cu\") (uuid \"l1\"))"
+          " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.SilkS\") (uuid \"l2\")))");
+    Board b = read_board(p.str());
+    // Board: 3 graphics, 3 texts, 1 text box, 1 dimension. Footprint: 2 visible texts, 1 line.
+    CHECK(b.unread_copper == 11);
+    CHECK(has_note(b, "graphics on copper layers not checked yet (3 times"));
+    CHECK(has_note(b, "text on copper layers not checked yet (5 times"));
+    CHECK(has_note(b, "footprint graphics on copper layers not checked yet"));
+    CHECK(has_note(b, "footprint text on copper layers not checked yet"));
+    CHECK(b.edges.empty());
+    // None: nothing to say.
+    Pcb q(false);
+    q.segment(0, 0, 1, 0, 0.2, "F.Cu", "A");
+    Board clean = read_board(q.str());
+    CHECK(clean.unread_copper == 0);
+    CHECK_FALSE(has_note(clean, "not checked yet"));
+    // A Bezier on the outline layer is said to be skipped, as it is in a footprint.
+    Pcb e(false);
+    e.raw("(gr_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 2 1)) (layer \"Edge.Cuts\") (uuid \"c1\"))");
+    Board curve = read_board(e.str());
+    CHECK(has_note(curve, "outline graphic 'gr_curve' skipped"));
+    CHECK(curve.unread_copper == 0);
+}
+

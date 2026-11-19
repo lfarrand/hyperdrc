@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
-// libFuzzer harness for the creepage engine (docs/PLAN.md, item 14): any bytes become a board
-// surface (outline, holes, slots, cutouts, a thickness, conductors and bridges on either face)
-// and a limit. A path found is no longer than the limit, its steps add up to its distance and
+// libFuzzer harness for the creepage engine (docs/PLAN.md, items 14 and 15): any bytes become a
+// board surface (outline, holes, slots, cutouts, a thickness, conductors and bridges on either
+// face, sometimes barriers) and a limit. A network of the same conductors answers the same. A path found is no longer than the limit, its steps add up to its distance and
 // join end to end, it is never shorter than the straight gap between the conductors in plan,
 // the same input gives the same answer, a larger limit finds the same distance, and with
 // nothing in the way on one face the distance is the straight gap.
@@ -104,12 +104,46 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     for (int k = 1 + b.small(2); k > 0; --k) s.source.push_back(piece(b));
     for (int k = 1 + b.small(2); k > 0; --k) s.target.push_back(piece(b));
     for (int k = b.small(3); k > 0; --k) s.bridges.push_back({piece(b)});
+    for (int k = b.small(3) == 2 ? 1 + b.small(2) : 0; k > 0; --k) s.barriers.emplace_back(pt(b), pt(b));
     const double limit = b.small(200) * 500000.0;
 
     const hd::creep::Result r = hd::creep::shortest(s, limit);
     const hd::creep::Result again = hd::creep::shortest(s, limit);
     if (r.found != again.found || (r.found && r.distance != again.distance)) std::abort();
+    // The same search through a network of every conductor gives the same answer.
+    {
+        std::vector<std::vector<hd::creep::Piece>> cs = {s.source, s.target};
+        for (const auto& g : s.bridges) cs.push_back(g);
+        const hd::creep::Network net(s, cs, limit);
+        const hd::creep::Result n = net.shortest(0, 1, limit);
+        if (n.found != r.found || (r.found && std::abs(n.distance - r.distance) > 1)) std::abort();
+        // Without bridges, the others are neither crossed nor in the way (KiCad's model).
+        hd::creep::Surface alone = s;
+        alone.bridges.clear();
+        const hd::creep::Result a = hd::creep::shortest(alone, limit);
+        const hd::creep::Result na = net.shortest(0, 1, limit, false);
+        if (na.found != a.found || (a.found && std::abs(na.distance - a.distance) > 1)) std::abort();
+        if (a.found && r.found && r.distance > a.distance + 1) std::abort();  // bridges never lengthen
+        // One search to many targets answers each exactly as its own search does.
+        for (bool bridges : {true, false}) {
+            std::vector<std::pair<std::size_t, double>> targets;
+            for (std::size_t t = 1; t < cs.size(); ++t) targets.emplace_back(t, limit * static_cast<double>(1 + t % 3) / 3);
+            targets.emplace_back(0, limit);  // itself: no answer
+            const std::vector<hd::creep::Result> many = net.shortest(0, targets, bridges);
+            if (many.size() != targets.size() || many.back().found) std::abort();
+            for (std::size_t k = 0; k + 1 < targets.size(); ++k) {
+                const hd::creep::Result one = net.shortest(0, targets[k].first, targets[k].second, bridges);
+                const hd::creep::Result& m = many[k];
+                if (one.found != m.found || one.distance != m.distance || one.path.size() != m.path.size() ||
+                    one.source_piece != m.source_piece || one.target_piece != m.target_piece)
+                    std::abort();
+                for (std::size_t i = 0; i < one.path.size(); ++i)
+                    if (hd::length(one.path[i].from - m.path[i].from) != 0 || hd::length(one.path[i].to - m.path[i].to) != 0) std::abort();
+            }
+        }
+    }
     if (!r.found) return 0;
+    if (r.source_piece < 0 || r.target_piece < 0) std::abort();
     if (!(r.distance >= 0) || r.distance > limit + 1) std::abort();
     double sum = 0;
     for (const auto& st : r.path) sum += st.length;
@@ -122,7 +156,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     bool one_face = true;
     for (const auto* g : {&s.source, &s.target})
         for (const auto& q : *g) one_face = one_face && q.face == s.source[0].face;
-    if (one_face && s.outline.empty() && s.obstacles.empty() && s.bridges.empty() &&
+    // (A barrier can block the straight gap's own line and leave a longer one, so not then.)
+    if (one_face && s.outline.empty() && s.obstacles.empty() && s.bridges.empty() && s.barriers.empty() &&
         std::abs(r.distance - gap(s.source, s.target)) > 1)
         std::abort();
     return 0;

@@ -1,0 +1,3 @@
+(version 1)
+(rule warn (severity warning) (condition "A.NetName == 'W*' || B.NetName == 'W*'") (constraint creepage (min 6mm)))
+(rule quiet (severity ignore) (condition "A.NetName == 'Q*' || B.NetName == 'Q*'") (constraint creepage (min 6mm)))

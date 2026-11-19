@@ -151,6 +151,8 @@ public:
             if (parse_number(b_.version, n)) version_ = static_cast<long>(std::clamp(n, 0.0, 1e9));
         }
         read_layers(root);
+        if (const SNode* g = root.find("general"))
+            if (const SNode* t = g->find("thickness"); t && t->size() >= 2) b_.thickness = coord(*t, 1);
         for (const SNode* n : root.find_all("net")) {
             if (n->size() >= 3) net_table_[n->atom_at(1)] = n->atom_at(2);
         }
@@ -161,7 +163,8 @@ public:
             if (h == "segment") read_segment(c);
             else if (h == "arc") read_arc(c);
             else if (h == "via") read_via(c);
-            else if (h == "gr_line" || h == "gr_arc" || h == "gr_circle" || h == "gr_rect" || h == "gr_poly") read_graphic(c);
+            else if (h == "gr_line" || h == "gr_arc" || h == "gr_circle" || h == "gr_rect" || h == "gr_poly" || h == "gr_curve") read_graphic(c);
+            else if (h == "gr_text" || h == "gr_text_box" || h == "dimension") read_text(c);
             else if (h == "footprint" || h == "module") read_footprint(c);
             else if (h == "zone") read_zone(c, -1, Placement{});
         }
@@ -333,8 +336,33 @@ private:
 
     void read_graphic(const SNode& n) {
         const SNode* layer = n.find("layer");
-        if (!layer || layer->atom_at(1) != "Edge.Cuts") return;
-        add_outline(n, Placement{});
+        if (!layer || layer->size() < 2) return;
+        if (layer->atom_at(1) == "Edge.Cuts") {
+            add_outline(n, Placement{});  // a curve is noted there as skipped
+        } else if (b_.copper_index(layer->atom_at(1)) >= 0) {
+            ++b_.unread_copper;
+            notes_.add("graphics on copper layers not checked yet", n.line);
+        }
+    }
+
+    // Text is hidden by a bare `hide` or (hide yes), on the item or in its (effects ...).
+    static bool hidden(const SNode& n) {
+        for (const SNode* at : {&n, n.find("effects")}) {
+            if (!at) continue;
+            for (const auto& c : at->items) {
+                if (!c.is_list && !c.quoted && c.atom == "hide") return true;  // not a text that says "hide"
+                if (c.is_list && c.head() == "hide" && !(c.size() > 1 && c.atom_at(1) == "no")) return true;
+            }
+        }
+        return false;
+    }
+
+    // Board text (and dimensions) on a copper layer: copper that is not read yet.
+    void read_text(const SNode& n) {
+        const SNode* layer = n.find("layer");
+        if (!layer || layer->size() < 2 || b_.copper_index(layer->atom_at(1)) < 0 || hidden(n)) return;
+        ++b_.unread_copper;
+        notes_.add("text on copper layers not checked yet", n.line);
     }
 
     // Footprint children are stored in the footprint's frame: rotated, then moved.
@@ -977,7 +1005,10 @@ private:
                 bool ref = c.size() > 2 && !c.items[1].is_list &&
                            ((h == "property" && c.items[1].atom == "Reference") || (h == "fp_text" && c.items[1].atom == "reference"));
                 if (ref && !c.items[2].is_list) fp.reference = c.items[2].atom;
-                if (const SNode* l = c.find("layer"); l && l->size() > 1 && b_.copper_index(l->atom_at(1)) >= 0) ++copper_text;
+                if (const SNode* l = c.find("layer"); l && l->size() > 1 && b_.copper_index(l->atom_at(1)) >= 0) {
+                    ++copper_text;
+                    if (!hidden(c)) ++b_.unread_copper;
+                }
             } else if (h == "pad") {
                 read_pad(c, fp, place, index, usable);
             } else if (h == "zone") {
@@ -1003,6 +1034,7 @@ private:
                 for (int i = fp.first_pad; i < fp.first_pad + fp.pad_count; ++i) group.push_back(b_.pads[static_cast<std::size_t>(i)].number);
                 if (!group.empty()) fp.net_tie_groups.push_back(std::move(group));
             }
+        b_.unread_copper += static_cast<std::size_t>(copper_graphics);
         if (copper_graphics) notes_.add("footprint graphics on copper layers not checked yet", n.line);
         if (copper_text) notes_.add("footprint text on copper layers not checked yet", n.line);
         b_.footprints.push_back(std::move(fp));
@@ -1012,11 +1044,12 @@ private:
 }  // namespace
 
 namespace {
-// Top-level items the loader reads; everything else (footprints, zones, text, ...) is only
-// scanned past, which is most of a large board file.
+// Top-level items the loader reads (text, dimensions and curves only to know of those on
+// copper layers); everything else is only scanned past.
 bool keep_item(std::string_view kw) {
-    static constexpr std::string_view kKeep[] = {"version", "layers", "net",      "segment", "arc",     "via",    "gr_line",
-                                                 "gr_arc",  "gr_circle", "gr_rect", "gr_poly", "footprint", "module", "zone"};
+    static constexpr std::string_view kKeep[] = {"version", "general", "layers",  "net",     "segment",   "arc",    "via",
+                                                 "gr_line", "gr_arc",  "gr_circle", "gr_rect", "gr_poly", "footprint", "module", "zone",
+                                                 "gr_curve", "gr_text", "gr_text_box", "dimension"};
     for (auto k : kKeep)
         if (kw == k) return true;
     return false;

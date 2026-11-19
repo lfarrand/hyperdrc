@@ -189,6 +189,7 @@ class Gen:
         self.targets = {"clearance": [], "hole_clearance": [], "edge_clearance": [], "hole_to_hole": [],
                         "track_width": [], "via_diameter": [], "hole_size": [], "annular_width": []}
         self.areas = []           # names of rule areas, for intersectsArea()
+        self.creepage = False     # the board has creepage rules (creepage_rules())
         self.cells = [(x, y) for x in range(self.W // self.CELL) for y in range(self.H // self.CELL)]
         self.r.shuffle(self.cells)
 
@@ -330,6 +331,30 @@ class Gen:
         self.targets["annular_width"].append(nm(rules["min_via_annular_width"]))
         for _ in range(r.randint(0, 5)):
             self.custom_rule()
+        self.creepage_rules()
+
+    def creepage_rules(self):
+        """Creepage rules on about a third of the boards, each asking a distance that the board's
+        gaps are placed around already (a clearance threshold), so pairs fall just either side
+        of it. Drawn from a generator of their own, after the other rules, so the other boards
+        are what they were before creepage was generated (these have no arc tracks: build())."""
+        r = random.Random(self.c.seed * 2654435761 + 15)
+        self.creepage = r.random() < 0.35
+        if not self.creepage:
+            return
+        near = sorted({t for t in self.targets["clearance"] if t > 0})
+        for _ in range(r.randint(1, 2)):
+            n = len(self.c.dru) + 1
+            v = r.choice(near + [1000000, 3000000])
+            layer = r.choice(["", "", "", '(layer outer) ', '(layer inner) ', '(layer "F.Cu") ', '(layer "B.Cu") '])
+            sev = r.choice(["", "", "", "(severity warning) "])
+            net = r.choice([x for x in self.netnames if x])
+            cond = r.choice(["", "", "A.NetClass == 'HV'", "A.NetClass == 'HV' || B.NetClass == 'HV'", "A.NetName == '%s'" % net,
+                             "A.NetName == 'N*'", "A.NetClass == 'LV' && B.NetClass == 'LV'", "A.Net != B.Net",
+                             "A.Type == 'Pad'", "A.Type == 'Track' && B.Type == 'Track'"])
+            body = "(min %smm)" % mm(v) if r.random() < 0.9 else "(max %smm)" % mm(v)
+            self.c.dru.append('(rule c%d %s%s%s(constraint creepage %s))' % (
+                n, sev, layer, '(condition "%s") ' % cond if cond else "", body))
 
     def custom_rule(self):
         r = self.r
@@ -681,8 +706,14 @@ class Gen:
         for _ in range(n_areas):
             self.m_area()
         self.project()
+        # With a creepage rule, no arc tracks: KiCad 10.0.8's creepage from an arc track isn't
+        # the surface distance (it finds nothing from an arc to a track crossing the arc's whole
+        # circle, and other distances where two arcs face each other), which hyperdrc does not
+        # reproduce: a known difference (docs/PLAN.md, item 15), not something the fuzzer should
+        # report afresh on every such board.
+        motifs = [m for m in self.MOTIFS if not (self.creepage and m in ("m_arc_track", "m_arc_arc"))]
         for _ in range(self.r.randint(6, 16)):
-            getattr(self, self.pick(self.MOTIFS))()
+            getattr(self, self.pick(motifs))()
         return self.c
 
 
@@ -752,7 +783,8 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
     except (OSError, RuntimeError) as e:
         return {"status": "error", "error": "kicad: %s" % e, "signature": [["error", "kicad"]]}
     bench.fresh(hrep)
-    p = runner([hyperdrc, "--input", board, "--report", hrep, "-q", "--all-track-errors", "--threads", "1"],
+    # Creepage in KiCad's model, as bench.py compares it.
+    p = runner([hyperdrc, "--input", board, "--report", hrep, "-q", "--all-track-errors", "--creepage-kicad", "--threads", "1"],
                capture_output=True, text=True)
     if p.returncode not in (0, 2, 3) or not os.path.exists(hrep):
         return {"status": "error", "error": "hyperdrc exit %s: %s" % (p.returncode, (p.stderr or "").strip()[-2000:]),

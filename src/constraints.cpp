@@ -39,6 +39,66 @@ double ConstraintResolver::max_distance() const {
     return m;
 }
 
+double ConstraintResolver::worst(Constraint c) const {
+    double m = 0;
+    for (const DruRule* r : applied_)
+        for (const auto& k : r->constraints)
+            if (k.type == c && k.min) m = std::max(m, *k.min);
+    return m;
+}
+
+bool ConstraintResolver::has_conditional(Constraint c) const {
+    for (const DruRule* r : applied_)
+        for (const auto& k : r->constraints)
+            if (k.type == c && r->condition) return true;
+    return false;
+}
+
+bool ConstraintResolver::has_layered(Constraint c) const {
+    for (const DruRule* r : applied_)
+        for (const auto& k : r->constraints)
+            if (k.type == c && !r->layers.any) return true;
+    return false;
+}
+
+double ConstraintResolver::bound(Constraint c, int na, int nb, int layer) const {
+    RuleItem a, b;
+    a.type = b.type = RuleItemType::Track;
+    a.connected = b.connected = true;
+    a.net = na;
+    b.net = nb;
+    a.layer = b.layer = layer;
+    if (layer >= 0 && layer < 64) a.layers = b.layers = std::uint64_t{1} << layer;
+    // The last rule that matches decides: walking back from the end, every rule that might
+    // match counts, until one that surely does.
+    double m = 0;
+    for (std::size_t i = applied_.size(); i-- > 0;) {
+        const DruRule& r = *applied_[i];
+        for (const auto& k : r.constraints) {
+            if (k.type != c) continue;
+            bool sure = false;
+            if (r.condition && r.condition->per_item) {
+                // Might match: only the layers can rule it out.
+                if (!r.layers.any) {
+                    if (layer >= 0 && !(layer < 64 && (r.layers.copper >> layer & 1u))) break;
+                    if (r.layers.copper == 0 && !r.layers.non_copper) break;
+                }
+            } else {
+                if (!applies(r, c, a, &b, layer)) break;
+                sure = true;
+            }
+            // A constraint without a minimum (only a maximum) leaves the minimum of the rules
+            // before it standing, as resolve() does: keep looking.
+            if (k.min) {
+                m = std::max(m, *k.min);
+                if (sure) return m;
+            }
+            break;
+        }
+    }
+    return m;
+}
+
 bool ConstraintResolver::applies(const DruRule& r, Constraint c, const RuleItem& a, const RuleItem* b, int layer) const {
     // KiCad: a rule whose layers don't include the layer under test is skipped, and so is one
     // naming no enabled layer at all.

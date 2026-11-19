@@ -202,7 +202,8 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
-       << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b) << "},\n";
+       << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
+       << ", \"creepage_pairs\": " << r.creepage_pairs << ", \"creepage_searches\": " << r.creepage_searches << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
        << ", \"min_track_width\": " << mm(rules.min_track_width) << ", \"min_via_diameter\": " << mm(rules.min_via_diameter)
        << ", \"min_drill\": " << mm(rules.min_drill) << ", \"min_annular\": " << mm(rules.min_annular)
@@ -226,8 +227,13 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
            << ", \"actual\": " << mm(v.actual) << ", \"gap\": " << mm(v.gap)
            << ", \"required\": " << mm(v.required) << ", \"layer\": " << json_string(layer_name(b, v.layer))
            << ", \"pos\": [" << mm(v.pos.x) << ", " << mm(v.pos.y) << "], \"rule\": " << json_string(rule_name(rules, v))
-           << ", \"description\": " << json_string(describe(b, v))
-           << ", \"items\": [";
+           << ", \"description\": " << json_string(describe(b, v));
+        if (!v.path.empty()) {
+            os << ", \"path\": [";
+            for (std::size_t j = 0; j < v.path.size(); ++j) os << (j ? ", " : "") << "[" << mm(v.path[j].x) << ", " << mm(v.path[j].y) << "]";
+            os << "]";
+        }
+        os << ", \"items\": [";
         for (std::size_t j = 0; j < v.items.size(); ++j) {
             ItemInfo i = info(b, v.items[j]);
             os << (j ? ", " : "") << "{\"kind\": " << json_string(i.kind) << ", \"net\": " << json_string(i.net)

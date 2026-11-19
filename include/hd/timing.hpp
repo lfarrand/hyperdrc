@@ -25,6 +25,7 @@ enum class Stage : std::size_t {
     Zones,             // zone fills against shapes, and zone against zone
     SingleItemChecks,  // widths, diameters, drills, annular rings, hole sizes
     Keepouts,          // rule areas and disallow rules
+    Creepage,          // creepage: building the surfaces and the shortest paths
     Sort,              // ordering, de-duplication and severities
     Write,             // formatting the JSON report (not writing it to disk)
     Count
@@ -37,7 +38,7 @@ constexpr std::size_t kStageCount = static_cast<std::size_t>(Stage::Count);
 constexpr std::array<const char*, kStageCount> kStageNames = {
     "map_file",     "scan",          "parse",        "build_board", "read_fills",         "read_rules",
     "connectivity", "area_classes",  "build_shapes", "broad_phase", "narrow_phase",       "zones",
-    "single_item_checks", "keepouts", "sort",        "write"};
+    "single_item_checks", "keepouts", "creepage",    "sort",        "write"};
 
 // The stages run_drc covers: their sum is about the report's "seconds".
 constexpr bool is_check_stage(Stage s) { return s >= Stage::Connectivity && s <= Stage::Sort; }
