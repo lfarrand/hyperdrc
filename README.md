@@ -137,7 +137,7 @@ Python module, the cost of the save the action plugin forces before every check.
 | `include/hd/`, `src/` | Checker library and CLI ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
 | `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tool, plugin and plan-consistency tests |
 | `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
-| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests (`-DHD_FUZZ=ON`, Clang) |
+| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests; the creepage engine (`-DHD_FUZZ=ON`, Clang) |
 | `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |

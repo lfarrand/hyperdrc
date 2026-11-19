@@ -28,6 +28,7 @@ add_library(hd_core STATIC
   src/dru.cpp
   src/constraints.cpp
   src/drc.cpp
+  src/creepage.cpp
   src/report.cpp
   src/cli.cpp
 )
