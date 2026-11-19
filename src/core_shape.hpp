@@ -71,6 +71,11 @@ inline Closest closest_cores(const CoreShape& p, const CoreShape& q, double limi
 inline std::optional<std::int64_t> kicad_tie(const CoreShape& p, const CoreShape& q, double gap, double at = 0) {
     if (p.curved || p.poly || q.curved || q.poly) return std::nullopt;
     if (std::abs(gap - at) > 2 && std::abs(gap) > 2) return std::nullopt;
+    // KiCad's coordinates are 32-bit; within +-1 m every square and dot product fits 64 bits.
+    // (The reader takes up to +-1 km: beyond 1 m the exact distance decides.)
+    constexpr double kReach = 1e9;
+    for (Vec v : {p.a, p.b, q.a, q.b})
+        if (!(std::abs(v.x) <= kReach && std::abs(v.y) <= kReach)) return std::nullopt;
     auto ip = [](Vec v) { return kicad_int::P{std::llround(v.x), std::llround(v.y)}; };
     return kicad_int::collide_squared(ip(p.a), ip(p.b), p.circle, ip(q.a), ip(q.b), q.circle);
 }

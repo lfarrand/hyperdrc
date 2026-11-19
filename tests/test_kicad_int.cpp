@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <random>
 
+#include "../src/core_shape.hpp"
 #include "../src/kicad_int.hpp"
 
 using namespace hd::kicad_int;
@@ -96,4 +97,18 @@ TEST_CASE("kicad_int: segment to segment, and the collision squares", "[kicad_in
     CHECK(touching(25, 2, 3));
     CHECK(touching(35, 2, 3));
     CHECK_FALSE(touching(36, 2, 3));
+}
+
+TEST_CASE("kicad_int: ties are decided by KiCad's integers only within KiCad's coordinates", "[kicad_int]") {
+    hd::CoreShape p, q;
+    p.a = p.b = {0, 0};
+    q.a = {-1000, 5}, q.b = {1000, 5};
+    CHECK(hd::kicad_tie(p, q, 0.5).has_value());       // near a tie
+    CHECK_FALSE(hd::kicad_tie(p, q, 10).has_value());  // far from one
+    q.a = {-2e9, 5};                                    // beyond 1 m: 64-bit products would overflow
+    CHECK_FALSE(hd::kicad_tie(p, q, 0.5).has_value());
+    q.a = {-1000, 5};
+    hd::Polygon square({{{0, 0}, {10, 0}, {10, 10}}});
+    q.poly = &square;                                   // polygons aren't ported
+    CHECK_FALSE(hd::kicad_tie(p, q, 0.5).has_value());
 }
