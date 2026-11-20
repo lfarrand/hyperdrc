@@ -858,7 +858,11 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
       connections, with no chords.
     - A round-rect pad is its edges' strokes, plus the inner polygon's edges unless the pad
       is axis-aligned (KiCad's `SHAPE_RECT` against `SHAPE_SIMPLE`), or one circle when it is
-      a circle (`pad.cpp` already makes it one). Only a round-rect pad loses its inner
+      a circle (`pad.cpp` already makes it one). An inner rectangle of no width or height (a
+      1 x 0.5 mm round rect of ratio 0.5) also has no edges in KiCad. Its corner chain
+      collapses, so a round pad overlapping such a pad gets the overlap depth: 0.1834 mm, not
+      0.0666 mm to the inner line (nightly seed 103888923; `creep_kicad_arcs` P8, with P10 for
+      the 0.1 mm-high inner rectangle KiCad does use). Only a round-rect pad loses its inner
       rectangle: a custom pad's stroked rectangle is a `SHAPE_SIMPLE` in KiCad. No board
       found tells these apart (the inner rectangle can only be nearest to copper inside it),
       so this follows KiCad's code, not a measured difference.

@@ -1481,7 +1481,8 @@ struct Checker {
     // A rounded polygon (a round-rect pad) as KiCad's creepage check holds it (PAD's effective
     // shape, then CREEPAGE_GRAPH::Addshape): its edges' strokes, plus the inner polygon's edges
     // unless that is an axis-aligned rectangle (SHAPE_RECT, which KiCad leaves out of a round
-    // rectangle). A round rect that is nearly a circle is already one (pad.cpp, kMinLen).
+    // rectangle) or has no width or height (no edges in KiCad). A round rect that is nearly a
+    // circle is already one (pad.cpp, kMinLen).
     static void kicad_rounded(std::vector<creep::Piece>& ps) {
         for (std::size_t i = 0; i < ps.size(); ++i) {
             const auto& ring = ps[i].poly;
@@ -1489,7 +1490,12 @@ struct Checker {
             auto same = [](double a, double b) { return std::round(a) == std::round(b); };
             const bool rect = ((same(ring[0].y, ring[1].y) && same(ring[1].x, ring[2].x) && same(ring[2].y, ring[3].y) && same(ring[3].x, ring[0].x)) ||
                                (same(ring[0].x, ring[1].x) && same(ring[1].y, ring[2].y) && same(ring[2].x, ring[3].x) && same(ring[3].y, ring[0].y)));
-            if (rect) {
+            // A rectangle of no width or height (a round rect whose corners meet along a side, ratio
+            // 0.5): its corner chain collapses, and KiCad adds none of its edges (kicad-cli 10.0.8,
+            // parity_fuzz seed 103888923, tests/kicad creep_kicad_arcs P8/P9).
+            const bool flat = same(ring[0].x, ring[1].x) && same(ring[0].y, ring[1].y);
+            const bool thin = same(ring[1].x, ring[2].x) && same(ring[1].y, ring[2].y);
+            if (rect || flat || thin) {
                 ps.erase(ps.begin() + static_cast<std::ptrdiff_t>(i));
                 --i;
             }

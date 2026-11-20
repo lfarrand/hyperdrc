@@ -869,7 +869,7 @@ def creep_kicad_arcs():
     path: KiCad holds the pad as its edges' strokes). A custom pad's stroked arc primitive,
     which KiCad measures as it does an arc track (seed 1744; under this 1 mm rule KiCad does
     find its 0.5994 mm). An unfilled circle in a custom pad, a whole ring 0.2 mm from a round
-    pad."""
+    pad. Round pads overlapping turned round rects, one with an inner rectangle of no height."""
     b = creep_board("creep_kicad_arcs", "(rule all (constraint creepage (min 1mm)))\n", outline=(0, 0, 60, 40))
     b.arc((14.367868, 12.468093), (16.176874, 12.670813), (17.41325, 14.00684), 0.25, "F.Cu", "A1")
     b.track(15.614796, 12.885524, 16.116525, 13.102012, 0.3, "F.Cu", "B1")
@@ -895,6 +895,14 @@ def creep_kicad_arcs():
             ' (primitives (gr_circle (center 0 0) (end 2 0) (width 0.2) (fill no))) (net %d "A9")' % b.net("A9"))
     b.footprint("P6", 50, 30, 0, [("1", "smd", "custom", (0, 0), 0, body)])
     smd_pad(b, "P7", 47.5, 30, 0.4, 0.4, "B9", shape="circle")
+    # A round pad overlapping a turned round-rect pad of another net (parity_fuzz seed
+    # 103888923). A 1 x 0.5 mm round rect of ratio 0.5 has an inner rectangle of no height, and
+    # KiCad adds none of its edges, so it reports the overlap, 0.1834 mm. Of ratio 0.4 the inner
+    # rectangle is 0.1 mm high and its near edge 0.05 mm from the round pad, which KiCad reports.
+    for ref, x, y, ratio, off, na, nb in (("P8", 10, 36, 0.5, 0.816575, "A10", "B10"), ("P10", 40, 36, 0.4, 0.85, "A11", "B11")):
+        round_pad = '(size 1.5 1.5) (layers "F.Cu" "F.Mask") (net %d "%s")' % (b.net(na), na)
+        rr = '(size 1 0.5) (layers "F.Cu" "F.Mask") (roundrect_rratio %g) (net %d "%s")' % (ratio, b.net(nb), nb)
+        b.footprint(ref, x, y, 106.1, [("1", "smd", "circle", (0, 0), 0, round_pad), ("2", "smd", "roundrect", (0, off), 0, rr)])
     return b
 
 
