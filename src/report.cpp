@@ -30,7 +30,8 @@ struct ItemInfo {
     std::string label;  // pads: "R7 pad 1"
 };
 
-ItemInfo info(const Board& b, const ItemRef& r) {
+// `checked`: the item's net as the checker used it (Violation::nets), or -1 for the file's.
+ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
     ItemInfo i;
     auto net = [&](int n) { return n >= 0 && static_cast<std::size_t>(n) < b.nets.size() ? b.nets[static_cast<std::size_t>(n)] : std::string(); };
     switch (r.kind) {
@@ -77,6 +78,7 @@ ItemInfo info(const Board& b, const ItemRef& r) {
             break;
         }
     }
+    if (checked >= 0) i.net = net(checked);
     return i;
 }
 }  // namespace
@@ -157,7 +159,7 @@ std::string describe(const Board& b, const Violation& v) {
     if (std::string l = layer_name(b, v.layer); !l.empty()) s << " on " << l;
     s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm:";
     for (std::size_t k = 0; k < v.items.size(); ++k) {
-        ItemInfo i = info(b, v.items[k]);
+        ItemInfo i = info(b, v.items[k], k < v.nets.size() ? v.nets[k] : -1);
         s << (k ? " /" : "") << " " << (i.label.empty() ? i.kind : i.label);
         if (!i.net.empty()) s << " " << i.net;
         s << " (line " << i.line << ")";
@@ -235,7 +237,7 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
         }
         os << ", \"items\": [";
         for (std::size_t j = 0; j < v.items.size(); ++j) {
-            ItemInfo i = info(b, v.items[j]);
+            ItemInfo i = info(b, v.items[j], j < v.nets.size() ? v.nets[j] : -1);
             os << (j ? ", " : "") << "{\"kind\": " << json_string(i.kind) << ", \"net\": " << json_string(i.net)
                << ", \"layer\": " << json_string(i.layer) << ", \"uuid\": " << json_string(i.uuid) << ", \"line\": " << i.line << "}";
         }

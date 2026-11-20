@@ -140,6 +140,10 @@ edit. This file holds the standing rules. What to build next is in
   touching copper of different nets with no pad by heap address, so its answer changes with the
   board's folder name (seed 3473). The fuzzer reruns KiCad from other folders before failing a
   seed, and sets it aside only when one of KiCad's own answers is exactly HyperDRC's.
+- KiCad names items in its findings by their net after propagation, and creepage findings are
+  compared by those names. The report therefore names each item's net as checked
+  (`Violation::nets`), not as in the file: a via re-netted by propagation once showed as a
+  missed and an extra creepage finding with the same distance (`tests/kicad/creep_renet`).
 - KiCad's creepage check runs out of memory on the MPS board; `bench.py --no-creepage` takes
   those constraints out for the comparison (hyperdrc's creepage findings are then counted
   apart, not compared).

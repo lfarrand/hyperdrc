@@ -254,6 +254,12 @@
         "clearance/error": 2,
         "shorting_items/error": 1
       }
+    },
+    "creep_renet": {
+      "why": "a blind via of HV2 overlapping a microvia of N1 with no pad in their group takes N1 (net propagation), and KiCad names it N1 in the finding: one creepage finding between D_N and N1, 1.475 mm < 3 mm (nightly seed 103885465, issue #20)",
+      "kicad": {
+        "creepage/error": 1
+      }
     }
   }
 }

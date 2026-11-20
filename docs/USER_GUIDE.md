@@ -236,6 +236,11 @@ Known differences from KiCad, by design or KiCad's:
 }
 ```
 
+An item's `net` (and the net in `description`) is the net it was checked with: for a track or
+via, its net after net propagation, as KiCad names it in its own findings. A via the file puts
+on `HV2` that touches `N1`'s copper with no pad in the group is reported on `N1`. With
+`--keep-nets` it is the net in the file.
+
 With `--timing` the report also has a `timing` object, right after `threads`: the run's
 wall time in seconds (`total`), and the seconds spent in each stage, in this order:
 

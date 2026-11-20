@@ -2571,6 +2571,21 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
                          res.violations.end());
     for (auto& v : res.violations) v.severity = v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity;
 
+    // Each item's net as checked: tracks and vias after propagation, as KiCad names them in its
+    // findings ("Blind via [N1]" for a via the file puts on HV2 that touches N1's copper). The
+    // creepage comparison pairs findings by these names.
+    for (auto& v : res.violations) {
+        v.nets.clear();
+        v.nets.reserve(v.items.size());
+        for (const ItemRef& r : v.items) {
+            const auto i = static_cast<std::size_t>(r.index);
+            int n = -1;
+            if (r.kind == ItemKind::Track && i < ck.flash.track_net.size()) n = ck.flash.track_net[i];
+            else if (r.kind == ItemKind::Via && i < ck.flash.via_net.size()) n = ck.flash.via_net[i];
+            v.nets.push_back(n);
+        }
+    }
+
     sort_timer.stop();
     res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return res;

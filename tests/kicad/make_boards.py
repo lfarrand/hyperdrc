@@ -898,7 +898,21 @@ def creep_kicad_arcs():
     return b
 
 
-REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs]
+def creep_renet():
+    """Found by the nightly parity run (seed 103885465): a blind via of HV2 overlapping a microvia
+    of N1, with no pad in their group, takes N1 (the first in the file; KiCad's net propagation),
+    and KiCad names it so in its findings ("Blind via [N1]"). The creepage from the through via of
+    D_N to that group is one finding between D_N and N1: 2 - 0.3 - 0.225 = 1.475 mm < 3 mm."""
+    b = creep_board("creep_renet", "(rule c (condition \"A.Net != B.Net\") (constraint creepage (min 3mm)))\n",
+                    inner=4)
+    b.via(20.07, 15, 0.3, 0.1, "N1", ("In4.Cu", "B.Cu"), extra=" micro")
+    b.via(20, 15, 0.45, 0.3, "HV2", ("In1.Cu", "B.Cu"), extra=" blind")
+    b.via(18, 15, 0.6, 0.4, "D_N")
+    return b
+
+
+REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
+                          creep_renet]
 
 CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_npth_slot, creep_notch, creep_arcs,
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
