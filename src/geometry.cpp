@@ -129,7 +129,12 @@ Closest closest_point_arc(Vec p, const Arc& arc) {
     Vec d = p - arc.c;
     double len = length(d);
     if (angle_in(arc, p)) {
-        Vec q = len > 0 ? arc.c + d * (arc.r / len) : arc.s;
+        // The witness is stepped from p, not from the centre: a near-straight arc's centre is
+        // far away (hundreds of metres for three nearly collinear points), and c + d * (r / len)
+        // then carries a rounding error near 1e-4 nm, so the two witness points no longer
+        // measured the distance (fuzz_geometry, fuzz/corpus_geometry/near-straight-arc). Same
+        // point in exact arithmetic; the distance itself is unchanged.
+        Vec q = len > 0 ? p - d * ((len - arc.r) / len) : arc.s;
         return {len > 0 ? std::abs(len - arc.r) : arc.r, p, q};
     }
     double ds = length(p - arc.s), de = length(p - arc.e);

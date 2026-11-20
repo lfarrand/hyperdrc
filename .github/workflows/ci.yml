@@ -78,7 +78,9 @@ jobs:
       - run: |
           mkdir -p corpus_rules && cp fuzz/corpus_rules/* corpus_rules/
           build/fuzz/fuzz_rules -max_total_time=120 -max_len=4096 -rss_limit_mb=2048 corpus_rules
-      - run: build/fuzz/fuzz_geometry -max_total_time=90 -max_len=2048 -rss_limit_mb=2048
+      - run: |
+          mkdir -p corpus_geometry && cp fuzz/corpus_geometry/* corpus_geometry/
+          build/fuzz/fuzz_geometry -max_total_time=90 -max_len=2048 -rss_limit_mb=2048 corpus_geometry
       - run: build/fuzz/fuzz_creepage -max_total_time=90 -max_len=512 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=64 -rss_limit_mb=2048

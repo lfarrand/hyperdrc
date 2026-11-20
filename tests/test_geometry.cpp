@@ -128,6 +128,40 @@ TEST_CASE("point and arc", "[geometry]") {
     CHECK(closest_point_arc({0, 0}, a).dist == Approx(1));
 }
 
+TEST_CASE("a near-straight arc's witness points measure its distance", "[geometry]") {
+    // fuzz/corpus_geometry/near-straight-arc: three nearly collinear points make an arc whose
+    // centre is hundreds of metres away. The witness on the arc used to come from the centre,
+    // 61 fm off the distance reported; it comes from the query point now.
+    Arc a;
+    REQUIRE(make_arc({9983, 0}, {-256, 2}, {15103, -1}, a));
+    REQUIRE(a.r > 1e11);
+    const Closest c = closest_segment_arc({255, 19200}, {19275, -1}, a);
+    CHECK(c.dist == Approx(0.8147).margin(1e-3));
+    CHECK(std::abs(length(c.pa - c.pb) - c.dist) <= 1e-9 * (1 + c.dist));
+    // The distance is the radial one, as before.
+    const Closest p = closest_point_arc({19275, -1}, a);
+    CHECK(p.dist == std::abs(length(Vec{19275, -1} - a.c) - a.r));
+    // Any near-straight arc: the witness lies on the circle's normal through the query point,
+    // as far from it as the distance says.
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> u(-30000, 30000);
+    int checked = 0;
+    for (int i = 0; i < 2000; ++i) {
+        Vec s{u(rng), u(rng)}, e{u(rng), u(rng)};
+        Vec mid = (s + e) * 0.5 + Vec{-(e - s).y, (e - s).x} * (1e-5 * u(rng) / 30000);
+        Arc x;
+        if (!make_arc(s, mid, e, x)) continue;
+        for (int k = 0; k < 4; ++k) {
+            const Vec q{u(rng), u(rng)};
+            const Closest r = closest_point_arc(q, x);
+            INFO("radius " << x.r << ", distance " << r.dist);
+            CHECK(std::abs(length(r.pa - r.pb) - r.dist) <= 1e-9 * (1 + r.dist));
+            ++checked;
+        }
+    }
+    CHECK(checked > 1000);
+}
+
 TEST_CASE("segment and arc", "[geometry]") {
     Arc a;
     REQUIRE(make_arc({1, 0}, {0, 1}, {-1, 0}, a));
