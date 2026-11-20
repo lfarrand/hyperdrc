@@ -40,12 +40,12 @@
       "kicad": {}
     },
     "pad_rules": {
-      "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net",
+      "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net; a free pad takes a net only from copper overlapping it, so another track of that net touching it (gap 0) or 0.6 nm off is a short",
       "kicad": {
         "clearance/error": 8,
         "copper_edge_clearance/error": 2,
         "hole_clearance/error": 2,
-        "shorting_items/error": 2
+        "shorting_items/error": 4
       }
     },
     "pad_holes": {
@@ -248,11 +248,17 @@
       }
     },
     "creep_kicad_arcs": {
-      "why": "KiCad's model where KiCad's distance is not the surface one (PLAN section 3, Lee's decision: reproduce it): a track crossing an arc's circle near its end gives no path (copper 0.13 mm apart); two arcs whose rings face each other give 0.2244 mm (copper 0.149 mm apart); a via inside an arc's ring, 0.6 mm to the ring; overlapping round pads, crossing tracks and a track inside a round-rect pad give no path; a custom pad's stroked arc primitive, 0.5994 mm to a track; an unfilled circle in a custom pad, a whole ring 0.2 mm from a round pad",
+      "why": "KiCad's model where KiCad's distance is not the surface one (PLAN section 3, Lee's decision: reproduce it): a track crossing an arc's circle near its end gives no path (copper 0.13 mm apart); two arcs whose rings face each other give 0.2244 mm (copper 0.149 mm apart); a via inside an arc's ring, 0.6 mm to the ring; overlapping round pads, crossing tracks and a track inside a round-rect pad give no path; a custom pad's stroked arc primitive, 0.5994 mm to a track; an unfilled circle in a custom pad, a whole ring 0.2 mm from a round pad; round pads overlapping turned round rects: 0.1834 mm (an inner rectangle of no height has no edges in KiCad) and 0.05 mm (its inner edge)",
       "kicad": {
-        "creepage/error": 4,
+        "creepage/error": 6,
         "clearance/error": 2,
-        "shorting_items/error": 1
+        "shorting_items/error": 3
+      }
+    },
+    "creep_renet": {
+      "why": "a blind via of HV2 overlapping a microvia of N1 with no pad in their group takes N1 (net propagation), and KiCad names it N1 in the finding: one creepage finding between D_N and N1, 1.475 mm < 3 mm (nightly seed 103885465, issue #20)",
+      "kicad": {
+        "creepage/error": 1
       }
     }
   }

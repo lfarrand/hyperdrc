@@ -36,7 +36,7 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 *Both*, *missed* and *extra* count findings of the types hyperdrc checks (`clearance`,
 `shorting_items`, `tracks_crossing`, `hole_clearance`, `hole_to_hole`, `holes_co_located`,
 `copper_edge_clearance`, `track_width`, `via_diameter`, `drill_out_of_range`,
-`microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`) whose items are all
+`microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`) whose items are all
 items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
 by type and item uuids (`tools/bench.py`).
 
@@ -50,13 +50,18 @@ by type and item uuids (`tools/bench.py`).
 | One-Air-Max | 211 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
 
-and on the 17 fixture boards in `tests/kicad` (each isolating a case where the two must
-agree: KiCad's per-type finding limit, via over via, arcs that touch, co-located holes,
-custom rules, pad shapes, pad rules, pad holes, zone fills, keepouts, area rules, via types,
-two answers once verified only by hand, arcs in both directions, touching at a distance of 0,
-what randomised parity found, no hole to hole rule), 304 findings both, none missed, none
-extra (run 44424503460). Randomised parity adds 200 generated boards on every pull request (52
-s in that run) and 5,000 new ones nightly (998 s for the first, run 44424503526). **No missed and no extra findings anywhere**; the
+and on the 39 fixture boards in `tests/kicad`, each isolating a case where the two must
+agree:
+- KiCad's per-type finding limit, via over via, arcs that touch, co-located holes;
+- custom rules, pad shapes, pad rules (free pads included), pad holes, zone fills, keepouts,
+  area rules, via types;
+- two answers once verified only by hand, arcs in both directions, touching at a distance of 0,
+  what randomised parity found, no hole to hole rule;
+- 22 creepage cases (one a via re-netted by propagation, from the nightly run of 2026-11-20).
+
+They give 346 findings both, none missed, none extra (locally on 2026-11-20, KiCad 10.0.8). Randomised
+parity adds 200 generated boards on every pull request and 5,000 new ones nightly (998 s for
+the first, run 44424503526). **No missed and no extra findings anywhere**; the
 `kicad-compare` CI job fails on either.
 
 Notes:

@@ -198,6 +198,7 @@ private:
             CoreShape s;
             s.a = s.b = via.at;
             s.r = (v < 0 ? via.drill : via.size) / 2;
+            s.circle = true;  // KiCad's via shape, flashed or not, is a SHAPE_CIRCLE
             out.push_back(s);
         } else {
             const Pad& p = b_.pads[static_cast<std::size_t>(it.index)];
@@ -217,6 +218,8 @@ private:
     // KiCad's Collide with no clearance: overlapping, not just touching (or cores meeting).
     static bool overlap(const CoreShape& p, const CoreShape& q) {
         const double d = closest_cores(p, q, p.r + q.r + 1).dist;
+        // At a tie within a nanometre, KiCad's integer arithmetic decides (kicad_int.hpp).
+        if (const auto t = kicad_tie(p, q, d - p.r - q.r)) return kicad_int::collides(*t, 0, kicad_half(p.r), kicad_half(q.r));
         return d == 0 || d - p.r - q.r < 0;
     }
 

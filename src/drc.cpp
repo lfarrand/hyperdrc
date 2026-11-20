@@ -490,6 +490,7 @@ struct Checker {
             s.src_index = static_cast<int>(i);
             s.item = static_cast<int>(i);
             s.a = s.b = v.at;
+            s.circle = true;  // KiCad's via copper (and bare hole) is a SHAPE_CIRCLE
             const std::uint64_t on = span_mask(v.layer_from, v.layer_to) & all_layers;
             const std::uint64_t pad = flash.via[i];
             s.net = flash.via_net[i];
@@ -518,6 +519,7 @@ struct Checker {
                 shapes.push_back(s);
             }
             s.kind = SKind::Hole;
+            s.circle = false;  // its hole a SHAPE_SEGMENT (GetEffectiveHoleShape)
             s.layers = on;
             s.r = v.drill / 2;
             shapes.push_back(s);
@@ -652,8 +654,27 @@ struct Checker {
     // Whether a gap (core distance minus the radii) collides against a limit (the required
     // distance less the epsilon, never below 0), as KiCad's Collide decides it.
     static bool collides(double gap, double lim, const Shape& a, const Shape& b) {
+        // At a tie within a nanometre, KiCad's integer arithmetic decides (kicad_int.hpp).
+        if (const auto d = tie(a, b, gap, lim)) return kicad_int::collides(*d, std::llround(lim), kicad_half(a.r), kicad_half(b.r));
         if (std::abs(gap) <= kTouch) return lim > 0 || touching_collides(a, b);
         return gap < lim;
+    }
+    // KiCad's squared distance near a tie, for copper and holes (not the outline).
+    static std::optional<std::int64_t> tie(const Shape& a, const Shape& b, double gap, double at) {
+        auto ours = [](const Shape& s) { return s.kind == SKind::Copper || s.kind == SKind::Hole; };
+        if (!ours(a) || !ours(b)) return std::nullopt;
+        return kicad_tie(a, b, gap, at);
+    }
+    // KiCad's actual distance is 0: a short where the nets differ.
+    static bool shorts(double gap, const Shape& a, const Shape& b) {
+        if (const auto d = tie(a, b, gap, 0)) return kicad_int::touching(*d, kicad_half(a.r), kicad_half(b.r));
+        return gap < kShortGap;
+    }
+    // Connected, as KiCad's connectivity decides it: Collide with no clearance, so overlapping,
+    // not merely touching.
+    static bool overlapping(double gap, const Shape& a, const Shape& b) {
+        if (const auto d = tie(a, b, gap, 0)) return kicad_int::collides(*d, 0, kicad_half(a.r), kicad_half(b.r));
+        return gap < 0;
     }
 
     // Pads of one footprint with the same number are one logical pad (PAD::SameLogicalPadAs).
@@ -737,8 +758,10 @@ struct Checker {
                 if (req.skip || req.value <= 0) return;
                 measure();
                 if (!collides(gap, limit(req.value), *a, *b)) return;
-                // A free pad takes the net of the track or via touching it.
-                if (gap <= 0) {
+                // A free pad takes the net of the track or via overlapping it: only there is it
+                // exempt. Copper merely touching it (a gap of 0), or within a nanometre, is not
+                // connected in KiCad and is a short (kicad-cli, KiCad 10.0.8; pad_rules P15).
+                if (overlapping(gap, *a, *b)) {
                     if (pa && !pb && flash.free_pad_net[static_cast<std::size_t>(a->src_index)] == b->net) return;
                     if (pb && !pa && flash.free_pad_net[static_cast<std::size_t>(b->src_index)] == a->net) return;
                 }
@@ -746,7 +769,7 @@ struct Checker {
                 if ((a->net && net_tie_exempt(a->net, common, pos, *b)) || (b->net && net_tie_exempt(b->net, common, pos, *a))) return;
                 if (a->straight && b->straight && c.dist < kEps) {
                     type = vt::kTracksCrossing;
-                } else if (gap < kShortGap) {
+                } else if (shorts(gap, *a, *b)) {
                     // Two pads short only when both have a net (KiCad's pad test compares net
                     // codes). Any other pair is a track, arc or via against something: KiCad's
                     // track test reports it first, and there "no net" is a net of its own (a
@@ -1458,7 +1481,8 @@ struct Checker {
     // A rounded polygon (a round-rect pad) as KiCad's creepage check holds it (PAD's effective
     // shape, then CREEPAGE_GRAPH::Addshape): its edges' strokes, plus the inner polygon's edges
     // unless that is an axis-aligned rectangle (SHAPE_RECT, which KiCad leaves out of a round
-    // rectangle). A round rect that is nearly a circle is already one (pad.cpp, kMinLen).
+    // rectangle) or has no width or height (no edges in KiCad). A round rect that is nearly a
+    // circle is already one (pad.cpp, kMinLen).
     static void kicad_rounded(std::vector<creep::Piece>& ps) {
         for (std::size_t i = 0; i < ps.size(); ++i) {
             const auto& ring = ps[i].poly;
@@ -1466,7 +1490,12 @@ struct Checker {
             auto same = [](double a, double b) { return std::round(a) == std::round(b); };
             const bool rect = ((same(ring[0].y, ring[1].y) && same(ring[1].x, ring[2].x) && same(ring[2].y, ring[3].y) && same(ring[3].x, ring[0].x)) ||
                                (same(ring[0].x, ring[1].x) && same(ring[1].y, ring[2].y) && same(ring[2].x, ring[3].x) && same(ring[3].y, ring[0].y)));
-            if (rect) {
+            // A rectangle of no width or height (a round rect whose corners meet along a side, ratio
+            // 0.5): its corner chain collapses, and KiCad adds none of its edges (kicad-cli 10.0.8,
+            // parity_fuzz seed 103888923, tests/kicad creep_kicad_arcs P8/P9).
+            const bool flat = same(ring[0].x, ring[1].x) && same(ring[0].y, ring[1].y);
+            const bool thin = same(ring[1].x, ring[2].x) && same(ring[1].y, ring[2].y);
+            if (rect || flat || thin) {
                 ps.erase(ps.begin() + static_cast<std::ptrdiff_t>(i));
                 --i;
             }
@@ -2547,6 +2576,21 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
                                         [&](const Violation& v) { return rules.severity(v.type) == "ignore"; }),
                          res.violations.end());
     for (auto& v : res.violations) v.severity = v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity;
+
+    // Each item's net as checked: tracks and vias after propagation, as KiCad names them in its
+    // findings ("Blind via [N1]" for a via the file puts on HV2 that touches N1's copper). The
+    // creepage comparison pairs findings by these names.
+    for (auto& v : res.violations) {
+        v.nets.clear();
+        v.nets.reserve(v.items.size());
+        for (const ItemRef& r : v.items) {
+            const auto i = static_cast<std::size_t>(r.index);
+            int n = -1;
+            if (r.kind == ItemKind::Track && i < ck.flash.track_net.size()) n = ck.flash.track_net[i];
+            else if (r.kind == ItemKind::Via && i < ck.flash.via_net.size()) n = ck.flash.via_net[i];
+            v.nets.push_back(n);
+        }
+    }
 
     sort_timer.stop();
     res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

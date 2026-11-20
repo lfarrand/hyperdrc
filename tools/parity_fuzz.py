@@ -56,11 +56,12 @@ import bench  # noqa: E402
 NAMESPACE = uuid.UUID("2b7d8a52-55f1-4d0c-9c1e-5a3f8f0d4e61")
 EPS_NM = 500                                   # KiCad's DRCEpsilon
 DELTAS_NM = [-600, -400, 0, 400, 600]          # around a threshold: either side of the epsilon
-# Exact ties (a gap of exactly 0 or 1 nm, or exactly at a limit) only where the file's whole-nm
-# coordinates make them exact: straight, axis-aligned geometry. Elsewhere KiCad's integer
-# arithmetic (truncated square roots, rounded rotations, arcs through three points) decides a
-# tie within a nanometre, which is noise rather than a rule, so turned or curved geometry
-# keeps a few nm away from every tie.
+# Exact ties (a gap of exactly 0 or 1 nm, or exactly at a limit) where HyperDRC decides them as
+# KiCad's integer arithmetic does: straight, axis-aligned geometry, and tracks, vias and round or
+# oval pads at any angle (src/kicad_int.hpp ports KiCad's SEG and circle collisions), except on
+# boards with creepage rules. Polygons (rectangular and round-rect pads turned off the axes),
+# arcs, curved board edges, hole to hole and creepage are not ported yet, so they keep a few nm
+# away from every tie.
 INEXACT_DELTAS_NM = [-600, -400, 400, 600]
 TOUCH_NM = [0, 0, -1, 1, -EPS_NM, EPS_NM]
 INEXACT_TOUCH_NM = [-5, 5, -EPS_NM, EPS_NM]
@@ -235,6 +236,12 @@ class Gen:
         """Whether an angle from angle() keeps geometry on the axes."""
         return a in (0.0, math.pi / 2, math.pi, -math.pi / 2)
 
+    def turned_ties(self, on_axes):
+        """Whether straight shapes (tracks, vias, round and oval pads) may sit exactly at a tie:
+        on the axes always; turned, only on boards without creepage rules (the checker decides
+        such a tie with KiCad's integer collisions, the creepage engine doesn't yet)."""
+        return on_axes or not self.creepage
+
     # -- items --
     def track(self, p, q, w, layer, net):
         self.c.add('\t(segment (start %s %s) (end %s %s) (width %s) (layer "%s") (net %d) (uuid "%s"))' % (
@@ -391,7 +398,7 @@ class Gen:
     def m_parallel(self):
         cx, cy = self.cell()
         a, w1, w2, (n1, n2), lay = self.angle(), self.width(), self.width(), self.nets2(), self.layer()
-        g = self.gap(exact=self.axis(a))
+        g = self.gap(exact=self.turned_ties(self.axis(a)))
         L = self.r.randint(1000000, 4000000)
         off = (w1 + w2) / 2 + g
         for (y, w, n) in ((0, w1, n1), (off, w2, n2)):
@@ -402,7 +409,7 @@ class Gen:
     def m_end_to_end(self):
         cx, cy = self.cell()
         a, w1, w2, (n1, n2), lay = self.angle(), self.width(), self.width(), self.nets2(), self.layer()
-        g = self.gap(exact=self.axis(a))
+        g = self.gap(exact=self.turned_ties(self.axis(a)))
         d = (w1 + w2) / 2 + g
         p0, p1 = rot(-3000000, 0, a), rot(0, 0, a)
         q0, q1 = rot(d, 0, a), rot(d + 2000000, 0, a)
@@ -460,9 +467,9 @@ class Gen:
         (n1, n2), w = self.nets2(), self.width()
         a = self.angle()
         if self.r.random() < 0.5:
-            d = size / 2 + w / 2 + self.gap(exact=self.axis(a))
+            d = size / 2 + w / 2 + self.gap(exact=self.turned_ties(self.axis(a)))
         else:
-            d = drill / 2 + w / 2 + self.gap("hole_clearance", exact=self.axis(a))
+            d = drill / 2 + w / 2 + self.gap("hole_clearance", exact=self.turned_ties(self.axis(a)))
         self.via((cx, cy), size, drill, n1, kind)
         p, q = rot(-1500000, d, a), rot(1500000, d, a)
         self.track((cx + p[0], cy + p[1]), (cx + q[0], cy + q[1]), w, self.layer(), n2)
@@ -477,7 +484,7 @@ class Gen:
         if roll < 0.4:
             d = (d1 + d2) / 2 + self.gap("hole_to_hole", exact=self.axis(a))
         elif roll < 0.8:
-            d = (s1 + s2) / 2 + self.gap(exact=self.axis(a))
+            d = (s1 + s2) / 2 + self.gap(exact=self.turned_ties(self.axis(a)))
         else:
             d = self.pick([0, 100, 200, 499, 501, 1000] if self.axis(a) else [0, 100, 200, 490, 510, 1000])
         self.via((cx, cy), s1, d1, n1, k1)
@@ -561,7 +568,7 @@ class Gen:
         ang = self.pick([0, 90, 180, 270, 45, round(self.r.uniform(0, 360), 1)])
         # The track beside the pad is turned with it: exact only on the axes. The ring is
         # measured the way KiCad does (turned points, rounded) for the shapes of its fast path.
-        exact = ang % 90 == 0 and shape in ("rect", "oval", "circle")
+        exact = (ang % 90 == 0 and shape in ("rect", "oval", "circle")) or (shape in ("oval", "circle") and self.turned_ties(False))
         ring_exact = shape in ("rect", "oval", "circle", "roundrect")
         word, body, flat = self.pad_spec(shape, side, n1, "smd" if kind == "np_thru_hole" else kind, ring_exact)
         if kind == "np_thru_hole":
@@ -587,7 +594,8 @@ class Gen:
         n1, n2 = self.nets2()
         s1, s2 = self.pick(["rect", "roundrect", "oval", "circle"]), self.pick(["rect", "roundrect", "oval", "circle"])
         ang = self.pick([0, 90, 30, round(self.r.uniform(0, 360), 1)])
-        exact = ang % 90 == 0 and "roundrect" not in (s1, s2)
+        exact = (ang % 90 == 0 and "roundrect" not in (s1, s2)) or (
+            s1 in ("oval", "circle") and s2 in ("oval", "circle") and self.turned_ties(False))
         w1, b1, f1 = self.pad_spec(s1, side, n1, "smd", exact)
         w2, b2, f2 = self.pad_spec(s2, side, n2, "smd", exact)
         d = f1 + f2 + self.gap(exact=exact)

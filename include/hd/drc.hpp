@@ -55,6 +55,9 @@ struct Violation {
     std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")
     std::string rule_severity;       // that rule's severity, if it sets one
     std::vector<Vec> path;           // creepage: the path found, as the points it runs through
+    // Per item: the net it was checked with where that can differ from the file's (a track's or
+    // via's net after propagation), else -1. The report names these; empty: the file's nets.
+    std::vector<int> nets;
 };
 
 struct DrcOptions {

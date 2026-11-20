@@ -213,6 +213,17 @@ class GeneratorTests(Tmp):
         self.assertIn(0, exact)                           # axis-aligned geometry may touch exactly
         self.assertTrue(any(v in targets for v in exact))
 
+    def test_turned_ties(self):
+        # Turned straight shapes sit exactly at ties (the checker decides them with KiCad's
+        # integers) except on boards with creepage rules; on the axes always.
+        g = pf.Gen(5)
+        g.creepage = False
+        self.assertTrue(g.turned_ties(False))
+        self.assertTrue(g.turned_ties(True))
+        g.creepage = True
+        self.assertFalse(g.turned_ties(False))
+        self.assertTrue(g.turned_ties(True))
+
     def test_axis(self):
         self.assertTrue(pf.Gen.axis(0.0))
         self.assertTrue(pf.Gen.axis(-math.pi / 2))

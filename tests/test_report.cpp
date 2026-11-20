@@ -83,3 +83,41 @@ TEST_CASE("negative zero is printed as zero", "[report]") {
     v.severity = "warning";
     CHECK(describe(b, v) == "clearance (warning): 0.000 mm < 0.000 mm at (0.000, 0.000) mm:");
 }
+
+TEST_CASE("report names each item's net as checked: after propagation, or as written", "[report]") {
+    // Two touching tracks of different nets and no pad: KiCad gives both the first one's net
+    // (net propagation) and names that net in its findings ("Track [GND]").
+    Pcb p;
+    p.segment(0, 0, 5, 0, 0.3, "F.Cu", "GND", "trk-a").segment(5, 0, 10, 0, 0.1, "F.Cu", "+5V", "trk-b");
+    Board b = read_board(p.str());
+    Rules rules;
+    rules.min_track_width = 200000;  // the second track only
+
+    DrcResult r = run_drc(b, rules);
+    REQUIRE(r.violations.size() == 1);
+    const Violation& v = r.violations[0];
+    CHECK(v.type == vt::kTrackWidth);
+    REQUIRE(v.nets.size() == v.items.size());
+    CHECK(v.nets[0] == b.net_id("GND"));
+    CHECK(describe(b, v) == "track_width: 0.100 mm < 0.200 mm on F.Cu at (7.500, 0.000) mm: track GND (line 5)");
+    std::ostringstream js;
+    write_json(js, b, rules, r, "x");
+    CHECK_THAT(js.str(), ContainsSubstring("{\"kind\": \"track\", \"net\": \"GND\", \"layer\": \"F.Cu\", \"uuid\": \"trk-b\""));
+
+    // --keep-nets: the file's nets.
+    DrcOptions keep;
+    keep.propagate_nets = false;
+    DrcResult k = run_drc(b, rules, keep);
+    REQUIRE(k.violations.size() >= 1);
+    for (const auto& x : k.violations)
+        if (x.type == vt::kTrackWidth) CHECK_THAT(describe(b, x), ContainsSubstring("track +5V (line"));
+
+    // A violation made without nets (or with fewer than its items) falls back to the file's.
+    Violation hand = v;
+    hand.nets.clear();
+    CHECK_THAT(describe(b, hand), ContainsSubstring("track +5V (line"));
+    hand.nets = {-1};
+    CHECK_THAT(describe(b, hand), ContainsSubstring("track +5V (line"));
+    hand.nets = {0};  // propagated to no net: no net named
+    CHECK_THAT(describe(b, hand), ContainsSubstring(": track (line"));
+}

@@ -123,16 +123,27 @@ edit. This file holds the standing rules. What to build next is in
   code at the tag, and confirm with `kicad-cli` on a board before changing either side.
 - At exact ties KiCad's integer arithmetic decides: `Collide` is `D == 0 || D < T`, segments,
   circles and holes add their radius to `T` and other shapes don't, gaps are truncated to whole
-  nm, rotations and arc midpoints are rounded. HyperDRC matches ties that are exact in the
-  file's whole-nm coordinates (straight, axis-aligned geometry) and not ties within 1 nm on
-  turned or curved geometry, which the generator therefore avoids. A mismatch only at such a
-  tie is a generator problem, not a checker bug; anything wider is a bug.
+  nm, rotations and arc midpoints are rounded. HyperDRC rounds turned points as KiCad does
+  and decides ties between straight shapes (tracks, vias, round and oval pads, holes) with
+  KiCad's own integer collisions (`src/kicad_int.cpp`), at any angle, and the generator makes
+  such ties. Ties within 1 nm on turned polygons, arcs, curved edges, hole to hole and creepage
+  aren't ported yet, so the generator avoids those: a mismatch only at such a tie is a
+  generator problem, not a checker bug; anything wider is a bug. When porting KiCad's
+  arithmetic, read its code at the tag (`libs/kimath`): the point and the segment forms of
+  `SEG::SquaredDistance` differ (one rounds a nearest point, one a double).
+- A free pad (pin type free, an unconnected-(...) net) takes a net only from copper that
+  overlaps it: another track of that net merely touching it, or within a nanometre, is a short
+  in KiCad (kicad-cli; `pad_rules` P15, P16).
 - `parity_fuzz_ignore.json` is for KiCad nondeterminism only (a result the file doesn't
   decide), each entry with its reason. A deterministic KiCad behaviour HyperDRC doesn't match
   yet is a bug, never an ignore entry. The one entry so far: KiCad picks the net of a group of
   touching copper of different nets with no pad by heap address, so its answer changes with the
   board's folder name (seed 3473). The fuzzer reruns KiCad from other folders before failing a
   seed, and sets it aside only when one of KiCad's own answers is exactly HyperDRC's.
+- KiCad names items in its findings by their net after propagation, and creepage findings are
+  compared by those names. The report therefore names each item's net as checked
+  (`Violation::nets`), not as in the file: a via re-netted by propagation once showed as a
+  missed and an extra creepage finding with the same distance (`tests/kicad/creep_renet`).
 - KiCad's creepage check runs out of memory on the MPS board; `bench.py --no-creepage` takes
   those constraints out for the comparison (hyperdrc's creepage findings are then counted
   apart, not compared).
