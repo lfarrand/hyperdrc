@@ -212,10 +212,14 @@ class CompareTests(unittest.TestCase):
             {"type": "creepage", "severity": "warning",
              "description": "Creepage violation (rule 'w' creepage 6.0000 mm; actual 3.0000 mm)",
              "items": [{"uuid": "t1", "description": "Track [<no net>] on F.Cu"}, {"uuid": "p1", "description": "Pad"}]},
+            {"type": "creepage", "severity": "error",                  # an unplated pad: no net, none named
+             "description": "Creepage violation (rule 'hv' creepage 6.0000 mm; actual 0.0006 mm)",
+             "items": [{"uuid": "t1", "description": "Track [HV2] on F.Cu"}, {"uuid": "p1", "description": "NPTH pad of P38"}]},
             {"type": "clearance", "items": [{"uuid": "t1"}]}]}
         scope = {"t1", "p1"}
         self.assertEqual(bench.kicad_creepage(kicad, scope), [
-            (("HV", "LV"), "hv", 4.8, "error"), (("HV2", "LV"), "hv", 1e-06, "error"), (("<no net>", "?"), "w", 3.0, "warning")])
+            (("HV", "LV"), "hv", 4.8, "error"), (("HV2", "LV"), "hv", 1e-06, "error"), (("<no net>", "?"), "w", 3.0, "warning"),
+            (("<no net>", "HV2"), "hv", 0.0006, "error")])
         # a creepage finding that can't be read is an error, not a finding left out
         unreadable = {"violations": [{"type": "creepage", "description": "Creepage violation", "items": [{"uuid": "t1"}]}]}
         with self.assertRaises(RuntimeError) as e:

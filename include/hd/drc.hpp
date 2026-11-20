@@ -88,6 +88,9 @@ struct DrcResult {
     std::size_t ambiguous_nets = 0;  // Connectivity::ambiguous: clusters whose net KiCad picks by memory layout
     std::size_t creepage_pairs = 0;     // net pairs within the largest creepage of each other
     std::size_t creepage_searches = 0;  // shortest-path searches run for them
+    // KiCad's model: arc tracks (and custom pads' arcs) within reach of a curved board edge or
+    // hole, which KiCad joins in a way HyperDRC doesn't reproduce: creepage not fully checked.
+    std::size_t creepage_arcs_unchecked = 0;
 };
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});

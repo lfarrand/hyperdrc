@@ -25,6 +25,7 @@ nanometre, and every value read from a file is rounded to one).
 | `drc.hpp/.cpp` | The checker. |
 | `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a tangent visibility graph and Dijkstra; a `Network` of many conductors for many searches. |
 | `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops and unplated holes as the body, copper as pieces, curves chorded on the side that shortens a path. |
+| `kicad_creep.hpp/.cpp` (internal) | KiCad 10.0.8's candidate connections between copper shapes (segments, circles, arcs) and board-edge points, ported step for step for `--creepage-kicad`, quirks included. |
 | `report.hpp/.cpp` | Text lines and the JSON report (with `--timing`, its `timing` object). |
 | `timing.hpp` | The stages of a run and a scoped timer. The reader, `run_drc` and the report each add their own stages; the CLI merges them for `--timing` and `-v`. |
 | `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, atomic report writing, exit codes. |
@@ -192,7 +193,11 @@ longer than that can't leave its group. The same groups decide which copper goes
 network.
 
 Sheets are each copper layer for KiCad's model (`--creepage-kicad`: the two nets' copper, the
-body, the layer's straight track centre lines as barriers). For the physical model they are
+body, the layer's straight track centre lines as barriers). In KiCad's model copper meets
+copper only by KiCad's own candidate connections between its shapes (`kicad_creep.cpp`;
+`Surface::kicad`), not by the exact distance: an arc track is a `KicadArc` reached only that
+way (so is a custom pad's stroked arc primitive, a `SHAPE_ARC` in KiCad), and a round-rect
+pad is the shapes KiCad makes of it. For the physical model they are
 the two outer faces joined, each inner layer, and, when a rule names layers or looks at the
 items (so the two faces can be asked different amounts), each outer face by itself as well.
 Copper with no net is one more net in KiCad's model; in the physical one each such item is a

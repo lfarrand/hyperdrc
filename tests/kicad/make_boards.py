@@ -847,7 +847,48 @@ def creep_hole_track():
     return b
 
 
-REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track]
+def creep_kicad_arcs():
+    """Arc tracks in KiCad's model, where KiCad 10.0.8's distance is not the surface one and
+    --creepage-kicad reproduces it (kicad_creep.cpp; Lee's decision, PLAN section 3). From
+    tools/parity_fuzz.py's seeds 119 and 174: a track crossing an arc's circle near its end
+    (KiCad finds no path, though the copper is 0.13 mm apart), and two arcs whose rings face each
+    other (KiCad 0.2244 mm, the copper 0.149 mm apart). Then a via inside an arc's ring, measured
+    to the ring from inside. Copper that touches, which KiCad also measures its own way: two
+    overlapping round pads (no path: KiCad's overlapping circles have none), two crossing tracks
+    (no path: KiCad's candidate runs along a centre line), a track inside a round-rect pad (no
+    path: KiCad holds the pad as its edges' strokes). A custom pad's stroked arc primitive,
+    which KiCad measures as it does an arc track (seed 1744; under this 1 mm rule KiCad does
+    find its 0.5994 mm). An unfilled circle in a custom pad, a whole ring 0.2 mm from a round
+    pad."""
+    b = creep_board("creep_kicad_arcs", "(rule all (constraint creepage (min 1mm)))\n", outline=(0, 0, 60, 40))
+    b.arc((14.367868, 12.468093), (16.176874, 12.670813), (17.41325, 14.00684), 0.25, "F.Cu", "A1")
+    b.track(15.614796, 12.885524, 16.116525, 13.102012, 0.3, "F.Cu", "B1")
+    b.arc((36.326071, 21.156619), (35.977563, 21.463079), (35.561056, 21.667767), 0.25, "F.Cu", "A2")
+    b.arc((33.664774, 18.367487), (33.623601, 21.597953), (36.812317, 21.078626), 0.15, "F.Cu", "B2")
+    b.arc((47.598076, 7.5), (48, 10), (47.598076, 12.5), 0.3, "F.Cu", "A3")
+    b.via(47.2, 10, 0.4, 0.2, "B3")
+    smd_pad(b, "P1", 10, 30, 1, 1, "A4", shape="circle")
+    smd_pad(b, "P2", 10.9, 30, 1, 1, "B4", shape="circle")
+    b.track(20, 30, 22, 30, 0.2, "F.Cu", "A5").track(21, 29, 21, 31, 0.2, "F.Cu", "B5")
+    smd_pad(b, "P3", 30, 30, 4, 4, "A6", shape="roundrect", extra=" (roundrect_rratio 0.25)")
+    b.track(29.5, 30, 30.5, 30, 0.2, "F.Cu", "B6")
+    # A custom pad's stroked arc primitive, a SHAPE_ARC in KiCad like an arc track (parity_fuzz
+    # seed 1744): KiCad finds no path to the track, the copper 0.5993 mm away.
+    body = ('(size 0.4 0.4) (layers "F.Cu" "F.Mask") (options (clearance outline) (anchor circle))'
+            ' (primitives (gr_poly (pts (xy -0.5 0.4) (xy 0.5 0.4) (arc (start 0.5 -0.3) (mid 0 -0.6) (end -0.5 -0.3)))'
+            ' (width 0) (fill yes)) (gr_arc (start 0.3 0.3) (mid 0.8 0.7) (end 1.2 0.4) (width 0.15))) (net %d "A8")' % b.net("A8"))
+    b.footprint("P5", 25, 10, 45, [("1", "smd", "custom", (0, 0), 0, body)])
+    b.track(25.826508, 11.022826, 26.022826, 10.826508, 0.2, "F.Cu", "B8")
+    # An unfilled circle in a custom pad: KiCad's SHAPE_ARC of 360 degrees from the circle's end
+    # point, a whole ring, 0.2 mm from a round pad of another net.
+    body = ('(size 0.4 0.4) (layers "F.Cu" "F.Mask") (options (clearance outline) (anchor circle))'
+            ' (primitives (gr_circle (center 0 0) (end 2 0) (width 0.2) (fill no))) (net %d "A9")' % b.net("A9"))
+    b.footprint("P6", 50, 30, 0, [("1", "smd", "custom", (0, 0), 0, body)])
+    smd_pad(b, "P7", 47.5, 30, 0.4, 0.4, "B9", shape="circle")
+    return b
+
+
+REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs]
 
 CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_npth_slot, creep_notch, creep_arcs,
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,

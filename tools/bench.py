@@ -302,7 +302,8 @@ NO_NET = "<no net>"
 
 def kicad_creepage(report, scope):
     """[(nets, rule, distance mm, severity)] for KiCad's creepage findings whose items are in
-    `scope`. Nets from the items' descriptions ("Track [HV] on F.Cu"; "<no net>"). Raises
+    `scope`. Nets from the items' descriptions ("Track [HV] on F.Cu"; "<no net>", which is also an
+    unplated pad's, described with no net). Raises
     RuntimeError for a finding whose description doesn't give its rule and distance."""
     out = []
     for v in report.get("violations", []):
@@ -317,8 +318,10 @@ def kicad_creepage(report, scope):
             raise RuntimeError("KiCad creepage finding not understood: %r" % v.get("description", ""))
         nets = []
         for i in items:
-            n = re.search(r"\[([^\]]*)\]", i.get("description", ""))
-            nets.append(n.group(1) if n else "?")
+            d = i.get("description", "")
+            n = re.search(r"\[([^\]]*)\]", d)
+            # An unplated pad has no net, and KiCad names none ("NPTH pad of P1").
+            nets.append(n.group(1) if n else ("<no net>" if d.startswith("NPTH pad") else "?"))
         out.append((tuple(sorted(nets)), m.group(1), float(m.group(3)), v.get("severity")))
     return out
 

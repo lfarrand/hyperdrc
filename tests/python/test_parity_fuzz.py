@@ -157,9 +157,9 @@ class GeneratorTests(Tmp):
 
     def test_creepage_rules(self):
         # About a third of the boards have creepage rules, with and without conditions, layers
-        # and severities; those boards have no arc tracks (KiCad's creepage from an arc track is
-        # a known difference), and the others do.
-        with_rules, arcs_without, words = 0, 0, set()
+        # and severities; arc tracks are on boards with them and without them (KiCad's creepage
+        # from an arc track is reproduced).
+        with_rules, arcs_without, arcs_with, words = 0, 0, 0, set()
         for seed in range(150):
             case = pf.generate(seed)
             rules = [r for r in case.dru if "constraint creepage" in r]
@@ -167,7 +167,7 @@ class GeneratorTests(Tmp):
                 arcs_without += "\n\t(arc (start" in case.pcb()
                 continue
             with_rules += 1
-            self.assertNotIn("\n\t(arc (start", case.pcb(), "seed %d" % seed)   # an arc track (pads may have arcs)
+            arcs_with += "\n\t(arc (start" in case.pcb()                    # an arc track (pads may have arcs)
             self.assertLessEqual(len(rules), 2)
             self.assertEqual(case.dru[-len(rules):], rules)       # after the other rules
             for r in rules:
@@ -180,6 +180,7 @@ class GeneratorTests(Tmp):
         self.assertGreater(with_rules, 30)
         self.assertLess(with_rules, 75)
         self.assertGreater(arcs_without, 30)
+        self.assertGreater(arcs_with, 10)
         self.assertEqual(words, {"(condition ", "(layer ", "(severity warning)", "(max ", "(min ", "no condition"})
         # the same rules every time
         self.assertEqual(pf.generate(7).dru, pf.generate(7).dru)

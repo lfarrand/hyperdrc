@@ -367,6 +367,12 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             b.notes.push_back(std::to_string(r.ambiguous_nets) +
                               " group(s) of touching copper of different nets with no pad: KiCad gives each the net of an "
                               "item it picks by memory layout (it can differ between runs); HyperDRC uses the first in the file");
+        if (r.creepage_arcs_unchecked) {
+            incomplete = true;
+            b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_arcs_unchecked) +
+                              " arc(s) within reach of a curved board edge or hole, which KiCad's model joins in a way "
+                              "--creepage-kicad doesn't reproduce (a path round that edge from the arc isn't searched)");
+        }
         timing.stages.merge(r.times);
         timing.total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
         // Formatting the report is timed when the times are wanted (in the report or on stderr).

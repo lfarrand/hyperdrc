@@ -27,6 +27,7 @@ struct Track {
     bool arc = false;     // read from an (arc ...) item
     bool curved = false;  // geom holds the arc (false: straight segment a-b)
     Arc geom;
+    Vec mid;              // an arc's mid point, as written
     double width = 0;     // nm
     int layer = 0;        // index into Board::copper_layers
     int net = 0;          // index into Board::nets (0 = no net)

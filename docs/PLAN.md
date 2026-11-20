@@ -146,7 +146,7 @@ Open. None blocks work: build on the working assumption.
 | Should a release tag need a green `ci` run on its commit? | Yes: item 2 makes `release.yml` refuse otherwise. | Lee wants to be able to release from any commit. |
 | The two open Codex threads on #3 where HyperDRC matches KiCad but Codex suggested otherwise. | KiCad's behaviour wins; item 2 pins it with fixtures and resolves the threads. | Lee wants HyperDRC to differ from KiCad there (it would then need an allowed-difference list in the gate). |
 | `connection_width`, `solder_mask_bridge` if exact parity needs KiCad's polygon union (items 18, 20). | Stop and report the options before building a union. | Lee approves a polygon union in the kernel, or a dependency. |
-| Creepage from arc tracks in KiCad's model (item 15): KiCad 10.0.8 gives no distance, or another distance than the surface one, in several cases. | Not matched: `--creepage-kicad` measures the surface, the difference is in the user guide, and generated boards with creepage rules have no arc tracks. Item 15 is not done while this stands. | Lee accepts the difference for good (item 15 can then be closed without it), or wants KiCad's arc cases reproduced (`CU_SHAPE_ARC::Paths` and the rest in `drc_creepage_utils.cpp`, case by case). |
+| Creepage from arc tracks in KiCad's model (item 15): KiCad 10.0.8 gives no distance, or another distance than the surface one, in several cases. | **Decided by Lee, 2026-11-19: match KiCad.** `--creepage-kicad` joins copper by KiCad's own candidate connections (`src/kicad_creep.cpp`, a port of `CU_SHAPE_*::Paths`), arc tracks and touching copper included; generated boards with creepage rules have arc tracks again. | — |
 | Creepage where two nets' copper touches (a short): KiCad's distance is a small number of its own, HyperDRC's is 0. | The comparison pairs the two by rule and nets when ours is exactly 0 (`bench.creepage_keys`). | Lee wants KiCad's number reproduced. |
 | The physical model when the rules ask different amounts on the two outer faces. | Each face is also searched by itself and judged by its own rules; a path from one face to the other is asked the larger amount. | Lee wants a rule for one face to apply only to paths wholly on that face, or to every path between the nets. |
 
@@ -683,10 +683,9 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
   for equal paths vary between runs.
 - **Wrong premise.** The plan assumed KiCad leaves zone fills out. It doesn't: KiCad 10.0.8
   includes them (`creep_zones`), so there is no stricter-than-KiCad zone handling to mirror.
-- **KiCad limitation.** KiCad measures nothing from an arc track to a track that crosses the
-  arc's whole circle (an early return in `CU_SHAPE_SEGMENT::Paths(CU_SHAPE_ARC)`). HyperDRC
-  measures it in both models, so it is not a parity fixture; it is documented in the user
-  guide.
+- **KiCad limitation, since reproduced.** KiCad measures nothing from an arc track to a track
+  that crosses the arc's whole circle (an early return in `CU_SHAPE_SEGMENT::Paths(CU_SHAPE_ARC)`).
+  Lee decided to match KiCad (section 3): see "Arc tracks in KiCad's model" below.
 - **MPS board, first reading** (CI run 44524844534, commit 8016641, summary numbers only):
   - KiCad's model: 0 findings on the pinned snapshot `05f48ec`, as the sharded KiCad
     reference. That covered 6,668 net pairs and 53,000 searches, taking 214 s with a 928 MB
@@ -814,8 +813,81 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
     copper to a wall piece is left out even where everything nearer is cut off from that wall
     by a slot or cutout (see `Graph::Local` in `creepage.cpp`). Copper lying wholly inside a
     hole does the same. The distance can then come out too long.
+- **Arc tracks in KiCad's model** (Lee's decision, 2026-11-19: match KiCad).
+  - *How.* `src/kicad_creep.cpp` ports KiCad 10.0.8's `CU_SHAPE_SEGMENT`, `CU_SHAPE_CIRCLE`
+    and `CU_SHAPE_ARC::Paths` functions step for step. That includes integer rounding,
+    `Resize` truncating its length, single-precision projections, and the tests KiCad makes
+    on the wrong shape. In KiCad's model (`Surface::kicad`):
+    - Every copper-to-copper link is one of those candidate connections, after KiCad's
+      sifting by position and radius, and kept where clear.
+    - An arc track is a `KicadArc` piece, and so is a custom pad's stroked arc primitive
+      (KiCad's `SHAPE_ARC`). It reaches other copper and the board edge's points only by those
+      connections, with no chords.
+    - A round-rect pad is its edges' strokes, plus the inner polygon's edges unless the pad
+      is axis-aligned (KiCad's `SHAPE_RECT` against `SHAPE_SIMPLE`), or one circle when it is
+      a circle (`pad.cpp` already makes it one). Only a round-rect pad loses its inner
+      rectangle: a custom pad's stroked rectangle is a `SHAPE_SIMPLE` in KiCad. No board
+      found tells these apart (the inner rectangle can only be nearest to copper inside it),
+      so this follows KiCad's code, not a measured difference.
+    - There is no "inside a polygon" link.
+
+    The physical model is unchanged.
+  - *What it reproduces.*
+    - No path from an arc to a track crossing its circle near its end (seed 119).
+    - 0.2244 mm between two facing arcs whose copper is 0.149 mm apart (seed 174).
+    - Nothing between overlapping round pads.
+    - Crossing tracks blocked (KiCad's candidate runs along a centre line).
+    - KiCad's 0.0315 mm between overlapping round-rect pads (seed 29).
+  - *Evidence.*
+    - `tests/kicad/creep_kicad_arcs` matches KiCad 10.0.8 exactly.
+    - `tests/test_kicad_creep.cpp` works every function by hand.
+    - `fuzz/fuzz_kicad_creep` (in CI) pairs random segments, circles, arcs and points through
+      every function and checks finite, non-negative, repeatable connections. It also runs a
+      network in KiCad's model and checks it is repeatable, within the limit, and a path that
+      joins up. 300 s locally found only two wrong assertions in the harness (KiCad's angle
+      ranges), no fault in the port.
+    - `parity_fuzz.py` generates arc tracks under creepage rules again. Before the port,
+      seeds 0 to 199 with arcs allowed gave 4 arc mismatches out of 200. With it, seeds 0 to
+      3,599 (2026-11-19, on this branch's last commit, `--jobs 2`, 1,102 s) gave 3,598 `ok`,
+      0 mismatches, and 2 `kicad_varies` (seeds 226 and 3473, KiCad's own drill and
+      annular-ring answers changing between runs). The three last mismatches before that
+      (seeds 1744, 2767, 2915) were custom pads' stroked arcs, now `KicadArc`s.
+    - The same runs found pre-existing mismatches in touching copper, unplated pads' labels
+      and round-rect pads. These are fixed by the port and by `bench.py` reading an
+      unplated pad's missing net as `<no net>`.
+  - *After Codex's review of #18.*
+    - The arc's centre is now KiCad's `CalcArcCenter`, step for step. That is the slopes of
+      two chords, the snap to 100 or 10 nm within the propagated error, then clamp and round.
+      It replaces a textbook circumcentre, so a whole circle (start equal to end) keeps its
+      centre.
+    - A custom pad's unfilled circle starts at the circle's end point, as KiCad's
+      `SHAPE_ARC(centre, end, 360)` does. Its 0.2 mm finding against a round pad was missed
+      before and now matches KiCad (`creep_kicad_arcs` P6, P7).
+    - The fuzz invariant now allows KiCad's unnormalised start angle, in [-180, 180].
+  - *Not reproduced.*
+    - KiCad's arc track against a board-edge circle or arc. There KiCad compares the arc
+      with its own end caps (`CU_SHAPE_ARC::Paths(BE_SHAPE_CIRCLE)` ignores the hole), so
+      our model makes no such connection; KiCad's are bogus and rarely join up. Such a search
+      is therefore not fully checked. An arc within reach of a curved wall on its face is
+      counted (`Network::kicad_unreached`), and the run says so in a note and exits 3 when it
+      has no finding (Codex on #18).
+      - *Example (kicad-cli 10.0.8).* An arc and a track 5 mm apart with a round NPTH hole
+        between them. KiCad finds nothing under a 6 mm rule, and the physical model finds
+        4.95 mm.
+    - KiCad's arc against a track where the track misses the arc's ring. In that case
+      `CU_SHAPE_SEGMENT::Paths(CU_SHAPE_ARC)` keeps `bestPath`, a pointer into the vectors
+      that each `Paths()` call returns as a temporary. Each vector is freed as its loop ends
+      and its memory is reused by the next loop's, so KiCad's answer depends on the heap.
+      - *Example.* An arc and a track whose ends are 5.76 mm apart: KiCad finds nothing alone,
+        and 9.75 mm (the arc's far end) with more copper on the board.
+      - This takes the defined reading, the shortest of those candidates. It can find a path
+        KiCad misses, never miss one KiCad finds by that route. `circle_arc` keeps its vectors
+        and is ported as it is.
+    - KiCad's order for a pair of arc tracks (by heap address); this takes the earlier
+      conductor's first.
+    - KiCad's per-pair limit. A network uses the largest limit it serves, which can only add
+      candidates over a pair's own limit.
 - **Still to do.**
-  - Arc tracks in KiCad's model, or Lee's decision to leave them (section 3).
   - The MPS board again: the physical model ran out of time there before this review, and it
     now searches more pairs, not fewer. A pruning bound tighter than "in one chain" needs the
     per-item margins of item 4.

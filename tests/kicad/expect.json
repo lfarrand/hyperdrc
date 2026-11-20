@@ -246,6 +246,14 @@
         "hole_clearance/error": 1,
         "creepage/error": 1
       }
+    },
+    "creep_kicad_arcs": {
+      "why": "KiCad's model where KiCad's distance is not the surface one (PLAN section 3, Lee's decision: reproduce it): a track crossing an arc's circle near its end gives no path (copper 0.13 mm apart); two arcs whose rings face each other give 0.2244 mm (copper 0.149 mm apart); a via inside an arc's ring, 0.6 mm to the ring; overlapping round pads, crossing tracks and a track inside a round-rect pad give no path; a custom pad's stroked arc primitive, 0.5994 mm to a track; an unfilled circle in a custom pad, a whole ring 0.2 mm from a round pad",
+      "kicad": {
+        "creepage/error": 4,
+        "clearance/error": 2,
+        "shorting_items/error": 1
+      }
     }
   }
 }

@@ -652,3 +652,102 @@ TEST_CASE("creepage: a small cutout near a curved board edge is a hole", "[creep
     CHECK(run(circle, cut) == Approx(want).margin(1e-3));
     CHECK(run(arcs, cut) == Approx(want).margin(1e-3));
 }
+
+TEST_CASE("creepage: KiCad's model measures arc tracks and overlapping copper as KiCad does", "[creepage][drc]") {
+    // PLAN section 3 (Lee's decision): --creepage-kicad reproduces KiCad 10.0.8 where its
+    // distance is not the surface one (tests/kicad/creep_kicad_arcs pins KiCad's answers).
+    auto run = [&](Pcb& p, const std::string& rule, bool kicad) {
+        Board b = read_board(p.str());
+        std::vector<double> out;
+        for (const auto& v : creepage(check(b, with_rules(b, "(version 1)\n" + rule), kicad))) out.push_back(v.actual / MM);
+        return out;
+    };
+    const std::string all = "(rule all (constraint creepage (min 1mm)))\n";
+    {
+        // A track crossing an arc's circle near its end: KiCad finds no path (parity_fuzz seed 119).
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        p.arc(14.367868, 12.468093, 16.176874, 12.670813, 17.41325, 14.00684, 0.25, "F.Cu", "A");
+        p.segment(15.614796, 12.885524, 16.116525, 13.102012, 0.3, "F.Cu", "B");
+        CHECK(run(p, all, true).empty());
+        const auto physical = run(p, all, false);
+        REQUIRE(physical.size() == 1);
+        CHECK(physical[0] == Approx(0.1324).margin(1e-4));
+    }
+    {
+        // Two arcs whose rings face each other (seed 174): 0.2244 mm in KiCad's model, the
+        // copper 0.149 mm apart.
+        Pcb p(false);
+        p.edge_rect(0, 0, 70, 40);
+        p.arc(56.326071, 16.156619, 55.977563, 16.463079, 55.561056, 16.667767, 0.25, "F.Cu", "A");
+        p.arc(53.664774, 13.367487, 53.623601, 16.597953, 56.812317, 16.078626, 0.15, "F.Cu", "B");
+        const auto kicad = run(p, all, true);
+        REQUIRE(kicad.size() == 1);
+        CHECK(kicad[0] == Approx(0.2244).margin(1e-4));
+        const auto physical = run(p, all, false);
+        REQUIRE(physical.size() == 1);
+        CHECK(physical[0] == Approx(0.1491).margin(1e-4));
+    }
+    {
+        // Overlapping round pads: KiCad's circles that overlap have no path, so nothing; the
+        // physical model calls them 0 apart. Two crossing tracks: KiCad compares only their
+        // ends' projections, and that candidate runs along a centre line, which blocks it.
+        std::string a = pad("P1", 10, 10, 1, 1, "A"), b = pad("P2", 10.9, 10, 1, 1, "B");
+        for (std::string* s : {&a, &b}) s->replace(s->find("rect"), 4, "circle");
+        Pcb q(false);
+        q.edge_rect(0, 0, 40, 30).raw(a).raw(b);
+        CHECK(run(q, all, true).empty());
+        const auto physical = run(q, all, false);
+        REQUIRE(physical.size() == 1);
+        CHECK(physical[0] == 0);
+        Pcb x(false);
+        x.edge_rect(0, 0, 40, 30);
+        x.segment(20, 10, 22, 10, 0.2, "F.Cu", "A").segment(21, 9, 21, 11, 0.2, "F.Cu", "B");
+        CHECK(run(x, all, true).empty());
+        CHECK(run(x, all, false) == std::vector<double>{0});
+    }
+    {
+        // A round-rect pad is its edges' strokes in KiCad, not its inner rectangle: a track
+        // inside the pad meets no edge of it, so KiCad finds nothing (parity_fuzz seed 367).
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        std::string rr = pad("P1", 10, 10, 4, 4, "A", "\"F.Cu\"", "smd", " (roundrect_rratio 0.25)");
+        rr.replace(rr.find(" rect "), 6, " roundrect ");
+        p.raw(rr);
+        p.segment(9.5, 10, 10.5, 10, 0.2, "F.Cu", "B");
+        CHECK(run(p, all, true).empty());
+        CHECK(run(p, all, false) == std::vector<double>{0});
+    }
+    {
+        // A custom pad's stroked arc primitive is a SHAPE_ARC in KiCad, measured like an arc
+        // track: KiCad finds nothing from it to this track; the copper is 0.5993 mm away
+        // (parity_fuzz seed 1744).
+        Pcb p(false);
+        p.edge_rect(0, 0, 80, 60);
+        p.raw("(footprint \"L:P25\" (layer \"F.Cu\") (uuid \"fp-P25\") (at 75 15 45) (property \"Reference\" \"P25\")"
+              " (pad \"1\" smd custom (at 0 0 45) (size 0.4 0.4) (layers \"F.Cu\") (options (clearance outline) (anchor circle))"
+              " (primitives (gr_poly (pts (xy -0.5 0.4) (xy 0.5 0.4) (arc (start 0.5 -0.3) (mid 0 -0.6) (end -0.5 -0.3)))"
+              " (width 0) (fill yes)) (gr_arc (start 0.3 0.3) (mid 0.8 0.7) (end 1.2 0.4) (width 0.15)))"
+              " (net \"A\") (uuid \"pad-P25\")))");
+        p.segment(75.826508, 16.022826, 76.022826, 15.826508, 0.2, "F.Cu", "B");
+        const std::string rule = "(rule c (condition \"A.Net != B.Net\") (constraint creepage (min 0.6mm)))\n";
+        CHECK(run(p, rule, true).empty());
+        const auto physical = run(p, rule, false);
+        REQUIRE(physical.size() == 1);
+        CHECK(physical[0] == Approx(0.5993).margin(1e-4));
+    }
+    {
+        // A round-rect pad of ratio 0.5 whose inner rectangle is under 0.1 um across is a
+        // circle in KiCad (PAD's effective shape): two that overlap have no path in KiCad's
+        // model, like round pads; physically 0 apart.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        for (auto [ref, x, net] : {std::tuple{"P1", 10.0, "A"}, std::tuple{"P2", 10.9, "B"}}) {
+            std::string rr = pad(ref, x, 10, 1, 1.0001, net, "\"F.Cu\"", "smd", " (roundrect_rratio 0.5)");
+            rr.replace(rr.find(" rect "), 6, " roundrect ");
+            p.raw(rr);
+        }
+        CHECK(run(p, all, true).empty());
+        CHECK(run(p, all, false) == std::vector<double>{0});
+    }
+}
