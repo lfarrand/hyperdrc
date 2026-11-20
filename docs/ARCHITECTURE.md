@@ -245,3 +245,6 @@ as not fully checked (exit 3) when a creepage rule is applied to a board that ha
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
   kernel and area tests, and the creepage engine (determinism, the limit, continuous paths whose
   steps add up, the straight-gap lower bound, on both faces with walls), and the whole suite under ASan/UBSan and TSan.
+  Inputs a fuzz run once failed on are kept in `fuzz/corpus*` and replayed first on every run:
+  `fuzz/corpus_geometry/near-straight-arc` is an arc whose centre is hundreds of metres away,
+  where the witness points once missed the distance by 61 fm.
