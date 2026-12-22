@@ -149,6 +149,7 @@ Each line was checked against the repository or GitHub on 2026-12-22.
 | `main` | `e46b1e7`, from 2026-11-20. No commit came after it. | `git fetch`, `git log` |
 | `ci` on `main` | Green on `e46b1e7`. | `gh run list --workflow ci` |
 | `parity-nightly` | Red. Of its last 45 runs (2026-11-19 to 2026-12-22), 36 failed, 8 passed and 1 was cancelled. | `gh run list --workflow parity-nightly` |
+| `mps-board` | Fails. GitHub refuses `MPS_REPO_TOKEN` ("Bad credentials"). The job last passed on 2026-11-20. A refused token fails the run on purpose (item 2). Lee must renew the secret: each `ci` run is red until then. | Run 51000823870, on the pull request of this revision |
 | Issues | #20 is closed (2026-11-20). #22 is open and gets one comment for each failed night. | `gh issue view` |
 | Tests without KiCad | 244 of 244 pass. | A Release build and `ctest` on macOS |
 | KiCad | 10.0.9 has the tag date 2026-12-11. 11.0.0-rc1 has the tag date 2026-12-15. The baseline is 10.0.8. | The tags of KiCad's repository |
