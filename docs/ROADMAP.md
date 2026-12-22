@@ -44,9 +44,12 @@ Missed: the Jetson board's 0.6 s target (0.66 s on the 2-core benchmark VM,
 
 ## Next
 
-The working plan is [PLAN.md](PLAN.md): twenty numbered items with what to do, the tests and
+The working plan is [PLAN.md](PLAN.md): 120 numbered items with what to do, the tests and
 what counts as done for each, kept current by the pull request that completes an item. It
-replaces the ten-item list that stood here. In order:
+replaces the ten-item list that stood here. Its section 4 gives the order of work and a
+dependency graph of the items; the letters below are names, not the order.
+
+Items 1 to 20 (planned 2026-11-18):
 
 - **A. Measurement and guardrails** (1 to 3, done): a ledger of what KiCad finds that
   HyperDRC doesn't check, stage timings; fixtures for what is only verified by hand, and gates
@@ -54,7 +57,7 @@ replaces the ten-item list that stood here. In order:
   and nightly (`tools/parity_fuzz.py`).
 - **F. Creepage** (14, 15), second since 2026-11-18, in progress: an exact surface-path
   engine over both faces and the walls (item 14, done), then the check (item 15, in
-  progress: both models, 21 fixtures matching KiCad and creepage rules in the randomised
+  progress: both models, 22 fixtures matching KiCad and creepage rules in the randomised
   parity run; KiCad's model reproduces KiCad's arc tracks and touching copper; the MPS board
   next). Design
   notes and two reference implementations are in
@@ -73,11 +76,44 @@ replaces the ten-item list that stood here. In order:
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
   solder mask bridges.
 
+Items 21 to 120 (planned 2026-12-22; none is started):
+
+- **I. Parity upkeep** (21 to 28): the nightly randomised run has been red since 2026-11-22
+  (52 seeds differ from KiCad, most of them in creepage and hole to hole). Find and fix the
+  causes, keep the failed seeds as a permanent list, move the baseline to KiCad 10.0.9, and
+  port KiCad's integer ties for arcs, turned polygons, hole to hole and creepage.
+- **J. Speed, second round** (29 to 39): a benchmark record and a gate for each commit, a
+  bit-mask index in the reader, compiled rule conditions, batched narrow-phase tests, memory
+  limits, and a measured go or no-go on a GPU broad phase.
+- **K. The edit loop, second round** (40 to 51): a board from standard input, a written serve
+  protocol, incremental connectivity and creepage, the live board through KiCad's IPC API,
+  the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
+  and Content Manager.
+- **L. Board and item checks** (52 to 63): a map of all 67 KiCad finding types, then track
+  angle and segment length, outline validity, disabled layers, unresolved variables,
+  assertions, padstacks, footprint types, schematic parity from a netlist, physical
+  clearance.
+- **M. The rule language** (64 to 71): `fromTo()`, groups and sheets, `getField()`, component
+  classes, the `'A'` and `'B'` forms, every property KiCad's rules can name.
+- **N. Length and differential pairs** (72 to 78): net length as KiCad measures it, length,
+  skew, via count, pair gap and uncoupled length, tuning profiles.
+- **O. Polygon sets** (79 to 83): a measured report on a polygon union (Lee decides), then
+  copper slivers and the solder mask and silkscreen constraints that need one.
+- **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills, and a note for every item kind
+  that is not read.
+- **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
+  11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
+  without the SWIG module.
+- **R. Creepage, second round** (98 to 103): KiCad's minimum groove width, the known limit at
+  walls, creepage with copper graphics and text, a creepage table for a design review.
+- **S. Reports and integration** (104 to 111): KiCad's DRC exclusions, KiCad's report formats,
+  SARIF, a baseline of known findings, `kicad-cli`'s options and exit codes, a C interface,
+  a `pre-commit` hook, release v0.2.0.
+- **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
+  the same report on each platform, older file formats, a second corpus of open-hardware
+  boards, reader fuzzing, MSVC warnings as errors.
+
 ## Later
 
-- Length, skew, via count and diff pair coupling.
-- Padstack and footprint checks.
-- The remaining condition functions (`fromTo`, `memberOfGroup`, `memberOfSheet`,
-  `getField`, component classes) and the `A`/`B` forms of the area functions.
-- GPU broad phase, once the CPU path is complete enough to measure it against.
-- Not planned: library parity (it needs the footprint libraries).
+- Not planned: library parity (it needs the footprint libraries); air clearance through a
+  slot in three dimensions; the tables of IEC 60664-1 as rule presets.
