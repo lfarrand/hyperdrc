@@ -289,4 +289,5 @@ order is fixed: sorted by type and then by item, identical for any thread count.
   `getField()`, component classes, and the `'A'`/`'B'` forms of the area functions. A rule
   using one is reported as not applied.
 
-See [ROADMAP.md](ROADMAP.md) for the order these are coming in.
+See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the
+order these are coming in.

@@ -4,6 +4,7 @@
 """Tests that the briefs for agents and the plan hold together: AGENTS.md, CLAUDE.md and
 docs/PLAN.md exist, every file they link to exists, the plan's items are numbered 1 to N with
 none missing, and its table and its item headings agree on which items are done and when.
+The plan's dependency graph has its own test, test_plan_graph.py.
 Needs neither KiCad nor the hyperdrc binary."""
 import datetime
 import os
@@ -12,7 +13,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BRIEFS = ["AGENTS.md", "CLAUDE.md", "docs/PLAN.md"]
-ITEMS = 20
+ITEMS = 120
 
 LINK = re.compile(r"\[[^\]\n]*\]\(([^)\s]+)\)")
 FENCE = re.compile(r"^(```|~~~)")

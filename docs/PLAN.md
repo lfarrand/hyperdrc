@@ -1,13 +1,28 @@
-# HyperDRC: the next 20 items
+# HyperDRC: the plan (items 1 to 120)
 
-Planned 2026-11-18 against `main` at `d1eb284` (pull requests #1 to #5 merged, CI green).
-Written to be handed to an implementing agent (Opus 5.5) that has only this repository.
+Items 1 to 20: planned 2026-11-18 against `main` at `d1eb284` (pull requests #1 to #5 merged,
+CI green). Items 21 to 120: planned 2026-12-22 against `main` at `e46b1e7` (pull requests #1 to
+#19 and #21 merged, `ci` green, the nightly parity run red).
+Written to be handed to an implementing agent that has only this repository.
 
-**Keeping this file current:** the pull request that completes an item changes its row in the
-table in section 4 to `done YYYY-MM-DD` and adds `(done YYYY-MM-DD)` to the item's heading in
-section 5. `tests/python/test_docs.py` fails when the two disagree.
+The text of 2026-12-22 is in ASD-STE100 Simplified Technical English: short sentences, one
+instruction in each sentence, the active voice. That text is sections 1.7 to 1.11, the new
+rows of section 3, section 4 after the group table, and items 21 to 120. Sections 1.1 to 1.6
+and items 1 to 20 keep their earlier text as a record.
+
+**Keeping this file current:** the pull request that completes an item does three things.
+
+1. It changes the item's row in the table in section 4 to `done YYYY-MM-DD`.
+2. It adds `(done YYYY-MM-DD)` to the item's heading in section 5.
+3. It runs `python3 tools/plan_graph.py --write`. This makes the graph in section 4 again.
+
+`tests/python/test_docs.py` fails when the table and the headings disagree.
+`tests/python/test_plan_graph.py` fails when the graph is not the one that the tables give.
 
 ## 1. Reassessment
+
+Read sections 1.7 to 1.11 first. They give the state on 2026-12-22. Sections 1.1 to 1.6 are
+the record of 2026-11-18.
 
 ### 1.1 What KiCad finds that HyperDRC doesn't check (measured)
 
@@ -124,6 +139,166 @@ Creepage is only as complete as the copper that is read, and it now lands before
 creepage as not fully checked (exit 3); item 15's tests cover that case. Item 14 does not
 depend on item 4 (it only helps), so nothing in group B has to come first.
 
+### 1.7 The state on 2026-12-22
+
+Each line was checked against the repository or GitHub on 2026-12-22.
+
+| Subject | State | How it was checked |
+|---|---|---|
+| Pull requests | None is open. #1 to #19 and #21 are merged. #20 and #22 are issues. | `gh pr list` |
+| `main` | `e46b1e7`, from 2026-11-20. No commit came after it. | `git fetch`, `git log` |
+| `ci` on `main` | Green on `e46b1e7`. | `gh run list --workflow ci` |
+| `parity-nightly` | Red. Of its last 45 runs (2026-11-19 to 2026-12-22), 36 failed, 8 passed and 1 was cancelled. | `gh run list --workflow parity-nightly` |
+| `mps-board` | Fails. GitHub refuses `MPS_REPO_TOKEN` ("Bad credentials"). The job last passed on 2026-11-20. A refused token fails the run on purpose (item 2). Lee must renew the secret: each `ci` run is red until then. | Run 51000823870, on the pull request of this revision |
+| Issues | #20 is closed (2026-11-20). #22 is open and gets one comment for each failed night. | `gh issue view` |
+| Tests without KiCad | 244 of 244 pass. | A Release build and `ctest` on macOS |
+| KiCad | 10.0.9 has the tag date 2026-12-11. 11.0.0-rc1 has the tag date 2026-12-15. The baseline is 10.0.8. | The tags of KiCad's repository |
+
+No status in the table of section 4 changed. Each status was compared with the commits on
+`main`.
+
+| Items | Status | Evidence on `main` |
+|---|---|---|
+| 1, 2 | done 2026-11-18 | Pull requests #8 and #9. |
+| 3 | done 2026-11-19 | Pull requests #13 and #14. Two later corrections are merged: #19 (KiCad's integer ties on turned geometry) and #21 (the witness point of an arc that is almost straight). |
+| 14 | done 2026-11-19 | Pull request #15. |
+| 15 | in progress | Pull requests #15 to #18 are merged. Two parts are open: the MPS board in the physical model, and the times in `BENCHMARKS.md`. The first part needs item 4. |
+| 4 to 13, 16 to 20 | not started | No commit on `main` and no branch has work for them. |
+
+These parts of the first plan were not items. Each one is now an item, so that none is lost.
+
+| Earlier text | Where it was | Now |
+|---|---|---|
+| Length, skew, via count, differential-pair coupling | Section 6, "after these 20" | Items 72 to 77 |
+| Padstack and footprint checks | Section 6 | Items 58 and 59 |
+| `fromTo`, `memberOfGroup`, `memberOfSheet`, `getField`, component classes | Section 6 | Items 64 to 67 |
+| The `A` and `B` forms of the area functions | Section 6 | Item 68 |
+| GPU broad phase | Section 6 | Item 39 |
+| Unit tests for `tests/kicad/*.py` | Section 1.5, "not planned" | Item 118 |
+| MSVC warnings as errors | Section 1.5, "not planned" | Item 119 |
+| Creepage across a wall: the known limit | Item 15, "known limit, not fixed" | Item 100 |
+| Integer ties on turned polygons, arcs, curved edges, hole to hole and creepage | [AGENTS.md](../AGENTS.md), "aren't ported yet" | Items 26, 27 and 28 |
+| The PPA moves past KiCad 10.0.8 | Section 3 | Item 25 |
+
+### 1.8 The nightly parity run is red (measured)
+
+The nightly run compares 5,000 new seeds with KiCad each night. Issue #22 holds the results of
+25 nights, 2026-11-22 to 2026-12-22. They show 52 seeds that differ from KiCad. No seed
+appears two times.
+
+| Difference | Seeds | Item |
+|---|---:|---|
+| Missed `creepage` | 17 | 21 |
+| Extra `creepage` | 12 | 21 |
+| Missed and extra `creepage` on one board | 5 | 21 |
+| Extra `hole_to_hole` | 13 | 22 |
+| Missed `clearance` (seed 103902843) | 1 | 23 |
+| Extra `via_diameter` (seed 103913726) | 1 | 23 |
+| Extra `microvia_drill_out_of_range`, missed `drill_out_of_range` (seed 103941488) | 1 | 23 |
+| Missed `track_width` (seed 103946669) | 1 | 23 |
+| Extra `clearance`, missed `shorting_items` (seed 104042263) | 1 | 23 |
+
+- A difference is about 2 seeds in each 5,000. The 200 fixed seeds of a pull request do not
+  show it, so `ci` stays green.
+- Issue #22 holds only the reports of the runs. The causes are not known. Items 21 to 23
+  find them.
+- Most `hole_to_hole` seeds shrink to 3 or 10 items and no rule. That points to one cause.
+- The nightly run does not run again the seeds that failed. Item 24 adds that.
+
+### 1.9 What KiCad checks (read from KiCad's source)
+
+`pcbnew/drc/drc_item.cpp` at the tag `10.0.8` defines 67 finding types. It was read on
+2026-12-22.
+
+| State of the type | Types |
+|---|---:|
+| Checked by HyperDRC today (`TYPES` in `tools/bench.py`) | 14 |
+| Added by items 7 to 20 | 20 |
+| Added by items 53 to 85 | 31 |
+| Out of scope: `lib_footprint_issues`, `lib_footprint_mismatch` | 2 |
+
+- The first plan had no full list of the types. Item 52 puts the list into the repository and
+  makes CI compare it with the installed KiCad.
+- Three types have a definition, but no check that was read gives them: `text_on_edge_cuts`,
+  `track_not_centered_on_via` and `track_on_post_machined_layer`. Items 54, 84 and 85 find the
+  code or record that there is none.
+- The same file at the tag `11.0.0-rc1` defines 78 types. 13 are new. `text_thickness` has the
+  new name `line_width`. `zones_intersect` is not there. `pcbexpr_functions.cpp` has 6 new
+  functions. Group Q holds this work.
+- KiCad 10.0.9 has 117 commits after 10.0.8. Some change DRC results: creepage paths from a
+  segment to an arc, backdrilled copper in the creepage graph, collinear arcs, net class
+  patterns, zone islands, solder mask expansion on vias, and the from-to cache. Item 25 moves
+  the baseline.
+- KiCad uses Clipper2 2.0.1 at `10.0.8` and Clipper2 3.0.0 at `11.0.0-rc1`.
+- `m_MinGrooveWidth` is a board setting at `10.0.8`, and `drc_creepage_utils.cpp` uses it.
+  HyperDRC does not read it. Item 98 adds it.
+
+### 1.10 Research taken in on 2026-12-22
+
+Five research reports were made for this revision (parsing speed, DRC algorithms, creepage,
+KiCad's programming interfaces, polygon geometry). A service generated them; they are not in
+the repository. Each line below is a hypothesis, not a result. The evidence labels are:
+
+- **read:** the source was read for this plan.
+- **reported:** a generated report gives it, and the source was not read.
+- **idea:** no measurement is behind it.
+
+| Research item | Evidence | Verdict |
+|---|---|---|
+| A bit-mask index of the file structure, as simdjson makes for JSON (Langdale and Lemire, arXiv 1902.08318) | reported; measured on JSON, not on S-expressions | Taken: item 30, with a measurement first |
+| Numbers read as integers, with no `strtod` | idea | Taken: item 31 |
+| Speculative parsing of chunks in parallel (Pison) | reported | Kept for later. Item 5 gives a parallel split first. Bring it forward if the scan stays serial after items 5 and 30. |
+| Narrow-phase tests in batches of 4 or 8 | idea | Taken: item 33 |
+| GPU broad phase (PDRC, DAC 2024: 55 ms against 12,821 ms for 1,097,664 segments; X-Check; OpenDRC) | reported; measured on chip layouts | Taken as a go or no-go measurement: item 39 |
+| An R-tree or a bounding-volume tree in place of the grids | reported | Rejected for now. Item 4 measures the two grids first. |
+| Parse again only the changed text, as tree-sitter does | idea | Rejected for now. Item 16 already reads again only the items that changed. |
+| KiCad's IPC API gives the live board as text, with the edits that are not saved | reported, from a review by a third party | Taken: item 46. It starts with a test on Lee's machine. |
+| The IPC API has no change events | reported | Taken: item 49 polls, and measures the cost |
+| DRC markers through the IPC API (`InjectDrcError`); KiCad's own DRC clears them | reported | Taken: item 48 |
+| KiCad 11 removes the SWIG `pcbnew` module and adds `kicad-cli api-server` | reported; the tag `11.0.0-rc1` was read for the DRC files only | Taken: items 47 and 96 |
+| The layout of a package for KiCad's Plugin and Content Manager | reported | Taken: item 50 |
+| DRC exclusions are in the project file (`board.design_settings.drc_exclusions`) | reported | Taken: item 104 |
+| KiCad's report schema `resources/schemas/drc.v1.json` | read: the file is at the tag | Taken: item 105 |
+| SARIF as a report format | idea | Taken: item 106 |
+| KiCad's minimum groove width setting | read: `board_design_settings.h` at the tag | Taken: item 98 |
+| IEC 60664-1 groove widths of 0.25 mm, 1.0 mm and 1.5 mm for pollution degrees 1, 2 and 3 | reported, from a secondary source; the standard was not read | Taken: item 99. No default comes from the standard until Lee confirms the values. |
+| KiCad issues #23578 and #24523: creepage paths round slots that KiCad misses | reported; the issues were not read | Taken: item 101 pins the cases |
+| KiCad issues #19488 and #21482: creepage is slow or stops | reported | No item. They agree with the reason for items 14 and 15. |
+| Clipper2 for polygon union; its warning about fused multiply-add; KiCad's arc error of 0.005 mm | Clipper2's versions were read; the remainder is reported | Taken: items 79, 83 and 97. `-ffp-contract=off` is already set. |
+| Tests by transformation (move, turn, mirror; the findings must agree) | idea | Taken: item 112 |
+| An exact geometry library (CGAL) as a test oracle | idea | Kept for later. Bring it forward if item 112 finds a fault that the brute-force oracles cannot decide. Its licence must be checked first. |
+| The tables of IEC 60664-1 as rule presets | reported | Kept for later. The tables are copyright, so this needs Lee. |
+| "Continuous Dijkstra" for creepage | reported | Rejected. The visibility graph of item 14 is already exact. |
+| Air clearance through a slot, in three dimensions | idea | Not planned. It is Lee's decision (section 3). |
+
+Counts: 17 taken, 3 kept for later, 3 rejected, 1 with no item, 1 for Lee's decision.
+
+### 1.11 What this does to the order
+
+Lee gave the priorities on 2026-12-22: "Completeness, Speed and edit loop". Lee did not select
+"Trust and robustness" or "Keep present order".
+
+- **The gate stays first.** Items 21 to 24 are trust work, which Lee did not select. They are
+  first because [AGENTS.md](../AGENTS.md) says that a difference from KiCad is a bug, and
+  because each new check is measured against this gate. This is a working assumption
+  (section 3).
+- **Completeness and speed go at the same time.** The first plan put all of speed before
+  connectivity. The two priorities are now equal, and the two sets of items touch different
+  files. Section 4 gives two tracks.
+- **What moves forward:** connectivity, copper graphics, text and courtyards (items 7 to 13)
+  no longer wait for group B. The types that the first plan left for later (items 53 to 85)
+  now have items.
+- **What moves back:** group T (test depth) is last. The cost is that 100 items add code
+  before the deeper tests exist. Items 112 and 113 are cheap and can go earlier.
+- **The cost of two tracks:** item 4 changes `build_shapes` in `src/drc.cpp`. An item that
+  adds a shape kind (10, 12, 19, 20) must merge `main` after item 4 lands.
+- **KiCad 11 has a date.** The release is expected in the first months of 2027. This is not a
+  commitment of KiCad's project. Item 87 is cheap and goes early. The other items of group Q
+  start at the release.
+- **The expensive checks** are the same as in section 1.6. Re-measure the benchmark tables one
+  time at the end of group B and one time at the end of group J. Item 29 then records each
+  commit.
+
 ## 2. Rules for the implementer
 
 The standing rules (gates, how work is done, the report format, traps) are in
@@ -135,7 +310,9 @@ estimates, not measurements.
 Settled: KiCad's stroke-font glyph data may be included, with attribution in `NOTICE`
 (2026-11-17); creepage second, straight after the guardrails and ahead of speed and connectivity (2026-11-18,
 replacing "connectivity before creepage" decided earlier that day); the nightly parity workflow that
-opens an issue is wanted (2026-11-18); `MPS_REPO_TOKEN` is set (2026-11-18).
+opens an issue is wanted (2026-11-18); `MPS_REPO_TOKEN` is set (2026-11-18); the priorities
+for items 21 to 120 are "Completeness, Speed and edit loop" (2026-12-22, the first row of
+that date in the table below).
 
 Open. None blocks work: build on the working assumption.
 
@@ -149,12 +326,24 @@ Open. None blocks work: build on the working assumption.
 | Creepage from arc tracks in KiCad's model (item 15): KiCad 10.0.8 gives no distance, or another distance than the surface one, in several cases. | **Decided by Lee, 2026-11-19: match KiCad.** `--creepage-kicad` joins copper by KiCad's own candidate connections (`src/kicad_creep.cpp`, a port of `CU_SHAPE_*::Paths`), arc tracks and touching copper included; generated boards with creepage rules have arc tracks again. | — |
 | Creepage where two nets' copper touches (a short): KiCad's distance is a small number of its own, HyperDRC's is 0. | The comparison pairs the two by rule and nets when ours is exactly 0 (`bench.creepage_keys`). | Lee wants KiCad's number reproduced. |
 | The physical model when the rules ask different amounts on the two outer faces. | Each face is also searched by itself and judged by its own rules; a path from one face to the other is asked the larger amount. | Lee wants a rule for one face to apply only to paths wholly on that face, or to every path between the nets. |
+| What gets priority in items 21 to 120? | **Decided by Lee, 2026-12-22: "Completeness, Speed and edit loop".** Lee did not select "Trust and robustness" or "Keep present order". Sections 1.11 and 4 give the order. | — |
+| Do items 21 to 24 (the nightly gate) come before new checks, although trust is not a priority? | Yes. A red gate hides new faults, and the brief says that a difference from KiCad is a bug. | Lee wants new checks first. Items 21 to 24 then go after group H. |
+| One session or two? | One session, which takes one group from each track of section 4 in turn. | Lee starts a second session. Each session then takes one track. |
+| Move the baseline from KiCad 10.0.8 to 10.0.9 (item 25)? | Yes, after the nightly run is green (item 24). One pull request changes `ci.yml`, `expect.json` and the documents together. `lfarrand/kicad-packages` must hold 10.0.9 first. | Lee wants to stay on 10.0.8, or to move before the nightly run is green. |
+| A second baseline for KiCad 11 (item 88)? | Add it when KiCad 11.0.0 is released. Until then, item 87 only reads the files that 11.0.0-rc1 writes. KiCad 10 stays the gate. | Lee wants a gate on a release candidate, or wants no KiCad 11 work. |
+| Which polygon union (items 79, 80, 83 and 97)? | The earlier row stays: item 79 reports the options with measurements and stops. The report's first option is Clipper2 at the version that KiCad uses (Boost Software License). The merge of item 79's pull request is the approval. | Lee selects a different option in the review of item 79. |
+| Schematic parity (item 60): KiCad needs the schematic. | HyperDRC reads a netlist that `kicad-cli sch export netlist` writes. It does not read schematic files. | Lee wants HyperDRC to read `.kicad_sch` files, or wants no schematic parity. |
+| Library parity (`lib_footprint_issues`, `lib_footprint_mismatch`) | Out of scope, as before. It needs the footprint libraries. | Lee wants it. It then becomes a new group. |
+| The groove width in the physical model (item 99) | The default is the board's minimum groove width (item 98), which is 0 unless the user sets it. No default comes from a pollution degree: the values of the standard came from a secondary source. | Lee confirms the values of the standard and wants a default from the pollution degree. |
+| Air clearance through a slot, in three dimensions | Not planned. Creepage is a distance on the surface, and KiCad has no such check. | Lee wants it. |
+| Who sends the package of item 50 to KiCad's official repository, and who pushes the tag of item 111? | Lee. The agent builds and tests the package and prepares the release notes. | — |
+| Does the `mps-board` job stay report-only? | Yes (`continue-on-error`), as today. | Lee wants a difference on that board to fail the run. |
 
 ## 4. The items
 
 *Where*: **agent** means buildable and testable with CMake and Python alone; **CI** means the
 proof needs KiCad, which the `kicad-compare` job provides; **Lee's machine** means it needs
-KiCad's editor.
+KiCad's editor; **needs Lee** means that Lee must decide or do one step of the item.
 
 | # | Item | Where | Touches | Depends on | Status |
 |---:|---|---|---|---|---|
@@ -178,6 +367,106 @@ KiCad's editor.
 | 18 | Connection width, intersecting zones | agent, CI | `src/drc.cpp`, `src/polygon.cpp` | none | not started |
 | 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
 | 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
+| 21 | Nightly parity: the creepage differences | agent, CI | `src/kicad_creep.cpp`, `src/creepage_board.cpp`, `tests/kicad` | none | not started |
+| 22 | Nightly parity: the extra `hole_to_hole` findings | agent, CI | `src/drc.cpp`, `src/kicad_int.cpp`, `tools/parity_fuzz.py` | none | not started |
+| 23 | Nightly parity: the five single seeds | agent, CI | `src/drc.cpp`, `src/constraints.cpp`, `tests/kicad` | none | not started |
+| 24 | Failed seeds become a permanent list | agent, CI | `tools/parity_fuzz.py`, `tools/parity_seeds.json` (new), `.github/workflows` | 21, 22, 23 | not started |
+| 25 | Move the baseline to KiCad 10.0.9 | CI, needs Lee | `.github/workflows/ci.yml`, `tests/kicad/expect.json`, `docs` | 24 | not started |
+| 26 | KiCad's integer ties: arc tracks and curved board edges | agent, CI | `src/kicad_int.cpp`, `src/geometry.cpp`, `tools/parity_fuzz.py` | 24 | not started |
+| 27 | KiCad's integer ties: turned polygons | agent, CI | `src/kicad_int.cpp`, `src/polygon.cpp`, `tools/parity_fuzz.py` | 26 | not started |
+| 28 | KiCad's integer ties: hole to hole, and creepage | agent, CI | `src/kicad_int.cpp`, `src/kicad_creep.cpp`, `tools/parity_fuzz.py` | 22, 27 | not started |
+| 29 | A benchmark record for each commit, and a gate | agent, CI | `tools/bench_history.py` (new), `tools/perf_budget.json` (new), `.github/workflows/ci.yml` | none | not started |
+| 30 | Reader: a bit-mask index of the structure | agent | `src/sexpr.cpp` | 5 | not started |
+| 31 | Reader: numbers as integers | agent | `src/sexpr.cpp` | 5 | not started |
+| 32 | Rule conditions: compile one time | agent | `src/dru.cpp`, `src/constraints.cpp` | 4 | not started |
+| 33 | Narrow phase: tests in batches | agent | `src/drc.cpp`, `src/geometry.cpp` | 4 | not started |
+| 34 | Thread scaling on Lee's machines | Lee's machine | `tools/thread_sweep.py` (new), `docs/BENCHMARKS.md` | 5, 6 | not started |
+| 35 | Peak memory: measured and limited | agent | `tools/bench.py`, `src/board.cpp`, `docs/BENCHMARKS.md` | 6 | not started |
+| 36 | Release builds: link-time and profile-guided optimisation | agent, CI | `CMakeLists.txt`, `.github/workflows/release.yml` | 29 | not started |
+| 37 | Large reports in limited memory | agent | `src/report.cpp`, `src/cli.cpp`, `README.md` | none | not started |
+| 38 | Select the checks; read only what they use | agent | `src/cli.cpp`, `src/board.cpp`, `src/drc.cpp` | none | not started |
+| 39 | GPU broad phase: go or no-go | agent | `docs/BENCHMARKS.md`, `docs/ROADMAP.md` | 4, 33 | not started |
+| 40 | Read a board from standard input | agent | `src/cli.cpp`, `src/sexpr.cpp`, `README.md` | none | not started |
+| 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | not started |
+| 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | not started |
+| 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | not started |
+| 44 | Incremental creepage | agent | `src/creepage_board.cpp`, `src/drc.cpp` | 16, 15 | not started |
+| 45 | A zone refill as an edit | agent | `src/board.cpp`, `src/drc.cpp` | 16 | not started |
+| 46 | The live board through the IPC API, with no save | agent, Lee's machine | `kicad_plugin/hyperdrc`, `docs/BENCHMARKS.md` | 17, 40 | not started |
+| 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/hyperdrc`, `README.md` | 46 | not started |
+| 48 | Findings as markers in the editor | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47 | not started |
+| 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47, 16 | not started |
+| 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` (new) | 47 | not started |
+| 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | not started |
+| 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | not started |
+| 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
+| 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
+| 55 | `item_on_disabled_layer` | agent, CI | `src/board.cpp`, `src/drc.cpp` | none | not started |
+| 56 | `unresolved_variable`, `generic_warning` and `generic_error` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 11 | not started |
+| 57 | `assertion_failure` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | none | not started |
+| 58 | `padstack`, `padstack_invalid` and `through_hole_pad_without_hole` | agent, CI | `src/pad.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
+| 59 | `footprint` and `footprint_type_mismatch` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 58 | not started |
+| 60 | Schematic parity from a netlist | agent, CI | `src/netlist.cpp` (new), `src/cli.cpp`, `tools/bench.py` | none | not started |
+| 61 | `physical_clearance` and `physical_hole_clearance` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10 | not started |
+| 62 | The microvia sizes of a net class | agent, CI | `src/project.cpp`, `src/constraints.cpp` | none | not started |
+| 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | none | not started |
+| 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | not started |
+| 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | not started |
+| 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | not started |
+| 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | not started |
+| 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | not started |
+| 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` (new) | 10, 11 | not started |
+| 70 | Rule files: compare what KiCad accepts | agent, CI | `tools/parity_fuzz.py`, `src/dru.cpp` | 69 | not started |
+| 71 | `disallow` for text and graphics | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10, 11 | not started |
+| 72 | The length of a net as KiCad measures it | agent, CI | `src/length.cpp` (new), `src/connectivity.cpp` | 8 | not started |
+| 73 | `length_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 72 | not started |
+| 74 | `skew_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 73, 76 | not started |
+| 75 | `too_many_vias` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 8 | not started |
+| 76 | Differential pairs and `diff_pair_gap_out_of_range` | agent, CI | `src/diffpair.cpp` (new), `src/drc.cpp` | 8 | not started |
+| 77 | `diff_pair_uncoupled_length_too_long` | agent, CI | `src/diffpair.cpp`, `src/drc.cpp` | 76, 72 | not started |
+| 78 | Tuning profiles | agent, CI | `src/project.cpp`, `src/length.cpp`, `src/drc.cpp` | 72 | not started |
+| 79 | A polygon union: the options, measured | agent, CI | `src/polyset.cpp` (new), `third_party` (new), `NOTICE` | none | not started |
+| 80 | `copper_sliver` | agent, CI | `src/polyset.cpp`, `src/drc.cpp` | 79 | not started |
+| 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | not started |
+| 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | not started |
+| 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79 | not started |
+| 84 | Backdrills and post-machined layers | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | not started |
+| 85 | `track_not_centered_on_via` | agent, CI | `src/drc.cpp` | none | not started |
+| 86 | Item kinds that are not read give a note | agent, CI | `src/board.cpp`, `tests/test_board.cpp` | none | not started |
+| 87 | Read the boards that KiCad 11 writes | agent, CI | `src/board.cpp`, `tests/kicad` | 86 | not started |
+| 88 | A second baseline in CI: KiCad 11 | CI, needs Lee | `.github/workflows/ci.yml`, `tests/kicad`, `tools/bench.py` | 87, 25 | not started |
+| 89 | The finding type names of KiCad 11 | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tools/kicad_types.json` | 88, 52 | not started |
+| 90 | `copper_outside_board` and `hole_aspect_ratio` | agent, CI | `src/drc.cpp`, `src/dru.cpp` | 88 | not started |
+| 91 | Microvia stacks | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/dru.cpp` | 88 | not started |
+| 92 | Via stitching, thieving zones and guard zones | agent, CI | `src/board.cpp`, `src/drc.cpp` | 87 | not started |
+| 93 | Net chains | agent, CI | `src/board.cpp`, `src/dru.cpp`, `src/drc.cpp` | 88, 72 | not started |
+| 94 | `customProperty()`, `hasCustomProperty()` and `Parent` | agent, CI | `src/dru.cpp` | 88, 69 | not started |
+| 95 | `footprint_scaled_with_pads` | agent, CI | `src/drc.cpp` | 88, 63 | not started |
+| 96 | The tools without the SWIG module | agent, CI | `tests/kicad/check_pads.py`, `tools/kicad_io_timing.py` | 88 | not started |
+| 97 | Clipper2 3.0.0 for the KiCad 11 baseline | agent, CI | `third_party`, `src/polyset.cpp` | 79, 88 | not started |
+| 98 | The minimum groove width in KiCad's model | agent, CI | `src/project.cpp`, `src/kicad_creep.cpp`, `tests/kicad` | none | not started |
+| 99 | The groove width in the physical model | agent, needs Lee | `src/creepage.cpp`, `src/cli.cpp` | 98 | not started |
+| 100 | Creepage across a wall: the known limit | agent | `src/creepage.cpp`, `fuzz/fuzz_creepage.cpp` | none | not started |
+| 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad` | none | not started |
+| 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | not started |
+| 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `README.md` | 15 | not started |
+| 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | not started |
+| 105 | A report in KiCad's formats | agent, CI | `src/report.cpp`, `src/cli.cpp` | none | not started |
+| 106 | A SARIF report | agent | `src/report.cpp`, `src/cli.cpp` | none | not started |
+| 107 | A baseline: only the new findings | agent | `src/cli.cpp`, `src/report.cpp` | none | not started |
+| 108 | The options and exit codes of `kicad-cli` | agent | `src/cli.cpp`, `README.md` | none | not started |
+| 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | not started |
+| 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | not started |
+| 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
+| 112 | Tests by transformation | agent | `tools/metamorphic.py` (new), `tests/python` | none | not started |
+| 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new) | none | not started |
+| 114 | The same report on each platform | CI | `.github/workflows/ci.yml` | none | not started |
+| 115 | Boards in the formats of KiCad 6 to 9 | agent, CI | `tools/old_formats.py` (new), `.github/workflows` | none | not started |
+| 116 | A second corpus: open-hardware boards | agent, CI | `tools/corpus.json` (new), `.github/workflows` | 24 | not started |
+| 117 | Reader fuzzing with structure | agent, CI | `fuzz/fuzz_board.cpp`, `.github/workflows/ci.yml` | none | not started |
+| 118 | Unit tests for the fixture scripts | agent | `tests/kicad`, `tests/python`, `.github/workflows/ci.yml` | none | not started |
+| 119 | MSVC warnings as errors | agent, CI | `CMakeLists.txt`, `.github/workflows/ci.yml` | none | not started |
+| 120 | A shrinker for real boards | agent | `tools/shrink_board.py` (new) | 116 | not started |
 
 One branch and pull request per group:
 
@@ -191,10 +480,333 @@ One branch and pull request per group:
 | F | 14, 15 | Creepage |
 | G | 16, 17 | Incremental checking and the plugin |
 | H | 18, 19, 20 | Neck width, silkscreen, solder mask |
+| I | 21 to 28 | Parity upkeep |
+| J | 29 to 39 | Speed, second round |
+| K | 40 to 51 | The edit loop, second round |
+| L | 52 to 63 | Board and item checks |
+| M | 64 to 71 | The rule language |
+| N | 72 to 78 | Length and differential pairs |
+| O | 79 to 83 | Polygon sets |
+| P | 84 to 86 | Item kinds of KiCad 9 and 10 |
+| Q | 87 to 97 | KiCad 11 |
+| R | 98 to 103 | Creepage, second round |
+| S | 104 to 111 | Reports and integration |
+| T | 112 to 120 | Test depth |
 
-**Can start at once:** items 1, 7, 10, 13, 14 and 18 depend on nothing unbuilt. Start with
-item 1. The groups are worked in the order A, F, B, C, D, E, G, H (section 1.6): the letters
-and item numbers are kept as they were so that references to them stay valid.
+### Order of work
+
+The letters and the item numbers do not give the order. This list gives it. It follows Lee's
+priorities of 2026-12-22 (section 1.11). Groups A and F of the first plan came first and are
+done, but for item 15.
+
+1. **The gate.** Do items 21, 22 and 23. Then do item 24. Item 25 follows item 24.
+2. **Two tracks.** One session takes one group from each track in turn, and starts with the
+   first track. Two sessions can take one track each.
+   - *Speed and the edit loop:* item 29, group B (4, 5, 6), items 30 to 39, group G (16, 17),
+     items 40 to 51. Item 16 also needs item 9 of the other track. Item 40 needs nothing and
+     can go at any time.
+   - *Completeness:* item 52, groups C, D and E (7 to 13), group H (18, 19, 20) with item 79,
+     then groups L, M, N, O and P.
+3. **Item 15** closes after item 4. Its MPS part needs the per-item margins of item 4.
+4. **KiCad 11** (group Q). Do item 87 early. Items 88 to 97 start when KiCad 11.0.0 is
+   released.
+5. **Creepage, second round** (group R), then **reports and integration** (group S). Items
+   104, 105 and 108 are small and help Lee's other projects. They can go at any time.
+6. **Test depth** (group T) is last. Items 112 and 113 can go earlier.
+
+An item starts only when each item that it depends on is done. The line above the graph names
+the items that are ready now.
+
+### Dependency graph
+
+An arrow goes from an item to an item that depends on it. A frame holds one group.
+
+| Colour | State | Meaning |
+|---|---|---|
+| Green | done | The status is `done YYYY-MM-DD`. |
+| Amber | in progress | The status is `in progress`. |
+| Blue | ready | Not started, and each item that it depends on is done. |
+| Grey | waiting | Not started, and an item that it depends on is not done. |
+
+`tools/plan_graph.py` makes the graph from the two tables above. Do not edit the graph. Change
+the tables, then run `python3 tools/plan_graph.py --write`.
+
+<!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
+
+120 items: 4 done, 1 in progress, 45 ready, 70 waiting. In progress: 15. Ready now: 4, 5, 7, 10, 13, 18, 21, 22, 23, 29, 37, 38, 40, 52, 53, 54, 55, 57, 58, 60, 62, 63, 65, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
+
+```mermaid
+flowchart LR
+  classDef done fill:#d3efdd,stroke:#18794a,color:#10301f
+  classDef busy fill:#fbe7b5,stroke:#9a6200,color:#3a2700
+  classDef ready fill:#d6e4ff,stroke:#2459c9,color:#0f2350
+  classDef waiting fill:#eceff2,stroke:#8a94a0,color:#2b333d
+  subgraph gA ["A: Measurement and guardrails"]
+    i1["1 Scope ledger, stage timings, loop timing"]:::done
+    i2["2 Pin what is only verified by hand; honest..."]:::done
+    i3["3 Randomised parity against KiCad"]:::done
+  end
+  subgraph gB ["B: Speed"]
+    i4["4 Per-item broad-phase margin, flat constraint..."]:::ready
+    i5["5 Reader: one pass, wide scanning"]:::ready
+    i6["6 Reader: build less"]:::waiting
+  end
+  subgraph gC ["C: Connectivity"]
+    i7["7 Zone islands in connectivity; dangling tracks..."]:::ready
+    i8["8 Unconnected items"]:::waiting
+    i9["9 Isolated copper, starved thermals"]:::waiting
+  end
+  subgraph gD ["D: Copper graphics and text"]
+    i10["10 Copper graphics"]:::ready
+    i11["11 Text items: sizes and mirroring"]:::waiting
+    i12["12 Copper text geometry"]:::waiting
+  end
+  subgraph gE ["E: Courtyards"]
+    i13["13 Courtyard checks"]:::ready
+  end
+  subgraph gF ["F: Creepage"]
+    i14["14 Creepage engine"]:::done
+    i15["15 Creepage as a check"]:::busy
+  end
+  subgraph gG ["G: Incremental checking and the plugin"]
+    i16["16 Incremental re-check"]:::waiting
+    i17["17 Plugin on the serve mode; IPC spike"]:::waiting
+  end
+  subgraph gH ["H: Neck width, silkscreen, solder mask"]
+    i18["18 Connection width, intersecting zones"]:::ready
+    i19["19 Silkscreen"]:::waiting
+    i20["20 Solder mask bridges"]:::waiting
+  end
+  subgraph gI ["I: Parity upkeep"]
+    i21["21 Nightly parity: the creepage differences"]:::ready
+    i22["22 Nightly parity: the extra hole_to_hole..."]:::ready
+    i23["23 Nightly parity: the five single seeds"]:::ready
+    i24["24 Failed seeds become a permanent list"]:::waiting
+    i25["25 Move the baseline to KiCad 10.0.9"]:::waiting
+    i26["26 KiCad's integer ties: arc tracks and curved..."]:::waiting
+    i27["27 KiCad's integer ties: turned polygons"]:::waiting
+    i28["28 KiCad's integer ties: hole to hole, and..."]:::waiting
+  end
+  subgraph gJ ["J: Speed, second round"]
+    i29["29 A benchmark record for each commit, and a gate"]:::ready
+    i30["30 Reader: a bit-mask index of the structure"]:::waiting
+    i31["31 Reader: numbers as integers"]:::waiting
+    i32["32 Rule conditions: compile one time"]:::waiting
+    i33["33 Narrow phase: tests in batches"]:::waiting
+    i34["34 Thread scaling on Lee's machines"]:::waiting
+    i35["35 Peak memory: measured and limited"]:::waiting
+    i36["36 Release builds: link-time and profile-guided..."]:::waiting
+    i37["37 Large reports in limited memory"]:::ready
+    i38["38 Select the checks; read only what they use"]:::ready
+    i39["39 GPU broad phase: go or no-go"]:::waiting
+  end
+  subgraph gK ["K: The edit loop, second round"]
+    i40["40 Read a board from standard input"]:::ready
+    i41["41 The serve protocol: a specification and..."]:::waiting
+    i42["42 Each check declares its reach"]:::waiting
+    i43["43 Incremental connectivity"]:::waiting
+    i44["44 Incremental creepage"]:::waiting
+    i45["45 A zone refill as an edit"]:::waiting
+    i46["46 The live board through the IPC API, with no..."]:::waiting
+    i47["47 The plugin as an IPC plugin"]:::waiting
+    i48["48 Findings as markers in the editor"]:::waiting
+    i49["49 Checks in the background"]:::waiting
+    i50["50 A PCM package with the binaries"]:::waiting
+    i51["51 A benchmark of the edit loop"]:::waiting
+  end
+  subgraph gL ["L: Board and item checks"]
+    i52["52 A scope map of all KiCad finding types"]:::ready
+    i53["53 track_angle and track_segment_length"]:::ready
+    i54["54 invalid_outline and text_on_edge_cuts"]:::ready
+    i55["55 item_on_disabled_layer"]:::ready
+    i56["56 unresolved_variable, generic_warning and..."]:::waiting
+    i57["57 assertion_failure"]:::ready
+    i58["58 padstack, padstack_invalid and..."]:::ready
+    i59["59 footprint and footprint_type_mismatch"]:::waiting
+    i60["60 Schematic parity from a netlist"]:::ready
+    i61["61 physical_clearance and physical_hole_clearance"]:::waiting
+    i62["62 The microvia sizes of a net class"]:::ready
+    i63["63 Scaled footprints"]:::ready
+  end
+  subgraph gM ["M: The rule language"]
+    i64["64 fromTo()"]:::waiting
+    i65["65 memberOfGroup(), memberOfSheet() and..."]:::ready
+    i66["66 getField() and footprint fields"]:::ready
+    i67["67 Component classes"]:::ready
+    i68["68 The 'A' and 'B' forms, and the old function..."]:::ready
+    i69["69 Each property of the rule language"]:::waiting
+    i70["70 Rule files: compare what KiCad accepts"]:::waiting
+    i71["71 disallow for text and graphics"]:::waiting
+  end
+  subgraph gN ["N: Length and differential pairs"]
+    i72["72 The length of a net as KiCad measures it"]:::waiting
+    i73["73 length_out_of_range"]:::waiting
+    i74["74 skew_out_of_range"]:::waiting
+    i75["75 too_many_vias"]:::waiting
+    i76["76 Differential pairs and..."]:::waiting
+    i77["77 diff_pair_uncoupled_length_too_long"]:::waiting
+    i78["78 Tuning profiles"]:::waiting
+  end
+  subgraph gO ["O: Polygon sets"]
+    i79["79 A polygon union: the options, measured"]:::ready
+    i80["80 copper_sliver"]:::waiting
+    i81["81 Solder mask constraints in rules"]:::waiting
+    i82["82 silk_clearance in rules"]:::waiting
+    i83["83 Curves as polygons, as KiCad makes them"]:::waiting
+  end
+  subgraph gP ["P: Item kinds of KiCad 9 and 10"]
+    i84["84 Backdrills and post-machined layers"]:::ready
+    i85["85 track_not_centered_on_via"]:::ready
+    i86["86 Item kinds that are not read give a note"]:::ready
+  end
+  subgraph gQ ["Q: KiCad 11"]
+    i87["87 Read the boards that KiCad 11 writes"]:::waiting
+    i88["88 A second baseline in CI: KiCad 11"]:::waiting
+    i89["89 The finding type names of KiCad 11"]:::waiting
+    i90["90 copper_outside_board and hole_aspect_ratio"]:::waiting
+    i91["91 Microvia stacks"]:::waiting
+    i92["92 Via stitching, thieving zones and guard zones"]:::waiting
+    i93["93 Net chains"]:::waiting
+    i94["94 customProperty(), hasCustomProperty() and..."]:::waiting
+    i95["95 footprint_scaled_with_pads"]:::waiting
+    i96["96 The tools without the SWIG module"]:::waiting
+    i97["97 Clipper2 3.0.0 for the KiCad 11 baseline"]:::waiting
+  end
+  subgraph gR ["R: Creepage, second round"]
+    i98["98 The minimum groove width in KiCad's model"]:::ready
+    i99["99 The groove width in the physical model"]:::waiting
+    i100["100 Creepage across a wall: the known limit"]:::ready
+    i101["101 Pin KiCad's reported slot cases"]:::ready
+    i102["102 Creepage with copper graphics and text"]:::waiting
+    i103["103 A creepage table for a design review"]:::waiting
+  end
+  subgraph gS ["S: Reports and integration"]
+    i104["104 DRC exclusions from the project file"]:::ready
+    i105["105 A report in KiCad's formats"]:::ready
+    i106["106 A SARIF report"]:::ready
+    i107["107 A baseline: only the new findings"]:::ready
+    i108["108 The options and exit codes of kicad-cli"]:::ready
+    i109["109 A C interface for callers in one process"]:::waiting
+    i110["110 A pre-commit hook and a CI recipe"]:::waiting
+    i111["111 Release v0.2.0"]:::waiting
+  end
+  subgraph gT ["T: Test depth"]
+    i112["112 Tests by transformation"]:::ready
+    i113["113 Code that no compared board runs"]:::ready
+    i114["114 The same report on each platform"]:::ready
+    i115["115 Boards in the formats of KiCad 6 to 9"]:::ready
+    i116["116 A second corpus: open-hardware boards"]:::waiting
+    i117["117 Reader fuzzing with structure"]:::ready
+    i118["118 Unit tests for the fixture scripts"]:::ready
+    i119["119 MSVC warnings as errors"]:::ready
+    i120["120 A shrinker for real boards"]:::waiting
+  end
+  i1 --> i2
+  i2 --> i3
+  i1 --> i4
+  i1 --> i5
+  i5 --> i6
+  i7 --> i8
+  i8 --> i9
+  i10 --> i11
+  i11 --> i12
+  i14 --> i15
+  i4 --> i16
+  i5 --> i16
+  i6 --> i16
+  i9 --> i16
+  i1 --> i17
+  i16 --> i17
+  i12 --> i19
+  i12 --> i20
+  i21 --> i24
+  i22 --> i24
+  i23 --> i24
+  i24 --> i25
+  i24 --> i26
+  i26 --> i27
+  i22 --> i28
+  i27 --> i28
+  i5 --> i30
+  i5 --> i31
+  i4 --> i32
+  i4 --> i33
+  i5 --> i34
+  i6 --> i34
+  i6 --> i35
+  i29 --> i36
+  i4 --> i39
+  i33 --> i39
+  i16 --> i41
+  i16 --> i42
+  i8 --> i43
+  i16 --> i43
+  i15 --> i44
+  i16 --> i44
+  i16 --> i45
+  i17 --> i46
+  i40 --> i46
+  i46 --> i47
+  i47 --> i48
+  i16 --> i49
+  i47 --> i49
+  i47 --> i50
+  i16 --> i51
+  i11 --> i56
+  i58 --> i59
+  i10 --> i61
+  i8 --> i64
+  i10 --> i69
+  i11 --> i69
+  i69 --> i70
+  i10 --> i71
+  i11 --> i71
+  i8 --> i72
+  i72 --> i73
+  i73 --> i74
+  i76 --> i74
+  i8 --> i75
+  i8 --> i76
+  i72 --> i77
+  i76 --> i77
+  i72 --> i78
+  i79 --> i80
+  i20 --> i81
+  i19 --> i82
+  i20 --> i82
+  i79 --> i83
+  i86 --> i87
+  i25 --> i88
+  i87 --> i88
+  i52 --> i89
+  i88 --> i89
+  i88 --> i90
+  i88 --> i91
+  i87 --> i92
+  i72 --> i93
+  i88 --> i93
+  i69 --> i94
+  i88 --> i94
+  i63 --> i95
+  i88 --> i95
+  i88 --> i96
+  i79 --> i97
+  i88 --> i97
+  i98 --> i99
+  i10 --> i102
+  i12 --> i102
+  i15 --> i102
+  i15 --> i103
+  i16 --> i109
+  i106 --> i110
+  i108 --> i110
+  i24 --> i111
+  i50 --> i111
+  i24 --> i116
+  i116 --> i120
+```
+
+<!-- plan-graph:end -->
 
 Every item is also bound by the gates in [AGENTS.md](../AGENTS.md): the parity gate in the
 widened scope, fail closed, byte-identical output for any thread count, coverage, and the
@@ -1033,16 +1645,1639 @@ board. `zones_intersect` 14.
 
 **Done when:** 0 missed and 0 extra for `solder_mask_bridge`, or the options are reported.
 
+### Group I: parity upkeep
+
+The nightly run is the gate that finds what the fixtures do not. It is red. These items make it
+green and keep it green. Read KiCad's code at the tag before each correction.
+
+#### 21. Nightly parity: the creepage differences
+
+**Why:** The nightly run found 34 seeds with a creepage difference from 2026-11-22 to
+2026-12-22: 17 missed, 12 extra, and 5 with the two kinds. Issue #22 lists the seeds. A KiCad
+behaviour that HyperDRC does not match is a bug ([AGENTS.md](../AGENTS.md)).
+
+**Do:**
+- Run each seed again with `tools/parity_fuzz.py run --seeds N`. Record the shrunk board.
+- Put the seeds into groups, one group for each cause.
+- For each cause, read KiCad's code at the tag and get KiCad's answer from `kicad-cli`.
+- Correct HyperDRC. Add an entry to `tools/parity_fuzz_ignore.json` only when KiCad gives
+  different answers for one file.
+- Add one board for each cause to `tests/kicad`, with a `why` in `expect.json`.
+
+**Tests:** A unit test and a fixture board for each cause.
+
+**Done when:** All 34 seeds give `ok` or `kicad_varies`, and each cause has a fixture.
+
+#### 22. Nightly parity: the extra `hole_to_hole` findings
+
+**Why:** 13 seeds give a `hole_to_hole` finding that KiCad does not give. Most of them shrink to
+3 or 10 items and no rule.
+
+**Do:**
+- Run each seed again and compare the two holes. Record the distance in nm.
+- A tie in 1 nm is a generator fault, because hole to hole ties are not ported. Correct the
+  generator, then do item 28.
+- If the cause is not a tie, read `drc_test_provider_hole_to_hole.cpp` at the tag and correct
+  HyperDRC.
+- Add a fixture board for the cause.
+
+**Tests:** A unit test for the cause. A generator test that no hole pair is nearer than the tie
+band, if that was the cause.
+
+**Done when:** All 13 seeds give `ok`, and the cause is written in this section.
+
+#### 23. Nightly parity: the five single seeds
+
+**Why:** Five seeds each show a different fault: 103902843 (missed `clearance`), 103913726
+(extra `via_diameter`), 103941488 (extra `microvia_drill_out_of_range`, missed
+`drill_out_of_range`), 103946669 (missed `track_width`) and 104042263 (extra `clearance`, missed
+`shorting_items`).
+
+**Do:**
+- Do the steps of item 21 for each seed.
+- For seed 103941488, read how KiCad 10.0.8 decides that a via is a microvia.
+- For seed 104042263, read how KiCad decides between a short and a clearance finding.
+
+**Tests:** A unit test and a fixture board for each of the five causes.
+
+**Done when:** The five seeds give `ok`.
+
+#### 24. Failed seeds become a permanent list
+
+**Why:** A seed that failed one night is not run again. The same fault can come back and stay
+hidden for weeks.
+
+**Do:**
+- Add `tools/parity_seeds.json`: each seed that failed, with its date and its cause.
+- Run these seeds in `kicad-compare` on each pull request, after the 200 fixed seeds.
+- Make the nightly job add each new failed seed to its issue comment in the format of that file.
+
+**Tests:** Python tests for the file format and for the step that runs the list.
+
+**Done when:** The file holds each seed of issue #22, `kicad-compare` runs them, and three
+nightly runs in sequence are green.
+
+#### 25. Move the baseline to KiCad 10.0.9
+
+**Why:** KiCad 10.0.9 has the tag date 2026-12-11. It has 117 commits after 10.0.8. Some of them
+change DRC. The creepage path from a segment to an arc is stored by value. Backdrilled copper is
+not in the creepage graph. Collinear arcs are loaded as segments. A net class pattern can be
+plain text.
+
+**Do:**
+- Store the 10.0.9 packages in `lfarrand/kicad-packages` (section 6).
+- Change the version in `ci.yml` and in `expect.json`. Run `kicad-compare`.
+- Read each DRC commit between the two tags. Correct HyperDRC for each change of behaviour.
+- Compare the case "an arc against a track through freed memory" (item 15) again. KiCad's answer
+  is defined now. Reproduce it.
+- Change the version in [AGENTS.md](../AGENTS.md), `README.md` and the documents.
+
+**Tests:** A fixture board for each change of behaviour.
+
+**Done when:** `kicad-compare` and one nightly run of 5,000 seeds are green with KiCad 10.0.9,
+and no document names 10.0.8 as the baseline.
+
+#### 26. KiCad's integer ties: arc tracks and curved board edges
+
+**Why:** With ties permitted on all turned geometry, 26 of the seeds 0 to 599 gave a difference
+(item 3, measured on 2026-11-19). 22 of them had arc tracks and one had a curved board edge. The
+generator keeps these shapes a few nm from a tie.
+
+**Do:**
+- Port the arc collisions of `libs/kimath/src/geometry/shape_collisions.cpp` and `shape_arc.cpp`
+  at the tag, step for step.
+- Use them where a distance is in 1 nm of the limit.
+- Let the generator make exact ties for arc tracks and curved edges.
+
+**Tests:** Each ported function with values calculated by hand. `fuzz_kicad_int` includes the
+new functions.
+
+**Done when:** The seeds 0 to 3,599 give no difference with arc ties permitted.
+
+#### 27. KiCad's integer ties: turned polygons
+
+**Why:** Turned rectangle, chamfered and custom pads, and zone outlines, have no ported tie
+rule.
+
+**Do:**
+- Port the `SHAPE_LINE_CHAIN`, `SHAPE_SIMPLE` and `SHAPE_RECT` collisions at the tag.
+- Use them where a distance is in 1 nm of the limit.
+- Let the generator make exact ties for these shapes at each angle.
+
+**Tests:** Each ported function with values calculated by hand.
+
+**Done when:** The seeds 0 to 3,599 give no difference with polygon ties permitted.
+
+#### 28. KiCad's integer ties: hole to hole, and creepage
+
+**Why:** These are the last two shapes that the generator keeps from a tie. Two of the 26
+differences of item 26 were creepage.
+
+**Do:**
+- Port KiCad's hole to hole comparison at the tag.
+- Find where KiCad's creepage code rounds a length. Use the same rounding at a tie.
+- Remove the tie band from the generator. Remove the sentence about ties from
+  [AGENTS.md](../AGENTS.md).
+
+**Tests:** Tests at the limit, and 1 nm each side of it, for each shape pair.
+
+**Done when:** The generator makes ties for all shapes, and 5,000 seeds give no difference.
+
+### Group J: speed, second round
+
+Group B (items 4 to 6) stays first. These items follow it. Each item starts with a measurement.
+Each report must stay byte-identical unless the item says a different thing.
+
+#### 29. A benchmark record for each commit, and a gate
+
+**Why:** The tables in `BENCHMARKS.md` were measured by hand on 2026-11-17. A slower commit is
+found only if a person runs the benchmark.
+
+**Do:**
+- Count instructions with Callgrind for three demo boards in `kicad-compare`. An instruction
+  count is almost the same on each machine.
+- Write the stage times and the counts to a JSON record in the job's artifact.
+- Fail the job when a count is more than 2% above `tools/perf_budget.json`.
+- A pull request that increases a budget must give the measured cause in its description. Do not
+  increase a budget to make the job green.
+
+**Tests:** Python tests for the record and for the comparison. A test with a 5% slowdown put in
+on purpose.
+
+**Done when:** The job fails on the slowdown put in on purpose and is green on `main`.
+
+#### 30. Reader: a bit-mask index of the structure
+
+**Why:** *Hypothesis.* The method of simdjson stage 1 finds all special bytes of 64 bytes at one
+time. Its source measured 1.2 to 5.3 GB/s for JSON (Langdale and Lemire, arXiv 1902.08318; the
+simdjson 5.0 release notes). This was not measured on KiCad files. It can fail because KiCad
+tokens are short, and the work for each token can be the larger part.
+
+**Do:**
+- Measure first: after item 5, record the share of the scan stage on Jetson. Stop if it is less
+  than 10% of the read time, and write that here.
+- Make masks for `(`, `)`, `"`, the backslash and the newline. Find the bytes in strings with
+  the prefix XOR of the quote mask. Use a carry-less multiply where the processor has one.
+- Select the SSE2, AVX2, AVX-512 or NEON path when the program starts. Keep the scalar path.
+
+**Tests:** Each path against the scalar path on the fuzz corpus and on random buffers, at each
+alignment and at lengths 0 to 130.
+
+**Done when:** The reports are byte-identical, and the scan times before and after are in
+`BENCHMARKS.md`.
+
+#### 31. Reader: numbers as integers
+
+**Why:** *Hypothesis.* A KiCad coordinate is a decimal number in mm with 6 decimals or fewer. It
+can become nm with integer arithmetic only. The reader uses `from_chars` and `strtod` now. It
+can fail if number parsing is a small share.
+
+**Do:**
+- Measure first: record the share of number parsing in the read profile. Stop below 5%.
+- Add an integer path for numbers with 6 decimals or fewer. Keep the present path for all other
+  numbers.
+- Make sure that each number of each board in the corpus gives the same nm value.
+
+**Tests:** The two paths compared on 10 million random numbers and on each number of the fixture
+boards.
+
+**Done when:** The reports are byte-identical, and the times before and after are in
+`BENCHMARKS.md`.
+
+#### 32. Rule conditions: compile one time
+
+**Why:** Rule evaluation and `Checker::resolved` are 12.7% of the instructions on Jetson
+(section 1.2).
+
+**Do:**
+- Compile each condition to a flat program when the rule file is read.
+- Calculate a condition that uses only nets one time for each pair of nets, not for each pair of
+  items.
+- Keep the result for each interned rule item.
+
+**Tests:** A differential test: the compiled program against the present evaluator on generated
+rules and items.
+
+**Done when:** The reports are byte-identical on each board, and the share on Jetson before and
+after is recorded.
+
+#### 33. Narrow phase: tests in batches
+
+**Why:** *Hypothesis.* A structure of arrays, with a quick lower limit of the distance for 8
+pairs at one time, removes most exact tests. The exact integer test stays the decision. It can
+fail if the narrow phase is a small share after item 4.
+
+**Do:**
+- Measure first: record the `narrow_phase` share from `--timing` on Jetson, vme-wren and the MPS
+  board. Stop below 20%.
+- Put segment pairs into arrays. Reject a pair only when the lower limit proves that there is no
+  finding.
+- Keep the order of the findings.
+
+**Tests:** A differential test against the present narrow phase on generated boards.
+Thread-count invariance. TSan.
+
+**Done when:** The reports are byte-identical, and the times before and after are recorded.
+
+#### 34. Thread scaling on Lee's machines
+
+**Why:** All speed figures come from a 2-core machine. The effect of more cores is not known.
+
+**Do:**
+- Add `tools/thread_sweep.py`: it runs 1 to N threads and records each stage time.
+- Run it on Jetson and vme-wren on one of Lee's machines. Record the processor and the commit.
+- Name each stage that does not get faster, with its cause.
+- If one such stage is more than 15% of the run at 8 threads, make it parallel.
+
+**Tests:** Python tests for the tool with a false binary.
+
+**Done when:** The sweep table is in `BENCHMARKS.md`, and each stage that does not scale has a
+named cause.
+
+#### 35. Peak memory: measured and limited
+
+**Why:** `BENCHMARKS.md` has no memory figures for a usual run. Creepage used 3.4 GB on Jetson
+with a rule on each pair (item 15).
+
+**Do:**
+- Record the peak memory of each board in `tools/bench.py`. Add a column to `BENCHMARKS.md`.
+- Release the node trees when the board is built.
+- Name the three largest structures on Jetson.
+
+**Tests:** A Python test for the memory column.
+
+**Done when:** The column is in `BENCHMARKS.md`. *Target:* the peak on Jetson is 4 times the
+file size or less.
+
+#### 36. Release builds: link-time and profile-guided optimisation
+
+**Why:** The release build uses `-O3` only. MSVC 19.52 compiled `closest_polygons` incorrectly
+at `/O2`, so a new optimisation needs a proof.
+
+**Do:**
+- Measure a build with link-time optimisation, then one with a profile. Use only the fixture
+  boards and generated boards for the profile.
+- Keep an optimisation only if it is 5% faster or more on Jetson.
+- Compare the reports of the usual build and the optimised build on each board in CI.
+
+**Tests:** The comparison step is the test.
+
+**Done when:** The decision and its numbers are in `BENCHMARKS.md`, and the reports of the two
+builds are byte-identical.
+
+#### 37. Large reports in limited memory
+
+**Why:** Jetson with a creepage rule on each pair gave 898,725 findings and used 3.4 GB (item
+15). KiCad stops at 199 findings of a type (499 for two types).
+
+**Do:**
+- Add `--max-per-type N`. The default is no limit.
+- Write the findings to the file as they are sorted. Do not keep a second copy.
+- When a limit removes findings, the report gives the number removed for each type. The exit
+  code does not change.
+
+**Tests:** CLI tests: the limit, the number removed, and the same first N findings as a run with
+no limit.
+
+**Done when:** The peak memory of the Jetson run with and without the limit is recorded, and
+`--help` and `README.md` describe the option.
+
+#### 38. Select the checks; read only what they use
+
+**Why:** Each new check makes the reader do more work. A user who wants only copper checks after
+an edit must not get slower runs. One user report says that KiCad's DRC on one board went from
+more than 10 minutes to 8.5 s without the silkscreen check. This was not measured here.
+
+**Do:**
+- Add `--only TYPES` and `--skip TYPES`.
+- The reader skips an item kind that no selected check reads.
+- The report lists each check that was not selected as not checked. The exit code is then 3 when
+  there are no findings.
+
+**Tests:** CLI tests: each type alone gives the same findings of that type as a full run.
+
+**Done when:** A run with `--only clearance` on Jetson is not slower than the run before item
+10, and the number is recorded.
+
+#### 39. GPU broad phase: go or no-go
+
+**Why:** *Hypothesis.* A GPU sweep can find candidate pairs faster. Its source measured 55 ms
+for 1,097,664 segments, against 12,821 ms for its own R-tree checker (PDRC, DAC 2024; a copied
+layout, spacing only). The full check of Jetson is 219 ms on 2 cores, so the transfer to the GPU
+can cost more than it saves. This item starts only if item 33 shows that the pair search is the
+largest stage.
+
+**Do:**
+- Measure the pairs for each second of the CPU path after items 4 and 33.
+- Write an estimate of the end-to-end time with a GPU for vme-wren.
+- Build a prototype only if the estimate is 2 times faster or more.
+
+**Tests:** None if the answer is no-go. A differential test against the CPU path if a prototype
+is built.
+
+**Done when:** The decision and its numbers are in `BENCHMARKS.md` and `ROADMAP.md`.
+
+### Group K: the edit loop, second round
+
+Group G (items 16 and 17) stays first. These items make the serve mode complete and put the
+checker into KiCad's editor without the SWIG module.
+
+#### 40. Read a board from standard input
+
+**Why:** KiCad's IPC API can give the board of the editor as text. The plugin writes a temporary
+file now.
+
+**Do:**
+- `--input -` reads the board from standard input.
+- The project file and the rule file then come from `--project` and a new `--rules` option. No
+  file is found by name.
+- A run with `--input -` and no `--project` or `--no-project` is an error with exit code 64.
+
+**Tests:** CLI tests: the report from a file and from standard input is byte-identical. Empty
+input and cut input give an error.
+
+**Done when:** The tests pass on Linux, Windows and macOS, and `--help` and `README.md` describe
+the option.
+
+#### 41. The serve protocol: a specification and schemas
+
+**Why:** A second client (the plugin, a CI tool, HyperRoute) needs a protocol that does not
+change without notice.
+
+**Do:**
+- Write `docs/PROTOCOL.md`: each request, each reply, each error, and a version number.
+- The first message gives the version. The server refuses a version that it does not know.
+- Write a JSON Schema for the report and for each message.
+- Make sure in CI that the report of each fixture board agrees with the schema.
+
+**Tests:** Python tests that send each request and each malformed request.
+
+**Done when:** The schema step is green in CI, and the plugin uses only messages that are in the
+specification.
+
+#### 42. Each check declares its reach
+
+**Why:** Items 7 to 20 and 52 to 103 add checks after the incremental engine exists. A new check
+with an incorrect reach gives old findings after an edit.
+
+**Do:**
+- Give each finding type one reach in the code: a pair in a distance, a net, or the full board.
+- The incremental engine uses only this table to decide what to do again.
+- A test fails when a finding type has no reach. It also fails when the edit sequences of item
+  16 do not make that type.
+
+**Tests:** The differential test of item 16, for each finding type.
+
+**Done when:** The test covers each finding type in `TYPES`, and [AGENTS.md](../AGENTS.md) says
+that a new check adds its reach.
+
+#### 43. Incremental connectivity
+
+**Why:** After item 8, an edit to one track changes the clusters of one or two nets. A full
+connectivity pass on Jetson costs more than the 50 ms target of item 16.
+
+**Do:**
+- Keep the clusters of each net.
+- After an edit, build again only the nets of the items that changed. Include the nets that
+  those items touched before the edit or touch now.
+- Do the full pass when a zone fill or a pad with no net changes.
+
+**Tests:** Random edit sequences: the clusters are the same as those of a fresh run after each
+step.
+
+**Done when:** The differential test is green, and the connectivity time for one moved track on
+Jetson is recorded.
+
+#### 44. Incremental creepage
+
+**Why:** Creepage is the slowest check: 49 s on the MPS board in KiCad's model (item 15). An
+edit far from the high-voltage nets changes no path.
+
+**Do:**
+- Keep each network and the result of each net pair.
+- After an edit, search again only the pairs that have copper near the change. "Near" is the
+  largest creepage distance, from the old position and from the new position.
+- Do the full check when the outline, a slot, a hole or a rule changes.
+
+**Tests:** Random edit sequences on boards with creepage rules: each report is byte-identical to
+a fresh run, in the two models.
+
+**Done when:** The differential test is green, and the time for one moved track on the MPS board
+is recorded (summary numbers only).
+
+#### 45. A zone refill as an edit
+
+**Why:** A refill in KiCad writes each fill again. Most islands do not change, but all their
+text moves.
+
+**Do:**
+- Compare the fills island by island, with a hash of the points of each island.
+- Check again only the islands that changed, and the items in their boxes.
+
+**Tests:** Random refills in the edit sequences of item 16: each report is byte-identical to a
+fresh run.
+
+**Done when:** The differential test is green. *Target:* a Jetson refill with one changed island
+gives a report in 100 ms or less.
+
+#### 46. The live board through the IPC API, with no save
+
+**Why:** *Hypothesis.* `Board.get_as_string()` of KiCad 10's IPC API gives the board as it is in
+the editor, with the edits that are not saved. A review of the protocol by a third party says
+so; KiCad's source was not read. It can fail if the call is slower than a save.
+
+**Do:**
+- Measure first: call it in KiCad 10 on Jetson. Compare the text with a saved file. Record its
+  time against the save time of item 1.
+- If it is correct and not slower, send the text to the serve process (item 40).
+- Keep the temporary file path for KiCad 9.
+
+**Tests:** Plugin tests with a false API object.
+
+**Done when:** The two times are in `BENCHMARKS.md`, and the plugin uses the faster path.
+
+#### 47. The plugin as an IPC plugin
+
+**Why:** KiCad 11 removes the SWIG `pcbnew` module (KiCad's `kicad-python` repository says so).
+The plugin is a SWIG action plugin.
+
+**Do:**
+- Add `plugin.json` and an entry point that uses the `kicad-python` package.
+- Keep the SWIG plugin for KiCad 9. The two use the same code for the serve process and for the
+  list of findings.
+- Say plainly in the pull request if the plugin was tried in KiCad's editor. If it was not, ask
+  Lee.
+
+**Tests:** Plugin tests with a false `kipy` module: start, check, an editor that does not
+answer.
+
+**Done when:** The plugin runs a check in KiCad 10 and in KiCad 11.0.0-rc1 with no SWIG module.
+
+#### 48. Findings as markers in the editor
+
+**Why:** *Hypothesis.* KiCad 10's API call `InjectDrcError` makes a marker with a message, a
+position and item ids. KiCad's own DRC run removes such a marker. The same third-party review
+says so; KiCad's source was not read. The list of the plugin cannot show a position on the
+board.
+
+**Do:**
+- Try the call in KiCad 10 and KiCad 11.0.0-rc1. Write what it does.
+- Add an option that makes one marker for each finding. Each marker text starts with "HyperDRC".
+- When the user selects a finding in the list, select its items in the editor.
+
+**Tests:** Plugin tests with a false API object.
+
+**Done when:** A finding selected in the list selects its items in the editor, and the result of
+the trial is in `ROADMAP.md`.
+
+#### 49. Checks in the background
+
+**Why:** The IPC API sends no message when the board changes (stated by the same review). The
+user must start each check.
+
+**Do:**
+- The plugin gets the board text at an interval and compares a hash.
+- It waits until the board does not change for a set time, then starts a check.
+- It discards a result if the board changed while the check ran.
+
+**Tests:** Plugin tests with a false clock: no check while the board changes, one check after,
+an old result discarded.
+
+**Done when:** With the option on, an edit in KiCad's editor updates the list with no action
+from the user.
+
+#### 50. A PCM package with the binaries
+
+**Why:** The user copies the plugin and the binary by hand now. KiCad's Plugin and Content
+Manager (PCM) installs a ZIP file with `metadata.json`, `plugins/` and `resources/icon.png`.
+
+**Do:**
+- Build one ZIP file with the binaries for Windows, Linux, and macOS (arm64 and x86-64) in
+  `plugins/bin`.
+- The plugin selects the binary for the machine.
+- `tools/check_pcm.py` compares the archive with KiCad's PCM schema and runs the binary for the
+  machine it is on.
+
+**Tests:** Python tests of the check tool on a correct archive and on three incorrect archives.
+
+**Done when:** The release workflow builds the archive and its SHA-256, and the check tool
+passes on the three systems.
+
+#### 51. A benchmark of the edit loop
+
+**Why:** Item 16 has one target for one edit. A user makes many types of edit.
+
+**Do:**
+- Add `tools/edit_bench.py`. It plays a fixed sequence of edits through the serve mode: move a
+  track, add a via, delete a footprint, refill.
+- Record the median time and the 95th percentile for each type of edit, on Jetson and vme-wren.
+
+**Tests:** Python tests with a false serve process.
+
+**Done when:** The table is in `BENCHMARKS.md`, and item 29's record includes these times.
+
+### Group L: board and item checks
+
+KiCad 10.0.8 has 67 finding types (`pcbnew/drc/drc_item.cpp` at the tag, read on 2026-12-22).
+HyperDRC does 14 of them and items 7 to 20 add 20. This group adds the types that need no new
+geometry kernel. For each item, read the named provider at the tag first.
+
+#### 52. A scope map of all KiCad finding types
+
+**Why:** The plan had no full list of KiCad's finding types. A type that KiCad adds is not seen.
+
+**Do:**
+- Add `tools/kicad_types.json`: each of the 67 types, with one status: checked, the plan item
+  that adds it, or out of scope with the cause.
+- A test compares the checked types with `TYPES` in `tools/bench.py`.
+- In `kicad-compare`, compare the file with the keys of `rule_severities` in a project file that
+  the installed KiCad wrote. Fail when KiCad has a type that the file does not have.
+- Make the table of types in `ROADMAP.md` from the file.
+
+**Tests:** Python tests for the file and for the two comparisons.
+
+**Done when:** The CI step is green, and `ROADMAP.md` shows a status for each of the 67 types.
+
+#### 53. `track_angle` and `track_segment_length`
+
+**Why:** The two constraints are parsed and not checked. A rule that uses one is not applied.
+
+**Do:**
+- Read `drc_test_provider_track_angle.cpp` and `drc_test_provider_track_segment_length.cpp` at
+  the tag.
+- Add the two checks. Find how KiCad measures the angle between two tracks that connect.
+- Add the fixture `track_shape`. Add the two constraints to the generator.
+
+**Tests:** Unit tests for each angle case and each length case.
+
+**Done when:** 0 missed and 0 extra for the two types.
+
+#### 54. `invalid_outline` and `text_on_edge_cuts`
+
+**Why:** HyperDRC writes a note when it skips an outline graphic. KiCad gives a finding when the
+outline is not closed. All edge checks are in doubt on such a board.
+
+**Do:**
+- Read `drc_test_provider_misc.cpp` at the tag for `invalid_outline`.
+- Give `invalid_outline` for an outline that is open or that crosses itself, at KiCad's
+  position.
+- Find which code at the tag gives `text_on_edge_cuts` (search for `DRCE_TEXT_ON_EDGECUTS`). If
+  no code gives it, record that in the scope map of item 52.
+- Add the fixture `outline_faults`.
+
+**Tests:** Unit tests: an open outline, a gap smaller than KiCad's chaining distance, a
+self-crossing outline.
+
+**Done when:** 0 missed and 0 extra for the two types.
+
+#### 55. `item_on_disabled_layer`
+
+**Why:** An item on a layer that the board does not use is a fault of the board file. KiCad
+reports it.
+
+**Do:**
+- Read the enabled layers of the board.
+- Give the finding for each item on a layer that is not enabled, as `drc_test_provider_misc.cpp`
+  does.
+- Add the fixture `disabled_layer`.
+
+**Tests:** Unit tests for each item kind.
+
+**Done when:** 0 missed and 0 extra for the type.
+
+#### 56. `unresolved_variable`, `generic_warning` and `generic_error`
+
+**Why:** A text item can hold `${DRC_ERROR ...}` or `${DRC_WARNING ...}`. KiCad makes a finding
+from it. Text that holds a variable with no value is also a finding.
+
+**Do:**
+- Use the text items that item 11 reads.
+- Find in KiCad's code which variables have a value, and where.
+- Add the fixture `text_variables`.
+
+**Tests:** Unit tests for each variable source: the board, the project, a footprint field.
+
+**Done when:** 0 missed and 0 extra for the three types.
+
+#### 57. `assertion_failure`
+
+**Why:** The `assertion` constraint is parsed and not checked.
+
+**Do:**
+- Calculate the expression of each assertion for each item that the rule selects.
+- A property that HyperDRC does not know makes the rule not applied.
+- Add the fixture `assertions`. Add assertions to the generator.
+
+**Tests:** Unit tests for an assertion that is true, one that is false, and one with an unknown
+property.
+
+**Done when:** 0 missed and 0 extra for the type.
+
+#### 58. `padstack`, `padstack_invalid` and `through_hole_pad_without_hole`
+
+**Why:** 37 findings (section 1.1). The pads are read already.
+
+**Do:**
+- Read `drc_test_provider_footprint_checks.cpp` and the pad checks that it calls at the tag.
+- Add each pad check that KiCad does. The provider also gives `shorting_items` for a net-tie
+  footprint: add that case.
+- Add the fixture `padstacks`, with one pad for each message.
+
+**Tests:** Unit tests for each message.
+
+**Done when:** 0 missed and 0 extra for the three types.
+
+#### 59. `footprint` and `footprint_type_mismatch`
+
+**Why:** A footprint with the attribute "SMD" and through-hole pads is a fault for assembly.
+KiCad reports it.
+
+**Do:**
+- Add the footprint checks of the same provider.
+- Add the fixture `footprint_faults`.
+
+**Tests:** Unit tests for each attribute and pad mix.
+
+**Done when:** 0 missed and 0 extra for the two types.
+
+#### 60. Schematic parity from a netlist
+
+**Why:** Lee's fast CI tier runs KiCad's DRC with schematic parity. Seven finding types come
+from it. A schematic reader is not necessary: `kicad-cli sch export netlist` writes a netlist.
+
+**Do:**
+- Read `drc_test_provider_schematic_parity.cpp` at the tag.
+- Add `--netlist FILE`. Read the netlist in KiCad's S-expression format.
+- Add the seven types: `duplicate_footprints`, `missing_footprint`, `extra_footprint`,
+  `net_conflict`, `footprint_symbol_mismatch`, `footprint_filters_mismatch` and
+  `footprint_symbol_field_mismatch`.
+- `tools/bench.py` exports the netlist and gives `--schematic-parity` to KiCad. Add the netlist
+  reader to a fuzz target.
+
+**Tests:** Unit tests for each type. A fixture project with a schematic.
+
+**Done when:** 0 missed and 0 extra for the seven types on the demo boards that have a
+schematic.
+
+#### 61. `physical_clearance` and `physical_hole_clearance`
+
+**Why:** The two constraints are parsed and not checked (`src/dru.cpp`). They apply between
+items on all layers, and to items that are not copper.
+
+**Do:**
+- Read `drc_test_provider_physical_clearance.cpp` at the tag.
+- Add the checks for the item kinds that are read. A rule that selects a kind that is not read
+  stays not applied.
+- Add the fixture `physical`.
+
+**Tests:** Unit tests for each item pair, on one layer and on two layers.
+
+**Done when:** 0 missed and 0 extra for the findings that the two constraints make.
+
+#### 62. The microvia sizes of a net class
+
+**Why:** A net class's microvia diameter replaces the board minimum for the microvias of that
+class (`drc_engine.cpp`; found in item 2 and not modelled). The fixture `via_types` sets the two
+equal.
+
+**Do:**
+- Read the microvia diameter and drill of each net class.
+- Apply them as KiCad's implicit rules do.
+- Add microvias of a second net class to `via_types`, with other values.
+
+**Tests:** Unit tests of the constraint that applies to a microvia of each class.
+
+**Done when:** The new `via_types` board has 0 missed and 0 extra.
+
+#### 63. Scaled footprints
+
+**Why:** A scaled footprint is not read: its pads and graphics are not checked, and the report
+says so.
+
+**Do:**
+- Find in KiCad's code how a scale changes each pad and each graphic.
+- Read scaled footprints. Remove the note.
+- Add the fixture `scaled`. Compare each pad with `check_pads.py`.
+
+**Tests:** Unit tests for a scale on each pad shape.
+
+**Done when:** `check_pads.py` agrees on each pad of the fixture, and the note is gone.
+
+### Group M: the rule language
+
+A rule that uses an unknown function is reported as not applied, and the exit code is 3. These
+items remove each cause of that note. Read `pcbnew/pcbexpr_functions.cpp` and
+`pcbnew/drc/drc_rule_condition.cpp` at the tag first.
+
+#### 64. `fromTo()`
+
+**Why:** A rule with `fromTo()` is not applied. KiCad answers it from a cache of the paths
+between pads (`pcbnew/connectivity/from_to_cache.cpp`).
+
+**Do:**
+- Read that file at the tag.
+- Find the items on the path between the two pads in the graph of item 7.
+- Add the fixture `from_to`. Add the function to the generator.
+
+**Tests:** Unit tests: a path of tracks, a path through a via, a net with a branch.
+
+**Done when:** The fixture matches KiCad, and no rule with `fromTo()` is reported as not
+applied.
+
+#### 65. `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()`
+
+**Why:** Rules with these functions are not applied.
+
+**Do:**
+- Read the groups of the board and the sheet path of each footprint.
+- Add the three functions, with KiCad's pattern rules.
+- Add the fixture `rule_members`.
+
+**Tests:** Unit tests for a group in a group, a sheet in a sheet, and a pattern.
+
+**Done when:** The fixture matches KiCad.
+
+#### 66. `getField()` and footprint fields
+
+**Why:** A rule with `getField()` is not applied.
+
+**Do:**
+- Read the fields of each footprint.
+- Add the function for a footprint and for an item in a footprint, as KiCad does.
+- Add the case to the fixture `rule_members`.
+
+**Tests:** Unit tests for a field that exists, one that does not, and an empty one.
+
+**Done when:** The fixture matches KiCad.
+
+#### 67. Component classes
+
+**Why:** A rule with `hasComponentClass()` or `A.ComponentClass` is not applied.
+
+**Do:**
+- Find in KiCad's code where the classes of a footprint come from: the board file, the project
+  file, or both.
+- Add the function and the property.
+- Add the fixture `component_classes`.
+
+**Tests:** Unit tests for a footprint with no class, one class and two classes.
+
+**Done when:** The fixture matches KiCad.
+
+#### 68. The `'A'` and `'B'` forms, and the old function names
+
+**Why:** The area functions accept `'A'` and `'B'` as their argument in KiCad. KiCad also
+accepts names that it marks as deprecated: `memberOf`, `insideCourtyard`, `insideFrontCourtyard`
+and `insideBackCourtyard`.
+
+**Do:**
+- Add the two forms to each area function.
+- Add each deprecated name with the behaviour of KiCad 10.0.8.
+- Add the cases to the fixture `area_rules`.
+
+**Tests:** Unit tests for each form and each name.
+
+**Done when:** The fixture matches KiCad, and the list of unknown functions in `USER_GUIDE.md`
+is empty.
+
+#### 69. Each property of the rule language
+
+**Why:** A condition can use each property that KiCad registers for a board item. HyperDRC knows
+the ones that its tests found. A property that it does not know makes the rule not applied.
+
+**Do:**
+- Make `tools/kicad_properties.json` from KiCad's property registrations at the tag: the class,
+  the name and the type of each property.
+- Give each property one status: answered, or not answered with the cause.
+- Add each property whose item kind is read.
+- Add the fixture `rule_properties`, with one rule for each property.
+
+**Tests:** A test that each property in the file has a parser test.
+
+**Done when:** The fixture matches KiCad, and the file shows no property without a status.
+
+#### 70. Rule files: compare what KiCad accepts
+
+**Why:** HyperDRC must refuse a rule file when KiCad refuses it, and only then. The fixtures
+test a few errors.
+
+**Do:**
+- Let the generator write rules from the full grammar, with errors put in on purpose.
+- Compare: KiCad refuses the file or not, and which rules each program applies.
+- A difference is a mismatch of the seed.
+
+**Tests:** Generator tests: each error kind is made, and the comparison finds a difference put
+in on purpose.
+
+**Done when:** 5,000 seeds give no difference in which files and rules are accepted.
+
+#### 71. `disallow` for text and graphics
+
+**Why:** `disallow text` and `disallow graphic` rules are reported as not applied.
+
+**Do:**
+- Add text and graphics to the `disallow` check, in rule areas and in rules.
+- Add the cases to the fixture `keepouts`.
+
+**Tests:** Unit tests for each item kind in a keepout and out of it.
+
+**Done when:** 0 missed and 0 extra for `items_not_allowed` with text and graphics in scope.
+
+### Group N: length and differential pairs
+
+The 68 findings of these types are all on vme-wren (section 1.1). Read
+`drc_test_provider_matched_length.cpp` and `drc_test_provider_diff_pair_coupling.cpp` at the tag
+first.
+
+#### 72. The length of a net as KiCad measures it
+
+**Why:** The length checks, the skew check and the uncoupled length all use KiCad's length
+calculation. It counts the height of a via from the stackup, the pad-to-die length, and the part
+of a track that is in a pad.
+
+**Do:**
+- Read `pcbnew/length_delay_calculation` at the tag.
+- Port the calculation. Read the stackup heights and the pad-to-die lengths.
+- Compare with the lengths in KiCad's findings on vme-wren.
+
+**Tests:** Unit tests: tracks, arcs, a via between two layers, a track that ends in a pad, a
+pad-to-die length.
+
+**Done when:** Each length in KiCad's 34 `length_out_of_range` findings on vme-wren agrees to
+the last digit that KiCad prints.
+
+#### 73. `length_out_of_range`
+
+**Why:** 34 findings on vme-wren.
+
+**Do:**
+- Add the `length` constraint with its minimum and its maximum.
+- Find which items KiCad names in the finding.
+- Add the fixture `lengths`. Add the constraint to the generator.
+
+**Tests:** Unit tests for a net below, in and above the range.
+
+**Done when:** 0 missed and 0 extra for the type.
+
+#### 74. `skew_out_of_range`
+
+**Why:** The `skew` constraint compares the lengths of the nets that one rule selects, and the
+two nets of a differential pair.
+
+**Do:**
+- Add the constraint for a group of nets and for a pair.
+- Add the case to the fixture `lengths`.
+
+**Tests:** Unit tests for a group and for a pair.
+
+**Done when:** 0 missed and 0 extra for the type.
+
+#### 75. `too_many_vias`
+
+**Why:** The `via_count` constraint is parsed and not checked.
+
+**Do:**
+- Count the vias of each net that a rule selects.
+- Add the case to the fixture `lengths`.
+
+**Tests:** Unit tests for a net at the limit and one above it.
+
+**Done when:** 0 missed and 0 extra for the type.
+
+#### 76. Differential pairs and `diff_pair_gap_out_of_range`
+
+**Why:** 28 findings on vme-wren. KiCad finds the two nets of a pair by their names, and then
+the segments that are coupled.
+
+**Do:**
+- Read `drc_test_provider_diff_pair_coupling.cpp` at the tag.
+- Find the pairs and the coupled segments as KiCad does.
+- Add the gap check. Add the fixture `diff_pairs`. Add pairs to the generator.
+
+**Tests:** Unit tests: each name pattern, parallel segments, segments at an angle, arcs.
+
+**Done when:** 0 missed and 0 extra for the type.
+
+#### 77. `diff_pair_uncoupled_length_too_long`
+
+**Why:** 6 findings on vme-wren.
+
+**Do:**
+- Add the length of the parts of a pair that are not coupled.
+- Add the case to the fixture `diff_pairs`.
+
+**Tests:** Unit tests for a pair with one uncoupled part and with two.
+
+**Done when:** 0 missed and 0 extra for the type.
+
+#### 78. Tuning profiles
+
+**Why:** KiCad 10 has tuning profiles: a length can be a time. Two finding types come from them:
+`missing_tuning_profile` and `tuning_profile_track_geometries`.
+
+**Do:**
+- Read the tuning profiles of the project file.
+- Add the two checks.
+- Find how KiCad changes a time to a length, and use it in items 73 and 74.
+- Add the fixture `tuning`.
+
+**Tests:** Unit tests for a net with a profile, with none, and with a track that does not agree
+with its profile.
+
+**Done when:** 0 missed and 0 extra for the two types.
+
+### Group O: polygon sets
+
+Some KiCad checks use the union of all copper of a net. The kernel has no union. Lee's decision
+of 2026-11-18 stays: report the options before a union is built. Item 79 is that report, with
+measurements.
+
+#### 79. A polygon union: the options, measured
+
+**Why:** KiCad 10.0.8 uses Clipper2 2.0.1 for its unions (`thirdparty/clipper2` at the tag, read
+on 2026-12-22). Clipper2 has the Boost Software License 1.0. The same library version does not
+make the same output certain. A fused multiply-add can change a point that is then rounded (a
+comment in Clipper2's own code).
+
+**Do:**
+- Write the options in the pull request: Clipper2 at KiCad's version, a union written for this
+  kernel, or no union.
+- Measure the first option: build the union of the copper of each net on one layer of vme-wren.
+  Compare the area and the number of points with KiCad's result, from the `pcbnew` module in CI.
+- Put the library behind one module, so that items 18, 20, 80 and 97 use one interface.
+- Do not merge. Lee's merge is his approval of the dependency (section 3).
+
+**Tests:** Unit tests of the module on squares, holes, shapes that touch, and shapes with no
+area. A fuzz target.
+
+**Done when:** The pull request shows the options and the measured comparison with KiCad.
+
+#### 80. `copper_sliver`
+
+**Why:** KiCad reports thin points of copper. Its check uses the union of the copper of a layer.
+
+**Do:**
+- Read `drc_test_provider_sliver_checker.cpp` at the tag.
+- Port the check on the union of item 79.
+- Add the fixture `slivers`.
+
+**Tests:** Unit tests for an angle below, at and above KiCad's limit.
+
+**Done when:** 0 missed and 0 extra for the type.
+
+#### 81. Solder mask constraints in rules
+
+**Why:** The constraints `solder_mask_expansion`, `bridged_mask` and `solder_mask_sliver` are
+parsed and not checked. KiCad 10.0.9 applies a mask expansion rule to vias.
+
+**Do:**
+- Add the three constraints to the mask check of item 20.
+- Add the cases to the fixture `mask`.
+
+**Tests:** Unit tests of which expansion applies: the board, the footprint, the pad, the rule.
+
+**Done when:** The fixture matches KiCad, and no rule with these constraints is reported as not
+applied.
+
+#### 82. `silk_clearance` in rules
+
+**Why:** The `silk_clearance` constraint is parsed and not checked. With a mask web minimum
+above 0, KiCad tests silk against the mask shape after it is healed.
+
+**Do:**
+- Add the constraint to the silk check of item 19.
+- Use the mask shape of item 20 when KiCad uses it.
+- Add the cases to the fixture `silk`.
+
+**Tests:** Unit tests with the mask web minimum at 0 and above 0.
+
+**Done when:** The fixture matches KiCad.
+
+#### 83. Curves as polygons, as KiCad makes them
+
+**Why:** Where KiCad changes a curve to a polygon, its largest error is the board's `max_error`
+(0.005 mm by default). A check on a union agrees with KiCad only when the polygon has the same
+points.
+
+**Do:**
+- Read `libs/kimath/src/geometry/geometry_utils.cpp` and the callers in the union checks at the
+  tag.
+- Port the number of segments, the start angle and the side of the error.
+- Use these polygons only where KiCad uses them. The pair checks keep their exact arcs.
+
+**Tests:** Unit tests against the points that KiCad's `pcbnew` module gives for circles and arcs
+of ten sizes.
+
+**Done when:** The points agree for each test shape, and items 18, 20 and 80 use the function.
+
+### Group P: item kinds of KiCad 9 and 10
+
+KiCad 9 and KiCad 10 added item kinds that HyperDRC does not read. An item kind that is not read
+must give a note.
+
+#### 84. Backdrills and post-machined layers
+
+**Why:** KiCad 10 has backdrills and post-machining. A bore removes copper from layers. KiCad
+gives `track_on_post_machined_layer`, and KiCad 10.0.9 leaves backdrilled copper out of the
+creepage graph.
+
+**Do:**
+- Read the backdrill and post-machining fields of vias and pads.
+- Until the checks are done, a board that has them gets a note, and the exit code is 3.
+- Find which code at the tag gives the finding type (search for
+  `DRCE_TRACK_ON_POST_MACHINED_LAYER`). Add the check.
+- Remove copper that a bore removes from each pair check and from creepage.
+- Add the fixture `backdrill`.
+
+**Tests:** Unit tests for each layer of a backdrilled via.
+
+**Done when:** 0 missed and 0 extra for the type, and the fixture matches KiCad in creepage.
+
+#### 85. `track_not_centered_on_via`
+
+**Why:** This finding type is new in KiCad 10.
+
+**Do:**
+- Find which code at the tag gives the type (search for `DRCE_TRACK_NOT_CENTERED_ON_VIA`). Find
+  the tolerance.
+- If no code gives it, record that in the scope map of item 52 and close this item.
+- Add the check. Add the fixture `via_centre`.
+
+**Tests:** Unit tests for a track end on the centre, 1 nm off, and far off.
+
+**Done when:** 0 missed and 0 extra for the type, or the scope map says that KiCad does not give
+it.
+
+#### 86. Item kinds that are not read give a note
+
+**Why:** KiCad 10.0.8's board parser reads tables, barcodes, images, points and generated items
+(`pcb_io_kicad_sexpr_parser.cpp` at the tag). HyperDRC has no code for tables and barcodes. A
+kind on a copper layer must not be skipped silently.
+
+**Do:**
+- Make a list of each top-level and footprint item kind that KiCad 10.0.8 writes.
+- Give each kind one status: read, not copper, or noted.
+- An item kind that is not in the list gives the note "unknown item kind" with its name. The
+  exit code is then 3.
+- Read barcodes, tables and dimensions as copper where they can be on a copper layer, or note
+  them.
+
+**Tests:** A test with an item kind that does not exist. A test for each kind in the list.
+
+**Done when:** A board with an unknown kind on `F.Cu` gives the note and exit code 3.
+
+### Group Q: KiCad 11
+
+KiCad 11.0.0-rc1 has the tag date 2026-12-15. KiCad's project says that the release comes in the
+first months of 2027 (not a commitment). KiCad 11 removes the SWIG `pcbnew` module.
+`drc_item.cpp` at the rc1 tag has 78 finding types: 13 are new, `text_thickness` has the new
+name `line_width`, and `zones_intersect` is not there. This group is dated. Do item 87 early,
+because it is cheap.
+
+#### 87. Read the boards that KiCad 11 writes
+
+**Why:** KiCad 11 has net chains, microvia stacks, copper thieving zones, guard zones and via
+stitching. A board that KiCad 11 saves has tokens that HyperDRC does not know.
+
+**Do:**
+- Store the 11.0.0-rc1 packages in `lfarrand/kicad-packages` (section 6).
+- Save each demo board and each fixture with KiCad 11. Make a list of each new token.
+- Give each token one status: read, not copper, or noted.
+- Write the list in `ARCHITECTURE.md`.
+
+**Tests:** A reader test for each new token. The KiCad 11 boards go into the reader fuzz corpus.
+
+**Done when:** Each board that KiCad 11 saved is read with no error, and each token that is not
+read gives a note.
+
+#### 88. A second baseline in CI: KiCad 11
+
+**Why:** KiCad's behaviour at one tag is the specification. With KiCad 11 there are two tags.
+
+**Do:**
+- Run `kicad-compare` for KiCad 10 and for KiCad 11, with one `expect` file for each.
+- `tools/bench.py` selects the finding types by the KiCad version.
+- Start when KiCad 11.0.0 is released. Before that, run the KiCad 11 job on request only.
+- Change the gate text in [AGENTS.md](../AGENTS.md) to name the two tags.
+
+**Tests:** Python tests of the version selection.
+
+**Done when:** The two jobs are green on `main`.
+
+#### 89. The finding type names of KiCad 11
+
+**Why:** At the rc1 tag, `text_thickness` has the name `line_width`, and `zones_intersect` is
+not in `drc_item.cpp`.
+
+**Do:**
+- Find what replaced `zones_intersect`, and if `line_width` covers more than text.
+- Write the type names of the board's KiCad version in the report. Add an option that selects
+  the version.
+- Add the KiCad 11 names to `tools/kicad_types.json`.
+
+**Tests:** CLI tests for the two versions.
+
+**Done when:** The KiCad 11 job matches these types with the new names.
+
+#### 90. `copper_outside_board` and `hole_aspect_ratio`
+
+**Why:** The two types are new in KiCad 11.
+
+**Do:**
+- Read their providers at the KiCad 11 tag.
+- Add the two checks, and each new constraint that they use.
+- Add the fixture `v11_basic`.
+
+**Tests:** Unit tests for each type.
+
+**Done when:** 0 missed and 0 extra for the two types in the KiCad 11 job.
+
+#### 91. Microvia stacks
+
+**Why:** KiCad 11 has five finding types for stacks of microvias:
+`malformed_microvia_stack_span`, `microvia_stack_not_filled`, `microvia_stack_depth`,
+`microvia_crosses_core` and `microvia_spans_dielectrics`. It also has the function
+`isStackedVia()`.
+
+**Do:**
+- Read their provider at the KiCad 11 tag. Read the stackup fields that it uses.
+- Add the five checks and the function.
+- Add the fixture `v11_microvias`.
+
+**Tests:** Unit tests for each type.
+
+**Done when:** 0 missed and 0 extra for the five types in the KiCad 11 job.
+
+#### 92. Via stitching, thieving zones and guard zones
+
+**Why:** KiCad 11 can make these items. `via_stitch_overlap` is a new finding type.
+
+**Do:**
+- Find how KiCad 11 stores each of them, and which are copper.
+- Read them as copper. Add the finding type.
+- Add the fixture `v11_zones`.
+
+**Tests:** Unit tests for each new zone kind in the pair checks.
+
+**Done when:** 0 missed and 0 extra for the type, and the fixture matches KiCad for the present
+types.
+
+#### 93. Net chains
+
+**Why:** KiCad 11 has net chains, with three finding types (`net_chain_stub_length`,
+`net_chain_return_path` and `net_chain_tuning_profiles`) and three functions (`hasNetChain()`,
+`inNetChain()` and `inNetChainClass()`).
+
+**Do:**
+- Read how a chain is stored and how each check works at the KiCad 11 tag.
+- Add the three functions, then the three checks.
+- Add the fixture `v11_chains`.
+
+**Tests:** Unit tests for each function and each type.
+
+**Done when:** 0 missed and 0 extra for the three types in the KiCad 11 job.
+
+#### 94. `customProperty()`, `hasCustomProperty()` and `Parent`
+
+**Why:** The two functions are in `pcbexpr_functions.cpp` at the rc1 tag. A forum thread of
+KiCad's developers says that a condition can use `A.Parent` (not read in KiCad's source).
+
+**Do:**
+- Read the two functions and the `Parent` property at the KiCad 11 tag.
+- Add them.
+- Add the cases to the fixture `rule_properties` for KiCad 11.
+
+**Tests:** Unit tests for each function, and for `Parent` of a pad and of a footprint.
+
+**Done when:** The fixture matches KiCad 11.
+
+#### 95. `footprint_scaled_with_pads`
+
+**Why:** The type is new in KiCad 11.
+
+**Do:**
+- Read its provider at the KiCad 11 tag.
+- Add the check. Add the case to the fixture `scaled`.
+
+**Tests:** Unit tests for a scaled footprint with pads and with none.
+
+**Done when:** 0 missed and 0 extra for the type in the KiCad 11 job.
+
+#### 96. The tools without the SWIG module
+
+**Why:** `check_pads.py` and `tools/kicad_io_timing.py` use the `pcbnew` module. KiCad 11 does
+not have it. KiCad 11 has `kicad-cli api-server`.
+
+**Do:**
+- Add a second path to the two tools that uses the `kicad-python` package and the API server.
+- Keep the `pcbnew` path for KiCad 10.
+- Compare the two paths on KiCad 10: each pad must agree.
+
+**Tests:** Python tests with a false API object.
+
+**Done when:** `check_pads.py` agrees on each pad in the KiCad 11 job.
+
+#### 97. Clipper2 3.0.0 for the KiCad 11 baseline
+
+**Why:** KiCad 10.0.8 has Clipper2 2.0.1 and KiCad 11.0.0-rc1 has 3.0.0 (the two tags, read on
+2026-12-22). The union checks can give other points with the other version.
+
+**Do:**
+- Measure first: run the fixtures of items 18, 20 and 80 with the two library versions. Record
+  each difference.
+- If there is a difference, build the two versions and select one by the KiCad version.
+- If there is none, use 3.0.0 and write that here.
+
+**Tests:** The fixtures of the union checks in the two CI jobs.
+
+**Done when:** The two jobs are green for the union checks.
+
+### Group R: creepage, second round
+
+Item 15 stays open for the MPS board in the physical model. These items add what the
+reassessment of 2026-12-22 found.
+
+#### 98. The minimum groove width in KiCad's model
+
+**Why:** KiCad 10.0.8 has a board setting for the minimum groove width (`m_MinGrooveWidth`,
+default 0; `include/board_design_settings.h` and `pcbnew/drc/drc_creepage_utils.cpp` at the tag,
+read on 2026-12-22). A path can go across a groove that is narrower. HyperDRC does not read the
+setting. On a board that sets it, the two programs can disagree, and no fixture shows that.
+
+**Do:**
+- First: read the setting. If it is not 0, write the note "creepage not fully checked" and give
+  exit code 3.
+- Port the groove code of `drc_creepage_utils.cpp`, step for step.
+- Add the fixture `creep_groove`. Let the generator set the value on some boards.
+- Remove the note.
+
+**Tests:** Each ported function with values calculated by hand, in `tests/test_kicad_creep.cpp`.
+
+**Done when:** The fixture matches KiCad, and 5,000 seeds give no creepage difference.
+
+#### 99. The groove width in the physical model
+
+**Why:** *Hypothesis.* In IEC 60664-1, a creepage path goes straight across a groove that is
+narrower than X. X is 0.25 mm, 1.0 mm or 1.5 mm for pollution degree 1, 2 or 3. A glossary of a
+manufacturer says so; the standard was not read. The physical model follows each groove wall
+now, so it can give a path that is longer than the standard permits.
+
+**Do:**
+- Lee: confirm the three values, and the rule for a V-groove, in the standard.
+- Add `--creepage-groove-um N`. The default is the board setting of item 98.
+- A path can cross a slot or a cutout that is narrower than N in a straight line. The length of
+  the crossing counts.
+- Add cases to `tests/test_creepage.cpp`, calculated by hand.
+
+**Tests:** Analytic cases: a slot narrower than N, equal to N and wider than N.
+
+**Done when:** The cases are exact to 1 nm, and `USER_GUIDE.md` gives the rule and its source.
+
+#### 100. Creepage across a wall: the known limit
+
+**Why:** A piece of a conductor is left out when it is not the conductor's nearest copper to a
+wall piece. It is left out also when a slot cuts off all nearer copper (`Graph::Local`; found in
+item 15, not corrected). The distance can then be too long, and a finding can be missed.
+
+**Do:**
+- Make a board that shows the fault. Calculate the correct distance by hand.
+- Correct the selection: leave out a piece only if a nearer piece can get to the wall.
+- Do the same for copper that is fully in a hole.
+- Compare with a slow search of all pieces on random boards.
+
+**Tests:** The board that shows the fault. A random comparison of 4,000 cases.
+
+**Done when:** 0 of the 4,000 cases differ, and the limit is removed from item 15's text.
+
+#### 101. Pin KiCad's reported slot cases
+
+**Why:** KiCad's issues #23578 and #24523 report creepage paths round slots that KiCad's
+development builds missed. A generated research report gives the issues; they were not read. It
+is not known what KiCad 10.0.x answers.
+
+**Do:**
+- Read the two issues. Make one fixture board for each.
+- Record KiCad's answer in `expect.json`, with the cause in `why`.
+- KiCad's model must give KiCad's answer. The physical model must give the true distance,
+  calculated by hand.
+
+**Tests:** The two fixtures, and a unit test of the physical distance for each.
+
+**Done when:** The two boards are in `kicad-compare`.
+
+#### 102. Creepage with copper graphics and text
+
+**Why:** A creepage rule on a board with graphics or text on copper layers gives the note
+"creepage not fully checked". The MPS board has 6 such graphics.
+
+**Do:**
+- Add the shapes of items 10 and 12 to the two creepage models.
+- Find how KiCad's creepage code reads a graphic and a text item, and port it for KiCad's model.
+- Remove the note. Add the fixture `creep_graphics`.
+
+**Tests:** Unit tests for a path that a graphic makes shorter.
+
+**Done when:** The fixture matches KiCad, and the MPS job shows no such note (summary numbers
+only).
+
+#### 103. A creepage table for a design review
+
+**Why:** The report gives only the pairs that fail. A review of a high-voltage board needs the
+margin of each pair.
+
+**Do:**
+- Add `--creepage-table FILE`: one row for each rule and net pair that was searched.
+- Each row has the rule, the two nets, the necessary distance, the shortest path found, the
+  margin and the layer.
+- A pair with no path in the search limit has the text "more than" and the limit.
+
+**Tests:** CLI tests: the rows are in a fixed sequence, and they agree with the findings of the
+report.
+
+**Done when:** The table for a fixture board is byte-identical for each thread count, and
+`README.md` describes the option.
+
+### Group S: reports and integration
+
+Lee's KiCad projects call HyperDRC from continuous integration (CI). These items let other tools
+read its results.
+
+#### 104. DRC exclusions from the project file
+
+**Why:** A user can exclude a finding in KiCad. The project file keeps the exclusions in
+`drc_exclusions`. HyperDRC reports each excluded finding as a new one.
+
+**Do:**
+- Read `drc_exclusions`, in the old form and the present form.
+- Find in KiCad's code how a finding is compared with an exclusion.
+- Mark such a finding as excluded, with its comment. It does not count for the exit code.
+- `tools/bench.py` compares with `--severity-exclusions`. Add the fixture `exclusions`.
+
+**Tests:** Unit tests for an exclusion that matches, one for a finding that moved, and one with
+a comment.
+
+**Done when:** The fixture matches KiCad's excluded and not excluded findings.
+
+#### 105. A report in KiCad's formats
+
+**Why:** Tools that read KiCad's DRC report (KiBot is one) cannot read HyperDRC's report.
+
+**Do:**
+- Add `--format kicad-json`: the JSON format of `resources/schemas/drc.v1.json` at the tag.
+- Add `--format kicad-report`: KiCad's text report.
+- Make sure in CI that the JSON agrees with KiCad's schema file.
+
+**Tests:** CLI tests for the two formats. A test against the schema.
+
+**Done when:** `tools/bench.py` can read HyperDRC's `kicad-json` report with the function that
+reads KiCad's.
+
+#### 106. A SARIF report
+
+**Why:** GitHub's code scanning shows a SARIF 2.1.0 file on a pull request. KiCad writes no
+SARIF.
+
+**Do:**
+- Add `--format sarif`.
+- Each finding type is one rule. The fingerprint of a result comes from the type and the item
+  ids.
+- Give a line of the board file only when the reader knows the line of the item.
+
+**Tests:** A test against the SARIF 2.1.0 schema. A test that the fingerprint does not change
+when an item that is not related moves.
+
+**Done when:** The SARIF file of a fixture board agrees with the schema.
+
+#### 107. A baseline: only the new findings
+
+**Why:** A board with known findings fails CI on each run. A user wants to know only what a
+change added.
+
+**Do:**
+- Add `--baseline REPORT`.
+- A finding with the same type and items as one in the baseline is marked as known.
+- The exit code counts only the new findings. The report gives the two numbers.
+
+**Tests:** CLI tests: no new finding, one new finding, one finding that was corrected.
+
+**Done when:** The tests pass, and `README.md` describes the option.
+
+#### 108. The options and exit codes of `kicad-cli`
+
+**Why:** A CI script that calls `kicad-cli pcb drc` cannot call HyperDRC with the same options.
+
+**Do:**
+- Add `--severity-all`, `--severity-error`, `--severity-warning` and `--severity-exclusions`.
+- Add `--exit-code-violations`: the exit code is then 5 when there are findings, as in
+  `kicad-cli`.
+- Keep the present exit codes as the default.
+
+**Tests:** CLI tests for each option.
+
+**Done when:** The tests pass, and `--help` and `README.md` describe the options.
+
+#### 109. A C interface for callers in one process
+
+**Why:** HyperRoute does a DRC of each board that it routes. It starts a process now. The serve
+mode of item 16 keeps a board in memory, but a caller in the same process needs no pipe.
+
+**Do:**
+- Add `include/hd/capi.h`: open a board from text, apply an edit, get the report as JSON, close.
+- No global state. Two boards can be open in two threads.
+- Build a static library and a shared library.
+
+**Tests:** A C test program. ASan and TSan with two boards in two threads.
+
+**Done when:** The test program gives the same report as the CLI for each fixture board.
+
+#### 110. A `pre-commit` hook and a CI recipe
+
+**Why:** Each user writes the CI call again.
+
+**Do:**
+- Add `.pre-commit-hooks.yaml`: the hook checks each board file of the commit.
+- Write `docs/CI.md`: a GitHub Actions example that uploads the SARIF file, and the three-tier
+  method of Lee's projects.
+- `README.md` names the two files as plain text.
+
+**Tests:** A test that runs the hook command on a fixture board.
+
+**Done when:** The documents test of `tests/python/test_docs.py` covers `docs/CI.md`.
+
+#### 111. Release v0.2.0
+
+**Why:** The last release is v0.1. Lee pushes the release tags.
+
+**Do:**
+- Add `tools/check_release_zip.py`: it opens each ZIP file and runs the binary on a fixture
+  board.
+- Write the release notes from this plan: what is checked, what is not.
+- Build a candidate with the workflow, with no publication.
+- Lee: push the tag when the candidate is good.
+
+**Tests:** Python tests of the check tool.
+
+**Done when:** The workflow publishes v0.2.0 from a commit with a green `ci` run.
+
+### Group T: test depth
+
+Lee did not select robustness as a priority on 2026-12-22. These items are thus last in the
+order of work. Items 112 and 113 are cheap and can go earlier.
+
+#### 112. Tests by transformation
+
+**Why:** A board that is moved, turned by 90 degrees or mirrored must give the same findings,
+moved in the same way. This test needs no KiCad.
+
+**Do:**
+- Add `tools/metamorphic.py`. It uses the boards of the parity generator.
+- Transformations: move by a whole number of nm, turn by 90 degrees, mirror, put the items in a
+  different sequence, cut one track into two.
+- Compare the findings after the transformation is applied to them.
+
+**Tests:** Python tests of each transformation. A test with a fault put in on purpose.
+
+**Done when:** 200 seeds pass in `ctest`, and the test finds the fault put in on purpose.
+
+#### 113. Code that no compared board runs
+
+**Why:** The parity gate proves the fixtures, not the code ([AGENTS.md](../AGENTS.md)). Unit
+tests can pin an incorrect belief. No number says how much code only unit tests run.
+
+**Do:**
+- In the coverage job, run only the boards that are compared with KiCad. Record the lines of
+  `src` that they do not run.
+- Write the number and the ten largest functions to the job summary.
+- Add a fixture for the three largest functions.
+- Fail the job when the number increases.
+
+**Tests:** Python tests of the tool on a small coverage file.
+
+**Done when:** The number is in the job summary, and the job fails when it increases.
+
+#### 114. The same report on each platform
+
+**Why:** The report must be the same for each thread count. No test compares Linux, Windows and
+macOS, or x86-64 and arm64. The build has `-ffp-contract=off` for this cause.
+
+**Do:**
+- Each build job writes the reports of the fixture boards and of 200 generated boards.
+- A last job compares the files of all platforms byte for byte.
+
+**Tests:** The comparison job is the test.
+
+**Done when:** The comparison job is green on `main` for Linux x86-64, Windows x86-64 and macOS
+arm64.
+
+#### 115. Boards in the formats of KiCad 6 to 9
+
+**Why:** `ROADMAP.md` says that the reader reads the formats of KiCad 6 to 10. All compared
+boards are in the format of KiCad 10.
+
+**Do:**
+- Get the demo boards at KiCad's tags 6.0, 7.0, 8.0 and 9.0 in the job. Do not commit them.
+- Read each board with HyperDRC.
+- Upgrade each board with `kicad-cli pcb upgrade` and compare: the two reports must have the
+  same findings.
+
+**Tests:** Python tests of the tool with small boards in each format.
+
+**Done when:** Each old board gives the same findings as its upgraded copy, or the difference
+has a fixture and a correction.
+
+#### 116. A second corpus: open-hardware boards
+
+**Why:** The 13 demo boards are KiCad's own. Boards from other designers use the file format in
+other ways.
+
+**Do:**
+- Add `tools/corpus.json`: 30 boards or more, each with its repository, its commit and its
+  licence.
+- A weekly workflow gets the boards and compares them with KiCad. The boards are not committed.
+- A difference opens one issue, as the nightly run does.
+
+**Tests:** Python tests of the corpus file and of the issue step.
+
+**Done when:** The first run is triaged to no difference without a cause.
+
+#### 117. Reader fuzzing with structure
+
+**Why:** The reader fuzz target starts from three boards. Random bytes seldom get past the first
+token.
+
+**Do:**
+- Add boards of the parity generator to the corpus, one for each item kind.
+- Add a mutator that changes a full S-expression: delete it, copy it, exchange two.
+- Keep the corpus between CI runs.
+
+**Tests:** The mutator on small inputs.
+
+**Done when:** The fuzz job runs with the new corpus, and its line coverage of `src/board.cpp`
+before and after is recorded.
+
+#### 118. Unit tests for the fixture scripts
+
+**Why:** `make_boards.py`, `check_kicad.py` and `check_pads.py` have no unit tests (section
+1.5). The Python coverage gate does not include them.
+
+**Do:**
+- Add unit tests for the three scripts, with no KiCad.
+- Add `tests/kicad/*.py` to the Python coverage gate.
+
+**Tests:** The unit tests.
+
+**Done when:** The coverage gate includes the three scripts at 90% or more.
+
+#### 119. MSVC warnings as errors
+
+**Why:** `HD_WERROR` is off on Windows (section 1.5).
+
+**Do:**
+- Correct each MSVC warning at `/W4`.
+- Set `HD_WERROR=ON` for the Windows job.
+
+**Tests:** The Windows build is the test.
+
+**Done when:** The Windows job is green with warnings as errors.
+
+#### 120. A shrinker for real boards
+
+**Why:** The shrinker of `tools/parity_fuzz.py` works only on boards that it made. A difference
+on a real board has thousands of items.
+
+**Do:**
+- Add `tools/shrink_board.py`: it removes top-level items, then the children of footprints,
+  while the difference or the crash stays.
+- A shrunk copy of a private board is private. The tool prints that warning for each board that
+  is not in `tools/corpus.json`.
+
+**Tests:** Python tests: a difference put in on purpose shrinks to 3 items or fewer.
+
+**Done when:** The tool shrinks one difference from item 116 to a fixture board.
+
+
 ## 6. Left out, and findings for elsewhere
 
-- After these 20: length, skew, via count and diff-pair coupling (68 findings on vme-wren);
-  padstack and footprint checks (38); the remaining condition functions (`fromTo`,
-  `memberOfGroup`, `memberOfSheet`, `getField`, component classes) and the `A`/`B` forms of
-  the area functions; GPU broad phase. Library parity stays out of scope.
+- The list "after these 20" that stood here is now items 39, 58, 59, 64 to 68 and 72 to 77
+  (section 1.7). Library parity stays out of scope.
 - For `lfarrand/mps-switching-cell`: the board has footprint graphics on copper layers that
   no HyperDRC run checks until item 10 lands, so KiCad's DRC stays its sign-off; and
   `MPS_REPO_TOKEN` (a secret of this repository that reads that one) expires.
-- Not planned, noted in 1.5: unit tests for `tests/kicad/*.py`; MSVC warnings as errors.
+- The two lines "not planned" of section 1.5 are now items 118 and 119.
+
+Added on 2026-12-22:
+
+- Not planned: air clearance through a slot in three dimensions; the tables of IEC 60664-1 as
+  rule presets; an exact geometry library as a test oracle; speculative parsing of chunks.
+  Section 1.10 gives the reason for each one and what brings it forward.
+- For `lfarrand/kicad-packages`: store KiCad 10.0.9 before item 25, and KiCad 11.0.0 before
+  item 88.
+- For `lfarrand/shared-github-actions`: items 104, 105 and 108 let the fast tier read KiCad's
+  exclusions and write KiCad's report formats. The workflow can then drop its own conversion.
+- For `lfarrand/hyperroute`: item 109 gives a C interface, so the router can call the checker
+  in one process.
+- For `lfarrand/mps-switching-cell`: look at the minimum groove width in the board setup.
+  HyperDRC does not use that setting until item 98 lands.
 
 ## 7. What this plan rests on, and what was not checked
 
@@ -1064,3 +3299,31 @@ board. `zones_intersect` 14.
   different machine from the benchmark VM, and its demo files came from KiCad's `master`
   mirror (`3f3d8fb`), the same sizes as the 10.0.8 package but not verified identical.
 - Item 3 will find bugs. Its cost is the fixes, not the harness.
+
+Added on 2026-12-22, for items 21 to 120:
+
+- Checked on 2026-12-22 on `main` at `e46b1e7`: a Release build on macOS, and 244 of 244 tests
+  pass (the C++ suite and the Python suites, no KiCad). The pull requests, the issues and the
+  workflow runs were read from GitHub (section 1.7).
+- Not run here: all that needs KiCad (`kicad-compare`, `check_pads.py`, the MPS job, the
+  parity seeds), the sanitizer, coverage and fuzz jobs, and the Linux and Windows builds.
+- No seed of section 1.8 was run again. The counts are from issue #22. The causes are not
+  known.
+- KiCad's source was read at the tags `10.0.8` and `11.0.0-rc1` for these files only:
+  `drc_item.cpp`, `drc_rule.h`, `pcbexpr_functions.cpp`, the board parser, and the providers
+  for annular width, edge clearance, footprint checks, hole size, text dimensions, track
+  width, via diameter, schematic parity and `drc_test_provider_misc.cpp`. Each item names the
+  file to read first.
+- The commit list from 10.0.8 to 10.0.9 was read by title only.
+- The five research reports of section 1.10 are generated text. A figure with the label
+  "reported" is not a fact until its source is read. No item rests on such a figure: each one
+  starts with a measurement on this project.
+- The figures of sections 1.1 to 1.3 and of `BENCHMARKS.md` are from 2026-11-17 and 2026-11-18.
+  They were not measured again.
+- The Markdown files of the repository were read: 12 files. The four files below
+  `docs/research` are an archive of 2026-11-17 and hold no open item. The repository has no
+  status page and no literature page, so there was nothing to trace in them. The history of
+  this file was read (20 commits), and section 1.7 lists what it left for later.
+- The dates in group Q come from KiCad's tags. The release date of KiCad 11.0.0 is not known.
+- The 100 new items are a plan, not a promise. An item that a measurement shows to be useless
+  is closed with that measurement, and its row says so.

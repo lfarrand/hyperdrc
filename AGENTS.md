@@ -9,7 +9,8 @@ edit. This file holds the standing rules. What to build next is in
 
 1. This file.
 2. [docs/PLAN.md](docs/PLAN.md): the numbered items, their order, and the decisions that are
-   Lee's. Continue from the first item not marked done.
+   Lee's. The order is its "Order of work" in section 4, not the item numbers. Continue with
+   the first item in that order that is not marked done and whose dependencies are done.
 3. [README.md](README.md) and [docs/ROADMAP.md](docs/ROADMAP.md): what is checked today.
 4. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before changing the reader, the broad phase
    or the checker.
@@ -54,7 +55,9 @@ edit. This file holds the standing rules. What to build next is in
 - Take a reasonable guess, write down the assumption, and keep working. Ask only when one
   action of his unblocks you and guessing costs more than the round trip.
 - One branch and one pull request per group in the plan. The pull request that completes an
-  item updates `docs/PLAN.md` (the table row and the item's heading) in the same change.
+  item updates `docs/PLAN.md` (the table row and the item's heading) in the same change, and
+  runs `python3 tools/plan_graph.py --write` so the plan's dependency graph follows the table
+  (`tests/python/test_plan_graph.py` fails when it does not).
 - Tests are written with the code, exhaustively: 80% coverage of the change at the very
   least, 90% or more expected.
 - Keep every Markdown file true to the code in the same pull request: `README.md`, everything
