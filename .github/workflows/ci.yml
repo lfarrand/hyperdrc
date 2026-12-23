@@ -103,7 +103,7 @@ jobs:
         # together).
         uses: lfarrand/kicad-packages@ae141b87213936c3b8d472889a5ad0f48c2a652a
         with:
-          version: "10.0.8"
+          version: "10.0.9"
           packages: kicad kicad-demos
       - name: KiCad version
         # tests/kicad/expect.json holds the answers of one KiCad release: a different one fails
@@ -226,7 +226,7 @@ jobs:
         # The same KiCad as kicad-compare, from the package store (see there).
         uses: lfarrand/kicad-packages@ae141b87213936c3b8d472889a5ad0f48c2a652a
         with:
-          version: "10.0.8"
+          version: "10.0.9"
           packages: kicad
       - name: Build
         run: |

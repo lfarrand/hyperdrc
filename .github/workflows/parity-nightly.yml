@@ -37,7 +37,7 @@ jobs:
         # the pins and versions together).
         uses: lfarrand/kicad-packages@ae141b87213936c3b8d472889a5ad0f48c2a652a
         with:
-          version: "10.0.8"
+          version: "10.0.9"
           packages: kicad
       - name: KiCad version
         run: python3 tools/kicad_version.py

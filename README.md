@@ -19,7 +19,8 @@ board's custom rules (`.kicad_dru`), area and courtyard conditions included, and
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
-Against KiCad 10.0.8's own DRC it now finds exactly what KiCad finds, in its scope, on every
+CI uses KiCad 10.0.9. The following results are from tests with KiCad 10.0.8.
+In those tests, HyperDRC found the same results as KiCad in its scope on every
 one of KiCad's 13 demo boards, 37 purpose-made fixture boards (20 of them creepage) and the 12-layer MPS Switching
 Cell board: no missed findings and no extra ones, and on 5,000 randomly generated boards with
 geometry placed at the rules' thresholds. CI fails on either for the demos, the fixtures and

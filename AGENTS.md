@@ -30,7 +30,7 @@ edit. This file holds the standing rules. What to build next is in
   open while any differ. A new check also extends the generator in the same pull request, so
   the fuzzer produces what the check reads.
 - **KiCad's behaviour is the specification.** Read it from KiCad's source at the tag CI
-  compares against (10.0.8 when this was written), not from `master` and not from the
+  compares against (10.0.9), not from `master` and not from the
   documentation. A review finding that KiCad's behaviour contradicts is closed by a fixture
   showing KiCad's answer, not by a comment.
 - **Fail closed.** Anything not evaluated is listed as not checked and keeps the exit code
@@ -93,7 +93,7 @@ edit. This file holds the standing rules. What to build next is in
   one release per KiCad version, because the KiCad PPA's download server fails for minutes at
   a time and serves only the newest release. Do not go back to `add-apt-repository`. To
   install the same KiCad on Ubuntu 24.04 yourself:
-  `python3 kicad_cache.py get --version 10.0.8 --packages "kicad kicad-demos" --dest debs`
+  `python3 kicad_cache.py get --version 10.0.9 --packages "kicad kicad-demos" --dest debs`
   (`tools/kicad_cache.py` of that repository), then `sudo apt-get install ./debs/*.deb`. Do
   not assume `kicad-cli` exists where you are working; check.
 - All text files are LF (`.gitattributes`). On Lee's Windows clone (normally

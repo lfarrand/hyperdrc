@@ -4,7 +4,7 @@
 """Checks that the KiCad installed is the one whose answers tests/kicad/expect.json holds.
 
   python3 tools/kicad_version.py                 # against expect.json's "kicad_version"
-  python3 tools/kicad_version.py --expect 10.0.8
+  python3 tools/kicad_version.py --expect 10.0.9
 
 CI installs the KiCad release that .github/workflows/ci.yml names, from the package store
 (lfarrand/kicad-packages), so the version moves only when that file does. KiCad's answers on
