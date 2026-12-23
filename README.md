@@ -19,16 +19,20 @@ board's custom rules (`.kicad_dru`), area and courtyard conditions included, and
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
-CI uses KiCad 10.0.9. The following results are from tests with KiCad 10.0.8.
-In those tests, HyperDRC found the same results as KiCad in its scope on every
-one of KiCad's 13 demo boards, 37 purpose-made fixture boards (20 of them creepage) and the 12-layer MPS Switching
-Cell board: no missed findings and no extra ones, and on 5,000 randomly generated boards with
-geometry placed at the rules' thresholds. CI fails on either for the demos, the fixtures and
-200 generated boards; the MPS board, still being routed and private, is compared in CI and
-reported, not gating. It is 25 to 170
-times faster than `kicad-cli pcb drc` on the same machine: the 85 MB Jetson baseboard takes
-0.66 s against KiCad's 48 s, the 70 MB vme-wren board 0.80 s against 114 s
-([docs/BENCHMARKS.md](docs/BENCHMARKS.md)). Not checked yet: connectivity (unconnected and
+CI uses KiCad 10.0.9. In a local comparison on 2026-12-23, HyperDRC matched 1,162
+findings on 13 KiCad demo boards and 39 test boards. There were no missed or extra
+findings in the checks that the two tools share. KiCad stopped at its reporting limits
+for some checks. This prevented comparison of 222 more findings.
+
+CI checks the demo boards, the test boards and 200 generated boards. A missed or extra
+finding fails the comparison. CI reports the results for the private MPS Switching Cell
+board separately. Those results do not determine whether the comparison passes.
+
+The [speed measurements](docs/BENCHMARKS.md) used KiCad 10.0.8. On the same machine,
+HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson board took
+0.66 s in HyperDRC and 48 s in KiCad. The 70 MB vme-wren board took 0.80 s and 114 s.
+
+Not checked yet: connectivity (unconnected and
 dangling items, isolated copper, starved thermals), copper graphics and text (on the board or
 in footprints: a board that has any is not called clean by the creepage check), silkscreen,
 solder mask and courtyard overlap. Use it for fast iteration and KiCad's
