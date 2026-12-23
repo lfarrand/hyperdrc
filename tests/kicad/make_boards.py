@@ -588,10 +588,10 @@ def touching():
     return b
 
 
-def fuzz_found():
-    """Item 3 (plan), found by tools/parity_fuzz.py. A cluster of copper without pads takes the
-    net of its first item in the file, not the most common one (CN_CLUSTER::Add): a GND via
-    overlapping two +5V vias makes them GND, so the +5V track 0.1 mm from them is too close.
+def fuzz_found(*, with_net_pad=True):
+    """Item 3 (plan), found by tools/parity_fuzz.py. A GND pad sets the net of three
+    connected vias. The +5V track is only 0.1 mm from the largest via. Without the pad,
+    KiCad can select either net. Keep that case for the HyperDRC regression test.
     Edge clearance rules are evaluated on no layer (UNDEFINED_LAYER), so an F.Cu-only rule holds
     a buried In1-In2 via; and the outline is a connected item with net 0, so "A.Net != B.Net"
     holds between a track and it and relaxes the board's 0.5 mm. A round plated pad turned by
@@ -611,6 +611,9 @@ def fuzz_found():
     pth = '(size 0.8 0.8) (drill 0.6) (layers "*.Cu" "*.Mask") (net %d "PAD")' % b.net("PAD")
     b.footprint("A1", 50, 15, 67.6, [("1", "thru_hole", "circle", (0, 0), 0, pth)])
     b.footprint("A2", 55, 15, 0, [("1", "thru_hole", "circle", (0, 0), 0, pth)])     # on the axes: exactly 0.1, fine
+    if with_net_pad:
+        pad = '(size 0.4 0.4) (layers "F.Cu" "F.Mask") (net %d "GND")' % b.net("GND")
+        b.footprint("P1", 10, 11, 0, [("1", "smd", "circle", (0, 0), 0, pad)])
     return b
 
 
@@ -906,16 +909,18 @@ def creep_kicad_arcs():
     return b
 
 
-def creep_renet():
-    """Found by the nightly parity run (seed 103885465): a blind via of HV2 overlapping a microvia
-    of N1, with no pad in their group, takes N1 (the first in the file; KiCad's net propagation),
-    and KiCad names it so in its findings ("Blind via [N1]"). The creepage from the through via of
-    D_N to that group is one finding between D_N and N1: 2 - 0.3 - 0.225 = 1.475 mm < 3 mm."""
+def creep_renet(*, with_net_pad=True):
+    """Nightly seed 103885465. The N1 pad is inside the blind via. It sets the net
+    without changing the gap to D_N. KiCad must name the blind via N1 in the finding.
+    The original case without the pad can give either N1 or HV2 in KiCad."""
     b = creep_board("creep_renet", "(rule c (condition \"A.Net != B.Net\") (constraint creepage (min 3mm)))\n",
                     inner=4)
     b.via(20.07, 15, 0.3, 0.1, "N1", ("In4.Cu", "B.Cu"), extra=" micro")
     b.via(20, 15, 0.45, 0.3, "HV2", ("In1.Cu", "B.Cu"), extra=" blind")
     b.via(18, 15, 0.6, 0.4, "D_N")
+    if with_net_pad:
+        pad = '(size 0.35 0.35) (layers "B.Cu" "B.Mask") (net %d "N1")' % b.net("N1")
+        b.footprint("P1", 20, 15, 0, [("1", "smd", "circle", (0, 0), 0, pad)], back=True)
     return b
 
 

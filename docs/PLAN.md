@@ -1057,7 +1057,7 @@ If the floor is higher, record the floor and the stage that sets it.
 ### Group C: connectivity
 
 Confirm every rule below in `connectivity_data.cpp`, `connectivity_algo.cpp`,
-`connectivity_items.cpp` and `drc_test_provider_connectivity.cpp` at the 10.0.8 tag before
+`connectivity_items.cpp` and `drc_test_provider_connectivity.cpp` at the 10.0.9 tag before
 coding.
 
 #### 7. Zone islands in connectivity; dangling tracks and vias
@@ -1221,8 +1221,7 @@ none.
 Design constraints are in
 [research/mps-switching-cell/README.md](research/mps-switching-cell/README.md). That code is
 reference only and is not reused. Read `drc_creepage_engine.cpp`, `drc_creepage_utils.cpp`
-and `drc_test_provider_creepage.cpp` at 10.0.8 before starting: KiCad's creepage semantics
-have so far been taken from the research notes, not from its source.
+and `drc_test_provider_creepage.cpp` at the 10.0.9 tag before changing the creepage checks.
 
 #### 14. Creepage engine (done 2026-11-19)
 
@@ -1695,7 +1694,7 @@ band, if that was the cause.
 
 **Do:**
 - Do the steps of item 21 for each seed.
-- For seed 103941488, read how KiCad 10.0.8 decides that a via is a microvia.
+- For seed 103941488, read how KiCad 10.0.9 decides that a via is a microvia.
 - For seed 104042263, read how KiCad decides between a short and a clearance finding.
 
 **Tests:** A unit test and a fixture board for each of the five causes.
@@ -1718,6 +1717,12 @@ hidden for weeks.
 nightly runs in sequence are green.
 
 #### 25. Move the baseline to KiCad 10.0.9
+
+**Baseline selection (2026-12-23).** Lee selected 10.0.9 for all remaining work. CI and the
+nightly job use the same packages. On each of `fuzz_found` and `creep_renet`, KiCad selected
+two different nets in eight runs from different directories. A pad now sets the net in each
+fixture. The tests in `tests/python/test_tools.py` also run the two original boards without
+these pads. The review of DRC changes and the nightly tests below are still required.
 
 **Why:** KiCad 10.0.9 has the tag date 2026-12-11. It has 117 commits after 10.0.8. Some of them
 change DRC. The creepage path from a segment to an arc is stored by value. Backdrilled copper is
@@ -2432,7 +2437,7 @@ and `insideBackCourtyard`.
 
 **Do:**
 - Add the two forms to each area function.
-- Add each deprecated name with the behaviour of KiCad 10.0.8.
+- Add each deprecated name with the behaviour of KiCad 10.0.9.
 - Add the cases to the fixture `area_rules`.
 
 **Tests:** Unit tests for each form and each name.
@@ -2715,7 +2720,7 @@ it.
 kind on a copper layer must not be skipped silently.
 
 **Do:**
-- Make a list of each top-level and footprint item kind that KiCad 10.0.8 writes.
+- Make a list of each top-level and footprint item kind that KiCad 10.0.9 writes.
 - Give each kind one status: read, not copper, or noted.
 - An item kind that is not in the list gives the note "unknown item kind" with its name. The
   exit code is then 3.

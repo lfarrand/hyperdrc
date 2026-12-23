@@ -720,6 +720,30 @@ class RunTests(unittest.TestCase):
         self.assertEqual(bench.find_kicad_cli({}, which=lambda n: "/usr/bin/" + n), "/usr/bin/kicad-cli")
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_net_propagation_with_and_without_a_pad(self):
+        # Keep the two original boards. KiCad can select either net on those boards.
+        # A pad must remove the ambiguity without changing the findings in HyperDRC.
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        import make_boards
+        for make, kind, nets, gap in (
+            (make_boards.fuzz_found, "clearance", {"+5V", "GND"}, 0.1),
+            (make_boards.creep_renet, "creepage", {"D_N", "N1"}, 1.475),
+        ):
+            for with_pad in (False, True):
+                with self.subTest(board=make.__name__, with_pad=with_pad):
+                    board = make(with_net_pad=with_pad)
+                    board.write(self.tmp)
+                    pcb = os.path.join(self.tmp, board.name + ".kicad_pcb")
+                    report = os.path.join(self.tmp, "report.json")
+                    bench.run_hyperdrc(os.environ["HD_BIN"], pcb, report)
+                    with open(report, encoding="utf-8") as f:
+                        data = json.load(f)
+                    self.assertEqual(any("memory layout" in n for n in data["notes"]), not with_pad)
+                    finding, = [v for v in data["violations"] if v["type"] == kind]
+                    self.assertEqual({i["net"] for i in finding["items"]}, nets)
+                    self.assertAlmostEqual(finding["actual"], gap)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_end_to_end_with_real_hyperdrc(self):
         row = bench.bench_board(self.board, os.environ["HD_BIN"], self.out, None)
         self.assertEqual(row["hyperdrc_counts"].get("clearance"), 1)

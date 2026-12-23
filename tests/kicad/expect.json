@@ -114,7 +114,7 @@
       }
     },
     "fuzz_found": {
-      "why": "KiCad 10.0.8: a cluster of copper without pads takes the net of its first item in the file (a GND via over two +5V vias makes them GND, so the +5V track is too close); an F.Cu-only edge clearance rule holds a buried via (edge rules are evaluated on no layer); \"A.Net != B.Net\" holds between a track and the outline (net 0) and relaxes the board minimum; a round plated pad turned 67.6 degrees with a ring of exactly the minimum measures 0.099999 mm (found by tools/parity_fuzz.py)",
+      "why": "A GND pad sets the net of the three vias. The +5V track is 0.1 mm from the largest via. An F.Cu rule applies to a buried via because edge rules use no layer. The outline has net 0. KiCad measures a 0.099999 mm ring on the pad at 67.6 degrees.",
       "kicad": {
         "copper_edge_clearance/error": 1,
         "clearance/error": 1,
@@ -256,7 +256,7 @@
       }
     },
     "creep_renet": {
-      "why": "a blind via of HV2 overlapping a microvia of N1 with no pad in their group takes N1 (net propagation), and KiCad names it N1 in the finding: one creepage finding between D_N and N1, 1.475 mm < 3 mm (nightly seed 103885465, issue #20)",
+      "why": "The N1 pad sets the net of the blind HV2 via. KiCad reports 1.475 mm of creepage between D_N and N1. The minimum is 3 mm (nightly seed 103885465, issue #20).",
       "kicad": {
         "creepage/error": 1
       }
