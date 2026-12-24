@@ -11,6 +11,7 @@
 #include "../src/kicad_arc.hpp"
 #include "fixtures.hpp"
 #include "hd/board.hpp"
+#include "hd/polygon.hpp"
 
 using namespace hd;
 
@@ -33,6 +34,36 @@ TEST_CASE("kicad arc: the centre moves to a round number inside KiCad's error es
     const Vec a{15238320, 14139651}, b{14761680, 14139651};
     CHECK(closest_segment_arc(a, b, kicad).dist - 200000 < 149500);
     CHECK(closest_segment_arc(a, b, exact).dist - 200000 > 149500);
+}
+
+TEST_CASE("kicad arc: witnesses at the rounded centre use the measured radius", "[kicad_arc]") {
+    // fuzz/corpus_geometry/rounded-centre: the mean rounds to the file's
+    // start. The stored counter-clockwise start is a nanometre away.
+    Arc arc;
+    REQUIRE(make_kicad_arc({0, 0}, {0, -1}, {-1, 0}, arc));
+    REQUIRE(arc.r == 0);
+    REQUIRE(same(arc.s, {-1, 0}));
+    const Polygon edge({{{2047, 56}, {0, 0}}});
+    for (const auto& hit : {closest_point_arc(arc.c, arc), closest_arc_polygon(arc, edge)}) {
+        CHECK(hit.dist == 0);
+        CHECK(same(hit.pa, arc.c));
+        CHECK(same(hit.pb, arc.c));
+    }
+
+    // The same error occurs with a positive radius. The stored start
+    // is sqrt(2) nm from the centre, but the measured radius is 2 nm.
+    REQUIRE(make_kicad_arc({-2, 0}, {1, 1}, {1, -1}, arc));
+    REQUIRE(arc.r == 2);
+    const Closest centre = closest_point_arc(arc.c, arc);
+    CHECK(centre.dist == 2);
+    CHECK(std::abs(length(centre.pa - centre.pb) - centre.dist) < 1e-12);
+    // The two sweeps overlap at the inner arc's start. Neither stored
+    // endpoint in the overlap is at its circle's measured radius.
+    const Arc outer{{0, 0}, 4, -kPi / 3, kPi / 6, {2, -std::sqrt(12.)}, {std::sqrt(18.75), -2.5}};
+    for (const auto& hit : {closest_arcs(arc, outer), closest_arcs(outer, arc)}) {
+        CHECK(hit.dist == 2);
+        CHECK(std::abs(length(hit.pa - hit.pb) - hit.dist) < 1e-12);
+    }
 }
 
 TEST_CASE("kicad arc: ends and direction stay as make_arc gives them", "[kicad_arc]") {
