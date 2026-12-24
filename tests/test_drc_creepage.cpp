@@ -787,6 +787,116 @@ TEST_CASE("creepage: KiCad's model at round walls and for tracks of no length", 
     }
 }
 
+TEST_CASE("creepage: KiCad's model at a slot's sides and at cutouts without a polygon", "[creepage][drc]") {
+    // tests/kicad creep_slot_sides and creep_small_cutouts pin KiCad's answers.
+    auto run = [&](Pcb& p, double max_error) {
+        Board b = read_board(p.str());
+        Rules r = with_rules(b, "(version 1)\n(rule all (condition \"A.Net != B.Net\") (constraint creepage (min 2mm)))\n");
+        r.max_error = max_error;
+        const auto v = creepage(check(b, r, true));
+        return v.empty() ? -1.0 : v[0].actual / MM;
+    };
+    {
+        // Along the straight side of the slot, between the ends that KiCad gives it.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw("(footprint \"L:H\" (layer \"F.Cu\") (at 10 10 30) (pad \"\" np_thru_hole oval (at 0 0 30) "
+                                      "(size 1.3 1) (drill oval 1.3 1) (layers \"*.Cu\")))");
+        p.via(8.717, 10.467, 0.2, 0.1, "A").via(10.52, 9.4253, 0.2, 0.1, "B");
+        CHECK(run(p, 5000) == Approx(1.9760).margin(1e-4));
+    }
+    {
+        // From a track to the end of a side, though two connections reach the end arc.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw("(footprint \"L:H\" (layer \"F.Cu\") (at 30 10 200.5) (pad \"\" np_thru_hole oval (at 0 0 200.5) "
+                                      "(size 0.9 0.6) (drill oval 0.9 0.6) (layers \"*.Cu\")))");
+        p.segment(28.91645, 9.90733, 28.00295, 10.3142, 0.25, "F.Cu", "A").via(30.3431, 9.6434, 0.8, 0.4, "B");
+        CHECK(run(p, 5000) == Approx(1.0196).margin(1e-4));
+    }
+    {
+        // A cutout with a radius below half of max_error: only the crossings of the wall count.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw("(gr_circle (center 10 10) (end 10.3 10) (layer \"Edge.Cuts\"))");
+        p.via(10.281, 10.52, 0.4, 0.2, "A").segment(9.584, 9.801, 9.868, 9.9, 0.1, "F.Cu", "B");
+        CHECK(run(p, 1000000) == Approx(0.8965).margin(1e-4));
+    }
+}
+
+TEST_CASE("creepage: KiCad's model of steps within a nanometre of a track", "[creepage][drc]") {
+    // tests/kicad creep_track_ends pins KiCad's answers.
+    auto run = [&](Pcb& p) {
+        Board b = read_board(p.str());
+        const auto v = creepage(check(b, with_rules(b, "(version 1)\n(rule all (constraint creepage (min 1mm)))\n"), true));
+        return v.empty() ? -1.0 : v[0].actual / MM;
+    };
+    const std::string pth = " (pad \"1\" thru_hole roundrect (at 0 0 ";
+    {
+        // The step to the pad's corner passes 0.145 nm from the track's end (seed 104056804).
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).segment(4.7124, 10.434735, 5.2876, 10.434735, 0.1, "F.Cu", "A");
+        p.raw("(footprint \"L:P\" (layer \"B.Cu\") (at 5 10)" + pth + "0) (size 0.8 1) (drill 0.5) (layers \"*.Cu\") (roundrect_rratio 0.1)))");
+        CHECK(run(p) == 0);
+    }
+    {
+        // The nearest point of the pad's edge to the track's end is truncated, not rounded: the
+        // step then has a length and leaves the track (seed 104059010).
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).segment(15, 10, 15.474069, 11.423116, 0.2, "F.Cu", "A");
+        p.raw("(footprint \"L:P\" (layer \"F.Cu\") (at 14.684719 9.780153 30.7)" + pth +
+              "30.7) (size 1 0.7) (drill 0.2) (layers \"*.Cu\") (roundrect_rratio 0) (chamfer_ratio 0.2) (chamfer top_left bottom_right)))");
+        CHECK(run(p) == 0);
+    }
+    {
+        // A via that touches the track's side: a step of no length, in the box of the track.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).segment(24.82, 9.76, 25.18, 10.24, 0.2, "F.Cu", "A").via(25.3403, 9.8704, 0.5, 0.25, "B");
+        CHECK(run(p) == -1);
+    }
+    // Tracks that end on an edge of a rect pad, whatever the pad's angle. KiCad's edges run round
+    // the rectangle: the nearest point is exact on the right edge, so the step has no length and
+    // the next path is 0.1079 mm; it is 1 nm lower on the left edge, 0 mm.
+    for (const int angle : {0, 90, 180, 270})
+        for (const int side : {1, -1}) {
+            Pcb p(false);
+            p.edge_rect(0, 0, 60, 30).segment(30 + side * 0.5, 5.23208, 30 + side * 2, 5.23208, 0.12, "F.Cu", "A");
+            p.raw("(footprint \"L:P\" (layer \"F.Cu\") (at 30 5 " + std::to_string(angle) + ") (pad \"1\" smd rect (at 0 0 " +
+                  std::to_string(angle) + (angle % 180 ? ") (size 0.8 1)" : ") (size 1 0.8)") + " (layers \"F.Cu\")))");
+            CHECK(run(p) == Approx(side > 0 ? 0.1079 : 0).margin(1e-4));
+        }
+}
+
+TEST_CASE("creepage: two equal shortest paths with different rules", "[creepage][drc]") {
+    // Seed 103947560: a track and a pad, and two vias, both 0.0504 mm apart. The rule is for pads
+    // only. KiCad measures one path for each pair of nets, and of equal paths it takes the one whose
+    // node has the lowest heap address, so its answer for this file varies (parity_fuzz_ignore.json,
+    // kicad_varies). HyperDRC must give one answer, whatever the order of the items or the threads.
+    auto run = [](bool vias_first, const std::string& pad, int threads) {
+        Pcb p(false);
+        p.edge_rect(0, 0, 80, 60);
+        auto vias = [&] {
+            p.raw("(via (at 45 35) (size 0.8) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net \"D_P\") (uuid \"m-via-p\"))");
+            p.raw("(via (at 45.7004 35) (size 0.5) (drill 0.2) (layers \"F.Cu\" \"B.Cu\") (net \"N2\") (uuid \"m-via-n\"))");
+        };
+        if (vias_first) vias();
+        p.raw("(footprint \"L:P\" (layer \"F.Cu\") (at 35 5 90) (pad \"1\" smd rect (at 0 0 90) (size 0.8 1) "
+              "(layers \"F.Cu\") (net \"N2\") (uuid \"" + pad + "-pad\")))");
+        p.segment(35.6104, 5.23208, 35.6104, 4.76792, 0.12, "F.Cu", "D_P", pad + "-track");
+        if (!vias_first) vias();
+        Board b = read_board(p.str());
+        DrcOptions o;
+        o.threads = threads;
+        o.propagate_nets = false;
+        o.creepage = o.creepage_kicad = true;
+        const auto v = creepage(run_drc(b, with_rules(b, "(version 1)\n(rule c6 (layer \"F.Cu\") (condition \"A.Type == 'Pad'\") (constraint creepage (min 0.15mm)))\n"), o));
+        if (!v.empty()) CHECK(v[0].actual / MM == Approx(0.0504).margin(1e-6));
+        return v.size();
+    };
+    for (const bool vias_first : {true, false})
+        for (const int threads : {1, 4}) {
+            CHECK(run(vias_first, "a", threads) == 1);  // the pad's path has the lowest uuid
+            CHECK(run(vias_first, "z", threads) == 0);  // the vias' path has it, and no rule
+        }
+}
+
 TEST_CASE("creepage: KiCad's model of a round rect with no inner width or height", "[creepage][drc]") {
     // Issue #22, seed 103948442; tests/kicad creep_round_rects pins KiCad's answers.
     auto run = [&](double w, double h, double dx, double dy) {

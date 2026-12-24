@@ -4,6 +4,7 @@
 """Tests for tools/bench.py. Set HD_BIN to include the end-to-end cases.
 The short-limit test also needs KiCad. Other tests use a fake KiCad runner."""
 import io
+import itertools
 import json
 import os
 import shutil
@@ -193,6 +194,15 @@ class CompareTests(unittest.TestCase):
                               {"type": "x", "items": []}]}
         self.assertEqual(bench.severities(rep), {("clearance", ("a", "b")): "warning", ("x", ()): None})
         self.assertEqual(bench.severities({}), {})
+        # KiCad reports a pair on each layer: an error wins over a warning in any order.
+        layers = [{"type": "clearance", "severity": s, "items": [{"uuid": a}, {"uuid": b}]}
+                  for s, a, b in (("warning", "a", "b"), ("error", "b", "a"), ("warning", "a", "b"))]
+        for order in itertools.permutations(layers):
+            self.assertEqual(bench.severities({"violations": list(order)}), {("clearance", ("a", "b")): "error"})
+        # A different type for the same pair keeps its own severity.
+        hole = dict(layers[0], type="hole_clearance")
+        self.assertEqual(bench.severities({"violations": [layers[1], hole]}),
+                         {("clearance", ("a", "b")): "error", ("hole_clearance", ("a", "b")): "warning"})
         drill = [{"type": "drill_out_of_range"}] * 199
         self.assertEqual(bench.kicad_capped({"violations": drill}), {"drill_out_of_range"})
         self.assertEqual(bench.kicad_capped({"violations": drill[:198]}), set())
@@ -917,7 +927,9 @@ class RunTests(unittest.TestCase):
             import make_boards
         edge, large = make_boards.incomplete_arcs()
         cases = [(edge, ["copper_edge_clearance"], "arc in an Edge.Cuts polygon"),
-                 (large, ["shorting_items"], "large-radius arc")]
+                 (large, ["shorting_items"], "large-radius arc"),
+                 (make_boards.large_circle(), ["copper_edge_clearance"], "large-radius arc"),
+                 (make_boards.outline_curve(), ["copper_edge_clearance"], "outline graphic 'gr_curve' skipped")]
         for kind in ("polygon", "graphic", "track", "pad"):
             finding = "shorting_items" if kind in ("track", "pad") else "copper_edge_clearance"
             cases.append((make_boards.full_circle_arc(kind), [finding] * (2 if kind == "polygon" else 1),

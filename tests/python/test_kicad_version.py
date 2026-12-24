@@ -161,6 +161,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("python3 tools/kicad_version.py", nightly)
         code = "\n".join(line for line in nightly.splitlines() if not line.lstrip().startswith("#"))
         self.assertNotIn("add-apt-repository", code)
+        # Runs of different pull requests do not cancel each other.
+        self.assertIn("\nconcurrency:\n  group: parity-nightly-${{ github.event_name == 'pull_request' && "
+                      "github.event.pull_request.number || 'main' }}\n  cancel-in-progress: false\n", code)
 
 
 if __name__ == "__main__":

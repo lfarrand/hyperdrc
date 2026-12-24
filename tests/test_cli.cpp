@@ -97,6 +97,22 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
     CHECK_THAT(uf.out, ContainsSubstring("not checked yet: 1 zones (not filled)"));
     CHECK_THAT(uf.err, ContainsSubstring("note: 1 zones not filled: not checked"));
 
+    // A Bezier curve in the outline is not read. The board is not proven clean, and a finding
+    // elsewhere gives its own exit code.
+    Pcb curve;
+    curve.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND");
+    curve.raw("(gr_curve (pts (xy 0 0.15) (xy 3 0.15) (xy 6 0.15) (xy 10 0.15)) (layer \"Edge.Cuts\") (uuid \"c1\"))");
+    auto in4 = hd::test::write_tmp("cli_outline_curve.kicad_pcb", curve.str());
+    Run oc = run({"--input", in4.string(), "-v", "--report", "-"});
+    CHECK(oc.rc == kExitIncomplete);
+    CHECK_THAT(oc.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(oc.err, ContainsSubstring("outline graphic 'gr_curve' skipped"));
+    curve.segment(0, 0.3, 10, 0.3, 0.2, "F.Cu", "+5V");
+    auto in5 = hd::test::write_tmp("cli_outline_curve_short.kicad_pcb", curve.str());
+    Run ocv = run({"--input", in5.string(), "--report", "-"});
+    CHECK(ocv.rc == kExitViolations);
+    CHECK_THAT(ocv.out, ContainsSubstring("\"complete\": false"));
+
     // --max-print limits the listing.
     Pcb many;
     for (int i = 0; i < 5; ++i) many.segment(0, i * 0.3, 10, i * 0.3, 0.2, "F.Cu", i % 2 ? "GND" : "+5V");

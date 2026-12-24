@@ -136,15 +136,16 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     // Then a round hole, a slot, a cutout and a track of another net in the way, as chosen.
     const double limit = 1 + b.small(100) * 100000.0;
     const int extras = b.small(16);
+    const double tolerance = b.small(2) ? 1000000.0 : kc::kMaxError;  // at 1 mm a small cutout has no polygon
     if (extras & 1) {
         const hd::Vec c = pt(b);
         const double r = 1 + b.size();
-        body.obstacles.push_back({c, c, r, {}, kc::cutout_polygon(c, r)});
+        body.obstacles.push_back({c, c, r, {}, kc::cutout_polygon(c, r, tolerance), tolerance});
     }
     if (extras & 2) {
         const hd::Vec p0 = pt(b), p1 = pt(b);
         const double r = 1 + b.size();
-        body.obstacles.push_back({p0, p1, r, {}, kc::hole_polygon(p0, p1, r)});
+        body.obstacles.push_back({p0, p1, r, {}, kc::hole_polygon(p0, p1, r, tolerance), tolerance});
     }
     if (extras & 4) {
         const hd::Vec c = pt(b);

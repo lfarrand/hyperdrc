@@ -19,15 +19,17 @@ board's custom rules (`.kicad_dru`), area and courtyard conditions included, and
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
-CI uses KiCad 10.0.9. In a local comparison on 2026-12-24, HyperDRC matched 1,274
-findings on 13 KiCad demo boards and 57 test boards. There were no missed or extra
+CI uses KiCad 10.0.9. In a local comparison on 2026-12-24, HyperDRC matched 1,284
+findings on 13 KiCad demo boards and 58 test boards. There were no missed or extra
 findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
 for some checks. This prevented comparison of 222 more findings.
 
 HyperDRC marks the check incomplete for arcs in Edge.Cuts polygons and for
 large-radius arcs that KiCad measures with two chords. This also applies to a
-three-point arc with equal ends and a different midpoint. Use KiCad to check
-these boards. A circle specified with a centre and a radius is supported.
+three-point arc with equal ends and a different midpoint, and to Edge.Cuts graphics
+that it does not read: Bezier curves and arcs in the format before KiCad 6. Use KiCad to check
+these boards. A circle specified with a centre and an end point is supported if its
+radius is less than about 1.074 m.
 
 CI checks the demo boards, the test boards, 200 fixed seeds and all previous failed seeds in
 [the regression list](tools/parity_seeds.json). A missed or extra

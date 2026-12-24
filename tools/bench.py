@@ -458,10 +458,20 @@ def creepage_keys(kicad, ours, tol=CREEPAGE_TOL_MM):
     return kk, ok, ks, os_
 
 
+SEVERITY_RANK = {"error": 2, "warning": 1}
+
+
 def severities(report):
-    """{(type, uuids): severity} for every violation in a report (KiCad's or hyperdrc's)."""
-    return {(v.get("type"), tuple(sorted(i.get("uuid", "") for i in v.get("items", [])))): v.get("severity")
-            for v in report.get("violations", [])}
+    """{(type, uuids): severity} for every violation in a report (KiCad's or hyperdrc's). KiCad
+    reports a pair one time for each layer, and a rule can make one layer a warning and a
+    different layer an error. The highest severity is used, whatever the order of the findings."""
+    out = {}
+    for v in report.get("violations", []):
+        key = (v.get("type"), tuple(sorted(i.get("uuid", "") for i in v.get("items", []))))
+        severity = v.get("severity")
+        if key not in out or SEVERITY_RANK.get(severity, 0) > SEVERITY_RANK.get(out[key], 0):
+            out[key] = severity
+    return out
 
 
 def kicad_capped(report):

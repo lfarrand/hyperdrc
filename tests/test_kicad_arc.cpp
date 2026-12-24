@@ -110,6 +110,30 @@ TEST_CASE("kicad arc: lines and very large circles keep the exact arc", "[kicad_
     CHECK_FALSE(make_kicad_arc({0, 0}, {5, 5}, {0, 0}, k));
 }
 
+TEST_CASE("kicad arc: a very large circle is not fully checked", "[kicad_arc][board]") {
+    // INT_MAX / 2 = 1073741823.5 nm. A margin of 2 nm is for KiCad's rounding of placed points.
+    CHECK_FALSE(kicad_large_circle(1073741821));
+    CHECK(kicad_large_circle(1073741822));
+    const std::string pad = "(footprint \"a\" (layer \"F.Cu\") (at 0 0) (pad \"1\" smd custom (at 0 0) (size 0.1 0.1) "
+                            "(layers \"F.Cu\") (options (anchor circle)) (primitives (gr_circle (center 0 0) ";
+    for (const bool large : {false, true}) {
+        const std::string end = large ? "(end 1074 0)" : "(end 1073 0)";
+        for (const std::string& item : {
+                 "(gr_circle (center 0 0) " + end + " (layer \"Edge.Cuts\"))",
+                 "(footprint \"a\" (layer \"F.Cu\") (at 4 2 45) (fp_circle (center 0 0) " + end + " (layer \"Edge.Cuts\")))",
+                 pad + end + " (width 0.2) (fill no)))))", pad + end + " (width 0.2) (fill yes)))))"}) {
+            test::Pcb p;
+            p.raw(item);
+            INFO(item);
+            CHECK(read_board(p.str()).incomplete_geometry == large);
+        }
+        // Without a line KiCad has the disc only (SHAPE_CIRCLE).
+        test::Pcb p;
+        p.raw(pad + end + " (width 0) (fill yes)))))");
+        CHECK_FALSE(read_board(p.str()).incomplete_geometry);
+    }
+}
+
 TEST_CASE("kicad arc: the board records unsupported arc geometry", "[kicad_arc][board]") {
     const std::string whole = "(start 1 0) (mid -1 0) (end 1 0)";
     const std::string large = "(start 10 10) (mid 30 10.1) (end 50 10)";

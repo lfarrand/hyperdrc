@@ -110,7 +110,8 @@ void meet_params(Vec u, Vec v, Vec a, Vec b, std::vector<double>& ts) {
     }
 }
 
-// Do segments u-v and p-q meet (cross, touch or overlap)? KiCad's SEG::Intersects.
+// Do segments u-v and p-q meet (cross, touch or overlap)? KiCad's model has its own test
+// (kicad::crosses_track).
 bool segments_meet(Vec u, Vec v, Vec p, Vec q) {
     return closest_segments(u, v, p, q).dist <= 0.5;
 }
@@ -385,7 +386,7 @@ public:
                 boxes.push_back(bx);
                 shape.emplace_back(Vec{}, Vec{}, -1.0);
             } else if (ob.poly.empty() && ob.r > 0) {
-                add(kRound, oi, 0, ob.a, ob.b, ob.r + kReach + (ob.kicad_poly.empty() ? 0 : ob.kicad_error));
+                add(kRound, oi, 0, ob.a, ob.b, ob.r + kReach + ob.kicad_error);
             }
         }
         seen_.assign(items_.size(), 0);
@@ -538,7 +539,7 @@ private:
         int loop;  // the wall it belongs to
         Vec side;  // a slot's end: from its centre to where one of the slot's sides starts, so
                    // that {-side.y, side.x} points away from the slot's middle
-        bool kicad_wall;  // Obstacle::kicad_poly is given
+        bool kicad_wall;  // Obstacle::kicad_error is given
         Vec offset{};  // from the arc centre to the centre of the drill at this end
     };
     struct Point {
@@ -694,14 +695,14 @@ private:
                 // its two end circles.
                 const bool round = o.a.x == o.b.x && o.a.y == o.b.y;
                 const Vec u = round ? Vec{} : unit(o.b - o.a), side{-u.y * o.r, u.x * o.r};
-                const bool poly = !o.kicad_poly.empty();
+                const bool kicad_wall = o.kicad_error > 0;
                 auto add_end = [&](Vec p, Vec q, Vec direction) {
                     if (!useful(p, o.r)) return;
-                    if (!round && surface_.kicad && poly) {
+                    if (!round && surface_.kicad && kicad_wall) {
                         const auto arc = kicad::slot_end(p, q - p, o.r);
-                        circles_.push_back({arc.c, arc.r, f, loop, arc.p0 - p, poly, p - arc.c});
+                        circles_.push_back({arc.c, arc.r, f, loop, arc.p0 - p, kicad_wall, p - arc.c});
                     } else {
-                        circles_.push_back({p, o.r, f, loop, direction, poly});
+                        circles_.push_back({p, o.r, f, loop, direction, kicad_wall});
                     }
                 };
                 add_end(o.a, o.b, side);
@@ -730,6 +731,11 @@ private:
     bool clear(Vec u, Vec v, bool barriers = true) const {
         bool blocked = false;
         const bool point = length(v - u) <= kTol;
+        // A step of no length (in whole nm) meets each track whose box it is in
+        // (kicad::crosses_track), also far from the track, where the grid does not look.
+        if (barriers && surface_.kicad && length(v - u) < 2)
+            for (const auto& [p, q] : surface_.barriers)
+                if (kicad::crosses_track(u, v, p, q)) return false;
         std::vector<double> ts{0, 1};
         std::vector<std::uint32_t> polys;  // obstacle polygons near the step
         auto edge = [&](const std::vector<Vec>& poly, std::uint32_t i) {
@@ -741,7 +747,7 @@ private:
             switch (it.kind) {
             case BodyIndex::kBarrier: {
                 const auto& [p, q] = surface_.barriers[it.a];
-                blocked = barriers && segments_meet(u, v, p, q);
+                blocked = barriers && (surface_.kicad ? kicad::crosses_track(u, v, p, q) : segments_meet(u, v, p, q));
                 break;
             }
             case BodyIndex::kOutlineEdge:
@@ -752,7 +758,7 @@ private:
                 break;
             case BodyIndex::kRound: {
                 const Obstacle& o = surface_.obstacles[it.a];
-                if (surface_.kicad && !o.kicad_poly.empty()) {
+                if (surface_.kicad && o.kicad_error > 0) {
                     // PATH_CONNECTION::isValid: no crossing of the wall, and the middle not in
                     // the hole's polygon by more than 100 nm.
                     const Vec m = (u + v) * 0.5;
@@ -962,16 +968,14 @@ private:
             cap.end = kicad::angle_of_deg(end - C.c);
             if (cap.end < cap.start) cap.end += 360;
         }
-        int candidates = 0;
         for (const auto& pc : k.circle ? kicad::circle_hole({k.a, k.r}, hole, limit_) : kicad::segment_hole({k.a, k.b, 2 * k.r}, hole, limit_)) {
             // The rounded point also determines the angle on the arc (ConnectChildren).
             const Vec wall = C.kicad_wall ? pc.k2 : pc.a2;
             if (slot && kicad::angle_in_arc(cap, wall) >= cap.end) continue;
-            ++candidates;
             add(wall, C.kicad_wall ? pc.k1 : pc.a1, pc.weight);
         }
-        // CU_SHAPE_*::Paths tries the ends only if fewer than two candidates lie on the arc.
-        if (!slot || (C.kicad_wall && candidates >= 2)) return;
+        // KiCad holds the ends of the slot's sides as points too, whatever the arc offers.
+        if (!slot) return;
         for (Vec p : {start, end})
             for (const auto& pc : kicad_point_links(k, p)) add(pc.a2, pc.a1, pc.weight);
     }
@@ -1260,6 +1264,16 @@ private:
             for (std::size_t e = c + 1; e < circles_.size(); ++e) {
                 if (circles_[e].face != f) continue;
                 const Circle &A = circles_[c], &B = circles_[e];
+                if (surface_.kicad && A.kicad_wall && A.loop == B.loop) {
+                    // The two ends of one slot. KiCad's sides run between the ends of the arcs. The
+                    // circles' tangents are some nm away and can cross those sides.
+                    for (double s : {1.0, -1.0}) {
+                        const Vec pa = A.c + A.offset + A.side * s, pb = B.c + B.offset - B.side * s;
+                        if (usable_edge(pa, pb))
+                            add_straight(tangent_node(static_cast<int>(c), pa), tangent_node(static_cast<int>(e), pb), pa, pb, length(pb - pa), f);
+                    }
+                    continue;
+                }
                 const double d = length(B.c - A.c), phi = angle_of(B.c - A.c);
                 for (int inner = 0; inner < 2; ++inner) {
                     const double rr = inner ? A.r + B.r : A.r - B.r;

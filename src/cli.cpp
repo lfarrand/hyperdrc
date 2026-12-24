@@ -39,8 +39,9 @@ Checks tracks, arcs, vias, pads and zone fills against each other, the board out
 rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
 are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
 filled (the report says how many were skipped). The report marks a check incomplete
-for arcs in Edge.Cuts polygons, arcs with equal ends and large-radius arcs that KiCad
-measures as two chords.
+for arcs in Edge.Cuts polygons, arcs with equal ends, large-radius arcs that KiCad
+measures as two chords, and Edge.Cuts graphics that are not read (Bezier curves and
+pre-KiCad-6 arcs).
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the

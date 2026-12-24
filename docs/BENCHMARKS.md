@@ -51,15 +51,16 @@ identify the same item.
 | One-Air-Max | 211 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
 
-The 57 test boards in `tests/kicad` include the following cases.
+The 61 test boards in `tests/kicad` include the following cases.
 
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
-- Arc centres, turned pads, net assignment, severity of shorts and hole spacing at a limit
-- 32 creepage cases, including rotated slots and three project tolerances for curved walls
+- Arc centres, turned pads, net assignment, severity of shorts, severity of a pair on several
+  layers and hole spacing at a limit
+- 35 creepage cases, including rotated slots and four project tolerances for curved walls
 
-On 2026-12-24, the combined build for items 21 to 23 matched 462 findings on the 57 test
-boards and 812 on the 13 public demos. The 462 matches include all eight findings on
+On 2026-12-24, the combined build for items 21 to 24 matched 494 findings on the 61 test
+boards and 812 on the 13 public demos. The 494 matches include all eight findings on
 `hole_spacing_limit`. There were no missed findings, extra findings or severity differences
 on these boards. KiCad's limits prevented comparison of 222 further findings. This
 macOS test used fresh KiCad 10.0.9 reports on the test boards and saved 10.0.9 reports on

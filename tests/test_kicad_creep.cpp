@@ -159,6 +159,52 @@ TEST_CASE("kicad creepage: segments", "[creepage][kicad]") {
     CHECK(radius_of({{0, 0}, {10 * MM, 0}, 3}) == 5 * MM + 1);
 }
 
+TEST_CASE("kicad creepage: nearest points and steps in fractions of a nanometre", "[creepage][kicad]") {
+    // closestPointOnSegment truncates (7.327, 0.733) to (7, 0), 4 nm from (7, 4); and toward zero
+    // for negative coordinates.
+    for (const double s : {1.0, -1.0}) {
+        const auto r = segment_segment({{7 * s, 4 * s}, {7 * s, 500 * s}, 0}, {{0, 0}, {10 * s, 1 * s}, 0}, 100);
+        REQUIRE(r.size() == 1);
+        CHECK(r[0].weight == 4);
+        CHECK(r[0].a2.x == 7 * s);
+        CHECK(r[0].a2.y == 0);
+    }
+    // Where the point is along the segment is a quotient of two floats, a float itself: here the
+    // nearest point to the end of the first segment is -1 nm along x from that end.
+    const auto q = segment_segment({{34769390, 35499987}, {35169390, 36999987}, 0}, {{35399807, 35499987}, {34599807, 35499987}, 0}, 100);
+    REQUIRE(q.size() == 1);
+    CHECK(q[0].weight == 1);
+    CHECK(q[0].a2.x == 34769389);
+    // A segment and a circle: KiCad does not round the circle's end, so it is on the circle.
+    const Vec c{3 * MM, 2 * MM};
+    const auto r = segment_circle({{0, 0}, {7 * MM, 3 * MM}, 0.2 * MM}, {c, 0.3 * MM}, 10 * MM);
+    REQUIRE(r.size() == 1);
+    CHECK(r[0].a1.x == std::round(r[0].a1.x));
+    CHECK(r[0].a1.y == std::round(r[0].a1.y));
+    CHECK(std::abs(std::hypot(r[0].a2.x - c.x, r[0].a2.y - c.y) - 0.3 * MM) < 1e-3);
+    // Level with the diagonal, where KiCad has a formula of its own.
+    const auto d = segment_circle({{0, 0}, {4 * MM, -4 * MM}, 0}, {{3 * MM, -1 * MM}, 0.3 * MM}, 10 * MM);
+    REQUIRE(d.size() == 1);
+    CHECK(std::abs(d[0].weight - (std::numbers::sqrt2 - 0.3) * MM) < 1.5);
+    // In no direction, so of no length: a track through the circle's centre.
+    CHECK(segment_circle({{0, 0}, {4 * MM, 0}, 0}, {{2 * MM, 0}, 0.3 * MM}, 10 * MM)[0].weight == 0);
+}
+
+TEST_CASE("kicad creepage: a step that meets a track", "[creepage][kicad]") {
+    // From fuzz seed 104056804: the track's end is 0.145 nm from the step, so they do not meet.
+    const Vec u{64752823, 5453119}, v{64666886, 5414036}, a{64712400, 5434735}, b{65287600, 5434735};
+    CHECK_FALSE(crosses_track(u, v, a, b));
+    CHECK(crosses_track(u, v, {a.x - 10, a.y}, b));
+    // The ends of the step are cut to whole nm, toward zero.
+    CHECK(crosses_track({0, 10.9}, {0, 1000}, {-5, 10}, {5, 10}));
+    CHECK(crosses_track({0, -10.9}, {0, -1000}, {-5, -10}, {5, -10}));
+    CHECK_FALSE(crosses_track({0, 11}, {0, 1000}, {-5, 10}, {5, 10}));
+    // A step of no length meets each track whose box it is in.
+    CHECK(crosses_track({300, 100}, {300.4, 100.2}, {0, 0}, {400, 300}));
+    CHECK_FALSE(crosses_track({300, 301}, {300, 301}, {0, 0}, {400, 300}));
+    CHECK_FALSE(crosses_track({300, 100}, {301, 100}, {0, 0}, {400, 300}));
+}
+
 TEST_CASE("kicad creepage: a segment and a point of the board's edge", "[creepage][kicad]") {
     const Segment s{{0, 0}, {10 * MM, 0}, 2 * MM};
     auto r = segment_point(s, {5 * MM, 3 * MM}, 100 * MM);

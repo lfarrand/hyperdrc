@@ -18,7 +18,7 @@ nanometre, and every value read from a file is rounded to one).
 | `polygon.hpp/.cpp` | Polygons with holes (even-odd), with a grid index of edges and a banded point-in-polygon test for large ones; exact distances from points, segments, arcs and other polygons. |
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
 | `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.8's integer distances between straight shapes (`SEG::NearestPoint`, `SquaredDistance`, `Intersects`, the circle and segment `Collide`, an exact `rescale`), for ties within a nanometre. |
-| `kicad_arc.hpp/.cpp` (internal) | KiCad 10.0.9 uses `CalcArcCenter` to round the centre and measures the radius from the start point. The reader uses this geometry for tracks, custom pads and outline arcs. It sets `Board::incomplete_geometry` for the two-chord fallback, arcs in Edge.Cuts polygons and three-point arcs with equal ends and a different midpoint. |
+| `kicad_arc.hpp/.cpp` (internal) | KiCad 10.0.9 uses `CalcArcCenter` to round the centre and measures the radius from the start point. The reader uses this geometry for tracks, custom pads and outline arcs. It sets `Board::incomplete_geometry` for the two-chord fallback (arcs and circles), arcs in Edge.Cuts polygons and three-point arcs with equal ends and a different midpoint. The reader also sets it for an Edge.Cuts graphic that it skips (a Bezier curve or an arc in the format before KiCad 6). |
 | `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). |
 | `areas.hpp/.cpp` (internal) | Courtyards from their graphics, and the area tests: overlap deeper than the DRC epsilon, enclosure, track keepouts. |
 | `dru.hpp/.cpp` | Custom rules: the `.kicad_dru` reader, the condition language compiled to a small tree, and its evaluation with KiCad's semantics. |
@@ -108,7 +108,9 @@ epsilon (a footprint's own keepout never bars that footprint), unless a custom `
 rule matching it comes later. KiCad's `vias` are through vias only.
 
 **Post-processing.** Violations are sorted and duplicates of an item pair dropped, keeping the
-worst; a `hole_clearance` finding is dropped for a pair with a copper finding (unless
+worst. KiCad reports a pair on each layer, with the severity of the rule for that layer. For such
+a pair, HyperDRC keeps an error before a warning (`most_severe` for two items with several common
+layers, and the sort for the fills of a zone). A `hole_clearance` finding is dropped for a pair with a copper finding (unless
 `--all-track-errors`). Types set to `ignore` are dropped; a custom rule's severity wins over
 the board's for a finding that has a rule. A short uses the board severity. If the board
 ignores shorts, KiCad and HyperDRC test ordinary copper contacts for clearance. The track

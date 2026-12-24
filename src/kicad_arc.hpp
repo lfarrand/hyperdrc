@@ -22,6 +22,10 @@ Vec kicad_arc_center(Vec start, Vec mid, Vec end);
 // Set the caller's flag if KiCad uses two chords for a very large arc. Never clear it.
 bool make_kicad_arc(Vec start, Vec mid, Vec end, Arc& out, bool* large_arc = nullptr);
 
+// KiCad makes a SHAPE_ARC of 360 degrees from a circle. True if the radius is so large that KiCad
+// uses the two chords, which are both the diameter. KiCad rounds a placed centre and end to 1 nm.
+bool kicad_large_circle(double radius);
+
 // An arc of a graphic, which KiCad keeps as a centre and two ends (EDA_SHAPE::SetArcGeometry).
 // It goes by increasing angle from `start`. KiCad exchanges the ends when the middle of that arc
 // is more than a radius from the file's mid point: when the file's arc goes the other way, and

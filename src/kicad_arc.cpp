@@ -19,7 +19,7 @@ double kicad_angle_deg(Vec v) {
     if (v.x == 0) return v.y >= 0 ? 90 : -90;
     if (v.x == v.y) return v.x >= 0 ? 45 : -135;
     if (v.x == -v.y) return v.x >= 0 ? -45 : 135;
-    return std::atan2(v.y, v.x) * 180 / std::numbers::pi;
+    return std::atan2(v.y, v.x) / (std::numbers::pi / 180);
 }
 
 // The centre comes from the slopes of two chords. It is snapped to a multiple of 100 or 10 nm
@@ -116,6 +116,11 @@ static bool effective_line(Vec start, Vec mid, Vec end) {
     return on && off(p0) <= 1 && off(p1) <= 1;
 }
 
+// From a radius of 1.07 m KiCad measures the chords start-mid and mid-end (SHAPE_ARC::Collide).
+static constexpr double kLargeRadius = std::numeric_limits<int>::max() / 2.0;
+
+bool kicad_large_circle(double radius) { return radius >= kLargeRadius - 2; }
+
 bool make_kicad_arc(Vec start, Vec mid, Vec end, Arc& out, bool* large_arc) {
     if (!make_arc(start, mid, end, out)) return false;
     // KiCad does not use the circle of an arc that is a line to the nanometre: it measures the
@@ -123,9 +128,8 @@ bool make_kicad_arc(Vec start, Vec mid, Vec end, Arc& out, bool* large_arc) {
     if (effective_line(start, mid, end)) return true;
     const Vec c = kicad_arc_center(start, mid, end);
     const double r = length(start - c);
-    // From a radius of 1.07 m KiCad measures the chords start-mid and mid-end (SHAPE_ARC::Collide).
-    // That is not reproduced (docs/PLAN.md, item 26): the exact arc stays.
-    if (r >= std::numeric_limits<int>::max() / 2.0) {
+    // The two chords are not reproduced (docs/PLAN.md, item 26): the exact arc stays.
+    if (r >= kLargeRadius) {
         if (large_arc) *large_arc = true;
         return true;
     }

@@ -137,11 +137,14 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - A keepout's "vias" are through vias only (KiCad's meaning); an item barely touching a rule
   area's outline (within the epsilon) isn't in it.
 - HyperDRC uses circular arcs for clearance. KiCad can use chords for an arc in an
-  Edge.Cuts polygon or for an arc with a radius of about 1.074 m or more. A three-point
-  arc with equal ends and a different midpoint also needs a KiCad check. In these
+  Edge.Cuts polygon or for an arc or circle with a radius of about 1.074 m or more. A three-point
+  arc with equal ends and a different midpoint also needs a KiCad check. HyperDRC does not
+  read Bezier curves on Edge.Cuts or arcs in the format before KiCad 6. In these
   cases, the report identifies the geometry and sets `complete` to false. Use KiCad
   to check the board. The exit code is 3 without findings and 2 with findings.
 - One finding per pair of items: a board outline made of many pieces counts as one item.
+  KiCad reports a pair one time for each layer, with the severity of the rule for that layer.
+  If one of the layers has an error, the HyperDRC finding is an error.
 
 ## 5a. Creepage
 
@@ -205,6 +208,8 @@ Known differences from KiCad, by design or KiCad's:
   - Between an arc and a track that doesn't face the arc's ring, KiCad's answer depends on
     memory reuse in KiCad itself. HyperDRC takes the shortest candidate, so it can report a
     distance where KiCad reports none.
+- Where two cutouts in Edge.Cuts overlap, HyperDRC can follow the wall of one through the
+  other. The distance is then too short in the two models, and a finding can be false.
 - A path round an unplated hole may cross the centre line of a track that runs through the
   hole, in KiCad and so in KiCad's model here.
 - Curved board edges, and arc tracks in the physical model, are measured through chords, at

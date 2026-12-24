@@ -328,6 +328,29 @@
         "copper_edge_clearance/error": 4
       }
     },
+    "creep_slot_sides": {
+      "why": "KiCad holds the straight sides of a slot, and their ends, as shapes of their own. One path goes along the side (1.9760 mm) and one goes from a track to the end of a side (1.0196 mm). Without them, both findings disappear.",
+      "kicad": {
+        "creepage/error": 2,
+        "hole_clearance/error": 2,
+        "copper_edge_clearance/error": 1
+      }
+    },
+    "creep_small_cutouts": {
+      "why": "A round cutout of radius 0.3 mm has no polygon in KiCad when max_error is 1 mm. KiCad then tests only the crossings of its wall: 0.5249 and 0.2553 mm are findings, and 0.8965 mm is not. An exact wall test misses the two findings and adds one of 0.7192 mm.",
+      "kicad": {
+        "creepage/error": 2,
+        "copper_edge_clearance/error": 4
+      }
+    },
+    "creep_track_ends": {
+      "why": "KiCad tests a step against the centre lines of the tracks with SEG::Intersects on whole nanometres, with no tolerance, and truncates the nearest point of two segments. A step can then pass 0.2 nm from a track's end: 0 mm to a round-rect pad (seed 104056804) and to a turned chamfered pad (seed 104059010). A via that touches a track's side is no finding: the step has no length and is in the track's box. Two pads that overlap at a cutout are 0.3567 mm apart, not 0. Of two tracks that end on the left and right edge of a rect pad, only the left one is a finding (0 mm): the direction of KiCad's edge decides which nearest point is truncated.",
+      "kicad": {
+        "creepage/error": 4,
+        "shorting_items/error": 6,
+        "copper_edge_clearance/error": 2
+      }
+    },
     "creep_zero_tracks": {
       "why": "tracks of no length: KiCad holds one as a segment, not as a circle, and a segment's connections to round walls, slots and arcs are others: no path past a round cutout, 1.2797 mm round a hole, 2.9474 mm round a slot, no path to an arc 0.5 mm away",
       "kicad": {
@@ -347,6 +370,15 @@
       "kicad": {
         "shorting_items/error": 2,
         "clearance/warning": 1
+      }
+    },
+    "layer_severity": {
+      "why": "KiCad tests a pair on each layer and uses the severity of the rule for that layer: an error with a small minimum on F.Cu and a warning with a larger one on B.Cu. For two vias, a via and a plated pad, a via and a zone, two zones, and copper to hole, one pair breaks both rules (an error and a warning) and one pair breaks only the warning. For the two hole pairs, both break the two rules. HyperDRC gives one finding for each pair, with the highest severity (nightly run of PR #25)",
+      "kicad": {
+        "clearance/error": 4,
+        "clearance/warning": 8,
+        "hole_clearance/error": 2,
+        "hole_clearance/warning": 2
       }
     },
     "crossing_no_shorts": {

@@ -74,9 +74,10 @@ struct Obstacle {
     std::vector<Vec> poly;
     // A capsule's polygon in KiCad's board outline (kicad::cutout_polygon, hole_polygon), for
     // Surface::kicad only: a straight step is then tested against the wall as KiCad tests it,
-    // its crossings against the true wall and its middle against this. Empty: exactly.
+    // its crossings against the true wall and its middle against this. KiCad has no polygon for a
+    // round cutout with a radius below half its maximum error: then only the crossings count.
     std::vector<Vec> kicad_poly{};
-    double kicad_error = 5000;  // nm, bound for the search box of the wall
+    double kicad_error = 0;  // nm, KiCad's maximum error for that polygon. 0: tested exactly
 };
 
 struct Surface {

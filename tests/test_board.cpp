@@ -136,6 +136,7 @@ TEST_CASE("skips and notes what it can't use", "[board]") {
     REQUIRE(b.zones.size() == 1);
     CHECK(b.zones[0].net == b.net_id("GND"));
     CHECK(b.edges.size() == 1);  // the footprint's Edge.Cuts line
+    CHECK(b.incomplete_geometry);  // the outline arc without a mid point is not read
     CHECK(has_note(b, "track on a layer that is not copper (F.SilkS) skipped (2 times, first at line"));
     CHECK(has_note(b, "arc track on a layer that is not copper (F.Mask)"));
     CHECK(has_note(b, "via with a layer that is not copper skipped"));
@@ -333,6 +334,7 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     CHECK(has_note(b, "footprint arc in the pre-KiCad-6 format"));
     CHECK(has_note(b, "footprint graphic 'fp_curve' skipped"));
     CHECK(has_note(b, "outline graphic 'fp_curve' skipped"));
+    CHECK(b.incomplete_geometry);
     CHECK(has_note(b, "arc in a footprint polygon read as short chords"));
 }
 
@@ -554,6 +556,8 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
     e.raw("(gr_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 2 1)) (layer \"Edge.Cuts\") (uuid \"c1\"))");
     Board curve = read_board(e.str());
     CHECK(has_note(curve, "outline graphic 'gr_curve' skipped"));
+    CHECK(curve.incomplete_geometry);  // the outline is not whole: the board can't be clean
+    CHECK_FALSE(clean.incomplete_geometry);
     CHECK(curve.unread_copper == 0);
 }
 

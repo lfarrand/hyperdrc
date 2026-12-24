@@ -23,8 +23,10 @@ on:
 permissions:
   contents: read
   issues: write
+# One group for each pull request: with one group for all runs, a push to one pull request
+# cancels the pending run of a different one.
 concurrency:
-  group: parity-nightly
+  group: parity-nightly-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'main' }}
   cancel-in-progress: false
 jobs:
   fuzz:

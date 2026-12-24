@@ -1,0 +1,31 @@
+(version 1)
+(rule "clearance F.Cu"
+	(layer "F.Cu")
+	(severity error)
+	(condition "A.NetName == 'A'")
+	(constraint clearance (min 0.3mm)))
+(rule "clearance In1.Cu"
+	(layer "In1.Cu")
+	(severity ignore)
+	(condition "A.NetName == 'A'")
+	(constraint clearance (min 2mm)))
+(rule "clearance B.Cu"
+	(layer "B.Cu")
+	(severity warning)
+	(condition "A.NetName == 'A'")
+	(constraint clearance (min 0.6mm)))
+(rule "hole_clearance F.Cu"
+	(layer "F.Cu")
+	(severity error)
+	(condition "A.NetName == 'H'")
+	(constraint hole_clearance (min 0.6mm)))
+(rule "hole_clearance In1.Cu"
+	(layer "In1.Cu")
+	(severity ignore)
+	(condition "A.NetName == 'H'")
+	(constraint hole_clearance (min 2mm)))
+(rule "hole_clearance B.Cu"
+	(layer "B.Cu")
+	(severity warning)
+	(condition "A.NetName == 'H'")
+	(constraint hole_clearance (min 0.8mm)))

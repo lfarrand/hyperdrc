@@ -44,10 +44,12 @@ public:
         if (make_arc(s, m, e, g) && make_kicad_arc(a, place(q.mid), b, g, &out_.large_arc)) add({a, b, true, g, -1, r});
         else segment(place(s), place(e), r);
     }
+    void note_circle(double r) { out_.large_arc = out_.large_arc || kicad_large_circle(r); }
     // A whole ring starting at `start` (KiCad's SHAPE_ARC(centre, end point, 360 degrees): its
     // ends, where creepage tests the end caps, are the circle's end point).
     void full_circle_ring(Vec c, Vec start, double r) {
         Arc g = full_circle(c, length(start - c));
+        note_circle(g.r);
         g.a0 = std::atan2(start.y - c.y, start.x - c.x);
         g.s = g.e = start;
         add({g.s, g.e, true, g, -1, r});
@@ -192,8 +194,10 @@ void primitive(Builder& out, const PadPrimitive& p) {
             return;
         case PadPrimitive::Kind::Circle: {
             const double radius = length(p.b - p.a);
-            if (p.filled) out.point(out.place(p.a), radius + hw);
-            else out.full_circle_ring(out.place(p.a), out.place(p.b), hw);
+            if (p.filled) {
+                out.point(out.place(p.a), radius + hw);
+                if (hw > 0) out.note_circle(radius);  // KiCad adds the ring of the line's width
+            } else out.full_circle_ring(out.place(p.a), out.place(p.b), hw);
             return;
         }
         case PadPrimitive::Kind::Rect: {

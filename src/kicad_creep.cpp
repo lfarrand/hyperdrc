@@ -12,6 +12,7 @@
 #include <numbers>
 
 #include "kicad_arc.hpp"
+#include "kicad_int.hpp"
 
 namespace hd::creep::kicad {
 
@@ -24,6 +25,9 @@ Vec rnd(Vec v) { return {std::round(v.x), std::round(v.y)}; }
 
 // An int parameter given a double: C++ truncates toward zero.
 double to_int(double v) { return std::trunc(v); }
+
+// A VECTOR2I made from a VECTOR2D: each coordinate is truncated too, not rounded.
+Vec to_int(Vec v) { return {std::trunc(v.x), std::trunc(v.y)}; }
 
 double norm(Vec v) { return std::hypot(v.x, v.y); }
 double norm2(Vec v) { return v.x * v.x + v.y * v.y; }
@@ -44,6 +48,15 @@ Vec resize(Vec v, double length) {
     return {(v.x < 0 ? -std::round(nx) : std::round(nx)) * s, (v.y < 0 ? -std::round(ny) : std::round(ny)) * s};
 }
 
+// VECTOR2D::Resize: nothing is rounded.
+Vec resize_exact(Vec v, double length) {
+    if (v.x == 0 && v.y == 0) return {0, 0};
+    if (std::abs(v.x) == std::abs(v.y)) return Vec{v.x < 0 ? -1.0 : 1.0, v.y < 0 ? -1.0 : 1.0} * (length * std::numbers::sqrt2 / 2);
+    const double l2 = norm2(v);
+    const double nx = std::sqrt(length * length * (v.x * v.x) / l2), ny = std::sqrt(length * length * (v.y * v.y) / l2);
+    return {v.x < 0 ? -nx : nx, v.y < 0 ? -ny : ny};
+}
+
 Vec perpendicular(Vec v) { return {-v.y, v.x}; }  // VECTOR2::Perpendicular
 
 std::vector<Connection> reversed(std::vector<Connection> v) {
@@ -59,7 +72,7 @@ double int_norm(Vec v) { return std::round(norm(v)); }
 
 // How far along the segment p projects, as KiCad computes it (through the segment's angle).
 double projection(const Segment& s, Vec p) {
-    const double angle = angle_of_deg(s.b - s.a) * std::numbers::pi / 180;
+    const double angle = angle_of_deg(s.b - s.a) * (std::numbers::pi / 180);
     return std::cos(angle) * (p.x - s.a.x) + std::sin(angle) * (p.y - s.a.y);
 }
 
@@ -122,9 +135,10 @@ static Vec closest_on_segment(Vec A, Vec B, Vec P) {
     if (A.x == B.x && A.y == B.y) return A;
     if (A.x == P.x && A.y == P.y) return A;
     const Vec AB = B - A, AP = P - A;
-    double t = static_cast<double>(static_cast<float>(AB.x * AP.x + AB.y * AP.y)) / static_cast<double>(static_cast<float>(norm2(AB)));
+    // The quotient is a float too.
+    double t = static_cast<double>(static_cast<float>(AB.x * AP.x + AB.y * AP.y) / static_cast<float>(norm2(AB)));
     t = std::max(0.0, std::min(1.0, t));
-    return rnd(A + AB * t);
+    return to_int(A + AB * t);
 }
 
 // CU_SHAPE_SEGMENT::Paths( CU_SHAPE_SEGMENT ): only the ends' projections are compared, so
@@ -167,7 +181,7 @@ std::vector<Connection> circle_segment(const Circle& c, const Segment& s, double
 std::vector<Connection> segment_circle(const Segment& s, const Circle& c, double max_weight) {
     const Vec start = s.a, end = s.b;
     const double half = s.width / 2;
-    const double track = angle_of_deg(end - start) * std::numbers::pi / 180;
+    const double track = angle_of_deg(end - start) * (std::numbers::pi / 180);
     const Vec p = c.c;
     const double length = norm(start - end);
     const double projected = std::cos(track) * (p.x - start.x) + std::sin(track) * (p.y - start.y);
@@ -178,7 +192,7 @@ std::vector<Connection> segment_circle(const Segment& s, const Circle& c, double
     const double side = d.x * (p.y - start.y) - d.y * (p.x - start.x) > 0 ? 1 : -1;
     Connection pc;
     pc.a1 = start + resize(d, projected) + resize(perpendicular(d), half) * side;
-    pc.a2 = resize(pc.a1 - p, r) + p;
+    pc.a2 = resize_exact(pc.a1 - p, r) + p;  // pc.a1 is a VECTOR2D here, unlike in the other functions
     const double w2 = norm2(pc.a2 - pc.a1);
     if (!(w2 <= max_weight * max_weight)) return {};
     pc.weight = std::sqrt(w2);
@@ -368,9 +382,14 @@ std::vector<Vec> hole_polygon(Vec a, Vec b, double r, double max_error) {
     return poly;
 }
 
+bool crosses_track(Vec u, Vec v, Vec p, Vec q) {
+    auto whole = [](Vec w) { return kicad_int::P{static_cast<std::int64_t>(w.x), static_cast<std::int64_t>(w.y)}; };
+    return kicad_int::intersects(whole(u), whole(v), whole(p), whole(q));
+}
+
 bool crosses_wall(Vec u, Vec v, Vec a, Vec b, double r) {
-    u = rnd(u);
-    v = rnd(v);
+    u = to_int(u);
+    v = to_int(v);
     const Vec d = v - u;
     const double len2 = norm2(d), R = to_int(r);
     if (len2 == 0) return false;

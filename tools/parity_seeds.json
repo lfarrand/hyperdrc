@@ -112,7 +112,7 @@
   {
     "seed": 103947560,
     "date": "2026-12-02",
-    "cause": "KiCad gave different results for the same board."
+    "cause": "KiCad selects one of two equal creepage paths by address, and a rule applies to only one of them."
   },
   {
     "seed": 103947785,
@@ -263,5 +263,75 @@
     "seed": 104048837,
     "date": "2026-12-22",
     "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 104055619,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104055725,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104056061,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104056210,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104056314,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104056804,
+    "date": "2026-12-24",
+    "cause": "A step passed 0.2 nm from a track's end, and KiCad has no tolerance there."
+  },
+  {
+    "seed": 104057564,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104058206,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104058601,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104058780,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104058788,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104059010,
+    "date": "2026-12-24",
+    "cause": "KiCad truncates the nearest point of two segments."
+  },
+  {
+    "seed": 104059549,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104059576,
+    "date": "2026-12-24",
+    "cause": "A pair on several layers has an error on one layer and a warning on a different one."
   }
 ]

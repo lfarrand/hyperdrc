@@ -240,6 +240,9 @@ struct Requirement {
     bool skip = false;           // a custom rule set the severity to ignore
 };
 
+// "error" is above "warning", and "warning" is above all others.
+int severity_rank(const std::string& severity) { return severity == "error" ? 2 : severity == "warning" ? 1 : 0; }
+
 struct Checker {
     const Board& board;
     const Rules& rules;
@@ -428,6 +431,29 @@ struct Checker {
         }
         q.skip = !q.res;
         return q;
+    }
+
+    // KiCad tests a pair on each layer and reports a finding for each layer whose rule it breaks.
+    // HyperDRC reports the pair once. `q`, the largest requirement, can be a warning while a
+    // smaller one on a different layer is an error. Of the requirements that the pair breaks
+    // (`breaks`, given the value), this gives the one with the highest severity, then the
+    // largest value, then the lowest layer.
+    template <class F>
+    Requirement most_severe(Constraint c, const char* type, const Shape& a, const Shape& b, std::uint64_t layers,
+                            const Requirement& q, ResolveCache& cache, F breaks) const {
+        if (!q.res || std::popcount(layers) < 2) return q;
+        const std::string board_severity = rules.severity(type);
+        auto rank = [&](const Resolved& r) { return severity_rank(r.severity.empty() ? board_severity : r.severity); };
+        Requirement best = q;
+        for (std::uint64_t m = layers; m; m &= m - 1) {
+            const int layer = std::countr_zero(m);
+            const Resolved& r = resolved(c, a.rkey, b.rkey, layer, cache);
+            const double v = r.min.value_or(0.0);
+            if (r.severity == "ignore" || !breaks(v)) continue;
+            const int more = rank(r) - rank(*best.res);
+            if (more > 0 || (more == 0 && v > best.value)) best = {v, layer, &r, false};
+        }
+        return best;
     }
 
     static void tag(Violation& v, const Requirement& q) {
@@ -787,6 +813,8 @@ struct Checker {
                     // With shorts disabled, KiCad still checks the clearance of touching copper.
                     if (!test_clearance) return;
                     type = vt::kClearance;
+                    req = most_severe(Constraint::Clearance, type, *a, *b, common, req, cache,
+                                      [&](double v) { return v > 0 && collides(gap, limit(v), *a, *b); });
                 }
             }
         } else if (a->kind == SKind::Copper && b->kind == SKind::Hole) {
@@ -806,6 +834,9 @@ struct Checker {
             if (!collides(gap, limit(req.value), *a, *b)) return;
             if (b->net && net_tie_exempt(b->net, common, (b->a + b->b) * 0.5, *a)) return;
             type = vt::kHoleClearance;
+            req = most_severe(Constraint::HoleClearance, type, *a, *b, common, req, cache, [&](double v) {
+                return (v > 0 || !(pa && (both_pads || a->net == b->net))) && collides(gap, limit(v), *a, *b);
+            });
         } else if ((a->kind == SKind::Copper && a->edge_test) || a->kind == SKind::Probe) {
             if (b->kind != SKind::Edge) return;
             // KiCad evaluates edge clearance rules on no particular layer (UNDEFINED_LAYER), so
@@ -1489,6 +1520,22 @@ struct Checker {
         return {inf, inf, -inf, -inf};
     }
 
+    // Whether four corners are an axis-aligned rectangle, which KiCad holds as a SHAPE_RECT.
+    static bool kicad_rect(const std::vector<Vec>& ring) {
+        auto same = [](double a, double b) { return std::round(a) == std::round(b); };
+        return ring.size() == 4 && ((same(ring[0].y, ring[1].y) && same(ring[1].x, ring[2].x) && same(ring[2].y, ring[3].y) && same(ring[3].x, ring[0].x)) ||
+                                    (same(ring[0].x, ring[1].x) && same(ring[1].y, ring[2].y) && same(ring[2].x, ring[3].x) && same(ring[3].y, ring[0].y)));
+    }
+
+    // CREEPAGE_GRAPH::Addshape gives the edges of a SHAPE_RECT from its lowest corner, first along
+    // x. The direction of an edge counts: KiCad truncates the nearest point on it.
+    static void kicad_rect_edges(std::vector<Vec>& ring) {
+        if (!kicad_rect(ring)) return;
+        const auto [x0, x1] = std::minmax(ring[0].x, ring[2].x);
+        const auto [y0, y1] = std::minmax(ring[0].y, ring[2].y);
+        ring = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+    }
+
     // A rounded polygon (a round-rect pad) as KiCad's creepage check holds it (PAD's effective
     // shape, then CREEPAGE_GRAPH::Addshape): its edges' strokes, plus the inner polygon's edges
     // unless that is an axis-aligned rectangle (SHAPE_RECT, which KiCad leaves out of a round
@@ -1499,8 +1546,7 @@ struct Checker {
             const auto& ring = ps[i].poly;
             if (ring.size() != 4) continue;
             auto same = [](double a, double b) { return std::round(a) == std::round(b); };
-            const bool rect = ((same(ring[0].y, ring[1].y) && same(ring[1].x, ring[2].x) && same(ring[2].y, ring[3].y) && same(ring[3].x, ring[0].x)) ||
-                               (same(ring[0].x, ring[1].x) && same(ring[1].y, ring[2].y) && same(ring[2].x, ring[3].x) && same(ring[3].y, ring[0].y)));
+            const bool rect = kicad_rect(ring);
             // A rectangle of no width or height (a round rect whose corners meet along a side, ratio
             // 0.5): KiCad's corner chain drops a corner equal to the one before it, so none of its
             // edges is left (kicad-cli 10.0.9, parity_fuzz seed 103888923, tests/kicad
@@ -1554,6 +1600,12 @@ struct Checker {
                 auto& list = sheets[static_cast<std::size_t>(si)].nets[static_cast<std::size_t>(net)];
                 std::vector<creep::Piece> ps;
                 add_pieces(core, face, ps);
+                // A pad's rectangle, or a custom pad's anchor; not a chamfered pad or a primitive.
+                if (kicad_mode && core.poly && core.r == 0 && ref.kind == ItemKind::Pad) {
+                    const PadCopper& pad = board.pads[static_cast<std::size_t>(ref.index)].copper_on(layer);
+                    if (pad.kind != PadShapeKind::ChamferedRect && pad.parts[0].poly == 0 && core.poly == &pad.polys[0])
+                        for (auto& p : ps) kicad_rect_edges(p.poly);
+                }
                 // Only a round-rect pad's own outline: a custom pad's stroked rectangle is a
                 // SHAPE_SIMPLE in KiCad, which keeps its inner polygon.
                 if (kicad_mode && core.poly && core.r > 0 && ref.kind == ItemKind::Pad &&
@@ -2524,16 +2576,28 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     StageTimer sort_timer(times, Stage::Sort);
 
     // One violation per item pair and type (an outline is several pieces): keep the worst,
-    // then sort so the output doesn't depend on the thread count.
+    // then sort so the output doesn't depend on the thread count. The worst gives the type.
+    // KiCad reports each layer of a pair, and a rule can make one layer a warning and a
+    // different layer an error: of the findings of that type, keep an error before a warning.
     std::sort(res.violations.begin(), res.violations.end(), [](const Violation& x, const Violation& y) {
         auto kx = violation_key(x), ky = violation_key(y);
         if (kx != ky) return kx < ky;
         if (x.actual != y.actual) return x.actual < y.actual;
-        return std::tie(x.pos.x, x.pos.y) < std::tie(y.pos.x, y.pos.y);
+        // Two that overlap both have 0 there (the hole of each via in the copper of the other).
+        if (x.gap != y.gap) return x.gap < y.gap;
+        return std::tie(x.pos.x, x.pos.y, x.layer, x.required, x.type, x.rule) <
+               std::tie(y.pos.x, y.pos.y, y.layer, y.required, y.type, y.rule);
     });
-    res.violations.erase(std::unique(res.violations.begin(), res.violations.end(),
-                                     [](const Violation& x, const Violation& y) { return violation_key(x) == violation_key(y); }),
-                         res.violations.end());
+    auto rank = [&](const Violation& v) { return severity_rank(v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity); };
+    std::size_t kept = 0;
+    for (std::size_t i = 0, end = 0; i < res.violations.size(); i = end) {
+        std::size_t best = i;
+        for (end = i + 1; end < res.violations.size() && violation_key(res.violations[end]) == violation_key(res.violations[i]); ++end)
+            if (res.violations[end].type == res.violations[i].type && rank(res.violations[end]) > rank(res.violations[best])) best = end;
+        if (kept != best) res.violations[kept] = std::move(res.violations[best]);
+        ++kept;
+    }
+    res.violations.resize(kept);
     std::stable_sort(res.violations.begin(), res.violations.end(),
                      [](const Violation& x, const Violation& y) { return x.type < y.type; });
 

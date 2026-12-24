@@ -74,6 +74,12 @@ constexpr double kMaxError = 5000;  // nm, ARC_HIGH_DEF
 std::vector<Vec> cutout_polygon(Vec c, double r, double max_error = kMaxError);
 std::vector<Vec> hole_polygon(Vec a, Vec b, double r, double max_error = kMaxError);
 
+// Does the step u-v meet the centre line p-q of a track (PATH_CONNECTION::isValid)? KiCad cuts the
+// step's ends to whole nm toward zero and then uses SEG::Intersects, which has no tolerance: a step
+// that ends 0.2 nm from the line does not meet it. A step of no length meets each line whose
+// bounding box it is in, because KiCad then finds the two segments on one line.
+bool crosses_track(Vec u, Vec v, Vec p, Vec q);
+
 // Does the step u-v cross the wall of a round hole (a == b) or slot, other than at the step's own
 // ends (SegmentIntersectsBoard)? A step may touch the wall, and may end up to 50 nm past it.
 bool crosses_wall(Vec u, Vec v, Vec a, Vec b, double r);

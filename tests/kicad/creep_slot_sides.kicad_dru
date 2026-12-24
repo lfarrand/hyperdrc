@@ -1,0 +1,3 @@
+(version 1)
+(rule end1 (condition "A.NetName == 'A1' || B.NetName == 'A1'") (constraint creepage (min 2mm)))
+(rule end2 (condition "A.NetName == 'A2' || B.NetName == 'A2'") (constraint creepage (min 1.05mm)))

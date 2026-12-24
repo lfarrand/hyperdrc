@@ -405,7 +405,8 @@ private:
             add_edge(n, item, place(point(req(n, "start"))), place(point(req(n, "end"))));
         } else if (h == "arc") {
             if (!n.find("mid")) {
-                notes_.add("outline arc in the pre-KiCad-6 format (no mid point) skipped", n.line);
+                b_.incomplete_geometry = true;
+                notes_.add("outline arc in the pre-KiCad-6 format (no mid point) skipped: checks against the board outline are not complete", n.line);
                 return;
             }
             // As KiCad places it: the centre is found in the footprint's own frame, then turned.
@@ -422,6 +423,7 @@ private:
             Vec c = place(point(req(n, "center")));
             Arc a = full_circle(c, length(place(point(req(n, "end"))) - c));
             add_edge(n, item, a.s, a.e, &a);
+            if (kicad_large_circle(a.r)) note_large_arc(n);
         } else if (h == "rect") {
             Vec a = point(req(n, "start")), b = point(req(n, "end"));
             Vec pts[] = {place(a), place({b.x, a.y}), place(b), place({a.x, b.y}), place(a)};
@@ -454,7 +456,9 @@ private:
             }
             if (pieces > 0 && (last.x != first.x || last.y != first.y)) add_edge(n, item, last, first);
         } else {
-            notes_.add("outline graphic '" + n.head() + "' skipped", n.line);
+            // Without this piece, no check against the outline can show that the board is clean.
+            b_.incomplete_geometry = true;
+            notes_.add("outline graphic '" + n.head() + "' skipped: checks against the board outline are not complete", n.line);
             return;
         }
         ++next_edge_item_;
