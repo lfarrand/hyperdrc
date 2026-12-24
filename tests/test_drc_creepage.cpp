@@ -653,6 +653,162 @@ TEST_CASE("creepage: a small cutout near a curved board edge is a hole", "[creep
     CHECK(run(arcs, cut) == Approx(want).margin(1e-3));
 }
 
+TEST_CASE("creepage: KiCad's model looks as far as the board's largest creepage rule", "[creepage][drc]") {
+    // Issue #22 (tests/kicad creep_target and creep_target_alone): KiCad leaves an arc's half
+    // width out when it sifts shapes by the limit, so whether it finds the 0.0635 mm between
+    // this arc and this track depends on another rule's 3 mm, for nets that aren't there.
+    auto run = [&](const std::string& more, bool kicad) {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        p.arc(6.2, 5.4, 5.7629, 5.70147, 5.3, 5.3, 0.15, "F.Cu", "A");
+        p.segment(4.79663, 5.62225, 5.20337, 5.62225, 0.15, "F.Cu", "B");
+        Board b = read_board(p.str());
+        std::vector<double> out;
+        for (const auto& v : creepage(check(b, with_rules(b, "(version 1)\n(rule near (condition \"A.Net != B.Net\") (constraint creepage (min 0.1mm)))\n" + more), kicad)))
+            out.push_back(v.actual / MM);
+        return out;
+    };
+    const std::string far = "(rule far (condition \"A.NetName == 'HV*'\") (constraint creepage (min 3mm)))\n";
+    CHECK(run("", true).empty());
+    const auto found = run(far, true);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0] == Approx(0.0635).margin(1e-4));
+    CHECK(run("", false) == run(far, false));  // the surface distance doesn't depend on it
+}
+
+TEST_CASE("creepage: KiCad's model connects copper to holes and cutouts as KiCad does", "[creepage][drc]") {
+    // Issue #22; tests/kicad creep_edge_copper pins KiCad's answers.
+    auto run = [&](Pcb& p) {
+        Board b = read_board(p.str());
+        std::vector<double> out;
+        for (const auto& v : creepage(check(b, with_rules(b, "(version 1)\n(rule all (condition \"A.Net != B.Net\") (constraint creepage (min 3mm)))\n"), true)))
+            out.push_back(v.actual / MM);
+        return out;
+    };
+    auto circle = [](double x, double y, double r) {
+        std::ostringstream o;
+        o << "(gr_circle (center " << x << " " << y << ") (end " << x + r << " " << y << ") (layer \"Edge.Cuts\"))";
+        return o.str();
+    };
+    {
+        // Vias whose centres are over the 3 mm limit from the cutout's centre: no path.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw(circle(8, 10, 3));
+        p.via(10.9002, 8.6476, 0.3, 0.1, "A").via(10.9002, 11.3524, 0.3, 0.1, "B");
+        CHECK(run(p).empty());
+    }
+    {
+        // A via over the cutout's wall: it reaches the wall at 0.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw(circle(22, 10, 1.5));
+        p.via(20.48, 10, 0.6, 0.3, "A").via(22, 7.9, 0.6, 0.3, "B");
+        const auto d = run(p);
+        REQUIRE(d.size() == 1);
+        CHECK(d[0] == Approx(2.1195).margin(1e-4));
+    }
+    {
+        // A track that ends inside an unplated hole.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        p.raw("(footprint \"L:H\" (layer \"F.Cu\") (at 16 10) (pad \"\" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) (layers \"*.Cu\")))");
+        p.segment(13, 10, 15.7, 10.1, 0.2, "F.Cu", "A").via(16.9, 10.3, 0.4, 0.2, "B");
+        const auto d = run(p);
+        REQUIRE(d.size() == 1);
+        CHECK(d[0] == Approx(1.5379).margin(1e-4));
+    }
+    {
+        // A track over a cutout's corner: out from the corner to the copper's side, not 0.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw("(gr_rect (start 18 8) (end 20 12) (layer \"Edge.Cuts\"))");
+        p.segment(15, 8.05, 18.1, 8.05, 0.2, "F.Cu", "A").segment(20.3, 7, 23, 7, 0.2, "F.Cu", "B");
+        const auto d = run(p);
+        REQUIRE(d.size() == 1);
+        CHECK(d[0] == Approx(2.4580).margin(1e-4));
+    }
+    {
+        // Along a cutout's side, under a third net's track (creep_edge_track).
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw("(gr_rect (start 15 10) (end 17 13) (layer \"Edge.Cuts\"))");
+        p.segment(14, 7, 14, 9.5, 0.2, "F.Cu", "HV").segment(18, 9.5, 18, 13.5, 0.2, "F.Cu", "LV");
+        p.segment(16, 9, 16, 11, 0.2, "F.Cu", "GND");
+        Board b = read_board(p.str());
+        bool seen = false;
+        for (const auto& v : creepage(check(b, with_rules(b, kHv), true))) seen = seen || v.actual / MM == Approx(3.9180).margin(1e-4);
+        CHECK(seen);
+    }
+}
+
+TEST_CASE("creepage: KiCad's model at round walls and for tracks of no length", "[creepage][drc]") {
+    // tests/kicad creep_round_walls and creep_zero_tracks pin KiCad's answers.
+    auto run = [&](Pcb& p) {
+        Board b = read_board(p.str());
+        const auto v = creepage(check(b, with_rules(b, "(version 1)\n(rule all (condition \"A.Net != B.Net\") (constraint creepage (min 3mm)))\n"), true));
+        return v.empty() ? -1.0 : v[0].actual / MM;
+    };
+    const std::string slot = "(footprint \"L:H\" (layer \"F.Cu\") (at 30 10 200.5) (pad \"\" np_thru_hole oval (at 0 0 200.5) ";
+    {
+        // Copper over a round cutout: the step's middle is inside KiCad's polygon, so no path.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw("(gr_circle (center 20 10) (end 20.5 10) (layer \"Edge.Cuts\"))");
+        p.via(19.818, 10.6783, 0.4, 0.2, "A").via(19.571, 9.5036, 0.8, 0.4, "B");
+        CHECK(run(p) == -1);
+    }
+    {
+        // Tracks across a slot.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw(slot + "(size 0.9 0.6) (drill oval 0.9 0.6) (layers \"*.Cu\")))");
+        p.segment(29.8452, 9.922, 27.1213, 11.179, 0.25, "F.Cu", "A").segment(30.3312, 9.529, 30.5234, 9.759, 0.25, "F.Cu", "B");
+        CHECK(run(p) == -1);
+    }
+    {
+        // A track of no length is a segment in KiCad, a via is a circle: one has no way past a
+        // round cutout, the other has.
+        for (const bool track : {true, false}) {
+            Pcb p(false);
+            p.edge_rect(0, 0, 40, 30).raw("(gr_circle (center 10 10) (end 11.5 10) (layer \"Edge.Cuts\"))");
+            if (track) p.segment(9.4727, 7.8618, 9.4727, 7.8618, 0.1, "F.Cu", "A");
+            else p.via(9.4727, 7.8618, 0.1, 0.05, "A");
+            p.via(11.3032, 9.1082, 0.2, 0.1, "B");
+            CHECK((run(p) == -1) == track);
+        }
+    }
+    {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw(slot + "(size 2.3 2) (drill oval 2.3 2) (layers \"*.Cu\")))");
+        p.segment(30.4685, 11.6822, 30.4685, 11.6822, 0.6, "F.Cu", "A").via(28.2324, 9.2569, 0.8, 0.4, "B");
+        CHECK(run(p) == Approx(2.9474).margin(1e-4));
+    }
+    {
+        // And to an arc track: none.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        p.segment(10.03, 9.7981, 10.03, 9.7981, 0.25, "F.Cu", "A").arc(10.688, 10.1124, 10.457, 10.639, 9.888, 10.7285, 0.2, "F.Cu", "B");
+        CHECK(run(p) == -1);
+    }
+}
+
+TEST_CASE("creepage: KiCad's model of a round rect with no inner width or height", "[creepage][drc]") {
+    // Issue #22, seed 103948442; tests/kicad creep_round_rects pins KiCad's answers.
+    auto run = [&](double w, double h, double dx, double dy) {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        std::string rr = pad("R", 10, 10, w, h, "A", "\"F.Cu\"", "smd", " (roundrect_rratio 0.5)"), c = pad("C", 10 + dx, 10 + dy, 0.8, 0.8, "B");
+        rr.replace(rr.find(" rect "), 6, " roundrect ");
+        c.replace(c.find(" rect "), 6, " circle ");
+        p.raw(rr).raw(c);
+        Board b = read_board(p.str());
+        const auto v = creepage(check(b, with_rules(b, "(version 1)\n(rule all (condition \"A.Net != B.Net\") (constraint creepage (min 1mm)))\n"), true));
+        return v.empty() ? -1.0 : v[0].actual / MM;
+    };
+    // Higher than wide: the strokes at both ends have no length and KiCad has none of them.
+    CHECK(run(0.8, 1, 0, 0.7236) == -1);
+    CHECK(run(0.8, 1, 0, -0.8983) == -1);
+    CHECK(run(0.8, 1, 0, 0.3) == -1);
+    CHECK(run(0.8, 1, 0.3, 0) == Approx(0.3).margin(1e-4));
+    // Wider than high: one is left, at the first corner's end.
+    CHECK(run(1, 0.8, 0.8983, 0) == Approx(0.1983).margin(1e-4));
+}
+
 TEST_CASE("creepage: KiCad's model measures arc tracks and overlapping copper as KiCad does", "[creepage][drc]") {
     // PLAN section 3 (Lee's decision): --creepage-kicad reproduces KiCad 10.0.8 where its
     // distance is not the surface one (tests/kicad/creep_kicad_arcs pins KiCad's answers).

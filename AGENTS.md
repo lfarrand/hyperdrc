@@ -21,12 +21,13 @@ edit. This file holds the standing rules. What to build next is in
 ## Gates
 
 - **Parity.** The `kicad-compare` CI job runs `tools/bench.py` with
-  `--max-missed 0 --max-extra 0` against KiCad on the demo boards and on `tests/kicad`. A
+  `--max-missed 0 --max-extra 0 --max-severity-diff 0` against KiCad on the demo boards and on `tests/kicad`. A
   check is done when that holds in the widened scope, not before. When a check is added,
   `TYPES` and `checked_uuids` in `tools/bench.py` are widened in the same pull request, and
   `tests/kicad/expect.json` gains the new board with a `why`. The same job runs 200 fixed seeds
   of `tools/parity_fuzz.py` (randomly generated boards, geometry at the rules' thresholds) with
-  the same zero tolerance, and `parity-nightly` runs 5,000 new seeds a night and keeps one issue
+  the same zero tolerance. It then checks every seed in `tools/parity_seeds.json`.
+  `parity-nightly` runs 5,000 new seeds a night and keeps one issue
   open while any differ. A new check also extends the generator in the same pull request, so
   the fuzzer produces what the check reads.
 - **KiCad's behaviour is the specification.** Read it from KiCad's source at the tag CI
@@ -131,7 +132,9 @@ edit. This file holds the standing rules. What to build next is in
   KiCad's own integer collisions (`src/kicad_int.cpp`), at any angle, and the generator makes
   such ties. Ties within 1 nm on turned polygons, arcs, curved edges, hole to hole and creepage
   aren't ported yet, so the generator avoids those: a mismatch only at such a tie is a
-  generator problem, not a checker bug; anything wider is a bug. When porting KiCad's
+  generator problem, not a checker bug; anything wider is a bug. A gap selected for one rule can
+  also be a tie for a different rule: the copper gap of two vias put their holes at the hole to
+  hole limit (item 22). When porting KiCad's
   arithmetic, read its code at the tag (`libs/kimath`): the point and the segment forms of
   `SEG::SquaredDistance` differ (one rounds a nearest point, one a double).
 - A free pad (pin type free, an unconnected-(...) net) takes a net only from copper that
@@ -141,8 +144,22 @@ edit. This file holds the standing rules. What to build next is in
   decide), each entry with its reason. A deterministic KiCad behaviour HyperDRC doesn't match
   yet is a bug, never an ignore entry. The one entry so far: KiCad picks the net of a group of
   touching copper of different nets with no pad by heap address, so its answer changes with the
-  board's folder name (seed 3473). The fuzzer reruns KiCad from other folders before failing a
-  seed, and sets it aside only when one of KiCad's own answers is exactly HyperDRC's.
+  board's folder name (seed 3473). The fuzzer reruns KiCad on the same file before failing a
+  seed, from folder names of other lengths and with other allocator settings (`VARIANTS`), and
+  sets the seed aside only when one of KiCad's own answers is exactly HyperDRC's one report on
+  the original file. HyperDRC is not run again there: a change in its own answer could look
+  like KiCad's. On Linux the folder names of 1 to 15 characters all gave one answer for seed
+  103941488, and the allocator setting gave the other. A fixture board must have a pad in each
+  such group, or its answer changes from run to run (`net_of_group`).
+- Compare the two checkers on one file. `kicad-cli --refill-zones --save-board` checks the board
+  in memory and then saves it, and the file can be 1 nm different (a pad of a turned footprint:
+  seed 104042263, a short in memory and a clearance finding in the file). Let KiCad check the
+  saved file again, and use that report.
+- KiCad does not measure an arc on the circle through its three points. `CalcArcCenter` moves the
+  centre to a multiple of 100 or 10 nm inside its error estimate, and the radius is taken from
+  the start point, so a gap can change by about 40 nm (seed 103902843). Use `make_kicad_arc`
+  (`src/kicad_arc.hpp`) for copper and outline arcs, not `make_arc`. The generator's arcs have
+  almost round centres and rarely show this: `tests/kicad/arc_centres` does.
 - KiCad names items in its findings by their net after propagation, and creepage findings are
   compared by those names. The report therefore names each item's net as checked
   (`Violation::nets`), not as in the file: a via re-netted by propagation once showed as a
@@ -158,10 +175,17 @@ edit. This file holds the standing rules. What to build next is in
   while other copper is ignored; a later matching rule with only a maximum leaves an earlier
   minimum standing. The physical model (the default) crosses other copper for free and is
   never longer.
-- `--creepage-kicad` joins copper the way KiCad 10.0.8 does, not by the surface distance:
-  through KiCad's own candidate connections between its shapes (`src/kicad_creep.cpp`, a
-  step-for-step port of the `CU_SHAPE_*::Paths` functions in `drc_creepage_utils.cpp`). That
-  is how arc tracks and custom pads' stroked arcs are measured (KiCad tests an arc's ring and its end caps apart, so it can
+- `--creepage-kicad` joins copper the way KiCad 10.0.9 does, not by the surface distance:
+  through KiCad's own candidate connections between its shapes, and from them to round holes
+  and corners of the board's edge (`src/kicad_creep.cpp`, a step-for-step port of the
+  `CU_SHAPE_*::Paths` functions in `drc_creepage_utils.cpp`). KiCad's limit is an input to
+  those connections, not only a cut-off: where a creepage rule has a condition, it is the
+  largest creepage of all the rules, for every pair and layer (`tests/kicad/creep_target`).
+  Steps between two points of the board's edge are not blocked by tracks
+  (`creep_edge_track`). A step at a round wall is tested with KiCad's own polygon and rounding
+  (`creep_round_walls`), and a track of no length is a segment, not a circle
+  (`creep_zero_tracks`). KiCad's connections also decide how arc tracks and custom pads'
+  stroked arcs are measured (KiCad tests an arc's ring and its end caps apart, so it can
   find no path, or a longer one), how touching copper gets KiCad's small numbers or nothing
   (overlapping circles have no path; crossing tracks are compared only by their ends'
   projections), and why a round-rect pad's inner rectangle counts only when the pad isn't
@@ -170,7 +194,8 @@ edit. This file holds the standing rules. What to build next is in
   `tests/kicad/creep_kicad_arcs` pins KiCad's answers. Lee's decision (PLAN section 3).
   Two KiCad paths are unsound and not copied (PLAN item 15, "Not reproduced"):
   - An arc against a curved wall: the run is marked not fully checked.
-  - An arc against a track through freed memory: the defined reading is used.
+  - An arc against a track through freed memory (KiCad 10.0.8; corrected in 10.0.9): the
+    defined reading is used, and it agrees with 10.0.9.
 - In the physical creepage model the gap between two nets bounds nothing, because a path
   crosses other copper for free: never drop a pair, or leave copper out of a network, by how
   far the two ends are from each other. What bounds a path is the chain of conductors it can

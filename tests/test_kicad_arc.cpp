@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+// The circle KiCad 10.0.9 measures an arc on (src/kicad_arc.hpp). The numbers of the first case
+// are those of nightly seed 103902843, where kicad-cli itself gives the answer.
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <numbers>
+#include <random>
+
+#include "../src/kicad_arc.hpp"
+#include "fixtures.hpp"
+#include "hd/board.hpp"
+
+using namespace hd;
+
+namespace {
+bool same(Vec a, Vec b) { return a.x == b.x && a.y == b.y; }
+constexpr double kPi = std::numbers::pi;
+}  // namespace
+
+TEST_CASE("kicad arc: the centre moves to a round number inside KiCad's error estimate", "[kicad_arc]") {
+    // A custom pad's arc, its footprint at (15, 15) mm turned by 180 degrees.
+    const Vec s{13800000, 14600000}, m{14288735, 14301386}, e{14700000, 14700000};
+    Arc exact, kicad;
+    REQUIRE(make_arc(s, m, e, exact));
+    REQUIRE(make_kicad_arc(s, m, e, kicad));
+    CHECK(length(exact.c - Vec{14237096.8, 14766128.8}) < 0.1);
+    CHECK(same(kicad.c, {14237100, 14766100}));  // both within 50 nm: to a multiple of 100 nm
+    CHECK(kicad.r == length(s - kicad.c));       // from the start, not a mean of the three
+    // The track below it, 0.25 mm wide, against the pad's 0.15 mm stroke: KiCad finds 0.1495 mm
+    // where the limit is 0.15 mm less 500 nm. On the exact circle the gap is over that limit.
+    const Vec a{15238320, 14139651}, b{14761680, 14139651};
+    CHECK(closest_segment_arc(a, b, kicad).dist - 200000 < 149500);
+    CHECK(closest_segment_arc(a, b, exact).dist - 200000 > 149500);
+}
+
+TEST_CASE("kicad arc: ends and direction stay as make_arc gives them", "[kicad_arc]") {
+    std::mt19937 rng(23);
+    std::uniform_real_distribution<double> at(-5e6, 5e6), radius(2e5, 5e6), angle(0, 2 * kPi), sweep(0.3, 6);
+    double moved = 0;
+    for (int i = 0; i < 2000; ++i) {
+        const Vec c{at(rng), at(rng)};
+        const double r = radius(rng), a0 = angle(rng), sw = sweep(rng) * (i % 2 ? 1 : -1);
+        auto on = [&](double t) { return Vec{std::round(c.x + r * std::cos(t)), std::round(c.y + r * std::sin(t))}; };
+        const Vec s = on(a0), m = on(a0 + sw / 2), e = on(a0 + sw);
+        Arc x, k;
+        REQUIRE(make_arc(s, m, e, x));
+        REQUIRE(make_kicad_arc(s, m, e, k));
+        CHECK(same(k.s, x.s));
+        CHECK(same(k.e, x.e));
+        CHECK(std::abs(k.sweep - x.sweep) < 1e-2);
+        CHECK(angle_in(k, m));
+        CHECK(same(k.c, {std::round(k.c.x), std::round(k.c.y)}));
+        moved = std::max(moved, length(k.c - x.c));
+    }
+    CHECK(moved > 10);  // the snap was seen
+}
+
+TEST_CASE("kicad arc: lines and very large circles keep the exact arc", "[kicad_arc]") {
+    Arc x, k;
+    CHECK_FALSE(make_kicad_arc({0, 0}, {1e6, 0}, {2e6, 0}, k));  // no circle: the caller's segment
+    // 1 nm off the line: SHAPE_ARC::IsEffectiveLine, with the longer chord first and second.
+    for (const Vec m : {Vec{3e6, 1}, Vec{1e6, 1}}) {
+        REQUIRE(make_arc({0, 0}, m, {4e6, 0}, x));
+        REQUIRE(make_kicad_arc({0, 0}, m, {4e6, 0}, k));
+        CHECK(same(k.c, x.c));
+        CHECK(k.r == x.r);
+    }
+    // 0.1 mm off a 40 mm chord: r = 2 m, past INT_MAX / 2 nm.
+    REQUIRE(make_arc({0, 0}, {20e6, 1e5}, {40e6, 0}, x));
+    REQUIRE(make_kicad_arc({0, 0}, {20e6, 1e5}, {40e6, 0}, k));
+    CHECK(k.r == x.r);
+    // 0.4 mm off it: r = (20^2 + 0.4^2) / 0.8 = 500.2 mm, and the circle is used.
+    REQUIRE(make_kicad_arc({0, 0}, {20e6, 4e5}, {40e6, 0}, k));
+    CHECK(same(k.c, {20e6, -499.8e6}));
+    CHECK(k.r == length(k.c));
+    // The ends together and a chord back on itself are not a line.
+    CHECK_FALSE(make_kicad_arc({0, 0}, {5, 5}, {0, 0}, k));
+}
+
+TEST_CASE("kicad arc: the board records unsupported arc geometry", "[kicad_arc][board]") {
+    const std::string whole = "(start 1 0) (mid -1 0) (end 1 0)";
+    const std::string large = "(start 10 10) (mid 30 10.1) (end 50 10)";
+    for (const std::string& item : {
+             "(arc " + whole + " (layer \"F.Cu\") (width 0.2) (net 0))",
+             "(footprint \"a\" (layer \"F.Cu\") (at 4 2 45) (fp_arc " + whole + " (layer \"Edge.Cuts\")))",
+             "(gr_arc " + large + " (layer \"Edge.Cuts\"))",
+             "(footprint \"a\" (layer \"F.Cu\") (at 0 0) (fp_arc " + large + " (layer \"Edge.Cuts\")))",
+             "(footprint \"a\" (layer \"F.Cu\") (at 0 0) (fp_poly (pts (arc " + large + ")) (layer \"Edge.Cuts\")))",
+             "(footprint \"a\" (layer \"F.Cu\") (at 0 0) "
+             "(pad \"1\" smd custom (at 0 0) (size 0.1 0.1) (layers \"F.Cu\") (options (anchor circle)) "
+             "(primitives (gr_arc " + large + " (width 0.15)))))"}) {
+        test::Pcb p;
+        p.raw(item);
+        INFO(item);
+        CHECK(read_board(p.str()).incomplete_geometry);
+    }
+    test::Pcb p;
+    p.raw("(gr_poly (pts (xy 0 0) (arc (start 0 0) (mid 1 0) (end 2 0)) (xy 1 1)) (layer \"Edge.Cuts\"))");
+    CHECK_FALSE(read_board(p.str()).incomplete_geometry);
+}
+
+TEST_CASE("kicad arc: special centres", "[kicad_arc]") {
+    CHECK(same(kicad_arc_center({0, 0}, {3, 0}, {3, 3}), {2, 1}));            // three points within 5 nm: their mean
+    CHECK(same(kicad_arc_center({0, 0}, {1000, 0}, {1000, 600}), {500, 300}));  // a right angle on the axes: halfway
+    CHECK(same(kicad_arc_center({0, 0}, {1000, 600}, {0, 0}), {500, 300}));     // a whole circle: halfway to the mid
+    CHECK(same(kicad_arc_center({10e6, 0}, {6e6, 8e6}, {0, 10e6}), {0, 0}));
+}
+
+TEST_CASE("kicad arc: a graphic arc is a centre and two ends by increasing angle", "[kicad_arc]") {
+    const Vec s{10e6, 0}, m{6e6, 8e6}, e{0, 10e6};
+    for (const bool back : {false, true}) {  // a quarter circle, drawn both ways
+        const DrawnArc d = back ? drawn_arc(e, m, s) : drawn_arc(s, m, e);
+        CHECK(same(d.centre, {0, 0}));
+        CHECK(same(d.start, s));
+        CHECK(same(d.end, e));
+        // The middle is KiCad's own, at 45 degrees, not the file's.
+        const ArcPoints q = shape_arc_points(d);
+        CHECK(same(q.start, s));
+        CHECK(same(q.mid, {7071068, 7071068}));
+        CHECK(same(q.end, e));
+    }
+    // 300 degrees with the mid point 20 degrees from an end: KiCad exchanges the ends, and has the
+    // other 60 degrees (kicad-cli 10.0.9; tests/kicad/arc_centres). At 95 degrees it does not.
+    const Vec far{5e6, -8660254};
+    CHECK(same(drawn_arc(s, {9396926, 3420201}, far).start, far));
+    CHECK(same(shape_arc_points(drawn_arc(s, {9396926, 3420201}, far)).mid, {8660254, -5e6}));
+    CHECK(same(drawn_arc(s, {-871557, 9961947}, far).start, s));
+    // Through angle 0: the end's angle goes past the start's.
+    const ArcPoints q = shape_arc_points({{0, 0}, {0, -10e6}, {0, 10e6}});
+    CHECK(same(q.mid, {10e6, 0}));
+    CHECK(same(q.end, {0, 10e6}));
+    // Equal ends are a whole turn.
+    const ArcPoints whole = shape_arc_points({{0, 0}, {10e6, 0}, {10e6, 0}});
+    CHECK(same(whole.mid, {-10e6, 0}));
+    CHECK(same(whole.end, {10e6, 0}));
+}
+
+TEST_CASE("kicad arc: the board reader uses it for tracks, outlines and pads", "[kicad_arc][board]") {
+    // The first case's arc on a track, on the outline, in a footprint's outline and in a pad.
+    const std::string own = "(start 1.2 0.4) (mid 0.711265 0.698614) (end 0.3 0.3)";
+    const std::string placed = "(start 13.8 14.6) (mid 14.288735 14.301386) (end 14.7 14.7)";
+    test::Pcb p;
+    p.raw("(arc " + placed + " (width 0.15) (layer \"F.Cu\") (net 0))");
+    p.raw("(gr_arc " + placed + " (layer \"Edge.Cuts\"))");
+    p.raw("(footprint \"a\" (layer \"F.Cu\") (at 15 15 180) (fp_arc " + own + " (layer \"Edge.Cuts\")) "
+          "(fp_arc (start 0 0) (mid 1 0) (end 2 0) (layer \"Edge.Cuts\")) "
+          "(pad \"1\" smd custom (at 0 0 180) (size 0.1 0.1) (layers \"F.Cu\") (options (anchor circle)) "
+          "(primitives (gr_arc " + own + " (width 0.15)))))");
+    const Board b = read_board(p.str());
+    CHECK_FALSE(b.incomplete_geometry);
+    REQUIRE(b.tracks.size() == 1);
+    CHECK(same(b.tracks[0].geom.c, {14237100, 14766100}));
+    REQUIRE(b.edges.size() == 3);
+    CHECK(same(b.edges[0].geom.c, {14237100, 14766100}));
+    CHECK(same(b.edges[1].geom.c, {14237100, 14766100}));
+    CHECK_FALSE(b.edges[2].curved);
+    CHECK(same(b.edges[2].b, {13e6, 15e6}));
+    REQUIRE(b.pads.size() == 1);
+    int arcs = 0;
+    for (const PadPart& part : b.pads[0].copper_on(0).parts)
+        if (part.curved) {
+            ++arcs;
+            CHECK(same(part.geom.c, {14237100, 14766100}));
+        }
+    CHECK(arcs == 1);
+}

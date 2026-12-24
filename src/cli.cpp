@@ -38,7 +38,9 @@ Usage:
 Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
 rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
 are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
-filled (the report says how many were skipped).
+filled (the report says how many were skipped). The report marks a check incomplete
+for arcs in Edge.Cuts polygons, arcs with equal ends and large-radius arcs that KiCad
+measures as two chords.
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
@@ -66,6 +68,7 @@ Distances are in micrometres.
 
 Other options:
   --report FILE             write the JSON report to FILE ("-" = stdout)
+                            "complete" is false if a requested check was incomplete
   --all-track-errors        a pair with a copper finding also gets its hole clearance finding
                             (as kicad-cli pcb drc --all-track-errors)
   --keep-nets               keep every track's and via's net as in the file: copper of two
@@ -340,6 +343,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             }
         }
         read_rules.stop();
+        if (b.incomplete_geometry) incomplete = true;
         b.notes.insert(b.notes.begin(), rule_notes.begin(), rule_notes.end());
         // A copper zone KiCad hasn't filled has no copper to check yet: not proven clean.
         for (const auto& z : b.zones)
@@ -385,7 +389,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         }
         if (!o.report.empty()) {
             if (o.report == "-") {
-                write_json(out, b, rules, r, o.input, report_timing, o.timing);
+                write_json(out, b, rules, r, o.input, report_timing, o.timing, !incomplete);
             } else {
                 // Write a temporary file next to the report and rename it into place, so a
                 // failed write never leaves a truncated report behind.
@@ -393,7 +397,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                 std::error_code ec;
                 {
                     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-                    if (f) write_json(f, b, rules, r, o.input, report_timing, o.timing);
+                    if (f) write_json(f, b, rules, r, o.input, report_timing, o.timing, !incomplete);
                     if (f) f.close();
                     if (!f) {
                         fs::remove(tmp, ec);

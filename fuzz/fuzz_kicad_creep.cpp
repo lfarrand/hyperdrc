@@ -5,7 +5,8 @@
 // points, each paired with each. Every connection is finite with a weight of at least 0, and
 // the same input gives the same connections. An arc made from three points has a radius of at
 // least 1 nm, its start angle in [-180, 180] and its end after it by at most a turn. Then the
-// shapes become conductors of a network with `Surface::kicad`: its answer is the same twice
+// shapes become conductors of a network with `Surface::kicad`, beside a round hole, a slot, a
+// cutout and a barrier: its answer is the same twice
 // and as a fresh network's, no longer than the limit, and its steps add up to it and join end
 // to end.
 //   build-fuzz/fuzz/fuzz_kicad_creep
@@ -85,7 +86,23 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     twice([&] { return kc::arc_arc(a1, a2, w); });
     twice([&] { return kc::circle_point(c1, p, w); });
     twice([&] { return kc::arc_point(a1, p, w); });
+    twice([&] { return kc::segment_point(s1, p, w); });
+    for (const auto& v : {kc::circle_hole(c1, c2, w), kc::segment_hole(s1, c2, w)})
+        if (v.size() > 2) std::abort();  // at most one for each side of the hole
+    twice([&] { return kc::circle_hole(c1, c2, w); });
+    twice([&] { return kc::segment_hole(s1, c2, w); });
     if (!std::isfinite(kc::radius_of(s1)) || kc::radius_of(s1) < 0) std::abort();
+    // KiCad's polygons of round walls stay within its error of them, and whether a step crosses a
+    // wall is the same twice.
+    for (hd::Vec v : kc::cutout_polygon(c2.c, c2.r))
+        if (std::abs(hd::length(v - c2.c) - c2.r) > kc::kMaxError) std::abort();
+    for (double tolerance : {kc::kMaxError, 1000000.0}) {
+        const auto hole = kc::hole_polygon(s2.a, s2.b, c2.r, tolerance);
+        if (c2.r >= 1 && hole.empty()) std::abort();
+        for (hd::Vec v : hole)
+            if (std::abs(hd::closest_point_segment(v, s2.a, s2.b).dist - c2.r) > tolerance) std::abort();
+    }
+    if (kc::crosses_wall(s1.a, s1.b, s2.a, s2.b, c2.r) != kc::crosses_wall(s1.a, s1.b, s2.a, s2.b, c2.r)) std::abort();
 
     // The same shapes as conductors in KiCad's model.
     hd::creep::Surface body;
@@ -116,7 +133,28 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     std::vector<std::vector<hd::creep::Piece>> cs = {{seg(s1), arcp(a1)}, {circ(c1), arcp(a2)}, {seg(s2), circ(c2)}};
     for (auto& g : cs)
         for (auto& q : g) q.face = b.small(2);
+    // Then a round hole, a slot, a cutout and a track of another net in the way, as chosen.
     const double limit = 1 + b.small(100) * 100000.0;
+    const int extras = b.small(16);
+    if (extras & 1) {
+        const hd::Vec c = pt(b);
+        const double r = 1 + b.size();
+        body.obstacles.push_back({c, c, r, {}, kc::cutout_polygon(c, r)});
+    }
+    if (extras & 2) {
+        const hd::Vec p0 = pt(b), p1 = pt(b);
+        const double r = 1 + b.size();
+        body.obstacles.push_back({p0, p1, r, {}, kc::hole_polygon(p0, p1, r)});
+    }
+    if (extras & 4) {
+        const hd::Vec c = pt(b);
+        const double w2 = 1 + b.size(), h2 = 1 + b.size();
+        body.obstacles.push_back({{}, {}, 0, {{c.x - w2, c.y - h2}, {c.x + w2, c.y - h2}, {c.x + w2, c.y + h2}, {c.x - w2, c.y + h2}}});
+    }
+    if (extras & 8) {
+        const hd::Vec p0 = pt(b), p1 = pt(b);
+        body.barriers.push_back({p0, p1});
+    }
     const hd::creep::Network net(body, cs, limit);
     const hd::creep::Network fresh(body, cs, limit);
     for (std::size_t t = 1; t < cs.size(); ++t) {

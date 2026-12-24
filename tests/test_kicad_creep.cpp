@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
-// KiCad 10.0.8's creepage connections, reproduced for --creepage-kicad (src/kicad_creep.cpp):
+// KiCad 10.0.9's creepage connections, reproduced for --creepage-kicad (src/kicad_creep.cpp):
 // each case is worked by hand from the KiCad function it follows, its quirks included.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 #include "../src/kicad_creep.hpp"
 
@@ -155,6 +159,181 @@ TEST_CASE("kicad creepage: segments", "[creepage][kicad]") {
     CHECK(radius_of({{0, 0}, {10 * MM, 0}, 3}) == 5 * MM + 1);
 }
 
+TEST_CASE("kicad creepage: a segment and a point of the board's edge", "[creepage][kicad]") {
+    const Segment s{{0, 0}, {10 * MM, 0}, 2 * MM};
+    auto r = segment_point(s, {5 * MM, 3 * MM}, 100 * MM);
+    REQUIRE(r.size() == 1);
+    CHECK(std::abs(r[0].weight - 2 * MM) <= kNm);
+    CHECK(near(r[0].a1, {5 * MM, 1 * MM}));
+    CHECK(near(r[0].a2, {5 * MM, 3 * MM}));
+    CHECK(segment_point(s, {5 * MM, 3 * MM}, 1.5 * MM).empty());
+    // Beyond the ends: from the caps.
+    r = segment_point(s, {13 * MM, 0}, 100 * MM);
+    REQUIRE(r.size() == 1);
+    CHECK(near(r[0].a1, {11 * MM, 0}));
+    r = segment_point(s, {-3 * MM, 0}, 100 * MM);
+    REQUIRE(r.size() == 1);
+    CHECK(near(r[0].a1, {-1 * MM, 0}));
+    // Under the copper: not 0, but out to the copper's side.
+    r = segment_point(s, {5 * MM, 0.4 * MM}, 100 * MM);
+    REQUIRE(r.size() == 1);
+    CHECK(std::abs(r[0].weight - 0.6 * MM) <= kNm);
+}
+
+TEST_CASE("kicad creepage: a circle and a round hole", "[creepage][kicad]") {
+    const Circle hole{{5 * MM, 0}, 3 * MM};
+    const Circle c{{0, 0}, 0.5 * MM};
+    // The two tangents from the copper's centre (4 mm: 3-4-5), less its radius.
+    auto r = circle_hole(c, hole, 100 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK(std::abs(r[0].weight - 3.5 * MM) <= kNm);
+    CHECK(r[1].weight == r[0].weight);
+    CHECK(near(r[0].a1, {0.4 * MM, 0.3 * MM}));
+    CHECK(near(r[0].a2, {3.2 * MM, 2.4 * MM}));
+    CHECK(near(r[1].a1, {0.4 * MM, -0.3 * MM}));
+    CHECK(near(r[1].a2, {3.2 * MM, -2.4 * MM}));
+    // KiCad compares the limit with the distance of the centres (5 mm), not with the 3.5 mm.
+    CHECK(circle_hole(c, hole, 4.9 * MM).empty());
+    // Copper over the wall: 0.
+    r = circle_hole({{1.9 * MM, 0}, 1 * MM}, hole, 100 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK(r[0].weight == 0);
+    // The copper's centre in the hole: the gap away from the hole's centre, twice.
+    r = circle_hole({{4 * MM, 0}, 0.5 * MM}, hole, 100 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK(r[0].weight == 1.5 * MM);
+    CHECK(near(r[0].a1, {3.5 * MM, 0}));
+    CHECK(near(r[0].a2, {2 * MM, 0}));
+    CHECK(near(r[1].a2, r[0].a2));
+    CHECK(circle_hole({{4 * MM, 0}, 0.5 * MM}, hole, 1.2 * MM).empty());
+    // Concentric: none.
+    CHECK(circle_hole({{5 * MM, 0}, 0.5 * MM}, hole, 100 * MM).empty());
+}
+
+TEST_CASE("kicad creepage: a segment and a round hole", "[creepage][kicad]") {
+    const Segment s{{0, 0}, {10 * MM, 0}, 1 * MM};
+    // Beside it: square off the stroke's side to the hole's two sides.
+    auto r = segment_hole(s, {{5 * MM, 3 * MM}, 1 * MM}, 100 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK(std::abs(r[0].weight - 2.5 * MM) <= kNm);
+    CHECK(near(r[0].a1, {4 * MM, 0.5 * MM}));
+    CHECK(near(r[0].a2, {4 * MM, 3 * MM}));
+    CHECK(near(r[1].a1, {6 * MM, 0.5 * MM}));
+    CHECK(near(r[1].a2, {6 * MM, 3 * MM}));
+    CHECK(segment_hole(s, {{5 * MM, 3 * MM}, 1 * MM}, 2.4 * MM).empty());
+    // For a tilted track the rounded endpoints give two different distances.
+    // KiCad updates the endpoints of the second path but keeps the first weight.
+    r = segment_hole({{0, 0}, {5000000, 3000000}, 250000}, {{1200000, 2200000}, 500000}, 5000000);
+    REQUIRE(r.size() == 2);
+    CHECK(std::abs(r[0].weight - 1144088.841806) < 0.0001);
+    CHECK(std::abs(std::hypot(r[1].k1.x - r[1].k2.x, r[1].k1.y - r[1].k2.y) - 1144089.699299) < 0.0001);
+    CHECK(r[1].weight == r[0].weight);
+    // On its other side.
+    r = segment_hole(s, {{5 * MM, -3 * MM}, 1 * MM}, 100 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK(near(r[0].a1, {4 * MM, -0.5 * MM}));
+    // Over an end: one square connection, and the end cap's tangent on the far side.
+    for (const auto& [x, x_square] : {std::pair{10.0, 9.0}, std::pair{0.0, 1.0}}) {
+        r = segment_hole(s, {{x * MM, 3 * MM}, 1 * MM}, 100 * MM);
+        REQUIRE(r.size() == 2);
+        CHECK(std::abs(r[0].weight - (std::sqrt(8.0) - 0.5) * MM) <= kNm);
+        CHECK((x > 5 ? r[0].a2.x > x * MM : r[0].a2.x < x * MM));
+        CHECK(near(r[1].a1, {x_square * MM, 0.5 * MM}));
+        CHECK(near(r[1].a2, {x_square * MM, 3 * MM}));
+    }
+    // Past an end: the end cap's two tangents.
+    r = segment_hole(s, {{15 * MM, 0}, 3 * MM}, 100 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK(std::abs(r[0].weight - 3.5 * MM) <= kNm);
+    r = segment_hole(s, {{-5 * MM, 0}, 3 * MM}, 100 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK(std::abs(r[0].weight - 3.5 * MM) <= kNm);
+    // An end inside the hole still connects: across to the wall, and square off the side.
+    r = segment_hole(s, {{10.1 * MM, 0}, 2 * MM}, 100 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK(std::abs(r[0].weight - 1.4 * MM) <= kNm);
+    CHECK(std::abs(r[1].weight - 0.5 * MM) <= kNm);
+    // A hole wider than the segment on both sides, and a segment of no length beside one: none.
+    CHECK(segment_hole(s, {{5 * MM, 9 * MM}, 8 * MM}, 100 * MM).empty());
+    CHECK(segment_hole({{0, 0}, {0, 0}, 1 * MM}, {{0, 3 * MM}, 1 * MM}, 100 * MM).empty());
+}
+
+TEST_CASE("kicad creepage: KiCad's polygon of a round wall", "[creepage][kicad]") {
+    // How near to the centre and how far from it a polygon's boundary runs.
+    auto range = [](const std::vector<Vec>& poly, Vec c) {
+        double lo = 1e18, hi = 0;
+        for (std::size_t i = 0; i < poly.size(); ++i) {
+            const Vec a = poly[i], b = poly[(i + 1) % poly.size()], d = b - a;
+            const double n = dot(d, d), t = n > 0 ? std::clamp(dot(c - a, d) / n, 0.0, 1.0) : 0;
+            lo = std::min(lo, length(a + d * t - c));
+            hi = std::max(hi, length(a - c));
+        }
+        return std::pair{lo, hi};
+    };
+    const Vec c{7 * MM, -3 * MM};
+    for (double r : {0.1 * MM, 0.5 * MM, 1 * MM, 3.2 * MM}) {
+        // A cutout: to both sides of the circle, by half of KiCad's 5 um at most.
+        auto [lo, hi] = range(cutout_polygon(c, r), c);
+        CHECK(lo < r - 1000);
+        CHECK(lo > r - 2600);
+        CHECK(hi > r + 1000);
+        CHECK(hi < r + 2600);
+        // An unplated hole: inside the circle only.
+        std::tie(lo, hi) = range(hole_polygon(c, c, r), c);
+        CHECK(lo < r - 1000);
+        CHECK(lo > r - 5100);
+        CHECK(std::abs(hi - r) <= kNm);
+    }
+    CHECK(cutout_polygon(c, MM, 1000).size() > cutout_polygon(c, MM).size());
+    CHECK(hole_polygon(c, c, MM, 1000).size() > hole_polygon(c, c, MM).size());
+    // A slot: its straight sides are exact.
+    const auto slot = hole_polygon({0, 0}, {2 * MM, 0}, 1 * MM);
+    double top = 0, right = 0, left = 0;
+    for (Vec p : slot) {
+        top = std::max(top, p.y);
+        right = std::max(right, p.x);
+        left = std::min(left, p.x);
+    }
+    CHECK(top == 1 * MM);
+    CHECK(right > 3 * MM - 5100);
+    CHECK(right <= 3 * MM);
+    CHECK(std::abs(left + right - 2 * MM) <= kNm);
+    // The outline arc collapses. A drilled hole or slot keeps its polygon.
+    CHECK(cutout_polygon(c, 2000).empty());
+    CHECK(hole_polygon(c, c, 0).empty());
+    CHECK(hole_polygon(c, c, 2000).size() == 12);
+    for (double error : {599999.0, 600000.0, 600001.0, 1000000.0})
+        CHECK(hole_polygon(c, c + Vec{300000, 0}, 300000, error).size() == 12);
+}
+
+TEST_CASE("kicad creepage: a step that crosses a round wall", "[creepage][kicad]") {
+    const Vec o{0, 0};
+    const double r = 1 * MM;
+    CHECK(crosses_wall({-2 * MM, 0}, {2 * MM, 0}, o, o, r));
+    CHECK(crosses_wall({0, 0}, {2 * MM, 0}, o, o, r));
+    CHECK_FALSE(crosses_wall({-2 * MM, 2 * MM}, {2 * MM, 2 * MM}, o, o, r));
+    CHECK_FALSE(crosses_wall({-0.5 * MM, 0}, {0.5 * MM, 0}, o, o, r));  // all of it inside
+    CHECK_FALSE(crosses_wall({2 * MM, 0}, {2 * MM, 0}, o, o, r));
+    // A crossing within 50 nm of an end is a touch.
+    CHECK_FALSE(crosses_wall({r - 40, 0}, {2 * MM, 0}, o, o, r));
+    CHECK(crosses_wall({r - 60, 0}, {2 * MM, 0}, o, o, r));
+    CHECK_FALSE(crosses_wall({2 * MM, 0}, {r - 40, 0}, o, o, r));
+    // So a chord isn't a crossing (its middle is in the hole: the polygon's test).
+    CHECK_FALSE(crosses_wall({r, 0}, {0, r}, o, o, r));
+    // A tangent within 4 nm touches in the middle of the step; further out it doesn't.
+    CHECK(crosses_wall({-2 * MM, r + 4}, {2 * MM, r + 4}, o, o, r));
+    CHECK_FALSE(crosses_wall({-2 * MM, r + 5}, {2 * MM, r + 5}, o, o, r));
+    // A slot: its half circles, its sides, and not the circles' other halves.
+    const Vec e{4 * MM, 0};
+    CHECK(crosses_wall({-2 * MM, 0}, {-0.5 * MM, 0}, o, e, r));
+    CHECK(crosses_wall({3 * MM, 0}, {6 * MM, 0}, o, e, r));
+    CHECK(crosses_wall({2 * MM, 2 * MM}, {2 * MM, 0}, o, e, r));
+    CHECK_FALSE(crosses_wall({0.5 * MM, 0}, {3.5 * MM, 0}, o, e, r));
+    CHECK_FALSE(crosses_wall({-2 * MM, 1.5 * MM}, {6 * MM, 1.5 * MM}, o, e, r));
+    // From the end of a side, outwards.
+    CHECK_FALSE(crosses_wall({0, r}, {0, 3 * MM}, o, e, r));
+}
+
 TEST_CASE("kicad creepage: a circle and an arc", "[creepage][kicad]") {
     const KicadArc a = arc(10 * MM, 0, 90, 2 * MM);  // the ring runs 9 to 11 mm out
     // Outside, facing the ring: to the ring.
@@ -234,4 +413,15 @@ TEST_CASE("kicad creepage: two arcs and an arc and a point", "[creepage][kicad]"
     r = arc_point(a, {-5 * MM, 20 * MM}, 100 * MM);
     REQUIRE(r.size() == 1);
     CHECK(near(r[0].a2, {-5 * MM, 20 * MM}));
+}
+
+TEST_CASE("a slot end has its own rounded arc centre", "[creepage]") {
+    // The right end of the first slot in creep_slot_limits. The drill centre
+    // is at 110.866025 mm. KiCad snaps the arc centre to 110.866000 mm.
+    const auto arc = slot_end({110866025, 29500000}, {-1732050, 1000000}, 500000);
+    CHECK(arc.c.x == 110866000);
+    CHECK(arc.c.y == 29500000);
+    CHECK(arc.p0.x == 110616025);
+    CHECK(arc.p1.x == 111116025);
+    CHECK(arc.r == 499988);
 }

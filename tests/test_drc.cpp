@@ -128,6 +128,18 @@ TEST_CASE("overlapping copper is a short or a crossing", "[drc]") {
     DrcResult ro = check(overlap.str(), rules);
     REQUIRE(ro.violations.size() == 1);
     CHECK(ro.violations[0].type == vt::kShorting);
+    Rules disabled = rules;
+    disabled.severities["shorting_items"] = "ignore";
+    CHECK(count(check(overlap.str(), disabled), vt::kClearance) == 1);
+    CHECK(count(check(cross.str(), disabled), vt::kTracksCrossing) == 1);
+    disabled.severities["clearance"] = "ignore";
+    CHECK(check(cross.str(), disabled).violations.empty());
+    disabled.severities.clear();
+    disabled.severities["clearance"] = "ignore";
+    CHECK(count(check(cross.str(), disabled), vt::kTracksCrossing) == 1);
+    disabled.severities["hole_clearance"] = "ignore";
+    CHECK(check(cross.str(), disabled).violations.empty());
+    CHECK(check(overlap.str(), disabled).violations.empty());
     Pcb via;  // a via on another net's track: short, and no separate hole finding for the pair
     via.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").via(5, 0, 0.6, 0.3, "+5V");
     DrcResult rv = check(via.str(), rules);
@@ -195,6 +207,24 @@ TEST_CASE("via clearance, hole clearance and hole to hole", "[drc]") {
     CHECK(hhres.violations[0].layer == -1);  // both span every layer
     hhr.hole_to_hole = 0;
     CHECK(check(hh.str(), hhr).violations.empty());
+
+    // At the limit (the rule less the 500 nm epsilon) nothing is found, and nearer than it is
+    // (tests/kicad/hole_spacing_limit). Radii 0.15 mm, so the limit is 0.5995 mm between centres.
+    hhr.hole_to_hole = 300000;
+    const struct {
+        double x, y;
+        std::size_t found;
+    } limit[] = {{0.5995, 0, 0},
+                 {0.599499, 0, 1},
+                 {0.372655, 0.469597, 1},     // 5.97 nm nearer, at an angle
+                 {-0.513710, -0.309046, 0}};  // 5.96 nm farther
+    for (const auto& at : limit) {
+        CAPTURE(at.x, at.y);
+        Pcb lp;
+        lp.via(0, 0, 0.4, 0.3, "GND").via(at.x, at.y, 0.4, 0.3, "GND");
+        CHECK(count(check(lp.str(), hhr), vt::kHoleToHole) == at.found);
+    }
+    hhr.hole_to_hole = 0;
 
     // Holes at the same place are their own finding, whatever the rule's value, but only when
     // some hole to hole rule above 0 exists: without one KiCad 10.0.8 skips its hole to hole

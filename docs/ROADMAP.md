@@ -12,7 +12,8 @@ CI also fails on any extra finding.
       patterns, KiCad 9 priorities, diff pair gaps, severities.
 - [x] Tracks, exact arcs, vias and the board outline: clearance, shorts, crossings, hole
       clearance, hole to hole, co-located holes, copper to edge, track width, via diameter,
-      via drill, annular ring. KiCad's epsilon and same-net rules.
+      via drill, annular ring. KiCad's epsilon and same-net rules. Item 26 covers the
+      incomplete checks for polygon outline arcs, large-radius arcs and three-point full circles.
 - [x] Multithreaded uniform-grid broad phase; identical output for any thread count.
 - [x] JSON report, KiCad action plugin, benchmark harness, CI (Linux, Windows, macOS,
       coverage, sanitizers, fuzzing).
@@ -57,7 +58,7 @@ Items 1 to 20 (planned 2026-11-18):
   and nightly (`tools/parity_fuzz.py`).
 - **F. Creepage** (14, 15), second since 2026-11-18, in progress: an exact surface-path
   engine over both faces and the walls (item 14, done), then the check (item 15, in
-  progress: both models, 22 fixtures matching KiCad and creepage rules in the randomised
+  progress: both models, 31 fixtures matching KiCad and creepage rules in the randomised
   parity run; KiCad's model reproduces KiCad's arc tracks and touching copper; the MPS board
   next). Design
   notes and two reference implementations are in
@@ -76,12 +77,11 @@ Items 1 to 20 (planned 2026-11-18):
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
   solder mask bridges.
 
-Items 21 to 120 (planned 2026-12-22; none is started):
+See [the plan](PLAN.md) for the status of items 21 to 120.
 
-- **I. Parity upkeep** (21 to 28): the nightly randomised run has been red since 2026-11-22
-  (52 seeds differ from KiCad, most of them in creepage and hole to hole). Find and fix the
-  causes, keep the failed seeds as a permanent list, move the baseline to KiCad 10.0.9, and
-  port KiCad's integer ties for arcs, turned polygons, hole to hole and creepage.
+- **I. Parity upkeep** (21 to 28). The 52 failed seeds from issue #22 now match a result
+  from KiCad 10.0.9 in local tests. Add these seeds to CI. Check the DRC changes in KiCad
+  10.0.9. Match KiCad at the exact limits for arcs, turned polygons, holes and creepage.
 - **J. Speed, second round** (29 to 39): a benchmark record and a gate for each commit, a
   bit-mask index in the reader, compiled rule conditions, batched narrow-phase tests, memory
   limits, and a measured go or no-go on a GPU broad phase.

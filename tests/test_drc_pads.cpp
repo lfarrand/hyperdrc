@@ -139,6 +139,9 @@ TEST_CASE("pads against pads: nets, logical pads, net ties", "[drc][pads]") {
     DrcResult rl = check(read_board(l.str()), rules0());
     CHECK(count(rl, vt::kShorting) == 1);
     CHECK(rl.violations.size() == 1);
+    Rules no_shorts = rules0();
+    no_shorts.severities["shorting_items"] = "ignore";
+    CHECK(check(read_board(l.str()), no_shorts).violations.empty());
 
     // Net-tie pads may touch.
     Pcb t;

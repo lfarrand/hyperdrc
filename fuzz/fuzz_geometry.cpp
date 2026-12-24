@@ -15,6 +15,7 @@
 
 #include "areas.hpp"
 #include "hd/polygon.hpp"
+#include "kicad_arc.hpp"
 
 namespace {
 struct Bytes {
@@ -54,6 +55,13 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     if (full.dist >= limit && lim.dist < limit) std::abort();
     hd::Arc arc;
     if (hd::make_arc(a, m, e, arc)) check(hd::closest_arc_polygon(arc, poly), hd::kNoLimit);
+    // KiCad's circle for the same points: a track's, and a graphic's.
+    if (hd::make_kicad_arc(a, m, e, arc)) {
+        if (!(arc.r >= 0) || !(arc.sweep > 0)) std::abort();
+        check(hd::closest_arc_polygon(arc, poly), hd::kNoLimit);
+    }
+    const hd::ArcPoints q = hd::shape_arc_points(hd::drawn_arc(a, m, e));
+    if (hd::make_kicad_arc(q.start, q.mid, q.end, arc)) check(hd::closest_arc_polygon(arc, poly), hd::kNoLimit);
     hd::Polygon other({{a, m, e}});
     check(hd::closest_polygons(poly, other), hd::kNoLimit);
     check(hd::closest_polygons(other, poly, limit), limit);

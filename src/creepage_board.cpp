@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #include "creepage_board.hpp"
+#include "kicad_creep.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -102,7 +103,7 @@ std::vector<Vec> chord_loop(const std::vector<Run>& runs, bool outer) {
 
 }  // namespace
 
-CreepBody creep_body(const Board& b) {
+CreepBody creep_body(const Board& b, double max_error) {
     CreepBody body;
     // Join the outline pieces into loops.
     const std::size_t n = b.edges.size();
@@ -185,7 +186,7 @@ CreepBody creep_body(const Board& b) {
                 full.turn = 2 * kPi;
                 body.outlines.push_back(chord_loop({full}, true));
             } else {
-                body.holes.push_back({loops[i].c, loops[i].c, loops[i].r, {}});
+                body.holes.push_back({loops[i].c, loops[i].c, loops[i].r, {}, creep::kicad::cutout_polygon(loops[i].c, loops[i].r, max_error), max_error});
             }
             continue;
         }
@@ -196,7 +197,8 @@ CreepBody creep_body(const Board& b) {
     }
     // Unplated holes go through the board.
     for (const Pad& p : b.pads)
-        if (p.attr == PadAttr::NPTH && p.has_hole()) body.holes.push_back({p.hole.a, p.hole.b, p.hole.radius, {}});
+        if (p.attr == PadAttr::NPTH && p.has_hole())
+            body.holes.push_back({p.hole.a, p.hole.b, p.hole.radius, {}, creep::kicad::hole_polygon(p.hole.a, p.hole.b, p.hole.radius, max_error), max_error});
     return body;
 }
 

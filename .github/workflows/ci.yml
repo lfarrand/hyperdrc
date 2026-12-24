@@ -87,7 +87,7 @@ jobs:
   kicad-compare:
     # Real KiCad 10: check the demo boards and the purpose-made boards in tests/kicad with
     # hyperdrc and with kicad-cli, and compare findings and speed. A gate: it fails on any KiCad
-    # finding hyperdrc misses, on any extra finding (an exact match on every board), and when
+    # finding HyperDRC misses, on any extra finding or severity difference, and when
     # KiCad's own answers on tests/kicad change
     # (tests/kicad/expect.json). The table and reports are kept as an artifact either way.
     runs-on: ubuntu-24.04
@@ -117,9 +117,15 @@ jobs:
         run: |
           set -o pipefail
           python3 tools/bench.py --hyperdrc build/hyperdrc --demos tests/kicad/*.kicad_pcb --out bench-out \
-            --json bench.json --max-missed 0 --max-extra 0 | tee bench.md
+            --json bench.json --max-missed 0 --max-extra 0 --max-severity-diff 0 | tee bench.md
       - name: KiCad's answers on the purpose-made boards
         run: python3 tests/kicad/check_kicad.py bench-out
+      - name: Check the 199-short limit on 230 overlapping pad pairs
+        run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_short_limit_on_overlapping_pads
+      - name: Check the incomplete arc cases against KiCad
+        run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_incomplete_arcs
+      - name: Check creepage with project tolerances of 0.001 mm and 0.05 mm
+        run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_creepage_project_tolerance
       - name: Randomised parity (200 fixed seeds)
         # tools/parity_fuzz.py: small generated boards, geometry placed at rule thresholds,
         # checked with both and compared like the boards above. A gate: any missed or extra
@@ -129,6 +135,10 @@ jobs:
           set -o pipefail
           python3 tools/parity_fuzz.py run --hyperdrc build/hyperdrc --seeds 0:200 --jobs 4 --time-limit 600 \
             --out fuzz-out --json fuzz.json --markdown fuzz.md
+      - name: Check previous nightly failures
+        run: |
+          python3 tools/parity_fuzz.py run --hyperdrc build/hyperdrc --seed-file tools/parity_seeds.json \
+            --jobs 4 --time-limit 600 --out regressions-out --json regressions.json --markdown regressions.md
       - name: Pads as KiCad reads them
         # Every pad of the demo boards and of tests/kicad/pad_shapes against KiCad's own (its
         # Python module): position, layers, hole, and copper shape at sample points.
@@ -166,6 +176,7 @@ jobs:
         run: |
           cat bench.md >> "$GITHUB_STEP_SUMMARY" || true
           if [ -f fuzz.md ]; then { echo; cat fuzz.md; } >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f regressions.md ]; then { echo; cat regressions.md; } >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
@@ -180,6 +191,9 @@ jobs:
             fuzz.json
             fuzz.md
             fuzz-out/
+            regressions.json
+            regressions.md
+            regressions-out/
   mps-token:
     # Whether MPS_REPO_TOKEN is set. A job's own `if:` can't read secrets, so mps-board asks this
     # job: without the secret (a fork, or the secret removed) mps-board shows as skipped rather
@@ -216,12 +230,8 @@ jobs:
           token: ${{ secrets.MPS_REPO_TOKEN }}
           path: mps
           fetch-depth: 0
-      - name: Pinned snapshot and live head
-        run: |
-          git -C mps worktree add ../mps-pinned "$MPS_PINNED"
-          echo "PINNED=$(find mps-pinned -name MPS_Switching_Cell.kicad_pcb | head -1)" >> "$GITHUB_ENV"
-          echo "LIVE=$(find mps -name MPS_Switching_Cell.kicad_pcb | head -1)" >> "$GITHUB_ENV"
-          echo "LIVE_SHA=$(git -C mps rev-parse --short HEAD)" >> "$GITHUB_ENV"
+      - name: Prepare the pinned snapshot
+        run: git -C mps worktree add --quiet ../mps-pinned "$MPS_PINNED" >/dev/null 2>&1
       - name: Install KiCad 10
         # The same KiCad as kicad-compare, from the package store (see there).
         uses: lfarrand/kicad-packages@ae141b87213936c3b8d472889a5ad0f48c2a652a
@@ -232,28 +242,11 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
           cmake --build build --parallel 4
+      # Keep the reports and all diagnostic text inside this job. Both commands
+      # write fixed labels and numeric fields only. A failed check stays visible.
       - name: Compare (report only)
         continue-on-error: true
-        run: |
-          {
-            echo "### MPS Switching Cell, pinned snapshot $MPS_PINNED"
-            python3 tools/bench.py --hyperdrc build/hyperdrc --no-creepage "$PINNED" --out mps-pinned-out --json mps-pinned.json || true
-            echo
-            echo "### MPS Switching Cell, live head $LIVE_SHA"
-            python3 tools/bench.py --hyperdrc build/hyperdrc --no-creepage "$LIVE" --out mps-live-out --json mps-live.json || true
-          } | tee mps.md
-          for f in mps-pinned-out mps-live-out; do
-            echo "$f notes:"; python3 -c "import json,sys; [print('  ' + n) for n in json.load(open(sys.argv[1]))['notes']]" $f/MPS_Switching_Cell.hyperdrc.json || true
-          done | tee -a mps.md
-          # Only the summary leaves the job: the reports hold the private board's nets,
-          # positions and item ids, which this repository's readers may not be entitled to.
-          cat mps.md >> "$GITHUB_STEP_SUMMARY"
+        run: python3 tools/private_summary.py compare >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
       - name: Creepage (report only)
-        # HyperDRC's creepage on both snapshots, in KiCad's model (--creepage-kicad) and the
-        # physical one (the default), with its time and peak memory. References for the pinned
-        # snapshot: KiCad's own creepage, sharded over processes, found 0 violations; the raster
-        # checker (docs/research/mps-switching-cell) gave lower bounds. Summary numbers only.
         continue-on-error: true
-        run: |
-          python3 tools/creepage_summary.py --hyperdrc build/hyperdrc --timeout 900 "pinned $MPS_PINNED=$PINNED" "live $LIVE_SHA=$LIVE" | tee mps-creepage.md
-          cat mps-creepage.md >> "$GITHUB_STEP_SUMMARY"
+        run: python3 tools/private_summary.py creepage >> "$GITHUB_STEP_SUMMARY" 2>/dev/null

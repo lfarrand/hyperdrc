@@ -189,6 +189,7 @@ struct Board {
     std::vector<Pad> pads;
     std::vector<Zone> zones;
     std::vector<std::string> notes;         // things read approximately or skipped
+    bool incomplete_geometry = false;      // arc geometry differs from KiCad's collision check
     // Graphics and visible text on copper layers, on the board or in footprints, that are not
     // read yet (docs/PLAN.md, items 10 to 12). They are copper all the same: a check that
     // depends on all the copper being there (creepage) is not complete while any exist.

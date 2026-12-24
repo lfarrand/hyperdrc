@@ -196,6 +196,7 @@ double box_min(F&& f, double lo1, double hi1, double lo2, double hi2, double& s1
 struct Core {
     Vec a, b;
     double r = 0;
+    bool circle = false;  // for KiCad's model: a circle, not a segment of no length
 };
 
 struct Group {
@@ -224,7 +225,7 @@ Group make_group(const std::vector<Piece>& pieces) {
             for (std::size_t i = 0, j = p.poly.size() - 1; i < p.poly.size(); j = i++) g.cores[f].push_back({p.poly[j], p.poly[i], 0});
             g.polys[f].push_back(&p.poly);
         } else if (p.poly.empty()) {
-            g.cores[f].push_back({p.a, p.b, p.r});
+            g.cores[f].push_back({p.a, p.b, p.r, !p.stroke && p.a.x == p.b.x && p.a.y == p.b.y});
         }
     }
     return g;
@@ -384,7 +385,7 @@ public:
                 boxes.push_back(bx);
                 shape.emplace_back(Vec{}, Vec{}, -1.0);
             } else if (ob.poly.empty() && ob.r > 0) {
-                add(kRound, oi, 0, ob.a, ob.b, ob.r + kReach);
+                add(kRound, oi, 0, ob.a, ob.b, ob.r + kReach + (ob.kicad_poly.empty() ? 0 : ob.kicad_error));
             }
         }
         seen_.assign(items_.size(), 0);
@@ -535,6 +536,10 @@ private:
         double r;
         int face;
         int loop;  // the wall it belongs to
+        Vec side;  // a slot's end: from its centre to where one of the slot's sides starts, so
+                   // that {-side.y, side.x} points away from the slot's middle
+        bool kicad_wall;  // Obstacle::kicad_poly is given
+        Vec offset{};  // from the arc centre to the centre of the drill at this end
     };
     struct Point {
         int node;
@@ -688,8 +693,19 @@ private:
                 // A round hole is one circle; a slot's straight sides are the common tangents of
                 // its two end circles.
                 const bool round = o.a.x == o.b.x && o.a.y == o.b.y;
-                if (useful(o.a, o.r)) circles_.push_back({o.a, o.r, f, loop});
-                if (!round && useful(o.b, o.r)) circles_.push_back({o.b, o.r, f, loop});
+                const Vec u = round ? Vec{} : unit(o.b - o.a), side{-u.y * o.r, u.x * o.r};
+                const bool poly = !o.kicad_poly.empty();
+                auto add_end = [&](Vec p, Vec q, Vec direction) {
+                    if (!useful(p, o.r)) return;
+                    if (!round && surface_.kicad && poly) {
+                        const auto arc = kicad::slot_end(p, q - p, o.r);
+                        circles_.push_back({arc.c, arc.r, f, loop, arc.p0 - p, poly, p - arc.c});
+                    } else {
+                        circles_.push_back({p, o.r, f, loop, direction, poly});
+                    }
+                };
+                add_end(o.a, o.b, side);
+                if (!round) add_end(o.b, o.a, side * -1.0);
             }
         }
         on_circle_.resize(circles_.size());
@@ -711,7 +727,7 @@ private:
 
     // Is the straight segment u-v clear of every obstacle and inside the outline? The board's
     // body is the same on both faces.
-    bool clear(Vec u, Vec v) const {
+    bool clear(Vec u, Vec v, bool barriers = true) const {
         bool blocked = false;
         const bool point = length(v - u) <= kTol;
         std::vector<double> ts{0, 1};
@@ -725,7 +741,7 @@ private:
             switch (it.kind) {
             case BodyIndex::kBarrier: {
                 const auto& [p, q] = surface_.barriers[it.a];
-                blocked = segments_meet(u, v, p, q);
+                blocked = barriers && segments_meet(u, v, p, q);
                 break;
             }
             case BodyIndex::kOutlineEdge:
@@ -736,6 +752,14 @@ private:
                 break;
             case BodyIndex::kRound: {
                 const Obstacle& o = surface_.obstacles[it.a];
+                if (surface_.kicad && !o.kicad_poly.empty()) {
+                    // PATH_CONNECTION::isValid: no crossing of the wall, and the middle not in
+                    // the hole's polygon by more than 100 nm.
+                    const Vec m = (u + v) * 0.5;
+                    blocked = kicad::crosses_wall(u, v, o.a, o.b, o.r) ||
+                              (inside(o.kicad_poly, m) && polygon_boundary_distance(o.kicad_poly, m) > 100);
+                    break;
+                }
                 blocked = !point && closest_segments(u, v, o.a, o.b).dist < o.r - kTol;
                 break;
             }
@@ -777,6 +801,9 @@ private:
     void link(int a, int b, Vec pa, Vec pb, double cost, int f) {
         if (usable(pa, pb, cost)) add_straight(a, b, pa, pb, cost, f);
     }
+    // The same from board edge to board edge. KiCad makes those steps once for all layers
+    // (GeneratePaths on Edge_Cuts) and tests them against no track.
+    bool usable_edge(Vec pa, Vec pb) const { return length(pb - pa) <= limit_ + kTol && clear(pa, pb, !surface_.kicad); }
 
     // ---- Conductor cores on a grid, so a query sees only those that can be within the limit ----
     struct CoreRef {
@@ -879,7 +906,7 @@ private:
     void edges_point_groups(int pn, Vec p, int f) {
         const auto F = static_cast<std::size_t>(f);
         std::vector<char> in_poly(groups_.size(), 0);
-        for (std::size_t g = 0; g < groups_.size(); ++g)
+        for (std::size_t g = 0; g < groups_.size() && !surface_.kicad; ++g)  // KiCad has no inside
             for (const auto* poly : groups_[g].polys[F])
                 if (!in_poly[g] && inside(*poly, p)) {
                     in_poly[g] = 1;
@@ -891,6 +918,10 @@ private:
         near_cores(f, p.x, p.y, p.x, p.y, limit_ + kTol, [&](const CoreRef& r) {
             if (in_poly[static_cast<std::size_t>(r.g)]) return;
             const Core& c = *r.c;
+            if (surface_.kicad) {
+                for (const auto& pc : kicad_point_links(c, p)) cand.emplace_back(r.g, pc.weight, pc.a1);
+                return;
+            }
             const Closest k = closest_point_segment(p, c.a, c.b);
             if (k.dist <= c.r) cand.emplace_back(r.g, 0.0, p);
             else if (k.dist - c.r <= limit_ + kTol) cand.emplace_back(r.g, k.dist - c.r, k.pb + unit(p - k.pb) * c.r);
@@ -913,7 +944,40 @@ private:
         });
     }
 
+    // KiCad's connections from a core to a round hole or cutout (kicad_creep.hpp), or to a slot's
+    // end: KiCad holds a slot as two half circles and four points, the ends of its sides.
+    void edges_circle_core_kicad(int ci, int g, const Core& k) {
+        const Circle C = circles_[static_cast<std::size_t>(ci)];
+        auto add = [&](Vec wall, Vec copper, double weight) {
+            if (weight <= limit_ + kTol && clear(wall, copper))
+                add_straight(tangent_node(ci, wall), g, wall, copper, weight, C.face);
+        };
+        const kicad::Circle hole{C.c, C.r};
+        const bool slot = C.side.x != 0 || C.side.y != 0;
+        const Vec start = C.c + C.offset + C.side, end = C.c + C.offset - C.side;
+        KicadArc cap{};
+        if (slot) {
+            cap.c = C.c;
+            cap.start = kicad::angle_of_deg(start - C.c);
+            cap.end = kicad::angle_of_deg(end - C.c);
+            if (cap.end < cap.start) cap.end += 360;
+        }
+        int candidates = 0;
+        for (const auto& pc : k.circle ? kicad::circle_hole({k.a, k.r}, hole, limit_) : kicad::segment_hole({k.a, k.b, 2 * k.r}, hole, limit_)) {
+            // The rounded point also determines the angle on the arc (ConnectChildren).
+            const Vec wall = C.kicad_wall ? pc.k2 : pc.a2;
+            if (slot && kicad::angle_in_arc(cap, wall) >= cap.end) continue;
+            ++candidates;
+            add(wall, C.kicad_wall ? pc.k1 : pc.a1, pc.weight);
+        }
+        // CU_SHAPE_*::Paths tries the ends only if fewer than two candidates lie on the arc.
+        if (!slot || (C.kicad_wall && candidates >= 2)) return;
+        for (Vec p : {start, end})
+            for (const auto& pc : kicad_point_links(k, p)) add(pc.a2, pc.a1, pc.weight);
+    }
+
     void edges_circle_core(int ci, int g, const Core& k) {
+        if (surface_.kicad) return edges_circle_core_kicad(ci, g, k);
         const Circle& C = circles_[static_cast<std::size_t>(ci)];
         {
             // Tangents from the core's ends, stopped at the conductor.
@@ -955,10 +1019,13 @@ private:
         const auto& p = partners_[static_cast<std::size_t>(g)];
         return std::find(p.begin(), p.end(), h) != p.end();
     }
-    // KiCad's candidate connections between two cores (a capsule of no length is a circle),
-    // after KiCad's sifting by position and radius.
+    // KiCad's candidate connections between a core and a point of the board's edge.
+    std::vector<kicad::Connection> kicad_point_links(const Core& k, Vec p) const {
+        return k.circle ? kicad::circle_point({k.a, k.r}, p, limit_) : kicad::segment_point({k.a, k.b, 2 * k.r}, p, limit_);
+    }
+    // KiCad's candidate connections between two cores, after KiCad's sifting by position and radius.
     std::vector<kicad::Connection> kicad_links(const Core& x, const Core& y) const {
-        const bool cx = x.a.x == x.b.x && x.a.y == x.b.y, cy = y.a.x == y.b.x && y.a.y == y.b.y;
+        const bool cx = x.circle, cy = y.circle;
         const kicad::Segment sx{x.a, x.b, 2 * x.r}, sy{y.a, y.b, 2 * y.r};
         const kicad::Circle ox{x.a, x.r}, oy{y.a, y.r};
         const Vec px = cx ? ox.c : kicad::position_of(sx), py = cy ? oy.c : kicad::position_of(sy);
@@ -984,11 +1051,11 @@ private:
             for (const Piece* pa : groups_[g].arcs[F]) {
                 const KicadArc& A = pa->arc;
                 const int gi = static_cast<int>(g);
-                // Other conductors' segments and circles (a capsule of no length is a circle).
+                // Other conductors' segments and circles.
                 near_cores(f, A.c.x - A.r, A.c.y - A.r, A.c.x + A.r, A.c.y + A.r, A.width / 2 + limit_ + kTol, [&](const CoreRef& y) {
                     if (y.g == gi || !may_link(gi, y.g)) return;
                     const Core& c = *y.c;
-                    if (c.a.x == c.b.x && c.a.y == c.b.y) {
+                    if (c.circle) {
                         const kicad::Circle k{c.a, c.r};
                         if (near_enough(A.c, A.r, k.c, std::trunc(k.r))) add_connections(gi, y.g, kicad::arc_circle(A, k, limit_), f);
                     } else {
@@ -1176,14 +1243,14 @@ private:
             edges_point_groups(pn, p, f);
             for (std::size_t j = i + 1; j < points_.size(); ++j) {
                 const Node& Q = nodes_[static_cast<std::size_t>(points_[j].node)];
-                if (Q.face == f) link(pn, points_[j].node, p, Q.at, length(Q.at - p), f);
+                if (Q.face == f && usable_edge(p, Q.at)) add_straight(pn, points_[j].node, p, Q.at, length(Q.at - p), f);
             }
             for (std::size_t c = 0; c < circles_.size(); ++c) {
                 if (circles_[c].face != f) continue;
                 Vec t[2];
                 const int n = point_tangents(p, circles_[c].c, circles_[c].r, t);
                 for (int k = 0; k < n; ++k)
-                    if (usable(p, t[k], length(t[k] - p))) add_straight(pn, tangent_node(static_cast<int>(c), t[k]), p, t[k], length(t[k] - p), f);
+                    if (usable_edge(p, t[k])) add_straight(pn, tangent_node(static_cast<int>(c), t[k]), p, t[k], length(t[k] - p), f);
             }
         }
         // Circle atoms: to conductors and to each other (the four common tangents).
@@ -1201,7 +1268,7 @@ private:
                     for (double s : {1.0, -1.0}) {
                         const Vec n = dir(phi + s * al);
                         const Vec pa = A.c + n * A.r, pb = B.c + n * (inner ? -B.r : B.r);
-                        if (usable(pa, pb, length(pb - pa)))
+                        if (usable_edge(pa, pb))
                             add_straight(tangent_node(static_cast<int>(c), pa), tangent_node(static_cast<int>(e), pb), pa, pb, length(pb - pa), f);
                     }
                 }

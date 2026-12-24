@@ -150,6 +150,56 @@ def kicad_limits():
     return b
 
 
+def incomplete_arcs():
+    """Reduced cases for item 26. Run separately until the chord checks are implemented."""
+    edge = Board("polygon_arc", rules={"min_copper_edge_clearance": 0.2})
+    edge.outline(0, 0, 100, 20)
+    # Keep all six decimal places. Rounding to six significant digits moves the track.
+    edge.raw('(gr_poly (pts (arc (start 80.019902 6.009745) (mid 83.087887 2.941761) (end 86.155871 6.009745))) '
+             '(stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % edge.uuid())
+    edge.raw('(segment (start 81.918927 2.851193) (end 82.013215 2.817880) (width 0.2) (layer "F.Cu") '
+             '(net %d) (uuid "%s"))' % (edge.net("A"), edge.uuid()))
+    large = Board("large_arc")
+    large.outline(0, 0, 60, 20)
+    large.arc((10, 10), (30, 10.1), (50, 10), 0.2, "F.Cu", "A")
+    large.track(19.99, 9.66, 20.01, 9.66, 0.2, "F.Cu", "B")
+    return edge, large
+
+
+def full_circle_arc(kind):
+    """A common start and end with a different midpoint represents a full circle."""
+    b = Board("full_" + kind, rules={"min_copper_edge_clearance": 0.2})
+    b.outline(0, 0, 100, 80)
+    points = "(start 40 30) (mid 20 30) (end 40 30)"
+    edge = '(stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "%s")'
+    if kind == "polygon":
+        b.raw("(gr_poly (pts (arc %s)) (fill none) %s)" % (points, edge % b.uuid()))
+    elif kind == "graphic":
+        b.raw("(gr_arc %s %s)" % (points, edge % b.uuid()))
+    elif kind == "track":
+        b.arc((40, 30), (20, 30), (40, 30), 0.2, "F.Cu", "A")
+    elif kind == "pad":
+        b.footprint("P1", 40, 30, 0, [("1", "smd", "custom", (0, 0), 0,
+                    '(size 0.2 0.2) (layers "F.Cu" "F.Mask") (net %d "A") (options (clearance outline) (anchor circle))'
+                    ' (primitives (gr_arc (start 0 0) (mid -20 0) (end 0 0) (width 0.2)))' % b.net("A"))])
+    elif kind == "circle":
+        b.raw("(gr_circle (center 30 30) (end 40 30) (fill no) %s)" % (edge % b.uuid()))
+    else:
+        raise ValueError(kind)
+    return b.track(29.9, 20.15, 30.1, 20.15, 0.2, "F.Cu", "B")
+
+
+def many_shorts():
+    """Run in a temporary directory. The number of fallback clearances varies with KiCad's threads."""
+    b = Board("many_shorts")
+    b.outline(0, 0, 115, 52)
+    for i in range(230):
+        x, y = 3 + 4 * (i % 28), 3 + 4 * (i // 28)
+        smd_pad(b, "A%d" % i, x, y, 1, 1, "A", shape="circle")
+        smd_pad(b, "B%d" % i, x + 0.5, y, 1, 1, "B", shape="circle")
+    return b
+
+
 def via_over_via():
     """Item 2: two through vias of different nets overlapping, and two 0.1 mm short of the
     clearance, on a four-layer board. Does KiCad report one finding per pair or one per layer?"""
@@ -588,6 +638,47 @@ def touching():
     return b
 
 
+def short_severity(*, ignore=False):
+    """Seed 148. The clearance rule labels gaps. A short uses the board severity."""
+    b = Board("short_ignored" if ignore else "short_severity",
+              severities={"shorting_items": "ignore"} if ignore else None,
+              dru="(version 1)\n(rule warn (severity warning) (constraint clearance (min 0.3mm)))\n")
+    b.outline(0, 0, 30, 20)
+    smd_pad(b, "P1", 5, 5, 1, 0.5, "A", shape="roundrect", extra=" (roundrect_rratio 0.5)")
+    smd_pad(b, "P2", 5, 5.61465, 1, 1, "B", shape="circle")
+    smd_pad(b, "P3", 10, 5, 1, 1, "A", shape="circle")
+    smd_pad(b, "P4", 15, 5, 1, 1, "B", shape="circle")
+    b.track(10, 5, 15, 5, 0.25, "F.Cu", "A")
+    b.track(10, 10, 15, 10, 0.25, "F.Cu", "A")
+    b.track(10, 10.4, 15, 10.4, 0.25, "F.Cu", "B")
+
+    return b
+
+
+def short_ignored():
+    """With shorts disabled, KiCad reports both overlaps as clearance warnings."""
+    return short_severity(ignore=True)
+
+
+def crossing_tracks(name, other):
+    """Keep the touching tracks on their own nets with one pad at each free end."""
+    b = Board(name, severities={"clearance": "ignore", other: "ignore"})
+    b.outline(0, 0, 25, 25)
+    for i, (x, y, end_x, end_y, net) in enumerate([(2, 2, 10, 10, "A"), (2, 10, 10, 2, "B"),
+                                                  (2, 18, 10, 18, "A"), (12, 18.1, 4, 18.1, "B")]):
+        smd_pad(b, "P%d" % (i + 1), x, y, 0.6, 0.6, net, shape="circle")
+        b.track(x, y, end_x, end_y, 0.2, "F.Cu", net)
+    return b
+
+
+def crossing_no_shorts():
+    return crossing_tracks("crossing_no_shorts", "shorting_items")
+
+
+def crossing_no_holes():
+    return crossing_tracks("crossing_no_holes", "hole_clearance")
+
+
 def fuzz_found(*, with_net_pad=True):
     """Item 3 (plan), found by tools/parity_fuzz.py. A GND pad sets the net of three
     connected vias. The +5V track is only 0.1 mm from the largest via. Without the pad,
@@ -617,6 +708,109 @@ def fuzz_found(*, with_net_pad=True):
     return b
 
 
+def nm(*values):
+    """nm as millimetre strings: %g, as in Board's own methods, keeps six digits only."""
+    return tuple("%.6f" % (v / 1e6) for v in values)
+
+
+# (kind, footprint x y angle, the arc's three points in the frame of its file, the track's ends),
+# nm. In each pair the first is inside the limit on KiCad's circle and the second is not; on the
+# exact circle through the three points it is the other way round, by 30 to 40 nm.
+ARC_CENTRES = [
+    ("track", None, (199876029, 80956432, 200525015, 80639546, 200259470, 79967917), (200617685, 81143729, 200451675, 81255267)),
+    ("track", None, (68107149, 56462389, 69271070, 57024579, 69787851, 55839797), (69881675, 57064417, 69732615, 57197763)),
+    ("pad", (128, 56, 30), (116741, -502152, 1858655, 97589, 432864, 1264240), (130279322, 55708313, 130283084, 55908278)),
+    ("pad", (56, 20, 30), (1685580, 1156193, -826851, 808816, 639060, -1260987), (55819513, 21624180, 55641246, 21533511)),
+    ("edge", None, (173842910, 81768558, 177265169, 82728181, 179061732, 79661409), (176558982, 83217932, 176359764, 83235598)),
+    ("edge", None, (200633527, 93088562, 200157109, 91809308, 199357897, 92915981), (199880658, 91512127, 200080196, 91498541)),
+    ("fp_edge", (200, 8, 33), (-1761471, 203481, -1014978, -1627792, 914872, -2059637), (198056923, 6867390, 198141330, 6686075)),
+    ("fp_edge", (164, 8, 33), (-1008051, 2037831, 1305605, 2601403, 2241999, 411932), (166733728, 9686208, 166618838, 9849916)),
+    # An arc of 300 degrees with its mid point 20 degrees from the start. KiCad has the other 60
+    # degrees of the circle: in each pair the first track is at those, the second at the 300.
+    ("edge", None, (50000000, 150000000, 49396926, 153420201, 45000000, 141339746), (48876760, 144875000, 49959292, 144250000)),
+    ("edge", None, (80000000, 150000000, 79396926, 153420201, 75000000, 141339746), (61123240, 155125000, 60040708, 155750000)),
+    ("pad", (100, 150, 0), (10000000, 0, 9396926, 3420201, 5000000, -8660254), (108876760, 144875000, 109959292, 144250000)),
+    ("pad", (130, 150, 0), (10000000, 0, 9396926, 3420201, 5000000, -8660254), (121123240, 155125000, 120040708, 155750000)),
+]
+
+
+def arc_centres():
+    """Item 23 (plan), nightly seed 103902843. KiCad does not measure an arc on the circle through
+    its three points: CalcArcCenter moves the centre to a multiple of 100 or 10 nm inside its
+    estimate of the rounding error, and the radius is taken from the start point. Arc tracks, a
+    custom pad's arc in a turned footprint, an arc of the outline and one in a turned footprint,
+    two of each: a track at the limit (0.2 mm less KiCad's 500 nm) that only KiCad's circle puts
+    inside it, and one that only the exact circle does. An outline arc and a pad's arc with
+    the mid point far from the middle are the rest of the circle for KiCad (SetArcGeometry)."""
+    b = Board("arc_centres", rules={"min_copper_edge_clearance": 0.2})
+    b.outline(0, 0, 240, 200)
+    arc = "(start %s %s) (mid %s %s) (end %s %s)"
+    edge = '(stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "%s")'
+    for i, (kind, at, points, track) in enumerate(ARC_CENTRES):
+        a, t, ref = "A%d" % i, "T%d" % i, "J%d" % i
+        points = arc % nm(*points)
+        if kind == "track":
+            b.raw('\t(arc %s (width 0.15) (layer "F.Cu") (net %d) (uuid "%s"))' % (points, b.net(a), b.uuid()))
+        elif kind == "edge":
+            b.raw("\t(gr_arc %s %s)" % (points, edge % b.uuid()))
+        elif kind == "fp_edge":
+            b.footprint(ref, *at, [], extra="(fp_arc %s %s)" % (points, edge % b.uuid()))
+        else:
+            b.footprint(ref, *at, [("1", "smd", "custom", (0, 0), 0,
+                                    '(size 0.1 0.1) (layers "F.Cu" "F.Mask") (net %d "%s") (options (clearance outline) (anchor circle))'
+                                    ' (primitives (gr_arc %s (width 0.15)))' % (b.net(a), a, points))])
+        b.raw('\t(segment (start %s %s) (end %s %s) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))' % (
+            nm(*track) + (b.net(t), b.uuid())))
+    return b
+
+
+def turned_pads():
+    """Item 23 (plan), nightly seed 104042263: round pads of radius 0.4 and 0.5 mm, 0.9 mm apart in
+    a footprint turned by 343.2 degrees. The second pad's place is rounded to a nanometre after
+    the turn, and the pads then overlap: a short. One nanometre more in the file (0.900001, as
+    KiCad saves this pad) leaves a gap of about 1.5 nm: a clearance finding, not a short."""
+    b = Board("turned_pads")
+    b.outline(0, 0, 60, 30)
+    for x, y2 in ((20, "0.9"), (40, "0.900001")):
+        nets = [(b.net("%s%d" % (n, x)), "%s%d" % (n, x)) for n in "AB"]
+        pad = '(size %g %g) (layers "F.Cu" "F.Mask") (net %d "%s")'
+        b.footprint("Q%d" % x, x, 15, 343.2, [("1", "smd", "circle", (0, 0), 0, pad % ((0.8, 0.8) + nets[0])),
+                                              ("2", "smd", "circle", (0, float(y2)), 0, pad % ((1, 1) + nets[1]))])
+    return b
+
+
+def net_of_group():
+    """Item 23 (plan), nightly seeds 103913726, 103941488 and 103946669: touching items of two
+    nets, where the net of the group chooses the rule. Without a pad KiCad takes the net of the
+    first item in memory, so its answer changes from run to run (tools/parity_fuzz_ignore.json)
+    and no board can pin it. With one pad KiCad always takes the pad's net: here both items of a
+    group are found when that net has the stricter rule (S*), and neither when it does not (L*).
+    A microvia stays a microvia whatever its net (PCB_VIA::GetViaType)."""
+    dru = """(version 1)
+(rule drill (condition "A.NetName == 'S*'") (constraint hole_size (min 0.25mm)))
+(rule size (condition "A.NetName == 'S*'") (constraint via_diameter (min 0.7mm)))
+(rule width (condition "A.NetName == 'S*'") (constraint track_width (min 0.3mm)))
+"""
+    b = Board("net_of_group", inner=2, dru=dru)
+    b.outline(0, 0, 60, 30)
+    micro, blind = ("F.Cu", "In1.Cu"), ("F.Cu", "In2.Cu")
+    pad = '(size 0.3 0.3) (layers "F.Cu" "F.Mask") (net %d "%s")'
+
+    def group(x, y, net):       # the pad that gives the group its net
+        b.footprint("P%d_%d" % (x, y), x, y, 0, [("1", "smd", "rect", (0, 0), 0, pad % (b.net(net), net))])
+    group(10, 10, "S1")
+    b.via(10, 10, 0.8, 0.2, "S1", micro, extra=" micro").via(10.3, 10, 0.8, 0.2, "L1", blind, extra=" blind")   # both drills
+    group(20, 10, "L2")
+    b.via(20, 10, 0.8, 0.2, "S2", micro, extra=" micro").via(20.3, 10, 0.8, 0.2, "L2", blind, extra=" blind")   # neither
+    group(30, 10, "S3")
+    b.via(30, 10, 0.6, 0.3, "S3").via(30.5, 10, 0.6, 0.3, "L3")                          # both diameters
+    group(40, 10, "S4")
+    b.track(40, 10, 44, 10, 0.2, "F.Cu", "S4").track(44, 10, 48, 10, 0.2, "F.Cu", "L4")   # both widths
+    group(40, 20, "L5")
+    b.track(40, 20, 44, 20, 0.2, "F.Cu", "L5").track(44, 20, 48, 20, 0.2, "F.Cu", "S5")   # neither
+    return b
+
+
 def no_hole_to_hole():
     """Item 3 (plan), found by tools/parity_fuzz.py: with no hole to hole rule above 0 (the board's
     minimum 0, no custom rule) KiCad 10.0.8 doesn't run its hole to hole test at all
@@ -625,6 +819,34 @@ def no_hole_to_hole():
     b.outline(-5, -5, 25, 25)
     b.via(0, 0, 0.6, 0.3, "A").via(0, 0, 0.6, 0.3, "A")
     b.via(10, 0, 0.6, 0.3, "A").via(10.4, 0, 0.6, 0.3, "A")
+    return b
+
+
+def hole_spacing_limit():
+    """Item 22 (plan), issue #22: holes at the hole to hole limit, 0.2995 mm (the rule's 0.3 mm less
+    KiCad's 500 nm epsilon), so 0.5995 mm between the centres. On the axis: exactly at the limit
+    (allowed) and 1 nm nearer (a finding). At an angle: 6 nm nearer (a finding) and 6 nm farther
+    (allowed). KiCad rounds the distance between the centres to whole nm, so nearer to the limit
+    at an angle the rounding decides (item 28)."""
+    b = Board("hole_spacing_limit", inner=2, rules={"min_hole_to_hole": 0.3})
+    b.outline(-5, -5, 25, 25)
+    pth = '(size 0.4 0.4) (drill 0.3) (layers "*.Cu" "*.Mask") (net %d "A")' % b.net("A")
+
+    def via(x, y, kind="", layers='"F.Cu" "B.Cu"'):       # Board.via's %g drops the last nm
+        b.raw('\t(via%s (at %.6f %.6f) (size 0.4) (drill 0.3) (layers %s) (net 1) (uuid "%s"))' % (
+            kind, x, y, layers, b.uuid()))
+
+    def pad(number, x=0, y=0):
+        return (number, "thru_hole", "circle", (x, y), 0, pth)
+    for i, (dx, dy) in enumerate([(0.5995, 0), (0.599499, 0), (0.372655, 0.469597), (-0.51371, -0.309046)]):
+        x = 5 * i
+        via(x, 0)
+        via(x + dx, dy)
+        via(x, 5, " buried", '"In1.Cu" "In2.Cu"')
+        via(x + dx, 5 + dy)
+        b.footprint("P%d" % i, x, 10, 0, [pad("1")])
+        via(x + dx, 10 + dy)
+        b.footprint("Q%d" % i, x, 15, 0, [pad("1"), pad("2", dx, dy)])
     return b
 
 
@@ -924,15 +1146,188 @@ def creep_renet(*, with_net_pad=True):
     return b
 
 
+def edge_rect(b, x0, y0, x1, y1):
+    """A rectangular cutout."""
+    b.raw('\t(gr_rect (start %g %g) (end %g %g) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+        x0, y0, x1, y1, b.uuid()))
+
+
+def edge_circle(b, x, y, r):
+    """A round cutout."""
+    b.raw('\t(gr_circle (center %g %g) (end %g %g) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+        x, y, x + r, y, b.uuid()))
+
+
+def creep_target():
+    """Found by the nightly parity run (issue #22, seed 103919167 and 18 more): where a rule has a
+    condition, KiCad looks for connections up to the largest creepage of all the rules (3 mm
+    here, for nets that aren't on this board), and which connections it draws depends on that
+    limit: it leaves an arc's half width out when it sifts the shapes by distance. So the track
+    0.0635 mm from the arc is found under this 0.1 mm rule. creep_target_alone has the same
+    copper and no larger rule, and KiCad finds nothing."""
+    return creep_target_board("creep_target", '(rule far (condition "A.NetName == \'HV*\'") (constraint creepage (min 3mm)))\n')
+
+
+def creep_target_alone():
+    """creep_target without its 3 mm rule: the limit is 0.1 mm and KiCad finds nothing."""
+    return creep_target_board("creep_target_alone", "")
+
+
+def creep_target_board(name, more):
+    b = creep_board(name, '(rule near (condition "A.Net != B.Net") (constraint creepage (min 0.1mm)))\n' + more)
+    b.arc((6.2, 5.4), (5.7629, 5.70147), (5.3, 5.3), 0.15, "F.Cu", "A")
+    b.track(4.79663, 5.62225, 5.20337, 5.62225, 0.15, "F.Cu", "B")
+    return b
+
+
+def creep_edge_copper():
+    """Copper beside and over a round cutout, a round unplated hole and a cutout's corner, as
+    KiCad connects it to the wall (CU_SHAPE_*::Paths to BE_SHAPE_CIRCLE and BE_SHAPE_POINT;
+    issue #22, seeds 103901753, 103906493 and 103929539). Two round pads 0.05 mm from a cutout of radius 3:
+    their centres are 3.2 mm from its centre, over the 3 mm limit, so KiCad draws no tangent and
+    finds no path, though the surface distance is about 2.4 mm. A via over the wall of a cutout:
+    the tangent weighs 0. A track that ends inside an unplated hole: its sides still connect to
+    the wall. A track over a cutout's corner: KiCad measures to the corner from inside the copper."""
+    b = creep_board("creep_edge_copper", '(rule all (condition "A.Net != B.Net") (constraint creepage (min 3mm)))\n', outline=(0, 0, 60, 30))
+    edge_circle(b, 8, 10, 3)
+    smd_pad(b, "P1", 10.9002, 8.6476, 0.3, 0.3, "A1", shape="circle")
+    smd_pad(b, "P2", 10.9002, 11.3524, 0.3, 0.3, "B1", shape="circle")
+    edge_circle(b, 22, 10, 1.5)
+    b.via(20.48, 10, 0.6, 0.3, "A2")
+    b.via(22, 7.9, 0.6, 0.3, "B2")
+    b.footprint("H1", 36, 10, 0, [("", "np_thru_hole", "circle", (0, 0), 0, '(size 1 1) (drill 1) (layers "*.Cu" "*.Mask")')])
+    b.track(33, 10, 35.7, 10.1, 0.2, "F.Cu", "A3")
+    b.via(36.9, 10.3, 0.4, 0.2, "B3")
+    edge_rect(b, 48, 8, 50, 12)
+    b.track(45, 8.05, 48.1, 8.05, 0.2, "F.Cu", "A4")
+    b.track(50.3, 7, 53, 7, 0.2, "F.Cu", "B4")
+    return b
+
+
+def creep_edge_track():
+    """Steps along the board's edge aren't blocked by tracks: KiCad makes the connections between
+    points of the edge once for all layers, and tests them against no track. The path from HV to
+    LV goes round a slot, along its long side, and a third net's track ends over that side."""
+    b = creep_board("creep_edge_track", HV_RULE)
+    edge_rect(b, 15, 10, 17, 13)
+    b.track(14, 7, 14, 9.5, 0.2, "F.Cu", "HV")
+    b.track(18, 9.5, 18, 13.5, 0.2, "F.Cu", "LV")
+    b.track(16, 9, 16, 11, 0.2, "F.Cu", "GND")
+    return b
+
+
+def creep_round_rects():
+    """Round-rect pads of ratio 0.5 beside round pads (issue #22, seed 103948442 and 5 more). The
+    inner rectangle of a pad higher than wide has no width: KiCad holds two points and two
+    straight strokes between them, and no stroke of no length at the ends. One wider than high
+    keeps one at its first corner. The connections from a round pad that overlaps such an end by
+    a little depend on those strokes: KiCad finds no path where 0.2 mm was reported."""
+    b = creep_board("creep_round_rects", '(rule all (condition "A.Net != B.Net") (constraint creepage (min 1mm)))\n', outline=(0, 0, 60, 30))
+    n = 0
+    for y, (w, h) in ((8, (0.8, 1)), (16, (1, 0.8)), (24, (1, 0.5))):
+        for x, dx, dy in ((6, 0, 0.3), (14, 0, -0.8983), (22, 0.3, 0), (30, -0.8983, 0), (38, 0, 0.7236), (46, 0.8983, 0)):
+            n += 1
+            smd_pad(b, "R%d" % n, x, y, w, h, "A%d" % n, shape="roundrect", extra=" (roundrect_rratio 0.5)")
+            smd_pad(b, "C%d" % n, x + dx, y + dy, 0.8, 0.8, "B%d" % n, shape="circle")
+    return b
+
+
+def add_rotated_slot(b):
+    b.footprint("H4", 40, 10, 200.5, [("", "np_thru_hole", "oval", (0, 0), 0, '(size 0.9 0.6) (drill oval 0.9 0.6) (layers "*.Cu" "*.Mask")')])
+    b.track(39.8452, 9.922, 37.1213, 11.179, 0.25, "F.Cu", "A4")
+    b.track(40.3312, 9.529, 40.5234, 9.759, 0.25, "F.Cu", "B4")
+
+
+def creep_coarse_slot():
+    """The slot width is 1 nm below max_error. Its polygon still blocks the path."""
+    b = creep_board("creep_coarse_slot", '(rule all (condition "A.Net != B.Net") (constraint creepage (min 3mm)))\n',
+                    outline=(35, 5, 45, 15))
+    b.rules["max_error"] = 0.600001
+    add_rotated_slot(b)
+    return b
+
+
+def creep_round_walls():
+    """Copper over round walls (probe boards, plan item 21). KiCad tests the middle of each step
+    against a polygon of the board, which is up to 5 um inside an unplated hole and up to 2.5 um to
+    each side of a round cutout, and drops a crossing within 50 nm of a step's end. So where
+    copper touches a wall, a step a few um long decides whether there is a path. Five pairs of
+    nets: at a round hole, at two round cutouts, at a slot's side and at a slot's end."""
+    b = creep_board("creep_round_walls", '(rule all (condition "A.Net != B.Net") (constraint creepage (min 3mm)))\n', outline=(0, 0, 60, 20))
+    b.footprint("H1", 10, 10, 0, [("", "np_thru_hole", "circle", (0, 0), 0, '(size 2 2) (drill 2) (layers "*.Cu" "*.Mask")')])
+    smd_pad(b, "P1", 9.3859, 9.5135, 0.8, 0.8, "A1", shape="circle")
+    b.track(10.7899, 9.1379, 10.5678, 9.3395, 0.25, "F.Cu", "B1")
+    edge_circle(b, 20, 10, 0.5)
+    b.via(19.818, 10.6783, 0.4, 0.2, "A2")
+    b.via(19.571, 9.5036, 0.8, 0.4, "B2")
+    edge_circle(b, 30, 10, 1)
+    b.via(28.922, 10.2041, 0.8, 0.4, "A3")
+    b.via(30.8, 8.5644, 0.2, 0.1, "B3")
+    add_rotated_slot(b)
+    b.footprint("H5", 50, 10, 0, [("", "np_thru_hole", "oval", (0, 0), 0, '(size 2.3 2) (drill oval 2.3 2) (layers "*.Cu" "*.Mask")')])
+    smd_pad(b, "P5", 50.4404, 10.851, 1, 0.5, "A5", shape="roundrect", angle=30, extra=" (roundrect_rratio 0.5)")
+    b.track(49.2904, 11.055, 49.3046, 10.756, 0.25, "F.Cu", "B5")
+    return b
+
+
+def creep_fine_walls():
+    """The same walls with a project tolerance of 1 um instead of the default 5 um."""
+    b = creep_round_walls()
+    b.name = "creep_fine_walls"
+    b.rules["max_error"] = 0.001
+    return b
+
+
+def creep_slot_limits():
+    """Three rotated slots. Rounding the centres of the end arcs changes each decision."""
+    rules = "".join("(rule end%d (condition \"A.NetName == 'A%d' || B.NetName == 'A%d'\") "
+                    '(constraint creepage (min %smm)))\n' % (n, n, n, limit)
+                    for n, limit in enumerate(("2.4898", "1.5363", "0.2906"), 1))
+    b = creep_board("creep_slot_limits", rules, outline=(0, 0, 200, 160))
+    for n, (x, y, angle, size) in enumerate(((110, 30, 30, "3 1"), (30, 90, 30, "4 2"), (170, 150, 200.5, "2 1")), 1):
+        body = '(size %s) (drill oval %s) (layers "*.Cu" "*.Mask")' % (size, size)
+        b.footprint("H%d" % n, x, y, angle, [("", "np_thru_hole", "oval", (0, 0), 0, body)])
+    smd_pad(b, "P1", 110.818, 29.3646, 0.8, 0.8, "A1", shape="circle")
+    b.track(110.434, 30.9531, 113.312, 31.7999, 0.25, "F.Cu", "B1")
+    b.via(29.8956, 88.6589, 0.2, 0.1, "A2")
+    b.via(31.6405, 88.8332, 0.8, 0.4, "B2")
+    b.via(170.963, 149.615, 0.4, 0.2, "A3")
+    b.via(170.901, 150.499, 0.8, 0.4, "B3")
+    return b
+
+
+def creep_zero_tracks():
+    """Tracks of no length (probe boards, plan item 21). KiCad holds one as a segment, not as a
+    circle, and a segment's connections to a round wall, to a slot and to an arc track are others:
+    no path past a round cutout, 1.2797 mm round a hole, 2.9474 mm round a slot, and no path to an
+    arc 0.5 mm away."""
+    b = creep_board("creep_zero_tracks", '(rule all (condition "A.Net != B.Net") (constraint creepage (min 3mm)))\n', outline=(0, 0, 50, 20))
+    edge_circle(b, 10, 10, 1.5)
+    b.track(9.4727, 7.8618, 9.4727, 7.8618, 0.1, "F.Cu", "A1")
+    b.via(11.3032, 9.1082, 0.2, 0.1, "B1")
+    b.footprint("H2", 20, 10, 0, [("", "np_thru_hole", "circle", (0, 0), 0, '(size 3 3) (drill 3) (layers "*.Cu" "*.Mask")')])
+    b.track(21.6099, 9.99656, 21.6099, 9.99656, 0.25, "F.Cu", "A2")
+    smd_pad(b, "P2", 20.8272, 11.0779, 0.8, 0.8, "B2", shape="circle")
+    b.footprint("H3", 30, 10, 200.5, [("", "np_thru_hole", "oval", (0, 0), 0, '(size 2.3 2) (drill oval 2.3 2) (layers "*.Cu" "*.Mask")')])
+    b.track(30.4685, 11.6822, 30.4685, 11.6822, 0.6, "F.Cu", "A3")
+    b.via(28.2324, 9.2569, 0.8, 0.4, "B3")
+    b.track(40.03, 9.7981, 40.03, 9.7981, 0.25, "F.Cu", "A4")
+    b.arc((40.688, 10.1124), (40.457, 10.639), (39.888, 10.7285), 0.2, "F.Cu", "B4")
+    return b
+
+
 REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
-                          creep_renet]
+                          creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
+                          creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits, creep_zero_tracks]
 
 CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_npth_slot, creep_notch, creep_arcs,
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
                    creep_no_net] + REVIEW_CREEPAGE_BOARDS
 
 BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
-          codex_pins, cw_arcs, touching, fuzz_found, no_hole_to_hole] + CREEPAGE_BOARDS
+          codex_pins, cw_arcs, touching, short_severity, short_ignored, crossing_no_shorts, crossing_no_holes,
+          fuzz_found, no_hole_to_hole, hole_spacing_limit,
+          arc_centres, turned_pads, net_of_group] + CREEPAGE_BOARDS
 
 
 def stable_uuids(text, given, name):

@@ -51,7 +51,7 @@ struct KicadArc {
 // ignored). A `poly` of one or two points is not a shape and the piece is ignored.
 //
 // With `kicad_arc`, the piece is a copper arc track for KiCad's model, and it is reached only
-// the way KiCad 10.0.8 reaches one (kicad_creep.hpp); a, b and r are then a capsule round the
+// the way KiCad 10.0.9 reaches one (kicad_creep.hpp); a, b and r are then a capsule round the
 // whole arc, for boxes and witnesses only.
 struct Piece {
     Vec a, b;
@@ -60,6 +60,9 @@ struct Piece {
     int face = 0;  // 0 front, 1 back; anything else is rejected
     bool kicad_arc = false;
     KicadArc arc{};
+    // For KiCad's model: KiCad holds this capsule as a segment even when a == b (a track or a
+    // stroke of no length), and connects that differently from a circle.
+    bool stroke = false;
 };
 
 // Somewhere the path can't go, through the whole board: a capsule (a round hole when a == b, a
@@ -69,6 +72,11 @@ struct Obstacle {
     Vec a, b;
     double r = 0;
     std::vector<Vec> poly;
+    // A capsule's polygon in KiCad's board outline (kicad::cutout_polygon, hole_polygon), for
+    // Surface::kicad only: a straight step is then tested against the wall as KiCad tests it,
+    // its crossings against the true wall and its middle against this. Empty: exactly.
+    std::vector<Vec> kicad_poly{};
+    double kicad_error = 5000;  // nm, bound for the search box of the wall
 };
 
 struct Surface {
@@ -79,11 +87,13 @@ struct Surface {
     std::vector<std::vector<Piece>> bridges;  // other conductors: crossing one costs nothing
     // Lines a path may not cross or touch, and may not bend round either (KiCad's creepage
     // check blocks paths at the centre lines of tracks on the layer, and only bends paths at
-    // board edges and at the two nets' copper). Leave empty for the physical surface.
+    // board edges and at the two nets' copper). With `kicad`, a step from one point of the
+    // board's edge to another may cross them, as in KiCad. Leave empty for the physical surface.
     std::vector<std::pair<Vec, Vec>> barriers;
-    // KiCad's model: conductors reach each other only by KiCad 10.0.8's candidate connections
-    // between their shapes (kicad_creep.hpp; segments, circles and arc tracks), so overlapping
-    // or crossing copper is measured as KiCad measures it, not as 0.
+    // KiCad's model: conductors reach each other, and the edge's corners and round holes, only by
+    // KiCad 10.0.9's candidate connections between their shapes (kicad_creep.hpp; segments,
+    // circles and arc tracks), so overlapping or crossing copper is measured as KiCad measures
+    // it, not as 0.
     bool kicad = false;
 };
 

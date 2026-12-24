@@ -137,6 +137,9 @@ class WorkflowTests(unittest.TestCase):
             self.assertRegex(ref, r"^[0-9a-f]{40}$")                # pinned by commit, not by a branch or tag
         self.assertEqual(len({ref for ref, _, _ in found}), 1)
 
+    def test_board_comparison_rejects_severity_differences(self):
+        self.assertIn("--max-missed 0 --max-extra 0 --max-severity-diff 0", self.code)
+
     def test_every_install_of_kicad_goes_through_the_store(self):
         self.assertEqual(self.code.count("name: Install KiCad"), len(self.USES.findall(self.ci)))
         self.assertEqual(self.code.count("lfarrand/kicad-packages@"), 2)

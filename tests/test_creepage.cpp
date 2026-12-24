@@ -579,6 +579,36 @@ TEST_CASE("creepage: barriers block paths and aren't turned round", "[creepage]"
     CHECK(shortest(t, 30 * MM).distance == Approx(9 * MM).margin(kExact));
 }
 
+TEST_CASE("creepage: in KiCad's model barriers don't block steps along the board's edge", "[creepage]") {
+    // Two conductors on either side of a cutout, above it, and a barrier across the way: over the
+    // cutout's lower side, where the path only goes from corner to corner.
+    Surface s;
+    s.kicad = true;
+    s.source = {disc(-3, 2, 0.5)};
+    s.target = {disc(3, 2, 0.5)};
+    s.obstacles = {cutout({{-1, -1}, {1, -1}, {1, 9}, {-1, 9}})};
+    const double open = shortest(s, 30 * MM).distance;
+    CHECK(open == Approx((2 * (std::hypot(2.0, 3.0) - 0.5) + 2) * MM).margin(2));
+    s.barriers = {{{0, 0}, {0, -4 * MM}}};
+    const Result r = shortest(s, 30 * MM);
+    REQUIRE(r.found);
+    CHECK(r.distance == open);
+    // Between conductors and the edge they do.
+    s.barriers = {{{-2 * MM, -4 * MM}, {-2 * MM, 1.9 * MM}}, {{-2 * MM, 1.8 * MM}, {-2 * MM, 20 * MM}}};
+    CHECK_FALSE(shortest(s, 30 * MM).found);
+    // The same past a round hole: its tangents to a corner and to another hole.
+    Surface h;
+    h.kicad = true;
+    h.source = {disc(0, 0, 0.5)};
+    h.target = {disc(12, 0, 0.5)};
+    h.obstacles = {hole(3, 0, 1), hole(9, 0, 1)};
+    const double two = shortest(h, 30 * MM).distance;
+    h.barriers = {{{6 * MM, -5 * MM}, {6 * MM, 5 * MM}}};
+    const Result past = shortest(h, 30 * MM);
+    REQUIRE(past.found);
+    CHECK(past.distance == two);
+}
+
 TEST_CASE("creepage: the pieces the path starts and ends on", "[creepage]") {
     Surface s;
     s.source = {disc(0, 20, 0.5), disc(0, 0, 0.5), disc(0, 0.2, 0.5)};  // the last two equally near

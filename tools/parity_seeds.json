@@ -1,0 +1,267 @@
+[
+  {
+    "seed": 103893554,
+    "date": "2026-11-21",
+    "cause": "A round rectangle can have a zero inner dimension."
+  },
+  {
+    "seed": 103898415,
+    "date": "2026-11-22",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 103901753,
+    "date": "2026-11-23",
+    "cause": "KiCad uses candidate connections between copper and the wall."
+  },
+  {
+    "seed": 103902843,
+    "date": "2026-11-23",
+    "cause": "KiCad rounds the arc centre."
+  },
+  {
+    "seed": 103905608,
+    "date": "2026-11-24",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 103906493,
+    "date": "2026-11-24",
+    "cause": "KiCad uses candidate connections between copper and the wall."
+  },
+  {
+    "seed": 103913726,
+    "date": "2026-11-25",
+    "cause": "KiCad can select a different net for a group without pads."
+  },
+  {
+    "seed": 103915302,
+    "date": "2026-11-26",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 103915440,
+    "date": "2026-11-26",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 103919167,
+    "date": "2026-11-26",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103920521,
+    "date": "2026-11-27",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103923973,
+    "date": "2026-11-27",
+    "cause": "The arc-to-track lifetime defect in KiCad 10.0.8 is absent in 10.0.9."
+  },
+  {
+    "seed": 103925654,
+    "date": "2026-11-28",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103926406,
+    "date": "2026-11-28",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103927936,
+    "date": "2026-11-28",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103929510,
+    "date": "2026-11-28",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103929539,
+    "date": "2026-11-28",
+    "cause": "KiCad uses candidate connections between copper and the wall."
+  },
+  {
+    "seed": 103931215,
+    "date": "2026-11-29",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103940785,
+    "date": "2026-12-01",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 103941488,
+    "date": "2026-12-01",
+    "cause": "KiCad can select a different net for a group without pads."
+  },
+  {
+    "seed": 103944290,
+    "date": "2026-12-01",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103946669,
+    "date": "2026-12-02",
+    "cause": "KiCad can select a different net for a group without pads."
+  },
+  {
+    "seed": 103947560,
+    "date": "2026-12-02",
+    "cause": "KiCad gave different results for the same board."
+  },
+  {
+    "seed": 103947785,
+    "date": "2026-12-02",
+    "cause": "The arc-to-track lifetime defect in KiCad 10.0.8 is absent in 10.0.9."
+  },
+  {
+    "seed": 103948442,
+    "date": "2026-12-02",
+    "cause": "A round rectangle can have a zero inner dimension."
+  },
+  {
+    "seed": 103949106,
+    "date": "2026-12-02",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103961407,
+    "date": "2026-12-05",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103964370,
+    "date": "2026-12-05",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103965768,
+    "date": "2026-12-06",
+    "cause": "A round rectangle can have a zero inner dimension."
+  },
+  {
+    "seed": 103967820,
+    "date": "2026-12-06",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103968601,
+    "date": "2026-12-06",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103970095,
+    "date": "2026-12-07",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103974012,
+    "date": "2026-12-07",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 103978123,
+    "date": "2026-12-08",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103978434,
+    "date": "2026-12-08",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 103978455,
+    "date": "2026-12-08",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 103983290,
+    "date": "2026-12-09",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 103983876,
+    "date": "2026-12-09",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 103993726,
+    "date": "2026-12-11",
+    "cause": "A round rectangle can have a zero inner dimension."
+  },
+  {
+    "seed": 103997166,
+    "date": "2026-12-12",
+    "cause": "The arc-to-track lifetime defect in KiCad 10.0.8 is absent in 10.0.9."
+  },
+  {
+    "seed": 103999068,
+    "date": "2026-12-12",
+    "cause": "A round rectangle can have a zero inner dimension."
+  },
+  {
+    "seed": 104002009,
+    "date": "2026-12-13",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 104003849,
+    "date": "2026-12-13",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 104006079,
+    "date": "2026-12-14",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 104013489,
+    "date": "2026-12-15",
+    "cause": "A round rectangle can have a zero inner dimension."
+  },
+  {
+    "seed": 104022306,
+    "date": "2026-12-17",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 104023885,
+    "date": "2026-12-17",
+    "cause": "The arc-to-track lifetime defect in KiCad 10.0.8 is absent in 10.0.9."
+  },
+  {
+    "seed": 104024188,
+    "date": "2026-12-17",
+    "cause": "A conditional creepage rule uses the largest limit on the board."
+  },
+  {
+    "seed": 104026356,
+    "date": "2026-12-18",
+    "cause": "A round rectangle can have a zero inner dimension."
+  },
+  {
+    "seed": 104035599,
+    "date": "2026-12-20",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  },
+  {
+    "seed": 104037302,
+    "date": "2026-12-20",
+    "cause": "The arc-to-track lifetime defect in KiCad 10.0.8 is absent in 10.0.9."
+  },
+  {
+    "seed": 104042263,
+    "date": "2026-12-21",
+    "cause": "The saved board has a different pad position from the board in memory."
+  },
+  {
+    "seed": 104048837,
+    "date": "2026-12-22",
+    "cause": "The generated via pair put the hole gap at a rounding limit."
+  }
+]

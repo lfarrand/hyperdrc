@@ -338,14 +338,20 @@ TEST_CASE("cli: KiCad's creepage model is not fully checked where an arc meets a
     Run kicad = run({"--input", in.string(), "--no-project", "-v", "--creepage-kicad"});
     CHECK(kicad.rc == kExitIncomplete);
     CHECK_THAT(kicad.err, ContainsSubstring("creepage not fully checked: 1 arc(s) within reach of a curved board edge or hole"));
+    // An independent width violation takes precedence in the exit code.
+    Run both = run({"--input", in.string(), "--no-project", "--creepage-kicad", "--min-track-width-um", "300",
+                    "--report", "-", "--timing"});
+    CHECK(both.rc == kExitViolations);
+    CHECK_THAT(both.out, ContainsSubstring("\"units\": \"mm\",\n  \"complete\": false"));
     Run physical = run({"--input", in.string(), "--no-project", "-v"});
     CHECK(physical.rc == kExitViolations);
     CHECK_THAT(physical.err, !ContainsSubstring("arc(s) within reach"));
     // Without the hole there is no curved wall: no note.
     auto open = hd::test::write_tmp("creep_arc_open.kicad_pcb", board(false));
     hd::test::write_tmp("creep_arc_open.kicad_dru", "(version 1)\n(rule all (constraint creepage (min 6mm)))\n");
-    Run plain = run({"--input", open.string(), "--no-project", "-v", "--creepage-kicad"});
+    Run plain = run({"--input", open.string(), "--no-project", "-v", "--creepage-kicad", "--report", "-"});
     CHECK(plain.rc == kExitViolations);
+    CHECK_THAT(plain.out, ContainsSubstring("\"units\": \"mm\",\n  \"complete\": true"));
     CHECK_THAT(plain.err, !ContainsSubstring("arc(s) within reach"));
 }
 

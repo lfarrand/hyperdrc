@@ -260,6 +260,131 @@
       "kicad": {
         "creepage/error": 1
       }
+    },
+    "creep_target": {
+      "why": "KiCad looks for connections up to the largest creepage of all the rules (3 mm, for nets that aren't on the board), and leaves an arc's half width out when it sifts shapes by that limit: a track 0.0635 mm from an arc is found under a 0.1 mm rule (nightly seed 103919167 and 18 more, issue #22)",
+      "kicad": {
+        "creepage/error": 1,
+        "clearance/error": 1
+      }
+    },
+    "creep_target_alone": {
+      "why": "creep_target without its 3 mm rule: the limit is 0.1 mm, KiCad's sift loses the arc and the track, and only the clearance finding is left",
+      "kicad": {
+        "clearance/error": 1
+      }
+    },
+    "creep_edge_copper": {
+      "why": "copper to the wall of a cutout or an unplated hole, as KiCad connects it: pads whose centres are 3.2 mm from a round cutout's centre have no path under a 3 mm rule (the surface distance is 2.4 mm); a via over a cutout's wall reaches it at 0 (2.1195 mm); a track that ends in an unplated hole still reaches its wall (1.5379 mm); a track over a cutout's corner is measured from the corner to its side (2.4580 mm) (nightly seeds 103901753, 103906493, 103929539, issue #22)",
+      "kicad": {
+        "creepage/error": 3,
+        "hole_clearance/error": 1,
+        "copper_edge_clearance/error": 3
+      }
+    },
+    "creep_edge_track": {
+      "why": "KiCad tests the steps from one point of the board's edge to another against no track: the path goes along a slot's side under a third net's track (3.9180 mm); the second finding is from that track itself (1.8 mm)",
+      "kicad": {
+        "creepage/error": 2,
+        "copper_edge_clearance/error": 1
+      }
+    },
+    "creep_round_rects": {
+      "why": "round-rect pads of ratio 0.5 beside round pads: an inner rectangle of no width leaves no strokes of no length at the ends, one of no height leaves one at its first corner, so a round pad over the end of a 0.8 x 1 mm pad has no path (nightly seed 103948442 and 5 more, issue #22)",
+      "kicad": {
+        "creepage/error": 11,
+        "shorting_items/error": 13,
+        "clearance/error": 4
+      }
+    },
+    "creep_round_walls": {
+      "why": "copper over round walls: KiCad tests the middle of each step against a polygon that is up to 5 um inside an unplated hole and up to 2.5 um to each side of a round cutout, and drops a crossing within 50 nm of a step's end; so a round hole (1.6149 mm) and a slot's end (0.9037 mm) have a path, and two round cutouts and a slot's side have none",
+      "kicad": {
+        "creepage/error": 2,
+        "hole_clearance/error": 4,
+        "copper_edge_clearance/error": 6
+      }
+    },
+    "creep_fine_walls": {
+      "why": "The same holes and cutouts as creep_round_walls have a project tolerance of 0.001 mm. KiCad finds four creepage violations instead of two.",
+      "kicad": {
+        "creepage/error": 4,
+        "hole_clearance/error": 4,
+        "copper_edge_clearance/error": 6
+      }
+    },
+    "creep_coarse_slot": {
+      "why": "The 0.6 mm slot still blocks the creepage path when max_error is 0.600001 mm. The slot polygon keeps both end arcs.",
+      "kicad": {
+        "hole_clearance/error": 2,
+        "copper_edge_clearance/error": 2
+      }
+    },
+    "creep_slot_limits": {
+      "why": "KiCad rounds the centre of each slot end. The paths measure 2.4897, 1.5362 and 0.2905 mm. With the drill centres, all three findings disappear.",
+      "kicad": {
+        "creepage/error": 3,
+        "hole_clearance/error": 6,
+        "copper_edge_clearance/error": 4
+      }
+    },
+    "creep_zero_tracks": {
+      "why": "tracks of no length: KiCad holds one as a segment, not as a circle, and a segment's connections to round walls, slots and arcs are others: no path past a round cutout, 1.2797 mm round a hole, 2.9474 mm round a slot, no path to an arc 0.5 mm away",
+      "kicad": {
+        "creepage/error": 2,
+        "hole_clearance/error": 1,
+        "copper_edge_clearance/error": 1
+      }
+    },
+    "hole_spacing_limit": {
+      "why": "holes at the hole to hole limit (the rule less KiCad's 500 nm epsilon), for via and via, buried via and via, pad and via, and pad and pad: at the limit on the axis is allowed and 1 nm nearer is a finding; at an angle, 6 nm nearer is a finding and 6 nm farther is not. KiCad reports a pad and a via two times, once from each. Nearer to a turned limit KiCad's rounding of the centre distance decides (PLAN items 22 and 28; the 13 nightly seeds of issue #22)",
+      "kicad": {
+        "hole_to_hole/warning": 10
+      }
+    },
+    "short_severity": {
+      "why": "With a clearance warning rule, a short between two pads and a short between a track and a pad are errors. A small gap gives a warning (seed 148).",
+      "kicad": {
+        "shorting_items/error": 2,
+        "clearance/warning": 1
+      }
+    },
+    "crossing_no_shorts": {
+      "why": "With clearance and shorts disabled, KiCad does not test the crossing or the overlap of tracks on different nets.",
+      "kicad": {}
+    },
+    "crossing_no_holes": {
+      "why": "With copper and hole clearance disabled, KiCad skips the track check even if shorts are enabled.",
+      "kicad": {}
+    },
+    "short_ignored": {
+      "why": "With shorts disabled, KiCad applies the clearance warning rule to both overlaps and to the small gap on the short_severity board.",
+      "kicad": {
+        "clearance/warning": 3
+      }
+    },
+    "arc_centres": {
+      "why": "KiCad moves an arc's centre to a round number inside its rounding error (CalcArcCenter): for an arc track, a turned custom pad's arc, an outline arc and a turned footprint's outline arc, one track is inside the limit on that circle only (found), and one on the exact circle only (not found); an arc whose mid point is far from its middle is the rest of its circle (SetArcGeometry): for an outline arc and a pad, the track there is found and the track at the drawn arc is not (nightly seed 103902843, issue #22)",
+      "kicad": {
+        "clearance/error": 3,
+        "copper_edge_clearance/error": 3
+      }
+    },
+    "turned_pads": {
+      "why": "two round pads in a footprint turned by 343.2 degrees: 0.9 mm apart they overlap by the rounding to a nanometre (a short), and 0.900001 mm apart they do not (a clearance finding) (nightly seed 104042263, issue #22)",
+      "kicad": {
+        "shorting_items/error": 1,
+        "clearance/error": 1
+      }
+    },
+    "net_of_group": {
+      "why": "touching items of two nets take the net of the one pad in their group, and with it that net's rules: a microvia and a blind via (both drills), two vias (both diameters), two tracks (both widths); none where the pad's net has no rule. Without a pad KiCad's answer changes from run to run (nightly seeds 103913726, 103941488 and 103946669, issue #22)",
+      "kicad": {
+        "microvia_drill_out_of_range/error": 1,
+        "drill_out_of_range/error": 1,
+        "via_diameter/error": 2,
+        "track_width/error": 2
+      }
     }
   }
 }

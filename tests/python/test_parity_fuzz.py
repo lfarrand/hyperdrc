@@ -8,12 +8,15 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
+
+from fake_drc import kicad_report
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -43,7 +46,7 @@ class FakeTools:
         self.kicad_extra = kicad_extra or []
         self.calls = []
 
-    def __call__(self, cmd, capture_output=True, text=True):
+    def __call__(self, cmd, capture_output=True, text=True, env=None):
         self.calls.append(cmd)
         if cmd[1:3] == ["pcb", "drc"]:
             report, board = cmd[cmd.index("--output") + 1], cmd[-1]
@@ -56,12 +59,12 @@ class FakeTools:
                 found.append({"type": "clearance", "severity": "error",
                               "items": [{"uuid": self.pair[0]}, {"uuid": self.pair[1]}]})
             with open(report, "w", encoding="utf-8") as f:
-                json.dump({"violations": found}, f)
-            return Proc(5)
+                json.dump(kicad_report(board, violations=found), f)
+            return Proc(0)
         report = cmd[cmd.index("--report") + 1]
         if self.hd_writes:
             with open(report, "w", encoding="utf-8") as f:
-                json.dump({"violations": self.ours or [], "notes": ["n"]}, f)
+                json.dump({"complete": True, "violations": self.ours or [], "notes": ["n"]}, f)
         return Proc(self.hd_rc, err="boom" if self.hd_rc not in (0, 2, 3) else "")
 
 
@@ -224,6 +227,69 @@ class GeneratorTests(Tmp):
         self.assertFalse(g.turned_ties(False))
         self.assertTrue(g.turned_ties(True))
 
+    # The seeds of issue #22 with an extra hole_to_hole finding (nightly runs, 2026-11-22 to
+    # 2026-12-22).
+    HOLE_SEEDS = [103898415, 103905608, 103915302, 103915440, 103940785, 103974012, 103978434, 103978455,
+                  103983876, 104002009, 104022306, 104035599, 104048837]
+
+    @staticmethod
+    def turned_hole_gaps(seed):
+        """For each pair of drilled holes off the axes: the gap between them less each hole to hole
+        limit of the board (a rule's value less the epsilon), in nm."""
+        nm = lambda text: int(round(float(text) * 1e6))
+        case = pf.generate(seed)
+        limits = {int(round(case.rules["min_hole_to_hole"] * 1e6))}
+        for r in case.dru:
+            limits.update(nm(v) for v in re.findall(r"\(constraint hole_to_hole \(min ([0-9.]+)mm\)\)", r))
+        holes = []
+        for c in bench.parse_sexpr(case.pcb())[1:]:
+            if isinstance(c, list) and c and c[0] == "via":
+                at, drill = bench.child(c, "at"), bench.child(c, "drill")
+                holes.append((nm(at[1]), nm(at[2]), nm(drill[1])))
+            elif isinstance(c, list) and c and c[0] == "footprint":
+                at = bench.child(c, "at")           # the generator puts drilled pads at the footprint's origin
+                for pad in (p for p in c if isinstance(p, list) and p and p[0] == "pad" and "smd" not in p):
+                    drill = bench.child(pad, "drill")
+                    if drill[1] != "oval":
+                        holes.append((nm(at[1]), nm(at[2]), nm(drill[1])))
+        out = []
+        for i, (x1, y1, d1) in enumerate(holes):
+            for x2, y2, d2 in holes[i + 1:]:
+                if x1 != x2 and y1 != y2:
+                    gap = math.hypot(x2 - x1, y2 - y1) - (d1 + d2) / 2
+                    out += [gap - (t - pf.EPS_NM) for t in limits if t > pf.EPS_NM]
+        return out
+
+    def test_turned_holes_keep_off_ties(self):
+        near = 0
+        for seed in self.HOLE_SEEDS + list(range(400)):
+            for off in self.turned_hole_gaps(seed):
+                self.assertGreater(abs(off), 3, seed)
+                near += abs(off) < 1000
+        self.assertGreater(near, 20)                      # gaps near the limit are still made
+
+    def test_hole_seeds_were_ties(self):
+        # Without the guard each seed has one pair less than half a nm inside the limit: KiCad
+        # rounds the distance between the centres up to it and finds nothing.
+        with mock.patch.object(pf.Gen, "off_hole_ties", lambda self, d, radii: d):
+            for seed in self.HOLE_SEEDS:
+                ties = [off for off in self.turned_hole_gaps(seed) if abs(off) <= 3]
+                self.assertEqual(len(ties), 1, seed)
+                self.assertTrue(-0.5 <= ties[0] < 0, (seed, ties))
+
+    def test_off_hole_ties(self):
+        g = pf.Gen(5)
+        g.targets["hole_to_hole"] = [0, 250000, 300000]
+        for limit in (249500, 299500):
+            tie = 200000 + limit
+            for d in (tie - pf.HOLE_TIE_NM, tie, tie + 0.4, tie + pf.HOLE_TIE_NM):
+                self.assertEqual(g.off_hole_ties(d, 200000), tie - pf.HOLE_OFF_TIE_NM)
+            for d in (tie - pf.HOLE_TIE_NM - 1, tie + pf.HOLE_TIE_NM + 1, tie + 400, tie - 100):
+                self.assertEqual(g.off_hole_ties(d, 200000), d)
+        self.assertEqual(g.off_hole_ties(200000 - pf.EPS_NM, 200000), 200000 - pf.EPS_NM)   # no rule above 0
+        g.targets["hole_to_hole"] = []
+        self.assertEqual(g.off_hole_ties(499500, 200000), 499500)
+
     def test_axis(self):
         self.assertTrue(pf.Gen.axis(0.0))
         self.assertTrue(pf.Gen.axis(-math.pi / 2))
@@ -310,8 +376,25 @@ class CheckBoardTests(Tmp):
         pf.check_board(self.board, "hd", "kicad-cli", True, tools)
         self.assertIn("--refill-zones", tools.calls[0])
         self.assertIn("--save-board", tools.calls[0])
-        self.assertIn("--threads", tools.calls[1])        # hyperdrc runs on one thread
-        self.assertIn("--creepage-kicad", tools.calls[1]) # creepage as KiCad measures it
+        # KiCad then checks the file it saved, as hyperdrc does.
+        self.assertEqual(tools.calls[1][1:3], ["pcb", "drc"])
+        self.assertNotIn("--refill-zones", tools.calls[1])
+        self.assertNotIn("--save-board", tools.calls[1])
+        self.assertEqual(tools.calls[1][-1], self.board)
+        self.assertIn("--threads", tools.calls[2])        # hyperdrc runs on one thread
+        self.assertIn("--creepage-kicad", tools.calls[2]) # creepage as KiCad measures it
+        self.assertEqual(len(tools.calls), 3)
+
+    def test_kicads_report_from_before_the_save_is_not_used(self):
+        # Seed 104042263: KiCad's finding on the board in memory is not one on the saved file.
+        class InMemory(FakeTools):
+            def __call__(self, cmd, capture_output=True, text=True, env=None):
+                self.kicad_extra = [self.finding] if "--save-board" in cmd else []
+                return super().__call__(cmd, capture_output, text)
+        tools = InMemory()
+        tools.finding = {"type": "shorting_items", "severity": "error",
+                         "items": [{"uuid": self.segs[0]}, {"uuid": self.segs[1]}]}
+        self.assertEqual(pf.check_board(self.board, "hd", "kicad-cli", True, tools)["status"], "ok")
 
     def test_creepage_is_compared(self):
         # KiCad reports a creepage finding hyperdrc lacks: a mismatch like any other.
@@ -342,7 +425,9 @@ class CheckBoardTests(Tmp):
     def test_incomplete_with_findings(self):
         # hyperdrc exits 2 when it found something, even if it couldn't check everything: the
         # report's fields count too.
-        for report in ({"stats": {"zones_not_checked": 1}}, {"custom_rules": {"complete": False}}):
+        for report in ({"stats": {"zones_not_checked": 1}}, {"custom_rules": {"complete": False}},
+                       {"stats": {"items_not_checked": 1}}, {"stats": {"parity_unchecked": 1}},
+                       {"complete": False}, {"complete": None}, {"complete": "false"}):
             tools = FakeTools(hd_rc=2)
             orig = tools.__call__
 
@@ -436,18 +521,20 @@ class RunSeedTests(Tmp):
 
 
 class PathTools(FakeTools):
-    """KiCad's answer depends on the board's folder: it reports the planted pair only from
-    folders whose name doesn't start with one of `quiet`."""
+    """KiCad's answer depends on the length of the board's folder name: it does not report the
+    planted pair from folders whose name has one of the `quiet` lengths."""
 
     def __init__(self, pair, quiet):
         super().__init__(pair=pair)
-        self.quiet = quiet
+        self.quiet, self.boards = quiet, []
 
-    def __call__(self, cmd, capture_output=True, text=True):
+    def __call__(self, cmd, capture_output=True, text=True, env=None):
+        saved = self.pair
         if cmd[1:3] == ["pcb", "drc"]:
-            folder = os.path.basename(os.path.dirname(cmd[-1]))
-            self.pair_on = not any(folder.startswith(q) for q in self.quiet)
-        saved, self.pair = self.pair, (self.pair if getattr(self, "pair_on", True) else None)
+            if len(os.path.basename(os.path.dirname(cmd[-1]))) in self.quiet:
+                self.pair = None
+            with open(cmd[-1], encoding="utf-8") as f:
+                self.boards.append(f.read())
         try:
             return super().__call__(cmd, capture_output, text)
         finally:
@@ -456,17 +543,154 @@ class PathTools(FakeTools):
 
 class KicadVariesTests(Tmp):
     VARIES = [{"kind": "kicad_varies", "reason": "documented"}]
+    NOTHING = {"violations": []}        # hyperdrc's report on the original file
 
     def test_a_kicad_answer_that_matches_sets_the_seed_aside(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]
-        tools = PathTools(pair, quiet=["kicad-variant-two-"])
-        r = pf.run_seed(1, "hd", "kicad-cli", self.tmp, self.VARIES, runner=tools)
-        self.assertEqual(r["status"], "kicad_varies")
-        self.assertEqual(r["kicad_varies"], {"matched_from": "kicad-variant-two-"})
-        s = pf.run([1], "hd", "kicad-cli", self.tmp, ignore=self.VARIES, runner=PathTools(pair, ["v-"]))
+        for n, tcache in (pf.VARIANTS[0], pf.VARIANTS[2], pf.VARIANTS[-1]):
+            tools = PathTools(pair, quiet=[n])
+            r = pf.run_seed(1, "hd", "kicad-cli", self.tmp, self.VARIES, runner=tools)
+            self.assertEqual(r["status"], "kicad_varies")
+            self.assertEqual(r["kicad_varies"], {"folder_length": n, "tcache_count": tcache})
+            self.assertEqual(len(set(tools.boards)), 1)      # one file, checked each time
+        s = pf.run([1], "hd", "kicad-cli", self.tmp, ignore=self.VARIES, runner=PathTools(pair, [3]))
         self.assertEqual(s["failures"], [])
         self.assertEqual(s["counts"], {"kicad_varies": 1})
         self.assertEqual(s["ignored"][0]["status"], "kicad_varies")
+
+    def test_a_hyperdrc_that_changes_does_not_set_a_seed_aside(self):
+        # KiCad always reports the pair. HyperDRC would report it too, but only when it is run as
+        # KiCad's reruns are: from another folder or with another environment.
+        pair = segment_uuids(pf.generate(1).pcb())[:2]
+        finding = {"type": "clearance", "severity": "error", "items": [{"uuid": u} for u in pair]}
+        lengths = [n for n, _ in pf.VARIANTS]
+        for changes in (lambda cmd, env: env is not None,
+                        lambda cmd, env: len(os.path.basename(os.path.dirname(cmd[cmd.index("--input") + 1]))) in lengths):
+            tools = FakeTools(pair=pair)
+
+            def runner(cmd, **kw):
+                if cmd[0] == "hd" and changes(cmd, kw.get("env")):
+                    tools.ours = [finding]
+                return tools(cmd, **kw)
+            r = pf.run_seed(1, "hd", "kicad-cli", self.tmp, self.VARIES, do_shrink=False, runner=runner)
+            self.assertEqual(r["status"], "mismatch")
+            self.assertEqual(r["signature"], [["missed", "clearance"]])
+            self.assertNotIn("kicad_varies", r)
+
+    def test_only_kicad_is_run_again(self):
+        pair = segment_uuids(pf.generate(1).pcb())[:2]
+        for quiet, status in (([pf.VARIANTS[-1][0]], "kicad_varies"), ([], "mismatch")):
+            tools, envs = PathTools(pair, quiet), []
+
+            def runner(cmd, **kw):
+                if cmd[0] == "hd":
+                    envs.append(kw.get("env"))
+                return tools(cmd, **kw)
+            r = pf.run_seed(1, "hd", "kicad-cli", self.tmp, self.VARIES, do_shrink=False, runner=runner)
+            self.assertEqual(r["status"], status)
+            # Once, in the usual environment. (An environment is never printed: it can hold secrets.)
+            self.assertEqual([env is None for env in envs], [True])
+            checks = [c for c in tools.calls if c[1:3] == ["pcb", "drc"] and "--save-board" not in c]
+            self.assertEqual(len(checks), 1 + len(pf.VARIANTS))
+
+    def test_the_variant_folders_hold_the_board_with_its_project_and_rules(self):
+        seed = next(n for n in range(50) if pf.generate(n).dru)
+        board = pf.generate(seed).write(self.tmp)
+        seen = []
+
+        def runner(cmd, capture_output=True, text=True, env=None):
+            if cmd[1:3] == ["pcb", "drc"]:
+                seen.append((sorted(os.listdir(os.path.dirname(cmd[-1]))), cmd, env))
+            return FakeTools()(cmd, capture_output, text)
+        self.assertEqual(pf.kicad_variant(board, self.NOTHING, "kicad-cli", runner), {"folder_length": 1, "tcache_count": 0})
+        self.assertTrue(seen[0][2] == dict(os.environ, GLIBC_TUNABLES="glibc.malloc.tcache_count=0"))
+        self.assertEqual(seen[0][0], ["fuzz%d.kicad_%s" % (seed, e) for e in ("dru", "pcb", "pro")])
+        self.assertNotIn("--save-board", seen[0][1])
+        self.assertFalse(os.path.exists(os.path.dirname(seen[0][1][-1])))      # removed after
+
+    def test_the_variants_change_the_length_and_the_allocator(self):
+        lengths = [n for n, _ in pf.VARIANTS]
+        self.assertEqual(lengths, sorted(set(lengths)))
+        self.assertLess(lengths[-1], 255)                       # a name a file system takes
+        self.assertEqual({t for _, t in pf.VARIANTS}, {None, 0, 1, 2})
+        envs = []
+
+        def runner(cmd, capture_output=True, text=True, env=None):
+            envs.append(env)
+            return FakeTools(kicad_writes=False)(cmd, capture_output, text)
+        board = pf.generate(1).write(self.tmp)
+        with mock.patch.dict(os.environ, {"GLIBC_TUNABLES": "set.outside=1"}):
+            self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", runner))
+        self.assertEqual(len(envs), len(pf.VARIANTS))
+        self.assertEqual(envs[2]["GLIBC_TUNABLES"], "set.outside=1")      # None: as it is
+        self.assertEqual(envs[3]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=1")
+
+    def test_a_severity_difference_is_not_a_match(self):
+        pair = segment_uuids(pf.generate(1).pcb())[:2]
+        board = pf.generate(1).write(self.tmp)
+        ours = [{"type": "clearance", "severity": "warning", "items": [{"uuid": u} for u in pair]}]
+        tools = FakeTools(pair=pair, ours=ours)
+        self.assertIsNone(pf.kicad_variant(board, {"violations": ours}, "kicad-cli", tools))
+        result = pf.check_board(board, "hd", "kicad-cli", False, tools)
+        self.assertEqual(result["status"], "mismatch")
+        self.assertEqual(result["signature"], [["severity", "clearance"]])
+
+    def test_a_report_from_a_failed_process_cannot_match(self):
+        board = pf.generate(1).write(self.tmp)
+        for code in (1, 5, -9):
+            def failed(cmd, **kwargs):
+                FakeTools()(cmd, **kwargs)  # writes a matching report before the failure
+                return Proc(code, err="failed after writing")
+            self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", failed))
+            result = pf.check_board(board, "hd", "kicad-cli", False, failed)
+            self.assertEqual(result["status"], "error")
+            self.assertIn("failed after writing", result["error"])
+
+    def test_invalid_items_cannot_hide_a_miss_on_the_first_check_or_retry(self):
+        board = pf.generate(1).write(self.tmp)
+        pair = segment_uuids(pf.generate(1).pcb())[:2]
+        tools = FakeTools(pair=pair)
+        self.assertEqual(pf.check_board(board, "hd", "kicad-cli", False, tools)["status"], "mismatch")
+        first = {"uuid": pair[0]}
+        for items in ([], [first], [first, {}], [first, {"uuid": "bad-uuid"}], [first] * 3):
+            with self.subTest(items=items):
+                bad = FakeTools(kicad_extra=[{"type": "clearance", "severity": "error", "items": items}])
+                result = pf.check_board(board, "hd", "kicad-cli", False, bad)
+                self.assertEqual(result["signature"], [["error", "kicad"]])
+                self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", bad))
+
+    def test_invalid_reports_do_not_clear_a_missed_finding(self):
+        board = pf.generate(1).write(self.tmp)
+        pair = segment_uuids(pf.generate(1).pcb())[:2]
+        tools = FakeTools(pair=pair)
+        for raw in ("{}", "{", "[]", '{"violations":[]}', '{"violations":null}', '{"violations":[{}]}'):
+            def invalid(cmd, **kwargs):
+                if kwargs.get("env") is None:
+                    return tools(cmd, **kwargs)
+                with open(cmd[cmd.index("--output") + 1], "w") as f:
+                    f.write(raw)
+                return Proc(0)
+            result = pf.run_seed(1, "hd", "kicad-cli", self.tmp, self.VARIES, do_shrink=False, runner=invalid)
+            self.assertEqual(result["status"], "mismatch", raw)
+            self.assertEqual(result["signature"], [["missed", "clearance"]])
+        for flag, checker in (("--output", "kicad"), ("--report", "hyperdrc")):
+            def empty(cmd, **kwargs):
+                if flag not in cmd:
+                    return tools(cmd, **kwargs)
+                with open(cmd[cmd.index(flag) + 1], "w") as f:
+                    f.write("{}")
+                return Proc(0)
+            result = pf.check_board(board, "hd", "kicad-cli", False, empty)
+            self.assertEqual(result["signature"], [["error", checker]])
+
+    def test_a_kicad_that_fails_or_answers_in_part_does_not_set_a_seed_aside(self):
+        pair = segment_uuids(pf.generate(1).pcb())[:2]
+        board = pf.generate(1).write(self.tmp)
+        self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", FakeTools(kicad_writes=False)))
+        extra = [{"type": "hole_to_hole", "severity": "error", "items": [{"uuid": u} for u in pair]}]
+        tools = PathTools(pair, quiet=[n for n, _ in pf.VARIANTS])
+        tools.kicad_extra = extra       # one difference goes away, another stays
+        self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", tools))
 
     def test_kicad_the_same_everywhere_is_a_mismatch(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]
@@ -475,10 +699,11 @@ class KicadVariesTests(Tmp):
 
     def test_without_the_entry_kicad_is_not_rerun(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]
-        tools = PathTools(pair, quiet=["v-"])
+        tools = PathTools(pair, quiet=[n for n, _ in pf.VARIANTS])
         r = pf.run_seed(1, "hd", "kicad-cli", self.tmp, [], do_shrink=False, runner=tools)
         self.assertEqual(r["status"], "mismatch")
-        self.assertEqual(sum(1 for c in tools.calls if c[1:3] == ["pcb", "drc"]), 1)
+        self.assertEqual(sum(1 for c in tools.calls if c[1:3] == ["pcb", "drc"]),
+                         2 if pf.generate(1).zones else 1)     # the fill, if any, and one check
 
 
 class RunTests(Tmp):
@@ -595,9 +820,41 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(issue["labels"], [pf.ISSUE_LABEL])
         self.assertIn("https://run/2", issue["body"])
         self.assertTrue(issue["body"].startswith(pf.ISSUE_MARKER))
-        self.assertEqual(len(issue["comments"]), 1)
-        self.assertIn("https://run/2", issue["comments"][0])
+        self.assertEqual(len(issue["comments"]), 2)
+        self.assertIn("https://run/1", issue["comments"][0])
+        self.assertIn("https://run/2", issue["comments"][1])
+        for comment in issue["comments"]:
+            record, = json.loads(comment.split("```json\n")[1].split("\n```")[0])
+            self.assertEqual(record["seed"], 2)
+            self.assertIn("extra clearance", record["cause"])
         self.assertEqual(issue["title"], "Randomised parity: 1 seed(s) differ from KiCad")
+
+    def test_each_failed_seed_has_a_record_even_after_the_table_limit(self):
+        failures = [{"seed": n, "status": "error"} for n in range(201)]
+        summary = dict(SUMMARY, date="2026-12-23", failures=failures + failures[:1])
+        api = FakeAPI()
+        pf.report_issue(summary, "o/r", api)
+        records = []
+        for comment in api.issues[0]["comments"]:
+            self.assertLess(len(comment), 65536)
+            records.extend(json.loads(comment.split("```json\n")[1].split("\n```")[0]))
+        self.assertEqual([r["seed"] for r in records], list(range(201)))
+        self.assertTrue(all(r["date"] == "2026-12-23" and "error" in r["cause"] for r in records))
+
+    def test_wide_signatures_and_invalid_seed(self):
+        api = FakeAPI()
+        with self.assertRaisesRegex(ValueError, "invalid failed seed"):
+            pf.report_issue(dict(SUMMARY, failures=[{"seed": -1}]), "o/r", api)
+        self.assertFalse(api.calls)
+        sig = [(side, kind) for side in ("extra", "missed", "severity") for kind in bench.TYPES]
+        failures = [{"seed": i, "status": "mismatch", "signature": sig} for i in range(100)]
+        pf.report_issue(dict(SUMMARY, failures=failures), "o/r", api, "https://run")
+        issue, = api.issues
+        self.assertLess(len(issue["body"]), 65536)
+        comment, = issue["comments"]
+        self.assertLess(len(comment), 65536)
+        records = json.loads(comment.split("json\n")[-1].rsplit("\n", 1)[0])
+        self.assertEqual([r["seed"] for r in records], list(range(100)))
 
     def test_finds_the_issue_by_its_marker_without_the_label(self):
         api = FakeAPI([{"number": 9, "state": "open", "title": "t", "body": "x " + pf.ISSUE_MARKER, "labels": []},
@@ -679,6 +936,49 @@ class MainTests(Tmp):
             self.assertEqual(json.load(f)["counts"], {"ok": 3})
         with open(md) as f:
             self.assertIn("| ok | 3 |", f.read())
+
+    def test_seed_file(self):
+        path = os.path.join(self.tmp, "seeds.json")
+        entry = {"seed": 0, "date": "2026-12-23", "cause": "A rounding error."}
+        args = ["run", "--hyperdrc", "hd", "--seed-file", path, "--out", self.tmp]
+        with mock.patch.object(bench, "find_kicad_cli", return_value="kicad-cli"):
+            with open(path, "w") as f:
+                json.dump([entry, dict(entry, seed=7)], f)
+            with mock.patch.object(pf, "run_seed", wraps=pf.run_seed) as checked:
+                rc, out, _ = self.main(args + ["--jobs", "1"], runner=FakeTools())
+                self.assertEqual(rc, 0)
+                self.assertIn("2 of 2 seeds", out)
+                self.assertEqual([call.args[0] for call in checked.call_args_list], [0, 7])
+            for options in (args + ["--seeds", "0:2"], ["run", "--hyperdrc", "hd", "--seeds", "4:4"],
+                            ["run", "--hyperdrc", "hd", "--seeds=-1"], ["run", "--hyperdrc", "hd", "--seeds=-1:5"]):
+                with self.assertRaises(SystemExit):
+                    self.main(options)
+            for invalid in ([], {}, [None], [{}], [entry, entry], [dict(entry, date="2025-02-29")],
+                            [dict(entry, cause=" ")], [dict(entry, seed=True)], [dict(entry, seed=-1)],
+                            [dict(entry, seed="2")], [dict(entry, date=4)], [dict(entry, extra=True)]):
+                with open(path, "w") as f:
+                    json.dump(invalid, f)
+                with self.assertRaises(SystemExit):
+                    self.main(args)
+
+    def test_issue_22_seeds_and_ci_step(self):
+        seeds = pf.load_seeds(os.path.join(ROOT, "tools", "parity_seeds.json"))
+        # Include the first run in the edit history as well as the 52 seeds in comments.
+        original = {
+            103893554, 103898415, 103901753, 103902843, 103905608, 103906493, 103913726, 103915302,
+            103915440, 103919167, 103920521, 103923973, 103925654, 103926406, 103927936, 103929510,
+            103929539, 103931215, 103940785, 103941488, 103944290, 103946669, 103947560, 103947785,
+            103948442, 103949106, 103961407, 103964370, 103965768, 103967820, 103968601, 103970095,
+            103974012, 103978123, 103978434, 103978455, 103983290, 103983876, 103993726, 103997166,
+            103999068, 104002009, 104003849, 104006079, 104013489, 104022306, 104023885, 104024188,
+            104026356, 104035599, 104037302, 104042263, 104048837,
+        }
+        self.assertFalse(original.difference(seeds))
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            job = f.read().split("  kicad-compare:", 1)[1].split("  mps-token:", 1)[0]
+        self.assertLess(job.index("--seeds 0:200"), job.index("--seed-file tools/parity_seeds.json"))
+        for name in ("regressions.json", "regressions.md", "regressions-out/"):
+            self.assertIn("            " + name + "\n", job)
 
     def test_run_fails_on_a_mismatch(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]

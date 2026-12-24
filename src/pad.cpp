@@ -6,6 +6,8 @@
 #include <cmath>
 #include <numbers>
 
+#include "kicad_arc.hpp"
+
 namespace hd {
 
 namespace {
@@ -34,10 +36,13 @@ public:
 
     void point(Vec p, double r) { add({p, p, false, {}, -1, r}); }
     void segment(Vec a, Vec b, double r) { add({a, b, false, {}, -1, r}); }
+    // An arc given in the pad's frame, which KiCad turns into a SHAPE_ARC there and then places.
     void arc(Vec s, Vec m, Vec e, double r) {
+        const ArcPoints q = shape_arc_points(drawn_arc(s, m, e));
+        const Vec a = place(q.start), b = place(q.end);
         Arc g;
-        if (make_arc(s, m, e, g)) add({s, e, true, g, -1, r});
-        else segment(s, e, r);
+        if (make_arc(s, m, e, g) && make_kicad_arc(a, place(q.mid), b, g, &out_.large_arc)) add({a, b, true, g, -1, r});
+        else segment(place(s), place(e), r);
     }
     // A whole ring starting at `start` (KiCad's SHAPE_ARC(centre, end point, 360 degrees): its
     // ends, where creepage tests the end caps, are the circle's end point).
@@ -183,7 +188,7 @@ void primitive(Builder& out, const PadPrimitive& p) {
             out.segment(out.place(p.a), out.place(p.b), hw);
             return;
         case PadPrimitive::Kind::Arc:
-            out.arc(out.place(p.a), out.place(p.mid), out.place(p.b), hw);
+            out.arc(p.a, p.mid, p.b, hw);
             return;
         case PadPrimitive::Kind::Circle: {
             const double radius = length(p.b - p.a);

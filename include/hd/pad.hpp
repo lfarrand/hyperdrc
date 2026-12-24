@@ -61,6 +61,7 @@ struct PadPart {
 
 struct PadCopper {
     PadShapeKind kind = PadShapeKind::Circle;
+    bool large_arc = false;   // KiCad uses two chords for this arc
     Vec size;                 // as given
     Vec offset;               // as given (pad frame)
     double chamfer_ratio = 0; // as given

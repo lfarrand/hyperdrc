@@ -12,15 +12,17 @@ Usage:
 For each board both checkers run on the file as saved, with the rules in its project, and
 both with --all-track-errors: without it KiCad stops at the first finding for each track and
 layer, in an order that can't be reproduced. KiCad checks far more than hyperdrc does today
-(pads, zones, footprints, silkscreen, ...), so the comparison only counts KiCad violations of
-the types hyperdrc checks whose items are all tracks, arcs, vias or board-outline graphics.
-Findings are matched by type and the uuids of the items involved:
+(silkscreen, library checks, ...). The comparison includes only the types and board items
+that HyperDRC checks. It matches findings by type and UUIDs. UUID case has no effect.
   both      found by both
   missed    found by KiCad only (hyperdrc should have found it)
   extra     found by hyperdrc only (a false positive, or a KiCad finding we failed to match)
   capped    found by hyperdrc only, of a type KiCad stopped reporting: KiCad reports at most
             199 findings of each type (499 clearance findings), so beyond that its report can't
-            confirm or refute ours. Not counted as extra.
+            confirm or refute ours. After 199 matching shorts, KiCad can report additional
+            touching or overlapping pads as zero-gap clearances. The table counts these pairs and
+            the JSON lists their UUIDs in clearances_after_short_limit. Each pair stays
+            in the capped count. It adds no exact match.
   overlap   found by hyperdrc only: copper of two tracks, arcs or vias of different nets that
             overlaps (a negative gap in hyperdrc's report; or a hole cutting into it), which
             KiCad 10.0.8 doesn't report (exact touching it does; tests/kicad/arc_touch and
@@ -28,12 +30,14 @@ Findings are matched by type and the uuids of the items involved:
 Matched findings whose severities differ are counted too (severity_diff). The input boards are
 never modified. Needs kicad-cli on the PATH (or $KICAD_CLI) unless --no-kicad is given, or
 --kicad-reports names a folder of KiCad reports made earlier (<board>.kicad.json).
+Use DRC JSON v1 reports for the same board and the KiCad release in tests/kicad/expect.json.
+Generate the reports in mm with --severity-all and --all-track-errors.
 
 --expected-extras FILE (JSON: {"boards": {"board name": allowed extras}}, or just the inner
 object) fails the run when a board has more extra findings than its entry allows (none if it
 has no entry); --max-extra N fails it when all the boards together have more than N extra
 findings (CI: 0, an exact match on every board), and --max-missed N when more than N KiCad
-findings are missed.
+findings are missed. --max-severity-diff N limits the number of matched findings with different severities.
 
 Every KiCad finding outside that scope (a type hyperdrc doesn't check, or an item it doesn't
 read; and every unconnected item) goes into the board's ledger: counts by type and severity, in
@@ -56,6 +60,7 @@ creepage findings in hyperdrc's report are left out of the comparison and counte
 an earlier run can never stand in for a failed one.
 """
 import argparse
+from decimal import Decimal
 import json
 import os
 import re
@@ -64,6 +69,11 @@ import subprocess
 import sys
 import tempfile
 import time
+
+if __package__:
+    from . import kicad_version
+else:
+    import kicad_version
 
 # Violation types hyperdrc reports (KiCad's names).
 TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "holes_co_located",
@@ -188,7 +198,7 @@ def checked_uuids(board_text):
                 continue
         if stack is not None:
             stack[-1].append(value)
-    return out
+    return {canonical_uuid(u) for u in out}
 
 
 def finish_item(item, out):
@@ -204,6 +214,61 @@ def finish_item(item, out):
 
 # ---------------------------------------------------------------------------------------------
 # Reports
+
+# A missing item can put a finding outside checked_uuids and hide a miss.
+KICAD_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+PAIR_TYPES = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance",
+              "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage"}
+
+
+def canonical_uuid(value):
+    """KiCad writes UUIDs in lower case. Preserve other identifiers such as old timestamps."""
+    return value.lower() if KICAD_UUID.fullmatch(value) else value
+
+
+def read_report(path, *, kicad_board=None):
+    """Check the report before using it. A partial report can hide a missed finding."""
+    with open(path, encoding="utf-8") as f:
+        report = json.load(f)
+    if not isinstance(report, dict):
+        raise ValueError("%s is not a report object" % path)
+    if kicad_board is not None:
+        # DRC_REPORT::WriteJsonReport and RC_JSON::DRC_REPORT in KiCad 10.0.9.
+        # Even a board without findings has all three arrays and the report header.
+        expected = kicad_version.recorded()
+        if report.get("kicad_version") != expected:
+            raise ValueError("%s requires a KiCad %s report, got %r" % (path, expected, report.get("kicad_version")))
+        severities = report.get("included_severities")
+        if (report.get("$schema") != "https://schemas.kicad.org/drc.v1.json"
+                or report.get("source") != os.path.basename(kicad_board)
+                or report.get("coordinate_units") != "mm"
+                or not isinstance(report.get("date"), str) or not report["date"]
+                or not isinstance(report.get("ignored_checks"), list)
+                or not isinstance(severities, list) or len(severities) != 3
+                or not all(s in severities for s in ("error", "warning", "exclusion"))):
+            raise ValueError("%s lacks a complete KiCad DRC header for %s in mm with all severities"
+                             % (path, kicad_board))
+    for key in KICAD_LISTS if kicad_board is not None else ("violations",):
+        if not isinstance(report.get(key), list):
+            raise ValueError("%s lacks a valid %s list" % (path, key))
+        for i, finding in enumerate(report[key]):
+            if (not isinstance(finding, dict) or not isinstance(finding.get("type"), str)
+                    or not finding["type"] or not isinstance(finding.get("items"), list)
+                    or not isinstance(finding.get("severity"), str) or not finding["severity"]
+                    or any(not isinstance(item, dict) or not isinstance(item.get("uuid"), str)
+                           or not item["uuid"] for item in finding["items"])):
+                raise ValueError("%s has an invalid finding at %s[%d]" % (path, key, i))
+            if kicad_board is not None:
+                items = finding["items"]
+                kind = finding["type"]
+                if kind in TYPES and len(items) != (2 if kind in PAIR_TYPES else 1):
+                    raise ValueError("%s has the wrong item count at %s[%d]" % (path, key, i))
+                if any(not KICAD_UUID.fullmatch(item["uuid"]) for item in items):
+                    raise ValueError("%s has an invalid UUID at %s[%d]" % (path, key, i))
+            for item in finding["items"]:
+                item["uuid"] = canonical_uuid(item["uuid"])
+    return report
+
 
 def kicad_findings(report, scope):
     """Set of (type, uuids) from a kicad-cli JSON report, limited to hyperdrc's types and to
@@ -627,8 +692,10 @@ def run_kicad(cli, board, report, runner=subprocess.run, extra=()):
     p = runner([cli, "pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--all-track-errors"]
                + list(extra) + ["--output", report, board], capture_output=True, text=True)
     secs = time.perf_counter() - t0
-    if not os.path.exists(report):
-        raise RuntimeError("kicad-cli failed on %s: %s" % (board, (p.stderr or p.stdout or "").strip()))
+    # We do not request --exit-code-violations. KiCad must return zero even with findings.
+    # A failed job can leave a report behind, for example if --save-board failed.
+    if p.returncode != 0 or not os.path.exists(report):
+        raise RuntimeError("kicad-cli failed on %s (exit %s): %s" % (board, p.returncode, (p.stderr or p.stdout or "").strip()))
     return secs
 
 
@@ -643,8 +710,7 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
     try:
         target = without_creepage(board, tmp) if no_creepage else board
         row["hyperdrc_s"] = run_hyperdrc(binary, target, hrep, list(extra), runner)
-        with open(hrep, encoding="utf-8") as f:
-            ours = json.load(f)
+        ours = read_report(hrep)
         row["hyperdrc_internal_s"] = ours.get("seconds")
         row["hyperdrc_counts"] = ours.get("counts", {})
         row["hyperdrc_timing"] = ours.get("timing")
@@ -663,16 +729,123 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
     if krep:
-        with open(krep, encoding="utf-8") as f:
-            kicad = json.load(f)
+        kicad = read_report(krep, kicad_board=board)
         with open(board, encoding="utf-8") as f:
-            scope = checked_uuids(f.read())
-        row["compare"] = compare_reports(kicad, ours, scope, creepage=not no_creepage)
+            board_text = f.read()
+        scope = checked_uuids(board_text)
+        row["compare"] = compare_reports(kicad, ours, scope, creepage=not no_creepage, board_text=board_text)
         row["ledger"] = ledger(kicad, scope)
     return row
 
 
-def compare_reports(kicad, ours, scope, creepage=True):
+# KiCad 10.0.9 common/string_utils.cpp, UnescapeString. A token inside a
+# formatting expression is expanded, but the formatting braces stay intact.
+_ESCAPES = {"dblquote": '"', "quote": "'", "lt": "<", "gt": ">", "backslash": "\\",
+            "slash": "/", "bar": "|", "comma": ",", "colon": ":", "space": " ",
+            "dollar": "$", "tab": "\t", "return": "\n", "brace": "{"}
+
+
+def display_net(net):
+    return re.sub(r"(?<![$~^_])\{([a-z]+)\}", lambda m: _ESCAPES.get(m[1], m[0]), net)
+
+
+def board_pads(board_text):
+    """Index pad numbers, types and references by UUID. Do not guess missing identities."""
+    pads = {}
+    board = parse_sexpr(board_text)
+    names = {}
+    for row in (child(board, "layers") or [])[1:]:
+        if isinstance(row, list) and len(row) >= 3:
+            label = row[3] if len(row) > 3 and isinstance(row[3], str) and row[3] else row[1]
+            names[row[1]] = label if row[1] not in names else None
+    for fp in board[1:]:
+        if not isinstance(fp, list) or not fp or fp[0] not in ("footprint", "module"):
+            continue
+        fields = [c for c in fp if isinstance(c, list)]
+        refs = [c[2] for c in fields if len(c) >= 3 and c[:2] in (["property", "Reference"], ["fp_text", "reference"])]
+        for pad in fields:
+            if len(pad) < 3 or pad[0] != "pad":
+                continue
+            ids = [canonical_uuid(c[1]) for c in pad if isinstance(c, list) and len(c) == 2
+                   and c[0] in ("uuid", "tstamp") and isinstance(c[1], str)]
+            for uid in ids:
+                if uid in pads or len(ids) != 1 or len(refs) != 1 or not refs[0]:
+                    pads[uid] = None
+                else:
+                    pads[uid] = (pad[1], pad[2], refs[0])
+    return pads, names
+
+
+def describes_pad(description, pad, layer, identity, names):
+    """Rebuild PAD::GetItemDescription. The pad number can contain spaces and brackets."""
+    if not identity or not layer or description.count("] of ") != 1:
+        return False
+    number, kind, reference = identity
+    net = display_net(pad["net"])
+    # A net with this separator can mimic a different pad number and net.
+    if "] [" in net:
+        return False
+    label = (" " + number if number else "") + " [" + net + "] of " + reference
+    if kind == "thru_hole":
+        return pad.get("layer") == "F.Cu-B.Cu" and description == "PTH pad" + label
+    shown = names.get(layer, layer)
+    return (kind in ("smd", "connect") and pad.get("layer") == layer and shown is not None
+            and description == "Pad" + label + " on " + shown)
+
+
+def clearances_after_short_limit(kicad, ours, k, o, board_text):
+    """KiCad 10.0.9 testPadAgainstItem falls through to clearance when it can no
+    longer report shorts. Require all 199 short pairs and independent evidence
+    of the same contact. Keep the additional shorts in the capped count."""
+    if (sum(v["type"] == "shorting_items" for v in kicad["violations"]) != KICAD_LIMIT
+            or sum(t == "shorting_items" for t, _ in k & o) != KICAD_LIMIT):
+        return set()
+    beyond = o - k
+    candidates = {ids for t, ids in k - o if t == "clearance" and ("shorting_items", ids) in beyond}
+    if not candidates or not board_text:
+        return set()
+    identities, names = board_pads(board_text)
+
+    def unique_pairs(report, kind):
+        pairs = {}
+        for v in report["violations"]:
+            if v["type"] == kind:
+                ids = tuple(sorted(i["uuid"] for i in v["items"]))
+                if ids in candidates:
+                    pairs[ids] = v if ids not in pairs else None
+        return pairs
+
+    shorts = unique_pairs(ours, "shorting_items")
+    clearances = unique_pairs(kicad, "clearance")
+    verified = set()
+    for ids in candidates:
+        short, clearance = shorts[ids], clearances[ids]
+        if not short or not clearance or short["severity"] != clearance["severity"]:
+            continue
+        if short.get("actual") != 0 or not short.get("gap", 1) <= 0:
+            continue
+        pads = {i["uuid"]: i for i in short["items"] if i.get("kind") == "pad"}
+        nets = {i.get("net") for i in pads.values()}
+        if len(nets) != 2 or not all(nets) or len({display_net(n) for n in nets}) != 2:
+            continue
+        m = re.fullmatch(r"Clearance violation \(.* clearance (\d+\.\d{4}|\d\.\d{3}e[+-]\d{2}) mm; actual 0\.0000 mm\)",
+                         clearance.get("description", ""))
+        # Half a unit in the last printed place. KiCad switches to scientific
+        # notation for small distances, where 0.00005 mm is much too large.
+        required = short.get("required", 0)
+        if not m or not required > 0:
+            continue
+        shown = Decimal(m[1])
+        if shown <= 0 or abs(shown - Decimal(str(required))) > Decimal(5).scaleb(shown.as_tuple().exponent - 1):
+            continue
+        if all(describes_pad(i.get("description", ""), pads[i["uuid"]], short.get("layer"),
+                             identities.get(i["uuid"]), names)
+               for i in clearance["items"]):
+            verified.add(ids)
+    return verified
+
+
+def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
     """compare() of a KiCad report and a hyperdrc report of the same board, whose checked items
     are `scope` (checked_uuids of the board's text). creepage=False: KiCad didn't check it, so
     hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra."""
@@ -684,7 +857,12 @@ def compare_reports(kicad, ours, scope, creepage=True):
         o |= co
         ksev.update(cks)
         osev.update(cos)
-    result = compare(k, o, kicad_capped(kicad), ksev, osev, overlaps(ours))
+    capped = kicad_capped(kicad)
+    fallback = clearances_after_short_limit(kicad, ours, k, o, board_text) if "shorting_items" in capped else set()
+    k.difference_update(("clearance", ids) for ids in fallback)
+    result = compare(k, o, capped, ksev, osev, overlaps(ours))
+    if fallback:
+        result["clearances_after_short_limit"] = sorted(fallback)
     if not creepage:
         result["creepage_unchecked"] = len(hyperdrc_creepage(ours))
     return result
@@ -722,6 +900,11 @@ def table(rows):
             "%.0fx" % (k / r["hyperdrc_s"]) if k is not None and r["hyperdrc_s"] > 0 else "-",
             c["both"] if c else "-", c["missed"] if c else "-", c["extra"] if c else "-",
             c.get("capped", 0) if c else "-", c.get("overlap", 0) if c else "-"))
+    for r in rows:
+        pairs = (r.get("compare") or {}).get("clearances_after_short_limit")
+        if pairs:
+            lines.append("\n%s: KiCad reported %d pad contacts as clearances after its short limit. "
+                         "They are included in the count beyond the limit." % (r["board"], len(pairs)))
     return "\n".join(lines)
 
 
@@ -743,6 +926,7 @@ def main(argv=None, runner=subprocess.run):
                     help="run both checkers without the creepage constraints of the custom rules")
     ap.add_argument("--max-missed", type=int, help="exit 1 if more than this many KiCad findings are missed")
     ap.add_argument("--max-extra", type=int, help="exit 1 if the boards have more than this many extra findings in all")
+    ap.add_argument("--max-severity-diff", type=int, help="exit 1 if more than this many matched findings differ in severity")
     ap.add_argument("--expected-extras", help='JSON {"boards": {board: allowed extra findings}}; exit 1 if a board has more')
     ap.add_argument("--kicad-reports", help="use the KiCad reports in this folder (<board>.kicad.json) "
                                             "instead of running kicad-cli")
@@ -780,6 +964,10 @@ def main(argv=None, runner=subprocess.run):
     extra_found = sum(r["compare"]["extra"] for r in rows if r.get("compare"))
     if a.max_extra is not None and extra_found > a.max_extra:
         print("%d extra findings (allowed %d)" % (extra_found, a.max_extra), file=sys.stderr)
+        rc = 1
+    severity_diff = sum(r["compare"]["severity_diff"] for r in rows if r.get("compare"))
+    if a.max_severity_diff is not None and severity_diff > a.max_severity_diff:
+        print("severity differences: %d (allowed %d)" % (severity_diff, a.max_severity_diff), file=sys.stderr)
         rc = 1
     if a.expected_extras:
         errors, notes = check_extras(rows, allowed)

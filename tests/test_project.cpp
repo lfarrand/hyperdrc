@@ -111,6 +111,22 @@ TEST_CASE("load_project reads files and names them in errors", "[project]") {
     CHECK(project_for("dir/board.kicad_pcb") == std::filesystem::path("dir/board.kicad_pro"));
 }
 
+TEST_CASE("the project's max error, and KiCad's default outside 0.1 um to 1 mm", "[project]") {
+    auto max_error = [](const std::string& mm) {
+        Rules r;
+        std::vector<std::string> notes;
+        apply_project(parse_json(R"({"board": {"design_settings": {"rules": {"max_error": )" + mm + "}}}}"), r, notes);
+        return r.max_error;
+    };
+    CHECK(Rules{}.max_error == 5000);
+    CHECK(max_error("0.02") == 20000);
+    CHECK(max_error("0.0001") == 100);
+    CHECK(max_error("1") == 1000000);
+    CHECK(max_error("0.00005") == 5000);
+    CHECK(max_error("1.1") == 5000);
+    CHECK(max_error("\"x\"") == 5000);
+}
+
 TEST_CASE("severities default as in KiCad, and the KiCad 6 hole_near_hole key is read", "[project]") {
     Rules r;
     CHECK(r.severity("hole_to_hole") == "warning");
