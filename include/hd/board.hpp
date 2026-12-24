@@ -21,16 +21,18 @@
 namespace hd {
 
 // One copper track: a straight segment a-b, or (arc == true) the exact arc `geom` from a to b.
-// An arc whose three points are collinear is kept as the straight segment a-b.
+// An (arc ...) whose three points are collinear, or so near it that KiCad 10.0.9 reads it as a
+// straight track, is the straight segment a-b here too.
 struct Track {
     Vec a, b;
-    bool arc = false;     // read from an (arc ...) item
+    bool arc = false;     // an arc in KiCad (a PCB_ARC)
     bool curved = false;  // geom holds the arc (false: straight segment a-b)
     Arc geom;
     Vec mid;              // an arc's mid point, as written
     double width = 0;     // nm
     int layer = 0;        // index into Board::copper_layers
     int net = 0;          // index into Board::nets (0 = no net)
+    int group = -1;       // index into Board::groups, -1 = in no group
     std::string uuid;
     int line = 0;
 };
@@ -57,6 +59,7 @@ struct Via {
     int net = 0;
     bool free = false;    // (free yes): keeps its net whatever it touches
     bool micro = false;   // microvia: the via size and drill rules don't apply to it
+    int group = -1;       // index into Board::groups, -1 = in no group
     std::string uuid;
     int line = 0;
 };
@@ -68,6 +71,8 @@ struct EdgeSeg {
     bool curved = false;
     Arc geom;
     int item = 0;
+    int footprint = -1;   // a footprint's own outline graphic: index into Board::footprints
+    int group = -1;       // index into Board::groups, -1 = in no group
     std::string kind;     // gr_line, gr_arc, gr_circle, gr_rect, gr_poly
     std::string uuid;
     int line = 0;
@@ -98,6 +103,7 @@ struct Pad {
     // point, 5 heatsink, 6 castellated, 7 mechanical, 8 press-fit (KiCad's PAD_PROP order)
     int fab_property = 0;
     bool free = false;            // (pintype "free"): a "free" pin, which takes a track's net
+    int group = -1;               // its own group (one inside the footprint), -1 = none
     std::string uuid;
     int line = 0;
 
@@ -126,6 +132,8 @@ struct FpGraphic {
 struct Footprint {
     std::string reference;
     std::string lib_id;
+    std::string sheet;            // path of its schematic sheet, as KiCad writes it ("/power/")
+    int group = -1;               // index into Board::groups, -1 = in no group
     std::string uuid;
     Vec at;
     double angle = 0;             // degrees
@@ -172,7 +180,16 @@ struct Zone {
     std::vector<std::vector<Vec>> outline;  // the zone's outline rings, board coordinates
     std::vector<ZoneFill> fills;
     int footprint = -1;           // a footprint's own zone
+    int group = -1;               // index into Board::groups, -1 = in no group
     int line = 0;
+};
+
+// A group of items: on the board, or inside one footprint. Each item is in one group at most,
+// and a group can be in a group. A tuning pattern is also a group in KiCad.
+struct Group {
+    std::string name;
+    int parent = -1;              // the group that it is in, -1 = none; never makes a loop
+    int footprint = -1;           // a group inside a footprint: index into Board::footprints
 };
 
 struct Board {
@@ -188,6 +205,7 @@ struct Board {
     std::vector<Footprint> footprints;
     std::vector<Pad> pads;
     std::vector<Zone> zones;
+    std::vector<Group> groups;
     std::vector<std::string> notes;         // things read approximately or skipped
     bool incomplete_geometry = false;      // arc geometry differs from KiCad's collision check
     // Graphics and visible text on copper layers, on the board or in footprints, that are not

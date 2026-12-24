@@ -16,8 +16,18 @@ and items 1 to 20 keep their earlier text as a record.
 2. It adds `(done YYYY-MM-DD)` to the item's heading in section 5.
 3. It runs `python3 tools/plan_graph.py --write`. This makes the graph in section 4 again.
 
+A pull request that adds a finding type also updates the scope map:
+
+1. It adds the type to `TYPES` in `tools/bench.py`.
+2. In `tools/kicad_types.json`, it changes the entry of the type to `{"status": "checked"}`. If
+   the entry has `"in_project": false`, that field stays.
+3. If no code of KiCad gives the type, it uses the status `out of scope` and writes the cause.
+4. It runs `python3 tools/kicad_types.py --write`. This makes the table in `ROADMAP.md` again.
+
 `tests/python/test_docs.py` fails when the table and the headings disagree.
 `tests/python/test_plan_graph.py` fails when the graph is not the one that the tables give.
+`tests/python/test_kicad_types.py` fails when the scope map and `TYPES` disagree. It also fails
+when a type waits for an item that is done.
 
 ## 1. Reassessment
 
@@ -171,7 +181,7 @@ These parts of the first plan were not items. Each one is now an item, so that n
 |---|---|---|
 | Length, skew, via count, differential-pair coupling | Section 6, "after these 20" | Items 72 to 77 |
 | Padstack and footprint checks | Section 6 | Items 58 and 59 |
-| `fromTo`, `memberOfGroup`, `memberOfSheet`, `getField`, component classes | Section 6 | Items 64 to 67 |
+| `fromTo`, `getField`, component classes | Section 6 | Items 64, 66 and 67 |
 | The `A` and `B` forms of the area functions | Section 6 | Item 68 |
 | GPU broad phase | Section 6 | Item 39 |
 | Unit tests for `tests/kicad/*.py` | Section 1.5, "not planned" | Item 118 |
@@ -207,20 +217,26 @@ appears two times.
 ### 1.9 What KiCad checks (read from KiCad's source)
 
 `pcbnew/drc/drc_item.cpp` at the tag `10.0.8` defines 67 finding types. It was read on
-2026-12-22.
+2026-12-22. At the tag `10.0.9` it also defines 67 (read on 2026-12-23).
 
 | State of the type | Types |
 |---|---:|
-| Checked by HyperDRC today (`TYPES` in `tools/bench.py`) | 14 |
+| Checked by HyperDRC (`TYPES` in `tools/bench.py`) | 16 |
 | Added by items 7 to 20 | 20 |
-| Added by items 53 to 85 | 31 |
+| Planned in items 54 to 85 | 29 |
 | Out of scope: `lib_footprint_issues`, `lib_footprint_mismatch` | 2 |
 
 - The first plan had no full list of the types. Item 52 puts the list into the repository and
-  makes CI compare it with the installed KiCad.
-- Three types have a definition, but no check that was read gives them: `text_on_edge_cuts`,
-  `track_not_centered_on_via` and `track_on_post_machined_layer`. Items 54, 84 and 85 find the
-  code or record that there is none.
+  makes CI compare it with the installed KiCad. The status of each type is in
+  `tools/kicad_types.json`, and `ROADMAP.md` shows it.
+- On 2026-12-22, no check that was read gave three of the types. At the tag `10.0.9` the code is
+  there. `drc_test_provider_disallow.cpp` gives `text_on_edge_cuts` (item 54).
+  `drc_test_provider_connectivity.cpp` gives `track_on_post_machined_layer` (item 84) and
+  `track_not_centered_on_via` (item 85). The default severity of `track_not_centered_on_via` is
+  `ignore`.
+- KiCad gives no finding of the type `tuning_profile_track_geometries`. `drc_engine.cpp` uses its
+  severity for the rules that a tuning profile makes: track width, pair gap and clearance. The
+  default is `ignore` (item 78).
 - The same file at the tag `11.0.0-rc1` defines 78 types. 13 are new. `text_thickness` has the
   new name `line_width`. `zones_intersect` is not there. `pcbexpr_functions.cpp` has 6 new
   functions. Group Q holds this work.
@@ -397,8 +413,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47, 16 | not started |
 | 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` (new) | 47 | not started |
 | 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | not started |
-| 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | not started |
-| 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
+| 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | in progress |
+| 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | in progress |
 | 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
 | 55 | `item_on_disabled_layer` | agent, CI | `src/board.cpp`, `src/drc.cpp` | none | not started |
 | 56 | `unresolved_variable`, `generic_warning` and `generic_error` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 11 | not started |
@@ -410,7 +426,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 62 | The microvia sizes of a net class | agent, CI | `src/project.cpp`, `src/constraints.cpp` | none | not started |
 | 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | none | not started |
 | 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | not started |
-| 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | not started |
+| 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | in progress |
 | 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | not started |
 | 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | not started |
 | 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | not started |
@@ -532,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 7 done, 2 in progress, 42 ready, 69 waiting. In progress: 15, 24. Ready now: 4, 5, 7, 10, 13, 18, 29, 37, 38, 40, 52, 53, 54, 55, 57, 58, 60, 62, 63, 65, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
+120 items: 7 done, 5 in progress, 39 ready, 69 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 4, 5, 7, 10, 13, 18, 29, 37, 38, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
 
 ```mermaid
 flowchart LR
@@ -614,8 +630,8 @@ flowchart LR
     i51["51 A benchmark of the edit loop"]:::waiting
   end
   subgraph gL ["L: Board and item checks"]
-    i52["52 A scope map of all KiCad finding types"]:::ready
-    i53["53 track_angle and track_segment_length"]:::ready
+    i52["52 A scope map of all KiCad finding types"]:::busy
+    i53["53 track_angle and track_segment_length"]:::busy
     i54["54 invalid_outline and text_on_edge_cuts"]:::ready
     i55["55 item_on_disabled_layer"]:::ready
     i56["56 unresolved_variable, generic_warning and..."]:::waiting
@@ -629,7 +645,7 @@ flowchart LR
   end
   subgraph gM ["M: The rule language"]
     i64["64 fromTo()"]:::waiting
-    i65["65 memberOfGroup(), memberOfSheet() and..."]:::ready
+    i65["65 memberOfGroup(), memberOfSheet() and..."]:::busy
     i66["66 getField() and footprint fields"]:::ready
     i67["67 Component classes"]:::ready
     i68["68 The 'A' and 'B' forms, and the old function..."]:::ready
@@ -2416,10 +2432,10 @@ passes on the three systems.
 ### Group L: board and item checks
 
 KiCad 10.0.8 has 67 finding types (`pcbnew/drc/drc_item.cpp` at the tag, read on 2026-12-22).
-HyperDRC does 14 of them and items 7 to 20 add 20. This group adds the types that need no new
+KiCad 10.0.9 also has 67 types. HyperDRC checks 16. Items 7 to 20 cover 20 more. This group adds the types that need no new
 geometry kernel. For each item, read the named provider at the tag first.
 
-#### 52. A scope map of all KiCad finding types
+#### 52. A scope map of all KiCad finding types (in progress)
 
 **Why:** The plan had no full list of KiCad's finding types. A type that KiCad adds is not seen.
 
@@ -2435,9 +2451,15 @@ geometry kernel. For each item, read the named provider at the tag first.
 
 **Done when:** The CI step is green, and `ROADMAP.md` shows a status for each of the 67 types.
 
-#### 53. `track_angle` and `track_segment_length`
+**State (2026-12-24):** The scope map includes the two checks in item 53. Both CI steps
+must still pass. KiCad 10.0.9 writes 62 of the 67 types to a new project. It omits
+`via_diameter`, `assertion_failure`, `padstack_invalid`, `generic_error` and `generic_warning`.
+The map marks each of these types with `"in_project": false`. The second CI step checks the
+reports for types that the project file does not list.
 
-**Why:** The two constraints are parsed and not checked. A rule that uses one is not applied.
+#### 53. `track_angle` and `track_segment_length` (in progress)
+
+**Why:** A rule can limit the angle at a joint or the length of a track. Check each limit.
 
 **Do:**
 - Read `drc_test_provider_track_angle.cpp` and `drc_test_provider_track_segment_length.cpp` at
@@ -2448,6 +2470,44 @@ geometry kernel. For each item, read the named provider at the tag first.
 **Tests:** Unit tests for each angle case and each length case.
 
 **Done when:** 0 missed and 0 extra for the two types.
+
+**In progress (2026-12-24, KiCad 10.0.9).** `src/track_checks.cpp`, `src/kicad_arc.cpp` and
+`Checker::track_angle_checks`. `src/kicad_arc.cpp` has the arc centre that `src/kicad_creep.cpp`
+had before. Each fact below was read in the source at the tag and confirmed with `kicad-cli`.
+
+- *Angle.* KiCad takes two straight tracks on one layer whose copper meets and whose centre lines
+  meet. When the joint is an end of both tracks, 180 degrees is straight on. Else the angle is
+  that between the directions as drawn, less 90 degrees when it is more than 90. Each direction can give a different
+  angle. The comparison checks the track order, angle, count and severity.
+- *Pads.* KiCad does not test a joint in a pad on the layer of the track. It uses the polygon that
+  it draws for the pad, so a joint in a circle but past its chord is tested. HyperDRC makes the
+  same polygon, with the project's `max_error`. For a custom pad, a joint too near the edge is
+  listed as not checked. The exit code is 3 without findings or 2 with findings.
+- *Length.* The length is cut to whole nm. For an arc, KiCad adds the turn from the start to the
+  mid and that from the mid to the end, each at most half a turn. The length is thus too short
+  when the mid is more than half a turn from an end. HyperDRC gives the same length.
+  When the mid is opposite an end, the last bit of the two directions decides which way that half
+  turn goes. HyperDRC thus divides by `pi / 180`, as KiCad does. `track_half_turn` has 24 such
+  arcs. Before this change, 9 of its 11 findings were missed and 8 were extra.
+- *Straight arcs.* KiCad 10.0.9 reads an `(arc ...)` with its points in a line, or nearly so, as
+  a straight track. HyperDRC now does the same for all checks.
+- *Units.* An angle has no unit. KiCad rejects the full rule file for `90deg`.
+- *Evidence.*
+  - The first comparison counted each track pair once. The directed comparison matched all 53
+    findings on `track_shape` and all 4 on `track_directed`. Lengths above the signed 32-bit range are incomplete.
+  - Keep the angle at full precision until comparison. KiCad uses four decimal places near
+    a limit and exponent form for very small angles. If both limits fail, it records the maximum.
+  - `track_precision` checks two rounding boundaries, a small angle in exponent form
+    and two angles near 45 degrees. Both limits fail on the last pair.
+  - `tests/test_track_checks.cpp` has each angle and length case. `fuzz_track_checks` compares the
+    pad polygons with the exact copper.
+- *Limit.* On an ARM computer, KiCad's compiler can join a multiplication and an addition. An
+  angle that is exactly on a limit, and is not a multiple of 45 degrees, can then differ. The
+  generator does not make such a joint.
+- *Found, not changed.* `chamfered_rect` in `src/pad.cpp` keeps the full circle of each round
+  corner. When the corner radius is large (0.5) and the chamfer of the adjacent corner is also
+  large (0.5), the circle goes past the chamfer. HyperDRC then has copper there that KiCad does
+  not have. This is in the clearance checks. The angle check uses KiCad's polygon.
 
 #### 54. `invalid_outline` and `text_on_edge_cuts`
 
@@ -2621,7 +2681,7 @@ between pads (`pcbnew/connectivity/from_to_cache.cpp`).
 **Done when:** The fixture matches KiCad, and no rule with `fromTo()` is reported as not
 applied.
 
-#### 65. `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()`
+#### 65. `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` (in progress)
 
 **Why:** Rules with these functions are not applied.
 
@@ -2633,6 +2693,36 @@ applied.
 **Tests:** Unit tests for a group in a group, a sheet in a sheet, and a pattern.
 
 **Done when:** The fixture matches KiCad.
+
+**In progress (2026-12-24).** Both checkers found 76 violations on `rule_members`.
+The tests for F1 and F2 check the difference between a footprint and its pads.
+At y = 17 mm, KiCad reads all member lists and uses the last group identifier.
+The first four tracks give width findings. The fifth uses an old identifier.
+The boards `group_number` and `group_property` give no width findings. The valid
+control `group_literal` gives two. Validate nested calls before deciding whether
+HyperDRC can evaluate the outer call.
+
+- *Groups.* The reader puts each item in its group after it reads the board, as `resolveGroups`
+  does in `pcb_io_kicad_sexpr_parser.cpp`. If two groups name an item, the last one has it. A group
+  has only items with its own owner: the board, or one footprint. A `generated` item (a tuning
+  pattern) is a group with the name `Tuning Pattern`.
+- *Footprints.* A pad with no group of its own is in the group of its footprint. A pad that is in a
+  group inside its footprint is in that group only.
+- *Sheets.* The path is that of the footprint. One `/` at the end does not count. A track, a via or
+  a zone of the board is in no sheet.
+- *Patterns.* KiCad uses `wxString::Matches`, which is not a usual wildcard match. `kicad_matches`
+  is now a port of it. This also applies to the names of nets, areas and footprints in rules.
+- KiCad rejects the rule file if a membership call uses a property as its name. It also
+  rejects a condition with one number and no unit. Other rules in the file then have no effect.
+- *No name.* `memberOfGroup('')` or `memberOfGroup()` is an error in KiCad, and KiCad then uses no
+  rule of the file. HyperDRC does the same. `kicad-cli` confirmed this for each function.
+- *Edges.* To a rule, an outline graphic is now in its footprint, and an NPTH slot is a pad. Before
+  this, no function or property could find their footprint.
+- *Randomised parity.* About a third of the generated boards have groups, sheets and rules that ask
+  for them (`Gen.membership` in `tools/parity_fuzz.py`). The other boards did not change.
+- *A fault that this found.* `disallow via` in a rule is for each kind of via in KiCad
+  (`drc_rule_parser.cpp`). HyperDRC applied it to through vias only, as for a keepout. The generated
+  board of seed 60 showed it. It is corrected, and `rule_members` has one via of each kind for it.
 
 #### 66. `getField()` and footprint fields
 
@@ -2809,19 +2899,22 @@ the segments that are coupled.
 
 #### 78. Tuning profiles
 
-**Why:** KiCad 10 has tuning profiles: a length can be a time. Two finding types come from them:
-`missing_tuning_profile` and `tuning_profile_track_geometries`.
+**Why:** A KiCad 10 tuning profile can specify a delay. KiCad can report a
+`missing_tuning_profile` finding. The `tuning_profile_track_geometries` setting gives the
+severity of the rules that KiCad makes from a profile.
 
 **Do:**
 - Read the tuning profiles of the project file.
-- Add the two checks.
+- Check for a missing profile. Apply the rules for track width, differential pair gap and
+  clearance that KiCad 10.0.9 makes in `drc_engine.cpp`.
 - Find how KiCad changes a time to a length, and use it in items 73 and 74.
 - Add the fixture `tuning`.
 
-**Tests:** Unit tests for a net with a profile, with none, and with a track that does not agree
-with its profile.
+**Tests:** Check a net with a profile, a net without a profile and a net that names a missing
+profile. Test each geometry rule with the severity set to ignore, warning and error.
 
-**Done when:** 0 missed and 0 extra for the two types.
+**Done when:** The fixture has no missed or extra findings for missing profiles or for the
+rules that profiles generate. The severity of each finding agrees with KiCad.
 
 ### Group O: polygon sets
 

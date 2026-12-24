@@ -37,6 +37,10 @@ public:
     }
     std::string_view footprint_reference(int fp) const override { return fp == 0 ? "U1" : "R12"; }
     std::string_view footprint_lib_id(int fp) const override { return fp == 0 ? "Package_QFP:LQFP-48" : "Resistor_SMD:R_0603"; }
+    std::string_view footprint_sheet(int fp) const override { return sheets[static_cast<std::size_t>(fp)]; }
+    std::string_view group_name(int g) const override { return g == 0 ? "Buck A" : g == 1 ? "" : "boost"; }
+    int group_parent(int g) const override { return g == 1 ? 0 : -1; }  // the group with no name is in 'Buck A'
+    std::vector<std::string> sheets = {"/power/buck/", "", "/", "/a\\/b/c/"};
     std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int) const override {
         if (arg == "unknown") return std::nullopt;
         if (fn == AreaFn::IntersectsCourtyard) return arg == "U1" && item.footprint == 0;
@@ -102,6 +106,21 @@ TEST_CASE("kicad wildcard and diff pair suffix", "[dru]") {
     CHECK_FALSE(kicad_matches("In?.Cu", "In12.Cu"));
     CHECK(kicad_matches("a*b*c", "aXbYc"));
     CHECK_FALSE(kicad_matches("a*b", "aXc"));
+    // wxString::Matches is not a usual wildcard match: '?' after '*' matches nothing too, ...
+    CHECK(kicad_matches("a*?", "a"));
+    CHECK(kicad_matches("*?", ""));
+    CHECK(kicad_matches("*?b", "b"));
+    // ... and only text left at the end makes the last '*' take more.
+    CHECK(kicad_matches("a*b", "aXbYb"));
+    CHECK_FALSE(kicad_matches("*a?c", "aXbaYc"));
+    CHECK_FALSE(kicad_matches("*b?", "ab"));
+    // '?' is one character, not one byte
+    CHECK(kicad_matches("R?", "R\xCE\xA9"));
+    CHECK_FALSE(kicad_matches("R??", "R\xCE\xA9"));
+    CHECK(kicad_matches("", ""));
+    CHECK_FALSE(kicad_matches("", "a"));
+    CHECK_FALSE(kicad_matches("a?", "a"));
+    CHECK(kicad_matches("*b?", "abc", false));  // the match that ignores case is a usual one
     std::string comp, base;
     CHECK(match_dp_suffix("USB_DP", comp, base) == 1);
     CHECK((comp == "USB_DN" && base == "USB_D"));
@@ -243,6 +262,13 @@ TEST_CASE("conditions: sizes, vias, pads, footprints and diff pairs", "[dru]") {
     CHECK(eval("A.memberOfFootprint('Package_QFP:*')", p));
     CHECK_FALSE(eval("A.memberOfFootprint('R*')", p));
     CHECK_FALSE(eval("A.memberOfFootprint('U1')", t));
+    RuleItem fp;  // a footprint is not a member of itself, but it has its reference and its sheet
+    fp.type = RuleItemType::Footprint;
+    fp.footprint = 0;
+    CHECK_FALSE(eval("A.memberOfFootprint('U1')", fp));
+    CHECK_FALSE(eval("A.memberOfFootprint('Package_QFP:*')", fp));
+    CHECK(eval("A.Reference == 'U1' && !A.memberOfFootprint('*')", fp));
+    CHECK(eval("A.memberOfSheet('/power/buck')", fp));
     CHECK_FALSE(eval("A.Reference == 'U1'", t));
     CHECK_FALSE(eval("A.Pad_Type == 'SMD'", t));
     CHECK_FALSE(eval("A.Pad_Shape == 'Circle'", t));
@@ -321,7 +347,7 @@ TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
     CHECK(compile_condition("A.existsOnLayer('In1.Cu')").uses_layer);
     CHECK_FALSE(compile_condition("A.NetName == 'Layer'").uses_layer);
 
-    Condition u = compile_condition("A.fromTo('U1-*', 'U2-*') && A.Pin_Name == 'x' && A.memberOfGroup('g')");
+    Condition u = compile_condition("A.fromTo('U1-*', 'U2-*') && A.Pin_Name == 'x' && A.memberOf('g')");
     CHECK(u.error.empty());
     REQUIRE(u.unsupported.size() == 3);
     CHECK_THAT(u.unsupported[0], ContainsSubstring("fromTo()"));
@@ -348,6 +374,112 @@ TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
 
 namespace {
 const std::vector<std::vector<std::string>> kLayers = {{"F.Cu", "top"}, {"In1.Cu"}, {"In2.Cu"}, {"B.Cu"}};
+}
+
+TEST_CASE("group membership", "[dru]") {
+    RuleItem a = track(1, 0), b = track(2, 0);
+    CHECK_FALSE(eval("A.memberOfGroup('*')", a));  // in no group
+    a.group = 0;
+    CHECK(eval("A.memberOfGroup('Buck A')", a));
+    CHECK(eval("A.memberOfGroup('Buck*')", a));
+    CHECK_FALSE(eval("A.memberOfGroup('buck a')", a));
+    CHECK_FALSE(eval("A.memberOfGroup('boost')", a));
+    a.group = 1;  // a group in a group
+    CHECK(eval("A.memberOfGroup('Buck A')", a));
+    b.group = 2;
+    CHECK(eval("A.memberOfGroup('Buck A') && B.memberOfGroup('boost')", a, &b));
+    CHECK(eval("B.memberOfGroup('Buck A')", a, &b));  // tried both ways round
+    CHECK_FALSE(eval("A.memberOfGroup('Buck A') && B.memberOfGroup('Buck A')", a, &b));
+    CHECK_FALSE(eval("B.memberOfGroup('*')", a));  // no B
+    const Condition c = compile_condition("A.memberOfGroup('x')");
+    CHECK(c.uses_group);
+    CHECK_FALSE(c.uses_footprint);
+    CHECK_FALSE(compile_condition("A.memberOfSheet('x')").uses_group);
+}
+
+TEST_CASE("sheet membership", "[dru]") {
+    const RuleItem buck = pad(1, 0), none = pad(1, 1), root = pad(1, 2), escaped = pad(1, 3);
+    CHECK(eval("A.memberOfSheet('/power/buck')", buck));
+    CHECK(eval("A.memberOfSheet('/power/buck/')", buck));
+    CHECK(eval("A.memberOfSheet('/power/*')", buck));
+    CHECK_FALSE(eval("A.memberOfSheet('/power/')", buck));  // not a parent sheet
+    CHECK_FALSE(eval("A.memberOfSheet('/Power/Buck')", buck));
+    CHECK_FALSE(eval("A.memberOfSheet('/')", buck));
+    CHECK(eval("A.memberOfSheet('/')", root));
+    CHECK(eval("A.memberOfSheet('//')", root));
+    CHECK(eval("A.memberOfSheet('/')", none));  // no sheet is the root sheet
+    CHECK(eval("A.memberOfSheetOrChildren('/power')", buck));
+    CHECK(eval("A.memberOfSheetOrChildren('/power/buck/')", buck));
+    CHECK(eval("A.memberOfSheetOrChildren('/*/b?ck')", buck));
+    CHECK_FALSE(eval("A.memberOfSheetOrChildren('/power/buck/x')", buck));
+    CHECK_FALSE(eval("A.memberOfSheetOrChildren('/pow')", buck));
+    CHECK_FALSE(eval("A.memberOfSheetOrChildren('power')", buck));
+    for (const RuleItem* i : {&buck, &none, &root, &escaped}) CHECK(eval("A.memberOfSheetOrChildren('/')", *i));
+    CHECK_FALSE(eval("A.memberOfSheetOrChildren('//')", root));
+    // a '/' in a sheet's name is written '\/'
+    CHECK_FALSE(eval("A.memberOfSheetOrChildren('/a')", escaped));
+    CHECK(eval("A.memberOfSheetOrChildren('/a\\/b')", escaped));
+    // an item that is not in a footprint is in no sheet
+    CHECK_FALSE(eval("A.memberOfSheet('*') || A.memberOfSheetOrChildren('/')", track(1, 0)));
+    CHECK_FALSE(eval("B.memberOfSheet('*')", buck));
+    CHECK(compile_condition("A.memberOfSheet('/')").uses_footprint);
+    CHECK(compile_condition("A.memberOfSheetOrChildren('/')").uses_footprint);
+}
+
+TEST_CASE("a membership function without a name is an error, as in KiCad", "[dru]") {
+    for (const char* fn : {"memberOfGroup", "memberOfSheet", "memberOfSheetOrChildren"}) {
+        INFO(fn);
+        const std::string f = std::string("A.") + fn;
+        CHECK_THAT(compile_condition(f + "()").error, ContainsSubstring("name argument to " + std::string(fn) + "()"));
+        CHECK_THAT(compile_condition(f + "('')").error, ContainsSubstring("missing"));
+        CHECK(compile_condition(f + "('a', 'b')").unsupported.size() == 1);
+        CHECK_FALSE(compile_condition(f + "(A.Reference)").error.empty());
+        CHECK_FALSE(compile_condition(f + "('a', '')").error.empty());
+        CHECK(compile_condition(f + "('', 'b')").error.empty());
+        // the rule file is refused, with all its rules
+        CHECK(parse_rule_file("(version 1) (rule a (condition \"" + f + "('')\") (constraint clearance (min 1mm)))", kLayers).errors.size() == 1);
+    }
+}
+
+TEST_CASE("rule file validation checks the argument as KiCad sees it at compile time", "[dru]") {
+    auto accepted = [](const std::string& expression) {
+        return parse_rule_file("(version 1) (rule good (constraint track_width (min 0.4mm)))"
+                               "(rule test (condition \"" + expression + "\") (constraint track_width (min 0.5mm)))", kLayers).errors.empty();
+    };
+    for (const std::string fn : {"memberOfGroup", "memberOfSheet", "memberOfSheetOrChildren", "memberOf", "hasComponentClass", "getField"}) {
+        INFO(fn);
+        auto valid = [&](const std::string& arg) {
+            return accepted("A." + fn + "(" + arg + ")" + (fn == "getField" ? " == 'x'" : ""));
+        };
+        CHECK_FALSE(valid("1"));
+        const std::string suffix = fn == "getField" ? " == 'x'" : "";
+        CHECK_FALSE(accepted("L." + fn + "()" + suffix));
+        CHECK(accepted("L." + fn + "('ok')" + suffix));
+        CHECK_FALSE(accepted("A.getField(A." + fn + "()) == 'x'"));
+        CHECK(accepted("A.getField(A." + fn + "('ok')) == 'x'"));
+        CHECK_FALSE(valid("A.memberOfSheet(), 'ok'"));
+        CHECK_FALSE(valid("true"));
+        CHECK(valid("null"));
+        CHECK(valid("-1") == (fn == "getField"));
+        CHECK_FALSE(valid(""));
+        CHECK(valid("''") == (fn == "getField"));
+        CHECK(valid("A.Reference") == (fn == "getField"));
+        CHECK(valid("'x', A.Reference") == (fn == "getField"));
+        CHECK(valid("1mm"));
+        CHECK(valid("'x'"));
+        CHECK(valid("'a', 'b'"));
+        CHECK(valid("1mm + 2mm") == (fn == "getField"));
+    }
+    for (const std::string receiver : {"A", "B", "Q"}) {
+        const std::string call = receiver + ".memberOfSheet('ok')";
+        CHECK(accepted("A.getField(" + call + ") == 'x'") == (receiver != "Q"));
+        CHECK(accepted("A.memberOfGroup(" + call + ", 'ok')") == (receiver != "Q"));
+        CHECK(accepted("A.getField(A.memberOfSheet(" + receiver + ".Reference, 'ok')) == 'x'") == (receiver != "Q"));
+    }
+    CHECK_FALSE(accepted("A.getField(A.noSuchFunction('ok')) == 'x'"));
+    CHECK_FALSE(accepted("A.getField(Q.Width + 1mm) == 'x'"));
+    CHECK(accepted("A.memberOfGroup(1) && A.Width > 2mm"));
+    CHECK_FALSE(accepted("A.getField('x') == 1"));
 }
 
 TEST_CASE("rule files: rules, layers, severities and constraints", "[dru]") {
@@ -402,7 +534,7 @@ TEST_CASE("rule files: rules, layers, severities and constraints", "[dru]") {
     CHECK(f.rules[6].layers.copper == 0);
     CHECK_FALSE(f.rules[6].layers.non_copper);
     CHECK(f.rules[7].constraints[0].type == Constraint::Disallow);
-    CHECK(f.rules[7].constraints[0].disallow == (disallow::kTracks | disallow::kVias));
+    CHECK(f.rules[7].constraints[0].disallow == (disallow::kTracks | disallow::kAnyVia));
     CHECK(f.rules[7].applied());  // disallow and the area functions are both applied
     CHECK(f.rules[7].not_applied.empty());
     REQUIRE(f.rules[7].condition);

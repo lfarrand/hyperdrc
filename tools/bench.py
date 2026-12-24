@@ -61,6 +61,7 @@ an earlier run can never stand in for a failed one.
 """
 import argparse
 from decimal import Decimal
+from collections import Counter
 import json
 import os
 import re
@@ -75,10 +76,10 @@ if __package__:
 else:
     import kicad_version
 
-# Violation types hyperdrc reports (KiCad's names).
+# Use KiCad's names. Keep this list equal to the checked types in tools/kicad_types.json.
 TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "holes_co_located",
          "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "microvia_drill_out_of_range",
-         "annular_width", "items_not_allowed", "creepage"]
+         "annular_width", "items_not_allowed", "creepage", "track_angle", "track_segment_length"]
 
 # Creepage findings are matched by rule, net pair and distance, not by item: for equal paths
 # KiCad's witness items vary from run to run. Distances within this much (mm) are the same
@@ -218,7 +219,7 @@ def finish_item(item, out):
 # A missing item can put a finding outside checked_uuids and hide a miss.
 KICAD_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 PAIR_TYPES = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance",
-              "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage"}
+              "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle"}
 
 
 def canonical_uuid(value):
@@ -272,11 +273,11 @@ def read_report(path, *, kicad_board=None):
 
 def kicad_findings(report, scope):
     """Set of (type, uuids) from a kicad-cli JSON report, limited to hyperdrc's types and to
-    violations whose items are all in `scope`. Creepage is matched apart (creepage_keys)."""
+    violations whose items are all in `scope`. Creepage and track angles have separate keys."""
     found = set()
     for v in report.get("violations", []):
         t = v.get("type")
-        if t == "creepage":
+        if t in ("creepage", "track_angle"):
             continue
         uu = tuple(sorted(i.get("uuid", "") for i in v.get("items", [])))
         if t in TYPES and uu and all(u in scope for u in uu):
@@ -357,7 +358,7 @@ def ledger_table(rows):
 
 def hyperdrc_findings(report):
     return {(v["type"], tuple(sorted(i.get("uuid", "") for i in v["items"]))) for v in report.get("violations", [])
-            if v["type"] != "creepage"}
+            if v["type"] not in ("creepage", "track_angle")}
 
 
 # KiCad writes very small distances in exponent form ("actual 1.000e-06 mm").
@@ -456,6 +457,54 @@ def creepage_keys(kicad, ours, tol=CREEPAGE_TOL_MM):
                 ok.add(key)
                 os_[key] = sev
     return kk, ok, ks, os_
+
+
+def angle_keys(kicad, ours, scope):
+    """Match each angle by ordered track IDs and the precision KiCad prints.
+    Pair equal severities first. Number repeated occurrences so a set cannot hide them."""
+    def groups(report, reference):
+        out = {}
+        for v in report.get("violations", []):
+            if v.get("type") != "track_angle":
+                continue
+            ids = tuple(i["uuid"] for i in v["items"])
+            if len(ids) != 2 or not all(ids):
+                raise ValueError("track_angle requires two track IDs")
+            if reference:
+                if not all(u in scope for u in ids):
+                    continue
+                match = re.search(r"; actual (\d+(?:\.\d{1,4})?(?:[eE][+-]?\d+)?)°\)$", v.get("description", ""))
+                if not match:
+                    raise ValueError("cannot read KiCad track angle")
+                shown = float(match[1])
+                if not 0 <= shown <= 180 or (shown == 0 and any(c in "123456789" for c in match[1].lower().split("e")[0])):
+                    raise ValueError("invalid KiCad track angle")
+            else:
+                actual, limit = v.get("actual"), v.get("required")
+                if (type(actual) not in (int, float) or not 0 <= actual <= 180
+                        or type(limit) not in (int, float) or not -2147483648 <= limit <= 2147483647):
+                    raise ValueError("invalid track angle")
+                # DRC_TEST_PROVIDER::formatMsg switches to four places if the
+                # normal strings agree. A tiny positive angle uses %.3e.
+                shown = float("%.3f" % actual)
+                if actual and not shown:
+                    shown = float("%.3e" % actual)
+                elif shown == float("%.3f" % limit):
+                    shown = float("%.4f" % actual)
+            key = ids + (str(shown),)
+            out.setdefault(key, Counter())[v["severity"]] += 1
+        return out
+
+    left, right = groups(kicad, True), groups(ours, False)
+    ks, os_ = {}, {}
+    for key in left.keys() | right.keys():
+        a, b = left.get(key, Counter()), right.get(key, Counter())
+        common = a & b
+        for counts, result in ((a, ks), (b, os_)):
+            values = sorted(common.elements()) + sorted((counts - common).elements())
+            for n, severity in enumerate(values, 1):
+                result[("track_angle", key + (str(n),))] = severity
+    return ks, os_
 
 
 SEVERITY_RANK = {"error": 2, "warning": 1}
@@ -861,6 +910,11 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
     hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra."""
     k, o = kicad_findings(kicad, scope), hyperdrc_findings(ours)
     ksev, osev = severities(kicad), severities(ours)
+    ka, oa = angle_keys(kicad, ours, scope)
+    k.update(ka)
+    o.update(oa)
+    ksev.update(ka)
+    osev.update(oa)
     if creepage:
         ck, co, cks, cos = creepage_keys(kicad_creepage(kicad, scope), hyperdrc_creepage(ours))
         k |= ck

@@ -9,6 +9,7 @@
 // there. Coordinates are whole nanometres.
 
 #include <cstdint>
+#include <optional>
 
 namespace hd::kicad_int {
 
@@ -35,6 +36,10 @@ std::int64_t squared_distance(P a, P b, P p);
 
 // SEG::Intersects: whether a-b and c-d meet (endpoints and collinear overlap included).
 bool intersects(P a, P b, P c, P d);
+
+// SEG::Intersect: the point where they meet, to whole nm along c-d; the middle of a collinear
+// overlap. Nothing when they do not meet.
+std::optional<P> intersection(P a, P b, P c, P d);
 
 // SEG::SquaredDistance(SEG).
 std::int64_t squared_distance(P a, P b, P c, P d);

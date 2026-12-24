@@ -3,6 +3,7 @@
 #include "hd/board.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <fstream>
@@ -10,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #include "hd/rules.hpp"
@@ -135,6 +137,40 @@ std::string uuid_of(const SNode& n) {
     return (u && u->size() > 1 && !u->items[1].is_list) ? u->items[1].atom : std::string();
 }
 
+// An item id as KiCad compares them (KIID): 16 bytes, whatever the spelling.
+using ItemId = std::array<unsigned char, 16>;
+
+struct ItemIdHash {
+    std::size_t operator()(const ItemId& id) const {
+        std::uint64_t h = 14695981039346656037u;  // FNV-1a
+        for (unsigned char b : id) h = (h ^ b) * 1099511628211u;
+        return static_cast<std::size_t>(h);
+    }
+};
+
+// Reads an id: a uuid, or the up to 8 hexadecimal digits of KiCad 5, which are its last bytes.
+// KiCad gives anything else a new random id, so such an id is equal to no other: nullopt.
+std::optional<ItemId> item_id(std::string_view s) {
+    std::size_t digit = 0;
+    if (!s.empty() && s.size() <= 8) digit = 32 - s.size();
+    else if (s.size() > 32 && s.front() == '{' && s.back() == '}') s = s.substr(1, s.size() - 2);
+    const bool dashes = s.size() == 36;
+    if (digit == 0 && !dashes && s.size() != 32) return std::nullopt;
+    ItemId id{};
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (dashes && (i == 8 || i == 13 || i == 18 || i == 23)) {
+            if (c != '-') return std::nullopt;
+            continue;
+        }
+        if (!std::isxdigit(static_cast<unsigned char>(c))) return std::nullopt;
+        const int v = c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
+        id[digit / 2] = static_cast<unsigned char>(id[digit / 2] * 16 + v);
+        ++digit;
+    }
+    return id;
+}
+
 bool is_unsigned_int(const std::string& s) {
     return !s.empty() && s.size() < 10 &&
            std::all_of(s.begin(), s.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); });
@@ -168,7 +204,9 @@ public:
             else if (h == "gr_text" || h == "gr_text_box" || h == "dimension") read_text(c);
             else if (h == "footprint" || h == "module") read_footprint(c);
             else if (h == "zone") read_zone(c, -1, Placement{});
+            else if (h == "group" || h == "generated") read_group(c, -1);
         }
+        resolve_groups();
         std::size_t unfilled = 0;
         for (const auto& z : b_.zones)
             if (!z.rule_area && !z.filled && z.layers) ++unfilled;
@@ -185,6 +223,106 @@ private:
     std::map<std::string, std::string> net_table_;
     int next_edge_item_ = 0;
     long version_ = 0;
+
+    // A group as the file gives it. Its members can come after it.
+    struct GroupInfo {
+        Group group;
+        std::optional<ItemId> id;
+        std::vector<ItemId> members;
+        bool generated = false;
+    };
+    std::vector<GroupInfo> group_infos_;
+
+    // (group "name" (uuid ...) (members ...)), or a (generated ...) item: KiCad makes a group of
+    // that too, a tuning pattern, and gives it that name whatever its (name ...) is.
+    void read_group(const SNode& n, int footprint) {
+        GroupInfo g;
+        g.group.footprint = footprint;
+        g.generated = n.head() == "generated";
+        if (g.generated) g.group.name = "Tuning Pattern";
+        // parseGROUP uses the last id or uuid. parseGENERATOR takes
+        // the first field as its id. Both append every members list.
+        for (std::size_t i = 1; i < n.size(); ++i) {
+            const auto& field = n.items[i];
+            if (!field.is_list) {
+                if (!g.generated && field.quoted) g.group.name = field.atom;
+            } else if (field.head() == "members") {
+                for (std::size_t j = 1; j < field.size(); ++j) {
+                    if (field.items[j].is_list) continue;
+                    if (auto member = item_id(field.items[j].atom)) g.members.push_back(*member);
+                }
+            } else if ((!g.generated || i == 1) && (field.head() == "id" || field.head() == "uuid")) {
+                if (field.size() > 1 && !field.items[1].is_list) g.id = item_id(field.items[1].atom);
+            }
+        }
+        group_infos_.push_back(std::move(g));
+    }
+
+    // Puts the items in their groups, as KiCad does once it has read the board (resolveGroups).
+    void resolve_groups() {
+        if (group_infos_.empty()) return;
+        // KiCad makes the plain groups first, then the generated ones.
+        std::stable_partition(group_infos_.begin(), group_infos_.end(), [](const GroupInfo& g) { return !g.generated; });
+
+        // The item of each id that a group names. An id that two items have means the last one in
+        // the file, and a group before any other item.
+        struct Target {
+            int* group = nullptr;   // where the item keeps its group
+            int footprint = -1;     // the footprint that the item is in
+            int line = -1;
+            int as_group = -1;      // the item is a group: its index
+            int edge = -1;          // the item is an outline graphic: its last piece in Board::edges
+        };
+        std::unordered_map<ItemId, Target, ItemIdHash> targets;
+        for (const GroupInfo& g : group_infos_)
+            for (const ItemId& m : g.members) targets.emplace(m, Target{});
+        auto offer = [&](const std::string& uuid, int* group, int footprint, int line, int edge = -1) {
+            const std::optional<ItemId> id = item_id(uuid);
+            if (!id) return;
+            auto it = targets.find(*id);
+            if (it != targets.end() && line >= it->second.line) it->second = {group, footprint, line, -1, edge};
+        };
+        for (Footprint& f : b_.footprints) offer(f.uuid, &f.group, -1, f.line);
+        for (Track& t : b_.tracks) offer(t.uuid, &t.group, -1, t.line);
+        for (Via& v : b_.vias) offer(v.uuid, &v.group, -1, v.line);
+        for (Pad& p : b_.pads) offer(p.uuid, &p.group, p.footprint, p.line);
+        for (Zone& z : b_.zones) offer(z.uuid, &z.group, z.footprint, z.line);
+        for (std::size_t i = 0; i < b_.edges.size(); ++i) {
+            EdgeSeg& e = b_.edges[i];
+            offer(e.uuid, &e.group, e.footprint, e.line, static_cast<int>(i));
+        }
+
+        b_.groups.reserve(group_infos_.size());  // the targets point into it
+        std::unordered_map<ItemId, int, ItemIdHash> group_index;
+        for (const GroupInfo& g : group_infos_) {
+            const int index = static_cast<int>(b_.groups.size());
+            b_.groups.push_back(g.group);
+            if (!g.id) continue;
+            group_index[*g.id] = index;
+            if (auto it = targets.find(*g.id); it != targets.end())
+                it->second = {&b_.groups.back().parent, g.group.footprint, -1, index, -1};
+        }
+        for (std::size_t i = 0; i < group_infos_.size(); ++i) {
+            const GroupInfo& g = group_infos_[i];
+            const int into = g.id ? group_index[*g.id] : static_cast<int>(i);
+            for (const ItemId& m : g.members) {
+                const Target& t = targets[m];
+                // Only an item with the same owner: the board, or the same footprint.
+                if (!t.group || t.footprint != b_.groups[static_cast<std::size_t>(into)].footprint) continue;
+                // Not a group into itself, nor into a group that is in it.
+                bool loop = false;
+                for (int up = into; up >= 0 && !loop; up = b_.groups[static_cast<std::size_t>(up)].parent) loop = up == t.as_group;
+                if (loop) continue;
+                *t.group = into;  // the last group to name an item has it
+                // An outline graphic of several pieces has them one after the other.
+                for (int piece = t.edge; piece >= 0; --piece) {
+                    EdgeSeg& e = b_.edges[static_cast<std::size_t>(piece)];
+                    if (e.item != b_.edges[static_cast<std::size_t>(t.edge)].item) break;
+                    e.group = into;
+                }
+            }
+        }
+    }
 
     void read_layers(const SNode& root) {
         std::vector<std::tuple<int, std::string, std::string>> cu;
@@ -248,14 +386,14 @@ private:
 
     void read_arc(const SNode& n) {
         Track t;
-        t.arc = true;
         t.a = point(req(n, "start"));
         Vec m = point(req(n, "mid"));
         t.mid = m;
         t.b = point(req(n, "end"));
         check_arc_ends(n, t.a, m, t.b);
         bool large = false;
-        t.curved = make_kicad_arc(t.a, m, t.b, t.geom, &large);
+        t.arc = !kicad_straight_arc(t.a, m, t.b);
+        t.curved = t.arc && make_kicad_arc(t.a, m, t.b, t.geom, &large);
         if (large) note_large_arc(n);
         add_track(n, t, "arc track");
     }
@@ -325,8 +463,11 @@ private:
         b_.vias.push_back(std::move(v));
     }
 
+    int edge_footprint_ = -1;  // the footprint being read, for its outline graphics
+
     void add_edge(const SNode& n, int item, Vec a, Vec b, const Arc* arc = nullptr) {
         EdgeSeg e;
+        e.footprint = edge_footprint_;
         e.a = a;
         e.b = b;
         if (arc) {
@@ -1047,10 +1188,18 @@ private:
                 bool ref = c.size() > 2 && !c.items[1].is_list &&
                            ((h == "property" && c.items[1].atom == "Reference") || (h == "fp_text" && c.items[1].atom == "reference"));
                 if (ref && !c.items[2].is_list) fp.reference = c.items[2].atom;
+                // Before KiCad 8 the sheet of a footprint was a property.
+                if (version_ < 20230620 && h == "property" && c.size() > 2 && !c.items[1].is_list && !c.items[2].is_list &&
+                    (c.items[1].atom == "Sheetname" || c.items[1].atom == "Sheet name"))
+                    fp.sheet = c.items[2].atom;
                 if (const SNode* l = c.find("layer"); l && l->size() > 1 && b_.copper_index(l->atom_at(1)) >= 0) {
                     ++copper_text;
                     if (!hidden(c)) ++b_.unread_copper;
                 }
+            } else if (h == "sheetname") {
+                if (c.size() > 1 && !c.items[1].is_list) fp.sheet = c.items[1].atom;
+            } else if (h == "group") {
+                read_group(c, index);
             } else if (h == "pad") {
                 read_pad(c, fp, place, index, usable);
             } else if (h == "zone") {
@@ -1060,7 +1209,9 @@ private:
                 const SNode* l = c.find("layer");
                 const std::string layer = l && l->size() > 1 ? l->atom_at(1) : std::string();
                 if (layer == "Edge.Cuts") {
+                    edge_footprint_ = index;
                     add_outline(c, place);
+                    edge_footprint_ = -1;
                 } else if (layer == "F.CrtYd" || layer == "B.CrtYd") {
                     FpGraphic g = fp_graphic(c, place);
                     if (!g.kind.empty()) fp.courtyard[layer == "B.CrtYd" ? 1 : 0].push_back(std::move(g));
@@ -1091,7 +1242,7 @@ namespace {
 bool keep_item(std::string_view kw) {
     static constexpr std::string_view kKeep[] = {"version", "general", "layers",  "net",     "segment",   "arc",    "via",
                                                  "gr_line", "gr_arc",  "gr_circle", "gr_rect", "gr_poly", "footprint", "module", "zone",
-                                                 "gr_curve", "gr_text", "gr_text_box", "dimension"};
+                                                 "gr_curve", "gr_text", "gr_text_box", "dimension", "group", "generated"};
     for (auto k : kKeep)
         if (kw == k) return true;
     return false;
@@ -1104,7 +1255,7 @@ bool contains(std::string_view raw, std::string_view what) { return raw.find(wha
 // a layer that matters (courtyard, outline, copper), text when it is the reference or on copper.
 bool keep_in_footprint(std::string_view kw, std::string_view raw) {
     static constexpr std::string_view kKeep[] = {"at",    "transform",  "layer", "uuid", "tstamp", "attr", "pad",
-                                                 "clearance", "zone_connect", "net_tie_pad_groups", "tags", "zone"};
+                                                 "clearance", "zone_connect", "net_tie_pad_groups", "tags", "zone", "group", "sheetname"};
     for (auto k : kKeep)
         if (kw == k) return true;
     if (kw.substr(0, 3) == "fp_" && kw != "fp_text") {
@@ -1118,7 +1269,8 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw) {
         return ends("CrtYd") || name == "Edge.Cuts" || ends(".Cu");
     }
     if (kw == "property" || kw == "fp_text")
-        return contains(raw.substr(0, 40), "\"Reference\"") || contains(raw.substr(0, 40), "reference") || contains(raw, ".Cu\"");
+        return contains(raw.substr(0, 40), "\"Reference\"") || contains(raw.substr(0, 40), "reference") || contains(raw, ".Cu\"") ||
+               contains(raw.substr(0, 40), "\"Sheetname\"") || contains(raw.substr(0, 40), "\"Sheet name\"");
     return false;
 }
 

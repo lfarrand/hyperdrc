@@ -31,6 +31,8 @@ inline constexpr const char* kDrill = "drill_out_of_range";
 inline constexpr const char* kMicroviaDrill = "microvia_drill_out_of_range";
 inline constexpr const char* kAnnular = "annular_width";
 inline constexpr const char* kCreepage = "creepage";
+inline constexpr const char* kTrackAngle = "track_angle";
+inline constexpr const char* kTrackSegmentLength = "track_segment_length";
 }  // namespace vt
 
 enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint };
@@ -42,7 +44,8 @@ struct ItemRef {
 
 struct Violation {
     std::string type;
-    double actual = 0;    // nm: a size, or a distance clamped at 0 as KiCad reports it
+    double actual = 0;    // nm: a size, or a distance clamped at 0 as KiCad reports it (track_angle:
+                          // this, gap and required are degrees)
     double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
     int layer = -1;       // copper layer index, or -1 when it applies to several
@@ -94,6 +97,10 @@ struct DrcResult {
     // KiCad's model: arc tracks (and custom pads' arcs) within reach of a curved board edge or
     // hole, which KiCad joins in a way HyperDRC doesn't reproduce: creepage not fully checked.
     std::size_t creepage_arcs_unchecked = 0;
+    // Track joints at a wrong angle that HyperDRC can't tell to be in a pad or out of it, as KiCad
+    // does (it reports none in a pad): the track_angle rules are not fully checked.
+    std::size_t track_joints_unchecked = 0;
+    std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
 };
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});

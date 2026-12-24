@@ -37,6 +37,8 @@ enum class Constraint : std::uint8_t {
     PhysicalClearance,
     PhysicalHoleClearance,
     Creepage,
+    TrackAngle,          // degrees
+    TrackSegmentLength,
     Other,
 };
 const char* constraint_name(Constraint c);
@@ -56,8 +58,10 @@ inline constexpr std::uint32_t kTexts = 1u << 7;
 inline constexpr std::uint32_t kGraphics = 1u << 8;
 inline constexpr std::uint32_t kHoles = 1u << 9;
 inline constexpr std::uint32_t kFootprints = 1u << 10;
-// KiCad's DRC_DISALLOW_VIAS: "via" in a rule, and a keepout's vias, mean through vias only.
+// KiCad's DRC_DISALLOW_VIAS: a keepout's vias are through vias only.
 inline constexpr std::uint32_t kVias = kThroughVias;
+// "via" in a rule: every kind of via.
+inline constexpr std::uint32_t kAnyVia = kThroughVias | kMicroVias | kBlindVias | kBuriedVias;
 }  // namespace disallow
 
 // What a condition can ask about one item. The checker fills one per item (or per kind of
@@ -75,6 +79,7 @@ struct RuleItem {
     double diameter = -1;    // vias: diameter, nm
     double hole = -1;        // vias: drill, nm
     int footprint = -1;      // parent footprint (or itself), -1 = none
+    int group = -1;          // the group it is in, else its parent footprint's; -1 = none
     int pad_type = -1;       // pads: 0 through-hole, 1 SMD, 2 edge connector, 3 NPTH
     int pad_shape = -1;      // pads: 0 circle, 1 rect, 2 oval, 3 trapezoid, 4 round-rect, 5 chamfered, 6 custom
     std::string_view pad_number;
@@ -107,6 +112,9 @@ public:
     virtual std::vector<std::string_view> layer_names(int layer) const = 0;
     virtual std::string_view footprint_reference(int fp) const = 0;
     virtual std::string_view footprint_lib_id(int fp) const = 0;
+    virtual std::string_view footprint_sheet(int fp) const = 0;
+    virtual std::string_view group_name(int group) const = 0;
+    virtual int group_parent(int group) const = 0;  // the group that it is in, or -1
     // Area and courtyard tests; nullopt when the checker can't answer (the rule is then not
     // applied, which compile-time checks normally catch first).
     virtual std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int layer) const = 0;
@@ -122,7 +130,8 @@ struct Condition {
     std::vector<std::string> unsupported;  // properties or functions HyperDRC can't evaluate yet
     bool geometry = false;                 // uses area or courtyard functions
     bool uses_b = false;                   // refers to item B (B. or AB.)
-    bool uses_footprint = false;           // memberOfFootprint, Reference, ...
+    bool uses_footprint = false;           // memberOfFootprint, memberOfSheet, Reference, ...
+    bool uses_group = false;               // memberOfGroup
     bool uses_sizes = false;               // Width, Diameter or Hole
     bool uses_layer = false;               // Layer, L.Layer or existsOnLayer()
     // Looks at the item itself, not only at its net: any property or function other than
@@ -184,7 +193,9 @@ struct RuleFile {
 // RuleFile::errors or the rule's not_applied list.
 RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names);
 
-// KiCad's wildcard match (wxString::Matches): '*' and '?', case-sensitive unless told not.
+// KiCad's wildcard match, '*' and '?'. Case-sensitive: wxString::Matches with its differences
+// from a usual wildcard match ('?' after '*' matches nothing too, and it does not try again after
+// a '?' or a character that does not match). Not case-sensitive: WildCompareString, a usual one.
 bool kicad_matches(std::string_view pattern, std::string_view text, bool case_sensitive = true);
 
 // KiCad's diff pair suffix match: polarity (+1 for P/+, -1 for N/-, 0 for none), the

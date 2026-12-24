@@ -165,14 +165,15 @@ class GeneratorTests(Tmp):
         with_rules, arcs_without, arcs_with, words = 0, 0, 0, set()
         for seed in range(150):
             case = pf.generate(seed)
-            rules = [r for r in case.dru if "constraint creepage" in r]
+            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s"))]
+            rules = [r for r in dru if "constraint creepage" in r]
             if not rules:
                 arcs_without += "\n\t(arc (start" in case.pcb()
                 continue
             with_rules += 1
             arcs_with += "\n\t(arc (start" in case.pcb()                    # an arc track (pads may have arcs)
             self.assertLessEqual(len(rules), 2)
-            self.assertEqual(case.dru[-len(rules):], rules)       # after the other rules
+            self.assertEqual(dru[-len(rules):], rules)       # after the other rules
             for r in rules:
                 self.assertRegex(r, r"^\(rule c\d+ .*\(constraint creepage \((min|max) [0-9.]+mm\)\)\)$")
                 for w in ("(condition ", "(layer ", "(severity warning)", "(max ", "(min "):
@@ -187,6 +188,71 @@ class GeneratorTests(Tmp):
         self.assertEqual(words, {"(condition ", "(layer ", "(severity warning)", "(max ", "(min ", "no condition"})
         # the same rules every time
         self.assertEqual(pf.generate(7).dru, pf.generate(7).dru)
+
+    def test_shape_rules(self):
+        # Two boards in five have track_angle and track_segment_length rules, after every other
+        # rule, with motifs drawn after every other item: the rest of the board is as before.
+        with_rules, words = 0, set()
+        for seed in range(150):
+            case = pf.generate(seed)
+            rules = [r for r in case.dru if r.startswith("(rule s")]
+            with mock.patch.object(pf.Gen, "shape_rules", lambda self: None):
+                before = pf.generate(seed)
+            self.assertEqual(case.dru[:len(case.dru) - len(rules)], before.dru)
+            self.assertEqual(case.items[:len(before.items)], before.items)
+            if not rules:
+                self.assertEqual(case.pcb(), before.pcb())
+                continue
+            with_rules += 1
+            self.assertGreater(len(case.items), len(before.items))
+            for r in rules:
+                # an angle has no unit, a length must have one
+                self.assertRegex(r, r"^\(rule s\d+ .*\(constraint (track_angle( \((min|max) [0-9]+\))+"
+                                    r"|track_segment_length( \((min|max) [0-9.]+mm\))+)\)\)$")
+                words.update(w for w in ("track_angle", "track_segment_length", "(condition ", "(layer ",
+                                         "(severity warning)", "(severity ignore)", "(max ", "(min ") if w in r)
+            added = "\n".join(case.items[len(before.items):])
+            words.update(w for w in ("(segment ", "(arc ", " smd ", " thru_hole ", "(drill (offset", "(chamfer ",
+                                     "(rect_delta ", "(roundrect_rratio ") if w in added)
+        self.assertGreater(with_rules, 40)
+        self.assertLess(with_rules, 80)
+        self.assertEqual(words, {"track_angle", "track_segment_length", "(condition ", "(layer ", "(severity warning)",
+                                 "(severity ignore)", "(max ", "(min ", "(segment ", "(arc ", " smd ", " thru_hole ",
+                                 "(drill (offset", "(chamfer ", "(rect_delta ", "(roundrect_rratio "})
+
+    @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
+    def test_membership(self):
+        with mock.patch.object(pf.Gen, "membership", lambda self: None):
+            before = [pf.generate(s) for s in range(60)]
+        used, functions, nested, inside, sheets = 0, set(), 0, 0, set()
+        for old in before:
+            case = pf.generate(old.seed)
+            rules = case.dru[len(old.dru):]
+            self.assertEqual(case.dru[:len(old.dru)], old.dru)
+            groups = [i for i in case.items if i.startswith("\t(group ")]
+            self.assertEqual(bool(rules), bool(groups))
+            if not rules:                     # the other boards are what they were
+                self.assertEqual(case.pcb(), old.pcb())
+                continue
+            used += 1
+            # nothing of the board goes away, and nothing moves
+            self.assertEqual(len(case.items) - len(groups), len(old.items))
+            for a, b in zip(case.items, old.items):
+                self.assertEqual(re.sub(r'\t\t\((?:sheetname|group) .*\n', "", a), b)
+            functions |= set(re.findall(r"memberOf\w+", " ".join(rules)))
+            sheets |= set(re.findall(r'\(sheetname "([^"]+)"\)', case.pcb()))
+            inside += case.pcb().count("\t\t(group ")
+            ids = set(re.findall(r'\(uuid "([^"]+)"\)', case.pcb()))
+            own = {re.search(r'\(uuid "([^"]+)"\)', g).group(1) for g in groups}
+            named = [m for g in groups for m in re.findall(r'"([^"]+)"', g[g.index("(members"):])]
+            self.assertLessEqual(set(named), ids)
+            self.assertEqual(len(named), len(set(named)))
+            nested += len(own & set(named))
+        self.assertTrue(10 <= used <= 32, used)
+        self.assertEqual(functions, {"memberOfGroup", "memberOfSheet", "memberOfSheetOrChildren"})
+        self.assertEqual(sheets, set(pf.Gen.SHEETS))
+        self.assertGreater(nested, 0)
+        self.assertGreater(inside, 0)
 
     def test_arcs_run_both_ways(self):
         cw = ccw = 0
@@ -427,6 +493,7 @@ class CheckBoardTests(Tmp):
         # report's fields count too.
         for report in ({"stats": {"zones_not_checked": 1}}, {"custom_rules": {"complete": False}},
                        {"stats": {"items_not_checked": 1}}, {"stats": {"parity_unchecked": 1}},
+                       {"stats": {"track_joints_unchecked": 1}}, {"stats": {"track_lengths_unchecked": 1}},
                        {"complete": False}, {"complete": None}, {"complete": "false"}):
             tools = FakeTools(hd_rc=2)
             orig = tools.__call__

@@ -22,9 +22,11 @@ The release has two zips: `hyperdrc-<version>-<os>.zip` with the command-line bi
 2. **Tools > External Plugins > Refresh Plugins**.
 3. Click the HyperDRC toolbar button, or **Tools > External Plugins > HyperDRC**.
 
-It checks the board as it is in the editor, unsaved edits included (a temporary copy is
-checked; your files are not touched), against the rules in the project, and shows how many
-violations it found and the first 40 of them.
+The plugin checks a temporary copy of the board. The copy includes unsaved board edits.
+For a named board, the plugin uses the project settings and copies the saved `.kicad_dru`
+file if it exists. Save changes to custom rules before you run the check. If the plugin
+cannot copy the rules, it shows an error. The result shows the number of violations, the
+first 40 violations and the counts of unchecked track joints and lengths.
 
 ## 3. Check a board from the command line
 
@@ -44,8 +46,8 @@ Each line gives the type (KiCad's name for it), the actual distance or size agai
 rule (or, for a barred item, the keepout or rule that bars it), the layer, where to look, and
 the items with their nets and their line in the board file. The exit code is 0 when clean, 2
 when there are violations, and 3 when there are none but the board isn't proven clean (a
-custom rule HyperDRC can't apply, or a zone KiCad hasn't filled), so it drops into scripts and
-pre-commit hooks:
+custom rule HyperDRC can't apply or can't fully check, or a zone KiCad hasn't filled), so it
+drops into scripts and pre-commit hooks:
 
 ```bash
 hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
@@ -78,14 +80,17 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   net names and classes (`A.NetName == 'USB_*'`, `A.NetClass == 'HV'`, `hasNetclass()`), item
   types and properties (`A.Type == 'Via'`, `A.Pad_Type`, `A.Via_Type`, `A.Width`,
   `A.Fabrication_Property`, `A.Net != B.Net`), layers (`(layer outer)`, `A.existsOnLayer()`),
-  footprints (`A.memberOfFootprint('U1')`, `A.Reference`), diff pairs (`A.inDiffPair('*')`,
-  `isCoupledDiffPair()`), and areas and courtyards (`A.intersectsArea('underBGA')`,
+  footprints (`A.memberOfFootprint('U1')`, `A.Reference`), groups (`A.memberOfGroup('Buck*')`),
+  schematic sheets (`A.memberOfSheet('/power/')`, `A.memberOfSheetOrChildren('/power/')`),
+  diff pairs (`A.inDiffPair('*')`, `isCoupledDiffPair()`), and areas and courtyards (`A.intersectsArea('underBGA')`,
   `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
-  `track_width`, `via_diameter`, `hole_size`, `annular_width`, `disallow` and `creepage`
-  (section 5a). A rule using
-  something HyperDRC can't evaluate yet (`fromTo()`, `memberOfGroup()`, text variables, ...)
+  `track_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
+  `track_segment_length`, `disallow` and `creepage` (section 5a). A rule using
+  something HyperDRC can't evaluate yet (`fromTo()`, `getField()`, text variables, ...)
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
+  Use a nonempty string for a group or sheet name. An empty name, a missing name,
+  a property such as `A.Reference` or a single number without units can invalidate the file.
   `--no-custom-rules` ignores the file.
 - **Rule areas** (keepouts): tracks, vias, pads, copper pours and footprints they bar.
 
@@ -129,6 +134,25 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   holds between copper and the edge.
 - A turned pad's annular ring is measured as KiCad does, between two points turned with the
   pad and rounded to whole nm: a ring exactly at the minimum can come out 1 nm short.
+- `track_angle` applies to two straight tracks on one layer whose copper touches and whose
+  centre lines meet. The limits are whole degrees with no unit: `(min 90)`. The angle is 180
+  degrees for a track that continues straight on, and near 0 for a track that folds back. Where
+  the joint is not an end of both tracks (a T or a crossing), the angle is that between the
+  directions in which the tracks were drawn, less 90 degrees when it is more than 90. This is
+  KiCad's rule. A joint in a pad on that layer is not checked, and arcs are not checked.
+  Each direction that fails gives a finding. The two angles can differ when KiCad rounds the joint.
+  The JSON report gives each angle to 10 decimal places, or to 8 digits below 0.0005 degrees.
+  More digits are not the same on each platform.
+- When the joint is at the edge of a custom pad (within 2 nm of a straight edge, or about 10 µm
+  of a round one), or a track is more than 1 m from the origin, HyperDRC cannot tell if KiCad
+  finds the joint in the pad. The notes then say `track_angle not fully checked`, and the
+  report has `complete: false`. The exit code is 3 if no violation was found and 2 otherwise.
+  The JSON field `stats.track_joints_unchecked` gives the number of joints that HyperDRC could not check.
+- `track_segment_length` applies to each track and each arc on its own, not to the net. The
+  report marks the check incomplete if the length in whole nm exceeds 2,147,483,647.
+  The JSON field `stats.track_lengths_unchecked` gives the number of lengths outside this range.
+  The length of an arc is the one KiCad calculates. It is too short when the arc's mid point is more
+  than half a turn from one of its ends.
 - Vias and pads with "remove unused layers" have copper only where something of their net
   connects; elsewhere their bare hole is checked with the copper clearance.
 - Zone fills are checked as they are in the file: refill your zones in KiCad before checking
@@ -232,7 +256,8 @@ Known differences from KiCad, by design or KiCad's:
   "complete": true,
   "seconds": 0.219,
   "threads": 2,
-  "stats": {"track_items": 22151, "vias": 3235, "outline_items": 6, "shapes": 34039,
+  "stats": {"track_items": 22151, "vias": 3235, "track_joints_unchecked": 0,
+            "track_lengths_unchecked": 0, "outline_items": 6, "shapes": 34039,
             "pairs_tested": 829305, "footprints": 1125, "pads": 4862, "zones": 131, "zones_not_checked": 0},
   "rules": {"clearance": 0.1, "min_clearance": 0.1, "...": 0},
   "custom_rules": {"file": "board.kicad_dru", "complete": true, "errors": [],
@@ -275,7 +300,7 @@ wall time in seconds (`total`), and the seconds spent in each stage, in this ord
 | `broad_phase` | the grid |
 | `narrow_phase` | the pair tests |
 | `zones` | zone fills against the shapes, and zone against zone |
-| `single_item_checks` | track widths, via diameters, drills, annular rings, hole sizes |
+| `single_item_checks` | track widths, via diameters, drills, annular rings, hole sizes, track angles and lengths |
 | `keepouts` | rule areas and `disallow` rules |
 | `creepage` | creepage: the board as a surface, and the shortest paths between nets |
 | `sort` | ordering, de-duplication and severities |
@@ -287,8 +312,9 @@ list (single-item checks and keepouts run before the broad phase). Like `seconds
 `threads`, `timing` describes the run, not the board: leave all three out when comparing two
 reports. Without `--timing` the report has no `timing` object.
 
-Distances and positions are in mm. `actual` is clamped at 0 for overlapping items, as in
-KiCad's reports. `rule` names the custom rule (or keepout) behind a finding, when there is
+Distances and positions are in mm; for `track_angle`, `actual`, `gap` and `required` are in
+degrees. `actual` is more than `required` when a maximum is exceeded. `actual` is clamped at 0
+for overlapping items, as in KiCad's reports. `rule` names the custom rule (or keepout) behind a finding, when there is
 one. Item `kind` is `track`, `arc`, `via`, `pad`, `zone`, `footprint` or `edge`. `layer` is empty when the finding applies to several layers (two through
 vias, say). Item `uuid`s match KiCad's, so findings can be matched with a
 `kicad-cli pcb drc --format json` report (that is what `tools/bench.py` does). The violation
@@ -302,9 +328,8 @@ order is fixed: sorted by type and then by item, identical for any thread count.
   report when present, and creepage then says it is not fully checked), and custom
   `disallow text` / `disallow graphic` rules (reported as not applied).
 - Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
-- A few custom rule functions: `fromTo()`, `memberOfGroup()`, `memberOfSheet()`,
-  `getField()`, component classes, and the `'A'`/`'B'` forms of the area functions. A rule
-  using one is reported as not applied.
+- A few custom rule functions: `fromTo()`, `getField()`, component classes, and the
+  `'A'`/`'B'` forms of the area functions. A rule using one is reported as not applied.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the
 order these are coming in.

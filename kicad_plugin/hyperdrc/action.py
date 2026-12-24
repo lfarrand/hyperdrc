@@ -74,6 +74,10 @@ def summary(report, limit=MAX_LISTED):
         unchecked.append("%d pads" % stats["pads_not_checked"])
     if stats.get("zones_not_checked"):
         unchecked.append("%d zones (not filled)" % stats["zones_not_checked"])
+    if stats.get("track_joints_unchecked"):
+        unchecked.append("%d track joint(s)" % stats["track_joints_unchecked"])
+    if stats.get("track_lengths_unchecked"):
+        unchecked.append("%d track length(s)" % stats["track_lengths_unchecked"])
     if unchecked:
         lines.append("")
         lines.append("Not checked yet: %s. Run KiCad's DRC for those." % ", ".join(unchecked))
@@ -107,7 +111,17 @@ try:
             tmp = tempfile.mkdtemp(prefix="hyperdrc-board-")
             try:
                 copy = os.path.join(tmp, os.path.basename(src) if src else "board.kicad_pcb")
-                pcbnew.SaveBoard(copy, board)  # the editor's state, unsaved edits included
+                if pcbnew.SaveBoard(copy, board) is False:
+                    raise RuntimeError("KiCad could not save the board copy")
+                # The checker looks for the rules beside its input, even with --project.
+                if src:
+                    rules = os.path.splitext(src)[0] + ".kicad_dru"
+                    try:
+                        os.lstat(rules)
+                    except FileNotFoundError:
+                        pass  # A board can have no custom rules.
+                    else:
+                        shutil.copyfile(rules, os.path.splitext(copy)[0] + ".kicad_dru")
                 report = run_check(binary, copy, project)
             except Exception as e:  # show it, never crash the editor
                 wx.MessageBox("HyperDRC failed: %s" % e, "HyperDRC", wx.OK | wx.ICON_ERROR)

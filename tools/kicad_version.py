@@ -11,7 +11,8 @@ CI installs the KiCad release that .github/workflows/ci.yml names, from the pack
 the purpose-made boards may move with a new release, and the comparison would fail without
 saying why. This names both versions instead. Moving the baseline is its own change: rerun
 the boards with the new KiCad, update expect.json and its "kicad_version", the `version` of
-both KiCad installs in ci.yml, and the docs.
+both KiCad installs in ci.yml, the map of finding types (tools/kicad_types.json: read
+drc_item.cpp at the new tag), and the docs.
 
 Exit 0 when they match, 1 when they don't, 2 when the installed version can't be read.
 """

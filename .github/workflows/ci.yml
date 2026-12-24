@@ -65,13 +65,13 @@ jobs:
         run: ctest --test-dir build --output-on-failure ${{ matrix.tests }} -E python
   fuzz:
     # Short libFuzzer runs over the board reader, checker and project reader, and over the
-    # custom rule reader, condition language and their application, over the polygon kernel, and
-    # over the creepage engine.
+    # custom rule reader, condition language and their application, over the polygon kernel,
+    # over the creepage engine, and over the ports of KiCad's integer, arc and pad geometry.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int
+      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks
       - run: |
           mkdir -p corpus && cp fuzz/corpus/* corpus/
           build/fuzz/fuzz_board -max_total_time=120 -max_len=8192 -rss_limit_mb=2048 corpus
@@ -84,6 +84,7 @@ jobs:
       - run: build/fuzz/fuzz_creepage -max_total_time=90 -max_len=512 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=64 -rss_limit_mb=2048
+      - run: build/fuzz/fuzz_track_checks -max_total_time=60 -max_len=64 -rss_limit_mb=2048
   kicad-compare:
     # Real KiCad 10: check the demo boards and the purpose-made boards in tests/kicad with
     # hyperdrc and with kicad-cli, and compare findings and speed. A gate: it fails on any KiCad
@@ -100,7 +101,7 @@ jobs:
         # version), not from the KiCad PPA, whose download server answers 503 for minutes at a
         # time and serves only the newest release. Moving to a new KiCad: change `version` here
         # and in mps-board, with expect.json (tests/python/test_kicad_version.py holds them
-        # together).
+        # together) and tools/kicad_types.json.
         uses: lfarrand/kicad-packages@ae141b87213936c3b8d472889a5ad0f48c2a652a
         with:
           version: "10.0.9"
@@ -109,6 +110,10 @@ jobs:
         # tests/kicad/expect.json holds the answers of one KiCad release: a different one fails
         # here, naming both, before any comparison.
         run: python3 tools/kicad_version.py
+      - name: The map has each finding type of KiCad
+        # KiCad writes a new project, and the keys of its rule_severities are compared with
+        # tools/kicad_types.json. Fails when KiCad has a type that the map does not have.
+        run: python3 tools/kicad_types.py --kicad
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
@@ -120,6 +125,8 @@ jobs:
             --json bench.json --max-missed 0 --max-extra 0 --max-severity-diff 0 | tee bench.md
       - name: KiCad's answers on the purpose-made boards
         run: python3 tests/kicad/check_kicad.py bench-out
+      - name: Check the finding types in the KiCad reports
+        run: python3 tools/kicad_types.py --reports bench-out
       - name: Check the 199-short limit on 230 overlapping pad pairs
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_short_limit_on_overlapping_pads
       - name: Check the incomplete arc cases against KiCad

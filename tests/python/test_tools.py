@@ -138,6 +138,42 @@ class CreepageStripTests(unittest.TestCase):
 
 
 class CompareTests(unittest.TestCase):
+    def test_directed_angles(self):
+        def angle(a, b, value, severity="error"):
+            return {"type": "track_angle", "items": [{"uuid": a}, {"uuid": b}], "severity": severity,
+                    "description": "Track angle (rule 'r' min angle 120.000°; actual %.3f°)" % value,
+                    "actual": value, "required": 120}
+
+        def compare(k, o):
+            return bench.compare_reports({"violations": k}, {"violations": o}, {"a", "b"})
+
+        x, y = angle("a", "b", 26.565051), angle("b", "a", 63.434949)
+        warn = dict(x, severity="warning")
+        for actual, limit, display in ((6.003500169845692, 120, "6.004"), (6.427499853790959, 120, "6.427"),
+                                       (0.0000081891, 120, "8.189e-06"), (44.999748, 45, "44.9997"),
+                                       (45.000252, 45, "45.0003")):
+            ref = dict(x, description="Track angle (rule 'r' min angle %s°; actual %s°)" % (limit, display))
+            self.assertEqual(compare([ref], [dict(x, actual=actual, required=limit)])["both"], 1)
+            self.assertEqual(compare([ref], [dict(x, actual=actual + 0.001, required=limit)])["missed"], 1)
+        right = dict(angle("a", "b", 89.99998), required=90)
+        self.assertEqual(compare([dict(right, description="Track angle (min angle 90°; actual 90°)")], [right])["both"], 1)
+        self.assertEqual(compare([x, y], [y, x])["both"], 2)
+        self.assertEqual(compare([x, y], [x])["missed"], 1)
+        self.assertEqual(compare([x], [x, x])["extra"], 1)
+        self.assertEqual(compare([x], [warn])["severity_diff"], 1)
+        self.assertEqual(compare([x, warn], [warn, x])["severity_diff"], 0)
+        self.assertEqual(compare([x, warn], [warn])["severity_diff"], 0)
+        self.assertEqual(compare([x] * 199, [x] * 200)["capped"], 1)
+        self.assertEqual(compare([angle("a", "c", 30)], [])["missed"], 0)
+        for wrong in ([x, x], [x, dict(y, actual=63.434)], [x, dict(y, items=x["items"])]):
+            result = compare([x, y], wrong)
+            self.assertEqual((result["missed"], result["extra"]), (1, 1))
+        for k, o in (([dict(x, description="unreadable")], []), ([], [dict(x, actual=True)]),
+                     ([dict(x, description="Track angle (a; actual 1e-999°)")], []),
+                     ([], [dict(x, items=[])]), ([], [dict(x, actual=float("nan"))])):
+            with self.assertRaises(ValueError):
+                compare(k, o)
+
     def test_findings_and_compare(self):
         scope = {"t1", "t2", "v1", "e1"}
         kicad = {"violations": [

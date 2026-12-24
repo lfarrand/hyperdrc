@@ -24,7 +24,9 @@ edit. This file holds the standing rules. What to build next is in
   `--max-missed 0 --max-extra 0 --max-severity-diff 0` against KiCad on the demo boards and on `tests/kicad`. A
   check is done when that holds in the widened scope, not before. When a check is added,
   `TYPES` and `checked_uuids` in `tools/bench.py` are widened in the same pull request, and
-  `tests/kicad/expect.json` gains the new board with a `why`. The same job runs 200 fixed seeds
+  `tests/kicad/expect.json` gains the new board with a `why`. Set the type to `checked` in
+  `tools/kicad_types.json` and run `python3 tools/kicad_types.py --write` in the same change.
+  The same job runs 200 fixed seeds
   of `tools/parity_fuzz.py` (randomly generated boards, geometry at the rules' thresholds) with
   the same zero tolerance. It then checks every seed in `tools/parity_seeds.json`.
   `parity-nightly` runs 5,000 new seeds a night and keeps one issue
@@ -137,6 +139,9 @@ edit. This file holds the standing rules. What to build next is in
   hole limit (item 22). When porting KiCad's
   arithmetic, read its code at the tag (`libs/kimath`): the point and the segment forms of
   `SEG::SquaredDistance` differ (one rounds a nearest point, one a double).
+- KiCad's patterns are `wxString::Matches`, not a usual wildcard match: `?` after `*` matches
+  nothing too, and only text left at the end makes the last `*` take more. `kicad_matches` in
+  `src/dru.cpp` is a port of it. Do not replace it with a usual one (item 65).
 - A free pad (pin type free, an unconnected-(...) net) takes a net only from copper that
   overlaps it: another track of that net merely touching it, or within a nanometre, is a short
   in KiCad (kicad-cli; `pad_rules` P15, P16).

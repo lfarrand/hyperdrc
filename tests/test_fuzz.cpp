@@ -25,6 +25,10 @@ std::string seed_board() {
         .via(10, 10, 0.6, 0.3, "GND")
         .via(10.5, 10, 0.6, 0.3, "+5V", "F.Cu", "In1.Cu");
     p.raw("(gr_circle (center 15 15) (end 16 15) (layer \"Edge.Cuts\"))");
+    p.segment(1, 3, 20, 3, 0.25, "F.Cu", "SIG", "1").raw("(group \"g\" (uuid \"a1\") (members \"1\" \"a2\"))");
+    p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 25 25) (uuid \"f1\") (sheetname \"/a/b/\") (pad \"1\" smd rect (at 0 0) (size 1 1)"
+          " (layers \"F.Cu\") (uuid \"2\")) (group \"in\" (uuid \"a3\") (members \"2\")))");
+    p.raw("(generated (uuid \"a2\") (type tuning_pattern) (members \"f1\" \"a1\"))");
     p.raw("(gr_poly (pts (xy 2 2) (xy 3 2) (arc (start 3 2) (mid 3.5 2.5) (end 3 3))) (layer \"Edge.Cuts\"))");
     return p.str();
 }
@@ -69,7 +73,9 @@ TEST_CASE("mutated rule files never crash the reader or the checker", "[fuzz]") 
         " (condition \"A.NetClass == 'HS*' && (B.Type == 'Via' || !A.inDiffPair('USB_D')) && L.Layer == 'F.Cu'\")\n"
         " (constraint clearance (min 0.1mm)) (constraint hole_size (min 2 * 0.1mm) (max 1mm)))\n"
         "(rule b (layer inner) (condition \"AB.isCoupledDiffPair() || A.Width < 0.15mm || A.Via_Type == 'Micro'\")\n"
-        " (constraint track_width (min 4mil) (max 0.01in)) (constraint annular_width (min 0.1mm)))\n";
+        " (constraint track_width (min 4mil) (max 0.01in)) (constraint annular_width (min 0.1mm)))\n"
+        "(rule c (condition \"A.memberOfGroup('g*') || A.memberOfSheet('/a/?/') || B.memberOfSheetOrChildren('/a')\")\n"
+        " (constraint clearance (min 0.3mm)))\n";
     const Board b = read_board(seed_board());
     std::mt19937 rng(17112026);
     const std::string alphabet = "()\"' \n0123456789.-|&!=<>*?ABL_mminabc#";

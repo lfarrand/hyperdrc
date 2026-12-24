@@ -50,13 +50,14 @@ class Pass {
 public:
     Pass(const Board& b, bool propagate) : b_(b), propagate_(propagate) {}
 
-    Connectivity run() {
+    Connectivity run(bool track_links) {
         Connectivity out;
         const int nl = static_cast<int>(b_.copper_layers.size());
         board_ = span(0, nl - 1);
         last_ = nl - 1;
         index();
         connect();
+        if (track_links) links(out);
         propagate(out);
         flash(out);
         free_pads(out);
@@ -321,6 +322,14 @@ private:
         });
     }
 
+    // Tracks are the first items, so an item's id is its track's index.
+    void links(Connectivity& out) const {
+        for (std::uint32_t x = 0; x < b_.tracks.size(); ++x)
+            for (std::uint32_t y : adj_[x])
+                if (y > x && y < b_.tracks.size()) out.track_links.emplace_back(static_cast<int>(x), static_cast<int>(y));
+        std::sort(out.track_links.begin(), out.track_links.end());
+    }
+
     int line_of(const Item& it) const {
         switch (it.kind) {
             case Kind::Track: return b_.tracks[static_cast<std::size_t>(it.index)].line;
@@ -477,6 +486,6 @@ private:
 
 }  // namespace
 
-Connectivity compute_connectivity(const Board& b, bool propagate) { return Pass(b, propagate).run(); }
+Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links) { return Pass(b, propagate).run(track_links); }
 
 }  // namespace hd

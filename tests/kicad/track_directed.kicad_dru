@@ -1,0 +1,5 @@
+(version 1)
+(rule both (condition "A.NetName == 'BOTH'") (constraint track_angle (min 120)))
+(rule low (condition "A.NetName == 'LOW'") (constraint track_angle (min 45)))
+(rule high (condition "A.NetName == 'HIGH'") (constraint track_angle (max 45)))
+(rule neither (condition "A.NetName == 'NEITHER'") (constraint track_angle (max 90)))

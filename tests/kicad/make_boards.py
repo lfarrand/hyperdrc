@@ -71,12 +71,12 @@ class Board:
                           '(layer "Edge.Cuts") (uuid "%s"))' % (x0, y0, x1, y1, self.uuid()))
         return self
 
-    def footprint(self, ref, x, y, angle, pads, back=False, extra=""):
+    def footprint(self, ref, x, y, angle, pads, back=False, extra="", uid=None):
         """A footprint at (x, y) turned by angle; pads are (number, kind, shape, (px, py),
         local angle, body) with body the rest of the pad's s-expression. Pad angles in the file
         are board-absolute, so the footprint's angle is added."""
         side = "B" if back else "F"
-        out = ['\t(footprint "hyperdrc:%s" (layer "%s.Cu") (uuid "%s") (at %g %g %g)' % (ref, side, self.uuid(), x, y, angle),
+        out = ['\t(footprint "hyperdrc:%s" (layer "%s.Cu") (uuid "%s") (at %g %g %g)' % (ref, side, self.uuid(uid), x, y, angle),
                '\t\t(property "Reference" "%s" (at 0 -3 %g) (layer "%s.SilkS") (uuid "%s") (effects (font (size 1 1))))' % (
                    ref, angle, side, self.uuid())]
         if extra:
@@ -916,6 +916,167 @@ def hole_spacing_limit():
     return b
 
 
+def group(b, name, members, uid=None):
+    """A group of the items with these uuids; its own uuid."""
+    uid = b.uuid(uid)
+    b.raw('\t(group "%s" (uuid "%s") (members %s))' % (name, uid, " ".join('"%s"' % m for m in members)))
+    return uid
+
+
+def membership_argument(name, arg):
+    """An invalid group argument also disables the independent width rule."""
+    b = Board(name, dru="""(version 1)
+(rule good (constraint track_width (min 0.4mm)))
+(rule test (condition "A.memberOfGroup(%s)") (constraint track_width (min 0.5mm)))
+""" % arg)
+    b.outline(0, 0, 40, 30)
+    b.track(5, 5, 12, 5, 0.2, "F.Cu", "N")
+    b.track(12, 5, 6, 8, 0.3, "F.Cu", "N")
+    return b
+
+
+def group_number():
+    return membership_argument("group_number", "1")
+
+
+def group_property():
+    return membership_argument("group_property", "A.Reference")
+
+
+def group_literal():
+    return membership_argument("group_literal", "'unused'")
+
+
+def rule_members():
+    """Item 65 (plan): memberOfGroup(), memberOfSheet() and memberOfSheetOrChildren().
+
+    Group patterns (top): a row of tracks for each pattern, one in the group 'Buck A', one in
+    'Buck A out' inside it, one in a group with no name inside that, one in 'boost' and one in no
+    group. A track that the rule finds is too thin.
+    Sheet patterns (bottom): a row of footprints for each pattern, one on each sheet and one on
+    none. A pad that the rule finds is not allowed.
+    Between them, the items other than tracks: vias of each kind, a pour, a tuning pattern, a
+    track that two groups name, footprints in a group (one with a group inside it, which its pad
+    is in instead) and the board's edges: a line, a line of a footprint and a slot."""
+    sheets = ["/", "/power/", "/power/buck/", "/io/", "/a\\\\/b/c/", None]        # \\ in the file is one \
+    group_patterns = ["Buck A", "Buck*", "*out", "buck a", "Buck ?", "Buck A*?", "*k?A", "boost", "*"]
+    sheet_patterns = [("memberOfSheet", p) for p in ("/", "//", "/power", "/power/", "/POWER/", "/power/*", "/p*?r", "*")]
+    sheet_patterns += [("memberOfSheetOrChildren", p) for p in (
+        "/", "//", "/power", "/power/buck/", "/power/buck/x", "/*/buck", "/p?wer/*", "power", "/a/b", "/a\\/b")]
+    dru = ["(version 1)"]
+    for i, p in enumerate(group_patterns):
+        dru.append('(rule group_%d (condition "A.NetName == \'G%d\' && A.memberOfGroup(\'%s\')") (constraint track_width (min 0.3mm)))'
+                   % (i, i, p))
+    for i, (fn, p) in enumerate(sheet_patterns):
+        dru.append('(rule sheet_%d (condition "A.Reference == \'S%d_*\' && A.%s(\'%s\')") (constraint disallow pad))'
+                   % (i, i, fn, p.replace("\\", "\\\\")))
+    dru += [
+        '(rule via (condition "A.memberOfGroup(\'vias\')") (constraint via_diameter (min 0.8mm)))',
+        '(rule every_via (condition "A.memberOfGroup(\'every via\')") (constraint disallow via))',
+        '(rule pour (condition "A.memberOfGroup(\'pours\')") (constraint disallow zone))',
+        '(rule tuned (condition "A.memberOfGroup(\'Tuning Pattern\')") (constraint track_width (min 0.3mm)))',
+        '(rule tuned_name (condition "A.memberOfGroup(\'my meander\')") (constraint track_width (min 0.4mm)))',
+        '(rule first (condition "A.memberOfGroup(\'first\')") (constraint track_width (min 0.3mm)))',
+        '(rule second (condition "A.memberOfGroup(\'second\')") (constraint track_width (min 0.4mm)))',
+        '(rule parts (condition "A.memberOfGroup(\'parts\')") (constraint clearance (min 0.5mm)))',
+        '(rule parts_fp (condition "A.memberOfGroup(\'parts\')") (constraint disallow footprint))',
+        '(rule pins (condition "A.memberOfGroup(\'pins\')") (constraint clearance (min 0.7mm)))',
+        '(rule edges (condition "A.memberOfGroup(\'edges\')") (constraint edge_clearance (min 1mm)))',
+        '(rule edges_io (condition "A.memberOfSheet(\'/io\')") (constraint edge_clearance (min 1.5mm)))',
+        '(rule edges_u (condition "A.memberOfFootprint(\'E3\')") (constraint edge_clearance (min 2mm)))',
+        '(rule member (condition "A.memberOfFootprint(\'F1\')") (constraint disallow footprint pad))',
+        '(rule not_member (condition "A.Reference == \'F2\' && !A.memberOfFootprint(\'F2\')") (constraint disallow footprint pad))',
+    ]
+    b = Board("rule_members", inner=2, dru="\n".join(dru) + "\n")
+
+    def track(x, y, net, length=3, vertical=False):
+        uid = b.uuid()
+        b.track(x, y, x + (0 if vertical else length), y + (length if vertical else 0), 0.2, "F.Cu", net, uid=uid)
+        return uid
+
+    b.outline(-20, -20, 80, 110)
+    slots = [[], [], [], [], []]
+    for i in range(len(group_patterns)):
+        for j, slot in enumerate(slots):
+            slot.append(track(6 * j, 1.5 * i, "G%d" % i))
+    unnamed = group(b, "", slots[2])
+    out = group(b, "Buck A out", slots[1] + [unnamed])
+    group(b, "Buck A", [out] + slots[0])                             # the inner group first in the file
+    group(b, "boost", slots[3])
+
+    for i in range(len(sheet_patterns)):
+        for j, sheet in enumerate(sheets):
+            b.footprint("S%d_%d" % (i, j), 4 * j, 40 + 3 * i, 0, [("1", "smd", "rect", (0, 0), 0, SMD)],
+                        extra='(sheetname "%s") (sheetfile "s.kicad_sch")' % sheet if sheet is not None else "")
+
+    vias = [b.uuid(), b.uuid()]
+    b.via(40, 0, 0.6, 0.3, "V", uid=vias[0]).via(43, 0, 0.6, 0.3, "V", uid=vias[1])
+    group(b, "vias", vias[:1])
+    kinds = [b.uuid() for _ in range(4)]                             # "via" in a rule is each kind of via
+    b.via(50, 0, 0.6, 0.3, "V", uid=kinds[0]).via(53, 0, 0.6, 0.3, "V", ("F.Cu", "In1.Cu"), " blind", uid=kinds[1])
+    b.via(56, 0, 0.6, 0.3, "V", ("In1.Cu", "In2.Cu"), " buried", uid=kinds[2])
+    b.via(59, 0, 0.6, 0.3, "V", ("F.Cu", "In1.Cu"), " micro", uid=kinds[3])
+    group(b, "every via", kinds)
+    pours = [b.uuid(), b.uuid()]
+    for x, uid in zip((40, 45), pours):
+        pts = "(pts (xy %g 5) (xy %g 5) (xy %g 8) (xy %g 8))" % (x, x + 3, x + 3, x)
+        b.raw('\t(zone (net %d) (net_name "P") (layer "F.Cu") (uuid "%s") (hatch edge 0.5) (connect_pads (clearance 0.2))'
+              ' (min_thickness 0.25) (filled_areas_thickness no) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+              ' (polygon %s) (filled_polygon (layer "F.Cu") %s))' % (b.net("P"), uid, pts, pts))
+    group(b, "pours", pours[:1])
+    tuned = track(40, 12, "T")
+    both = track(40, 14, "T")
+    group(b, "first", [both])
+    group(b, "second", [both])
+    b.raw('\t(generated (uuid "%s") (type tuning_pattern) (name "my meander") (layer "F.Cu") (members) (members "%s"))' % (b.uuid(), tuned))
+
+    # Pads 0.4 mm from a track. The pads of M1 and the first pad of M2 get the rule of their
+    # footprint's group. The second pad of M2 is in a group inside M2, so it gets that group's
+    # rule. N1 is in no group.
+    parts = [b.uuid(), b.uuid()]
+    pin = b.uuid()
+    for x, uid in ((40, parts[0]), (48, None)):
+        b.footprint("M1" if uid else "N1", x, 20, 0, [("1", "smd", "rect", (0, 0), 0, SMD), ("2", "smd", "rect", (3, 0), 0, SMD)], uid=uid)
+        track(x - 0.5, 21, "M", 1)
+        track(x + 2.5, 21, "M", 1)
+    b.footprint("M2", 40, 25, 0, [("1", "smd", "rect", (0, 0), 0, SMD)], uid=parts[1], extra=(
+        '(pad "2" smd rect (at 3 0) (size 1 1) (layers "F.Cu" "F.Mask") (uuid "%s")) (group "pins" (uuid "%s") (members "%s"))'
+        % (pin, b.uuid(), pin)))
+    track(39.5, 26, "M", 1)
+    track(42.5, 26, "M", 1)
+    group(b, "parts", parts + [pin])                                  # KiCad leaves the pad out: not the board's own item
+
+    # Edges, each 0.7 mm from a track: a line in a group and one in none, then a line and a slot of
+    # each of four footprints (one in a group, one on a sheet, one that a rule names, one other).
+    lines = [b.uuid(), b.uuid()]
+    for x, uid in zip((40, 46), lines):
+        b.raw('\t(gr_line (start %g 32) (end %g 36) (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "%s"))' % (x, x, uid))
+        track(x + 0.8, 32, "E", 4, True)
+    slot = ("", "np_thru_hole", "oval", (3, 2), 0, '(size 1 2) (drill oval 1 2) (layers "*.Cu" "*.Mask")')
+    line = '(fp_line (start 0 0) (end 0 4) (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "%s"))'
+    grouped = b.uuid()
+    for i, (ref, sheet, uid) in enumerate((("E1", "/", grouped), ("E2", "/io/", None), ("E3", "/", None), ("E4", "/", None))):
+        x = 40 + 8 * i
+        b.footprint(ref, x, 40, 0, [slot], extra='(sheetname "%s") ' % sheet + line % b.uuid(), uid=uid)
+        track(x + 0.8, 40, "E", 4, True)
+        track(x + 4.3, 40, "E", 4, True)
+    group(b, "edges", [lines[0], grouped])
+
+    # A footprint is not a member of itself: of F1 the rule finds the pad, of F2 the footprint.
+    for x, ref in ((40, "F1"), (48, "F2")):
+        b.footprint(ref, x, 50, 0, [("1", "smd", "rect", (0, 0), 0, SMD)])
+
+    # At y = 17 the first two tracks belong to separate lists in one group.
+    # Only a link to the last id or uuid puts the child in Buck A.
+    left, right = track(0, 17, "G0"), track(6, 17, "G0")
+    b.raw('\t(group "Buck A" (uuid "%s") (members) (members "%s") (members "%s"))' % (b.uuid(), left, right))
+    for x, field, use_last in ((12, "uuid", True), (18, "id", True), (24, "uuid", False)):
+        member, old, final = track(x, 17, "G0"), b.uuid(), b.uuid()
+        b.raw('\t(group "child" (uuid "%s") (%s "%s") (members "%s"))' % (old, field, final, member))
+        group(b, "Buck A", [final if use_last else old])
+    return b
+
+
 # ---------------------------------------------------------------------------------------------
 # Creepage (docs/PLAN.md, item 15). Each board is small, its paths chosen so KiCad's graph finds
 # the true shortest one; the distances in the comments are those paths.
@@ -1451,6 +1612,167 @@ def creep_zero_tracks():
     return b
 
 
+def track_precision():
+    """These angles need full precision before formatting the result."""
+    b = Board("track_precision", dru="""(version 1)
+(rule all (constraint track_angle (min 120)))
+(rule lower (condition "A.NetName == 'LOW'") (constraint track_angle (min 45)))
+(rule upper (condition "A.NetName == 'HIGH'") (constraint track_angle (max 45)))
+""")
+    b.outline(0, 0, 85, 30)
+    for i, (name, dx, dy) in enumerate([("UP", 0.5, 0.052583), ("DOWN", 0.5, 0.056327),
+                                         ("TINY", 7, 0.000001), ("LOW", 5, 4.999956), ("HIGH", 5, 5.000044)]):
+        x = 12 + i * 15
+        b.track(x - 7, 10, x, 10, 0.2, "F.Cu", name)
+        b.raw('\t(segment (start %d 10) (end %.6f %.6f) (width 0.2) (layer "F.Cu") '
+              '(net %d) (uuid "%s"))' % (x, x - dx, 10 + dy, b.net(name), b.uuid()))
+    return b
+
+
+def track_directed():
+    """Rounding the joint gives 26.565 degrees one way and 63.435 the other."""
+    b = Board("track_directed", dru="""(version 1)
+(rule both (condition "A.NetName == 'BOTH'") (constraint track_angle (min 120)))
+(rule low (condition "A.NetName == 'LOW'") (constraint track_angle (min 45)))
+(rule high (condition "A.NetName == 'HIGH'") (constraint track_angle (max 45)))
+(rule neither (condition "A.NetName == 'NEITHER'") (constraint track_angle (max 90)))
+""")
+    b.outline(0, 0, 70, 30)
+    for x, name in enumerate(("BOTH", "LOW", "HIGH", "NEITHER")):
+        end = 12 + x * 15
+        b.track(end - 7, 10, end, 10, 0.2, "F.Cu", name)
+        b.raw('\t(segment (start %d 9.999999) (end %.1f 10.999999) (width 0.2) (layer "F.Cu") '
+              '(net %d) (uuid "%s"))' % (end, end - 0.5, b.net(name), b.uuid()))
+    return b
+
+
+def track_half_turn():
+    """The mid of an arc opposite an end. KiCad adds the turns from the start to the mid and from
+    the mid to the end, each from -180 (not included) to 180 degrees. The last bit of the two
+    directions decides if half a turn is 180 or -179.99999999999997, and so the length: one
+    quarter or three quarters of the circle, or 0 or all of it when the start is also the end.
+    No direction here is near a rounding tie, so each correct atan2 gives the same bit."""
+    b = Board("track_half_turn", dru='''(version 1)
+(rule len (constraint track_segment_length (max 8mm)))
+''')
+    b.outline(0, 0, 48, 60)
+    for row, (dx, dy) in enumerate([(2.4, -1.7), (2.25, -2), (2.9, -0.4), (2.8, -1), (2.775, 1.275), (-2.4, 1.7)]):
+        for column in range(4):
+            x, y = 6 + 12 * column, 5 + 10 * row
+            p, opposite, side, other = (x + dx, y + dy), (x - dx, y - dy), (x - dy, y + dx), (x + dy, y - dx)
+            start, mid, end = [(p, opposite, side), (p, opposite, other), (side, p, opposite), (p, opposite, p)][column]
+            b.raw('\t(arc (start %.6f %.6f) (mid %.6f %.6f) (end %.6f %.6f) (width 0.2) (layer "F.Cu") '
+                  '(net %d) (uuid "%s"))' % (*start, *mid, *end, b.net("HALF"), b.uuid()))
+    return b
+
+
+def track_shape():
+    """Item 53: the angle between two tracks that connect, and the length of each track and arc.
+
+    The angle nets (ANG...) must not go under 90 degrees, the MAX nets not over 150, and the length
+    nets (LEN...) must be 0.5 to 4 mm. Each net is one case; the comments give KiCad's answer."""
+    b = Board("track_shape", dru='''(version 1)
+(rule sharp (condition "A.NetName == 'ANG*' && B.NetName == 'ANG*'") (constraint track_angle (min 45*2)))
+(rule straight (condition "A.NetName == 'MAX*'") (constraint track_angle (max 150)))
+(rule soft (severity warning) (condition "A.NetName == 'ANG_WARN'") (constraint track_angle (min 90)))
+(rule quiet (severity ignore) (condition "A.NetName == 'ANG_IGNORE'") (constraint track_angle (min 90)))
+(rule back (layer "B.Cu") (condition "A.NetName == 'ANG_BACK'") (constraint track_angle (min 30)))
+(rule len (condition "A.NetName == 'LEN*'") (constraint track_segment_length (min 0.5mm) (max 4mm)))
+(rule pi (condition "A.NetName == 'LEN_PI*'") (constraint track_segment_length (max 3.141592mm)))
+''')
+    b.outline(-5, -5, 75, 65)
+
+    def t(net, x0, y0, x1, y1, layer="F.Cu", w=0.2):
+        # Every digit to the nanometre (Board.track keeps six).
+        b.raw('\t(segment (start %.6f %.6f) (end %.6f %.6f) (width %g) (layer "%s") (net %d) (uuid "%s"))' % (
+            x0, y0, x1, y1, w, layer, b.net(net), b.uuid()))
+
+    def v(net, x, y, layer="F.Cu"):
+        """Two tracks that leave (x, y) at 45 degrees to each other."""
+        t(net, x, y, x + 3, y, layer)
+        t(net, x + 3, y + 3, x, y, layer)
+
+    def pad(net, x, y, shape, body, angle=0, kind="smd", at=(0, 0)):
+        b.footprint(net, x - at[0], y - at[1], angle, [("1", kind, shape, at, 0, body + (
+            ' (net %d "%s")' % (b.net(net), net) if kind != "np_thru_hole" else ""))])
+
+    # Angles. Row 1: ends that meet.
+    v("ANG_V", 0, 0)                                                   # 45: yes
+    t("ANG_90", 6, 0, 9, 0), t("ANG_90", 9, 0, 9, 3)                   # 90: no
+    t("ANG_89", 12, 0, 15, 0), t("ANG_89", 15, 0, 14.999999, 3)        # 89.99998: yes
+    t("ANG_FOLD", 18, 0, 21, 0), t("ANG_FOLD", 19, 0, 24, 0)           # one on the other, 0: yes
+    t("ANG_ON", 27, 0, 30, 0), t("ANG_ON", 30, 0, 33, 0)               # straight on, 180: no
+    t("ANG_ZERO", 36, 0, 36, 0), t("ANG_ZERO", 36, 0, 39, 0)           # a track of no length, 90: no
+    t("ANG_N1", 42, 0, 45, 0), t("ANG_N2", 45, 0, 42, 2)               # two nets: yes (and no short, see arc_touch)
+    # Row 2: a track that meets another along its length, where KiCad's angle is its own.
+    t("ANG_T", 0, 6, 6, 6), t("ANG_T", 3, 6, 5, 8)                     # 45: yes
+    t("ANG_X", 9, 8, 15, 8), t("ANG_X", 11, 6, 13, 10)                 # 63.4: yes
+    t("ANG_XO", 18, 8, 24, 8), t("ANG_XO", 22, 6, 20, 10)              # 116.6 less 90, 26.6: yes
+    t("ANG_X90", 27, 8, 33, 8), t("ANG_X90", 30, 6, 30, 10)            # 90: no
+    t("ANG_SIDE", 36, 8, 39, 8), t("ANG_SIDE", 39.05, 8, 38, 10)       # copper meets, centre lines don't: no
+    t("ANG_LAYER", 42, 8, 45, 8), t("ANG_LAYER", 45, 8, 42, 10, "B.Cu")  # two layers: no
+    # Row 3: arcs, a via and the other rules.
+    b.arc((0, 14), (1, 13), (2, 14), 0.2, "F.Cu", "ANG_ARC"), t("ANG_ARC", 2, 14, 0, 16)  # an arc: no
+    b.arc((6, 14), (8, 14), (9, 14), 0.2, "F.Cu", "ANG_FLAT"), t("ANG_FLAT", 9, 14, 7, 16)  # a straight one: yes
+    b.arc((12, 14), (15, 14.0001), (18, 14), 0.2, "F.Cu", "ANG_NEAR")   # and one KiCad takes for straight
+    t("ANG_NEAR", 18, 14, 16, 16)                                      # (its centre is 45 m away): yes
+    b.via(21, 14, 0.6, 0.3, "ANG_VIA"), v("ANG_VIA", 21, 14)           # in a via: yes
+    v("ANG_WARN", 27, 14), v("ANG_IGNORE", 33, 14)                     # a warning; not reported
+    v("ANG_BACK", 39, 14), v("ANG_BACK", 45, 14, "B.Cu")               # F.Cu: yes; B.Cu has its own rule: no
+    t("MAX_ON", 51, 14, 54, 14), t("MAX_ON", 54, 14, 57, 14)           # 180 > 150: yes
+    t("MAX_V", 60, 14, 63, 14), t("MAX_V", 63, 14, 63, 17)             # 90: no
+    # Rows 4 and 5: joints in pads, as KiCad's pad polygons have them.
+    sq = '(size 1 1) (layers "F.Cu")'
+    pad("ANG_PAD", 0, 22, "rect", sq), v("ANG_PAD", 0, 22)             # in the pad: no
+    pad("ANG_PADB", 6, 22, "rect", '(size 1 1) (layers "B.Cu")'), v("ANG_PADB", 6, 22)  # the pad is on B.Cu: yes
+    pad("ANG_OFF", 12, 22, "rect", '(size 1 1) (drill (offset 1 0)) (layers "F.Cu")')
+    v("ANG_OFF", 12, 22)                                               # at the pad's position, off its copper: no
+    pad("ANG_LEFT", 18.5, 22, "rect", sq), v("ANG_LEFT", 18, 22)       # on the left edge: no
+    pad("ANG_RIGHT", 23.5, 22, "rect", sq), v("ANG_RIGHT", 24, 22)     # on the right edge: yes
+    pad("ANG_TOP", 30, 22.5, "rect", sq), v("ANG_TOP", 30, 22)         # on the top edge: yes
+    pad("ANG_BOTTOM", 36, 21.5, "rect", sq), v("ANG_BOTTOM", 36, 22)   # on the bottom edge: no
+    pad("ANG_ROUND", 42, 22, "circle", sq), v("ANG_ROUND", 42.499, 22)  # in the circle, not in its polygon: yes
+    pad("ANG_ROUND2", 48, 22, "circle", sq), v("ANG_ROUND2", 48.49, 22)  # in both: no
+    pad("ANG_NPTH", 54, 22, "circle", '(size 1 1) (drill 1) (layers "*.Cu" "*.Mask")', kind="np_thru_hole")
+    v("ANG_NPTH", 54, 22)                                              # in an unplated hole: no
+    pad("ANG_TURN", 0, 30, "rect", '(size 2 1) (layers "F.Cu")', angle=30)
+    v("ANG_TURN", 0.7, 30 - 0.4)                                       # in a turned pad: no
+    pad("ANG_OVAL", 6, 30, "oval", '(size 2 1) (layers "F.Cu")', angle=20), v("ANG_OVAL", 6.9, 30 - 0.2)  # no
+    pad("ANG_OVAL2", 13, 30, "oval", '(size 2 1) (layers "F.Cu")'), v("ANG_OVAL2", 13.999, 30)  # past its polygon: yes
+    pad("ANG_RR", 19, 30, "roundrect", '(size 1 1) (layers "F.Cu") (roundrect_rratio 0.25)')
+    v("ANG_RR", 19.45, 30.45)                                          # in the cut corner: yes
+    pad("ANG_RR2", 25, 30, "roundrect", '(size 1 1) (layers "F.Cu") (roundrect_rratio 0.25)')
+    v("ANG_RR2", 25.4, 30.4)                                           # inside it: no
+    pad("ANG_CH", 31, 30, "roundrect", '(size 1 1) (layers "F.Cu") (roundrect_rratio 0) (chamfer_ratio 0.4) '
+        '(chamfer bottom_right)'), v("ANG_CH", 31.35, 30.35)            # cut off by the chamfer: yes
+    pad("ANG_TRAP", 37, 30, "trapezoid", '(size 1 1) (rect_delta 0 0.4) (layers "F.Cu")')
+    v("ANG_TRAP", 37.45, 30.45)                                        # at the long side: no
+    pad("ANG_TRAP2", 56, 30, "trapezoid", '(size 1 1) (rect_delta 0 0.4) (layers "F.Cu")')
+    v("ANG_TRAP2", 56.45, 29.6)                                        # at the short side: yes
+    custom = ('(size 0.6 0.6) (layers "F.Cu") (options (clearance outline) (anchor rect)) (primitives '
+              '(gr_poly (pts (xy 0 0) (xy 2 0) (xy 2 1) (xy 0 1)) (width 0) (fill yes)))')
+    pad("ANG_CUST", 44, 30, "custom", custom), v("ANG_CUST", 45.5, 30.5)  # in the primitive: no
+    pad("ANG_CUST2", 50, 30, "custom", custom), v("ANG_CUST2", 51.5, 29.8)  # beside it: yes
+
+    # Lengths. Row 6: at the limits, to the nanometre.
+    t("LEN_MIN", 0, 40, 0.5, 40), t("LEN_MIN1", 3, 40, 3.499999, 40)   # no; yes
+    t("LEN_MAX", 6, 40, 10, 40), t("LEN_MAX1", 12, 40, 16.000001, 40)  # no; yes
+    t("LEN_DIAG", 20, 40, 22.4, 43.2), t("LEN_DIAG1", 25, 40, 27.4, 43.200001)  # 4: no; 4.0000008, truncated: no
+    t("LEN_DIAG2", 30, 40, 32.4, 43.200002)                            # 4.0000016, 4.000001: yes
+    t("LEN_ZERO", 36, 40, 36, 40)                                      # 0: yes
+    # Row 7: arcs. The length is of the arc, dropped to whole nanometres.
+    b.arc((0, 50), (1, 49), (2, 50), 0.2, "F.Cu", "LEN_PI")            # 3141592 nm, the maximum: no
+    b.arc((6, 50), (7, 48.99), (8, 50), 0.2, "F.Cu", "LEN_PI1")        # 3.162 mm: yes
+    b.arc((12, 50), (14, 50), (17, 50), 0.2, "F.Cu", "LEN_ARC1")       # straight, 5 mm: yes
+    b.arc((20, 50), (21.6, 50.0001), (23.2, 50), 0.2, "F.Cu", "LEN_ARC2")  # nearly so, 3.2 mm: no
+    # Three quarters of a turn, 11.78 mm. KiCad adds the turn from the start to the mid and that from
+    # the mid to the end, each at most half a turn: with the mid near the end, it gets 3.927 mm.
+    b.arc((30.5, 50), (26, 51.5), (28, 47.5), 0.2, "F.Cu", "LEN_ARC3")  # yes
+    b.arc((38.5, 50), (34, 48.5), (36, 47.5), 0.2, "F.Cu", "LEN_ARC4")  # no
+    t("FREE", 45, 50, 60, 50), v("FREE", 65, 50)                       # no rule: no
+    return b
+
+
 REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
@@ -1463,7 +1785,8 @@ CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_n
 BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit,
-          arc_centres, turned_pads, net_of_group] + CREEPAGE_BOARDS
+          arc_centres, turned_pads, net_of_group, track_shape, track_directed, track_precision, track_half_turn,
+          rule_members, group_number, group_property, group_literal] + CREEPAGE_BOARDS
 
 
 def stable_uuids(text, given, name):

@@ -19,6 +19,7 @@ nanometre, and every value read from a file is rounded to one).
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
 | `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.8's integer distances between straight shapes (`SEG::NearestPoint`, `SquaredDistance`, `Intersects`, the circle and segment `Collide`, an exact `rescale`), for ties within a nanometre. |
 | `kicad_arc.hpp/.cpp` (internal) | KiCad 10.0.9 uses `CalcArcCenter` to round the centre and measures the radius from the start point. The reader uses this geometry for tracks, custom pads and outline arcs. It sets `Board::incomplete_geometry` for the two-chord fallback (arcs and circles), arcs in Edge.Cuts polygons and three-point arcs with equal ends and a different midpoint. The reader also sets it for an Edge.Cuts graphic that it skips (a Bezier curve or an arc in the format before KiCad 6). |
+| `track_checks.hpp/.cpp` (internal) | What KiCad 10.0.9 measures for `track_angle` and `track_segment_length`: the joint of two tracks and its angle, a track's length, the polygon KiCad draws for a pad, and whether a point is in a pad. |
 | `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). |
 | `areas.hpp/.cpp` (internal) | Courtyards from their graphics, and the area tests: overlap deeper than the DRC epsilon, enclosure, track keepouts. |
 | `dru.hpp/.cpp` | Custom rules: the `.kicad_dru` reader, the condition language compiled to a small tree, and its evaluation with KiCad's semantics. |
@@ -98,7 +99,18 @@ compared only when their fills' boxes meet, by their edges; a teardrop is tested
 **Single items.** Track width, via diameter, drill size (vias, and pad holes against the
 minimum through hole: the narrow side against the minimum, the long side against the
 maximum), annular ring (vias by formula; pads by formula for simple shapes and measured for
-custom, offset, trapezoid and chamfered pads).
+custom, offset, trapezoid and chamfered pads), and the length of each track and arc when a
+`track_segment_length` rule asks for it.
+
+**Track angles** (`DRC_TEST_PROVIDER_TRACK_ANGLE`, `Checker::track_angle_checks`). The
+connectivity pass lists the pairs of tracks whose copper meets, only when a `track_angle` rule
+exists. The joint is KiCad's `SEG::Intersect`, rounded to whole nm, and the angle is KiCad's arc
+cosine of two unit vectors. Each direction has its own rounded joint and angle. Each direction that fails
+gives a finding with the tracks in that order. KiCad skips a joint in a pad, and finds the pad by the polygon it draws for it: chords
+inside the round parts, by the project's `max_error`, and an even-odd ray test that has the left
+and bottom edges inside. `track_checks.cpp` makes the same polygons. For a custom pad, KiCad
+joins several polygons. HyperDRC decides such a pad by its exact shape, and counts a joint too
+near its edge as not checked (`DrcResult::track_joints_unchecked`, exit 3).
 
 **Rule areas and custom disallow rules** (`DRC_TEST_PROVIDER_DISALLOW`). A track crossing a
 keepout that bars tracks is a finding for every such keepout. Every other item (vias by kind,
@@ -132,6 +144,19 @@ look the same to every condition share one interned `RuleItem`, so resolved cons
 cached per (constraint, kind of item, kind of item, layer) per thread. A rule using anything
 HyperDRC can't evaluate is "not applied": listed in the report, and the run can't come out
 clean (exit 3).
+
+**Groups and sheets.** The reader puts each item in its group once it has read the whole board,
+as KiCad does: a group names its members by id, and they can come after it in the file. An item
+is in one group at most, and a group can be in a group. The reader appends each
+`members` list. The last `id` or `uuid` identifies a plain group. For a generated
+group the first field gives the identifier. `memberOfGroup()` looks at the item's own
+group, or at its footprint's group if it has none, and then at each group around that one. A pad
+that is in a group inside its footprint is thus not in the footprint's group. `memberOfSheet()`
+and `memberOfSheetOrChildren()` compare the sheet path of the item's footprint; an item that is
+not in a footprint is in no sheet. The group is part of the interned `RuleItem` only if a rule
+asks for it. KiCad refuses the whole rule file if one of these functions has no name to look for,
+and HyperDRC does the same. Names are compared with a port of `wxString::Matches`, which is not a
+usual wildcard match (`a*?` matches `a`).
 
 **Area and courtyard functions** (`intersectsArea`, `enclosedByArea`, `intersectsKeepout` and
 the deprecated `insideArea`, `intersectsCourtyard` and its front and back forms) depend on
@@ -267,8 +292,9 @@ as not fully checked (exit 3) when a creepage rule is applied to a board that ha
   board in memory, where a pad of a turned footprint can be 1 nm from its place in the file.
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
-  kernel and area tests, and the creepage engine (determinism, the limit, continuous paths whose
-  steps add up, the straight-gap lower bound, on both faces with walls), and the whole suite under ASan/UBSan and TSan.
+  kernel and area tests, the creepage engine (determinism, the limit, continuous paths whose
+  steps add up, the straight-gap lower bound, on both faces with walls), and the ports of KiCad's
+  integer, arc and pad geometry, and the whole suite under ASan/UBSan and TSan.
   Inputs a fuzz run once failed on are kept in `fuzz/corpus*` and replayed first on every run:
   `fuzz/corpus_geometry/near-straight-arc` is an arc whose centre is hundreds of metres away,
   where the witness points once missed the distance by 61 fm.

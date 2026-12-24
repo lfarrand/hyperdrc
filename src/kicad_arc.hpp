@@ -11,6 +11,13 @@
 
 namespace hd {
 
+// KiCad measures vectors on an axis or a diagonal without hypot.
+double kicad_norm(Vec v);
+// The file reader converts collinear arcs and arcs with a centre outside the coordinate range.
+bool kicad_straight_arc(Vec start, Vec mid, Vec end);
+// PCB_ARC::GetLength in nm. The two turns at the midpoint each span at most half a circle.
+double kicad_arc_length(Vec start, Vec mid, Vec end);
+
 // The angle of a vector in degrees, (-180, 180] but for -180 on the axis (EDA_ANGLE(VECTOR2D)).
 double kicad_angle_deg(Vec v);
 

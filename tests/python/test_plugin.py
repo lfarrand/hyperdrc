@@ -12,6 +12,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PLUGIN = os.path.join(ROOT, "kicad_plugin")
@@ -116,6 +117,12 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn("Not checked", self.action.summary({"violations": [], "stats": {"pads_not_checked": 0}}))
         self.assertEqual(self.action.summary({"violations": [{"description": "x"}], "seconds": 1}), "1 violation in 1.000 s.\n  x")
 
+    def test_unchecked_tracks(self):
+        stats = {"track_joints_unchecked": 2, "track_lengths_unchecked": 1}
+        self.assertIn("Not checked yet: 2 track joint(s), 1 track length(s).",
+                      self.action.summary({"stats": stats}))
+        self.assertNotIn("Not checked", self.action.summary({"stats": dict.fromkeys(stats, 0)}))
+
     def test_run_check_failures(self):
         with self.assertRaises(RuntimeError) as e:
             self.action.run_check("hd", "b", None, run=lambda *a, **k: Proc(1, "boom"))
@@ -170,6 +177,72 @@ class PluginTests(unittest.TestCase):
         action.find_checker = lambda: "hd"
         p.Run()
         self.assertIn("HyperDRC failed: disk full", messages[-1][0])
+
+    def test_save_returns_false(self):
+        messages = []
+        action, p = self.plugin(messages, save=lambda path, board: False)
+        action.find_checker = lambda: "hd"
+        p.Run()
+        self.assertIn("could not save the board copy", messages[-1][0])
+        self.assertEqual(messages[-1][1], 1 | 2)
+
+    def test_rules_copy_failure(self):
+        messages = []
+        os.mkdir(os.path.splitext(self.board)[0] + ".kicad_dru")
+        action, p = self.plugin(messages)
+        action.find_checker = lambda: "hd"
+        action.run_check = mock.Mock()
+        p.Run()
+        action.run_check.assert_not_called()
+        self.assertIn("HyperDRC failed", messages[-1][0])
+        self.assertEqual(messages[-1][1], 1 | 2)
+
+    def test_unnamed_board(self):
+        messages = []
+
+        def save(path, board):
+            return shutil.copyfile(self.board, path)
+
+        action = load_action(with_kicad=True, messages=messages, save=save)
+        action.find_checker = lambda: "hd"
+        calls = []
+
+        def check(binary, path, project):
+            calls.append((os.path.basename(path), project))
+            return {}
+
+        action.run_check = check
+        action.HyperDrcAction().Run()
+        self.assertEqual(calls, [("board.kicad_pcb", None)])
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_custom_rules_on_board_copy(self):
+        os.environ["HYPERDRC"] = os.environ["HD_BIN"]
+        base = os.path.join(self.tmp, "board rev.2")
+        self.board = base + ".kicad_pcb"
+        for tracks, rules, expected in [
+                ([(1005, 5, 1012, 5, 0.2), (1012, 5, 1006, 8, 0.3)],
+                 "(rule a (constraint track_angle (min 10)))\n(rule w (constraint track_width (min 0.3mm)))",
+                 ("track_width: 1", "1 track joint(s)")),
+                ([(-800, -800, 800, 800, 0.2)], "(rule len (constraint track_segment_length (max 1000mm)))",
+                 ("0 violations", "1 track length(s)"))]:
+            with self.subTest(rules=rules):
+                with open(self.board, "w") as f:
+                    f.write('(kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (net 1 "N")')
+                    for track in tracks:
+                        f.write('(segment (start %g %g) (end %g %g) (width %g) (layer "F.Cu") (net 1))' % track)
+                    f.write(")")
+                with open(base + ".kicad_dru", "w") as f:
+                    f.write("(version 1)\n" + rules)
+                messages = []
+                _, plugin = self.plugin(messages)
+                plugin.Run()
+                text, style = messages[-1]
+                self.assertEqual(style, 1 | 4, text)
+                for part in expected:
+                    self.assertIn(part, text)
+                with open(base + ".kicad_dru") as f:
+                    self.assertEqual(f.read(), "(version 1)\n" + rules)
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_run_end_to_end(self):

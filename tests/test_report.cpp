@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cmath>
 #include <sstream>
 
 #include "fixtures.hpp"
@@ -82,6 +83,46 @@ TEST_CASE("negative zero is printed as zero", "[report]") {
     CHECK(describe(b, v) == "clearance: 0.000 mm < 0.000 mm at (0.000, 0.000) mm:");
     v.severity = "warning";
     CHECK(describe(b, v) == "clearance (warning): 0.000 mm < 0.000 mm at (0.000, 0.000) mm:");
+}
+
+TEST_CASE("track_angle has the same text on each platform", "[report]") {
+    const Board b = read_board(Pcb().str());
+    auto text = [&](double angle) {
+        DrcResult r;
+        Violation v;
+        v.type = vt::kTrackAngle;
+        v.actual = v.gap = angle;
+        v.required = 45;
+        r.violations = {v};
+        std::ostringstream js;
+        write_json(js, b, Rules{}, r, "x");
+        const std::string s = js.str();
+        const std::size_t from = s.find("\"actual\": "), to = s.find(", \"layer\"", from);
+        REQUIRE(to != std::string::npos);
+        return s.substr(from, to - from);
+    };
+    auto shown = [](const std::string& n) { return "\"actual\": " + n + ", \"gap\": " + n + ", \"required\": 45.000000"; };
+
+    // std::acos on macOS and on Linux x86-64, for the same joints.
+    CHECK(text(59.989996037919695) == shown("59.9899960379"));
+    CHECK(text(59.989996037919667) == shown("59.9899960379"));
+    CHECK(text(1.0099892155808021) == shown("1.0099892156"));
+    CHECK(text(1.0099892155808163) == shown("1.0099892156"));
+    // 90.0027... less 90 keeps the error of the larger angle: 12 digits are too many.
+    CHECK(text(0.0027805726113854234) == shown("0.0027805726"));
+    CHECK(text(0.0027805726113996343) == shown("0.0027805726"));
+    // A whole angle, and the next double on each side.
+    for (double x : {45.0, std::nextafter(45.0, 0.0), std::nextafter(45.0, 90.0)}) CHECK(text(x) == shown("45.000000"));
+    CHECK(text(0) == shown("0.000000"));
+    CHECK(text(180) == shown("180.000000"));
+
+    // KiCad's own text comes from "%.3f", "%.4f" near a limit and "%.3e" for a small angle.
+    CHECK(text(6.003500169845692) == shown("6.0035001698"));
+    CHECK(text(6.427499853790959) == shown("6.4274998538"));
+    CHECK(text(44.999747895) == shown("44.999747895"));
+    CHECK(text(45.000252104) == shown("45.000252104"));
+    CHECK(text(8.1851113456e-06) == shown("8.1851113e-06"));
+    CHECK(text(8.5377364625e-07) == shown("8.5377365e-07"));  // the smallest angle of std::acos
 }
 
 TEST_CASE("report names each item's net as checked: after propagation, or as written", "[report]") {

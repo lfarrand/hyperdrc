@@ -65,6 +65,9 @@ struct PadCopper {
     Vec size;                 // as given
     Vec offset;               // as given (pad frame)
     double chamfer_ratio = 0; // as given
+    double rratio = 0;        // as given
+    unsigned chamfers = 0;    // as given
+    Vec delta;                // as given
     std::vector<PadPart> parts;
     std::vector<Polygon> polys;
     BBox box;                 // of all parts, radii included
@@ -77,6 +80,10 @@ inline double half_of(double v) { return std::trunc(v / 2); }
 // 45 degrees, std::sin and std::cos of the angle in radians otherwise.
 double kicad_sin(double deg);
 double kicad_cos(double deg);
+
+// KiCad's RotatePoint of a point in whole nm about the origin, by an angle in degrees: rounded to
+// whole nm, exact at multiples of 90 degrees.
+Vec kicad_rotate(Vec p, double deg);
 
 // The distance KiCad measures between two points given relative to a pad's centre after
 // turning both by the pad's angle: each turned and rounded to whole nm (RotatePoint), the

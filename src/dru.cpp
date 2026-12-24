@@ -25,6 +25,8 @@ const char* constraint_name(Constraint c) {
         case Constraint::PhysicalClearance: return "physical_clearance";
         case Constraint::PhysicalHoleClearance: return "physical_hole_clearance";
         case Constraint::Creepage: return "creepage";
+        case Constraint::TrackAngle: return "track_angle";
+        case Constraint::TrackSegmentLength: return "track_segment_length";
         case Constraint::Other: break;
     }
     return "other";
@@ -45,10 +47,48 @@ bool iequals(std::string_view a, std::string_view b) {
     return true;
 }
 
+// wxString::Matches (wxWidgets 3.2, src/common/string.cpp), step for step.
+bool wx_matches(std::string_view mask, std::string_view text) {
+    constexpr std::size_t kNone = std::string_view::npos;
+    std::size_t m = 0, t = 0, star_mask = kNone, star_text = 0;
+    for (;;) {
+        while (m < mask.size()) {
+            if (mask[m] == '*') {
+                star_mask = m;
+                star_text = t;
+                m = mask.find_first_not_of("*?", m);
+                if (m == kNone) return true;
+                const std::size_t end = std::min(mask.find_first_of("*?", m), mask.size());
+                const std::string_view literal = mask.substr(m, end - m);
+                const std::size_t at = text.find(literal, t);
+                if (at == kNone) return false;
+                t = at + literal.size();
+                m = end;
+            } else if (t == text.size()) {
+                return false;
+            } else if (mask[m] == '?') {  // one character: all the bytes of it in UTF-8
+                ++t;
+                while (t < text.size() && (static_cast<unsigned char>(text[t]) & 0xC0u) == 0x80u) ++t;
+                ++m;
+            } else {
+                if (mask[m] != text[t]) return false;
+                ++m;
+                ++t;
+            }
+        }
+        if (t == text.size()) return true;
+        if (star_mask == kNone) return false;
+        t = star_text + 1;  // text is left: let the last '*' take one more
+        m = star_mask;
+        star_mask = kNone;
+    }
+}
+
 }  // namespace
 
 bool kicad_matches(std::string_view p, std::string_view t, bool case_sensitive) {
-    auto eq = [&](char x, char y) { return case_sensitive ? x == y : lower(x) == lower(y); };
+    if (case_sensitive) return wx_matches(p, t);
+    auto eq = [](char x, char y) { return lower(x) == lower(y); };
     std::size_t pi = 0, ti = 0, star = std::string_view::npos, mark = 0;
     while (ti < t.size()) {
         if (pi < p.size() && (p[pi] == '?' || (p[pi] != '*' && eq(p[pi], t[ti])))) {
@@ -119,7 +159,8 @@ enum class Prop : std::uint8_t {
 
 enum class Fn : std::uint8_t {
     InDiffPair, IsCoupledDiffPair, HasNetclass, HasExactNetclass, IsPlated, IsMicroVia, IsBlindVia, IsBuriedVia,
-    IsBlindBuriedVia, ExistsOnLayer, MemberOfFootprint, Area,
+    IsBlindBuriedVia, ExistsOnLayer, MemberOfFootprint, MemberOfGroup, MemberOfSheet,
+    MemberOfSheetOrChildren, Area,
 };
 
 }  // namespace
@@ -287,10 +328,13 @@ class Parser {
 public:
     explicit Parser(std::string_view s) : lex_(s) { advance(); }
 
-    NodeP parse() {
+    NodeP parse(bool rule_condition) {
         NodeP n = expr(1);
         while (cur_.t == Tok::Semi) advance();
         if (cur_.t != Tok::End) fail("unexpected input");
+        // LIBEVAL checks for missing units only if the condition has one number.
+        // Constraint expressions have separate unit checks.
+        if (rule_condition && numbers_ == 1 && !bare_.empty()) fail("missing units for '" + bare_ + "'");
         return n;
     }
 
@@ -298,6 +342,8 @@ private:
     Lexer lex_;
     Token cur_;
     int depth_ = 0;
+    int numbers_ = 0;
+    std::string bare_;
 
     void advance() {
         cur_ = lex_.next();
@@ -337,6 +383,7 @@ private:
             return n;
         }
         if (cur_.t == Tok::Minus) {
+            ++numbers_;  // LIBEVAL compiles unary minus as zero minus the operand.
             advance();
             auto n = std::make_unique<Node>();
             n->kind = Node::Unary;
@@ -355,6 +402,7 @@ private:
         auto n = std::make_unique<Node>();
         switch (cur_.t) {
             case Tok::Number:
+                ++numbers_;
                 n->kind = Node::Num;
                 n->text = cur_.text;
                 advance();
@@ -362,6 +410,8 @@ private:
                     n->has_unit = true;
                     n->scale = cur_.scale;
                     advance();
+                } else {
+                    bare_ = n->text;
                 }
                 return n;
             case Tok::String:
@@ -381,6 +431,7 @@ private:
                         flatten_args(std::move(args), n->kids);
                     }
                     if (cur_.t != Tok::RParen) fail("missing ')'");
+                    validate_name(*n);
                     advance();
                 }
                 return n;
@@ -392,6 +443,29 @@ private:
                 return inner;
             }
             default: fail("unexpected token");
+        }
+    }
+
+    // Validate every nested call before an unsupported outer call can skip it.
+    static void validate_name(const Node& field) {
+        std::string name;
+        for (char ch : field.text) name += lower(ch);
+        // LIBEVAL passes the text of each argument node to the function during
+        // compilation. The function pops the last argument. A property or an
+        // operator has no text. getField checks only that an argument exists.
+        const bool group_name = name == "memberofgroup" || name == "memberof";
+        const bool sheet_name = name == "memberofsheet" || name == "memberofsheetorchildren";
+        const bool component_name = name == "hascomponentclass";
+        if (group_name || sheet_name || component_name || name == "getfield") {
+            for (const auto& k : field.kids)
+                if (k->kind == Node::Ident && !iequals(k->text, "null") && k->text != "A" && k->text != "B" &&
+                    k->text != "AB" && k->text != "L")
+                    throw SyntaxError{"unrecognized item '" + k->text + "'"};
+            const Node* arg = field.kids.empty() ? nullptr : field.kids.back().get();
+            if (!arg || (name != "getfield" && arg->text.empty())) {
+                const char* what = group_name ? "group" : sheet_name ? "sheet" : component_name ? "component class" : "field";
+                throw SyntaxError{std::string("missing ") + what + " name argument to " + field.text + "()"};
+            }
         }
     }
 
@@ -450,6 +524,9 @@ const FnInfo kFns[] = {
     {"isblindburiedvia", Fn::IsBlindBuriedVia, AreaFn::IntersectsArea, 0},
     {"existsonlayer", Fn::ExistsOnLayer, AreaFn::IntersectsArea, 1},
     {"memberoffootprint", Fn::MemberOfFootprint, AreaFn::IntersectsArea, 1},
+    {"memberofgroup", Fn::MemberOfGroup, AreaFn::IntersectsArea, 1},
+    {"memberofsheet", Fn::MemberOfSheet, AreaFn::IntersectsArea, 1},
+    {"memberofsheetorchildren", Fn::MemberOfSheetOrChildren, AreaFn::IntersectsArea, 1},
     {"intersectsarea", Fn::Area, AreaFn::IntersectsArea, 1},
     {"enclosedbyarea", Fn::Area, AreaFn::EnclosedByArea, 1},
     {"intersectskeepout", Fn::Area, AreaFn::IntersectsKeepout, 1},
@@ -462,7 +539,7 @@ const FnInfo kFns[] = {
     {"insidebackcourtyard", Fn::Area, AreaFn::IntersectsBackCourtyard, 1},
 };
 // Functions KiCad has that HyperDRC doesn't evaluate yet.
-const char* const kKnownFns[] = {"fromto", "memberof", "memberofgroup", "memberofsheet", "memberofsheetorchildren",
+const char* const kKnownFns[] = {"fromto", "memberof",
                                   "getfield", "innetchain", "hasnetchain", "innetchainclass", "hascomponentclass",
                                   "customproperty", "hascustomproperty", "isstackedvia"};
 
@@ -573,11 +650,20 @@ private:
             return unsupported("property " + var + "." + field.text);
         }
         if (field.kind != Node::Call) throw SyntaxError{"expected a property or function after '.'"};
+        // KiCad also compiles arguments the outer function does not consume.
+        // Use the normal expression checks, including receiver and function
+        // lookup, without adding the nested expression to the rule's inputs.
+        for (const auto& arg : field.kids) {
+            if (arg->kind == Node::Str || arg->kind == Node::Num) continue;
+            Condition nested;
+            CodeGen(nested).gen(*arg);
+        }
         if (item == 3) return unsupported("L." + field.text + "()");
         std::string name;
         for (char ch : field.text) name += lower(ch);
         for (const auto& f : kFns) {
             if (name != f.name) continue;
+            const bool group = f.fn == Fn::MemberOfGroup, sheet = f.fn == Fn::MemberOfSheet || f.fn == Fn::MemberOfSheetOrChildren;
             if (static_cast<int>(field.kids.size()) != f.args) return unsupported(field.text + "() with " + std::to_string(field.kids.size()) + " arguments");
             e->op = Op::Call;
             e->fn = f.fn;
@@ -598,6 +684,8 @@ private:
                 c_.uses_footprint = true;
                 if (e->str.size() > 1 && e->str[0] == '$') return unsupported("memberOfFootprint('" + e->str + "')");
             }
+            if (sheet) c_.uses_footprint = true;
+            if (group) c_.uses_group = true;
             if (f.fn == Fn::Area && f.area >= AreaFn::IntersectsCourtyard && e->str.size() > 1 && e->str[0] == '$')
                 return unsupported(field.text + "('" + e->str + "')");
             if (f.fn == Fn::Area) {
@@ -814,6 +902,43 @@ bool fp_selector(const Ctx& c, int fp, const std::string& sel) {
     return sel.find(':') != std::string::npos && kicad_matches(sel, c.w.footprint_lib_id(fp));
 }
 
+bool in_group(const Ctx& c, int group, const std::string& pattern) {
+    for (; group >= 0; group = c.w.group_parent(group))
+        if (kicad_matches(pattern, c.w.group_name(group))) return true;
+    return false;
+}
+
+// The names of a sheet path (wxSplit): '\' before '/' or '\' makes it an ordinary character.
+std::vector<std::string> split_sheet(std::string_view path) {
+    std::vector<std::string> out;
+    if (path.empty()) return out;
+    out.emplace_back();
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        if (path[i] == '/') {
+            out.emplace_back();
+        } else {
+            if (path[i] == '\\' && i + 1 < path.size() && (path[i + 1] == '/' || path[i + 1] == '\\')) ++i;
+            out.back() += path[i];
+        }
+    }
+    return out;
+}
+
+// memberOfSheet() and, with `children`, memberOfSheetOrChildren(). One '/' at the end of the path
+// or of the pattern does not count, so '/' is the root sheet.
+bool in_sheet(const Ctx& c, int fp, std::string_view pattern, bool children) {
+    if (fp < 0) return false;
+    std::string_view path = c.w.footprint_sheet(fp);
+    if (!path.empty() && path.back() == '/') path.remove_suffix(1);
+    if (!pattern.empty() && pattern.back() == '/') pattern.remove_suffix(1);
+    if (!children) return kicad_matches(pattern, path) || (path.empty() && pattern == "/");
+    const std::vector<std::string> have = split_sheet(path), want = split_sheet(pattern);
+    if (want.size() > have.size()) return false;
+    for (std::size_t i = 0; i < want.size(); ++i)
+        if (!kicad_matches(want[i], have[i])) return false;
+    return true;
+}
+
 Value call(const Ctx& c, const Expr& e) {
     const RuleItem* it = e.item == 2 ? c.items[0] : c.items[e.item];
     switch (e.fn) {
@@ -847,7 +972,11 @@ Value call(const Ctx& c, const Expr& e) {
                 if ((it->layers >> l & 1u) && layer_matches(c, l, e.str)) return number(1);
             return number(0);
         }
-        case Fn::MemberOfFootprint: return number(it && fp_selector(c, it->footprint, e.str));
+        // A footprint is not a member of itself (KiCad asks for the item's parent footprint only).
+        case Fn::MemberOfFootprint: return number(it && it->type != RuleItemType::Footprint && fp_selector(c, it->footprint, e.str));
+        case Fn::MemberOfGroup: return number(it && in_group(c, it->group, e.str));
+        case Fn::MemberOfSheet: return number(it && in_sheet(c, it->footprint, e.str, false));
+        case Fn::MemberOfSheetOrChildren: return number(it && in_sheet(c, it->footprint, e.str, true));
         case Fn::Area: {
             if (!it) return number(0);
             std::optional<bool> r = c.w.area(e.area, e.str, *it, c.layer);
@@ -905,12 +1034,12 @@ Value eval(const Ctx& c, const Expr& e) {
 
 }  // namespace
 
-Condition compile_condition(std::string_view text) {
+static Condition compile_expression(std::string_view text, bool rule_condition) {
     Condition c;
     c.text = std::string(text);
     try {
         Parser p(text);
-        NodeP tree = p.parse();
+        NodeP tree = p.parse(rule_condition);
         CodeGen g(c);
         c.root = g.gen(*tree);
     } catch (const SyntaxError& e) {
@@ -919,6 +1048,8 @@ Condition compile_condition(std::string_view text) {
     }
     return c;
 }
+
+Condition compile_condition(std::string_view text) { return compile_expression(text, false); }
 
 bool evaluate(const Condition& cond, const RuleWorld& w, const RuleItem& a, const RuleItem* b, int layer, Constraint constraint) {
     if (!cond.root) return false;
@@ -940,6 +1071,9 @@ public:
     std::vector<std::string_view> layer_names(int) const override { return {}; }
     std::string_view footprint_reference(int) const override { return {}; }
     std::string_view footprint_lib_id(int) const override { return {}; }
+    std::string_view footprint_sheet(int) const override { return {}; }
+    std::string_view group_name(int) const override { return {}; }
+    int group_parent(int) const override { return -1; }
     std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
 
 private:
@@ -1012,6 +1146,8 @@ Constraint constraint_of(const std::string& name) {
         {"physical_hole_clearance", Constraint::PhysicalHoleClearance},
         {"mechanical_hole_clearance", Constraint::PhysicalHoleClearance},
         {"creepage", Constraint::Creepage},
+        {"track_angle", Constraint::TrackAngle},
+        {"track_segment_length", Constraint::TrackSegmentLength},
     };
     auto it = kTypes.find(name);
     return it == kTypes.end() ? Constraint::Other : it->second;
@@ -1033,7 +1169,7 @@ bool known_constraint(const std::string& n) {
 
 std::uint32_t disallow_flag(const std::string& w) {
     if (w == "track") return disallow::kTracks;
-    if (w == "via") return disallow::kVias;
+    if (w == "via") return disallow::kAnyVia;
     if (w == "through_via") return disallow::kThroughVias;
     if (w == "blind_via") return disallow::kBlindVias;
     if (w == "buried_via") return disallow::kBuriedVias;
@@ -1114,7 +1250,7 @@ private:
                     error(c.line, "rule '" + r.name + "': missing condition expression");
                     continue;
                 }
-                Condition cond = compile_condition(c.items[1].atom);
+                Condition cond = compile_expression(c.items[1].atom, true);
                 if (!cond.error.empty()) error(c.line, "rule '" + r.name + "': could not parse expression '" + cond.text + "': " + cond.error);
                 r.condition = std::move(cond);
             } else if (h == "layer") {
@@ -1220,8 +1356,15 @@ private:
                 error(v.line, "rule '" + r.name + "': bad " + h + " value '" + text + "'");
                 continue;
             }
-            // Distances need units (mm, mil, in); KiCad rejects a bare number.
-            if (std::none_of(text.begin(), text.end(), [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)); })) {
+            // Distances need units (mm, mil, in); KiCad rejects a bare number. An angle is a number
+            // of degrees with no unit; KiCad rejects any, "deg" too, and rounds it to whole degrees.
+            const bool units = std::any_of(text.begin(), text.end(), [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)); });
+            if (k.type == Constraint::TrackAngle) {
+                if (units) {
+                    error(v.line, "rule '" + r.name + "': an angle takes no units: '" + text + "'");
+                    continue;
+                }
+            } else if (!units) {
                 error(v.line, "rule '" + r.name + "': missing units for '" + text + "'");
                 continue;
             }

@@ -12,7 +12,8 @@ runs it on the open board in one click.
 and zone fills against each other, the board outline and rule areas: copper clearance (net
 classes, diff pair gaps, pad and footprint overrides, net ties), shorts, crossing tracks, hole
 clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, drill
-size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), and the
+size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), the
+angle between connected tracks and the length of each track (when a custom rule asks), and the
 board's custom rules (`.kicad_dru`), area and courtyard conditions included, and creepage
 (exact shortest paths over the board's surface: the physical one by default, KiCad's with
 `--creepage-kicad`). Like KiCad, it
@@ -103,7 +104,7 @@ Any option overrides the project.
 | `--timing` | | Add the time of each stage to the report (`timing`, in seconds). It describes the run, so it differs from run to run. |
 
 Exit codes: `0` no violations, `2` violations found, `3` no violations but the board isn't
-proven clean (a custom rule HyperDRC can't apply, or a zone KiCad hasn't filled), `1` error
+proven clean (a custom rule HyperDRC can't apply or can't fully check, or a zone KiCad hasn't filled), `1` error
 (nothing written), `64` bad command line.
 
 ### In KiCad: the action plugin
@@ -112,7 +113,7 @@ Copy (or symlink) `kicad_plugin/hyperdrc` into KiCad's scripting plugins folder 
 `hyperdrc` binary in the plugin's `bin/` folder (or on the PATH, or set `HYPERDRC` to its
 path). In the PCB editor, use **Tools > External Plugins > HyperDRC** or its toolbar button.
 It checks a temporary copy of the board as it is in the editor (unsaved edits included)
-against the project's rules and lists the findings. The release zips package the plugin with
+with the project settings and the saved `.kicad_dru` rules. It lists the findings. The release zips package the plugin with
 the binary inside.
 
 ## Compare with KiCad's DRC
@@ -156,6 +157,11 @@ finds that HyperDRC doesn't check" and kept per board in the JSON with hyperdrc'
 `tools/kicad_io_timing.py --demos` times KiCad's own load and save of each board with its
 Python module, the cost of the save the action plugin forces before every check.
 
+`tools/kicad_types.json` is the scope map: each of KiCad's 67 finding types, with the status
+"checked", "planned" or "out of scope". [docs/ROADMAP.md](docs/ROADMAP.md) shows it as a table.
+`kicad-compare` fails when KiCad writes a type into a new project, or gives a type in a report,
+that the map does not have.
+
 ## Repository layout
 
 | Path | What |
@@ -163,8 +169,8 @@ Python module, the cost of the save the action plugin forces before every check.
 | `include/hd/`, `src/` | Checker library and CLI ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
 | `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tool, plugin and plan-consistency tests |
 | `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
-| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests; the creepage engine (`-DHD_FUZZ=ON`, Clang). Seed corpora, including inputs that once failed, in `fuzz/corpus*` |
-| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
+| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests; the creepage engine; the ports of KiCad's integer, arc and pad geometry (`-DHD_FUZZ=ON`, Clang). Seed corpora, including inputs that once failed, in `fuzz/corpus*` |
+| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `kicad_types.py`: the scope map and its comparison with KiCad; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |
 | `docs/research/` | Reference material, not built: the DRC and creepage work from the MPS Switching Cell project |

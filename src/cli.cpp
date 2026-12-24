@@ -91,8 +91,8 @@ Other options:
   --version                 print version
 
 Exit codes: 0 no violations, 2 violations found, 3 no violations but some custom rules
-not applied or some zones not filled (the board isn't proven clean), 1 error, 64 bad
-command line.
+not applied or not fully checked, or some zones not filled (the board isn't proven clean),
+1 error, 64 bad command line.
 )";
 
 bool to_number(const std::string& s, double& v) {
@@ -377,6 +377,17 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_arcs_unchecked) +
                               " arc(s) within reach of a curved board edge or hole, which KiCad's model joins in a way "
                               "--creepage-kicad doesn't reproduce (a path round that edge from the arc isn't searched)");
+        }
+        if (r.track_lengths_unchecked) {
+            incomplete = true;
+            b.notes.push_back("track_segment_length not fully checked: " + std::to_string(r.track_lengths_unchecked) +
+                              " length(s) outside the signed 32-bit range in KiCad");
+        }
+        if (r.track_joints_unchecked) {
+            incomplete = true;
+            b.notes.push_back("track_angle not fully checked: " + std::to_string(r.track_joints_unchecked) +
+                              " track joint(s) at a wrong angle are so near the edge of a custom pad, or so far from the "
+                              "origin, that HyperDRC can't tell if KiCad finds them in the pad (it reports none there)");
         }
         timing.stages.merge(r.times);
         timing.total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
