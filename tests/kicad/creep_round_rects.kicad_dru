@@ -1,0 +1,2 @@
+(version 1)
+(rule all (condition "A.Net != B.Net") (constraint creepage (min 1mm)))

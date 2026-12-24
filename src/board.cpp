@@ -14,6 +14,7 @@
 
 #include "hd/rules.hpp"
 #include "hd/sexpr.hpp"
+#include "kicad_arc.hpp"
 
 namespace hd {
 
@@ -237,6 +238,14 @@ private:
         add_track(n, t, "track");
     }
 
+    void check_arc_ends(const SNode& n, Vec start, Vec mid, Vec end) {
+        // A circle given by three points with equal ends falls back to a point in make_arc.
+        if (start.x == end.x && start.y == end.y && (mid.x != start.x || mid.y != start.y)) {
+            b_.incomplete_geometry = true;
+            notes_.add("full-circle arc not fully checked: the start and end coincide", n.line);
+        }
+    }
+
     void read_arc(const SNode& n) {
         Track t;
         t.arc = true;
@@ -244,7 +253,10 @@ private:
         Vec m = point(req(n, "mid"));
         t.mid = m;
         t.b = point(req(n, "end"));
-        t.curved = make_arc(t.a, m, t.b, t.geom);
+        check_arc_ends(n, t.a, m, t.b);
+        bool large = false;
+        t.curved = make_kicad_arc(t.a, m, t.b, t.geom, &large);
+        if (large) note_large_arc(n);
         add_track(n, t, "arc track");
     }
 
@@ -328,11 +340,23 @@ private:
         b_.edges.push_back(std::move(e));
     }
 
-    // An outline arc, or the straight segment start-end if its points are collinear.
+    void note_large_arc(const SNode& n) {
+        b_.incomplete_geometry = true;
+        notes_.add("large-radius arc not fully checked: KiCad can measure two chords instead of the arc", n.line);
+    }
+
+    // KiCad checks the segments of the polygon's SHAPE_LINE_CHAIN. Keep the arc for the
+    // other checks, but do not certify the clearance to this edge.
     void add_edge_arc(const SNode& n, int item, Vec s, Vec m, Vec e) {
+        check_arc_ends(n, s, m, e);
         Arc a;
-        if (make_arc(s, m, e, a)) add_edge(n, item, s, e, &a);
-        else add_edge(n, item, s, e);
+        if (make_arc(s, m, e, a)) {
+            b_.incomplete_geometry = true;
+            notes_.add("arc in an Edge.Cuts polygon not fully checked: KiCad measures the polygon chords", n.line);
+            add_edge(n, item, s, e, &a);
+        } else {
+            add_edge(n, item, s, e);
+        }
     }
 
     void read_graphic(const SNode& n) {
@@ -381,14 +405,25 @@ private:
             add_edge(n, item, place(point(req(n, "start"))), place(point(req(n, "end"))));
         } else if (h == "arc") {
             if (!n.find("mid")) {
-                notes_.add("outline arc in the pre-KiCad-6 format (no mid point) skipped", n.line);
+                b_.incomplete_geometry = true;
+                notes_.add("outline arc in the pre-KiCad-6 format (no mid point) skipped: checks against the board outline are not complete", n.line);
                 return;
             }
-            add_edge_arc(n, item, place(point(req(n, "start"))), place(point(req(n, "mid"))), place(point(req(n, "end"))));
+            // As KiCad places it: the centre is found in the footprint's own frame, then turned.
+            const Vec s = point(req(n, "start")), m = point(req(n, "mid")), e = point(req(n, "end"));
+            check_arc_ends(n, s, m, e);
+            const DrawnArc d = drawn_arc(s, m, e);
+            const ArcPoints q = shape_arc_points({place(d.centre), place(d.start), place(d.end)});
+            Arc a;
+            bool large = false;
+            if (make_arc(s, m, e, a) && make_kicad_arc(q.start, q.mid, q.end, a, &large)) add_edge(n, item, place(s), place(e), &a);
+            else add_edge(n, item, place(s), place(e));
+            if (large) note_large_arc(n);
         } else if (h == "circle") {
             Vec c = place(point(req(n, "center")));
             Arc a = full_circle(c, length(place(point(req(n, "end"))) - c));
             add_edge(n, item, a.s, a.e, &a);
+            if (kicad_large_circle(a.r)) note_large_arc(n);
         } else if (h == "rect") {
             Vec a = point(req(n, "start")), b = point(req(n, "end"));
             Vec pts[] = {place(a), place({b.x, a.y}), place(b), place({a.x, b.y}), place(a)};
@@ -421,7 +456,9 @@ private:
             }
             if (pieces > 0 && (last.x != first.x || last.y != first.y)) add_edge(n, item, last, first);
         } else {
-            notes_.add("outline graphic '" + n.head() + "' skipped", n.line);
+            // Without this piece, no check against the outline can show that the board is clean.
+            b_.incomplete_geometry = true;
+            notes_.add("outline graphic '" + n.head() + "' skipped: checks against the board outline are not complete", n.line);
             return;
         }
         ++next_edge_item_;
@@ -589,6 +626,7 @@ private:
                 p.a = point(req(c, "start"));
                 p.mid = point(req(c, "mid"));
                 p.b = point(req(c, "end"));
+                check_arc_ends(c, p.a, p.mid, p.b);
             } else if (h == "gr_circle") {
                 p.kind = PadPrimitive::Kind::Circle;
                 p.a = point(req(c, "center"));
@@ -760,7 +798,10 @@ private:
         // Copper: the main shape on every layer, or a padstack's per-layer shapes.
         std::vector<PadGeom> geoms{g};
         if (const SNode* ps = n.find("padstack")) read_padstack(*ps, g, geoms, pad);
-        for (const auto& pg : geoms) pad.copper.push_back(build_pad_copper(pg, pad.at, pad.angle));
+        for (const auto& pg : geoms) {
+            pad.copper.push_back(build_pad_copper(pg, pad.at, pad.angle));
+            if (pad.copper.back().large_arc) note_large_arc(n);
+        }
         if (pad.has_hole()) pad.hole = build_pad_hole(pad.drill, pad.oblong, pad.at, pad.angle);
         if (pad.layers == 0 && pad.attr != PadAttr::NPTH)
             notes_.add("pad on no copper layer of this board", n.line);

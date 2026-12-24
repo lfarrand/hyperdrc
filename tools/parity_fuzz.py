@@ -12,31 +12,39 @@ aside). Geometry is placed near thresholds on purpose: gaps at a rule plus or mi
   python3 tools/parity_fuzz.py gen 17 --out case17          # write the board of seed 17
   python3 tools/parity_fuzz.py run --hyperdrc build/hyperdrc --seeds 0:200 --jobs 4 \\
       --out fuzz-out --json fuzz.json                        # check seeds 0 to 199
+  python3 tools/parity_fuzz.py run --hyperdrc build/hyperdrc --seed-file tools/parity_seeds.json
   python3 tools/parity_fuzz.py issue --summary fuzz.json --repo lfarrand/hyperdrc \\
       --run-url URL                                          # open or update the mismatch issue
 
 A board is 2, 4 or 6 copper layers with a rectangular or round-cornered outline and a round
 cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, footprints
 with every pad shape at any rotation on either side (custom pads with arcs among them), copper
-pours that KiCad fills (kicad-cli --refill-zones --save-board; both checkers then read the
-saved board), rule areas, net classes and board minimums in the project, and custom rules
+pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; both checkers
+then read the saved board), rule areas, net classes and board minimums in the project, and custom rules
 drawn from the grammar hyperdrc supports.
 
-`run` fails (exit 1) on a seed with a missed or extra finding, a checker that fails, or a
-hyperdrc run that can't say the board was fully checked (exit 3: the generator made something
-outside hyperdrc's scope, which is a bug here). Each failing seed is shrunk: items, then
+`run` fails (exit 1) on a missed or extra finding, a severity difference, a checker failure,
+or an incomplete check. HyperDRC must report a complete check even with findings and exit 2.
+Each failing seed is shrunk: items, then
 custom rules, are deleted while the same mismatch persists, and the original and the minimal
 board go to <out>/seed-<N>/ with what was found. A mismatch listed in
 tools/parity_fuzz_ignore.json (a documented KiCad nondeterminism, with its reason) is reported
-and does not fail the run. --time-limit S stops starting new seeds after S seconds and fails
-the run: a time-boxed run never passes with fewer seeds than it was asked for.
+and does not fail the run: for "kicad_varies", KiCad checks the same file again from folders of
+other name lengths and with other allocator settings, and one of its reports must agree in full
+with hyperdrc's one report on the original file (hyperdrc is not run again).
+--time-limit S stops starting new seeds after S seconds and fails the run: a time-boxed run
+never passes with fewer seeds than it was asked for.
 
 `issue` keeps one open GitHub issue (label parity-fuzz) for mismatches found by the nightly
 run: opened when there is none, its body replaced and a comment added when there is, never a
-second one. A summary with no failures changes nothing. Needs GITHUB_TOKEN.
+second one. Each failed run adds the seeds in the format of tools/parity_seeds.json.
+Confirm the cause before you add an entry to the file. A clean run makes no change.
+The issue command needs GITHUB_TOKEN.
 """
 import argparse
 import concurrent.futures
+from datetime import date, datetime, timezone
+import functools
 import json
 import math
 import os
@@ -65,6 +73,12 @@ DELTAS_NM = [-600, -400, 0, 400, 600]          # around a threshold: either side
 INEXACT_DELTAS_NM = [-600, -400, 400, 600]
 TOUCH_NM = [0, 0, -1, 1, -EPS_NM, EPS_NM]
 INEXACT_TOUCH_NM = [-5, 5, -EPS_NM, EPS_NM]
+# KiCad rounds the distance between two hole centres to whole nm before it compares the hole gap
+# with the limit (drc_test_provider_hole_to_hole.cpp); HyperDRC doesn't yet (docs/PLAN.md, item
+# 28). A turned pair of vias whose hole gap comes within HOLE_TIE_NM of a limit, even when the
+# gap was chosen for the copper, is moved to HOLE_OFF_TIE_NM inside it.
+HOLE_TIE_NM = 4
+HOLE_OFF_TIE_NM = 6
 HERE = os.path.dirname(os.path.abspath(__file__))
 IGNORE_FILE = os.path.join(HERE, "parity_fuzz_ignore.json")
 ISSUE_LABEL = "parity-fuzz"
@@ -241,6 +255,17 @@ class Gen:
         on the axes always; turned, only on boards without creepage rules (the checker decides
         such a tie with KiCad's integer collisions, the creepage engine doesn't yet)."""
         return on_axes or not self.creepage
+
+    def off_hole_ties(self, d, radii):
+        """The distance d between two hole centres, moved when the gap between the holes (d less
+        both radii) is at a hole to hole limit of the board (a rule's value less the epsilon):
+        nearer, so that both checkers report the pair. Uses no random number, so the rest of
+        the board stays what it was."""
+        for t in self.targets["hole_to_hole"]:
+            tie = radii + t - EPS_NM
+            if t > EPS_NM and abs(d - tie) <= HOLE_TIE_NM:
+                return tie - HOLE_OFF_TIE_NM
+        return d
 
     # -- items --
     def track(self, p, q, w, layer, net):
@@ -487,6 +512,8 @@ class Gen:
             d = (s1 + s2) / 2 + self.gap(exact=self.turned_ties(self.axis(a)))
         else:
             d = self.pick([0, 100, 200, 499, 501, 1000] if self.axis(a) else [0, 100, 200, 490, 510, 1000])
+        if not self.axis(a):
+            d = self.off_hole_ties(d, (d1 + d2) / 2)
         self.via((cx, cy), s1, d1, n1, k1)
         p = rot(d, 0, a)
         self.via((cx + p[0], cy + p[1]), s2, d2, n2, k2)
@@ -734,16 +761,20 @@ def generate(seed):
 # ---------------------------------------------------------------------------------------------
 # Checking one board
 
-# Folders of other name lengths to rerun KiCad from (the "kicad_varies" ignore entry): the path
-# changes KiCad's heap layout, and with it any answer that depends on memory order.
-VARIANT_PREFIXES = ["v-", "kicad-variant-two-", "a-third-and-much-longer-folder-name-for-kicad-"]
+# How KiCad is run again on a seed that differs (the "kicad_varies" ignore entry): the length of
+# the board's folder name, and how many freed blocks of a size glibc's allocator keeps for reuse
+# (GLIBC_TUNABLES; macOS has no such setting and ignores it). Both change KiCad's heap layout, and
+# with it any answer that depends on memory order. Neither can change an answer that the file
+# decides. One answer can hold for many lengths (seed 125 on macOS), or for all the lengths tried
+# with the normal allocator (seed 103941488 on Linux, 1 to 15), so both change together.
+VARIANTS = list(zip([1, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110], [0, 2, None, 1] * 3))
 
 
 def load_ignore(path=IGNORE_FILE):
     """The ignore list, each entry a documented KiCad nondeterminism with its reason: {"side":
     "missed"|"extra", "type": KiCad type, "reason": why} sets aside a kind of difference, and
-    {"kind": "kicad_varies", "reason": why} reruns KiCad on a seed that differs, from folders of
-    other name lengths, and sets the seed aside when one of KiCad's own answers is exactly
+    {"kind": "kicad_varies", "reason": why} reruns KiCad on a seed that differs, in other
+    memory layouts (VARIANTS), and sets the seed aside when one of KiCad's own answers is exactly
     hyperdrc's. A missing file is an empty list; an entry without a reason is refused."""
     if not os.path.exists(path):
         return []
@@ -762,7 +793,7 @@ def load_ignore(path=IGNORE_FILE):
 
 def signature(cmp):
     """The mismatch of a compare() result as a sorted list of (side, type)."""
-    sig = set()
+    sig = {("severity", item[0]) for item in cmp.get("severity_diff_items", [])}
     for t, c in cmp.get("by_type", {}).items():
         for side in ("missed", "extra"):
             if c.get(side):
@@ -778,13 +809,19 @@ def classify(cmp, ignore):
 
 
 def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
-    """Both checkers on `board` (KiCad first; with refill it fills the zones and saves the board,
-    which hyperdrc then reads). Returns {"status": "ok"|"mismatch"|"error"|"incomplete", ...}."""
+    """Both checkers on `board`. With refill, KiCad first fills the zones and saves the board;
+    its report of that run is not used. KiCad makes it from the board in memory, and a saved
+    board is not always the same: a pad of a turned footprint can come back 1 nm away (seed
+    104042263: a short in memory, a clearance finding in the file). Returns
+    {"status": "ok"|"mismatch"|"error"|"incomplete", ...}."""
     folder = os.path.dirname(board)
     krep, hrep = os.path.join(folder, "kicad.json"), os.path.join(folder, "hyperdrc.json")
     try:
-        bench.run_kicad(cli, board, krep, runner, ("--refill-zones", "--save-board") if refill else ())
-    except (OSError, RuntimeError) as e:
+        if refill:
+            bench.run_kicad(cli, board, krep, runner, ("--refill-zones", "--save-board"))
+        bench.run_kicad(cli, board, krep, runner)
+        kicad = bench.read_report(krep, kicad_board=board)
+    except (OSError, RuntimeError, ValueError) as e:
         return {"status": "error", "error": "kicad: %s" % e, "signature": [["error", "kicad"]]}
     bench.fresh(hrep)
     # Creepage in KiCad's model, as bench.py compares it.
@@ -793,17 +830,20 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
     if p.returncode not in (0, 2, 3) or not os.path.exists(hrep):
         return {"status": "error", "error": "hyperdrc exit %s: %s" % (p.returncode, (p.stderr or "").strip()[-2000:]),
                 "signature": [["error", "hyperdrc"]]}
-    with open(krep, encoding="utf-8") as f:
-        kicad = json.load(f)
-    with open(hrep, encoding="utf-8") as f:
-        ours = json.load(f)
+    try:
+        ours = bench.read_report(hrep)
+    except (OSError, ValueError) as e:
+        return {"status": "error", "error": "hyperdrc: %s" % e, "signature": [["error", "hyperdrc"]]}
     with open(board, encoding="utf-8") as f:
-        scope = bench.checked_uuids(f.read())
-    cmp = bench.compare_reports(kicad, ours, scope)
+        board_text = f.read()
+    scope = bench.checked_uuids(board_text)
+    cmp = bench.compare_reports(kicad, ours, scope, board_text=board_text)
     out = {"compare": cmp, "signature": [list(s) for s in signature(cmp)], "exit": p.returncode}
     # Not fully checked: exit 3 says so only when nothing was found (with findings hyperdrc exits
     # 2), so the report's own fields decide too.
-    if (p.returncode == 3 or (ours.get("stats") or {}).get("zones_not_checked", 0) > 0
+    stats = ours.get("stats") or {}
+    if (p.returncode == 3 or ours.get("complete") is not True
+            or any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked"))
             or (ours.get("custom_rules") or {}).get("complete") is False):
         out.update(status="incomplete", notes=ours.get("notes", []))
         out["signature"].append(["incomplete", "hyperdrc"])
@@ -846,6 +886,40 @@ def shrink(items, rules, failing, keep=0):
     return items, rules, checks[0]
 
 
+def kicad_variant(board, ours, cli, runner=subprocess.run):
+    """The first of VARIANTS with which KiCad's report on a copy of `board`, its project and its
+    rules agrees in full with `ours`, hyperdrc's report on `board` itself, or None. The files are
+    copied as they are, not filled or saved again, and only KiCad runs again: a hyperdrc whose own
+    answer changed with the folder or the environment must not set a seed aside."""
+    stem = os.path.splitext(board)[0]
+    with open(board, encoding="utf-8") as f:
+        board_text = f.read()
+    scope = bench.checked_uuids(board_text)
+    for n, tcache in VARIANTS:
+        env = dict(os.environ)
+        if tcache is not None:
+            env["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=%d" % tcache
+        top = tempfile.mkdtemp(prefix="hd-")
+        try:
+            folder = os.path.join(top, "v" * n)
+            os.mkdir(folder)
+            for ext in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
+                if os.path.exists(stem + ext):
+                    shutil.copyfile(stem + ext, os.path.join(folder, os.path.basename(stem) + ext))
+            krep = os.path.join(folder, "kicad.json")
+            try:
+                bench.run_kicad(cli, os.path.join(folder, os.path.basename(board)), krep,
+                                functools.partial(runner, env=env))
+                kicad = bench.read_report(krep, kicad_board=board)
+            except (OSError, RuntimeError, ValueError):
+                continue        # no answer from KiCad is not one that agrees
+        finally:
+            shutil.rmtree(top, ignore_errors=True)
+        if not signature(bench.compare_reports(kicad, ours, scope, board_text=board_text)):
+            return {"folder_length": n, "tcache_count": tcache}
+    return None
+
+
 def run_seed(seed, hyperdrc, cli, out, ignore, do_shrink=True, runner=subprocess.run):
     """Generate, check and (on a failure) shrink one seed. Returns its summary row."""
     case = generate(seed)
@@ -862,16 +936,11 @@ def run_seed(seed, hyperdrc, cli, out, ignore, do_shrink=True, runner=subprocess
                 res["status"] = "ignored"
             want = set(unexplained)     # shrink towards what isn't explained
         if res["status"] == "mismatch" and any(e.get("kind") == "kicad_varies" for e in ignore):
-            for prefix in VARIANT_PREFIXES:
-                d = tempfile.mkdtemp(prefix=prefix)
-                try:
-                    again = check_board(case.write(d), hyperdrc, cli, case.zones, runner)
-                finally:
-                    shutil.rmtree(d, ignore_errors=True)
-                if again["status"] == "ok":
-                    res["status"] = "kicad_varies"
-                    res["kicad_varies"] = {"matched_from": prefix}
-                    break
+            ours = bench.read_report(os.path.join(tmp, "hyperdrc.json"))
+            matched = kicad_variant(board, ours, cli, runner)
+            if matched is not None:
+                res["status"] = "kicad_varies"
+                res["kicad_varies"] = matched
         if res["status"] in ("ok", "ignored", "kicad_varies"):
             return res
         dest = os.path.join(out, "seed-%d" % seed)
@@ -905,12 +974,33 @@ def parse_seeds(text):
     return [int(s) for s in text.split(",") if s.strip()]
 
 
+def load_seeds(path):
+    """Read a nonempty list of unique seed numbers with a UTC date and a cause."""
+    with open(path, encoding="utf-8") as f:
+        rows = json.load(f)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("expected a nonempty list of seeds")
+    seeds = {}
+    for i, row in enumerate(rows, 1):
+        if (not isinstance(row, dict) or set(row) != {"seed", "date", "cause"}
+                or type(row["seed"]) is not int or row["seed"] < 0
+                or not isinstance(row["cause"], str) or not row["cause"].strip()
+                or not isinstance(row["date"], str) or date.fromisoformat(row["date"]).isoformat() != row["date"]):
+            raise ValueError("invalid seed record %d" % i)
+        seed = row["seed"]
+        if seed in seeds:
+            raise ValueError("duplicate seed %d" % seed)
+        seeds[seed] = row
+    return list(seeds)
+
+
 def run(seeds, hyperdrc, cli, out, jobs=1, time_limit=None, do_shrink=True, ignore=None, runner=subprocess.run,
         clock=time.monotonic, log=None):
     """Every seed (in parallel with jobs > 1). Returns the summary: counts, the failing rows
     and whether the time limit stopped the run early."""
     ignore = load_ignore() if ignore is None else ignore
     os.makedirs(out, exist_ok=True)
+    started = datetime.now(timezone.utc).date().isoformat()
     start, rows, stopped = clock(), [], False
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         pending, it, seed_of = set(), iter(seeds), {}
@@ -942,7 +1032,7 @@ def run(seeds, hyperdrc, cli, out, jobs=1, time_limit=None, do_shrink=True, igno
     for r in rows:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
     failing = [r for r in rows if r["status"] not in ("ok", "ignored", "kicad_varies")]
-    return {"seeds_asked": len(seeds), "seeds_run": len(rows), "stopped_by_time_limit": stopped,
+    return {"date": started, "seeds_asked": len(seeds), "seeds_run": len(rows), "stopped_by_time_limit": stopped,
             "seconds": round(clock() - start, 1), "counts": counts,
             "failures": [{k: r.get(k) for k in ("seed", "status", "signature", "error", "notes", "shrunk", "minimal")
                           if r.get(k) is not None} for r in failing],
@@ -964,7 +1054,7 @@ def summary_markdown(summary, run_url=None):
         for f in summary["failures"][:50]:
             sh = f.get("shrunk")
             lines.append("| %d | %s | %s | %s |" % (
-                f["seed"], f["status"], ", ".join("%s %s" % tuple(s) for s in f.get("signature") or []) or
+                f["seed"], f["status"], ", ".join("%s %s" % tuple(s) for s in f.get("signature") or [])[:300] or
                 (f.get("error") or "")[:120],
                 "%d of %d items, %d of %d rules" % (sh["items"], sh["from_items"], sh["rules"], sh["from_rules"])
                 if sh else "-"))
@@ -1007,22 +1097,45 @@ def find_issue(repo, api):
     return None
 
 
+def seed_comments(summary):
+    """Include every failure, even when the summary table stops at 50 rows."""
+    day = summary.get("date") or datetime.now(timezone.utc).date().isoformat()
+    failed = {f["seed"]: f for f in summary["failures"]}
+    # The issue holds the table. Keep the JSON in separate comments.
+    seeds = sorted(failed)
+    for start in range(0, len(seeds), 100):
+        records = []
+        for seed in seeds[start:start + 100]:
+            failure = failed[seed]
+            detail = ", ".join("%s %s" % tuple(s) for s in failure.get("signature") or [])
+            cause = "Cause to investigate. " + (detail or failure["status"])[:120]
+            records.append({"seed": seed, "date": day, "cause": cause})
+        yield "Check the cause before adding these seeds to tools/parity_seeds.json.\n\n```json\n" + json.dumps(
+            records, indent=2) + "\n```"
+
+
 def report_issue(summary, repo, api, run_url=None):
     """Opens the one parity-fuzz issue, or updates the open one (title and body replaced, a
     comment added). Does nothing when the summary has no failures. Returns ("none" | "opened"
     | "updated", number)."""
     if not summary["failures"]:
         return "none", None
+    if any(type(f.get("seed")) is not int or f["seed"] < 0 for f in summary["failures"]):
+        raise ValueError("invalid failed seed")
     body = ISSUE_MARKER + "\n" + summary_markdown(summary, run_url)
     title = "Randomised parity: %d seed(s) differ from KiCad" % len(summary["failures"])
     n = find_issue(repo, api)
     if n is not None:
         api("PATCH", "/repos/%s/issues/%d" % (repo, n), {"title": title, "body": body})
-        api("POST", "/repos/%s/issues/%d/comments" % (repo, n),
-            {"body": "Another run found mismatches.\n\n" + summary_markdown(summary, run_url)})
-        return "updated", n
-    made = api("POST", "/repos/%s/issues" % repo, {"title": title, "body": body, "labels": [ISSUE_LABEL]})
-    return "opened", made["number"]
+        action = "updated"
+    else:
+        made = api("POST", "/repos/%s/issues" % repo, {"title": title, "body": body, "labels": [ISSUE_LABEL]})
+        n, action = made["number"], "opened"
+    for i, comment in enumerate(seed_comments(summary)):
+        if i == 0 and run_url:
+            comment = "Run: %s\n\n" % run_url + comment
+        api("POST", "/repos/%s/issues/%d/comments" % (repo, n), {"body": comment})
+    return action, n
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1035,7 +1148,9 @@ def main(argv=None, runner=subprocess.run, api=None):
     g.add_argument("--out", required=True)
     r = sub.add_parser("run", help="check seeds with hyperdrc and kicad-cli")
     r.add_argument("--hyperdrc", required=True)
-    r.add_argument("--seeds", default="0:200", help="start:stop, or a comma-separated list (default 0:200)")
+    source = r.add_mutually_exclusive_group()
+    source.add_argument("--seed-file", help="JSON list of previous failures (seed, date and cause)")
+    source.add_argument("--seeds", default="0:200", help="nonnegative seeds as start:stop or a comma-separated list (default 0:200)")
     r.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     r.add_argument("--out", default="fuzz-out", help="folder for failing seeds (default fuzz-out)")
     r.add_argument("--json", help="write the summary here")
@@ -1066,7 +1181,13 @@ def main(argv=None, runner=subprocess.run, api=None):
     cli = bench.find_kicad_cli()
     if not cli:
         ap.error("kicad-cli not found: put it on the PATH or set KICAD_CLI")
-    summary = run(parse_seeds(a.seeds), a.hyperdrc, cli, a.out, a.jobs, a.time_limit, not a.no_shrink,
+    try:
+        seeds = load_seeds(a.seed_file) if a.seed_file is not None else parse_seeds(a.seeds)
+    except (ValueError, OSError) as e:
+        ap.error(str(e))
+    if not seeds or any(n < 0 for n in seeds):
+        ap.error("supply at least one seed, all nonnegative")
+    summary = run(seeds, a.hyperdrc, cli, a.out, a.jobs, a.time_limit, not a.no_shrink,
                   runner=runner, log=lambda m: print(m, file=sys.stderr))
     md = summary_markdown(summary)
     print(md)

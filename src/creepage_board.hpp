@@ -27,7 +27,7 @@ struct CreepBody {
     int open_pieces = 0;
 };
 
-CreepBody creep_body(const Board& b);
+CreepBody creep_body(const Board& b, double max_error);
 
 // The outline in `body` around point p (the first containing it), or null.
 const std::vector<Vec>* outline_around(const CreepBody& body, Vec p);

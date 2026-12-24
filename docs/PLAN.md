@@ -152,7 +152,7 @@ Each line was checked against the repository or GitHub on 2026-12-22.
 | `mps-board` | Failed on 2026-12-22: GitHub refused `MPS_REPO_TOKEN` ("Bad credentials"), and each `ci` run was red. Before that, the job last passed on 2026-11-20. A refused token fails the run on purpose (item 2). Lee renewed the secret on 2026-12-23. The job then passed on `main` (`0af3c00`), and `ci` was green. | Run 51000823870, on the pull request of this revision. Run 51004097357, attempt 4, after the renewal |
 | Issues | #20 is closed (2026-11-20). #22 is open and gets one comment for each failed night. | `gh issue view` |
 | Tests without KiCad | 244 of 244 pass. | A Release build and `ctest` on macOS |
-| KiCad | 10.0.9 has the tag date 2026-12-11. 11.0.0-rc1 has the tag date 2026-12-15. The baseline is 10.0.8. | The tags of KiCad's repository |
+| KiCad | 10.0.9 has the tag date 2026-12-11. 11.0.0-rc1 has the tag date 2026-12-15. The baseline on 2026-12-22 was 10.0.8. Lee selected 10.0.9 on 2026-12-23. | The tags of KiCad's repository |
 
 No status in the table of section 4 changed. Each status was compared with the commits on
 `main`.
@@ -200,8 +200,7 @@ appears two times.
 
 - A difference is about 2 seeds in each 5,000. The 200 fixed seeds of a pull request do not
   show it, so `ci` stays green.
-- Issue #22 holds only the reports of the runs. The causes are not known. Items 21 to 23
-  find them.
+- Issue #22 holds only the reports of the runs. Items 21 to 23 now give the causes.
 - Most `hole_to_hole` seeds shrink to 3 or 10 items and no rule. That points to one cause.
 - The nightly run does not run again the seeds that failed. Item 24 adds that.
 
@@ -329,7 +328,7 @@ Open. None blocks work: build on the working assumption.
 | What gets priority in items 21 to 120? | **Decided by Lee, 2026-12-22: "Completeness, Speed and edit loop".** Lee did not select "Trust and robustness" or "Keep present order". Sections 1.11 and 4 give the order. | — |
 | Do items 21 to 24 (the nightly gate) come before new checks, although trust is not a priority? | Yes. A red gate hides new faults, and the brief says that a difference from KiCad is a bug. | Lee wants new checks first. Items 21 to 24 then go after group H. |
 | One session or two? | One session, which takes one group from each track of section 4 in turn. | Lee starts a second session. Each session then takes one track. |
-| Move the baseline from KiCad 10.0.8 to 10.0.9 (item 25)? | Yes, after the nightly run is green (item 24). One pull request changes `ci.yml`, `expect.json` and the documents together. `lfarrand/kicad-packages` must hold 10.0.9 first. | Lee wants to stay on 10.0.8, or to move before the nightly run is green. |
+| Move the baseline from KiCad 10.0.8 to 10.0.9 (item 25)? | **Lee decided on 2026-12-23 to use KiCad 10.0.9 for all remaining items.** The package store has this version. Use it for items 21 to 24. Complete the review of DRC changes and the tests in item 25 after item 24. | Lee selects a different version. |
 | A second baseline for KiCad 11 (item 88)? | Add it when KiCad 11.0.0 is released. Until then, item 87 only reads the files that 11.0.0-rc1 writes. KiCad 10 stays the gate. | Lee wants a gate on a release candidate, or wants no KiCad 11 work. |
 | Which polygon union (items 79, 80, 83 and 97)? | The earlier row stays: item 79 reports the options with measurements and stops. The report's first option is Clipper2 at the version that KiCad uses (Boost Software License). The merge of item 79's pull request is the approval. | Lee selects a different option in the review of item 79. |
 | Schematic parity (item 60): KiCad needs the schematic. | HyperDRC reads a netlist that `kicad-cli sch export netlist` writes. It does not read schematic files. | Lee wants HyperDRC to read `.kicad_sch` files, or wants no schematic parity. |
@@ -367,10 +366,10 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 18 | Connection width, intersecting zones | agent, CI | `src/drc.cpp`, `src/polygon.cpp` | none | not started |
 | 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
 | 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
-| 21 | Nightly parity: the creepage differences | agent, CI | `src/kicad_creep.cpp`, `src/creepage_board.cpp`, `tests/kicad` | none | not started |
-| 22 | Nightly parity: the extra `hole_to_hole` findings | agent, CI | `src/drc.cpp`, `src/kicad_int.cpp`, `tools/parity_fuzz.py` | none | not started |
-| 23 | Nightly parity: the five single seeds | agent, CI | `src/drc.cpp`, `src/constraints.cpp`, `tests/kicad` | none | not started |
-| 24 | Failed seeds become a permanent list | agent, CI | `tools/parity_fuzz.py`, `tools/parity_seeds.json` (new), `.github/workflows` | 21, 22, 23 | not started |
+| 21 | Nightly parity: the creepage differences | agent, CI | `src/kicad_creep.cpp`, `src/creepage.cpp`, `src/creepage_board.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-24 |
+| 22 | Nightly parity: the extra `hole_to_hole` findings | agent, CI | `src/drc.cpp`, `src/kicad_int.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-23 |
+| 23 | Nightly parity: the five single seeds | agent, CI | `src/kicad_arc.cpp`, `src/board.cpp`, `src/pad.cpp`, `tools/parity_fuzz.py`, `tests/kicad` | none | done 2026-12-24 |
+| 24 | Failed seeds become a permanent list | agent, CI | `tools/parity_fuzz.py`, `tools/parity_seeds.json` (new), `.github/workflows` | 21, 22, 23 | in progress |
 | 25 | Move the baseline to KiCad 10.0.9 | CI, needs Lee | `.github/workflows/ci.yml`, `tests/kicad/expect.json`, `docs` | 24 | not started |
 | 26 | KiCad's integer ties: arc tracks and curved board edges | agent, CI | `src/kicad_int.cpp`, `src/geometry.cpp`, `tools/parity_fuzz.py` | 24 | not started |
 | 27 | KiCad's integer ties: turned polygons | agent, CI | `src/kicad_int.cpp`, `src/polygon.cpp`, `tools/parity_fuzz.py` | 26 | not started |
@@ -533,7 +532,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 4 done, 1 in progress, 45 ready, 70 waiting. In progress: 15. Ready now: 4, 5, 7, 10, 13, 18, 21, 22, 23, 29, 37, 38, 40, 52, 53, 54, 55, 57, 58, 60, 62, 63, 65, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
+120 items: 7 done, 2 in progress, 42 ready, 69 waiting. In progress: 15, 24. Ready now: 4, 5, 7, 10, 13, 18, 29, 37, 38, 40, 52, 53, 54, 55, 57, 58, 60, 62, 63, 65, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
 
 ```mermaid
 flowchart LR
@@ -578,10 +577,10 @@ flowchart LR
     i20["20 Solder mask bridges"]:::waiting
   end
   subgraph gI ["I: Parity upkeep"]
-    i21["21 Nightly parity: the creepage differences"]:::ready
-    i22["22 Nightly parity: the extra hole_to_hole..."]:::ready
-    i23["23 Nightly parity: the five single seeds"]:::ready
-    i24["24 Failed seeds become a permanent list"]:::waiting
+    i21["21 Nightly parity: the creepage differences"]:::done
+    i22["22 Nightly parity: the extra hole_to_hole..."]:::done
+    i23["23 Nightly parity: the five single seeds"]:::done
+    i24["24 Failed seeds become a permanent list"]:::busy
     i25["25 Move the baseline to KiCad 10.0.9"]:::waiting
     i26["26 KiCad's integer ties: arc tracks and curved..."]:::waiting
     i27["27 KiCad's integer ties: turned polygons"]:::waiting
@@ -1057,7 +1056,7 @@ If the floor is higher, record the floor and the stage that sets it.
 ### Group C: connectivity
 
 Confirm every rule below in `connectivity_data.cpp`, `connectivity_algo.cpp`,
-`connectivity_items.cpp` and `drc_test_provider_connectivity.cpp` at the 10.0.8 tag before
+`connectivity_items.cpp` and `drc_test_provider_connectivity.cpp` at the 10.0.9 tag before
 coding.
 
 #### 7. Zone islands in connectivity; dangling tracks and vias
@@ -1221,8 +1220,7 @@ none.
 Design constraints are in
 [research/mps-switching-cell/README.md](research/mps-switching-cell/README.md). That code is
 reference only and is not reused. Read `drc_creepage_engine.cpp`, `drc_creepage_utils.cpp`
-and `drc_test_provider_creepage.cpp` at 10.0.8 before starting: KiCad's creepage semantics
-have so far been taken from the research notes, not from its source.
+and `drc_test_provider_creepage.cpp` at the 10.0.9 tag before changing the creepage checks.
 
 #### 14. Creepage engine (done 2026-11-19)
 
@@ -1650,7 +1648,7 @@ board. `zones_intersect` 14.
 The nightly run is the gate that finds what the fixtures do not. It is red. These items make it
 green and keep it green. Read KiCad's code at the tag before each correction.
 
-#### 21. Nightly parity: the creepage differences
+#### 21. Nightly parity: the creepage differences (done 2026-12-24)
 
 **Why:** The nightly run found 34 seeds with a creepage difference from 2026-11-22 to
 2026-12-22: 17 missed, 12 extra, and 5 with the two kinds. Issue #22 lists the seeds. A KiCad
@@ -1668,7 +1666,93 @@ behaviour that HyperDRC does not match is a bug ([AGENTS.md](../AGENTS.md)).
 
 **Done when:** All 34 seeds give `ok` or `kicad_varies`, and each cause has a fixture.
 
-#### 22. Nightly parity: the extra `hole_to_hole` findings
+**Done (2026-12-24, KiCad 10.0.9).** `tools/parity_fuzz.py run` gives `ok` for 33 of the 34 seeds
+and `kicad_varies` for one (103947560). Before this item 28 of them did not agree. The causes, each read in
+`drc_test_provider_creepage.cpp` and `drc_creepage_utils.cpp` at the tag 10.0.9:
+
+| Cause | Seeds | Fixture |
+|---|---|---|
+| 1. KiCad's limit is the largest creepage of all the rules when a rule has a condition. HyperDRC used the limit of the net pair. The limit changes which connections KiCad draws, because KiCad leaves the half width of an arc out when it sifts the shapes by distance. | 103919167, 103920521, 103925654, 103926406, 103927936, 103929510, 103931215, 103944290, 103949106, 103961407, 103964370, 103967820, 103968601, 103970095, 103978123, 103983290, 104003849, 104006079, 104024188 | `creep_target`, `creep_target_alone` |
+| 2. Copper to the wall of a round hole or cutout, to a slot end and to a corner of the board's edge. HyperDRC used the surface distance. KiCad compares the limit with the distance of the centres, gives copper over a wall the weight 0, and measures from a corner under a track to the side of the track. | 103901753, 103906493, 103929539 | `creep_edge_copper` |
+| 3. A round-rect pad with an inner rectangle of no width or no height. KiCad has fewer strokes at its ends. | 103893554, 103948442, 103965768, 103993726, 103999068, 104013489, 104026356 | `creep_round_rects` |
+| 4. KiCad 10.0.8 read freed memory for an arc and a track. KiCad 10.0.9 does not. HyperDRC agreed with 10.0.9 before this item. | 103923973, 103947785, 103997166, 104023885, 104037302 | `creep_kicad_arcs` (item 15) |
+| 5. KiCad gives different answers for one file (`kicad_varies`). Two paths between the same nets are the shortest: a track to a pad, and a via to a via, each 0.0504 mm. A rule applies only to the pad. KiCad measures one path, and `CREEPAGE_GRAPH::Solve` selects between equal paths by heap address. | 103947560 | none: a unit test in `test_drc_creepage.cpp` keeps the input |
+
+- *Cause 4 is a conclusion, not a measurement.* The five seeds were extra findings with KiCad
+  10.0.8. They give `ok` with 10.0.9 and with HyperDRC before this item. Each has a finding
+  between an arc and a track. 10.0.8 was not run again.
+- *Seed 104013489* also has a `drill_out_of_range` difference, for which KiCad's answers vary.
+- *Seed 103893554* is not one of the 34. The edit history of issue #22 has it (2026-11-21, an
+  extra creepage finding of 0.1995 mm).
+- *Found by probe boards, not by a seed.* 34 boards of 80 cases each put copper at round holes,
+  slots, cutouts, corners, round-rect pads and arcs. The boards are not in the repository; their
+  causes are fixtures. They showed three more causes, now corrected:
+  - KiCad does not test the steps from one point of the board's edge to another against tracks
+    (`creep_edge_track`).
+  - KiCad tests the middle of each step against a polygon. The polygon is up to 5 µm inside an
+    unplated hole, and up to 2.5 µm to each side of a round cutout. KiCad also ignores a crossing
+    less than 50 nm from the end of a step (`creep_round_walls`).
+  - KiCad holds a track or a stroke of no length as a segment, not as a circle
+    (`creep_zero_tracks`). Before the correction 50 of 320 such cases were different.
+- *Combined test of items 21 to 23 on macOS, 2026-12-24.* All 57 test boards and 13 demo
+  boards agreed on the findings in scope. All 200 fixed seeds agreed on the first run.
+  We also ran the 52 seeds of issue #22 and seed 103893554 from its edit history.
+  Of these 53 seeds, 50 agreed on the first run. For seeds 103941488, 103946669
+  and 104013489, a repeat run of KiCad matched the original HyperDRC report.
+  In earlier runs, seeds 125 and 103947560 also needed a repeat.
+- *Review corrections.* At the three slot ends, KiCad calculates the centre of the end arc
+  from three rounded points. Using the drill centre missed all three findings at limits of
+  2.4898, 1.5363 and 0.2906 mm. The board `creep_slot_limits` tests these limits.
+  The board `creep_fine_walls` tests a project `max_error` of 0.001 mm. It gives four creepage
+  findings where the default gives two. On `creep_coarse_slot`, the project tolerance
+  is 0.600001 mm and the slot width is 0.6 mm. KiCad keeps the slot polygon. This blocks
+  a false 0.9948 mm path. A unit test checks the weight of the second path
+  from a track to a hole. KiCad uses the weight of the first path.
+- *Second review (2026-12-24).* The three slot-end limits agree with KiCad to 1 nm: 2,489,743,
+  1,536,214 and 290,540 nm. 70 probe boards of 80 cases, at seven values of `max_error`
+  from 0.0001 to 1 mm, showed three more defects. They are now corrected:
+  - HyperDRC used the tangents of the two end circles as the sides of a slot. KiCad's sides
+    go between the ends of the arcs, some nm away. A tangent can cross such a side, and then
+    HyperDRC found no path along the slot (`creep_slot_sides`, 1.9760 mm).
+  - HyperDRC did not connect copper to the ends of a side when two connections reached the arc.
+    KiCad holds these ends as points and always connects to them (`creep_slot_sides`,
+    1.0196 mm; HyperDRC gave 1.1209 mm).
+  - A round cutout has no polygon in KiCad when its radius is below half of `max_error`. KiCad
+    then tests only the crossings of its wall. HyperDRC tested that wall exactly
+    (`creep_small_cutouts`).
+  With these corrections, 472 findings on the 59 test boards and 812 on the 13 demo boards
+  match KiCad 10.0.9. There are no missed or extra findings.
+- *Seed 103947560, repeated.* KiCad checked six copies of the same file, in folders with names of
+  different lengths. One answer agreed with the one HyperDRC report. Five had one more finding,
+  0.0504 mm of rule `c6`. HyperDRC takes the path with the lowest UUID, here the two vias.
+- *Nightly seeds 104056804 and 104059010 (2026-12-24).* Each has copper that touches a track, and
+  a path of 0 mm in KiCad. HyperDRC gave no finding for the first and 0.1011 mm for the second.
+  They have two causes, both within 1 nm of the centre line of a track:
+  - KiCad tests each step against the tracks with `SEG::Intersects` on whole nanometres, with no
+    tolerance. HyperDRC stopped a step that passed less than 0.5 nm from a track. In seed
+    104056804 the step passes 0.145 nm from the end of the track.
+  - KiCad truncates the nearest point of two segments (`closestPointOnSegment`). HyperDRC rounded
+    it. In seed 104059010 the rounded point is the end of the track, and the step has no length.
+    The same error gave 0 mm for two pads that overlap at a round cutout, where KiCad gives
+    0.3567 mm.
+    The direction of the edge counts too: KiCad starts the edges of an axis-aligned rect pad at
+    its lowest corner, and HyperDRC ran them the other way round. KiCad also keeps the position
+    along the edge in single precision, and HyperDRC did so for only a part of the calculation.
+  A step of no length meets each track that has the step in its bounding box, because KiCad then
+  finds the two segments on one line. A via that touches the side of a turned track thus gives
+  no finding. HyperDRC now does the same. It also keeps the fractions of a nanometre that KiCad
+  keeps in a connection from a segment to a circle, and converts angles in KiCad's order.
+  The board `creep_track_ends` has these cases. On 37 probe boards of 80 cases each, with copper
+  that touches or overlaps a track, and on the 70 boards of the second review, all distances
+  agree with KiCad 10.0.9. On 11 of the 37 boards, each track ends at the edge of a pad or of
+  another track with no net: before this correction, 179 of these 880 cases were different.
+- *Not corrected: cutouts that overlap.* KiCad does not follow the wall of a cutout inside
+  another cutout (`m_hasOverlappingCutouts`). HyperDRC does (`creepage.hpp`). Its paths are
+  then too short. On two probe boards of 40 pairs, 79 of the 80 distances differed. HyperDRC gave
+  a smaller distance each time, for example 1.4039 mm where KiCad gives 2.0306 mm. This can
+  give a false finding. It does not hide one. No seed of issue #22 has this cause.
+
+#### 22. Nightly parity: the extra `hole_to_hole` findings (done 2026-12-23)
 
 **Why:** 13 seeds give a `hole_to_hole` finding that KiCad does not give. Most of them shrink to
 3 or 10 items and no rule.
@@ -1686,7 +1770,31 @@ band, if that was the cause.
 
 **Done when:** All 13 seeds give `ok`, and the cause is written in this section.
 
-#### 23. Nightly parity: the five single seeds
+**Done (2026-12-23):** The 13 seeds have one cause. It is a tie, and thus a generator fault.
+
+- *The seeds.* 103898415, 103905608, 103915302, 103915440, 103940785, 103974012, 103978434,
+  103978455, 103983876, 104002009, 104022306, 104035599 and 104048837. The nightly run of
+  2026-12-23 (run 51230681770) had no mismatch, so it adds no seed.
+- *The cause.* Each board has two vias at an angle that is not on the axes. The gap between the
+  holes is 0.03 to 0.45 nm less than the limit. The limit is the rule less 500 nm. KiCad 10.0.9
+  rounds the distance between the centres to a whole nm (`VECTOR2I::EuclideanNorm`, in
+  `testHoleAgainstHole` of `drc_test_provider_hole_to_hole.cpp`). The gap is then equal to the
+  limit, and KiCad gives no finding. HyperDRC compares the exact distance and gives one.
+- *Why the generator made it.* `m_via_via` kept a hole gap off a tie only when it selected the gap
+  for the holes. In these boards it selected a copper gap of -500 nm. The two annular rings
+  together were as wide as the hole to hole rule, so the hole gap was also at its limit.
+- *The correction.* `Gen.off_hole_ties` in `tools/parity_fuzz.py` moves the second via when the
+  hole gap is in 4 nm of a limit. The gap is then 6 nm less than the limit, and the two checkers
+  give the finding. It uses no random number, so all other boards stay the same.
+- *Tests.* `test_hole_seeds_were_ties` shows the tie on each of the 13 boards without the
+  correction. `test_turned_holes_keep_off_ties` finds no hole pair in 3 nm of a limit on these
+  seeds and on the seeds 0 to 399. `tests/kicad/hole_spacing_limit` and a unit test hold the
+  limit: on the axes, at the limit and 1 nm nearer; at an angle, 6 nm on each side.
+- *What stays.* HyperDRC still gives a different answer from KiCad at such a tie on a real board.
+  Item 28 ports the comparison. It must then remove `off_hole_ties`. The 13 seeds then make
+  their first boards again, and those boards test the port.
+
+#### 23. Nightly parity: the five single seeds (done 2026-12-24)
 
 **Why:** Five seeds each show a different fault: 103902843 (missed `clearance`), 103913726
 (extra `via_diameter`), 103941488 (extra `microvia_drill_out_of_range`, missed
@@ -1695,14 +1803,130 @@ band, if that was the cause.
 
 **Do:**
 - Do the steps of item 21 for each seed.
-- For seed 103941488, read how KiCad 10.0.8 decides that a via is a microvia.
+- For seed 103941488, read how KiCad 10.0.9 decides that a via is a microvia.
 - For seed 104042263, read how KiCad decides between a short and a clearance finding.
 
 **Tests:** A unit test and a fixture board for each of the five causes.
 
 **Done when:** The five seeds give `ok`.
 
-#### 24. Failed seeds become a permanent list
+**The causes (KiCad 10.0.9).** The five seeds have three causes.
+
+| Seed | Night | Cause | Correction |
+|---|---|---|---|
+| 103902843 | 2026-11-23 | HyperDRC: an arc was on the exact circle | HyperDRC uses KiCad's circle |
+| 104042263 | 2026-12-21 | The comparison: two different boards | KiCad checks the saved file |
+| 103913726 | 2026-11-25 | KiCad: the net of a group comes from memory order | More reruns of KiCad |
+| 103941488 | 2026-12-01 | The same | The same |
+| 103946669 | 2026-12-02 | The same | The same |
+
+- **The circle of an arc.** `CalcArcCenter` (`trigo.cpp`) moves the centre to a multiple of 100 or
+  10 nm when that is inside its error estimate. `SHAPE_ARC` measures the radius from the start
+  point. In seed 103902843 the centre moved by 29 nm, and the gap went from 149,503 nm to
+  149,486 nm. The limit is 149,500 nm. On boards with 180 arcs near the limit, 22% to 28% of the
+  answers were different before the correction. After it, all answers were equal for arc
+  tracks, custom pads (0, 30 and 137.5 degrees) and arcs of a turned footprint's outline. One
+  outline arc was different, at a tie of less than 1 nm (item 26). The code is
+  `src/kicad_arc.cpp`; the board is `arc_centres`.
+- **An arc with an unusual mid point** (found in the review of the same code). KiCad keeps a graphic
+  arc as a centre and two ends. When the mid point in the file is far from the middle of the arc,
+  `EDA_SHAPE::SetArcGeometry` exchanges the ends, and KiCad then has the rest of the circle.
+  HyperDRC now does the same for outline arcs and custom pads. KiCad itself writes the middle.
+- **Two different boards.** The harness used KiCad's report from the run that fills the zones and
+  saves the board. That report is for the board in memory. In seed 104042263 a pad of a turned
+  footprint is 1 nm away in the saved file: a short in memory, and a clearance finding in the
+  file. KiCad on the saved file agrees with HyperDRC. KiCad thus runs two times on a board with
+  zones. The board is `turned_pads`.
+- **The net of a group.** Two touching items have different nets and no pad. KiCad takes the net of
+  the item with the lowest address (`CN_CONNECTIVITY_ALGO::SearchClusters`), and the net selects
+  the rule. KiCad gave the two answers for one unchanged file for seeds 103941488 and 103946669,
+  and for seed 125, one of the 200 fixed seeds. The three folder names that the harness tried were
+  not sufficient. It now tries 12 lengths of the folder name, with four settings of the allocator.
+  A seed is set aside only when a full report from KiCad is equal to HyperDRC's report on the
+  original file. HyperDRC does not run again: a change in its own answer must stay a mismatch.
+  No ignore entry was added. A board without a pad in the group cannot hold a constant answer,
+  so `net_of_group` has one pad in each group.
+- **Seed 103941488 and microvias.** KiCad uses the type of the via (`PCB_VIA::GetViaType`). HyperDRC
+  does the same. Only the net was different.
+- **Seed 103913726.** All 16 runs with KiCad 10.0.9 (macOS 10, Linux 6) agreed with HyperDRC. The
+  second answer was not seen for this seed. The cause comes from KiCad's code and from seed 125,
+  which shows the same difference.
+
+**Incomplete arc checks.** KiCad measures the chords of an outline polygon. HyperDRC
+keeps the circle. Of 50 tracks within 80 nm of the limit, 28 gave a different answer.
+On the reduced board `polygon_arc`, KiCad measured 0.1992 mm against a minimum of
+0.2000 mm. On `large_arc`, KiCad reported a short. HyperDRC found neither violation.
+Both boards now give exit code 3 and `complete: false`. The CI test generates them with
+`incomplete_arcs()` in `tests/kicad/make_boards.py` and checks both tools.
+The test also uses `full_circle_arc()` to check three-point arcs with equal ends.
+KiCad found two edge clearance violations on the polygon and one on the graphic.
+It found a short on each of the track and custom pad boards. HyperDRC reports
+all four checks as incomplete. The control with `gr_circle` gives one edge
+clearance violation and a complete check. Item 26 covers the missing geometry.
+KiCad also uses the two chords for a circle with a radius of `INT_MAX / 2.0` nm or more.
+The two chords are then the diameter from the end point of the circle. On `large_circle`,
+KiCad reported a track that crosses this diameter. HyperDRC did not report it. HyperDRC
+now marks a large circle on Edge.Cuts or in a custom pad as incomplete.
+
+**Results on 2026-12-24 with the harness of this item.** Each of the five seeds gave `ok`, but
+seeds of the third cause do not give it in each run: KiCad's first answer can be the other one.
+Then the result is `kicad_varies`: KiCad gave HyperDRC's full answer for the same file in another
+memory layout. No run gave a mismatch.
+
+| System, with the reruns of KiCad only | `ok` | `kicad_varies` |
+|---|---|---|
+| macOS | the other four seeds, 125 | 103941488 |
+| Linux (`kicad/kicad:10.0.9-full`) | the other four seeds, 125 | 103941488 |
+
+Seed 103941488 gave `ok` in a different run on macOS. For seed 125 on macOS, KiCad's first answer
+from a folder name of 2 characters had one `via_diameter` finding less than HyperDRC, and a rerun
+gave HyperDRC's full answer. With a different finding removed from HyperDRC's report, no rerun
+agreed with it.
+
+**Review corrections.** The comparison now fails on a severity difference or a nonzero
+KiCad exit code. Both reports must have a valid list of violations. The KiCad report must
+also have the DRC header for the same board, all severities, units in mm and all three
+lists of findings. The version must agree with `tests/kicad/expect.json`. For each type
+in scope, the report must give the correct number of items with valid UUIDs. A report
+with only `{"violations":[]}` cannot clear a missed finding.
+The severity check exposed a difference on seed 148. KiCad checks the clearance rule,
+but uses the board severity for shorts between pads and between tracks and pads.
+The board `short_severity` tests both shorts and a clearance warning. On `short_ignored`,
+KiCad reports all three as clearance warnings. The boards `crossing_no_shorts` and
+`crossing_no_holes` test when KiCad skips track crossings. The CI comparison now uses
+`--max-severity-diff 0` for the test boards and demos.
+The CLI also reports `complete`. The random test requires this field to be true.
+An independent finding can give exit code 2 when a creepage check is incomplete.
+
+KiCad writes UUIDs in lowercase even when the board uses uppercase letters. The comparison
+uses lowercase for valid UUIDs in the board and both reports. All three findings on
+`short_severity` agree when the board uses uppercase UUIDs.
+
+After 199 shorts, KiCad can report an overlap as a clearance with a gap of zero
+(`testPadAgainstItem`). The comparison checks all 199 distinct short pairs first.
+To count a clearance as evidence for an additional short, both reports must identify
+the same two pads, nets and severity. The pads must have different nets and touch or
+overlap. Both tools must give an actual distance of zero and agree on a positive
+clearance to KiCad's displayed precision. The layer of each surface-mount pad must
+agree. A duplicate or a difference in this evidence leaves the clearance as missed.
+The CI test generates 230 overlapping pad pairs and checks for 199 matches and 31 pairs
+beyond the limit.
+
+#### 24. Failed seeds become a permanent list (in progress)
+
+The list contains 67 seeds. Issue #22 gave 53 of them. The first seed, 103893554, is in the
+edit history. The other 52 are in the comments. The nightly runs of pull requests #25 and #26 on
+2026-12-24 gave 14 more. In 12 of them, KiCad reported one pair as an error on one layer
+and as a warning on a different layer. The comparison kept the last severity in KiCad's report.
+HyperDRC kept the rule with the largest minimum, also when it was only a warning. Both now keep
+the error (`severities` in `tools/bench.py`, `most_severe` in `src/drc.cpp`). The board
+`layer_severity` tests this. The other two seeds (104056804 and 104059010) were creepage
+mismatches within 1 nm of a track (item 21, `creep_track_ends`). Both are corrected and in the
+list. The nightly workflow now has one concurrency group for each pull request, because a
+push to one pull request cancelled the run of a different one. The pull request job checks the list
+after seeds 0 to 199. Each failed nightly run adds JSON records to the issue.
+Confirm the cause before you add a record to the list. Three consecutive successful
+nightly runs are still necessary.
 
 **Why:** A seed that failed one night is not run again. The same fault can come back and stay
 hidden for weeks.
@@ -1718,6 +1942,12 @@ hidden for weeks.
 nightly runs in sequence are green.
 
 #### 25. Move the baseline to KiCad 10.0.9
+
+**Baseline selection (2026-12-23).** Lee selected 10.0.9 for all remaining work. CI and the
+nightly job use the same packages. On each of `fuzz_found` and `creep_renet`, KiCad selected
+two different nets in eight runs from different directories. A pad now sets the net in each
+fixture. The tests in `tests/python/test_tools.py` also run the two original boards without
+these pads. The review of DRC changes and the nightly tests below are still required.
 
 **Why:** KiCad 10.0.9 has the tag date 2026-12-11. It has 117 commits after 10.0.8. Some of them
 change DRC. The creepage path from a segment to an arc is stored by value. Backdrilled copper is
@@ -1746,6 +1976,13 @@ generator keeps these shapes a few nm from a tie.
 **Do:**
 - Port the arc collisions of `libs/kimath/src/geometry/shape_collisions.cpp` and `shape_arc.cpp`
   at the tag, step for step.
+- Read Bezier curves on Edge.Cuts. HyperDRC skips them now and marks the check incomplete
+  (`outline_curve()` in `tests/kicad/make_boards.py`).
+- Reproduce the polygon chords in the edge clearance check and the two chords used
+  by `SHAPE_ARC::Collide` at a radius of `INT_MAX / 2.0` nm or more. Do this for circles
+  also (`large_circle()` in `tests/kicad/make_boards.py`). Check three-point
+  arcs with equal ends and a different midpoint. Run all the reduced cases from
+  item 23 before removing the incomplete status.
 - Use them where a distance is in 1 nm of the limit.
 - Let the generator make exact ties for arc tracks and curved edges.
 
@@ -2432,7 +2669,7 @@ and `insideBackCourtyard`.
 
 **Do:**
 - Add the two forms to each area function.
-- Add each deprecated name with the behaviour of KiCad 10.0.8.
+- Add each deprecated name with the behaviour of KiCad 10.0.9.
 - Add the cases to the fixture `area_rules`.
 
 **Tests:** Unit tests for each form and each name.
@@ -2715,7 +2952,7 @@ it.
 kind on a copper layer must not be skipped silently.
 
 **Do:**
-- Make a list of each top-level and footprint item kind that KiCad 10.0.8 writes.
+- Make a list of each top-level and footprint item kind that KiCad 10.0.9 writes.
 - Give each kind one status: read, not copper, or noted.
 - An item kind that is not in the list gives the note "unknown item kind" with its name. The
   exit code is then 3.

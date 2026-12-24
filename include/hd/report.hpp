@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Lee Farrand
 #pragma once
 #include <map>
+#include <optional>
 #include <ostream>
 #include <string>
 
@@ -31,8 +32,9 @@ struct ReportTiming {
 // The JSON report (schema in docs/USER_GUIDE.md). Distances and positions are in mm. With
 // `timing`, the time taken to format the report is added to timing->stages[Stage::Write] and
 // to timing->total, and with `emit_timing` the report has a "timing" object.
+// The CLI supplies the completion status, including checks skipped before run_drc.
 void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source,
-                ReportTiming* timing = nullptr, bool emit_timing = true);
+                ReportTiming* timing = nullptr, bool emit_timing = true, std::optional<bool> complete = std::nullopt);
 
 // The "timing" object: {"total": s, "map_file": s, ...} with every stage, in stage order.
 std::string timing_json(const ReportTiming& t);

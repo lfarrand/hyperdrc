@@ -144,6 +144,36 @@ TEST_CASE("rule severities: warning labels, ignore skips", "[constraints]") {
     CHECK(check(pair_board(), r).violations.empty());
 }
 
+TEST_CASE("shorts use the board severity even with a clearance rule", "[constraints]") {
+    Pcb p;
+    p.raw(R"((footprint "pair" (layer "F.Cu") (at 5 5)
+               (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))
+               (pad "2" smd circle (at 0 0.8) (size 1 1) (layers "F.Cu") (net 2 "+5V"))))");
+    Rules r = base_rules();
+    r.custom = rules_file("(version 1) (rule w (severity warning) (constraint clearance (min 0.3mm)))");
+    const auto shorts = check(p.str(), r).violations;
+    REQUIRE(shorts.size() == 1);
+    CHECK(shorts[0].type == "shorting_items");
+    CHECK(shorts[0].severity == "error");
+    CHECK(shorts[0].rule == -1);
+    r.severities["shorting_items"] = "warning";
+    r.custom = rules_file("(version 1) (rule e (severity error) (constraint clearance (min 0.3mm)))");
+    const auto warnings = check(p.str(), r).violations;
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].severity == "warning");
+    r.severities["shorting_items"] = "ignore";
+    const auto clearance = check(p.str(), r).violations;
+    REQUIRE(clearance.size() == 1);
+    CHECK(clearance[0].type == "clearance");
+    CHECK(clearance[0].severity == "error");
+    CHECK(clearance[0].rule == 0);
+    r.severities["clearance"] = "ignore";
+    CHECK(check(p.str(), r).violations.empty());
+    r.severities.clear();
+    r.custom = rules_file("(version 1) (rule i (severity ignore) (constraint clearance (min 0.3mm)))");
+    CHECK(check(p.str(), r).violations.empty());
+}
+
 TEST_CASE("hole, edge and hole-to-hole rules", "[constraints]") {
     Rules r = base_rules();
     Pcb h;

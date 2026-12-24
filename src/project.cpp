@@ -37,6 +37,8 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         mm_member(*r, "min_hole_to_hole", rules.hole_to_hole);
         mm_member(*r, "min_hole_clearance", rules.hole_clearance);
         mm_member(*r, "min_copper_edge_clearance", rules.edge_clearance);
+        double err = 0;
+        if (mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
     }
     if (const Json* sv = ds ? ds->get("rule_severities") : nullptr; sv && sv->is_object()) {
         for (const auto& [type, v] : sv->object)

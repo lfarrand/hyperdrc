@@ -1,0 +1,4 @@
+(version 1)
+(rule drill (condition "A.NetName == 'S*'") (constraint hole_size (min 0.25mm)))
+(rule size (condition "A.NetName == 'S*'") (constraint via_diameter (min 0.7mm)))
+(rule width (condition "A.NetName == 'S*'") (constraint track_width (min 0.3mm)))

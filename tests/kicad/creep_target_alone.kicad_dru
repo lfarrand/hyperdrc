@@ -1,0 +1,2 @@
+(version 1)
+(rule near (condition "A.Net != B.Net") (constraint creepage (min 0.1mm)))

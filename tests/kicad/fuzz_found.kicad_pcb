@@ -49,4 +49,8 @@
 		(property "Reference" "A2" (at 0 -3 0) (layer "F.SilkS") (uuid "e79c722c-866b-5f41-931a-ca0689f4d87d") (effects (font (size 1 1))))
 		(pad "1" thru_hole circle (at 0 0 0) (size 0.8 0.8) (drill 0.6) (layers "*.Cu" "*.Mask") (net 4 "PAD") (uuid "dbe00adf-2434-5e7e-99db-5747122cc32a"))
 	)
+	(footprint "hyperdrc:P1" (layer "F.Cu") (uuid "77992cda-4674-5112-b06d-66f2ac46e354") (at 10 11 0)
+		(property "Reference" "P1" (at 0 -3 0) (layer "F.SilkS") (uuid "dd485d5d-2ce8-50e6-9957-f035d00a961e") (effects (font (size 1 1))))
+		(pad "1" smd circle (at 0 0 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (net 1 "GND") (uuid "5d3cf960-4ec6-5e07-9113-c4f22024b2c6"))
+	)
 )

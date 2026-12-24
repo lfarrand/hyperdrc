@@ -80,7 +80,7 @@ Arc full_circle(Vec centre, double radius) {
 bool angle_in(const Arc& arc, Vec p) {
     if (arc.sweep >= kTwoPi) return true;
     Vec d = p - arc.c;
-    if (d.x == 0 && d.y == 0) return true;  // every direction: callers measure to s
+    if (d.x == 0 && d.y == 0) return true;  // every direction
     return ccw(arc.a0, std::atan2(d.y, d.x)) <= arc.sweep;
 }
 
@@ -134,8 +134,11 @@ Closest closest_point_arc(Vec p, const Arc& arc) {
         // then carries a rounding error near 1e-4 nm, so the two witness points no longer
         // measured the distance (fuzz_geometry, fuzz/corpus_geometry/near-straight-arc). Same
         // point in exact arithmetic; the distance itself is unchanged.
-        Vec q = len > 0 ? p - d * ((len - arc.r) / len) : arc.s;
-        return {len > 0 ? std::abs(len - arc.r) : arc.r, p, q};
+        // At the centre any direction in the sweep works. KiCad rounds the
+        // centre and takes the radius from the file's start. For a clockwise
+        // arc, arc.s is the file's end and can be off that circle.
+        Vec q = len > 0 ? p - d * ((len - arc.r) / len) : on_circle(arc, arc.a0);
+        return {std::abs(len - arc.r), p, q};
     }
     double ds = length(p - arc.s), de = length(p - arc.e);
     return ds <= de ? Closest{ds, p, arc.s} : Closest{de, p, arc.e};
@@ -197,12 +200,11 @@ Closest closest_arcs(const Arc& x, const Arc& y) {
         // Concentric: wherever the sweeps overlap, the gap is the difference of the radii.
         for (const Arc* a : {&x, &y}) {
             const Arc& other = a == &x ? y : x;
-            for (Vec end : {a->s, a->e}) {
-                Vec p = other.c + (end - other.c) * (other.r / std::max(length(end - other.c), 1e-300));
-                if (angle_in(other, p)) {
-                    Closest c{std::abs(x.r - y.r), end, p};
-                    keep_min(best, a == &x ? c : swapped(c));
-                }
+            for (double angle : {a->a0, a->a0 + a->sweep}) {
+                if (ccw(other.a0, angle) > other.sweep) continue;
+                // Use both measured radii along the same direction. A saved
+                // endpoint can be off its circle or even at the centre.
+                keep_min(best, {std::abs(x.r - y.r), on_circle(x, angle), on_circle(y, angle)});
             }
         }
     }

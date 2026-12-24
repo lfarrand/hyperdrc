@@ -104,7 +104,9 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - Touching or overlapping copper of different nets is a `shorting_items` finding (whichever
   side has no net; two pads only when both have one), or `tracks_crossing` when two straight
   tracks' centre lines meet, rather than a clearance one. As in KiCad, a gap under 1 nm counts
-  as touching.
+  as touching. If you set shorts to *ignore*, a copper contact can still cause a
+  `clearance` finding. If you ignore both copper and hole clearance, the track check does
+  not run. The crossing test also requires copper clearance or shorts.
 - At a required distance of 0 (an edge or hole clearance of 0), copper exactly touching the
   outline or a hole is a finding only where KiCad's geometry says so: a rectangular or
   polygonal pad or an arc touching the outline is; a track, via or round pad touching it, or
@@ -134,9 +136,15 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   reported as not checked.
 - A keepout's "vias" are through vias only (KiCad's meaning); an item barely touching a rule
   area's outline (within the epsilon) isn't in it.
-- Arcs are exact (no polyline approximation), so tight arc-to-arc gaps are measured to the
-  nanometre.
+- HyperDRC uses circular arcs for clearance. KiCad can use chords for an arc in an
+  Edge.Cuts polygon or for an arc or circle with a radius of about 1.074 m or more. A three-point
+  arc with equal ends and a different midpoint also needs a KiCad check. HyperDRC does not
+  read Bezier curves on Edge.Cuts or arcs in the format before KiCad 6. In these
+  cases, the report identifies the geometry and sets `complete` to false. Use KiCad
+  to check the board. The exit code is 3 without findings and 2 with findings.
 - One finding per pair of items: a board outline made of many pieces counts as one item.
+  KiCad reports a pair one time for each layer, with the severity of the rule for that layer.
+  If one of the layers has an error, the HyperDRC finding is an error.
 
 ## 5a. Creepage
 
@@ -165,9 +173,10 @@ It measures one of two ways:
   that applies to every pair of nets reports far more here than in KiCad, because chains of
   short gaps between other nets' copper count; rules usually name the nets that matter
   (high-voltage nets against the rest).
-- **KiCad's model (`--creepage-kicad`).** What KiCad 10.0.8 measures: each copper layer on its
+- **KiCad's model (`--creepage-kicad`).** What KiCad 10.0.9 measures: each copper layer on its
   own, only the two nets' copper, and a path may not cross or touch the centre line of any
-  track on the layer, nor bend round a track's end. `tools/bench.py` uses it to compare with
+  track on the layer, nor bend round a track's end. Steps along the board's edge, or from one
+  cutout to another, may cross tracks. `tools/bench.py` uses it to compare with
   KiCad.
 
 Either way the rule is KiCad's: with no conditional creepage rule, each pair of nets gets the
@@ -185,7 +194,7 @@ or in a footprint; hidden text doesn't count) a run with a creepage rule adds th
 
 Known differences from KiCad, by design or KiCad's:
 
-- Arc tracks and touching copper. KiCad 10.0.8 doesn't measure these by the surface: it tests
+- Arc tracks and touching copper. KiCad 10.0.9 doesn't measure these by the surface: it tests
   an arc track's ring and its two end caps apart, so it can find no path from an arc to a
   track that crosses its circle, or a longer one between two arcs (a custom pad's stroked arc
   is measured the same way); where two nets' copper
@@ -199,6 +208,8 @@ Known differences from KiCad, by design or KiCad's:
   - Between an arc and a track that doesn't face the arc's ring, KiCad's answer depends on
     memory reuse in KiCad itself. HyperDRC takes the shortest candidate, so it can report a
     distance where KiCad reports none.
+- Where two cutouts in Edge.Cuts overlap, HyperDRC can follow the wall of one through the
+  other. The distance is then too short in the two models, and a finding can be false.
 - A path round an unplated hole may cross the centre line of a track that runs through the
   hole, in KiCad and so in KiCad's model here.
 - Curved board edges, and arc tracks in the physical model, are measured through chords, at
@@ -218,10 +229,11 @@ Known differences from KiCad, by design or KiCad's:
   "source": "board.kicad_pcb",
   "file_version": "20241229",
   "units": "mm",
+  "complete": true,
   "seconds": 0.219,
   "threads": 2,
-  "stats": {"track_items": 22151, "vias": 3235, "outline_items": 6, "shapes": 34037,
-            "pairs_tested": 829276, "footprints": 1125, "pads": 4862, "zones": 131, "zones_not_checked": 0},
+  "stats": {"track_items": 22151, "vias": 3235, "outline_items": 6, "shapes": 34039,
+            "pairs_tested": 829305, "footprints": 1125, "pads": 4862, "zones": 131, "zones_not_checked": 0},
   "rules": {"clearance": 0.1, "min_clearance": 0.1, "...": 0},
   "custom_rules": {"file": "board.kicad_dru", "complete": true, "errors": [],
                    "rules": [{"name": "85_ohm_inner", "line": 4, "status": "applied", "why": []}]},
@@ -235,6 +247,11 @@ Known differences from KiCad, by design or KiCad's:
   ]
 }
 ```
+
+The top-level `complete` field is false if HyperDRC could not finish a requested check.
+Read this field even when the exit code is 2. For example, a track can be too narrow on a
+board where HyperDRC cannot check all creepage paths. The `notes` list gives the reasons.
+The separate `custom_rules.complete` field applies only to the custom rules.
 
 An item's `net` (and the net in `description`) is the net it was checked with: for a track or
 via, its net after net propagation, as KiCad names it in its own findings. A via the file puts

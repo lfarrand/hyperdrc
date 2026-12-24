@@ -11,6 +11,7 @@
 #include "hd/board.hpp"
 #include "hd/connectivity.hpp"
 #include "hd/drc.hpp"
+#include "hd/dru.hpp"
 
 using namespace hd;
 using hd::test::Pcb;
@@ -45,6 +46,32 @@ TEST_CASE("item kind names", "[drc]") {
     CHECK(std::string(kind_name(ItemKind::Via)) == "via");
     CHECK(std::string(kind_name(ItemKind::Edge)) == "edge");
     CHECK(std::string(kind_name(static_cast<ItemKind>(42))) == "?");
+}
+
+// Each hole is in the copper of the other via, so the pair has two findings with an actual value
+// of 0 at one point. The one that is reported must not depend on the sequence of the file.
+TEST_CASE("a hole pair with two equal findings reports the same one in each file sequence", "[drc]") {
+    Rules rules = quiet_rules();
+    rules.hole_clearance = 200000;
+    auto one = [&](Pcb& p) -> Pcb& { return p.via(0, 0, 1.0, 0.6, "GND"); };
+    auto two = [&](Pcb& p) -> Pcb& { return p.via(0.2, 0, 0.6, 0.3, "+5V"); };
+    Pcb ab, ba;
+    two(one(ab));
+    one(two(ba));
+    DrcOptions o;
+    o.all_track_errors = true;
+    o.propagate_nets = false;
+    std::vector<double> gaps;
+    for (const Pcb* p : {&ab, &ba}) {
+        DrcResult r = run_drc(read_board(p->str()), rules, o);
+        REQUIRE(count(r, "hole_clearance") == 1);
+        for (const Violation& v : r.violations) {
+            if (v.type != "hole_clearance") continue;
+            CHECK(v.actual == 0);
+            gaps.push_back(v.gap);
+        }
+    }
+    CHECK(gaps[0] == gaps[1]);
 }
 
 TEST_CASE("empty board has no violations", "[drc]") {
@@ -128,6 +155,18 @@ TEST_CASE("overlapping copper is a short or a crossing", "[drc]") {
     DrcResult ro = check(overlap.str(), rules);
     REQUIRE(ro.violations.size() == 1);
     CHECK(ro.violations[0].type == vt::kShorting);
+    Rules disabled = rules;
+    disabled.severities["shorting_items"] = "ignore";
+    CHECK(count(check(overlap.str(), disabled), vt::kClearance) == 1);
+    CHECK(count(check(cross.str(), disabled), vt::kTracksCrossing) == 1);
+    disabled.severities["clearance"] = "ignore";
+    CHECK(check(cross.str(), disabled).violations.empty());
+    disabled.severities.clear();
+    disabled.severities["clearance"] = "ignore";
+    CHECK(count(check(cross.str(), disabled), vt::kTracksCrossing) == 1);
+    disabled.severities["hole_clearance"] = "ignore";
+    CHECK(check(cross.str(), disabled).violations.empty());
+    CHECK(check(overlap.str(), disabled).violations.empty());
     Pcb via;  // a via on another net's track: short, and no separate hole finding for the pair
     via.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").via(5, 0, 0.6, 0.3, "+5V");
     DrcResult rv = check(via.str(), rules);
@@ -195,6 +234,24 @@ TEST_CASE("via clearance, hole clearance and hole to hole", "[drc]") {
     CHECK(hhres.violations[0].layer == -1);  // both span every layer
     hhr.hole_to_hole = 0;
     CHECK(check(hh.str(), hhr).violations.empty());
+
+    // At the limit (the rule less the 500 nm epsilon) nothing is found, and nearer than it is
+    // (tests/kicad/hole_spacing_limit). Radii 0.15 mm, so the limit is 0.5995 mm between centres.
+    hhr.hole_to_hole = 300000;
+    const struct {
+        double x, y;
+        std::size_t found;
+    } limit[] = {{0.5995, 0, 0},
+                 {0.599499, 0, 1},
+                 {0.372655, 0.469597, 1},     // 5.97 nm nearer, at an angle
+                 {-0.513710, -0.309046, 0}};  // 5.96 nm farther
+    for (const auto& at : limit) {
+        CAPTURE(at.x, at.y);
+        Pcb lp;
+        lp.via(0, 0, 0.4, 0.3, "GND").via(at.x, at.y, 0.4, 0.3, "GND");
+        CHECK(count(check(lp.str(), hhr), vt::kHoleToHole) == at.found);
+    }
+    hhr.hole_to_hole = 0;
 
     // Holes at the same place are their own finding, whatever the rule's value, but only when
     // some hole to hole rule above 0 exists: without one KiCad 10.0.8 skips its hole to hole
@@ -397,6 +454,78 @@ TEST_CASE("one huge sparse board stays within the cell budget", "[drc]") {
     DrcResult r = check(p.str(), quiet_rules());
     CHECK(r.violations.empty());
     CHECK(r.shapes == 2);
+}
+
+// KiCad tests a pair on each layer and gives each finding the severity of that layer's rule.
+// HyperDRC gives one finding for the pair: an error if one layer has an error.
+TEST_CASE("a pair on several layers keeps the highest severity", "[drc][dru]") {
+    struct Found {
+        std::string type, severity;
+        double required;
+        bool operator==(const Found& o) const { return type == o.type && severity == o.severity && required == o.required; }
+    };
+    auto found = [](const Pcb& p, const std::string& rules_text, const std::string& board_severity = "") {
+        Board b = read_board(p.str());
+        Rules r = quiet_rules();
+        if (!board_severity.empty()) r.severities["clearance"] = board_severity;
+        r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1)\n" + rules_text, {{"F.Cu"}, {"In1.Cu"}, {"B.Cu"}}));
+        REQUIRE(r.custom->errors.empty());
+        std::vector<Found> out;
+        for (int threads : {1, 8}) {
+            DrcOptions o;
+            o.threads = threads;
+            std::vector<Found> now;
+            for (const Violation& v : run_drc(b, r, o).violations) now.push_back({v.type, v.severity, v.required});
+            if (threads == 1) out = now;
+            CHECK(out == now);
+        }
+        return out;
+    };
+    using List = std::vector<Found>;
+    auto rule = [](const std::string& layer, const std::string& severity, const std::string& what, const std::string& min) {
+        return "(rule \"" + layer + " " + what + "\" (layer \"" + layer + "\")" + (severity.empty() ? "" : " (severity " + severity + ")") +
+               " (constraint " + what + " (min " + min + ")))\n";
+    };
+    // Vias of 0.6 mm with the given gap between them, on F.Cu, In1.Cu and B.Cu.
+    auto vias = [](double gap) {
+        Pcb p(true, 1);
+        p.via(0, 0, 0.6, 0.3, "GND").via(0.6 + gap, 0, 0.6, 0.3, "+5V");
+        return p;
+    };
+    const std::string small_error = rule("F.Cu", "error", "clearance", "0.3mm");
+    const std::string large_warning = rule("B.Cu", "warning", "clearance", "0.5mm");
+    const std::string c = vt::kClearance, h = vt::kHoleClearance;
+    // Both rules are broken: an error with its own minimum, in both orders of the rules.
+    CHECK(found(vias(0.25), small_error + large_warning) == List{{c, "error", 300000}});
+    CHECK(found(vias(0.25), large_warning + small_error) == List{{c, "error", 300000}});
+    // Only the larger minimum is broken: its warning. No rule is broken: nothing.
+    CHECK(found(vias(0.4), small_error + large_warning) == List{{c, "warning", 500000}});
+    CHECK(found(vias(0.6), small_error + large_warning).empty());
+    // A layer without a rule has the board's severity (In1.Cu, with the class clearance of 0.2 mm).
+    CHECK(found(vias(0.15), large_warning) == List{{c, "error", 200000}});
+    CHECK(found(vias(0.15), large_warning, "warning") == List{{c, "warning", 500000}});
+    // So does a rule without a severity.
+    CHECK(found(vias(0.25), rule("F.Cu", "", "clearance", "0.3mm") + large_warning) == List{{c, "error", 300000}});
+    // The layer that is ignored gives no finding.
+    CHECK(found(vias(0.25), rule("F.Cu", "ignore", "clearance", "0.3mm") + large_warning) == List{{c, "warning", 500000}});
+    CHECK(found(vias(0.25), rule("F.Cu", "ignore", "clearance", "0.7mm") + large_warning) ==
+          List{{c, "warning", 500000}});
+    // Two errors: the larger minimum.
+    CHECK(found(vias(0.25), small_error + rule("B.Cu", "error", "clearance", "0.4mm")) == List{{c, "error", 400000}});
+    // Copper to hole: the gap is 0.15 mm larger.
+    const std::string holes = rule("F.Cu", "error", "hole_clearance", "0.5mm") + rule("B.Cu", "warning", "hole_clearance", "0.7mm");
+    CHECK(found(vias(0.25), holes) == List{{h, "error", 500000}});
+    CHECK(found(vias(0.45), holes) == List{{h, "warning", 700000}});
+    CHECK(found(vias(0.6), holes).empty());
+    // Fills of one zone on two layers are separate shapes: the finding on B.Cu is nearer to the
+    // via, but the one on F.Cu is the error.
+    Pcb z(true, 1);
+    z.via(0, 0, 0.6, 0.3, "GND");
+    z.raw("(zone (net 2) (net_name \"+5V\") (layers \"F.Cu\" \"B.Cu\") (uuid \"z\") (fill yes) (polygon (pts (xy 0.4 -2) (xy 3 -2) (xy 3 2) (xy 0.4 2)))"
+          " (filled_polygon (layer \"F.Cu\") (pts (xy 0.55 -2) (xy 3 -2) (xy 3 2) (xy 0.55 2)))"
+          " (filled_polygon (layer \"B.Cu\") (pts (xy 0.5 -2) (xy 3 -2) (xy 3 2) (xy 0.5 2))))");
+    CHECK(found(z, small_error + large_warning) == List{{c, "error", 300000}});
+    CHECK(found(z, rule("F.Cu", "warning", "clearance", "0.3mm") + large_warning) == List{{c, "warning", 500000}});
 }
 
 TEST_CASE("severities label or drop violations", "[drc]") {

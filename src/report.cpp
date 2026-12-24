@@ -177,12 +177,12 @@ std::string timing_json(const ReportTiming& t) {
 }
 
 void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source,
-                ReportTiming* timing, bool emit_timing) {
+                ReportTiming* timing, bool emit_timing, std::optional<bool> complete) {
     if (timing) {
         // Format the report without the timing first, timing it; then write it with the timing.
         const auto t0 = std::chrono::steady_clock::now();
         std::ostringstream body;
-        write_json(body, b, rules, r, source, nullptr, false);
+        write_json(body, b, rules, r, source, nullptr, false, complete);
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         timing->stages[Stage::Write] += secs;
         timing->total += secs;
@@ -199,6 +199,7 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << "  \"source\": " << json_string(source) << ",\n";
     os << "  \"file_version\": " << json_string(b.version) << ",\n";
     os << "  \"units\": \"mm\",\n";
+    if (complete.has_value()) os << "  \"complete\": " << (*complete ? "true" : "false") << ",\n";
     os << "  \"seconds\": " << r.seconds << ",\n";
     os << "  \"threads\": " << r.threads_used << ",\n";
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()

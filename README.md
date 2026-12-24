@@ -19,15 +19,29 @@ board's custom rules (`.kicad_dru`), area and courtyard conditions included, and
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
-Against KiCad 10.0.8's own DRC it now finds exactly what KiCad finds, in its scope, on every
-one of KiCad's 13 demo boards, 37 purpose-made fixture boards (20 of them creepage) and the 12-layer MPS Switching
-Cell board: no missed findings and no extra ones, and on 5,000 randomly generated boards with
-geometry placed at the rules' thresholds. CI fails on either for the demos, the fixtures and
-200 generated boards; the MPS board, still being routed and private, is compared in CI and
-reported, not gating. It is 25 to 170
-times faster than `kicad-cli pcb drc` on the same machine: the 85 MB Jetson baseboard takes
-0.66 s against KiCad's 48 s, the 70 MB vme-wren board 0.80 s against 114 s
-([docs/BENCHMARKS.md](docs/BENCHMARKS.md)). Not checked yet: connectivity (unconnected and
+CI uses KiCad 10.0.9. In a local comparison on 2026-12-24, HyperDRC matched 1,284
+findings on 13 KiCad demo boards and 58 test boards. There were no missed or extra
+findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
+for some checks. This prevented comparison of 222 more findings.
+
+HyperDRC marks the check incomplete for arcs in Edge.Cuts polygons and for
+large-radius arcs that KiCad measures with two chords. This also applies to a
+three-point arc with equal ends and a different midpoint, and to Edge.Cuts graphics
+that it does not read: Bezier curves and arcs in the format before KiCad 6. Use KiCad to check
+these boards. A circle specified with a centre and an end point is supported if its
+radius is less than about 1.074 m.
+
+CI checks the demo boards, the test boards, 200 fixed seeds and all previous failed seeds in
+[the regression list](tools/parity_seeds.json). A missed or extra
+finding fails the comparison. CI reports the results for the private MPS Switching Cell
+board separately. The job publishes summary numbers only. It marks failed or
+incomplete checks in the summary. Those results do not determine whether the comparison passes.
+
+The [speed measurements](docs/BENCHMARKS.md) used KiCad 10.0.8. On the same machine,
+HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson board took
+0.66 s in HyperDRC and 48 s in KiCad. The 70 MB vme-wren board took 0.80 s and 114 s.
+
+Not checked yet: connectivity (unconnected and
 dangling items, isolated copper, starved thermals), copper graphics and text (on the board or
 in footprints: a board that has any is not called clean by the creepage check), silkscreen,
 solder mask and courtyard overlap. Use it for fast iteration and KiCad's
@@ -110,8 +124,9 @@ python3 tools/bench.py --hyperdrc build/hyperdrc --demos --json bench.json
 Runs hyperdrc and `kicad-cli pcb drc` on the same boards and reports both times and, for the
 violation types and items hyperdrc covers, which findings both report, which KiCad reports
 but hyperdrc misses, and which hyperdrc reports alone. The `kicad-compare` CI job runs it
-with KiCad 10 on the bundled demos and the boards in `tests/kicad`, and fails on any missed
-or extra finding (`--max-missed 0 --max-extra 0`). Creepage is compared in KiCad's model
+with KiCad 10 on the bundled demos and the boards in `tests/kicad`, and fails on a missed
+finding, an extra finding or a severity difference (`--max-missed 0 --max-extra 0 --max-severity-diff 0`).
+Creepage is compared in KiCad's model
 (`--creepage-kicad`) and matched by rule, net pair and distance, because KiCad's witness items
 for equal paths vary between runs (and by rule and net pair alone where the two nets' copper
 touches: hyperdrc says 0 there, KiCad some small number). `--no-creepage` runs both checkers on
@@ -127,10 +142,14 @@ of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exac
 `tools/parity_fuzz.py` adds randomised parity: it generates small boards from a seed (2 to 6
 layers, tracks, arcs both ways, every via type, every pad shape at any rotation, filled pours,
 rule areas, net classes and custom rules), with geometry placed at the rules' thresholds, and
-compares both checkers' findings the same way. `kicad-compare` runs 200 fixed seeds and fails
-on any difference; the `parity-nightly` workflow runs 5,000 new seeds a night and opens (or
+compares both checkers' findings the same way. KiCad fills the pours and saves the board first;
+then the two checkers read the saved file. `kicad-compare` runs 200 fixed seeds and then the seeds in
+`tools/parity_seeds.json`. It fails if a check is incomplete or a finding or its severity differs. If KiCad gives different
+answers for the same file, one must match the original HyperDRC report. The
+`parity-nightly` workflow runs 5,000 new seeds a night and opens (or
 updates) one issue when they differ, with the failing boards shrunk to the few items that
-still differ in its artifact.
+still differ in its artifact. The issue comments include each failed seed and its UTC date.
+Confirm the cause before you add a seed to the list.
 
 Every KiCad finding outside that scope goes into a ledger, printed as the table "What KiCad
 finds that HyperDRC doesn't check" and kept per board in the JSON with hyperdrc's stage times.

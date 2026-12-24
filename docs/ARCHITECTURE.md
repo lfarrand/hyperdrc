@@ -18,6 +18,7 @@ nanometre, and every value read from a file is rounded to one).
 | `polygon.hpp/.cpp` | Polygons with holes (even-odd), with a grid index of edges and a banded point-in-polygon test for large ones; exact distances from points, segments, arcs and other polygons. |
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
 | `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.8's integer distances between straight shapes (`SEG::NearestPoint`, `SquaredDistance`, `Intersects`, the circle and segment `Collide`, an exact `rescale`), for ties within a nanometre. |
+| `kicad_arc.hpp/.cpp` (internal) | KiCad 10.0.9 uses `CalcArcCenter` to round the centre and measures the radius from the start point. The reader uses this geometry for tracks, custom pads and outline arcs. It sets `Board::incomplete_geometry` for the two-chord fallback (arcs and circles), arcs in Edge.Cuts polygons and three-point arcs with equal ends and a different midpoint. The reader also sets it for an Edge.Cuts graphic that it skips (a Bezier curve or an arc in the format before KiCad 6). |
 | `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). |
 | `areas.hpp/.cpp` (internal) | Courtyards from their graphics, and the area tests: overlap deeper than the DRC epsilon, enclosure, track keepouts. |
 | `dru.hpp/.cpp` | Custom rules: the `.kicad_dru` reader, the condition language compiled to a small tree, and its evaluation with KiCad's semantics. |
@@ -26,7 +27,7 @@ nanometre, and every value read from a file is rounded to one).
 | `drc.hpp/.cpp` | The checker. |
 | `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a tangent visibility graph and Dijkstra; a `Network` of many conductors for many searches. |
 | `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops and unplated holes as the body, copper as pieces, curves chorded on the side that shortens a path. |
-| `kicad_creep.hpp/.cpp` (internal) | KiCad 10.0.8's candidate connections between copper shapes (segments, circles, arcs) and board-edge points, ported step for step for `--creepage-kicad`, quirks included. |
+| `kicad_creep.hpp/.cpp` (internal) | KiCad 10.0.9's candidate connections between copper shapes (segments, circles, arcs), board-edge points and round holes, ported step for step for `--creepage-kicad`, quirks included. |
 | `report.hpp/.cpp` | Text lines and the JSON report (with `--timing`, its `timing` object). |
 | `timing.hpp` | The stages of a run and a scoped timer. The reader, `run_drc` and the report each add their own stages; the CLI merges them for `--timing` and `-v`. |
 | `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, atomic report writing, exit codes. |
@@ -107,9 +108,14 @@ epsilon (a footprint's own keepout never bars that footprint), unless a custom `
 rule matching it comes later. KiCad's `vias` are through vias only.
 
 **Post-processing.** Violations are sorted and duplicates of an item pair dropped, keeping the
-worst; a `hole_clearance` finding is dropped for a pair with a copper finding (unless
+worst. KiCad reports a pair on each layer, with the severity of the rule for that layer. For such
+a pair, HyperDRC keeps an error before a warning (`most_severe` for two items with several common
+layers, and the sort for the fills of a zone). A `hole_clearance` finding is dropped for a pair with a copper finding (unless
 `--all-track-errors`). Types set to `ignore` are dropped; a custom rule's severity wins over
-the board's. The output is identical for any thread count.
+the board's for a finding that has a rule. A short uses the board severity. If the board
+ignores shorts, KiCad and HyperDRC test ordinary copper contacts for clearance. The track
+check runs if copper clearance or hole clearance is enabled. The crossing test also needs
+copper clearance or shorts. The output is identical for any thread count.
 
 ## Rules
 
@@ -195,10 +201,16 @@ network.
 
 Sheets are each copper layer for KiCad's model (`--creepage-kicad`: the two nets' copper, the
 body, the layer's straight track centre lines as barriers). In KiCad's model copper meets
-copper only by KiCad's own candidate connections between its shapes (`kicad_creep.cpp`;
-`Surface::kicad`), not by the exact distance: an arc track is a `KicadArc` reached only that
+copper, a round hole or a corner of the board's edge only by KiCad's own candidate connections
+between its shapes (`kicad_creep.cpp`; `Surface::kicad`), not by the exact distance: an arc track is a `KicadArc` reached only that
 way (so is a custom pad's stroked arc primitive, a `SHAPE_ARC` in KiCad), and a round-rect
-pad is the shapes KiCad makes of it. For the physical model they are
+pad is the shapes KiCad makes of it. The barriers do not block a step from one point of the
+board's edge to another, because KiCad makes those steps once for all layers. A round hole or
+cutout also has the polygon that KiCad's board outline gives it (`Obstacle::kicad_poly`): the
+middle of a step is tested against that polygon, as in KiCad. The project setting
+`max_error` controls the polygon tolerance. KiCad builds each slot end from three points and
+rounds the centre of the resulting arc. Its centre can differ from the drill centre. When both
+sides of a hole project onto a track, KiCad uses the first path length for both connections. For the physical model the sheets are
 the two outer faces joined, each inner layer, and, when a rule names layers or looks at the
 items (so the two faces can be asked different amounts), each outer face by itself as well.
 Copper with no net is one more net in KiCad's model; in the physical one each such item is a
@@ -206,7 +218,9 @@ conductor of its own (a floating pad bridges where it is, and joins the faces on
 on both), and a net is measured to the nearest floating item it can reach.
 
 Both models search through one `Network` per sheet and board outline, built at the largest
-target it serves, with one search per net to all its partners there. On a panel a pair is
+target it serves, with one search per net to all its partners there. In KiCad's model, where a
+rule has a condition, the network is built at the largest creepage of all the rules, as in
+KiCad: which connections KiCad draws depends on that limit. On a panel a pair is
 searched within every outline that holds copper of both nets, the network holding only the
 copper inside that outline; copper outside every outline is searched unbounded. The witness
 items are the pieces the path starts and ends on (on the face it runs on; the lowest uuid of
@@ -226,8 +240,8 @@ as not fully checked (exit 3) when a creepage rule is applied to a board that ha
 - Coordinates beyond ±1 km and negative sizes are rejected as corrupt input.
 - The S-expression and JSON readers cap nesting depth (512 and 256).
 - Randomised parity: `tools/parity_fuzz.py` generates small boards with geometry at the rules'
-  thresholds and compares both checkers' findings, 200 fixed seeds on every pull request and
-  5,000 new ones nightly ([PLAN.md](PLAN.md), item 3). What it found is in the checker:
+  thresholds and compares both checkers' findings, 200 fixed seeds and the previous failures in
+  `tools/parity_seeds.json` on every pull request and 5,000 new ones nightly ([PLAN.md](PLAN.md), item 3). What it found is in the checker:
   KiCad's `Collide` reports a distance of 0 or below the threshold, and segments, circles and
   holes add their radius to the threshold while rectangles, polygons, fills and arcs are
   measured from their outline, so exactly touching shapes collide only when neither adds a
@@ -241,6 +255,16 @@ as not fully checked (exit 3) when a creepage rule is applied to a board that ha
   compared as integers). Turned polygons (rectangular and round-rect pads off the axes), arcs,
   curved board edges, hole to hole and creepage are not ported yet; the generator keeps those a
   few nm away from every tie.
+- KiCad does not measure an arc on the exact circle through its three points. It moves the centre
+  to a multiple of 100 or 10 nm when that is inside its estimate of the rounding error, and it
+  takes the radius from the start point. The copper can then be up to about 40 nm from the exact
+  arc, thus HyperDRC uses the same circle (`kicad_arc.hpp`). An outline arc or a custom pad's arc
+  whose mid point is far from its middle is the rest of the circle for KiCad, and for HyperDRC.
+  Courtyards, zones and the arcs of
+  polygons keep the exact circle.
+- `parity_fuzz.py` lets KiCad fill the zones and save the board, and then compares the two
+  checkers on the saved file. KiCad's report from the run that saves is not used: it is for the
+  board in memory, where a pad of a turned footprint can be 1 nm from its place in the file.
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
   kernel and area tests, and the creepage engine (determinism, the limit, continuous paths whose

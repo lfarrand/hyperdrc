@@ -38,7 +38,8 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 `copper_edge_clearance`, `track_width`, `via_diameter`, `drill_out_of_range`,
 `microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`) whose items are all
 items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
-by type and item uuids (`tools/bench.py`).
+by type and item UUIDs (`tools/bench.py`). Uppercase and lowercase letters in a UUID
+identify the same item.
 
 | Board | Both | Missed | Extra | Beyond KiCad's limit |
 |---|---:|---:|---:|---:|
@@ -50,24 +51,40 @@ by type and item uuids (`tools/bench.py`).
 | One-Air-Max | 211 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
 
-and on the 39 fixture boards in `tests/kicad`, each isolating a case where the two must
-agree:
-- KiCad's per-type finding limit, via over via, arcs that touch, co-located holes;
-- custom rules, pad shapes, pad rules (free pads included), pad holes, zone fills, keepouts,
-  area rules, via types;
-- two answers once verified only by hand, arcs in both directions, touching at a distance of 0,
-  what randomised parity found, no hole to hole rule;
-- 22 creepage cases (one a via re-netted by propagation, from the nightly run of 2026-11-20).
+The 61 test boards in `tests/kicad` include the following cases.
 
-They give 346 findings both, none missed, none extra (locally on 2026-11-20, KiCad 10.0.8). Randomised
-parity adds 200 generated boards on every pull request and 5,000 new ones nightly (998 s for
-the first, run 44424503526). **No missed and no extra findings anywhere**; the
-`kicad-compare` CI job fails on either.
+- KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
+- Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
+- Arc centres, turned pads, net assignment, severity of shorts, severity of a pair on several
+  layers and hole spacing at a limit
+- 35 creepage cases, including rotated slots and four project tolerances for curved walls
+
+On 2026-12-24, the combined build for items 21 to 24 matched 494 findings on the 61 test
+boards and 812 on the 13 public demos. The 494 matches include all eight findings on
+`hole_spacing_limit`. There were no missed findings, extra findings or severity differences
+on these boards. KiCad's limits prevented comparison of 222 further findings. This
+macOS test used fresh KiCad 10.0.9 reports on the test boards and saved 10.0.9 reports on
+the demos. It did not include the private board. The `custom_rules` test deliberately
+uses an unsupported `fromTo` rule. HyperDRC reported that check as incomplete.
+
+In a separate test, 230 pairs of pads on different nets overlapped. HyperDRC reported
+230 shorts. In five runs, KiCad 10.0.9 reported 199 shorts and 29 to 31 clearances with
+a gap of zero. The number depends on when each thread checks the limit. The comparison
+counts 199 matches and 31 pairs beyond the limit. The table gives the number of these
+pairs that KiCad reported as clearances. The JSON field `clearances_after_short_limit`
+lists their UUIDs. The comparison reads the pad number, type and footprint reference
+from the board. It checks the full pad description with the displayed net name.
+A missing identity or an ambiguous net name leaves the clearance unmatched. The test generates this board in a temporary directory.
+
+On each pull request the CI job compares 200 generated boards and then checks the seeds
+in `tools/parity_seeds.json`. The nightly job compares
+5,000 more. The random tests require a complete HyperDRC report. Each finding in scope
+and its severity must agree with a KiCad result on the same file.
 
 Notes:
 
 - **One-Air-Max**: hyperdrc reports all 410 vias whose 0.4 mm drill is under the project's
-  0.508 mm minimum through hole; KiCad stops after 199 findings of a type (500 for
+  0.508 mm minimum through hole; KiCad stops after 199 findings of a type (499 for
   clearances), so 211 are *beyond KiCad's limit*, not extra.
 - **vme-wren** and **MPS_Switching_Cell**: their custom rules relax clearances in areas (under
   the FPGA and DDR on vme-wren) and between named nets; with the rules applied neither has a
@@ -76,6 +93,55 @@ Notes:
 - **jetson-agx-thor-baseboard**: the 357 clearance findings are tracks and vias against its
   zone fills; its 34 footprint keepouts bar copper pours and footprints, and nothing breaks
   them.
+
+## Items 21 to 23 on macOS
+
+On 2026-12-24 we compared this change with `8f79e40` on the same Mac. Both were Release
+builds. We used `tools/bench.py --no-kicad` with four HyperDRC threads. The table gives
+the median of six runs per build in milliseconds from `timing.total`. We alternated the
+order of the two builds. The first series ran during other tests. The second series ran
+after those tests.
+
+| Board | Before, busy | After, busy | Before, second series | After, second series |
+|---|---:|---:|---:|---:|
+| RoyalBlue54L-Feather | 31.033 | 28.699 | 23.043 | 22.708 |
+| vme-wren | 681.542 | 708.128 | 245.671 | 247.870 |
+| jetson-agx-thor-baseboard | 638.465 | 640.229 | 210.110 | 205.577 |
+| creep_round_walls | 0.964 | 0.888 | 0.692 | 0.703 |
+| creep_slot_limits | 1.124 | 1.120 | 0.880 | 0.883 |
+
+The vme-wren time increased by 3.9% in the first series and 0.9% in the second.
+The Jetson time increased by 0.3% in the first series and decreased by 2.2% in the second.
+In the second series the two small boards took 0.011 and 0.003 ms longer. The earlier
+build missed three findings on `creep_slot_limits`.
+
+After the corrections for ignored shorts and small slots, we repeated the six runs with
+the same baseline and settings. The times below are the medians in milliseconds.
+
+| Board | Before | After | Change |
+|---|---:|---:|---:|
+| RoyalBlue54L-Feather | 24.457 | 23.923 | −2.2% |
+| vme-wren | 250.683 | 258.731 | +3.2% |
+| jetson-agx-thor-baseboard | 210.987 | 214.129 | +1.5% |
+| creep_round_walls | 0.735 | 0.727 | −1.0% |
+| creep_slot_limits | 0.874 | 0.917 | +5.0% |
+
+After the arc checks started to report incomplete geometry, we ran the same test again.
+The median for `creep_slot_limits` increased from 0.848 to 0.903 ms (+6.5%).
+For `creep_round_walls` it increased from 0.709 to 0.710 ms (+0.2% before rounding).
+The other medians decreased by 1.4% on RoyalBlue, 2.6% on vme-wren and 0.1% on Jetson.
+
+We repeated the six runs after the full-circle change. Other builds ran on this Mac
+during the test. The table gives the medians in milliseconds. These measurements
+include the effect of the other work on the Mac.
+
+| Board | Before | After | Change |
+|---|---:|---:|---:|
+| RoyalBlue54L-Feather | 23.977 | 24.218 | +1.0% |
+| vme-wren | 284.629 | 262.255 | −7.9% |
+| jetson-agx-thor-baseboard | 222.241 | 225.824 | +1.6% |
+| creep_round_walls | 0.745 | 0.793 | +6.4% |
+| creep_slot_limits | 0.955 | 1.010 | +5.8% |
 
 ## What KiCad finds that HyperDRC doesn't check
 

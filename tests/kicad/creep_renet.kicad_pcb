@@ -35,4 +35,8 @@
 	(via micro (at 20.07 15) (size 0.3) (drill 0.1) (layers "In4.Cu" "B.Cu") (net 1) (uuid "fbdd2c0b-2a43-5af1-88d8-6594eb87bdc2"))
 	(via blind (at 20 15) (size 0.45) (drill 0.3) (layers "In1.Cu" "B.Cu") (net 2) (uuid "7a41ef30-2ac7-545e-96c6-241d444c6e21"))
 	(via (at 18 15) (size 0.6) (drill 0.4) (layers "F.Cu" "B.Cu") (net 3) (uuid "23b0a2d8-307c-5b19-9b92-86aac6a84362"))
+	(footprint "hyperdrc:P1" (layer "B.Cu") (uuid "eb478821-4a73-56cc-aa7f-1a44bf7d93fb") (at 20 15 0)
+		(property "Reference" "P1" (at 0 -3 0) (layer "B.SilkS") (uuid "ef28a8c5-a833-5b43-89f0-92b44ecbb4b9") (effects (font (size 1 1))))
+		(pad "1" smd circle (at 0 0 0) (size 0.35 0.35) (layers "B.Cu" "B.Mask") (net 1 "N1") (uuid "4540dc56-d8f0-53bc-b107-e3b24ac101d4"))
+	)
 )
