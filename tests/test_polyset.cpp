@@ -405,4 +405,39 @@ TEST_CASE("inscribed hole touching outline at every vertex stays a hole", "[poly
         CHECK_FALSE(oracle::inside(norm_diff, 185123.5, 184321.5));
         CHECK(oracle::inside(norm_diff, 50000.0, 160000.0));
     }
+
+    SECTION("sub-nanometre near-collinear pinch vertex in Union matches KiCad 10.0.9") {
+        // Minimized from CI fuzz_polyset 153-byte reproducer: vertex (121941, 148678) shared by
+        // v[0] and v[2] lies 0.3 nm from u[0]'s edge (152454, 115818)-(68548, 206179). Both
+        // Clipper2 2.0.1 and KiCad 10.0.9 SHAPE_POLY_SET::BooleanAdd return 1 outline of 29 points
+        // (area 48300623431.5), while shifting the pinch vertex by 1 nm restores the enclosed hole.
+        const PolySet u = {
+            {{{152454, 115818}, {68548, 206179}, {206179, 206179}, {260000, 287844}, {53069, 222847},
+              {0, 280000}, {12482, 210099}, {0, 206179}, {13182, 206179}, {50000, 0}}, {}},
+            {{{280000, 260000}, {270148, 276142}, {269102, 247680}}, {}},
+            {{{269102, 247680}, {152454, 115818}, {260000, 0}}, {}},
+        };
+        const PolySet v = {
+            {{{218373, 215069}, {206179, 206179}, {207505, 271223}, {200000, 310000},
+              {121941, 148678}, {260000, 0}}, {}},
+            {{{274769, 256186}, {280000, 260000}, {274989, 260000}, {260000, 260000},
+              {207844, 287844}, {207505, 271223}, {218373, 215069}}, {}},
+            {{{121941, 148678}, {0, 280000}, {50000, 0}}, {}},
+        };
+        const PolySet r = combine(Op::Union, u, v);
+        CHECK(r == combine(Op::Union, u, v));
+        REQUIRE(r.size() == 1);
+        CHECK(r[0].outline.size() == 29);
+        CHECK(r[0].holes.empty());
+        CHECK(area(r) == Catch::Approx(48300623431.5).margin(1.0));
+
+        PolySet v_shifted = v;
+        v_shifted[0].outline[4].x -= 1;
+        v_shifted[2].outline[0].x -= 1;
+        const PolySet rs = combine(Op::Union, u, v_shifted);
+        REQUIRE(rs.size() == 1);
+        REQUIRE(rs[0].holes.size() == 1);
+        CHECK_FALSE(oracle::inside(rs, 125123.5, 184321.5));
+        CHECK(area(rs) == Catch::Approx(45965760037.0).margin(1.0));
+    }
 }

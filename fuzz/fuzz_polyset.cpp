@@ -38,6 +38,12 @@ struct Bytes {
         }
         return s;
     }
+    PolySet outlines_only(const PolySet& s) {
+        PolySet out;
+        out.reserve(s.size());
+        for (const Region& g : s) out.push_back({g.outline, {}});
+        return out;
+    }
 };
 }  // namespace
 
@@ -46,8 +52,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     const PolySet s = b.set(), t = b.set();
     // Arbitrary (possibly malformed) inputs with uncontained holes must never crash and must stay
     // deterministic. Clipper2 2.0.1's Difference with NonZero fill (and KiCad 10.0.9's
-    // SHAPE_POLY_SET::BooleanSubtract) does not subtract a negative-winding orphan hole that
-    // crosses the subject outline, so boolean set-algebra is checked on normalized sets (u, v).
+    // SHAPE_POLY_SET::BooleanSubtract) does not subtract a negative-winding orphan hole across the
+    // subject outline, and re-combining Clipper2-rounded unite(s)/unite(t) outputs can create
+    // sub-nanometre near-collinear pinch vertices where Clipper2 2.0.1 (and KiCad 10.0.9) drops an
+    // enclosed hole. Check exact boolean set algebra on outlines-only inputs (non-negative winding,
+    // single Clipper2 pass), while fuzzing raw (s, t) and normalized (u, v) for crash-freedom and
+    // determinism.
     for (const Op op : {Op::Union, Op::Intersection, Op::Difference}) {
         const PolySet r = combine(op, s, t);
         if (r != combine(op, s, t)) std::abort();
@@ -61,10 +71,15 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     for (const Op op : {Op::Union, Op::Intersection, Op::Difference}) {
         const PolySet r = combine(op, u, v);
         if (r != combine(op, u, v)) std::abort();
+    }
+    const PolySet so = b.outlines_only(s), to = b.outlines_only(t);
+    for (const Op op : {Op::Union, Op::Intersection, Op::Difference}) {
+        const PolySet r = combine(op, so, to);
+        if (r != combine(op, so, to)) std::abort();
         for (int k = 0; k < 24; ++k) {
             const double x = (k % 6) * 60000 + 5123.5, y = (k / 6) * 90000 + 4321.5;
-            if (oracle::edge_distance(u, x, y) < 50 || oracle::edge_distance(v, x, y) < 50) continue;
-            const bool in = oracle::inside(u, x, y), other = oracle::inside(v, x, y);
+            if (oracle::edge_distance(so, x, y) < 50 || oracle::edge_distance(to, x, y) < 50) continue;
+            const bool in = oracle::inside(so, x, y), other = oracle::inside(to, x, y);
             const bool want = op == Op::Union ? (in || other) : op == Op::Intersection ? (in && other) : (in && !other);
             if (oracle::inside(r, x, y) != want) std::abort();
         }
