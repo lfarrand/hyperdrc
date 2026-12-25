@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "parallel.hpp"
+#include "incremental.hpp"
 #include "scan.hpp"
 #include "sexpr_parallel.hpp"
 
@@ -306,6 +307,31 @@ bool parse_number(std::string_view s, double& out) {
 SNode parse_sexpr(std::string_view text) { return Reader(text, nullptr).read_top(); }
 
 SNode parse_sexpr(std::string_view text, KeepFn keep) { return Reader(text, keep).read_top(); }
+
+void append_element(std::string_view text, const ParseFilter& filter, const std::vector<scan::Element>& elements,
+                    std::size_t i, SNode& root) {
+    Reader(text, filter).read_elements(elements, i, i + 1, root);
+}
+
+void parse_elements(std::string_view text, const ParseFilter& filter, const std::vector<scan::Element>& elements,
+                    unsigned threads, SNode& root) {
+    if (threads <= 1 || elements.size() < 2) {
+        Reader(text, filter).read_elements(elements, 0, elements.size(), root);
+        return;
+    }
+    std::vector<std::size_t> cut{0};
+    for (unsigned t = 1; t < threads; ++t) {
+        const std::size_t target = text.size() / threads * t;
+        auto it = std::lower_bound(elements.begin(), elements.end(), target,
+                                   [](const scan::Element& e, std::size_t at) { return e.begin < at; });
+        cut.push_back(static_cast<std::size_t>(it - elements.begin()));
+    }
+    cut.push_back(elements.size());
+    std::vector<SNode> parts(threads);
+    run_parallel(threads, [&](unsigned t) { Reader(text, filter).read_elements(elements, cut[t], cut[t + 1], parts[t]); });
+    for (auto& p : parts)
+        for (auto& c : p.items) root.items.push_back(std::move(c));
+}
 
 std::optional<SNode> parse_in_parallel(std::string_view text, const ParseFilter& filter, unsigned threads, unsigned scan_chunks,
                                        double* scan_seconds, NodeArenas* arenas) {

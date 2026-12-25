@@ -64,12 +64,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: pip install gcovr coverage
+      - run: pip install gcovr coverage jsonschema
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DHD_COVERAGE=ON
       - run: cmake --build build --parallel 4
       - run: ctest --test-dir build --output-on-failure -E python
       - name: C++ line coverage (>= 90%)
         run: gcovr -r . --filter src --filter include build --fail-under-line 90
+      - name: Validate fixture board reports against JSON Schema
+        run: python3 tools/check_schema.py --hyperdrc build/hyperdrc --timing --creepage-kicad tests/kicad/*.kicad_pcb
       - name: Python coverage (>= 90%)
         env:
           HD_BIN: build/hyperdrc
@@ -101,7 +103,8 @@ jobs:
         run: >
           cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
           -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-          "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}" "-DCMAKE_EXE_LINKER_FLAGS=${{ matrix.flags }}"
+          "-DCMAKE_C_FLAGS=${{ matrix.flags }}" "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
+          "-DCMAKE_EXE_LINKER_FLAGS=${{ matrix.flags }}" "-DCMAKE_SHARED_LINKER_FLAGS=${{ matrix.flags }}"
       - name: Build
         run: cmake --build build --parallel 4
       - name: Test
@@ -119,7 +122,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks fuzz_scan
+      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks fuzz_scan fuzz_incremental
       - name: Get the reader corpus of an earlier run
         # Each run starts from what the runs before it found: on its branch, else on main. A cache
         # does not change once it is saved, so each run saves its own and takes the newest.
@@ -156,6 +159,7 @@ jobs:
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=64 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_track_checks -max_total_time=60 -max_len=64 -rss_limit_mb=2048
+      - run: build/fuzz/fuzz_incremental -max_total_time=60 -max_len=64 -rss_limit_mb=2048
       - run: |
           mkdir -p corpus_scan && cp fuzz/corpus/*.kicad_pcb corpus_scan/
           build/fuzz/fuzz_scan -max_total_time=60 -max_len=8192 -rss_limit_mb=2048 corpus_scan

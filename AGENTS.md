@@ -32,6 +32,14 @@ edit. This file holds the standing rules. What to build next is in
   `parity-nightly` runs 5,000 new seeds a night and keeps one issue
   open while any differ. A new check also extends the generator in the same pull request, so
   the fuzzer produces what the check reads.
+- **Declared reach for incremental checks.** Every checked finding type must declare its
+  reach (`CheckReach::PairDistance`, `CheckReach::Net`, or `CheckReach::FullBoard`) in
+  `finding_reaches()` (`src/drc.cpp`) in the same pull request. The incremental engine uses
+  only this table to decide which cached findings to reuse and which checks to run again, and
+  treats any unknown type as `FullBoard`. Add local edit-sequence steps in
+  `tests/test_incremental.cpp` that create and clear the new finding type and verify
+  byte-identical incremental and fresh reports (`tests/python/test_kicad_types.py` and
+  `tests/test_incremental.cpp` fail if a checked type has no reach or no edit-sequence coverage).
 - **KiCad's behaviour is the specification.** Read it from KiCad's source at the tag CI
   compares against (10.0.9), not from `master` and not from the
   documentation. A review finding that KiCad's behaviour contradicts is closed by a fixture

@@ -3,6 +3,7 @@
 #include "hd/drc.hpp"
 
 #include "areas.hpp"
+#include "incremental.hpp"
 #include "core_shape.hpp"
 #include "creepage_board.hpp"
 #include "kicad_creep.hpp"
@@ -174,7 +175,7 @@ public:
     }
 
 private:
-    const std::vector<Shape>& shapes_;
+    std::span<const Shape> shapes_;
     double cell_ = 1, ox_ = 0, oy_ = 0;
     std::size_t nx_ = 0, ny_ = 0;
     std::vector<std::size_t> start_;
@@ -340,14 +341,18 @@ struct Checker {
     bool hole_to_hole_tested = rules.hole_to_hole_tested();  // KiCad's hole to hole test runs at all
     bool custom[static_cast<int>(Constraint::Other) + 1] = {};
 
-    static Connectivity timed_connectivity(const Board& b, bool propagate, bool track_links, StageTimes* times) {
+    static Connectivity timed_connectivity(const Board& b, bool propagate, bool track_links, StageTimes* times,
+                                           const ContactGraph* old, const Edits* edits, ContactGraph* out_contacts) {
         StageTimer t(times, Stage::Connectivity);
+        if (old) return update_connectivity(b, propagate, track_links, *old, *edits, out_contacts);
+        if (out_contacts) return compute_connectivity(b, propagate, track_links, out_contacts);
         return compute_connectivity(b, propagate, track_links);
     }
 
-    Checker(const Board& b, const Rules& r, bool propagate, bool uniform, StageTimes* times = nullptr)
+    Checker(const Board& b, const Rules& r, bool propagate, bool uniform, StageTimes* times, const ContactGraph* old,
+            const Edits* edits, ContactGraph* out_contacts)
         : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world),
-          flash(timed_connectivity(b, propagate, resolver.has_custom(Constraint::TrackAngle), times)) {
+          flash(timed_connectivity(b, propagate, resolver.has_custom(Constraint::TrackAngle), times, old, edits, out_contacts)) {
         for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
         resolver.cache_nets(static_cast<int>(b.nets.size()));
         make_rule_items();
@@ -2382,6 +2387,12 @@ struct Checker {
 
     // ---- zones ----
 
+    struct ZoneViolation {
+        Violation v;
+        int fill_a = -1;
+        int fill_b = -1;
+    };
+
     Shape zone_shape(std::size_t zi) const {
         const Zone& z = board.zones[zi];
         Shape s;
@@ -2395,7 +2406,7 @@ struct Checker {
     }
 
     void zone_violation(const char* type, double gap, const Requirement& req, int layer, const Closest& c, ItemRef ra, ItemRef rb,
-                        std::vector<Violation>& out) const {
+                        int fa, int fb, std::vector<ZoneViolation>& out) const {
         Violation v;
         v.type = type;
         v.actual = std::max(0.0, gap);
@@ -2404,18 +2415,21 @@ struct Checker {
         v.layer = layer;
         v.pos = (c.pa + c.pb) * 0.5;
         const bool swapped = ref_key(rb) < ref_key(ra);
-        if (swapped) std::swap(ra, rb);
+        if (swapped) {
+            std::swap(ra, rb);
+            std::swap(fa, fb);
+        }
         v.items = {ra, rb};
         if (std::string_view(type) == vt::kEdgeClearance) v.outline = swapped ? 1 : 0;  // ra was the outline piece
         tag(v, req);
-        out.push_back(std::move(v));
+        out.push_back({std::move(v), fa, fb});
     }
 
     // An item (or an outline piece) against one filled polygon of a zone, as KiCad's
     // testItemAgainstZone and its edge clearance test do: clearance only (an item over a pour
     // is a clearance violation with nothing to spare), never against the zone's own net. `zs` is
     // zone_shape(zi).
-    void test_zone(const Shape& s, std::size_t zi, const Shape& zs, const ZoneFill& f, std::vector<Violation>& out,
+    void test_zone(const Shape& s, std::size_t zi, const Shape& zs, const ZoneFill& f, int fi, std::vector<ZoneViolation>& out,
                    ResolveCache& cache) const {
         const Zone& z = board.zones[zi];
         CoreShape fill;
@@ -2452,7 +2466,7 @@ struct Checker {
         const double gap = c.dist - s.r;
         // A zone's fill measures from its outline (see collides()).
         if (std::abs(gap) <= kTouch ? !(lim > 0 || !adds_radius(s)) : gap >= lim) return;
-        zone_violation(type, gap, req, f.layer, c, ref_of(s, first_edge), {ItemKind::Zone, static_cast<int>(zi)}, out);
+        zone_violation(type, gap, req, f.layer, c, ref_of(s, first_edge), {ItemKind::Zone, static_cast<int>(zi)}, -1, fi, out);
     }
 
     // The smallest distance between the edges of two polygons (not counting one inside the
@@ -2475,25 +2489,40 @@ struct Checker {
     }
 
     // Zones against zones (testZonesToZones, testTeardropClearances).
-    void zone_pairs(std::vector<Violation>& out, ResolveCache& cache) const {
+    // When `edits` is non-null, test only pairs where at least one island is dirty.
+    void zone_pairs(std::vector<ZoneViolation>& out, ResolveCache& cache, const Edits* edits = nullptr) const {
         const int nl = static_cast<int>(board.copper_layers.size());
+        struct Entry {
+            std::size_t zi;
+            int fi;
+            const ZoneFill* fill;
+            bool dirty;
+        };
         for (int layer = 0; layer < nl && layer < 64; ++layer) {
             const std::uint64_t on = std::uint64_t{1} << layer;
-            std::vector<std::pair<std::size_t, const ZoneFill*>> fills;
+            std::vector<Entry> fills;
+            bool any_dirty = edits == nullptr;
             for (std::size_t zi = 0; zi < board.zones.size(); ++zi) {
                 const Zone& z = board.zones[zi];
                 if (z.rule_area || !(z.layers & on)) continue;
-                for (const auto& f : z.fills)
-                    if (f.layer == layer) fills.emplace_back(zi, &f);
+                for (std::size_t fi = 0; fi < z.fills.size(); ++fi) {
+                    const auto& f = z.fills[fi];
+                    if (f.layer != layer) continue;
+                    const bool dirty = !edits || edits->old_fill(zi, fi) < 0;
+                    any_dirty = any_dirty || dirty;
+                    fills.push_back({zi, static_cast<int>(fi), &f, dirty});
+                }
             }
+            if (!any_dirty) continue;
             for (std::size_t i = 0; i < fills.size(); ++i)
                 for (std::size_t j = i + 1; j < fills.size(); ++j) {
-                    const std::size_t za = fills[i].first, zb = fills[j].first;
+                    if (edits && !fills[i].dirty && !fills[j].dirty) continue;
+                    const std::size_t za = fills[i].zi, zb = fills[j].zi;
                     if (za == zb) continue;
                     const Zone& a = board.zones[za];
                     const Zone& b = board.zones[zb];
-                    const BBox& ba = fills[i].second->poly.box();
-                    const BBox& bb = fills[j].second->poly.box();
+                    const BBox& ba = fills[i].fill->poly.box();
+                    const BBox& bb = fills[j].fill->poly.box();
                     const bool teardrop = a.teardrop || b.teardrop;
                     // KiCad compares two pours only when their fills' boxes meet (no margin); a
                     // teardrop like an item, within the most the rules can ask of the two.
@@ -2514,16 +2543,16 @@ struct Checker {
                     if (teardrop) {
                         // A teardrop is tested like a track: overlap counts, with the epsilon.
                         const double lim = std::max(0.0, req.value - rules.epsilon);
-                        Closest c = closest_polygons(fills[i].second->poly, fills[j].second->poly, lim + 1);
+                        Closest c = closest_polygons(fills[i].fill->poly, fills[j].fill->poly, lim + 1);
                         if (c.dist >= lim) continue;
                         zone_violation(vt::kClearance, c.dist, req, layer, c, {ItemKind::Zone, static_cast<int>(za)},
-                                       {ItemKind::Zone, static_cast<int>(zb)}, out);
+                                       {ItemKind::Zone, static_cast<int>(zb)}, fills[i].fi, fills[j].fi, out);
                     } else {
                         // Pours: only their edges are compared, against the full clearance.
-                        Closest c = edge_distance(fills[i].second->poly, fills[j].second->poly, req.value);
+                        Closest c = edge_distance(fills[i].fill->poly, fills[j].fill->poly, req.value);
                         if (c.dist >= req.value) continue;
                         zone_violation(vt::kClearance, c.dist, req, layer, c, {ItemKind::Zone, static_cast<int>(za)},
-                                       {ItemKind::Zone, static_cast<int>(zb)}, out);
+                                       {ItemKind::Zone, static_cast<int>(zb)}, fills[i].fi, fills[j].fi, out);
                     }
                 }
         }
@@ -2584,7 +2613,7 @@ struct Checker {
     // min and the max of the constraint that applies, with no epsilon (sizes are whole nm). And the
     // length of each track and arc, when a custom rule asks for it.
     // Microvias get the board's microvia minimums, and their drill its own violation type.
-    void single_item_checks(std::vector<Violation>& out, ResolveCache& cache, std::size_t& unchecked_lengths) const {
+    void single_item_checks(std::vector<Violation>& out, ResolveCache& cache, std::size_t& unchecked_lengths, const Edits* edits) const {
         auto check = [&](Constraint c, double actual, int key, int layer, const char* type, int vlayer, Vec pos, ItemRef ref) {
             Requirement q;
             double minimum = 0;
@@ -2624,6 +2653,7 @@ struct Checker {
             out.push_back(std::move(v));
         };
         for (std::size_t i = 0; i < board.tracks.size(); ++i) {
+            if (edits && edits->tracks.prev[i] >= 0) continue;
             const Track& t = board.tracks[i];
             Vec pos = t.arc ? t.a : (t.a + t.b) * 0.5;  // KiCad marks an arc at its start
             check(Constraint::TrackWidth, t.width, track_key[i], t.layer, vt::kTrackWidth, t.layer, pos,
@@ -2632,8 +2662,10 @@ struct Checker {
                 check(Constraint::TrackSegmentLength, track_length(t), track_key[i], t.layer, vt::kTrackSegmentLength, t.layer, pos,
                       {ItemKind::Track, static_cast<int>(i)});
         }
-        for (std::size_t i = 0; i < board.pads.size(); ++i) pad_checks(i, out, cache);
+        for (std::size_t i = 0; i < board.pads.size(); ++i)
+            if (!edits || edits->pads.prev[i] < 0) pad_checks(i, out, cache);
         for (std::size_t i = 0; i < board.vias.size(); ++i) {
+            if (edits && edits->vias.prev[i] >= 0) continue;
             const Via& v = board.vias[i];
             ItemRef r{ItemKind::Via, static_cast<int>(i)};
             // KiCad checks a via's size and ring on its first padstack layer (F.Cu for a
@@ -2662,20 +2694,319 @@ auto violation_key(const Violation& v) {
 
 }  // namespace
 
-DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt) {
+// The grid keeps spans into shapes. Only the boxes and item indices of
+// the previous shapes are used. No pointer into an old board is needed.
+struct DrcCache {
+    Connectivity flash;
+    ContactGraph contacts;
+    std::vector<Shape> shapes;
+    std::vector<double> zone_margin;
+    std::vector<std::vector<std::uint64_t>> zone_area_masks;
+    std::optional<BroadPhase> grid;
+    std::vector<Violation> singles, pairs;
+    std::vector<Checker::ZoneViolation> zone_item_pairs, zone_zone_pairs;
+    std::size_t count = 0, unchecked = 0;
+};
+
+namespace {
+
+void invalidate_nets(Edits& e, const Connectivity& old, const Connectivity& now) {
+    auto compare = [](IndexMap& map, const auto& a, const auto& b) {
+        for (std::size_t i = 0; i < map.prev.size(); ++i)
+            if (map.prev[i] >= 0 && a[static_cast<std::size_t>(map.prev[i])] != b[i]) map.invalidate(i);
+    };
+    compare(e.tracks, old.track_net, now.track_net);
+    compare(e.vias, old.via_net, now.via_net);
+    compare(e.vias, old.via, now.via);
+    compare(e.pads, old.pad, now.pad);
+    compare(e.pads, old.free_pad_net, now.free_pad_net);
+}
+
+int image(const Edits& e, ItemKind kind, int index, bool forward) {
+    if (index < 0) return -1;
+    const IndexMap* map = nullptr;
+    if (kind == ItemKind::Track) map = &e.tracks;
+    else if (kind == ItemKind::Via) map = &e.vias;
+    else if (kind == ItemKind::Pad) map = &e.pads;
+    else if (kind == ItemKind::Zone) map = &e.zones;
+    else return index;
+    const auto& table = forward ? map->next : map->prev;
+    const auto idx = static_cast<std::size_t>(index);
+    return idx < table.size() ? table[idx] : -1;
+}
+
+struct CheckSpec {
+    FindingReach reach;
+    CheckGroup group;
+};
+
+constexpr std::array<CheckSpec, 16> kCheckSpecs = {{
+    {{vt::kClearance, CheckReach::PairDistance}, CheckGroup::Pairs},
+    {{vt::kShorting, CheckReach::PairDistance}, CheckGroup::Pairs},
+    {{vt::kTracksCrossing, CheckReach::PairDistance}, CheckGroup::Pairs},
+    {{vt::kHoleClearance, CheckReach::PairDistance}, CheckGroup::Pairs},
+    {{vt::kHoleToHole, CheckReach::PairDistance}, CheckGroup::Pairs},
+    {{vt::kHolesColocated, CheckReach::PairDistance}, CheckGroup::Pairs},
+    {{vt::kEdgeClearance, CheckReach::PairDistance}, CheckGroup::Pairs},
+    {{vt::kTrackWidth, CheckReach::PairDistance}, CheckGroup::SingleItem},
+    {{vt::kViaDiameter, CheckReach::PairDistance}, CheckGroup::SingleItem},
+    {{vt::kDrill, CheckReach::PairDistance}, CheckGroup::SingleItem},
+    {{vt::kMicroviaDrill, CheckReach::PairDistance}, CheckGroup::SingleItem},
+    {{vt::kAnnular, CheckReach::PairDistance}, CheckGroup::SingleItem},
+    {{vt::kTrackSegmentLength, CheckReach::PairDistance}, CheckGroup::SingleItem},
+    {{vt::kTrackAngle, CheckReach::FullBoard}, CheckGroup::TrackAngle},
+    {{vt::kNotAllowed, CheckReach::FullBoard}, CheckGroup::Keepouts},
+    {{vt::kCreepage, CheckReach::FullBoard}, CheckGroup::Creepage},
+}};
+
+int cached_violation_net(const Violation& v, const Violation& remapped, const Connectivity& old_flash, const Board& board) {
+    if (!v.nets.empty() && v.nets.front() >= 0) return v.nets.front();
+    if (v.items.empty()) return -1;
+    const ItemRef& ref = v.items.front();
+    const auto idx = static_cast<std::size_t>(ref.index);
+    if (ref.kind == ItemKind::Track && idx < old_flash.track_net.size()) return old_flash.track_net[idx];
+    if (ref.kind == ItemKind::Via && idx < old_flash.via_net.size()) return old_flash.via_net[idx];
+    if (ref.kind == ItemKind::Zone && idx < board.zones.size()) return board.zones[idx].net;
+    if (ref.kind == ItemKind::Pad) {
+        const auto mapped = static_cast<std::size_t>(remapped.items.front().index);
+        if (mapped < board.pads.size()) return board.pads[mapped].net;
+    }
+    return -1;
+}
+
+void reuse_by_reach(const Edits& e, const std::vector<char>& dirty_nets, const Connectivity& old_flash,
+                    const Board& board, const std::vector<Violation>& old, CheckReach stage_reach,
+                    std::vector<Violation>& out) {
+    for (const auto& v : old) {
+        Violation copy;
+        if (reuse_cached_violation(v, stage_reach, e, dirty_nets, old_flash, board, copy))
+            out.push_back(std::move(copy));
+    }
+}
+
+void retain_zone_violations(const Edits& e, const std::vector<Checker::ZoneViolation>& old,
+                            std::vector<Checker::ZoneViolation>& kept, std::vector<Violation>& out) {
+    for (const auto& zv : old) {
+        Checker::ZoneViolation copy = zv;
+        int* fills[2] = {&copy.fill_a, &copy.fill_b};
+        bool ok = true;
+        for (std::size_t k = 0; k < copy.v.items.size() && k < 2; ++k) {
+            ItemRef& ref = copy.v.items[k];
+            if (ref.kind == ItemKind::Zone) {
+                const auto [nz, nf] = e.new_fill(static_cast<std::size_t>(ref.index), static_cast<std::size_t>(*fills[k]));
+                if (nz < 0) {
+                    ok = false;
+                    break;
+                }
+                ref.index = nz;
+                *fills[k] = nf;
+            } else {
+                ref.index = image(e, ref.kind, ref.index, true);
+                if (ref.index < 0) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (ok) {
+            out.push_back(copy.v);
+            kept.push_back(std::move(copy));
+        }
+    }
+}
+
+// The margin of a rule can move from one side to the other if the
+// number of items changes. In that case count and test all pairs again.
+bool same_margins(const Edits& e, const std::vector<Shape>& old, const std::vector<Shape>& now) {
+    std::size_t i = 0;
+    for (const auto& s : now) {
+        int before = image(e, s.src, s.src_index, false);
+        if (before < 0) continue;
+        while (i < old.size() && image(e, old[i].src, old[i].src_index, true) < 0) ++i;
+        if (i == old.size() || old[i].src != s.src || old[i].src_index != before || old[i].margin != s.margin) return false;
+        ++i;
+    }
+    while (i < old.size() && image(e, old[i].src, old[i].src_index, true) < 0) ++i;
+    return i == old.size();
+}
+
+bool same_zone_margins(const Edits& e, const std::vector<double>& old, const std::vector<double>& now) {
+    for (std::size_t zi = 0; zi < now.size(); ++zi) {
+        const int before = e.zones.prev[zi];
+        if (before < 0) continue;
+        if (static_cast<std::size_t>(before) >= old.size() || old[static_cast<std::size_t>(before)] != now[zi])
+            return false;
+    }
+    return true;
+}
+
+// Visit every pair incident on the changed shapes once. Subtract the
+// old count before adding the new one. This gives the full-run statistic.
+template <class F>
+std::size_t affected_pairs(const Edits& e, bool old, const std::vector<Shape>& shapes, const BroadPhase& grid, F test) {
+    auto dirty = [&](const Shape& s) { return image(e, s.src, s.src_index, old) < 0; };
+    std::size_t count = 0;
+    for (std::uint32_t i = 0; i < shapes.size(); ++i) {
+        if (!dirty(shapes[i])) continue;
+        auto near = [&](std::uint32_t j) {
+            if (i < j || !dirty(shapes[j])) {
+                ++count;
+                test(shapes[std::min(i, j)], shapes[std::max(i, j)]);
+            }
+        };
+        grid.fine.each_near(shapes[i].box, near);
+        grid.coarse.each_near(shapes[i].box, near);
+    }
+    return count;
+}
+
+void update_pairs(const Edits& e, const DrcCache& old, const Checker& ck, const BroadPhase& grid, int want_threads,
+                  std::vector<Checker::ZoneViolation>& zone_items, DrcResult& res, std::size_t& pairs_end) {
+    StageTimer narrow(&res.times, Stage::NarrowPhase);
+    reuse_by_reach(e, {}, old.flash, ck.board, old.pairs, CheckReach::PairDistance, res.violations);
+    res.pairs_tested = old.count;
+    if (old.grid)
+        res.pairs_tested -= affected_pairs(e, true, old.shapes, *old.grid, [](const Shape&, const Shape&) {});
+    ResolveCache cache = ck.make_cache();
+    res.pairs_tested += affected_pairs(e, false, ck.shapes, grid, [&](const Shape& a, const Shape& b) {
+        ck.test(a, b, res.violations, cache);
+    });
+    pairs_end = res.violations.size();
+    narrow.stop();
+
+    StageTimer zones(&res.times, Stage::Zones);
+    retain_zone_violations(e, old.zone_item_pairs, zone_items, res.violations);
+    const std::size_t kept_count = zone_items.size();
+    // Dirty shapes against unchanged fills.
+    for (const Shape& s : ck.shapes) {
+        if (image(e, s.src, s.src_index, false) >= 0) continue;
+        for (std::size_t zi = 0; zi < ck.board.zones.size(); ++zi) {
+            const auto& z = ck.board.zones[zi];
+            if (z.rule_area) continue;
+            const double m = ck.zone_margin[zi];
+            for (std::size_t fi = 0; fi < z.fills.size(); ++fi) {
+                if (e.old_fill(zi, fi) < 0) continue;
+                const auto& f = z.fills[fi];
+                const auto& b = f.poly.box();
+                if (s.box.overlaps({b.minx - m, b.miny - m, b.maxx + m, b.maxy + m}))
+                    ck.test_zone(s, zi, ck.zone_shape(zi), f, static_cast<int>(fi), zone_items, cache);
+            }
+        }
+    }
+    // Dirty fills against all shapes in their expanded search boxes.
+    struct DirtyFill {
+        std::size_t zi;
+        int fi;
+        const ZoneFill* fill;
+    };
+    std::vector<DirtyFill> dirty_fills;
+    if (e.zones_changed) {
+        for (std::size_t zi = 0; zi < ck.board.zones.size(); ++zi) {
+            const auto& z = ck.board.zones[zi];
+            if (z.rule_area) continue;
+            for (std::size_t fi = 0; fi < z.fills.size(); ++fi)
+                if (e.old_fill(zi, fi) < 0) dirty_fills.push_back({zi, static_cast<int>(fi), &z.fills[fi]});
+        }
+    }
+    if (!dirty_fills.empty()) {
+        const int nthreads = static_cast<int>(std::clamp<std::size_t>(static_cast<std::size_t>(want_threads), 1, dirty_fills.size()));
+        if (nthreads == 1 || dirty_fills.size() < 2) {
+            for (const auto& df : dirty_fills) {
+                const Shape zs = ck.zone_shape(df.zi);
+                const BBox& pb = df.fill->poly.box();
+                const double zm = ck.zone_margin[df.zi];
+                const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
+                auto near = [&](std::uint32_t i) {
+                    ck.test_zone(ck.shapes[i], df.zi, zs, *df.fill, df.fi, zone_items, cache);
+                };
+                grid.fine.each_near(fb, near);
+                grid.coarse.each_near(fb, near);
+            }
+        } else {
+            std::atomic<std::size_t> next_fill{0};
+            std::vector<std::vector<Checker::ZoneViolation>> found(static_cast<std::size_t>(nthreads));
+            std::exception_ptr error;
+            std::mutex error_mu;
+            auto work = [&](int w) {
+                try {
+                    ResolveCache local_cache = ck.make_cache();
+                    auto& out = found[static_cast<std::size_t>(w)];
+                    for (;;) {
+                        const std::size_t k = next_fill.fetch_add(1);
+                        if (k >= dirty_fills.size()) break;
+                        const auto& df = dirty_fills[k];
+                        const Shape zs = ck.zone_shape(df.zi);
+                        const BBox& pb = df.fill->poly.box();
+                        const double zm = ck.zone_margin[df.zi];
+                        const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
+                        auto near = [&](std::uint32_t i) {
+                            ck.test_zone(ck.shapes[i], df.zi, zs, *df.fill, df.fi, out, local_cache);
+                        };
+                        grid.fine.each_near(fb, near);
+                        grid.coarse.each_near(fb, near);
+                    }
+                } catch (...) {
+                    std::lock_guard<std::mutex> lock(error_mu);
+                    if (!error) error = std::current_exception();
+                }
+            };
+            std::vector<std::thread> pool;
+            pool.reserve(static_cast<std::size_t>(nthreads));
+            for (int w = 0; w < nthreads; ++w) pool.emplace_back(work, w);
+            for (auto& t : pool) t.join();
+            if (error) std::rethrow_exception(error);
+            for (auto& f : found)
+                for (auto& zv : f) zone_items.push_back(std::move(zv));
+        }
+    }
+    for (std::size_t i = kept_count; i < zone_items.size(); ++i) res.violations.push_back(zone_items[i].v);
+}
+
+DrcResult check_board(const Board& board, const Rules& rules, const DrcOptions& opt, DrcCache* saved, Edits* edits) {
     auto t0 = std::chrono::steady_clock::now();
     DrcResult res;
     StageTimes* times = &res.times;
     // Building the checker: its whole time, less connectivity and area classes timed inside.
     StageTimer build(times, Stage::BuildShapes);
-    Checker ck(board, rules, opt.propagate_nets, opt.uniform_margins, times);
+    ContactGraph next_contacts;
+    Checker ck(board, rules, opt.propagate_nets, opt.uniform_margins, times, edits ? &saved->contacts : nullptr, edits,
+               saved ? &next_contacts : nullptr);
+    if (edits) invalidate_nets(*edits, saved->flash, ck.flash);
+    std::vector<std::vector<std::uint64_t>> zone_area_masks;
+    if (saved) {
+        zone_area_masks.resize(board.zones.size());
+        if (!ck.areas.calls.empty()) {
+            for (std::size_t zi = 0; zi < board.zones.size(); ++zi) {
+                const int ac = ck.rule_items[static_cast<std::size_t>(ck.zone_key[zi])].area_class;
+                if (ac >= 0) zone_area_masks[zi] = ck.areas.classes[static_cast<std::size_t>(ac)];
+            }
+        }
+        if (edits) {
+            for (std::size_t zi = 0; zi < board.zones.size(); ++zi) {
+                const int old_z = edits->zones.prev[zi];
+                if (old_z < 0) continue;
+                if (static_cast<std::size_t>(old_z) >= saved->zone_area_masks.size() ||
+                    saved->zone_area_masks[static_cast<std::size_t>(old_z)] != zone_area_masks[zi])
+                    edits->invalidate_zone(zi);
+            }
+        }
+    }
     build.stop();
     res.times[Stage::BuildShapes] -= res.times[Stage::Connectivity] + res.times[Stage::AreaClasses];
     res.ambiguous_nets = ck.flash.ambiguous;
     {
         StageTimer t(times, Stage::SingleItemChecks);
         ResolveCache cache = ck.make_cache();
-        ck.single_item_checks(res.violations, cache, res.track_lengths_unchecked);
+        const auto start = res.violations.size();
+        const bool reuse_single =
+            edits && !saved->unchecked && group_reusable(CheckGroup::SingleItem, CheckReach::PairDistance);
+        const Edits* local = reuse_single ? edits : nullptr;
+        if (local) reuse_by_reach(*local, {}, saved->flash, board, saved->singles, CheckReach::PairDistance, res.violations);
+        ck.single_item_checks(res.violations, cache, res.track_lengths_unchecked, local);
+        if (saved) {
+            save_by_reach(res.violations, start, CheckReach::PairDistance, saved->singles);
+            saved->unchecked = res.track_lengths_unchecked;
+        }
         res.track_joints_unchecked = ck.track_angle_checks(res.violations, cache);
     }
     {
@@ -2691,121 +3022,170 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     }
     res.shapes = ck.shapes.size();
 
+    const auto pairs_start = res.violations.size();
+    std::size_t pairs_end = res.violations.size();
+    std::vector<Checker::ZoneViolation> new_zone_items, new_zone_zones;
+    std::optional<BroadPhase> grid;
+    const bool local = edits && same_zone_margins(*edits, saved->zone_margin, ck.zone_margin) &&
+                       same_margins(*edits, saved->shapes, ck.shapes) &&
+                       group_reusable(CheckGroup::Pairs, CheckReach::PairDistance);
+    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+    const std::size_t want = opt.threads > 0 ? static_cast<std::size_t>(opt.threads) : hw;
     if (!ck.shapes.empty()) {
         StageTimer broad(times, Stage::BroadPhase);
-        const BroadPhase bp(ck.shapes);
+        const BroadPhase& bp = grid.emplace(ck.shapes);
         broad.stop();
-        StageTimer narrow(times, Stage::NarrowPhase);
-        unsigned hw = std::max(1u, std::thread::hardware_concurrency());
-        std::size_t want = opt.threads > 0 ? static_cast<std::size_t>(opt.threads) : hw;
-        // The work: the pairs inside each grid, cell by cell, and each wide shape against the
-        // narrow ones. About 8 chunks of each per thread for load balance, at most 256 cells (64
-        // wide shapes, which are more work) each.
-        enum class Part { Fine, Coarse, Across };
-        struct Chunk {
-            Part part;
-            std::size_t begin, end;
-        };
-        std::vector<Chunk> chunks;
-        auto split = [&](Part part, std::size_t n, std::size_t most) {
-            const std::size_t size = std::clamp<std::size_t>(n / (want * 8), 1, most);
-            for (std::size_t i = 0; i < n; i += size) chunks.push_back({part, i, std::min(n, i + size)});
-        };
-        split(Part::Fine, bp.fine.cells(), 256);
-        split(Part::Coarse, bp.coarse.cells(), 256);
-        if (!bp.narrow.empty()) split(Part::Across, bp.wide.size(), 64);
-        int nthreads = static_cast<int>(std::clamp<std::size_t>(want, 1, chunks.size()));
-        res.threads_used = nthreads;
+        if (local) {
+            update_pairs(*edits, *saved, ck, bp, static_cast<int>(want), new_zone_items, res, pairs_end);
+        } else {
+            StageTimer narrow(times, Stage::NarrowPhase);
+            // The work: the pairs inside each grid, cell by cell, and each wide shape against the
+            // narrow ones. About 8 chunks of each per thread for load balance, at most 256 cells (64
+            // wide shapes, which are more work) each.
+            enum class Part { Fine, Coarse, Across };
+            struct Chunk {
+                Part part;
+                std::size_t begin, end;
+            };
+            std::vector<Chunk> chunks;
+            auto split = [&](Part part, std::size_t n, std::size_t most) {
+                const std::size_t size = std::clamp<std::size_t>(n / (want * 8), 1, most);
+                for (std::size_t i = 0; i < n; i += size) chunks.push_back({part, i, std::min(n, i + size)});
+            };
+            split(Part::Fine, bp.fine.cells(), 256);
+            split(Part::Coarse, bp.coarse.cells(), 256);
+            if (!bp.narrow.empty()) split(Part::Across, bp.wide.size(), 64);
+            int nthreads = static_cast<int>(std::clamp<std::size_t>(want, 1, chunks.size()));
+            res.threads_used = nthreads;
 
-        std::atomic<std::size_t> next{0};
-        std::vector<std::vector<Violation>> found(static_cast<std::size_t>(nthreads));
-        std::vector<std::size_t> tested(static_cast<std::size_t>(nthreads), 0);
-        std::exception_ptr error;
-        std::mutex error_mu;
-        auto work = [&](int w) {
-            try {
-                auto& out = found[static_cast<std::size_t>(w)];
-                ResolveCache cache = ck.make_cache();
-                std::size_t n = 0;
-                // Always the lower index first, so a pair's answer doesn't depend on its grid.
-                auto pair = [&](std::uint32_t i, std::uint32_t j) {
-                    ++n;
-                    ck.test(ck.shapes[std::min(i, j)], ck.shapes[std::max(i, j)], out, cache);
-                };
-                for (std::size_t k; (k = next.fetch_add(1)) < chunks.size();) {
-                    const Chunk& chunk = chunks[k];
-                    for (std::size_t i = chunk.begin; i < chunk.end; ++i) {
-                        if (chunk.part == Part::Across)
-                            bp.fine.each_near(ck.shapes[bp.wide[i]].box, [&](std::uint32_t j) { pair(bp.wide[i], j); });
-                        else
-                            (chunk.part == Part::Fine ? bp.fine : bp.coarse).pairs_in(i, pair);
+            std::atomic<std::size_t> next{0};
+            std::vector<std::vector<Violation>> found(static_cast<std::size_t>(nthreads));
+            std::vector<std::size_t> tested(static_cast<std::size_t>(nthreads), 0);
+            std::exception_ptr error;
+            std::mutex error_mu;
+            auto work = [&](int w) {
+                try {
+                    auto& out = found[static_cast<std::size_t>(w)];
+                    ResolveCache cache = ck.make_cache();
+                    std::size_t n = 0;
+                    // Always the lower index first, so a pair's answer doesn't depend on its grid.
+                    auto pair = [&](std::uint32_t i, std::uint32_t j) {
+                        ++n;
+                        ck.test(ck.shapes[std::min(i, j)], ck.shapes[std::max(i, j)], out, cache);
+                    };
+                    for (std::size_t k; (k = next.fetch_add(1)) < chunks.size();) {
+                        const Chunk& chunk = chunks[k];
+                        for (std::size_t i = chunk.begin; i < chunk.end; ++i) {
+                            if (chunk.part == Part::Across)
+                                bp.fine.each_near(ck.shapes[bp.wide[i]].box, [&](std::uint32_t j) { pair(bp.wide[i], j); });
+                            else
+                                (chunk.part == Part::Fine ? bp.fine : bp.coarse).pairs_in(i, pair);
+                        }
                     }
+                    tested[static_cast<std::size_t>(w)] = n;
+                } catch (...) {
+                    std::lock_guard<std::mutex> lock(error_mu);
+                    if (!error) error = std::current_exception();
                 }
-                tested[static_cast<std::size_t>(w)] = n;
-            } catch (...) {
-                std::lock_guard<std::mutex> lock(error_mu);
-                if (!error) error = std::current_exception();
+            };
+            if (nthreads == 1) {
+                work(0);
+            } else {
+                std::vector<std::thread> pool;
+                pool.reserve(static_cast<std::size_t>(nthreads));
+                for (int w = 0; w < nthreads; ++w) pool.emplace_back(work, w);
+                for (auto& t : pool) t.join();
             }
-        };
-        if (nthreads == 1) {
-            work(0);
-        } else {
-            std::vector<std::thread> pool;
-            pool.reserve(static_cast<std::size_t>(nthreads));
-            for (int w = 0; w < nthreads; ++w) pool.emplace_back(work, w);
-            for (auto& t : pool) t.join();
-        }
-        if (error) std::rethrow_exception(error);
-        for (std::size_t w = 0; w < found.size(); ++w) {
-            res.pairs_tested += tested[w];
-            for (auto& v : found[w]) res.violations.push_back(std::move(v));
-        }
-        narrow.stop();
+            if (error) std::rethrow_exception(error);
+            for (std::size_t w = 0; w < found.size(); ++w) {
+                res.pairs_tested += tested[w];
+                for (auto& v : found[w]) res.violations.push_back(std::move(v));
+            }
+            pairs_end = res.violations.size();
+            narrow.stop();
 
-        StageTimer zones(times, Stage::Zones);
-        // Zone fills against everything near them: each fill looks at the cells under it in both
-        // grids.
-        std::vector<std::pair<std::size_t, const ZoneFill*>> fills_todo;
-        for (std::size_t zi = 0; zi < board.zones.size(); ++zi)
-            if (!board.zones[zi].rule_area)
-                for (const auto& f : board.zones[zi].fills) fills_todo.emplace_back(zi, &f);
-        std::atomic<std::size_t> next_fill{0};
-        std::vector<std::vector<Violation>> zfound(static_cast<std::size_t>(nthreads));
-        auto zone_work = [&](int w) {
-            try {
-                ResolveCache cache = ck.make_cache();
-                for (;;) {
-                    std::size_t k = next_fill.fetch_add(1);
-                    if (k >= fills_todo.size()) break;
-                    const auto [zi, f] = fills_todo[k];
-                    const Shape zs = ck.zone_shape(zi);
-                    const BBox& pb = f->poly.box();
-                    const double zm = ck.zone_margin[zi];
-                    const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
-                    auto near = [&, zi = zi, f = f](std::uint32_t i) { ck.test_zone(ck.shapes[i], zi, zs, *f, zfound[static_cast<std::size_t>(w)], cache); };
-                    bp.fine.each_near(fb, near);
-                    bp.coarse.each_near(fb, near);
+            StageTimer zones(times, Stage::Zones);
+            // Zone fills against everything near them: each fill looks at the cells under it in both
+            // grids.
+            struct FillTask {
+                std::size_t zi;
+                int fi;
+                const ZoneFill* fill;
+            };
+            std::vector<FillTask> fills_todo;
+            for (std::size_t zi = 0; zi < board.zones.size(); ++zi)
+                if (!board.zones[zi].rule_area)
+                    for (std::size_t fi = 0; fi < board.zones[zi].fills.size(); ++fi)
+                        fills_todo.push_back({zi, static_cast<int>(fi), &board.zones[zi].fills[fi]});
+            std::atomic<std::size_t> next_fill{0};
+            std::vector<std::vector<Checker::ZoneViolation>> zfound(static_cast<std::size_t>(nthreads));
+            auto zone_work = [&](int w) {
+                try {
+                    ResolveCache cache = ck.make_cache();
+                    for (;;) {
+                        std::size_t k = next_fill.fetch_add(1);
+                        if (k >= fills_todo.size()) break;
+                        const auto& task = fills_todo[k];
+                        const Shape zs = ck.zone_shape(task.zi);
+                        const BBox& pb = task.fill->poly.box();
+                        const double zm = ck.zone_margin[task.zi];
+                        const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
+                        auto near = [&](std::uint32_t i) {
+                            ck.test_zone(ck.shapes[i], task.zi, zs, *task.fill, task.fi, zfound[static_cast<std::size_t>(w)], cache);
+                        };
+                        bp.fine.each_near(fb, near);
+                        bp.coarse.each_near(fb, near);
+                    }
+                } catch (...) {
+                    std::lock_guard<std::mutex> lock(error_mu);
+                    if (!error) error = std::current_exception();
                 }
-            } catch (...) {
-                std::lock_guard<std::mutex> lock(error_mu);
-                if (!error) error = std::current_exception();
+            };
+            if (nthreads == 1 || fills_todo.size() < 2) {
+                zone_work(0);
+            } else {
+                std::vector<std::thread> pool;
+                for (int w = 0; w < nthreads; ++w) pool.emplace_back(zone_work, w);
+                for (auto& t : pool) t.join();
             }
-        };
-        if (nthreads == 1 || fills_todo.size() < 2) {
-            zone_work(0);
-        } else {
-            std::vector<std::thread> pool;
-            for (int w = 0; w < nthreads; ++w) pool.emplace_back(zone_work, w);
-            for (auto& t : pool) t.join();
+            if (error) std::rethrow_exception(error);
+            for (auto& f : zfound)
+                for (auto& zv : f) {
+                    res.violations.push_back(zv.v);
+                    new_zone_items.push_back(std::move(zv));
+                }
         }
-        if (error) std::rethrow_exception(error);
-        for (auto& f : zfound)
-            for (auto& v : f) res.violations.push_back(std::move(v));
     }
     {
         StageTimer t(times, Stage::Zones);
-        ResolveCache cache = ck.make_cache();
-        ck.zone_pairs(res.violations, cache);
+        if (local) {
+            retain_zone_violations(*edits, saved->zone_zone_pairs, new_zone_zones, res.violations);
+            if (edits->zones_changed) {
+                const std::size_t kept = new_zone_zones.size();
+                ResolveCache cache = ck.make_cache();
+                ck.zone_pairs(new_zone_zones, cache, edits);
+                for (std::size_t i = kept; i < new_zone_zones.size(); ++i) res.violations.push_back(new_zone_zones[i].v);
+            }
+        } else {
+            ResolveCache cache = ck.make_cache();
+            ck.zone_pairs(new_zone_zones, cache);
+            for (const auto& zv : new_zone_zones) res.violations.push_back(zv.v);
+        }
+    }
+    if (saved) {
+        saved->pairs.clear();
+        for (std::size_t i = pairs_start; i < pairs_end; ++i)
+            if (reach_of(res.violations[i].type) == CheckReach::PairDistance) saved->pairs.push_back(res.violations[i]);
+        saved->zone_item_pairs = std::move(new_zone_items);
+        saved->zone_zone_pairs = std::move(new_zone_zones);
+        saved->zone_area_masks = std::move(zone_area_masks);
+        saved->count = res.pairs_tested;
+        saved->grid = std::move(grid);
+        saved->shapes = std::move(ck.shapes);
+        saved->zone_margin = std::move(ck.zone_margin);
+        for (Shape& s : saved->shapes) {
+            s.poly = nullptr;
+        }
     }
     StageTimer sort_timer(times, Stage::Sort);
 
@@ -2924,9 +3304,95 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         }
     }
 
+    if (saved) {
+        saved->flash = std::move(ck.flash);
+        saved->contacts = std::move(next_contacts);
+    }
     sort_timer.stop();
     res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return res;
+}
+
+}  // namespace
+
+std::span<const FindingReach> finding_reaches() {
+    static constexpr auto kReaches = [] {
+        std::array<FindingReach, kCheckSpecs.size()> out{};
+        for (std::size_t i = 0; i < kCheckSpecs.size(); ++i) out[i] = kCheckSpecs[i].reach;
+        return out;
+    }();
+    return kReaches;
+}
+
+bool group_reusable(CheckGroup group, CheckReach reach) {
+    if (reach == CheckReach::FullBoard) return false;
+    bool found = false;
+    for (const CheckSpec& spec : kCheckSpecs) {
+        if (spec.group != group) continue;
+        found = true;
+        if (spec.reach.reach != reach) return false;
+    }
+    return found;
+}
+
+void save_by_reach(const std::vector<Violation>& src, std::size_t from, CheckReach stage_reach,
+                   std::vector<Violation>& dst) {
+    dst.clear();
+    if (stage_reach == CheckReach::FullBoard) return;
+    for (std::size_t i = from; i < src.size(); ++i)
+        if (reach_of(src[i].type) == stage_reach) dst.push_back(src[i]);
+}
+
+std::optional<CheckReach> reach_of(std::string_view type) {
+    for (const FindingReach& entry : finding_reaches())
+        if (type == entry.type) return entry.reach;
+    return std::nullopt;
+}
+
+const char* reach_name(CheckReach reach) {
+    switch (reach) {
+        case CheckReach::PairDistance: return "pair_distance";
+        case CheckReach::Net: return "net";
+        case CheckReach::FullBoard: return "full_board";
+    }
+    return "unknown";
+}
+
+bool reuse_with_reach(const Violation& v, CheckReach declared_reach, CheckReach stage_reach, const Edits& e,
+                      const std::vector<char>& dirty_nets, const Connectivity& old_flash,
+                      const Board& board, Violation& remapped) {
+    if (declared_reach != stage_reach || declared_reach == CheckReach::FullBoard) return false;
+    Violation copy = v;
+    for (auto& ref : copy.items) {
+        ref.index = image(e, ref.kind, ref.index, true);
+        if (ref.index < 0) return false;
+    }
+    if (declared_reach == CheckReach::Net) {
+        if (dirty_nets.empty()) return false;
+        const int net = cached_violation_net(v, copy, old_flash, board);
+        if (net < 0 || static_cast<std::size_t>(net) >= dirty_nets.size() || dirty_nets[static_cast<std::size_t>(net)])
+            return false;
+    }
+    remapped = std::move(copy);
+    return true;
+}
+
+bool reuse_cached_violation(const Violation& v, CheckReach stage_reach, const Edits& e,
+                            const std::vector<char>& dirty_nets, const Connectivity& old_flash,
+                            const Board& board, Violation& remapped) {
+    const auto reach = reach_of(v.type);
+    if (!reach) return false;
+    return reuse_with_reach(v, *reach, stage_reach, e, dirty_nets, old_flash, board, remapped);
+}
+
+DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt) {
+    return check_board(board, rules, opt, nullptr, nullptr);
+}
+
+DrcResult BoardSession::check(const Rules& rules, const DrcOptions& options, Edits edits) {
+    const bool local = cache && edits.local;
+    if (!cache) cache = std::make_shared<DrcCache>();
+    return check_board(board, rules, options, cache.get(), local ? &edits : nullptr);
 }
 
 }  // namespace hd

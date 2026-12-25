@@ -6,7 +6,11 @@
 // is identical for any thread count.
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "hd/board.hpp"
@@ -34,6 +38,28 @@ inline constexpr const char* kCreepage = "creepage";
 inline constexpr const char* kTrackAngle = "track_angle";
 inline constexpr const char* kTrackSegmentLength = "track_segment_length";
 }  // namespace vt
+
+// What part of the board a finding type depends on (Plan item 42).
+// The incremental engine uses only this table to decide which cached findings
+// can be reused and which checks must run again after a local edit.
+enum class CheckReach : std::uint8_t {
+    PairDistance,  // one item, or a pair of shapes within their broad-phase margins
+    Net,           // a net's connectivity (and neighbours that touch it)
+    FullBoard,     // any item on the board, or no incremental path yet
+};
+
+struct FindingReach {
+    const char* type;
+    CheckReach reach;
+};
+
+// Every finding type HyperDRC checks, with its declared reach.
+std::span<const FindingReach> finding_reaches();
+
+// Declared reach of a finding type, or nullopt if unknown (fail closed).
+std::optional<CheckReach> reach_of(std::string_view type);
+
+const char* reach_name(CheckReach reach);
 
 enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint };
 

@@ -30,12 +30,60 @@ add_executable(hd_tests
   test_timing.cpp
   test_fuzz.cpp
   test_sexpr_mutator.cpp
+  test_incremental.cpp
 )
 target_link_libraries(hd_tests PRIVATE hd_core Catch2::Catch2WithMain)
 target_include_directories(hd_tests PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/fuzz)
 target_compile_definitions(hd_tests PRIVATE HD_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/tmp" HD_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 include(Catch)
 catch_discover_tests(hd_tests)
+
+# Pure C tests for include/hd/capi.h: C99 against static lib, C11 against shared lib.
+add_executable(test_capi_static test_capi.c)
+target_link_libraries(test_capi_static PRIVATE hd_capi_static Threads::Threads)
+set_target_properties(test_capi_static PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+if(MSVC)
+  target_compile_options(test_capi_static PRIVATE /W4)
+  target_compile_definitions(test_capi_static PRIVATE _CRT_SECURE_NO_WARNINGS)
+  if(HD_WERROR)
+    target_compile_options(test_capi_static PRIVATE /WX)
+  endif()
+else()
+  target_compile_options(test_capi_static PRIVATE -Wall -Wextra -Wpedantic -Wstrict-prototypes)
+  if(HD_WERROR)
+    target_compile_options(test_capi_static PRIVATE -Werror)
+  endif()
+endif()
+add_test(NAME capi_static COMMAND test_capi_static)
+set_tests_properties(capi_static PROPERTIES
+  ENVIRONMENT "HD_CLI_BIN=$<TARGET_FILE:hyperdrc>;HD_FIXTURE_DIR=${CMAKE_SOURCE_DIR}/tests/kicad"
+)
+
+if(TARGET hd_capi)
+  add_executable(test_capi_shared test_capi.c)
+  target_link_libraries(test_capi_shared PRIVATE hd_capi Threads::Threads)
+  set_target_properties(test_capi_shared PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(MSVC)
+    target_compile_options(test_capi_shared PRIVATE /W4)
+    target_compile_definitions(test_capi_shared PRIVATE _CRT_SECURE_NO_WARNINGS)
+    if(HD_WERROR)
+      target_compile_options(test_capi_shared PRIVATE /WX)
+    endif()
+  else()
+    target_compile_options(test_capi_shared PRIVATE -Wall -Wextra -Wpedantic -Wstrict-prototypes)
+    if(HD_WERROR)
+      target_compile_options(test_capi_shared PRIVATE -Werror)
+    endif()
+  endif()
+  if(WIN32)
+    add_custom_command(TARGET test_capi_shared POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:hd_capi> $<TARGET_FILE_DIR:test_capi_shared>)
+  endif()
+  add_test(NAME capi_shared COMMAND test_capi_shared)
+  set_tests_properties(capi_shared PROPERTIES
+    ENVIRONMENT "HD_CLI_BIN=$<TARGET_FILE:hyperdrc>;HD_FIXTURE_DIR=${CMAKE_SOURCE_DIR}/tests/kicad"
+  )
+endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
@@ -60,6 +108,12 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME python_bench_history COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bench_history.py)
   add_test(NAME python_platform_reports COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_platform_reports.py)
   set_tests_properties(python_platform_reports PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_serve COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_serve.py)
+  set_tests_properties(python_serve PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>" TIMEOUT 180)
+  add_test(NAME python_protocol_schema COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_protocol_schema.py)
+  set_tests_properties(python_protocol_schema PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>" TIMEOUT 180)
+  add_test(NAME python_edit_bench COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_edit_bench.py)
+  set_tests_properties(python_edit_bench PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>" TIMEOUT 180)
   add_test(NAME python_docs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_docs.py)
   add_test(NAME python_plan_graph COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_plan_graph.py)
   # The scripts of tests/kicad. These tests do not run KiCad.
