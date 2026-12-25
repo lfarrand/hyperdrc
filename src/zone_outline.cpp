@@ -31,6 +31,17 @@ int end_segment_delta(int radius, int segments) {
     return static_cast<int>(std::lround(std::abs(radius * (1 - 1 / std::cos(alpha)))));
 }
 
+// MSVC 19.52 (Visual Studio 2026, toolset 14.52) miscompiles edges_touch / outlines_meet at /O2,
+// missing edge intersections and touches even between 4-vertex axis-aligned squares
+// (tests/test_zone_outline.cpp, "zone outlines meet as KiCad's do" and "an outline that crosses
+// itself has no answer within 1 nm"; PR #49 job 160245728187 on MSVC 19.52.37032.0). GCC, Clang,
+// ASan/UBSan and TSan are correct. The loop shape matches closest_polygons in src/polygon.cpp,
+// which hits the same MSVC 19.52 /O2 bug. Turn the optimiser off for these two functions on MSVC
+// 19.52 and later; remove when a later MSVC is shown correct.
+#if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1952
+#pragma optimize("", off)
+#define HD_MSVC_1952_OPTIMIZE_OFF 1
+#endif
 // SEG::Collide(SEG) with a clearance of 0: the edges intersect, or an end of one is at a squared
 // distance from the other that rounds to 0 (up to 0.7 nm). SEG::SquaredDistance(SEG) is not the
 // same: it measures to a nearest point in whole nm. The products fit 64 bits for points up to 1 m
@@ -45,6 +56,10 @@ bool edges_touch(Vec a0, Vec a1, Vec b0, Vec b1) {
     return kicad_int::squared_distance(p0, p1, q0) == 0 || kicad_int::squared_distance(p0, p1, q1) == 0 ||
            kicad_int::squared_distance(q0, q1, p0) == 0 || kicad_int::squared_distance(q0, q1, p1) == 0;
 }
+#if defined(HD_MSVC_1952_OPTIMIZE_OFF)
+#pragma optimize("", on)
+#undef HD_MSVC_1952_OPTIMIZE_OFF
+#endif
 
 // A point this near an edge (nm) is on it. Points here are whole nm, or computed to about 1e-7 nm.
 constexpr double kOn = 1e-3;
@@ -209,6 +224,10 @@ bool ZoneOutline::covers(Vec p) const {
     return false;
 }
 
+#if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER >= 1952
+#pragma optimize("", off)
+#define HD_MSVC_1952_OPTIMIZE_OFF 1
+#endif
 std::optional<Vec> outlines_meet(const ZoneOutline& a, const ZoneOutline& b) {
     if (!a.box().overlaps(b.box())) return std::nullopt;
     const Polygon &pa = a.polygon(), &pb = b.polygon();
@@ -258,6 +277,10 @@ std::optional<Vec> outlines_meet(const ZoneOutline& a, const ZoneOutline& b) {
     if (const auto p = inside(a, b)) return p;
     return inside(b, a);
 }
+#if defined(HD_MSVC_1952_OPTIMIZE_OFF)
+#pragma optimize("", on)
+#undef HD_MSVC_1952_OPTIMIZE_OFF
+#endif
 
 bool same_in_kicad(const ZoneOutline& a, const ZoneOutline& b, bool meet) {
     if (a.detail().small || b.detail().small) return false;
