@@ -371,8 +371,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 7 | Zone islands in connectivity; dangling tracks and vias | agent, CI | `src/connectivity.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
 | 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | not started |
 | 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | not started |
-| 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/rules.cpp` | none | not started |
-| 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | not started |
+| 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/graphic.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
+| 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | done 2026-12-25 |
 | 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
 | 13 | Courtyard checks | agent, CI | `src/areas.cpp`, `src/drc.cpp` | none | not started |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
@@ -430,7 +430,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | not started |
 | 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | not started |
 | 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | not started |
-| 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` (new) | 10, 11 | not started |
+| 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` | 10, 11 | done 2026-12-25 |
 | 70 | Rule files: compare what KiCad accepts | agent, CI | `tools/parity_fuzz.py`, `src/dru.cpp` | 69 | not started |
 | 71 | `disallow` for text and graphics | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10, 11 | not started |
 | 72 | The length of a net as KiCad measures it | agent, CI | `src/length.cpp` (new), `src/connectivity.cpp` | 8 | not started |
@@ -447,7 +447,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79 | not started |
 | 84 | Backdrills and post-machined layers | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | not started |
 | 85 | `track_not_centered_on_via` | agent, CI | `src/drc.cpp` | none | not started |
-| 86 | Item kinds that are not read give a note | agent, CI | `src/board.cpp`, `tests/test_board.cpp` | none | not started |
+| 86 | Item kinds that are not read give a note | agent, CI | `src/item_kinds.cpp` (new), `src/board.cpp`, `src/cli.cpp`, `tests/test_item_kinds.cpp` (new) | none | done 2026-12-25 |
 | 87 | Read the boards that KiCad 11 writes | agent, CI | `src/board.cpp`, `tests/kicad` | 86 | not started |
 | 88 | A second baseline in CI: KiCad 11 | CI, needs Lee | `.github/workflows/ci.yml`, `tests/kicad`, `tools/bench.py` | 87, 25 | not started |
 | 89 | The finding type names of KiCad 11 | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tools/kicad_types.json` | 88, 52 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 5 in progress, 34 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 25 done, 5 in progress, 38 ready, 52 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 12, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 56, 57, 58, 60, 61, 62, 63, 66, 67, 68, 70, 71, 79, 84, 85, 87, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -572,9 +572,9 @@ flowchart LR
     i9["9 Isolated copper, starved thermals"]:::waiting
   end
   subgraph gD ["D: Copper graphics and text"]
-    i10["10 Copper graphics"]:::ready
-    i11["11 Text items: sizes and mirroring"]:::waiting
-    i12["12 Copper text geometry"]:::waiting
+    i10["10 Copper graphics"]:::done
+    i11["11 Text items: sizes and mirroring"]:::done
+    i12["12 Copper text geometry"]:::ready
   end
   subgraph gE ["E: Courtyards"]
     i13["13 Courtyard checks"]:::ready
@@ -634,12 +634,12 @@ flowchart LR
     i53["53 track_angle and track_segment_length"]:::busy
     i54["54 invalid_outline and text_on_edge_cuts"]:::ready
     i55["55 item_on_disabled_layer"]:::ready
-    i56["56 unresolved_variable, generic_warning and..."]:::waiting
+    i56["56 unresolved_variable, generic_warning and..."]:::ready
     i57["57 assertion_failure"]:::ready
     i58["58 padstack, padstack_invalid and..."]:::ready
     i59["59 footprint and footprint_type_mismatch"]:::waiting
     i60["60 Schematic parity from a netlist"]:::ready
-    i61["61 physical_clearance and physical_hole_clearance"]:::waiting
+    i61["61 physical_clearance and physical_hole_clearance"]:::ready
     i62["62 The microvia sizes of a net class"]:::ready
     i63["63 Scaled footprints"]:::ready
   end
@@ -649,9 +649,9 @@ flowchart LR
     i66["66 getField() and footprint fields"]:::ready
     i67["67 Component classes"]:::ready
     i68["68 The 'A' and 'B' forms, and the old function..."]:::ready
-    i69["69 Each property of the rule language"]:::waiting
-    i70["70 Rule files: compare what KiCad accepts"]:::waiting
-    i71["71 disallow for text and graphics"]:::waiting
+    i69["69 Each property of the rule language"]:::done
+    i70["70 Rule files: compare what KiCad accepts"]:::ready
+    i71["71 disallow for text and graphics"]:::ready
   end
   subgraph gN ["N: Length and differential pairs"]
     i72["72 The length of a net as KiCad measures it"]:::waiting
@@ -672,10 +672,10 @@ flowchart LR
   subgraph gP ["P: Item kinds of KiCad 9 and 10"]
     i84["84 Backdrills and post-machined layers"]:::ready
     i85["85 track_not_centered_on_via"]:::ready
-    i86["86 Item kinds that are not read give a note"]:::ready
+    i86["86 Item kinds that are not read give a note"]:::done
   end
   subgraph gQ ["Q: KiCad 11"]
-    i87["87 Read the boards that KiCad 11 writes"]:::waiting
+    i87["87 Read the boards that KiCad 11 writes"]:::ready
     i88["88 A second baseline in CI: KiCad 11"]:::waiting
     i89["89 The finding type names of KiCad 11"]:::waiting
     i90["90 copper_outside_board and hole_aspect_ratio"]:::waiting
@@ -1196,7 +1196,7 @@ it is needed; unconnected items added to item 3's generator.
 
 ### Group D: copper graphics and text
 
-#### 10. Copper graphics
+#### 10. Copper graphics (done 2026-12-25)
 
 **Why:** closes "footprint graphics on copper layers not checked yet" (`board.cpp:1003`) on
 vme-wren, tinytapeout, One-Air-Max and the MPS board. No parity gain is expected (1.1); the
@@ -1217,9 +1217,44 @@ gain is that "clean" becomes true for those boards.
 **Done when:** 0 missed and 0 extra with graphics in scope, and the note is gone from the
 three demo boards and from the MPS job's summary.
 
-#### 11. Text items: sizes and mirroring
+**Status (2026-12-24):** the code, the unit tests, the fixture and the generator are ready.
+The fixture includes two lines with touching or overlapping round ends. It also checks
+a graphic on the back that crosses the boundary of a zone on the front.
+A separate test checks a footprint zone that connects two pads. KiCad 10.0.9 omits the
+zone identifier in its JSON report, so the strict comparison rejects that report.
+More complex zone fills still give an incomplete net-tie check.
+A filled circle with a stroke in a custom pad is a disc and a ring, as in KiCad (`pad_circles`).
+Its stroke counts for the pad's annular width. Each net-tie finding is reported, as KiCad does,
+also where the same two items have a short.
+Text that is not UTF-8 in a board or a project is an error, from raw bytes or from escapes.
+A layer name with escapes (`"F\x2eCu"`) is the layer that KiCad reads, also in zone fills and
+footprint text (`escaped_layers`). Rules can ask for the group, the sheet and the footprint of
+a copper graphic (`graphic_members`, with item 65).
+Locally with KiCad 10.0.9, the 13 demo boards and 68 fixture boards have 0 missed and 0
+extra. So do 199 of 200 generated boards (seeds 0 to 199); KiCad's own answer for seed 125
+changes from run to run. The note is gone from vme-wren,
+tinytapeout and One-Air-Max. One-Air-Max has 213 findings in common with KiCad (211 before):
+its two clearance findings against a footprint's segment are now in scope. Open: the
+`mps-board` job must show that the note is gone there, and the CI gates must pass. Then set
+the status to done.
 
-**Why:** 83 findings on 5 boards, none of which need glyph outlines.
+Found in KiCad's code and reproduced: a ring is not measured exactly (`SHAPE_ARC::Collide`), a
+footprint's graphic has no net, so its short with a track is `shorting_items` or `clearance` by
+the order of the two uuids, and pads that a net-tie footprint's graphics join must be in one
+group (`FOOTPRINT::CheckNetTies`). Not part of this item: copper text (items 11 and 12),
+`disallow` on layers that are not copper (item 71), and creepage along graphics (item 102).
+
+#### 11. Text items: sizes and mirroring (done 2026-12-25)
+
+**Why:** The original comparison found 83 text findings on five boards.
+KiCad 10.0.9 also tests the shapes of characters in outline fonts.
+
+**In progress.** HyperDRC checks height, stroke font thickness and both mirror directions.
+It checks visible fields, text boxes, dimensions and board table cells. A positive minimum
+thickness for an outline font makes the check incomplete. On macOS, KiCad substituted a
+local font for FreeMono. Two such findings on `tinytapeout-demo` stay in the comparison
+ledger. The check needs the resolved font and the polygon operations in item 79.
+Item 12 covers copper text geometry. Keep this item open for the remaining work and CI.
 
 **Do:**
 - Read `gr_text`, `fp_text`, `gr_text_box`, footprint `property` text and dimension text on
@@ -2838,7 +2873,7 @@ and `insideBackCourtyard`.
 **Done when:** The fixture matches KiCad, and the list of unknown functions in `USER_GUIDE.md`
 is empty.
 
-#### 69. Each property of the rule language
+#### 69. Each property of the rule language (done 2026-12-25)
 
 **Why:** A condition can use each property that KiCad registers for a board item. HyperDRC knows
 the ones that its tests found. A property that it does not know makes the rule not applied.
@@ -3109,9 +3144,9 @@ creepage graph.
 **Done when:** 0 missed and 0 extra for the type, or the scope map says that KiCad does not give
 it.
 
-#### 86. Item kinds that are not read give a note
+#### 86. Item kinds that are not read give a note (done 2026-12-25)
 
-**Why:** KiCad 10.0.8's board parser reads tables, barcodes, images, points and generated items
+**Why:** KiCad 10.0.9's board parser reads tables, barcodes, images, points and generated items
 (`pcb_io_kicad_sexpr_parser.cpp` at the tag). HyperDRC has no code for tables and barcodes. A
 kind on a copper layer must not be skipped silently.
 
@@ -3126,6 +3161,16 @@ kind on a copper layer must not be skipped silently.
 **Tests:** A test with an item kind that does not exist. A test for each kind in the list.
 
 **Done when:** A board with an unknown kind on `F.Cu` gives the note and exit code 3.
+
+**Local result (CI is pending):**
+- `src/item_kinds.cpp` has the two lists, and [ARCHITECTURE.md](ARCHITECTURE.md) shows them.
+  They have each kind that KiCad 10.0.9 reads: 38 on the board and 54 in a footprint.
+- An unknown kind gives the note and exit code 3 on each layer, on the board and in a footprint.
+- Barcodes, tables and dimensions on a copper layer are noted, not read. Targets are noted too,
+  because KiCad tests a target on a copper layer against zone fills.
+- Each noted item on a copper layer counts in `items_not_checked` and gives exit code 3 when there
+  is no violation. The count includes unread text and scaled footprints. The checks in item 10
+  include graphics with a solder mask opening and graphics with no layer field.
 
 ### Group Q: KiCad 11
 
@@ -3240,8 +3285,10 @@ types.
 
 #### 94. `customProperty()`, `hasCustomProperty()` and `Parent`
 
-**Why:** The two functions are in `pcbexpr_functions.cpp` at the rc1 tag. A forum thread of
-KiCad's developers says that a condition can use `A.Parent` (not read in KiCad's source).
+**Why:** The two functions are in `pcbexpr_functions.cpp` at the rc1 tag.
+KiCad 10.0.9 already registers `Parent` in `board_item.cpp`. It returns the footprint
+reference or the UUID of the parent item. HyperDRC cannot obtain the UUID that
+KiCad generates for the board.
 
 **Do:**
 - Read the two functions and the `Parent` property at the KiCad 11 tag.

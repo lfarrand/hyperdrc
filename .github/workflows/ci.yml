@@ -197,6 +197,8 @@ jobs:
         # tests/kicad/expect.json holds the answers of one KiCad release: a different one fails
         # here, naming both, before any comparison.
         run: python3 tools/kicad_version.py
+      - name: Check KiCad rule properties against the parser and fixture
+        run: python3 tools/kicad_properties.py
       - name: The map has each finding type of KiCad
         # KiCad writes a new project, and the keys of its rule_severities are compared with
         # tools/kicad_types.json. Fails when KiCad has a type that the map does not have.
@@ -220,6 +222,10 @@ jobs:
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_incomplete_arcs
       - name: Check creepage with project tolerances of 0.001 mm and 0.05 mm
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_creepage_project_tolerance
+      - name: Check incomplete creepage with a clearance finding
+        run: HD_BIN=build/hyperdrc python3 tests/python/test_parity_fuzz.py EndToEndTests.test_graphic_creepage_with_clearance
+      - name: Check net-tie pads joined by a footprint zone
+        run: HD_BIN=build/hyperdrc python3 tests/python/test_parity_fuzz.py EndToEndTests.test_net_tie_zone
       - name: Randomised parity (200 fixed seeds)
         # tools/parity_fuzz.py: small generated boards, geometry placed at rule thresholds,
         # checked with both and compared like the boards above. A gate: any missed or extra

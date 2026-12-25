@@ -310,7 +310,7 @@ class HelperTests(unittest.TestCase):
 
 class CommittedBoardTests(Folder):
     def test_each_board_is_the_committed_one(self):
-        makers = mb.BOARDS + [mb.area_rules]
+        makers = mb.BOARDS + [mb.copper_graphics, mb.copper_graphics_parity, mb.area_rules]
         for make in makers:
             with self.subTest(board=make.__name__):
                 b = make()
@@ -319,7 +319,7 @@ class CommittedBoardTests(Folder):
                 self.assertEqual(files_of(self.tmp, b.name), files_of(KICAD, b.name))
 
     def test_no_board_is_forgotten(self):
-        names = [make.__name__ for make in mb.BOARDS] + ["area_rules"] + FILLED
+        names = [make.__name__ for make in mb.BOARDS] + ["copper_graphics", "copper_graphics_parity", "area_rules"] + FILLED
         self.assertEqual(len(names), len(set(names)))
         on_disk = [os.path.basename(p)[:-len(".kicad_pcb")] for p in glob.glob(os.path.join(KICAD, "*.kicad_pcb"))]
         self.assertEqual(sorted(names), sorted(on_disk))
@@ -340,13 +340,13 @@ class CommittedBoardTests(Folder):
                 root, = parse(b.pcb())
                 ids = UUID.findall(b.pcb())
                 self.assertEqual(len(ids), len(set(ids)))  # findings are compared by uuid
-                layers = {'"%s"' % c for c in b.copper()}
+                layers = {'"%s"' % c for c in b.copper()} | {'"F.Mask"', '"B.Mask"'}
                 for node in walk(root):
                     if node and node[0] == "net" and node[1].isdigit():
                         self.assertLess(int(node[1]), len(b.nets))
                         if len(node) == 3:  # with its name, as in a pad
                             self.assertEqual(node[2], '"%s"' % b.nets[int(node[1])])
-                    if node and node[0] in ("segment", "arc", "via"):
+                    if b.name != "escaped_layers" and node and node[0] in ("segment", "arc", "via"):
                         for part in node:
                             if part[0] in ("layer", "layers"):
                                 self.assertLessEqual(set(part[1:]), layers)

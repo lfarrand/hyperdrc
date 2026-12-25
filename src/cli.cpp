@@ -35,17 +35,21 @@ const char* kUsage = R"(hyperdrc 0.1.0 - HyperDRC: high-performance design rule 
 Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
 
-Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
-rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
-are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
-filled (the report says how many were skipped). The report marks a check incomplete
+Checks tracks, arcs, vias, pads, copper graphics and zone fills against each other, the board
+outline and rule areas (keepouts). Checks text height, stroke thickness and mirroring.
+The report marks the check incomplete for copper text geometry, outline fonts that need
+a stroke thickness check, and zones that KiCad has not filled. Creepage checks omit
+graphics and text on copper layers and mark the check incomplete.
+Unknown items and scaled footprints also prevent a complete check.
+The report marks a check incomplete
 for arcs in Edge.Cuts polygons, arcs with equal ends, large-radius arcs that KiCad
 measures as two chords, Edge.Cuts graphics that are not read (Bezier curves and
 pre-KiCad-6 arcs), and parts of a file older than KiCad 6 that it does not read (some
 arcs, zone fills and layer names, and the rules in the board file).
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
-custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
+custom rules from board.kicad_dru. Conditions can use item properties such as A.Pin_Type,
+A.Layer_Top and A.Start_X. A custom rule HyperDRC can't apply yet is listed in the
 notes and the report, and the exit code says so. Any option below overrides the project.
 Distances are in micrometres.
   --project FILE            read the rules from FILE instead
@@ -93,8 +97,8 @@ Other options:
   --version                 print version
 
 Exit codes: 0 no violations, 2 violations found, 3 no violations but some custom rules
-not applied or not fully checked, or some zones not filled (the board isn't proven clean),
-1 error, 64 bad command line.
+not applied or not fully checked, some zones not filled or some items not checked (the
+board isn't proven clean), 1 error, 64 bad command line.
 )";
 
 bool to_number(const std::string& s, double& v) {
@@ -247,12 +251,7 @@ bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::
     if (!f || !fs::is_regular_file(path, ec)) throw std::runtime_error("cannot read " + path.string());
     std::ostringstream text;
     text << f.rdbuf();
-    std::vector<std::vector<std::string>> names;
-    for (std::size_t l = 0; l < b.copper_layers.size(); ++l) {
-        names.push_back({b.copper_layers[l]});
-        if (l < b.copper_user_names.size() && !b.copper_user_names[l].empty()) names.back().push_back(b.copper_user_names[l]);
-    }
-    auto file = std::make_shared<RuleFile>(parse_rule_file(text.str(), names));
+    auto file = std::make_shared<RuleFile>(parse_board_rules(text.str(), b));
     if (!creepage)
         for (auto& r : file->rules)
             for (const auto& k : r.constraints)
@@ -336,6 +335,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             }
         }
         apply_overrides(o, rules);
+        set_max_error(b, rules.max_error);
         bool incomplete = false;
         if (!o.no_custom_rules) {
             fs::path dru = fs::path(o.input).replace_extension(".kicad_dru");
@@ -351,16 +351,18 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         // A copper zone KiCad hasn't filled has no copper to check yet: not proven clean.
         for (const auto& z : b.zones)
             if (!z.rule_area && !z.filled && z.layers) incomplete = true;
+        if (b.items_not_checked) incomplete = true;
         // Creepage runs over all the copper there is, and other copper bridges a path: with
-        // copper that is not read (graphics and text on copper layers) it isn't fully checked.
-        if (!o.no_creepage && b.unread_copper > 0 && rules.custom) {
+        // copper that it leaves out (graphics and text on copper layers) it isn't fully checked.
+        const std::size_t left_out = b.graphics.size() + b.unread_copper;
+        if (!o.no_creepage && left_out > 0 && rules.custom) {
             bool asked = false;
             for (const auto& rule : rules.custom->rules)
                 for (const auto& k : rule.constraints) asked = asked || (rule.applied() && k.type == Constraint::Creepage && k.min.value_or(0.0) > 0);
             if (asked) {
                 incomplete = true;
-                b.notes.push_back("creepage not fully checked: " + std::to_string(b.unread_copper) +
-                                  " graphics or text item(s) on copper layers are not read, and a path can run through such copper");
+                b.notes.push_back("creepage not fully checked: " + std::to_string(left_out) +
+                                  " graphics or text item(s) on copper layers are not in the creepage search, and a path can run through such copper");
             }
         }
         DrcOptions dopt;
@@ -374,6 +376,16 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             b.notes.push_back(std::to_string(r.ambiguous_nets) +
                               " group(s) of touching copper of different nets with no pad: KiCad gives each the net of an "
                               "item it picks by memory layout (it can differ between runs); HyperDRC uses the first in the file");
+        if (r.text_thickness_unchecked) {
+            incomplete = true;
+            b.notes.push_back("text_thickness not fully checked for " + std::to_string(r.text_thickness_unchecked) +
+                              " text items with outline fonts");
+        }
+        if (r.net_ties_unchecked) {
+            incomplete = true;
+            b.notes.push_back("net-tie pad groups not fully checked: " + std::to_string(r.net_ties_unchecked) +
+                              " net-tie footprint(s) with a complex copper outline or an unsupported zone fill");
+        }
         if (r.creepage_arcs_unchecked) {
             incomplete = true;
             b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_arcs_unchecked) +
@@ -449,6 +461,8 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                 out << "  ... and " << (static_cast<long>(r.violations.size()) - shown) << " more\n";
             if (std::size_t n = zones_not_checked(b))
                 out << "not checked yet: " << n << " zones (not filled)\n";
+            if (b.items_not_checked)
+                out << "not checked yet: " << b.items_not_checked << " items (the report's notes name their kinds; -v shows them)\n";
         }
         if (!r.violations.empty()) return kExitViolations;
         return incomplete ? kExitIncomplete : kExitClean;

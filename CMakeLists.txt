@@ -20,11 +20,13 @@ add_library(hd_core STATIC
   src/sexpr.cpp
   src/geometry.cpp
   src/board.cpp
+  src/item_kinds.cpp
   src/rules.cpp
   src/json.cpp
   src/project.cpp
   src/polygon.cpp
   src/pad.cpp
+  src/graphic.cpp
   src/areas.cpp
   src/connectivity.cpp
   src/kicad_int.cpp

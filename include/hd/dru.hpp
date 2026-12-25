@@ -39,6 +39,8 @@ enum class Constraint : std::uint8_t {
     Creepage,
     TrackAngle,          // degrees
     TrackSegmentLength,
+    TextHeight,
+    TextThickness,
     Other,
 };
 const char* constraint_name(Constraint c);
@@ -66,16 +68,25 @@ inline constexpr std::uint32_t kAnyVia = kThroughVias | kMicroVias | kBlindVias 
 
 // What a condition can ask about one item. The checker fills one per item (or per kind of
 // item: conditions see nothing else, so items with equal RuleItems get equal answers).
-enum class RuleItemType : std::uint8_t { Track, Arc, Via, Pad, Zone, Footprint, Graphic, Other };
+enum class RuleItemType : std::uint8_t { Track, Arc, Via, Pad, Zone, Footprint, Graphic, Text, TextBox, Dimension, Leader, TableCell, Other };
+
+struct Text;
+struct Board;
 
 struct RuleItem {
+    // For properties that require the original item. The board owns these data.
+    const Board* board = nullptr;
+    std::size_t index = 0;
+    bool edge = false;
+    const Text* text = nullptr;  // set only for text constraints
     RuleItemType type = RuleItemType::Other;
-    bool connected = false;  // tracks, vias, pads, copper zones (a net, possibly "no net")
+    bool connected = false;  // tracks, vias, pads, copper zones, the board's copper graphics (a net, possibly "no net")
+    bool net_props = false;  // graphics: Net, NetName and NetClass are defined, connected or not
     int net = 0;             // board net id; 0 = no net
-    int layer = -1;          // its own copper layer (tracks, single-layer zones); -1 = none
+    int layer = -1;          // copper layers first, then other layers for text. -1 = none
     std::uint64_t layers = 0;  // copper layers it is on
     int via_type = -1;       // ViaType as int, for vias
-    double width = -1;       // tracks: width, nm
+    double width = -1;       // tracks: width; rectangles: end x less start x, nm (-1: none)
     double diameter = -1;    // vias: diameter, nm
     double hole = -1;        // vias: drill, nm
     int footprint = -1;      // parent footprint (or itself), -1 = none
@@ -109,7 +120,8 @@ public:
     virtual const std::vector<std::string>& net_classes(int net) const = 0;
     virtual bool net_exists(std::string_view name) const = 0;
     virtual int copper_layers() const = 0;
-    // Names a copper layer goes by (canonical, and the board's own name if it has one).
+    virtual bool enabled_layer_matches(std::string_view) const { return true; }
+    // Names a layer goes by (canonical, and the board's own name if it has one).
     virtual std::vector<std::string_view> layer_names(int layer) const = 0;
     virtual std::string_view footprint_reference(int fp) const = 0;
     virtual std::string_view footprint_lib_id(int fp) const = 0;
@@ -133,6 +145,7 @@ struct Condition {
     bool uses_b = false;                   // refers to item B (B. or AB.)
     bool uses_footprint = false;           // memberOfFootprint, memberOfSheet, Reference, ...
     bool uses_group = false;               // memberOfGroup
+    bool uses_source = false;             // needs a separate cache entry for each source item
     bool uses_sizes = false;               // Width, Diameter or Hole
     bool uses_layer = false;               // Layer, L.Layer or existsOnLayer()
     bool uses_test_layer = false;          // L.Layer: the layer under test, not one of the item's
@@ -201,7 +214,8 @@ struct RuleFile {
 // Parse rule file text. Copper layer names resolve (layer ...) items (index order); names
 // not in it are matched against KiCad's non-copper layers. Never throws: problems go to
 // RuleFile::errors or the rule's not_applied list.
-RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names);
+RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names,
+                         const std::vector<std::pair<std::string, std::string>>& other_layers = {});
 
 // KiCad's wildcard match, '*' and '?'. Case-sensitive: wxString::Matches with its differences
 // from a usual wildcard match ('?' after '*' matches nothing too, and it does not try again after

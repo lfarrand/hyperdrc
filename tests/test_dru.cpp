@@ -3,12 +3,20 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <random>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
+#include "hd/drc.hpp"
 #include "hd/dru.hpp"
+#include "hd/project.hpp"
+#include "hd/report.hpp"
 #include "rule_program.hpp"
 
 using namespace hd;
@@ -300,9 +308,14 @@ TEST_CASE("Net and Fabrication_Property, and && / || stop early", "[dru]") {
     CHECK(evaluate(n, w, a, &b, 0));
     CHECK_FALSE(evaluate(n, w, a, &c, 0));
     CHECK(evaluate(compile_condition("A.Net == 1"), w, a, nullptr, 0));
-    RuleItem g;  // an outline graphic has no net: Net is undefined
+    RuleItem g;  // an item without net properties: Net is undefined
     g.type = RuleItemType::Graphic;
     CHECK_FALSE(evaluate(compile_condition("A.Net == 0"), w, g, nullptr, 0));
+    g.net_props = true;  // ... unless it is KiCad 10's, a connected item type: no net, but a Net
+    CHECK(evaluate(compile_condition("A.Net == 0"), w, g, nullptr, 0));
+    CHECK(evaluate(compile_condition("A.NetName == ''"), w, g, nullptr, 0));
+    CHECK(evaluate(compile_condition("A.NetClass == 'Default'"), w, g, nullptr, 0));
+    CHECK_FALSE(evaluate(compile_condition("A.hasNetclass('Default')"), w, g, nullptr, 0));
     RuleItem p = pad(1, 0);
     p.fab_property = 6;
     Condition f = compile_condition("A.Type == 'pad' && A.Fabrication_Property == 'Castellated pad'");
@@ -349,11 +362,11 @@ TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
     CHECK(compile_condition("A.existsOnLayer('In1.Cu')").uses_layer);
     CHECK_FALSE(compile_condition("A.NetName == 'Layer'").uses_layer);
 
-    Condition u = compile_condition("A.fromTo('U1-*', 'U2-*') && A.Pin_Name == 'x' && A.memberOf('g')");
+    Condition u = compile_condition("A.fromTo('U1-*', 'U2-*') && A.Unknown_Property == 'x' && A.memberOf('g')");
     CHECK(u.error.empty());
     REQUIRE(u.unsupported.size() == 3);
     CHECK_THAT(u.unsupported[0], ContainsSubstring("fromTo()"));
-    CHECK_THAT(u.unsupported[1], ContainsSubstring("A.Pin_Name"));
+    CHECK_THAT(u.unsupported[1], ContainsSubstring("A.Unknown_Property"));
     CHECK_FALSE(evaluate(u, w, a, nullptr, 0));
     CHECK(compile_condition("A.inDiffPair()").unsupported.size() == 1);        // wrong argument count
     CHECK(compile_condition("A.inDiffPair(1)").unsupported.size() == 1);       // not a string
@@ -809,4 +822,184 @@ TEST_CASE("bound conditions use the board and the complete set of inputs", "[dru
     CHECK(check(0, 1));
     CHECK_FALSE(check(0, 3));
     CHECK(w.names == 0);
+}
+
+namespace {
+std::string property_file(const char* path) {
+    std::ifstream in(std::filesystem::path(HD_ROOT) / path);
+    REQUIRE(in.good());
+    std::ostringstream data;
+    data << in.rdbuf();
+    return data.str();
+}
+}  // namespace
+
+TEST_CASE("The parser checks every registered property and alias", "[dru][properties]") {
+    const auto catalog = parse_json(property_file("tools/kicad_properties.json"));
+    const auto& entries = catalog.object.at("properties").array;
+    REQUIRE(entries.size() == 263);
+    // The same spelling can have an owner whose items are outside the checker.
+    std::set<std::string> answered;
+    for (const auto& entry : entries)
+        if (entry.object.at("status").string == "answered") answered.insert(entry.object.at("name").string);
+    for (const auto& entry : entries) {
+        std::string name = entry.object.at("name").string;
+        CAPTURE(entry.object.at("class").string, name);
+        const bool known = answered.count(name) != 0;
+        std::replace(name.begin(), name.end(), ' ', '_');
+        for (const auto* prefix : {"A.", "B."}) {
+            const auto condition = compile_condition(prefix + name + " == null");
+            CHECK((condition.error.empty() && condition.unsupported.empty()) == known);
+        }
+    }
+    const auto file = parse_rule_file(R"((version 1)
+        (rule x (condition "A.Backdrill_Mode == 'No backdrill'") (constraint disallow via)))", {{"F.Cu"}, {"B.Cu"}});
+    REQUIRE(file.errors.empty());
+    REQUIRE(file.rules.size() == 1);
+    CHECK_FALSE(file.rules.front().applied());
+    REQUIRE_FALSE(file.rules.front().not_applied.empty());
+    CHECK_THAT(file.rules.front().not_applied[0], ContainsSubstring("Backdrill_Mode"));
+}
+
+TEST_CASE("Each property rule selects its own target", "[dru][properties]") {
+    Board b = read_board(property_file("tests/kicad/rule_properties.kicad_pcb"));
+    Rules r;
+    std::vector<std::string> notes;
+    load_project(std::filesystem::path(HD_ROOT) / "tests/kicad/rule_properties.kicad_pro", r, notes);
+    r.custom = std::make_shared<RuleFile>(parse_rule_file(property_file("tests/kicad/rule_properties.kicad_dru"),
+                                                          {{"F.Cu"}, {"B.Cu"}}, b.other_layers));
+    REQUIRE(custom_rules_complete(r));
+    REQUIRE(r.custom->rules.size() == 117);
+    const auto result = run_drc(b, r);
+    std::map<int, int> count;
+    for (const auto& v : result.violations) ++count[v.rule];
+    for (std::size_t i = 0; i < r.custom->rules.size(); ++i) {
+        CAPTURE(r.custom->rules[i].name);
+        CHECK(count[static_cast<int>(i)] == 1);
+    }
+    CHECK(result.violations.size() == r.custom->rules.size());
+}
+
+TEST_CASE("Property values use the source item and then its parent", "[dru][properties]") {
+    Board b = read_board(R"((kicad_pcb (version 20241229)
+        (layers (0 F.Cu signal) (2 B.Cu signal))
+        (footprint X (layer F.Cu) (at 10 20 90) (locked yes) (attr smd)
+            (solder_paste_margin -0.05) (solder_paste_margin_ratio 0.2) (clearance 0.2) (zone_connect 1)
+            (pad "3" smd rect (at 1 0 90) (size 1 1) (layers F.Cu) (pinfunction " 1,2 mm ") (pintype "power_out"))
+            (pad "4" smd rect (at 2 0 90) (size 1 1) (layers F.Cu) (clearance 0) (pintype "tri_state")))
+        (segment (start 1 2) (end 2 3) (width 0.2) (layer F.Cu) (solder_mask_margin 0.1)
+          (uuid "12e23ce1-0000-4000-a001-000000000001"))
+        (group "g" (locked yes) (uuid "12e23ce1-0000-4000-a001-000000000002")
+          (members "12e23ce1-0000-4000-a001-000000000001"))
+        (via (at 2 3) (size 1) (drill 0.4) (free yes) (layers F.Cu B.Cu) (tenting front)
+             (teardrops (curve_points 2)))
+        (zone (layer F.Cu) (placement (enabled yes) (group "supply")) (keepout (pads not_allowed))
+          (polygon (pts (xy 2 3) (xy 2 4) (xy 4 4))))
+        (gr_rect (start 4 3) (end 1 2) (layer Edge.Cuts) (stroke (width 0.1) (type dot)))
+        (gr_line (start 1 2) (end 3 4) (solder_mask_margin -0.1) (layer F.Cu) (width 0.1))
+    ))");
+    RuleItem a = pad(2, 0);
+    a.board = &b;
+    CHECK(eval("A.Pin_Name == 1.2mm && A.Pin_Type == 'Power out*'", a));
+    CHECK_FALSE(eval("A.Pin_Type == 'power out*'", a));  // Matches uses case
+    CHECK(eval("!A.Enable_Teardrops && A.Prefer_Zone_Connections && A.Allow_Teardrops_To_Span_Two_Tracks", a));
+    b.pads[0].angle = -30;
+    CHECK(eval("A.Orientation == 330deg", a));
+    CHECK(eval("A.Locked && A.Clearance_Override == null && A.Solderpaste_Margin_Override == null", a));
+    CHECK_FALSE(eval("A.Library_Description != ''", a));
+    CHECK(eval("A.Footprint_Type == 'SMD' && A.Hole_Size_X == 0mm", a));
+    CHECK(eval("AB.Size_X == 1mm && A.Size_Y == 1mm", a));
+    a.index = 1;
+    CHECK(eval("A.Clearance_Override == 0mm && A.Pin_Type == 'Tri-state'", a));
+    b.pads[1].pin_type = "no_connect";
+    CHECK(eval("A.Pin_Type == 'Unconnected'", a));
+    a.type = RuleItemType::Footprint;
+    CHECK(eval("A.Position_X == 10mm && A.Position_Y == 20mm && A.Orientation == 90deg", a));
+    CHECK(eval("A.Solderpaste_Margin_Override == -0.05mm && A.Clearance_Override == 0.2mm", a));
+    CHECK(eval("A.Solderpaste_Margin_Ratio_Override == 0.2 && A.Zone_Connection_Style == 'Thermal reliefs'", a));
+    a = track(4, 0);
+    a.board = &b;
+    CHECK(eval("A.Locked && A.Soldermask_Margin_Override == 0.1mm", a));
+    CHECK(eval("A.Net_Class == 'HS,Fast' && A.Net_Class != 'HS'", a));
+    CHECK_FALSE(eval("A.Position_X != 0mm", a));  // replaced by Start X
+    CHECK_FALSE(eval("A.Pin_Name != 'ABC'", a));
+    CHECK(compile_condition("B.End_X == A.Origin_X").uses_source);
+    CHECK_FALSE(compile_condition("A.Net_Class == 'HS'").uses_source);
+    a.type = RuleItemType::Via;
+    CHECK(eval("!A.Automatically_Update_Net && A.Front_tenting == 'Tented' && A.Back_tenting == 'From board stackup'", a));
+    CHECK_FALSE(eval("A.Locked", a));
+    CHECK(eval("A.Capping == 'Not capped' && A.Filling == 'Not filled'", a));
+    CHECK(eval("A.Curved_Teardrops && !A.Prefer_Zone_Connections && !A.Allow_Teardrops_To_Span_Two_Tracks", a));
+    a.type = RuleItemType::Zone;
+    CHECK(eval("A.Enable && A.Source_Type == 'Group' && A.Source_Name == 'supply' && A.Keep_Out_Pads", a));
+    CHECK(eval("A.Thermal_Relief_Gap == 0.5mm && A.Thermal_Relief_Spoke_Width == 0.5mm", a));
+    a.type = RuleItemType::Graphic;
+    CHECK(eval("A.Start_X == 1mm && A.Start_Y == 2mm && A.End_X == 3mm && A.End_Y == 4mm", a));
+    CHECK(eval("!A.Soldermask && A.Soldermask_Margin_Override == -0.1mm && !A.Locked", a));
+    a.edge = true;
+    CHECK(eval("A.Shape == 'Segment' && A.Line_Width == 0mm && A.Height == 0mm", a));
+    CHECK(eval("A.Start_X == 1mm && A.End_Y == 3mm && A.Line_Style == 'Dotted'", a));
+    a.type = RuleItemType::Text;
+    Text t;
+    t.field = "Label";
+    t.angle = 45;
+    a.text = &t;
+    CHECK(eval("A.Name == 'Label' && A.Orientation == 45deg && !A.Locked", a));
+    t.kind = Text::Dimension;
+    CHECK_FALSE(eval("A.Orientation == 45deg", a));
+}
+
+TEST_CASE("The rule sees the endpoints of each outline segment", "[dru][properties]") {
+    const Board b = read_board(property_file("tests/kicad/rule_edge_properties.kicad_pcb"));
+    Rules r;
+    std::vector<std::string> notes;
+    load_project(std::filesystem::path(HD_ROOT) / "tests/kicad/rule_edge_properties.kicad_pro", r, notes);
+    r.custom = std::make_shared<RuleFile>(parse_rule_file(property_file("tests/kicad/rule_edge_properties.kicad_dru"),
+                                                          {{"F.Cu"}, {"B.Cu"}}, b.other_layers));
+    REQUIRE(custom_rules_complete(r));
+    REQUIRE(r.custom->rules.size() == 11);
+    const auto result = run_drc(b, r);
+    std::map<int, int> count;
+    for (const auto& v : result.violations) ++count[v.rule];
+    for (int i = 0; i < 11; ++i) {
+        CAPTURE(i);
+        CHECK(count[i] == (i == 8 || i == 9 ? 0 : 1));
+    }
+    CHECK(result.violations.size() == 9);
+}
+
+TEST_CASE("Dimension settings cannot use the saved gr_text values", "[dru][properties]") {
+    const char* rules = R"((version 1)
+        (rule one (condition "A.Text == '25'") (constraint text_height (min 1mm)))
+        (rule two (condition "A.Orientation == 0deg") (constraint text_thickness (min 0.1mm)))
+        (rule three (condition "A.Orientation == 0deg") (constraint disallow pad))
+        (rule four (condition "A.Height == 1mm") (constraint text_thickness (min 0.1mm))))";
+    Board b = read_board(property_file("tests/kicad/text_dims.kicad_pcb"));
+    auto f = parse_board_rules(rules, b);
+    REQUIRE(f.errors.empty());
+    REQUIRE(f.rules.size() == 4);
+    for (std::size_t i = 0; i < 2; ++i) {
+        REQUIRE_FALSE(f.rules[i].not_applied.empty());
+        CHECK_THAT(f.rules[i].not_applied.front(), ContainsSubstring("dimension settings"));
+    }
+    CHECK(f.rules[2].applied());
+    CHECK(f.rules[3].applied());
+    b.texts.clear();
+    f = parse_board_rules(rules, b);
+    for (const auto& rule : f.rules) CHECK(rule.applied());
+}
+
+TEST_CASE("Via protection defaults changed in KiCad 10", "[dru][properties]") {
+    const auto board = read_board(R"((kicad_pcb (version 20250228)
+        (layers (0 F.Cu signal) (2 B.Cu signal))
+        (via micro locked (at 1 2) (size 1) (drill 0.4) (layers F.Cu B.Cu)
+            (tenting front none back) (covering (front no)))))");
+    RuleItem a;
+    a.type = RuleItemType::Via;
+    a.board = &board;
+    REQUIRE(board.vias.size() == 1);
+    CHECK(eval("A.Locked && A.Front_tenting == 'From board stackup' && A.Back_tenting == 'Tented'", a));
+    CHECK(eval("A.Capping == 'From board stackup' && A.Filling == 'From board stackup'", a));
+    CHECK(eval("A.Front_covering == 'Not covered' && A.Back_covering == 'From board stackup'", a));
+    CHECK(eval("A.Front_plugging == 'From board stackup' && A.Back_plugging == 'From board stackup'", a));
 }

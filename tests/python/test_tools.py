@@ -48,25 +48,59 @@ class ScanTests(unittest.TestCase):
     def test_tokens_and_parse(self):
         self.assertEqual(list(bench.tokens('(a "b \\" c" d)')), ["(", "a", ("str", 'b " c'), "d", ")"])
         self.assertEqual(bench.parse_sexpr('(a (b "c") d)'), ["a", ["b", "c"], "d"])
+        self.assertEqual(bench.parse_sexpr(r'(g "\x32\062" "\xC3\251" "\x" "\\x32\q\8" "\a\b\f\v")'),
+                         ["g", "22", "é", "x", "\\x32\\q\\8", "\a\b\f\v"])
         with self.assertRaises(ValueError):
             bench.parse_sexpr("(a))")
+        with self.assertRaises(UnicodeDecodeError):
+            bench.parse_sexpr(r'(net 1 "\xff")')
         with self.assertRaises(ValueError):
             bench.parse_sexpr("(a) (b)")
         with self.assertRaises(ValueError):
             bench.parse_sexpr("(a")
 
     def test_checked_uuids(self):
-        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad", "fp"})
+        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad", "fp", "old"})
         self.assertEqual(bench.checked_uuids('(kicad_pcb x (segment (start 0 0)) (gr_line (layer)))'), set())
         self.assertEqual(bench.checked_uuids('(kicad_pcb (via (tstamp "old")))'), {"old"})
         # empty lists, stray atoms, nested lists inside skipped and kept items, odd strings
         text = '(kicad_pcb () stray (zone (a (b "c)"))) (via blind (at 1 2) (net "x\\"y") (uuid "v2")) (gr_rect (uuid "r")))'
-        self.assertEqual(bench.checked_uuids(text), {"v2"})
-        # footprints: pads and outline graphics count, the rest doesn't; stray ")" is ignored
+        self.assertEqual(bench.checked_uuids(text), {"v2", "r"})
+        # Footprints include pads, copper and outline graphics. stray ")" is ignored
         fp = ('(kicad_pcb (footprint "R" (uuid "f") (property "Reference" "R1" (uuid "p0"))'
               ' (pad "1" smd rect (uuid "p1")) (fp_line (layer "Edge.Cuts") (uuid "e2"))'
               ' (fp_line (layer "F.SilkS") (uuid "s")) (fp_arc (uuid "nolayer")) (pad "2" (tstamp "p2")))) )')
-        self.assertEqual(bench.checked_uuids(fp), {"f", "p1", "e2", "p2"})
+        self.assertEqual(bench.checked_uuids(fp), {"f", "p0", "p1", "e2", "p2", "nolayer"})
+        # graphics on copper layers, also with a solder mask opening, and text boxes
+        cu = ('(kicad_pcb (gr_curve (layer "B.Cu") (uuid "c")) (gr_rect (layers "F.Cu" "F.Mask") (uuid "m"))'
+              ' (gr_poly (layers "F.Mask") (uuid "x")) (gr_text_box "t" (layer "F.Cu") (uuid "y"))'
+              ' (footprint "R" (fp_poly (layers "*.Cu") (uuid "q")) (fp_curve (layer "In1.Cu") (uuid "i"))'
+              ' (fp_text_box "t" (layer "F.Cu") (uuid "z"))))')
+        scope = bench.checked_uuids(cu)
+        self.assertEqual(scope, {"c", "m", "q", "i", "x", "y", "z"})
+        self.assertTrue(bench.in_scope(scope, "text_height", ["z"]))
+        self.assertFalse(bench.in_scope(scope, "clearance", ["c", "z"]))
+        cells = ('(kicad_pcb (table (cells (table_cell "a" (uuid c))))'
+                 ' (dimension (uuid old) (gr_text "1" (uuid new))) (dimension (uuid d)))')
+        self.assertEqual(bench.checked_uuids(cells), {"c", "new", "d"})
+        scope = bench.checked_uuids('(kicad_pcb (gr_text "X" (uuid x) (effects (font (face "Arial")))))')
+        self.assertTrue(bench.in_scope(scope, "text_height", ["x"]))
+        self.assertTrue(bench.in_scope(scope, "nonmirrored_text_on_back_layer", ["x"]))
+        self.assertFalse(bench.in_scope(scope, "text_thickness", ["x"]))
+        report = {"violations": [{"type": "text_thickness", "severity": "warning", "items": [{"uuid": "x"}]}]}
+        self.assertFalse(bench.kicad_findings(report, scope))
+        self.assertEqual(bench.ledger(report, scope)["by_type"], {"text_thickness": {"warning": 1}})
+        self.assertEqual(bench.compare_reports(report, {}, scope)["missed"], 0)
+        single = {"violations": [{"type": "text_height", "severity": "warning", "items": [{"uuid": "x"}]}]}
+        both = {"violations": single["violations"] * 2}
+        self.assertEqual(bench.compare_reports(both, single, scope)["missed"], 1)
+        self.assertEqual(bench.compare_reports(single, both, scope)["extra"], 1)
+        self.assertEqual(bench.compare_reports(both, both, scope)["both"], 2)
+        defaults = ('(kicad_pcb (gr_line (uuid "a")) (footprint "R" (fp_line (uuid "b")))'
+                    ' (gr_line (layers "B.Cu") (layer "F.SilkS") (uuid "c"))'
+                    ' (gr_line (layer F.SilkS) (layers F.Mask) (uuid "d"))'
+                    ' (gr_line (layer F.SilkS) (layers F.Cu) (uuid "e")))')
+        self.assertEqual(bench.checked_uuids(defaults), {"a", "b", "e"})
         self.assertEqual(list(bench.tokens('"open')), [("str", "open")])
         # KiCad 9 wrote some teardrop values without their "(". A text that says the same is a text.
         broken = '(kicad_pcb (footprint "R" (pad "1" smd rect (teardrops (curved_edges no)filter_ratio 0.9) (enabled yes)) (uuid "p1"))) (via (uuid "v")))'

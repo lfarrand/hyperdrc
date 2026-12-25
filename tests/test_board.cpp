@@ -329,7 +329,6 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     REQUIRE(b.pads[1].clearance);
     CHECK(*b.pads[1].clearance == 150000);
     CHECK(b.pads[1].zone_connect == 0);
-    CHECK(has_note(b, "footprint graphics on copper layers not checked yet"));
     CHECK(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(has_note(b, "footprint arc in the pre-KiCad-6 format"));
     CHECK(has_note(b, "footprint graphic 'fp_curve' skipped"));
@@ -363,6 +362,26 @@ TEST_CASE("footprints on the back, old reference text, legacy net ties and clear
     CHECK(*now.footprints[0].clearance == 0);
     REQUIRE(now.pads[0].clearance);
     CHECK(now.footprints[0].net_tie_groups.empty());
+}
+
+TEST_CASE("footprints: legacy net ties append a group using the pad numbers as written", "[board][footprint]") {
+    auto read = [](const std::string& number, const std::string& tags) {
+        Pcb p;
+        p.raw("(footprint \"NetTie\" (layer F.Cu) (at 0 0) " + tags +
+              " (net_tie_pad_groups \"1\") (pad \"1\" smd rect (at 0 0) (size 1 1) (layers F.Cu))"
+              " (pad \"" + number + "\" smd rect (at 2 0) (size 1 1) (layers F.Cu)))");
+        return read_board(with_version(p.str(), "20220815")).footprints.at(0);
+    };
+    const std::string tags = "(tags \"net tie\")";
+    const auto both = read("2", tags);
+    REQUIRE(both.net_tie_groups.size() == 2);
+    CHECK(both.net_tie_group("1") == 1);
+    CHECK(both.net_tie_group("2") == 1);
+    CHECK(read("", tags).net_tie_group("") == -1);
+    const auto comma = read("2,3", tags);
+    CHECK(comma.net_tie_group("2,3") == -1);
+    CHECK(comma.net_tie_group("3") == 1);
+    CHECK(read("2", tags + " (tags \"other\")").net_tie_group("2") == -1);
 }
 
 TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
@@ -516,7 +535,8 @@ TEST_CASE("footprint filter keeps what matters and skips the rest", "[board][foo
 }
 
 TEST_CASE("copper graphics and text that are not read are counted", "[board][review]") {
-    // On the board and in footprints; hidden text is not copper; other layers don't count.
+    // On the board and in footprints. Hidden footprint text is not copper, but KiCad 10 shows all
+    // board text. An item without a layer is on F.Cu. Other layers don't count.
     Pcb p(false);
     p.raw("(gr_line (start 0 0) (end 5 0) (stroke (width 0.2)) (layer \"F.Cu\") (uuid \"g1\"))");
     p.raw("(gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (layer \"B.Cu\") (uuid \"g2\"))");
@@ -538,11 +558,13 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
           " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.Cu\") (uuid \"l1\"))"
           " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.SilkS\") (uuid \"l2\")))");
     Board b = read_board(p.str());
-    // Board: 3 graphics, 3 texts, 1 text box, 1 dimension. Footprint: 2 visible texts, 1 line.
-    CHECK(b.unread_copper == 11);
-    CHECK(has_note(b, "graphics on copper layers not checked yet (3 times"));
-    CHECK(has_note(b, "text on copper layers not checked yet (5 times"));
-    CHECK(has_note(b, "footprint graphics on copper layers not checked yet"));
+    CHECK(b.graphics.size() == 4);
+    CHECK_FALSE(has_note(b, "graphics on copper layers"));
+    // Board: 6 texts, 1 text box, 1 dimension. Footprint: 2 visible texts.
+    CHECK(b.unread_copper == 10);
+    CHECK(b.items_not_checked == 10);
+    CHECK(has_note(b, "text on copper layers not checked yet (7 times"));
+    CHECK(has_note(b, "dimensions on copper layers not checked yet (at line"));
     CHECK(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(b.edges.empty());
     // None: nothing to say.
@@ -580,6 +602,7 @@ TEST_CASE("groups: each item, a group in a group, and members that come later", 
     p.raw("(zone (net \"A\") (layer \"F.Cu\") (uuid \"3\") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))");
     p.raw("(gr_line (start 0 0) (end 9 0) (layer \"Edge.Cuts\") (uuid \"7\"))");
     p.raw("(gr_rect (start 0 0) (end 9 9) (layer \"Edge.Cuts\") (uuid \"4\"))");  // four pieces
+    p.raw("(gr_line (start 0 0) (end 9 0) (layer \"F.Cu\") (uuid \"b9\"))").raw("(gr_line (start 0 1) (end 9 1) (layer \"F.Cu\") (uuid \"ba\"))");
     p.raw("(arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layer \"F.Cu\") (net \"A\") (uuid \"5\"))");
     p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 0 0) (uuid \"f1\") (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"8\")))");
     const Board b = read_board(p.str());
@@ -593,6 +616,9 @@ TEST_CASE("groups: each item, a group in a group, and members that come later", 
     REQUIRE(b.edges.size() == 5);
     for (const EdgeSeg& e : b.edges) CHECK(groups_of(b, e.group) == (e.uuid == "4" ? " < outer" : ""));
     CHECK(groups_of(b, b.footprints[0].group) == "outer");
+    REQUIRE(b.graphics.size() == 2);
+    CHECK(groups_of(b, b.graphics[0].group) == "outer");
+    CHECK(b.graphics[1].group == -1);
     CHECK(b.pads[0].group == -1);  // its footprint is in the group, not the pad itself
 }
 
@@ -601,17 +627,21 @@ TEST_CASE("groups: one inside a footprint has only items of that footprint", "[b
     p.segment(0, 0, 1, 0, 0.2, "F.Cu", "A", "1");
     p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 0 0) (uuid \"f1\")"
           " (fp_line (start 0 0) (end 4 0) (layer \"Edge.Cuts\") (uuid \"b1\"))"
+          " (fp_line (start 0 1) (end 4 1) (layer \"F.Cu\") (uuid \"b5\")) (fp_line (start 0 2) (end 4 2) (layer \"F.Cu\") (uuid \"b6\"))"
           " (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"b2\"))"
           " (pad \"2\" smd rect (at 2 0) (size 1 1) (layers \"F.Cu\") (uuid \"b3\"))"
           " (zone (net \"\") (layer \"F.Cu\") (uuid \"b4\") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))"
-          " (group \"pins\" (uuid \"a1\") (members \"b1\" \"b2\" \"b4\" \"1\" \"f1\")))");
-    p.raw("(group \"board\" (uuid \"a2\") (members \"b2\" \"b3\" \"a1\" \"1\"))");
+          " (group \"pins\" (uuid \"a1\") (members \"b1\" \"b2\" \"b4\" \"b5\" \"1\" \"f1\")))");
+    p.raw("(group \"board\" (uuid \"a2\") (members \"b2\" \"b3\" \"b6\" \"a1\" \"1\"))");
     const Board b = read_board(p.str());
     CHECK(b.edges[0].footprint == 0);
     CHECK(groups_of(b, b.edges[0].group) == "pins");
     CHECK(groups_of(b, b.pads[0].group) == "pins");
     CHECK(b.pads[1].group == -1);
     CHECK(groups_of(b, b.zones[0].group) == "pins");
+    REQUIRE(b.graphics.size() == 2);
+    CHECK(groups_of(b, b.graphics[0].group) == "pins");
+    CHECK(b.graphics[1].group == -1);
     CHECK(b.footprints[0].group == -1);
     CHECK(groups_of(b, b.tracks[0].group) == "board");
 }

@@ -1,0 +1,3 @@
+(version 1)
+(rule wide (condition "A.Type == 'Graphic' && B.NetName == 'WIDE'") (constraint clearance (min 0.5mm)))
+(rule bare_back (layer "B.Cu") (condition "A.NetName != 'OK'") (constraint disallow graphic))

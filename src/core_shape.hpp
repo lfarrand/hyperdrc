@@ -5,8 +5,11 @@
 // copper or hole shape is all points within `r` of a core: a point or segment a-b, an exact
 // arc, or a polygon.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <numbers>
 #include <optional>
 
 #include "hd/geometry.hpp"
@@ -23,6 +26,7 @@ struct CoreShape {
     const Polygon* poly = nullptr;   // when set, the core is this polygon (a, b unused)
     double r = 0;
     bool circle = false;             // KiCad holds it as a SHAPE_CIRCLE (a via, a round pad)
+    bool rect = false;               // KiCad holds it as a SHAPE_RECT (an upright rectangular pad)
 };
 
 inline CoreShape core_of(const PadCopper& c, const PadPart& p) {
@@ -33,7 +37,8 @@ inline CoreShape core_of(const PadCopper& c, const PadPart& p) {
     s.arc = p.geom;
     if (p.poly >= 0) s.poly = &c.polys[static_cast<std::size_t>(p.poly)];
     s.r = p.radius;
-    s.circle = p.poly < 0 && !p.curved && p.a.x == p.b.x && p.a.y == p.b.y;  // a round pad, a disc
+    s.rect = p.rect;
+    s.circle = p.poly < 0 && !p.curved && !p.stroke && p.a.x == p.b.x && p.a.y == p.b.y;  // a round pad, a disc
     return s;
 }
 
@@ -43,7 +48,14 @@ inline BBox core_box(const CoreShape& s, double grow) {
         double g = s.r + grow;
         return {b.minx - g, b.miny - g, b.maxx + g, b.maxy + g};
     }
-    return s.curved ? arc_box(s.arc, s.r + grow) : segment_box(s.a, s.b, s.r + grow);
+    if (s.curved) {
+        if (std::abs(s.arc.sweep) > std::numbers::pi) {
+            const double g = s.arc.r + s.r + grow;
+            return {s.arc.c.x - g, s.arc.c.y - g, s.arc.c.x + g, s.arc.c.y + g};
+        }
+        return arc_box(s.arc, s.r + grow);
+    }
+    return segment_box(s.a, s.b, s.r + grow);
 }
 
 // Exact distance between two cores (radii not subtracted), closest points in (p, q) order.
@@ -80,8 +92,177 @@ inline std::optional<std::int64_t> kicad_tie(const CoreShape& p, const CoreShape
     return kicad_int::collide_squared(ip(p.a), ip(p.b), p.circle, ip(q.a), ip(q.b), q.circle);
 }
 
+// The gap that KiCad finds between a ring (a circle's stroke) and other copper, where that is not
+// the exact one; otherwise nothing. `limit` is the distance asked for.
+struct RingGap {
+    Closest c;
+    double gap = 0;
+};
+// SHAPE_ARC::Collide(SEG) takes an arc of more than half a circle, with less than the clearance
+// between its ends, for the whole circle: as a disc, without the arc's half width, unless both ends
+// of the segment are well inside it. Tracks, lines, holes and the sides of polygons are tested
+// that way. A round pad, a via and an upright rectangle are tested with the width, but only by
+// their outline (SHAPE_ARC::NearestPoints), so a ring well inside one is not found.
+inline std::optional<RingGap> kicad_ring_gap(const CoreShape& p, const CoreShape& q, double limit) {
+    if (p.curved == q.curved) return std::nullopt;
+    const CoreShape& ring = p.curved ? p : q;
+    const CoreShape& other = p.curved ? q : p;
+    const double reach = limit + other.r;
+    const double ends = length(ring.arc.e - ring.arc.s);
+    if (std::abs(ring.arc.sweep) <= std::numbers::pi || (ends > 0 && ends >= reach)) return std::nullopt;
+    const Vec centre = ring.arc.c;
+    const double radius = ring.arc.r;
+    auto result = [&](Closest c, double gap) {
+        if (!p.curved) std::swap(c.pa, c.pb);
+        return RingGap{c, gap};
+    };
+    if (other.circle || other.rect) {
+        if (ends > 0) return std::nullopt;
+        if (other.circle) {
+            const double d = length(other.a - centre);
+            if (d + radius >= other.r) return std::nullopt;
+            const double far = std::max(std::abs(d - radius), length(ring.arc.s - other.a));
+            return result({0, ring.arc.s, ring.arc.s}, other.r - far - ring.r);
+        }
+        const std::vector<Vec>& pts = other.poly->rings()[0];
+        Closest best{kNoLimit, {}, {}};
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const Closest c = closest_segment_arc(pts[i], pts[(i + 1) % pts.size()], ring.arc);
+            if (c.dist < best.dist) best = {c.dist, c.pb, c.pa};
+        }
+        return result(best, best.dist - std::max(ring.r, other.r));
+    }
+    if (reach <= 0) return std::nullopt;
+    CoreShape line = ring;  // the whole circle, without a width
+    if (ends > 0) line.arc = full_circle(centre, radius);
+    line.r = 0;
+    Closest c = closest_cores(line, other, reach + 1);
+    double gap = c.dist - other.r;
+    if (other.poly && other.poly->contains(ring.arc.s)) return result(c, std::min(gap, 0.0));
+    if (radius < reach) {
+        const double in = reach - radius;
+        bool never = true;
+        if (other.poly) {
+            for (const auto& pts : other.poly->rings())
+                never = never && std::all_of(pts.begin(), pts.end(), [&](Vec v) { return length(v - centre) < in; });
+        } else {
+            never = length(other.a - centre) < in && length(other.b - centre) < in;
+        }
+        if (never) return result(c, kNoLimit);
+    }
+    CoreShape middle;
+    middle.a = middle.b = centre;
+    if (gap < limit && closest_cores(middle, other, radius + 1).dist <= radius) gap = std::min(gap, 0.0);
+    return result(c, gap);
+}
+
 // A half width as KiCad holds it: whole nanometres (an odd width's half truncated; KiCad's
 // SHAPE_SEGMENT rounds its own up, which only an odd width in nm can show).
 inline std::int64_t kicad_half(double r) { return static_cast<std::int64_t>(std::floor(r)); }
+
+// Whether KiCad's DRC_RTREE::QueryColliding misses a ring (SHAPE_ARC with sweep > 180 deg)
+// against a segment or polygon when it queries at `max_clr` (m_board->m_DRCMaxClearance):
+// SHAPE_ARC::Collide(SEG) computes SEG::Square(radius - aClearance); when radius < aClearance,
+// the squared difference is positive and every endpoint inside (aClearance - radius) of the
+// ring's centre makes Collide return false (shape_arc.cpp:307).
+inline bool kicad_ring_rtree_misses(const CoreShape& p, const CoreShape& q, double max_clr) {
+    if (p.curved == q.curved) return false;
+    const CoreShape& ring = p.curved ? p : q;
+    const CoreShape& other = p.curved ? q : p;
+    if (other.circle || (other.rect && other.r == 0)) return false;
+    const double reach = max_clr + static_cast<double>(kicad_half(other.r));
+    if (reach <= 0) return false;
+    const double ends = length(ring.arc.e - ring.arc.s);
+    if (std::abs(ring.arc.sweep) <= std::numbers::pi || (ends > 0 && ends >= reach)) return false;
+    if (other.poly && other.poly->contains(ring.arc.s)) return false;
+    if (ring.arc.r >= reach) return false;
+    const double in = std::trunc(reach - ring.arc.r);
+    const Vec centre = ring.arc.c;
+    if (other.poly) {
+        bool any = false;
+        for (const auto& pts : other.poly->rings())
+            for (Vec v : pts) {
+                any = true;
+                if (length(v - centre) >= in) return false;
+            }
+        return any;
+    }
+    return length(other.a - centre) < in && length(other.b - centre) < in;
+}
+
+// KiCad's Collide(SHAPE_RECT, SHAPE_CIRCLE) (shape_collisions.cpp:70-135): when the circle's
+// centre lies inside an upright unrounded SHAPE_RECT (radius == 0), KiCad sets
+// *aActual = max(0, (int)sqrt(nearest_side_dist_sq) - r) without checking `inside`, so a circle
+// strictly inside the rectangle with >= 1 nm margin to every side reports clearance instead of
+// shorting_items.
+inline bool kicad_rect_circle_shorts(const CoreShape& a, const CoreShape& b) {
+    const CoreShape* rect = (a.rect && a.r == 0 && a.poly && b.circle) ? &a
+                          : (b.rect && b.r == 0 && b.poly && a.circle) ? &b
+                                                                        : nullptr;
+    if (!rect) return true;
+    const CoreShape& circ = (rect == &a) ? b : a;
+    const BBox& box = rect->poly->box();
+    const Vec c = circ.a;
+    if (c.x < box.minx || c.x > box.maxx || c.y < box.miny || c.y > box.maxy) return true;
+    const double d = std::min({c.x - box.minx, box.maxx - c.x, c.y - box.miny, box.maxy - c.y});
+    const std::int64_t r = kicad_half(circ.r);
+    if (d > static_cast<double>(r) + 1.0) return false;
+    return static_cast<std::int64_t>(std::floor(d)) - r <= 0;
+}
+
+// KiCad's Collide(SHAPE_ARC, SHAPE_SEGMENT) (shape_collisions.cpp:711, shape_arc.cpp:261-342):
+// tests candidates [circle∩seg, nearest(center), nearest(start), nearest(end), seg.A, seg.B]
+// against the arc with aClearance = lim + seg_r, overwriting *aActual on every colliding
+// candidate and stopping early only when *aActual == 0 (within arc_r of the arc). When no
+// candidate lies within arc_r, the last colliding candidate decides *aActual - seg_r; if that
+// is positive, KiCad reports clearance instead of shorting_items.
+inline bool kicad_arc_seg_shorts(const CoreShape& a, const CoreShape& b, double lim) {
+    if (a.curved == b.curved) return true;
+    const CoreShape& arc = a.curved ? a : b;
+    const CoreShape& seg = a.curved ? b : a;
+    if (seg.poly || seg.circle) return true;
+    if (!(lim >= 0 && lim < 1e15)) return true;
+    const std::int64_t seg_r = kicad_half(seg.r);
+    const std::int64_t arc_r = kicad_half(arc.r);
+    const std::int64_t clear = static_cast<std::int64_t>(std::llround(lim)) + seg_r;
+    const double ends = length(arc.arc.e - arc.arc.s);
+    if (std::abs(arc.arc.sweep) > std::numbers::pi && (ends == 0 || ends < static_cast<double>(clear))) return true;
+
+    Vec candidates[7];
+    int n = 0;
+    auto push = [&](Vec p) { candidates[n++] = {std::round(p.x), std::round(p.y)}; };
+    const Vec ab = seg.b - seg.a;
+    const Vec ac = seg.a - arc.arc.c;
+    const double A = dot(ab, ab);
+    const double B = 2.0 * dot(ac, ab);
+    const double C = dot(ac, ac) - arc.arc.r * arc.arc.r;
+    const double disc = B * B - 4.0 * A * C;
+    if (A > 0 && disc >= 0) {
+        const double sq = std::sqrt(disc);
+        for (double t : {(-B - sq) / (2.0 * A), (-B + sq) / (2.0 * A)}) {
+            if (t >= 0.0 && t <= 1.0) push(seg.a + ab * t);
+        }
+    }
+    push(closest_point_segment(arc.arc.c, seg.a, seg.b).pb);
+    push(closest_point_segment(arc.arc.s, seg.a, seg.b).pb);
+    push(closest_point_segment(arc.arc.e, seg.a, seg.b).pb);
+    push(seg.a);
+    push(seg.b);
+
+    const std::int64_t min_dist = clear + arc_r;
+    std::int64_t last_actual = -1;
+    for (int i = 0; i < n; ++i) {
+        const double dist = closest_point_arc(candidates[i], arc.arc).dist;
+        if (!(dist <= static_cast<double>(min_dist) + 1.0)) continue;
+        const std::int64_t idist = std::llround(dist);
+        if (idist <= min_dist) {
+            const std::int64_t actual = std::max<std::int64_t>(0, idist - arc_r);
+            if (actual == 0) return true;
+            last_actual = actual;
+        }
+    }
+    if (last_actual < 0) return true;
+    return std::max<std::int64_t>(0, last_actual - seg_r) == 0;
+}
 
 }  // namespace hd

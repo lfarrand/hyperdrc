@@ -159,6 +159,7 @@ class GeneratorTests(Tmp):
                    '(layer "B.Cu") (uuid', "(drill oval", "zones", "rules", "6 layers", "2 layers"} - seen
         self.assertEqual(missing, set())
 
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     def test_creepage_rules(self):
         # About a third of the boards have creepage rules, with and without conditions, layers
         # and severities; arc tracks are on boards with them and without them (KiCad's creepage
@@ -166,7 +167,7 @@ class GeneratorTests(Tmp):
         with_rules, arcs_without, arcs_with, words = 0, 0, 0, set()
         for seed in range(150):
             case = pf.generate(seed)
-            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s"))]
+            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s", "(rule text"))]
             rules = [r for r in dru if "constraint creepage" in r]
             if not rules:
                 arcs_without += "\n\t(arc (start" in case.pcb()
@@ -190,6 +191,9 @@ class GeneratorTests(Tmp):
         # the same rules every time
         self.assertEqual(pf.generate(7).dru, pf.generate(7).dru)
 
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item: the rest of the board is as before.
@@ -221,7 +225,10 @@ class GeneratorTests(Tmp):
                                  "(severity ignore)", "(max ", "(min ", "(segment ", "(arc ", " smd ", " thru_hole ",
                                  "(drill (offset", "(chamfer ", "(rect_delta ", "(roundrect_rratio "})
 
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
             before = [pf.generate(s) for s in range(60)]
@@ -254,6 +261,60 @@ class GeneratorTests(Tmp):
         self.assertEqual(sheets, set(pf.Gen.SHEETS))
         self.assertGreater(nested, 0)
         self.assertGreater(inside, 0)
+
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    def test_texts(self):
+        seen = set()
+        for seed in range(40):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "texts", lambda self: None):
+                plain = pf.generate(seed)
+            self.assertEqual(case.items[:len(plain.items)], plain.items)
+            extra = " ".join(case.items[len(plain.items):] + case.dru[len(plain.dru):])
+            seen.update(word for word in ("gr_text ", "gr_text_box", "fp_text ", "fp_text_box", "property ",
+                                          "hide yes", "justify mirror", "bold yes", "text_height", "text_thickness")
+                        if word in extra)
+        self.assertEqual(len(seen), 10, seen)
+
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    def test_graphics(self):
+        """Copper graphics of every shape on the board and in footprints, filled and not, net ties
+        and rules about graphics; none on a board with creepage rules; the rest of the board is
+        the same with them and without them."""
+        seen, boards = set(), 0
+        for seed in range(150):
+            case = pf.generate(seed)
+            graphics = []
+            for item in case.items[case.fixed:]:
+                node = bench.parse_sexpr(item)
+                for g in [node] + [c for c in node if isinstance(c, list)]:
+                    layers = (bench.child(g, "layer") or bench.child(g, "layers") or ["", ""])[1:] if g[0][:3] in ("gr_", "fp_") else []
+                    if any(n.endswith(".Cu") for n in layers):
+                        graphics.append(g)
+                        seen.add(g[0])
+                        seen.add("fill " + (bench.child(g, "fill") or ["", "none"])[1])
+                        seen.update(k for k in ("radius", "layers", "net") if bench.child(g, k))
+                        if any(c[0] == "arc" for c in bench.child(g, "pts") or []):
+                            seen.add("arc in outline")
+            if any("constraint creepage" in r for r in case.dru):
+                self.assertEqual(graphics, [], seed)
+                continue
+            boards += bool(graphics)
+            for word, there in (("net tie", any("net_tie_pad_groups" in item for item in case.items)),
+                                ("rule", any(r.startswith("(rule g") for r in case.dru)),
+                                ("disallow", any("disallow graphic" in r for r in case.dru)),
+                                ("group", any('(group "drawn"' in item for item in case.items))):
+                if there:
+                    seen.add(word)
+            with mock.patch.object(pf.Gen, "graphics", lambda self: None):
+                plain = pf.generate(seed)
+            self.assertEqual(case.items[:len(plain.items)], plain.items)
+            self.assertEqual(case.dru[:len(plain.dru)], plain.dru)
+        self.assertGreater(boards, 30)
+        kinds = {p + k for p in ("gr_", "fp_") for k in ("line", "arc", "circle", "rect", "poly", "curve")}
+        self.assertEqual((kinds | {"fill yes", "fill no", "fill hatch", "radius", "layers", "net", "arc in outline", "net tie",
+                                   "rule", "disallow", "group"}) - seen, set())
 
     def test_arcs_run_both_ways(self):
         cw = ccw = 0
@@ -1158,6 +1219,87 @@ class MainTests(Tmp):
 
 @unittest.skipUnless(os.environ.get("HD_BIN") and bench.find_kicad_cli(), "HD_BIN and kicad-cli needed")
 class EndToEndTests(Tmp):
+    def test_graphic_creepage_with_clearance(self):
+        # A separate violation gives exit 2 even when creepage is incomplete.
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        try:
+            import make_boards
+        finally:
+            sys.path.pop(0)
+        b = make_boards.Board("graphic_creep", dru="(version 1)\n(rule c (constraint creepage (min 1mm)))\n")
+        b.outline(0, 0, 40, 30)
+        b.track(5, 5, 10, 5, 0.2, "F.Cu", "A")
+        b.track(5, 5.3, 10, 5.3, 0.2, "F.Cu", "B")
+        b.raw('(gr_line (start 20 10) (end 22 10) (stroke (width 0.2) (type solid)) (uuid "%s"))' % b.uuid())
+        b.write(self.tmp)
+        result = pf.check_board(os.path.join(self.tmp, b.name + ".kicad_pcb"), os.environ["HD_BIN"],
+                                bench.find_kicad_cli(), False)
+        self.assertEqual(result["status"], "incomplete", result)
+        self.assertEqual(result["exit"], 2)
+        self.assertTrue(any("creepage not fully checked" in n for n in result["notes"]))
+        self.assertGreaterEqual(result["compare"]["both"], 1)
+
+    def test_net_tie_zone(self):
+        # BOARD::FillItemMap omits the footprint zone in KiCad 10.0.9.
+        # Verify the named pads independently. The strict reader must
+        # continue to reject a pair without its second identifier.
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        try:
+            import make_boards
+        finally:
+            sys.path.pop(0)
+        b = make_boards.Board("net_tie_zone")
+        b.outline(0, 0, 30, 30)
+        fill = "(pts (xy 9 9.8) (xy 11 9.8) (xy 11 10.2) (xy 9 10.2))"
+        zone_id = b.uuid()
+        zone = ('(zone (net 0) (net_name "") (layer "F.Cu") (uuid "%s") (hatch edge 0.5) '
+                '(connect_pads yes (clearance 0)) (min_thickness 0.1) (fill yes) '
+                '(filled_areas_thickness no) (polygon %s) (filled_polygon (layer "F.Cu") %s))' % (zone_id, fill, fill))
+        pads = [(str(i), "smd", "rect", (x, 0), 0, '(size 0.6 0.6) (layers "F.Cu") (net %d "%s")' % (b.net(n), n))
+                for i, x, n in [(1, -1, "A"), (2, 1, "B")]]
+        b.footprint("NT1", 10, 10, 0, pads, extra='(net_tie_pad_groups "1") ' + zone)
+        b.write(self.tmp)
+        board = os.path.join(self.tmp, b.name + ".kicad_pcb")
+        ref = os.path.join(self.tmp, "kicad.json")
+        hd = os.path.join(self.tmp, "hyperdrc.json")
+        bench.run_kicad(bench.find_kicad_cli(), board, ref)
+        bench.run_hyperdrc(os.environ["HD_BIN"], board, hd)
+        with self.assertRaisesRegex(ValueError, "wrong item count"):
+            bench.read_report(ref, kicad_board=board)
+        with open(ref, encoding="utf-8") as f:
+            findings = [v for v in json.load(f)["violations"] if v["type"] in bench.TYPES]
+        self.assertCountEqual([v["type"] for v in findings], ["clearance", "clearance", "shorting_items"])
+        self.assertTrue(all(len(v["items"]) == 1 for v in findings))
+        expected = [(v["type"], v["severity"], v["items"][0]["uuid"]) for v in findings]
+        result = bench.read_report(hd)
+        self.assertTrue(result["complete"])
+        actual = []
+        for v in result["violations"]:
+            ids = {i["kind"]: i["uuid"] for i in v["items"]}
+            self.assertEqual(ids["zone"], zone_id)
+            actual.append((v["type"], v["severity"], ids["pad"]))
+        self.assertCountEqual(actual, expected)
+
+        # Stop the fill 0.04 mm before the second pad. KiCad expands the
+        # old fill by 0.05 mm, which brings the second pad into the group.
+        for legacy in (False, True):
+            text = b.pcb().replace("(xy 11 ", "(xy 10.66 ")
+            if legacy:
+                text = text.replace("(filled_areas_thickness no)", "")
+            with open(board, "w", encoding="utf-8") as f:
+                f.write(text)
+            bench.run_kicad(bench.find_kicad_cli(), board, ref)
+            bench.run_hyperdrc(os.environ["HD_BIN"], board, hd)
+            with open(ref, encoding="utf-8") as f:
+                shorts = [v for v in json.load(f)["violations"] if v["type"] == "shorting_items"]
+            self.assertEqual(len(shorts), int(legacy))
+            result = bench.read_report(hd)
+            self.assertEqual(result["complete"], not legacy)
+            if legacy:
+                self.assertTrue(any("net-tie pad groups not fully checked" in n for n in result["notes"]))
+            else:
+                self.assertFalse(any(v["type"] == "shorting_items" for v in result["violations"]))
+
     def test_a_few_real_seeds(self):
         s = pf.run([0, 1, 2], os.environ["HD_BIN"], bench.find_kicad_cli(), self.tmp, jobs=2, ignore=[])
         self.assertEqual(s["failures"], [])

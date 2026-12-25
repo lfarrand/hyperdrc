@@ -1,0 +1,6 @@
+(version 1)
+(rule "props" (condition "A.Type == 'Text' && A.Width == 0.6mm && A.Height == 0.9mm && A.Bold && A.Knockout && !A.Mirrored && A.Thickness == 0.12mm")
+  (constraint text_height (max 0.8mm)))
+(rule "exists" (condition "A.existsOnLayer('B.SilkS')") (constraint text_thickness (max 0.1mm)))
+(rule "both" (layer "F.Fab") (constraint text_height (min 1mm) (max 0.4mm)))
+(rule "off" (layer "User.1") (constraint text_height (min 3mm)))

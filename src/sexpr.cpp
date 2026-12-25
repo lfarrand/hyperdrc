@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #include "hd/sexpr.hpp"
+#include "utf8.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -224,6 +225,7 @@ private:
         if (text_[pos_] == '"') {
             ++pos_;
             std::string s;
+            bool ascii = true;
             for (;;) {
                 if (pos_ >= text_.size()) throw ParseError("unterminated quoted string", a.line);
                 char c = text_[pos_++];
@@ -234,21 +236,45 @@ private:
                     switch (e) {
                         case '"': s += '"'; ++pos_; continue;
                         case '\\': s += '\\'; ++pos_; continue;
+                        case 'a': s += '\a'; ++pos_; continue;
+                        case 'b': s += '\b'; ++pos_; continue;
+                        case 'f': s += '\f'; ++pos_; continue;
+                        case 'v': s += '\v'; ++pos_; continue;
                         case 'n': s += '\n'; ++pos_; continue;
                         case 't': s += '\t'; ++pos_; continue;
                         case 'r': s += '\r'; ++pos_; continue;
-                        default: break;  // keep the backslash literally
+                        default:
+                            // DSNLEXER reads a byte from at most two hex
+                            // digits or three octal digits. A bare \x is x.
+                            if (e == 'x' || (e >= '0' && e <= '7')) {
+                                const bool hex = e == 'x';
+                                if (hex) ++pos_;
+                                const char* first = text_.data() + pos_;
+                                const auto remaining = text_.size() - pos_;
+                                const auto count = std::min<std::size_t>(remaining, hex ? 2 : 3);
+                                unsigned value = 0;
+                                const auto end = std::from_chars(first, first + count, value, hex ? 16 : 8).ptr;
+                                pos_ += static_cast<std::size_t>(end - first);
+                                s += end == first ? 'x' : static_cast<char>(value & 255u);
+                                ascii = ascii && value < 0x80;
+                                continue;
+                            }
+                            break;  // unknown escape: keep the backslash literally
                     }
                 }
+                ascii = ascii && static_cast<unsigned char>(c) < 0x80;
                 s += c;
             }
+            if (!ascii && !valid_utf8(s)) throw ParseError("invalid UTF-8 in a string", a.line);
             a.atom = std::move(s);
             a.quoted = true;
             return a;
         }
         std::size_t start = pos_;
-        while (pos_ < text_.size() && !is_space(text_[pos_]) && text_[pos_] != '(' && text_[pos_] != ')') ++pos_;
+        unsigned char bits = 0;
+        while (pos_ < text_.size() && !is_space(text_[pos_]) && text_[pos_] != '(' && text_[pos_] != ')') bits |= static_cast<unsigned char>(text_[pos_++]);
         a.atom = std::string(text_.substr(start, pos_ - start));
+        if (bits >= 0x80 && !valid_utf8(a.atom)) throw ParseError("invalid UTF-8 in a string", a.line);
         return a;
     }
 };

@@ -71,7 +71,8 @@ Items 1 to 20 (planned 2026-11-18):
   (0.66 s before item 5).
 - **C. Connectivity** (7 to 9): dangling tracks and vias, unconnected items, isolated copper,
   starved thermals.
-- **D. Copper graphics and text** (10 to 12): graphics, text sizes and mirroring, text
+- **D. Copper graphics and text** (10 to 12): graphics (item 10, in progress: the code is
+  ready, the MPS board's CI job is the last check), text sizes and mirroring (item 11, in progress), text
   geometry with KiCad's stroke font (its glyph data, GPL-3.0-or-later, with attribution in
   `NOTICE`).
 - **E. Courtyards** (13).
@@ -101,13 +102,14 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   assertions, padstacks, footprint types, schematic parity from a netlist, physical
   clearance.
 - **M. The rule language** (64 to 71): `fromTo()`, groups and sheets (in progress), `getField()`, component
-  classes, the `'A'` and `'B'` forms, every property KiCad's rules can name.
+  classes, the `'A'` and `'B'` forms and [rule properties](../tools/kicad_properties.json) (in progress).
 - **N. Length and differential pairs** (72 to 78): net length as KiCad measures it, length,
   skew, via count, pair gap and uncoupled length, tuning profiles.
 - **O. Polygon sets** (79 to 83): a measured report on a polygon union (Lee decides), then
   copper slivers and the solder mask and silkscreen constraints that need one.
-- **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills, and a note for every item kind
-  that is not read.
+- **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills. In progress: a status for every item
+  kind of KiCad 10.0.9, and a note and exit code 3 for an unknown kind and for each
+  item on a copper layer that is not checked (86).
 - **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
@@ -131,7 +133,7 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
+KiCad 10.0.9 has 67 finding types: 20 checked, 45 planned, 2 out of scope.
 
 | KiCad type | Status |
 |---|---|
@@ -186,8 +188,8 @@ KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
 | `silk_over_copper` | item 19 |
 | `silk_edge_clearance` | item 19 |
 | `silk_overlap` | item 19 |
-| `text_height` | item 11 |
-| `text_thickness` | item 11 |
+| `text_height` | checked |
+| `text_thickness` | checked (Stroke fonts only. A positive minimum on an outline font makes the check incomplete.) |
 | `length_out_of_range` | item 73 |
 | `skew_out_of_range` | item 74 |
 | `too_many_vias` | item 75 |
@@ -196,8 +198,8 @@ KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
 | `footprint` | item 59 |
 | `footprint_type_mismatch` | item 59 |
 | `through_hole_pad_without_hole` | item 58 |
-| `mirrored_text_on_front_layer` | item 11 |
-| `nonmirrored_text_on_back_layer` | item 11 |
+| `mirrored_text_on_front_layer` | checked |
+| `nonmirrored_text_on_back_layer` | checked |
 | `missing_tuning_profile` | item 78 |
 | `tuning_profile_track_geometries` | item 78 (KiCad gives no finding of this type: it is the severity of the rules that a tuning profile makes) |
 | `track_on_post_machined_layer` | item 84 |

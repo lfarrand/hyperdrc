@@ -33,13 +33,17 @@ inline constexpr const char* kAnnular = "annular_width";
 inline constexpr const char* kCreepage = "creepage";
 inline constexpr const char* kTrackAngle = "track_angle";
 inline constexpr const char* kTrackSegmentLength = "track_segment_length";
+inline constexpr const char* kTextHeight = "text_height";
+inline constexpr const char* kTextThickness = "text_thickness";
+inline constexpr const char* kMirroredFront = "mirrored_text_on_front_layer";
+inline constexpr const char* kNonmirroredBack = "nonmirrored_text_on_back_layer";
 }  // namespace vt
 
-enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint };
+enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint, Graphic, Text };  // Graphic: on a copper layer
 
 struct ItemRef {
     ItemKind kind = ItemKind::Track;
-    int index = 0;  // into Board::tracks, Board::vias, Board::edges (first piece of the item) Board::pads or Board::zones
+    int index = 0;  // into Board::tracks, vias, edges (first piece of the item), pads, zones, footprints, graphics or texts
 };
 
 struct Violation {
@@ -48,7 +52,7 @@ struct Violation {
                           // this, gap and required are degrees)
     double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
-    int layer = -1;       // copper layer index, or -1 when it applies to several
+    int layer = -1;       // layer index, or -1 when it applies to several
     Vec pos;              // where to look, nm
     std::vector<ItemRef> items;
     int outline = -1;     // copper_edge_clearance: which of `items` is the outline piece (an
@@ -58,9 +62,13 @@ struct Violation {
     std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")
     std::string rule_severity;       // that rule's severity, if it sets one
     std::vector<Vec> path;           // creepage: the path found, as the points it runs through
-    // Per item: the net it was checked with where that can differ from the file's (a track's or
-    // via's net after propagation), else -1. The report names these; empty: the file's nets.
+    // Per item: the net it was checked with where that can differ from the file's (a track's,
+    // via's or graphic's net after propagation), else -1. The report names these; empty: the
+    // file's nets.
     std::vector<int> nets;
+    // Inside run_drc only: two parts that meet where a net tie allows it. It decides for the pair
+    // when nothing of the pair is closer; never in the result.
+    bool exempt = false;
 };
 
 struct DrcOptions {
@@ -105,6 +113,9 @@ struct DrcResult {
     // does (it reports none in a pad): the track_angle rules are not fully checked.
     std::size_t track_joints_unchecked = 0;
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
+    // Net-tie footprints whose combined copper outlines or zone fills need further checks.
+    std::size_t net_ties_unchecked = 0;
+    std::size_t text_thickness_unchecked = 0;
 };
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});
