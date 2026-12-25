@@ -433,6 +433,12 @@ gives a note, and the board is not fully checked (exit 3):
 - `parity_fuzz.py` lets KiCad fill the zones and save the board, and then compares the two
   checkers on the saved file. KiCad's report from the run that saves is not used: it is for the
   board in memory, where a pad of a turned footprint can be 1 nm from its place in the file.
+- Tests by transformation: `tools/metamorphic.py` moves, turns and mirrors the generated boards,
+  changes the sequence of their items and cuts a track into two. The findings must stay the same,
+  at the place that moved with the board. `ctest` runs 200 seeds, without KiCad. The head of the
+  tool lists which findings stay in each transformation. The exceptions are counted and printed:
+  equal nearest points, small changes for arcs (KiCad rounds the centre of an arc in board
+  coordinates), and the length, angle and second finding of a track that was cut.
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
   kernel and area tests, the creepage engine (determinism, the limit, continuous paths whose

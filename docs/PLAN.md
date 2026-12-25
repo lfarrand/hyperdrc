@@ -473,7 +473,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | not started |
 | 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | not started |
 | 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
-| 112 | Tests by transformation | agent | `tools/metamorphic.py` (new), `tests/python` | none | not started |
+| 112 | Tests by transformation | agent | `tools/metamorphic.py`, `tests/python`, `tests/CMakeLists.txt`, `src/drc.cpp` | none | done 2026-12-24 |
 | 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new) | none | not started |
 | 114 | The same report on each platform | CI | `.github/workflows/ci.yml`, `tools/platform_reports.py` (new) | none | done 2026-12-25 |
 | 115 | Boards in the formats of KiCad 6 to 9 | agent, CI | `tools/old_formats.py` (new), `.github/workflows` | none | done 2026-12-25 |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 6 in progress, 33 ready, 60 waiting. In progress: 15, 24, 40, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 22 done, 6 in progress, 32 ready, 60 waiting. In progress: 15, 24, 40, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 113.
 
 ```mermaid
 flowchart LR
@@ -706,7 +706,7 @@ flowchart LR
     i111["111 Release v0.2.0"]:::waiting
   end
   subgraph gT ["T: Test depth"]
-    i112["112 Tests by transformation"]:::ready
+    i112["112 Tests by transformation"]:::done
     i113["113 Code that no compared board runs"]:::ready
     i114["114 The same report on each platform"]:::done
     i115["115 Boards in the formats of KiCad 6 to 9"]:::done
@@ -3533,7 +3533,7 @@ mode of item 16 keeps a board in memory, but a caller in the same process needs 
 Lee did not select robustness as a priority on 2026-12-22. These items are thus last in the
 order of work. Items 112 and 113 are cheap and can go earlier.
 
-#### 112. Tests by transformation
+#### 112. Tests by transformation (done 2026-12-24)
 
 **Why:** A board that is moved, turned by 90 degrees or mirrored must give the same findings,
 moved in the same way. This test needs no KiCad.
@@ -3547,6 +3547,37 @@ moved in the same way. This test needs no KiCad.
 **Tests:** Python tests of each transformation. A test with a fault put in on purpose.
 
 **Done when:** 200 seeds pass in `ctest`, and the test finds the fault put in on purpose.
+
+**Done (2026-12-24):** `tools/metamorphic.py` and `tests/python/test_metamorphic.py`. `ctest` runs
+seeds 0 to 199 in four parts (`python_metamorphic_seeds_*`).
+
+- *Transformations.* There are seven: move, turn, mirror, two that change the sequence of the items
+  (one keeps the sequence of the tracks and vias), and two that cut a track (one only at a point
+  where the track touches nothing). The head of the tool says which findings stay in each one, and
+  why some do not. The tool prints how many findings it set aside for such a reason. All other
+  differences fail.
+- *What stays.* All rules give the same finding at the same place after a move, a turn, a mirror
+  and a new sequence. There are three exceptions: the place of a creepage finding, of a finding
+  between parallel edges or arcs with one centre, and small changes for arcs.
+- *Arcs.* KiCad 10.0.9 calculates the centre of an arc from its board coordinates and rounds it.
+  Its own findings for arcs change when the board moves: on 6 generated boards `kicad-cli` gave one
+  clearance finding more or less after a move, and HyperDRC with the arc circle of pull request #25
+  agreed with KiCad before and after. The tool sets aside a change of not more than 0.0005 mm for arcs.
+- *A cut.* It changes the length of a track and the angle between two tracks. Each piece can also
+  have its own copper or edge finding, but the finding of the whole track must stay.
+- *Sequence.* In a group of touching items with no pad, KiCad gives each item the net of the first
+  track or via in the file. Thus a full change of the sequence is tested with `--keep-nets`.
+- *Planted faults.* Each transformation has a planted fault, and the test fails if it does not find
+  it. The real checker runs behind a runner that damages the board. Two faults put into the C++ code (a pad at 90
+  degrees read as at 0, an arc read in one direction only) are also found.
+- *Compared with KiCad 10.0.9.* `metamorphic.py parity` on seeds 0 to 3: 20 of 26 changed boards
+  agree. The 6 changes of seed 3 have the same two extra findings as the board before the change: a
+  via in the fill of a different net. KiCad gives the via the net of the zone. That is item 7
+  (zones in connectivity). The fills of this tool cause it, because they do not keep away from
+  other copper.
+- *A real fault.* Two vias that overlap have two hole findings with an actual value of 0. The
+  reported `gap` depended on the sequence of the file (33 of the 200 seeds). `run_drc` now
+  compares all the values of a finding before it keeps one.
 
 #### 113. Code that no compared board runs
 
