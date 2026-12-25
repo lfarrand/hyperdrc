@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 #include "hd/geometry.hpp"
@@ -51,9 +52,11 @@ int circle_segments(double radius, double max_error) {
 int pad_circle_segments(double radius, double max_error) { return (std::max(16, circle_segments(radius, max_error)) + 7) / 8 * 8; }
 
 // TransformCircleToPolygon, about the origin.
-std::vector<P> circle_polygon(std::int64_t radius, double max_error) {
+std::vector<P> circle_polygon(std::int64_t radius, double max_error, bool outside = false) {
     std::vector<P> out;
-    const double delta = 360.0 / pad_circle_segments(static_cast<double>(radius), max_error);
+    const int count = pad_circle_segments(static_cast<double>(radius), max_error);
+    const double delta = 360.0 / count;
+    if (outside) radius += std::llround(std::abs(radius * (1 - 1 / std::cos(std::numbers::pi / count))));
     for (double angle = delta / 2; angle < 360; angle += delta) out.push_back(rotate({radius, 0}, angle));
     return out;
 }
@@ -98,9 +101,10 @@ bool corner_polygon(const std::vector<Corner>& corners, double max_error, std::v
         const P centre{start.x - dir.y * radius, start.y + dir.x * radius};
         // The arc's end: its start mirrored in the line from the corner to the centre
         // (SEG::ReflectPoint), the projection rounded to whole nm.
-        const P d = centre - at, s = start - at;
-        const std::int64_t l2 = d.x * d.x + d.y * d.y, t = d.x * s.x + d.y * s.y;
-        const P foot{at.x + kicad_int::rescale(t, d.x, l2), at.y + kicad_int::rescale(t, d.y, l2)};
+        // The projection is halfway along the diagonal. Do not square the
+        // radius here. The reader also accepts sizes beyond KiCad's range.
+        const P d = centre - at;
+        const P foot{at.x + kicad_int::rescale(1, d.x, 2), at.y + kicad_int::rescale(1, d.y, 2)};
         const P end{2 * foot.x - start.x, 2 * foot.y - start.y};
 
         const double step = 360.0 / std::max(16, circle_segments(static_cast<double>(radius), max_error));
@@ -170,6 +174,8 @@ std::optional<TrackJoint> track_joint(const Track& ta, const Track& tb) {
         return d;
     };
     const Vec da = direction(a0, a1), db = direction(b0, b1);
+    // Keep this dot product uncontracted (-ffp-contract=off) and unclamped to match KiCad 10.0.9
+    // on x86-64 (EDA_ANGLE::Arccos(direction.Dot(other_direction))).
     double angle = std::acos(da.x * db.x + da.y * db.y) / kDegree;
     if (below_90 && angle > 90) angle -= 90;
     return TrackJoint{*at, angle};
@@ -241,6 +247,91 @@ std::vector<P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_
     }
     for (P& p : out) p = rotate(p, angle) + centre;
     return out;
+}
+
+// PAD::BuildEffectivePolygon(ERROR_OUTSIDE) measures every layer from the hole centre.
+std::optional<double> pad_bounding_diameter(const Pad& pad, double max_error) {
+    double reach = std::round(std::max(pad.drill.x, pad.drill.y) / 2);
+    for (const PadCopper& c : pad.copper) {
+        if (c.kind == PadShapeKind::Circle) {
+            const P offset = rotate(to_p(c.offset), pad.angle);
+            for (P v : circle_polygon(to_p({half_of(c.size.x), 0}).x, max_error, true))
+                reach = std::max(reach, std::round(kicad_norm(to_vec(v + offset))));
+        } else if (c.kind == PadShapeKind::Rect || c.kind == PadShapeKind::Trapezoid) {
+            for (P v : pad_polygon(c, pad.at, pad.angle, max_error))
+                reach = std::max(reach, std::round(kicad_norm(to_vec(v) - pad.at)));
+        } else {
+            return std::nullopt;
+        }
+    }
+    return 2 * reach;
+}
+
+std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error) {
+    if (!pad.has_hole()) return std::nullopt;
+    const PadCopper& c = pad.copper_on(layer);
+    constexpr double kPosReach = 1e9, kSizeReach = 5e8;
+    if (std::max(std::abs(pad.at.x), std::abs(pad.at.y)) > kPosReach ||
+        std::max({std::abs(c.offset.x), std::abs(c.offset.y), c.size.x, c.size.y,
+                  std::abs(c.delta.x), std::abs(c.delta.y), pad.drill.x, pad.drill.y}) > kSizeReach)
+        return std::nullopt;
+    const std::vector<P> poly = pad_polygon(c, pad.at, pad.angle, max_error);
+    if (poly.size() < 3) return std::nullopt;
+    const P pos = to_p(pad.at);
+    // SHAPE_POLY_SET::Collide(pos, 0): inside or on an outline edge.
+    bool on_pad = point_inside(poly, pos);
+    for (std::size_t k = 0; !on_pad && k < poly.size(); ++k)
+        if (kicad_int::squared_distance(poly[k], poly[(k + 1) % poly.size()], pos) == 0) on_pad = true;
+    if (!on_pad) return 0.0;
+
+    // PAD::BuildEffectiveShapes: integer slot segment and half width.
+    const std::int64_t hx = to_p({half_of(pad.drill.x), 0}).x;
+    const std::int64_t hy = to_p({half_of(pad.drill.y), 0}).x;
+    const std::int64_t half_width = pad.oblong ? std::min(hx, hy) : hx;
+    const P half_len = pad.oblong ? rotate({hx - half_width, hy - half_width}, pad.angle) : P{0, 0};
+    const P slot_a = pos - half_len, slot_b = pos + half_len;
+
+    // SEG::NearestPoint(const SEG&) in KiCad 10.0.9 (libs/kimath/src/geometry/seg.cpp).
+    auto nearest_seg_point = [](P a0, P a1, P b0, P b1) -> P {
+        if (const auto hit = kicad_int::intersection(a0, a1, b0, b1)) return *hit;
+        const P o[4] = {
+            kicad_int::nearest_point(b0, b1, a0),
+            kicad_int::nearest_point(b0, b1, a1),
+            kicad_int::nearest_point(a0, a1, b0),
+            kicad_int::nearest_point(a0, a1, b1),
+        };
+        const P out[4] = {a0, a1, o[2], o[3]};
+        const P from[4] = {a0, a1, b0, b1};
+        int best = 0;
+        std::int64_t best_d2 = std::numeric_limits<std::int64_t>::max();
+        for (int i = 0; i < 4; ++i) {
+            const P d = o[i] - from[i];
+            const std::int64_t d2 = d.x * d.x + d.y * d.y;
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best = i;
+            }
+        }
+        return out[best];
+    };
+
+    // SHAPE_POLY_SET::NearestPoints(SHAPE_SEGMENT*) and VECTOR2I::EuclideanNorm.
+    std::int64_t min_d2 = std::numeric_limits<std::int64_t>::max();
+    P best_a{}, best_b{};
+    for (std::size_t k = 0; k < poly.size(); ++k) {
+        const P e0 = poly[k], e1 = poly[(k + 1) % poly.size()];
+        const P pt_a = nearest_seg_point(e0, e1, slot_a, slot_b);
+        P pt_b = kicad_int::nearest_point(slot_a, slot_b, pt_a);
+        pt_b = pt_b + kicad_int::resize(pt_a - pt_b, half_width);
+        const P d = pt_b - pt_a;
+        const std::int64_t d2 = d.x * d.x + d.y * d.y;
+        if (d2 < min_d2) {
+            min_d2 = d2;
+            best_a = pt_a;
+            best_b = pt_b;
+        }
+    }
+    return std::round(kicad_norm(to_vec(best_a - best_b)));
 }
 
 PadHit pad_hit(const Pad& pad, P p, double max_error) {

@@ -1,6 +1,85 @@
 {
   "kicad_version": "10.0.9",
   "boards": {
+    "polygon_ties": {
+      "why": "On pads at 30 and 45 degrees, KiCad rounds projections for tracks, circles and axis rectangles. Two simple polygons use squared point distances. An omitted corner radius differs from zero.",
+      "kicad": {
+        "clearance/error": 9
+      }
+    },
+    "zone_ties": {
+      "why": "A track against a triangular fill uses rounded projections and the effective limit. Two pours round the distance between projections and use the full clearance.",
+      "kicad": {
+        "clearance/error": 2
+      }
+    },
+    "arc_ties": {
+      "why": "At the effective limit, an arc collides with a segment. Two arcs or an arc and a circle need a smaller gap.",
+      "kicad": {
+        "clearance/error": 3,
+        "copper_edge_clearance/error": 3
+      }
+    },
+    "large_arc": {
+      "why": "At a radius of 2 m KiCad uses the two chords. One chord gives a short.",
+      "kicad": {
+        "shorting_items/error": 1
+      }
+    },
+    "large_circle": {
+      "why": "KiCad measures the diameter through the specified end of the circle.",
+      "kicad": {
+        "copper_edge_clearance/error": 1
+      }
+    },
+    "polygon_arc": {
+      "why": "A chord of the outline polygon gives 0.1992 mm clearance. The circular arc would pass.",
+      "kicad": {
+        "copper_edge_clearance/error": 1
+      }
+    },
+    "outline_curve": {
+      "why": "Four points on one line give a straight Bezier edge.",
+      "kicad": {
+        "copper_edge_clearance/error": 1
+      }
+    },
+    "bezier_edge": {
+      "why": "KiCad uses the project tolerance of 0.05 mm for Bezier edges.",
+      "kicad": {
+        "copper_edge_clearance/error": 2
+      }
+    },
+    "full_track": {
+      "why": "The two ends of a track arc coincide. The full circle gives a short.",
+      "kicad": {
+        "shorting_items/error": 1
+      }
+    },
+    "full_pad": {
+      "why": "The two ends of a custom pad arc coincide. The full circle gives a short.",
+      "kicad": {
+        "shorting_items/error": 1
+      }
+    },
+    "full_circle": {
+      "why": "A circle specified by its centre and end gives one edge clearance finding.",
+      "kicad": {
+        "copper_edge_clearance/error": 1
+      }
+    },
+    "full_polygon": {
+      "why": "The ends of a polygon arc coincide. KiCad reports two adjacent chords for one item pair.",
+      "kicad": {
+        "copper_edge_clearance/error": 2
+      }
+    },
+    "full_graphic": {
+      "why": "A graphic arc with equal ends gives one edge clearance finding.",
+      "kicad": {
+        "copper_edge_clearance/error": 1
+      }
+    },
     "kicad_limits": {
       "why": "KiCad stops at 199 findings of a type (210 vias here); with --all-track-errors both tracks at the joint are reported",
       "kicad": {
@@ -40,8 +119,9 @@
       "kicad": {}
     },
     "pad_rules": {
-      "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net; a free pad takes a net only from copper overlapping it, so another track of that net touching it (gap 0) or 0.6 nm off is a short",
+      "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net; a free pad takes a net only from copper overlapping it, so another track of that net touching it (gap 0) or 0.6 nm off is a short; slow-path annular width matches KiCad's integer polygon and NearestPoints on a 103.2-degree trapezoid tie (P17 vs P18), a rotated offset slot (P19), and a protruding offset hole (P20 vs P21)",
       "kicad": {
+        "annular_width/error": 3,
         "clearance/error": 8,
         "copper_edge_clearance/error": 2,
         "hole_clearance/error": 2,
@@ -150,6 +230,12 @@
         "creepage/error": 2
       }
     },
+    "creep_ties": {
+      "why": "The minimum is 400000 nm for all six pairs of circles, segments and arcs. At a gap of 399999.675 nm, two segments fail. Two circles pass because KiCad rounds the distance between their centres.",
+      "kicad": {
+        "creepage/error": 7
+      }
+    },
     "creep_gap": {
       "why": "a rule with no condition: KiCad resolves each net pair with placeholder tracks; 4.8 mm < 5 mm reported, 7.8 mm not",
       "kicad": {
@@ -253,6 +339,47 @@
         "creepage/error": 6,
         "clearance/error": 2,
         "shorting_items/error": 3
+      }
+    },
+    "zone_islands": {
+      "why": "A zone without a net has two saved islands. Each island has a 0.1 mm gap to a different track. The two isolated copper warnings are outside the comparison.",
+      "kicad": {
+        "clearance/error": 2
+      }
+    },
+    "straight_graphics": {
+      "why": "KiCad reads both arcs as segments because their centres are outside the coordinate range. The edge gap is 0.195 mm. The gap at the custom pad is 0.198 mm.",
+      "kicad": {
+        "clearance/error": 1,
+        "copper_edge_clearance/error": 1
+      }
+    },
+    "literal_classes": {
+      "why": "Two literal patterns assign CLK to classes with equal priority. Alpha comes before Narrow by name. Its 0.5 mm clearance applies to CLK only. The wildcard gives CLK2 a 0.3 mm clearance. CLK1 and clk pass.",
+      "kicad": {
+        "clearance/error": 2
+      }
+    },
+    "numeric_pad_net": {
+      "why": "The legacy pad has an unquoted net name of +12. The supply rule requires 0.5 mm. The gap is 0.4 mm.",
+      "kicad": {
+        "clearance/error": 1
+      }
+    },
+    "rule_stack": {
+      "why": "One function has 101 arguments. KiCad rejects the rule file. The first rule would report the track if KiCad applied it.",
+      "kicad": {}
+    },
+    "creep_arc_ends": {
+      "why": "The projection falls outside the arc. KiCad keeps the shortest path to an end by value. Its length is 5.76 mm.",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_backdrill": {
+      "why": "The front bore removes the via copper. The back bore removes the pad copper. KiCad finds two 0.9 mm paths on the opposite faces.",
+      "kicad": {
+        "creepage/error": 2
       }
     },
     "group_number": {
@@ -383,6 +510,13 @@
         "copper_edge_clearance/error": 1
       }
     },
+    "hole_ties": {
+      "why": "KiCad tests co-location before rounding. For round via and pad holes it rounds the centre distance and truncates each radius. It excludes plated and unplated slots. It reports the pad and via pair twice.",
+      "kicad": {
+        "hole_to_hole/warning": 7,
+        "holes_co_located/warning": 1
+      }
+    },
     "hole_spacing_limit": {
       "why": "holes at the hole to hole limit (the rule less KiCad's 500 nm epsilon), for via and via, buried via and via, pad and via, and pad and pad: at the limit on the axis is allowed and 1 nm nearer is a finding; at an angle, 6 nm nearer is a finding and 6 nm farther is not. KiCad reports a pad and a via two times, once from each. Nearer to a turned limit KiCad's rounding of the centre distance decides (PLAN items 22 and 28; the 13 nightly seeds of issue #22)",
       "kicad": {
@@ -458,6 +592,14 @@
       "why": "A joint 1 nm from an end gives 26.565 degrees in one direction and 63.435 in the other. The four rules fail in both directions, only the first, only the second and neither.",
       "kicad": {
         "track_angle/error": 4
+      }
+    },
+    "track_collinear": {
+      "why": "Coincident, collinear, overlapping, reversed and zero-length tracks where x86-64 and ARM64 KiCad 10.0.9 agree. Identical tracks on an axis give 0 degrees (2 findings), reversed give 90 (2), end-to-end give 180 (2); 45 degrees and (1, 5) give NaN (0) because acos is unclamped, while (3, 2) gives 0 or 180 (2 each) and (1, 2) gives 8.538e-7 degrees (2). Zero-length tracks give 90 (2, or 1 when off a diagonal inside its box). Two pad-anchored coincident nets add 1 tracks_crossing and 2 shorting_items.",
+      "kicad": {
+        "shorting_items/error": 2,
+        "track_angle/error": 29,
+        "tracks_crossing/error": 1
       }
     },
     "track_shape": {

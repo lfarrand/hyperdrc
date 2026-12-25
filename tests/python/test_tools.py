@@ -59,6 +59,9 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad", "fp"})
         self.assertEqual(bench.checked_uuids('(kicad_pcb x (segment (start 0 0)) (gr_line (layer)))'), set())
         self.assertEqual(bench.checked_uuids('(kicad_pcb (via (tstamp "old")))'), {"old"})
+        curves = ('(kicad_pcb (gr_curve (layer "Edge.Cuts") (uuid "g")) (gr_curve (layer "F.Cu") (uuid "cu"))'
+                  ' (footprint "C" (fp_curve (layer "Edge.Cuts") (uuid "f"))))')
+        self.assertEqual(bench.checked_uuids(curves), {"g", "f"})
         # empty lists, stray atoms, nested lists inside skipped and kept items, odd strings
         text = '(kicad_pcb () stray (zone (a (b "c)"))) (via blind (at 1 2) (net "x\\"y") (uuid "v2")) (gr_rect (uuid "r")))'
         self.assertEqual(bench.checked_uuids(text), {"v2"})
@@ -1028,43 +1031,61 @@ class RunTests(unittest.TestCase):
                             self.assertEqual(comparison[key], 0, key)
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
-    def test_incomplete_arcs(self):
+    def test_hole_and_creepage_ties(self):
         with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
             import make_boards
-        edge, large = make_boards.incomplete_arcs()
-        cases = [(edge, ["copper_edge_clearance"], "arc in an Edge.Cuts polygon"),
-                 (large, ["shorting_items"], "large-radius arc"),
-                 (make_boards.large_circle(), ["copper_edge_clearance"], "large-radius arc"),
-                 (make_boards.outline_curve(), ["copper_edge_clearance"], "outline graphic 'gr_curve' skipped")]
-        for kind in ("polygon", "graphic", "track", "pad"):
-            finding = "shorting_items" if kind in ("track", "pad") else "copper_edge_clearance"
-            cases.append((make_boards.full_circle_arc(kind), [finding] * (2 if kind == "polygon" else 1),
-                          "full-circle arc"))
-        for b, expected, note in cases:
+        for make in (make_boards.hole_ties, make_boards.creep_ties):
+            board = make()
+            board.write(self.tmp)
+            pcb = os.path.join(self.tmp, board.name + ".kicad_pcb")
+            result = subprocess.run([os.environ["HD_BIN"], "--input", pcb, "--report", "-", "-q",
+                                     "--all-track-errors", "--creepage-kicad"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, (board.name, result.stderr))
+            data = json.loads(result.stdout)
+            self.assertTrue(data["complete"], board.name)
+            if make is make_boards.hole_ties:
+                holes = [v["actual"] for v in data["violations"] if v["type"] == "hole_to_hole"]
+                self.assertEqual(sorted(holes), [0, 0] + [0.299499] * 4)
+                self.assertEqual(sum(v["type"] == "holes_co_located" for v in data["violations"]), 1)
+            else:
+                nets = [pair for pair, _, _, _ in bench.hyperdrc_creepage(data)]
+                self.assertCountEqual(nets, [("A0", "B0"), ("C0", "D0"), ("E0", "F0"), ("E1", "F1"),
+                                             ("G0", "H0"), ("I0", "J0"), ("K0", "L0")])
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_polygon_ties(self):
+        with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
+            import make_boards
+        for make, expected in [(make_boards.polygon_ties, 9), (make_boards.zone_ties, 2)]:
+            board = make()
+            board.write(self.tmp)
+            pcb = os.path.join(self.tmp, board.name + ".kicad_pcb")
+            result = subprocess.run([os.environ["HD_BIN"], "--input", pcb, "--report", "-", "-q", "--all-track-errors"],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, (board.name, result.stderr))
+            data = json.loads(result.stdout)
+            self.assertTrue(data["complete"], board.name)
+            self.assertEqual([v["type"] for v in data["violations"]], ["clearance"] * expected, board.name)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_arc_geometry(self):
+        with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
+            import make_boards
+        for make in make_boards.ARC_BOARDS:
+            b = make()
             b.write(self.tmp)
             pcb = os.path.join(self.tmp, b.name + ".kicad_pcb")
-            cli = bench.find_kicad_cli()
-            if cli:
-                report = os.path.join(self.out, "arc.kicad.json")
-                bench.run_kicad(cli, pcb, report)
-                ki = bench.read_report(report, kicad_board=pcb)
-                found = [v for v in ki["violations"] if v["type"] in bench.TYPES]
-                self.assertEqual([v["type"] for v in found], expected, b.name)
-                if b is edge:
-                    self.assertIn("actual 0.1992 mm", found[0]["description"])
-            for extra, code in (([], 3), (["--min-track-width-um", "300"], 2)):
-                result = subprocess.run([os.environ["HD_BIN"], "--input", pcb, "--report", "-", "-q"] + extra,
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, code, result.stderr)
-                data = json.loads(result.stdout)
-                self.assertIs(data["complete"], False)
-                self.assertTrue(any(note in n for n in data["notes"]))
-        # A gr_circle is supported even when a three-point full circle is not.
-        circle = make_boards.full_circle_arc("circle")
-        circle.write(self.tmp)
-        row = bench.bench_board(os.path.join(self.tmp, circle.name + ".kicad_pcb"), os.environ["HD_BIN"], self.out)
-        self.assertEqual(row["hyperdrc_counts"], {"copper_edge_clearance": 1})
-        self.assertTrue(bench.read_report(os.path.join(self.out, circle.name + ".hyperdrc.json"))["complete"])
+            result = subprocess.run([os.environ["HD_BIN"], "--input", pcb, "--report", "-", "-q", "--all-track-errors"],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, (b.name, result.stderr))
+            data = json.loads(result.stdout)
+            self.assertTrue(data["complete"], b.name)
+            self.assertTrue(data["violations"], b.name)
+            if b.name == "polygon_arc":
+                self.assertAlmostEqual(data["violations"][0]["actual"], 0.1992, delta=0.00005)
+            if b.name == "bezier_edge":
+                gaps = sorted(v["actual"] for v in data["violations"])
+                self.assertEqual(gaps, [0.152863, 0.192863])
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     @unittest.skipUnless(bench.find_kicad_cli(), "kicad-cli not installed")

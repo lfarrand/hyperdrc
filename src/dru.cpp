@@ -491,6 +491,8 @@ private:
                     if (cur_.t != Tok::RParen) {
                         NodeP args = expr(1);
                         flatten_args(std::move(args), n->kids);
+                        // LIBEVAL preflight pushes all arguments before it checks the call.
+                        if (n->kids.size() > 100) fail("expression evaluation stack overflow");
                     }
                     if (cur_.t != Tok::RParen) fail("missing ')'");
                     validate_name(*n);

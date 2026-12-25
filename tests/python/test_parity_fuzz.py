@@ -269,30 +269,39 @@ class GeneratorTests(Tmp):
         self.assertGreater(cw, 0)
         self.assertGreater(ccw, 0)
 
-    def test_inexact_gaps_keep_off_ties(self):
-        g = pf.Gen(5)
-        g.project()
-        targets = set()
-        for t in g.targets.values():
-            targets.update(t)
-        for _ in range(3000):
-            v = g.gap(exact=False)
-            self.assertNotIn(v, targets)
-            self.assertFalse(-2 <= v <= 2, v)
-        exact = [g.gap() for _ in range(3000)]
-        self.assertIn(0, exact)                           # axis-aligned geometry may touch exactly
-        self.assertTrue(any(v in targets for v in exact))
+    def test_boundary_gaps_include_both_sides_of_each_tie(self):
+        g = pf.Gen(28)
+        for creepage in (False, True):
+            g.creepage = creepage
+            for kind in ("clearance", "edge_clearance", "hole_clearance", "hole_to_hole"):
+                g.targets[kind] = [200000]
+                limit = 200000 if g.creepage and kind == "clearance" else 199500
+                expected = {-1, 0, 1, limit - 1, limit, limit + 1}
+                self.assertLessEqual(expected, {g.boundary_gap(kind) for _ in range(300)})
+                if kind == "hole_to_hole" or (kind == "clearance" and g.creepage):
+                    for turned in (False, True):
+                        gaps = {g.gap(kind, turned) for _ in range(300)}
+                        self.assertLessEqual(expected, gaps)
 
-    def test_turned_ties(self):
-        # Turned straight shapes sit exactly at ties (the checker decides them with KiCad's
-        # integers) except on boards with creepage rules; on the axes always.
-        g = pf.Gen(5)
-        g.creepage = False
-        self.assertTrue(g.turned_ties(False))
-        self.assertTrue(g.turned_ties(True))
-        g.creepage = True
-        self.assertFalse(g.turned_ties(False))
-        self.assertTrue(g.turned_ties(True))
+    def test_polygon_pairs_use_boundary_gaps_at_each_angle(self):
+        seen = set()
+        for seed in range(200):
+            g = pf.Gen(seed)
+            g.project()
+            with mock.patch.object(g, "boundary_gap", return_value=199500) as gap:
+                g.m_pad_track()
+                if gap.called:
+                    text = g.c.items[-2]
+                    angle = float(bench.child(bench.parse_sexpr(text), "at")[3])
+                    seen.add(angle if angle % 45 == 0 else "other")
+                    for kind in ("roundrect", "rect_delta", "chamfer", "custom"):
+                        if kind in text:
+                            seen.add(kind)
+                gap.reset_mock()
+                g.m_pad_pad()
+                if gap.called:
+                    seen.add("pair")
+        self.assertLessEqual({0, 90, 180, 270, 45, "other", "roundrect", "rect_delta", "chamfer", "custom", "pair"}, seen)
 
     # The seeds of issue #22 with an extra hole_to_hole finding (nightly runs, 2026-11-22 to
     # 2026-12-22).
@@ -327,40 +336,75 @@ class GeneratorTests(Tmp):
                     out += [gap - (t - pf.EPS_NM) for t in limits if t > pf.EPS_NM]
         return out
 
-    def test_turned_holes_keep_off_ties(self):
-        near = 0
-        for seed in self.HOLE_SEEDS + list(range(400)):
-            for off in self.turned_hole_gaps(seed):
-                self.assertGreater(abs(off), 3, seed)
-                near += abs(off) < 1000
-        self.assertGreater(near, 20)                      # gaps near the limit are still made
-
-    def test_hole_seeds_were_ties(self):
-        # Without the guard each seed has one pair less than half a nm inside the limit: KiCad
-        # rounds the distance between the centres up to it and finds nothing.
-        with mock.patch.object(pf.Gen, "off_hole_ties", lambda self, d, radii: d):
-            for seed in self.HOLE_SEEDS:
-                ties = [off for off in self.turned_hole_gaps(seed) if abs(off) <= 3]
-                self.assertEqual(len(ties), 1, seed)
-                self.assertTrue(-0.5 <= ties[0] < 0, (seed, ties))
-
-    def test_off_hole_ties(self):
-        g = pf.Gen(5)
-        g.targets["hole_to_hole"] = [0, 250000, 300000]
-        for limit in (249500, 299500):
-            tie = 200000 + limit
-            for d in (tie - pf.HOLE_TIE_NM, tie, tie + 0.4, tie + pf.HOLE_TIE_NM):
-                self.assertEqual(g.off_hole_ties(d, 200000), tie - pf.HOLE_OFF_TIE_NM)
-            for d in (tie - pf.HOLE_TIE_NM - 1, tie + pf.HOLE_TIE_NM + 1, tie + 400, tie - 100):
-                self.assertEqual(g.off_hole_ties(d, 200000), d)
-        self.assertEqual(g.off_hole_ties(200000 - pf.EPS_NM, 200000), 200000 - pf.EPS_NM)   # no rule above 0
-        g.targets["hole_to_hole"] = []
-        self.assertEqual(g.off_hole_ties(499500, 200000), 499500)
+    def test_hole_seeds_reproduce_the_original_ties(self):
+        # Each of the 13 boards has a turned pair less than half a nm inside
+        # the limit. KiCad rounds the centre distance up to the limit.
+        for seed in self.HOLE_SEEDS:
+            ties = [off for off in self.turned_hole_gaps(seed) if abs(off) <= 3]
+            self.assertEqual(len(ties), 1, seed)
+            self.assertTrue(-0.5 <= ties[0] < 0, (seed, ties))
 
     def test_axis(self):
         self.assertTrue(pf.Gen.axis(0.0))
         self.assertTrue(pf.Gen.axis(-math.pi / 2))
         self.assertFalse(pf.Gen.axis(0.3))
+        for a in (-3.1, -1.8, -0.5, 0.3, 1.4, 2.7):
+            snapped = pf.Gen.nearest_axis(a)
+            self.assertTrue(pf.Gen.axis(snapped), (a, snapped))
+
+    def test_collinear_tracks_stay_on_axes_or_diagonals(self):
+        # Off-axis collinear touching or overlapping tracks have |dot| within 1 ULP of 1, where
+        # KiCad's ARM FMA contraction differs from x86-64. Seeds 312, 1506, 533, 1107, 1382, 1487,
+        # 2623, 3521, 3895, 3914, 4632 and 4980 all hit this before m_cross, m_end_to_end and
+        # m_parallel snapped collinear overlapping pairs to the nearest axis.
+        fma_seeds = [255, 312, 533, 1107, 1382, 1487, 1506, 2623, 3521, 3895, 3914, 4632, 4980]
+        off_axis_crossings = 0
+        axis_coincident = 0
+        for seed in fma_seeds + list(range(300)):
+            case = pf.generate(seed)
+            segs = []
+            for item in case.items:
+                m = re.match(r'\s*\(segment \(start ([^ ]+) ([^)]+)\) \(end ([^ ]+) ([^)]+)\).*\(layer "([^"]+)"\)', item)
+                if m:
+                    x0, y0, x1, y1 = [round(float(v) * 1e6) for v in m.groups()[:4]]
+                    segs.append((x0, y0, x1, y1, m.group(5)))
+            for i, a in enumerate(segs):
+                for b in segs[i + 1:]:
+                    if a[4] != b[4]:
+                        continue
+                    if (max(min(a[0], a[2]), min(b[0], b[2])) > min(max(a[0], a[2]), max(b[0], b[2]))
+                            or max(min(a[1], a[3]), min(b[1], b[3])) > min(max(a[1], a[3]), max(b[1], b[3]))):
+                        continue
+                    dax, day = a[2] - a[0], a[3] - a[1]
+                    dbx, dby = b[2] - b[0], b[3] - b[1]
+                    if (dax == 0 and day == 0) or (dbx == 0 and dby == 0):
+                        continue
+                    if dax * dby - day * dbx != 0:
+                        if dax != 0 and day != 0:
+                            off_axis_crossings += 1
+                        continue
+                    if (b[0] - a[0]) * day - (b[1] - a[1]) * dax != 0:
+                        continue
+                    # Collinear and overlapping: must be on an axis or 45-degree diagonal.
+                    self.assertTrue(dax == 0 or day == 0 or abs(dax) == abs(day), (seed, a, b))
+                    if dax == 0 or day == 0:
+                        axis_coincident += 1
+        self.assertGreater(off_axis_crossings, 20)
+        self.assertGreater(axis_coincident, 20)
+
+    def test_m_parallel_zero_offset_snaps_to_axis(self):
+        # Force m_parallel to pick off == 0 at a non-axis angle and verify it snaps to an axis.
+        g = pf.Gen(1)
+        g.angle = lambda: 0.4
+        g.width = lambda: 100000
+        g.gap = lambda *a, **kw: -100000
+        g.m_parallel()
+        self.assertEqual(len(g.c.items), 2)
+        for item in g.c.items:
+            m = re.match(r'\s*\(segment \(start ([^ ]+) ([^)]+)\) \(end ([^ ]+) ([^)]+)\)', item)
+            self.assertIsNotNone(m)
+            x0, y0, x1, y1 = [round(float(v) * 1e6) for v in m.groups()]
+            self.assertTrue(x0 == x1 or y0 == y1, item)
 
     def test_write_without_rules_removes_the_file(self):
         case = next(pf.generate(s) for s in range(50) if pf.generate(s).dru)

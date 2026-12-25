@@ -1,0 +1,2 @@
+(version 1)
+(rule ends (constraint creepage (min 10mm)))

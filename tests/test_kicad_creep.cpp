@@ -115,6 +115,52 @@ TEST_CASE("kicad creepage: circles", "[creepage][kicad]") {
     CHECK(r[0].weight == 0);
 }
 
+TEST_CASE("KiCad rounds vector lengths before it subtracts the radii", "[creepage][kicad]") {
+    constexpr double limit = 400000;
+    const Circle c{{}, 100000};
+    const Segment line{{-MM, 0}, {}, 200000};
+    const auto ring = arc(MM, 0, 180, 200000);
+    for (double d : {-1.0, 0.0, 1.0}) {
+        CAPTURE(d);
+        auto check_weight = [&](const std::vector<Connection>& paths) {
+            REQUIRE(paths.size() == 1);
+            CHECK(paths.front().weight == limit + d);
+        };
+        // The centre distance is 599999.675 nm in the middle case.
+        const Circle other{{599999 + d, 900}, 100000};
+        check_weight(circle_circle(c, other, MM));
+        check_weight(segment_circle(line, other, MM));
+        CHECK(circle_circle(c, other, limit).empty() == (d > 0));
+        check_weight(circle_point(c, {499999 + d, 800}, MM));
+        check_weight(circle_arc({{600, 500000 - d}, 100000}, ring, MM));
+        check_weight(arc_point(ring, {600, 500000 - d}, MM));
+        check_weight(segment_arc({{-MM, 1600000 + d}, {MM, 1600000 + d}, 200000}, ring, MM));
+        check_weight(arc_arc(ring, arc(1600000 + d, 0, 180, 200000), MM));
+        check_weight(segment_segment(line, {{600000 + d, 0}, {2 * MM, 0}, 200000}, MM));
+        // KiCad keeps the square root between two segment ends in double precision.
+        const auto pair = segment_segment(line, {other.c, {2 * MM, 0}, 200000}, MM);
+        REQUIRE(pair.size() == 1);
+        CHECK(pair.front().weight == std::sqrt((599999 + d) * (599999 + d) + 900 * 900) - 200000);
+        CHECK((pair.front().weight < limit) == (d <= 0));
+    }
+    // The length rounds to 10 nm. The radius in the first pair test is 5 nm.
+    CHECK(radius_of({{}, {9, 4}, 0}) == 5);
+    // A projection of 8.90 nm lands on the side because 8.54 nm rounds
+    // to 9 nm. The step starts at (7, 3), one nm before the end.
+    const auto side = segment_circle({{}, {8, 3}, 0}, {{5, 12}, 0}, 10);
+    REQUIRE(side.size() == 1);
+    CHECK(side.front().weight == std::sqrt(85.0));
+    // The centre is 0.405 nm outside the ring. Its rounded distance
+    // puts it on the ring, so KiCad selects the nearest end.
+    const auto cap = circle_arc({{MM, 900}, 0}, arc(MM, 0, 90, 0), 1000);
+    REQUIRE(cap.size() == 1);
+    CHECK(cap.front().weight == 900);
+    // A rounded centre distance equal to the sum of the radii gives a zero weight.
+    const auto contact = circle_circle(c, {{199999, 500}, 100000}, 0);
+    REQUIRE(contact.size() == 1);
+    CHECK(contact.front().weight == 0);
+}
+
 TEST_CASE("kicad creepage: segments", "[creepage][kicad]") {
     const Segment s{{0, 0}, {10 * MM, 0}, 2 * MM};
     // Beside the segment: from the side of the stroke.

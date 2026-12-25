@@ -7,6 +7,8 @@
 // rounding error, and takes the radius from the start point. The copper can thus be tens of
 // nanometres from the exact arc (nightly seed 103902843; tests/kicad/arc_centres).
 
+#include <vector>
+
 #include "hd/geometry.hpp"
 
 namespace hd {
@@ -26,8 +28,7 @@ Vec kicad_arc_center(Vec start, Vec mid, Vec end);
 
 // The arc as SHAPE_ARC(start, mid, end) measures it (an arc track). False if the points are
 // (nearly) collinear: the caller then uses the straight segment start-end, as with make_arc.
-// Set the caller's flag if KiCad uses two chords for a very large arc. Never clear it.
-bool make_kicad_arc(Vec start, Vec mid, Vec end, Arc& out, bool* large_arc = nullptr);
+bool make_kicad_arc(Vec start, Vec mid, Vec end, Arc& out);
 
 // KiCad makes a SHAPE_ARC of 360 degrees from a circle. True if the radius is so large that KiCad
 // uses the two chords, which are both the diameter. KiCad rounds a placed centre and end to 1 nm.
@@ -49,5 +50,9 @@ struct ArcPoints {
     Vec start, mid, end;
 };
 ArcPoints shape_arc_points(const DrawnArc& a);
+
+// The chords KiCad uses to check polygon arcs and cubic Bezier edges.
+std::vector<Vec> polygon_arc_points(Vec start, Vec mid, Vec end);
+std::vector<Vec> bezier_points(Vec a, Vec b, Vec c, Vec d, double error);
 
 }  // namespace hd

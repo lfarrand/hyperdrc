@@ -6,9 +6,11 @@
 #include "core_shape.hpp"
 #include "creepage_board.hpp"
 #include "kicad_creep.hpp"
+#include "kicad_arc.hpp"
 #include "margins.hpp"
 #include "resolve_cache.hpp"
 #include "track_checks.hpp"
+#include "pad_outlines.hpp"
 #include "hd/creepage.hpp"
 #include "hd/connectivity.hpp"
 #include "hd/constraints.hpp"
@@ -110,7 +112,23 @@ ItemRef ref_of(const Shape& s, const std::vector<int>& first_edge) {
 }
 
 // Exact distance between two shapes' cores, closest points in (p, q) order.
-Closest closest(const Shape& p, const Shape& q) { return closest_cores(p, q); }
+Closest closest(const Shape& p, const Shape& q) {
+    // Use the same chords for the gap and position as for the collision.
+    if (p.curved != q.curved) {
+        const Arc& arc = p.curved ? p.arc : q.arc;
+        const Shape& line = p.curved ? q : p;
+        if (!line.circle && !line.poly && (arc.line || kicad_large_circle(arc.r))) {
+            Closest c = closest_segments(arc.s, arc.line ? arc.e : arc.mid, line.a, line.b);
+            if (!arc.line) {
+                const Closest d = closest_segments(arc.mid, arc.e, line.a, line.b);
+                if (d.dist < c.dist) c = d;
+            }
+            if (q.curved) std::swap(c.pa, c.pb);
+            return c;
+        }
+    }
+    return closest_cores(p, q);
+}
 
 auto ref_key(const ItemRef& r) { return std::make_tuple(static_cast<int>(r.kind), r.index); }
 
@@ -332,6 +350,7 @@ struct Checker {
     std::vector<RuleItem> rule_items;            // interned: what conditions see of an item
     std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string, double, int, int, int>, int> rule_index;
     std::vector<int> track_key, via_key, pad_key, zone_key, edge_key;
+    PadOutlines outlines;
     Connectivity flash;                          // propagated nets; where vias and pads have copper
     std::vector<int> castellated;                // pads whose holes tracks may cross the edge in
     const bool test_shorts = rules.severity(vt::kShorting) != "ignore";
@@ -340,14 +359,15 @@ struct Checker {
     bool hole_to_hole_tested = rules.hole_to_hole_tested();  // KiCad's hole to hole test runs at all
     bool custom[static_cast<int>(Constraint::Other) + 1] = {};
 
-    static Connectivity timed_connectivity(const Board& b, bool propagate, bool track_links, StageTimes* times) {
+    Connectivity timed_connectivity(bool propagate, bool track_links, StageTimes* times) const {
         StageTimer t(times, Stage::Connectivity);
-        return compute_connectivity(b, propagate, track_links);
+        return compute_connectivity(board, propagate, track_links, outlines);
     }
 
     Checker(const Board& b, const Rules& r, bool propagate, bool uniform, StageTimes* times = nullptr)
         : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world),
-          flash(timed_connectivity(b, propagate, resolver.has_custom(Constraint::TrackAngle), times)) {
+          outlines(pad_outlines(b, r.max_error)),
+          flash(timed_connectivity(propagate, resolver.has_custom(Constraint::TrackAngle), times)) {
         for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
         resolver.cache_nets(static_cast<int>(b.nets.size()));
         make_rule_items();
@@ -573,6 +593,13 @@ struct Checker {
     }
 
     void add_parts(const PadCopper& c, Shape base, std::vector<Shape>& out) {
+        if (c.kind == PadShapeKind::ChamferedRect) {
+            if (auto it = outlines.find(&c); it != outlines.end()) {
+                base.poly = &it->second;
+                out.push_back(base);
+                return;
+            }
+        }
         for (const auto& part : c.parts) {
             Shape s = base;
             static_cast<CoreShape&>(s) = core_of(c, part);
@@ -733,7 +760,14 @@ struct Checker {
             s.arc = e.geom;
             s.layers = all_layers;
             s.rkey = edge_key[i];
-            shapes.push_back(s);
+            if (e.controls) {
+                const auto pts = bezier_points(e.a, e.controls->first, e.controls->second, e.b, rules.max_error);
+                for (std::size_t j = 1; j < pts.size(); ++j) {
+                    s.a = pts[j - 1];
+                    s.b = pts[j];
+                    shapes.push_back(s);
+                }
+            } else shapes.push_back(s);
         }
         for (std::size_t i = 0; i < board.pads.size(); ++i) {
             const Pad& p = board.pads[i];
@@ -851,15 +885,21 @@ struct Checker {
     }
     // Whether a gap (core distance minus the radii) collides against a limit (the required
     // distance less the epsilon, never below 0), as KiCad's Collide decides it.
-    static bool collides(double gap, double lim, const Shape& a, const Shape& b) {
+    static bool collides(double gap, double lim, const Shape& a, const Shape& b, std::optional<double>* actual = nullptr) {
+        if (a.curved || b.curved || a.poly || b.poly) {
+            if (auto hit = kicad_int::collision(a, b, gap, lim)) {
+                if (actual) *actual = hit->actual;
+                return hit->hit;
+            }
+        }
         // At a tie within a nanometre, KiCad's integer arithmetic decides (kicad_int.hpp).
         if (const auto d = tie(a, b, gap, lim)) return kicad_int::collides(*d, std::llround(lim), kicad_half(a.r), kicad_half(b.r));
         if (std::abs(gap) <= kTouch) return lim > 0 || touching_collides(a, b);
         return gap < lim;
     }
-    // KiCad's squared distance near a tie, for copper and holes (not the outline).
+    // Include the segments KiCad uses for polygon and Bezier edges.
     static std::optional<std::int64_t> tie(const Shape& a, const Shape& b, double gap, double at) {
-        auto ours = [](const Shape& s) { return s.kind == SKind::Copper || s.kind == SKind::Hole; };
+        auto ours = [](const Shape& s) { return s.kind == SKind::Copper || s.kind == SKind::Hole || s.src == ItemKind::Edge; };
         if (!ours(a) || !ours(b)) return std::nullopt;
         return kicad_tie(a, b, gap, at);
     }
@@ -871,6 +911,8 @@ struct Checker {
     // Connected, as KiCad's connectivity decides it: Collide with no clearance, so overlapping,
     // not merely touching.
     static bool overlapping(double gap, const Shape& a, const Shape& b) {
+        if (a.curved || b.curved || a.poly || b.poly)
+            if (auto hit = kicad_int::collision(a, b, gap, 0)) return hit->hit;
         if (const auto d = tie(a, b, gap, 0)) return kicad_int::collides(*d, 0, kicad_half(a.r), kicad_half(b.r));
         return gap < 0;
     }
@@ -916,6 +958,17 @@ struct Checker {
         const Shape* b = &q;
         if (a->kind > b->kind) std::swap(a, b);
         if (a->src == b->src && a->item == b->item) return;  // same source item
+        // testTrackClearances orders the two shapes by UUID before NearestPoints.
+        if (a->curved && b->curved && b->kind == SKind::Copper) {
+            auto id = [&](const Shape& s) -> const std::string& {
+                const auto i = static_cast<std::size_t>(s.src_index);
+                return s.src == ItemKind::Track ? board.tracks[i].uuid : board.pads[i].uuid;
+            };
+            auto lower = [](char ch) { return ch >= 'A' && ch <= 'F' ? ch + 32 : int(ch); };
+            if (std::lexicographical_compare(id(*b).begin(), id(*b).end(), id(*a).begin(), id(*a).end(),
+                                             [&](char x, char y) { return lower(x) < lower(y); }))
+                std::swap(a, b);
+        }
         std::uint64_t common = a->layers & b->layers;
         const bool pad_holes = a->kind == SKind::Hole && b->kind == SKind::Hole && (a->src == ItemKind::Pad || b->src == ItemKind::Pad);
         if (!common && !pad_holes) return;  // a pad's hole goes through every layer
@@ -931,6 +984,7 @@ struct Checker {
         auto out_of_reach = [&] {
             return !uniform_margins && boxes_apart(a->box, b->box, a->margin + b->margin, std::max(req.value, 0.0) + 2 * kSlack);
         };
+        std::optional<double> integer_actual;
         auto measure = [&] {
             c = closest(*a, *b);
             gap = c.dist - a->r - b->r;
@@ -964,7 +1018,7 @@ struct Checker {
                 req = requirement(Constraint::Clearance, *a, b, common, cache, [&] { return copper_clearance(a->net, b->net); });
                 if (req.skip || req.value <= 0 || out_of_reach()) return;
                 measure();
-                if (!collides(gap, limit(req.value), *a, *b)) return;
+                if (!collides(gap, limit(req.value), *a, *b, &integer_actual)) return;
                 // A free pad takes the net of the track or via overlapping it: only there is it
                 // exempt. Copper merely touching it (a gap of 0), or within a nanometre, is not
                 // connected in KiCad and is a short (kicad-cli, KiCad 10.0.8; pad_rules P15).
@@ -976,7 +1030,7 @@ struct Checker {
                 if ((a->net && net_tie_exempt(a->net, common, pos, *b)) || (b->net && net_tie_exempt(b->net, common, pos, *a))) return;
                 if (a->straight && b->straight && c.dist < kEps) {
                     type = vt::kTracksCrossing;
-                } else if (test_shorts && (!both_pads || (a->net && b->net)) && shorts(gap, *a, *b)) {
+                } else if (test_shorts && (!both_pads || (a->net && b->net)) && (integer_actual ? *integer_actual == 0 : shorts(gap, *a, *b))) {
                     // Two pads short only when both have a net (KiCad's pad test compares net
                     // codes). Any other pair is a track, arc or via against something: KiCad's
                     // track test reports it first, and there "no net" is a net of its own (a
@@ -1006,7 +1060,7 @@ struct Checker {
             if (pa && (both_pads || a->net == b->net) && req.value <= 0) return;
             if (out_of_reach()) return;
             measure();
-            if (!collides(gap, limit(req.value), *a, *b)) return;
+            if (!collides(gap, limit(req.value), *a, *b, &integer_actual)) return;
             if (b->net && net_tie_exempt(b->net, common, (b->a + b->b) * 0.5, *a)) return;
             type = vt::kHoleClearance;
             req = most_severe(Constraint::HoleClearance, type, *a, *b, common, req, cache, [&](double v) {
@@ -1019,7 +1073,7 @@ struct Checker {
             req = requirement(Constraint::EdgeClearance, *a, b, 0, cache, [&] { return rules.edge_clearance; });
             if (req.skip || out_of_reach()) return;
             measure();
-            if (!collides(gap, limit(req.value), *a, *b)) return;
+            if (!collides(gap, limit(req.value), *a, *b, &integer_actual)) return;
             // Tracks may run off the board inside the holes of castellated pads.
             if (a->src == ItemKind::Track)
                 for (int ci : castellated) {
@@ -1038,11 +1092,15 @@ struct Checker {
                 board.vias[static_cast<std::size_t>(b->src_index)].micro)
                 return;
             measure();
-            if (c.dist < rules.epsilon) {
+            // KiCad tests co-location before it rounds the distance.
+            const Vec delta = a->a - b->a;
+            if (dot(delta, delta) < rules.epsilon * rules.epsilon) {
                 type = vt::kHolesColocated;
             } else {
                 req = requirement(Constraint::HoleToHole, *a, b, 0, cache, [&] { return rules.hole_to_hole; });
-                if (req.skip || req.value <= 0 || std::max(0.0, gap) >= limit(req.value)) return;
+                if (req.skip || req.value <= 0) return;
+                integer_actual = kicad_int::hole_gap(*a, *b);
+                if (*integer_actual >= limit(req.value)) return;
                 type = vt::kHoleToHole;
             }
         } else {
@@ -1050,7 +1108,7 @@ struct Checker {
         }
         Violation v;
         v.type = type;
-        v.actual = std::max(0.0, gap);
+        v.actual = integer_actual.value_or(std::max(0.0, gap));
         v.gap = gap;
         v.required = req.value;
         v.layer = std::popcount(common) == 1 ? lowest_layer(common) : -1;
@@ -1227,8 +1285,14 @@ struct Checker {
                 if (c.kind == PadShapeKind::Circle || width >= mn) continue;
             }
             if (!handled || !overlapping.empty()) {
-                if (same.empty()) width = general_annulus(p, layer, {});
-                else if (has_min) width = general_annulus(p, layer, same);
+                if (same.empty() || has_min) {
+                    if (overlapping.empty()) {
+                        if (const auto exact = pad_annulus(p, layer, rules.max_error)) width = *exact;
+                        else width = general_annulus(p, layer, same);
+                    } else {
+                        width = general_annulus(p, layer, same);
+                    }
+                }
             }
             if (has_min && width < mn) report(vt::kAnnular, width, mn, -1, q);
             else if (has_max && width > mx) report(vt::kAnnular, width, mx, -1, q);
@@ -1794,8 +1858,22 @@ struct Checker {
                 }
             }
         };
+        // CREEPAGE_GRAPH::AddNetElements skips a via or pad only where the
+        // bore removes all its copper. A smaller bore leaves the whole shape.
+        std::map<std::pair<ItemKind, int>, std::uint64_t> removed;
+        for (const Backdrill& bore : board.backdrills) {
+            const auto diameter = bore.via ? std::optional<double>(board.vias.at(bore.index).size)
+                                           : pad_bounding_diameter(board.pads.at(bore.index), rules.max_error);
+            if (diameter && bore.diameter >= *diameter)
+                removed[{bore.via ? ItemKind::Via : ItemKind::Pad, static_cast<int>(bore.index)}] |= span_mask(bore.first, bore.last);
+        }
         for (const Shape& s : shapes) {
             if (s.kind != SKind::Copper) continue;
+            std::uint64_t layers = s.layers;
+            if (!removed.empty()) {
+                auto it = removed.find({s.src, s.src_index});
+                if (it != removed.end()) layers &= ~it->second;
+            }
             // KiCad's model: copper arcs (arc tracks, a custom pad's stroked arcs: SHAPE_ARC) are
             // held as KiCad holds them, and reached only the ways KiCad reaches one
             // (kicad_creep.hpp).
@@ -1822,7 +1900,7 @@ struct Checker {
                 p.a = start;
                 p.b = end;
                 p.r = s.r + (half <= std::numbers::pi / 2 ? g.r * (1 - std::cos(half)) : 2 * g.r);
-                for (std::uint64_t m = s.layers; m; m &= m - 1) {
+                for (std::uint64_t m = layers; m; m &= m - 1) {
                     const int l = std::countr_zero(m);
                     if (l >= nl) continue;
                     for (const auto& [si, face] : where[static_cast<std::size_t>(l)]) {
@@ -1832,7 +1910,7 @@ struct Checker {
                 }
                 continue;
             }
-            for (std::uint64_t m = s.layers; m; m &= m - 1) {
+            for (std::uint64_t m = layers; m; m &= m - 1) {
                 const int l = std::countr_zero(m);
                 if (l < nl) put(l, s, ref_of(s, first_edge), s.net, s.rkey);
             }
@@ -2448,26 +2526,34 @@ struct Checker {
         }
         if (!uniform_margins && boxes_apart(s.box, f.poly.box(), s.margin, std::max(req.value, 0.0) + 2 * kSlack)) return;
         const double lim = limit(req.value);
-        Closest c = closest_cores(s, fill, lim + s.r + 1);
+        Closest c = closest_cores(s, fill, lim + s.r + (s.curved ? 4 : 2));
         const double gap = c.dist - s.r;
-        // A zone's fill measures from its outline (see collides()).
-        if (std::abs(gap) <= kTouch ? !(lim > 0 || !adds_radius(s)) : gap >= lim) return;
+        // The zone tree tests the item against the triangles of the fill.
+        const auto hit = kicad_int::collision(fill, s, gap, lim);
+        if (hit ? !hit->hit : gap >= lim) return;
         zone_violation(type, gap, req, f.layer, c, ref_of(s, first_edge), {ItemKind::Zone, static_cast<int>(zi)}, out);
+        if (hit) out.back().actual = hit->actual;
     }
 
-    // The smallest distance between the edges of two polygons (not counting one inside the
-    // other), or at least `limit`.
+    // Pours compare edges only. KiCad rounds the distance between the two
+    // nearest integer points before it tests the full clearance.
     static Closest edge_distance(const Polygon& a, const Polygon& b, double limit) {
         Closest best{limit, {}, {}};
         std::vector<std::uint32_t> near;
         const BBox& bb = b.box();
         for (std::size_t i = 0; i < a.edge_count(); ++i) {
-            BBox e = segment_box(a.edge_a(i), a.edge_b(i), best.dist);
+            BBox e = segment_box(a.edge_a(i), a.edge_b(i), best.dist + 2);
             if (!e.overlaps(bb)) continue;
             near.clear();
             b.edges_near(e, near);
             for (std::uint32_t j : near) {
-                Closest c = closest_segments(a.edge_a(i), a.edge_b(i), b.edge_a(j), b.edge_b(j));
+                CoreShape x, y;
+                x.a = a.edge_a(i);
+                x.b = a.edge_b(i);
+                y.a = b.edge_a(j);
+                y.b = b.edge_b(j);
+                Closest c = closest_segments(x.a, x.b, y.a, y.b);
+                if (const auto d = kicad_tie(x, y, c.dist, limit)) c.dist = std::round(std::sqrt(*d));
                 if (c.dist < best.dist) best = c;
             }
         }
@@ -2514,8 +2600,12 @@ struct Checker {
                     if (teardrop) {
                         // A teardrop is tested like a track: overlap counts, with the epsilon.
                         const double lim = std::max(0.0, req.value - rules.epsilon);
-                        Closest c = closest_polygons(fills[i].second->poly, fills[j].second->poly, lim + 1);
-                        if (c.dist >= lim) continue;
+                        CoreShape x, y;
+                        x.poly = &fills[i].second->poly;
+                        y.poly = &fills[j].second->poly;
+                        Closest c = closest_polygons(*x.poly, *y.poly, lim + 2);
+                        const auto hit = kicad_int::collision(x, y, c.dist, lim);
+                        if (hit ? !hit->hit : c.dist >= lim) continue;
                         zone_violation(vt::kClearance, c.dist, req, layer, c, {ItemKind::Zone, static_cast<int>(za)},
                                        {ItemKind::Zone, static_cast<int>(zb)}, out);
                     } else {

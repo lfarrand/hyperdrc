@@ -14,6 +14,7 @@
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
 #include "hd/report.hpp"
+#include "../src/track_checks.hpp"
 
 using namespace hd;
 using hd::test::Pcb;
@@ -414,8 +415,62 @@ TEST_CASE("pad annular rings", "[drc][pads][holes]") {
         if (v.type == std::string(vt::kAnnular)) {
             const Pad& pad = b.pads[static_cast<std::size_t>(v.items[0].index)];
             flagged.push_back(b.footprints[static_cast<std::size_t>(pad.footprint)].reference + "-" + pad.number);
-            if (pad.number == "4") CHECK(v.actual == Approx(100000).margin(2000));
+            if (pad.number == "4") CHECK(v.actual == 96148);  // KiCad 10.0.9 TransformShapeToPolygon(ERROR_INSIDE): 0.0961 mm
         }
     std::sort(flagged.begin(), flagged.end());
     CHECK(flagged == std::vector<std::string>{"A1-1", "A1-2", "A1-4", "A1-6", "A1-7", "A2-1", "A2-1", "A2-3"});
+}
+
+TEST_CASE("pad_annulus matches KiCad 10.0.9 slow-path integer arithmetic", "[drc][pads][holes]") {
+    Pcb p;
+    p.raw(fp("T1", 35, 15,
+             "(pad \"1\" thru_hole trapezoid (at 0 0 103.2) (size 1 0.7) (drill 0.2) (rect_delta 0 0.2) (layers \"*.Cu\") (net \"GND\"))",
+             ""));
+    p.raw(fp("T2", 20, 10,
+             "(pad \"1\" thru_hole rect (at 0 0 37.5) (size 1.0 0.8) (drill oval 0.6 0.3 (offset 0.05 0.02)) (layers \"*.Cu\") (net \"GND\"))"));
+    p.raw(fp("T3", 30, 10,
+             "(pad \"1\" thru_hole trapezoid (at 0 0 103.2) (size 1.0 0.7) (drill oval 0.5 0.2) (rect_delta 0 0.2) (layers \"*.Cu\") (net \"GND\"))"));
+    p.raw(fp("T4", 40, 10,
+             "(pad \"1\" thru_hole rect (at 0 0) (size 0.5 1.0) (drill 0.4 (offset 0.15 0)) (layers \"*.Cu\") (net \"GND\"))"));
+    p.raw(fp("T5", 50, 10,
+             "(pad \"1\" thru_hole rect (at 0 0) (size 0.5 0.5) (drill 0.4 (offset 0.3 0)) (layers \"*.Cu\") (net \"GND\"))"));
+    p.raw(fp("T6", 60, 10,
+             "(pad \"1\" thru_hole rect (at 0 0) (size 0.5 0.5) (drill 0.4 (offset 0.25 0)) (layers \"*.Cu\") (net \"GND\"))"));
+    p.raw(fp("T7", 70, 10,
+             "(pad \"1\" thru_hole roundrect (at 0 0 17.3) (size 1.0 1.0) (drill 0.2) (roundrect_rratio 0.25) (chamfer_ratio 0.4) (chamfer top_left) (layers \"*.Cu\") (net \"GND\"))"));
+    p.raw(fp("T8", 80, 10,
+             "(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"GND\"))"));
+    p.raw(fp("T9", 90, 10,
+             "(pad \"1\" thru_hole custom (at 0 0) (size 1 1) (drill 0.4) (layers \"*.Cu\") (net \"GND\") (options (anchor circle)))"));
+    // Non-overlapping same-number pads: the trapezoid still uses exact integer pad_annulus.
+    p.raw(fp("T10", 10, 30,
+             "(pad \"1\" thru_hole trapezoid (at 0 0 103.2) (size 1 0.7) (drill 0.2) (rect_delta 0 0.2) (layers \"*.Cu\") (net \"GND\"))"
+             "(pad \"1\" smd rect (at 10 0) (size 1 1) (layers \"F.Cu\") (net \"GND\"))"));
+    Board b = read_board(p.str());
+    CHECK(pad_annulus(b.pads[0], 0, 5000) == 249999.0);
+    CHECK(pad_annulus(b.pads[1], 0, 5000) == 150000.0);
+    CHECK(pad_annulus(b.pads[2], 0, 5000).value() == Approx(236533).margin(2));
+    CHECK(pad_annulus(b.pads[3], 0, 5000) == 100000.0);  // KiCad overshoots ptB when hole protrudes
+    CHECK(pad_annulus(b.pads[4], 0, 5000) == 0.0);       // hole centre outside pad
+    CHECK(pad_annulus(b.pads[5], 0, 5000) == 0.0);       // hole centre on pad left edge
+    Pad right_edge = b.pads[5];
+    right_edge.copper[0].offset.x = -right_edge.copper[0].offset.x;
+    CHECK(pad_annulus(right_edge, 0, 5000) == 0.0);      // hole centre on pad right edge
+    CHECK(pad_annulus(b.pads[6], 0, 5000).value() == Approx(324264).margin(2));
+    CHECK_FALSE(pad_annulus(b.pads[7], 0, 5000).has_value());  // no hole
+    CHECK_FALSE(pad_annulus(b.pads[8], 0, 5000).has_value());  // custom pad falls back
+    Pad far = b.pads[0];
+    far.at.x = 2e9;
+    CHECK_FALSE(pad_annulus(far, 0, 5000).has_value());        // position out of KiCad range
+    Pad huge = b.pads[0];
+    huge.copper[0].size.x = 6e8;
+    CHECK_FALSE(pad_annulus(huge, 0, 5000).has_value());       // size out of KiCad range
+
+    Rules r = rules0();
+    r.min_annular = 250000;
+    const DrcResult res = check(b, r);
+    std::size_t t10_hits = 0;
+    for (const auto& v : res.violations)
+        if (v.type == std::string(vt::kAnnular) && b.pads[static_cast<std::size_t>(v.items[0].index)].footprint == 9) ++t10_hits;
+    CHECK(t10_hits == 1);
 }

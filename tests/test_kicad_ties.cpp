@@ -275,4 +275,21 @@ TEST_CASE("a turned pad's annular ring is measured between rounded turned points
     };
     CHECK(annular(0) == 0);
     CHECK(annular(67.6) == 1);
+
+    // Seed 104061373: rotated trapezoid pad (1 x 0.7 mm, delta 0 x 0.2 mm, 0.2 mm drill).
+    // At 0 degrees the annular width is 0.250000 mm; at 103.2 degrees KiCad's integer polygon
+    // and NearestPoints give 0.249999 mm (1 nm below 0.25 mm).
+    Rules trap_rules = zero_rules();
+    trap_rules.min_annular = 250000;
+    auto trap_annular = [&](double angle) {
+        Pcb p;
+        p.raw("(footprint \"L:J32\" (layer \"F.Cu\") (uuid \"fj\") (at 35 15 " + std::to_string(angle) +
+              ") (property \"Reference\" \"J32\") (pad \"1\" thru_hole trapezoid (at 0 0 " + std::to_string(angle) +
+              ") (size 1 0.7) (drill 0.2) (rect_delta 0 0.2) (layers \"*.Cu\") (net 1 \"HV1\")))");
+        return check(p.str(), trap_rules);
+    };
+    CHECK(count(trap_annular(0), vt::kAnnular) == 0);
+    const DrcResult trap_hit = trap_annular(103.2);
+    REQUIRE(count(trap_hit, vt::kAnnular) == 1);
+    CHECK(trap_hit.violations[0].actual == 249999.0);
 }

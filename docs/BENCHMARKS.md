@@ -1,5 +1,31 @@
 # Benchmarks
 
+## KiCad 10.0.9 comparison for item 25
+
+On 2026-12-25, `tools/bench.py` compared HyperDRC with KiCad 10.0.9 on macOS.
+The 76 test boards gave 660 matching findings and the 13 demos gave 812.
+There were no missed or extra findings and no differences in severity.
+KiCad stopped at its limits before we could compare 222 more findings.
+
+We compared the Release build at `1771e2a0` with the item 25 changes. We used
+four threads and changed the order of the two builds on each run. The table
+gives median times in milliseconds. Elapsed time is `timing.total` from six runs
+per build. CPU time is the sum of user and system time for the HyperDRC process
+from ten more runs per build.
+
+| Board | Elapsed before | Elapsed after | Change | CPU before | CPU after | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| creep_arc_ends | 3.741 | 8.167 | +118.3% | 3.800 | 3.866 | +1.7% |
+| straight_graphics | 2.345 | 3.031 | +29.3% | 3.309 | 3.317 | +0.3% |
+| literal_classes | 15.010 | 19.326 | +28.8% | 3.211 | 3.282 | +2.2% |
+| RoyalBlue54L-Feather | 1362.941 | 1423.040 | +4.4% | 41.592 | 40.492 | −2.6% |
+| vme-wren | 13593.129 | 13427.553 | −1.2% | 517.143 | 522.368 | +1.0% |
+
+Other jobs used the same machine. For example, elapsed time for the base build
+on RoyalBlue54L-Feather ranged from 43 to 1,961 ms. These measurements do not
+establish a repeatable change in speed. The three small boards test cases where
+the result or the calculation changed.
+
 ## hyperdrc against KiCad's DRC
 
 KiCad's bundled demos (kicad-source-mirror `7c0933d`, file format 20241229) and the MPS
@@ -53,14 +79,14 @@ number of occurrences. It checks the angle at the precision that KiCad prints.
 | One-Air-Max | 211 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
 
-The 69 test boards in `tests/kicad` include the following cases.
+The 91 test boards in `tests/kicad` include the following cases.
 
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
-- Arc centres, turned pads, net assignment, severity of shorts, severity of a pair on several
-  layers and hole spacing at a limit
+- Arc centres, turned pads, ties at pad and zone edges, net assignment, severity of shorts,
+  severity of a pair on several layers and hole spacing at a limit
 - Track angles in each direction, segment lengths, group membership and sheet membership
-- 35 creepage cases, including rotated slots and four project tolerances for curved walls
+- 36 creepage cases, including ties, rotated slots and four project tolerances for curved walls
 
 On 2026-12-24, the combined build for items 52, 53 and 65 matched 650 findings on the 69 test
 boards and 812 on the 13 public demos. The 650 matches include all eight findings on
@@ -145,6 +171,77 @@ include the effect of the other work on the Mac.
 | jetson-agx-thor-baseboard | 222.241 | 225.824 | +1.6% |
 | creep_round_walls | 0.745 | 0.793 | +6.4% |
 | creep_slot_limits | 0.955 | 1.010 | +5.8% |
+
+## Item 26 on macOS
+
+On 2026-12-25 we compared the arc changes with `1771e2a0` on the same Mac.
+Both builds used Release settings. We ran each build five times and alternated
+the order. Other builds ran at the same time. The median wall time for the two
+boards together in `tools/bench.py --no-kicad` increased from 4.073 s to 4.188 s
+(+2.8%). The individual runs varied from 3.0 s to 5.1 s.
+
+After review we measured CPU time with one thread to reduce the effect of the
+other builds. The table gives the median user and system time combined, in ms,
+for five runs of each build with `--threads 1 --all-track-errors --creepage-kicad`.
+
+| Board | Before | After | Change |
+|---|---:|---:|---:|
+| vme-wren | 516.362 | 530.105 | +2.7% |
+| jetson-agx-thor-baseboard | 460.698 | 476.961 | +3.5% |
+
+## Item 27 on macOS
+
+On 2026-12-25 we compared the polygon changes with the item 26 build on the same
+Mac. Both builds used Release settings. We alternated the order of the builds
+for five runs of each with `--threads 1 --all-track-errors --creepage-kicad`.
+The table gives median CPU time in ms (user and system time combined). Other
+builds ran at the same time. The differences are small compared with the variation
+between runs.
+
+| Board | Item 26 | Item 27 | Change |
+|---|---:|---:|---:|
+| vme-wren | 529.460 | 523.647 | -1.1% |
+| jetson-agx-thor-baseboard | 473.151 | 463.174 | -2.1% |
+
+The comparison used saved KiCad 10.0.9 reports for 13 demos and 80 test boards.
+We ran KiCad 10.0.9 on the two new boards. On `polygon_ties` and `zone_ties`
+together, the item 26 build missed one finding and gave seven extra findings.
+The item 27 build matched all 11. In total, it matched 812 findings on the demos
+and 678 on the 82 test boards. There were no missed or extra findings and no
+severity differences. KiCad's reporting limits prevented comparison of 222
+further findings. We did not run the private board.
+
+### Hole spacing and creepage
+
+On 2026-12-25 the item 28 build matched 812 findings on 13 demos and 692
+on 84 test boards. There were no missed or extra findings and no severity
+differences. KiCad's limits prevented comparison of 222 other findings.
+We used saved KiCad 10.0.9 reports and ran KiCad on the two new boards.
+The item 27 build gave five extra findings on `hole_ties` and three on
+`creep_ties`. The item 28 build matched all 14 findings on these boards.
+The physical model gave the same reports as before on all 36 creepage
+boards after removal of the run details. We did not run the private board.
+
+We alternated the item 27 and item 28 Release builds on the same Mac.
+Each build ran five times with `--threads 1 --all-track-errors --creepage-kicad`.
+The table gives median CPU time in ms. Both increases were smaller than the
+variation between runs. Other builds ran at the same time.
+
+| Board | Item 27 | Item 28 | Change |
+|---|---:|---:|---:|
+| vme-wren | 515.692 | 520.154 | +0.9% |
+| jetson-agx-thor-baseboard | 473.420 | 476.361 | +0.6% |
+
+## Polygon sets (item 79)
+
+The [polygon union report](research/polygon-union/README.md) gives the processor times
+and the point and area comparisons with KiCad 10.0.9. No DRC check uses the module yet.
+
+On 2026-12-25 we ran `tools/bench.py --no-kicad` on vme-wren on a busy M5 Max.
+For three runs of each Apple Clang 21 Release build, median wall time was 14.614 s
+at `1771e2a0` and 11.337 s with the module. The two CLI executables were byte-identical.
+The spread from 9.915 s to 17.043 s shows the variation under load. These measurements
+give no evidence of a change in checker speed.
 
 ## What KiCad finds that HyperDRC doesn't check
 

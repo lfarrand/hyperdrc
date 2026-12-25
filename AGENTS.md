@@ -133,16 +133,25 @@ edit. This file holds the standing rules. What to build next is in
   hole rule above 0, and a cluster without pads takes its first item's net, not the most
   common. When a finding differs, shrink it (`parity_fuzz.py run --seeds N`), read KiCad's
   code at the tag, and confirm with `kicad-cli` on a board before changing either side.
-- At exact ties KiCad's integer arithmetic decides: `Collide` is `D == 0 || D < T`, segments,
-  circles and holes add their radius to `T` and other shapes don't, gaps are truncated to whole
-  nm, rotations and arc midpoints are rounded. HyperDRC rounds turned points as KiCad does
-  and decides ties between straight shapes (tracks, vias, round and oval pads, holes) with
-  KiCad's own integer collisions (`src/kicad_int.cpp`), at any angle, and the generator makes
-  such ties. Ties within 1 nm on turned polygons, arcs, curved edges, hole to hole and creepage
-  aren't ported yet, so the generator avoids those: a mismatch only at such a tie is a
-  generator problem, not a checker bug; anything wider is a bug. A gap selected for one rule can
-  also be a tie for a different rule: the copper gap of two vias put their holes at the hole to
-  hole limit (item 22). When porting KiCad's
+- At exact ties KiCad's integer arithmetic decides. For straight shapes, `Collide` tests
+  `D == 0 || D < T`. Segments, circles and holes add their radius to `T`. KiCad rounds
+  rotations and arc midpoints. HyperDRC rounds turned points as KiCad does
+  and decides ties between straight shapes, polygons, arc tracks and curved edges with KiCad's
+  integer collisions (`src/kicad_int.cpp`). An arc against a segment can collide at the
+  effective limit. The last candidate that collides can decide the reported distance.
+  A circle or a second arc uses a strict squared-distance test. For polygon edges, use
+  KiCad's chords. For Bezier edges, use the project tolerance. Two simple polygons use
+  `SEG::Collide`, which rounds the squared point distances. A track or an axis-aligned
+  rectangle against a turned polygon uses `SEG::SquaredDistance(SEG)`, which rounds
+  the projected points. Two pours round the distance between these points before
+  comparison with the full clearance. See `polygon_ties` and `zone_ties`.
+  For round drills, test co-location with the squared distance. Then round the
+  centre distance to whole nm and subtract each truncated radius. Skip slots.
+  In KiCad's creepage model, round the result of `VECTOR2I::EuclideanNorm`.
+  Keep the square root of a squared distance and the path sum in double precision.
+  See `hole_ties` and `creep_ties` (item 28).
+  A gap selected for one rule can also be a tie for a different rule. The copper gap
+  of two vias put their holes at the hole to hole limit (item 22). When porting KiCad's
   arithmetic, read its code at the tag (`libs/kimath`): the point and the segment forms of
   `SEG::SquaredDistance` differ (one rounds a nearest point, one a double).
 - KiCad's patterns are `wxString::Matches`, not a usual wildcard match: `?` after `*` matches
@@ -180,7 +189,7 @@ edit. This file holds the standing rules. What to build next is in
   apart, not compared).
 - Creepage parity is in KiCad's model (`--creepage-kicad`, which `bench.py` and
   `parity_fuzz.py` pass) and tie-aware: for equal paths KiCad's witness items vary between
-  runs, so findings are matched by rule, net pair and distance. KiCad 10.0.8 includes zone
+  runs, so findings are matched by rule, net pair and distance. KiCad 10.0.9 includes zone
   fills; in its model other nets' tracks block paths (their centre lines may not be crossed
   or touched, except by the way round a hole they run through: `tests/kicad/creep_hole_track`)
   while other copper is ignored; a later matching rule with only a maximum leaves an earlier
@@ -203,14 +212,23 @@ edit. This file holds the standing rules. What to build next is in
   axis-aligned (KiCad's SHAPE_SIMPLE against SHAPE_RECT). Keep the port literal, quirks
   included: `tests/test_kicad_creep.cpp` works each function by hand, and
   `tests/kicad/creep_kicad_arcs` pins KiCad's answers. Lee's decision (PLAN section 3).
-  Two KiCad paths are unsound and not copied (PLAN item 15, "Not reproduced"):
-  - An arc against a curved wall: the run is marked not fully checked.
-  - An arc against a track through freed memory (KiCad 10.0.8; corrected in 10.0.9): the
-    defined reading is used, and it agrees with 10.0.9.
+  An arc against a curved wall makes the report incomplete (PLAN item 15).
+  For an arc against a track, KiCad 10.0.9 keeps the shortest path by value
+  (`creep_arc_ends`). Item 25 lists the limits for backdrilled copper.
 - In the physical creepage model the gap between two nets bounds nothing, because a path
   crosses other copper for free: never drop a pair, or leave copper out of a network, by how
   far the two ends are from each other. What bounds a path is the chain of conductors it can
   step along (`creepage_checks` in `drc.cpp`).
+- KiCad's `track_angle` check calls `std::acos` without clamping on `VECTOR2D::Dot`
+  (`drc_test_provider_track_angle.cpp`). On ARM64 (macOS Apple Silicon), KiCad contracts
+  `VECTOR2D::Dot` to FMA (`fmadd`), while on x86-64 (Linux CI) it does not. On off-axis
+  collinear tracks where `|dot|` is within 1 ULP of 1, the two KiCad builds disagree in both
+  directions (for example `(12, 5)` and `(3812566, -1210102)` give `0 deg` on ARM64 and `NaN` on
+  x86-64; `(2, 3)` and `parity_fuzz` seeds 312 and 1506 give `NaN` on ARM64 and `0 deg` on
+  x86-64). HyperDRC compiles with `-ffp-contract=off` to stay deterministic across platforms and
+  match x86-64 KiCad 10.0.9; do not clamp the dot product (both builds give `NaN` on 45 deg and
+  `(1, 5)`) and do not switch `track_checks.cpp` to `std::fma`. `tools/parity_fuzz.py` snaps
+  collinear overlapping tracks in `m_cross`, `m_end_to_end` and `m_parallel` to the nearest axis.
 - KiCad writes small distances in exponent form ("actual 1.000e-06 mm"). A parser that expects
   digits and a point drops the finding from the comparison without a word, which looks like
   an extra finding of ours. Read what KiCad can write, and make what can't be read an error.

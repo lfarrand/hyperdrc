@@ -67,8 +67,9 @@ std::vector<Connection> reversed(std::vector<Connection> v) {
 // CU_SHAPE_CIRCLE::GetRadius is an int.
 double radius(const Circle& c) { return to_int(c.r); }
 
-// VECTOR2I::EuclideanNorm is an int.
-double int_norm(Vec v) { return std::round(norm(v)); }
+// VECTOR2I::EuclideanNorm returns whole nm. KiCad keeps the square root
+// of a squared distance and the sum of the path weights in double precision.
+double int_norm(Vec v) { return std::round(kicad_norm(v)); }
 
 // How far along the segment p projects, as KiCad computes it (through the segment's angle).
 double projection(const Segment& s, Vec p) {
@@ -109,7 +110,7 @@ KicadArc arc_of_track(Vec start, Vec mid, Vec end, double width) {
         std::swap(s, e);
         angles(s, e, k.start, k.end);
     }
-    k.r = std::max(1.0, std::round(norm(s - k.c)));
+    k.r = std::max(1.0, int_norm(s - k.c));
     return k;
 }
 
@@ -125,7 +126,7 @@ std::vector<Connection> circle_circle(const Circle& c1, const Circle& c2, double
     const double R1 = radius(c1), R2 = radius(c2);
     const Vec C1 = c1.c, C2 = c2.c;
     if (norm2(C1 - C2) < (R1 - R2) * (R1 - R2)) return {};
-    const double weight = norm(C1 - C2) - R1 - R2;
+    const double weight = int_norm(C1 - C2) - R1 - R2;
     if (weight > max_weight || weight < 0) return {};
     return {{resize(C2 - C1, R1) + C1, resize(C1 - C2, R2) + C2, std::max(weight, 0.0)}};
 }
@@ -171,7 +172,7 @@ std::vector<Connection> segment_segment(const Segment& s1, const Segment& s2, do
 }
 
 Vec position_of(const Segment& s) { return rnd((s.a + s.b) * 0.5); }
-double radius_of(const Segment& s) { return to_int(norm(s.a - s.b) / 2) + to_int(s.width / 2); }
+double radius_of(const Segment& s) { return to_int(int_norm(s.a - s.b) / 2) + to_int(s.width / 2); }
 
 std::vector<Connection> circle_segment(const Circle& c, const Segment& s, double max_weight) {
     return reversed(segment_circle(s, c, max_weight));
@@ -183,7 +184,7 @@ std::vector<Connection> segment_circle(const Segment& s, const Circle& c, double
     const double half = s.width / 2;
     const double track = angle_of_deg(end - start) * (std::numbers::pi / 180);
     const Vec p = c.c;
-    const double length = norm(start - end);
+    const double length = int_norm(start - end);
     const double projected = std::cos(track) * (p.x - start.x) + std::sin(track) * (p.y - start.y);
     if (projected <= 0 || (start.x == end.x && start.y == end.y)) return circle_circle({start, half}, c, max_weight);
     if (projected >= length) return circle_circle({end, half}, c, max_weight);
@@ -204,7 +205,7 @@ std::vector<Connection> circle_arc(const Circle& c, const KicadArc& a, double ma
     const Vec cp = c.c, ap = a.c;
     const double cr = radius(c), ar = a.r;
     const Circle ring{ap, ar + a.width / 2};
-    if (norm(cp - ap) > ar + cr) {
+    if (int_norm(cp - ap) > ar + cr) {
         const auto pcs = circle_circle(c, ring, max_weight);
         if (pcs.size() == 1 && angle_in_arc(a, pcs[0].a2) < a.end) return pcs;
     }
@@ -216,7 +217,7 @@ std::vector<Connection> circle_arc(const Circle& c, const KicadArc& a, double ma
             if (!best || (best->weight > pc.weight && pc.weight > 0)) best = &pc;
     Connection pc3;
     if (norm2(cp - ap) < ar * ar && !(cp.x == ap.x && cp.y == ap.y) && angle_in_arc(a, cp) < a.end) {
-        pc3.weight = std::max(ar - norm(cp - ap) - cr, 0.0);
+        pc3.weight = std::max(ar - int_norm(cp - ap) - cr, 0.0);
         pc3.a1 = cp + resize(cp - ap, cr);
         pc3.a2 = ap + resize(cp - ap, ar - a.width / 2);
         if (!best || (best->weight > pc3.weight && pc3.weight > 0)) best = &pc3;
@@ -269,7 +270,7 @@ std::vector<Connection> arc_arc(const KicadArc& a, const KicadArc& b, double max
 // CU_SHAPE_CIRCLE::Paths( BE_SHAPE_POINT )
 std::vector<Connection> circle_point(const Circle& c, Vec p, double max_weight) {
     const double R = radius(c);
-    const double weight = norm(c.c - p) - R;
+    const double weight = int_norm(c.c - p) - R;
     if (weight > max_weight) return {};
     return {{c.c + resize(p - c.c, R), p, std::max(weight, 0.0)}};
 }
@@ -279,7 +280,7 @@ std::vector<Connection> arc_point(const KicadArc& a, Vec p, double max_weight) {
     if (angle_in_arc(a, p) < a.end) {
         if (norm2(p - a.c) > a.r * a.r) return circle_point({a.c, a.r + a.width / 2}, p, max_weight);
         Connection pc;
-        pc.weight = std::max((a.r - a.width / 2) - norm(p - a.c), 0.0);
+        pc.weight = std::max((a.r - a.width / 2) - int_norm(p - a.c), 0.0);
         pc.a1 = resize(p - a.c, a.r - a.width / 2) + a.c;
         pc.a2 = p;
         if (pc.weight > 0 && pc.weight < max_weight) return {pc};

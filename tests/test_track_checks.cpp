@@ -167,14 +167,80 @@ TEST_CASE("track_angle: tracks that lie on each other", "[track_checks]") {
     const auto against = track_joint(track(18, 0, 21, 0), track(24, 0, 19, 0));
     REQUIRE(against);
     CHECK(against->angle == 90);  // 180 less 90
-    // The dot product of equal directions can be more than 1. Its arc cosine is not a number, and no
-    // limit is then exceeded.
+    // Identical endpoints and subsegments, same and reversed directions.
+    const auto same = track_joint(track(0, 0, 3, 0), track(0, 0, 3, 0));
+    REQUIRE(same);
+    CHECK(same->at == P{1500000, 0});
+    CHECK(same->angle == 0);
+    const auto rev = track_joint(track(0, 0, 3, 0), track(3, 0, 0, 0));
+    REQUIRE(rev);
+    CHECK(rev->at == P{1500000, 0});
+    CHECK(rev->angle == 90);
+    const auto sub_same = track_joint(track(0, 0, 4, 0), track(0, 0, 2, 0));
+    REQUIRE(sub_same);
+    CHECK(sub_same->at == P{1000000, 0});
+    CHECK(sub_same->angle == 0);
+    const auto sub_rev = track_joint(track(0, 0, 4, 0), track(2, 0, 0, 0));
+    REQUIRE(sub_rev);
+    CHECK(sub_rev->at == P{1000000, 0});
+    CHECK(sub_rev->angle == 90);
+    // 1 nm collinear gap or perpendicular offset: centre lines do not meet.
+    CHECK_FALSE(track_joint(track(0, 0, 3, 0), track(3.000001, 0, 6, 0)));
+    CHECK_FALSE(track_joint(track(0, 0, 3, 0), track(0, 0.000001, 3, 0.000001)));
+    // Zero-length tracks: 90 degrees when touching; off-diagonal inside the bbox matches only
+    // when the zero-length track comes first (SEG::intersects).
+    const auto zero_zero = track_joint(track(0, 0, 0, 0), track(0, 0, 0, 0));
+    REQUIRE(zero_zero);
+    CHECK(zero_zero->angle == 90);
+    const auto zero_mid = track_joint(track(1.5, 0, 1.5, 0), track(0, 0, 3, 0));
+    REQUIRE(zero_mid);
+    CHECK(zero_mid->angle == 90);
+    const auto zero_off_a = track_joint(track(0.05, 0.06, 0.05, 0.06), track(0, 0, 3, 3));
+    REQUIRE(zero_off_a);
+    CHECK(zero_off_a->angle == 90);
+    CHECK_FALSE(track_joint(track(0, 0, 3, 3), track(0.05, 0.06, 0.05, 0.06)));
+    // The dot product of equal unit vectors can exceed 1 without clamping. Its arc cosine is then
+    // NaN, so no limit fails. HyperDRC compiles with -ffp-contract=off and matches KiCad 10.0.9 on
+    // x86-64 deterministically across platforms:
+    // - (3, 3) (45 deg) and (1, 5): |dot| > 1 on both x86-64 and ARM64 -> NaN.
+    // - (3, 2) and (1, 2): |dot| <= 1 on both x86-64 and ARM64 -> 0 deg and ~8.538e-7 deg.
+    // - (12, 5) and (3.812566, -1.210102) (seed 27000401): |dot| > 1 without FMA -> NaN.
+    // - (2, 3): |dot| == 1 without FMA -> 0 deg.
+    CHECK(std::isnan(track_joint(track(0, 0, 3, 3), track(0, 0, 3, 3))->angle));
+    CHECK(std::isnan(track_joint(track(0, 0, 1, 5), track(0, 0, 1, 5))->angle));
+    CHECK(track_joint(track(0, 0, 3, 2), track(0, 0, 3, 2))->angle == 0);
+    CHECK(track_joint(track(0, 0, 3, 2), track(6, 4, 3, 2))->angle == 180);
+    CHECK(track_joint(track(0, 0, 1, 2), track(0, 0, 1, 2))->angle == Approx(8.5377364625e-7).margin(1e-12));
+    CHECK(std::isnan(track_joint(track(0, 0, 12, 5), track(0, 0, 12, 5))->angle));
+    CHECK(std::isnan(track_joint(track(23.093717, 35.605051, 26.906283, 34.394949),
+                                 track(23.093717, 35.605051, 26.906283, 34.394949))
+                         ->angle));
+    CHECK(track_joint(track(0, 0, 2, 3), track(0, 0, 2, 3))->angle == 0);
     for (int x = 1; x < 60; ++x)
         for (int y = 0; y < 60; ++y) {
             const auto j = track_joint(track(0, 0, x, y), track(0, 0, 2 * x, 2 * y));
             REQUIRE(j);
             CHECK((std::isnan(j->angle) || j->angle < 1e-5));
         }
+
+    // DRC integration: different nets, different widths, different layers, and NaN cases.
+    const std::string min95 = "(rule a (constraint track_angle (min 95)))";
+    Pcb diff_net(false);
+    diff_net.segment(0, 0, 3, 0, 0.2, "F.Cu", "A").segment(0, 0, 3, 0, 0.2, "F.Cu", "B");
+    CHECK(angles(diff_net, min95).size() == 2);
+    Pcb diff_width(false);
+    diff_width.segment(0, 0, 3, 0, 0.1, "F.Cu", "A").segment(0, 0, 3, 0, 0.5, "F.Cu", "A");
+    CHECK(angles(diff_width, min95).size() == 2);
+    Pcb diff_layer(false);
+    diff_layer.segment(0, 0, 3, 0, 0.2, "F.Cu", "A").segment(0, 0, 3, 0, 0.2, "B.Cu", "A");
+    CHECK(angles(diff_layer, min95).empty());
+    Pcb nan_pair(false);
+    nan_pair.raw(R"((segment (start 23.093717 35.605051) (end 26.906283 34.394949) (width 0.25) (layer "F.Cu") (net 1)))");
+    nan_pair.raw(R"((segment (start 23.093717 35.605051) (end 26.906283 34.394949) (width 0.3) (layer "F.Cu") (net 2)))");
+    CHECK(angles(nan_pair, min95).empty());
+    Pcb ok_pair(false);
+    ok_pair.segment(0, 0, 3, 2, 0.25, "F.Cu", "A").segment(0, 0, 3, 2, 0.3, "F.Cu", "A");
+    CHECK(angles(ok_pair, min95).size() == 2);
 }
 
 TEST_CASE("track_angle: a track that meets another along its length", "[track_checks]") {

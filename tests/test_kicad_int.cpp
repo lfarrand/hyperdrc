@@ -9,6 +9,7 @@
 
 #include "../src/core_shape.hpp"
 #include "../src/kicad_int.hpp"
+#include "../src/kicad_arc.hpp"
 
 using namespace hd::kicad_int;
 
@@ -44,6 +45,20 @@ TEST_CASE("kicad_int: isqrt is the floor of the square root", "[kicad_int]") {
     CHECK(isqrt(25) == 5);
     CHECK(isqrt(1000000000000000000LL) == 1000000000LL);
     CHECK(isqrt(999999999999999999LL) == 999999999LL);
+}
+
+TEST_CASE("kicad_int: resize matches VECTOR2I::Resize", "[kicad_int]") {
+    CHECK(resize({0, 0}, 100) == P{0, 0});
+    CHECK(resize({300, 400}, 0) == P{0, 0});
+    CHECK(resize({300, 400}, 1000) == P{600, 800});
+    CHECK(resize({-300, 400}, -1000) == P{600, -800});
+    CHECK(resize({100, -100}, 1000) == P{707, -707});  // 45-degree shortcut
+    // Seed 104061373: exact rounded shift from hole centre to hole rim.
+    CHECK(resize({-340752, 79923}, 100000) == P{-97358, 22835});
+    // Coordinates past 2^31 fall back without overflow.
+    CHECK(resize({3000000000LL, 4000000000LL}, 5000) == P{3000, 4000});
+    CHECK(resize({300, 4000000000LL}, 5000) == P{0, 5000});
+    CHECK(resize({300, 400}, 5000000000LL) == P{3000000000LL, 4000000000LL});
 }
 
 TEST_CASE("kicad_int: nearest points and squared distances", "[kicad_int]") {
@@ -120,6 +135,196 @@ TEST_CASE("kicad_int: ties are decided by KiCad's integers only within KiCad's c
     CHECK_FALSE(hd::kicad_tie(p, q, 0.5).has_value());
     q.a = {-1000, 5};
     hd::Polygon square({{{0, 0}, {10, 0}, {10, 10}}});
-    q.poly = &square;                                   // polygons aren't ported
+    q.poly = &square;                                   // polygon tests use collision()
     CHECK_FALSE(hd::kicad_tie(p, q, 0.5).has_value());
+}
+
+namespace {
+
+hd::CoreShape semicircle(double x, double r, double half, bool lower = false) {
+    hd::CoreShape shape;
+    shape.a = {x + r, 0};
+    shape.b = {x - r, 0};
+    shape.r = half;
+    shape.curved = hd::make_kicad_arc(shape.a, {x, lower ? -r : r}, shape.b, shape.arc);
+    return shape;
+}
+
+hd::CoreShape stroke(hd::Vec a, hd::Vec b, double half) {
+    hd::CoreShape shape;
+    shape.a = a;
+    shape.b = b;
+    shape.r = half;
+    return shape;
+}
+
+}  // namespace
+
+TEST_CASE("kicad_int: arcs accept equality against a segment but exclude it against a circle", "[kicad_int]") {
+    for (bool lower : {false, true}) {
+        const auto arc = semicircle(0, 10000, 100, lower);
+        const double y = lower ? -10400 : 10400;
+        // Centre lines are 400 nm apart. Half widths 100 and 200 leave 100 nm.
+        auto seg = stroke({-500, y}, {500, y}, 200);
+        auto hit = arc_collision(arc, seg, 100, 100);
+        REQUIRE(hit);
+        CHECK(hit->hit);
+        CHECK(hit->actual == 100);
+        CHECK_FALSE(arc_collision(seg, arc, 100, 99)->hit);
+        CHECK_FALSE(arc_collision(seg, arc, 100, 90));
+        seg.a = seg.b = {0, y};
+        seg.circle = true;
+        CHECK_FALSE(arc_collision(seg, arc, 100, 100)->hit);
+        CHECK(arc_collision(arc, seg, 100, 101)->actual == 100);
+        // The two circles intersect at two points in the selected half.
+        seg.a = seg.b = {0, lower ? -10000.0 : 10000.0};
+        CHECK(arc_collision(arc, seg, 0, 0)->hit);
+        seg.circle = false;
+        seg.a = {0, 0};
+        seg.b = {0, 2 * y};
+        CHECK(arc_collision(arc, seg, 0, 0)->actual == 0);
+    }
+    // Projection onto the other half of the circle: use the end at (10000, 0).
+    auto arc = semicircle(0, 10000, 100);
+    auto equal = stroke({0, 0}, {0, 0}, 10000);
+    equal.circle = true;
+    CHECK(arc_collision(semicircle(0, 10000, 0), equal, 0, 0)->hit);
+    auto end = stroke({10300, -400}, {10300, -400}, 200);
+    CHECK(arc_collision(arc, end, 200, 200)->actual == 200);
+    arc.arc.line = true;
+    CHECK_FALSE(arc_collision(arc, end, 200, 200)->hit);
+    CHECK(arc_collision(arc, end, 200, 201)->hit);
+    CHECK_FALSE(arc_collision(end, end, 0, 0));
+}
+
+TEST_CASE("kicad_int: arc pairs adjust both witnesses in order", "[kicad_int]") {
+    const auto a = semicircle(0, 10000, 100);
+    const auto b = semicircle(0, 10400, 200);
+    CHECK_FALSE(arc_collision(a, b, 100, 100)->hit);
+    CHECK(arc_collision(b, a, 100, 101)->actual == 100);
+    CHECK(arc_collision(a, a, 0, 0)->hit);
+    CHECK(arc_collision(a, semicircle(0, 10200, 200), -100, 0)->hit);
+    // Centres 12000 apart. Both arcs pass through (6000, 8000).
+    CHECK(arc_collision(a, semicircle(12000, 10000, 100), 0, 0)->hit);
+    // Centres on a horizontal line, outermost ends 400 apart.
+    CHECK(arc_collision(a, semicircle(20400, 10000, 200), 100, 101)->actual == 100);
+    // The smaller circle lies inside the other. Its right end is 400 from the outer circle.
+    CHECK(arc_collision(a, semicircle(1600, 8000, 200), 100, 101)->actual == 100);
+    auto shifted = semicircle(0, 10000, 100);
+    shifted.a.y = shifted.b.y = 20400;
+    REQUIRE(hd::make_kicad_arc(shifted.a, {0, 10400}, shifted.b, shifted.arc));
+    CHECK(arc_collision(a, shifted, 200, 201)->actual == 200);
+    // The closest point on the upper circle is outside the upper arc.
+    const auto upper = semicircle(0, 10000, 100);
+    shifted.a.y = shifted.b.y = -20400;
+    REQUIRE(hd::make_kicad_arc(shifted.a, {0, -10400}, shifted.b, shifted.arc));
+    CHECK_FALSE(arc_collision(upper, shifted, 200, 201)->hit);
+    CHECK_FALSE(arc_collision(shifted, upper, 200, 201)->hit);
+}
+
+TEST_CASE("kicad_int: a ring excludes the interior and a large arc uses its two chords", "[kicad_int]") {
+    auto ring = semicircle(0, 10000, 0);
+    ring.arc = hd::full_circle({0, 0}, 10000);
+    ring.a = ring.b = ring.arc.s;
+    CHECK_FALSE(arc_collision(ring, stroke({0, 0}, {1, 0}, 100), 9899, 9898)->hit);
+    const auto tangent = stroke({-100, 10400}, {100, 10400}, 200);
+    CHECK_FALSE(arc_collision(ring, tangent, 200, 200)->hit);
+    CHECK(arc_collision(ring, tangent, 200, 201)->actual == 200);
+    ring.a = {0, 0};
+    ring.b = {40e6, 0};
+    REQUIRE(hd::make_kicad_arc(ring.a, {20e6, 100000}, ring.b, ring.arc));
+    // At x = 10 mm the first chord passes through y = 50000 nm.
+    auto point = stroke({10e6, 50000}, {10e6, 50000}, 0);
+    CHECK(arc_collision(ring, point, 25000, 0)->hit);
+    point.a = point.b = {1e12, 1e12};
+    CHECK_FALSE(arc_collision(ring, point, 0, 0));
+}
+
+TEST_CASE("kicad_int: two polygons and a segment use different projections", "[kicad_int]") {
+    // The projection of (7,-2) on (0,0)-(10,20) is (0.6,1.2).
+    // Rounded point (1,1): 6^2 + 3^2 = 45. Rounded square: 51.2 -> 51.
+    const hd::Polygon wedge({{{0, 0}, {10, 20}, {-10, 20}}});
+    hd::CoreShape p, q;
+    p.poly = &wedge;
+    auto line = stroke({7, -2}, {17, -2}, 2);
+    for (bool circle : {false, true}) {
+        line.circle = circle;
+        if (circle) line.b = line.a;
+        CHECK_FALSE(collision(p, line, 5.155, 4)->hit);  // 45 >= 6^2
+        CHECK(collision(line, p, 5.155, 5)->hit);        // 45 < 7^2
+        CHECK(collision(p, line, 5.155, 5)->actual == 4);
+    }
+    line.circle = false;  // a drill or zero-length track
+    CHECK_FALSE(collision(p, line, 5.155, 5)->hit);
+    CHECK(collision(p, line, 5.155, 6)->actual == 5);
+    const hd::Polygon box({{{7, -2}, {17, -2}, {17, -12}, {7, -12}}});
+    REQUIRE(box.axis_rectangle());
+    CHECK_FALSE(wedge.axis_rectangle());
+    CHECK_FALSE(hd::rect_polygon({}, 100, 200, 30).axis_rectangle());
+    CHECK(hd::rect_polygon({}, 100, 200, 90).axis_rectangle());
+    q.poly = &box;
+    CHECK_FALSE(collision(p, q, 7.155, 7)->hit);  // two simple polygons
+    CHECK(collision(p, q, 7.155, 8)->actual == 7);
+    q.rect = true;
+    CHECK(collision(p, q, 7.155, 7)->actual == 6);  // SHAPE_RECT against SHAPE_SIMPLE
+    q.rect = false;
+    p.r = 2;  // the same edge as a stroke on a round rectangle
+    CHECK(collision(p, q, 5.155, 5)->actual == 4);
+    CHECK_FALSE(collision(p, q, 5.155, 10));
+    CHECK_FALSE(collision(q, p, 5, -1));
+    line.a = line.b = {1e12, 0};
+    CHECK_FALSE(collision(p, line, 1, 1));
+}
+
+TEST_CASE("kicad_int: polygon contact, holes and closing sides", "[kicad_int]") {
+    const hd::Polygon frame({{{0, 0}, {40, 0}, {40, 40}, {0, 40}}, {{10, 10}, {30, 10}, {30, 30}, {10, 30}}});
+    hd::CoreShape p;
+    p.poly = &frame;
+    CHECK_FALSE(frame.axis_rectangle());
+    auto line = stroke({14, 18}, {14, 20}, 4);
+    CHECK_FALSE(collision(p, line, 0, 0)->hit);  // exactly touching the left edge of the hole
+    CHECK(collision(p, line, 0, 1)->actual == 0);
+    line.r = 5;
+    CHECK(collision(p, line, -1, 0)->hit);
+    line = stroke({5, 5}, {6, 6}, 0);
+    CHECK(collision(p, line, 0, 0)->hit);
+    const hd::Polygon crossing({{{-1, 2}, {2, 2}, {1, 3}}});
+    line.poly = &crossing;
+    CHECK(collision(line, p, 0, 0)->hit);
+    const hd::Polygon close({{{-1, 2}, {-1, 2}, {-3, 3}}});
+    line.poly = &close;
+    CHECK_FALSE(collision(line, p, 1, 1)->hit);
+    CHECK(collision(line, p, 1, 2)->actual == 1);
+}
+
+TEST_CASE("kicad_int: an arc at the side of a polygon", "[kicad_int]") {
+    const auto arc = semicircle(0, 10000, 100);
+    const auto box = hd::rect_polygon({0, 10700}, 2000, 1000, 0);
+    hd::CoreShape p;
+    p.poly = &box;
+    // y = 10200 leaves 100 nm after the arc half width. A simple polygon
+    // rejects equality even when the arc against its bottom side accepts it.
+    for (bool rect : {false, true}) {
+        p.rect = rect;
+        CHECK_FALSE(collision(arc, p, 100, 100)->hit);
+        CHECK(collision(p, arc, 100, 101)->actual == 100);
+    }
+    p.r = 50;
+    CHECK(collision(p, arc, 50, 50)->hit);
+    CHECK(collision(p, arc, 50, 50)->actual == 50);
+    CHECK_FALSE(collision(p, arc, 50, 49)->hit);
+    CHECK_FALSE(collision(p, arc, 50, 1));
+
+    // The arc is on the board, but the far intersection of the diagonal
+    // and the circle is more than 3 m from the start of that edge.
+    const hd::Polygon large({{{-1e9, -1e9}, {0, 0}, {-1e9, 0}}});
+    hd::CoreShape quarter;
+    quarter.a = {0, 1e9};
+    quarter.b = {1e9, 0};
+    quarter.curved = hd::make_kicad_arc(quarter.a, {292893219, 292893219}, quarter.b, quarter.arc);
+    REQUIRE(quarter.curved);
+    p = {};
+    p.poly = &large;
+    const double gap = hd::closest_cores(p, quarter).dist;
+    CHECK_FALSE(collision(p, quarter, gap, std::round(gap)));
 }

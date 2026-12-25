@@ -155,22 +155,26 @@ static bool effective_line(Vec start, Vec mid, Vec end) {
 // From a radius of 1.07 m KiCad measures the chords start-mid and mid-end (SHAPE_ARC::Collide).
 static constexpr double kLargeRadius = std::numeric_limits<int>::max() / 2.0;
 
-bool kicad_large_circle(double radius) { return radius >= kLargeRadius - 2; }
+bool kicad_large_circle(double radius) { return radius >= kLargeRadius; }
 
-bool make_kicad_arc(Vec start, Vec mid, Vec end, Arc& out, bool* large_arc) {
+bool make_kicad_arc(Vec start, Vec mid, Vec end, Arc& out) {
+    if (start.x == end.x && start.y == end.y && (mid.x != start.x || mid.y != start.y)) {
+        const Vec c = kicad_arc_center(start, mid, end);
+        out = full_circle(c, length(start - c));
+        out.s = out.e = start;
+        out.mid = mid;
+        out.a0 = std::atan2(start.y - c.y, start.x - c.x);
+        return true;
+    }
     if (!make_arc(start, mid, end, out)) return false;
     // KiCad does not use the circle of an arc that is a line to the nanometre: it measures the
     // chord. The exact arc stays, within a nanometre or so of it; the rounded centre can be far off.
-    if (effective_line(start, mid, end)) return true;
+    out.line = effective_line(start, mid, end);
+    if (out.line) return true;
     const Vec c = kicad_arc_center(start, mid, end);
     const double r = length(start - c);
-    // The two chords are not reproduced (docs/PLAN.md, item 26): the exact arc stays.
-    if (r >= kLargeRadius) {
-        if (large_arc) *large_arc = true;
-        return true;
-    }
     out.c = c;
-    out.r = r;  // CIRCLE cuts it to an int, and the distance is then rounded: ties are not done here
+    out.r = r;
     // make_arc set s and e so that the arc is counter-clockwise from s.
     auto angle = [&](Vec p) { return std::atan2(p.y - c.y, p.x - c.x); };
     out.a0 = angle(out.s);
@@ -205,6 +209,131 @@ DrawnArc drawn_arc(Vec start, Vec mid, Vec end) {
 ArcPoints shape_arc_points(const DrawnArc& a) {
     const double turn = arc_angle_deg(a);
     return {a.start, turned_start(a, turn / 2), turned_start(a, turn)};
+}
+
+// SHAPE_LINE_CHAIN::Append uses ARC_HIGH_DEF / 5. The first and last
+// chords span half an increment. Move the other vertices out by half the error.
+std::vector<Vec> polygon_arc_points(Vec s, Vec m, Vec e) {
+    constexpr double error = 1000;
+    if (cross(m - s, e - s) == 0 && (s.x != e.x || s.y != e.y)) return {s, e};
+    const Vec c = kicad_arc_center(s, m, e);
+    const double r = length(s - c);
+    const double from = kicad_angle_deg(s - c);
+    double turn = kicad_angle_deg(e - c) - from;
+    if (s.x == e.x && s.y == e.y) turn = 360;
+    else if (cross(e - m, s - m) > 0) {
+        if (turn < 0) turn += 360;
+    } else if (turn > 0) turn -= 360;
+    std::vector<Vec> points{s};
+    const double radius = std::floor(r);
+    if (turn != 0 && r >= error / 2 && closest_point_segment(m, s, e).dist >= error / 2) {
+        const double step = std::min(45.0, 180 / std::numbers::pi * std::acos(1 - error / radius) * 2);
+        const int count = std::max(2, static_cast<int>(std::round(std::abs(turn) / step)));
+        const double full = std::max(3.0, std::floor(count * 360.0 / std::abs(turn)));
+        const double extra = std::round(std::abs(radius * (1 - 1 / std::cos(std::numbers::pi / full))));
+        for (int i = 1; i < 2 * count; i += 2) {
+            const double angle = (from < 0 ? from + 360 : from) + turn * i / (2 * count);
+            const double distance = r + extra / 2;
+            points.push_back({std::round(c.x + distance * kicad_cos(angle)), std::round(c.y + distance * kicad_sin(angle))});
+        }
+    }
+    points.push_back(e);
+    return points;
+}
+
+namespace {
+
+// BEZIER_POLY::GetPoly for the four control points of gr_curve and fp_curve.
+struct Cubic {
+    Vec a, b, c, d;
+
+    std::pair<Cubic, Cubic> split(double t) const {
+        auto lerp = [&](Vec x, Vec y) { return x + (y - x) * t; };
+        const Vec l = lerp(a, b), mid = lerp(b, c), r = lerp(c, d);
+        const Vec ll = lerp(l, mid), rr = lerp(mid, r), join = lerp(ll, rr);
+        return {{a, l, ll, join}, {join, rr, r, d}};
+    }
+
+    bool flat(double error) const {
+        const Vec v = d - a;
+        const double x = cross(v, b - a), y = cross(v, c - a);
+        if (dot(v, v) == 0) return false;
+        const double inverse = 1 / dot(v, v);
+        const double f = x * y > 0 ? 0.75 : 4.0 / 9;
+        return x * x * inverse * (f * f) <= error * error && y * y * inverse * (f * f) <= error * error;
+    }
+
+    // numberOfInflectionPoints can rule out a split before the quadratic test.
+    bool may_bend() const {
+        const Vec u = b - a, v = c - b, w = d - c;
+        if (cross(u, v) * cross(v, w) < 0) return true;
+        return cross(u, v) * cross(u, w) <= 0 && (dot(u, v) > 0) == (dot(v, w) > 0);
+    }
+
+    int bends(double& first) const {
+        const Vec u = a * -1 + b * 3 - c * 3 + d, v = a * 3 - b * 6 + c * 3, w = a * -3 + b * 3;
+        const double x = 3 * cross(u, v), y = 3 * cross(u, w), z = cross(v, w);
+        const double disc = y * y - 4 * x * z;
+        if (x == 0 || disc < 0) return 0;
+        const double h = std::sqrt(disc);
+        double t = (-y + h) / (2 * x), s = (-y - h) / (2 * x);
+        if (t > s) std::swap(t, s);
+        first = t > 0 && t < 1 ? t : s;
+        if (first <= 0 || first >= 1) return 0;
+        return s < 1 && s - first > 0.00001 ? 2 : 1;
+    }
+
+    void halve(std::vector<Vec>& out, double error) const {
+        if (a.x == d.x && a.y == d.y) return;
+        if (flat(error)) {
+            out.push_back(d);
+            return;
+        }
+        auto [left, right] = split(0.5);
+        left.halve(out, error);
+        right.halve(out, error);
+    }
+
+    void approximate(std::vector<Vec>& out, double error) const {
+        Cubic rest = *this;
+        while (!rest.flat(error)) {
+            const Vec v = rest.b - rest.a;
+            const double len = length(v);
+            const double deviation = len < 1e-3 ? 0 : std::abs(v.y / len * rest.c.x - v.x / len * rest.c.y + cross(rest.b, rest.a) / len);
+            const double t = deviation == 0 ? 2 : 2 * std::sqrt(error / (3 * deviation));
+            if (t > 1) {
+                rest.halve(out, error);
+                return;
+            }
+            auto [left, right] = rest.split(t);
+            left.halve(out, error);
+            rest = right;
+        }
+        out.push_back(d);
+    }
+};
+}  // namespace
+
+std::vector<Vec> bezier_points(Vec a, Vec b, Vec c, Vec d, double error) {
+    error = std::clamp(std::round(error), 100.0, 1e6);
+    const Cubic curve{a, b, c, d};
+    std::vector<Vec> out{a};
+    double t = 0;
+    const int bends = curve.may_bend() ? curve.bends(t) : 0;
+    if (!bends) curve.approximate(out, error);
+    else {
+        auto [left, right] = curve.split(t);
+        left.approximate(out, error);
+        if (bends == 1) right.approximate(out, error);
+        else if (right.bends(t)) {
+            auto [middle, end] = right.split(t);
+            middle.halve(out, error);
+            end.approximate(out, error);
+        } else out.push_back(d);
+    }
+    if (out.size() == 1) out.push_back(d);
+    for (Vec& p : out) p = {std::round(p.x), std::round(p.y)};
+    return out;
 }
 
 }  // namespace hd

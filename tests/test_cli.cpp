@@ -97,21 +97,20 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
     CHECK_THAT(uf.out, ContainsSubstring("not checked yet: 1 zones (not filled)"));
     CHECK_THAT(uf.err, ContainsSubstring("note: 1 zones not filled: not checked"));
 
-    // A Bezier curve in the outline is not read. The board is not proven clean, and a finding
-    // elsewhere gives its own exit code.
+    // A straight Bezier edge is 0.05 mm from the track.
     Pcb curve;
     curve.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND");
     curve.raw("(gr_curve (pts (xy 0 0.15) (xy 3 0.15) (xy 6 0.15) (xy 10 0.15)) (layer \"Edge.Cuts\") (uuid \"c1\"))");
     auto in4 = hd::test::write_tmp("cli_outline_curve.kicad_pcb", curve.str());
     Run oc = run({"--input", in4.string(), "-v", "--report", "-"});
-    CHECK(oc.rc == kExitIncomplete);
-    CHECK_THAT(oc.out, ContainsSubstring("\"complete\": false"));
-    CHECK_THAT(oc.err, ContainsSubstring("outline graphic 'gr_curve' skipped"));
+    CHECK(oc.rc == kExitViolations);
+    CHECK_THAT(oc.out, ContainsSubstring("\"complete\": true"));
+    CHECK_THAT(oc.out, ContainsSubstring("copper_edge_clearance"));
     curve.segment(0, 0.3, 10, 0.3, 0.2, "F.Cu", "+5V");
     auto in5 = hd::test::write_tmp("cli_outline_curve_short.kicad_pcb", curve.str());
     Run ocv = run({"--input", in5.string(), "--report", "-"});
     CHECK(ocv.rc == kExitViolations);
-    CHECK_THAT(ocv.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(ocv.out, ContainsSubstring("\"complete\": true"));
 
     // Rules that KiCad 5 kept in the board file, which are not read: the same.
     auto in6 = hd::test::write_tmp("cli_kicad5.kicad_pcb", "(kicad_pcb (version 20171130) (layers (0 F.Cu signal) (31 B.Cu signal))"
@@ -433,3 +432,21 @@ TEST_CASE("cli: creepage is not fully checked while copper graphics or text are 
     CHECK(run({"--input", clean.string(), "--no-project"}).rc == kExitClean);
 }
 
+TEST_CASE("cli: machining on a pad or via prevents a clean report", "[cli]") {
+    for (const std::string field : {"backdrill (size 1) (layers F.Cu B.Cu)", "tertiary_drill (size 1) (layers B.Cu F.Cu)",
+                                    "front_post_machining counterbore (size 1) (depth 0.2)",
+                                    "back_post_machining countersink (size 1) (angle 90)"}) {
+        for (bool via : {false, true}) {
+            Pcb p;
+            if (via)
+                p.raw("(via (at 1 2) (size 1) (drill 0.5) (layers F.Cu B.Cu) (" + field + "))");
+            else
+                p.raw("(footprint F (layer F.Cu) (at 0 0) (pad 1 thru_hole circle (size 1 1) (drill 0.5) (layers *.Cu) (" + field + ")))");
+            const auto path = hd::test::write_tmp("cli_machining.kicad_pcb", p.str());
+            const Run result = run({"--input", path.string(), "--report", "-"});
+            CHECK(result.rc == kExitIncomplete);
+            CHECK_THAT(result.out, ContainsSubstring("\"complete\": false"));
+            CHECK_THAT(result.out, ContainsSubstring((via ? "via " : "pad ") + field.substr(0, field.find(' ')) + " not fully checked"));
+        }
+    }
+}

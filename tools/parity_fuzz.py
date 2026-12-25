@@ -67,21 +67,7 @@ import bench  # noqa: E402
 NAMESPACE = uuid.UUID("2b7d8a52-55f1-4d0c-9c1e-5a3f8f0d4e61")
 EPS_NM = 500                                   # KiCad's DRCEpsilon
 DELTAS_NM = [-600, -400, 0, 400, 600]          # around a threshold: either side of the epsilon
-# Exact ties (a gap of exactly 0 or 1 nm, or exactly at a limit) where HyperDRC decides them as
-# KiCad's integer arithmetic does: straight, axis-aligned geometry, and tracks, vias and round or
-# oval pads at any angle (src/kicad_int.hpp ports KiCad's SEG and circle collisions), except on
-# boards with creepage rules. Polygons (rectangular and round-rect pads turned off the axes),
-# arcs, curved board edges, hole to hole and creepage are not ported yet, so they keep a few nm
-# away from every tie.
-INEXACT_DELTAS_NM = [-600, -400, 400, 600]
 TOUCH_NM = [0, 0, -1, 1, -EPS_NM, EPS_NM]
-INEXACT_TOUCH_NM = [-5, 5, -EPS_NM, EPS_NM]
-# KiCad rounds the distance between two hole centres to whole nm before it compares the hole gap
-# with the limit (drc_test_provider_hole_to_hole.cpp); HyperDRC doesn't yet (docs/PLAN.md, item
-# 28). A turned pair of vias whose hole gap comes within HOLE_TIE_NM of a limit, even when the
-# gap was chosen for the copper, is moved to HOLE_OFF_TIE_NM inside it.
-HOLE_TIE_NM = 4
-HOLE_OFF_TIE_NM = 6
 HERE = os.path.dirname(os.path.abspath(__file__))
 IGNORE_FILE = os.path.join(HERE, "parity_fuzz_ignore.json")
 ISSUE_LABEL = "parity-fuzz"
@@ -228,17 +214,32 @@ class Gen:
     def width(self):
         return self.pick([100000, 120000, 150000, 200000, 250000, 300000])
 
-    def gap(self, kind="clearance", exact=True):
-        """A gap near one of the board's thresholds of this kind, touching, or a plain one.
-        exact: the geometry is straight and axis-aligned, so exact ties are allowed."""
-        t = self.targets.get(kind) or [200000]
+    def gap(self, kind="clearance", turned=False):
+        """Use the full minimum for creepage and the reduced minimum for drills.
+        Keep the same number of random choices for the 13 hole seeds from item 22."""
+        if turned and (self.creepage or kind == "hole_to_hole"):
+            return self.boundary_gap(kind)
         roll = self.r.random()
         if roll < 0.7:
-            return self.pick(t) + self.pick(DELTAS_NM if exact else INEXACT_DELTAS_NM)
+            deltas = [-1, 0, 1, 400, 600] if self.creepage and kind == "clearance" else DELTAS_NM
+            if kind == "hole_to_hole":
+                deltas = [-EPS_NM - 1, -EPS_NM, -EPS_NM + 1, 0, 600]
+            return self.pick(self.targets.get(kind) or [200000]) + self.pick(deltas)
         if roll < 0.85:
-            return self.pick(TOUCH_NM if exact else INEXACT_TOUCH_NM)
-        g = self.r.randint(-200000, 400000)
-        return g if exact or abs(g) > 5 else 6
+            return self.pick(TOUCH_NM)
+        return self.r.randint(-200000, 400000)
+
+    def boundary_gap(self, kind="clearance"):
+        """Test contact and the effective limit. Keep four choices for old seeds."""
+        roll = self.r.random()
+        if roll < 0.7:
+            value = self.pick(self.targets[kind])
+            if self.creepage and kind == "clearance":
+                return value + self.pick([-1, 0, 1, -EPS_NM])
+            return max(0, value - EPS_NM) + self.pick([-1, 0, 1, EPS_NM])
+        if roll < 0.85:
+            return self.pick([-1, 0, -EPS_NM, 1])
+        return self.r.randint(-200000, 400000)
 
     def cell(self):
         if not self.cells:
@@ -254,22 +255,11 @@ class Gen:
         """Whether an angle from angle() keeps geometry on the axes."""
         return a in (0.0, math.pi / 2, math.pi, -math.pi / 2)
 
-    def turned_ties(self, on_axes):
-        """Whether straight shapes (tracks, vias, round and oval pads) may sit exactly at a tie:
-        on the axes always; turned, only on boards without creepage rules (the checker decides
-        such a tie with KiCad's integer collisions, the creepage engine doesn't yet)."""
-        return on_axes or not self.creepage
-
-    def off_hole_ties(self, d, radii):
-        """The distance d between two hole centres, moved when the gap between the holes (d less
-        both radii) is at a hole to hole limit of the board (a rule's value less the epsilon):
-        nearer, so that both checkers report the pair. Uses no random number, so the rest of
-        the board stays what it was."""
-        for t in self.targets["hole_to_hole"]:
-            tie = radii + t - EPS_NM
-            if t > EPS_NM and abs(d - tie) <= HOLE_TIE_NM:
-                return tie - HOLE_OFF_TIE_NM
-        return d
+    @staticmethod
+    def nearest_axis(a):
+        """The axis angle nearest to a, for collinear tracks whose dot product near 1 would
+        otherwise depend on whether KiCad's compiler contracts multiply-add (ARM FMA)."""
+        return (0.0, math.pi / 2, math.pi, -math.pi / 2)[round(a / (math.pi / 2)) % 4]
 
     # -- items --
     def track(self, p, q, w, layer, net):
@@ -613,9 +603,11 @@ class Gen:
     def m_parallel(self):
         cx, cy = self.cell()
         a, w1, w2, (n1, n2), lay = self.angle(), self.width(), self.width(), self.nets2(), self.layer()
-        g = self.gap(exact=self.turned_ties(self.axis(a)))
+        g = self.gap(turned=not self.axis(a))
         L = self.r.randint(1000000, 4000000)
         off = (w1 + w2) / 2 + g
+        if abs(off) <= 1 and not self.axis(a):
+            a = self.nearest_axis(a)
         for (y, w, n) in ((0, w1, n1), (off, w2, n2)):
             p = rot(-L / 2, y, a)
             q = rot(L / 2 + (self.r.randint(-500000, 500000) if y else 0), y, a)
@@ -624,8 +616,10 @@ class Gen:
     def m_end_to_end(self):
         cx, cy = self.cell()
         a, w1, w2, (n1, n2), lay = self.angle(), self.width(), self.width(), self.nets2(), self.layer()
-        g = self.gap(exact=self.turned_ties(self.axis(a)))
+        g = self.gap(turned=not self.axis(a))
         d = (w1 + w2) / 2 + g
+        if d <= 0 and not self.axis(a):
+            a = self.nearest_axis(a)
         p0, p1 = rot(-3000000, 0, a), rot(0, 0, a)
         q0, q1 = rot(d, 0, a), rot(d + 2000000, 0, a)
         self.track((cx + p0[0], cy + p0[1]), (cx + p1[0], cy + p1[1]), w1, lay, n1)
@@ -637,6 +631,8 @@ class Gen:
         cx, cy = self.cell()
         a, (n1, n2), lay = self.angle(), self.nets2(), self.layer()
         b = a + self.pick([math.pi / 2, math.pi / 3, 0.0])     # 0: coincident
+        if b == a and not self.axis(a):
+            a = b = self.nearest_axis(a)
         for ang, n in ((a, n1), (b, n2)):
             p, q = rot(-2000000, 0, ang), rot(2000000 if self.r.random() < 0.8 else 0, 0, ang)
             self.track((cx + p[0], cy + p[1]), (cx + q[0], cy + q[1]), self.width(), lay, n)
@@ -655,20 +651,23 @@ class Gen:
         a0, span = self.r.uniform(-math.pi, math.pi), self.r.uniform(0.5, 4.5)
         s, m, e = self.arc_points(cx, cy, R, a0, span, self.r.random() < 0.5)
         self.arc(s, m, e, w1, lay, n1)
-        g = self.gap(exact=False)
+        g = self.boundary_gap()
         t = a0 + span * self.r.uniform(0.2, 0.8)
         inside = self.r.random() < 0.3 and R > 1500000
         d = R - (w1 + w2) / 2 - g if inside else R + (w1 + w2) / 2 + g
+        L = self.r.randint(100000, 600000) if inside else self.r.randint(200000, 2000000)
+        # Inside a circle, the two ends of a tangent segment are closest to the arc.
+        if inside and d > L:
+            d = math.sqrt(d * d - L * L)
         px, py = cx + d * math.cos(t), cy + d * math.sin(t)
         tx, ty = -math.sin(t), math.cos(t)
-        L = self.r.randint(100000, 600000) if inside else self.r.randint(200000, 2000000)
         self.track((px - tx * L, py - ty * L), (px + tx * L, py + ty * L), w2, lay, n2)
 
     def m_arc_arc(self):
         cx, cy = self.cell()
         R1 = self.r.randint(800000, 2500000)
         w1, w2, (n1, n2), lay = self.width(), self.width(), self.nets2(), self.layer()
-        R2 = R1 + (w1 + w2) / 2 + self.gap(exact=False)
+        R2 = R1 + (w1 + w2) / 2 + self.boundary_gap()
         a0, span = self.r.uniform(-math.pi, math.pi), self.r.uniform(0.5, 3.5)
         self.arc(*self.arc_points(cx, cy, R1, a0, span, self.r.random() < 0.5), w=w1, layer=lay, net=n1)
         b0 = a0 + self.r.uniform(-0.5, 0.5)
@@ -682,9 +681,9 @@ class Gen:
         (n1, n2), w = self.nets2(), self.width()
         a = self.angle()
         if self.r.random() < 0.5:
-            d = size / 2 + w / 2 + self.gap(exact=self.turned_ties(self.axis(a)))
+            d = size / 2 + w / 2 + self.gap(turned=not self.axis(a))
         else:
-            d = drill / 2 + w / 2 + self.gap("hole_clearance", exact=self.turned_ties(self.axis(a)))
+            d = drill / 2 + w / 2 + self.gap("hole_clearance", turned=not self.axis(a))
         self.via((cx, cy), size, drill, n1, kind)
         p, q = rot(-1500000, d, a), rot(1500000, d, a)
         self.track((cx + p[0], cy + p[1]), (cx + q[0], cy + q[1]), w, self.layer(), n2)
@@ -697,13 +696,11 @@ class Gen:
         a = self.angle()
         roll = self.r.random()
         if roll < 0.4:
-            d = (d1 + d2) / 2 + self.gap("hole_to_hole", exact=self.axis(a))
+            d = (d1 + d2) / 2 + self.gap("hole_to_hole", turned=not self.axis(a))
         elif roll < 0.8:
-            d = (s1 + s2) / 2 + self.gap(exact=self.turned_ties(self.axis(a)))
+            d = (s1 + s2) / 2 + self.gap(turned=not self.axis(a))
         else:
-            d = self.pick([0, 100, 200, 499, 501, 1000] if self.axis(a) else [0, 100, 200, 490, 510, 1000])
-        if not self.axis(a):
-            d = self.off_hole_ties(d, (d1 + d2) / 2)
+            d = self.pick([0, 100, 499, 500, 501, 1000])
         self.via((cx, cy), s1, d1, n1, k1)
         p = rot(d, 0, a)
         self.via((cx + p[0], cy + p[1]), s2, d2, n2, k2)
@@ -729,18 +726,17 @@ class Gen:
 
     PAD_SHAPES = ["rect", "roundrect", "oval", "circle", "trapezoid", "chamfer", "custom"]
 
-    def pad_spec(self, shape, side, net, kind, exact=True):
-        """(kicad shape word, body, half extent along local y for the flat side or None). A
+    def pad_spec(self, shape, side, net, kind):
+        """(kicad shape word, body, distance to a flat side or the radius). A
         plated hole leaves a ring at the board's annular minimum plus or minus the deltas
-        (exactly at it only when exact: KiCad measures other shapes' rings on a polygon)."""
+        in nm."""
         sx, sy = self.pick([800000, 1000000, 1500000]), self.pick([500000, 700000, 1000000])
         drill = None
         if kind == "thru_hole":
             sy = max(sy, 800000)
-            ring = self.pick(self.targets["annular_width"] or [100000]) + self.pick(
-                DELTAS_NM if exact else INEXACT_DELTAS_NM)
+            ring = self.pick(self.targets["annular_width"] or [100000]) + self.pick(DELTAS_NM)
             if self.r.random() < 0.3:
-                ring = self.pick([100000, 150000]) + (0 if exact else self.pick(INEXACT_DELTAS_NM))
+                ring = self.pick([100000, 150000])
             dmm = max(100000, min(sx, sy) - 2 * max(ring, 1000))
             drill = mm(dmm)
             if shape == "oval" and self.r.random() < 0.3:
@@ -752,7 +748,7 @@ class Gen:
                                  extra="(chamfer_ratio %s) (chamfer %s)" % (
                                      self.pick(["0.2", "0.3"]), self.pick(["top_left", "top_left bottom_right",
                                                                            "top_right bottom_left bottom_right"])))
-            return "rect", body, None
+            return "rect", body, sy / 2
         if shape == "custom":
             # A box with an arched top, its outline run one way or the other (so the arc runs
             # clockwise or counter-clockwise), and a stroked arc drawn either way.
@@ -766,9 +762,10 @@ class Gen:
             body = self.pad_body("custom", (400000, 400000), side, net, "smd", None,
                                  extra="(options (clearance outline) (anchor %s)) %s" % (
                                      self.pick(["circle", "rect"]), prims))
-            return "custom", body, None
+            return "custom", body, 400000
         body = self.pad_body(shape, (sx, sy), side, net, kind, drill)
-        flat = None if shape == "trapezoid" else (sx / 2 if shape == "circle" else sy / 2)
+        vertical = shape == "trapezoid" and "(rect_delta 0 " not in body
+        flat = sx / 2 if vertical or shape == "circle" else sy / 2
         return shape, body, flat
 
     def m_pad_track(self):
@@ -783,24 +780,28 @@ class Gen:
         if kind == "np_thru_hole":
             n1 = ""
         ang = self.pick([0, 90, 180, 270, 45, round(self.r.uniform(0, 360), 1)])
-        # The track beside the pad is turned with it: exact only on the axes. The ring is
-        # measured the way KiCad does (turned points, rounded) for the shapes of its fast path.
-        exact = (ang % 90 == 0 and shape in ("rect", "oval", "circle")) or (shape in ("oval", "circle") and self.turned_ties(False))
-        ring_exact = shape in ("rect", "oval", "circle", "roundrect")
-        word, body, flat = self.pad_spec(shape, side, n1, "smd" if kind == "np_thru_hole" else kind, ring_exact)
+        word, body, flat = self.pad_spec(shape, side, n1, "smd" if kind == "np_thru_hole" else kind)
         if kind == "np_thru_hole":
             body = body.replace('"%s.Cu" "%s.Mask"' % (side, side), '"*.Cu" "*.Mask"')
             body = body.replace("(layers", "(drill %s) (layers" % mm(500000), 1)
         self.footprint("P%d" % len(self.c.items), (cx, cy), ang, back, [("1", kind, word, (0, 0), 0, body)])
         w = self.width()
         a = math.radians(-ang)          # KiCad's y axis points down: positive angles turn clockwise on screen
-        if flat is not None:
-            d = flat + w / 2 + self.gap("hole_clearance" if kind != "smd" and self.r.random() < 0.3 else "clearance",
-                                        exact=exact)
+        target = "hole_clearance" if kind != "smd" and self.r.random() < 0.3 else "clearance"
+        if shape in ("oval", "circle"):
+            gap = self.gap(target, turned=ang % 90 != 0)
         else:
-            d = self.r.randint(500000, 1500000)
+            gap = self.boundary_gap(target)
+        d = flat + w / 2 + gap
+        # Use the vertical side if the trapezoid slopes along x. On the custom pad,
+        # use the left part of the flat side to keep clear of the stroked arc.
+        if shape == "trapezoid" and "(rect_delta 0 " not in body:
+            a -= math.pi / 2
+        x = -300000 if shape == "custom" else 0
         L = self.r.randint(100000, 400000) if word in ("rect", "roundrect", "oval") else self.r.randint(0, 300000)
-        p, q = rot(-L, d, a), rot(L, d, a)
+        if shape in ("custom", "chamfer", "trapezoid"):
+            L = min(L, 100000)
+        p, q = rot(x - L, d, a), rot(x + L, d, a)
         lay = (side + ".Cu") if kind == "smd" else self.layer()
         self.track((cx + p[0], cy + p[1]), (cx + q[0], cy + q[1]), w, lay, n2)
 
@@ -811,11 +812,13 @@ class Gen:
         n1, n2 = self.nets2()
         s1, s2 = self.pick(["rect", "roundrect", "oval", "circle"]), self.pick(["rect", "roundrect", "oval", "circle"])
         ang = self.pick([0, 90, 30, round(self.r.uniform(0, 360), 1)])
-        exact = (ang % 90 == 0 and "roundrect" not in (s1, s2)) or (
-            s1 in ("oval", "circle") and s2 in ("oval", "circle") and self.turned_ties(False))
-        w1, b1, f1 = self.pad_spec(s1, side, n1, "smd", exact)
-        w2, b2, f2 = self.pad_spec(s2, side, n2, "smd", exact)
-        d = f1 + f2 + self.gap(exact=exact)
+        w1, b1, f1 = self.pad_spec(s1, side, n1, "smd")
+        w2, b2, f2 = self.pad_spec(s2, side, n2, "smd")
+        if s1 in ("oval", "circle") and s2 in ("oval", "circle"):
+            gap = self.gap(turned=ang % 90 != 0)
+        else:
+            gap = self.boundary_gap()
+        d = f1 + f2 + gap
         self.footprint("Q%d" % len(self.c.items), (cx, cy), ang, back,
                        [("1", "smd", w1, (0, 0), 0, b1), ("2", "smd", w2, (0, d), 0, b2)])
 
@@ -824,7 +827,8 @@ class Gen:
         w, net = self.width(), self.pick(self.netnames)
         where = self.pick(["side", "side", "corner", "hole"] if self.corner else ["side", "side", "hole"])
         a = self.angle()
-        g = self.gap("edge_clearance", exact=where == "side" or (where == "hole" and self.axis(a)))
+        g = (self.gap("edge_clearance") if where == "side" or (where == "hole" and self.axis(a))
+             else self.boundary_gap("edge_clearance"))
         if where == "side":
             x = self.r.randint(10000000, self.W - 10000000)
             y = w / 2 + g
@@ -833,6 +837,8 @@ class Gen:
             R = self.corner
             t = self.r.uniform(math.pi * 1.05, math.pi * 1.45)
             d = R - w / 2 - g
+            if d > 200000:
+                d = math.sqrt(d * d - 200000 ** 2)
             px, py = R + d * math.cos(t), R + d * math.sin(t)
             tx, ty = -math.sin(t), math.cos(t)
             self.track((px - tx * 200000, py - ty * 200000), (px + tx * 200000, py + ty * 200000), w, self.layer(), net)

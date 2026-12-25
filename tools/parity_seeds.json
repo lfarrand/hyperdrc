@@ -1,5 +1,15 @@
 [
   {
+    "seed": 312,
+    "date": "2026-12-25",
+    "cause": "Generated coincident tracks off the axes depend on KiCad's ARM FMA rounding at dot product 1."
+  },
+  {
+    "seed": 1506,
+    "date": "2026-12-25",
+    "cause": "Generated coincident tracks off the axes depend on KiCad's ARM FMA rounding at dot product 1."
+  },
+  {
     "seed": 103893554,
     "date": "2026-11-21",
     "cause": "A round rectangle can have a zero inner dimension."
@@ -333,5 +343,10 @@
     "seed": 104059576,
     "date": "2026-12-24",
     "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104061373,
+    "date": "2026-12-25",
+    "cause": "A rotated trapezoid pad puts its annular width at a 1 nm integer-polygon tie."
   }
 ]
