@@ -435,23 +435,30 @@ Each check produces a report that is byte-identical to a fresh full run (except 
   decide which stages run incrementally and which cached findings to reuse or save. Any
   `FullBoard` or unknown type is never cached or reused.
 - **Incremental checking (`BoardSession::check`, `src/drc.cpp`, `src/connectivity.cpp`).**
-  `DrcCache` keeps the previous connectivity contact graph, shapes, zone margins, zone
-  area-class masks, broad-phase grids and raw findings whose declared reach permits reuse
-  (separating shape pairs, island-tagged zone-to-item findings and island-tagged zone-to-zone
-  findings). On a local edit, `update_connectivity` copies pre-propagation contacts between
-  unchanged items and tests only dirty items against the box grid (falling back to a full
-  traversal if an ambiguous multi-net cluster exists). `invalidate_nets` marks any item whose
-  propagated net, flashing or free-pad net changed, and any zone whose area-class mask changed
-  (for example, a fill entering or leaving a keepout under `intersectsKeepout`) invalidates
-  all of its islands. `PairDistance` single-item checks (`single_item_checks`) reuse findings
-  for unchanged items and check only dirty ones. When all unchanged shapes and unchanged zones
-  keep the same broad-phase margins (`same_margins`, `same_zone_margins`), `update_pairs`
-  reuses `PairDistance` shape pairs, zone-to-item findings and zone-to-zone findings,
-  subtracts old dirty pairs from `pairs_tested`, and tests only new dirty pairs, dirty shapes
-  against unchanged fills, dirty fills against shapes in their expanded search boxes, and
-  dirty fills against same-layer fills of other zones. `FullBoard` checks (`track_angle`,
-  `items_not_allowed`, `creepage`) always run on the full board before deterministic
-  post-processing.
+  `DrcCache` keeps the previous connectivity result, the per-net connectivity cache
+  (`ConnectivityCache`), shapes, zone margins, zone area-class masks, broad-phase grids and
+  raw findings whose declared reach permits reuse (separating shape pairs, island-tagged
+  zone-to-item findings and island-tagged zone-to-zone findings). `ConnectivityCache` holds a
+  dynamic spatial grid (`DynamicBoxGrid`), sorted item adjacency lists, per-net node and
+  cluster lists, cluster IDs, flashing masks and free-pad nets. On a local edit,
+  `update_connectivity` removes only changed items from the grid and adjacency lists, inserts
+  their new geometry, runs net propagation and flashing only on connected components that touch
+  changed items or their neighbours, updates untouched free pads when the board has any, and
+  rebuilds clusters only for affected nets (reusing freed cluster IDs and compacting the ID
+  table). It falls back to a full connectivity pass if `edits.zones_changed` is set, if a pad
+  with no net or a free pad changes, if a multi-net cluster has no pad to settle its net
+  (`ambiguous > 0`), or if stackup, net count, zone count or connectivity options change.
+  `invalidate_nets` marks any item whose propagated net, flashing or free-pad net changed, and
+  any zone whose area-class mask changed (for example, a fill entering or leaving a keepout
+  under `intersectsKeepout`) invalidates all of its islands. `PairDistance` single-item checks
+  (`single_item_checks`) reuse findings for unchanged items and check only dirty ones. When all
+  unchanged shapes and unchanged zones keep the same broad-phase margins (`same_margins`,
+  `same_zone_margins`), `update_pairs` reuses `PairDistance` shape pairs, zone-to-item findings
+  and zone-to-zone findings, subtracts old dirty pairs from `pairs_tested`, and tests only new
+  dirty pairs, dirty shapes against unchanged fills, dirty fills against shapes in their
+  expanded search boxes, and dirty fills against same-layer fills of other zones. `FullBoard`
+  checks (`track_angle`, `items_not_allowed`, `creepage`) always run on the full board before
+  deterministic post-processing.
 
 ## Robustness
 

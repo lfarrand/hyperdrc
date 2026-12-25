@@ -59,6 +59,12 @@ struct Edits {
     }
 };
 
+struct ConnectivityCache;
+struct ConnectivityStats {
+    bool incremental = false;
+    std::size_t rebuilt_nets = 0;
+};
+
 struct DrcCache;
 struct BoardSession {
     Board board;
@@ -73,19 +79,17 @@ struct BoardSession {
     Edits read(std::string_view input, StageTimes* times = nullptr, unsigned threads = 0);
     // The caller must set local to false if the rules or options changed.
     DrcResult check(const Rules& rules, const DrcOptions& options, Edits edits);
-};
-
-struct ContactGraph {
-    std::vector<std::vector<std::uint32_t>> adj;
+    // Last connectivity pass stats (for tests and diagnostics).
+    ConnectivityStats last_connectivity_stats() const;
 };
 
 void append_element(std::string_view text, const ParseFilter& filter, const std::vector<scan::Element>& elements,
                     std::size_t i, SNode& root);
 void parse_elements(std::string_view text, const ParseFilter& filter, const std::vector<scan::Element>& elements,
                     unsigned threads, SNode& root);
-Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links, ContactGraph* out_contacts);
-Connectivity update_connectivity(const Board& b, bool propagate, bool track_links, const ContactGraph& old,
-                                 const Edits& edits, ContactGraph* out_contacts);
+Connectivity update_connectivity(const Board& b, bool propagate, bool track_links,
+                                 std::shared_ptr<ConnectivityCache>& cache, const Edits* edits,
+                                 ConnectivityStats* stats = nullptr);
 
 enum class CheckGroup : std::uint8_t {
     Pairs,

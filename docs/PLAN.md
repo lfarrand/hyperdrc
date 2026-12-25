@@ -404,7 +404,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 40 | Read a board from standard input | agent | `src/cli.cpp`, `src/sexpr.cpp`, `README.md` | none | not started |
 | 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | done 2026-12-25 |
 | 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | done 2026-12-25 |
-| 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | not started |
+| 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | done 2026-12-25 |
 | 44 | Incremental creepage | agent | `src/creepage_board.cpp`, `src/drc.cpp` | 16, 15 | not started |
 | 45 | A zone refill as an edit | agent | `src/board.cpp`, `src/drc.cpp` | 16 | done 2026-12-25 |
 | 46 | The live board through the IPC API, with no save | agent, Lee's machine | `kicad_plugin/hyperdrc`, `docs/BENCHMARKS.md` | 17, 40 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 27 done, 5 in progress, 35 ready, 53 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 17, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 28 done, 5 in progress, 35 ready, 52 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 17, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -619,7 +619,7 @@ flowchart LR
     i40["40 Read a board from standard input"]:::ready
     i41["41 The serve protocol: a specification and..."]:::done
     i42["42 Each check declares its reach"]:::done
-    i43["43 Incremental connectivity"]:::waiting
+    i43["43 Incremental connectivity"]:::done
     i44["44 Incremental creepage"]:::waiting
     i45["45 A zone refill as an edit"]:::done
     i46["46 The live board through the IPC API, with no..."]:::waiting
@@ -2355,7 +2355,7 @@ with an incorrect reach gives old findings after an edit.
 **Done when:** The test covers each finding type in `TYPES`, and [AGENTS.md](../AGENTS.md) says
 that a new check adds its reach.
 
-#### 43. Incremental connectivity
+#### 43. Incremental connectivity (done 2026-12-25)
 
 **Why:** After item 8, an edit to one track changes the clusters of one or two nets. A full
 connectivity pass on Jetson costs more than the 50 ms target of item 16.
@@ -2371,6 +2371,13 @@ step.
 
 **Done when:** The differential test is green, and the connectivity time for one moved track on
 Jetson is recorded.
+
+**Result:** Implemented `DynamicBoxGrid` and `ConnectivityCache` in `src/connectivity.cpp`,
+wired them through `DrcCache` in `src/drc.cpp` and `src/incremental.hpp`, and added random edit
+differential tests and fallback tests (including `edits.zones_changed`, no-net pads, free pads,
+ambiguity, option toggles, and cluster compaction) in `tests/test_incremental.cpp`. Warm
+connectivity times on `jetson-agx-thor-baseboard` are recorded in
+[BENCHMARKS.md](BENCHMARKS.md#incremental-connectivity-item-43).
 
 #### 44. Incremental creepage
 

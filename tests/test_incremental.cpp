@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Lee Farrand
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <iostream>
 #include <random>
 #include <set>
 
 #include "edit_sequence.hpp"
 #include "hd/cli.hpp"
+#include "hd/connectivity.hpp"
 #include "hd/dru.hpp"
 #include "hd/json.hpp"
 #include "fixtures.hpp"
@@ -888,5 +890,329 @@ TEST_CASE("zone refill handles zone-only boards, via re-netting, dangling, notes
         REQUIRE(pos != std::string::npos);
         bad.replace(pos, 8, "(xy bad 2)");
         CHECK_THROWS_AS(seq.session.read(bad), ParseError);
+    }
+}
+
+namespace {
+
+bool connectivity_equal(const Connectivity& a, const Connectivity& b) {
+    return a.track_net == b.track_net && a.via_net == b.via_net && a.via == b.via && a.pad == b.pad &&
+           a.free_pad_net == b.free_pad_net && a.renetted == b.renetted && a.ambiguous == b.ambiguous &&
+           a.track_links == b.track_links;
+}
+
+}  // namespace
+
+TEST_CASE("incremental connectivity matches fresh pass on random edit sequences", "[incremental][connectivity]") {
+    for (bool propagate : {false, true}) {
+        for (bool track_links : {false, true}) {
+            std::mt19937 rng(43001u + (propagate ? 10u : 0u) + (track_links ? 1u : 0u));
+            BoardSession session;
+            std::shared_ptr<ConnectivityCache> cache;
+            Rules rules;
+            if (track_links) {
+                rules.custom = std::make_shared<RuleFile>(
+                    parse_rule_file("(version 1)(rule min_ang (constraint track_angle (min 45deg)))", {}));
+            }
+            DrcOptions opts;
+            opts.propagate_nets = propagate;
+            opts.threads = 1;
+
+            std::array<std::string, 14> items;
+            const std::string header =
+                "(kicad_pcb (layers (0 F.Cu signal) (1 In1.Cu signal) (2 B.Cu signal)) "
+                "(net 0 \"\") (net 1 A) (net 2 B) (net 3 C) (net 4 D)\n"
+                "(footprint \"Lib:Anchor\" (layer \"F.Cu\") (at 0 0) (uuid \"fa0\") "
+                "(pad \"1\" thru_hole circle (at 0 0) (size 0.8 0.8) (drill 0.4) (layers *.Cu) "
+                "(remove_unused_layers yes) (net 1 A) (uuid \"pa0\")))\n"
+                "(footprint \"Lib:Anchor\" (layer \"F.Cu\") (at 2 0) (uuid \"fa1\") "
+                "(pad \"1\" smd rect (at 0 0) (size 0.6 0.6) (layers \"F.Cu\") (net 2 B) (uuid \"pa1\")))\n"
+                "(footprint \"Lib:Anchor\" (layer \"F.Cu\") (at 4 0) (uuid \"fa2\") "
+                "(pad \"1\" smd rect (at 0 0) (size 0.6 0.6) (layers \"F.Cu\") (net 3 C) (uuid \"pa2\")))\n"
+                "(footprint \"Lib:Anchor\" (layer \"F.Cu\") (at 5 0) (uuid \"fa3\") "
+                "(pad \"1\" smd rect (at 0 0) (size 0.6 0.6) (layers \"F.Cu\") (net 4 D) (uuid \"pa3\")))\n";
+
+            auto make_item = [&](std::size_t slot, unsigned code) -> std::string {
+                if (code % 7 == 0) return {};  // delete
+                const int net = static_cast<int>(code % 5);
+                const int x = (code / 5 % 11 == 10) ? 50 + static_cast<int>(code % 3) : static_cast<int>(code / 5 % 10);
+                const int y = static_cast<int>(code / 55 % 4);
+                const char* layer = (code / 220 % 3 == 0) ? "F.Cu" : (code / 220 % 3 == 1 ? "In1.Cu" : "B.Cu");
+                std::ostringstream s;
+                if (slot < 6) {
+                    s << "(segment (start " << x << " " << y << ") (end " << (x + 1) << " " << ((y + 1) % 3)
+                      << ") (width 0.3) (layer " << layer << ") (net " << net << ") (uuid \"s" << slot << "\"))";
+                } else if (slot < 8) {
+                    s << "(arc (start " << x << " " << y << ") (mid " << (x + 1) << " " << (y + 1)
+                      << ") (end " << (x + 2) << " " << y << ") (width 0.3) (layer " << layer
+                      << ") (net " << net << ") (uuid \"a" << slot << "\"))";
+                } else if (slot < 11) {
+                    s << "(via (at " << x << " " << y << ") (size 0.6) (drill 0.3) (layers F.Cu B.Cu) "
+                      << "(remove_unused_layers yes) (net " << net << ") (uuid \"v" << slot << "\"))";
+                } else {
+                    const int pnet = 1 + static_cast<int>(code % 4);
+                    s << "(footprint \"Lib:P\" (layer \"F.Cu\") (at " << x << " " << y << ") (uuid \"fp" << slot
+                      << "\") (pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (net " << pnet
+                      << ") (uuid \"pd" << slot << "\")))";
+                }
+                return s.str();
+            };
+
+            std::size_t inc_steps = 0;
+            for (unsigned step = 0; step < 200; ++step) {
+                const std::size_t slot = rng() % items.size();
+                items[slot] = make_item(slot, rng());
+                if (step % 17 == 10) std::swap(items[0], items[1]);
+                std::string text = header;
+                for (const auto& it : items)
+                    if (!it.empty()) text += it + "\n";
+                text += ")";
+
+                auto edits = session.read(text);
+                ConnectivityStats stats;
+                const auto inc = update_connectivity(session.board, propagate, track_links, cache,
+                                                     edits.local ? &edits : nullptr, &stats);
+                const auto fresh_board = read_board(text);
+                const auto fresh = compute_connectivity(fresh_board, propagate, track_links);
+                INFO("step=" << step << " propagate=" << propagate << " track_links=" << track_links
+                             << " inc=" << stats.incremental << " rebuilt=" << stats.rebuilt_nets);
+                REQUIRE(connectivity_equal(inc, fresh));
+                if (stats.incremental) ++inc_steps;
+
+                auto inc_res = session.check(rules, opts, std::move(edits));
+                auto fresh_res = run_drc(fresh_board, rules, opts);
+                REQUIRE(test::canonical(session.board, rules, std::move(inc_res)) ==
+                        test::canonical(fresh_board, rules, std::move(fresh_res)));
+            }
+            CHECK(inc_steps >= 40);
+        }
+    }
+}
+
+TEST_CASE("incremental connectivity rebuilds only affected nets on a single-track edit", "[incremental][connectivity]") {
+    std::ostringstream s;
+    s << "(kicad_pcb (layers (0 F.Cu signal) (2 B.Cu signal)) (net 0 \"\")";
+    for (int n = 1; n <= 12; ++n) s << " (net " << n << " N" << n << ")";
+    s << "\n";
+    for (int n = 1; n <= 12; ++n) {
+        const double y = n * 5.0;
+        s << "(footprint \"Lib:P\" (layer \"F.Cu\") (at 0 " << y << ") (uuid \"f" << n
+          << "\") (pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (net " << n
+          << ") (uuid \"p" << n << "\")))\n";
+        s << "(segment (start 0 " << y << ") (end 2 " << y << ") (width 0.25) (layer F.Cu) (net " << n
+          << ") (uuid \"t" << n << "\"))\n";
+    }
+    s << ")";
+    const std::string base = s.str();
+    std::string moved = base;
+    const auto pos = moved.find("(start 0 5) (end 2 5)");
+    REQUIRE(pos != std::string::npos);
+    moved.replace(pos, 21, "(start 0 5) (end 3 5)");
+
+    BoardSession session;
+    Rules rules;
+    DrcOptions opts;
+    opts.threads = 1;
+
+    CHECK(session.last_connectivity_stats().incremental == false);
+    auto e0 = session.read(base);
+    REQUIRE_FALSE(e0.local);
+    auto r0 = session.check(rules, opts, std::move(e0));
+    CHECK_FALSE(session.last_connectivity_stats().incremental);
+
+    auto e1 = session.read(moved);
+    REQUIRE(e1.local);
+    REQUIRE(e1.parsed == 1);
+    auto r1 = session.check(rules, opts, std::move(e1));
+    const auto st = session.last_connectivity_stats();
+    CHECK(st.incremental);
+    CHECK(st.rebuilt_nets == 1);
+    const auto fresh = read_board(moved);
+    REQUIRE(test::canonical(session.board, rules, std::move(r1)) ==
+            test::canonical(fresh, rules, run_drc(fresh, rules, opts)));
+
+    // Move net 1 track so it crosses net 2: rebuilds only nets 1 and 2.
+    std::string crossed = base;
+    crossed.replace(pos, 21, "(start 0 5) (end 1 10)");
+    auto e2 = session.read(crossed);
+    REQUIRE(e2.local);
+    auto r2 = session.check(rules, opts, std::move(e2));
+    const auto st2 = session.last_connectivity_stats();
+    CHECK(st2.incremental);
+    CHECK(st2.rebuilt_nets == 2);
+    const auto fresh2 = read_board(crossed);
+    REQUIRE(test::canonical(session.board, rules, std::move(r2)) ==
+            test::canonical(fresh2, rules, run_drc(fresh2, rules, opts)));
+}
+
+TEST_CASE("incremental connectivity falls back safely on zone fill, no-net pad, free pad, and ambiguity",
+          "[incremental][connectivity]") {
+    Rules rules;
+    DrcOptions opts;
+    opts.threads = 1;
+
+    auto run_step = [&](BoardSession& session, const std::string& text) {
+        auto e = session.read(text);
+        auto res = session.check(rules, opts, std::move(e));
+        const auto fresh = read_board(text);
+        REQUIRE(test::canonical(session.board, rules, std::move(res)) ==
+                test::canonical(fresh, rules, run_drc(fresh, rules, opts)));
+        return session.last_connectivity_stats();
+    };
+
+    const std::string hdr =
+        "(kicad_pcb (layers (0 F.Cu signal) (2 B.Cu signal)) "
+        "(net 0 \"\") (net 1 A) (net 2 B) (net 3 \"unconnected-(U1-Pad1)\")\n";
+
+    // 1. Zone fill change sets edits.zones_changed and forces a full connectivity pass.
+    {
+        BoardSession session;
+        const std::string b1 = hdr +
+            "(segment (start 0 0) (end 1 0) (width 0.2) (layer F.Cu) (net 1) (uuid \"t1\"))\n"
+            "(zone (net 1) (layer F.Cu) (uuid \"z1\") (fill yes) (polygon (pts (xy -1 -1) (xy 5 -1) (xy 5 5) (xy -1 5))) "
+            "(filled_polygon (layer F.Cu) (pts (xy -1 -1) (xy 2 -1) (xy 2 2) (xy -1 2))))\n)";
+        const std::string b2 = hdr +
+            "(segment (start 0 0) (end 1 0) (width 0.2) (layer F.Cu) (net 1) (uuid \"t1\"))\n"
+            "(zone (net 1) (layer F.Cu) (uuid \"z1\") (fill yes) (polygon (pts (xy -1 -1) (xy 5 -1) (xy 5 5) (xy -1 5))) "
+            "(filled_polygon (layer F.Cu) (pts (xy -1 -1) (xy 4 -1) (xy 4 2) (xy -1 2))))\n)";
+        CHECK_FALSE(run_step(session, b1).incremental);
+        auto e2 = session.read(b2);
+        CHECK(e2.local);
+        CHECK(e2.zones_changed);
+        auto r2 = session.check(rules, opts, std::move(e2));
+        CHECK_FALSE(session.last_connectivity_stats().incremental);
+        const auto fresh2 = read_board(b2);
+        REQUIRE(test::canonical(session.board, rules, std::move(r2)) ==
+                test::canonical(fresh2, rules, run_drc(fresh2, rules, opts)));
+
+        // Direct update_connectivity call also rejects zones_changed.
+        std::shared_ptr<ConnectivityCache> cache;
+        ConnectivityStats st;
+        const auto board1 = read_board(b1);
+        const auto board2 = read_board(b2);
+        (void)update_connectivity(board1, true, false, cache, nullptr, &st);
+        CHECK_FALSE(st.incremental);
+        Edits fake;
+        fake.local = true;
+        fake.zones_changed = true;
+        fake.tracks.next = {0};
+        fake.tracks.prev = {0};
+        const auto c2 = update_connectivity(board2, true, false, cache, &fake, &st);
+        CHECK_FALSE(st.incremental);
+        CHECK(connectivity_equal(c2, compute_connectivity(board2, true, false)));
+    }
+
+    // 2. Pad with no net added, moved, and removed forces full pass.
+    {
+        BoardSession session;
+        const std::string base = hdr +
+            "(segment (start 0 0) (end 1 0) (width 0.2) (layer F.Cu) (net 1) (uuid \"t1\"))\n";
+        const std::string with_nonet_a = base +
+            "(footprint \"Lib:P\" (layer \"F.Cu\") (at 0 0) (uuid \"f0\") "
+            "(pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (net 0 \"\") (uuid \"p0\")))\n)";
+        const std::string with_nonet_b = base +
+            "(footprint \"Lib:P\" (layer \"F.Cu\") (at 1 0) (uuid \"f0\") "
+            "(pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (net 0 \"\") (uuid \"p0\")))\n)";
+        CHECK_FALSE(run_step(session, base + ")").incremental);
+        CHECK_FALSE(run_step(session, with_nonet_a).incremental);
+        CHECK_FALSE(run_step(session, with_nonet_b).incremental);
+        CHECK_FALSE(run_step(session, base + ")").incremental);
+    }
+
+    // 3. Free pad changed forces full pass; untouched free pad updates incrementally when tracks move.
+    {
+        BoardSession session;
+        const std::string anchors =
+            "(footprint \"Lib:P1\" (layer \"F.Cu\") (at 4 0) (uuid \"fa1\") "
+            "(pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (net 1 A) (uuid \"pa1\")))\n"
+            "(footprint \"Lib:P2\" (layer \"F.Cu\") (at 6 0) (uuid \"fa2\") "
+            "(pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (net 2 B) (uuid \"pa2\")))\n";
+        const std::string free_fp =
+            "(footprint \"Lib:U1\" (layer \"F.Cu\") (at 5 0) (uuid \"fu\") "
+            "(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (pintype free) "
+            "(net 3 \"unconnected-(U1-Pad1)\") (uuid \"pu\")))\n";
+        const std::string free_fp_moved =
+            "(footprint \"Lib:U1\" (layer \"F.Cu\") (at 5 1) (uuid \"fu\") "
+            "(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (pintype free) "
+            "(net 3 \"unconnected-(U1-Pad1)\") (uuid \"pu\")))\n";
+        const std::string t1_far = "(segment (start 0 0) (end 1 0) (width 0.2) (layer F.Cu) (net 1) (uuid \"t1\"))\n";
+        const std::string t1_on = "(segment (start 4 0) (end 5 0) (width 0.2) (layer F.Cu) (net 1) (uuid \"t1\"))\n";
+        const std::string t2_on = "(segment (start 5 0) (end 6 0) (width 0.2) (layer F.Cu) (net 2) (uuid \"t2\"))\n";
+        CHECK_FALSE(run_step(session, hdr + anchors + free_fp + t1_far + ")").incremental);
+        CHECK(run_step(session, hdr + anchors + free_fp + t1_on + ")").incremental);
+        CHECK(run_step(session, hdr + anchors + free_fp + t1_on + t2_on + ")").incremental);
+        CHECK_FALSE(run_step(session, hdr + anchors + free_fp_moved + t1_on + t2_on + ")").incremental);
+    }
+
+    // 4. Ambiguous cluster without pads falls back and recovers once ambiguity clears.
+    {
+        BoardSession session;
+        const std::string apart = hdr +
+            "(segment (start 0 0) (end 1 0) (width 0.2) (layer F.Cu) (net 1) (uuid \"t1\"))\n"
+            "(segment (start 3 0) (end 4 0) (width 0.2) (layer F.Cu) (net 2) (uuid \"t2\"))\n)";
+        const std::string touching = hdr +
+            "(segment (start 0 0) (end 1 0) (width 0.2) (layer F.Cu) (net 1) (uuid \"t1\"))\n"
+            "(segment (start 1 0) (end 2 0) (width 0.2) (layer F.Cu) (net 2) (uuid \"t2\"))\n)";
+        const std::string apart2 = hdr +
+            "(segment (start 0 0) (end 1 0) (width 0.2) (layer F.Cu) (net 1) (uuid \"t1\"))\n"
+            "(segment (start 4 0) (end 5 0) (width 0.2) (layer F.Cu) (net 2) (uuid \"t2\"))\n)";
+        CHECK_FALSE(run_step(session, apart).incremental);
+        CHECK_FALSE(run_step(session, touching).incremental);
+        CHECK_FALSE(run_step(session, apart).incremental);
+        CHECK(run_step(session, apart2).incremental);
+    }
+
+    // 5. Option changes (propagate toggle, track_links toggle, mismatched sizes, reordered map) behave cleanly.
+    {
+        const std::string b = hdr +
+            "(segment (start 0 0) (end 1 0) (width 0.2) (layer F.Cu) (net 1) (uuid \"t1\"))\n"
+            "(segment (start 1 0) (end 2 1) (width 0.2) (layer F.Cu) (net 1) (uuid \"t2\"))\n)";
+        const auto board = read_board(b);
+        std::shared_ptr<ConnectivityCache> cache;
+        ConnectivityStats st;
+        (void)update_connectivity(board, true, false, cache, nullptr, &st);
+        Edits id;
+        id.local = true;
+        id.tracks.next = {0, 1};
+        id.tracks.prev = {0, 1};
+        const auto c1 = update_connectivity(board, false, false, cache, &id, &st);
+        CHECK_FALSE(st.incremental);
+        CHECK(connectivity_equal(c1, compute_connectivity(board, false, false)));
+        const auto c2 = update_connectivity(board, false, true, cache, &id, &st);
+        CHECK_FALSE(st.incremental);
+        CHECK(connectivity_equal(c2, compute_connectivity(board, false, true)));
+        const auto c3 = update_connectivity(board, false, true, cache, &id, &st);
+        CHECK(st.incremental);
+        CHECK(connectivity_equal(c3, compute_connectivity(board, false, true)));
+        // Drop track_links -> still incremental, next request for track_links falls back.
+        const auto c4 = update_connectivity(board, false, false, cache, &id, &st);
+        CHECK(st.incremental);
+        CHECK(connectivity_equal(c4, compute_connectivity(board, false, false)));
+        const auto c5 = update_connectivity(board, false, true, cache, &id, &st);
+        CHECK_FALSE(st.incremental);
+        CHECK(connectivity_equal(c5, compute_connectivity(board, false, true)));
+        // Mismatched prev map size -> fallback.
+        Edits bad = id;
+        bad.tracks.prev.pop_back();
+        const auto c6 = update_connectivity(board, false, true, cache, &bad, &st);
+        CHECK_FALSE(st.incremental);
+        CHECK(connectivity_equal(c6, compute_connectivity(board, false, true)));
+    }
+
+    // 6. Deleting the last items of multiple nets exercises swap-pop cluster compaction cleanly.
+    {
+        BoardSession session;
+        const std::string four = hdr +
+            "(segment (start 0 0) (end 1 0) (width 0.2) (layer F.Cu) (net 1) (uuid \"t1\"))\n"
+            "(segment (start 5 0) (end 6 0) (width 0.2) (layer F.Cu) (net 2) (uuid \"t2\"))\n"
+            "(footprint \"Lib:P1\" (layer \"F.Cu\") (at 0 0) (uuid \"f1\") (pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (net 1 A) (uuid \"p1\")))\n"
+            "(footprint \"Lib:P2\" (layer \"F.Cu\") (at 5 0) (uuid \"f2\") (pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (net 2 B) (uuid \"p2\")))\n)";
+        const std::string only_net2 = hdr +
+            "(segment (start 5 0) (end 6 0) (width 0.2) (layer F.Cu) (net 2) (uuid \"t2\"))\n"
+            "(footprint \"Lib:P2\" (layer \"F.Cu\") (at 5 0) (uuid \"f2\") (pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (net 2 B) (uuid \"p2\")))\n)";
+        CHECK_FALSE(run_step(session, four).incremental);
+        CHECK(run_step(session, only_net2).incremental);
+        CHECK(run_step(session, hdr + ")").incremental);
+        CHECK_FALSE(run_step(session, four).incremental);
     }
 }

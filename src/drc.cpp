@@ -342,17 +342,17 @@ struct Checker {
     bool custom[static_cast<int>(Constraint::Other) + 1] = {};
 
     static Connectivity timed_connectivity(const Board& b, bool propagate, bool track_links, StageTimes* times,
-                                           const ContactGraph* old, const Edits* edits, ContactGraph* out_contacts) {
+                                           std::shared_ptr<ConnectivityCache>* cache, const Edits* edits,
+                                           ConnectivityStats* stats) {
         StageTimer t(times, Stage::Connectivity);
-        if (old) return update_connectivity(b, propagate, track_links, *old, *edits, out_contacts);
-        if (out_contacts) return compute_connectivity(b, propagate, track_links, out_contacts);
+        if (cache) return update_connectivity(b, propagate, track_links, *cache, edits, stats);
         return compute_connectivity(b, propagate, track_links);
     }
 
-    Checker(const Board& b, const Rules& r, bool propagate, bool uniform, StageTimes* times, const ContactGraph* old,
-            const Edits* edits, ContactGraph* out_contacts)
+    Checker(const Board& b, const Rules& r, bool propagate, bool uniform, StageTimes* times,
+            std::shared_ptr<ConnectivityCache>* cache, const Edits* edits, ConnectivityStats* stats)
         : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world),
-          flash(timed_connectivity(b, propagate, resolver.has_custom(Constraint::TrackAngle), times, old, edits, out_contacts)) {
+          flash(timed_connectivity(b, propagate, resolver.has_custom(Constraint::TrackAngle), times, cache, edits, stats)) {
         for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
         resolver.cache_nets(static_cast<int>(b.nets.size()));
         make_rule_items();
@@ -2698,7 +2698,8 @@ auto violation_key(const Violation& v) {
 // the previous shapes are used. No pointer into an old board is needed.
 struct DrcCache {
     Connectivity flash;
-    ContactGraph contacts;
+    std::shared_ptr<ConnectivityCache> conn_cache;
+    ConnectivityStats conn_stats;
     std::vector<Shape> shapes;
     std::vector<double> zone_margin;
     std::vector<std::vector<std::uint64_t>> zone_area_masks;
@@ -2968,9 +2969,8 @@ DrcResult check_board(const Board& board, const Rules& rules, const DrcOptions& 
     StageTimes* times = &res.times;
     // Building the checker: its whole time, less connectivity and area classes timed inside.
     StageTimer build(times, Stage::BuildShapes);
-    ContactGraph next_contacts;
-    Checker ck(board, rules, opt.propagate_nets, opt.uniform_margins, times, edits ? &saved->contacts : nullptr, edits,
-               saved ? &next_contacts : nullptr);
+    Checker ck(board, rules, opt.propagate_nets, opt.uniform_margins, times,
+               saved ? &saved->conn_cache : nullptr, edits, saved ? &saved->conn_stats : nullptr);
     if (edits) invalidate_nets(*edits, saved->flash, ck.flash);
     std::vector<std::vector<std::uint64_t>> zone_area_masks;
     if (saved) {
@@ -3304,10 +3304,7 @@ DrcResult check_board(const Board& board, const Rules& rules, const DrcOptions& 
         }
     }
 
-    if (saved) {
-        saved->flash = std::move(ck.flash);
-        saved->contacts = std::move(next_contacts);
-    }
+    if (saved) saved->flash = std::move(ck.flash);
     sort_timer.stop();
     res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return res;
@@ -3393,6 +3390,10 @@ DrcResult BoardSession::check(const Rules& rules, const DrcOptions& options, Edi
     const bool local = cache && edits.local;
     if (!cache) cache = std::make_shared<DrcCache>();
     return check_board(board, rules, options, cache.get(), local ? &edits : nullptr);
+}
+
+ConnectivityStats BoardSession::last_connectivity_stats() const {
+    return cache ? cache->conn_stats : ConnectivityStats{};
 }
 
 }  // namespace hd
