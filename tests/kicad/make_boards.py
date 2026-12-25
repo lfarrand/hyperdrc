@@ -1771,10 +1771,39 @@ def track_shape():
     return b
 
 
+def creep_groove():
+    """A minimum groove width of 0.2 mm (plan item 98), which KiCad uses only with its advanced
+    option EnableCreepageSlot. It compares the square of a groove with the square of 0.2 mm in 32
+    bits, thus it lets a path cross up to 36.678 um. A cutout of 36 um: straight across, 2.2 mm. One
+    of 37 um: round its end, 2.9437 mm. Two cutouts of 40 um that overlap, together 60 um: round
+    both, 2.9455 mm. Round a cutout, an unplated slot and a hole narrower than 0.2 mm, the last 0.2
+    mm of the wall is one step. An unplated slot of 20 um whose pad has no copper: KiCad has a
+    conductor with no net there. Between two boards of a panel, 30 um apart: across, 1.7 mm."""
+    b = creep_board("creep_groove", "(rule all (constraint creepage (min 3mm)))\n", outline=(0, 0, 60, 40), rules={"min_groove_width": 0.2})
+    b.outline(60.03, 0, 80, 40)
+    b.outline(9.982, 5, 10.018, 9)
+    b.track(9, 6, 9, 8, 0.2, "F.Cu", "A1").track(11.4, 6, 11.4, 8, 0.2, "F.Cu", "B1")
+    b.outline(19.9815, 5, 20.0185, 9)
+    b.track(19, 6, 19, 8, 0.2, "F.Cu", "A2").track(21.4, 6, 21.4, 8, 0.2, "F.Cu", "B2")
+    b.outline(29.97, 5, 30.01, 9).outline(29.99, 4.5, 30.03, 8.5)
+    b.track(29, 6, 29, 8, 0.2, "F.Cu", "A3").track(31.4, 6, 31.4, 8, 0.2, "F.Cu", "B3")
+    edge_circle(b, 10, 20, 0.6)
+    b.via(9, 20, 0.4, 0.2, "A4").via(11, 20, 0.4, 0.2, "B4")
+    b.footprint("H1", 20, 20, 0, [("", "np_thru_hole", "oval", (0, 0), 0, '(size 0.8 1.6) (drill oval 0.8 1.6) (layers "*.Cu" "*.Mask")')])
+    b.via(19, 20, 0.4, 0.2, "A5").via(21, 20.1, 0.4, 0.2, "B5")
+    b.footprint("H2", 30, 20, 0, [("", "np_thru_hole", "circle", (0, 0), 0, '(size 0.15 0.15) (drill 0.15) (layers "*.Cu" "*.Mask")')])
+    b.via(29.2, 20, 0.4, 0.2, "A6").via(30.8, 20, 0.4, 0.2, "B6")
+    b.footprint("H3", 40, 8, 0, [("", "np_thru_hole", "oval", (0, 0), 0, '(size 0.02 0.62) (drill oval 0.02 0.62) (layers "*.Cu" "*.Mask")')])
+    b.track(40.78, 7.7, 40.78, 8.7, 0.2, "F.Cu", "A7")
+    b.track(2, 2, 3, 2, 0.2, "F.Cu", "").track(55, 38, 56, 38, 0.2, "F.Cu", "")
+    b.track(59.6, 10, 59.6, 14, 0.2, "F.Cu", "A8").track(61.5, 10, 61.5, 14, 0.2, "F.Cu", "B8")
+    return b
+
+
 REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
-                          creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks]
+                          creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks, creep_groove]
 
 CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_npth_slot, creep_notch, creep_arcs,
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,

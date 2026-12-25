@@ -848,6 +848,46 @@ class RunTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid UUID"):
             report(a, "G" + b[1:], True)
 
+    def test_a_project_with_a_groove_width(self):
+        # KiCad uses the width only with its advanced option on: both checkers then use it.
+        pro = os.path.splitext(self.board)[0] + ".kicad_pro"
+
+        def project(text):
+            with open(pro, "w") as f:
+                f.write(text)
+        width = '{"board": {"design_settings": {"rules": {"min_groove_width": %s}}}}'
+        self.assertEqual(bench.groove_width(os.path.join(self.tmp, "none.kicad_pcb")), 0)
+        for value, want in (("0.2", 0.2), ("25", 25), ("0", 0), ("-1", 0), ("25.1", 0), ('"0.2"', 0), ("true", 0), ("null", 0)):
+            project(width % value)
+            self.assertEqual(bench.groove_width(self.board), want)
+            self.assertEqual(bench.creepage_model(self.board), "--creepage-kicad-groove" if want else "--creepage-kicad")
+        for text in ("{", "[]", '{"board": {}}'):
+            project(text)
+            self.assertEqual(bench.groove_width(self.board), 0)
+        homes, models = [], []
+
+        def runner(cmd, env=None, **kw):
+            report = cmd[cmd.index("--output" if "--output" in cmd else "--report") + 1]
+            with open(report, "w") as f:
+                f.write("{}")
+            if "--output" not in cmd:
+                models.append([a for a in cmd if a.startswith("--creepage")])
+            elif env is None:
+                homes.append(None)
+            else:
+                homes.append(env["KICAD_CONFIG_HOME"])
+                self.assertEqual(env.get("PATH"), os.environ.get("PATH"))
+                with open(os.path.join(homes[-1], "10.0", "kicad_advanced")) as f:
+                    self.assertEqual(f.read(), "EnableCreepageSlot=1\n")
+            return Proc(0)
+        for value in ("0", "0.2"):
+            project(width % value)
+            bench.run_kicad("kicad-cli", self.board, os.path.join(self.out, "k.json"), runner)
+            bench.run_hyperdrc("hd", self.board, os.path.join(self.out, "h.json"), runner=runner)
+        self.assertIsNone(homes[0])
+        self.assertFalse(os.path.exists(homes[1]))      # removed after
+        self.assertEqual(models, [["--creepage-kicad"], ["--creepage-kicad-groove"]])
+
     def test_stale_reports_never_stand_in(self):
         stale = os.path.join(self.out, "b.hyperdrc.json")
         with open(stale, "w") as f:

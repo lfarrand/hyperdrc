@@ -24,6 +24,9 @@ pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; b
 then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
 drawn from the grammar hyperdrc supports.
 The generator also tests track angles and segment lengths on about 40% of the boards.
+About one board in four has a minimum groove width, with
+narrow cutouts, holes and slots between copper of two nets; both checkers then use the width
+(bench.groove_width).
 
 `run` fails (exit 1) on a missed or extra finding, a severity difference, a checker failure,
 or an incomplete check. HyperDRC must report a complete check even with findings and exit 2.
@@ -46,7 +49,6 @@ The issue command needs GITHUB_TOKEN.
 import argparse
 import concurrent.futures
 from datetime import date, datetime, timezone
-import functools
 import json
 import math
 import os
@@ -937,7 +939,102 @@ class Gen:
             getattr(self, self.pick(self.MOTIFS))()
         self.membership()
         self.shape_rules()
+        self.grooves()
         return self.c
+
+    # -- the minimum groove width --
+    def grooves(self):
+        """A minimum groove width on about a quarter of the boards, with cutouts, unplated holes and
+        slots about that wide between copper of two nets, and a creepage rule for them. Drawn from
+        a generator of its own after all the rest, so the other boards are what they were before.
+        The seeds of the nightly runs before this was added keep their boards too
+        (tools/parity_seeds.json)."""
+        if NO_GROOVES.start <= self.c.seed < NO_GROOVES.stop:
+            return
+        r = random.Random(self.c.seed * 2654435761 + 98)
+        if r.random() >= 0.25:
+            return
+        self.r = r      # the helpers draw from it: nothing else is generated after this
+        self.creepage = True
+        # hyperdrc says that creepage is not fully checked where a copper arc is near a round wall:
+        # a board has the one or the other.
+        self.round_grooves = r.random() < 0.7
+        if self.round_grooves or self.corner:
+            self.c.items[self.c.fixed:] = [i for i in self.c.items[self.c.fixed:] if "(gr_arc " not in i and not i.startswith("\t(arc ")]
+        g = r.choice(GROOVE_NM)
+        self.c.rules["min_groove_width"] = float(mm(g))
+        self.c.dru.append('(rule groove %s(constraint creepage (min %smm)))' % (
+            r.choice(["", "", '(condition "A.Net != B.Net") ']), mm(r.choice([800000, 1500000, 2500000]))))
+        for _ in range(r.randint(2, 5)):
+            self.m_groove(g)
+
+    def groove_size(self, g):
+        """A size for a groove: near the width that KiCad lets a path cross, or plainly not."""
+        passes = math.sqrt(g * g % 2 ** 32)     # KiCad compares with an int (kicad::groove_square)
+        near = int(passes) + self.pick([-9000, -2000, -600, 600, 2000, 9000])
+        return max(self.pick([near, near, near, 20000, g, 300000, 1000000]), 2000) // 2 * 2
+
+    def m_groove(self, g):
+        """One or two narrow openings, and copper of two nets on their two sides."""
+        cx, cy = self.cell()
+        stroke = '(stroke (width 0.05) (type default))'
+        x, edges = cx, 0
+        for _ in range(self.pick([1, 1, 2])):
+            s, half = self.groove_size(g), self.pick([300000, 700000, 1500000])
+            kind = self.pick(["rect", "circle", "stadium", "hole", "slot"]) if self.round_grooves else "rect"
+            y = cy + self.pick([0, 0, 137000, -412000])
+            edges += 4 if kind == "stadium" else 1
+            if kind == "rect":
+                self.c.add('\t(gr_rect (start %s %s) (end %s %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+                    mm(x - s // 2), mm(y - half), mm(x + s // 2), mm(y + half), stroke, self.c.uuid()))
+            elif kind == "circle":
+                R = max(s // 2, 10000)      # KiCad drops a circle that is smaller than its chord error
+                self.c.add('\t(gr_circle (center %s %s) (end %s %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+                    mm(x), mm(y), mm(x + R), mm(y), stroke, self.c.uuid()))
+            elif kind == "stadium":
+                R = max(s // 2, 10000)
+                parts = ['(gr_line (start %s %s) (end %s %s)' % (mm(x + d * R), mm(y - d * half), mm(x + d * R), mm(y + d * half)) for d in (1, -1)]
+                parts += ['(gr_arc (start %s %s) (mid %s %s) (end %s %s)' % (
+                    mm(x - d * R), mm(y + d * half), mm(x), mm(y + d * (half + R)), mm(x + d * R), mm(y + d * half)) for d in (1, -1)]
+                # One item: a part of an outline is no outline, and the shrinker takes items out.
+                self.c.add("\n".join('\t%s %s (layer "Edge.Cuts") (uuid "%s"))' % (p, stroke, self.c.uuid()) for p in parts))
+            else:
+                s = max(s, 20000)
+                size = (s, s) if kind == "hole" else (s, s + 2 * half)
+                shape, drill = ("circle", mm(s)) if kind == "hole" else ("oval", "oval %s %s" % (mm(size[0]), mm(size[1])))
+                self.footprint("G%d" % len(self.c.items), (x, y), self.pick([0, 0, 90, 33]), False,
+                               [("", "np_thru_hole", shape, (0, 0), 0, self.pad_body(shape, size, "F", None, "np", drill))])
+            x += s // 2 + self.pick([60000, 250000, 900000])
+        a, b = self.r.sample([n for n in self.netnames if n], 2)
+        layer = self.pick(["F.Cu", "F.Cu", "B.Cu"])
+        for net, side in ((a, -1), (b, 1)):
+            w = self.width()
+            edge = (cx if side < 0 else x) + side * (self.pick([150000, 400000, 900000]) + w / 2 + 500000 * (side < 0))
+            y = cy + self.pick([0, 0, 200000, -650000])
+            what = self.pick(["track", "track", "slant", "via", "pad"] + ([] if self.round_grooves or self.corner else ["arc", "arc"]))
+            # Of the edges too near a pad or a via KiCad tells one, the first of its index.
+            if what in ("via", "pad") and edges > 1:
+                edge += side * 900000
+            if what == "via":
+                self.via((edge + side * 200000, y), 450000, 200000, net)
+            elif what == "pad":
+                shape = self.pick(["rect", "circle", "roundrect", "oval"])
+                self.footprint("P%d" % len(self.c.items), (edge + side * 300000, y), self.pick([0, 0, 45, 201]), layer == "B.Cu",
+                               [("1", "smd", shape, (0, 0), 0, self.pad_body(shape, (500000, 500000 if shape == "circle" else 700000), layer[0], net))])
+            elif what == "arc":
+                R = 800000
+                self.arc((edge + side * R, y - R), (edge, y), (edge + side * R, y + R), w, layer, net)
+            else:
+                lean = 0 if what == "track" else self.r.randint(-300000, 300000)
+                self.track((edge, y - 500000), (edge + side * abs(lean), y + 500000), w, layer, net)
+
+
+# Minimum groove widths (nm). KiCad compares squares in 32 bits (docs/USER_GUIDE.md), so a path
+# crosses 37551, 36678, 29865 and 37222 nm at most with the last four. A width for which its Linux
+# and macOS builds do not agree is not here: hyperdrc says that creepage is not fully checked then.
+GROOVE_NM = [20000, 46340, 100000, 200000, 500000, 2000000]
+# The seeds of the nightly runs before boards had a groove width.
+NO_GROOVES = range(100000000, 104100000)
 
 
 def fmt_angle(a):
@@ -1083,7 +1180,7 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
         return {"status": "error", "error": "kicad: %s" % e, "signature": [["error", "kicad"]]}
     bench.fresh(hrep)
     # Creepage in KiCad's model, as bench.py compares it.
-    p = runner([hyperdrc, "--input", board, "--report", hrep, "-q", "--all-track-errors", "--creepage-kicad", "--threads", "1"],
+    p = runner([hyperdrc, "--input", board, "--report", hrep, "-q", "--all-track-errors", bench.creepage_model(board), "--threads", "1"],
                capture_output=True, text=True)
     if p.returncode not in (0, 2, 3) or not os.path.exists(hrep):
         return {"status": "error", "error": "hyperdrc exit %s: %s" % (p.returncode, (p.stderr or "").strip()[-2000:]),
@@ -1167,8 +1264,7 @@ def kicad_variant(board, ours, cli, runner=subprocess.run):
                     shutil.copyfile(stem + ext, os.path.join(folder, os.path.basename(stem) + ext))
             krep = os.path.join(folder, "kicad.json")
             try:
-                bench.run_kicad(cli, os.path.join(folder, os.path.basename(board)), krep,
-                                functools.partial(runner, env=env))
+                bench.run_kicad(cli, os.path.join(folder, os.path.basename(board)), krep, runner, env=env)
                 kicad = bench.read_report(krep, kicad_board=board)
             except (OSError, RuntimeError, ValueError):
                 continue        # no answer from KiCad is not one that agrees

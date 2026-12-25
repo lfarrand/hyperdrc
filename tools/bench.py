@@ -49,7 +49,8 @@ in decimal MB. The JSON gives bytes (`hyperdrc_peak_rss_bytes`). A dash or JSON 
 means the measurement is unavailable. With --max-peak-rss-mb, a missing measurement
 or a peak above the limit fails the run.
 
-Creepage: hyperdrc runs with --creepage-kicad (KiCad's model of it), and findings are matched
+Creepage: hyperdrc runs with --creepage-kicad (KiCad's model of it; --creepage-kicad-groove, and
+KiCad with EnableCreepageSlot, where the project has a minimum groove width), and findings are matched
 tie-aware: by rule, net pair and distance (within CREEPAGE_TOL_MM), because for equal paths
 KiCad's witness items vary from run to run. Within a rule and pair, distances are paired in
 ascending order (as many as can be); the rest are missed or extra.
@@ -777,9 +778,26 @@ def run_measured(cmd, runner):
     return result, peak_rss_bytes(usage.ru_maxrss, sys.platform)
 
 
+def groove_width(board):
+    """The minimum groove width (mm) of the project next to `board`, 0 without one. KiCad uses the
+    value only when its advanced option EnableCreepageSlot is on, so a board with a width above 0
+    is compared with that option on (run_kicad) and --creepage-kicad-groove (run_hyperdrc)."""
+    try:
+        with open(os.path.splitext(board)[0] + ".kicad_pro", encoding="utf-8") as f:
+            width = json.load(f)["board"]["design_settings"]["rules"]["min_groove_width"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+    return width if type(width) in (int, float) and 0 < width <= 25 else 0
+
+
+def creepage_model(board):
+    """hyperdrc's option for the creepage model that run_kicad's KiCad uses on `board`."""
+    return "--creepage-kicad-groove" if groove_width(board) else "--creepage-kicad"
+
+
 def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run, *, metrics=None):
     fresh(report)
-    cmd = [binary, "--input", board, "--report", report, "-q", "--all-track-errors", "--creepage-kicad", "--timing"] + list(extra)
+    cmd = [binary, "--input", board, "--report", report, "-q", "--all-track-errors", creepage_model(board), "--timing"] + list(extra)
     t0 = time.perf_counter()
     p, peak = run_measured(cmd, runner)
     secs = time.perf_counter() - t0
@@ -790,14 +808,27 @@ def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run, *, metr
     return secs
 
 
-def run_kicad(cli, board, report, runner=subprocess.run, extra=()):
+def run_kicad(cli, board, report, runner=subprocess.run, extra=(), env=None):
     """kicad-cli's DRC of `board` into `report`; `extra` adds options (tools/parity_fuzz.py passes
-    --refill-zones --save-board)."""
+    --refill-zones --save-board), `env` replaces the environment. For a board with a minimum groove
+    width KiCad gets a configuration folder of its own with EnableCreepageSlot on (groove_width);
+    the user's own KiCad configuration is not read or changed."""
     fresh(report)
-    t0 = time.perf_counter()
-    p = runner([cli, "pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--all-track-errors"]
-               + list(extra) + ["--output", report, board], capture_output=True, text=True)
-    secs = time.perf_counter() - t0
+    config = tempfile.mkdtemp(prefix="hyperdrc-kicad-") if groove_width(board) else None
+    try:
+        if config:
+            os.mkdir(os.path.join(config, "10.0"))
+            with open(os.path.join(config, "10.0", "kicad_advanced"), "w", encoding="utf-8") as f:
+                f.write("EnableCreepageSlot=1\n")
+            env = dict(os.environ if env is None else env, KICAD_CONFIG_HOME=config)
+        t0 = time.perf_counter()
+        p = runner([cli, "pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--all-track-errors"]
+                   + list(extra) + ["--output", report, board], capture_output=True, text=True,
+                   **({} if env is None else {"env": env}))
+        secs = time.perf_counter() - t0
+    finally:
+        if config:
+            shutil.rmtree(config, ignore_errors=True)
     # We do not request --exit-code-violations. KiCad must return zero even with findings.
     # A failed job can leave a report behind, for example if --save-board failed.
     if p.returncode != 0 or not os.path.exists(report):

@@ -159,6 +159,45 @@ class GeneratorTests(Tmp):
                    '(layer "B.Cu") (uuid', "(drill oval", "zones", "rules", "6 layers", "2 layers"} - seen
         self.assertEqual(missing, set())
 
+    def test_groove_widths(self):
+        # The board with and without the part that draws the grooves.
+        def plain(seed):
+            with mock.patch.object(pf.Gen, "grooves", lambda self: None):
+                return pf.generate(seed)
+        widths, kinds, sides, count = set(), set(), set(), 0
+        for seed in range(300):
+            case, before = pf.generate(seed), plain(seed)
+            width = case.project()["board"]["design_settings"]["rules"].get("min_groove_width")
+            self.assertNotIn("min_groove_width", before.rules)
+            if width is None:       # nothing else changes
+                self.assertEqual((case.pcb(), case.project(), case.dru_text()), (before.pcb(), before.project(), before.dru_text()))
+                continue
+            count += 1
+            widths.add(width)
+            self.assertIn("(rule groove ", case.dru[-1])
+            self.assertEqual(case.dru[:-1], before.dru)
+            new = "\n".join(i for i in case.items if i not in set(before.items))
+            kinds |= {k for k in ("(gr_rect ", "(gr_circle ", "(gr_line ", "np_thru_hole circle", "np_thru_hole oval") if k in new}
+            sides |= {k for k in ("(segment ", "(via ", " smd ", "\t(arc ") if k in new}
+            # A copper arc near a round wall is not fully checked: a board has the one or the other.
+            if any(i.startswith("\t(arc ") for i in case.items):
+                self.assertFalse({"(gr_circle ", "(gr_line ", "np_thru_hole"} & {k for k in ("(gr_circle ", "(gr_line ", "np_thru_hole") if k in new})
+        self.assertEqual(widths, {g / 1e6 for g in pf.GROOVE_NM})
+        self.assertEqual(len(kinds), 5)
+        self.assertEqual(len(sides), 4)
+        self.assertTrue(50 <= count <= 100, count)
+
+    def test_seeds_of_earlier_nightly_runs_have_no_groove_width(self):
+        with open(os.path.join(ROOT, "tools", "parity_seeds.json"), encoding="utf-8") as f:
+            text = f.read()
+        stored = {int(s) for s in re.findall(r'"seed": (\d+)', text)}
+        self.assertTrue(stored)
+        nightly = [s for s in stored if s >= pf.NO_GROOVES.start]
+        self.assertTrue(nightly)
+        for seed in nightly + list(range(pf.NO_GROOVES.start, pf.NO_GROOVES.start + 40)) + [pf.NO_GROOVES.stop - 1]:
+            self.assertNotIn("min_groove_width", pf.generate(seed).rules)
+        self.assertTrue(any("min_groove_width" in pf.generate(s).rules for s in range(pf.NO_GROOVES.stop, pf.NO_GROOVES.stop + 40)))
+
     def test_creepage_rules(self):
         # About a third of the boards have creepage rules, with and without conditions, layers
         # and severities; arc tracks are on boards with them and without them (KiCad's creepage
@@ -166,7 +205,7 @@ class GeneratorTests(Tmp):
         with_rules, arcs_without, arcs_with, words = 0, 0, 0, set()
         for seed in range(150):
             case = pf.generate(seed)
-            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s"))]
+            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s", "(rule groove "))]
             rules = [r for r in dru if "constraint creepage" in r]
             if not rules:
                 arcs_without += "\n\t(arc (start" in case.pcb()
@@ -190,6 +229,7 @@ class GeneratorTests(Tmp):
         # the same rules every time
         self.assertEqual(pf.generate(7).dru, pf.generate(7).dru)
 
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item: the rest of the board is as before.
@@ -222,6 +262,7 @@ class GeneratorTests(Tmp):
                                  "(drill (offset", "(chamfer ", "(rect_delta ", "(roundrect_rratio "})
 
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
             before = [pf.generate(s) for s in range(60)]
@@ -536,6 +577,27 @@ class CheckBoardTests(Tmp):
         self.assertIn("--threads", tools.calls[2])        # hyperdrc runs on one thread
         self.assertIn("--creepage-kicad", tools.calls[2]) # creepage as KiCad measures it
         self.assertEqual(len(tools.calls), 3)
+
+    def test_a_groove_width_turns_on_kicads_option(self):
+        seed = next(s for s in range(50) if "min_groove_width" in pf.generate(s).rules)
+        board = pf.generate(seed).write(os.path.join(self.tmp, "g"))
+        seen = []
+
+        def runner(cmd, **kw):
+            if cmd[0] == "kicad-cli":
+                home = kw["env"]["KICAD_CONFIG_HOME"]
+                with open(os.path.join(home, "10.0", "kicad_advanced"), encoding="utf-8") as f:
+                    seen.append((home, f.read(), kw["env"].get("GLIBC_TUNABLES")))
+            return tools(cmd, **kw)
+        tools = FakeTools()
+        self.assertEqual(pf.check_board(board, "hd", "kicad-cli", False, runner)["status"], "ok")
+        self.assertIn("--creepage-kicad-groove", tools.calls[1])
+        self.assertNotIn("--creepage-kicad", tools.calls[1])
+        # KiCad's reruns have the option too, with the allocator's setting.
+        self.assertIsNotNone(pf.kicad_variant(board, {"violations": []}, "kicad-cli", runner))
+        self.assertEqual([s[1] for s in seen], ["EnableCreepageSlot=1\n"] * 2)
+        self.assertEqual(seen[1][2], "glibc.malloc.tcache_count=0")
+        self.assertFalse(any(os.path.exists(s[0]) for s in seen))       # removed after
 
     def test_kicads_report_from_before_the_save_is_not_used(self):
         # Seed 104042263: KiCad's finding on the board in memory is not one on the saved file.

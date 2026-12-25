@@ -146,6 +146,27 @@ include the effect of the other work on the Mac.
 | creep_round_walls | 0.745 | 0.793 | +6.4% |
 | creep_slot_limits | 0.955 | 1.010 | +5.8% |
 
+## Item 99 on macOS
+
+On 2026-12-25 we compared the Release builds before and after item 99 on the same Mac.
+The base included item 98 on commit `1771e2a`. The table gives the median time of the
+physical creepage stage in milliseconds. We ran each build 11 times with one thread
+and alternated the order. Only `creep_groove` sets a minimum groove width. The earlier
+physical model reported an incomplete check there.
+
+| Board | Before | After | Change |
+|---|---:|---:|---:|
+| creep_groove | 789.099 | 636.567 | −19.3% |
+| creep_slot | 1.002 | 0.969 | −3.3% |
+| creep_npth_slot | 0.849 | 0.865 | +1.9% |
+
+We also ran `tools/bench.py --no-kicad` three times per build on the 70 fixtures.
+This tool selects the KiCad model. For each board we took the median internal time.
+The median of those 70 times increased from 2.968 to 4.676 ms (+57.5%).
+Other builds ran on the Mac. The median across boards for individual runs of the
+same base varied from 1.482 to 8.298 ms. These times cannot isolate the cost of the
+change.
+
 ## What KiCad finds that HyperDRC doesn't check
 
 Every KiCad finding outside the comparison's scope (a type hyperdrc doesn't check, an item it

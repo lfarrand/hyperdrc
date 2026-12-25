@@ -40,6 +40,12 @@ bool intersects(P a, P b, P c, P d);
 // SEG::Intersect: the point where they meet, to whole nm along c-d; the middle of a collinear
 // overlap. Nothing when they do not meet.
 std::optional<P> intersection(P a, P b, P c, P d);
+// SEG::Intersect: the point where a-b meets c-d, in whole nm (the middle of the overlap of two
+// segments on one line). False if they do not meet.
+bool intersection(P a, P b, P c, P d, P& at);
+
+// SEG::LineProject: p projected on the line through a and b (a itself when they are one point).
+P line_project(P a, P b, P p);
 
 // SEG::SquaredDistance(SEG).
 std::int64_t squared_distance(P a, P b, P c, P d);

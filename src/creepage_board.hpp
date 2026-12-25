@@ -5,11 +5,13 @@
 // board outline (Edge.Cuts loops) less its cutouts and unplated holes; copper becomes engine
 // pieces. Curves are chorded on the side that can only shorten a path: outline arcs so the
 // body grows, copper arcs so the conductor grows (each by at most kChordError).
+#include <string>
 #include <vector>
 
 #include "core_shape.hpp"
 #include "hd/board.hpp"
 #include "hd/creepage.hpp"
+#include "kicad_groove.hpp"
 
 namespace hd {
 
@@ -25,9 +27,16 @@ struct CreepBody {
     // Outline pieces that didn't join up into loops (an open outline): the body is then
     // unbounded, which can only shorten paths.
     int open_pieces = 0;
+    std::string groove_unchecked;  // physical model, reason if a profile cannot be measured
+    // With `kicad_loops`: the outlines and the holes as KiCad's outline polygon has them.
+    std::vector<creep::kicad::EdgeLoop> kicad_loops;
 };
 
-CreepBody creep_body(const Board& b, double max_error);
+CreepBody creep_body(const Board& b, double max_error, bool kicad_loops = false, bool physical_grooves = false);
+
+// The board's edge for KiCad's model with a minimum groove width: the items in KiCad's order
+// (CollectBoardEdges) and the loops of `body`, which it takes.
+creep::kicad::GrooveBoard groove_board(const Board& b, CreepBody& body, double max_error, double width, double max_weight);
 
 // The outline in `body` around point p (the first containing it), or null.
 const std::vector<Vec>* outline_around(const CreepBody& body, Vec p);

@@ -36,6 +36,10 @@ struct ReportTiming {
 void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source,
                 ReportTiming* timing = nullptr, bool emit_timing = true, std::optional<bool> complete = std::nullopt);
 
+// Creepage design-review table as RFC 4180 CSV with LF line endings. Distances are in mm.
+// Columns: rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer.
+void write_creepage_table(std::ostream& os, const Board& b, const DrcResult& r);
+
 // The "timing" object: {"total": s, "map_file": s, ...} with every stage, in stage order.
 std::string timing_json(const ReportTiming& t);
 

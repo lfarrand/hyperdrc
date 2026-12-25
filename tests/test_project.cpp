@@ -127,6 +127,22 @@ TEST_CASE("the project's max error, and KiCad's default outside 0.1 um to 1 mm",
     CHECK(max_error("\"x\"") == 5000);
 }
 
+TEST_CASE("the project's minimum groove width, 0 outside KiCad's 0 to 25 mm", "[project][groove]") {
+    auto width = [](const std::string& mm) {
+        Rules r;
+        std::vector<std::string> notes;
+        apply_project(parse_json(R"({"board": {"design_settings": {"rules": {"min_groove_width": )" + mm + "}}}}"), r, notes);
+        return r.min_groove_width;
+    };
+    CHECK(Rules{}.min_groove_width == 0);
+    CHECK(width("0") == 0);
+    CHECK(width("0.2") == 200000);
+    CHECK(width("25") == 25000000);
+    CHECK(width("25.1") == 0);
+    CHECK(width("-0.1") == 0);
+    CHECK(width("\"x\"") == 0);
+}
+
 TEST_CASE("severities default as in KiCad, and the KiCad 6 hole_near_hole key is read", "[project]") {
     Rules r;
     CHECK(r.severity("hole_to_hole") == "warning");

@@ -63,6 +63,18 @@ struct Violation {
     std::vector<int> nets;
 };
 
+struct CreepageRow {
+    int rule = -1;          // custom rule index into Rules::custom->rules
+    std::string rule_name;  // custom rule name
+    int net_a = 0;          // net indices, ordered by net name
+    int net_b = 0;
+    double required = 0;    // necessary distance, nm
+    bool found = false;     // true if a path within `limit` was found
+    double distance = 0;    // shortest path found, nm (valid when `found` is true)
+    double limit = 0;       // search limit used, nm (used when `found` is false)
+    int layer = -1;         // copper layer index
+};
+
 struct DrcOptions {
     int threads = 0;      // 0 = all hardware threads
     // KiCad's "Report all errors for each track" (kicad-cli --all-track-errors): a pair with a
@@ -82,6 +94,11 @@ struct DrcOptions {
     // joins the outer faces over the board's walls and crosses other copper for free, so it is
     // never longer.
     bool creepage_kicad = false;
+    // With creepage_kicad: use Rules::min_groove_width, as KiCad does only when its advanced option
+    // EnableCreepageSlot is on.
+    bool creepage_kicad_groove = false;
+    // Record one row per searched creepage rule and net pair in DrcResult::creepage_table.
+    bool creepage_table = false;
     // For the tests: the reference that the per-item margins are compared with. Every box is
     // grown by half of the largest distance any rule can require, and no pair is refused by its
     // boxes. Slower, with the same findings; only `pairs_tested` differs.
@@ -90,6 +107,7 @@ struct DrcOptions {
 
 struct DrcResult {
     std::vector<Violation> violations;
+    std::vector<CreepageRow> creepage_table;  // populated when DrcOptions::creepage_table is true
     std::size_t shapes = 0;        // shapes in the broad phase
     std::size_t pairs_tested = 0;  // narrow-phase tests run
     int threads_used = 1;
@@ -105,6 +123,11 @@ struct DrcResult {
     // does (it reports none in a pad): the track_angle rules are not fully checked.
     std::size_t track_joints_unchecked = 0;
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
+    // For creepage_kicad_groove, the searches for which KiCad's Linux and macOS builds do not get the
+    // same distance (the shorter one is used). For either model, why the width was not used, or not in
+    // full, on this board (empty: it was). In both cases creepage is not fully checked.
+    std::size_t creepage_groove_unsettled = 0;
+    std::string creepage_groove_unchecked;
 };
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});

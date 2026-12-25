@@ -54,6 +54,9 @@ public:
     // evaluated with placeholder tracks of those nets on `layer`, as KiCad does; a condition
     // that looks at the items might hold, so its rule counts.
     double bound(Constraint c, int na, int nb, int layer) const;
+    // Rule and minimum corresponding to bound(c, na, nb, layer), for a design-review row when
+    // no path is found within the search limit (so no witness items exist).
+    Resolved bound_resolved(Constraint c, int na, int nb, int layer) const;
 
     // Each applied custom rule with a constraint c whose min is above `above`, and which items
     // can be on its A and B side in some pair, on some layer: two items the rule matches always

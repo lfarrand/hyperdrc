@@ -711,10 +711,18 @@ private:
             e.geom = *arc;
         }
         e.item = item;
+        e.width = stroke_width(n);
         e.kind = n.head();
         e.uuid = uuid_of(n);
         e.line = n.line;
         b_.edges.push_back(std::move(e));
+    }
+
+    static void set_drawn(EdgeSeg& e, Vec centre, Vec start, Vec end) {
+        auto whole = [](Vec v) { return Vec{std::round(v.x), std::round(v.y)}; };
+        e.drawn_centre = whole(centre);
+        e.drawn_start = whole(start);
+        e.drawn_end = whole(end);
     }
 
     void note_large_arc(const SNode& n) {
@@ -790,21 +798,29 @@ private:
             const Vec s = point(req(n, "start")), m = point(req(n, "mid")), e = point(req(n, "end"));
             check_arc_ends(n, s, m, e);
             const DrawnArc d = drawn_arc(s, m, e);
-            const ArcPoints q = shape_arc_points({place(d.centre), place(d.start), place(d.end)});
+            const DrawnArc placed{place(d.centre), place(d.start), place(d.end)};
+            const ArcPoints q = shape_arc_points(placed);
             Arc a;
             bool large = false;
             if (make_arc(s, m, e, a) && make_kicad_arc(q.start, q.mid, q.end, a, &large)) add_edge(n, item, place(s), place(e), &a);
             else add_edge(n, item, place(s), place(e));
+            set_drawn(b_.edges.back(), placed.centre, placed.start, placed.end);
             if (large) note_large_arc(n);
         } else if (h == "circle") {
             Vec c = place(point(req(n, "center")));
-            Arc a = full_circle(c, length(place(point(req(n, "end"))) - c));
+            const Vec on = place(point(req(n, "end")));
+            Arc a = full_circle(c, length(on - c));
             add_edge(n, item, a.s, a.e, &a);
             if (kicad_large_circle(a.r)) note_large_arc(n);
+            set_drawn(b_.edges.back(), c, on, on);
         } else if (h == "rect") {
             Vec a = point(req(n, "start")), b = point(req(n, "end"));
             Vec pts[] = {place(a), place({b.x, a.y}), place(b), place({a.x, b.y}), place(a)};
-            for (int i = 0; i < 4; ++i) add_edge(n, item, pts[i], pts[i + 1]);
+            const SNode* corner = n.find("radius");
+            for (int i = 0; i < 4; ++i) {
+                add_edge(n, item, pts[i], pts[i + 1]);
+                if (corner) b_.edges.back().corner_radius = size_of(*corner);
+            }
         } else if (h == "poly") {  // straight runs between points, arcs where given; closed
             Vec first{}, last{};
             bool any = false;

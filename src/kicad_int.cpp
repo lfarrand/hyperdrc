@@ -131,6 +131,21 @@ std::optional<P> intersection(P a, P b, P c, P d) {
     return use_x ? P{s, o} : P{o, s};
 }
 
+bool intersection(P a, P b, P c, P d, P& at) {
+    auto hit = intersection(a, b, c, d);
+    if (!hit) return false;
+    at = *hit;
+    return true;
+}
+
+P line_project(P a, P b, P p) {
+    const P d = sub(b, a);
+    const std::int64_t l2 = norm2(d);
+    if (l2 == 0) return a;
+    const std::int64_t t = dot(d, sub(p, a));
+    return {a.x + rescale(t, d.x, l2), a.y + rescale(t, d.y, l2)};
+}
+
 std::int64_t squared_distance(P a, P b, P c, P d) {
     if (a == b) return squared_distance(c, d, a);
     if (c == d) return squared_distance(a, b, c);

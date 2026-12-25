@@ -73,7 +73,13 @@ struct EdgeSeg {
     int item = 0;
     int footprint = -1;   // a footprint's own outline graphic: index into Board::footprints
     int group = -1;       // index into Board::groups, -1 = in no group
-    std::string kind;     // gr_line, gr_arc, gr_circle, gr_rect, gr_poly
+    // The item as KiCad draws it, in whole nm, for KiCad's creepage model with a groove width: an
+    // arc's centre and its ends by increasing angle (also when the arc is too flat for `geom`), or a
+    // circle's centre and the point that gives its radius.
+    Vec drawn_centre, drawn_start, drawn_end;
+    double width = 0;          // the line width
+    double corner_radius = 0;  // of a rectangle, which is read with square corners
+    std::string kind;     // gr_line, gr_arc, gr_circle, gr_rect, gr_poly (fp_... in a footprint)
     std::string uuid;
     int line = 0;
 };

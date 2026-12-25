@@ -203,10 +203,18 @@ edit. This file holds the standing rules. What to build next is in
   axis-aligned (KiCad's SHAPE_SIMPLE against SHAPE_RECT). Keep the port literal, quirks
   included: `tests/test_kicad_creep.cpp` works each function by hand, and
   `tests/kicad/creep_kicad_arcs` pins KiCad's answers. Lee's decision (PLAN section 3).
+  Small roundings decide findings: `closestPointOnSegment` divides two floats and cuts the result to
+  whole nm, and `VECTOR2I::EuclideanNorm` is a whole number.
   Two KiCad paths are unsound and not copied (PLAN item 15, "Not reproduced"):
   - An arc against a curved wall: the run is marked not fully checked.
   - An arc against a track through freed memory (KiCad 10.0.8; corrected in 10.0.9): the
     defined reading is used, and it agrees with 10.0.9.
+- A minimum groove width has its own graph (`src/kicad_groove.cpp`, `--creepage-kicad-groove`).
+  KiCad uses the width only with `EnableCreepageSlot=1` in its `kicad_advanced` file. For a project
+  with a width above 0, `bench.run_kicad` gives KiCad a temporary configuration folder with that
+  line. Do not write to the user's KiCad configuration. In a fixture or the generator, use only a
+  width for which the Linux and macOS programs of KiCad agree (`GROOVE_NM` in
+  `tools/parity_fuzz.py`).
 - In the physical creepage model the gap between two nets bounds nothing, because a path
   crosses other copper for free: never drop a pair, or leave copper out of a network, by how
   far the two ends are from each other. What bounds a path is the chain of conductors it can
