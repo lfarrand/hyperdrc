@@ -149,8 +149,10 @@ struct Shape {
         for (const P& p : poly.points()) ks::require_in_range(p);
         if (width > ks::kMaxCoord) throw ks::Unsupported{"a line over 0.5 m wide"};
         if (kind == Kind::Circle && radius() > ks::kMaxCoord) throw ks::Unsupported{"a circle with a radius over 0.5 m"};
-        if (kind == Kind::Arc && std::max({std::abs(centre.x), std::abs(centre.y), std::llround(ks::norm({start.x - centre.x, start.y - centre.y}))}) >
-                                     ks::kMaxRadius)
+        if (kind == Kind::Arc &&
+            std::max<std::int64_t>({std::abs(centre.x), std::abs(centre.y),
+                                    static_cast<std::int64_t>(std::llround(ks::norm({start.x - centre.x, start.y - centre.y})))}) >
+                ks::kMaxRadius)
             throw ks::Unsupported{"an arc with a radius over 1 m"};
     }
 
