@@ -33,10 +33,11 @@ for some checks. This prevented comparison of 222 more findings.
 
 HyperDRC marks the check incomplete for arcs in Edge.Cuts polygons and for
 large-radius arcs that KiCad measures with two chords. This also applies to a
-three-point arc with equal ends and a different midpoint, and to Edge.Cuts graphics
-that it does not read: Bezier curves and arcs in the format before KiCad 6. Use KiCad to check
-these boards. A circle specified with a centre and an end point is supported if its
-radius is less than about 1.074 m.
+three-point arc with equal ends and a different midpoint, to Edge.Cuts graphics
+that it does not read (Bezier curves and arcs in the format before KiCad 6), and
+in creepage to malformed outer outlines or unmerged curved cutout overlaps on
+two-sided boards. Use KiCad to check these boards. A circle specified with a
+centre and an end point is supported if its radius is less than about 1.074 m.
 
 CI checks the demo boards, the test boards, 200 fixed seeds and all previous failed seeds in
 [the regression list](tools/parity_seeds.json). A missed or extra

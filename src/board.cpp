@@ -701,7 +701,7 @@ private:
 
     int edge_footprint_ = -1;  // the footprint being read, for its outline graphics
 
-    void add_edge(const SNode& n, int item, Vec a, Vec b, const Arc* arc = nullptr) {
+    void add_edge(const SNode& n, int item, Vec a, Vec b, const Arc* arc = nullptr, bool filled = false, int fill_poly = -1) {
         EdgeSeg e;
         e.footprint = edge_footprint_;
         e.a = a;
@@ -712,6 +712,8 @@ private:
         }
         e.item = item;
         e.width = stroke_width(n);
+        e.filled = filled;
+        e.fill_poly = fill_poly;
         e.kind = n.head();
         e.uuid = uuid_of(n);
         e.line = n.line;
@@ -782,9 +784,12 @@ private:
         Vec operator()(Vec p) const { return rotate_board(p, angle) + at; }
     };
 
+    enum class FillMode { None, Solid, Hatch };
+
     // An outline graphic (gr_* or fp_* on Edge.Cuts), placed.
     void add_outline(const SNode& n, const Placement& place) {
         const std::string h = n.head().substr(3);  // gr_ or fp_
+        const FillMode fill = fill_mode(n, h, stroke_width(n), true);
         int item = next_edge_item_;
         if (h == "line") {
             add_edge(n, item, place(point(req(n, "start"))), place(point(req(n, "end"))));
@@ -810,25 +815,40 @@ private:
             Vec c = place(point(req(n, "center")));
             const Vec on = place(point(req(n, "end")));
             Arc a = full_circle(c, length(on - c));
-            add_edge(n, item, a.s, a.e, &a);
-            if (kicad_large_circle(a.r)) note_large_arc(n);
+            // KiCad keeps Edge.Cuts circles as PCB_SHAPE in edge clearance, where
+            // EDA_SHAPE::makeEffectiveShapes treats both solid and hatched fills as SHAPE_CIRCLE.
+            const bool filled = fill != FillMode::None;
+            add_edge(n, item, a.s, a.e, &a, filled);
+            if (!filled && kicad_large_circle(a.r)) note_large_arc(n);
             set_drawn(b_.edges.back(), c, on, on);
         } else if (h == "rect") {
             Vec a = point(req(n, "start")), b = point(req(n, "end"));
             Vec pts[] = {place(a), place({b.x, a.y}), place(b), place({a.x, b.y}), place(a)};
+            // KiCad converts non-solid-fill Edge.Cuts rectangles (none and hatch) to segments;
+            // solid-fill rectangles stay filled SHAPE_SIMPLE polygons in copper_edge_clearance.
+            const bool filled = fill == FillMode::Solid;
+            int poly_idx = -1;
+            if (filled) {
+                poly_idx = static_cast<int>(b_.edge_polys.size());
+                b_.edge_polys.emplace_back(std::vector<std::vector<Vec>>{{pts[0], pts[1], pts[2], pts[3]}});
+            }
             const SNode* corner = n.find("radius");
             for (int i = 0; i < 4; ++i) {
-                add_edge(n, item, pts[i], pts[i + 1]);
+                add_edge(n, item, pts[i], pts[i + 1], nullptr, filled, poly_idx);
                 if (corner) b_.edges.back().corner_radius = size_of(*corner);
             }
         } else if (h == "poly") {  // straight runs between points, arcs where given; closed
             Vec first{}, last{};
             bool any = false;
             int pieces = 0;
+            const std::size_t edge_start = b_.edges.size();
+            const bool want_fill = fill == FillMode::Solid;
+            std::vector<Vec> ring;
             for (const auto& p : req(n, "pts").items) {
                 if (!p.is_list) continue;
                 if (p.head() == "xy") {
                     Vec v = place(point(p));
+                    if (want_fill) ring.push_back(v);
                     if (any) {
                         add_edge(n, item, last, v);
                         ++pieces;
@@ -839,6 +859,10 @@ private:
                     any = true;
                 } else if (p.head() == "arc") {
                     Vec s = place(point(req(p, "start"))), m = place(point(req(p, "mid"))), e = place(point(req(p, "end")));
+                    if (want_fill) {
+                        if (!ring.empty() && ring.back().x == s.x && ring.back().y == s.y) ring.pop_back();
+                        append_arc_points(ring, s, m, e);
+                    }
                     if (!any) first = s;
                     else if (last.x != s.x || last.y != s.y) add_edge(n, item, last, s);
                     add_edge_arc(n, item, s, m, e);
@@ -848,6 +872,14 @@ private:
                 }
             }
             if (pieces > 0 && (last.x != first.x || last.y != first.y)) add_edge(n, item, last, first);
+            if (want_fill && ring.size() >= 3 && b_.edges.size() > edge_start) {
+                const int poly_idx = static_cast<int>(b_.edge_polys.size());
+                b_.edge_polys.emplace_back(std::vector<std::vector<Vec>>{std::move(ring)});
+                for (std::size_t ei = edge_start; ei < b_.edges.size(); ++ei) {
+                    b_.edges[ei].filled = true;
+                    b_.edges[ei].fill_poly = poly_idx;
+                }
+            }
         } else {
             // Without this piece, no check against the outline can show that the board is clean.
             b_.incomplete_geometry = true;
@@ -868,19 +900,25 @@ private:
         return 0;
     }
 
-    // KiCad's fill flag, with its legacy defaults for graphics that don't give one.
-    static bool fill_of(const SNode& n, std::string_view shape, double width, bool edge_cuts) {
+    // KiCad's fill mode, with its legacy defaults for graphics that do not give one.
+    static FillMode fill_mode(const SNode& n, std::string_view shape, double width, bool edge_cuts) {
         if (const SNode* f = n.find("fill")) {
             for (std::size_t i = 1; i < f->size(); ++i) {
                 const SNode& a = f->items[i];
                 const std::string& v = a.is_list ? a.head() : a.atom;
-                if (v == "yes" || v == "solid" || v == "hatch" || v == "reverse_hatch" || v == "cross_hatch") return true;
-                if (v == "no" || v == "none") return false;
+                if (v == "yes" || v == "solid") return FillMode::Solid;
+                if (v == "hatch" || v == "reverse_hatch" || v == "cross_hatch") return FillMode::Hatch;
+                if (v == "no" || v == "none") return FillMode::None;
             }
-            return false;
+            return FillMode::None;
         }
-        if (width == 0 && (shape == "rect" || shape == "circle")) return true;
-        return shape == "poly" && !edge_cuts;
+        if (width == 0 && (shape == "rect" || shape == "circle")) return FillMode::Solid;
+        return shape == "poly" && !edge_cuts ? FillMode::Solid : FillMode::None;
+    }
+
+    // KiCad's fill flag, with its legacy defaults for graphics that don't give one.
+    static bool fill_of(const SNode& n, std::string_view shape, double width, bool edge_cuts) {
+        return fill_mode(n, shape, width, edge_cuts) != FillMode::None;
     }
 
     // A graphic in board coordinates (courtyards).

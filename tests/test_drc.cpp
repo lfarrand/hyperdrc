@@ -584,3 +584,63 @@ TEST_CASE("net propagation: touching copper takes the pads' net, or one net", "[
     CHECK(compute_connectivity(fb).via_net[0] == fb.vias[0].net);
     CHECK(fb.vias[0].free);
 }
+
+TEST_CASE("filled Edge.Cuts graphics match KiCad copper_edge_clearance rules", "[drc][edge]") {
+    Rules rules = quiet_rules();
+    rules.edge_clearance = to_nm(0.5);
+
+    auto run_edges = [&](const std::string& extra) {
+        Pcb p(false);
+        p.raw("(gr_rect (start 0 0) (end 100 100) (stroke (width 0.1)) (fill none) (layer \"Edge.Cuts\"))");
+        p.raw(extra);
+        DrcResult r = check(p.str(), rules);
+        std::size_t n = 0;
+        for (const auto& v : r.violations)
+            if (v.type == vt::kEdgeClearance) ++n;
+        return n;
+    };
+
+    // Solid gr_rect and legacy zero-width gr_rect report interior copper; hatched and fill-none do not.
+    CHECK(run_edges("(gr_rect (start 10 10) (end 30 30) (stroke (width 0.1)) (fill solid) (layer \"Edge.Cuts\"))"
+                    "(segment (start 15 20) (end 25 20) (width 0.4) (layer \"F.Cu\") (net 1))") == 1);
+    CHECK(run_edges("(gr_rect (start 10 10) (end 30 30) (stroke (width 0)) (layer \"Edge.Cuts\"))"
+                    "(segment (start 15 20) (end 25 20) (width 0.4) (layer \"F.Cu\") (net 1))") == 1);
+    CHECK(run_edges("(gr_rect (start 10 10) (end 30 30) (stroke (width 0.1)) (fill hatch) (layer \"Edge.Cuts\"))"
+                    "(segment (start 15 20) (end 25 20) (width 0.4) (layer \"F.Cu\") (net 1))") == 0);
+    CHECK(run_edges("(gr_rect (start 10 10) (end 30 30) (stroke (width 0)) (fill none) (layer \"Edge.Cuts\"))"
+                    "(segment (start 15 20) (end 25 20) (width 0.4) (layer \"F.Cu\") (net 1))") == 0);
+
+    // Solid and hatched gr_circle report interior copper; fill-none does not.
+    CHECK(run_edges("(gr_circle (center 20 20) (end 30 20) (stroke (width 0.1)) (fill yes) (layer \"Edge.Cuts\"))"
+                    "(segment (start 18 20) (end 22 20) (width 0.4) (layer \"F.Cu\") (net 1))") == 1);
+    CHECK(run_edges("(gr_circle (center 20 20) (end 30 20) (stroke (width 0.1)) (fill cross_hatch) (layer \"Edge.Cuts\"))"
+                    "(segment (start 18 20) (end 22 20) (width 0.4) (layer \"F.Cu\") (net 1))") == 1);
+    CHECK(run_edges("(gr_circle (center 20 20) (end 30 20) (stroke (width 0.1)) (fill none) (layer \"Edge.Cuts\"))"
+                    "(segment (start 18 20) (end 22 20) (width 0.4) (layer \"F.Cu\") (net 1))") == 0);
+
+    // Solid gr_poly (including concave and arc-segment poly) reports interior copper; hatched and default poly do not.
+    CHECK(run_edges("(gr_poly (pts (xy 10 10) (xy 40 10) (xy 40 40) (xy 30 40) (xy 30 20) (xy 20 20) (xy 20 40) (xy 10 40))"
+                    " (stroke (width 0.1)) (fill solid) (layer \"Edge.Cuts\"))"
+                    "(segment (start 33 25) (end 37 25) (width 0.4) (layer \"F.Cu\") (net 1))"
+                    "(segment (start 24 30) (end 26 30) (width 0.4) (layer \"F.Cu\") (net 1))") == 1);
+    CHECK(run_edges("(gr_poly (pts (xy 10 10) (xy 30 10) (arc (start 30 10) (mid 35 20) (end 30 30)) (xy 10 30))"
+                    " (stroke (width 0.1)) (fill solid) (layer \"Edge.Cuts\"))"
+                    "(segment (start 18 20) (end 22 20) (width 0.4) (layer \"F.Cu\") (net 1))") == 1);
+    CHECK(run_edges("(gr_poly (pts (xy 10 10) (xy 30 10) (xy 30 30) (xy 10 30)) (stroke (width 0.1)) (fill hatch) (layer \"Edge.Cuts\"))"
+                    "(segment (start 15 20) (end 25 20) (width 0.4) (layer \"F.Cu\") (net 1))") == 0);
+    CHECK(run_edges("(gr_poly (pts (xy 10 10) (xy 30 10) (xy 30 30) (xy 10 30)) (stroke (width 0)) (layer \"Edge.Cuts\"))"
+                    "(segment (start 15 20) (end 25 20) (width 0.4) (layer \"F.Cu\") (net 1))") == 0);
+
+    // Rotated footprint fp_rect, fp_circle, fp_poly and zone fill inside solid gr_rect.
+    CHECK(run_edges("(footprint \"FP\" (layer \"F.Cu\") (at 30 30 30)"
+                    " (fp_rect (start -5 -5) (end 5 5) (stroke (width 0.1)) (fill solid) (layer \"Edge.Cuts\"))"
+                    " (fp_circle (center 20 0) (end 25 0) (stroke (width 0.1)) (fill solid) (layer \"Edge.Cuts\"))"
+                    " (fp_poly (pts (xy -5 15) (xy 5 15) (xy 5 25) (xy -5 25)) (stroke (width 0.1)) (fill solid) (layer \"Edge.Cuts\")))"
+                    "(segment (start 29 30) (end 31 30) (width 0.4) (layer \"F.Cu\") (net 1))"
+                    "(segment (start 47 20) (end 48 20) (width 0.4) (layer \"F.Cu\") (net 1))"
+                    "(segment (start 39 47) (end 41 47) (width 0.4) (layer \"F.Cu\") (net 1))") == 3);
+    CHECK(run_edges("(gr_rect (start 10 10) (end 40 40) (stroke (width 0.1)) (fill solid) (layer \"Edge.Cuts\"))"
+                    "(zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (fill yes)"
+                    " (polygon (pts (xy 15 15) (xy 25 15) (xy 25 25) (xy 15 25)))"
+                    " (filled_polygon (layer \"F.Cu\") (pts (xy 15 15) (xy 25 15) (xy 25 25) (xy 15 25))))") == 1);
+}

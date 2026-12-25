@@ -16,7 +16,7 @@ nanometre, and every value read from a file is rounded to one).
 | `scan.hpp/.cpp` (internal) | The scan: finds parentheses, quotes and newlines 64 bytes at a time (SSE2, NEON, or 8-byte words), and from them the extent and line of each top-level item, on one or more threads. |
 | `file_text.hpp/.cpp` (internal) | A private copy of the board file, made with checks for a change to the file meanwhile. |
 | `parallel.hpp` (internal) | Runs a few pieces of work on a thread each; the error of the lowest-numbered piece is thrown. |
-| `board.hpp/.cpp` | The board model: copper stack, nets (KiCad ≤ 9 net table or KiCad 10 names), tracks, exact arcs, vias, Edge.Cuts graphics, footprints (placement, attributes, net ties, overrides, courtyard graphics), pads (shape, padstack layers, holes and slots, overrides) and zones (outline, fills, rule-area flags). |
+| `board.hpp/.cpp` | The board model: copper stack, nets (KiCad ≤ 9 net table or KiCad 10 names), tracks, exact arcs, vias, Edge.Cuts graphics (including filled rectangles, polygons, and circles for edge clearance), footprints (placement, attributes, net ties, overrides, courtyard graphics), pads (shape, padstack layers, holes and slots, overrides) and zones (outline, fills, rule-area flags). |
 | `pad.hpp/.cpp` | Pad copper and holes as exact shapes in board coordinates: circles and ovals as segments with a radius, rectangles, round-rects, chamfered rects, trapezoids and custom pads as polygons (with a radius where rounded). |
 | `polygon.hpp/.cpp` | Polygons with holes (even-odd), with a grid index of edges and a banded point-in-polygon test for large ones; exact distances from points, segments, arcs and other polygons. |
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
@@ -32,8 +32,8 @@ nanometre, and every value read from a file is rounded to one).
 | `resolve_cache.hpp` (internal) | The cache of resolved constraints: a flat table with a hash map behind it. |
 | `json.hpp/.cpp`, `rules.hpp/.cpp`, `project.hpp/.cpp` | The `.kicad_pro` reader: constraints, net classes, assignments, patterns, priorities, diff pair gaps, severities. |
 | `drc.hpp/.cpp` | The checker. |
-| `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a tangent visibility graph and Dijkstra; a `Network` of many conductors for many searches. |
-| `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops and unplated holes as the body, copper as pieces, curves chorded on the side that shortens a path. |
+| `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a reflex-only bitangent visibility graph, cardinal-split exact circular-arc runs, overlapping-obstacle checks, and Dijkstra; a `Network` of many conductors for many searches. |
+| `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops (classified by non-crossing containment, with overlapping polygonal cutouts merged for physical walls and malformed outer outlines flagged fail-closed) and unplated holes as the body, exact arc runs for physical boundaries, and copper as pieces. |
 | `kicad_creep.hpp/.cpp` (internal) | KiCad 10.0.9's candidate connections between copper shapes (segments, circles, arcs), board-edge points and round holes, ported step for step for `--creepage-kicad`, quirks included. Also KiCad's functions for a minimum groove width: which grooves a step can cross, the connections between two shapes of the board's edge, and the way along a round wall. |
 | `kicad_groove.hpp/.cpp` (internal) | KiCad 10.0.9's creepage graph for a board with a minimum groove width (`--creepage-kicad-groove`). |
 | `poly_index.hpp` (internal) | A grid index of polygon edges, for tests of points against the board's outline. |

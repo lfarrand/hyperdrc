@@ -915,7 +915,6 @@ TEST_CASE("creepage: over a wall into copper that reaches the rim", "[creepage][
     CHECK(q.target_piece == 1);
 }
 
-
 TEST_CASE("physical grooves: the full gap counts and the threshold is strict", "[creepage][groove]") {
     Surface s;
     s.source = {disc(0, 0, 0.5)};
@@ -1173,4 +1172,169 @@ TEST_CASE("physical grooves: a split side does not change the width", "[creepage
     CHECK(std::abs(r.distance - (2 * std::hypot(2.5, 2.) + 1) * MM) < kExact);
     s.min_groove_width += 1;
     CHECK(std::abs(shortest(s, 10 * MM).distance - 6 * MM) < kExact);
+}
+
+TEST_CASE("creepage: exact BoundaryRun arcs for outlines and cutouts", "[creepage][walls][arcs]") {
+    constexpr double kPi = std::numbers::pi;
+    constexpr double kHalf = kPi / 2;
+    auto pt = [](Vec c, double r, double a) { return Vec{c.x + r * std::cos(a), c.y + r * std::sin(a)}; };
+
+    // 1. Circular outer outline via 4 quadrant BoundaryRuns: single-face and two-sided over-wall.
+    {
+        Surface s;
+        const Vec c{20 * MM, 20 * MM};
+        const double R = 15 * MM;
+        for (int k = 0; k < 4; ++k) {
+            const double a0 = k * kHalf;
+            s.outline_runs.push_back({true, pt(c, R, a0), pt(c, R, a0 + kHalf), c, R, a0, kHalf});
+        }
+        s.thickness = 1.6 * MM;
+        s.source = {disc(33, 20, 0.5)};  // 2 mm from rim (35, 20), copper edge at 33.5 -> 1.5 mm to rim
+        s.target = {on(disc(33, 20, 0.5), 1)};
+        Result r = shortest(s, 10 * MM);
+        REQUIRE(r.found);
+        CHECK(r.distance == Approx((1.5 + 1.6 + 1.5) * MM).margin(kExact));
+        continuous(r);
+    }
+
+    // 2. Concave circular notch in outer outline (CW arc curving into board, plus sharp corners).
+    {
+        Surface s;
+        // Board 0..40 x 0..30 with a semicircular bite of radius 5 mm centred at (20, 0) into y > 0.
+        const Vec c{20 * MM, 0};
+        const double R = 5 * MM;
+        s.outline_runs.push_back({false, {0, 0}, {15 * MM, 0}});
+        // CW arc from pi down to pi/2 and pi/2 down to 0? Wait: y-down, (20, +5) is at angle +pi/2!
+        // From (15, 0) [angle pi] to (20, 5) [angle pi/2] to (25, 0) [angle 0]: turn = -pi/2 each.
+        s.outline_runs.push_back({true, {15 * MM, 0}, {20 * MM, 5 * MM}, c, R, kPi, -kHalf});
+        s.outline_runs.push_back({true, {20 * MM, 5 * MM}, {25 * MM, 0}, c, R, kHalf, -kHalf});
+        s.outline_runs.push_back({false, {25 * MM, 0}, {40 * MM, 0}});
+        s.outline_runs.push_back({false, {40 * MM, 0}, {40 * MM, 30 * MM}});
+        s.outline_runs.push_back({false, {40 * MM, 30 * MM}, {0, 30 * MM}});
+        s.outline_runs.push_back({false, {0, 30 * MM}, {0, 0}});
+        s.thickness = 1.6 * MM;
+        // Pads at (10, 2) and (30, 2): straight path crosses the notch; must wrap around the arc!
+        s.source = {disc(10, 2, 0.0)};
+        s.target = {disc(30, 2, 0.0)};
+        Result r = shortest(s, 40 * MM);
+        REQUIRE(r.found);
+        const double d = std::hypot(10.0, 2.0);
+        const double tan_len = std::sqrt(d * d - 25.0);
+        const double base_ang = std::atan2(2.0, 10.0);
+        const double tan_ang = std::acos(5.0 / d);
+        const double arc_span = kPi - 2.0 * (base_ang + tan_ang);
+        const double expected = (2.0 * tan_len + 5.0 * arc_span) * MM;
+        CHECK(r.distance == Approx(expected).margin(kExact));
+        continuous(r);
+    }
+
+    // 3. D-shaped cutout (sharp corner joining straight edge to semicircular arc) via Obstacle::runs.
+    {
+        Surface s;
+        s.outline = square(0, 0, 40, 40);
+        s.thickness = 1.6 * MM;
+        Obstacle ob;
+        const Vec c{20 * MM, 20 * MM};
+        const double R = 4 * MM;
+        // Straight left side x = 20, y = 16..24; right semicircle from (20, 24) [pi/2] to (20, 16) [-pi/2].
+        ob.runs.push_back({false, {20 * MM, 16 * MM}, {20 * MM, 24 * MM}});
+        ob.runs.push_back({true, {20 * MM, 24 * MM}, {24 * MM, 20 * MM}, c, R, kHalf, -kHalf});
+        ob.runs.push_back({true, {24 * MM, 20 * MM}, {20 * MM, 16 * MM}, c, R, 0, -kHalf});
+        s.obstacles.push_back(ob);
+        // Source left of straight edge, target below-right of arc: path turns at sharp corner (20, 16)
+        // then hugs the semicircle!
+        s.source = {disc(15, 20, 0.0)};
+        s.target = {disc(28, 22, 0.0)};
+        Result r = shortest(s, 40 * MM);
+        REQUIRE(r.found);
+        CHECK(r.distance > std::hypot(13.0, 2.0) * MM);
+        CHECK(r.distance < 20.0 * MM);
+        continuous(r);
+    }
+
+    // 4. Rounded-end stadium cutout via Obstacle::runs: two-sided wall crossing uses exact CW/CCW arcs.
+    {
+        Surface s;
+        s.outline = square(0, 0, 60, 60);
+        s.thickness = 1.6 * MM;
+        Obstacle ob;
+        const double R = 4 * MM;
+        ob.runs.push_back({false, {25 * MM, 26 * MM}, {35 * MM, 26 * MM}});
+        ob.runs.push_back({true, {35 * MM, 26 * MM}, {39 * MM, 30 * MM}, {35 * MM, 30 * MM}, R, -kHalf, kHalf});
+        ob.runs.push_back({true, {39 * MM, 30 * MM}, {35 * MM, 34 * MM}, {35 * MM, 30 * MM}, R, 0, kHalf});
+        ob.runs.push_back({false, {35 * MM, 34 * MM}, {25 * MM, 34 * MM}});
+        ob.runs.push_back({true, {25 * MM, 34 * MM}, {21 * MM, 30 * MM}, {25 * MM, 30 * MM}, R, kHalf, kHalf});
+        ob.runs.push_back({true, {21 * MM, 30 * MM}, {25 * MM, 26 * MM}, {25 * MM, 30 * MM}, R, kPi, kHalf});
+        s.obstacles.push_back(ob);
+        // Front right of right semicircle, back right of right semicircle: straight through the curved wall.
+        s.source = {disc(41, 30, 0.5)};       // 1.5 mm from (39, 30)
+        s.target = {on(disc(41, 30, 0.5), 1)};
+        Result r = shortest(s, 10 * MM);
+        REQUIRE(r.found);
+        CHECK(r.distance == Approx((1.5 + 1.6 + 1.5) * MM).margin(kExact));
+        continuous(r);
+    }
+}
+
+TEST_CASE("creepage: overlapping obstacles block interior arcs, vertices, and mid-air walls", "[creepage][walls][overlap]") {
+    constexpr double kHalf = std::numbers::pi / 2;
+
+    // 1. Circle overlapped by a narrow tall rectangle: arc along circle cannot cut through rect.
+    {
+        Surface s;
+        s.outline = square(0, 0, 40, 40);
+        s.thickness = 1.6 * MM;
+        s.obstacles.push_back(hole(20, 20, 6));
+        s.obstacles.push_back(Obstacle{{}, {}, 0, square(19, 8, 21, 32)});
+        s.source = {disc(10, 20, 0.5)};
+        s.target = {disc(30, 20, 0.5)};
+        Result r = shortest(s, 60 * MM);
+        REQUIRE(r.found);
+        // Around the top of rect (19, 8)-(21, 8): 2 * (hypot(9, 12) - 0.5) + 2 = 31.0 mm.
+        CHECK(r.distance == Approx(31.0 * MM).margin(kExact));
+        continuous(r);
+    }
+
+    // 2. Circle overlapped by another circle and by a curved Obstacle::runs cutout.
+    {
+        Surface s;
+        s.outline = square(0, 0, 40, 40);
+        s.thickness = 1.6 * MM;
+        s.obstacles.push_back(hole(20, 20, 6));
+        Obstacle ob;
+        const Vec c{20 * MM, 14 * MM};
+        const double R = 2.5 * MM;
+        for (int k = 0; k < 4; ++k) {
+            const double a0 = k * kHalf;
+            ob.runs.push_back({true, {c.x + R * std::cos(a0), c.y + R * std::sin(a0)},
+                               {c.x + R * std::cos(a0 + kHalf), c.y + R * std::sin(a0 + kHalf)}, c, R, a0, kHalf});
+        }
+        s.obstacles.push_back(ob);
+        s.obstacles.push_back(hole(20, 26, 2.5));
+        s.source = {disc(10, 20, 0.5)};
+        s.target = {disc(30, 20, 0.5)};
+        Result r = shortest(s, 60 * MM);
+        REQUIRE(r.found);
+        // Must go outside the top circle (radius 2.5 at y=14 -> y=11.5), not through circle (20,20) at y=14!
+        CHECK(r.distance > 23.0 * MM);
+        continuous(r);
+    }
+
+    // 3. Two-sided board with overlapping curved obstacles: wall crossing through overlap is blocked,
+    //    and Network reports overlap_walls_unchecked() > 0 (fail-closed).
+    {
+        Surface body;
+        body.outline = square(0, 0, 40, 40);
+        body.thickness = 1.6 * MM;
+        body.obstacles.push_back(hole(20, 17, 4));
+        body.obstacles.push_back(hole(20, 23, 4));
+        std::vector<std::vector<Piece>> conds = {{disc(12, 20, 0.5)}, {on(disc(28, 20, 0.5), 1)}};
+        Network net(body, conds, 60 * MM);
+        CHECK(net.overlap_walls_unchecked() > 0);
+        Result r = net.shortest(0, 1, 60 * MM);
+        REQUIRE(r.found);
+        // Cannot shortcut straight across y=20 inside the overlap of both holes (15 + 1.6 = 16.6 mm).
+        CHECK(r.distance > 19.0 * MM);
+        continuous(r);
+    }
 }

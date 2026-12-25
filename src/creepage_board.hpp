@@ -21,13 +21,21 @@ struct CreepBody {
     // Closed outline loops that aren't inside another (the board, or several boards on one
     // panel), each a polygon whose arcs are chorded outside the board.
     std::vector<std::vector<Vec>> outlines;
+    // Exact cardinal-split boundary runs for each outline (same size as `outlines`; empty entry
+    // when the outline has no arcs), used by the physical model.
+    std::vector<std::vector<creep::BoundaryRun>> outline_runs;
     // Holes through the board: Edge.Cuts loops inside an outline (polygons chorded inside the
-    // cutout, or round holes), and unplated holes and slots.
+    // cutout, with exact `runs` when curved, or round holes), and unplated holes and slots.
     std::vector<creep::Obstacle> holes;
+    // Physical model: overlapping polygonal cutouts merged into exact simple union polygons
+    // (same non-polygon obstacles as `holes`). Empty when no polygonal cutouts overlap.
+    std::vector<creep::Obstacle> physical_holes;
     // Outline pieces that didn't join up into loops (an open outline): the body is then
     // unbounded, which can only shorten paths.
     int open_pieces = 0;
     std::string groove_unchecked;  // physical model, reason if a profile cannot be measured
+    // Outline loops that cross or touch an outer board outline (malformed outline).
+    int malformed_outlines = 0;
     // With `kicad_loops`: the outlines and the holes as KiCad's outline polygon has them.
     std::vector<creep::kicad::EdgeLoop> kicad_loops;
 };

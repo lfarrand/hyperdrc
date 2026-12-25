@@ -1800,10 +1800,99 @@ def creep_groove():
     return b
 
 
+def creep_overlap_cutouts():
+    """Overlapping cutouts in creepage: two overlapping rectangles where the second cutout's
+    first corner lies inside the first, a round cutout overlapped by a rectangular cutout where
+    hugging the circle arc would cross the rectangle, and two overlapping unplated holes."""
+    dru = (
+        '(rule r1 (condition "(A.NetName == \'A1\' && B.NetName == \'B1\') || (A.NetName == \'B1\' && B.NetName == \'A1\')") '
+        '(constraint creepage (min 36mm)))\n'
+        '(rule r2 (condition "(A.NetName == \'A2\' && B.NetName == \'B2\') || (A.NetName == \'B2\' && B.NetName == \'A2\')") '
+        '(constraint creepage (min 30mm)))\n'
+        '(rule r3 (condition "(A.NetName == \'A3\' && B.NetName == \'B3\') || (A.NetName == \'B3\' && B.NetName == \'A3\')") '
+        '(constraint creepage (min 32mm)))\n'
+        '(rule r4 (condition "(A.NetName == \'A4\' && B.NetName == \'B4\') || (A.NetName == \'B4\' && B.NetName == \'A4\')") '
+        '(constraint creepage (min 25mm)))\n'
+    )
+    b = creep_board("creep_overlap_cutouts", dru, outline=(0, 0, 220, 60))
+    # 1. Overlapping rects: (12,10)-(22,25) and (18,15)-(28,30); KiCad measures 35.3945 mm.
+    edge_rect(b, 12, 10, 22, 25)
+    edge_rect(b, 18, 15, 28, 30)
+    b.track(5, 18, 5, 22, 0.5, "F.Cu", "A1")
+    b.track(35, 18, 35, 22, 0.5, "F.Cu", "B1")
+    # 2. Overlapping circle (70,20 r=6) + rect (69,8)-(71,32); KiCad measures 31.0000 mm.
+    # Rule r2 asks 30 mm (pass) so an erroneous circle-arc shortcut (22.722 mm) would be an extra.
+    edge_circle(b, 70, 20, 6)
+    edge_rect(b, 69, 8, 71, 32)
+    smd_pad(b, "P2A", 60, 20, 1, 1, "A2", shape="circle")
+    smd_pad(b, "P2B", 80, 20, 1, 1, "B2", shape="circle")
+    # 3. Same geometry at x+50 with rule r3 asking 32 mm (finding at 31.0000 mm).
+    edge_circle(b, 120, 20, 6)
+    edge_rect(b, 119, 8, 121, 32)
+    smd_pad(b, "P3A", 110, 20, 1, 1, "A3", shape="circle")
+    smd_pad(b, "P3B", 130, 20, 1, 1, "B3", shape="circle")
+    # 4. Overlapping NPTH holes: (170,20 d=12) cut at top and bottom by (170,14 d=5) and (170,26 d=5).
+    for idx, y in enumerate((20, 14, 26)):
+        d = 12 if idx == 0 else 5
+        b.footprint("H%d" % idx, 170, y, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
+                    '(size %g %g) (drill %g) (layers "*.Mask")' % (d, d, d))])
+    b.track(160, 19, 160, 21, 0.5, "F.Cu", "A4")
+    b.track(180, 19, 180, 21, 0.5, "F.Cu", "B4")
+    return b
+
+
+def filled_edge_cuts():
+    """Filled Edge.Cuts graphics (gr_rect, gr_circle, gr_poly, fp_rect, fp_circle, fp_poly):
+    KiCad keeps solid-filled rects and polys, and solid- or hatch-filled circles, as filled
+    shapes in copper_edge_clearance, while hatched rects/polys and unfilled shapes check edges only."""
+    b = Board("filled_edge_cuts", rules={"min_clearance": 0.2, "min_copper_edge_clearance": 0.5})
+    b.items.append('\t(gr_rect (start 0 0) (end 140 80) (stroke (width 0.1) (type solid)) (fill none) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    # Solid gr_rect, legacy 0-width gr_rect, hatched gr_rect.
+    b.items.append('\t(gr_rect (start 5 5) (end 25 25) (stroke (width 0.1) (type solid)) (fill solid) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(12, 15, 18, 15, 0.4, "F.Cu", "N1")  # inside solid rect: violation (0 mm)
+    b.items.append('\t(gr_rect (start 30 5) (end 50 25) (stroke (width 0) (type solid)) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(37, 15, 43, 15, 0.4, "F.Cu", "N2")  # inside 0-width auto-filled rect: violation (0 mm)
+    b.items.append('\t(gr_rect (start 55 5) (end 75 25) (stroke (width 0.1) (type solid)) (fill hatch) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(62, 15, 68, 15, 0.4, "F.Cu", "N3")  # inside hatched rect: no violation
+    # Solid gr_circle, hatched gr_circle, unfilled gr_circle.
+    b.items.append('\t(gr_circle (center 90 15) (end 98 15) (stroke (width 0.1) (type solid)) (fill solid) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(88, 15, 92, 15, 0.4, "F.Cu", "N4")  # inside solid circle: violation (0 mm)
+    b.track(98.5, 14, 98.5, 16, 0.4, "F.Cu", "N4B")  # 0.3 mm outside solid circle: violation (0.3 mm)
+    b.items.append('\t(gr_circle (center 115 15) (end 123 15) (stroke (width 0.1) (type solid)) (fill hatch) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(113, 15, 117, 15, 0.4, "F.Cu", "N5")  # inside hatched circle: violation (0 mm)
+    # Concave solid gr_poly, hatched gr_poly, unfilled gr_poly.
+    b.items.append('\t(gr_poly (pts (xy 5 35) (xy 35 35) (xy 35 65) (xy 25 65) (xy 25 45) (xy 15 45) '
+                   '(xy 15 65) (xy 5 65)) (stroke (width 0.1) (type solid)) (fill solid) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(28, 50, 32, 50, 0.4, "F.Cu", "N6")  # inside solid poly: violation (0 mm)
+    b.track(19, 55, 21, 55, 0.4, "F.Cu", "N6B")  # inside concave bay (outside poly): no violation
+    b.items.append('\t(gr_poly (pts (xy 40 35) (xy 60 35) (xy 60 55) (xy 40 55)) '
+                   '(stroke (width 0.1) (type solid)) (fill hatch) (layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(47, 45, 53, 45, 0.4, "F.Cu", "N7")  # inside hatched poly: no violation
+    # Rotated footprint with filled fp_rect, fp_circle, fp_poly on Edge.Cuts.
+    b.items.append(
+        '\t(footprint "FP" (layer "F.Cu") (at 85 50 30) (uuid "%s")\n'
+        '\t\t(property "Reference" "G1" (at 0 0) (layer "F.SilkS") (uuid "%s"))\n'
+        '\t\t(fp_rect (start -5 -5) (end 5 5) (stroke (width 0.1) (type solid)) (fill solid) (layer "Edge.Cuts") (uuid "%s"))\n'
+        '\t\t(fp_circle (center 20 0) (end 25 0) (stroke (width 0.1) (type solid)) (fill solid) (layer "Edge.Cuts") (uuid "%s"))\n'
+        '\t\t(fp_poly (pts (xy -5 15) (xy 5 15) (xy 5 25) (xy -5 25)) (stroke (width 0.1) (type solid)) (fill solid) (layer "Edge.Cuts") (uuid "%s"))\n'
+        '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    b.track(84, 50, 86, 50, 0.4, "F.Cu", "N8")   # inside rotated fp_rect: violation
+    b.track(102, 40, 103, 40, 0.4, "F.Cu", "N9")  # inside rotated fp_circle (centre ~(102.32, 40)): violation
+    b.track(94, 67, 96, 67, 0.4, "F.Cu", "N10")   # inside rotated fp_poly (centre ~(95, 67.32)): violation
+    return b
+
+
 REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
-                          creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks, creep_groove]
+                          creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks, creep_groove, creep_overlap_cutouts]
 
 CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_npth_slot, creep_notch, creep_arcs,
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
@@ -1811,7 +1900,7 @@ CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_n
 
 BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
-          fuzz_found, no_hole_to_hole, hole_spacing_limit,
+          fuzz_found, no_hole_to_hole, hole_spacing_limit, filled_edge_cuts,
           arc_centres, turned_pads, net_of_group, track_shape, track_directed, track_precision, track_half_turn,
           rule_members, group_number, group_property, group_literal] + CREEPAGE_BOARDS
 

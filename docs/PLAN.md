@@ -3445,6 +3445,27 @@ pair in both the physical model and `--creepage-kicad`. Pairs with no path in th
 limit record `more than <limit>` and `more than <limit - required>`. Item 103 stays in
 progress until CI passes.
 
+#### Follow-up (a): Overlapping cutouts in creepage (done 2026-12-25)
+
+`creep_body` classifies outline loops by non-crossing containment so overlapping cutouts do
+not turn each other into outer outlines. Loops that cross or touch an outer outline become
+cutout obstacles and increment `malformed_outlines`, so physical, `--creepage-kicad`, and
+`--creepage-kicad-groove` runs fail closed (`complete: false`, exit code 3 when clean).
+Overlapping polygonal cutouts merge with `union_polygons` for the physical model, and every
+circular arc edge is checked against other obstacles, slot bodies, and the board outline.
+Unmerged curved or mixed overlapping cutouts near copper on two-sided boards fail closed.
+Fixture: `tests/kicad/creep_overlap_cutouts`.
+
+#### Follow-up (b): Filled Edge.Cuts shapes and physical creepage speed near rounded edges (done 2026-12-25)
+
+`copper_edge_clearance` matches KiCad 10.0.9 fill rules for `Edge.Cuts` rectangles, circles,
+and polygons on the board and in footprints (including legacy zero-width auto-fill on
+rectangles and circles, and hatched circles as filled discs), while creepage stays independent
+of fill mode. Physical creepage replaces chorded rounded outline and cutout arcs with
+cardinal-split exact circular `BoundaryRun` pieces, merged bounded circle atoms, reflex-only
+free-space vertices, and O(1) local bitangent cone pruning. Fixture:
+`tests/kicad/filled_edge_cuts`; timings are in `docs/BENCHMARKS.md`.
+
 ### Group S: reports and integration
 
 Lee's KiCad projects call HyperDRC from continuous integration (CI). These items let other tools

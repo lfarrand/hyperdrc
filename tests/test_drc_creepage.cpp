@@ -1374,3 +1374,171 @@ TEST_CASE("creepage: table merges beyond-limit pairs across layers and handles p
     CHECK(saw_base);
     CHECK(saw_inner);
 }
+
+TEST_CASE("creepage: overlapping cutouts, malformed outlines, and rounded edges", "[creepage][drc][overlap]") {
+    auto run_res = [&](Pcb& p, const std::string& rule, bool kicad) {
+        Board b = read_board(p.str());
+        return check(b, with_rules(b, "(version 1)\n" + rule), kicad);
+    };
+    const std::string r60 = "(rule cr (constraint creepage (min 60mm)))\n";
+
+    // 1. Overlapping rectangular cutouts (second cutout starts inside the first):
+    //    both KiCad and physical models measure 35.3945 mm (complete, no unchecked outlines).
+    {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 40);
+        p.edge_rect(12, 10, 22, 25);
+        p.edge_rect(18, 15, 28, 30);
+        p.segment(5, 18, 5, 22, 0.5, "F.Cu", "A").segment(35, 18, 35, 22, 0.5, "F.Cu", "B");
+        const DrcResult rk = run_res(p, r60, true), rp = run_res(p, r60, false);
+        CHECK(rk.creepage_outlines_unchecked == 0);
+        CHECK(rp.creepage_outlines_unchecked == 0);
+        REQUIRE(creepage(rk).size() == 1);
+        REQUIRE(creepage(rp).size() == 1);
+        CHECK(creepage(rk)[0].actual / MM == Approx(35.3945).margin(1e-3));
+        CHECK(creepage(rp)[0].actual / MM == Approx(35.3945).margin(1e-3));
+    }
+
+    // 2. Two-sided wall crossing over overlapping rectangular cutouts: merged polygon union
+    //    gives the exact physical distance without walking across the overlapping void.
+    {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 40);
+        p.edge_rect(12, 10, 22, 25);
+        p.edge_rect(18, 15, 28, 30);
+        p.segment(10, 16, 10, 18, 0.5, "F.Cu", "A").segment(30, 22, 30, 24, 0.5, "B.Cu", "B");
+        const DrcResult rp = run_res(p, r60, false);
+        CHECK(rp.creepage_outlines_unchecked == 0);
+        REQUIRE(creepage(rp).size() == 1);
+        // Must go around the merged union, not straight through cutout 2 (~24.97 mm).
+        CHECK(creepage(rp)[0].actual / MM > 30.0);
+    }
+
+    // 3. Round cutout overlapped by a rectangular cutout: neither model cuts across the rect
+    //    along the circle's arc (exact 31.0 mm).
+    {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 40);
+        p.raw("(gr_circle (center 20 20) (end 26 20) (stroke (width 0.1)) (fill none) (layer \"Edge.Cuts\"))");
+        p.edge_rect(19, 8, 21, 32);
+        std::string pa = pad("P1", 10, 20, 1, 1, "A"), pb = pad("P2", 30, 20, 1, 1, "B");
+        for (std::string* s : {&pa, &pb}) s->replace(s->find("rect"), 4, "circle");
+        p.raw(pa).raw(pb);
+        const DrcResult rk = run_res(p, r60, true), rp = run_res(p, r60, false);
+        REQUIRE(creepage(rk).size() == 1);
+        REQUIRE(creepage(rp).size() == 1);
+        CHECK(creepage(rk)[0].actual / MM == Approx(31.0).margin(1e-3));
+        CHECK(creepage(rp)[0].actual / MM == Approx(31.0).margin(1e-3));
+    }
+
+    // 4. Cutout intersecting the outer board outline (notch): fails closed
+    //    (creepage_outlines_unchecked > 0) and does not cut straight through the notch void.
+    {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 40);
+        p.edge_rect(15, -5, 25, 25);
+        p.segment(8, 10, 8, 12, 0.5, "F.Cu", "A").segment(32, 10, 32, 12, 0.5, "F.Cu", "B");
+        const DrcResult rp = run_res(p, r60, false);
+        CHECK(rp.creepage_outlines_unchecked > 0);
+        REQUIRE(creepage(rp).size() == 1);
+        CHECK(creepage(rp)[0].actual / MM > 35.0);  // straight across notch would be 23.5 mm
+    }
+
+    // 5. Cutout tangent to the outer board outline: also flagged as malformed outline.
+    {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 40);
+        p.edge_rect(15, 0, 25, 25);
+        p.segment(8, 10, 8, 12, 0.5, "F.Cu", "A").segment(32, 10, 32, 12, 0.5, "F.Cu", "B");
+        const DrcResult rp = run_res(p, r60, false);
+        CHECK(rp.creepage_outlines_unchecked > 0);
+        REQUIRE(creepage(rp).size() == 1);
+        CHECK(creepage(rp)[0].actual / MM > 33.0);
+    }
+
+    // 6. Rounded-corner outer board + rounded-end cutout slot on a two-sided board:
+    //    exact physical creepage with BoundaryRun arcs, complete and fast.
+    {
+        Pcb p(false);
+        const double r = 5.0, w = 60.0, h = 60.0, s2 = r * (1.0 - std::sqrt(0.5));
+        p.raw("(gr_line (start 5 0) (end 55 0) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_arc (start 55 0) (mid " + std::to_string(w - s2) + " " + std::to_string(s2) +
+              ") (end 60 5) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_line (start 60 5) (end 60 55) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_arc (start 60 55) (mid " + std::to_string(w - s2) + " " + std::to_string(h - s2) +
+              ") (end 55 60) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_line (start 55 60) (end 5 60) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_arc (start 5 60) (mid " + std::to_string(s2) + " " + std::to_string(h - s2) +
+              ") (end 0 55) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_line (start 0 55) (end 0 5) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_arc (start 0 5) (mid " + std::to_string(s2) + " " + std::to_string(s2) +
+              ") (end 5 0) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        // Rounded-end cutout slot inside the board: straights + semicircles of radius 4 mm.
+        p.raw("(gr_line (start 25 26) (end 35 26) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_arc (start 35 26) (mid 39 30) (end 35 34) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_line (start 35 34) (end 25 34) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_arc (start 25 34) (mid 21 30) (end 25 26) (stroke (width 0.1)) (layer \"Edge.Cuts\"))");
+        p.segment(41, 30, 44, 30, 0.5, "F.Cu", "A").segment(41, 30, 44, 30, 0.5, "B.Cu", "B");
+        const DrcResult rp = run_res(p, "(rule cr (constraint creepage (min 10mm)))\n", false);
+        CHECK(rp.creepage_outlines_unchecked == 0);
+        REQUIRE(creepage(rp).size() == 1);
+        // Through the rounded slot end at (39, 30): (41 - 0.25 - 39) * 2 + 1.6 = 5.1 mm.
+        CHECK(creepage(rp)[0].actual / MM == Approx(5.1).margin(1e-3));
+    }
+}
+
+TEST_CASE("creepage: overlapping cutouts and malformed outlines with groove widths and CSV table", "[creepage][drc][overlap][groove]") {
+    // 1. Cutout crossing outer outline fails closed in physical groove width AND --creepage-kicad-groove.
+    {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 40);
+        p.edge_rect(18, -2, 22, 20);  // crosses top outer edge
+        p.segment(10, 10, 10, 15, 0.4, "F.Cu", "A").segment(30, 10, 30, 15, 0.4, "F.Cu", "B");
+        Board b = read_board(p.str());
+        Rules r;
+        r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1)\n(rule cr (constraint creepage (min 30mm)))\n", {{"F.Cu"}, {"B.Cu"}}));
+        r.min_groove_width = 0.2 * MM;
+
+        DrcOptions phys;
+        phys.threads = 1;
+        phys.creepage_kicad = false;
+        phys.creepage_table = true;
+        const DrcResult rp = run_drc(b, r, phys);
+        CHECK(rp.creepage_outlines_unchecked > 0);
+        CHECK(rp.creepage_table.size() == 1);
+
+        DrcOptions kg;
+        kg.threads = 1;
+        kg.creepage_kicad = true;
+        kg.creepage_kicad_groove = true;
+        kg.creepage_table = true;
+        const DrcResult rg = run_drc(b, r, kg);
+        CHECK(rg.creepage_outlines_unchecked > 0);
+        CHECK(rg.creepage_table.size() == 1);
+    }
+
+    // 2. Overlapping rectangular cutouts in physical creepage with min_groove_width > 0:
+    //    merged union is evaluated cleanly and table row matches finding distance.
+    {
+        Pcb p(false);
+        p.edge_rect(0, 0, 60, 60);
+        p.edge_rect(15, 20, 21, 35);
+        p.edge_rect(18, 25, 24, 40);
+        p.segment(12, 26, 12, 34, 0.4, "F.Cu", "A").segment(27, 26, 27, 34, 0.4, "F.Cu", "B");
+        Board b = read_board(p.str());
+        Rules r;
+        r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1)\n(rule cr (constraint creepage (min 40mm)))\n", {{"F.Cu"}, {"B.Cu"}}));
+        r.min_groove_width = 0.2 * MM;
+
+        DrcOptions opt;
+        opt.threads = 1;
+        opt.creepage_kicad = false;
+        opt.creepage_table = true;
+        const DrcResult res = run_drc(b, r, opt);
+        CHECK(res.creepage_outlines_unchecked == 0);
+        REQUIRE(creepage(res).size() == 1);
+        REQUIRE(res.creepage_table.size() == 1);
+        CHECK(res.creepage_table[0].found);
+        CHECK(res.creepage_table[0].distance == Approx(creepage(res)[0].actual).margin(1e-3));
+    }
+}

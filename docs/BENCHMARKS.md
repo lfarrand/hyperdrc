@@ -678,6 +678,35 @@ The saved KiCad 10.0.9 reports gave 650 matches on fixtures and 812 on demos, wi
 no missed findings, extra findings or severity differences. KiCad's limits prevented
 comparison of 222 more findings.
 
+## Physical creepage near rounded edges
+
+Before the exact-arc boundary change, `creep_body` chorded every `Edge.Cuts` arc to
+`kChordError = 100 nm` (125 segments per 5 mm quarter-turn, 1,111 segments for a 25 mm circle),
+`collect_atoms` added every chord vertex (including convex outer vertices) to the visibility
+graph, and `wall_edges_found` evaluated piece-pair × end-pair combinations in $O(N^4)$ time on
+two-sided boards.
+
+With cardinal-split exact `BoundaryRun` arcs (4 quarter-circle wall pieces for a full circle, 8
+pieces for a rounded rectangle, 6 pieces for a rounded slot), free-space reflex vertex
+filtering, and local bitangent pruning, physical creepage near rounded edges runs orders of
+magnitude faster with exact circular-arc geometry.
+
+Measured on 2026-12-25 on an Apple M5 Max (18 cores, Apple clang 21, Release, `--threads 1`,
+default physical creepage model) against baseline commit `6771b35`. **The host was busy
+(1-minute load average 81 during baseline, 130 during after)**; times are the median of 5 runs
+for `after` (`timing.creepage` in milliseconds) and single 10 s timeout runs for `before` where
+two-sided boards exceeded 10 s:
+
+| Synthetic board (6 nets, 20 mm creepage rule) | Before (`6771b35`) | After | Speed-up |
+|---|---:|---:|---:|
+| `rounded_rect_r5_2side` (5 mm corner radius, 2-sided) | >10,000 ms (timeout) | 2.95 ms | >3,300× |
+| `rounded_rect_r15_2side` (15 mm corner radius, 2-sided) | >10,000 ms (timeout) | 1.96 ms | >5,100× |
+| `circular_r25_2side` (25 mm circle outline, 2-sided) | >10,000 ms (timeout) | 7.15 ms | >1,390× |
+| `rounded_slot_r4_2side` (4 mm rounded cutout slot, 2-sided) | >10,000 ms (timeout) | 7.66 ms | >1,300× |
+| `rounded_rect_r5_1side` (5 mm corner radius, 1-sided) | 12.80 ms | 1.00 ms | 12.8× |
+| `circular_r25_1side` (25 mm circle outline, 1-sided) | 54.59 ms | 5.99 ms | 9.1× |
+| `rounded_slot_r4_1side` (4 mm rounded cutout slot, 1-sided) | 70.03 ms | 1.12 ms | 62.5× |
+
 ## How to reproduce
 
 ```bash
