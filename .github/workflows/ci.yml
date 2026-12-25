@@ -71,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks
+      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks fuzz_polyset
       - run: |
           mkdir -p corpus && cp fuzz/corpus/* corpus/
           build/fuzz/fuzz_board -max_total_time=120 -max_len=8192 -rss_limit_mb=2048 corpus
@@ -81,6 +81,7 @@ jobs:
       - run: |
           mkdir -p corpus_geometry && cp fuzz/corpus_geometry/* corpus_geometry/
           build/fuzz/fuzz_geometry -max_total_time=90 -max_len=2048 -rss_limit_mb=2048 corpus_geometry
+      - run: build/fuzz/fuzz_polyset -max_total_time=60 -len_control=0 -max_len=256 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_creepage -max_total_time=90 -max_len=512 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=64 -rss_limit_mb=2048
@@ -118,6 +119,17 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
           cmake --build build --parallel 4
+      - name: Compare polygon unions with KiCad
+        run: |
+          set -o pipefail
+          cp -R /usr/share/kicad/demos/vme-wren union-board
+          python3 tools/polyset/kicad_union.py union-board/vme-wren.kicad_pcb --nets nets.txt --layers layers.txt
+          python3 tools/polyset/kicad_union.py --random 3000 random.txt
+          for f in nets layers random; do
+            echo "### $f"; echo '```json'
+            build/polyset_compare "$f.txt" --repeat 3 --list || exit 1
+            echo '```'
+          done | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare with KiCad's DRC
         run: |
           set -o pipefail
@@ -133,6 +145,10 @@ jobs:
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_incomplete_arcs
       - name: Check creepage with project tolerances of 0.001 mm and 0.05 mm
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_creepage_project_tolerance
+      - name: Check incomplete creepage with a clearance finding
+        run: HD_BIN=build/hyperdrc python3 tests/python/test_parity_fuzz.py EndToEndTests.test_graphic_creepage_with_clearance
+      - name: Check net-tie pads joined by a footprint zone
+        run: HD_BIN=build/hyperdrc python3 tests/python/test_parity_fuzz.py EndToEndTests.test_net_tie_zone
       - name: Randomised parity (200 fixed seeds)
         # tools/parity_fuzz.py: small generated boards, geometry placed at rule thresholds,
         # checked with both and compared like the boards above. A gate: any missed or extra

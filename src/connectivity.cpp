@@ -27,7 +27,7 @@ std::uint64_t span(int from, int to) {
 
 std::uint64_t bit(int l) { return l >= 0 && l < 64 ? std::uint64_t{1} << l : 0; }
 
-enum class Kind : std::uint8_t { Track, Via, Pad };
+enum class Kind : std::uint8_t { Track, Via, Pad, Graphic };
 
 struct Item {
     Kind kind;
@@ -75,6 +75,7 @@ private:
     std::vector<int> net_;                         // per item, propagated
     std::vector<std::vector<std::uint32_t>> adj_;  // connections
     std::vector<std::uint32_t> via_id_, pad_id_;   // item ids
+    std::vector<std::pair<std::uint32_t, std::size_t>> graphic_id_;  // (item id, index into Board::graphics)
 
     long cell(double v) const { return static_cast<long>(std::floor(v / cell_)); }
     static std::uint64_t key(long x, long y) {
@@ -118,6 +119,13 @@ private:
                 }
             pad_id_.push_back(add(Kind::Pad, static_cast<int>(i), box, layers, p.net));
         }
+        // Graphics on the board's copper layers are connected like tracks; those of a footprint
+        // have no net and take no part.
+        for (std::size_t i = 0; i < b_.graphics.size(); ++i) {
+            const CopperGraphic& g = b_.graphics[i];
+            if (g.footprint >= 0 || g.copper.parts.empty()) continue;
+            graphic_id_.emplace_back(add(Kind::Graphic, static_cast<int>(i), g.copper.box, bit(g.layer), g.net), i);
+        }
         adj_.resize(items_.size());
     }
 
@@ -147,14 +155,14 @@ private:
     }
 
     bool can_change_net(const Item& it) const {
-        if (it.kind == Kind::Track) return true;
+        if (it.kind == Kind::Track || it.kind == Kind::Graphic) return true;
         if (it.kind == Kind::Via) return !b_.vias[static_cast<std::size_t>(it.index)].free;
         return false;
     }
 
     // KiCad's ConditionallyFlashed: may this item lose its pad on layer l?
     bool conditional(const Item& it, int l) const {
-        if (it.kind == Kind::Track) return false;
+        if (it.kind == Kind::Track || it.kind == Kind::Graphic) return false;
         UnusedLayers u;
         int start = 0, end = last_;
         if (it.kind == Kind::Via) {
@@ -201,6 +209,9 @@ private:
             s.r = (v < 0 ? via.drill : via.size) / 2;
             s.circle = true;  // KiCad's via shape, flashed or not, is a SHAPE_CIRCLE
             out.push_back(s);
+        } else if (it.kind == Kind::Graphic) {
+            const PadCopper& c = b_.graphics[static_cast<std::size_t>(it.index)].copper;
+            for (const auto& part : c.parts) out.push_back(core_of(c, part));
         } else {
             const Pad& p = b_.pads[static_cast<std::size_t>(it.index)];
             if (v < 0) {
@@ -218,6 +229,7 @@ private:
 
     // KiCad's Collide with no clearance: overlapping, not just touching (or cores meeting).
     static bool overlap(const CoreShape& p, const CoreShape& q) {
+        if (const auto ring = kicad_ring_gap(p, q, 0)) return ring->gap < 0;
         const double d = closest_cores(p, q, p.r + q.r + 1).dist;
         // At a tie within a nanometre, KiCad's integer arithmetic decides (kicad_int.hpp).
         if (const auto t = kicad_tie(p, q, d - p.r - q.r)) return kicad_int::collides(*t, 0, kicad_half(p.r), kicad_half(q.r));
@@ -335,6 +347,7 @@ private:
             case Kind::Track: return b_.tracks[static_cast<std::size_t>(it.index)].line;
             case Kind::Via: return b_.vias[static_cast<std::size_t>(it.index)].line;
             case Kind::Pad: return b_.pads[static_cast<std::size_t>(it.index)].line;
+            case Kind::Graphic: return b_.graphics[static_cast<std::size_t>(it.index)].line;
         }
         return 0;
     }
@@ -379,12 +392,12 @@ private:
             if (!origin) {
                 // No pad decides: KiCad takes the net of the first item with one in its cluster
                 // search (CN_CLUSTER::Add), which starts from the item it built first: tracks
-                // and vias in file order, then pads (CN_CONNECTIVITY_ALGO::Build; strictly the
-                // lowest CN_ITEM address in a std::set, which follows that order).
-                std::pair<int, int> first{2, 0};
+                // and vias in file order, then pads, then graphics (CN_CONNECTIVITY_ALGO::Build;
+                // strictly the lowest CN_ITEM address in a std::set, which follows that order).
+                std::pair<int, int> first{3, 0};
                 for (std::uint32_t m : members) {
                     if (net_[m] <= 0) continue;
-                    const std::pair<int, int> key{items_[m].kind == Kind::Pad ? 1 : 0, line_of(items_[m])};
+                    const std::pair<int, int> key{items_[m].kind == Kind::Graphic ? 2 : items_[m].kind == Kind::Pad ? 1 : 0, line_of(items_[m])};
                     if (key < first) {
                         first = key;
                         origin = net_[m];
@@ -400,6 +413,8 @@ private:
         out.track_net.assign(net_.begin(), net_.begin() + static_cast<std::ptrdiff_t>(b_.tracks.size()));
         out.via_net.resize(b_.vias.size());
         for (std::size_t i = 0; i < b_.vias.size(); ++i) out.via_net[i] = net_[via_id_[i]];
+        out.graphic_net.assign(b_.graphics.size(), 0);
+        for (const auto& [id, i] : graphic_id_) out.graphic_net[i] = net_[id];
     }
 
     // Layers on which something of the item's net connected to it reaches (IsConnectedOnLayer).
@@ -410,6 +425,7 @@ private:
         for (std::uint32_t y : adj_[x]) {
             if (net_[y] != net_[x]) continue;
             const Item& iy = items_[y];
+            if (iy.kind == Kind::Graphic) continue;  // KiCad asks for tracks, vias, pads and zones only
             if (pad && iy.kind == Kind::Pad) {
                 const Pad& q = b_.pads[static_cast<std::size_t>(iy.index)];
                 if (q.footprint == pad->footprint) continue;
@@ -473,7 +489,7 @@ private:
             bool several = false;
             near(ip.box, [&](std::uint32_t y) {
                 const Item& iy = items_[y];
-                if (iy.kind == Kind::Pad) return;
+                if (iy.kind == Kind::Pad || iy.kind == Kind::Graphic) return;
                 const std::uint64_t common = ip.layers & iy.layers;
                 if (!common || !touching(pid, y, common, hole)) return;
                 if (found >= 0 && found != net_[y]) several = true;

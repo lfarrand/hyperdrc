@@ -1,0 +1,4 @@
+(version 1)
+(rule "Separate labels" (layer "F.SilkS") (condition "A.Type == 'Text' && B.Type == 'Text'")
+  (severity error) (constraint silk_clearance (min 0.3mm)))
+(rule "Mask gap" (layer "B.Mask") (constraint silk_clearance (min 0.15mm)))

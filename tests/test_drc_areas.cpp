@@ -398,7 +398,7 @@ TEST_CASE("a pad's hole goes through the board, but meets zones only on the pad'
     // An NPTH pad on F.Cu only, a B.Cu track 0.1 mm from its hole: KiCad reports the hole
     // clearance on B.Cu. A B.Cu pour over the same hole: not tested (not the pad's layer).
     Pcb p(false);
-    p.raw("(footprint \"L:H\" (layer \"F.Cu\") (at 5 0) (property \"Reference\" \"H2\") "
+    p.raw("(footprint \"L:H\" (layer \"F.Cu\") (at 5 0) (property \"Reference\" \"H2\" (at 0 -3)) "
           "(pad \"\" np_thru_hole circle (at 0 0) (size 0.8 0.8) (drill 0.8) (layers \"F.Cu\" \"F.Mask\")))");
     p.segment(5.55, -3, 5.55, 3, 0.1, "B.Cu", "A");
     p.raw("(zone (net \"G\") (layer \"B.Cu\") (uuid \"z\") (fill yes) (polygon (pts (xy 3 -1) (xy 5.2 -1) (xy 5.2 1) (xy 3 1))) "

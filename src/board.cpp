@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
@@ -17,14 +19,27 @@
 #include "hd/rules.hpp"
 #include "hd/sexpr.hpp"
 #include "kicad_arc.hpp"
+#include "item_kinds.hpp"
+#include "text.hpp"
 
 namespace hd {
+
+double Pad::mask_expansion(int layer) const {
+    if (!layers) return 0;  // A mask-only pad already gives the size of the opening.
+    const Vec size = copper_on(layer).size;
+    return std::max(mask_margin, -half_of(std::min(size.x, size.y)));
+}
 
 bool Footprint::has_attribute(std::string_view a) const {
     return std::find(attributes.begin(), attributes.end(), a) != attributes.end();
 }
 
+bool Footprint::is_net_tie() const {
+    return std::any_of(net_tie_groups.begin(), net_tie_groups.end(), [](const auto& group) { return !group.empty(); });
+}
+
 int Footprint::net_tie_group(std::string_view number) const {
+    if (number.empty()) return -1;  // An unnumbered pad never belongs to a group.
     int found = -1;
     for (std::size_t g = 0; g < net_tie_groups.size(); ++g)
         for (const auto& n : net_tie_groups[g])
@@ -188,6 +203,12 @@ public:
             if (parse_number(b_.version, n)) version_ = static_cast<long>(std::clamp(n, 0.0, 1e9));
         }
         read_layers(root);
+        if (const auto* setup = root.find("setup")) {
+            if (const auto* m = setup->find("pad_to_mask_clearance")) b_.mask_margin = coord(*m, 1);
+            if (const auto* w = setup->find("solder_mask_min_width")) b_.mask_min_width = coord(*w, 1);
+            b_.allow_mask_bridges_in_footprints = flag(setup->find("allow_soldermask_bridges_in_footprints"));
+            if (const auto* t = setup->find("tenting")) tented_ = tenting(*t, {});
+        }
         if (const SNode* g = root.find("general"))
             if (const SNode* t = g->find("thickness"); t && t->size() >= 2) b_.thickness = coord(*t, 1);
         for (const SNode* n : root.find_all("net")) {
@@ -197,14 +218,28 @@ public:
         for (const auto& c : root.items) {
             if (!c.is_list) continue;
             const std::string& h = c.head();
-            if (h == "segment") read_segment(c);
+            if (!board_item_kind(h)) unknown_kind(c, "");
+            else if (h == "segment") read_segment(c);
             else if (h == "arc") read_arc(c);
             else if (h == "via") read_via(c);
             else if (h == "gr_line" || h == "gr_arc" || h == "gr_circle" || h == "gr_rect" || h == "gr_poly" || h == "gr_curve") read_graphic(c);
-            else if (h == "gr_text" || h == "gr_text_box" || h == "dimension") read_text(c);
-            else if (h == "footprint" || h == "module") read_footprint(c);
+            else if (h == "gr_text" || h == "gr_text_box") {
+                read_text(c, -1, Placement{});
+            } else if (unchecked_kind(h)) {
+                read_unchecked(c, "");
+                if (h == "dimension") {
+                    read_dimension(c, -1, Placement{});
+                } else if (h == "table") {
+                    if (const auto* cells = c.find("cells"))
+                        for (const auto* cell : cells->find_all("table_cell")) read_text(*cell, -1, Placement{}, &c);
+                }
+            } else if (h == "footprint" || h == "module") read_footprint(c);
             else if (h == "zone") read_zone(c, -1, Placement{});
             else if (h == "group" || h == "generated") read_group(c, -1);
+        }
+        if (b_.mask_min_width > 0 && has_silk_) {
+            ++b_.items_not_checked;
+            notes_.add("positive minimum mask web width: combined solder mask not checked", root.line);
         }
         resolve_groups();
         std::size_t unfilled = 0;
@@ -221,6 +256,7 @@ private:
     StageTimes* times_ = nullptr;  // fills are timed on their own
     Notes notes_;
     std::map<std::string, std::string> net_table_;
+    bool has_silk_ = false;
     int next_edge_item_ = 0;
     long version_ = 0;
 
@@ -287,6 +323,10 @@ private:
         for (Via& v : b_.vias) offer(v.uuid, &v.group, -1, v.line);
         for (Pad& p : b_.pads) offer(p.uuid, &p.group, p.footprint, p.line);
         for (Zone& z : b_.zones) offer(z.uuid, &z.group, z.footprint, z.line);
+        for (Text& t : b_.texts) offer(t.uuid, &t.group, t.footprint, t.line);
+        for (CopperGraphic& g : b_.surface) offer(g.uuid, &g.group, g.footprint, g.line);
+        for (CopperGraphic& g : b_.mask_graphics) offer(g.uuid, &g.group, g.footprint, g.line);
+        for (CopperGraphic& g : b_.graphics) offer(g.uuid, &g.group, g.footprint, g.line);
         for (std::size_t i = 0; i < b_.edges.size(); ++i) {
             EdgeSeg& e = b_.edges[i];
             offer(e.uuid, &e.group, e.footprint, e.line, static_cast<int>(i));
@@ -333,8 +373,14 @@ private:
                 int key = 0;
                 std::string user = l.size() > 3 && !l.items[3].is_list ? l.items[3].atom : std::string();
                 if (copper_order_key(name, key)) cu.emplace_back(key, name, user);
+                else b_.other_layers.emplace_back(name, user);
             }
         }
+        // BOARD_DESIGN_SETTINGS::SetEnabledLayers always enables these four.
+        for (const char* mandatory : {"Edge.Cuts", "Margin", "F.CrtYd", "B.CrtYd"})
+            if (std::none_of(b_.other_layers.begin(), b_.other_layers.end(), [&](const auto& l) { return l.first == mandatory; }))
+                b_.other_layers.emplace_back(mandatory, "");
+        b_.enabled_other_layers = b_.other_layers.size();
         if (cu.empty()) {
             notes_.add("no copper layers declared; assuming F.Cu and B.Cu", root.line);
             cu = {{0, "F.Cu", ""}, {1 << 20, "B.Cu", ""}};
@@ -362,11 +408,57 @@ private:
         return b_.net_id(a.atom);
     }
 
+    static unsigned sides(const SNode* layers, std::string_view suffix) {
+        unsigned bits = 0;
+        if (layers)
+            for (const auto& c : layers->items) {
+                std::string_view name = c.atom;
+                if (name.size() == suffix.size() + 1 && name.substr(1) == suffix)
+                    bits |= name[0] == '*' ? 3u : name[0] == 'F' ? 1u : name[0] == 'B' ? 2u : 0u;
+            }
+        return bits;
+    }
+
     int copper_layer(const SNode& n, std::string_view what) {
-        const std::string& name = req(n, "layer").atom_at(1);
+        const std::string name = n.find("layers") ? std::string(graphic_layer(n)) : req(n, "layer").atom_at(1);
         int l = b_.copper_index(name);
         if (l < 0) notes_.add(std::string(what) + " on a layer that is not copper (" + name + ") skipped", n.line);
         return l;
+    }
+
+    MaskSides tented_{true, true};
+
+    static MaskSides tenting(const SNode& t, MaskSides defaults) {
+        MaskSides result = defaults;
+        for (const auto& v : t.items) {
+            if (!v.is_list) {
+                if (v.atom == "none") result = defaults;
+                if (v.atom == "front" || v.atom == "back") result[v.atom == "back"] = true;
+            } else if (v.head() == "front" || v.head() == "back") {
+                const bool back = v.head() == "back";
+                result[back] = v.atom_at(1) == "yes" || (v.atom_at(1) != "no" && defaults[back]);
+            }
+        }
+        return result;
+    }
+
+    static MaskSides mask_layers(const SNode* layers) {
+        MaskSides sides{};
+        if (layers) {
+            for (const auto& l : layers->items) {
+                if (l.atom == "*.Mask" || l.atom == "F.Mask") sides[0] = true;
+                if (l.atom == "*.Mask" || l.atom == "B.Mask") sides[1] = true;
+            }
+        }
+        return sides;
+    }
+
+    std::optional<double> mask_margin(const SNode& n, bool inherit_zero = false) const {
+        if (const auto* m = n.find("solder_mask_margin")) {
+            const double v = coord(*m, 1);
+            if (!inherit_zero || version_ > 20240201 || v != 0) return v;
+        }
+        return {};
     }
 
     void read_segment(const SNode& n) {
@@ -400,7 +492,19 @@ private:
 
     void add_track(const SNode& n, Track& t, std::string_view what) {
         t.width = size_of(req(n, "width"));
-        t.layer = copper_layer(n, what);
+        if (const auto* layers = n.find("layers")) {
+            // parseLayersForCuItemWithSoldermask requires one copper layer.
+            const auto cu = layer_mask(layers);
+            if (!std::has_single_bit(cu)) throw ParseError("track needs one copper layer", n.line);
+            t.layer = std::countr_zero(cu);
+            const auto sides = mask_layers(layers);
+            if ((sides[0] && t.layer != 0) || (sides[1] && t.layer + 1 != static_cast<int>(b_.copper_layers.size())))
+                throw ParseError("track and mask must be on the same face", n.line);
+            t.mask = sides[0] || sides[1];
+            t.mask_margin = std::max(mask_margin(n).value_or(b_.mask_margin), -half_of(t.width));
+        } else {
+            t.layer = copper_layer(n, what);
+        }
         if (t.layer < 0) return;
         t.net = net_of(n);
         t.uuid = uuid_of(n);
@@ -416,6 +520,8 @@ private:
 
     void read_via(const SNode& n) {
         Via v;
+        const auto* tent = n.find("tenting");
+        v.tented = tent ? tenting(*tent, tented_) : tented_;
         v.at = point(req(n, "at"));
         v.size = size_of(req(n, "size"));
         v.drill = size_of(req(n, "drill"));
@@ -500,43 +606,405 @@ private:
         }
     }
 
-    void read_graphic(const SNode& n) {
-        const SNode* layer = n.find("layer");
-        if (!layer || layer->size() < 2) return;
-        if (layer->atom_at(1) == "Edge.Cuts") {
-            add_outline(n, Placement{});  // a curve is noted there as skipped
-        } else if (b_.copper_index(layer->atom_at(1)) >= 0) {
-            ++b_.unread_copper;
-            notes_.add("graphics on copper layers not checked yet", n.line);
-        }
-    }
-
-    // Text is hidden by a bare `hide` or (hide yes), on the item or in its (effects ...).
-    static bool hidden(const SNode& n) {
-        for (const SNode* at : {&n, n.find("effects")}) {
-            if (!at) continue;
-            for (const auto& c : at->items) {
-                if (!c.is_list && !c.quoted && c.atom == "hide") return true;  // not a text that says "hide"
-                if (c.is_list && c.head() == "hide" && !(c.size() > 1 && c.atom_at(1) == "no")) return true;
-            }
-        }
-        return false;
-    }
-
-    // Board text (and dimensions) on a copper layer: copper that is not read yet.
-    void read_text(const SNode& n) {
-        const SNode* layer = n.find("layer");
-        if (!layer || layer->size() < 2 || b_.copper_index(layer->atom_at(1)) < 0 || hidden(n)) return;
-        ++b_.unread_copper;
-        notes_.add("text on copper layers not checked yet", n.line);
-    }
-
     // Footprint children are stored in the footprint's frame: rotated, then moved.
     struct Placement {
         Vec at;
         double angle = 0;
         Vec operator()(Vec p) const { return rotate_board(p, angle) + at; }
     };
+
+    int other_layer(std::string_view name) {
+        auto& layers = b_.other_layers;
+        auto it = std::find_if(layers.begin(), layers.end(), [&](const auto& l) { return l.first == name; });
+        const int index = static_cast<int>(b_.copper_layers.size() + (it - layers.begin()));
+        if (it == layers.end()) layers.emplace_back(name, "");
+        return index;
+    }
+
+    void read_graphic(const SNode& n) {
+        const auto layer = graphic_layer(n);
+        if (layer == "Edge.Cuts") {
+            add_outline(n, Placement{});
+        } else if (const int l = b_.copper_index(layer); l >= 0) {
+            add_graphic(n, l, -1, Placement{});
+        } else if (surface_layer(layer)) {
+            add_graphic(n, other_layer(layer), -1, Placement{});
+        }
+    }
+
+    // KiCad's layer masks include the original 14 inner layers, numbered
+    // from the back. These names apply to lists, not single layer fields.
+    static std::string_view graphic_mask_layer(std::string_view name) {
+        if (name == "*.Cu" || name == "*In.Cu") return "In30.Cu";
+        if (name == "F&B.Cu") return "B.Cu";
+        if (name.starts_with("Inner")) {
+            static constexpr std::pair<std::string_view, std::string_view> aliases[] = {
+                {"Inner1.Cu", "In14.Cu"}, {"Inner2.Cu", "In13.Cu"}, {"Inner3.Cu", "In12.Cu"},
+                {"Inner4.Cu", "In11.Cu"}, {"Inner5.Cu", "In10.Cu"}, {"Inner6.Cu", "In9.Cu"},
+                {"Inner7.Cu", "In8.Cu"},  {"Inner8.Cu", "In7.Cu"},  {"Inner9.Cu", "In6.Cu"},
+                {"Inner10.Cu", "In5.Cu"}, {"Inner11.Cu", "In4.Cu"}, {"Inner12.Cu", "In3.Cu"},
+                {"Inner13.Cu", "In2.Cu"}, {"Inner14.Cu", "In1.Cu"}};
+            for (const auto& [old_name, current] : aliases)
+                if (name == old_name) return current;
+        }
+        return name;
+    }
+
+    // parsePCB_SHAPE applies layer and layers in file order. SetLayerSet changes
+    // the current layer only for copper, in KiCad order (front, back, inner).
+    std::string_view graphic_layer(const SNode& n) const {
+        std::string_view layer = "F.Cu";
+        for (const SNode& field : n.items) {
+            if (!field.is_list) continue;
+            if (field.head() == "layer") {
+                layer = field.size() > 1 && !field.items[1].is_list ? std::string_view(field.items[1].atom) : std::string_view{};
+            } else if (field.head() == "layers") {
+                // SetLayerSet uses the full mask, even on a two-layer board.
+                // Check whether the selected layer is enabled only after this step.
+                int last = -1;
+                for (std::size_t i = 1; i < field.size(); ++i) {
+                    if (field.items[i].is_list) continue;
+                    const auto name = graphic_mask_layer(field.items[i].atom);
+                    int key = 0;
+                    if (!copper_order_key(name, key)) continue;
+                    const int order = name == "B.Cu" ? 1 : key == 0 ? 0 : key + 1;
+                    if (order > last) {
+                        last = order;
+                        layer = name;
+                    }
+                }
+            }
+        }
+        return layer;
+    }
+
+    // Points of a (pts ...) list as KiCad reads an outline: arcs as the points it makes of them.
+    static std::vector<Vec> outline_points(const SNode& pts) {
+        std::vector<Vec> out;
+        for (const auto& p : pts.items) {
+            if (!p.is_list) continue;
+            if (p.head() == "xy") append_outline_point(out, point(p));
+            else if (p.head() == "arc") append_outline_arc(out, point(req(p, "start")), point(req(p, "mid")), point(req(p, "end")));
+        }
+        return out;
+    }
+
+    static bool surface_layer(std::string_view layer) {
+        return layer == "F.SilkS" || layer == "B.SilkS" || layer == "F.Mask" || layer == "B.Mask" || layer == "Margin";
+    }
+
+    // PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE.
+    void add_graphic(const SNode& n, int layer, int footprint, const Placement& place) {
+        CopperGraphic g;
+        g.kind = n.head();
+        const std::string h = g.kind.substr(3);  // gr_ or fp_
+        GraphicGeom& s = g.geom;
+        if (h == "line") {
+            s.shape = GraphicShape::Line;
+            s.pts = {point(req(n, "start")), point(req(n, "end"))};
+        } else if (h == "arc") {
+            s.shape = GraphicShape::Arc;
+            if (const SNode* angle = n.find("angle"); angle && !n.find("mid")) {
+                // Before KiCad 6: the centre, the start and the angle.
+                const Vec c = point(req(n, "start")), from = point(req(n, "end")) - c;
+                const double a = angle->number_at(1);
+                if (std::abs(a) > 720) throw ParseError("arc angle out of range", n.line);
+                s.pts = {from + c, rotate_board(from, -a / 2) + c, rotate_board(from, -a) + c};
+            } else {
+                s.pts = {point(req(n, "start")), point(req(n, "mid")), point(req(n, "end"))};
+            }
+        } else if (h == "circle") {
+            s.shape = GraphicShape::Circle;
+            s.pts = {point(req(n, "center")), point(req(n, "end"))};
+        } else if (h == "rect") {
+            s.shape = GraphicShape::Rect;
+            const Vec a = point(req(n, "start")), b = point(req(n, "end"));
+            s.pts = {a, b};
+            // KiCad normalises a rectangle on the board (its first corner becomes the top left).
+            if (footprint < 0) s.pts = {{std::min(a.x, b.x), std::min(a.y, b.y)}, {std::max(a.x, b.x), std::max(a.y, b.y)}};
+            if (const SNode* r = n.find("radius")) s.corner_radius = std::max(0.0, coord(*r, 1));
+        } else if (h == "poly") {
+            s.shape = GraphicShape::Poly;
+            s.pts = outline_points(req(n, "pts"));
+        } else {  // curve
+            s.shape = GraphicShape::Curve;
+            for (const auto& p : req(n, "pts").items)
+                if (p.is_list && p.head() == "xy") s.pts.push_back(point(p));
+            if (s.pts.size() != 4) throw ParseError("'" + g.kind + "' needs four points", n.line);
+        }
+        // KiCad uses -1 nm for a filled shape with no stroke.
+        s.width = stroke_width(n, true);
+        s.filled = fill_of(n, h, s.width, false);
+        if (s.width <= 0 && !s.filled) s.width = to_nm(0.1);  // KiCad: only a filled shape may have no width
+        place_graphic(s, place.at, place.angle);
+        g.copper = build_graphic_copper(s);
+        g.layer = layer;
+        if (static_cast<std::size_t>(layer) >= b_.copper_layers.size() &&
+            b_.other_layers[static_cast<std::size_t>(layer) - b_.copper_layers.size()].first.ends_with(".SilkS"))
+            has_silk_ = true;
+        g.footprint = footprint;
+        if (footprint < 0) g.net = net_of(n);
+        g.uuid = uuid_of(n);
+        g.line = n.line;
+        const bool non_copper = static_cast<std::size_t>(layer) >= b_.copper_layers.size();
+        const bool mask_only = non_copper &&
+                               b_.other_layers[static_cast<std::size_t>(layer) - b_.copper_layers.size()].first.ends_with(".Mask");
+        const auto m_sides = mask_layers(n.find("layers"));
+        g.mask = mask_only || m_sides[0] || m_sides[1];
+        g.mask_margin = mask_margin(n).value_or(b_.mask_margin);
+        if (!s.filled) g.mask_margin = std::max(g.mask_margin, -half_of(s.width));
+        auto& drawings = !non_copper ? b_.graphics : mask_only ? b_.mask_graphics : b_.surface;
+        drawings.push_back(std::move(g));
+    }
+
+    // Copper that no check reads: it is counted and noted, and the board is not proven clean.
+    void unread(std::string_view what, int line) {
+        ++b_.unread_copper;
+        ++b_.items_not_checked;
+        notes_.add(std::string(what) + " on copper layers not checked yet", line);
+    }
+
+    // Does a (layer "F.Cu") or (layers "F.Cu" "F.Mask") node name a copper layer? KiCad writes
+    // the second form for copper with a solder mask opening.
+    bool names_copper(const SNode& n) const {
+        if (n.head() != "layer" && n.head() != "layers") return false;
+        for (std::size_t i = 1; i < n.size(); ++i) {
+            if (n.items[i].is_list) continue;
+            const std::string& name = n.items[i].atom;
+            if (b_.copper_index(name) >= 0 || name == "*.Cu" || name == "F&B.Cu") return true;
+        }
+        return false;
+    }
+
+    // Is the item itself on a copper layer? `without`: the answer for an item that names no
+    // layer. KiCad 10.0.9 puts graphics and board text without a layer on F.Cu.
+    bool own_layer_is_copper(const SNode& n, bool without) const {
+        bool named = false;
+        for (const auto& c : n.items) {
+            if (!c.is_list) continue;
+            if (names_copper(c)) return true;
+            named = named || c.head() == "layer" || c.head() == "layers";
+        }
+        return !named && without;
+    }
+
+    // parsePCB_TEXT_effects and parseEDA_TEXT update visibility in file order.
+    // Legacy fields start hidden. A later (hide no) makes the field visible.
+    bool hidden(const SNode& n) const {
+        bool hide = n.head() == "property" && version_ && version_ < 20230620;
+        auto apply = [&](const SNode& c) {
+            if (!c.is_list && !c.quoted && c.atom == "hide") hide = true;
+            if (c.is_list && c.head() == "hide") hide = flag(&c);
+        };
+        for (const auto& c : n.items) {
+            if (c.is_list && c.head() == "effects") {
+                for (const auto& effect : c.items) apply(effect);
+            } else {
+                apply(c);
+            }
+        }
+        return hide;
+    }
+
+    // A kind that is not in the lists of item_kinds.cpp. It can be copper or not: the board is
+    // not proven clean.
+    void unknown_kind(const SNode& n, std::string_view where) {
+        ++b_.items_not_checked;
+        notes_.add("unknown item kind '" + n.head() + "'" + std::string(where) + " not checked", n.line);
+    }
+
+    // Copper geometry that the checker cannot evaluate.
+    static bool unchecked_kind(std::string_view kind) {
+        return kind == "barcode" || kind == "table" || kind == "dimension" || kind == "target";
+    }
+
+    // Is the item, or a part of it (a table's cell, a dimension's text), on a copper layer?
+    bool on_copper(const SNode& n) const {
+        for (const auto& c : n.items) {
+            if (c.is_list && (names_copper(c) || on_copper(c))) return true;
+        }
+        return false;
+    }
+
+    // An item of an unchecked_kind. `hide` does not matter: in a barcode it hides only the text
+    // below the symbol. KiCad puts a table without a layer on F.Cu, and the others not.
+    void read_unchecked(const SNode& n, std::string_view owner) {
+        if (on_copper(n) || (n.head() == "table" && !n.find("layer"))) {
+            unread(std::string(owner) + n.head() + "s", n.line);
+        } else if (const auto* l = n.find("layer"); sides(l, ".SilkS") || sides(l, ".Mask")) {
+            ++b_.items_not_checked;
+            if (sides(l, ".Mask")) notes_.add(std::string(owner) + n.head() + " on solder mask not checked", n.line);
+            else notes_.add(std::string(owner) + n.head() + ": silkscreen clearance not fully checked", n.line);
+        }
+    }
+
+    // A dimension is a PCB_TEXT even if the file gives no text style.
+    void read_dimension(const SNode& n, int fp, const Placement& place) {
+        const auto* text = n.find("gr_text");
+        read_text(text ? *text : n, fp, place, &n);
+    }
+
+    // parseEDA_TEXT stores height first. GetEffectiveTextPenWidth uses width
+    // for the automatic pen, then limits every pen to a quarter of the short side.
+    void read_text(const SNode& n, int fp, const Placement& place, const SNode* parent = nullptr, bool back = false) {
+        const bool field = n.head() == "property";
+        const std::string_view key = field && n.size() > 1 ? std::string_view(n.items[1].atom) : std::string_view{};
+        if (key == "ki_fp_filters" || key == "Footprint") return;
+        const bool user_field = field && key != "Reference" && key != "Value" && key != "Datasheet" && key != "Description";
+        Text t;
+        t.hidden = n.head() != "gr_text" && hidden(n);
+        // DRC_TEST_PROVIDER_DISALLOW visits hidden copper text items.
+        // Copper pair, size and mirroring tests skip hidden items.
+        if (t.hidden && (parent || !own_layer_is_copper(n, n.head().ends_with("_box")))) return;
+        t.footprint = fp;
+        t.line = n.line;
+        t.uuid = uuid_of(n);
+        const SNode* layer = n.find("layer");
+        const SNode* at = n.find("at");
+        if (parent && parent->head() == "dimension") {
+            t.kind = Text::Dimension;
+            if (const auto* type = parent->find("type"); type && type->atom_at(1) == "leader") t.kind = Text::Leader;
+            if (t.uuid.empty()) t.uuid = uuid_of(*parent);
+            if (const auto* pts = parent->find("pts")) at = pts->find("xy");
+        } else if (parent) {
+            t.kind = Text::Cell;
+            layer = parent->find("layer");
+        } else if (n.head().ends_with("_box")) {
+            t.kind = Text::Box;
+        }
+        if (!layer && parent) layer = parent->find("layer");
+        std::string name = parent && parent->head() == "dimension" ? "Dwgs.User" : "F.Cu";
+        if (n.head() == "fp_text") name = back ? "B.SilkS" : "F.SilkS";
+        if (field) {
+            if (key == "Reference") name = "F.SilkS";
+            else name = user_field && back ? "B.Fab" : "F.Fab";
+        }
+        if (layer && layer->size() > 1 && !layer->items[1].is_list) name = layer->items[1].atom;
+        t.layer = b_.copper_index(name);
+        if (t.layer < 0) t.layer = other_layer(name);
+        if (!at) at = n.find("start");
+        if (!at)
+            if (const auto* pts = n.find("pts")) at = pts->find("xy");
+        t.at = place(at ? point(*at) : Vec{});
+        t.knockout = flag(n.find("knockout")) || (layer && layer->size() > 2 && layer->items[2].atom == "knockout");
+        double width = 1270000;
+        t.height = width;
+        if (const auto* effects = n.find("effects")) {
+            width = t.height = 1524000;
+            if (const auto* justify = effects->find("justify"))
+                for (const auto& word : justify->items)
+                    if (word.atom == "mirror") t.mirrored = true;
+            if (const auto* font = effects->find("font")) {
+                if (const auto* size = font->find("size")) {
+                    t.height = std::clamp(size_of(*size), 1000.0, 250000000.0);
+                    width = coord(*size, 2);
+                    if (width < 0) throw ParseError("negative text width", size->line);
+                    width = std::clamp(width, 1000.0, 250000000.0);
+                }
+                if (const auto* pen = font->find("thickness")) t.thickness = size_of(*pen);
+                if (const auto* face = font->find("face")) t.outline = !face->atom_at(1).empty() && !face->atom_at(1).starts_with("KiCad Font");
+                t.bold = flag(font->find("bold"));
+                t.italic = flag(font->find("italic"));
+                for (const auto& word : font->items) {
+                    if (word.atom == "bold") t.bold = true;
+                    if (word.atom == "italic") t.italic = true;
+                }
+            }
+        } else if (user_field) {
+            // parseFOOTPRINT calls StyleFromSettings only for a new field without
+            // effects. At load time KiCad still has the initial board settings.
+            const bool copper = static_cast<std::size_t>(t.layer) < b_.copper_layers.size();
+            const bool silk = name == "F.SilkS" || name == "B.SilkS";
+            width = t.height = copper ? 1500000 : 1000000;
+            t.thickness = copper ? 300000 : silk ? 100000 : 150000;
+            t.mirrored = name.starts_with("B.");
+        }
+        t.width = width;
+        t.pen = t.thickness;
+        if (t.thickness <= 1) t.thickness = std::round(width / (t.bold ? 5 : 8));
+        t.thickness = std::min(t.thickness, std::round(std::min(t.height, width) / 4));
+        if (!parent && !t.hidden && n.find("layers") && own_layer_is_copper(n, false)) {
+            unread("text with a layer list", n.line);
+        } else if (!parent && surface_layer(name) && name != "Margin" && !t.hidden) {
+            if (name.ends_with(".SilkS")) has_silk_ = true;
+            const auto reason = read_strokes(n, t, place, name.ends_with(".SilkS"));
+            if (!reason.empty()) {
+                ++b_.items_not_checked;
+                notes_.add(std::string(reason) + " on " + name + ": silkscreen clearance not fully checked", n.line);
+            }
+        } else if (!parent && !t.hidden) {
+            if (static_cast<std::size_t>(t.layer) < b_.copper_layers.size() && !n.find("layers")) {
+                const auto reason = read_strokes(n, t, place);
+                if (!reason.empty()) unread(reason, n.line);
+                else if (!t.strokes.empty()) ++b_.copper_texts;
+            } else if (name == "F.Mask" || name == "B.Mask") {
+                const auto reason = read_strokes(n, t, place);
+                if (!reason.empty()) {
+                    ++b_.items_not_checked;
+                    notes_.add(std::string(reason) + " on solder mask not checked", n.line);
+                }
+            }
+        }
+        b_.texts.push_back(std::move(t));
+    }
+
+    std::string_view read_strokes(const SNode& n, Text& t, const Placement& place, bool silk = false) const {
+        TextLayout style;
+        const bool box = t.kind == Text::Box;
+        if (const auto* effects = n.find("effects")) {
+            if (const auto* justify = effects->find("justify")) {
+                for (const auto& word : justify->items) {
+                    if (word.atom == "left") style.horizontal = -1;
+                    if (word.atom == "right") style.horizontal = 1;
+                    if (word.atom == "top") style.vertical = -1;
+                    if (word.atom == "bottom") style.vertical = 1;
+                }
+            }
+            if (const auto* font = effects->find("font"))
+                if (const auto* spacing = font->find("line_spacing")) style.spacing = spacing->number_at(1);
+        } else if (box) {
+            style.horizontal = -1;
+        }
+        if (box) {
+            const auto* end = n.find("end");
+            if (!end || !n.find("start") || std::fmod(place.angle, 90) != 0) return "rotated or incomplete text box";
+            style.end = place(point(*end));
+            if (const auto* angle = n.find("angle")) style.angle = angle->number_at(1);
+            style.angle += place.angle;
+            if (const auto* stroke = n.find("stroke"))
+                if (const auto* w = stroke->find("width")) style.border = coord(*w, 1);
+            style.margins.fill(std::round(style.border / 2) + std::round(t.height * 0.75));
+            if (const auto* margins = n.find("margins"))
+                for (std::size_t i = 0; i < 4; ++i) style.margins[i] = coord(*margins, i + 1);
+        } else if (const auto* at = n.find("at"); at && at->size() > 3) {
+            // KiCad stores an absolute text angle even on a rotated footprint.
+            bool unlocked = flag(n.find("unlocked"));
+            for (std::size_t i = 3; i < at->size(); ++i) {
+                if (at->items[i].atom == "unlocked") unlocked = true;
+                else style.angle = at->number_at(i);
+            }
+            if (t.footprint >= 0 && !unlocked) {
+                style.angle = std::fmod(style.angle, 180.0);
+                if (style.angle > 90) style.angle -= 180;
+                if (style.angle <= -90) style.angle += 180;
+            }
+        }
+        std::size_t index = n.head() == "fp_text" || n.head() == "property" ? 2 : 1;
+        if (index < n.size() && !n.items[index].quoted && n.items[index].atom == "locked") ++index;
+        if (index >= n.size() || n.items[index].is_list) return "text without a string";
+        const auto& value = n.items[index].atom;
+        if (version_ < 20210606 && value.find('~') != value.npos) return "legacy overbar text";
+        if (silk && t.knockout && !box && std::fmod(style.angle, 90) == 0) {
+            // The outer frame is supported. Subtraction of the glyphs
+            // from its interior still needs a polygon operation.
+            t.knockout = false;
+            const auto reason = stroke_text(t, value, style);
+            t.knockout = true;
+            if (!reason.empty()) return reason;
+            return "knockout text interior";
+        }
+        return stroke_text(t, value, style);
+    }
 
     // An outline graphic (gr_* or fp_* on Edge.Cuts), placed.
     void add_outline(const SNode& n, const Placement& place) {
@@ -609,10 +1077,10 @@ private:
     // ---- footprints ----
 
     // Width of a graphic: (width w) or (stroke (width w) ...).
-    static double stroke_width(const SNode& n) {
+    static double stroke_width(const SNode& n, bool allow_none = false) {
         if (const SNode* w = n.find("width")) return size_of(*w);
         if (const SNode* st = n.find("stroke"))
-            if (const SNode* w = st->find("width")) return size_of(*w);
+            if (const SNode* w = st->find("width")) return allow_none && coord(*w, 1) == -1 ? 0 : size_of(*w);
         return 0;
     }
 
@@ -898,6 +1366,9 @@ private:
                 pad.drill = (pad.attr == PadAttr::SMD || pad.attr == PadAttr::Connector) ? Vec{} : d;
             } else if (h == "layers") {
                 pad.layers = layer_mask(&c);
+                pad.mask = mask_layers(&c);
+                pad.silk = sides(&c, ".SilkS");
+                if (pad.silk) has_silk_ = true;
             } else if (h == "net") {
                 pad.net = net_of(n);
             } else if (h == "clearance") {
@@ -932,6 +1403,7 @@ private:
             }
         }
         if (pad.attr == PadAttr::NPTH) pad.number.clear();  // KiCad: a mechanical hole has no number
+        pad.mask_margin = mask_margin(n, true).value_or(fp.mask_margin.value_or(b_.mask_margin));
         pad.uuid = uuid_of(n);
         pad.line = n.line;
         if (!usable) return;
@@ -1030,10 +1502,12 @@ private:
         }
     }
 
-    // The layer of a filled_polygon in the raw text, or -1.
-    int raw_layer(std::string_view raw) const {
+    // The layer of a filled_polygon in the raw text, or -1 when it is not a copper layer of the
+    // board. nullopt: the text needs a full parse (an escape in the name, which KiCad decodes
+    // before it looks the layer up, or no plain layer field).
+    std::optional<int> raw_layer(std::string_view raw) const {
         std::size_t at = raw.find("(layer");
-        if (at == std::string_view::npos) return -1;
+        if (at == std::string_view::npos) return std::nullopt;
         std::size_t q = raw.find('"', at);
         std::size_t close = raw.find(')', at);
         if (q == std::string_view::npos || q > close) {  // unquoted
@@ -1042,8 +1516,10 @@ private:
             return b_.copper_index(raw.substr(b, close - b));
         }
         std::size_t e = raw.find('"', q + 1);
-        if (e == std::string_view::npos) return -1;
-        return b_.copper_index(raw.substr(q + 1, e - q - 1));
+        if (e == std::string_view::npos) return std::nullopt;
+        const std::string_view name = raw.substr(q + 1, e - q - 1);
+        if (name.find('\\') != std::string_view::npos) return std::nullopt;
+        return b_.copper_index(name);
     }
 
     void read_zone(const SNode& n, int footprint, const Placement& place) {
@@ -1073,11 +1549,19 @@ private:
             z.no_pours = barred("copperpour");
             z.no_footprints = barred("footprints");
         }
+        const auto* surface = n.find("layers") ? n.find("layers") : n.find("layer");
+        if (!z.rule_area && (sides(surface, ".SilkS") || sides(surface, ".Mask"))) {
+            ++b_.items_not_checked;
+            notes_.add("zone on silk or mask: silkscreen clearance not fully checked", n.line);
+        }
         if (const SNode* a = n.find("attr"); a && a->find("teardrop")) z.teardrop = true;
         if (const SNode* f = n.find("fill"))
             for (std::size_t i = 1; i < f->size(); ++i)
                 if (!f->items[i].is_list && f->items[i].atom == "yes") z.filled = true;
-        if (const SNode* t = n.find("filled_areas_thickness"); t && flag(t)) z.thick_outline = true;
+        // KiCad 10.0.9 parseZONE: older files default to a stroked fill.
+        // For a footprint zone this can also change the net-tie groups.
+        const auto* thickness = n.find("filled_areas_thickness");
+        z.thick_outline = footprint < 0 ? flag(thickness) : version_ < 20250210 && (!thickness || flag(thickness));
         for (const SNode* poly : n.find_all("polygon")) {
             std::vector<Vec> ring;
             if (const SNode* pts = poly->find("pts"))
@@ -1101,19 +1585,33 @@ private:
         for (const auto& c : n.items) {
             if (!c.is_list || c.head() != "filled_polygon") continue;
             std::vector<Vec> ring;
-            int layer = -1;
+            std::optional<int> layer;
+            const SNode* fill = &c;
+            SNode parsed;
             if (c.skipped) {
                 std::string_view raw = text_.substr(c.raw_begin, c.raw_end - c.raw_begin);
                 layer = raw_layer(raw);
-                raw_points(raw, c.line, ring);
-            } else {
-                if (const SNode* l = c.find("layer"); l && l->size() > 1) layer = b_.copper_index(l->atom_at(1));
-                if (const SNode* pts = c.find("pts"))
-                    for (const auto& p : pts->items)
-                        if (p.is_list && p.head() == "xy") ring.push_back(point(p));
+                if (layer) {
+                    raw_points(raw, c.line, ring);
+                } else {
+                    parsed = parse_sexpr(raw);
+                    fill = &parsed;
+                }
             }
-            if (layer < 0 || ring.size() < 3) continue;
-            z.fills.push_back({layer, Polygon({std::move(ring)})});
+            if (!layer) {
+                if (const SNode* l = fill->find("layer")) layer = l->size() > 1 ? b_.copper_index(l->atom_at(1)) : -1;
+                else layer = z.layers ? std::countr_zero(z.layers) : -1;  // KiCad 5: the zone's first layer
+                try {
+                    if (const SNode* pts = fill->find("pts"))
+                        for (const auto& p : pts->items)
+                            if (p.is_list && p.head() == "xy") ring.push_back(point(p));
+                } catch (const ParseError&) {
+                    if (fill == &c) throw;
+                    throw ParseError("filled_polygon: bad coordinate", c.line);  // the line in the file
+                }
+            }
+            if (*layer < 0 || ring.size() < 3) continue;
+            z.fills.push_back({*layer, Polygon({std::move(ring)})});
         }
         fill_timer.stop();
         if (n.find("fill_segments")) notes_.add("zone filled with segments (pre-KiCad-6) not checked", n.line);
@@ -1124,6 +1622,7 @@ private:
     void read_footprint(const SNode& n) {
         Footprint fp;
         fp.line = n.line;
+        fp.mask_margin = mask_margin(n, true);
         if (n.size() > 1 && !n.items[1].is_list) fp.lib_id = n.items[1].atom;
         fp.uuid = uuid_of(n);
         bool usable = true;
@@ -1136,6 +1635,7 @@ private:
             if (const SNode* r = tr->find("rotate")) fp.angle = r->number_at(1);
             if (const SNode* sc = tr->find("scale"); sc && sc->size() > 2 && (sc->number_at(1) != 1 || sc->number_at(2) != 1)) {
                 notes_.add("scaled footprint not read (its pads and graphics are not checked)", n.line);
+                ++b_.items_not_checked;
                 usable = false;
             }
         }
@@ -1149,53 +1649,60 @@ private:
         if (const SNode* a = n.find("attr"))
             for (std::size_t i = 1; i < a->size(); ++i)
                 if (!a->items[i].is_list) fp.attributes.push_back(a->items[i].atom);
-        if (const SNode* g = n.find("net_tie_pad_groups")) {
-            // KiCad: comma-separated pad numbers, backslash escapes, whitespace trimmed.
-            for (std::size_t i = 1; i < g->size(); ++i) {
-                if (g->items[i].is_list) continue;
-                std::vector<std::string> group;
-                std::string cur;
-                auto flush = [&] {
-                    auto b = cur.find_first_not_of(" \t\r\n"), e = cur.find_last_not_of(" \t\r\n");
-                    if (b != std::string::npos) group.push_back(cur.substr(b, e - b + 1));
-                    cur.clear();
-                };
-                bool esc = false;
-                for (char ch : g->items[i].atom) {
-                    if (esc) {
-                        cur += ch;
-                        esc = false;
-                    } else if (ch == '\\') {
-                        esc = true;
-                    } else if (ch == ',') {
-                        flush();
-                    } else {
-                        cur += ch;
-                    }
+        // FOOTPRINT::MapPadNumbersToNetTieGroups. Empty entries keep
+        // their index. The last group naming a pad sets its membership.
+        auto add_group = [&](const std::string& text) {
+            std::vector<std::string> group;
+            std::string cur;
+            auto flush = [&] {
+                auto b = cur.find_first_not_of(" \t\r\n\v\f"), e = cur.find_last_not_of(" \t\r\n\v\f");
+                if (b != std::string::npos) group.push_back(cur.substr(b, e - b + 1));
+                cur.clear();
+            };
+            bool esc = false;
+            for (char ch : text) {
+                if (esc) {
+                    cur += ch;
+                    esc = false;
+                } else if (ch == '\\') {
+                    esc = true;
+                } else if (ch == ',') {
+                    flush();
+                } else {
+                    cur += ch;
                 }
-                flush();
-                fp.net_tie_groups.push_back(std::move(group));  // empty groups keep KiCad's numbering
             }
-        }
+            flush();
+            // A comma or space alone activates IsNetTie. Keep one empty
+            // field in that group so clearing the groups also clears it.
+            if (!text.empty() && group.empty()) group.emplace_back();
+            fp.net_tie_groups.push_back(std::move(group));  // empty groups keep KiCad's numbering
+        };
+        bool legacy_tie = false;
         Placement place{fp.at, fp.angle};
         const int index = static_cast<int>(b_.footprints.size());
         fp.first_pad = static_cast<int>(b_.pads.size());
-        int copper_graphics = 0, copper_text = 0;
+        std::size_t copper_graphics = 0, copper_text = 0;
         for (const auto& c : n.items) {
-            if (!c.is_list || c.skipped) continue;
+            if (!c.is_list) continue;
             const std::string& h = c.head();
-            if (h == "property" || h == "fp_text") {
+            if (!footprint_item_kind(h)) unknown_kind(c, " in a footprint");
+            if (c.skipped) continue;
+            if (h == "net_tie_pad_groups") {
+                for (std::size_t i = 1; i < c.size(); ++i)
+                    if (!c.items[i].is_list) add_group(c.items[i].atom);
+            } else if (h == "tags") {
+                legacy_tie = c.size() > 1 && !c.items[1].is_list && c.items[1].atom.starts_with("net tie");
+            } else if (h == "property" || h == "fp_text") {
                 bool ref = c.size() > 2 && !c.items[1].is_list &&
                            ((h == "property" && c.items[1].atom == "Reference") || (h == "fp_text" && c.items[1].atom == "reference"));
                 if (ref && !c.items[2].is_list) fp.reference = c.items[2].atom;
+                if (usable) read_text(c, index, place, nullptr, fp.back);
+                else if (own_layer_is_copper(c, false) && !hidden(c)) ++copper_text;
                 // Before KiCad 8 the sheet of a footprint was a property.
                 if (version_ < 20230620 && h == "property" && c.size() > 2 && !c.items[1].is_list && !c.items[2].is_list &&
                     (c.items[1].atom == "Sheetname" || c.items[1].atom == "Sheet name"))
                     fp.sheet = c.items[2].atom;
-                if (const SNode* l = c.find("layer"); l && l->size() > 1 && b_.copper_index(l->atom_at(1)) >= 0) {
-                    ++copper_text;
-                    if (!hidden(c)) ++b_.unread_copper;
-                }
             } else if (h == "sheetname") {
                 if (c.size() > 1 && !c.items[1].is_list) fp.sheet = c.items[1].atom;
             } else if (h == "group") {
@@ -1205,29 +1712,44 @@ private:
             } else if (h == "zone") {
                 // Files before KiCad 11 keep a footprint's zone in board coordinates.
                 if (usable) read_zone(c, index, version_ < 20260616 ? Placement{} : place);
-            } else if (h.rfind("fp_", 0) == 0 && usable) {
-                const SNode* l = c.find("layer");
-                const std::string layer = l && l->size() > 1 ? l->atom_at(1) : std::string();
-                if (layer == "Edge.Cuts") {
+            } else if (unchecked_kind(h)) {
+                read_unchecked(c, "footprint ");
+                if (usable && h == "dimension") read_dimension(c, index, place);
+            } else if (h == "fp_text_box") {
+                if (usable) read_text(c, index, place);
+                else if (own_layer_is_copper(c, true)) ++copper_text;
+            } else if (h.rfind("fp_", 0) == 0) {
+                const auto layer = graphic_layer(c);
+                if (const int cu = b_.copper_index(layer); cu >= 0) {
+                    if (usable) add_graphic(c, cu, index, place);
+                    else ++copper_graphics;
+                } else if (!usable) {
+                    continue;
+                } else if (layer == "Edge.Cuts") {
                     edge_footprint_ = index;
                     add_outline(c, place);
                     edge_footprint_ = -1;
+                } else if (surface_layer(layer)) {
+                    add_graphic(c, other_layer(layer), index, place);
                 } else if (layer == "F.CrtYd" || layer == "B.CrtYd") {
                     FpGraphic g = fp_graphic(c, place);
                     if (!g.kind.empty()) fp.courtyard[layer == "B.CrtYd" ? 1 : 0].push_back(std::move(g));
-                } else if (b_.copper_index(layer) >= 0) {
-                    ++copper_graphics;
                 }
             }
         }
-        // Before KiCad 7, a net tie was a footprint whose keywords began "net tie": all its pads.
-        if (version_ <= 20220815 && fp.net_tie_groups.empty())
-            if (const SNode* t = n.find("tags"); t && t->size() > 1 && !t->items[1].is_list && t->items[1].atom.rfind("net tie", 0) == 0) {
-                std::vector<std::string> group;
-                for (int i = fp.first_pad; i < fp.first_pad + fp.pad_count; ++i) group.push_back(b_.pads[static_cast<std::size_t>(i)].number);
-                if (!group.empty()) fp.net_tie_groups.push_back(std::move(group));
+        // For legacy files KiCad appends one group after all explicit
+        // groups. It joins the numbers before parsing them, so an empty
+        // number is not assigned and a comma can separate two numbers.
+        if (version_ <= 20220815 && legacy_tie) {
+            std::string text;
+            for (int i = fp.first_pad; i < fp.first_pad + fp.pad_count; ++i) {
+                if (!text.empty()) text += ", ";
+                text += b_.pads[static_cast<std::size_t>(i)].number;
             }
-        b_.unread_copper += static_cast<std::size_t>(copper_graphics);
+            if (!text.empty()) add_group(text);
+        }
+        b_.unread_copper += copper_graphics + copper_text;
+        b_.items_not_checked += copper_graphics + copper_text;
         if (copper_graphics) notes_.add("footprint graphics on copper layers not checked yet", n.line);
         if (copper_text) notes_.add("footprint text on copper layers not checked yet", n.line);
         b_.footprints.push_back(std::move(fp));
@@ -1237,41 +1759,38 @@ private:
 }  // namespace
 
 namespace {
-// Top-level items the loader reads (text, dimensions and curves only to know of those on
-// copper layers); everything else is only scanned past.
+// Top-level items the loader reads (some only to know of those on copper layers); everything
+// else is only scanned past. An unknown kind keeps its keyword and line, for its note.
 bool keep_item(std::string_view kw) {
-    static constexpr std::string_view kKeep[] = {"version", "general", "layers",  "net",     "segment",   "arc",    "via",
-                                                 "gr_line", "gr_arc",  "gr_circle", "gr_rect", "gr_poly", "footprint", "module", "zone",
-                                                 "gr_curve", "gr_text", "gr_text_box", "dimension", "group", "generated"};
-    for (auto k : kKeep)
-        if (kw == k) return true;
-    return false;
+    const FileItemKind* kind = board_item_kind(kw);
+    return kind && kind->status != KindStatus::NotCopper;
 }
 
-bool contains(std::string_view raw, std::string_view what) { return raw.find(what) != std::string_view::npos; }
-
-// Inside a footprint: what the loader reads. Silkscreen and fab graphics (most of a large
-// board file), 3D models and text are only scanned past; graphics are kept when they are on
-// a layer that matters (courtyard, outline, copper), text when it is the reference or on copper.
+// Skip 3D models and graphics on fabrication and user layers.
 bool keep_in_footprint(std::string_view kw, std::string_view raw) {
-    static constexpr std::string_view kKeep[] = {"at",    "transform",  "layer", "uuid", "tstamp", "attr", "pad",
-                                                 "clearance", "zone_connect", "net_tie_pad_groups", "tags", "zone", "group", "sheetname"};
-    for (auto k : kKeep)
-        if (kw == k) return true;
-    if (kw.substr(0, 3) == "fp_" && kw != "fp_text") {
-        // The graphic's own (layer "name"): the last one, as the points come first.
-        std::size_t at = raw.rfind("(layer ");
-        if (at == std::string_view::npos) return true;  // unusual: let the loader decide
-        std::string_view rest = raw.substr(at + 7);
-        if (!rest.empty() && rest[0] == '"') rest.remove_prefix(1);
-        std::string_view name = rest.substr(0, rest.find_first_of("\") "));
-        auto ends = [&](std::string_view e) { return name.size() >= e.size() && name.substr(name.size() - e.size()) == e; };
-        return ends("CrtYd") || name == "Edge.Cuts" || ends(".Cu");
+    const FileItemKind* kind = footprint_item_kind(kw);
+    if (!kind || kind->status == KindStatus::NotCopper) return false;
+    // Only skip a graphic when its single layer is unambiguous. Text boxes
+    // can contain a literal layer expression. Tables can omit the layer.
+    if (kw.substr(0, 3) == "fp_" && kw != "fp_text" && kw != "fp_text_box") {
+        const auto at = raw.find("(layer");
+        if (at == std::string_view::npos) return true;
+        // A later layer or layers field overrides this one. Its keyword can
+        // start after whitespace, including a line break.
+        for (auto pos = raw.find('(', at + 1); pos != std::string_view::npos; pos = raw.find('(', pos + 1)) {
+            const auto next = raw.substr(pos + 1);
+            if (next.starts_with("layer") || (!next.empty() && std::isspace(static_cast<unsigned char>(next.front())))) return true;
+        }
+        const auto rest = raw.substr(at);
+        // Large footprint drawings can have hundreds of thousands of User.N lines.
+        constexpr std::string_view user = "(layer \"User.";
+        if (rest.starts_with(user)) {
+            const auto end = rest.find_first_not_of("0123456789", user.size());
+            if (end != std::string_view::npos && end > user.size() && rest.substr(end).starts_with("\")")) return false;
+        }
+        if (rest.starts_with("(layer \"F.Fab\")") || rest.starts_with("(layer \"B.Fab\")")) return false;
     }
-    if (kw == "property" || kw == "fp_text")
-        return contains(raw.substr(0, 40), "\"Reference\"") || contains(raw.substr(0, 40), "reference") || contains(raw, ".Cu\"") ||
-               contains(raw.substr(0, 40), "\"Sheetname\"") || contains(raw.substr(0, 40), "\"Sheet name\"");
-    return false;
+    return true;
 }
 
 bool keep_nested(std::string_view parent, std::string_view kw, std::string_view raw) {
@@ -1279,6 +1798,12 @@ bool keep_nested(std::string_view parent, std::string_view kw, std::string_view 
     return keep_in_footprint(kw, raw);
 }
 }  // namespace
+
+void set_max_error(Board& b, double max_error) {
+    for (auto* graphics : {&b.graphics, &b.surface, &b.mask_graphics})
+        for (CopperGraphic& g : *graphics)
+            if (uses_max_error(g.geom)) g.copper = build_graphic_copper(g.geom, max_error);
+}
 
 Board read_board(std::string_view text, StageTimes* times) {
     ParseFilter filter;

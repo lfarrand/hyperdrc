@@ -1,0 +1,7 @@
+(version 1)
+(rule "Track gap" (layer "F.Cu") (condition "A.Type == 'Text' && B.Type == 'Track'")
+  (severity error) (constraint silk_clearance (min 0.2mm)))
+(rule "Ignore mask" (layer "F.Mask") (condition "B.Type == 'Pad'")
+  (severity ignore) (constraint silk_clearance (min 0.2mm)))
+(rule "Tented via" (layer "F.Cu") (condition "B.Type == 'Via'")
+  (severity error) (constraint silk_clearance (min 0.2mm)))

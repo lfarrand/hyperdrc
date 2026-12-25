@@ -353,6 +353,15 @@ TEST_CASE("a custom pad is decided off its edges only", "[track_checks]") {
     CHECK(pad_hit(b.pads[1], {11000000, 195000}, 5000) == PadHit::Unsure);  // round ends: the chord error
     CHECK(pad_hit(b.pads[1], {13000000, 1000000}, 5000) == PadHit::Yes);    // on the arc
     CHECK(pad_hit(b.pads[1], {13000000, 500000}, 5000) == PadHit::No);
+    // A filled circle and its thin stroke are one disc of 1.01 mm.
+    Pcb q(false);
+    q.raw(pad_at(0, 0, "custom", "(size 0.6 0.6) (options (clearance outline) (anchor circle)) (primitives (gr_circle (center 0 0) "
+                                 "(end 1 0) (width 0.02) (fill yes)))"));
+    const Board disc = read_board(q.str());
+    REQUIRE(disc.pads.size() == 1);
+    CHECK(pad_hit(disc.pads[0], {998000, 0}, 5000) == PadHit::Yes);
+    CHECK(pad_hit(disc.pads[0], {1005000, 0}, 5000) == PadHit::Unsure);
+    CHECK(pad_hit(disc.pads[0], {1021000, 0}, 5000) == PadHit::No);
 }
 
 TEST_CASE("pad polygons agree with the exact copper away from its edge", "[track_checks]") {

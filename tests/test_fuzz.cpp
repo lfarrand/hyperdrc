@@ -30,6 +30,11 @@ std::string seed_board() {
           " (layers \"F.Cu\") (uuid \"2\")) (group \"in\" (uuid \"a3\") (members \"2\")))");
     p.raw("(generated (uuid \"a2\") (type tuning_pattern) (members \"f1\" \"a1\"))");
     p.raw("(gr_poly (pts (xy 2 2) (xy 3 2) (arc (start 3 2) (mid 3.5 2.5) (end 3 3))) (layer \"Edge.Cuts\"))");
+    p.raw("(gr_curve (pts (xy 12 2) (xy 12 4) (xy 14 4) (xy 14 2)) (stroke (width 0.2)) (layer \"F.Cu\") (net 1))");
+    p.raw("(gr_rect (start 16 3) (end 18 5) (radius 0.4) (stroke (width 0)) (fill yes) (layers \"F.Cu\" \"F.Mask\"))");
+    p.raw("(footprint \"L:G\" (layer \"F.Cu\") (at 20 20 30) (net_tie_pad_groups \"1,2\")"
+          " (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 1)) (pad \"2\" smd rect (at 3 0) (size 1 1) (layers \"F.Cu\") (net 2))"
+          " (fp_poly (pts (xy 0 0) (xy 3 0) (arc (start 3 0) (mid 1.5 1) (end 0 0))) (stroke (width 0.1)) (fill yes) (layer \"F.Cu\")))");
     return p.str();
 }
 }  // namespace

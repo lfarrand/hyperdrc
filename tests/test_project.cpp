@@ -22,7 +22,7 @@ TEST_CASE("project rules and KiCad 9 net classes", "[project]") {
       "board": {"design_settings": {"rules": {
         "min_clearance": 0.1, "min_track_width": 0.0969, "min_via_diameter": 0.45,
         "min_through_hole_diameter": 0.2, "min_via_annular_width": 0.125, "min_hole_to_hole": 0.25,
-        "min_hole_clearance": 0.22, "min_copper_edge_clearance": 0.3, "max_error": 0.005,
+        "min_hole_clearance": 0.22, "min_copper_edge_clearance": 0.3, "max_error": 0.01,
         "min_text_height": "bogus"},
         "rule_severities": {"clearance": "warning", "hole_to_hole": "ignore", "track_width": "loud", "x": 1}}},
       "net_settings": {
@@ -52,6 +52,7 @@ TEST_CASE("project rules and KiCad 9 net classes", "[project]") {
     CHECK(r.hole_to_hole == 250000);
     CHECK(r.hole_clearance == 220000);
     CHECK(r.edge_clearance == 300000);
+    CHECK(r.max_error == 10000);
     CHECK(r.clearance == 150000);
     CHECK(r.severity("clearance") == "warning");
     CHECK(r.severity("hole_to_hole") == "ignore");
@@ -96,6 +97,11 @@ TEST_CASE("projects without the sections leave the defaults", "[project]") {
     Rules d;
     CHECK(r.clearance == d.clearance);
     CHECK(r.edge_clearance == d.edge_clearance);
+    // Outside KiCad's range, the default stays.
+    for (const char* bad : {"0.00001", "1.5", "0", "\"x\""}) {
+        apply_project(parse_json(std::string("{\"board\": {\"design_settings\": {\"rules\": {\"max_error\": ") + bad + "}}}}"), r, notes);
+        CHECK(r.max_error == 5000);
+    }
     CHECK(r.classes.empty());
 }
 

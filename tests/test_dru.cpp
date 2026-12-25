@@ -298,9 +298,14 @@ TEST_CASE("Net and Fabrication_Property, and && / || stop early", "[dru]") {
     CHECK(evaluate(n, w, a, &b, 0));
     CHECK_FALSE(evaluate(n, w, a, &c, 0));
     CHECK(evaluate(compile_condition("A.Net == 1"), w, a, nullptr, 0));
-    RuleItem g;  // an outline graphic has no net: Net is undefined
+    RuleItem g;  // an item without net properties: Net is undefined
     g.type = RuleItemType::Graphic;
     CHECK_FALSE(evaluate(compile_condition("A.Net == 0"), w, g, nullptr, 0));
+    g.net_props = true;  // ... unless it is KiCad 10's, a connected item type: no net, but a Net
+    CHECK(evaluate(compile_condition("A.Net == 0"), w, g, nullptr, 0));
+    CHECK(evaluate(compile_condition("A.NetName == ''"), w, g, nullptr, 0));
+    CHECK(evaluate(compile_condition("A.NetClass == 'Default'"), w, g, nullptr, 0));
+    CHECK_FALSE(evaluate(compile_condition("A.hasNetclass('Default')"), w, g, nullptr, 0));
     RuleItem p = pad(1, 0);
     p.fab_property = 6;
     Condition f = compile_condition("A.Type == 'pad' && A.Fabrication_Property == 'Castellated pad'");

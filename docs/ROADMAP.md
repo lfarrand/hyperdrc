@@ -68,14 +68,25 @@ Items 1 to 20 (planned 2026-11-18):
   (557 ms today), the Jetson board at 0.5 s or less end to end (0.66 s today).
 - **C. Connectivity** (7 to 9): dangling tracks and vias, unconnected items, isolated copper,
   starved thermals.
-- **D. Copper graphics and text** (10 to 12): graphics, text sizes and mirroring, text
-  geometry with KiCad's stroke font (its glyph data, GPL-3.0-or-later, with attribution in
-  `NOTICE`).
+- **D. Copper graphics and text** (10 to 12): graphics (item 10, in progress: the code is
+  ready, the MPS board's CI job is the last check), text sizes and mirroring (item 11, in progress), text
+  geometry with KiCad's stroke font (item 12, in progress). See `NOTICE` for the glyph data.
+  HyperDRC checks ordinary stroke text, fields and rectangular text boxes with cardinal
+  angles on copper layers. It reports an incomplete check for knockout and outline text,
+  variables, legacy overbars, tabs, nested markup, unsupported escapes, non-cardinal
+  boxes, text boxes with spaces inside markup, layer lists and layouts outside the
+  coordinate or stroke limits. Tables, dimensions, targets and barcodes on copper
+  remain open. Text bans and area conditions for text need a copper layer restriction.
+  Item 102 adds text to creepage.
 - **E. Courtyards** (13).
 - **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
   top of it, and a measured answer on KiCad's IPC API.
-- **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
-  solder mask bridges.
+- **H. The long tail** (18 to 20) covers connection width, intersecting zones,
+  silkscreen (item 19, in progress) and solder mask bridges (item 20, in progress).
+  Item 19 checks silkscreen spacing, the board edge and individual mask openings.
+  Item 20 checks solder mask bridges with board and project settings, local margins
+  and via tenting. Items 81 and 82 cover custom mask constraints and combined mask
+  openings for silkscreen.
 
 See [the plan](PLAN.md) for the status of items 21 to 120.
 
@@ -97,10 +108,12 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   classes, the `'A'` and `'B'` forms, every property KiCad's rules can name.
 - **N. Length and differential pairs** (72 to 78): net length as KiCad measures it, length,
   skew, via count, pair gap and uncoupled length, tuning profiles.
-- **O. Polygon sets** (79 to 83): a measured report on a polygon union (Lee decides), then
-  copper slivers and the solder mask and silkscreen constraints that need one.
-- **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills, and a note for every item kind
-  that is not read.
+- **O. Polygon sets** (79 to 83). Lee approved [Clipper2](research/polygon-union/README.md)
+  on 2026-12-24. The polygon set operations are in test. The copper sliver and silkscreen
+  checks that use them are still to come.
+- **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills. In progress: a status for every item
+  kind of KiCad 10.0.9, and a note and exit code 3 for an unknown kind and for each
+  item on a copper layer that is not checked (86).
 - **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
@@ -124,7 +137,7 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
+KiCad 10.0.9 has 67 finding types: 24 checked, 41 planned, 2 out of scope.
 
 | KiCad type | Status |
 |---|---|
@@ -175,12 +188,12 @@ KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
 | `generic_warning` | item 56 |
 | `generic_error` | item 56 |
 | `copper_sliver` | item 80 |
-| `solder_mask_bridge` | item 20 |
-| `silk_over_copper` | item 19 |
-| `silk_edge_clearance` | item 19 |
-| `silk_overlap` | item 19 |
-| `text_height` | item 11 |
-| `text_thickness` | item 11 |
+| `solder_mask_bridge` | checked |
+| `silk_over_copper` | checked (Individual mask openings only. A positive minimum mask web width makes the check incomplete.) |
+| `silk_edge_clearance` | checked |
+| `silk_overlap` | checked |
+| `text_height` | checked |
+| `text_thickness` | checked (Stroke fonts only. A positive minimum on an outline font makes the check incomplete.) |
 | `length_out_of_range` | item 73 |
 | `skew_out_of_range` | item 74 |
 | `too_many_vias` | item 75 |
@@ -189,8 +202,8 @@ KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
 | `footprint` | item 59 |
 | `footprint_type_mismatch` | item 59 |
 | `through_hole_pad_without_hole` | item 58 |
-| `mirrored_text_on_front_layer` | item 11 |
-| `nonmirrored_text_on_back_layer` | item 11 |
+| `mirrored_text_on_front_layer` | checked |
+| `nonmirrored_text_on_back_layer` | checked |
 | `missing_tuning_profile` | item 78 |
 | `tuning_profile_track_geometries` | item 78 (KiCad gives no finding of this type: it is the severity of the rules that a tuning profile makes) |
 | `track_on_post_machined_layer` | item 84 |

@@ -29,6 +29,11 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
     if (const Json* r = ds ? ds->get("rules") : nullptr) {
         mm_member(*r, "min_clearance", rules.min_clearance);
         mm_member(*r, "min_track_width", rules.min_track_width);
+        double value = 0;
+        if (const Json* silk = r->get("min_silk_clearance"); silk && silk->is_number() && silk->number >= -10 && silk->number <= 100)
+            rules.silk_clearance = to_nm(silk->number);
+        if (mm_member(*r, "min_text_height", value) && value <= 100000000) rules.min_text_height = value;
+        if (mm_member(*r, "min_text_thickness", value) && value <= 25000000) rules.min_text_thickness = value;
         mm_member(*r, "min_via_diameter", rules.min_via_diameter);
         mm_member(*r, "min_through_hole_diameter", rules.min_drill);
         mm_member(*r, "min_via_annular_width", rules.min_annular);
@@ -37,6 +42,7 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         mm_member(*r, "min_hole_to_hole", rules.hole_to_hole);
         mm_member(*r, "min_hole_clearance", rules.hole_clearance);
         mm_member(*r, "min_copper_edge_clearance", rules.edge_clearance);
+        if (mm_member(*r, "solder_mask_to_copper_clearance", value) && value <= 25000000) rules.mask_to_copper = value;
         double err = 0;
         if (mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
     }

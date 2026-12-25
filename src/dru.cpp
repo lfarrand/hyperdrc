@@ -7,6 +7,7 @@
 #include <cmath>
 #include <map>
 
+#include "hd/board.hpp"
 #include "hd/sexpr.hpp"
 
 namespace hd {
@@ -27,6 +28,9 @@ const char* constraint_name(Constraint c) {
         case Constraint::Creepage: return "creepage";
         case Constraint::TrackAngle: return "track_angle";
         case Constraint::TrackSegmentLength: return "track_segment_length";
+        case Constraint::SilkClearance: return "silk_clearance";
+        case Constraint::TextHeight: return "text_height";
+        case Constraint::TextThickness: return "text_thickness";
         case Constraint::Other: break;
     }
     return "other";
@@ -154,7 +158,7 @@ enum class Op : std::uint8_t {
 
 enum class Prop : std::uint8_t {
     NetName, NetClass, Type, Layer, ViaType, Width, Diameter, Hole, PadType, PadShape, PadNumber, Reference, Net,
-    FabProperty,
+    FabProperty, Height, Thickness, AutoThickness, Bold, Italic, Mirrored, Knockout,
 };
 
 enum class Fn : std::uint8_t {
@@ -494,6 +498,8 @@ const PropInfo kProps[] = {
     {"NetName", Prop::NetName}, {"NetClass", Prop::NetClass}, {"Type", Prop::Type}, {"Layer", Prop::Layer},
     {"Via_Type", Prop::ViaType}, {"Width", Prop::Width}, {"Diameter", Prop::Diameter}, {"Hole", Prop::Hole},
     {"Pad_Type", Prop::PadType}, {"Pad_Shape", Prop::PadShape}, {"Pad_Number", Prop::PadNumber}, {"Reference", Prop::Reference},
+    {"Height", Prop::Height}, {"Thickness", Prop::Thickness}, {"Auto_Thickness", Prop::AutoThickness},
+    {"Bold", Prop::Bold}, {"Italic", Prop::Italic}, {"Mirrored", Prop::Mirrored}, {"Knockout", Prop::Knockout},
     {"Net", Prop::Net}, {"Fabrication_Property", Prop::FabProperty},
 };
 
@@ -545,7 +551,7 @@ const char* const kKnownFns[] = {"fromto", "memberof",
 
 class CodeGen {
 public:
-    explicit CodeGen(Condition& c) : c_(c) {}
+    explicit CodeGen(Condition& c, bool text_only = false) : c_(c), text_only_(text_only) {}
 
     std::shared_ptr<Expr> gen(const Node& n) {
         auto e = std::make_shared<Expr>();
@@ -606,6 +612,7 @@ public:
 
 private:
     Condition& c_;
+    bool text_only_;
 
     std::shared_ptr<Expr> unsupported(const std::string& what) {
         if (std::find(c_.unsupported.begin(), c_.unsupported.end(), what) == c_.unsupported.end()) c_.unsupported.push_back(what);
@@ -637,6 +644,7 @@ private:
             if (item == 2) throw SyntaxError{"AB has no properties"};
             for (const auto& p : kProps) {
                 if (same_property(field.text, p.name)) {
+                    if (p.prop >= Prop::Height && !text_only_) break;
                     e->op = Op::Prop;
                     e->prop = p.prop;
                     e->item = item;
@@ -677,7 +685,7 @@ private:
             if (f.fn == Fn::ExistsOnLayer) c_.uses_layer = true;
             if (f.fn != Fn::InDiffPair && f.fn != Fn::IsCoupledDiffPair && f.fn != Fn::HasNetclass && f.fn != Fn::HasExactNetclass)
                 c_.per_item = true;
-            if (f.fn == Fn::ExistsOnLayer)
+            if (f.fn == Fn::ExistsOnLayer && !text_only_)
                 for (const char* nc : kNonCopper)
                     if (kicad_matches(e->str, nc)) return unsupported("existsOnLayer('" + e->str + "') (a non-copper layer)");
             if (f.fn == Fn::MemberOfFootprint) {
@@ -731,6 +739,11 @@ const char* type_name(RuleItemType t) {
         case RuleItemType::Zone: return "Zone";
         case RuleItemType::Footprint: return "Footprint";
         case RuleItemType::Graphic: return "Graphic";
+        case RuleItemType::Text: return "Text";
+        case RuleItemType::TextBox: return "Text Box";
+        case RuleItemType::Dimension: return "Dimension";
+        case RuleItemType::Leader: return "Leader";
+        case RuleItemType::TableCell: return "Table Cell";
         case RuleItemType::Other: break;
     }
     return "";
@@ -851,12 +864,12 @@ Value property(const Ctx& c, const Expr& e) {
     if (!it) return v;
     switch (e.prop) {
         case Prop::NetName:
-            if (!it->connected) return v;
+            if (!it->connected && !it->net_props) return v;
             v.k = VK::Net;
             v.item = it;
             return v;
         case Prop::NetClass:
-            if (!it->connected) return v;
+            if (!it->connected && !it->net_props) return v;
             v.k = VK::NetClass;
             v.item = it;
             return v;
@@ -867,7 +880,16 @@ Value property(const Ctx& c, const Expr& e) {
             v.layer = it->layer;
             return v;
         case Prop::ViaType: return it->type == RuleItemType::Via ? string_value(via_type_name(it->via_type)) : v;
-        case Prop::Width: return it->width >= 0 ? number(it->width) : v;
+        case Prop::Height: return it->text ? number(it->text->height) : v;
+        case Prop::Thickness:
+            if (!it->text) return v;
+            return number(it->text->pen == 0 ? it->text->thickness : it->text->pen);
+        case Prop::AutoThickness: return it->text ? number(it->text->pen == 0) : v;
+        case Prop::Bold: return it->text ? number(it->text->bold) : v;
+        case Prop::Italic: return it->text ? number(it->text->italic) : v;
+        case Prop::Mirrored: return it->text ? number(it->text->mirrored) : v;
+        case Prop::Knockout: return it->text ? number(it->text->knockout) : v;
+        case Prop::Width: return it->width != -1 ? number(it->width) : v;
         case Prop::Diameter: return it->diameter >= 0 ? number(it->diameter) : v;
         case Prop::Hole: return it->hole >= 0 ? number(it->hole) : v;
         case Prop::PadType: return it->type == RuleItemType::Pad ? string_value(pad_type_name(it->pad_type)) : v;
@@ -876,7 +898,7 @@ Value property(const Ctx& c, const Expr& e) {
         case Prop::Reference:
             return it->footprint >= 0 ? string_value(c.w.footprint_reference(it->footprint)) : v;
         case Prop::Net:  // the net's number: compare it with another item's (equal nets, equal numbers)
-            return it->connected ? number(it->net) : v;
+            return it->connected || it->net_props ? number(it->net) : v;
         case Prop::FabProperty: {
             static const char* const kNames[] = {"None", "BGA pad", "Fiducial, global to board", "Fiducial, local to footprint",
                                                  "Test point pad", "Heatsink pad", "Castellated pad", "Mechanical pad", "Press-fit pad"};
@@ -968,6 +990,7 @@ Value call(const Ctx& c, const Expr& e) {
         case Fn::IsBlindBuriedVia: return number(it && it->type == RuleItemType::Via && (it->via_type == 1 || it->via_type == 2));
         case Fn::ExistsOnLayer: {
             if (!it || e.str.empty()) return number(0);
+            if (it->text) return number(layer_matches(c, it->layer, e.str));
             for (int l = 0; l < c.w.copper_layers() && l < 64; ++l)
                 if ((it->layers >> l & 1u) && layer_matches(c, l, e.str)) return number(1);
             return number(0);
@@ -1034,13 +1057,13 @@ Value eval(const Ctx& c, const Expr& e) {
 
 }  // namespace
 
-static Condition compile_expression(std::string_view text, bool rule_condition) {
+static Condition compile_expression(std::string_view text, bool rule_condition, bool text_only = false) {
     Condition c;
     c.text = std::string(text);
     try {
         Parser p(text);
         NodeP tree = p.parse(rule_condition);
-        CodeGen g(c);
+        CodeGen g(c, text_only);
         c.root = g.gen(*tree);
     } catch (const SyntaxError& e) {
         c.error = e.what;
@@ -1148,6 +1171,9 @@ Constraint constraint_of(const std::string& name) {
         {"creepage", Constraint::Creepage},
         {"track_angle", Constraint::TrackAngle},
         {"track_segment_length", Constraint::TrackSegmentLength},
+        {"silk_clearance", Constraint::SilkClearance},
+        {"text_height", Constraint::TextHeight},
+        {"text_thickness", Constraint::TextThickness},
     };
     auto it = kTypes.find(name);
     return it == kTypes.end() ? Constraint::Other : it->second;
@@ -1185,7 +1211,8 @@ std::uint32_t disallow_flag(const std::string& w) {
 
 class RuleReader {
 public:
-    RuleReader(RuleFile& f, const std::vector<std::vector<std::string>>& layers) : f_(f), layers_(layers) {}
+    RuleReader(RuleFile& f, const std::vector<std::vector<std::string>>& layers,
+               const std::vector<std::pair<std::string, std::string>>& other) : f_(f), layers_(layers), other_(other) {}
 
     void read(const SNode& root) {
         bool have_version = false;
@@ -1216,6 +1243,7 @@ public:
 private:
     RuleFile& f_;
     const std::vector<std::vector<std::string>>& layers_;
+    const std::vector<std::pair<std::string, std::string>>& other_;
 
     void error(int line, const std::string& what) { f_.errors.push_back("line " + std::to_string(line) + ": " + what); }
 
@@ -1236,6 +1264,13 @@ private:
             return;
         }
         r.name = n.items[1].atom;
+        // A condition can come before its constraints. Only text rules can use
+        // properties for which other item types still need an implementation.
+        const auto constraints = n.find_all("constraint");
+        const bool text_only = !constraints.empty() && std::all_of(constraints.begin(), constraints.end(), [](const SNode* k) {
+            return k->size() > 1 && (k->items[1].atom == "text_height" || k->items[1].atom == "text_thickness" ||
+                (k->items[1].atom == "disallow" && k->size() == 3 && k->items[2].atom == "text"));
+        });
         for (std::size_t i = 2; i < n.items.size(); ++i) {
             const SNode& c = n.items[i];
             if (!c.is_list) {
@@ -1250,7 +1285,7 @@ private:
                     error(c.line, "rule '" + r.name + "': missing condition expression");
                     continue;
                 }
-                Condition cond = compile_expression(c.items[1].atom, true);
+                Condition cond = compile_expression(c.items[1].atom, true, text_only);
                 if (!cond.error.empty()) error(c.line, "rule '" + r.name + "': could not parse expression '" + cond.text + "': " + cond.error);
                 r.condition = std::move(cond);
             } else if (h == "layer") {
@@ -1265,12 +1300,27 @@ private:
                 error(c.line, "rule '" + r.name + "': unrecognized item '" + h + "'");
             }
         }
-        // Texts and graphics aren't read, so a rule disallowing them can't be enforced.
-        for (const auto& k : r.constraints)
-            if (k.type == Constraint::Disallow && (k.disallow & (disallow::kTexts | disallow::kGraphics))) {
-                r.not_applied.push_back("disallow text or graphic: HyperDRC doesn't check texts and graphics");
+        // Geometry and disallow checks for text apply only to copper layers.
+        for (const auto& k : r.constraints) {
+            if (k.type == Constraint::SilkClearance && r.condition && r.condition->geometry) {
+                r.not_applied.push_back("area conditions for silk clearance are not checked");
                 break;
             }
+            if ((k.type == Constraint::TextHeight || k.type == Constraint::TextThickness) && r.condition && r.condition->geometry &&
+                (r.layers.any || r.layers.non_copper)) {
+                r.not_applied.push_back("area conditions need text geometry on copper layers");
+                break;
+            }
+            if (k.type != Constraint::Disallow) continue;
+            if ((k.disallow & disallow::kTexts) && (r.layers.any || r.layers.non_copper)) {
+                r.not_applied.push_back("disallow text: the rule must specify copper layers (layer ...)");
+                break;
+            }
+            if ((k.disallow & disallow::kGraphics) && (r.layers.any || r.layers.non_copper)) {
+                r.not_applied.push_back("disallow graphic: HyperDRC checks graphics on copper layers only, so the rule must name them (layer ...)");
+                break;
+            }
+        }
         if (r.condition && r.condition->text.find("${") != std::string::npos)
             r.not_applied.push_back("condition uses text variables, which HyperDRC doesn't expand");
         if (r.condition) {
@@ -1307,6 +1357,10 @@ private:
                 }
         for (const char* nc : kNonCopper)
             if (kicad_matches(name, nc)) any = r.layers.non_copper = true;
+        for (const auto& [layer, alias] : other_)
+            if (kicad_matches(name, layer) || (!alias.empty() && kicad_matches(name, alias))) any = r.layers.non_copper = true;
+        for (int k = 1; !any && k <= 45; ++k)
+            if (kicad_matches(name, "User." + std::to_string(k))) any = r.layers.non_copper = true;
         // Copper layers this board doesn't have still name a layer: the rule applies nowhere.
         if (!any && kicad_matches(name, "F.Cu")) any = true;
         if (!any && kicad_matches(name, "B.Cu")) any = true;
@@ -1376,7 +1430,8 @@ private:
 
 }  // namespace
 
-RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names) {
+RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names,
+                         const std::vector<std::pair<std::string, std::string>>& other_layers) {
     RuleFile f;
     std::string body = "(kicad_dru " + strip_comments(text) + "\n)";
     SNode root;
@@ -1386,7 +1441,7 @@ RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<st
         f.errors.push_back(e.what());
         return f;
     }
-    RuleReader(f, copper_layer_names).read(root);
+    RuleReader(f, copper_layer_names, other_layers).read(root);
     return f;
 }
 

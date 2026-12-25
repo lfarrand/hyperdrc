@@ -3,6 +3,7 @@
 # Copyright (C) 2026 Lee Farrand
 """Tests for tools/bench.py. Set HD_BIN to include the end-to-end cases.
 The short-limit test also needs KiCad. Other tests use a fake KiCad runner."""
+import hashlib
 import io
 import itertools
 import json
@@ -45,28 +46,106 @@ class Proc:
 
 
 class ScanTests(unittest.TestCase):
+    def test_stroke_font_source(self):
+        # Raw entries from KiCad 10.0.9 common/newstroke_font.cpp, lines 156 to 65737.
+        with open(os.path.join(ROOT, "src", "newstroke.inc"), "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(),
+                             "aceba88002f8ebef6b27bf6cb80194da79e15f2066989894351e4c2a476ee9b4")
+
     def test_tokens_and_parse(self):
         self.assertEqual(list(bench.tokens('(a "b \\" c" d)')), ["(", "a", ("str", 'b " c'), "d", ")"])
         self.assertEqual(bench.parse_sexpr('(a (b "c") d)'), ["a", ["b", "c"], "d"])
+        self.assertEqual(bench.parse_sexpr(r'(g "\x32\062" "\xC3\251" "\x" "\\x32\q\8" "\a\b\f\v")'),
+                         ["g", "22", "é", "x", "\\x32\\q\\8", "\a\b\f\v"])
         with self.assertRaises(ValueError):
             bench.parse_sexpr("(a))")
+        with self.assertRaises(UnicodeDecodeError):
+            bench.parse_sexpr(r'(net 1 "\xff")')
         with self.assertRaises(ValueError):
             bench.parse_sexpr("(a) (b)")
         with self.assertRaises(ValueError):
             bench.parse_sexpr("(a")
 
+    def test_mask_witnesses(self):
+        scope = bench.checked_uuids('(kicad_pcb (gr_line (layer F.Mask) (uuid g)) (via (uuid v))'
+                                    ' (segment (uuid t)) (gr_text "A" (layer B.Mask) (uuid m))'
+                                    ' (footprint "P" (fp_rect (layer B.Mask) (uuid f))))')
+        self.assertEqual(scope, set("gvtmf"))
+        for opening in ("g", "m", "f"):
+            self.assertFalse(bench.in_scope(scope, "clearance", [opening, "v"]))
+            self.assertFalse(bench.in_scope(scope, "items_not_allowed", [opening]))
+            self.assertTrue(bench.in_scope(scope, "solder_mask_bridge", [opening, "v"]))
+
+        def report(*rows):
+            return {"violations": [{"type": "solder_mask_bridge", "severity": "error",
+                                    "items": [{"uuid": u} for u in row]} for row in rows]}
+
+        ours = report("gvt", "gvf")
+        for pairs in (("gv", "gt"), ("gv", "gv"), ("gt", "gf")):
+            self.assertEqual(bench.compare_reports(report(*pairs), ours, scope)["both"], 2)
+        self.assertEqual(bench.compare_reports(report("gt"), ours, scope)["extra"], 1)
+        self.assertEqual(bench.compare_reports(report("gv", "gv", "gv", "gv"), ours, scope)["missed"], 2)
+        self.assertEqual(bench.compare_reports(report("gm"), ours, scope)["missed"], 1)
+        warning = report("gv", "gt")
+        warning["violations"][0]["severity"] = "warning"
+        self.assertEqual(bench.compare_reports(warning, ours, scope)["severity_diff"], 1)
+
     def test_checked_uuids(self):
-        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad", "fp"})
+        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad", "fp", "old", "silk"})
         self.assertEqual(bench.checked_uuids('(kicad_pcb x (segment (start 0 0)) (gr_line (layer)))'), set())
         self.assertEqual(bench.checked_uuids('(kicad_pcb (via (tstamp "old")))'), {"old"})
         # empty lists, stray atoms, nested lists inside skipped and kept items, odd strings
         text = '(kicad_pcb () stray (zone (a (b "c)"))) (via blind (at 1 2) (net "x\\"y") (uuid "v2")) (gr_rect (uuid "r")))'
-        self.assertEqual(bench.checked_uuids(text), {"v2"})
-        # footprints: pads and outline graphics count, the rest doesn't; stray ")" is ignored
+        self.assertEqual(bench.checked_uuids(text), {"v2", "r"})
+        # Footprints include pads, copper and outline graphics. stray ")" is ignored
         fp = ('(kicad_pcb (footprint "R" (uuid "f") (property "Reference" "R1" (uuid "p0"))'
               ' (pad "1" smd rect (uuid "p1")) (fp_line (layer "Edge.Cuts") (uuid "e2"))'
               ' (fp_line (layer "F.SilkS") (uuid "s")) (fp_arc (uuid "nolayer")) (pad "2" (tstamp "p2")))) )')
-        self.assertEqual(bench.checked_uuids(fp), {"f", "p1", "e2", "p2"})
+        self.assertEqual(bench.checked_uuids(fp), {"f", "p0", "p1", "e2", "p2", "nolayer", "s"})
+        # graphics on copper layers, also with a solder mask opening, and text boxes
+        cu = ('(kicad_pcb (gr_curve (layer "B.Cu") (uuid "c")) (gr_rect (layers "F.Cu" "F.Mask") (uuid "m"))'
+              ' (gr_poly (layers "F.Mask") (uuid "x")) (gr_text_box "t" (layer "F.Cu") (uuid "y"))'
+              ' (footprint "R" (fp_poly (layers "*.Cu") (uuid "q")) (fp_curve (layer "In1.Cu") (uuid "i"))'
+              ' (fp_text_box "t" (layer "F.Cu") (uuid "z"))))')
+        scope = bench.checked_uuids(cu)
+        self.assertEqual(scope, {"c", "m", "q", "i", "x", "y", "z"})
+        self.assertTrue(bench.in_scope(scope, "text_height", ["z"]))
+        self.assertTrue(bench.in_scope(scope, "clearance", ["c", "z"]))
+        self.assertFalse(bench.in_scope(scope, "creepage", ["c", "z"]))
+        labels = bench.checked_uuids('(kicad_pcb (gr_text "t" (layer F.Cu knockout) (uuid x))'
+                                     ' (gr_text "b" (uuid y)) (gr_text_box "k" (knockout yes) (uuid z)))')
+        self.assertTrue(bench.in_scope(labels, "clearance", ["y"]))
+        for uid in ("x", "z"):
+            self.assertFalse(bench.in_scope(labels, "clearance", [uid]))
+            self.assertTrue(bench.in_scope(labels, "text_height", [uid]))
+            self.assertTrue(bench.in_scope(labels, "items_not_allowed", [uid]))
+        silk = bench.checked_uuids('(kicad_pcb (gr_text "s" (layer F.SilkS) (uuid s)))')
+        self.assertFalse(bench.in_scope(silk, "items_not_allowed", ["s"]))
+        cells = ('(kicad_pcb (table (cells (table_cell "a" (uuid c))))'
+                 ' (dimension (uuid old) (gr_text "1" (uuid new))) (dimension (uuid d)))')
+        self.assertEqual(bench.checked_uuids(cells), {"c", "new", "d"})
+        scope = bench.checked_uuids('(kicad_pcb (gr_text "X" (uuid x) (effects (font (face "Arial")))))')
+        self.assertTrue(bench.in_scope(scope, "text_height", ["x"]))
+        self.assertTrue(bench.in_scope(scope, "nonmirrored_text_on_back_layer", ["x"]))
+        self.assertFalse(bench.in_scope(scope, "text_thickness", ["x"]))
+        report = {"violations": [{"type": "text_thickness", "severity": "warning", "items": [{"uuid": "x"}]}]}
+        self.assertFalse(bench.kicad_findings(report, scope))
+        self.assertEqual(bench.ledger(report, scope)["by_type"], {"text_thickness": {"warning": 1}})
+        self.assertEqual(bench.compare_reports(report, {}, scope)["missed"], 0)
+        single = {"violations": [{"type": "text_height", "severity": "warning", "items": [{"uuid": "x"}]}]}
+        both = {"violations": single["violations"] * 2}
+        self.assertEqual(bench.compare_reports(both, single, scope)["missed"], 1)
+        self.assertEqual(bench.compare_reports(single, both, scope)["extra"], 1)
+        self.assertEqual(bench.compare_reports(both, both, scope)["both"], 2)
+        defaults = ('(kicad_pcb (gr_line (uuid "a")) (footprint "R" (fp_line (uuid "b")))'
+                    ' (gr_line (layers "B.Cu") (layer "F.SilkS") (uuid "c"))'
+                    ' (gr_line (layer F.SilkS) (layers F.Mask) (uuid "d"))'
+                    ' (gr_line (layer F.SilkS) (layers F.Cu) (uuid "e")))')
+        scope = bench.checked_uuids(defaults)
+        self.assertEqual(scope, {"a", "b", "c", "d", "e"})
+        self.assertTrue(bench.in_scope(scope, "silk_edge_clearance", ["a", "c"]))
+        self.assertFalse(bench.in_scope(scope, "clearance", ["c", "e"]))
+        self.assertFalse(bench.in_scope(scope, "creepage", ["d", "e"]))
         self.assertEqual(list(bench.tokens('"open')), [("str", "open")])
 
 
@@ -179,7 +258,7 @@ class CompareTests(unittest.TestCase):
         kicad = {"violations": [
             {"type": "clearance", "items": [{"uuid": "t2"}, {"uuid": "t1"}]},
             {"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": "pad"}]},      # a pad: out of scope
-            {"type": "silk_overlap", "items": [{"uuid": "t1"}]},                   # not a hyperdrc type
+            {"type": "zones_intersect", "items": [{"uuid": "t1"}]},                # not a hyperdrc type
             {"type": "hole_to_hole", "items": [{"uuid": "v1"}, {"uuid": "t1"}]},
             {"type": "clearance", "items": []},
         ]}
@@ -552,7 +631,7 @@ class LedgerTests(unittest.TestCase):
                 # types hyperdrc doesn't check
                 {"type": "via_dangling", "severity": "warning", "items": [{"uuid": "v1"}]},
                 {"type": "via_dangling", "severity": "error", "items": [{"uuid": "v1"}]},
-                {"type": "silk_overlap", "severity": "warning", "items": [{"uuid": "s1"}, {"uuid": "s2"}]},
+                {"type": "zones_intersect", "severity": "warning", "items": [{"uuid": "s1"}, {"uuid": "s2"}]},
                 {"type": "made_up_type", "items": [{"uuid": "x"}]},     # no severity
                 {"severity": "error", "items": []},                    # no type
             ],
@@ -568,8 +647,8 @@ class LedgerTests(unittest.TestCase):
         led = bench.ledger(k, self.SCOPE)
         self.assertEqual(led["by_type"], {
             "clearance": {"error": 1}, "hole_clearance": {"warning": 1}, "made_up_type": {"unknown": 1},
-            "silk_overlap": {"warning": 1}, "unconnected_items": {"error": 2}, "unknown": {"error": 1},
-            "via_dangling": {"warning": 1, "error": 1}})
+            "unconnected_items": {"error": 2}, "unknown": {"error": 1},
+            "via_dangling": {"warning": 1, "error": 1}, "zones_intersect": {"warning": 1}})
         self.assertEqual(list(led["by_type"]), sorted(led["by_type"]))   # stable order
         self.assertEqual(led["total"], 9)
         self.assertEqual(led["floor_types"], [])
@@ -607,7 +686,7 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(t[3], "| Connectivity | `via_dangling` ≥202, `unconnected_items` 2 | ≥204 | 2 |")
         # families of equal total in name order; unknown types under Other
         self.assertEqual(t[4], "| Other | `clearance` 1, `hole_clearance` 1, `made_up_type` 1, `unknown` 1 | 4 | 1 |")
-        self.assertEqual(t[5], "| Silkscreen | `silk_overlap` 1 | 1 | 1 |")
+        self.assertEqual(t[5], "| Zone outlines | `zones_intersect` 1 | 1 | 1 |")
         self.assertEqual(len(t), 6)
         self.assertEqual(bench.ledger_table([{"board": "x"}]).splitlines()[-1], "| (none) | | 0 | 0 |")
 
@@ -659,14 +738,14 @@ class RunTests(unittest.TestCase):
                 "violations": [{"type": "clearance", "severity": "error", "items": self.items("t1", "t2")}]}
         kicad = {"violations": [{"type": "clearance", "severity": "error", "items": self.items("t1", "t2")},
                                 {"type": "hole_clearance", "severity": "error", "items": self.items("v1", "t1")},
-                                {"type": "silk_overlap", "severity": "warning", "items": self.items("silk")}],
+                                {"type": "silk_overlap", "severity": "warning", "items": self.items("silk", "a1")}],
                  "unconnected_items": [{"type": "unconnected_items", "severity": "error", "items": []}]}
         row = bench.bench_board(self.board, "hd", self.out, "kicad-cli", ["-v"], self.fake_runner(ours, kicad))
         self.assertEqual(row["board"], "b")
         self.assertEqual(row["hyperdrc_counts"], {"clearance": 1})
         self.assertEqual(row["hyperdrc_timing"], {"total": 0.002, "parse": 0.001})
-        self.assertEqual((row["compare"]["both"], row["compare"]["missed"], row["compare"]["extra"]), (1, 1, 0))
-        self.assertEqual(row["ledger"]["by_type"], {"silk_overlap": {"warning": 1}, "unconnected_items": {"error": 1}})
+        self.assertEqual((row["compare"]["both"], row["compare"]["missed"], row["compare"]["extra"]), (1, 2, 0))
+        self.assertEqual(row["ledger"]["by_type"], {"unconnected_items": {"error": 1}})
         self.assertIn("kicad_s", row)
         # without kicad-cli: hyperdrc only, no ledger
         row = bench.bench_board(self.board, "hd", self.out, None, [], self.fake_runner(ours, kicad))
@@ -968,7 +1047,8 @@ class RunTests(unittest.TestCase):
                  (make_boards.outline_curve(), ["copper_edge_clearance"], "outline graphic 'gr_curve' skipped")]
         for kind in ("polygon", "graphic", "track", "pad"):
             finding = "shorting_items" if kind in ("track", "pad") else "copper_edge_clearance"
-            cases.append((make_boards.full_circle_arc(kind), [finding] * (2 if kind == "polygon" else 1),
+            cases.append((make_boards.full_circle_arc(kind), [finding] * (2 if kind == "polygon" else 1)
+                          + (["silk_over_copper"] if kind == "pad" else []),
                           "full-circle arc"))
         for b, expected, note in cases:
             b.write(self.tmp)
@@ -1006,9 +1086,12 @@ class RunTests(unittest.TestCase):
         pcb = os.path.join(self.tmp, board.name + ".kicad_pcb")
         row = bench.bench_board(pcb, os.environ["HD_BIN"], self.out, bench.find_kicad_cli())
         c = row["compare"]
-        self.assertEqual((c["both"], c["capped"], c["missed"], c["extra"], c["severity_diff"]),
-                         (199, 31, 0, 0, 0))
-        self.assertEqual(row["hyperdrc_counts"], {"shorting_items": 230})
+        # The reference labels also overlap. All three types reach the limit of 199.
+        for kind in ("shorting_items", "solder_mask_bridge"):
+            self.assertEqual((c["by_type"][kind]["both"], c["by_type"][kind]["capped"]), (199, 31))
+            self.assertEqual(row["hyperdrc_counts"][kind], 230)
+        self.assertEqual((c["missed"], c["extra"], c["severity_diff"]), (0, 0, 0))
+        self.assertEqual(c["by_type"]["silk_overlap"]["both"], 199)
         with open(os.path.join(self.out, board.name + ".kicad.json")) as f:
             report = json.load(f)
         clearances = [v for v in report["violations"] if v["type"] == "clearance"]
@@ -1055,6 +1138,14 @@ class RunTests(unittest.TestCase):
 
 
 class PrivateSummaryTests(unittest.TestCase):
+    def test_mask_item_count(self):
+        for kind, valid in (("solder_mask_bridge", (2, 3)), ("clearance", (2,))):
+            for n in range(5):
+                finding = {"type": kind, "severity": "error", "items": [{"uuid": str(i)} for i in range(n)]}
+                report = {"complete": True, "custom_rules": None, "stats": {"zones_not_checked": 0},
+                          "counts": {kind: 1}, "violations": [finding]}
+                self.assertEqual(private_summary.complete(report), n in valid)
+
     def test_only_numbers_leave_the_job(self):
         secret = "synthetic-rule-text"
         report = {"seconds": 0.015, "threads": 2, "complete": True,
