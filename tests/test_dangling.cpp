@@ -230,6 +230,26 @@ TEST_CASE("a via_dangling rule sets a via's severity or drops its finding", "[da
     CHECK(severity_of(r, "track_dangling", 0) == "warning");
 }
 
+TEST_CASE("short track tie-breaker truncates endpoint distances as KiCad does", "[dangling]") {
+    // Seed 104060160: both ends of track 0 lie inside tracks 1 and 2. Track 2's nearest endpoint
+    // is 49999.909 nm from start and 50000.136 nm from end. Truncation gives 49999 < 50000
+    // (connects start), while track 1 ties at 901387 == 901387 (connects end): not dangling.
+    Pcb extra;
+    extra.raw("(segment (start 5.690985 12.029303) (end 5.66833 12.126703) (width 0.1) (layer \"B.Cu\") (net 1))")
+        .raw("(segment (start 6.556257 12.281901) (end 4.803059 11.874106) (width 0.25) (layer \"B.Cu\") (net 1))")
+        .raw("(segment (start 5.679658 12.078003) (end 4.86626 15.574978) (width 0.25) (layer \"B.Cu\") (net 1))");
+    CHECK(which(extra) == Which{1, 2});
+
+    // Seed 104062447: track 2's endpoints are 901387.420 and 901387.503 nm from track 0's ends.
+    // Truncation ties them (901387 == 901387, connecting end), and track 1 also ties at 50000:
+    // track 2 dangles at its start.
+    Pcb missed(true, 2);
+    missed.raw("(segment (start 2.318248 3.381913) (end 3.651796 2.172926) (width 0.1) (layer \"In2.Cu\") (net 1))")
+        .raw("(segment (start 5.872843 5.962772) (end 2.985022 2.777419) (width 0.1) (layer \"In2.Cu\") (net 1))")
+        .raw("(segment (start 3.018605 2.814462) (end 2.951439 2.740376) (width 0.1) (layer \"In2.Cu\") (net 1))");
+    CHECK(which(missed) == Which{0, 1, 2});
+}
+
 TEST_CASE("dangling findings don't depend on the thread count", "[dangling][drc]") {
     Pcb p(true, 2);
     for (int i = 0; i < 300; ++i) {

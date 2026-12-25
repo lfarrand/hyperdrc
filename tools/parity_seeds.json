@@ -333,5 +333,30 @@
     "seed": 104059576,
     "date": "2026-12-24",
     "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104060160,
+    "date": "2026-12-25",
+    "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int when both ends of a short track hit a segment."
+  },
+  {
+    "seed": 104060480,
+    "date": "2026-12-25",
+    "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int when both ends of a short track hit an arc."
+  },
+  {
+    "seed": 104061324,
+    "date": "2026-12-25",
+    "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int when both ends of a short track hit a segment and an arc."
+  },
+  {
+    "seed": 104062447,
+    "date": "2026-12-25",
+    "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int, tying two endpoints 0.08 nm apart on opposite sides of .5."
+  },
+  {
+    "seed": 104064211,
+    "date": "2026-12-25",
+    "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int when a short track connects a pad and an arc."
   }
 ]

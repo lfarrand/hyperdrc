@@ -11,8 +11,8 @@ namespace hd {
 
 namespace {
 
-// KiCad's VECTOR2I::Distance: whole nanometres.
-double whole_distance(Vec p, Vec q) { return std::round(length(p - q)); }
+// KiCad's getMinDist returns int, truncating VECTOR2I::Distance (double) to whole nanometres.
+double whole_distance(Vec p, Vec q) { return std::trunc(length(p - q)); }
 
 struct Ends {
     bool start = false, end = false;
