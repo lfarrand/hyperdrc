@@ -632,6 +632,7 @@ private:
                 if (!iequals(field.text, "Layer")) throw SyntaxError{"L has only a Layer"};
                 e->op = Op::LayerL;
                 c_.uses_layer = true;
+                c_.uses_test_layer = true;
                 return e;
             }
             if (item == 2) throw SyntaxError{"AB has no properties"};
@@ -1058,6 +1059,56 @@ bool evaluate(const Condition& cond, const RuleWorld& w, const RuleItem& a, cons
     if (!b) return false;
     Ctx r{w, {b, &a}, layer, constraint};
     return as_double(eval(r, *cond.root)) != 0.0;
+}
+
+namespace {
+enum class Tri : std::uint8_t { No, Yes, Maybe };
+
+// Whether the value of e depends on the item on `side` (0: A, 1: B). AB is A, except that
+// isCoupledDiffPair() looks at both.
+bool looks_at(const Expr& e, int side) {
+    if (e.op == Op::Prop) return e.item == side;
+    if (e.op == Op::Call) return e.fn == Fn::IsCoupledDiffPair || (e.item == 2 ? 0 : e.item) == side;
+    for (const auto& k : e.kids)
+        if (looks_at(*k, side)) return true;
+    return false;
+}
+
+// eval() as a truth value when the item on side `unknown` isn't known (Kleene's logic).
+Tri truth(const Ctx& c, const Expr& e, int unknown) {
+    if (!looks_at(e, unknown)) return as_double(eval(c, e)) != 0.0 ? Tri::Yes : Tri::No;
+    switch (e.op) {
+        case Op::Not: {
+            const Tri t = truth(c, *e.kids[0], unknown);
+            return t == Tri::Maybe ? t : t == Tri::Yes ? Tri::No : Tri::Yes;
+        }
+        case Op::And: {
+            const Tri a = truth(c, *e.kids[0], unknown), b = truth(c, *e.kids[1], unknown);
+            if (a == Tri::No || b == Tri::No) return Tri::No;
+            return a == Tri::Yes && b == Tri::Yes ? Tri::Yes : Tri::Maybe;
+        }
+        case Op::Or: {
+            const Tri a = truth(c, *e.kids[0], unknown), b = truth(c, *e.kids[1], unknown);
+            if (a == Tri::Yes || b == Tri::Yes) return Tri::Yes;
+            return a == Tri::No && b == Tri::No ? Tri::No : Tri::Maybe;
+        }
+        case Op::Call:
+            // A net that no diff pair name matches is coupled with nothing.
+            if (e.fn == Fn::IsCoupledDiffPair && unknown == 1) {
+                const RuleItem* a = c.items[0];
+                std::string comp, base;
+                if (!a->connected || a->net == 0 || match_dp_suffix(c.w.net_name(a->net), comp, base) == 0) return Tri::No;
+            }
+            return Tri::Maybe;
+        default: return Tri::Maybe;
+    }
+}
+}  // namespace
+
+bool may_hold(const Condition& cond, const RuleWorld& w, const RuleItem& x, int side, int layer, Constraint constraint) {
+    if (!cond.root) return false;
+    Ctx c{w, {side == 0 ? &x : nullptr, side == 0 ? nullptr : &x}, layer, constraint};
+    return truth(c, *cond.root, 1 - side) != Tri::No;
 }
 
 namespace {

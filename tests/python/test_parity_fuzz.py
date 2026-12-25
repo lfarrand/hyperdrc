@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -378,6 +379,91 @@ class GeneratorTests(Tmp):
         self.assertEqual(pro["net_settings"]["netclass_patterns"][0]["pattern"], "HV*")
         case = pf.Case(1, 0)
         self.assertNotIn("netclass_patterns", case.project()["net_settings"])
+
+
+class CorpusTests(Tmp):
+    """The boards that the reader's fuzz target starts from."""
+
+    FOLDER = os.path.join(ROOT, "fuzz", "corpus")
+
+    def test_a_board_for_each_kind(self):
+        for kind, pattern in pf.CORPUS_KINDS.items():
+            with self.subTest(kind=kind):
+                text = pf.corpus_board(kind)
+                self.assertRegex(text, re.compile(pattern, re.M))
+                self.assertIn('(layer "Edge.Cuts")', text)
+                self.assertEqual(text, pf.corpus_board(kind))
+                # the outline, the item and at most one more
+                items = [c[0] for c in bench.parse_sexpr(text)[1:] if isinstance(c, list)
+                         and c[0] in ("segment", "arc", "via", "footprint", "zone", "gr_circle")]
+                self.assertLessEqual(len(items), 2)
+
+    def test_the_corpus_has_each_kind(self):
+        # The files are not compared with the generator's boards of today: they are only seeds, and
+        # a change of the generator does not make them wrong.
+        for kind, pattern in pf.CORPUS_KINDS.items():
+            with self.subTest(kind=kind):
+                with open(os.path.join(self.FOLDER, "generated-%s.kicad_pcb" % kind), "rb") as f:
+                    data = f.read()
+                self.assertLessEqual(len(data), pf.CORPUS_MAX)
+                text = data.decode("utf-8")
+                self.assertEqual(bench.parse_sexpr(text)[0], "kicad_pcb")
+                if kind == "zone":          # as KiCad saved it, with its fill
+                    self.assertIn("(filled_polygon", text)
+                else:
+                    self.assertRegex(text, re.compile(pattern, re.M))
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_hyperdrc_reads_the_corpus(self):
+        for kind in pf.CORPUS_KINDS:
+            with self.subTest(kind=kind):
+                p = subprocess.run([os.environ["HD_BIN"], "--input", os.path.join(self.FOLDER, "generated-%s.kicad_pcb" % kind),
+                                    "--report", os.path.join(self.tmp, "r.json")], capture_output=True, text=True)
+                self.assertIn(p.returncode, (0, 2, 3), p.stderr)
+
+    def test_the_size_agrees_with_the_fuzz_job(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            sizes = re.findall(r"fuzz_board .*-max_len=(\d+)", f.read())
+        self.assertTrue(sizes)
+        self.assertEqual(set(sizes), {str(pf.CORPUS_MAX)})
+
+    def test_kicad_fills_the_zone(self):
+        out = os.path.join(self.tmp, "corpus")
+
+        def runner(cmd, **kw):
+            with open(cmd[-1], "a", encoding="utf-8", newline="\n") as f:
+                f.write("saved by KiCad\n")
+            return tools(cmd)
+
+        tools = FakeTools()
+        with mock.patch.object(bench, "find_kicad_cli", return_value="kicad-cli"), redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(pf.main(["corpus", "--out", out], runner=runner), 0)
+        names = ["generated-%s.kicad_pcb" % k for k in pf.CORPUS_KINDS]
+        self.assertEqual(sorted(os.listdir(out)), sorted(names))
+        self.assertEqual([os.path.basename(line) for line in said.getvalue().split()], names)
+        self.assertEqual(len(tools.calls), 1)      # KiCad is needed for the zone only
+        self.assertIn("--refill-zones", tools.calls[0])
+        self.assertIn("--save-board", tools.calls[0])
+        for name in names:
+            with open(os.path.join(out, name), encoding="utf-8") as f:
+                self.assertEqual("saved by KiCad" in f.read(), name == "generated-zone.kicad_pcb")
+
+    def test_a_board_that_is_too_large_is_refused(self):
+        with mock.patch.object(pf, "CORPUS_MAX", 1000), self.assertRaisesRegex(ValueError, "track has more than 1000"):
+            pf.write_corpus(self.tmp, "kicad-cli", FakeTools())
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_a_kind_that_is_not_drawn_is_an_error(self):
+        with mock.patch.dict(pf.CORPUS_KINDS, {"track": "no such item"}), mock.patch.object(pf, "generate", lambda seed: case):
+            case = pf.Gen(0).build()
+            with self.assertRaisesRegex(ValueError, "does not draw track"):
+                pf.corpus_board("track")
+
+    def test_needs_kicad(self):
+        with mock.patch.object(bench, "find_kicad_cli", return_value=None), redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                pf.main(["corpus", "--out", self.tmp])
+        self.assertIn("kicad-cli not found", err.getvalue())
 
 
 class IgnoreTests(Tmp):

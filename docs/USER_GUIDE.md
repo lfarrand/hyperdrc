@@ -46,8 +46,8 @@ Each line gives the type (KiCad's name for it), the actual distance or size agai
 rule (or, for a barred item, the keepout or rule that bars it), the layer, where to look, and
 the items with their nets and their line in the board file. The exit code is 0 when clean, 2
 when there are violations, and 3 when there are none but the board isn't proven clean (a
-custom rule HyperDRC can't apply or can't fully check, or a zone KiCad hasn't filled), so it
-drops into scripts and pre-commit hooks:
+custom rule HyperDRC can't apply or can't fully check, a zone KiCad hasn't filled, or a part of a
+KiCad 5 file that it doesn't read), so it drops into scripts and pre-commit hooks:
 
 ```bash
 hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
@@ -166,6 +166,9 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   read Bezier curves on Edge.Cuts or arcs in the format before KiCad 6. In these
   cases, the report identifies the geometry and sets `complete` to false. Use KiCad
   to check the board. The exit code is 3 without findings and 2 with findings.
+- Boards in the formats of KiCad 6 to 10 are read. In a file older than KiCad 6, HyperDRC does not
+  read some arcs, zone fills, layer names and the rules in the board file. The notes give each, and
+  `complete` is false. Make a copy, upgrade it with `kicad-cli pcb upgrade` and check the copy.
 - One finding per pair of items: a board outline made of many pieces counts as one item.
   KiCad reports a pair one time for each layer, with the severity of the rule for that layer.
   If one of the layers has an error, the HyperDRC finding is an error.
@@ -258,7 +261,7 @@ Known differences from KiCad, by design or KiCad's:
   "threads": 2,
   "stats": {"track_items": 22151, "vias": 3235, "track_joints_unchecked": 0,
             "track_lengths_unchecked": 0, "outline_items": 6, "shapes": 34039,
-            "pairs_tested": 829305, "footprints": 1125, "pads": 4862, "zones": 131, "zones_not_checked": 0},
+            "pairs_tested": 220935, "footprints": 1125, "pads": 4862, "zones": 131, "zones_not_checked": 0},
   "rules": {"clearance": 0.1, "min_clearance": 0.1, "...": 0},
   "custom_rules": {"file": "board.kicad_dru", "complete": true, "errors": [],
                    "rules": [{"name": "85_ohm_inner", "line": 4, "status": "applied", "why": []}]},
@@ -289,7 +292,7 @@ wall time in seconds (`total`), and the seconds spent in each stage, in this ord
 | Key | Stage |
 |---|---|
 | `map_file` | reading the file into memory, and releasing it |
-| `scan` | the serial scan for top-level items, on files of 4 MB and more read on several threads (0 otherwise: there it is part of `parse`) |
+| `scan` | the scan for top-level items, on files of 4 MiB and more read on several threads (0 otherwise: there it is part of `parse`) |
 | `parse` | building the S-expression tree, and freeing it once the board is built |
 | `build_board` | turning the tree into tracks, vias, pads, footprints and zones, fills excepted |
 | `read_fills` | zone fills: their coordinates and polygons |

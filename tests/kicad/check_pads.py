@@ -12,7 +12,8 @@ copper on each layer must agree with KiCad's effective shape (the one its DRC te
 of points over and around the pad: a point is inside both or outside both, except within a
 few nanometres of the edge (KiCad rounds rotated corners to whole nanometres), or within the
 board's max error on chamfered pads with round corners (KiCad approximates those corners,
-HyperDRC doesn't). Exit 1 on any difference.
+HyperDRC doesn't). Exit 1 on any difference, and when KiCad cannot load a board: the pads of that
+board are not compared.
 """
 
 import argparse
@@ -133,12 +134,13 @@ def compare(board_path, dump, grid=GRID):
             problems.append(where + ": hole, KiCad has none")
         chamfered = any(pad.GetShape(l) == pcbnew.PAD_SHAPE_CHAMFERED_RECT for l in layers)
         tol = CHAMFER_TOL if chamfered else TOL
-        # Shapes: the outer layers and one inner layer are enough unless the pad has a padstack.
+        # Shapes: the first and the last layer are enough unless the pad has a padstack.
         check = layers if pad.Padstack().Mode() != pcbnew.PADSTACK.MODE_NORMAL else layers[:1] + layers[-1:]
         for layer in dict.fromkeys(check):
             lname = board.GetStandardLayerName(layer)
             parts = h["copper"].get(lname)
             if parts is None:
+                problems.append("%s on %s: no copper entry from hyperdrc" % (where, lname))
                 continue
             shapes += 1
             shape = pad.GetEffectiveShape(layer)
@@ -172,8 +174,9 @@ def main(argv=None):
     for board in args.boards:
         try:
             n, shapes, problems = compare(board, args.dump, max(2, args.grid))
-        except KiCadCannotLoad as e:  # e.g. a board from a newer KiCad: not ours to judge
-            print("%s: skipped, %s" % (board, e))
+        except KiCadCannotLoad as e:  # e.g. a board from a newer KiCad. No comparison is not a pass.
+            print("%s: not compared, %s" % (board, e))
+            failed = True
             continue
         print("%s: %d pads, %d shapes compared, %d differences" % (board, n, shapes, len(problems)))
         for p in problems[:20]:

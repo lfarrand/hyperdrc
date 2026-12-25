@@ -99,13 +99,49 @@ double ConstraintResolver::bound(Constraint c, int na, int nb, int layer) const 
     return m;
 }
 
-bool ConstraintResolver::applies(const DruRule& r, Constraint c, const RuleItem& a, const RuleItem* b, int layer) const {
-    // KiCad: a rule whose layers don't include the layer under test is skipped, and so is one
-    // naming no enabled layer at all.
-    if (!r.layers.any) {
-        if (layer >= 0 && !(layer < 64 && (r.layers.copper >> layer & 1u))) return false;
-        if (r.layers.copper == 0 && !r.layers.non_copper) return false;
+std::vector<ConstraintResolver::Reach> ConstraintResolver::reaches(Constraint c, const std::vector<RuleItem>& items,
+                                                                   double above) const {
+    // The copper layers a pair can be tested on: the enabled ones, and any other that an item is
+    // on (the index of a disabled layer is after the enabled ones).
+    const int enabled = world_.copper_layers();
+    std::uint64_t copper = enabled >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << enabled) - 1;
+    for (const RuleItem& it : items) copper |= it.layers;
+    std::vector<Reach> out;
+    for (const DruRule* r : applied_) {
+        // As in resolve(), a rule's first constraint of the type is the one that counts.
+        const auto k = std::find_if(r->constraints.begin(), r->constraints.end(), [&](const RuleConstraint& x) { return x.type == c; });
+        if (k == r->constraints.end() || !k->min || !(*k->min > above)) continue;
+        // The layers it can be tested on (-1: none in particular). The answer changes with them
+        // only for L.Layer and the area functions; else one of them stands for all.
+        std::vector<int> layers;
+        const bool varies = r->condition && (r->condition->uses_test_layer || r->condition->geometry);
+        for (int l = -1; l < 64 && (varies || layers.empty()); ++l)
+            if ((l < 0 || (copper >> l & 1u)) && on_layer(*r, l)) layers.push_back(l);
+        if (layers.empty()) continue;
+        Reach reach;
+        reach.distance = *k->min;
+        for (int side = 0; side < 2; ++side) {
+            auto& mask = reach.side[side];
+            mask.assign(items.size(), r->condition ? 0 : 1);
+            if (!r->condition) continue;
+            for (std::size_t i = 0; i < items.size(); ++i)
+                mask[i] = std::any_of(layers.begin(), layers.end(), [&](int l) { return may_hold(*r->condition, world_, items[i], side, l, c); });
+        }
+        out.push_back(std::move(reach));
     }
+    return out;
+}
+
+// KiCad: a rule whose layers don't include the layer under test is skipped, and so is one
+// naming no enabled layer at all.
+bool ConstraintResolver::on_layer(const DruRule& r, int layer) {
+    if (r.layers.any) return true;
+    if (layer >= 0 && !(layer < 64 && (r.layers.copper >> layer & 1u))) return false;
+    return r.layers.copper != 0 || r.layers.non_copper;
+}
+
+bool ConstraintResolver::applies(const DruRule& r, Constraint c, const RuleItem& a, const RuleItem* b, int layer) const {
+    if (!on_layer(r, layer)) return false;
     if (!r.condition) return true;
     return evaluate(*r.condition, world_, a, b, layer, c);
 }

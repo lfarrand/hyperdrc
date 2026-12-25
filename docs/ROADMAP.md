@@ -7,7 +7,9 @@ CI also fails on any extra finding.
 
 ## v0.1
 
-- [x] `.kicad_pcb` reader (KiCad 6 to 10 formats) that skips what it doesn't check, fast.
+- [x] `.kicad_pcb` reader (KiCad 6 to 10 formats) that skips what it doesn't check, fast. The
+      demo boards of KiCad 6 to 9 give the same findings as their upgraded copies
+      (`tools/old_formats.py`). Of an older file, what HyperDRC doesn't read is reported.
 - [x] `.kicad_pro` rules: constraints, net classes with assignments, wildcard and regex
       patterns, KiCad 9 priorities, diff pair gaps, severities.
 - [x] Tracks, exact arcs, vias and the board outline: clearance, shorts, crossings, hole
@@ -63,9 +65,10 @@ Items 1 to 20 (planned 2026-11-18):
   next). Design
   notes and two reference implementations are in
   [research/mps-switching-cell](research/mps-switching-cell/README.md).
-- **B. Speed** (4 to 6): per-item broad-phase margin; a one-pass, wide-scanning reader; a
-  reader that builds less. Targets, not measurements: the MPS board's check at 150 ms or less
-  (557 ms today), the Jetson board at 0.5 s or less end to end (0.66 s today).
+- **B. Speed** (4 to 6): per-item broad-phase margin (item 4) and a one-pass, wide-scanning
+  reader (item 5); a reader that builds less (item 6). Targets, not measurements: the MPS board's
+  check at 150 ms or less (557 ms before item 4), the Jetson board at 0.5 s or less end to end
+  (0.66 s before item 5).
 - **C. Connectivity** (7 to 9): dangling tracks and vias, unconnected items, isolated copper,
   starved thermals.
 - **D. Copper graphics and text** (10 to 12): graphics, text sizes and mirroring, text

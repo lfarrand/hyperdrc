@@ -119,10 +119,19 @@ TOKEN = re.compile(r'\(|\)|"(?:\\.|[^"\\])*"?|[^\s()"]+')
 UNESCAPE = re.compile(r"\\(.)", re.S)
 
 
+# KiCad 9 wrote these without their '(' in some files: "(curved_edges no)filter_ratio 0.9)".
+# KiCad reads them all the same (parseTEARDROP_PARAMETERS), and so does HyperDRC.
+TEARDROP_VALUES = {"best_length_ratio", "max_length", "best_width_ratio", "max_width", "curve_points", "filter_ratio"}
+
+
 def tokens(text):
     """'(' and ')', ("str", value) for quoted strings (KiCad escapes undone), atoms as str."""
+    last = None
     for m in TOKEN.finditer(text):
         t = m.group()
+        if last == ")" and t in TEARDROP_VALUES:
+            yield "("
+        last = t
         if t[0] == '"':
             yield ("str", UNESCAPE.sub(r"\1", t[1:-1] if len(t) > 1 and t.endswith('"') else t[1:]))
         else:
@@ -187,7 +196,7 @@ def checked_uuids(board_text):
         value = t[1] if isinstance(t, tuple) else t
         if (stack is None and len(heads) == 3 and heads[1] in ("footprint", "module")
                 and heads[2] in ("uuid", "tstamp")):
-            out.add(value)  # the footprint's own uuid
+            out.add(item_id((heads[2], value)))  # the footprint's own uuid
             continue
         if heads and heads[-1] is None:
             heads[-1] = value if isinstance(t, str) else ""
@@ -199,7 +208,7 @@ def checked_uuids(board_text):
                 continue
         if stack is not None:
             stack[-1].append(value)
-    return {canonical_uuid(u) for u in out}
+    return out
 
 
 def finish_item(item, out):
@@ -210,7 +219,7 @@ def finish_item(item, out):
             return
     u = child(item, "uuid") or child(item, "tstamp")
     if u and len(u) > 1:
-        out.add(u[1])
+        out.add(item_id(u))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -218,13 +227,22 @@ def finish_item(item, out):
 
 # A missing item can put a finding outside checked_uuids and hide a miss.
 KICAD_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+KICAD_5_TIME = re.compile(r"[0-9a-f]{1,8}", re.IGNORECASE)
 PAIR_TYPES = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance",
               "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle"}
 
 
 def canonical_uuid(value):
-    """KiCad writes UUIDs in lower case. Preserve other identifiers such as old timestamps."""
+    """KiCad writes UUIDs in lower case. Preserve other identifiers."""
     return value.lower() if KICAD_UUID.fullmatch(value) else value
+
+
+def item_id(field):
+    """The id KiCad gives an item, from its (uuid x) or (tstamp x). KiCad 5 wrote a time, which
+    KiCad puts in the last 8 digits (KIID::KIID)."""
+    if field[0] == "tstamp" and KICAD_5_TIME.fullmatch(field[1]):
+        return "00000000-0000-0000-0000-" + field[1].lower().zfill(12)
+    return canonical_uuid(field[1])
 
 
 def read_report(path, *, kicad_board=None):
@@ -825,7 +843,7 @@ def board_pads(board_text):
         for pad in fields:
             if len(pad) < 3 or pad[0] != "pad":
                 continue
-            ids = [canonical_uuid(c[1]) for c in pad if isinstance(c, list) and len(c) == 2
+            ids = [item_id(c) for c in pad if isinstance(c, list) and len(c) == 2
                    and c[0] in ("uuid", "tstamp") and isinstance(c[1], str)]
             for uid in ids:
                 if uid in pads or len(ids) != 1 or len(refs) != 1 or not refs[0]:

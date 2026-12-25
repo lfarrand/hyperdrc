@@ -8,29 +8,24 @@
 #include <cmath>
 #include <cstdlib>
 #include <algorithm>
-#include <exception>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "parallel.hpp"
+#include "scan.hpp"
+#include "sexpr_parallel.hpp"
 
 namespace hd {
 
 namespace {
 const std::string kEmpty;
 
-// The characters skip_list must look at.
-struct SpecialChars {
-    bool t[256] = {};
-    constexpr SpecialChars() { t['('] = t[')'] = t['"'] = t['\n'] = true; }
-    constexpr bool operator[](unsigned char c) const { return t[c]; }
-};
-constexpr SpecialChars kSpecial;
-
-bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; }
+using scan::is_space;
 
 class Reader {
 public:
-    friend SNode parallel_parse(std::string_view, const ParseFilter&, unsigned, double&);
     Reader(std::string_view t, KeepFn keep) : text_(t), keep_(keep) {}
     Reader(std::string_view t, const ParseFilter& f) : text_(t), keep_(f.top), nested_(f.nested) {
         for (int i = 0; i < 4; ++i) parents_[i] = f.parents[i];
@@ -44,6 +39,32 @@ public:
         skip_space();
         if (pos_ < text_.size()) throw ParseError("unexpected data after top-level list", line_);
         return root;
+    }
+
+    // Adds elements `from` to `to` of the top-level list, whose extents the scan has found, to
+    // `into`, as read_list would: for parsing parts of a file on several threads. An element
+    // that isn't kept is not walked again.
+    void read_elements(const std::vector<scan::Element>& elements, std::size_t from, std::size_t to, SNode& into) {
+        into.items.reserve(to - from);
+        for (std::size_t k = from; k < to; ++k) {
+            const scan::Element& e = elements[k];
+            depth_ = 1;
+            pos_ = e.begin;
+            line_ = e.line;
+            if (keep_ && text_[pos_] == '(') {
+                std::string_view kw = peek_keyword();
+                if (!keep_(kw)) {
+                    into.items.push_back(skipped_list(kw, e.line, e.begin, e.end));
+                    continue;
+                }
+                pos_ = e.begin;
+                line_ = e.line;
+            }
+            into.items.push_back(text_[pos_] == '(' ? read_list() : read_atom());
+            // An unquoted word with a quote in it (KiCad writes none): the scan took the rest for
+            // a string, so the elements may not be the ones the plain reader finds.
+            if (pos_ != e.end) throw ParseError("a quote inside an unquoted word", e.line);
+        }
     }
 
 private:
@@ -101,9 +122,8 @@ private:
                 int save_line = line_;
                 std::string_view kw = peek_keyword();
                 if (!keep_(kw)) {
-                    node.items.push_back(skip_list(kw, save_line));
-                    node.items.back().raw_begin = save;
-                    node.items.back().raw_end = pos_;
+                    skip_list(save_line);
+                    node.items.push_back(skipped_list(kw, save_line, save, pos_));
                     return;
                 }
                 pos_ = save;
@@ -112,11 +132,9 @@ private:
                 std::size_t save = pos_;
                 int save_line = line_;
                 std::string_view kw = peek_keyword();
-                SNode skipped = skip_list(kw, save_line);
-                skipped.raw_begin = save;
-                skipped.raw_end = pos_;
+                skip_list(save_line);
                 if (!nested_(node.head(), kw, text_.substr(save, pos_ - save))) {
-                    node.items.push_back(std::move(skipped));
+                    node.items.push_back(skipped_list(kw, save_line, save, pos_));
                     return;
                 }
                 pos_ = save;
@@ -128,18 +146,6 @@ private:
         node.items.push_back(read_atom());
     }
 
-    // Reads the elements of the top-level list that start at `starts` (positions and their
-    // lines), as read_list would: for parsing parts of a file on several threads.
-    void read_children(const std::vector<std::pair<std::size_t, int>>& starts, std::size_t from, std::size_t to, SNode& into) {
-        depth_ = 1;
-        for (std::size_t k = from; k < to; ++k) {
-            pos_ = starts[k].first;
-            line_ = starts[k].second;
-            read_item(into);
-        }
-    }
-
-
     // At '(': the unquoted keyword that follows (possibly empty). Moves past it.
     std::string_view peek_keyword() {
         ++pos_;
@@ -150,42 +156,39 @@ private:
         return text_.substr(start, pos_ - start);
     }
 
-    // Past the end of the list whose keyword has just been read, counting lines; strings may
-    // hold parentheses and escaped quotes.
-    SNode skip_list(std::string_view kw, int line) {
+    // A list that isn't built: its keyword, and where it is in the text.
+    static SNode skipped_list(std::string_view kw, int line, std::size_t begin, std::size_t end) {
         SNode node;
         node.is_list = true;
         node.skipped = true;
         node.line = line;
+        node.raw_begin = begin;
+        node.raw_end = end;
         SNode head;
         head.line = line;
         head.atom = std::string(kw);
         node.items.push_back(std::move(head));
-        int depth = 1;
-        const char* const data = text_.data();
-        const std::size_t size = text_.size();
-        while (depth > 0) {
-            while (pos_ < size && !kSpecial[static_cast<unsigned char>(data[pos_])]) ++pos_;  // the bulk, quickly
-            if (pos_ >= text_.size()) throw ParseError("unterminated list (opened on line " + std::to_string(line) + ")", line_);
-            char c = text_[pos_++];
-            if (c == '(') {
-                ++depth;
-            } else if (c == ')') {
-                --depth;
-            } else if (c == '\n') {
-                ++line_;
-            } else if (c == '"') {
-                int sline = line_;
-                for (;;) {
-                    if (pos_ >= text_.size()) throw ParseError("unterminated quoted string", sline);
-                    char q = text_[pos_++];
-                    if (q == '"') break;
-                    if (q == '\n') ++line_;
-                    if (q == '\\' && pos_ < text_.size() && (text_[pos_] == '"' || text_[pos_] == '\\')) ++pos_;
+        return node;
+    }
+
+    // Past the end of the list (opened on `line`) whose keyword has just been read, counting
+    // lines; strings may hold parentheses and escaped quotes.
+    void skip_list(int line) {
+        scan::Cursor cursor(text_, pos_);
+        for (int depth = 1; depth > 0;) {
+            const std::size_t at = cursor.next();
+            if (at == text_.size()) throw ParseError("unterminated list (opened on line " + std::to_string(line) + ")", line_);
+            pos_ = at + 1;
+            switch (text_[at]) {
+                case '(': ++depth; break;
+                case ')': --depth; break;
+                case '\n': ++line_; break;
+                default: {  // a quote
+                    const int opened = line_;
+                    if (cursor.close_quote(at, line_) == text_.size()) throw ParseError("unterminated quoted string", opened);
                 }
             }
         }
-        return node;
     }
 
     SNode read_atom() {
@@ -288,107 +291,39 @@ SNode parse_sexpr(std::string_view text) { return Reader(text, nullptr).read_top
 
 SNode parse_sexpr(std::string_view text, KeepFn keep) { return Reader(text, keep).read_top(); }
 
-namespace {
-
-// Large files are parsed on several threads: a quick scan finds where each element of the
-// top-level list starts (and on which line), and runs of them are read in parallel.
-SNode parallel_parse(std::string_view text, const ParseFilter& filter, unsigned threads, double& scan_seconds) {
+std::optional<SNode> parse_in_parallel(std::string_view text, const ParseFilter& filter, unsigned threads, unsigned scan_chunks,
+                                       double* scan_seconds) {
     const auto t0 = std::chrono::steady_clock::now();
-    const char* d = text.data();
-    const std::size_t n = text.size();
-    std::size_t pos = 0;
-    int line = 1;
-    auto space = [&] {
-        while (pos < n && is_space(d[pos])) {
-            if (d[pos] == '\n') ++line;
-            ++pos;
-        }
-    };
-    space();
-    if (pos >= n || d[pos] != '(') throw ParseError("expected '('", line);
-    SNode root;
-    root.is_list = true;
-    root.line = line;
-    ++pos;
-    std::vector<std::pair<std::size_t, int>> starts;
-    for (;;) {
-        space();
-        if (pos >= n) throw ParseError("unterminated list", line);
-        if (d[pos] == ')') {
-            ++pos;
-            break;
-        }
-        starts.emplace_back(pos, line);
-        if (d[pos] == '(') {
-            int depth = 0;
-            do {
-                while (pos < n && !kSpecial[static_cast<unsigned char>(d[pos])]) ++pos;
-                if (pos >= n) throw ParseError("unterminated list", line);
-                char c = d[pos++];
-                if (c == '(') ++depth;
-                else if (c == ')') --depth;
-                else if (c == '\n') ++line;
-                else if (c == '"') {
-                    for (;;) {
-                        if (pos >= n) throw ParseError("unterminated quoted string", line);
-                        char q = d[pos++];
-                        if (q == '"') break;
-                        if (q == '\n') ++line;
-                        if (q == '\\' && pos < n && (d[pos] == '"' || d[pos] == '\\')) ++pos;
-                    }
-                }
-            } while (depth > 0);
-        } else if (d[pos] == '"') {
-            ++pos;
-            for (;;) {
-                if (pos >= n) throw ParseError("unterminated quoted string", line);
-                char q = d[pos++];
-                if (q == '"') break;
-                if (q == '\n') ++line;
-                if (q == '\\' && pos < n && (d[pos] == '"' || d[pos] == '\\')) ++pos;
-            }
-        } else {
-            while (pos < n && !is_space(d[pos]) && d[pos] != '(' && d[pos] != ')') ++pos;
-        }
-    }
-    space();
-    if (pos < n) throw ParseError("unexpected data after top-level list", line);
-    scan_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const std::optional<scan::TopLevel> top = scan::top_level(text, scan_chunks);
+    if (scan_seconds) *scan_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (!top) return std::nullopt;
+    const auto& elements = top->elements;
     // Runs of about equal size in bytes, one per thread.
     std::vector<std::size_t> cut{0};
     for (unsigned t = 1; t < threads; ++t) {
-        std::size_t target = n * t / threads;
-        auto it = std::lower_bound(starts.begin(), starts.end(), std::make_pair(target, 0));
-        std::size_t k = static_cast<std::size_t>(it - starts.begin());
-        cut.push_back(std::max(k, cut.back()));
+        const std::size_t target = text.size() / threads * t;
+        auto it = std::lower_bound(elements.begin(), elements.end(), target, [](const scan::Element& e, std::size_t at) { return e.begin < at; });
+        cut.push_back(static_cast<std::size_t>(it - elements.begin()));
     }
-    cut.push_back(starts.size());
+    cut.push_back(elements.size());
     std::vector<SNode> parts(threads);
-    std::vector<std::exception_ptr> errors(threads);
-    std::vector<std::thread> pool;
-    for (unsigned t = 0; t < threads; ++t)
-        pool.emplace_back([&, t] {
-            try {
-                parts[t].is_list = true;
-                Reader(text, filter).read_children(starts, cut[t], cut[t + 1], parts[t]);
-            } catch (...) {
-                errors[t] = std::current_exception();
-            }
-        });
-    for (auto& th : pool) th.join();
-    for (auto& e : errors)
-        if (e) std::rethrow_exception(e);
-    root.items.reserve(starts.size());
+    try {
+        run_parallel(threads, [&](unsigned t) { Reader(text, filter).read_elements(elements, cut[t], cut[t + 1], parts[t]); });
+    } catch (const ParseError&) {
+        return std::nullopt;
+    }
+    SNode root;
+    root.is_list = true;
+    root.line = top->line;
+    root.items.reserve(elements.size());
     for (auto& p : parts)
         for (auto& c : p.items) root.items.push_back(std::move(c));
     return root;
 }
 
-}  // namespace
-
 SNode parse_sexpr(std::string_view text, const ParseFilter& filter) { return parse_sexpr(text, filter, nullptr); }
 
-SNode parse_sexpr(std::string_view text, const ParseFilter& filter, StageTimes* times) {
+SNode parse_sexpr(std::string_view text, const ParseFilter& filter, StageTimes* times, unsigned threads) {
     const auto t0 = std::chrono::steady_clock::now();
     double scan = 0;
     // The scan is its own stage; the rest of the time (building the tree) is parsing.
@@ -398,19 +333,24 @@ SNode parse_sexpr(std::string_view text, const ParseFilter& filter, StageTimes* 
         (*times)[Stage::Scan] += scan;
         (*times)[Stage::Parse] += std::max(0.0, total - scan);
     };
-    unsigned hw = std::thread::hardware_concurrency();
-    if (text.size() >= (std::size_t{4} << 20) && hw > 1) {
-        try {
-            SNode root = parallel_parse(text, filter, std::min(hw, 8u), scan);
+    const unsigned n = reader_threads(text.size(), threads, std::thread::hardware_concurrency());
+    if (n > 1) {
+        if (std::optional<SNode> root = parse_in_parallel(text, filter, n, n, &scan)) {
             account();
-            return root;
-        } catch (const ParseError&) {
-            // fall through: the plain reader reports the error precisely
+            return std::move(*root);
         }
+        // Else the plain reader reads it, or reports the error precisely.
     }
     SNode root = Reader(text, filter).read_top();
     account();
     return root;
+}
+
+unsigned reader_threads(std::size_t bytes, unsigned wanted, unsigned cores) {
+    constexpr std::size_t kLarge = std::size_t{4} << 20, kShare = std::size_t{1} << 19;
+    if (bytes < kLarge) return 1;
+    if (wanted == 0) wanted = std::clamp(cores, 1u, 8u);
+    return static_cast<unsigned>(std::min<std::size_t>(wanted, bytes / kShare));
 }
 
 }  // namespace hd

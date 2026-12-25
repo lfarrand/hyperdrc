@@ -5,6 +5,7 @@ out/
 .vscode/
 *.user
 /bench-out/
+/demos-old/
 __pycache__/
 .coverage
 

@@ -174,7 +174,7 @@ struct Zone {
     bool rule_area = false;       // (keepout ...)
     bool teardrop = false;        // a teardrop: checked like a track against other zones
     bool filled = false;          // (fill yes): KiCad filled it
-    bool thick_outline = false;   // pre-KiCad-6 fills drawn with a thick outline
+    bool thick_outline = false;   // KiCad adds half the minimum width around the fills (KiCad 5)
     // Rule areas: what they keep out.
     bool no_tracks = false, no_vias = false, no_pads = false, no_pours = false, no_footprints = false;
     std::vector<std::vector<Vec>> outline;  // the zone's outline rings, board coordinates
@@ -207,7 +207,8 @@ struct Board {
     std::vector<Zone> zones;
     std::vector<Group> groups;
     std::vector<std::string> notes;         // things read approximately or skipped
-    bool incomplete_geometry = false;      // arc geometry differs from KiCad's collision check
+    bool incomplete_geometry = false;      // geometry that is not read as KiCad's collision check has it
+    bool unread_rules = false;             // rules in the board file (KiCad 5), which KiCad uses
     // Graphics and visible text on copper layers, on the board or in footprints, that are not
     // read yet (docs/PLAN.md, items 10 to 12). They are copper all the same: a check that
     // depends on all the copper being there (creepage) is not complete while any exist.
@@ -221,10 +222,12 @@ private:
 };
 
 // Parse the text of a .kicad_pcb file. Throws ParseError on malformed input. With `times`,
-// adds the time of each reading stage to it.
-Board read_board(std::string_view text, StageTimes* times = nullptr);
-// Read and parse a file. Throws std::runtime_error if it can't be read.
-Board load_board(const std::filesystem::path& path, StageTimes* times = nullptr);
+// adds the time of each reading stage to it. Large files are read on up to `threads` threads
+// (0: as parse_sexpr chooses); the board is the same for any number.
+Board read_board(std::string_view text, StageTimes* times = nullptr, unsigned threads = 0);
+// Read and parse a file. Throws std::runtime_error if it can't be read, or if it is written to
+// while it is being read.
+Board load_board(const std::filesystem::path& path, StageTimes* times = nullptr, unsigned threads = 0);
 
 // Stack order of KiCad copper layer names: F.Cu first, In1.Cu.. by number, B.Cu last.
 // Returns false for names that aren't copper layers.

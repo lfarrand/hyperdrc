@@ -6,6 +6,8 @@
 #include "core_shape.hpp"
 #include "creepage_board.hpp"
 #include "kicad_creep.hpp"
+#include "margins.hpp"
+#include "resolve_cache.hpp"
 #include "track_checks.hpp"
 #include "hd/creepage.hpp"
 #include "hd/connectivity.hpp"
@@ -32,6 +34,7 @@
 #include <thread>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace hd {
 
@@ -56,6 +59,9 @@ constexpr double kTouch = 1e-6;  // nm: a gap this close to 0 is touching
 // KiCad's Collide gives the actual gap in whole nm, truncated ((int) sqrt(d^2) less the radii),
 // and calls copper with an actual gap of 0 a short: so does any gap under 1 nm.
 constexpr double kShortGap = 1.0;
+// What every box is grown by beside its margin. KiCad's integer arithmetic can decide a tie up
+// to 2 nm above the required distance (kicad_tie), and one shape alone may have a margin of 0.
+constexpr double kSlack = 2.0;
 
 // Copper and holes are tested against each other; a probe is the copper KiCad tests against
 // the board outline when that isn't one of the item's copper shapes (KiCad tests a via or pad
@@ -73,8 +79,18 @@ struct Shape : CoreShape {
     bool edge_test = true;  // copper: tested against the outline
     bool bare_hole = false; // copper: a via's or pad's hole where it has no pad
     int rkey = 0;           // what rule conditions see of its item (an interned RuleItem)
+    std::optional<double> own;  // a pad's own clearance override, or its footprint's
+    double margin = 0;      // how far `box` is grown beyond the shape
     BBox box;
 };
+
+// Whether two boxes, each grown already (by `grown` together), hold shapes that are more than
+// `limit` apart. The gap between two shapes is never less than the gap between their boxes.
+bool boxes_apart(const BBox& a, const BBox& b, double grown, double limit) {
+    const double dx = std::max(0.0, std::max(a.minx - b.maxx, b.minx - a.maxx) + grown);
+    const double dy = std::max(0.0, std::max(a.miny - b.maxy, b.miny - a.maxy) + grown);
+    return dx * dx + dy * dy > limit * limit;
+}
 
 std::uint64_t span_mask(int from, int to) {
     std::uint64_t m = 0;
@@ -83,6 +99,10 @@ std::uint64_t span_mask(int from, int to) {
 }
 
 int lowest_layer(std::uint64_t m) { return m ? std::countr_zero(m) : -1; }
+
+// The mask of the lowest layer in m, 0 if m is empty. Not m & -m: MSVC warns about the minus of
+// an unsigned value (C4146).
+std::uint64_t lowest_bit(std::uint64_t m) { return m & (~m + 1); }
 
 ItemRef ref_of(const Shape& s, const std::vector<int>& first_edge) {
     if (s.src == ItemKind::Edge) return {ItemKind::Edge, first_edge[static_cast<std::size_t>(s.item)]};
@@ -94,12 +114,15 @@ Closest closest(const Shape& p, const Shape& q) { return closest_cores(p, q); }
 
 auto ref_key(const ItemRef& r) { return std::make_tuple(static_cast<int>(r.kind), r.index); }
 
+// A uniform grid over the shapes `ids` (in ascending order).
 class Grid {
 public:
-    Grid(const std::vector<Shape>& shapes) {
-        BBox all = shapes.front().box;
+    Grid(const std::vector<Shape>& shapes, const std::vector<std::uint32_t>& ids) : shapes_(shapes) {
+        if (ids.empty()) return;
+        BBox all = shapes[ids.front()].box;
         double extent = 0;
-        for (const auto& s : shapes) {
+        for (std::uint32_t id : ids) {
+            const Shape& s = shapes[id];
             all.minx = std::min(all.minx, s.box.minx);
             all.miny = std::min(all.miny, s.box.miny);
             all.maxx = std::max(all.maxx, s.box.maxx);
@@ -108,9 +131,9 @@ public:
         }
         // A cell about the size of a typical shape keeps both the cell count and the shapes
         // per cell small. Cap the cell count so huge sparse boards don't blow memory.
-        cell_ = std::max(extent / static_cast<double>(shapes.size()), 50000.0);
+        cell_ = std::max(extent / static_cast<double>(ids.size()), 50000.0);
         double w = all.maxx - all.minx, h = all.maxy - all.miny;
-        const double max_cells = std::max(4096.0, 4.0 * static_cast<double>(shapes.size()));
+        const double max_cells = std::max(4096.0, 4.0 * static_cast<double>(ids.size()));
         // Grow the cell until the grid fits (doubling also handles very long, thin boards).
         while ((std::floor(w / cell_) + 1) * (std::floor(h / cell_) + 1) > max_cells) cell_ *= 2;
         ox_ = all.minx;
@@ -119,26 +142,47 @@ public:
         ny_ = static_cast<std::size_t>(std::floor(h / cell_)) + 1;
 
         start_.assign(nx_ * ny_ + 1, 0);
-        for (const auto& s : shapes) for_cells(s.box, [&](std::size_t c) { ++start_[c + 1]; });
+        for (std::uint32_t id : ids) for_cells(shapes[id].box, [&](std::size_t c) { ++start_[c + 1]; });
         for (std::size_t c = 0; c < nx_ * ny_; ++c) start_[c + 1] += start_[c];
         entries_.resize(start_.back());
         std::vector<std::size_t> fill(start_.begin(), start_.end() - 1);
-        for (std::size_t i = 0; i < shapes.size(); ++i)
-            for_cells(shapes[i].box, [&](std::size_t c) { entries_[fill[c]++] = static_cast<std::uint32_t>(i); });
+        for (std::uint32_t id : ids)
+            for_cells(shapes[id].box, [&](std::size_t c) { entries_[fill[c]++] = id; });
     }
 
     std::size_t cells() const { return nx_ * ny_; }
+
+    // Every pair of shapes in cell c whose boxes meet, the lower index first. A pair can share
+    // several cells: it is given only in the one that holds the low corner of the overlap.
     template <class F>
-    void each_cell(const BBox& b, F&& f) const { for_cells(b, f); }
-    std::size_t cell_of(double x, double y) const { return iy(y) * nx_ + ix(x); }
-    const std::uint32_t* begin(std::size_t c) const { return entries_.data() + start_[c]; }
-    const std::uint32_t* end(std::size_t c) const { return entries_.data() + start_[c + 1]; }
+    void pairs_in(std::size_t c, F&& f) const {
+        const std::uint32_t *b = entries_.data() + start_[c], *e = entries_.data() + start_[c + 1];
+        for (const std::uint32_t* i = b; i != e; ++i) {
+            const BBox& bi = shapes_[*i].box;
+            for (const std::uint32_t* j = i + 1; j != e; ++j)
+                if (const BBox& bj = shapes_[*j].box; bi.overlaps(bj) && low_corner(bi, bj) == c) f(*i, *j);
+        }
+    }
+    // Every shape whose box meets `b`, once each, by the same rule.
+    template <class F>
+    void each_near(const BBox& b, F&& f) const {
+        if (entries_.empty()) return;
+        for_cells(b, [&](std::size_t c) {
+            for (std::size_t k = start_[c]; k < start_[c + 1]; ++k)
+                if (const BBox& s = shapes_[entries_[k]].box; s.overlaps(b) && low_corner(s, b) == c) f(entries_[k]);
+        });
+    }
 
 private:
+    const std::vector<Shape>& shapes_;
     double cell_ = 1, ox_ = 0, oy_ = 0;
-    std::size_t nx_ = 1, ny_ = 1;
+    std::size_t nx_ = 0, ny_ = 0;
     std::vector<std::size_t> start_;
     std::vector<std::uint32_t> entries_;
+
+    std::size_t low_corner(const BBox& a, const BBox& b) const {
+        return iy(std::max(a.miny, b.miny)) * nx_ + ix(std::max(a.minx, b.minx));
+    }
 
     std::size_t ix(double x) const {
         double v = std::floor((x - ox_) / cell_);
@@ -153,6 +197,29 @@ private:
         std::size_t x0 = ix(b.minx), x1 = ix(b.maxx), y0 = iy(b.miny), y1 = iy(b.maxy);
         for (std::size_t y = y0; y <= y1; ++y)
             for (std::size_t x = x0; x <= x1; ++x) f(y * nx_ + x);
+    }
+};
+
+// Two grids: one for the shapes with a wide margin, one for the rest. In a single grid the wide
+// boxes would set the cell size, and each cell would hold a crowd of small shapes.
+struct BroadPhase {
+    std::vector<std::uint32_t> narrow, wide;  // shape indices, ascending
+    Grid fine, coarse;
+
+    explicit BroadPhase(const std::vector<Shape>& shapes)
+        : narrow(select(shapes, false)), wide(select(shapes, true)), fine(shapes, narrow), coarse(shapes, wide) {}
+
+private:
+    // Wide: the margin is larger than the mean size of the shapes themselves, so that the box is
+    // several times what the shape needs.
+    static std::vector<std::uint32_t> select(const std::vector<Shape>& shapes, bool want_wide) {
+        double extent = 0;
+        for (const Shape& s : shapes) extent += std::max(s.box.maxx - s.box.minx, s.box.maxy - s.box.miny) - 2 * s.margin;
+        const double limit = std::max(extent / static_cast<double>(shapes.size()), 50000.0);
+        std::vector<std::uint32_t> out;
+        for (std::size_t i = 0; i < shapes.size(); ++i)
+            if ((shapes[i].margin > limit) == want_wide) out.push_back(static_cast<std::uint32_t>(i));
+        return out;
     }
 };
 
@@ -241,9 +308,6 @@ private:
     std::map<std::string, int> names_;
 };
 
-// Resolved constraints for one worker thread, by (constraint, layer, item, item).
-using ResolveCache = std::unordered_map<std::uint64_t, Resolved>;
-
 // The value a distance rule requires between two shapes, and the custom rule behind it.
 struct Requirement {
     double value = 0;
@@ -281,7 +345,7 @@ struct Checker {
         return compute_connectivity(b, propagate, track_links);
     }
 
-    Checker(const Board& b, const Rules& r, bool propagate, StageTimes* times = nullptr)
+    Checker(const Board& b, const Rules& r, bool propagate, bool uniform, StageTimes* times = nullptr)
         : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world),
           flash(timed_connectivity(b, propagate, resolver.has_custom(Constraint::TrackAngle), times)) {
         for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
@@ -303,8 +367,11 @@ struct Checker {
             pair_gap[n] = r.diff_pair_gap_for(b.nets[n]);
         }
         build_shapes();
-        StageTimer t(times, Stage::AreaClasses);
-        prepare_areas();
+        {
+            StageTimer t(times, Stage::AreaClasses);
+            prepare_areas();
+        }
+        set_margins(uniform);
     }
 
     // Items that look the same to every rule condition share one key, so resolved constraints
@@ -406,14 +473,13 @@ struct Checker {
     }
 
     const Resolved& resolved(Constraint c, int ka, int kb, int layer, ResolveCache& cache) const {
-        std::uint64_t key = (static_cast<std::uint64_t>(c) << 59) | (static_cast<std::uint64_t>((layer + 1) & 0x7F) << 52) |
-                            (static_cast<std::uint64_t>(ka & 0x3FFFFFF) << 26) | static_cast<std::uint64_t>((kb + 1) & 0x3FFFFFF);
-        auto it = cache.find(key);
-        if (it != cache.end()) return it->second;
-        const RuleItem& a = rule_items[static_cast<std::size_t>(ka)];
-        const RuleItem* b = kb >= 0 ? &rule_items[static_cast<std::size_t>(kb)] : nullptr;
-        return cache.emplace(key, resolver.resolve(c, a, b, layer)).first->second;
+        return cache.get(c, ka, kb, layer, [&] {
+            const RuleItem* b = kb >= 0 ? &rule_items[static_cast<std::size_t>(kb)] : nullptr;
+            return resolver.resolve(c, rule_items[static_cast<std::size_t>(ka)], b, layer);
+        });
     }
+    // One for each worker thread.
+    ResolveCache make_cache() const { return ResolveCache(rule_items.size(), static_cast<int>(board.copper_layers.size())); }
 
     // What constraint c requires between shapes a and b (b null for one item), from the custom
     // rules when there are any for it and from `implicit` otherwise. With rules that depend on
@@ -426,7 +492,7 @@ struct Checker {
         // A pad's (or its footprint's) clearance override beats every rule but the board
         // minimum (DRC_ENGINE::EvalRules), for copper and hole clearances; 0 is no override.
         if (c == Constraint::Clearance || c == Constraint::HoleClearance) {
-            std::optional<double> oa = override_of(a), ob = b ? override_of(*b) : std::nullopt;
+            const std::optional<double> oa = a.own, ob = b ? b->own : std::nullopt;
             double v = oa.value_or(0.0);
             if (ob && *ob > v) v = *ob;
             if (v != 0) {
@@ -492,9 +558,7 @@ struct Checker {
     }
 
     // A pad's own clearance override, or its footprint's (PAD::GetClearanceOverrides).
-    std::optional<double> override_of(const Shape& s) const {
-        if (s.src != ItemKind::Pad) return std::nullopt;
-        const Pad& p = board.pads[static_cast<std::size_t>(s.src_index)];
+    std::optional<double> override_of(const Pad& p) const {
         if (p.clearance) return p.clearance;
         return board.footprints[static_cast<std::size_t>(p.footprint)].clearance;
     }
@@ -515,11 +579,83 @@ struct Checker {
         }
     }
 
-    double shape_margin = 0;  // how far every shape's box is grown for the broad phase
+    // The largest distance any rule or override can require. KiCad looks for the pads of one
+    // logical pad within it.
+    double largest = 0;
+    std::vector<double> zone_margin;  // per zone: how far its fills' boxes are grown
+    bool uniform_margins = false;     // DrcOptions::uniform_margins
+
+    // Pads whose number is on two nets in one footprint. Copper of one logical pad on two nets
+    // is a short at any distance under `largest` (test()), whatever the rules ask of the pads.
+    std::vector<char> split_pads() const {
+        std::vector<char> split(board.pads.size(), 0);
+        std::unordered_map<std::string_view, int> net_of;  // pad number -> its net, -1: several
+        for (const Footprint& f : board.footprints) {
+            net_of.clear();
+            bool any = false;
+            for (int i = f.first_pad; i < f.first_pad + f.pad_count; ++i) {
+                const Pad& p = board.pads[static_cast<std::size_t>(i)];
+                if (p.number.empty() || p.net == 0) continue;
+                const auto [it, added] = net_of.emplace(p.number, p.net);
+                if (!added && it->second != p.net) {
+                    it->second = -1;
+                    any = true;
+                }
+            }
+            if (!any) continue;
+            for (int i = f.first_pad; i < f.first_pad + f.pad_count; ++i) {
+                const auto it = net_of.find(board.pads[static_cast<std::size_t>(i)].number);
+                split[static_cast<std::size_t>(i)] = it != net_of.end() && it->second == -1;
+            }
+        }
+        return split;
+    }
+
+    // How far each shape's box is grown for the broad phase: margins.hpp has the argument that no
+    // pair a rule can report is missed. `uniform`: every box by half of the largest distance.
+    void set_margins(bool uniform) {
+        uniform_margins = uniform;
+        const std::size_t n = rule_items.size();
+        MarginItems in{rule_items, std::vector<double>(n, 0), std::vector<std::size_t>(n, 0), std::vector<std::size_t>(n, 0)};
+        for (std::size_t i = 0; i < n; ++i) {
+            const RuleItem& it = rule_items[i];
+            const std::size_t net = static_cast<std::size_t>(it.net);
+            in.clearance[i] = std::max({net_clearance[net], pair_gap[net].value_or(0.0), it.local_clearance});
+        }
+        for (const Shape& s : shapes) {
+            if (s.kind == SKind::Copper) ++in.copper[static_cast<std::size_t>(s.rkey)];
+            else if (s.kind == SKind::Hole) ++in.holes[static_cast<std::size_t>(s.rkey)];
+        }
+        double widest = largest;
+        for (std::size_t z = 0; z < board.zones.size(); ++z) {
+            if (!board.zones[z].rule_area) in.copper[static_cast<std::size_t>(zone_key[z])] += board.zones[z].fills.size();
+            widest = std::max(widest, board.zones[z].clearance.value_or(0.0));
+        }
+        zone_margin.assign(board.zones.size(), widest / 2 + kSlack);
+        if (uniform) {
+            for (Shape& s : shapes) grow_box(s, widest / 2);
+            return;
+        }
+        const Margins m = item_margins(rules, resolver, in);
+        for (std::size_t z = 0; z < board.zones.size(); ++z) zone_margin[z] = m.copper[static_cast<std::size_t>(zone_key[z])] + kSlack;
+        const std::vector<char> split = split_pads();
+        for (Shape& s : shapes) {
+            const std::size_t k = static_cast<std::size_t>(s.rkey);
+            double g = 0;  // a probe: the outline has all of it
+            if (s.kind == SKind::Edge) g = m.edge;
+            else if (s.kind == SKind::Hole) g = s.own ? m.pad_hole(k, *s.own) : m.hole[k];
+            else if (s.kind == SKind::Copper) g = s.own ? m.pad_copper(k, *s.own) : m.copper[k];
+            if (s.kind == SKind::Copper && s.src == ItemKind::Pad && split[static_cast<std::size_t>(s.src_index)]) g = std::max(g, largest / 2);
+            grow_box(s, g);
+        }
+    }
+    static void grow_box(Shape& s, double by) {
+        s.margin += by;
+        s.box = {s.box.minx - by, s.box.miny - by, s.box.maxx + by, s.box.maxy + by};
+    }
 
     void build_shapes() {
-        const double margin = std::max(rules.max_distance(), max_override()) / 2 + kEps;
-        shape_margin = margin;
+        largest = std::max(rules.max_distance(), max_override());
         const int nl = static_cast<int>(board.copper_layers.size());
         const std::uint64_t all_layers = span_mask(0, nl - 1);
         for (std::size_t i = 0; i < board.tracks.size(); ++i) {
@@ -607,6 +743,7 @@ struct Checker {
             base.item = static_cast<int>(i);
             base.net = p.net;
             base.rkey = pad_key[i];
+            base.own = override_of(p);
             const std::uint64_t on = p.layers & all_layers;
             const std::uint64_t cu = flash.pad[i];
             // Copper by variant: each distinct shape where it has copper (-1: the bare hole of a
@@ -677,7 +814,10 @@ struct Checker {
                 shapes.push_back(s);
             }
         }
-        for (auto& s : shapes) s.box = core_box(s, margin);
+        for (auto& s : shapes) {  // set_margins() grows them for the broad phase
+            s.margin = kSlack;
+            s.box = core_box(s, kSlack);
+        }
     }
 
     double copper_clearance(int na, int nb) const {
@@ -785,6 +925,11 @@ struct Checker {
         Requirement req;
         Closest c;
         double gap = 0;
+        // The margins cover the most any rule can ask of the pair on any layer; what this
+        // requirement asks can be much less, and then the boxes often answer.
+        auto out_of_reach = [&] {
+            return !uniform_margins && boxes_apart(a->box, b->box, a->margin + b->margin, std::max(req.value, 0.0) + 2 * kSlack);
+        };
         auto measure = [&] {
             c = closest(*a, *b);
             gap = c.dist - a->r - b->r;
@@ -807,7 +952,7 @@ struct Checker {
                     };
                     if (unconnected(pa->net) && unconnected(pb->net)) return;
                     measure();
-                    if (gap >= std::max(rules.max_distance(), max_override())) return;
+                    if (gap >= largest) return;
                     type = vt::kShorting;
                 } else {
                     int g = f.net_tie_group(pa->number);
@@ -816,7 +961,7 @@ struct Checker {
             }
             if (!type) {
                 req = requirement(Constraint::Clearance, *a, b, common, cache, [&] { return copper_clearance(a->net, b->net); });
-                if (req.skip || req.value <= 0) return;
+                if (req.skip || req.value <= 0 || out_of_reach()) return;
                 measure();
                 if (!collides(gap, limit(req.value), *a, *b)) return;
                 // A free pad takes the net of the track or via overlapping it: only there is it
@@ -858,6 +1003,7 @@ struct Checker {
             // KiCad's pad test (a pad's copper against a pad's hole, or a via's hole of the
             // same no net) only runs with a clearance to keep.
             if (pa && (both_pads || a->net == b->net) && req.value <= 0) return;
+            if (out_of_reach()) return;
             measure();
             if (!collides(gap, limit(req.value), *a, *b)) return;
             if (b->net && net_tie_exempt(b->net, common, (b->a + b->b) * 0.5, *a)) return;
@@ -870,7 +1016,7 @@ struct Checker {
             // KiCad evaluates edge clearance rules on no particular layer (UNDEFINED_LAYER), so
             // a rule's (layer ...) clause doesn't limit it (DRC_ENGINE::EvalRules).
             req = requirement(Constraint::EdgeClearance, *a, b, 0, cache, [&] { return rules.edge_clearance; });
-            if (req.skip) return;
+            if (req.skip || out_of_reach()) return;
             measure();
             if (!collides(gap, limit(req.value), *a, *b)) return;
             // Tracks may run off the board inside the holes of castellated pads.
@@ -1357,7 +1503,7 @@ struct Checker {
                         continue;
                     }
                     for (std::uint64_t r = mine & ~m; r; r &= r - 1)
-                        if (hits_courtyard(k, idx, std::countr_zero(r), static_cast<std::size_t>(fp), side)) m |= r & -r;
+                        if (hits_courtyard(k, idx, std::countr_zero(r), static_cast<std::size_t>(fp), side)) m |= lowest_bit(r);
                 }
             return m ? m | any : 0;
         }
@@ -1379,7 +1525,7 @@ struct Checker {
                 // shape on the layer under test must lie inside the outline, on whatever layer.
                 bool every = true;
                 for (std::uint64_t r = mine; r; r &= r - 1) {
-                    if (enclosed_by(k, idx, std::countr_zero(r), za)) m |= r & -r;
+                    if (enclosed_by(k, idx, std::countr_zero(r), za)) m |= lowest_bit(r);
                     else every = false;
                 }
                 if (every) m |= any;
@@ -1391,7 +1537,7 @@ struct Checker {
                 continue;
             }
             for (std::uint64_t r = common; r; r &= r - 1)
-                if (!(m & (r & -r)) && collides_area(k, idx, std::countr_zero(r), za, keepout)) m |= (r & -r) | any;
+                if (!(m & lowest_bit(r)) && collides_area(k, idx, std::countr_zero(r), za, keepout)) m |= lowest_bit(r) | any;
         }
         return m;
     }
@@ -2247,13 +2393,6 @@ struct Checker {
         return s;
     }
 
-    // How far beyond a zone fill the zone tests must look.
-    double zone_margin() const {
-        double m = std::max(rules.max_distance(), max_override());
-        for (const auto& z : board.zones) m = std::max(m, z.clearance.value_or(0.0));
-        return m + kEps;
-    }
-
     void zone_violation(const char* type, double gap, const Requirement& req, int layer, const Closest& c, ItemRef ra, ItemRef rb,
                         std::vector<Violation>& out) const {
         Violation v;
@@ -2273,10 +2412,11 @@ struct Checker {
 
     // An item (or an outline piece) against one filled polygon of a zone, as KiCad's
     // testItemAgainstZone and its edge clearance test do: clearance only (an item over a pour
-    // is a clearance violation with nothing to spare), never against the zone's own net.
-    void test_zone(const Shape& s, std::size_t zi, const ZoneFill& f, std::vector<Violation>& out, ResolveCache& cache) const {
+    // is a clearance violation with nothing to spare), never against the zone's own net. `zs` is
+    // zone_shape(zi).
+    void test_zone(const Shape& s, std::size_t zi, const Shape& zs, const ZoneFill& f, std::vector<Violation>& out,
+                   ResolveCache& cache) const {
         const Zone& z = board.zones[zi];
-        const Shape zs = zone_shape(zi);
         CoreShape fill;
         fill.poly = &f.poly;
         const std::uint64_t on = std::uint64_t{1} << f.layer;
@@ -2305,6 +2445,7 @@ struct Checker {
         } else {
             return;
         }
+        if (!uniform_margins && boxes_apart(s.box, f.poly.box(), s.margin, std::max(req.value, 0.0) + 2 * kSlack)) return;
         const double lim = limit(req.value);
         Closest c = closest_cores(s, fill, lim + s.r + 1);
         const double gap = c.dist - s.r;
@@ -2344,7 +2485,6 @@ struct Checker {
                 for (const auto& f : z.fills)
                     if (f.layer == layer) fills.emplace_back(zi, &f);
             }
-            const double margin = zone_margin();
             for (std::size_t i = 0; i < fills.size(); ++i)
                 for (std::size_t j = i + 1; j < fills.size(); ++j) {
                     const std::size_t za = fills[i].first, zb = fills[j].first;
@@ -2355,8 +2495,8 @@ struct Checker {
                     const BBox& bb = fills[j].second->poly.box();
                     const bool teardrop = a.teardrop || b.teardrop;
                     // KiCad compares two pours only when their fills' boxes meet (no margin); a
-                    // teardrop like an item, within the largest clearance.
-                    const double grow = teardrop ? margin : 0;
+                    // teardrop like an item, within the most the rules can ask of the two.
+                    const double grow = teardrop ? zone_margin[za] + zone_margin[zb] : 0;
                     if (!BBox{ba.minx - grow, ba.miny - grow, ba.maxx + grow, ba.maxy + grow}.overlaps(bb)) continue;
                     if (teardrop) {
                         if (a.net != 0 && b.net != 0 && a.net == b.net) continue;
@@ -2527,13 +2667,13 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     StageTimes* times = &res.times;
     // Building the checker: its whole time, less connectivity and area classes timed inside.
     StageTimer build(times, Stage::BuildShapes);
-    Checker ck(board, rules, opt.propagate_nets, times);
+    Checker ck(board, rules, opt.propagate_nets, opt.uniform_margins, times);
     build.stop();
     res.times[Stage::BuildShapes] -= res.times[Stage::Connectivity] + res.times[Stage::AreaClasses];
     res.ambiguous_nets = ck.flash.ambiguous;
     {
         StageTimer t(times, Stage::SingleItemChecks);
-        ResolveCache cache;
+        ResolveCache cache = ck.make_cache();
         ck.single_item_checks(res.violations, cache, res.track_lengths_unchecked);
         res.track_joints_unchecked = ck.track_angle_checks(res.violations, cache);
     }
@@ -2552,16 +2692,28 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
 
     if (!ck.shapes.empty()) {
         StageTimer broad(times, Stage::BroadPhase);
-        Grid grid(ck.shapes);
+        const BroadPhase bp(ck.shapes);
         broad.stop();
         StageTimer narrow(times, Stage::NarrowPhase);
-        const std::size_t ncells = grid.cells();
         unsigned hw = std::max(1u, std::thread::hardware_concurrency());
         std::size_t want = opt.threads > 0 ? static_cast<std::size_t>(opt.threads) : hw;
-        // About 8 chunks per thread for load balance, at most 256 cells each.
-        const std::size_t kChunk = std::clamp<std::size_t>(ncells / (want * 8), 1, 256);
-        const std::size_t nchunks = (ncells + kChunk - 1) / kChunk;
-        int nthreads = static_cast<int>(std::clamp<std::size_t>(want, 1, nchunks));
+        // The work: the pairs inside each grid, cell by cell, and each wide shape against the
+        // narrow ones. About 8 chunks of each per thread for load balance, at most 256 cells (64
+        // wide shapes, which are more work) each.
+        enum class Part { Fine, Coarse, Across };
+        struct Chunk {
+            Part part;
+            std::size_t begin, end;
+        };
+        std::vector<Chunk> chunks;
+        auto split = [&](Part part, std::size_t n, std::size_t most) {
+            const std::size_t size = std::clamp<std::size_t>(n / (want * 8), 1, most);
+            for (std::size_t i = 0; i < n; i += size) chunks.push_back({part, i, std::min(n, i + size)});
+        };
+        split(Part::Fine, bp.fine.cells(), 256);
+        split(Part::Coarse, bp.coarse.cells(), 256);
+        if (!bp.narrow.empty()) split(Part::Across, bp.wide.size(), 64);
+        int nthreads = static_cast<int>(std::clamp<std::size_t>(want, 1, chunks.size()));
         res.threads_used = nthreads;
 
         std::atomic<std::size_t> next{0};
@@ -2572,28 +2724,20 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         auto work = [&](int w) {
             try {
                 auto& out = found[static_cast<std::size_t>(w)];
-                ResolveCache cache;
+                ResolveCache cache = ck.make_cache();
                 std::size_t n = 0;
-                for (;;) {
-                    std::size_t chunk = next.fetch_add(1);
-                    if (chunk >= nchunks) break;
-                    std::size_t c1 = std::min(ncells, (chunk + 1) * kChunk);
-                    for (std::size_t c = chunk * kChunk; c < c1; ++c) {
-                        const std::uint32_t* b = grid.begin(c);
-                        const std::uint32_t* e = grid.end(c);
-                        for (const std::uint32_t* i = b; i != e; ++i) {
-                            const Shape& si = ck.shapes[*i];
-                            for (const std::uint32_t* j = i + 1; j != e; ++j) {
-                                const Shape& sj = ck.shapes[*j];
-                                if (!si.box.overlaps(sj.box)) continue;
-                                // Each overlapping pair shares several cells; test it only in
-                                // the cell holding the low corner of the overlap.
-                                if (grid.cell_of(std::max(si.box.minx, sj.box.minx), std::max(si.box.miny, sj.box.miny)) != c)
-                                    continue;
-                                ++n;
-                                ck.test(si, sj, out, cache);
-                            }
-                        }
+                // Always the lower index first, so a pair's answer doesn't depend on its grid.
+                auto pair = [&](std::uint32_t i, std::uint32_t j) {
+                    ++n;
+                    ck.test(ck.shapes[std::min(i, j)], ck.shapes[std::max(i, j)], out, cache);
+                };
+                for (std::size_t k; (k = next.fetch_add(1)) < chunks.size();) {
+                    const Chunk& chunk = chunks[k];
+                    for (std::size_t i = chunk.begin; i < chunk.end; ++i) {
+                        if (chunk.part == Part::Across)
+                            bp.fine.each_near(ck.shapes[bp.wide[i]].box, [&](std::uint32_t j) { pair(bp.wide[i], j); });
+                        else
+                            (chunk.part == Part::Fine ? bp.fine : bp.coarse).pairs_in(i, pair);
                     }
                 }
                 tested[static_cast<std::size_t>(w)] = n;
@@ -2618,33 +2762,28 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         narrow.stop();
 
         StageTimer zones(times, Stage::Zones);
-        // Zone fills against everything near them: each fill looks at the grid cells under it.
+        // Zone fills against everything near them: each fill looks at the cells under it in both
+        // grids.
         std::vector<std::pair<std::size_t, const ZoneFill*>> fills_todo;
         for (std::size_t zi = 0; zi < board.zones.size(); ++zi)
             if (!board.zones[zi].rule_area)
                 for (const auto& f : board.zones[zi].fills) fills_todo.emplace_back(zi, &f);
-        // The shapes' boxes are grown by half the largest rule distance; a zone's own clearance
-        // can be larger, so the fill's box makes up the rest.
-        const double zm = std::max(ck.zone_margin() - ck.shape_margin, ck.shape_margin) + kEps;
         std::atomic<std::size_t> next_fill{0};
         std::vector<std::vector<Violation>> zfound(static_cast<std::size_t>(nthreads));
         auto zone_work = [&](int w) {
             try {
-                ResolveCache cache;
+                ResolveCache cache = ck.make_cache();
                 for (;;) {
                     std::size_t k = next_fill.fetch_add(1);
                     if (k >= fills_todo.size()) break;
                     const auto [zi, f] = fills_todo[k];
+                    const Shape zs = ck.zone_shape(zi);
                     const BBox& pb = f->poly.box();
+                    const double zm = ck.zone_margin[zi];
                     const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
-                    grid.each_cell(fb, [&](std::size_t cell) {
-                        for (const std::uint32_t* i = grid.begin(cell); i != grid.end(cell); ++i) {
-                            const Shape& sh = ck.shapes[*i];
-                            if (!sh.box.overlaps(fb)) continue;
-                            if (grid.cell_of(std::max(sh.box.minx, fb.minx), std::max(sh.box.miny, fb.miny)) != cell) continue;
-                            ck.test_zone(sh, zi, *f, zfound[static_cast<std::size_t>(w)], cache);
-                        }
-                    });
+                    auto near = [&, zi = zi, f = f](std::uint32_t i) { ck.test_zone(ck.shapes[i], zi, zs, *f, zfound[static_cast<std::size_t>(w)], cache); };
+                    bp.fine.each_near(fb, near);
+                    bp.coarse.each_near(fb, near);
                 }
             } catch (...) {
                 std::lock_guard<std::mutex> lock(error_mu);
@@ -2664,7 +2803,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     }
     {
         StageTimer t(times, Stage::Zones);
-        ResolveCache cache;
+        ResolveCache cache = ck.make_cache();
         ck.zone_pairs(res.violations, cache);
     }
     StageTimer sort_timer(times, Stage::Sort);

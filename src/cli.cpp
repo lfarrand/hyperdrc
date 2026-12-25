@@ -40,8 +40,9 @@ rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on co
 are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
 filled (the report says how many were skipped). The report marks a check incomplete
 for arcs in Edge.Cuts polygons, arcs with equal ends, large-radius arcs that KiCad
-measures as two chords, and Edge.Cuts graphics that are not read (Bezier curves and
-pre-KiCad-6 arcs).
+measures as two chords, Edge.Cuts graphics that are not read (Bezier curves and
+pre-KiCad-6 arcs), and parts of a file older than KiCad 6 that it does not read (some
+arcs, zone fills and layer names, and the rules in the board file).
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
@@ -81,7 +82,8 @@ Other options:
                             edge and the walls of slots and unplated holes, other copper
                             crossed for free (never longer than KiCad's)
   --no-creepage             don't check creepage (its custom rules are then not applied)
-  --threads N               worker threads (default: all cores; output is the same for any N)
+  --threads N               threads for reading and checking (default: all cores, up to 8 to
+                            read; output is the same for any N)
   --max-print N             violations listed on stdout (default 20, 0 = none)
   -q, --quiet               no summary on stdout
   -v, --verbose             notes and the time of each stage on stderr
@@ -319,7 +321,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
     try {
         const auto t_start = std::chrono::steady_clock::now();
         ReportTiming timing;
-        Board b = load_board(o.input, &timing.stages);
+        Board b = load_board(o.input, &timing.stages, static_cast<unsigned>(o.threads));
         StageTimer read_rules(&timing.stages, Stage::ReadRules);
         Rules rules;
         std::vector<std::string> rule_notes;
@@ -344,7 +346,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             }
         }
         read_rules.stop();
-        if (b.incomplete_geometry) incomplete = true;
+        if (b.incomplete_geometry || b.unread_rules) incomplete = true;
         b.notes.insert(b.notes.begin(), rule_notes.begin(), rule_notes.end());
         // A copper zone KiCad hasn't filled has no copper to check yet: not proven clean.
         for (const auto& z : b.zones)

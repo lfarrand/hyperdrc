@@ -691,3 +691,163 @@ TEST_CASE("the sheet of a footprint, and the property that had it before KiCad 8
     CHECK(sheet("20221018", "(property \"Sheet name\" \"/old/\")") == "/old/");
     CHECK(sheet("20221018", "(property \"Sheetfile\" \"x.kicad_sch\")").empty());
 }
+
+// ---- the formats of KiCad 5 to 9 (docs/PLAN.md, item 115) ----
+
+namespace {
+// A board of an older file format: Pcb writes the format of KiCad 9.
+std::string old_board(long version, const std::string& items, const std::string& layers = "(0 \"F.Cu\" signal) (31 \"B.Cu\" signal)") {
+    return "(kicad_pcb (version " + std::to_string(version) + ")\n (layers " + layers + ")\n " + items + ")\n";
+}
+}  // namespace
+
+TEST_CASE("old formats: teardrop values without their opening bracket are read as KiCad reads them", "[board][formats]") {
+    // KiCad 9 wrote this for a pad. The extra ')' ends the footprint and the board too early.
+    const std::string broken =
+        "(footprint \"L:R\" (layer \"F.Cu\") (uuid \"fp\") (at 10 10) (descr \"a \\\" ) filter_ratio\")\n"
+        " (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 1 \"GND\")\n"
+        "  (teardrops (best_length_ratio 0.5) (max_length 1) (curved_edges no)filter_ratio 0.9)\n"
+        "   (enabled yes)) (uuid \"pad-1\"))\n"
+        " (pad \"2\" smd rect (at 2 0) (size 1 1) (layers \"F.Cu\") (net 2 \"+5V\") (uuid \"pad-2\")))";
+    const std::string zone =
+        "(zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (uuid \"z\") (filled_areas_thickness no) (fill yes)"
+        " (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5))) (filled_polygon (layer \"F.Cu\") (pts (xy 1 1) (xy 4 1) (xy 4 4))))";
+    Pcb p;
+    p.raw(broken).raw(zone);
+    Board b = read_board(p.str());
+    REQUIRE(b.pads.size() == 2);
+    CHECK(b.pads[0].uuid == "pad-1");
+    CHECK(b.pads[1].uuid == "pad-2");
+    REQUIRE(b.zones.size() == 1);
+    REQUIRE(b.zones[0].fills.size() == 1);  // read from the corrected text, at its new position
+    CHECK(b.zones[0].fills[0].poly.box().minx == Approx(1e6));
+    CHECK(b.zones[0].fills[0].poly.box().maxx == Approx(4e6));
+    CHECK(b.zones[0].line == 9);  // the lines are those of the file
+    CHECK_FALSE(b.incomplete_geometry);
+    // Any other text after the board is an error as before, and so is a second fault.
+    CHECK_THROWS_WITH(read_board(Pcb().str() + "filter_rati 0.9)"), ContainsSubstring("unexpected data after top-level list"));
+    CHECK_THROWS_WITH(read_board(p.str() + ")"), ContainsSubstring("unexpected data after top-level list"));
+    CHECK_THROWS_AS(read_board("(kicad_pcb (a \"\\"), ParseError);
+}
+
+TEST_CASE("old formats: a KiCad 5 time is the id that KiCad gives the item", "[board][formats]") {
+    auto id = [](const std::string& field) {
+        Board b = read_board(old_board(20211014, "(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (net 0) " + field + ")"));
+        return b.tracks.at(0).uuid;
+    };
+    CHECK(id("(tstamp 5A3BC0D1)") == "00000000-0000-0000-0000-00005a3bc0d1");
+    CHECK(id("(tstamp ABC)") == "00000000-0000-0000-0000-000000000abc");
+    CHECK(id("(tstamp 0)") == "00000000-0000-0000-0000-000000000000");
+    CHECK(id("(tstamp 86e98949-1b38-4f6f-8aae-3dcbab10ed0c)") == "86e98949-1b38-4f6f-8aae-3dcbab10ed0c");
+    CHECK(id("(tstamp not-hex)") == "not-hex");
+    CHECK(id("(tstamp \"\")").empty());
+    CHECK(id("(tstamp)").empty());
+    CHECK(id("(tstamp (x))").empty());
+    CHECK(id("(uuid (x))").empty());
+    CHECK(id("").empty());
+}
+
+TEST_CASE("old formats: overbars in net names", "[board][formats]") {
+    auto name = [](long version, const std::string& net) {
+        Board b = read_board(old_board(version, "(net 0 \"\") (net 1 \"" + net + "\") (segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (net 1))"));
+        return b.nets.at(static_cast<std::size_t>(b.tracks.at(0).net));
+    };
+    CHECK(name(20210605, "~RESET~") == "~{RESET}");
+    CHECK(name(20210605, "/~RESET") == "/~{RESET}");
+    CHECK(name(20210605, "R~/W~X") == "R~{/W}X");
+    CHECK(name(20210605, "~A B") == "~{A} B");
+    CHECK(name(20210605, "Net-(U1-~CS)") == "Net-(U1-~{CS})");
+    CHECK(name(20210605, "A~~B") == "A~B");
+    CHECK(name(20210605, "~") == "~");
+    CHECK(name(20210605, "~{RESET}") == "~{RESET}");
+    CHECK(name(20210605, "A~~{B}") == "A~~{B}");
+    CHECK(name(20210606, "~RESET~") == "~RESET~");
+}
+
+TEST_CASE("old formats: the name of a zone's net wins over its number", "[board][formats]") {
+    Board b = read_board(old_board(20171130, "(net 0 \"\") (net 1 GND) (net 2 VCC)"
+                                             " (zone (net 1) (net_name VCC) (layer F.Cu) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))"
+                                             " (zone (net 1) (net_name GND) (layer F.Cu) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))"
+                                             " (zone (net 1) (net_name \"\") (layer F.Cu) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))"
+                                             " (zone (net 1) (net_name NEW) (layer F.Cu) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))"));
+    REQUIRE(b.zones.size() == 4);
+    CHECK(b.nets[static_cast<std::size_t>(b.zones[0].net)] == "VCC");
+    CHECK(b.nets[static_cast<std::size_t>(b.zones[1].net)] == "GND");
+    CHECK(b.nets[static_cast<std::size_t>(b.zones[2].net)] == "GND");
+    CHECK(b.nets[static_cast<std::size_t>(b.zones[3].net)] == "NEW");
+}
+
+TEST_CASE("old formats: an old overbar in a zone's net name stays, as in KiCad", "[board][formats]") {
+    // KiCad 10.0.9 converts the net table and not the zone's name, and then adds a net for it
+    // (tests/python/test_old_formats.py, test_zone_overbar_with_kicad).
+    auto zone_net = [](const std::string& name) {
+        Board b = read_board(old_board(20210424, "(net 0 \"\") (net 1 \"~RESET~\")"
+                                                 " (segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (net 1))"
+                                                 " (zone (net 1) (net_name \"" + name + "\") (layer F.Cu) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))"));
+        CHECK(b.nets.at(static_cast<std::size_t>(b.tracks.at(0).net)) == "~{RESET}");
+        return b.nets.at(static_cast<std::size_t>(b.zones.at(0).net));
+    };
+    CHECK(zone_net("~RESET~") == "~RESET~");
+    CHECK(zone_net("~{RESET}") == "~{RESET}");
+    CHECK(zone_net("") == "~{RESET}");  // no name: the number applies
+}
+
+TEST_CASE("old formats: fills without a layer, and fills that KiCad makes larger", "[board][formats]") {
+    auto zone = [](const std::string& fields, const std::string& layer = "") {
+        return "(zone (net 0) (net_name \"\") (layer B.Cu) " + fields +
+               " (fill yes) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))) (filled_polygon " + layer + "(pts (xy 0 0) (xy 1 0) (xy 1 1))))";
+    };
+    // KiCad 5: a fill has no layer. It is on the zone's layer.
+    Board b = read_board(old_board(20211014, zone("(filled_areas_thickness no)")));
+    REQUIRE(b.zones.at(0).fills.size() == 1);
+    CHECK(b.zones[0].fills[0].layer == 1);
+    CHECK_FALSE(b.incomplete_geometry);
+    b = read_board(old_board(20211014, "(footprint \"L:F\" (layer \"F.Cu\") (at 0 0) " + zone("(filled_areas_thickness no)") + ")"));
+    REQUIRE(b.zones.at(0).fills.size() == 1);
+    CHECK(b.zones[0].fills[0].layer == 1);
+    // A layer that is not on the board is not the zone's layer.
+    b = read_board(old_board(20211014, zone("(filled_areas_thickness no)", "(layer \"In1.Cu\") ")));
+    CHECK(b.zones.at(0).fills.empty());
+
+    auto larger = [&](long version, const std::string& fields) {
+        Board z = read_board(old_board(version, zone(fields)));
+        CHECK(z.incomplete_geometry == has_note(z, "zone fill drawn with a thick outline"));
+        return z.incomplete_geometry;
+    };
+    CHECK(larger(20171130, "(min_thickness 0.25)"));
+    CHECK(larger(20241229, ""));
+    CHECK(larger(20241229, "(filled_areas_thickness yes)"));
+    CHECK_FALSE(larger(20241229, "(filled_areas_thickness no)"));
+    CHECK_FALSE(larger(20241229, "(min_thickness 0)"));
+    CHECK_FALSE(larger(20250210, ""));
+    CHECK_FALSE(larger(20250210, "(filled_areas_thickness yes)"));
+    CHECK_FALSE(larger(20241229, "(keepout (tracks not_allowed))"));
+    CHECK(read_board(old_board(20171130, "(zone (net 0) (layer F.Cu) (fill yes) (fill_segments (pts (xy 0 0) (xy 1 0))))")).incomplete_geometry);
+}
+
+TEST_CASE("old formats: what is not read is not proven clean", "[board][formats]") {
+    CHECK_FALSE(read_board(old_board(20211014, "")).incomplete_geometry);
+    // Arcs given by their centre and an angle.
+    const std::string arc = "arc (start 0 0) (end 1 0) (angle 90) (layer ";
+    CHECK(read_board(old_board(20171130, "(gr_" + arc + "Edge.Cuts))")).incomplete_geometry);
+    CHECK(read_board(old_board(20171130, "(module M (layer F.Cu) (at 0 0) (fp_" + arc + "F.CrtYd)))")).incomplete_geometry);
+    CHECK_FALSE(read_board(old_board(20171130, "(module M (layer F.Cu) (at 0 0) (fp_" + arc + "F.SilkS)))")).incomplete_geometry);
+    CHECK(read_board(old_board(20171130, "(module M (layer F.Cu) (at 0 0) (pad 1 smd custom (at 0 0) (size 1 1) (layers F.Cu)"
+                                         " (primitives (gr_arc (start 0 0) (end 1 0) (angle 90) (width 0.1)))))")).incomplete_geometry);
+    // Copper layers that the user renamed.
+    Board b = read_board(old_board(20171130, "", "(0 Top signal) (1 GND_plane power) (31 B.Cu signal) (44 Edge.Cuts user) (45 Margin)"));
+    CHECK(b.incomplete_geometry);
+    CHECK(b.copper_layers.size() == 1);
+    CHECK(has_note(b, "copper layer 'Top' with a KiCad 5 name not read"));
+    CHECK(has_note(b, "copper layer 'GND_plane' with a KiCad 5 name not read"));
+    CHECK_FALSE(has_note(b, "Edge.Cuts"));
+    // A user layer of a later file can have the type of a copper layer.
+    CHECK_FALSE(read_board(old_board(20241229, "", "(0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (39 \"User.1\" signal)")).incomplete_geometry);
+    // Rules in the board file: KiCad does not use those of the project.
+    for (const char* rules : {"(net_class Default \"\" (clearance 0.2))", "(setup (max_error 0.005))", "(setup (pcbplotparams) (trace_min 0.2))"}) {
+        Board r = read_board(old_board(20171130, rules));
+        CHECK(r.unread_rules);
+        CHECK(has_note(r, "rules in the board file (KiCad 5) not read"));
+    }
+    CHECK_FALSE(read_board(old_board(20211014, "(setup (stackup) (pad_to_mask_clearance 0) (grid_origin 0 0) (pcbplotparams))")).unread_rules);
+}

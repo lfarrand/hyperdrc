@@ -1167,7 +1167,7 @@ private:
         for (std::size_t g = 0; g < groups_.size(); ++g) {
             const std::size_t from = start[g], to = start[g + 1];
             if (!partners_.empty()) {
-                std::fill(partner.begin(), partner.end(), 0);
+                std::fill(partner.begin(), partner.end(), char{0});
                 for (int h : partners_[g]) partner[static_cast<std::size_t>(h)] = 1;
             }
             // The best link to each later group h. A core can't beat the best so far to h if

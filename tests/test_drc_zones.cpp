@@ -180,10 +180,10 @@ TEST_CASE("zones: a bad fill coordinate is an error, a fill without points is dr
     huge.raw(zone("GND", "F.Cu", "(pts (xy 0 1e30) (xy 1 0) (xy 1 1))"));
     CHECK_THROWS_AS(read_board(huge.str()), ParseError);
     Pcb empty;
-    empty.raw("(zone (net 1) (layer \"F.Cu\") (fill yes) (filled_polygon (layer \"F.Cu\")) (filled_polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))");
+    empty.raw("(zone (net 1) (layer \"F.Cu\") (fill yes) (filled_polygon (layer \"F.Cu\")) (filled_polygon (layer \"F.Mask\") (pts (xy 0 0) (xy 1 0) (xy 1 1))))");
     Board b = read_board(empty.str());
     REQUIRE(b.zones.size() == 1);
-    CHECK(b.zones[0].fills.empty());  // no points; no layer
+    CHECK(b.zones[0].fills.empty());  // no points; not on copper
 }
 
 TEST_CASE("zones in footprints: outline in board coordinates before KiCad 11, placed after", "[board][zone]") {
@@ -362,4 +362,25 @@ TEST_CASE("a zone's own clearance reaches past the other rules' search distance"
     REQUIRE(r.violations.size() == 1);
     CHECK(r.violations[0].required == Approx(1e6));
     CHECK(r.violations[0].actual == Approx(750000).margin(1));
+}
+
+TEST_CASE("a finding that several layers share is on the first of them, for any thread count", "[drc][zone]") {
+    // Each via is as near to the fill on all four layers. The sort left the layer to chance, and
+    // the number of outline findings with it (one for each zone and layer).
+    Pcb p(false, 2);
+    p.edge_rect(-20, -20, 70, 10.3);
+    std::string fills;
+    for (const char* layer : {"B.Cu", "In2.Cu", "F.Cu", "In1.Cu"}) fills += std::string(" (filled_polygon (layer \"") + layer + "\") " + square(0, 0, 60, 10) + ")";
+    p.raw("(zone (net \"GND\") (net_name \"GND\") (layers \"*.Cu\") (uuid \"z\") (filled_areas_thickness no) (fill yes) (polygon " +
+          square(0, 0, 60, 10) + ")" + fills + ")");
+    for (int i = 0; i < 25; ++i) p.via(1 + 2 * i, -0.4, 0.6, 0.3, "SIG");
+    Board b = read_board(p.str());
+    Rules r = rules0();
+    r.edge_clearance = 500000;
+    for (int threads : {1, 2, 4, 8}) {
+        DrcResult res = check(b, r, threads);
+        CHECK(count(res, "clearance") == 25);
+        CHECK(count(res, "copper_edge_clearance") == 1);
+        CHECK(std::all_of(res.violations.begin(), res.violations.end(), [](const Violation& v) { return v.layer == 0; }));
+    }
 }

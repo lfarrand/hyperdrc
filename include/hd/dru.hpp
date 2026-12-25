@@ -134,6 +134,7 @@ struct Condition {
     bool uses_group = false;               // memberOfGroup
     bool uses_sizes = false;               // Width, Diameter or Hole
     bool uses_layer = false;               // Layer, L.Layer or existsOnLayer()
+    bool uses_test_layer = false;          // L.Layer: the layer under test, not one of the item's
     // Looks at the item itself, not only at its net: any property or function other than
     // NetName, NetClass, Net, inDiffPair, isCoupledDiffPair, hasNetclass and hasExactNetclass.
     // Otherwise every item of a net gets the same answer.
@@ -148,6 +149,14 @@ Condition compile_condition(std::string_view text);
 // layer), as KiCad does: (A, B), then (B, A) if that fails. `constraint` matters only to
 // isCoupledDiffPair().
 bool evaluate(const Condition& c, const RuleWorld& w, const RuleItem& a, const RuleItem* b, int layer,
+              Constraint constraint = Constraint::Other);
+
+// Whether the condition can hold for a pair with `x` as its item A (side 0) or B (side 1) and
+// any item at all as the other one, on `layer`. Three-valued logic: what looks at the other
+// item is unknown, and only an answer that is false whatever the unknowns are is "no". So it
+// never says no for a pair that evaluate() accepts in that order, and may say yes for one it
+// refuses.
+bool may_hold(const Condition& c, const RuleWorld& w, const RuleItem& x, int side, int layer,
               Constraint constraint = Constraint::Other);
 
 // A numeric expression with units, as in (min 0.2mm): the value in nm (mm, mil, in), or as
