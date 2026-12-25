@@ -57,8 +57,11 @@ struct PadPart {
     Arc geom;
     int poly = -1;            // >= 0: the core is PadCopper::polys[poly]
     double radius = 0;
+    bool stroke = false;      // a stroke: KiCad's SHAPE_SEGMENT even where a == b
+    bool rect = false;        // a polygon that KiCad holds as a SHAPE_RECT: a pad's upright rectangle
 };
 
+// The copper of a pad on one layer, or of a graphic (graphic.hpp).
 struct PadCopper {
     PadShapeKind kind = PadShapeKind::Circle;
     bool large_arc = false;   // KiCad uses two chords for this arc
@@ -72,6 +75,10 @@ struct PadCopper {
     std::vector<Polygon> polys;
     BBox box;                 // of all parts, radii included
 };
+
+// How far solid copper reaches from a part's core. A filled circle with a stroke is a disc and a
+// ring about its edge (as in KiCad): for the disc, the outer edge of that ring.
+double solid_radius(const PadCopper& copper, const PadPart& part);
 
 // KiCad's half of an integer size (C++ integer division, so odd sizes round toward zero).
 inline double half_of(double v) { return std::trunc(v / 2); }

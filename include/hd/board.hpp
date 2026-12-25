@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Lee Farrand
 #pragma once
 // The subset of a KiCad board that HyperDRC reads: tracks (segments and arcs), vias, the board
-// outline, and footprints with their pads and courtyards. Everything else in the file is
-// counted and reported as not checked.
+// outline, text, graphics on copper layers, and footprints with their pads and courtyards. Everything
+// else in the file is counted and reported as not checked.
 
 #include <cstddef>
 #include <cstdint>
@@ -12,9 +12,11 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "hd/geometry.hpp"
+#include "hd/graphic.hpp"
 #include "hd/pad.hpp"
 #include "hd/timing.hpp"
 
@@ -129,6 +131,20 @@ struct FpGraphic {
     int line = 0;
 };
 
+// A graphic on a copper layer, on the board (gr_*) or in a footprint (fp_*), in board
+// coordinates. On the board it has a net, like a track; in a footprint it has none.
+struct CopperGraphic {
+    std::string kind;             // gr_line, gr_arc, ..., fp_curve
+    GraphicGeom geom;
+    PadCopper copper;             // built from geom (build_graphic_copper)
+    int layer = 0;                // index into Board::copper_layers
+    int net = 0;
+    int footprint = -1;           // index into Board::footprints; -1: the board's own
+    int group = -1;               // its own group (one inside the footprint for an fp_*), -1 = none
+    std::string uuid;
+    int line = 0;
+};
+
 struct Footprint {
     std::string reference;
     std::string lib_id;
@@ -143,7 +159,8 @@ struct Footprint {
     // (attr ...): smd, through_hole, board_only, exclude_from_pos_files, exclude_from_bom,
     // allow_missing_courtyard, dnp, allow_soldermask_bridges
     std::vector<std::string> attributes;
-    // Groups of pad numbers allowed to short (net ties).
+    // Groups of pad numbers allowed to short (net ties). An empty string
+    // preserves a nonempty declaration that assigns no pad numbers.
     std::vector<std::vector<std::string>> net_tie_groups;
     // The net-tie group a pad number belongs to (the last one naming it), or -1.
     int net_tie_group(std::string_view number) const;
@@ -153,6 +170,7 @@ struct Footprint {
     int line = 0;
 
     bool has_attribute(std::string_view a) const;
+    bool is_net_tie() const;
 };
 
 // One filled polygon of a zone's fill on one layer (KiCad stores fills "fractured": one ring
@@ -192,7 +210,27 @@ struct Group {
     int footprint = -1;           // a group inside a footprint: index into Board::footprints
 };
 
+struct TextStroke {
+    Vec a, b;
+    double radius;
+};
+struct Text {
+    std::vector<TextStroke> strokes;  // on copper layers only
+    enum Kind { Plain, Box, Dimension, Leader, Cell } kind = Plain;
+    int layer = -1;  // copper layers first, then Board::other_layers
+    int footprint = -1, group = -1, line = 0;
+    std::string uuid;
+    Vec at;
+    double height = 0, width = 0, thickness = 0, pen = 0;
+    bool mirrored = false, outline = false, bold = false, knockout = false, italic = false;
+    bool hidden = false;  // hidden copper fields can still violate a disallow rule
+};
+
 struct Board {
+    std::vector<Text> texts;  // visible text and hidden fields on copper
+    std::vector<std::pair<std::string, std::string>> other_layers;  // canonical name and alias
+    std::size_t enabled_other_layers = 0;  // the file can also refer to disabled layers
+
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
     std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
@@ -206,12 +244,18 @@ struct Board {
     std::vector<Pad> pads;
     std::vector<Zone> zones;
     std::vector<Group> groups;
+    std::vector<CopperGraphic> graphics;    // on copper layers
     std::vector<std::string> notes;         // things read approximately or skipped
     bool incomplete_geometry = false;      // arc geometry differs from KiCad's collision check
-    // Graphics and visible text on copper layers, on the board or in footprints, that are not
-    // read yet (docs/PLAN.md, items 10 to 12). They are copper all the same: a check that
-    // depends on all the copper being there (creepage) is not complete while any exist.
+    // Visible text, barcodes, tables and dimensions on copper layers, on the board or in
+    // footprints, that are not read yet (docs/PLAN.md, items 11 and 12). They are copper all the
+    // same: a check that depends on all the copper being there (creepage) is not complete while
+    // any exist.
     std::size_t unread_copper = 0;
+    std::size_t copper_texts = 0;  // rendered items omitted from creepage until item 102
+    // All of unread_copper, the items of an unknown kind and the scaled footprints. A note names
+    // each kind. A board that has any is not proven clean.
+    std::size_t items_not_checked = 0;
 
     int copper_index(std::string_view name) const;  // -1 if not a copper layer of this board
     int net_id(const std::string& name);             // interns; "" -> 0
@@ -225,6 +269,11 @@ private:
 Board read_board(std::string_view text, StageTimes* times = nullptr);
 // Read and parse a file. Throws std::runtime_error if it can't be read.
 Board load_board(const std::filesystem::path& path, StageTimes* times = nullptr);
+
+// Rebuild the copper graphics that depend on the board's max error (Beziers, filled rectangles
+// with rounded corners) for one that isn't KiCad's default: the project gives it, after the board
+// is read.
+void set_max_error(Board& b, double max_error);
 
 // Stack order of KiCad copper layer names: F.Cu first, In1.Cu.. by number, B.Cu last.
 // Returns false for names that aren't copper layers.

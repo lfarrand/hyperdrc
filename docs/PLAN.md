@@ -327,7 +327,8 @@ Settled: KiCad's stroke-font glyph data may be included, with attribution in `NO
 replacing "connectivity before creepage" decided earlier that day); the nightly parity workflow that
 opens an issue is wanted (2026-11-18); `MPS_REPO_TOKEN` is set (2026-11-18); the priorities
 for items 21 to 120 are "Completeness, Speed and edit loop" (2026-12-22, the first row of
-that date in the table below).
+that date in the table below). Lee approved Clipper2 2.0.1 from KiCad 10.0.9 on 2026-12-24
+under the Boost Software License 1.0.
 
 Open. None blocks work: build on the working assumption.
 
@@ -337,7 +338,6 @@ Open. None blocks work: build on the working assumption.
 | What happens when the PPA moves past KiCad 10.0.8? | Nothing, since 2026-11-18: CI installs the version `ci.yml` names from the package store (`lfarrand/kicad-packages`), which keeps every KiCad version it has stored, and item 2's check still fails with a message naming the installed and expected versions if the two ever differ. Moving the baseline is its own pull request that updates `expect.json`, the `version` in `ci.yml` and the docs. | Lee prefers following the latest release automatically. |
 | Should a release tag need a green `ci` run on its commit? | Yes: item 2 makes `release.yml` refuse otherwise. | Lee wants to be able to release from any commit. |
 | The two open Codex threads on #3 where HyperDRC matches KiCad but Codex suggested otherwise. | KiCad's behaviour wins; item 2 pins it with fixtures and resolves the threads. | Lee wants HyperDRC to differ from KiCad there (it would then need an allowed-difference list in the gate). |
-| `connection_width`, `solder_mask_bridge` if exact parity needs KiCad's polygon union (items 18, 20). | Stop and report the options before building a union. | Lee approves a polygon union in the kernel, or a dependency. |
 | Creepage from arc tracks in KiCad's model (item 15): KiCad 10.0.8 gives no distance, or another distance than the surface one, in several cases. | **Decided by Lee, 2026-11-19: match KiCad.** `--creepage-kicad` joins copper by KiCad's own candidate connections (`src/kicad_creep.cpp`, a port of `CU_SHAPE_*::Paths`), arc tracks and touching copper included; generated boards with creepage rules have arc tracks again. | — |
 | Creepage where two nets' copper touches (a short): KiCad's distance is a small number of its own, HyperDRC's is 0. | The comparison pairs the two by rule and nets when ours is exactly 0 (`bench.creepage_keys`). | Lee wants KiCad's number reproduced. |
 | The physical model when the rules ask different amounts on the two outer faces. | Each face is also searched by itself and judged by its own rules; a path from one face to the other is asked the larger amount. | Lee wants a rule for one face to apply only to paths wholly on that face, or to every path between the nets. |
@@ -346,7 +346,7 @@ Open. None blocks work: build on the working assumption.
 | One session or two? | One session, which takes one group from each track of section 4 in turn. | Lee starts a second session. Each session then takes one track. |
 | Move the baseline from KiCad 10.0.8 to 10.0.9 (item 25)? | **Lee decided on 2026-12-23 to use KiCad 10.0.9 for all remaining items.** The package store has this version. Use it for items 21 to 24. Complete the review of DRC changes and the tests in item 25 after item 24. | Lee selects a different version. |
 | A second baseline for KiCad 11 (item 88)? | Add it when KiCad 11.0.0 is released. Until then, item 87 only reads the files that 11.0.0-rc1 writes. KiCad 10 stays the gate. | Lee wants a gate on a release candidate, or wants no KiCad 11 work. |
-| Which polygon union (items 79, 80, 83 and 97)? | The earlier row stays: item 79 reports the options with measurements and stops. The report's first option is Clipper2 at the version that KiCad uses (Boost Software License). The merge of item 79's pull request is the approval. | Lee selects a different option in the review of item 79. |
+| Which polygon union (items 18, 79, 80, 82, 83 and 97)? | **Lee approved Clipper2 on 2026-12-24.** Use the copy in KiCad 10.0.9. See the [measurements](research/polygon-union/README.md). | Check the copy again when the KiCad version changes. |
 | Schematic parity (item 60): KiCad needs the schematic. | HyperDRC reads a netlist that `kicad-cli sch export netlist` writes. It does not read schematic files. | Lee wants HyperDRC to read `.kicad_sch` files, or wants no schematic parity. |
 | Library parity (`lib_footprint_issues`, `lib_footprint_mismatch`) | Out of scope, as before. It needs the footprint libraries. | Lee wants it. It then becomes a new group. |
 | The groove width in the physical model (item 99) | The default is the board's minimum groove width (item 98), which is 0 unless the user sets it. No default comes from a pollution degree: the values of the standard came from a secondary source. | Lee confirms the values of the standard and wants a default from the pollution degree. |
@@ -371,9 +371,9 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 7 | Zone islands in connectivity; dangling tracks and vias | agent, CI | `src/connectivity.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
 | 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | not started |
 | 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | not started |
-| 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/rules.cpp` | none | not started |
-| 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | not started |
-| 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
+| 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/graphic.cpp`, `src/drc.cpp` | none | in progress |
+| 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | in progress |
+| 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | in progress |
 | 13 | Courtyard checks | agent, CI | `src/areas.cpp`, `src/drc.cpp` | none | not started |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | in progress |
@@ -440,14 +440,14 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 76 | Differential pairs and `diff_pair_gap_out_of_range` | agent, CI | `src/diffpair.cpp` (new), `src/drc.cpp` | 8 | not started |
 | 77 | `diff_pair_uncoupled_length_too_long` | agent, CI | `src/diffpair.cpp`, `src/drc.cpp` | 76, 72 | not started |
 | 78 | Tuning profiles | agent, CI | `src/project.cpp`, `src/length.cpp`, `src/drc.cpp` | 72 | not started |
-| 79 | A polygon union: the options, measured | agent, CI | `src/polyset.cpp` (new), `third_party` (new), `NOTICE` | none | not started |
+| 79 | Polygon union with Clipper2 | agent, CI | `include/hd/polyset.hpp`, `src/polyset.cpp`, `third_party/clipper2`, `NOTICE` | none | in progress |
 | 80 | `copper_sliver` | agent, CI | `src/polyset.cpp`, `src/drc.cpp` | 79 | not started |
 | 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | not started |
 | 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | not started |
 | 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79 | not started |
 | 84 | Backdrills and post-machined layers | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | not started |
 | 85 | `track_not_centered_on_via` | agent, CI | `src/drc.cpp` | none | not started |
-| 86 | Item kinds that are not read give a note | agent, CI | `src/board.cpp`, `tests/test_board.cpp` | none | not started |
+| 86 | Item kinds that are not read give a note | agent, CI | `src/item_kinds.cpp` (new), `src/board.cpp`, `src/cli.cpp`, `tests/test_item_kinds.cpp` (new) | none | in progress |
 | 87 | Read the boards that KiCad 11 writes | agent, CI | `src/board.cpp`, `tests/kicad` | 86 | not started |
 | 88 | A second baseline in CI: KiCad 11 | CI, needs Lee | `.github/workflows/ci.yml`, `tests/kicad`, `tools/bench.py` | 87, 25 | not started |
 | 89 | The finding type names of KiCad 11 | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tools/kicad_types.json` | 88, 52 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 7 done, 5 in progress, 39 ready, 69 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 4, 5, 7, 10, 13, 18, 29, 37, 38, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
+120 items: 7 done, 10 in progress, 36 ready, 67 waiting. In progress: 10, 11, 12, 15, 24, 52, 53, 65, 79, 86. Ready now: 4, 5, 7, 13, 18, 29, 37, 38, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 84, 85, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
 
 ```mermaid
 flowchart LR
@@ -572,9 +572,9 @@ flowchart LR
     i9["9 Isolated copper, starved thermals"]:::waiting
   end
   subgraph gD ["D: Copper graphics and text"]
-    i10["10 Copper graphics"]:::ready
-    i11["11 Text items: sizes and mirroring"]:::waiting
-    i12["12 Copper text geometry"]:::waiting
+    i10["10 Copper graphics"]:::busy
+    i11["11 Text items: sizes and mirroring"]:::busy
+    i12["12 Copper text geometry"]:::busy
   end
   subgraph gE ["E: Courtyards"]
     i13["13 Courtyard checks"]:::ready
@@ -663,7 +663,7 @@ flowchart LR
     i78["78 Tuning profiles"]:::waiting
   end
   subgraph gO ["O: Polygon sets"]
-    i79["79 A polygon union: the options, measured"]:::ready
+    i79["79 Polygon union with Clipper2"]:::busy
     i80["80 copper_sliver"]:::waiting
     i81["81 Solder mask constraints in rules"]:::waiting
     i82["82 silk_clearance in rules"]:::waiting
@@ -672,7 +672,7 @@ flowchart LR
   subgraph gP ["P: Item kinds of KiCad 9 and 10"]
     i84["84 Backdrills and post-machined layers"]:::ready
     i85["85 track_not_centered_on_via"]:::ready
-    i86["86 Item kinds that are not read give a note"]:::ready
+    i86["86 Item kinds that are not read give a note"]:::busy
   end
   subgraph gQ ["Q: KiCad 11"]
     i87["87 Read the boards that KiCad 11 writes"]:::waiting
@@ -1145,7 +1145,7 @@ it is needed; unconnected items added to item 3's generator.
 
 ### Group D: copper graphics and text
 
-#### 10. Copper graphics
+#### 10. Copper graphics (in progress)
 
 **Why:** closes "footprint graphics on copper layers not checked yet" (`board.cpp:1003`) on
 vme-wren, tinytapeout, One-Air-Max and the MPS board. No parity gain is expected (1.1); the
@@ -1166,9 +1166,44 @@ gain is that "clean" becomes true for those boards.
 **Done when:** 0 missed and 0 extra with graphics in scope, and the note is gone from the
 three demo boards and from the MPS job's summary.
 
-#### 11. Text items: sizes and mirroring
+**Status (2026-12-24):** the code, the unit tests, the fixture and the generator are ready.
+The fixture includes two lines with touching or overlapping round ends. It also checks
+a graphic on the back that crosses the boundary of a zone on the front.
+A separate test checks a footprint zone that connects two pads. KiCad 10.0.9 omits the
+zone identifier in its JSON report, so the strict comparison rejects that report.
+More complex zone fills still give an incomplete net-tie check.
+A filled circle with a stroke in a custom pad is a disc and a ring, as in KiCad (`pad_circles`).
+Its stroke counts for the pad's annular width. Each net-tie finding is reported, as KiCad does,
+also where the same two items have a short.
+Text that is not UTF-8 in a board or a project is an error, from raw bytes or from escapes.
+A layer name with escapes (`"F\x2eCu"`) is the layer that KiCad reads, also in zone fills and
+footprint text (`escaped_layers`). Rules can ask for the group, the sheet and the footprint of
+a copper graphic (`graphic_members`, with item 65).
+Locally with KiCad 10.0.9, the 13 demo boards and 68 fixture boards have 0 missed and 0
+extra. So do 199 of 200 generated boards (seeds 0 to 199); KiCad's own answer for seed 125
+changes from run to run. The note is gone from vme-wren,
+tinytapeout and One-Air-Max. One-Air-Max has 213 findings in common with KiCad (211 before):
+its two clearance findings against a footprint's segment are now in scope. Open: the
+`mps-board` job must show that the note is gone there, and the CI gates must pass. Then set
+the status to done.
 
-**Why:** 83 findings on 5 boards, none of which need glyph outlines.
+Found in KiCad's code and reproduced: a ring is not measured exactly (`SHAPE_ARC::Collide`), a
+footprint's graphic has no net, so its short with a track is `shorting_items` or `clearance` by
+the order of the two uuids, and pads that a net-tie footprint's graphics join must be in one
+group (`FOOTPRINT::CheckNetTies`). Not part of this item: copper text (items 11 and 12),
+`disallow` on layers that are not copper (item 71), and creepage along graphics (item 102).
+
+#### 11. Text items: sizes and mirroring (in progress)
+
+**Why:** The original comparison found 83 text findings on five boards.
+KiCad 10.0.9 also tests the shapes of characters in outline fonts.
+
+**In progress.** HyperDRC checks height, stroke font thickness and both mirror directions.
+It checks visible fields, text boxes, dimensions and board table cells. A positive minimum
+thickness for an outline font makes the check incomplete. On macOS, KiCad substituted a
+local font for FreeMono. Two such findings on `tinytapeout-demo` stay in the comparison
+ledger. The check needs the resolved font and the polygon operations in item 79.
+Item 12 covers copper text geometry. Keep this item open for the remaining work and CI.
 
 **Do:**
 - Read `gr_text`, `fp_text`, `gr_text_box`, footprint `property` text and dimension text on
@@ -1185,7 +1220,15 @@ three demo boards and from the MPS job's summary.
 
 **Done when:** 0 missed and 0 extra for the four types.
 
-#### 12. Copper text geometry
+#### 12. Copper text geometry (in progress)
+
+**In progress.** The reader builds segments for KiCad stroke text and rectangular
+text boxes. The checker uses them for copper, hole and edge clearance, short circuits,
+area conditions and copper layer text bans. The `text_comb` fixture probes printable
+ASCII at two sizes. Unit tests render every Unicode scalar in the table at both sizes.
+See [ROADMAP.md](ROADMAP.md) for the layouts that still need a check. Knockout and
+outline text remain open. A saved outline cache can differ from the installed font.
+Creepage with text remains in item 102. CI has not run.
 
 **Why:** the remaining "not checked" note. Lee approved including KiCad's stroke-font glyph
 data (2026-11-17).
@@ -1617,16 +1660,14 @@ board. `zones_intersect` 14.
 **Do:**
 - `connection_width` (`drc_test_provider_connection_width.cpp`): narrow necks in same-net
   copper, with tracks, pads and fills taken together per net and layer. Read KiCad's
-  algorithm first; it works on merged polygons and may need a polygon union the kernel lacks.
-  If it does, stop and report the options (section 3).
+  algorithm first. Use the union from item 79 and implement KiCad's `Fracture` step.
 - `zones_intersect`: copper zone outlines of different nets that intersect on a shared layer
   (confirm the priority and same-net rules).
 - Fixtures for both.
 
 **Tests:** unit tests per neck shape (track to pad, pad to fill, fill to fill).
 
-**Done when:** 0 missed and 0 extra for both types, or the options are reported and
-`zones_intersect` alone is done.
+**Done when:** 0 missed and 0 extra for both types.
 
 #### 19. Silkscreen
 
@@ -1653,11 +1694,11 @@ board. `zones_intersect` 14.
   between apertures of different nets, and the board's "allow bridged apertures in
   footprints" setting.
 - Fixture `mask`.
-- The same stop-and-report rule as item 18 if it needs a polygon union.
+- Check pairs of items as in `testMaskBridges`. Only the silk check needs the mask union.
 
 **Tests:** unit tests of expansion resolution and of each bridge case.
 
-**Done when:** 0 missed and 0 extra for `solder_mask_bridge`, or the options are reported.
+**Done when:** 0 missed and 0 extra for `solder_mask_bridge`.
 
 ### Group I: parity upkeep
 
@@ -2800,7 +2841,7 @@ in on purpose.
 
 #### 71. `disallow` for text and graphics
 
-**Why:** `disallow text` and `disallow graphic` rules are reported as not applied.
+**Why:** `disallow text` and `disallow graphic` need a copper layer restriction.
 
 **Do:**
 - Add text and graphics to the `disallow` check, in rule areas and in rules.
@@ -2918,29 +2959,24 @@ rules that profiles generate. The severity of each finding agrees with KiCad.
 
 ### Group O: polygon sets
 
-Some KiCad checks use the union of all copper of a net. The kernel has no union. Lee's decision
-of 2026-11-18 stays: report the options before a union is built. Item 79 is that report, with
-measurements.
+Some checks use the union of the copper on one layer or of one net on that layer.
 
-#### 79. A polygon union: the options, measured
+#### 79. Polygon union with Clipper2 (in progress)
 
-**Why:** KiCad 10.0.8 uses Clipper2 2.0.1 for its unions (`thirdparty/clipper2` at the tag, read
-on 2026-12-22). Clipper2 has the Boost Software License 1.0. The same library version does not
-make the same output certain. A fused multiply-add can change a point that is then rounded (a
-comment in Clipper2's own code).
+**Why:** The [report](research/polygon-union/README.md) compares three options. Lee approved
+the copy of Clipper2 in KiCad 10.0.9 on 2026-12-24. A fused multiply-add can move a crossing
+by 1 nm. Keep floating-point contraction off.
 
 **Do:**
-- Write the options in the pull request: Clipper2 at KiCad's version, a union written for this
-  kernel, or no union.
-- Measure the first option: build the union of the copper of each net on one layer of vme-wren.
-  Compare the area and the number of points with KiCad's result, from the `pcbnew` module in CI.
-- Put the library behind one module, so that items 18, 20, 80 and 97 use one interface.
-- Do not merge. Lee's merge is his approval of the dependency (section 3).
+- Keep the source and licence in `third_party/clipper2`. Give credit in `NOTICE`.
+- Use one interface, `hd::PolySet`, for union, difference, intersection, offset and simplification.
+- Measure the union for each net on vme-wren. Compare the points and area with the results
+  from KiCad's `pcbnew` module in CI.
 
-**Tests:** Unit tests of the module on squares, holes, shapes that touch, and shapes with no
-area. A fuzz target.
+**Tests:** Check squares, holes, islands, contact, zero area and offsets. Compare the union
+and simplification with KiCad 10.0.9. Run `fuzz_polyset` with the sanitizers.
 
-**Done when:** The pull request shows the options and the measured comparison with KiCad.
+**Done when:** The pull request includes the report and CI passes on its head commit.
 
 #### 80. `copper_sliver`
 
@@ -3038,9 +3074,9 @@ creepage graph.
 **Done when:** 0 missed and 0 extra for the type, or the scope map says that KiCad does not give
 it.
 
-#### 86. Item kinds that are not read give a note
+#### 86. Item kinds that are not read give a note (in progress)
 
-**Why:** KiCad 10.0.8's board parser reads tables, barcodes, images, points and generated items
+**Why:** KiCad 10.0.9's board parser reads tables, barcodes, images, points and generated items
 (`pcb_io_kicad_sexpr_parser.cpp` at the tag). HyperDRC has no code for tables and barcodes. A
 kind on a copper layer must not be skipped silently.
 
@@ -3055,6 +3091,16 @@ kind on a copper layer must not be skipped silently.
 **Tests:** A test with an item kind that does not exist. A test for each kind in the list.
 
 **Done when:** A board with an unknown kind on `F.Cu` gives the note and exit code 3.
+
+**Local result (CI is pending):**
+- `src/item_kinds.cpp` has the two lists, and [ARCHITECTURE.md](ARCHITECTURE.md) shows them.
+  They have each kind that KiCad 10.0.9 reads: 38 on the board and 54 in a footprint.
+- An unknown kind gives the note and exit code 3 on each layer, on the board and in a footprint.
+- Barcodes, tables and dimensions on a copper layer are noted, not read. Targets are noted too,
+  because KiCad tests a target on a copper layer against zone fills.
+- Each noted item on a copper layer counts in `items_not_checked` and gives exit code 3 when there
+  is no violation. The count includes unread text and scaled footprints. The checks in item 10
+  include graphics with a solder mask opening and graphics with no layer field.
 
 ### Group Q: KiCad 11
 
@@ -3623,8 +3669,7 @@ Added on 2026-12-22:
 - KiCad's source was not read for this plan. Every item says which file to read first, and
   creepage semantics (items 14, 15) in particular rest on research notes.
 - Ratsnest reproduction (item 8) may not be exact; the fallback comparison is defined there.
-- A polygon union may be needed by items 18 and 20, and by item 7's islands if stored fills
-  overlap. The kernel has none.
+- Item 18 needs the polygon union from item 79. Item 7 can use it if stored fills overlap.
 - Speed targets are estimates. The profile in 1.2 is instruction counts under Callgrind on a
   different machine from the benchmark VM, and its demo files came from KiCad's `master`
   mirror (`3f3d8fb`), the same sizes as the 10.0.8 package but not verified identical.

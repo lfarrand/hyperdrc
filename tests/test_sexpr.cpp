@@ -29,7 +29,28 @@ TEST_CASE("sexpr parses nested lists, atoms and line numbers", "[sexpr]") {
 
 TEST_CASE("sexpr unescapes KiCad quoted strings", "[sexpr]") {
     SNode n = parse_sexpr(R"q((net 1 "a \"b\" \\c\nd\te\rf \x (g)"))q");
-    CHECK(n.atom_at(2) == "a \"b\" \\c\nd\te\rf \\x (g)");
+    CHECK(n.atom_at(2) == "a \"b\" \\c\nd\te\rf x (g)");
+    const auto bytes = parse_sexpr(R"q((g "\x32\062" "\xA!\1!\42" "\x414\1012" "\a\b\f\v" "\\x32\q\x" "\xC3\251"))q");
+    CHECK(bytes.atom_at(1) == "22");
+    CHECK(bytes.atom_at(2) == "\n!\1!\"");
+    CHECK(bytes.atom_at(3) == "A4A2");
+    CHECK(bytes.atom_at(4) == "\a\b\f\v");
+    CHECK(bytes.atom_at(5) == "\\x32\\qx");
+    CHECK(bytes.atom_at(6) == "\xC3\xA9");
+    CHECK_THROWS_AS(parse_sexpr(R"q((a "\x)q"), ParseError);
+    for (const auto* invalid : {R"(\xff)", R"(\377)", R"(\x80)", R"(\xc0\x80)", R"(\xe0\x9f\xbf)",
+                                R"(\xed\xa0\x80)", R"(\xf0\x8f\xbf\xbf)", R"(\xf4\x90\x80\x80)",
+                                R"(\xc2)", R"(\xe2\x82)", R"(\xf0\x90\x80)", R"(\xc3X)"})
+        CHECK_THROWS_AS(parse_sexpr(std::string("(a \"") + invalid + "\")"), ParseError);
+    // Raw bytes, in a quoted string and in a bare word (KiCad 5 wrote names without quotes).
+    for (const auto* raw : {"\xff", "A\xc3", "\xed\xa0\x80", "V\xb5"}) {
+        CHECK_THROWS_WITH(parse_sexpr(std::string("(a\n\"") + raw + "\")"), Catch::Matchers::ContainsSubstring("line 2: invalid UTF-8"));
+        CHECK_THROWS_WITH(parse_sexpr(std::string("(a ") + raw + ")"), Catch::Matchers::ContainsSubstring("line 1: invalid UTF-8"));
+    }
+    CHECK(parse_sexpr("(a \"\xc3\xa9\" \xc3\xa9)").atom_at(1) == "\xc3\xa9");
+    CHECK(parse_sexpr("(a \"\xc3\xa9\" \xc3\xa9)").atom_at(2) == "\xc3\xa9");
+    const auto limits = parse_sexpr(R"((a "\xc2\x80\xe0\xa0\x80\xed\x9f\xbf\xf0\x90\x80\x80\xf4\x8f\xbf\xbf"))");
+    CHECK(limits.atom_at(1) == "\xc2\x80\xe0\xa0\x80\xed\x9f\xbf\xf0\x90\x80\x80\xf4\x8f\xbf\xbf");
     SNode m = parse_sexpr("(a \"x\ny\" b)");
     CHECK(m.atom_at(1) == "x\ny");
     CHECK(m.items[2].line == 2);

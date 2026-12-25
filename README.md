@@ -8,8 +8,8 @@ without waiting for a full DRC each time. The binary is `hyperdrc`. It reads the
 semantics, and reports violations with KiCad's names in a JSON report. A KiCad action plugin
 runs it on the open board in one click.
 
-**Status: in development (after v0.1).** It checks the copper of tracks, arcs, vias, pads
-and zone fills against each other, the board outline and rule areas: copper clearance (net
+**Status: in development (after v0.1).** It checks the copper of tracks, arcs, vias, pads,
+graphics, stroke text and zone fills against each other, the board outline and rule areas: copper clearance (net
 classes, diff pair gaps, pad and footprint overrides, net ties), shorts, crossing tracks, hole
 clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, drill
 size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), the
@@ -20,10 +20,17 @@ board's custom rules (`.kicad_dru`), area and courtyard conditions included, and
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
-CI uses KiCad 10.0.9. In a local comparison on 2026-12-24, HyperDRC matched 1,284
-findings on 13 KiCad demo boards and 58 test boards. There were no missed or extra
+HyperDRC checks the copper strokes of board text, footprint labels and rectangular
+text boxes. It checks text height, stroke thickness and mirroring. Project limits apply to
+silkscreen text. Custom rules can specify limits on other layers. KiCad checks the
+thickness of outline fonts with the installed glyphs. HyperDRC marks this check
+incomplete when a positive minimum applies to an outline font.
+
+CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched 2,055
+findings on 13 KiCad demo boards and 77 test boards. There were no missed or extra
 findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
-for some checks. This prevented comparison of 222 more findings.
+for some checks. This prevented comparison of 222 more findings. Two outline font
+thickness findings on `tinytapeout-demo` are outside the comparison.
 
 HyperDRC marks the check incomplete for arcs in Edge.Cuts polygons and for
 large-radius arcs that KiCad measures with two chords. This also applies to a
@@ -43,9 +50,9 @@ HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson b
 0.66 s in HyperDRC and 48 s in KiCad. The 70 MB vme-wren board took 0.80 s and 114 s.
 
 Not checked yet: connectivity (unconnected and
-dangling items, isolated copper, starved thermals), copper graphics and text (on the board or
-in footprints: a board that has any is not called clean by the creepage check), silkscreen,
-solder mask and courtyard overlap. Use it for fast iteration and KiCad's
+dangling items, isolated copper, starved thermals), knockout and outline text geometry,
+creepage along copper graphics and text, silkscreen clearance and overlap,
+solder mask bridges and courtyard overlap. Use it for fast iteration and KiCad's
 DRC as the final sign-off; see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
 New here? Start with the [user guide](docs/USER_GUIDE.md).
@@ -53,7 +60,8 @@ New here? Start with the [user guide](docs/USER_GUIDE.md).
 ## Build
 
 Needs CMake 3.20+ and a C++20 compiler (GCC 11+, Clang 14+, MSVC 2022). Tests use Catch2,
-fetched automatically if it isn't installed.
+fetched automatically if it isn't installed. The source tree includes Clipper2 2.0.1
+from KiCad 10.0.9. The build needs no separate installation of Clipper2.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -104,7 +112,10 @@ Any option overrides the project.
 | `--timing` | | Add the time of each stage to the report (`timing`, in seconds). It describes the run, so it differs from run to run. |
 
 Exit codes: `0` no violations, `2` violations found, `3` no violations but the board isn't
-proven clean (a custom rule HyperDRC can't apply or can't fully check, or a zone KiCad hasn't filled), `1` error
+proven clean (a custom rule HyperDRC can't apply or can't fully check, a zone KiCad has not filled,
+an outline font with a positive minimum thickness, unsupported text, a barcode, a table, a dimension or a target
+on a copper layer, a scaled footprint, or an item of an
+unknown kind), `1` error
 (nothing written), `64` bad command line.
 
 ### In KiCad: the action plugin
@@ -142,7 +153,8 @@ of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exac
 
 `tools/parity_fuzz.py` adds randomised parity: it generates small boards from a seed (2 to 6
 layers, tracks, arcs both ways, every via type, every pad shape at any rotation, filled pours,
-rule areas, net classes and custom rules), with geometry placed at the rules' thresholds, and
+board and footprint text, rule areas, net classes and custom rules), with geometry placed at
+the rules' thresholds, and
 compares both checkers' findings the same way. KiCad fills the pours and saves the board first;
 then the two checkers read the saved file. `kicad-compare` runs 200 fixed seeds and then the seeds in
 `tools/parity_seeds.json`. It fails if a check is incomplete or a finding or its severity differs. If KiCad gives different
@@ -167,9 +179,11 @@ that the map does not have.
 | Path | What |
 |---|---|
 | `include/hd/`, `src/` | Checker library and CLI ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
+| `third_party/clipper2/` | KiCad 10.0.9 copy of Clipper2 for polygon sets. See the [comparison with KiCad](docs/research/polygon-union/README.md). |
+| `tools/polyset/` | Compare unions and simplification with KiCad on vme-wren and generated polygons |
 | `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tool, plugin and plan-consistency tests |
 | `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
-| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests; the creepage engine; the ports of KiCad's integer, arc and pad geometry (`-DHD_FUZZ=ON`, Clang). Seed corpora, including inputs that once failed, in `fuzz/corpus*` |
+| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel, polygon sets and area tests; the creepage engine; the ports of KiCad's integer, arc and pad geometry (`-DHD_FUZZ=ON`, Clang). Seed corpora, including inputs that once failed, in `fuzz/corpus*` |
 | `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `kicad_types.py`: the scope map and its comparison with KiCad; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |
@@ -184,8 +198,8 @@ modify it under the terms of the GNU Affero General Public License as published 
 Software Foundation, either version 3 of the License, or (at your option) any later version.
 It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
 the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
-[LICENSE](LICENSE) for the full text. Each source file carries the SPDX identifier
-`AGPL-3.0-or-later`.
+[LICENSE](LICENSE) for the full text. HyperDRC source files use `AGPL-3.0-or-later`.
+Clipper2 uses the [Boost Software License 1.0](third_party/clipper2/LICENSE). See [NOTICE](NOTICE).
 
 Under the AGPL, anyone who distributes the checker, or modifies it and lets others use it over
 a network (for example as a web service), must make their source available under the same

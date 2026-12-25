@@ -29,6 +29,9 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
     if (const Json* r = ds ? ds->get("rules") : nullptr) {
         mm_member(*r, "min_clearance", rules.min_clearance);
         mm_member(*r, "min_track_width", rules.min_track_width);
+        double value = 0;
+        if (mm_member(*r, "min_text_height", value) && value <= 100000000) rules.min_text_height = value;
+        if (mm_member(*r, "min_text_thickness", value) && value <= 25000000) rules.min_text_thickness = value;
         mm_member(*r, "min_via_diameter", rules.min_via_diameter);
         mm_member(*r, "min_through_hole_diameter", rules.min_drill);
         mm_member(*r, "min_via_annular_width", rules.min_annular);

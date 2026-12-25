@@ -103,7 +103,11 @@ bool ConstraintResolver::applies(const DruRule& r, Constraint c, const RuleItem&
     // KiCad: a rule whose layers don't include the layer under test is skipped, and so is one
     // naming no enabled layer at all.
     if (!r.layers.any) {
-        if (layer >= 0 && !(layer < 64 && (r.layers.copper >> layer & 1u))) return false;
+        if (layer >= world_.copper_layers() && (c == Constraint::TextHeight || c == Constraint::TextThickness)) {
+            if (!r.layers.non_copper || (!r.layers.copper && !world_.enabled_layer_matches(r.layers.source))) return false;
+            const auto names = world_.layer_names(layer);
+            if (std::none_of(names.begin(), names.end(), [&](auto name) { return kicad_matches(r.layers.source, name); })) return false;
+        } else if (layer >= 0 && !(layer < 64 && (r.layers.copper >> layer & 1u))) return false;
         if (r.layers.copper == 0 && !r.layers.non_copper) return false;
     }
     if (!r.condition) return true;
@@ -156,7 +160,8 @@ void ConstraintResolver::cache_nets(int count) {
 }
 
 double ConstraintResolver::class_clearance(const RuleItem& it) const {
-    if (!it.connected || it.net == 0) return rules_.clearance;
+    if (!it.connected) return 0;  // KiCad: only a connected item has a net class
+    if (it.net == 0) return rules_.clearance;
     if (it.net > 0 && static_cast<std::size_t>(it.net) < clearance_.size()) return clearance_[static_cast<std::size_t>(it.net)];
     return rules_.class_clearance_for(std::string(world_.net_name(it.net)));
 }
@@ -191,6 +196,14 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
         case Constraint::HoleClearance: res.min = rules_.hole_clearance; break;
         case Constraint::EdgeClearance: res.min = rules_.edge_clearance; break;
         case Constraint::HoleToHole: res.min = rules_.hole_to_hole; break;
+        case Constraint::TextHeight:
+        case Constraint::TextThickness: {
+            const auto names = world_.layer_names(layer);
+            if (!names.empty() && (names.front() == "F.SilkS" || names.front() == "B.SilkS") &&
+                world_.enabled_layer_matches("*.SilkS"))
+                res.min = c == Constraint::TextHeight ? rules_.min_text_height : rules_.min_text_thickness;
+            break;
+        }
         case Constraint::TrackWidth: res.min = rules_.min_track_width; break;
         case Constraint::ViaDiameter:
             res.min = a.type == RuleItemType::Via && a.via_type == 3 ? rules_.min_microvia_diameter : rules_.min_via_diameter;

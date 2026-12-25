@@ -77,9 +77,10 @@ else:
     import kicad_version
 
 # Use KiCad's names. Keep this list equal to the checked types in tools/kicad_types.json.
+TEXT_TYPES = ["text_height", "text_thickness", "nonmirrored_text_on_back_layer", "mirrored_text_on_front_layer"]
 TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "holes_co_located",
          "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "microvia_drill_out_of_range",
-         "annular_width", "items_not_allowed", "creepage", "track_angle", "track_segment_length"]
+         "annular_width", "items_not_allowed", "creepage", "track_angle", "track_segment_length"] + TEXT_TYPES
 
 # Creepage findings are matched by rule, net pair and distance, not by item: for equal paths
 # KiCad's witness items vary from run to run. Distances within this much (mm) are the same
@@ -112,11 +113,21 @@ def demo_boards(roots=None):
 
 
 # ---------------------------------------------------------------------------------------------
-# Board scan: which items does hyperdrc check? (A small S-expression reader; KiCad escapes
-# quotes and backslashes in strings.)
+# Board scan: DSNLEXER decodes escapes as bytes before reading UTF-8.
 
 TOKEN = re.compile(r'\(|\)|"(?:\\.|[^"\\])*"?|[^\s()"]+')
-UNESCAPE = re.compile(r"\\(.)", re.S)
+UNESCAPE = re.compile(rb"\\(x[0-9a-fA-F]{0,2}|[0-7]{1,3}|.)", re.S)
+_STRING_ESCAPES = {b'"': b'"', b"\\": b"\\", b"a": b"\a", b"b": b"\b", b"f": b"\f",
+                   b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v", b"x": b"x"}
+
+
+def _escaped_byte(match):
+    code = match[1]
+    if code.startswith(b"x") and len(code) > 1:
+        return bytes([int(code[1:], 16)])
+    if code.isdigit() and code[:1] < b"8":
+        return bytes([int(code, 8) & 255])
+    return _STRING_ESCAPES.get(code, match[0])
 
 
 def tokens(text):
@@ -124,7 +135,10 @@ def tokens(text):
     for m in TOKEN.finditer(text):
         t = m.group()
         if t[0] == '"':
-            yield ("str", UNESCAPE.sub(r"\1", t[1:-1] if len(t) > 1 and t.endswith('"') else t[1:]))
+            value = t[1:-1] if len(t) > 1 and t.endswith('"') else t[1:]
+            if "\\" in value:
+                value = UNESCAPE.sub(_escaped_byte, value.encode("utf-8")).decode("utf-8")
+            yield ("str", value)
         else:
             yield t
 
@@ -154,15 +168,43 @@ def child(node, key):
     return None
 
 
-CHECKED = {"segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "zone"}
-FOOTPRINT_CHECKED = {"pad", "zone", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly"}
+CHECKED = {"segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve", "zone",
+           "gr_text", "gr_text_box", "dimension", "table"}
+FOOTPRINT_CHECKED = {"pad", "zone", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
+                     "fp_text", "fp_text_box", "property", "dimension"}
+
+
+class CheckedUUIDs(set):
+    """Keep text metrics, copper strokes and creepage in their own scopes."""
+
+    def __init__(self):
+        super().__init__()
+        self.text = set()
+        self.outline_fonts = set()
+        self.no_copper_ban = set()
+        self.no_geometry = set()
+
+
+def in_scope(scope, kind, uuids):
+    excluded = ()
+    if kind == "text_thickness":
+        # The glyphs depend on the installed font. KiCad tests their outlines.
+        excluded = getattr(scope, "outline_fonts", ())
+    elif kind == "creepage":
+        excluded = getattr(scope, "text", ())
+    elif kind == "items_not_allowed":
+        # Layer bans apply to copper labels even if the font is unavailable.
+        excluded = getattr(scope, "no_copper_ban", ())
+    elif kind not in TEXT_TYPES:
+        excluded = getattr(scope, "no_geometry", ())
+    return all(u in scope and u not in excluded for u in uuids)
 
 
 def checked_uuids(board_text):
-    """uuids of the items hyperdrc checks: top-level tracks, arcs, vias, zones and Edge.Cuts
-    graphics, footprints themselves (keepouts), and the pads, zones and Edge.Cuts graphics of
-    footprints. Everything else (footprint silkscreen and text) is skipped unbuilt."""
-    out = set()
+    """uuids of the items hyperdrc checks: top-level tracks, arcs, vias, zones and graphics on
+    Edge.Cuts and copper layers, footprints themselves (keepouts), and the pads, zones and such
+    graphics of footprints. Include text on all layers for the text checks."""
+    out = CheckedUUIDs()
     heads = []      # head of each open list (None until read)
     stack = None    # lists being built, inside a wanted item
     want = 0        # depth of the wanted item
@@ -187,7 +229,7 @@ def checked_uuids(board_text):
         value = t[1] if isinstance(t, tuple) else t
         if (stack is None and len(heads) == 3 and heads[1] in ("footprint", "module")
                 and heads[2] in ("uuid", "tstamp")):
-            out.add(value)  # the footprint's own uuid
+            out.add(canonical_uuid(value))  # the footprint's own uuid
             continue
         if heads and heads[-1] is None:
             heads[-1] = value if isinstance(t, str) else ""
@@ -199,18 +241,51 @@ def checked_uuids(board_text):
                 continue
         if stack is not None:
             stack[-1].append(value)
-    return {canonical_uuid(u) for u in out}
+    out.update(out.text)
+    return out
 
 
 def finish_item(item, out):
     head = item[0]
+    if head == "table":
+        for cell in (child(item, "cells") or [])[1:]:
+            if isinstance(cell, list) and cell and cell[0] == "table_cell":
+                finish_item(cell, out)
+        return
+    if head in ("gr_text", "gr_text_box", "fp_text", "fp_text_box", "property", "dimension", "table_cell"):
+        text = child(item, "gr_text") or item
+        u = child(text, "uuid") or child(text, "tstamp") or child(item, "uuid") or child(item, "tstamp")
+        if u and len(u) > 1:
+            uid = canonical_uuid(u[1])
+            out.text.add(uid)
+            font = child(child(text, "effects") or [], "font")
+            face = child(font or [], "face")
+            if face and len(face) > 1 and face[1] and not face[1].startswith("KiCad Font"):
+                out.outline_fonts.add(uid)
+            layer = child(text, "layer") or ["layer", "" if head in ("fp_text", "property") else "F.Cu"]
+            knockout = child(text, "knockout")
+            if head in ("dimension", "table_cell") or len(layer) < 2 or not str(layer[1]).endswith(".Cu"):
+                out.no_copper_ban.add(uid)
+            if (uid in out.no_copper_ban or uid in out.outline_fonts or "knockout" in layer
+                    or (knockout and knockout[1:] != ["no"])):
+                out.no_geometry.add(uid)
+        return
     if head.startswith("gr_") or head.startswith("fp_"):
-        layer = child(item, "layer")
-        if not layer or len(layer) < 2 or layer[1] != "Edge.Cuts":
+        # parsePCB_SHAPE starts on F.Cu. A list without copper keeps the current layer.
+        checked = True
+        for field in item[1:]:
+            if not isinstance(field, list) or not field:
+                continue
+            if field[0] == "layer":
+                checked = len(field) > 1 and isinstance(field[1], str) and (
+                    field[1] == "Edge.Cuts" or field[1].endswith(".Cu"))
+            elif field[0] == "layers" and any(isinstance(n, str) and n.endswith(".Cu") for n in field[1:]):
+                checked = True
+        if not checked:
             return
     u = child(item, "uuid") or child(item, "tstamp")
     if u and len(u) > 1:
-        out.add(u[1])
+        out.add(canonical_uuid(u[1]))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -280,7 +355,7 @@ def kicad_findings(report, scope):
         if t in ("creepage", "track_angle"):
             continue
         uu = tuple(sorted(i.get("uuid", "") for i in v.get("items", [])))
-        if t in TYPES and uu and all(u in scope for u in uu):
+        if t in TYPES and uu and in_scope(scope, t, uu):
             found.add((t, uu))
     return found
 
@@ -293,7 +368,6 @@ FAMILIES = {
     "Connectivity": ["via_dangling", "unconnected_items", "track_dangling", "isolated_copper", "starved_thermal"],
     "Neck width": ["connection_width"],
     "Solder mask": ["solder_mask_bridge"],
-    "Text": ["text_height", "text_thickness", "nonmirrored_text_on_back_layer", "mirrored_text_on_front_layer"],
     "Length and pairs": ["length_out_of_range", "diff_pair_gap_out_of_range", "diff_pair_uncoupled_length_too_long",
                          "skew_out_of_range", "too_many_vias"],
     "Courtyards": ["courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard", "malformed_courtyard",
@@ -319,7 +393,7 @@ def ledger(report, scope):
             t = v.get("type") or ("unconnected_items" if key == "unconnected_items" else "unknown")
             counts[t] = counts.get(t, 0) + 1
             uu = [i.get("uuid", "") for i in v.get("items", [])]
-            if key == "violations" and t in TYPES and uu and all(u in scope for u in uu):
+            if key == "violations" and t in TYPES and uu and in_scope(scope, t, uu):
                 continue  # in scope: compared, not in the ledger
             sev = v.get("severity") or "unknown"
             by_type.setdefault(t, {})
@@ -376,7 +450,7 @@ def kicad_creepage(report, scope):
         if v.get("type") != "creepage":
             continue
         items = v.get("items", [])
-        if not items or not all(i.get("uuid", "") in scope for i in items):
+        if not items or not in_scope(scope, "creepage", (i.get("uuid", "") for i in items)):
             continue
         m = KICAD_CREEPAGE.search(v.get("description", ""))
         if not m:
@@ -904,12 +978,33 @@ def clearances_after_short_limit(kicad, ours, k, o, board_text):
     return verified
 
 
+def repeated_text_limits(report, findings, severity):
+    """KiCad can report both limits for the same text. Keep each occurrence.
+    Both have the severity of the same resolved constraint."""
+    seen = Counter()
+    for v in report.get("violations", []):
+        kind = v.get("type")
+        if kind not in ("text_height", "text_thickness"):
+            continue
+        ids = tuple(i["uuid"] for i in v["items"])
+        key = (kind, ids)
+        if key not in findings:
+            continue
+        seen[key] += 1
+        if seen[key] > 1:
+            duplicate = (kind, ids + (str(seen[key]),))
+            findings.add(duplicate)
+            severity[duplicate] = severity[key]
+
+
 def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
     """compare() of a KiCad report and a hyperdrc report of the same board, whose checked items
     are `scope` (checked_uuids of the board's text). creepage=False: KiCad didn't check it, so
     hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra."""
     k, o = kicad_findings(kicad, scope), hyperdrc_findings(ours)
     ksev, osev = severities(kicad), severities(ours)
+    repeated_text_limits(kicad, k, ksev)
+    repeated_text_limits(ours, o, osev)
     ka, oa = angle_keys(kicad, ours, scope)
     k.update(ka)
     o.update(oa)

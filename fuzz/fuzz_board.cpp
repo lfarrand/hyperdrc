@@ -13,9 +13,23 @@
 #include "hd/json.hpp"
 #include "hd/project.hpp"
 #include "hd/sexpr.hpp"
+#include "text.hpp"
+#include "utf8.hpp"
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     std::string_view text(reinterpret_cast<const char*>(data), size);
+    // Exercise the glyph decoder and markup even when a mutation breaks
+    // the surrounding board syntax. The reader validates UTF-8 first.
+    if (size && size <= 512 && hd::valid_utf8(text)) {
+        hd::Text label;
+        label.width = label.height = 1000000;
+        label.thickness = 125000;
+        label.italic = data[0] & 1;
+        label.mirrored = data[0] & 2;
+        hd::TextLayout layout;
+        layout.angle = data[0];
+        hd::stroke_text(label, text, layout);
+    }
     try {
         hd::Board b = hd::read_board(text);
         hd::DrcOptions o;

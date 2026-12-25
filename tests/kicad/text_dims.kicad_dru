@@ -1,0 +1,7 @@
+(version 1)
+(rule "box" (condition "A.Type == 'Text Box'") (severity error)
+ (constraint text_height (max 1mm)) (constraint text_thickness (max 0.15mm)))
+(rule "fab" (layer "B.Fab") (condition "A.Type == 'Text'") (severity error)
+ (constraint text_height (min 0.9mm)) (constraint text_thickness (min 0.1mm)))
+(rule "mask" (condition "A.Layer == 'B.Mask'") (constraint text_height (min 0.7mm)))
+(rule "ignore" (layer "F.Fab") (severity ignore) (constraint text_height (min 2mm)))

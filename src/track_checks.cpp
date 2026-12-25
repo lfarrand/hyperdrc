@@ -146,7 +146,7 @@ PadHit custom_hit(const PadCopper& c, Vec p, double max_error) {
         } else if (part.curved) {
             depth = part.radius - closest_segment_arc(p, p, part.geom).dist;
         } else {
-            depth = part.radius - closest_segments(p, p, part.a, part.b).dist;
+            depth = solid_radius(c, part) - closest_segments(p, p, part.a, part.b).dist;
         }
         if (depth > unsure) return PadHit::Yes;
         near = near || depth >= -unsure;

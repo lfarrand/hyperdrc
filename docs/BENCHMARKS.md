@@ -31,14 +31,14 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 
 *Zones* counts copper pours and rule areas, the footprints' own included.
 
-## Findings: exact match
+## Findings before the text checks
 
 *Both*, *missed* and *extra* count findings of the types hyperdrc checks (`clearance`,
 `shorting_items`, `tracks_crossing`, `hole_clearance`, `hole_to_hole`, `holes_co_located`,
 `copper_edge_clearance`, `track_width`, `via_diameter`, `drill_out_of_range`,
 `microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`, and since
 2026-12-24 `track_angle` and `track_segment_length`) whose items are all
-items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
+items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline and copper graphics), matched
 by type and item UUIDs (`tools/bench.py`). Uppercase and lowercase letters in a UUID
 identify the same item. For track angles the comparison keeps both directions and the
 number of occurrences. It checks the angle at the precision that KiCad prints.
@@ -50,16 +50,66 @@ number of occurrences. It checks the angle at the precision that KiCad prints.
 | CM5_MINIMA_3 | 4 | 0 | 0 | 0 |
 | tinytapeout-demo | 12 | 0 | 0 | 0 |
 | RoyalBlue54L-Feather | 227 | 0 | 0 | 0 |
-| One-Air-Max | 211 | 0 | 0 | 211 |
+| One-Air-Max | 213 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
 
-The 69 test boards in `tests/kicad` include the following cases.
+## Item 11 on macOS
+
+On 2026-12-25, the Release build matched 858 findings on 75 fixtures and 890 on
+13 demo boards. KiCad 10.0.9 produced the reference reports on the same Mac.
+The checks in scope had no missed findings, extra findings or severity differences.
+The counts include 118 text findings. KiCad stopped before it could confirm 222
+other findings. The test did not include the private board.
+
+The text comparison includes height and mirroring for all text UUIDs. It compares
+thickness for the stroke font. For item 11 the ledger included outline font thickness and copper geometry
+findings. KiCad 10.0.9 reported two such thickness findings on
+`tinytapeout-demo` on macOS. If both limits fail for one text item, the
+comparison counts both findings.
+
+The timing test used `bench.run_hyperdrc` with one thread and alternated the two Release builds.
+The table gives the median CPU time of the child process in six runs per build.
+Other tests ran on the same Mac. Wall times varied too much for a speed comparison.
+
+The first series preceded the fixes for default field styles and visibility.
+The second series includes those fixes. The base for both was `a3b8c67`.
+
+| Board | First change | Second base, ms | Second with item 11, ms | Second change |
+|---|---:|---:|---:|---:|
+| text_dims | −2.3% | 3.316 | 3.462 | +4.4% |
+| CM5_MINIMA_3 | +3.4% | 41.663 | 42.745 | +2.6% |
+| tinytapeout-demo | +12.0% | 44.589 | 51.481 | +15.5% |
+
+## Copper text checks
+
+On 2026-12-25, HyperDRC matched 1,165 findings on 77 fixtures and 890 on all
+13 demos against KiCad 10.0.9. The two new fixtures added 307 matching findings.
+No in-scope finding was missing, extra or different in severity. KiCad stopped at its
+limits before it could confirm 222 further findings. The comparison omits knockout
+and outline glyph geometry, dimensions, tables and creepage with copper text.
+
+The table gives median process CPU time in ms for six runs per build with one
+thread on macOS. The order of the builds alternated. Other jobs ran at the same
+time. The first two columns give the changes in two earlier runs of this test.
+The last three columns give the final comparison against item 11 (`7227953`).
+Item 11 skipped the copper strokes on `text_comb`.
+
+| Board | First change | Second change | Item 11 (ms) | Item 12 (ms) | Final change |
+|---|---:|---:|---:|---:|---:|
+| text_comb | +68.6% | +42.4% | 4.492 | 6.325 | +40.8% |
+| interf_u | −4.6% | +1.4% | 8.979 | 9.012 | +0.4% |
+| CM5_MINIMA_3 | −2.7% | +2.0% | 42.164 | 43.143 | +2.3% |
+
+The 77 test boards in `tests/kicad` include the following cases.
 
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
 - Arc centres, turned pads, net assignment, severity of shorts, severity of a pair on several
   layers and hole spacing at a limit
+- Text height, effective pen width, mirroring, layer conditions and custom limits
+- Copper text, alignment, overbars, multiline text, footprint fields, boxes and area rules
 - Track angles in each direction, segment lengths, group membership and sheet membership
+- Copper graphics: each shape, net ties, groups and sheets; circles in custom pads; layer names with escapes
 - 35 creepage cases, including rotated slots and four project tolerances for curved walls
 
 On 2026-12-24, the combined build for items 52, 53 and 65 matched 650 findings on the 69 test
@@ -90,8 +140,8 @@ Notes:
   0.508 mm minimum through hole; KiCad stops after 199 findings of a type (499 for
   clearances), so 211 are *beyond KiCad's limit*, not extra.
 - **vme-wren** and **MPS_Switching_Cell**: their custom rules relax clearances in areas (under
-  the FPGA and DDR on vme-wren) and between named nets; with the rules applied neither has a
-  finding in scope. Before custom rules and area functions were applied, hyperdrc reported
+  the FPGA and DDR on vme-wren) and between named nets; with the rules applied neither had a
+  finding in the earlier comparison. The text checks add ten findings on vme-wren. Before custom rules and area functions were applied, hyperdrc reported
   1,280 and 360 findings there that KiCad waives.
 - **jetson-agx-thor-baseboard**: the 357 clearance findings are tracks and vias against its
   zone fills; its 34 footprint keepouts bar copper pours and footprints, and nothing breaks
@@ -146,6 +196,17 @@ include the effect of the other work on the Mac.
 | creep_round_walls | 0.745 | 0.793 | +6.4% |
 | creep_slot_limits | 0.955 | 1.010 | +5.8% |
 
+## Polygon sets (item 79)
+
+The [polygon union report](research/polygon-union/README.md) gives the processor times
+and the point and area comparisons with KiCad 10.0.9. No DRC check uses the module yet.
+
+On 2026-12-25 we ran `tools/bench.py --no-kicad` on vme-wren on a busy M5 Max.
+For three runs of each Apple Clang 21 Release build, median wall time was 14.614 s
+at `1771e2a0` and 11.337 s with the module. The two CLI executables were byte-identical.
+The spread from 9.915 s to 17.043 s shows the variation under load. These measurements
+give no evidence of a change in checker speed.
+
 ## What KiCad finds that HyperDRC doesn't check
 
 Every KiCad finding outside the comparison's scope (a type hyperdrc doesn't check, an item it
@@ -172,7 +233,8 @@ board at the limit is a floor, marked ≥.
 
 It agrees with the count made by hand for [PLAN.md](PLAN.md) section 1.1 and adds two
 `clearance` findings on One-Air-Max that the hand count missed: F2's pads against a copper
-segment drawn inside that footprint on B.Cu, a footprint graphic on a copper layer (item 10).
+segment drawn inside that footprint on B.Cu, a footprint graphic on a copper layer. HyperDRC
+finds these two since item 10 (2026-12-24).
 
 ## Stage times
 

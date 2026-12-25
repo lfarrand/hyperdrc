@@ -6,6 +6,7 @@
 #include <cmath>
 #include <numbers>
 
+#include "copper_builder.hpp"
 #include "kicad_arc.hpp"
 
 namespace hd {
@@ -15,27 +16,14 @@ namespace {
 // KiCad's KiROUND: to nearest, halves away from zero.
 double kiround(double v) { return std::round(v); }
 
-void grow(BBox& b, const BBox& o, bool& first) {
-    if (first) {
-        b = o;
-        first = false;
-        return;
-    }
-    b.minx = std::min(b.minx, o.minx);
-    b.miny = std::min(b.miny, o.miny);
-    b.maxx = std::max(b.maxx, o.maxx);
-    b.maxy = std::max(b.maxy, o.maxy);
-}
-
-class Builder {
+// A pad's copper, in the pad's frame.
+class Builder : public CopperBuilder {
 public:
     Builder(Vec centre, double angle) : centre_(centre), angle_(angle) {}
 
     // Pad-frame point to board coordinates.
     Vec place(Vec p) const { return rotate_board(p, angle_) + centre_; }
 
-    void point(Vec p, double r) { add({p, p, false, {}, -1, r}); }
-    void segment(Vec a, Vec b, double r) { add({a, b, false, {}, -1, r}); }
     // An arc given in the pad's frame, which KiCad turns into a SHAPE_ARC there and then places.
     void arc(Vec s, Vec m, Vec e, double r) {
         const ArcPoints q = shape_arc_points(drawn_arc(s, m, e));
@@ -45,48 +33,10 @@ public:
         else segment(place(s), place(e), r);
     }
     void note_circle(double r) { out_.large_arc = out_.large_arc || kicad_large_circle(r); }
-    // A whole ring starting at `start` (KiCad's SHAPE_ARC(centre, end point, 360 degrees): its
-    // ends, where creepage tests the end caps, are the circle's end point).
-    void full_circle_ring(Vec c, Vec start, double r) {
-        Arc g = full_circle(c, length(start - c));
-        note_circle(g.r);
-        g.a0 = std::atan2(start.y - c.y, start.x - c.x);
-        g.s = g.e = start;
-        add({g.s, g.e, true, g, -1, r});
-    }
-    void polygon(std::vector<Vec> pts, double r) {
-        out_.polys.emplace_back(std::vector<std::vector<Vec>>{std::move(pts)});
-        PadPart p;
-        p.a = p.b = out_.polys.back().rings()[0].empty() ? Vec{} : out_.polys.back().rings()[0][0];
-        p.poly = static_cast<int>(out_.polys.size()) - 1;
-        p.radius = r;
-        add(p);
-    }
-
-    PadCopper take(PadShapeKind kind) {
-        out_.kind = kind;
-        return std::move(out_);
-    }
 
 private:
     Vec centre_;
     double angle_;
-    PadCopper out_;
-    bool first_ = true;
-
-    void add(const PadPart& p) {
-        BBox b;
-        if (p.poly >= 0) {
-            const BBox& pb = out_.polys[static_cast<std::size_t>(p.poly)].box();
-            b = {pb.minx - p.radius, pb.miny - p.radius, pb.maxx + p.radius, pb.maxy + p.radius};
-        } else if (p.curved) {
-            b = arc_box(p.geom, p.radius);
-        } else {
-            b = segment_box(p.a, p.b, p.radius);
-        }
-        grow(out_.box, b, first_);
-        out_.parts.push_back(p);
-    }
 };
 
 // Rectangle corners in KiCad's order for half size (hx, hy) and trapezoid half delta td.
@@ -172,7 +122,12 @@ void basic_shape(Builder& out, PadShapeKind shape, const PadGeom& g) {
             }
             std::vector<Vec> pts = rect_corners(hx, hy, td);
             for (auto& p : pts) p = out.place(p);
-            out.polygon(std::move(pts), r);
+            bool upright = true;
+            for (std::size_t i = 0; i < 4; ++i) {
+                const Vec side = pts[(i + 1) % 4] - pts[i];
+                upright = upright && (side.x == 0 || side.y == 0);
+            }
+            out.polygon(std::move(pts), r, upright);
             return;
         }
         case PadShapeKind::ChamferedRect:
@@ -194,10 +149,13 @@ void primitive(Builder& out, const PadPrimitive& p) {
             return;
         case PadPrimitive::Kind::Circle: {
             const double radius = length(p.b - p.a);
-            if (p.filled) {
-                out.point(out.place(p.a), radius + hw);
-                if (hw > 0) out.note_circle(radius);  // KiCad adds the ring of the line's width
-            } else out.full_circle_ring(out.place(p.a), out.place(p.b), hw);
+            // As EDA_SHAPE::makeEffectiveShapes: a disc and its stroke are two shapes, and the
+            // stroke is a ring that KiCad measures from its centre line.
+            if (p.filled) out.point(out.place(p.a), radius);
+            if (hw > 0 || !p.filled) {
+                out.note_circle(length(out.place(p.b) - out.place(p.a)));
+                out.full_circle_ring(out.place(p.a), out.place(p.b), hw);
+            }
             return;
         }
         case PadPrimitive::Kind::Rect: {
@@ -267,6 +225,16 @@ namespace {
 // KiCad's M_SQRT1_2 (halving a double is exact, so this equals it).
 constexpr double kSqrt1_2 = std::numbers::sqrt2 / 2;
 }  // namespace
+
+double solid_radius(const PadCopper& copper, const PadPart& part) {
+    if (part.poly >= 0 || part.curved || part.a.x != part.b.x || part.a.y != part.b.y) return part.radius;
+    double out = part.radius;
+    for (const PadPart& ring : copper.parts)
+        if (ring.curved && std::abs(ring.geom.sweep) >= 2 * std::numbers::pi && ring.geom.c.x == part.a.x && ring.geom.c.y == part.a.y &&
+            ring.geom.r - ring.radius <= part.radius)
+            out = std::max(out, ring.geom.r + ring.radius);
+    return out;
+}
 
 double kicad_sin(double deg) {
     double d = std::fmod(deg, 360.0);

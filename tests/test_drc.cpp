@@ -45,6 +45,7 @@ TEST_CASE("item kind names", "[drc]") {
     CHECK(std::string(kind_name(ItemKind::Track)) == "track");
     CHECK(std::string(kind_name(ItemKind::Via)) == "via");
     CHECK(std::string(kind_name(ItemKind::Edge)) == "edge");
+    CHECK(std::string(kind_name(ItemKind::Graphic)) == "graphic");
     CHECK(std::string(kind_name(static_cast<ItemKind>(42))) == "?");
 }
 
