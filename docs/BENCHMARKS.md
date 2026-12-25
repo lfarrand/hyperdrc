@@ -738,6 +738,30 @@ will be refreshed on an idle host. The initial cold check took 229.3 ms wall (10
 exposes `to_bench_record` and `merge_into_record` so item 29's commit benchmark record can
 embed these edit-loop times.
 
+### Incremental connectivity (item 43)
+
+Item 43 of [PLAN.md](PLAN.md) keeps per-net connectivity clusters and a dynamic spatial grid in
+`ConnectivityCache` and rebuilds only affected nets on a local edit. Measured on 2026-12-25 on
+an Apple M5 Max (18 logical CPUs, Apple Clang 21, Release, `--serve --all-track-errors
+--timing`) on `jetson-agx-thor-baseboard` (KiCad 10.0.9 demo, 84.8 MB). Each run moved one
+segment's endpoints by 0.125 mm and 0.250 mm across 20 warm edits, comparing item 16
+(`f2f4c4b`, *Before*) against item 43 (*After*). Host load average was 33.3 to 35.9 across 18
+logical CPUs. Every cold and warm report matched byte for byte between the two builds.
+Milliseconds:
+
+| Threads | Build | Cold `connectivity` | Warm `connectivity` (min / med) | Warm `total` (min / med) | Warm edit CPU (avg of 20) |
+|---:|---|---:|---:|---:|---:|
+| 1 | Before (`f2f4c4b`) | 34.58 | 3.31 / 3.43 | 47.09 / 48.28 | 48.31 |
+| 1 | After (item 43) | 37.63 | 0.54 / 0.56 | 44.95 / 45.73 | 45.96 |
+| 8 | Before (`f2f4c4b`) | 35.83 | 3.32 / 3.41 | 28.40 / 29.15 | 50.79 |
+| 8 | After (item 43) | 37.53 | 0.52 / 0.54 | 25.38 / 25.96 | 47.53 |
+
+On Jetson, median warm `connectivity` time dropped from 3.43 ms to 0.56 ms on 1 thread (6.1x
+faster) and from 3.41 ms to 0.54 ms on 8 threads (6.3x faster; 69x faster than the 37.53 ms
+cold pass). Average process CPU time (`ru_utime + ru_stime`) per warm edit decreased by
+2.35 ms on 1 thread and 3.26 ms on 8 threads. Cold `connectivity` increased by 1.7 to 3.0 ms
+to build the cache.
+
 ## How to reproduce
 
 ```bash

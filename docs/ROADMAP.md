@@ -94,10 +94,10 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   result against a limit. See [BENCHMARKS.md](BENCHMARKS.md).
 - **K. The edit loop, second round** (40 to 51): a board from standard input, a written serve
   protocol with JSON Schemas (`docs/PROTOCOL.md`, `docs/schema/`, item 41), declared check
-  reaches (item 42), incremental connectivity and creepage, zone refills diffed island by
-  island (item 45), an edit-loop benchmark (`tools/edit_bench.py`, item 51), the live board
-  through KiCad's IPC API, the plugin as an IPC plugin with markers in the editor, and a
-  package for KiCad's Plugin and Content Manager.
+  reaches (item 42), incremental connectivity (item 43) and creepage, zone refills diffed
+  island by island (item 45), an edit-loop benchmark (`tools/edit_bench.py`, item 51), the
+  live board through KiCad's IPC API, the plugin as an IPC plugin with markers in the editor,
+  and a package for KiCad's Plugin and Content Manager.
 - **L. Board and item checks** (52 to 63): a map of all 67 KiCad finding types (see below), then track
   angle and segment length (in progress), outline validity, disabled layers, unresolved variables,
   assertions, padstacks, footprint types, schematic parity from a netlist, physical
