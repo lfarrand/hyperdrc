@@ -113,6 +113,13 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
     CHECK(ocv.rc == kExitViolations);
     CHECK_THAT(ocv.out, ContainsSubstring("\"complete\": false"));
 
+    // Rules that KiCad 5 kept in the board file, which are not read: the same.
+    auto in6 = hd::test::write_tmp("cli_kicad5.kicad_pcb", "(kicad_pcb (version 20171130) (layers (0 F.Cu signal) (31 B.Cu signal))"
+                                                           " (net_class Default \"\" (clearance 0.2)))");
+    Run v5 = run({"--input", in6.string(), "-v"});
+    CHECK(v5.rc == kExitIncomplete);
+    CHECK_THAT(v5.err, ContainsSubstring("rules in the board file (KiCad 5) not read"));
+
     // --max-print limits the listing.
     Pcb many;
     for (int i = 0; i < 5; ++i) many.segment(0, i * 0.3, 10, i * 0.3, 0.2, "F.Cu", i % 2 ? "GND" : "+5V");

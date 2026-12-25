@@ -613,8 +613,6 @@ def touching():
     a clearance finding."""
     b = Board("touching", rules={"min_clearance": 0.0}, default_class={"clearance": 0.1})
     b.outline(0, 0, 260, 60)
-    def via(x, y, net="V"):
-        b.via(x, y, 0.6, 0.3, net)
     x = 0
     for eps in (0, 0.000001, -0.000001):
         x += 8; b.raw('\t(segment (start %g %.6f) (end %g %.6f) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))' % (

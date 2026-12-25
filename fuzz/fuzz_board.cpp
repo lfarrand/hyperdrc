@@ -1,18 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 // libFuzzer harness: any input must either be rejected with ParseError or read and checked
-// without crashing, hanging or tripping the sanitizers.
+// without crashing, hanging or tripping the sanitizers. Half of the inputs are made by a change to
+// a full S-expression (sexpr_mutator.hpp), the others by libFuzzer's own mutations.
 //   cmake -S . -B build-fuzz -DHD_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ && cmake --build build-fuzz
 //   build-fuzz/fuzz/fuzz_board fuzz/corpus
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "hd/board.hpp"
 #include "hd/drc.hpp"
 #include "hd/json.hpp"
 #include "hd/project.hpp"
 #include "hd/sexpr.hpp"
+#include "sexpr_mutator.hpp"
+
+extern "C" std::size_t LLVMFuzzerMutate(std::uint8_t* data, std::size_t size, std::size_t max_size);
+
+extern "C" std::size_t LLVMFuzzerCustomMutator(std::uint8_t* data, std::size_t size, std::size_t max_size, unsigned int seed) {
+    if (seed % 2 == 0) {
+        const std::string_view text(reinterpret_cast<const char*>(data), size);
+        const std::string out = hd::fuzz::mutate_sexpr(text, max_size, seed / 2);
+        if (!out.empty()) {
+            std::copy(out.begin(), out.end(), data);
+            return out.size();
+        }
+    }
+    return LLVMFuzzerMutate(data, size, max_size);  // also for a project, which is JSON
+}
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     std::string_view text(reinterpret_cast<const char*>(data), size);

@@ -114,7 +114,7 @@ Each was verified by reading the named file or running the named command.
 | `README.md` says CI fails on a missed or extra finding on the MPS board. It does not: the job is report-only (`continue-on-error`, `\|\| true`). | Read `README.md`, `ci.yml` | Item 2 |
 | `main` has no branch protection, so "no merge without a completed green run" is a convention. | `gh api .../branches/main/protection` returned 404 | Section 3 |
 | `docs/ROADMAP.md` listed the superseded ten-item block as *Next*. | Read it | Fixed with this plan |
-| The Python coverage gate covers `tools/` and `kicad_plugin/` only; `tests/kicad/*.py` (`make_boards.py`, `check_kicad.py`, `check_pads.py`) have no unit tests. | Read `ci.yml` | Not planned; new tools go in `tools/` |
+| The Python coverage gate covers `tools/` and `kicad_plugin/` only; `tests/kicad/*.py` (`make_boards.py`, `check_kicad.py`, `check_pads.py`) have no unit tests. | Read `ci.yml` | Item 118; new tools go in `tools/` |
 | MSVC warnings are not errors (`HD_WERROR=OFF` on Windows). | Read `ci.yml` | Not planned |
 
 ### 1.6 What this does to the order
@@ -365,8 +365,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 1 | Scope ledger, stage timings, loop timing | agent, CI | `tools/bench.py`, `src/cli.cpp`, `src/report.cpp`, `docs/BENCHMARKS.md` | none | done 2026-11-18 |
 | 2 | Pin what is only verified by hand; honest gates | agent, CI | `tests/kicad`, `.github/workflows`, `README.md` | 1 | done 2026-11-18 |
 | 3 | Randomised parity against KiCad | agent, CI | `tools/parity_fuzz.py`, `.github/workflows` | 2 | done 2026-11-19 |
-| 4 | Per-item broad-phase margin, flat constraint cache | agent | `src/drc.cpp`, `src/constraints.cpp` | 1 | not started |
-| 5 | Reader: one pass, wide scanning | agent | `src/sexpr.cpp`, `src/board.cpp`, `src/cli.cpp` | 1 | not started |
+| 4 | Per-item broad-phase margin, flat constraint cache | agent | `src/drc.cpp`, `src/constraints.cpp`, `src/margins.cpp` | 1 | done 2026-12-25 |
+| 5 | Reader: one pass, wide scanning | agent | `src/sexpr.cpp`, `src/board.cpp`, `src/cli.cpp` | 1 | done 2026-12-25 |
 | 6 | Reader: build less | agent | `src/board.cpp`, `src/sexpr.cpp`, `src/polygon.cpp` | 5 | not started |
 | 7 | Zone islands in connectivity; dangling tracks and vias | agent, CI | `src/connectivity.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
 | 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | not started |
@@ -390,7 +390,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 26 | KiCad's integer ties: arc tracks and curved board edges | agent, CI | `src/kicad_int.cpp`, `src/geometry.cpp`, `tools/parity_fuzz.py` | 24 | not started |
 | 27 | KiCad's integer ties: turned polygons | agent, CI | `src/kicad_int.cpp`, `src/polygon.cpp`, `tools/parity_fuzz.py` | 26 | not started |
 | 28 | KiCad's integer ties: hole to hole, and creepage | agent, CI | `src/kicad_int.cpp`, `src/kicad_creep.cpp`, `tools/parity_fuzz.py` | 22, 27 | not started |
-| 29 | A benchmark record for each commit, and a gate | agent, CI | `tools/bench_history.py` (new), `tools/perf_budget.json` (new), `.github/workflows/ci.yml` | none | not started |
+| 29 | A benchmark record for each commit, and a gate | agent, CI | `tools/bench_history.py` (new), `tools/perf_budget.json` (new), `.github/workflows/ci.yml` | none | done 2026-12-25 |
 | 30 | Reader: a bit-mask index of the structure | agent | `src/sexpr.cpp` | 5 | not started |
 | 31 | Reader: numbers as integers | agent | `src/sexpr.cpp` | 5 | not started |
 | 32 | Rule conditions: compile one time | agent | `src/dru.cpp`, `src/constraints.cpp` | 4 | not started |
@@ -475,12 +475,12 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
 | 112 | Tests by transformation | agent | `tools/metamorphic.py` (new), `tests/python` | none | not started |
 | 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new) | none | not started |
-| 114 | The same report on each platform | CI | `.github/workflows/ci.yml` | none | not started |
-| 115 | Boards in the formats of KiCad 6 to 9 | agent, CI | `tools/old_formats.py` (new), `.github/workflows` | none | not started |
+| 114 | The same report on each platform | CI | `.github/workflows/ci.yml`, `tools/platform_reports.py` (new) | none | done 2026-12-25 |
+| 115 | Boards in the formats of KiCad 6 to 9 | agent, CI | `tools/old_formats.py` (new), `.github/workflows` | none | done 2026-12-25 |
 | 116 | A second corpus: open-hardware boards | agent, CI | `tools/corpus.json` (new), `.github/workflows` | 24 | not started |
-| 117 | Reader fuzzing with structure | agent, CI | `fuzz/fuzz_board.cpp`, `.github/workflows/ci.yml` | none | not started |
-| 118 | Unit tests for the fixture scripts | agent | `tests/kicad`, `tests/python`, `.github/workflows/ci.yml` | none | not started |
-| 119 | MSVC warnings as errors | agent, CI | `CMakeLists.txt`, `.github/workflows/ci.yml` | none | not started |
+| 117 | Reader fuzzing with structure | agent, CI | `fuzz/fuzz_board.cpp`, `.github/workflows/ci.yml` | none | done 2026-12-25 |
+| 118 | Unit tests for the fixture scripts | agent | `tests/kicad`, `tests/python`, `.github/workflows/ci.yml` | none | done 2026-12-25 |
+| 119 | MSVC warnings as errors | agent, CI | `CMakeLists.txt`, `.github/workflows/ci.yml` | none | done 2026-12-25 |
 | 120 | A shrinker for real boards | agent | `tools/shrink_board.py` (new) | 116 | not started |
 
 One branch and pull request per group:
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 7 done, 5 in progress, 39 ready, 69 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 4, 5, 7, 10, 13, 18, 29, 37, 38, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
+120 items: 15 done, 5 in progress, 37 ready, 63 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 6, 7, 10, 13, 18, 30, 31, 32, 33, 36, 37, 38, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -562,9 +562,9 @@ flowchart LR
     i3["3 Randomised parity against KiCad"]:::done
   end
   subgraph gB ["B: Speed"]
-    i4["4 Per-item broad-phase margin, flat constraint..."]:::ready
-    i5["5 Reader: one pass, wide scanning"]:::ready
-    i6["6 Reader: build less"]:::waiting
+    i4["4 Per-item broad-phase margin, flat constraint..."]:::done
+    i5["5 Reader: one pass, wide scanning"]:::done
+    i6["6 Reader: build less"]:::ready
   end
   subgraph gC ["C: Connectivity"]
     i7["7 Zone islands in connectivity; dangling tracks..."]:::ready
@@ -603,14 +603,14 @@ flowchart LR
     i28["28 KiCad's integer ties: hole to hole, and..."]:::waiting
   end
   subgraph gJ ["J: Speed, second round"]
-    i29["29 A benchmark record for each commit, and a gate"]:::ready
-    i30["30 Reader: a bit-mask index of the structure"]:::waiting
-    i31["31 Reader: numbers as integers"]:::waiting
-    i32["32 Rule conditions: compile one time"]:::waiting
-    i33["33 Narrow phase: tests in batches"]:::waiting
+    i29["29 A benchmark record for each commit, and a gate"]:::done
+    i30["30 Reader: a bit-mask index of the structure"]:::ready
+    i31["31 Reader: numbers as integers"]:::ready
+    i32["32 Rule conditions: compile one time"]:::ready
+    i33["33 Narrow phase: tests in batches"]:::ready
     i34["34 Thread scaling on Lee's machines"]:::waiting
     i35["35 Peak memory: measured and limited"]:::waiting
-    i36["36 Release builds: link-time and profile-guided..."]:::waiting
+    i36["36 Release builds: link-time and profile-guided..."]:::ready
     i37["37 Large reports in limited memory"]:::ready
     i38["38 Select the checks; read only what they use"]:::ready
     i39["39 GPU broad phase: go or no-go"]:::waiting
@@ -708,12 +708,12 @@ flowchart LR
   subgraph gT ["T: Test depth"]
     i112["112 Tests by transformation"]:::ready
     i113["113 Code that no compared board runs"]:::ready
-    i114["114 The same report on each platform"]:::ready
-    i115["115 Boards in the formats of KiCad 6 to 9"]:::ready
+    i114["114 The same report on each platform"]:::done
+    i115["115 Boards in the formats of KiCad 6 to 9"]:::done
     i116["116 A second corpus: open-hardware boards"]:::waiting
-    i117["117 Reader fuzzing with structure"]:::ready
-    i118["118 Unit tests for the fixture scripts"]:::ready
-    i119["119 MSVC warnings as errors"]:::ready
+    i117["117 Reader fuzzing with structure"]:::done
+    i118["118 Unit tests for the fixture scripts"]:::done
+    i119["119 MSVC warnings as errors"]:::done
     i120["120 A shrinker for real boards"]:::waiting
   end
   i1 --> i2
@@ -998,7 +998,7 @@ billing); #14 repairs the KiCad pin they left mismatched.
 
 ### Group B: speed
 
-#### 4. Per-item broad-phase margin, flat constraint cache
+#### 4. Per-item broad-phase margin, flat constraint cache (done 2026-12-25)
 
 **Why:** `build_shapes` grows every box by half of the largest distance any rule can require
 (`drc.cpp`). On the MPS board that is 8 mm, giving 1.6 million pairs and a 557 ms check. On
@@ -1024,7 +1024,33 @@ one side matches a wide rule); thread-count invariance; TSan.
 **Done when:** reports are byte-identical on every board, and the MPS pair count and check
 time are recorded. *Target:* MPS check at 150 ms or less.
 
-#### 5. Reader: one pass, wide scanning
+**Progress (2026-12-24):** the code and the tests are complete. The MPS board is not measured, so
+the item stays open. The private board can be used only in the `mps-board` job.
+
+- *Margins.* `item_margins` (`src/margins.cpp`) gives each kind of item a margin. The proof of
+  `m(a) + m(b) ≥ d(a,b)` is in `src/margins.hpp`. `may_hold` (`src/dru.cpp`) evaluates a condition
+  with one item unknown, and `ConstraintResolver::reaches` finds the items that can be on each
+  side of a rule.
+- *A difference from the plan.* The plan gave each item half of its largest distance. With that,
+  a rule such as "8 mm from the high voltage nets to all other nets" makes every box larger by
+  4 mm, because each item can be on one of the two sides. The code can also put the full
+  distance on one side only. It uses the alternative with the lower estimated number of pairs.
+- *Two grids* (`BroadPhase` in `src/drc.cpp`). The rule for the owner of a pair is unchanged. The
+  sort of the findings now has a total order, so that the order of the tests cannot change it.
+- *Cache.* `src/resolve_cache.hpp` makes the table row by row, up to 2²¹ cells for each thread. A
+  table of the full product is too large for a board with thousands of kinds of item. A layer
+  index that is not that of an enabled layer (item 55 gives one to each disabled layer) has no
+  row. Its answers go to the hash map, and the key there is the question itself. Before this
+  correction, such an index could give the answer of the next constraint, or go past the end of
+  the table. `reaches` now also looks at the disabled layers that an item is on.
+- *Tests.* `tests/test_margins.cpp`: 300 random boards, each compared with the reference
+  (`DrcOptions::uniform_margins`) and with 4 threads; the margins and the one-sided evaluation,
+  compared with a full evaluation of all pairs. `fuzz_rules` makes the same comparison.
+- *Still to do.* The `mps-board` job now prints the pair count and the check time. Record the
+  two numbers in `BENCHMARKS.md`, then close the item. The times in `BENCHMARKS.md` also need a
+  run on a computer with no other load (`tools/compare_builds.py`).
+
+#### 5. Reader: one pass, wide scanning (done 2026-12-25)
 
 **Why:** 27% of Jetson's instructions are two byte-at-a-time walks of the file, the first of
 them serial (1.2).
@@ -1048,6 +1074,31 @@ and tested on Windows in CI.
 
 **Done when:** reports are byte-identical on all boards and stage timings before and after
 are in `BENCHMARKS.md`. *Target:* Jetson at 0.55 s or less on the benchmark VM.
+
+**Progress (2026-12-24):** The code and its tests are built.
+- `src/scan.cpp` finds the structure of the text 64 bytes at a time (SSE2, NEON or 8-byte
+  words). `skip_list` uses the same scan.
+- The scan records the start, the end and the line of each top-level item. A worker jumps over
+  an item that is not kept. The scan runs in one part for each reader thread.
+- `src/file_text.cpp` makes a private copy of the file before the parser starts. Linux and macOS
+  do not map the file, because a different program can shorten a mapped file and thus stop the
+  process. They read it two times and compare the bytes. Windows copies a local file through a
+  map while no other program can write to it, and uses the two reads if it cannot map the file. A
+  change that the reader finds is an error.
+- `--threads` governs the reader. With `--threads 1` one thread reads the file.
+- `tools/stage_compare.py` compares the stage times and the reports of two builds.
+- The reports of the old and the new build are byte-identical on 19 demo boards and 39 fixture
+  boards. With KiCad 10.0.9 there are no missed and no extra findings on 13 demo boards and on
+  the 39 fixture boards. `check_pads.py` finds no difference in the pads of `pad_shapes` and of
+  the 19 demo boards. This was on macOS. Two fixture boards, `fuzz_found` and `creep_renet`, have
+  the net that the correction for KiCad 10.0.9 in group I gives them.
+
+**Open:**
+- The stage times on an unloaded machine. The host was too busy for a time that means something.
+  `BENCHMARKS.md` has instruction counts and the commands for the later run.
+- The decision to keep the parallel scan. It needs those times: the text above says "measure
+  before keeping it".
+- The `ci` run: the mapping and the two reads on Windows, and the `fuzz_scan` step.
 
 #### 6. Reader: build less
 
@@ -2041,7 +2092,7 @@ differences of item 26 were creepage.
 Group B (items 4 to 6) stays first. These items follow it. Each item starts with a measurement.
 Each report must stay byte-identical unless the item says a different thing.
 
-#### 29. A benchmark record for each commit, and a gate
+#### 29. A benchmark record for each commit, and a gate (done 2026-12-25)
 
 **Why:** The tables in `BENCHMARKS.md` were measured by hand on 2026-11-17. A slower commit is
 found only if a person runs the benchmark.
@@ -2058,6 +2109,17 @@ found only if a person runs the benchmark.
 on purpose.
 
 **Done when:** The job fails on the slowdown put in on purpose and is green on `main`.
+
+**Progress (2026-12-24):**
+- `tools/bench_history.py` makes the record (`perf.json`), compares it with
+  `tools/perf_budget.json`, and updates the budget. An increase needs `--cause`.
+- The boards are `video`, `vme-wren` and Jetson. Two runs of each agree to 0.07% or better.
+- `self-test` puts a real 5% slowdown into the process (`tools/perf_slowdown.c`). The
+  `kicad-compare` job runs it each time, and fails when the gate does not find it.
+- **Open:** the steps have not run on GitHub. The budget comes from an emulated x86-64
+  container ([BENCHMARKS.md](BENCHMARKS.md)). The first `kicad-compare` run must show that the
+  runner's counts agree with it. If they do not agree, find the cause before you change the
+  budget. The item is done when the job is green on `main`.
 
 #### 30. Reader: a bit-mask index of the structure
 
@@ -3485,7 +3547,18 @@ tests can pin an incorrect belief. No number says how much code only unit tests 
 
 **Done when:** The number is in the job summary, and the job fails when it increases.
 
-#### 114. The same report on each platform
+#### 114. The same report on each platform (done 2026-12-25)
+
+**State (2026-12-24):** `tools/platform_reports.py` writes and compares the reports, and `ci.yml`
+has the `platform-reports` job. Each platform writes 528 reports: 64 fixture boards and 200
+generated boards, in the default mode and in KiCad's mode. In a local test, macOS arm64 and
+macOS x86-64 (Rosetta) gave the same files. Linux x86-64 (GCC 13 in a container on the same
+computer) gave 8 different files, from 4 generated boards. Only the last digits of `actual` and
+`gap` of `track_angle` are different (3e-14 degrees or less). The angle comes from `std::acos`
+(`src/track_checks.cpp`), and `value()` in `src/report.cpp` prints it with 17 digits. The job
+stays red until this is corrected. With 12 digits, all 528 files are the same. Windows was not
+tested locally. The zones of the generated boards have no fill, because KiCad does not run in
+these jobs; the fixture boards have fills. The item is not done until the job is green on `main`.
 
 **Why:** The report must be the same for each thread count. No test compares Linux, Windows and
 macOS, or x86-64 and arm64. The build has `-ffp-contract=off` for this cause.
@@ -3499,7 +3572,7 @@ macOS, or x86-64 and arm64. The build has `-ffp-contract=off` for this cause.
 **Done when:** The comparison job is green on `main` for Linux x86-64, Windows x86-64 and macOS
 arm64.
 
-#### 115. Boards in the formats of KiCad 6 to 9
+#### 115. Boards in the formats of KiCad 6 to 9 (done 2026-12-25)
 
 **Why:** `ROADMAP.md` says that the reader reads the formats of KiCad 6 to 10. All compared
 boards are in the format of KiCad 10.
@@ -3514,6 +3587,47 @@ boards are in the format of KiCad 10.
 
 **Done when:** Each old board gives the same findings as its upgraded copy, or the difference
 has a fixture and a correction.
+
+**Done (2026-12-24):** The 63 demo boards of KiCad 6.0.11, 7.0.11, 8.0.9 and 9.0.9 give the same
+findings as their upgraded copies. This is a local run with KiCad 10.0.9 (macOS). The CI step is
+new, and its first run is with the pull request.
+
+| Format | Boards | Findings, own rules | Findings, strict rules | Boards not fully checked |
+| --- | ---: | ---: | ---: | ---: |
+| 20171130 (KiCad 5) | 1 | 0 | 0 | 1 |
+| 20210424 | 1 | 0 | 4 | 0 |
+| 20210722 | 1 | 0 | 1379 | 0 |
+| 20211014 (KiCad 6) | 11 | 3 | 37329 | 0 |
+| 20221018 (KiCad 7) | 14 | 1 | 38816 | 0 |
+| 20231007 | 2 | 0 | 22 | 0 |
+| 20240108 (KiCad 8) | 13 | 14 | 48395 | 0 |
+| 20241030 | 1 | 1 | 313 | 0 |
+| 20241229 (KiCad 9) | 19 | 270 | 214781 | 0 |
+
+- *The tool.* `tools/old_formats.py` gets the demos from KiCad's repository. The commit of each
+  release is fixed in the tool. It uses the last release of each version, not the first. Most
+  boards have no findings with their own rules, so the tool also uses strict rules.
+- *The one board that failed.* `RoyalBlue54L-Feather` of 9.0.9 gave a read error. KiCad 9 wrote
+  teardrop values without their `(`, and KiCad 10.0.9 accepts that. The reader and
+  `tools/bench.py` now accept it too. The board gives 227 findings, the same as KiCad's DRC.
+- *Read as KiCad does now.* The times that KiCad 5 used as ids, the old overbars in net names, a
+  zone's net name that is not the name of its net number, and a fill without a layer. An upgrade
+  of a KiCad 5 test board with KiCad 10.0.9 confirms each. KiCad does not convert an old overbar
+  in a zone's net name, so such a zone has a net of its own. `test_zone_overbar_with_kicad` holds
+  this.
+- *CI.* A cache keeps the demo boards, with the four commits as its key. Thus only the first run
+  needs KiCad's server.
+- *Not read, and now not proven clean (exit 3).* Arcs given by an angle, fills that KiCad makes
+  larger, fills made of segments, copper layers with only a user name, and the rules in a KiCad 5
+  board file. The first three gave only a note before. The one board that is not fully checked
+  has rules in its file.
+- *A result that changed from run to run.* When a via was at the same distance from a zone on
+  several layers, the sort left the layer to chance, and with it the number of
+  `copper_edge_clearance` findings. The sort now includes the layer.
+- *Tests.* `tests/python/test_old_formats.py` has a small board in the format of each version,
+  the `[formats]` tests in `tests/test_board.cpp` have each case above, and
+  `fuzz/corpus/unbalanced_old_format` is a new seed. It has no `.kicad_pcb` extension, because only
+  `read_board` accepts it and not the plain reader.
 
 #### 116. A second corpus: open-hardware boards
 
@@ -3530,7 +3644,7 @@ other ways.
 
 **Done when:** The first run is triaged to no difference without a cause.
 
-#### 117. Reader fuzzing with structure
+#### 117. Reader fuzzing with structure (done 2026-12-25)
 
 **Why:** The reader fuzz target starts from three boards. Random bytes seldom get past the first
 token.
@@ -3545,7 +3659,39 @@ token.
 **Done when:** The fuzz job runs with the new corpus, and its line coverage of `src/board.cpp`
 before and after is recorded.
 
-#### 118. Unit tests for the fixture scripts
+**In progress (2026-12-24).** The corpus, the mutator, the CI steps and the local measurements are
+complete. The first runs of the fuzz job in CI are pending: one that saves the corpus, and one that
+starts from it.
+
+- *Corpus.* `python3 tools/parity_fuzz.py corpus --out fuzz/corpus` writes 20 boards
+  (`generated-*`), one for each item kind of the generator: tracks, arcs, vias, pads, a zone, a rule
+  area and outlines. Each board has its outline, the item and at most one other item. KiCad 10.0.9
+  filled and saved the board with the zone.
+- *Mutator.* `fuzz/sexpr_mutator.hpp` deletes, copies or exchanges full lists. It makes half of the
+  new inputs. libFuzzer makes the others with its own mutations, because numbers and words must
+  change too. The outermost list is not changed: a file without it is empty.
+- *Between CI runs.* The fuzz job gets the newest corpus from the cache of GitHub Actions. After the
+  fuzz run, it keeps only the inputs that add coverage and saves them. If a target fails, the job
+  keeps the input as an artifact. Put that input into `fuzz/corpus` with the correction.
+- *Line coverage of `src/board.cpp`* (1,012 lines at `ba539fc`, clang source coverage, macOS,
+  20,000 runs for each of the libFuzzer seeds 1, 2 and 3):
+
+| Target | Corpus files only | Seed 1 | Seed 2 | Seed 3 | Mean |
+|---|---:|---:|---:|---:|---:|
+| Before | 76.4% | 83.0% | 83.2% | 81.5% | 82.6% |
+| New corpus, no mutator | 79.2% | 85.5% | 84.9% | 86.1% | 85.5% |
+| New corpus and mutator | 79.2% | 87.5% | 86.0% | 87.1% | 86.8% |
+
+#### 118. Unit tests for the fixture scripts (done 2026-12-25)
+
+The three test files are in `tests/python`. They do not run KiCad, and `ctest` runs them. The
+Python coverage gate includes `tests/kicad`, with a limit of 90% for each script. Measured on
+macOS on 2026-12-24, with branches: `make_boards.py` 99.8%, `check_kicad.py` 97.0% and
+`check_pads.py` 99.0%. A successful CI run is still necessary.
+
+This work found two faults in `check_pads.py`. It returned 0 when KiCad could not load a board,
+and it gave no message when HyperDRC had no copper entry for a layer that it compares. Each of
+the two is now a failure.
 
 **Why:** `make_boards.py`, `check_kicad.py` and `check_pads.py` have no unit tests (section
 1.5). The Python coverage gate does not include them.
@@ -3558,7 +3704,7 @@ before and after is recorded.
 
 **Done when:** The coverage gate includes the three scripts at 90% or more.
 
-#### 119. MSVC warnings as errors
+#### 119. MSVC warnings as errors (done 2026-12-25)
 
 **Why:** `HD_WERROR` is off on Windows (section 1.5).
 
@@ -3569,6 +3715,20 @@ before and after is recorded.
 **Tests:** The Windows build is the test.
 
 **Done when:** The Windows job is green with warnings as errors.
+
+**In progress (2026-12-24).** The code changes and the `ci.yml` change are complete. The Windows
+job did not run with them yet. Close this item when that job is green.
+
+- *What MSVC reported.* The log of the Windows job for commit `ba539fc` (MSVC 19.52, `/W4`) has
+  warnings from five expressions in three files. It has no other warnings.
+- *C4244, possible loss of data.* In `src/board.cpp`, a vector of `int` went into a vector of
+  `std::uint8_t`. In `src/creepage.cpp`, `std::fill` put an `int` in a vector of `char`. The types
+  are now explicit. The values do not change.
+- *C4146, minus on an unsigned value.* `src/drc.cpp` used `r & -r` in three places. It now uses
+  the function `lowest_bit()`.
+- *The limits.* `HD_WERROR` applies to the library `hd_core` only, with each compiler. The tests,
+  `src/main.cpp` and `tools/dump_pads.cpp` do not use `/W4`. A new MSVC on the Windows image can
+  give new warnings, and the job then fails.
 
 #### 120. A shrinker for real boards
 

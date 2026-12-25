@@ -211,6 +211,112 @@ under Callgrind, video.kicad_pcb on one thread executes 731.96 million instructi
 731.81 million before (+0.02%), and the best of 30 interleaved Jetson runs is 0.768 s against
 0.769 s.
 
+### The reader of item 5, before and after
+
+Measured on 2026-12-23 and 2026-12-24 on macOS 27.3 (18 cores, Apple clang 21, Release), with the
+10.0.9 demo files. *Before* is commit `415a7b9`. **The host was very busy: the load average was
+250 to 350.** Thus this section gives no wall times for the full run. It gives the instructions
+that the whole process executed and its peak memory footprint (`/usr/bin/time -l`, the run with
+the fewest instructions of three). The load of other programs changes these numbers very little.
+They show the work that is saved, not the time.
+
+| Board | Threads | Instructions before (10⁹) | After (10⁹) | Change | Peak footprint before (MB) | After (MB) |
+|---|---:|---:|---:|---:|---:|---:|
+| jetson-agx-thor-baseboard | 1 | 5.84 | 4.52 | -23% | 310 | 305 |
+| jetson-agx-thor-baseboard | 2 | 5.84 | 4.96 | -15% | 310 | 311 |
+| jetson-agx-thor-baseboard | 8 | 5.91 | 4.99 | -16% | 307 | 309 |
+| vme-wren | 1 | 6.57 | 5.51 | -16% | 301 | 303 |
+| vme-wren | 2 | 6.59 | 5.75 | -13% | 302 | 305 |
+| vme-wren | 8 | 6.59 | 5.77 | -12% | 299 | 302 |
+
+The footprint is almost the same, because the parser reads a private copy of the file, as before.
+With more than one thread, the scan is a second pass over the items that are built, so the count
+is higher than with one thread.
+
+The private copy has a cost. An earlier version of this reader (commit `6dcc305`) mapped the file
+and did not copy it. Its footprint was 225 to 235 MB, but a program that made the file shorter
+during the run could stop HyperDRC with a bus error. The `map_file` stage on macOS, the best of
+12 runs at a load average of about 150, in milliseconds:
+
+| Board | Before | Mapped (`6dcc305`) | Two reads, compared (now) |
+|---|---:|---:|---:|
+| jetson-agx-thor-baseboard | 24 | 1.2 | 17.1 |
+| vme-wren | 20 | 0.9 | 19.9 |
+
+The second read is about 7 to 10 ms of this. It is there to find a change to the file that keeps
+the size and the time of change.
+
+The processor time of the scan alone, in one part, on the same busy host (the best of 15 runs, 5
+for *before*):
+20.5 ms against 50.9 ms on Jetson, and 12.9 ms against 43.2 ms on vme-wren.
+
+**Still to measure, on an unloaded machine:** the stage times before and after, and the scan in 1
+to 16 parts. The tables above this section, and the 0.66 s for Jetson, are from before this
+change. The commands:
+
+```bash
+git worktree add ../hyperdrc-before 415a7b9
+cmake -S ../hyperdrc-before -B build-before -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF && cmake --build build-before
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
+python3 tools/stage_compare.py --before build-before/hyperdrc --after build/hyperdrc \
+  --repeat 15 --threads 1,2,4,8 --json stages.json jetson-agx-thor-baseboard.kicad_pcb vme-wren.kicad_pcb
+HD_SCAN_BOARD=jetson-agx-thor-baseboard.kicad_pcb build/tests/hd_tests "[scan-benchmark]"
+```
+
+`tools/stage_compare.py` runs the two builds in turn, prints the load average, and fails if a
+report differs.
+
+## The record of each commit, and the instruction budget
+
+The tables above were measured by hand. The `kicad-compare` job also measures each commit, with
+`tools/bench_history.py`:
+
+1. `record` counts the instructions that hyperdrc executes on three demo boards, under
+   Callgrind. It writes `perf.json`: the counts, the stage times of each compared board (from
+   `bench.json`), the commit, the machine and the tools. The file is in the job's artifact.
+   Callgrind's profiles are there too (`perf-out/`). Open one with `callgrind_annotate`.
+2. `check` compares the counts with `tools/perf_budget.json`. The job fails when a count is more
+   than 2% above its budget. It also fails when it cannot compare: a board is missing, or its
+   files are not the ones that the budget was measured on.
+3. `self-test` counts `video` again with 5% more instructions, put in on purpose
+   (`tools/perf_slowdown.c`). The job fails when the gate does not find them.
+
+An instruction count is not a time. It does not show cache misses, or a processor that waits.
+Measure times with `tools/bench.py`.
+
+The first budget, for `415a7b9` with the 10.0.9 demo files (GCC 13.3.0, Valgrind 3.22, glibc
+2.39, the versions of Ubuntu 24.04). Two runs each, in millions of instructions:
+
+| Board | First run | Second run (the budget) | Difference |
+|---|---:|---:|---:|
+| video | 730.2 | 729.6 | 0.07% |
+| vme-wren | 6,566.7 | 6,566.4 | 0.005% |
+| jetson-agx-thor-baseboard | 6,083.5 | 6,083.6 | 0.001% |
+
+These counts are from an x86-64 Ubuntu 24.04 container that ran under emulation on an Apple M5
+Max, with much other work on the machine at the same time. They are not from the GitHub runner.
+The load has no effect that these runs show on the counts, but no time from that session is
+valid, and none is given here. An earlier count on an x86-64 machine agrees: `video` had 731.96
+million instructions on 2026-11-18 (see *Stage times*), 0.3% from the budget.
+
+The checker runs on one thread in this measurement. The reader uses each processor, up to 8,
+and does not read `--threads`. On `video` (arm64), its counts for 2, 4 and 8 processors were
+656.1, 656.8 and 656.0 million: a spread of 0.13%. One processor gave 596.5 million, because the
+reader then has no threads. `record` thus stops on a machine with one processor.
+
+**To change the budget:**
+
+- Find the cause first. Compare the profile of the commit with the profile of `main`.
+- Do not increase a budget to make the job green.
+- Get `perf.json` from the artifact of the `kicad-compare` job. Then run
+  `python3 tools/bench_history.py update --record perf.json --cause "the measured cause"`.
+  The tool refuses an increase without a cause.
+- Give the same cause, with its number, in the description of the pull request.
+- Decrease the budget when a commit makes a count more than 2% smaller. The table in the job's
+  summary says so. If you do not, a later slowdown can stay below the old budget.
+- A new KiCad version can change the demo boards, and a new compiler can move a count with no
+  change here. `check` names both. Measure the budget again, and give that as the cause.
+
 ## KiCad's own load and save
 
 The action plugin saves the board before every check, so a check from KiCad's editor costs a
@@ -236,13 +342,44 @@ artifact.
 
 On the large boards the file is most of the cost: the Jetson board's 85 MB are 77% footprints
 and 16% zone fills. hyperdrc builds only what it checks and reads fill coordinates with a
-number-stream fast path; files of 4 MB and more are split across threads (the 2-core VM gains
-little from that). The checker itself is a multithreaded uniform grid. On the MPS board most
-of the check is custom rule evaluation: its rules require up to 8 mm between some nets, so
-the broad phase pairs every shape with everything within 8 mm (1.6 million pairs).
+number-stream fast path; files of 4 MiB and more are split across threads (the 2-core VM gained
+little from that before item 5). The checker itself uses multithreaded uniform grids. At the time
+of the table above, most of the check on the MPS board was custom rule evaluation: its rules
+require up to 8 mm between some nets, and the broad phase paired every shape with everything within
+8 mm (1.6 million pairs). The next section gives the effect of the per-item margins.
 
 The 0.6 s target for the Jetson board set in the plan for items 4 to 10 is missed on this VM:
 0.66 s, against 0.27 s when only tracks, vias and the outline were read.
+
+## Pairs tested with per-item margins
+
+Item 4 of [PLAN.md](PLAN.md) gives each kind of item its own margin in the broad phase. This
+table compares `415a7b9` (before) with that change. Measured on 2026-12-24 on an Apple M5 Max
+(Apple clang 21, Release), KiCad 10.0.9's demo files, `--threads 1 --all-track-errors
+--creepage-kicad`. The reports are identical on all 19 demo boards and all 39 boards of
+`tests/kicad`, with one and with more threads.
+
+| Board | Pairs, before | Pairs, after | Instructions, before (million) | Instructions, after (million) | After / before |
+|---|---:|---:|---:|---:|---:|
+| generated high voltage board | 1,553,080 | 33,959 | 1,873 | 307 | 0.16 |
+| jetson-agx-thor-baseboard | 829,305 | 220,935 | 5,838 | 5,408 | 0.93 |
+| vme-wren | 619,547 | 316,315 | 6,570 | 6,396 | 0.97 |
+| CM5_MINIMA_3 | 104,264 | 17,283 | 503 | 426 | 0.85 |
+| video | 47,912 | 44,752 | 781 | 783 | 1.00 |
+| tinytapeout-demo | 19,121 | 13,159 | 525 | 525 | 1.00 |
+| kit-dev-coldfire-xilinx_5213 | 18,988 | 16,836 | 324 | 325 | 1.01 |
+| StickHub | 15,904 | 12,193 | 149 | 149 | 1.00 |
+| One-Air-Max | 12,359 | 9,851 | 307 | 305 | 1.00 |
+| RoyalBlue54L-Feather | 9,479 | 7,753 | 539 | 539 | 1.00 |
+
+The instructions are those of the whole process, reading included. On the boards with few pairs
+the difference is within the variation between runs (up to about 3%). The generated board is a
+stand-in for the MPS board: 7,000 tracks, 12 copper layers and a net class that needs 8 mm. Its
+numbers are not those of the MPS board.
+
+**There are no times here.** Other work ran on the computer (load average 70 to 390 with 18
+logical CPUs), so the times were not usable. The pair count of the MPS board and its check
+time are not measured yet. The `mps-board` job prints both numbers.
 
 ## How to reproduce
 
@@ -251,6 +388,10 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 python3 tools/bench.py --hyperdrc build/hyperdrc --demos tests/kicad/*.kicad_pcb --json bench.json   # with kicad-cli
 python3 tools/bench.py --hyperdrc build/hyperdrc --no-kicad path/to/*.kicad_pcb                       # hyperdrc only
 python3 tools/bench.py --hyperdrc build/hyperdrc --no-creepage board.kicad_pcb                         # KiCad without its creepage rules
+python3 tools/compare_builds.py --base old/hyperdrc --new build/hyperdrc --high-voltage --runs 15 board.kicad_pcb   # two builds
+python3 tools/old_formats.py --hyperdrc build/hyperdrc --fetch demos-old                              # boards of KiCad 6 to 9, with kicad-cli
 build/hyperdrc --input board.kicad_pcb -q -v                                                           # stage times on stderr
 python3 tools/kicad_io_timing.py --demos --json kicad-io.json                                          # KiCad's load and save (pcbnew)
+python3 tools/bench_history.py record --hyperdrc build/hyperdrc --bench bench.json --out perf.json     # instruction counts (Linux, Valgrind)
+python3 tools/bench_history.py check --record perf.json                                                # against tools/perf_budget.json
 ```

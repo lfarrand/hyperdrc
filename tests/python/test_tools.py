@@ -68,6 +68,10 @@ class ScanTests(unittest.TestCase):
               ' (fp_line (layer "F.SilkS") (uuid "s")) (fp_arc (uuid "nolayer")) (pad "2" (tstamp "p2")))) )')
         self.assertEqual(bench.checked_uuids(fp), {"f", "p1", "e2", "p2"})
         self.assertEqual(list(bench.tokens('"open')), [("str", "open")])
+        # KiCad 9 wrote some teardrop values without their "(". A text that says the same is a text.
+        broken = '(kicad_pcb (footprint "R" (pad "1" smd rect (teardrops (curved_edges no)filter_ratio 0.9) (enabled yes)) (uuid "p1"))) (via (uuid "v")))'
+        self.assertEqual(bench.checked_uuids(broken), {"p1", "v"})
+        self.assertEqual(bench.parse_sexpr('(a (b)"filter_ratio" (c)max_width 1))'), ["a", ["b"], "filter_ratio", ["c"], ["max_width", "1"]])
 
 
 DRU = """(version 1)
@@ -259,7 +263,7 @@ class CompareTests(unittest.TestCase):
                "description": "Clearance violation ( clearance 0.2000 mm; actual 0.0000 mm)"}
 
         board = ('(kicad_pcb (footprint "A" (property "Reference" "A1") (pad "1" smd circle (uuid a)))'
-                 ' (module "B" (fp_text reference "B1") (pad "1" smd circle (tstamp b))))')
+                 ' (module "B" (fp_text reference "B1") (pad "1" smd circle (uuid b))))')
 
         def check(extra, contacts, base=shorts, text=board):
             return bench.compare_reports({"violations": base + extra}, {"violations": base + contacts},
@@ -761,7 +765,11 @@ class RunTests(unittest.TestCase):
         board = '(kicad_pcb (footprint "R" (uuid "%s") (pad "1" smd rect (uuid "%s"))))'
         scope = bench.checked_uuids(board % (a.upper(), b))
         self.assertEqual(scope, {a, b})
-        self.assertEqual(bench.checked_uuids('(kicad_pcb (via (tstamp "ABC")))'), {"ABC"})
+        # A time of KiCad 5 is the end of the id in KiCad's report.
+        time = "00000000-0000-0000-0000-00005a3bc0d1"
+        self.assertEqual(bench.checked_uuids('(kicad_pcb (via (tstamp 5A3BC0D1)) (via (uuid "ABC")))'), {time, "ABC"})
+        self.assertEqual(bench.checked_uuids('(kicad_pcb (module M (tstamp 5A3BC0D1)))'), {time})
+        self.assertEqual(set(bench.board_pads('(kicad_pcb (module M (fp_text reference R1) (pad 1 smd rect (tstamp 5A3BC0D1))))')[0]), {time})
 
         def report(first, second, kicad=False):
             v = {"type": "clearance", "severity": "error", "items": [{"uuid": first}, {"uuid": second}]}

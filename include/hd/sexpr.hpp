@@ -72,9 +72,11 @@ struct ParseFilter {
     NestedKeepFn nested = nullptr;
 };
 SNode parse_sexpr(std::string_view text, const ParseFilter& filter);
-// As above, adding the time of the scan for top-level items (parallel reader only) and of the
-// rest of the parse to `times` (may be null).
-SNode parse_sexpr(std::string_view text, const ParseFilter& filter, StageTimes* times);
+// As above, on up to `threads` threads (0: one for each core, up to 8; texts under 4 MiB are
+// always read on one), adding the time of the scan for top-level items (0 on one thread) and
+// of the rest of the parse to `times` (may be null). The filter's functions are called on
+// those threads. The tree is the same for any number of them.
+SNode parse_sexpr(std::string_view text, const ParseFilter& filter, StageTimes* times, unsigned threads = 0);
 
 // True if `s` parses completely as a finite floating point number.
 bool parse_number(std::string_view s, double& out);

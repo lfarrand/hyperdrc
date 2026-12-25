@@ -98,7 +98,7 @@ Any option overrides the project.
 | `--epsilon-um N` | 0.5 | Distance rules are relaxed by this much (KiCad's `DRCEpsilon`). |
 | `--all-track-errors` | | A pair with a copper finding also gets its hole clearance finding (as `kicad-cli pcb drc --all-track-errors`). |
 | `--keep-nets` | | Keep every track's and via's net as in the file (KiCad gives them the net of the pads they touch first). |
-| `--threads N` | all cores | Worker threads. The output is identical for any N. |
+| `--threads N` | all cores | Threads for reading and checking (reading uses 8 at most by default, and one for a file below 4 MiB). The output is identical for any N. |
 | `--max-print N` | 20 | Violations listed on stdout (0 = none). |
 | `-q`, `-v` | | Quiet (no summary); verbose (notes, and the time of each stage, on stderr). |
 | `--timing` | | Add the time of each stage to the report (`timing`, in seconds). It describes the run, so it differs from run to run. |
@@ -152,6 +152,17 @@ updates) one issue when they differ, with the failing boards shrunk to the few i
 still differ in its artifact. The issue comments include each failed seed and its UTC date.
 Confirm the cause before you add a seed to the list.
 
+`tools/old_formats.py` checks the reader on older files. It gets KiCad's demo boards of KiCad 6, 7, 8
+and 9 from KiCad's repository, and `kicad-cli pcb upgrade` writes a copy of each in the format of
+KiCad 10. HyperDRC must give the same findings for the old board and for the copy, with the board's
+own rules and with strict rules that give many findings. `kicad-compare` runs it and fails on a
+difference.
+
+`tools/platform_reports.py` makes sure that the report is the same on each platform. Each build job
+in CI writes the reports of the boards in `tests/kicad` and of 200 generated boards. The
+`platform-reports` job compares them byte for byte for Linux x86-64, Windows x86-64 and macOS
+arm64, without the fields `seconds` and `threads`. This needs no KiCad.
+
 Every KiCad finding outside that scope goes into a ledger, printed as the table "What KiCad
 finds that HyperDRC doesn't check" and kept per board in the JSON with hyperdrc's stage times.
 `tools/kicad_io_timing.py --demos` times KiCad's own load and save of each board with its
@@ -167,10 +178,10 @@ that the map does not have.
 | Path | What |
 |---|---|
 | `include/hd/`, `src/` | Checker library and CLI ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
-| `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tool, plugin and plan-consistency tests |
+| `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tests of the tools, the plugin, the `tests/kicad` scripts (without KiCad) and the plan's consistency |
 | `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
-| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests; the creepage engine; the ports of KiCad's integer, arc and pad geometry (`-DHD_FUZZ=ON`, Clang). Seed corpora, including inputs that once failed, in `fuzz/corpus*` |
-| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `kicad_types.py`: the scope map and its comparison with KiCad; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
+| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests; the creepage engine; the ports of KiCad's integer, arc and pad geometry; the scan and the parallel reader of large files (`-DHD_FUZZ=ON`, Clang). `sexpr_mutator.hpp`: the board reader's mutator, which changes full S-expressions. Seed corpora, including a board for each kind of item and inputs that once failed, in `fuzz/corpus*` |
+| `tools/` | `bench.py`: speed and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `bench_history.py`: the benchmark record of each commit, and the instruction budget that CI holds it to (`perf_budget.json`; `perf_slowdown.c` is the slowdown put in on purpose that tests the gate); `stage_compare.py`: the stage times and the reports of two builds; `compare_builds.py`: compares two builds on speed and findings; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `kicad_types.py`: the scope map and its comparison with KiCad; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue, boards for the reader's fuzz corpus; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `old_formats.py`: boards in the formats of KiCad 6 to 9 against their upgraded copies; `platform_reports.py`: writes the reports of one platform and compares those of all platforms; `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |
 | `docs/research/` | Reference material, not built: the DRC and creepage work from the MPS Switching Cell project |

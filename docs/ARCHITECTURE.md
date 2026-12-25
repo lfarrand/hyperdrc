@@ -13,6 +13,9 @@ nanometre, and every value read from a file is rounded to one).
 | File | Role |
 |---|---|
 | `sexpr.hpp/.cpp` | S-expression reader for KiCad files (quotes with `\"`/`\\` escapes, line numbers, depth cap). A filter skips unwanted items with a paren scan instead of building them; large files are split across threads. |
+| `scan.hpp/.cpp` (internal) | The scan: finds parentheses, quotes and newlines 64 bytes at a time (SSE2, NEON, or 8-byte words), and from them the extent and line of each top-level item, on one or more threads. |
+| `file_text.hpp/.cpp` (internal) | A private copy of the board file, made with checks for a change to the file meanwhile. |
+| `parallel.hpp` (internal) | Runs a few pieces of work on a thread each; the error of the lowest-numbered piece is thrown. |
 | `board.hpp/.cpp` | The board model: copper stack, nets (KiCad ≤ 9 net table or KiCad 10 names), tracks, exact arcs, vias, Edge.Cuts graphics, footprints (placement, attributes, net ties, overrides, courtyard graphics), pads (shape, padstack layers, holes and slots, overrides) and zones (outline, fills, rule-area flags). |
 | `pad.hpp/.cpp` | Pad copper and holes as exact shapes in board coordinates: circles and ovals as segments with a radius, rectangles, round-rects, chamfered rects, trapezoids and custom pads as polygons (with a radius where rounded). |
 | `polygon.hpp/.cpp` | Polygons with holes (even-odd), with a grid index of edges and a banded point-in-polygon test for large ones; exact distances from points, segments, arcs and other polygons. |
@@ -24,6 +27,8 @@ nanometre, and every value read from a file is rounded to one).
 | `areas.hpp/.cpp` (internal) | Courtyards from their graphics, and the area tests: overlap deeper than the DRC epsilon, enclosure, track keepouts. |
 | `dru.hpp/.cpp` | Custom rules: the `.kicad_dru` reader, the condition language compiled to a small tree, and its evaluation with KiCad's semantics. |
 | `constraints.hpp/.cpp` | Which value of a constraint applies to an item or a pair (`DRC_ENGINE::EvalRules`): implicit rules, then custom rules in file order. |
+| `margins.hpp/.cpp` (internal) | How far each kind of item's bounding box is grown, so that the broad phase misses no pair a rule can apply to. |
+| `resolve_cache.hpp` (internal) | The cache of resolved constraints: a flat table with a hash map behind it. |
 | `json.hpp/.cpp`, `rules.hpp/.cpp`, `project.hpp/.cpp` | The `.kicad_pro` reader: constraints, net classes, assignments, patterns, priorities, diff pair gaps, severities. |
 | `drc.hpp/.cpp` | The checker. |
 | `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a tangent visibility graph and Dijkstra; a `Network` of many conductors for many searches. |
@@ -41,9 +46,32 @@ footprints and 16% zone fills. The reader builds only what it uses: top-level `s
 Edge.Cuts and courtyard graphics and copper-layer items (others are skipped by counting
 parentheses, respecting quoted strings and counting lines). Zone fills (`filled_polygon`) are
 skipped by the tree builder and read straight from the file text with a number-stream parser.
-Files of 4 MB and more are first scanned for the start of each top-level item and then read in
-parallel runs; a malformed file falls back to the plain reader, which reports the error and
-its line.
+Every scan past text goes from one parenthesis, quote or newline to the next through a bit mask
+of 64 bytes, so the bytes between them cost almost nothing.
+
+The parser reads a private copy of the file. Thus a later change to the file has no effect on the
+run. On Linux and macOS the reader does not map the file: another program can make a mapped file
+shorter, and the next access past the new end stops the process (`SIGBUS`). There, the reader
+reads the file two times through the same open file and compares the bytes. On Windows it copies a
+local file through a read-only map. It opens the file so that no other program can open it for
+writing, and Windows does not let a program shorten a mapped file. If the map is not possible (a
+program has the file open for writing, or the file is on a different machine), Windows also uses
+the two reads. If the size, the time of change or a byte is different, the run stops with an
+error. This finds usual changes, but it is not an atomic snapshot: a program that changes bytes
+and puts them back between the two reads is not found. The path must name a regular file. A pipe
+is an error.
+
+Files of 4 MiB and more are read on several threads (`--threads`; 8 at most by default). First
+the scan finds where each top-level item starts and ends, and its line. The text is cut into one
+part for each thread, at line starts. Each part is scanned as if no quoted string is open where
+it starts, and keeps only the lists at the lowest level that it reaches, because the depth at its
+start is not known yet. Then the parts are joined in order. If one part ends in a string, the
+next one started wrong, and the file is scanned again as one part. After the scan, each thread
+builds a run of the items. It jumps over an item that is not kept, and it checks that each item
+it builds ends where the scan says. If the text is malformed, or has a quote in an unquoted word
+(KiCad writes none), the plain reader reads the file from the start, and reports the error and
+its line. `tests/test_scan.cpp` and `fuzz/fuzz_scan.cpp` hold the scan to a byte at a time
+reference, and the parallel reader to the plain one.
 
 ## Connectivity
 
@@ -69,13 +97,30 @@ copper shapes) or outline. Tracks and arcs are one copper shape; vias are a copp
 they are flashed, a bare-hole disc where not, and a hole; pads are one copper shape per part
 of each distinct per-layer shape, plus a hole (round or a slot).
 
-**Broad phase.** A uniform grid. Each shape's bounding box is grown by half of the largest
-distance any rule can require (pad and footprint overrides and custom rules included), so two
-shapes that could violate a rule have overlapping boxes. The cell size is about the mean box
-size (at least 50 µm), doubled until the cell count is within 4 × shapes; the grid is two
-flat arrays (CSR). A pair is tested only in the cell that holds the low corner of the boxes'
-overlap, so there is no "seen" set and no locking. Cells are handed out in chunks from an
-atomic counter; each thread appends to its own list.
+**Margins.** Each shape's bounding box is grown by the shape's own *margin*. For each two
+shapes, the two margins together are at least the largest distance a rule can require between
+them. Thus two shapes that could violate a rule have overlapping boxes. `item_margins`
+(`margins.cpp`, which has the proof) calculates a margin for each kind of item:
+
+- It shares each required distance between the two sides: the net class clearance by the class
+  of each item, a hole clearance on the hole, an edge clearance on the outline, a pad's own
+  clearance on the pad.
+- `ConstraintResolver::reaches` finds the items that can be item A or item B of a custom rule.
+  `may_hold` evaluates the condition for one item, with the other item unknown (three-valued
+  logic: false, true, or not known). Only "false" excludes the item.
+- A rule's distance goes on both sides in halves, or on one side in full. The code uses the
+  alternative that is likely to give the fewest pairs. For a rule such as "8 mm from the high
+  voltage nets to all other nets", only the high voltage copper gets a large margin.
+
+**Broad phase.** Two uniform grids: a fine grid, and a coarse grid for the shapes whose margin
+is large in relation to the size of the shapes. The cell size of each is about its mean box
+size (at least 50 µm), doubled until the cell count is within 4 × shapes. Each grid is two flat
+arrays (CSR). Pairs in one grid are tested only in the cell that holds the low corner of the
+boxes' overlap, so there is no "seen" set and no locking. Each coarse shape also looks at the
+fine grid below its box, with the same condition for the cell. Work is handed out in chunks
+from an atomic counter; each thread appends to its own list. The narrow phase first compares
+the distance between the two boxes with the margins of that pair, and stops there if the
+shapes are too far apart.
 
 **Narrow phase** (KiCad's `drc_test_provider_copper_clearance`, `hole_to_hole`,
 `edge_clearance` and friends), for each pair with a layer in common:
@@ -91,7 +136,7 @@ Distances are exact for segments, arcs and polygons. A finding is raised when th
 `max(0, rule - epsilon)` (KiCad's `DRCEpsilon`, 0.5 µm).
 
 **Zones.** Fills are as KiCad left them (no refill; a zone with no fill is reported as not
-checked and makes the exit code 3). Each fill looks at the grid cells under it: items and
+checked and makes the exit code 3). Each fill looks at the cells under it in both grids: items and
 holes of other nets (and no-net items against a no-net pour) are clearance and hole clearance
 findings, never shorts; the outline gets one finding per zone and layer. Pours of two nets are
 compared only when their fills' boxes meet, by their edges; a teardrop is tested like a track.
@@ -141,7 +186,11 @@ minimum. A diff pair's class gap replaces the clearance between partners.
 property an item lacks is undefined, equal to nothing; conditions are tried as (A, B) and then
 (B, A)) and evaluated against a `RuleItem`, what a condition can see of an item. Items that
 look the same to every condition share one interned `RuleItem`, so resolved constraints are
-cached per (constraint, kind of item, kind of item, layer) per thread. A rule using anything
+cached per (constraint, kind of item, kind of item, layer) per thread. The cache
+(`resolve_cache.hpp`) is a flat table. It makes the row of a (constraint, kind, layer) when that
+row is first necessary, and uses a hash map when the table reaches its limit (2²¹ cells, 8 MB
+for each thread, and the same limit for the index of the rows). A layer that the board does not
+use has no row: its answers are always in the hash map. A rule using anything
 HyperDRC can't evaluate is "not applied": listed in the report, and the run can't come out
 clean (exit 3).
 
@@ -258,6 +307,34 @@ Creepage needs all the copper: the reader counts the graphics and visible text o
 layers that it doesn't read (`Board::unread_copper`), and the command line reports creepage
 as not fully checked (exit 3) when a creepage rule is applied to a board that has any.
 
+## Older file formats
+
+The reader takes the formats of KiCad 6 to 9 as KiCad 10.0.9 does
+(`pcb_io_kicad_sexpr_parser.cpp`). `tools/old_formats.py` compares KiCad's demo boards of those
+versions with their upgraded copies. These are the differences from the format of KiCad 10:
+
+- Net numbers and a net table (before KiCad 10). When a zone's `net_name` and its net number are
+  different, the name applies.
+- A `tstamp` for the id (KiCad 7 and older). KiCad 5 wrote a time of up to 8 hexadecimal digits,
+  which becomes the end of the id.
+- Teardrop values without their `(`, which KiCad 9 wrote in some files:
+  `(curved_edges no)filter_ratio 0.9)`. The brackets then do not balance. The reader puts the `(`
+  back and reads the text again, but only after the first read fails.
+- Overbars in net names as `~NAME~` before 20210606. They become `~{NAME}`. KiCad 10.0.9 does not
+  convert a zone's `net_name`: a zone on `~NAME~` then has a net of its own, and HyperDRC does the
+  same.
+- A zone fill without a layer is on the zone's first layer.
+
+These parts of older files (KiCad 5, and the versions before the KiCad 6 release) are not read. Each
+gives a note, and the board is not fully checked (exit 3):
+
+- an arc given by its centre and an angle, on the outline, in a courtyard or in a custom pad;
+- a fill that KiCad makes larger by half the zone's minimum width (a file before 20250210 without
+  `(filled_areas_thickness no)`), and a fill made of segments;
+- a copper layer that has only the name the user gave it;
+- the rules in the board file (`net_class`, and the limits in `setup`), which KiCad then uses and
+  not those of the project (`Board::unread_rules`).
+
 ## Robustness
 
 - The input files are never written. The report is written to a temporary file and renamed
@@ -280,6 +357,13 @@ as not fully checked (exit 3) when a creepage rule is applied to a board that ha
   compared as integers). Turned polygons (rectangular and round-rect pads off the axes), arcs,
   curved board edges, hole to hole and creepage are not ported yet; the generator keeps those a
   few nm away from every tie.
+- The same report on each platform: each `build-test` job in CI runs `tools/platform_reports.py
+  write` on the fixture boards and on 200 generated boards, without KiCad. It checks each board in
+  the default mode and in KiCad's mode, with 1 and with 8 threads. The `platform-reports` job then
+  compares the reports of Linux x86-64, Windows x86-64 and macOS arm64 byte for byte. Only
+  `seconds` and `threads` are removed. The bundle also has the exit codes and the SHA-256 of each
+  input file, which show if the platforms read the same boards. A missing bundle, a missing report
+  or a bundle from a different platform fails the job.
 - KiCad does not measure an arc on the exact circle through its three points. It moves the centre
   to a multiple of 100 or 10 nm when that is inside its estimate of the rounding error, and it
   takes the radius from the start point. The copper can then be up to about 40 nm from the exact
@@ -293,8 +377,14 @@ as not fully checked (exit 3) when a creepage rule is applied to a board that ha
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
   kernel and area tests, the creepage engine (determinism, the limit, continuous paths whose
-  steps add up, the straight-gap lower bound, on both faces with walls), and the ports of KiCad's
-  integer, arc and pad geometry, and the whole suite under ASan/UBSan and TSan.
+  steps add up, the straight-gap lower bound, on both faces with walls), the ports of KiCad's
+  integer, arc and pad geometry, the scan and the parallel reader of large files, and the whole
+  suite under ASan/UBSan and TSan.
+  The target of the board reader starts from a small board for each kind of item that
+  `parity_fuzz.py` draws (`fuzz/corpus/generated-*`, made by `parity_fuzz.py corpus`). Half of its
+  new inputs come from a mutator that deletes, copies or exchanges full S-expressions
+  (`fuzz/sexpr_mutator.hpp`), because random bytes seldom get past the first token. CI keeps the
+  inputs that add coverage in a cache, and the next run starts from them.
   Inputs a fuzz run once failed on are kept in `fuzz/corpus*` and replayed first on every run:
   `fuzz/corpus_geometry/near-straight-arc` is an arc whose centre is hundreds of metres away,
   where the witness points once missed the distance by 61 fm.

@@ -11,8 +11,8 @@
 namespace hd {
 
 enum class Stage : std::size_t {
-    MapFile,           // reading the file into memory, and releasing it
-    Scan,              // the serial scan for top-level items (0 when the file is read on one thread)
+    MapFile,           // copying the file into memory, and releasing the copy
+    Scan,              // the scan for top-level items (0 when the file is read on one thread)
     Parse,             // building the S-expression tree, and freeing it
     BuildBoard,        // turning the tree into the board, fills excepted
     ReadFills,         // zone fills: coordinates and polygons

@@ -2,21 +2,64 @@ name: ci
 on: [push, pull_request]
 jobs:
   build-test:
+    name: build-test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86-64
+            hyperdrc: build/hyperdrc
+          - os: windows-latest
+            platform: windows-x86-64
+            hyperdrc: build/Release/hyperdrc.exe
+          - os: macos-latest
+            platform: macos-arm64
+            hyperdrc: build/hyperdrc
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - name: Configure
         shell: bash
-        # warnings are errors on GCC/Clang; MSVC /W4 is advisory until it has been cleaned
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_WERROR=${{ matrix.os == 'windows-latest' && 'OFF' || 'ON' }}
+        # Warnings in hd_core are errors with each compiler: GCC, Clang and MSVC (/W4 /WX).
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_WERROR=ON
       - name: Build
         run: cmake --build build --config Release --parallel 4
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - uses: actions/setup-python@v5
+        # The same Python on each platform makes the generated boards.
+        with:
+          python-version: "3.12"
+      - name: Reports of this platform
+        # The fixture boards and 200 generated boards, each with 1 and with 8 threads
+        # (tools/platform_reports.py). The platform-reports job compares the bundles.
+        run: python tools/platform_reports.py write --hyperdrc ${{ matrix.hyperdrc }} --out platform-reports --jobs 4
+      - name: Keep the reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-reports-${{ matrix.platform }}
+          path: platform-reports/
+          if-no-files-found: error
+  platform-reports:
+    # The reports must be the same, byte for byte, on Linux x86-64, Windows x86-64 and macOS
+    # arm64. This job also runs after a build-test job failed: that platform then has no bundle,
+    # and a missing bundle fails the comparison. It must not show as skipped.
+    needs: build-test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: platform-reports-*
+          path: bundles
+      - name: Compare the reports of the platforms
+        run: >
+          python3 tools/platform_reports.py compare
+          linux-x86-64=bundles/platform-reports-linux-x86-64
+          windows-x86-64=bundles/platform-reports-windows-x86-64
+          macos-arm64=bundles/platform-reports-macos-arm64
   coverage:
     runs-on: ubuntu-latest
     steps:
@@ -31,8 +74,12 @@ jobs:
         env:
           HD_BIN: build/hyperdrc
         run: |
-          python3 -m coverage run --branch --include="tools/*,kicad_plugin/*" -m unittest discover -s tests/python -p "test_*.py"
+          python3 -m coverage run --branch --include="tools/*,kicad_plugin/*,tests/kicad/*" -m unittest discover -s tests/python -p "test_*.py"
           python3 -m coverage report -m --fail-under=90
+          # The total can hide a file with few lines, so each fixture script has its own limit.
+          for script in tests/kicad/*.py; do
+            python3 -m coverage report --include="$script" --fail-under=90
+          done
   sanitizers:
     # Address + undefined-behaviour sanitizers over the whole suite (including the fuzz tests),
     # and the thread sanitizer over the same tests (the checker runs on several threads).
@@ -66,15 +113,39 @@ jobs:
   fuzz:
     # Short libFuzzer runs over the board reader, checker and project reader, and over the
     # custom rule reader, condition language and their application, over the polygon kernel,
-    # over the creepage engine, and over the ports of KiCad's integer, arc and pad geometry.
+    # over the creepage engine, over the ports of KiCad's integer, arc and pad geometry,
+    # and over the scan and the parallel reader of large files.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks
-      - run: |
-          mkdir -p corpus && cp fuzz/corpus/* corpus/
+      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks fuzz_scan
+      - name: Get the reader corpus of an earlier run
+        # Each run starts from what the runs before it found: on its branch, else on main. A cache
+        # does not change once it is saved, so each run saves its own and takes the newest.
+        uses: actions/cache/restore@v6
+        with:
+          path: corpus
+          key: fuzz-board-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-board-corpus-
+      - name: Fuzz the board and project readers and the checker
+        run: |
+          mkdir -p corpus
+          echo "inputs from earlier runs: $(ls corpus | wc -l)"
+          cp fuzz/corpus/* corpus/
           build/fuzz/fuzz_board -max_total_time=120 -max_len=8192 -rss_limit_mb=2048 corpus
+      - name: Keep only the inputs that add coverage
+        # Without this step the corpus grows with each run.
+        run: |
+          mv corpus corpus-all
+          mkdir corpus
+          build/fuzz/fuzz_board -merge=1 -max_len=8192 -rss_limit_mb=2048 corpus corpus-all
+          echo "inputs kept: $(ls corpus | wc -l)"
+      - name: Keep the reader corpus for the next run
+        uses: actions/cache/save@v6
+        with:
+          path: corpus
+          key: fuzz-board-corpus-${{ github.run_id }}-${{ github.run_attempt }}
       - run: |
           mkdir -p corpus_rules && cp fuzz/corpus_rules/* corpus_rules/
           build/fuzz/fuzz_rules -max_total_time=120 -max_len=4096 -rss_limit_mb=2048 corpus_rules
@@ -85,6 +156,22 @@ jobs:
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=64 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_track_checks -max_total_time=60 -max_len=64 -rss_limit_mb=2048
+      - run: |
+          mkdir -p corpus_scan && cp fuzz/corpus/*.kicad_pcb corpus_scan/
+          build/fuzz/fuzz_scan -max_total_time=60 -max_len=8192 -rss_limit_mb=2048 corpus_scan
+      - name: Keep the input that failed
+        # It can come from the corpus of an earlier run, so it is not in the repository. libFuzzer
+        # prints only small inputs in the log.
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: |
+            crash-*
+            leak-*
+            oom-*
+            timeout-*
+          if-no-files-found: ignore
   kicad-compare:
     # Real KiCad 10: check the demo boards and the purpose-made boards in tests/kicad with
     # hyperdrc and with kicad-cli, and compare findings and speed. A gate: it fails on any KiCad
@@ -146,6 +233,24 @@ jobs:
         run: |
           python3 tools/parity_fuzz.py run --hyperdrc build/hyperdrc --seed-file tools/parity_seeds.json \
             --jobs 4 --time-limit 600 --out regressions-out --json regressions.json --markdown regressions.md
+      - name: Key of the demo boards of KiCad 6 to 9
+        # The commits that tools/old_formats.py gets.
+        id: old-demos
+        run: python3 -c 'import sys; sys.path.insert(0, "tools"); import old_formats; print("key=" + "-".join(old_formats.RELEASES.values()))' >> "$GITHUB_OUTPUT"
+      - name: Demo boards of KiCad 6 to 9 from the cache
+        # Then only the first run needs KiCad's server. The cache is written when the job is green.
+        uses: actions/cache@v6
+        with:
+          path: demos-old/*/demos
+          key: old-demos-${{ steps.old-demos.outputs.key }}
+      - name: Boards in the formats of KiCad 6 to 9
+        # tools/old_formats.py: KiCad's demo boards of those versions, from KiCad's repository. Each
+        # must give the same findings as the copy that "kicad-cli pcb upgrade" makes of it.
+        run: |
+          set -o pipefail
+          python3 tools/old_formats.py --hyperdrc build/hyperdrc --fetch demos-old --jobs 4 \
+            --json old-formats.json --markdown old-formats.md
+          HD_BIN=build/hyperdrc python3 tests/python/test_old_formats.py FormatTests.test_with_kicad FormatTests.test_zone_overbar_with_kicad
       - name: Pads as KiCad reads them
         # Every pad of the demo boards and of tests/kicad/pad_shapes against KiCad's own (its
         # Python module): position, layers, hole, and copper shape at sample points.
@@ -167,6 +272,27 @@ jobs:
             echo "::error::tests/kicad differs from what make_boards.py writes: run it and commit the boards"
             exit 1
           fi
+      - name: Install Valgrind
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind
+      - name: Benchmark record of this commit
+        # The instruction counts of three demo boards (Callgrind) and the stage times of the
+        # comparison above, in perf.json (docs/BENCHMARKS.md). The profiles are in perf-out/.
+        run: |
+          python3 tools/bench_history.py record --hyperdrc build/hyperdrc --bench bench.json --out perf.json \
+            --profiles perf-out --jobs 2
+      - name: Instruction counts against the budget
+        # A gate: it fails when a count is more than 2% above tools/perf_budget.json. Find the
+        # cause. Do not increase the budget to make the job green.
+        run: |
+          set -o pipefail
+          echo >> bench.md
+          python3 tools/bench_history.py check --record perf.json | tee -a bench.md
+      - name: The budget gate finds a slowdown put in on purpose
+        # Counts one board again with 5% more instructions. Fails when the gate does not find them.
+        run: |
+          set -o pipefail
+          echo >> bench.md
+          python3 tools/bench_history.py self-test --hyperdrc build/hyperdrc --record perf.json | tee -a bench.md
       - name: KiCad's own load and save times
         # What the save the action plugin forces before every check costs (docs/BENCHMARKS.md).
         # After the gates, so a failure here can't hide theirs.
@@ -184,6 +310,7 @@ jobs:
           cat bench.md >> "$GITHUB_STEP_SUMMARY" || true
           if [ -f fuzz.md ]; then { echo; cat fuzz.md; } >> "$GITHUB_STEP_SUMMARY"; fi
           if [ -f regressions.md ]; then { echo; cat regressions.md; } >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f old-formats.md ]; then { echo; cat old-formats.md; } >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
@@ -193,6 +320,8 @@ jobs:
             bench.json
             bench.md
             kicad-io.json
+            perf.json
+            perf-out/
             bench-out/*.json
             drift/
             fuzz.json
@@ -201,6 +330,8 @@ jobs:
             regressions.json
             regressions.md
             regressions-out/
+            old-formats.json
+            old-formats.md
   mps-token:
     # Whether MPS_REPO_TOKEN is set. A job's own `if:` can't read secrets, so mps-board asks this
     # job: without the secret (a fork, or the secret removed) mps-board shows as skipped rather

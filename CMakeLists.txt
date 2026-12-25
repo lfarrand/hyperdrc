@@ -15,6 +15,8 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 add_library(hd_core STATIC
+  src/file_text.cpp
+  src/scan.cpp
   src/sexpr.cpp
   src/geometry.cpp
   src/board.cpp
@@ -30,6 +32,7 @@ add_library(hd_core STATIC
   src/track_checks.cpp
   src/dru.cpp
   src/constraints.cpp
+  src/margins.cpp
   src/creepage_board.cpp
   src/kicad_creep.cpp
   src/drc.cpp

@@ -258,6 +258,17 @@ TEST_CASE("hyperdrc --timing: every stage in the report, adding up to the run", 
     CHECK(without_run_fields(read_file(rep1)) == without_run_fields(text));
     CHECK(without_run_fields(plain_text) == without_run_fields(text));
 
+    // The reader too: on one thread there is no scan for the others' work, even for a large file.
+    std::string big = busy_board();
+    big.insert(big.rfind(')'), std::string(std::size_t{4} << 20, ' '));
+    auto large = hd::test::write_tmp("timing_large.kicad_pcb", big);
+    for (const char* threads : {"1", "3"}) {
+        Run l = run({"--input", large.string(), "--report", "-", "-q", "--timing", "--threads", threads});
+        CHECK(l.rc == kExitViolations);
+        const Json lj = parse_json(l.out);
+        CHECK((lj.get("timing")->get("scan")->number > 0) == (std::string(threads) != "1"));
+    }
+
     // To stdout too.
     Run out = run({"--input", in.string(), "--report", "-", "--timing"});
     CHECK_THAT(out.out, ContainsSubstring("\"timing\": {\"total\": "));

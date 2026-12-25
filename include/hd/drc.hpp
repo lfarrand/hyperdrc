@@ -82,6 +82,10 @@ struct DrcOptions {
     // joins the outer faces over the board's walls and crosses other copper for free, so it is
     // never longer.
     bool creepage_kicad = false;
+    // For the tests: the reference that the per-item margins are compared with. Every box is
+    // grown by half of the largest distance any rule can require, and no pair is refused by its
+    // boxes. Slower, with the same findings; only `pairs_tested` differs.
+    bool uniform_margins = false;
 };
 
 struct DrcResult {

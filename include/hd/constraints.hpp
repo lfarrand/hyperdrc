@@ -55,6 +55,16 @@ public:
     // that looks at the items might hold, so its rule counts.
     double bound(Constraint c, int na, int nb, int layer) const;
 
+    // Each applied custom rule with a constraint c whose min is above `above`, and which items
+    // can be on its A and B side in some pair, on some layer: two items the rule matches always
+    // have one on each side. The other item is unknown, so the masks can hold too many items,
+    // never too few. In rule order.
+    struct Reach {
+        double distance = 0;               // the min
+        std::vector<char> side[2];         // per item of `items`: may be item A, item B
+    };
+    std::vector<Reach> reaches(Constraint c, const std::vector<RuleItem>& items, double above) const;
+
     // The last applied custom rule disallowing item `a` (whose kind is `mask`, a disallow::
     // flag, and which is on `layers`: copper layers, plus kFront/kBack for a footprint with
     // a courtyard on that side), as KiCad's DISALLOW evaluation: a rule counts when it
@@ -78,6 +88,7 @@ private:
     std::vector<int> partner_;                     // diff pair partner net, -1: none
     std::vector<std::optional<double>> pair_gap_;  // its class's diff pair gap
 
+    static bool on_layer(const DruRule& r, int layer);
     bool applies(const DruRule& r, Constraint c, const RuleItem& a, const RuleItem* b, int layer) const;
     double class_clearance(const RuleItem& it) const;
 };

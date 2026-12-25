@@ -1,5 +1,7 @@
 add_executable(hd_tests
   test_sexpr.cpp
+  test_scan.cpp
+  test_file_text.cpp
   test_geometry.cpp
   test_polygon.cpp
   test_pad.cpp
@@ -9,6 +11,7 @@ add_executable(hd_tests
   test_project.cpp
   test_dru.cpp
   test_constraints.cpp
+  test_margins.cpp
   test_drc.cpp
   test_drc_pads.cpp
   test_kicad_int.cpp
@@ -25,10 +28,11 @@ add_executable(hd_tests
   test_cli.cpp
   test_timing.cpp
   test_fuzz.cpp
+  test_sexpr_mutator.cpp
 )
 target_link_libraries(hd_tests PRIVATE hd_core Catch2::Catch2WithMain)
-target_include_directories(hd_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_compile_definitions(hd_tests PRIVATE HD_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/tmp")
+target_include_directories(hd_tests PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/fuzz)
+target_compile_definitions(hd_tests PRIVATE HD_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/tmp" HD_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 include(Catch)
 catch_discover_tests(hd_tests)
 
@@ -44,6 +48,21 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME python_kicad_io COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_kicad_io.py)
   add_test(NAME python_parity_fuzz COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_parity_fuzz.py)
   set_tests_properties(python_parity_fuzz PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_compare_builds COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_compare_builds.py)
+  set_tests_properties(python_compare_builds PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_old_formats COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_old_formats.py)
+  set_tests_properties(python_old_formats PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_stage_compare COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_stage_compare.py)
+  set_tests_properties(python_stage_compare PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_board_changes COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_board_changes.py)
+  set_tests_properties(python_board_changes PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_bench_history COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bench_history.py)
+  add_test(NAME python_platform_reports COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_platform_reports.py)
+  set_tests_properties(python_platform_reports PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
   add_test(NAME python_docs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_docs.py)
   add_test(NAME python_plan_graph COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_plan_graph.py)
+  # The scripts of tests/kicad. These tests do not run KiCad.
+  add_test(NAME python_make_boards COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_make_boards.py)
+  add_test(NAME python_check_kicad COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_check_kicad.py)
+  add_test(NAME python_check_pads COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_check_pads.py)
 endif()

@@ -5,8 +5,12 @@
 docs/PLAN.md exist, every file they link to exists, the plan's items are numbered 1 to N with
 none missing, and its table and its item headings agree on which items are done and when.
 The plan's dependency graph has its own test, test_plan_graph.py.
+Also tests AGENTS.md's rule for the files in this folder: ctest runs each one as a script, and
+unittest.main() is the last thing in it.
 Needs neither KiCad nor the hyperdrc binary."""
+import ast
 import datetime
+import glob
 import os
 import re
 import unittest
@@ -105,6 +109,14 @@ def status_date(status):
     raise ValueError("unknown status %r (use 'not started', 'in progress' or 'done YYYY-MM-DD')" % status)
 
 
+def ends_with_main(source):
+    """True if the last statement is 'if __name__ == "__main__": unittest.main()'. In a script,
+    unittest.main() does not see a test that comes after it, and nothing reports that."""
+    body = ast.parse(source).body
+    main = ast.parse('if __name__ == "__main__":\n    unittest.main()\n').body[0]
+    return bool(body) and ast.dump(body[-1]) == ast.dump(main)
+
+
 def read(rel):
     with open(os.path.join(ROOT, *rel.split("/")), encoding="utf-8") as f:
         return f.read()
@@ -152,6 +164,13 @@ class ParserTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 status_date(bad)
 
+    def test_ends_with_main(self):
+        main = 'if __name__ == "__main__":\n    unittest.main()\n'
+        self.assertTrue(ends_with_main("import unittest\n" + main + "# a comment is not code\n"))
+        for bad in ("", "import unittest\n", "unittest.main()\n", main + "class LateTests: pass\n",
+                    main.replace("unittest.main()", "pass")):
+            self.assertFalse(ends_with_main(bad), bad)
+
 
 class BriefTests(unittest.TestCase):
     def test_briefs_exist(self):
@@ -184,6 +203,17 @@ class BriefTests(unittest.TestCase):
         for rel in BRIEFS:
             self.assertIn("`%s`" % rel, readme)
             self.assertNotIn(rel, links)
+
+
+class TestFileTests(unittest.TestCase):
+    def test_each_file_runs_completely_in_ctest(self):
+        cmake = read("tests/CMakeLists.txt")
+        files = sorted(map(os.path.basename, glob.glob(os.path.join(ROOT, "tests", "python", "test_*.py"))))
+        self.assertIn("test_docs.py", files)
+        for name in files:
+            with self.subTest(file=name):
+                self.assertTrue(ends_with_main(read("tests/python/" + name)), "unittest.main() is not the last thing")
+                self.assertIn("/python/%s)" % name, cmake)
 
 
 class PlanTests(unittest.TestCase):

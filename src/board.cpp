@@ -4,16 +4,19 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cmath>
-#include <fstream>
+#include <iterator>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
 
+#include "file_text.hpp"
 #include "hd/rules.hpp"
 #include "hd/sexpr.hpp"
 #include "kicad_arc.hpp"
@@ -132,9 +135,45 @@ double size_of(const SNode& n) {
 Vec point(const SNode& n) { return {coord(n, 1), coord(n, 2)}; }
 
 std::string uuid_of(const SNode& n) {
-    const SNode* u = n.find("uuid");
-    if (!u) u = n.find("tstamp");  // KiCad 6 and older
-    return (u && u->size() > 1 && !u->items[1].is_list) ? u->items[1].atom : std::string();
+    if (const SNode* u = n.find("uuid")) return u->size() > 1 && !u->items[1].is_list ? u->items[1].atom : std::string();
+    const SNode* u = n.find("tstamp");  // KiCad 7 and older
+    if (!u || u->size() < 2 || u->items[1].is_list) return {};
+    const std::string& id = u->items[1].atom;
+    // KiCad 5 wrote a time in hexadecimal. KiCad puts it in the last 4 octets (KIID::KIID).
+    if (id.empty() || id.size() > 8 || !std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isxdigit(c); })) return id;
+    std::string out = "00000000-0000-0000-0000-000000000000";
+    std::transform(id.begin(), id.end(), out.end() - static_cast<std::ptrdiff_t>(id.size()),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+// Files before 20210606 mark an overbar as ~NAME~, later files as ~{NAME}. KiCad converts the
+// names of the nets, thus rules and reports have the new form (ConvertToNewOverbarNotation).
+std::string new_overbar(const std::string& old) {
+    if (old == "~") return old;
+    std::string out;
+    bool bar = false;
+    for (std::size_t i = 0; i < old.size(); ++i) {
+        const char c = old[i], next = i + 1 < old.size() ? old[i + 1] : '\0';
+        if (c == '~' && next == '{') {
+            return old;  // the new form already
+        } else if (c == '~' && next == '~') {
+            if (i + 2 < old.size() && old[i + 2] == '{') return old;
+            out += '~';  // two of them are the character itself
+            ++i;
+        } else if (c == '~') {
+            out += bar ? "}" : "~{";
+            bar = !bar;
+        } else {
+            if (bar && (c == ' ' || c == '}' || c == ')')) {
+                out += '}';
+                bar = false;
+            }
+            out += c;
+        }
+    }
+    if (bar) out += '}';
+    return out;
 }
 
 // An item id as KiCad compares them (KIID): 16 bytes, whatever the spelling.
@@ -188,10 +227,11 @@ public:
             if (parse_number(b_.version, n)) version_ = static_cast<long>(std::clamp(n, 0.0, 1e9));
         }
         read_layers(root);
+        find_legacy_rules(root);
         if (const SNode* g = root.find("general"))
             if (const SNode* t = g->find("thickness"); t && t->size() >= 2) b_.thickness = coord(*t, 1);
         for (const SNode* n : root.find_all("net")) {
-            if (n->size() >= 3) net_table_[n->atom_at(1)] = n->atom_at(2);
+            if (n->size() >= 3) net_table_[n->atom_at(1)] = version_ < 20210606 ? new_overbar(n->atom_at(2)) : n->atom_at(2);
         }
         b_.net_id("");
         for (const auto& c : root.items) {
@@ -332,7 +372,16 @@ private:
                 const std::string& name = l.atom_at(1);
                 int key = 0;
                 std::string user = l.size() > 3 && !l.items[3].is_list ? l.items[3].atom : std::string();
-                if (copper_order_key(name, key)) cu.emplace_back(key, name, user);
+                if (copper_order_key(name, key)) {
+                    cu.emplace_back(key, name, user);
+                } else if (version_ < 20200922 && l.size() > 2 && !l.items[2].is_list) {
+                    // KiCad 5 let the user rename a copper layer, and wrote only the new name.
+                    const std::string& type = l.items[2].atom;
+                    if (type == "signal" || type == "power" || type == "mixed" || type == "jumper") {
+                        b_.incomplete_geometry = true;
+                        notes_.add("copper layer '" + name + "' with a KiCad 5 name not read: upgrade the board in KiCad", l.line);
+                    }
+                }
             }
         }
         if (cu.empty()) {
@@ -346,6 +395,24 @@ private:
             b_.copper_layers.push_back(n);
             b_.copper_user_names.push_back(u);
         }
+    }
+
+    // KiCad 5 kept the board's rules in the board file. KiCad uses these and not the rules of
+    // the project (BOARD::SetProject). They are not read here.
+    void find_legacy_rules(const SNode& root) {
+        static constexpr std::string_view kRules[] = {
+            "user_trace_width", "trace_clearance", "zone_clearance", "zone_45_only", "clearance_min", "trace_min", "via_size",
+            "via_drill", "via_min_annulus", "via_min_size", "through_hole_min", "via_min_drill", "hole_to_hole_min", "user_via",
+            "uvia_size", "uvia_drill", "uvias_allowed", "blind_buried_vias_allowed", "uvia_min_size", "uvia_min_drill",
+            "user_diff_pair", "segment_width", "edge_width", "mod_edge_width", "pcb_text_width", "mod_text_width",
+            "pcb_text_size", "mod_text_size", "defaults", "pad_size", "pad_drill", "max_error"};
+        const SNode* found = root.find("net_class");
+        if (const SNode* setup = root.find("setup"))
+            for (const auto& c : setup->items)
+                if (!found && std::find(std::begin(kRules), std::end(kRules), c.head()) != std::end(kRules)) found = &c;
+        if (!found) return;
+        b_.unread_rules = true;
+        notes_.add("rules in the board file (KiCad 5) not read, KiCad uses them: upgrade the board in KiCad", found->line);
     }
 
     int net_of(const SNode& n) {
@@ -645,6 +712,7 @@ private:
             g.b = place(point(req(n, "end")));
         } else if (h == "arc") {
             if (!n.find("mid")) {
+                b_.incomplete_geometry = true;
                 notes_.add("footprint arc in the pre-KiCad-6 format (no mid point) skipped", n.line);
                 g.kind.clear();
                 return g;
@@ -760,6 +828,7 @@ private:
                 p.b = point(req(c, "end"));
             } else if (h == "gr_arc") {
                 if (!c.find("mid")) {
+                    b_.incomplete_geometry = true;
                     notes_.add("custom pad arc in the pre-KiCad-6 format skipped", c.line);
                     continue;
                 }
@@ -1003,7 +1072,9 @@ private:
             else if (fib && l < n - 1 && inner >= 0) e = inner;
             else if (fib && l == n - 1 && inner >= 0) e = inner;
         }
-        pad.layer_shape.assign(entry.begin(), entry.end());
+        pad.layer_shape.resize(entry.size());
+        // Each entry is an index into geoms, thus 0 to 254.
+        std::transform(entry.begin(), entry.end(), pad.layer_shape.begin(), [](int e) { return static_cast<std::uint8_t>(e); });
     }
 
     // ---- zones ----
@@ -1046,15 +1117,23 @@ private:
         return b_.copper_index(raw.substr(q + 1, e - q - 1));
     }
 
+    // True if a filled_polygon names its layer, known or not.
+    bool has_layer(const SNode& fill) const {
+        return fill.skipped ? text_.substr(fill.raw_begin, fill.raw_end - fill.raw_begin).find("(layer") != std::string_view::npos
+                            : fill.find("layer") != nullptr;
+    }
+
     void read_zone(const SNode& n, int footprint, const Placement& place) {
         Zone z;
         z.footprint = footprint;
         z.line = n.line;
         z.uuid = uuid_of(n);
         z.net = net_of(n);
-        if (z.net == 0)
-            if (const SNode* nn = n.find("net_name"); nn && nn->size() > 1 && !nn->items[1].is_list && !nn->items[1].atom.empty())
-                z.net = b_.net_id(nn->items[1].atom);
+        // KiCad: when the name and the number are different, the name is correct. KiCad 10.0.9 does
+        // not convert an old overbar here (T_net_name in parseZONE), as it does in the net table.
+        // Thus a zone on "~A~" has a net of its own, and not "~{A}". Do not use new_overbar.
+        if (const SNode* nn = n.find("net_name"); nn && nn->size() > 1 && !nn->items[1].is_list && !nn->items[1].atom.empty())
+            z.net = b_.net_id(nn->items[1].atom);
         if (const SNode* l = n.find("layer")) z.layers = layer_mask(l);
         if (const SNode* l = n.find("layers")) z.layers |= layer_mask(l);
         if (const SNode* nm = n.find("name"); nm && nm->size() > 1 && !nm->items[1].is_list) z.name = nm->items[1].atom;
@@ -1077,7 +1156,11 @@ private:
         if (const SNode* f = n.find("fill"))
             for (std::size_t i = 1; i < f->size(); ++i)
                 if (!f->items[i].is_list && f->items[i].atom == "yes") z.filled = true;
-        if (const SNode* t = n.find("filled_areas_thickness"); t && flag(t)) z.thick_outline = true;
+        // KiCad 5 drew a fill with a line of the minimum width around it. Before 20250210, KiCad
+        // makes each fill larger by half that width, unless the file has (filled_areas_thickness no).
+        const SNode* thickness = n.find("filled_areas_thickness");
+        const SNode* min_width = n.find("min_thickness");
+        z.thick_outline = version_ < 20250210 && !z.rule_area && !(thickness && !flag(thickness)) && !(min_width && size_of(*min_width) == 0);
         for (const SNode* poly : n.find_all("polygon")) {
             std::vector<Vec> ring;
             if (const SNode* pts = poly->find("pts"))
@@ -1112,12 +1195,19 @@ private:
                     for (const auto& p : pts->items)
                         if (p.is_list && p.head() == "xy") ring.push_back(point(p));
             }
+            if (layer < 0 && z.layers && !has_layer(c)) layer = std::countr_zero(z.layers);  // KiCad 5: the zone's layer
             if (layer < 0 || ring.size() < 3) continue;
             z.fills.push_back({layer, Polygon({std::move(ring)})});
         }
         fill_timer.stop();
-        if (n.find("fill_segments")) notes_.add("zone filled with segments (pre-KiCad-6) not checked", n.line);
-        if (z.thick_outline && !z.fills.empty()) notes_.add("zone fill drawn with a thick outline (pre-KiCad-6) read without it", n.line);
+        if (n.find("fill_segments")) {
+            b_.incomplete_geometry = true;
+            notes_.add("zone filled with segments (pre-KiCad-6) not checked", n.line);
+        }
+        if (z.thick_outline && !z.fills.empty()) {
+            b_.incomplete_geometry = true;
+            notes_.add("zone fill drawn with a thick outline (pre-KiCad-6) read without it", n.line);
+        }
         b_.zones.push_back(std::move(z));
     }
 
@@ -1242,7 +1332,7 @@ namespace {
 bool keep_item(std::string_view kw) {
     static constexpr std::string_view kKeep[] = {"version", "general", "layers",  "net",     "segment",   "arc",    "via",
                                                  "gr_line", "gr_arc",  "gr_circle", "gr_rect", "gr_poly", "footprint", "module", "zone",
-                                                 "gr_curve", "gr_text", "gr_text_box", "dimension", "group", "generated"};
+                                                 "gr_curve", "gr_text", "gr_text_box", "dimension", "group", "generated", "setup"};
     for (auto k : kKeep)
         if (kw == k) return true;
     return false;
@@ -1278,15 +1368,59 @@ bool keep_nested(std::string_view parent, std::string_view kw, std::string_view 
     if (parent == "zone") return kw != "filled_polygon" && kw != "fill_segments";  // fills: read from the text
     return keep_in_footprint(kw, raw);
 }
+
+// KiCad 9 wrote some teardrop values without their '(' : "(curved_edges no)filter_ratio 0.9)".
+// KiCad reads them all the same (parseTEARDROP_PARAMETERS). Returns the text with each '(' put
+// back, on the same lines, or an empty string if none is missing.
+std::string repair_teardrops(std::string_view text) {
+    static constexpr std::string_view kValues[] = {"best_length_ratio", "max_length", "best_width_ratio",
+                                                   "max_width", "curve_points", "filter_ratio"};
+    std::string out;
+    std::size_t copied = 0, i = 0;
+    bool after_list = false;  // the last thing read was a ')'
+    while (i < text.size()) {
+        const char c = text[i];
+        if (std::isspace(static_cast<unsigned char>(c))) {
+            ++i;
+        } else if (c == '(' || c == ')') {
+            after_list = c == ')';
+            ++i;
+        } else if (c == '"') {
+            for (++i; i < text.size() && text[i] != '"'; ++i)
+                if (text[i] == '\\') ++i;
+            ++i;
+            after_list = false;
+        } else {
+            const std::size_t end = std::min(text.find_first_of(" \t\r\n\f\v()", i), text.size());
+            if (after_list && std::find(std::begin(kValues), std::end(kValues), text.substr(i, end - i)) != std::end(kValues)) {
+                out.append(text.substr(copied, i - copied)).append("(");
+                copied = i;
+            }
+            after_list = false;
+            i = end;
+        }
+    }
+    if (copied) out.append(text.substr(copied));
+    return out;
+}
 }  // namespace
 
-Board read_board(std::string_view text, StageTimes* times) {
+Board read_board(std::string_view text, StageTimes* times, unsigned threads) {
     ParseFilter filter;
     filter.top = keep_item;
     filter.parents[0] = "footprint";
     filter.parents[1] = "zone";
     filter.nested = keep_nested;
-    SNode root = parse_sexpr(text, filter, times);
+    SNode root;
+    std::string repaired;  // must outlive the loader, which reads the fills from the text
+    try {
+        root = parse_sexpr(text, filter, times, threads);
+    } catch (const ParseError&) {
+        repaired = repair_teardrops(text);
+        if (repaired.empty()) throw;
+        text = repaired;
+        root = parse_sexpr(text, filter, times, threads);
+    }
     Board b;
     // Building the board: its whole time, less the fills timed inside it.
     const double fills_before = times ? (*times)[Stage::ReadFills] : 0;
@@ -1302,17 +1436,13 @@ Board read_board(std::string_view text, StageTimes* times) {
     return b;
 }
 
-Board load_board(const std::filesystem::path& path, StageTimes* times) {
+Board load_board(const std::filesystem::path& path, StageTimes* times, unsigned threads) {
     StageTimer map(times, Stage::MapFile);
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f) throw std::runtime_error("cannot open " + path.string());
-    std::string text(static_cast<std::size_t>(std::max<std::streamoff>(f.tellg(), 0)), '\0');
-    f.seekg(0);
-    if (!f.read(text.data(), static_cast<std::streamsize>(text.size()))) throw std::runtime_error("cannot read " + path.string());
+    std::optional<FileText> file(std::in_place, path);
     map.stop();
-    Board b = read_board(text, times);
+    Board b = read_board(file->view(), times, threads);
     StageTimer unmap(times, Stage::MapFile);  // releasing the file's text is part of reading it
-    std::string().swap(text);
+    file.reset();
     return b;
 }
 

@@ -10,6 +10,7 @@ aside). Geometry is placed near thresholds on purpose: gaps at a rule plus or mi
 0.6 µm (KiCad's DRC epsilon is 0.5 µm), touching, coincident and zero length.
 
   python3 tools/parity_fuzz.py gen 17 --out case17          # write the board of seed 17
+  python3 tools/parity_fuzz.py corpus --out fuzz/corpus     # small boards for the reader's fuzz target
   python3 tools/parity_fuzz.py run --hyperdrc build/hyperdrc --seeds 0:200 --jobs 4 \\
       --out fuzz-out --json fuzz.json                        # check seeds 0 to 199
   python3 tools/parity_fuzz.py run --hyperdrc build/hyperdrc --seed-file tools/parity_seeds.json
@@ -950,6 +951,72 @@ def generate(seed):
 
 
 # ---------------------------------------------------------------------------------------------
+# Boards for the reader's fuzz target
+
+# Each kind of item that the generator draws, and what its text has. A board for each is in
+# fuzz/corpus (generated-<kind>.kicad_pcb), where the fuzz target of the reader starts.
+CORPUS_KINDS = {
+    "track": r"^\t\(segment ",
+    "arc": r"^\t\(arc ",
+    "via": r"^\t\(via \(at ",
+    "via-blind": r"^\t\(via blind ",
+    "via-buried": r"^\t\(via buried ",
+    "via-micro": r"^\t\(via micro ",
+    "pad-rect": r'\(pad "1" smd rect (?!.*\(chamfer )',
+    "pad-chamfer": r'\(pad "1" smd rect .*\(chamfer ',
+    "pad-roundrect": r'\(pad "1" smd roundrect ',
+    "pad-oval": r'\(pad "1" smd oval ',
+    "pad-circle": r'\(pad "1" smd circle ',
+    "pad-trapezoid": r'\(pad "1" smd trapezoid ',
+    "pad-custom": r'\(pad "1" smd custom ',
+    "pad-plated-hole": r'\(pad "1" thru_hole ',
+    "pad-slot": r'\(pad "1" thru_hole .*\(drill oval ',
+    "pad-hole": r'\(pad "1" np_thru_hole ',
+    "zone": r"^\t\(zone (?!.*\(keepout )",
+    "rule-area": r"^\t\(zone .*\(keepout ",
+    "outline-rect": r"^\t\(gr_rect ",
+    "outline-round": r"^\t\(gr_arc ",
+}
+CORPUS_MAX = 8192                     # bytes: -max_len of the fuzz job; libFuzzer cuts a longer file
+
+
+def corpus_board(kind):
+    """The text of a small board with an item of this kind: the first that a seed gives, with the
+    outline of its board and the item drawn after it, which is usually near it."""
+    pattern = re.compile(CORPUS_KINDS[kind])
+    for seed in range(1000):          # the rarest kind needs fewer than 10
+        case = generate(seed)
+        for i, item in enumerate(case.items):
+            if pattern.search(item):
+                first = max(i, case.fixed)
+                return case.pcb(case.items[:case.fixed] + case.items[first:first + 2])
+    raise ValueError("the generator does not draw %s" % kind)
+
+
+def write_corpus(folder, cli, runner=subprocess.run):
+    """Writes a board for each of CORPUS_KINDS into `folder` and returns their paths. KiCad fills
+    the zone and saves that board, so the reader also gets a fill and a file of the KiCad in use."""
+    os.makedirs(folder, exist_ok=True)
+    paths = []
+    for kind in CORPUS_KINDS:
+        text = corpus_board(kind)
+        if kind == "zone":
+            with tempfile.TemporaryDirectory(prefix="hyperdrc-corpus-") as tmp:
+                board = os.path.join(tmp, "zone.kicad_pcb")
+                with open(board, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(text)
+                bench.run_kicad(cli, board, os.path.join(tmp, "kicad.json"), runner, ("--refill-zones", "--save-board"))
+                with open(board, encoding="utf-8") as f:
+                    text = f.read()
+        if len(text.encode("utf-8")) > CORPUS_MAX:
+            raise ValueError("the board for %s has more than %d bytes" % (kind, CORPUS_MAX))
+        paths.append(os.path.join(folder, "generated-%s.kicad_pcb" % kind))
+        with open(paths[-1], "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    return paths
+
+
+# ---------------------------------------------------------------------------------------------
 # Checking one board
 
 # How KiCad is run again on a seed that differs (the "kicad_varies" ignore entry): the length of
@@ -1338,6 +1405,8 @@ def main(argv=None, runner=subprocess.run, api=None):
     g = sub.add_parser("gen", help="write the board of a seed")
     g.add_argument("seed", type=int)
     g.add_argument("--out", required=True)
+    c = sub.add_parser("corpus", help="write a small board for each kind of item, for the reader's fuzz target (needs kicad-cli)")
+    c.add_argument("--out", required=True, help="folder for the boards (the repository's: fuzz/corpus)")
     r = sub.add_parser("run", help="check seeds with hyperdrc and kicad-cli")
     r.add_argument("--hyperdrc", required=True)
     source = r.add_mutually_exclusive_group()
@@ -1373,6 +1442,9 @@ def main(argv=None, runner=subprocess.run, api=None):
     cli = bench.find_kicad_cli()
     if not cli:
         ap.error("kicad-cli not found: put it on the PATH or set KICAD_CLI")
+    if a.cmd == "corpus":
+        print("\n".join(write_corpus(a.out, cli, runner)))
+        return 0
     try:
         seeds = load_seeds(a.seed_file) if a.seed_file is not None else parse_seeds(a.seeds)
     except (ValueError, OSError) as e:

@@ -2,8 +2,10 @@
 // Copyright (C) 2026 Lee Farrand
 // libFuzzer harness for custom rules: any input must parse as a rule file (errors are
 // recorded, never thrown), compile as a condition, and be applied by the checker to a small
-// board, without crashing, hanging or tripping the sanitizers.
+// board, without crashing, hanging or tripping the sanitizers. Whatever the rules, the per-item
+// margins of the broad phase must find what one large margin for every item finds.
 //   build-fuzz/fuzz/fuzz_rules fuzz/corpus_rules
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -42,7 +44,14 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     r.custom = rules;
     hd::DrcOptions o;
     o.threads = 1;
-    hd::run_drc(board, r, o);
+    const hd::DrcResult found = hd::run_drc(board, r, o);
+    o.uniform_margins = true;
+    const hd::DrcResult reference = hd::run_drc(board, r, o);
+    if (!std::equal(found.violations.begin(), found.violations.end(), reference.violations.begin(), reference.violations.end(),
+                    [](const hd::Violation& a, const hd::Violation& b) {
+                        return a.type == b.type && a.layer == b.layer && a.pos.x == b.pos.x && a.pos.y == b.pos.y && a.rule == b.rule;
+                    }))
+        __builtin_trap();
     hd::compile_condition(text);
     hd::evaluate_number(text);
     return 0;

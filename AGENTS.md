@@ -41,10 +41,16 @@ edit. This file holds the standing rules. What to build next is in
 - **Deterministic.** The report is byte-identical for any thread count and from run to run,
   once the fields that describe the run itself are taken out (`seconds`, `threads` and
   `timing`, and any timing added later). Findings, notes, statistics and their order may not
-  vary.
+  vary. The `platform-reports` job makes sure of the same between Linux x86-64, Windows x86-64 and
+  macOS arm64 (`tools/platform_reports.py`). Correct the cause of a difference; do not remove or
+  round a field to hide it.
 - **Coverage.** CI fails under 90% line coverage (C++ and Python). New code is tested to 90%
   or more, and the totals on `main` must not drop. New parsers and geometry get a fuzz target
   or join an existing one. The ASan/UBSan, TSan and fuzz jobs stay green.
+- **Speed.** The `kicad-compare` job counts hyperdrc's instructions on three demo boards. It
+  fails when a count is more than 2% above `tools/perf_budget.json` (`tools/bench_history.py`,
+  [docs/BENCHMARKS.md](docs/BENCHMARKS.md)). Do not increase a budget to make the job green. A
+  pull request that increases a budget gives the measured cause in its description.
 - **A run that did nothing is not a pass.** Wait for the Actions run on the pull request's
   head commit to complete, and read what each job did. `startup_failure`, a skipped job and a
   job that printed a notice and stopped do not count.
@@ -208,6 +214,15 @@ edit. This file holds the standing rules. What to build next is in
 - KiCad writes small distances in exponent form ("actual 1.000e-06 mm"). A parser that expects
   digits and a point drops the finding from the comparison without a word, which looks like
   an extra finding of ours. Read what KiCad can write, and make what can't be read an error.
+- A board that KiCad opens can have brackets that do not balance: KiCad 9 wrote some teardrop
+  values without their `(`. A program that reads boards must accept that (`repair_teardrops` in
+  `src/board.cpp`, `tokens` in `tools/bench.py`). To see how KiCad reads an older file, upgrade a
+  copy with `kicad-cli pcb upgrade` and read the result (`tools/old_formats.py`).
+- Do not let the sort decide between equal findings. The sort is not stable and the sequence of
+  its input depends on the threads. Compare each field that the report or a later step uses.
+- The parallel reader only reads files of 4 MiB and more, so no fixture board and no input of
+  `fuzz_board` gets to it. Test it through `parse_in_parallel` (`src/sexpr_parallel.hpp`), which
+  takes a text of any size, as `tests/test_scan.cpp` and `fuzz/fuzz_scan.cpp` do.
 - A Python test file run by `ctest` is run as a script: `unittest.main()` must be the last
   thing in it, or the tests after it never run there (they did in `test_tools.py`).
 - The `mps-board` job once ended green for a day without a token, having checked nothing.
