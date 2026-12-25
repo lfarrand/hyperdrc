@@ -401,7 +401,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 37 | Large reports in limited memory | agent | `src/report.cpp`, `src/cli.cpp`, `README.md` | none | not started |
 | 38 | Select the checks; read only what they use | agent | `src/cli.cpp`, `src/board.cpp`, `src/drc.cpp` | none | not started |
 | 39 | GPU broad phase: go or no-go | agent | `docs/BENCHMARKS.md`, `docs/ROADMAP.md` | 4, 33 | not started |
-| 40 | Read a board from standard input | agent | `src/cli.cpp`, `src/sexpr.cpp`, `README.md` | none | not started |
+| 40 | Read a board from standard input | agent | `src/cli.cpp`, `src/input.cpp` (new), `README.md` | none | in progress |
 | 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | not started |
 | 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | not started |
 | 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 5 in progress, 34 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 21 done, 6 in progress, 33 ready, 60 waiting. In progress: 15, 24, 40, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -616,7 +616,7 @@ flowchart LR
     i39["39 GPU broad phase: go or no-go"]:::ready
   end
   subgraph gK ["K: The edit loop, second round"]
-    i40["40 Read a board from standard input"]:::ready
+    i40["40 Read a board from standard input"]:::busy
     i41["41 The serve protocol: a specification and..."]:::waiting
     i42["42 Each check declares its reach"]:::waiting
     i43["43 Incremental connectivity"]:::waiting
@@ -2322,6 +2322,14 @@ input and cut input give an error.
 
 **Done when:** The tests pass on Linux, Windows and macOS, and `--help` and `README.md` describe
 the option.
+
+**State on 2026-12-23:** The option, its tests and its documents exist. The tests must still pass
+in CI on Linux and Windows. Two decisions:
+
+- `source` in the report is `-`, because standard input has no file name. The tests compare all
+  the other bytes, except `seconds`.
+- The reader (`src/sexpr.cpp`) did not change. Standard input gives its text to `read_board`, as a
+  file does. Thus the work of item 5 on the reader also applies to standard input.
 
 #### 41. The serve protocol: a specification and schemas
 

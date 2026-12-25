@@ -20,6 +20,7 @@ add_library(hd_core STATIC
   src/sexpr.cpp
   src/geometry.cpp
   src/board.cpp
+  src/input.cpp
   src/rules.cpp
   src/json.cpp
   src/project.cpp

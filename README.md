@@ -68,6 +68,7 @@ The binary is `build/hyperdrc` (`build\Release\hyperdrc.exe` with Visual Studio)
 ```bash
 hyperdrc --input board.kicad_pcb                       # summary on stdout
 hyperdrc --input board.kicad_pcb --report drc.json     # plus the JSON report
+hyperdrc --input - --project board.kicad_pro --rules board.kicad_dru < board.kicad_pcb   # from standard input
 ```
 
 The rules come from `board.kicad_pro` next to the board, as in KiCad: the board-wide
@@ -76,12 +77,21 @@ KiCad 9's multiple classes per net and priorities), diff pair gaps, and rule sev
 (`ignore` drops a type, `warning` labels it); and the custom rules in `board.kicad_dru`.
 Any option overrides the project.
 
+With `--input -`, HyperDRC reads the board from standard input. It then finds no file by name:
+
+- `--project FILE` or `--no-project` is necessary. Without one of them, the exit code is 64.
+- Custom rules come only from `--rules FILE`. Without it, no custom rule is applied, and
+  `custom_rules` in the report is `null`.
+- `source` in the report is `-`. With the same project and rules, the other contents are the same
+  as for the board in a file.
+
 | Option | Default | Meaning |
 |---|---|---|
-| `--input FILE` | | The board (`.kicad_pcb`). Never modified. |
-| `--report FILE` | | JSON report (`-` = stdout). Written to a temporary file and renamed into place; may not name the board or its project. |
+| `--input FILE` | | The board (`.kicad_pcb`). Never modified. `-` = standard input (for a file with the name `-`, use `./-`). |
+| `--report FILE` | | JSON report (`-` = stdout). Written to a temporary file and renamed into place; may not name the board, its project or its custom rules. |
 | `--project FILE` | `<board>.kicad_pro` | Read the rules from FILE. |
 | `--no-project` | | Ignore the project: built-in defaults plus the options below. |
+| `--rules FILE` | `<board>.kicad_dru` | Read the custom rules from FILE. |
 | `--no-custom-rules` | | Ignore `<board>.kicad_dru`. |
 | `--clearance-um N` | 200 | Default net class clearance. |
 | `--min-clearance-um N` | 0 | Board-wide floor under every clearance. |
