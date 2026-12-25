@@ -5,7 +5,9 @@
 KiCad, no compiler and no gcov."""
 import io
 import json
+import ntpath
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -84,7 +86,7 @@ class Tree(unittest.TestCase):
         self.assertNotIn("GCOV_PREFIX_STRIP", env)
         for source, p in self.notes.items():
             if source != self.no_counters_for:
-                self.write(env["GCOV_PREFIX"] + p[:-len(".gcno")] + ".gcda", "counters")
+                self.write(cc.counter_path(os.path.realpath(p), env["GCOV_PREFIX"]), "counters")
         self.write(cmd[cmd.index("--report") + 1], "{}")
         return subprocess.CompletedProcess(cmd, self.hyperdrc_rc, "", "it broke")
 
@@ -294,6 +296,16 @@ class NameTests(unittest.TestCase):
     def test_ranges(self):
         self.assertEqual(cc.ranges([9, 3, 5, 4]), "3-5, 9")
         self.assertEqual(cc.ranges([]), "")
+
+    def test_counter_path_strips_windows_drive(self):
+        self.assertEqual(
+            cc.counter_path("/repo/build/a.cpp.gcno", "/tmp/gcov-1", pathmod=posixpath),
+            "/tmp/gcov-1/repo/build/a.cpp.gcda",
+        )
+        self.assertEqual(
+            cc.counter_path(r"C:\repo\build\a.cpp.gcno", r"C:\Users\runner\Temp\gcov-1", pathmod=ntpath),
+            r"C:\Users\runner\Temp\gcov-1\repo\build\a.cpp.gcda",
+        )
 
 
 class RepositoryTests(unittest.TestCase):

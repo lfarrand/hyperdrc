@@ -115,11 +115,18 @@ def notes_files(build, sources):
     return {s: found[s] for s in sources}
 
 
+def counter_path(gcno, prefix, pathmod=os.path):
+    """Where libgcov writes the .gcda file for `gcno` under `prefix`."""
+    _, tail = pathmod.splitdrive(gcno)
+    rel = tail[:-len(".gcno")] + ".gcda"
+    return pathmod.join(prefix, rel.lstrip("/\\"))
+
+
 def read_gcov(gcno, prefix, runner=subprocess.run):
     """gcov's JSON for one source file: the notes file of the build with the counters below
     `prefix`."""
     real = os.path.realpath(gcno)
-    counters = prefix + real[:-len(".gcno")] + ".gcda"
+    counters = counter_path(real, prefix)
     if not os.path.exists(counters):
         raise CoverageError("no counters for %s: hyperdrc did not write them" % os.path.basename(gcno)[:-len(".gcno")])
     shutil.copyfile(real, counters[:-len(".gcda")] + ".gcno")
