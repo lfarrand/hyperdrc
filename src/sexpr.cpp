@@ -170,7 +170,7 @@ private:
                     // The board loader needs no placeholder for ignored graphics.
                     // Keep position 1 for the library name even on malformed input.
                     if (!arena_ || node.head() != "footprint" || node.size() < 2 || kw == "pad" ||
-                        kw == "at" || kw == "layer" || kw == "uuid")
+                        kw == "at" || kw == "layer" || kw == "uuid" || kw == "property" || kw == "fp_text")
                         node.items.push_back(skipped_list(kw, save_line, save, pos_));
                     return;
                 }

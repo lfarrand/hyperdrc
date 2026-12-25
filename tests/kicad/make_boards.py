@@ -2197,14 +2197,14 @@ def creep_zones_board(folder=HERE):
         f.write(text)
 
 
+BOARDS += [rule_fields, rule_fields_old, component_classes]
+
+
 def main():
     for make in BOARDS:
         make().write()
     creep_zones_board()
     area_rules().write()
-    rule_fields().write()
-    rule_fields_old().write()
-    component_classes().write()
     zones_board()
     keepouts_board()
 

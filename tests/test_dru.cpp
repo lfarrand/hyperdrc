@@ -411,6 +411,8 @@ TEST_CASE("component class assignments", "[dru]") {
     CHECK(evaluate(assignment("A.Orientation == -90 deg"), w, f, nullptr, -1));
     CHECK_FALSE(evaluate(assignment("A.Orientation == 270 deg"), w, f, nullptr, -1));
     CHECK(evaluate(assignment("A.Layer == 'B.Cu'"), w, f, nullptr, -1));
+    CHECK(evaluate(assignment("A.getField('Voltage') == '230V'"), w, f, nullptr, -1));
+    CHECK_FALSE(evaluate(assignment("A.getField('Voltage') == '5V'"), w, f, nullptr, -1));
     CHECK(evaluate(assignment("A.Orientation < 0 && A.Orientation > -91 deg && (A.Type == 'Footprint' || A.NetName == null)"), w, f, nullptr, -1));
     RuleItem t = track(1, 0);
     CHECK_FALSE(evaluate(assignment("A.Library_Link == '*'"), w, t, nullptr, -1));
@@ -420,7 +422,7 @@ TEST_CASE("component class assignments", "[dru]") {
     // what an assignment can't ask
     for (const char* text : {"A.ComponentClass == 'x'", "A.hasComponentClass('x')", "A.memberOfFootprint('${Class:x}')",
                              "A.intersectsArea('x')", "A.intersectsCourtyard('U1')", "A.existsOnLayer('F.Cu')", "L.Layer == 'F.Cu'",
-                             "A.getField('x') == 'y'", "A.Net == 0 mm", "90 deg != A.Reference",
+                             "A.getField('x') == 1 mm", "A.fromTo('U1', 'R12')", "A.Net == 0 mm", "90 deg != A.Reference",
                              "A.Orientation == '90'", "A.Type && A.Orientation == 0 deg"}) {
         INFO(text);
         CHECK(assignment(text).error.empty());
@@ -903,7 +905,7 @@ TEST_CASE("short circuit skips calls but never hides invalid code", "[dru]") {
         CHECK_FALSE(evaluate(c, w, a, nullptr, -1));
         CHECK_FALSE(may_hold(c, w, a, 1, -1));
     }
-    CHECK_FALSE(compile_condition("1 || A.getField('x')").unsupported.empty());
+    CHECK_FALSE(compile_condition("1 || A.fromTo('R1', 'R2')").unsupported.empty());
     CHECK_FALSE(evaluate_number("0 / 0"));
 }
 

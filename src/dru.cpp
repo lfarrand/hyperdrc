@@ -774,10 +774,11 @@ private:
     static bool is_number(const Expr& e) {
         if (e.op == Op::Prop)
             return e.prop == Prop::Width || e.prop == Prop::Diameter || e.prop == Prop::Hole || e.prop == Prop::Orientation;
+        if (e.op == Op::Call && e.fn == Fn::GetField) return false;
         return e.op != Op::String && e.op != Op::Null && e.op != Op::Unsupported;
     }
     static bool is_text(const Expr& e) {
-        return e.op == Op::String || (e.op == Op::Prop && !is_number(e));
+        return e.op == Op::String || (e.op == Op::Prop && !is_number(e)) || (e.op == Op::Call && e.fn == Fn::GetField);
     }
 
     std::shared_ptr<Expr> unsupported(const std::string& what) {
