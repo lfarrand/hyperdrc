@@ -75,8 +75,16 @@ Items 1 to 20 (planned 2026-11-18):
   geometry with KiCad's stroke font (its glyph data, GPL-3.0-or-later, with attribution in
   `NOTICE`).
 - **E. Courtyards** (13).
-- **G. The edit loop** (16 in progress, 17): incremental re-checking (`--watch`, `--serve`),
-  the plugin on top of it, and a measured answer on KiCad's IPC API.
+- **G. The edit loop** (16, 17): incremental re-checking (`--watch`,
+  `--serve`), the action plugin on persistent `--serve` with a selectable findings list that
+  selects and zooms items in the editor, and the KiCad 10.0.9 IPC API spike. **IPC spike
+  recommendation (no-go for structured IPC reading):** do not build a structured `GetItems`
+  board reader because KiCad 10.0.9's IPC API omits board design rules, `.kicad_dru` custom
+  rules, exact custom-pad arcs, thermal relief bridge settings and change events. Keep the
+  stable temporary copy + persistent `--serve` path for the SWIG plugin, time
+  `SaveDocumentToString` against `SaveBoard` inside a live GUI editor in item 46, and use the
+  IPC API for the KiCad 11 plugin (item 47) and DRC markers via `InjectDrcError` (item 48,
+  since SWIG `pcbnew` omits `RC_ITEM`/`DRC_ITEM`).
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
   solder mask bridges.
 
@@ -92,12 +100,27 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   a GPU broad phase.
   The benchmark measures peak resident memory on Linux and macOS and can check each
   result against a limit. See [BENCHMARKS.md](BENCHMARKS.md).
-- **K. The edit loop, second round** (40 to 51): a board from standard input, a written serve
-  protocol with JSON Schemas (`docs/PROTOCOL.md`, `docs/schema/`, item 41), declared check
-  reaches (item 42), incremental connectivity and creepage, zone refills diffed island by
-  island (item 45), an edit-loop benchmark (`tools/edit_bench.py`, item 51), the live board
-  through KiCad's IPC API, the plugin as an IPC plugin with markers in the editor, and a
-  package for KiCad's Plugin and Content Manager.
+- **K. The edit loop, second round** (40 to 51; 46, 47, 48 and 49 in progress): a board from standard input,
+  a written serve protocol with JSON Schemas (`docs/PROTOCOL.md`, `docs/schema/`, item 41),
+  declared check reaches (item 42), incremental connectivity and creepage, zone refills diffed
+  island by island (item 45), the live board through KiCad's IPC API
+  (`tools/ipc_board_timing.py` ready for Lee's live Jetson GUI measurement; KiCad 10.0.9
+  `SaveDocumentToString` source audit in [BENCHMARKS.md](BENCHMARKS.md), item 46 in progress),
+  the plugin as a KiCad 10/11 IPC plugin (`kicad_plugin/plugin.json`,
+  `kicad_plugin/hyperdrc/ipc_action.py`, item 47 in progress) sharing the serve client,
+  findings dialog and background-check toggle with the SWIG plugin, opt-in DRC markers in the
+  editor (item 48 in progress), background checks with debounce, stale-result discard and
+  UI-thread SWIG marshaling (item 49 in progress), an edit-loop benchmark (`tools/edit_bench.py`,
+  item 51), and a package for KiCad's Plugin and Content Manager. **KiCad 10.0.9
+  `InjectDrcError` source audit (item 48):**
+  `api/proto/board/board_commands.proto` and `pcbnew/api/api_handler_pcb.cpp` confirm that
+  `InjectDrcError` takes `board`, `severity` (`DRS_WARNING` creates a `LAYER_DRC_WARNING` /
+  `DRCE_GENERIC_WARNING` marker; `DRS_ERROR` and other values create a `LAYER_DRC_ERROR` /
+  `DRCE_GENERIC_ERROR` marker), `message`, `position` (signed 32-bit nm) and `items`
+  (`KIID`s), pushes one `PCB_MARKER` commit per call, and returns the marker UUID.
+  `pcbnew/dialogs/dialog_drc.cpp` and `pcbnew/board.cpp` (`BOARD::DeleteMARKERs`) confirm that
+  running KiCad's own DRC deletes all non-exclusion markers, including HyperDRC-injected ones.
+  Live GUI trials in KiCad 10 and KiCad 11.0.0-rc1 still need Lee.
 - **L. Board and item checks** (52 to 63): a map of all 67 KiCad finding types (see below), then track
   angle and segment length (in progress), outline validity, disabled layers, unresolved variables,
   assertions, padstacks, footprint types, schematic parity from a netlist, physical
