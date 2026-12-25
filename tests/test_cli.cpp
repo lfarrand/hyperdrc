@@ -343,12 +343,12 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK_THAT(nc.out, ContainsSubstring("\"complete\": false"));
     CHECK_THAT(run({"--help"}).out, ContainsSubstring("--creepage-kicad"));
 
-    // an unreadable rule file is an error
+    // an unreadable rule file is an error (Windows fails at open on a directory)
     fs::remove(dru);
     fs::create_directory(dru);
     Run dir = run({"--input", in.string()});
     CHECK(dir.rc == kExitError);
-    CHECK_THAT(dir.err, ContainsSubstring("cannot read"));
+    CHECK_THAT(dir.err, ContainsSubstring("cannot read") || ContainsSubstring("cannot open"));
     fs::remove(dru);
     CHECK(run({"--input", in.string(), "--no-custom-rules"}).rc == kExitViolations);
 }

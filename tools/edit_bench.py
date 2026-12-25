@@ -570,7 +570,12 @@ def demo_boards(roots=None):
     """Locate Jetson and vme-wren under KiCad's demo directories."""
     for root in roots or DEMO_ROOTS:
         if os.path.isdir(root):
-            found = [os.path.join(root, rel) for rel in DEFAULT_DEMOS if os.path.isfile(os.path.join(root, rel))]
+            found = [
+                path
+                for rel in DEFAULT_DEMOS
+                for path in (os.path.join(root, *rel.split("/")),)
+                if os.path.isfile(path)
+            ]
             if found:
                 return found
     return []
