@@ -4,11 +4,13 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <filesystem>
+#include <iostream>
 #include <sstream>
 #include <tuple>
 
 #include "fixtures.hpp"
 #include "hd/cli.hpp"
+#include "hd/json.hpp"
 
 using namespace hd;
 using hd::test::Pcb;
@@ -341,12 +343,12 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK_THAT(nc.out, ContainsSubstring("\"complete\": false"));
     CHECK_THAT(run({"--help"}).out, ContainsSubstring("--creepage-kicad"));
 
-    // an unreadable rule file is an error
+    // an unreadable rule file is an error (Windows fails at open on a directory)
     fs::remove(dru);
     fs::create_directory(dru);
     Run dir = run({"--input", in.string()});
     CHECK(dir.rc == kExitError);
-    CHECK_THAT(dir.err, ContainsSubstring("cannot read"));
+    CHECK_THAT(dir.err, ContainsSubstring("cannot read") || ContainsSubstring("cannot open"));
     fs::remove(dru);
     CHECK(run({"--input", in.string(), "--no-custom-rules"}).rc == kExitViolations);
 }
@@ -433,3 +435,92 @@ TEST_CASE("cli: creepage is not fully checked while copper graphics or text are 
     CHECK(run({"--input", clean.string(), "--no-project"}).rc == kExitClean);
 }
 
+TEST_CASE("cli serve enforces protocol version handshake and error codes", "[cli]") {
+    auto serve = [](const std::string& stdin_text) -> Run {
+        std::istringstream in(stdin_text);
+        std::ostringstream o, e;
+        auto* saved = std::cin.rdbuf(in.rdbuf());
+        const int rc = run_cli({"--serve", "--threads", "1"}, o, e);
+        std::cin.rdbuf(saved);
+        return {rc, o.str(), e.str()};
+    };
+    auto lines_of = [](const std::string& text) {
+        std::vector<std::string> out;
+        std::istringstream s(text);
+        std::string line;
+        while (std::getline(s, line)) out.push_back(line);
+        return out;
+    };
+
+    // Immediate EOF before handshake exits cleanly with no output.
+    Run empty = serve("");
+    CHECK(empty.rc == kExitClean);
+    CHECK(empty.out.empty());
+
+    // Pre-handshake failures reject further commands and exit 1.
+    const std::string extra_cmd = "{\"op\":\"quit\"}\n";
+    for (const auto& [first, want_code] : std::vector<std::pair<std::string, std::string>>{
+             {"{\"op\":\"check\",\"input\":\"a.kicad_pcb\"}\n", "handshake_required"},
+             {"{\"op\":\"quit\"}\n", "handshake_required"},
+             {"{\"op\":\"hello\",\"version\":2}\n", "unsupported_version"},
+             {"{\"op\":\"hello\",\"version\":0}\n", "unsupported_version"},
+             {"{\"op\":\"hello\",\"version\":-1}\n", "unsupported_version"},
+             {"{\"op\":\"hello\"}\n", "invalid_request"},
+             {"{\"op\":\"hello\",\"version\":\"1\"}\n", "invalid_request"},
+             {"{\"op\":\"hello\",\"version\":true}\n", "invalid_request"},
+             {"{\"op\":\"hello\",\"version\":1.5}\n", "invalid_request"},
+             {"{\"op\":\"hello\",\"version\":1e30}\n", "invalid_request"},
+             {"{\"op\":\"hello\",\"version\":1,\"extra\":0}\n", "invalid_request"},
+             {"{\n", "invalid_request"},
+             {"[]\n", "invalid_request"},
+             {"{}\n", "invalid_request"},
+             {"{\"op\":\"\"}\n", "invalid_request"},
+             {std::string(70000, 'a') + "\n", "invalid_request"},
+         }) {
+        Run r = serve(first + extra_cmd);
+        CHECK(r.rc == kExitError);
+        const auto ls = lines_of(r.out);
+        REQUIRE(ls.size() == 1);
+        const Json reply = parse_json(ls[0]);
+        CHECK_FALSE(reply.get("ok")->boolean);
+        CHECK(reply.get("exit_code")->number == 1);
+        CHECK(reply.get("code")->string == want_code);
+        CHECK_FALSE(reply.get("error")->string.empty());
+        if (want_code == "unsupported_version") {
+            const Json* sv = reply.get("supported_versions");
+            REQUIRE(sv != nullptr);
+            REQUIRE(sv->array.size() == 1);
+            CHECK(sv->array[0].number == 1);
+        }
+    }
+
+    // Post-handshake errors keep the session open until quit or EOF.
+    const std::string big(70000, 'x');
+    Run post = serve(
+        "{\"op\":\"hello\",\"version\":1}\n"
+        "{\"op\":\"hello\",\"version\":1}\n"
+        "{\"op\":\"bogus\"}\n"
+        "{\"op\":\"quit\",\"extra\":1}\n"
+        "{\"op\":\"check\"}\n"
+        "{\"op\":\"check\",\"input\":\"\"}\n"
+        "{\"op\":\"check\",\"input\":\"a\",\"extra\":1}\n"
+        "{\"op\":\"check\",\"input\":\"no_such_board.kicad_pcb\"}\n"
+        + big + "\n"
+        "[]\n"
+        "{\"op\":\"quit\"}\n");
+    CHECK(post.rc == kExitClean);
+    const auto ls = lines_of(post.out);
+    REQUIRE(ls.size() == 11);
+    CHECK(parse_json(ls[0]).get("ok")->boolean);
+    CHECK(parse_json(ls[1]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[2]).get("code")->string == "unknown_op");
+    CHECK(parse_json(ls[3]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[4]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[5]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[6]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[7]).get("code")->string == "check_failed");
+    CHECK(parse_json(ls[8]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[9]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[10]).get("ok")->boolean);
+    CHECK(parse_json(ls[10]).get("op")->string == "quit");
+}

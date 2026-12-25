@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "core_shape.hpp"
+#include "incremental.hpp"
 
 namespace hd {
 
@@ -50,13 +51,16 @@ class Pass {
 public:
     Pass(const Board& b, bool propagate) : b_(b), propagate_(propagate) {}
 
-    Connectivity run(bool track_links) {
+    Connectivity run(bool track_links, const ContactGraph* old = nullptr, const Edits* edits = nullptr,
+                     ContactGraph* out_contacts = nullptr) {
         Connectivity out;
         const int nl = static_cast<int>(b_.copper_layers.size());
         board_ = span(0, nl - 1);
         last_ = nl - 1;
         index();
+        if (old && !items_.empty()) reuse(*old, *edits);
         connect();
+        if (out_contacts) out_contacts->adj = adj_;
         if (track_links) links(out);
         propagate(out);
         flash(out);
@@ -299,9 +303,37 @@ private:
                 }
     }
 
+    // The old graph contains the contacts before propagation, including
+    // contacts across nets. Keep each link whose two ends are unchanged.
+    std::vector<char> dirty_;
+    void reuse(const ContactGraph& old, const Edits& edits) {
+        const std::size_t n = items_.size();
+        dirty_.assign(n, 1);
+        std::vector<int> next(old.adj.size(), -1);
+        std::size_t i = 0, base = 0;
+        for (const auto* map : {&edits.tracks, &edits.vias, &edits.pads}) {
+            for (int j : map->next) {
+                if (j >= 0 && i < next.size()) {
+                    next[i] = static_cast<int>(base) + j;
+                    dirty_[static_cast<std::size_t>(next[i])] = 0;
+                }
+                ++i;
+            }
+            base += map->prev.size();
+        }
+        for (std::uint32_t u = 0; u < next.size(); ++u) {
+            if (next[u] < 0) continue;
+            const auto x = static_cast<std::uint32_t>(next[u]);
+            for (auto v : old.adj[u]) {
+                if (v >= next.size() || next[v] < 0) continue;
+                adj_[x].push_back(static_cast<std::uint32_t>(next[v]));
+            }
+        }
+    }
+
     void connect() {
         auto cond = [&](std::uint32_t id, int l) { return conditional(items_[id], l); };
-        pairs([&](std::uint32_t x, std::uint32_t y) {
+        auto pair = [&](std::uint32_t x, std::uint32_t y) {
             const Item& ix = items_[x];
             const Item& iy = items_[y];
             if (!can_change_net(ix) && !can_change_net(iy) && net_[x] != net_[y]) return;
@@ -319,7 +351,16 @@ private:
             }
             adj_[x].push_back(y);
             adj_[y].push_back(x);
-        });
+        };
+        if (dirty_.empty()) {
+            pairs(pair);
+        } else {
+            hash_grid();
+            for (std::uint32_t x = 0; x < items_.size(); ++x)
+                if (dirty_[x]) near(items_[x].box, [&](std::uint32_t y) {
+                    if (x < y || !dirty_[y]) pair(std::min(x, y), std::max(x, y));
+                });
+        }
     }
 
     // Tracks are the first items, so an item's id is its track's index.
@@ -329,7 +370,6 @@ private:
                 if (y > x && y < b_.tracks.size()) out.track_links.emplace_back(static_cast<int>(x), static_cast<int>(y));
         std::sort(out.track_links.begin(), out.track_links.end());
     }
-
     int line_of(const Item& it) const {
         switch (it.kind) {
             case Kind::Track: return b_.tracks[static_cast<std::size_t>(it.index)].line;
@@ -485,6 +525,19 @@ private:
 };
 
 }  // namespace
+
+Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links, ContactGraph* out_contacts) {
+    return Pass(b, propagate).run(track_links, nullptr, nullptr, out_contacts);
+}
+
+Connectivity update_connectivity(const Board& b, bool propagate, bool track_links, const ContactGraph& old,
+                                 const Edits& edits, ContactGraph* out_contacts) {
+    auto result = Pass(b, propagate).run(track_links, &old, &edits, out_contacts);
+    // With more than one item on a line, a tie in the first net can
+    // depend on grid traversal. Use the full traversal in that case.
+    if (result.ambiguous) return compute_connectivity(b, propagate, track_links, out_contacts);
+    return result;
+}
 
 Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links) { return Pass(b, propagate).run(track_links); }
 

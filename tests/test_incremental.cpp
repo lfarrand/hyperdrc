@@ -1,0 +1,892 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include <catch2/catch_test_macros.hpp>
+
+#include <iostream>
+#include <random>
+#include <set>
+
+#include "edit_sequence.hpp"
+#include "hd/cli.hpp"
+#include "hd/dru.hpp"
+#include "hd/json.hpp"
+#include "fixtures.hpp"
+
+using namespace hd;
+
+TEST_CASE("edits preserve the byte order of a full report", "[incremental]") {
+    std::mt19937 random(16009);
+    for (bool propagate : {false, true}) {
+        test::EditSequence seq;
+        seq.options.propagate_nets = propagate;
+        seq.options.all_track_errors = !propagate;
+        seq.options.threads = propagate ? 8 : 1;
+        for (unsigned step = 0; step < 250; ++step) {
+            if (step % 11 == 0) seq.change(random() % 256);
+            const auto text = seq.change(random() % 256);
+            INFO(step << " " << text);
+            auto edits = seq.session.read(text);
+            CAPTURE(edits.parsed, edits.local);
+            REQUIRE(seq.compare(text, std::move(edits)));
+        }
+    }
+}
+
+TEST_CASE("incremental reader reuses unchanged elements and invalidates global edits", "[incremental]") {
+    test::EditSequence seq;
+    seq.change(1);
+    seq.change(4);
+    seq.change(6);
+    seq.change(9);
+    auto check = [&](const std::string& text, bool local, std::size_t parsed) {
+        INFO(text);
+        auto e = seq.session.read(text);
+        CHECK(e.local == local);
+        if (local) CHECK(e.parsed == parsed);
+        REQUIRE(seq.compare(text, std::move(e)));
+    };
+    auto first = seq.change(2);
+    check(first, false, 0);
+    auto* tracks = seq.session.board.tracks.data();
+    check(first, true, 0);
+    CHECK(tracks == seq.session.board.tracks.data());
+    // Whitespace outside elements on the same lines keeps the built board too.
+    check(first + "  ", true, 0);
+    CHECK(tracks == seq.session.board.tracks.data());
+    check(seq.change(32), true, 1);
+    CHECK(tracks == seq.session.board.tracks.data());
+    check(seq.change(54), true, 1);
+    check(seq.change(56), true, 1);
+    check(seq.change(226), true, 0);
+    check(seq.change(6), true, 1);
+    check(seq.change(169), false, 0);
+    check(seq.change(9), false, 0);
+    check("\n" + seq.change(221), true, 0);
+    check(seq.change(1), true, 1);
+    auto stack = first;
+    stack.insert(stack.find("(2 B.Cu"), "(1 In1.Cu signal) ");
+    check(stack, false, 0);
+    check("(kicad_pcb)", false, 0);
+    check("(kicad_pcb (segment (start 1 1) (end 0 0) (width 0.2) (layer F.Cu)))", false, 0);
+    CHECK_THROWS_AS(seq.session.read("(kicad_pcb ("), ParseError);
+    // Balanced top-level parentheses that exceed the parser's depth cap fall back cleanly.
+    std::string deep = "(kicad_pcb (segment ";
+    deep.append(600, '(');
+    deep.append(600, ')');
+    deep += "))";
+    CHECK_THROWS_AS(seq.session.read(deep), ParseError);
+}
+
+TEST_CASE("remove last shape and restore it under zone fills", "[incremental]") {
+    test::EditSequence seq;
+    for (unsigned byte : {9, 1, 221, 51, 221, 4, 224, 6, 226, 8, 228}) {
+        auto text = seq.change(byte);
+        auto e = seq.session.read(text);
+        if (byte != 9) CHECK(e.local);
+        REQUIRE(seq.compare(text, std::move(e)));
+    }
+}
+
+TEST_CASE("persistent command line requires one input mode", "[incremental]") {
+    for (const std::vector<std::string>& args : std::vector<std::vector<std::string>>{
+             {"--serve", "--input", "x"}, {"--watch"}, {"--watch", "x", "--input", "y"},
+             {"--input", "x", "--watch", "y"}, {"--watch", "x", "--serve"}, {"--serve", "--report", "-"}}) {
+        std::ostringstream out, err;
+        CHECK(run_cli(args, out, err) == kExitUsage);
+        CHECK(out.str().empty());
+    }
+}
+
+TEST_CASE("serve discards failed requests and flushes each reply", "[incremental]") {
+    test::EditSequence seq;
+    auto path = test::write_tmp("stream.kicad_pcb", seq.change(0));
+    const auto hello = std::string("{\"op\":\"hello\",\"version\":1}\n");
+    const auto request = "{\"op\":\"check\",\"input\":" + json_string(path.string()) + "}\n";
+    const auto quit = std::string("{\"op\":\"quit\"}\n");
+    std::istringstream input(hello + "{\n{}\n" + request + request + quit);
+    std::ostringstream out, err;
+    auto* saved = std::cin.rdbuf(input.rdbuf());
+    const int rc = run_cli({"--serve", "--threads", "1", "-v"}, out, err);
+    std::cin.rdbuf(saved);
+    CHECK(rc == 0);
+    CHECK(err.str().find("local check, 0 elements parsed") != std::string::npos);
+    std::istringstream lines(out.str());
+    std::string line;
+    REQUIRE(std::getline(lines, line).good());
+    auto first = parse_json(line);
+    CHECK(first.get("ok")->boolean);
+    CHECK(first.get("op")->string == "hello");
+    for (int i = 0; i < 4; ++i) {
+        REQUIRE(std::getline(lines, line).good());
+        auto reply = parse_json(line);
+        CHECK(reply.get("ok")->boolean == (i >= 2));
+        CHECK(reply.get(i < 2 ? "error" : "report"));
+    }
+    REQUIRE(std::getline(lines, line).good());
+    auto last = parse_json(line);
+    CHECK(last.get("ok")->boolean);
+    CHECK(last.get("op")->string == "quit");
+    CHECK_FALSE(std::getline(lines, line));
+}
+
+TEST_CASE("local edits leave unchanged nets and thermal reports intact", "[incremental]") {
+    for (const std::string name : {"zones", "keepouts", "pad_rules", "pad_shapes", "custom_rules"}) {
+        const auto path = std::filesystem::path(HD_SOURCE_DIR) / "tests" / "kicad" / (name + ".kicad_pcb");
+        const auto board = test::read_file(path);
+        INFO(name);
+        REQUIRE_FALSE(board.empty());
+        test::EditSequence seq;
+        REQUIRE(seq.compare(board, seq.session.read(board)));
+        for (const auto* x : {"0", "15.8", "-9"}) {
+            auto next = board;
+            next.insert(next.rfind(')'), std::string("(segment (start ") + x +
+                        " 0) (end 1 1) (layer F.Cu) (width 0.2) (uuid extra))");
+            REQUIRE(seq.compare(next, seq.session.read(next)));
+        }
+        REQUIRE(seq.compare(board, seq.session.read(board)));
+    }
+}
+
+TEST_CASE("large board uses parallel cold parse and parallel element hashing", "[incremental]") {
+    std::string silk;
+    for (int j = 0; j < 180; ++j)
+        silk += " (fp_line (start 0 0) (end 1 1) (stroke (width 0.12)) (layer \"F.SilkS\"))";
+    std::ostringstream s;
+    s << "(kicad_pcb (layers (0 F.Cu signal) (2 B.Cu signal)) (net 1 A) (net 2 B)\n";
+    for (int i = 0; i < 340; ++i)
+        s << "(footprint \"Lib:R\" (layer \"F.Cu\") (at " << (i * 5) << " 10) (uuid \"f" << i << "\")" << silk << ")\n";
+    for (int i = 0; i < 80; ++i)
+        s << "(segment (start " << i << " 0) (end " << i + 0.5 << " 0) (width 0.2) (layer F.Cu) (net "
+          << (1 + (i % 2)) << ") (uuid \"u" << i << "\"))\n";
+    s << ")";
+    const std::string base = s.str();
+    REQUIRE(base.size() > (std::size_t{4} << 20));
+    std::string moved = base;
+    const auto pos = moved.find("(start 0 0) (end 0.5 0)");
+    REQUIRE(pos != std::string::npos);
+    moved.replace(pos, 23, "(start 0 0) (end 0.6 0)");
+
+    test::EditSequence seq;
+    seq.options.threads = 4;
+    auto e0 = seq.session.read(base, nullptr, 4);
+    CHECK_FALSE(e0.local);
+    REQUIRE(seq.compare(base, std::move(e0)));
+
+    auto e1 = seq.session.read(base, nullptr, 4);
+    CHECK(e1.local);
+    CHECK(e1.parsed == 0);
+    REQUIRE(seq.compare(base, std::move(e1)));
+
+    auto e2 = seq.session.read(moved, nullptr, 4);
+    CHECK(e2.local);
+    CHECK(e2.parsed == 1);
+    REQUIRE(seq.compare(moved, std::move(e2)));
+}
+
+namespace {
+
+std::set<std::string> checked_types_from_map() {
+    const auto path = std::filesystem::path(HD_SOURCE_DIR) / "tools" / "kicad_types.json";
+    const Json root = parse_json(test::read_file(path));
+    const Json* types = root.get("types");
+    REQUIRE(types != nullptr);
+    REQUIRE(types->is_object());
+    std::set<std::string> out;
+    for (const auto& [name, entry] : types->object) {
+        const Json* status = entry.get("status");
+        if (status && status->is_string() && status->string == "checked") out.insert(name);
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("every checked finding type declares a unique reach", "[incremental][reach]") {
+    const auto checked = checked_types_from_map();
+    REQUIRE_FALSE(checked.empty());
+
+    std::set<std::string> declared;
+    for (const FindingReach& entry : finding_reaches()) {
+        INFO(entry.type);
+        CHECK(declared.insert(entry.type).second);  // no duplicates
+        CHECK(reach_of(entry.type) == entry.reach);
+        CHECK(std::string_view(reach_name(entry.reach)) != "unknown");
+    }
+    CHECK(declared == checked);
+    for (const std::string& type : checked) {
+        INFO(type);
+        CHECK(reach_of(type).has_value());
+    }
+    CHECK_FALSE(reach_of("unknown_finding_type").has_value());
+    CHECK_FALSE(reach_of("").has_value());
+    CHECK(std::string_view(reach_name(CheckReach::PairDistance)) == "pair_distance");
+    CHECK(std::string_view(reach_name(CheckReach::Net)) == "net");
+    CHECK(std::string_view(reach_name(CheckReach::FullBoard)) == "full_board");
+    CHECK(std::string_view(reach_name(static_cast<CheckReach>(99))) == "unknown");
+}
+
+TEST_CASE("reuse_cached_violation follows only declared reach and fails closed", "[incremental][reach]") {
+    Board board;
+    board.nets = {"", "A", "B"};
+    board.tracks.resize(2);
+    board.vias.resize(1);
+    board.pads.resize(1);
+    board.pads[0].net = 1;
+    board.zones.resize(1);
+    board.zones[0].net = 2;
+
+    Connectivity flash;
+    flash.track_net = {1, 2};
+    flash.via_net = {1};
+
+    Edits edits;
+    edits.tracks.next = {0, -1};
+    edits.tracks.prev = {0, -1};
+    edits.vias.next = {0};
+    edits.vias.prev = {0};
+    edits.pads.next = {0};
+    edits.pads.prev = {0};
+    edits.zones.next = {0};
+    edits.zones.prev = {0};
+
+    std::vector<char> dirty = {0, 0, 1};  // net 1 clean, net 2 dirty
+    Violation remapped;
+
+    // PairDistance: kept iff all witness items map forward cleanly and stage matches.
+    Violation pair_ok;
+    pair_ok.type = vt::kClearance;
+    pair_ok.items = {{ItemKind::Track, 0}, {ItemKind::Via, 0}};
+    CHECK(reuse_cached_violation(pair_ok, CheckReach::PairDistance, edits, dirty, flash, board, remapped));
+    CHECK_FALSE(reuse_cached_violation(pair_ok, CheckReach::Net, edits, dirty, flash, board, remapped));
+
+    Violation pair_dirty = pair_ok;
+    pair_dirty.items = {{ItemKind::Track, 0}, {ItemKind::Track, 1}};
+    CHECK_FALSE(reuse_cached_violation(pair_dirty, CheckReach::PairDistance, edits, dirty, flash, board, remapped));
+
+    // Net: kept iff net is clean (from v.nets, Track, Via, Zone, or Pad) and items map forward.
+    Violation net_unconn;
+    net_unconn.type = "net_demo_unconnected";
+    net_unconn.nets = {1, 1};
+    net_unconn.items = {{ItemKind::Track, 0}, {ItemKind::Via, 0}};
+    CHECK(reuse_with_reach(net_unconn, CheckReach::Net, CheckReach::Net, edits, dirty, flash, board, remapped));
+    CHECK_FALSE(reuse_with_reach(net_unconn, CheckReach::Net, CheckReach::Net, edits, {}, flash, board, remapped));
+
+    Violation net_track;
+    net_track.type = "net_demo_track";
+    net_track.items = {{ItemKind::Track, 0}};
+    CHECK(reuse_with_reach(net_track, CheckReach::Net, CheckReach::Net, edits, dirty, flash, board, remapped));
+
+    Violation net_via;
+    net_via.type = "net_demo_via";
+    net_via.items = {{ItemKind::Via, 0}};
+    CHECK(reuse_with_reach(net_via, CheckReach::Net, CheckReach::Net, edits, dirty, flash, board, remapped));
+
+    Violation net_zone_dirty;
+    net_zone_dirty.type = "net_demo_zone";
+    net_zone_dirty.items = {{ItemKind::Zone, 0}};
+    CHECK_FALSE(reuse_with_reach(net_zone_dirty, CheckReach::Net, CheckReach::Net, edits, dirty, flash, board, remapped));
+
+    Violation net_pad_clean;
+    net_pad_clean.type = "net_demo_pad";
+    net_pad_clean.items = {{ItemKind::Pad, 0}};
+    CHECK(reuse_with_reach(net_pad_clean, CheckReach::Net, CheckReach::Net, edits, dirty, flash, board, remapped));
+
+    Violation net_empty;
+    net_empty.type = "net_demo_zone";
+    CHECK_FALSE(reuse_with_reach(net_empty, CheckReach::Net, CheckReach::Net, edits, dirty, flash, board, remapped));
+
+    Violation net_neg = net_track;
+    net_neg.nets = {-1};
+    CHECK(reuse_with_reach(net_neg, CheckReach::Net, CheckReach::Net, edits, dirty, flash, board, remapped));
+
+    Violation net_oob = net_unconn;
+    net_oob.nets = {99};
+    CHECK_FALSE(reuse_with_reach(net_oob, CheckReach::Net, CheckReach::Net, edits, dirty, flash, board, remapped));
+
+    Violation net_edge;
+    net_edge.type = "net_demo_zone";
+    net_edge.items = {{ItemKind::Edge, 0}};
+    CHECK_FALSE(reuse_with_reach(net_edge, CheckReach::Net, CheckReach::Net, edits, dirty, flash, board, remapped));
+
+    // Out-of-range item indices fail closed (no net -> never reused).
+    Board empty_board;
+    Connectivity empty_flash;
+    CHECK_FALSE(reuse_with_reach(net_track, CheckReach::Net, CheckReach::Net, edits, dirty, empty_flash, empty_board, remapped));
+    CHECK_FALSE(reuse_with_reach(net_via, CheckReach::Net, CheckReach::Net, edits, dirty, empty_flash, empty_board, remapped));
+    CHECK_FALSE(reuse_with_reach(net_zone_dirty, CheckReach::Net, CheckReach::Net, edits, dirty, empty_flash, empty_board, remapped));
+    CHECK_FALSE(reuse_with_reach(net_pad_clean, CheckReach::Net, CheckReach::Net, edits, dirty, empty_flash, empty_board, remapped));
+
+    // FullBoard and unknown types are never reused (fail closed).
+    for (const char* t : {vt::kTrackAngle, vt::kNotAllowed, vt::kCreepage, "unknown_future_type"}) {
+        Violation v;
+        v.type = t;
+        v.items = {{ItemKind::Track, 0}};
+        CHECK_FALSE(reuse_cached_violation(v, CheckReach::PairDistance, edits, dirty, flash, board, remapped));
+        CHECK_FALSE(reuse_cached_violation(v, CheckReach::Net, edits, dirty, flash, board, remapped));
+        CHECK_FALSE(reuse_cached_violation(v, CheckReach::FullBoard, edits, dirty, flash, board, remapped));
+    }
+
+    // group_reusable queries only the single check table and fails closed.
+    CHECK(group_reusable(CheckGroup::Pairs, CheckReach::PairDistance));
+    CHECK(group_reusable(CheckGroup::SingleItem, CheckReach::PairDistance));
+    CHECK_FALSE(group_reusable(CheckGroup::Connectivity, CheckReach::Net));
+    CHECK_FALSE(group_reusable(CheckGroup::Dangling, CheckReach::Net));
+    CHECK_FALSE(group_reusable(CheckGroup::Connectivity, CheckReach::PairDistance));
+    CHECK_FALSE(group_reusable(CheckGroup::Pairs, CheckReach::Net));
+    CHECK_FALSE(group_reusable(CheckGroup::TrackAngle, CheckReach::FullBoard));
+    CHECK_FALSE(group_reusable(CheckGroup::Keepouts, CheckReach::PairDistance));
+    CHECK_FALSE(group_reusable(CheckGroup::Creepage, CheckReach::Net));
+    CHECK_FALSE(group_reusable(static_cast<CheckGroup>(99), CheckReach::Net));
+
+    // save_by_reach saves only findings matching stage_reach and never saves FullBoard.
+    std::vector<Violation> mixed = {pair_ok, net_track};
+    Violation fb;
+    fb.type = vt::kCreepage;
+    mixed.push_back(fb);
+    Violation unk;
+    unk.type = "unknown_future_type";
+    mixed.push_back(unk);
+
+    std::vector<Violation> saved;
+    save_by_reach(mixed, 0, CheckReach::PairDistance, saved);
+    REQUIRE(saved.size() == 1);
+    CHECK(saved[0].type == vt::kClearance);
+
+    save_by_reach(mixed, 0, CheckReach::Net, saved);
+    CHECK(saved.empty());
+
+    save_by_reach(mixed, 0, CheckReach::FullBoard, saved);
+    CHECK(saved.empty());
+}
+
+TEST_CASE("incremental edit sequences create and clear every checked finding type", "[incremental][reach]") {
+    const auto checked = checked_types_from_map();
+
+    Rules rules;
+    rules.clearance = 200000;
+    rules.min_clearance = 200000;
+    rules.hole_clearance = 250000;
+    rules.hole_to_hole = 250000;
+    rules.edge_clearance = 500000;
+    rules.min_track_width = 250000;
+    rules.min_via_diameter = 600000;
+    rules.min_drill = 300000;
+    rules.min_microvia_drill = 150000;
+    rules.min_annular = 150000;
+    rules.custom = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1)\n"
+        "(rule ang (condition \"A.NetName == 'ANG'\") (constraint track_angle (min 90)))\n"
+        "(rule seg (condition \"A.NetName == 'SEG'\") (constraint track_segment_length (max 2mm)))\n"
+        "(rule crp (condition \"A.NetName == 'CRP1' && B.NetName == 'CRP2'\") (constraint creepage (min 3mm)))\n",
+        {{"F.Cu"}, {"In1.Cu"}, {"In2.Cu"}, {"B.Cu"}}));
+    REQUIRE(rules.custom->errors.empty());
+
+    const std::string header =
+        "(kicad_pcb\n"
+        "  (layers (0 \"F.Cu\" signal) (1 \"In1.Cu\" signal) (2 \"In2.Cu\" signal) (31 \"B.Cu\" signal) (44 \"Edge.Cuts\" user))\n"
+        "  (net 0 \"\") (net 1 \"A\") (net 2 \"B\") (net 3 \"ISO\") (net 4 \"TH\")\n"
+        "  (net 5 \"ANG\") (net 6 \"SEG\") (net 7 \"CRP1\") (net 8 \"CRP2\")\n"
+        "  (gr_rect (start 0 0) (end 100 100) (stroke (width 0.05)) (fill no) (layer \"Edge.Cuts\") (uuid \"e0\"))\n"
+        "  (zone (net 0) (net_name \"\") (layers \"F.Cu\") (uuid \"ko0\") (hatch edge 0.5) (connect_pads (clearance 0))\n"
+        "    (min_thickness 0.25) (filled_areas_thickness no)\n"
+        "    (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))\n"
+        "    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n"
+        "    (polygon (pts (xy 40 40) (xy 50 40) (xy 50 50) (xy 40 50))))\n"
+        "  (zone (net 3) (net_name \"ISO\") (layer \"F.Cu\") (uuid \"ziso\") (hatch edge 0.5) (connect_pads yes (clearance 0.2))\n"
+        "    (min_thickness 0.25) (filled_areas_thickness no) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))\n"
+        "    (polygon (pts (xy 60 10) (xy 70 10) (xy 70 20) (xy 60 20)))\n"
+        "    (filled_polygon (layer \"F.Cu\") (pts (xy 60 10) (xy 66 10) (xy 66 16) (xy 60 16))))\n"
+        "  (zone (net 4) (net_name \"TH\") (layer \"F.Cu\") (uuid \"zth\") (hatch edge 0.5) (connect_pads (clearance 0.2))\n"
+        "    (min_thickness 0.25) (filled_areas_thickness no) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))\n"
+        "    (polygon (pts (xy 76 11) (xy 84 11) (xy 84 19) (xy 76 19)))\n"
+        "    (filled_polygon (layer \"F.Cu\") (pts (xy 80.7 14.8) (xy 83 14.8) (xy 83 15.2) (xy 80.7 15.2))))\n"
+        "  (footprint \"Lib:THEND\" (layer \"F.Cu\") (at 82.5 15) (uuid \"f_thend\")\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (zone_connect 2) (net 4 \"TH\") (uuid \"p_thend\")))\n"
+        "  (footprint \"Lib:PA\" (layer \"F.Cu\") (at 10 10) (uuid \"f_pa\")\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (net 1 \"A\") (uuid \"p_a\")))\n"
+        "  (footprint \"Lib:PB\" (layer \"F.Cu\") (at 12 8) (uuid \"f_pb\")\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 0.5 0.5) (layers \"F.Cu\") (net 2 \"B\") (uuid \"p_b\")))\n";
+
+    // Mutable slots edited locally step by step.
+    const std::string iso_pad_on =
+        "  (footprint \"Lib:ISO\" (layer \"F.Cu\") (at 63 13) (uuid \"f_iso\")\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (zone_connect 2) (net 3 \"ISO\") (uuid \"p_iso\")))\n";
+    const std::string th_pad_solid =
+        "  (footprint \"Lib:TH\" (layer \"F.Cu\") (at 80 15) (uuid \"f_th\")\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 2 2) (layers \"F.Cu\") (zone_connect 2) (net 4 \"TH\") (uuid \"p_th\")))\n";
+    const std::string th_pad_thermal =
+        "  (footprint \"Lib:TH\" (layer \"F.Cu\") (at 80 15) (uuid \"f_th\")\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 2 2) (layers \"F.Cu\") (zone_connect 1) (net 4 \"TH\") (uuid \"p_th\")))\n";
+
+    auto make_board = [&](const std::string& iso_slot, const std::string& th_slot, const std::string& extra) {
+        return header + iso_slot + th_slot + extra + ")\n";
+    };
+
+    const std::vector<std::string> steps = {
+        // 0: Clean baseline (0 findings).
+        make_board(iso_pad_on, th_pad_solid, ""),
+        // 1: clearance + track_dangling (two parallel tracks on A and B, gap 0.1 mm < 0.2 mm).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (segment (start 10 10) (end 14 10) (width 0.3) (layer \"F.Cu\") (net 1) (uuid \"t1\"))\n"
+                   "  (segment (start 10 10.4) (end 14 10.4) (width 0.3) (layer \"F.Cu\") (net 2) (uuid \"t2\"))\n"),
+        // 2: shorting_items (anchored tracks on A and B whose copper overlaps without crossing centre lines).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (segment (start 10 10) (end 14 10) (width 0.3) (layer \"F.Cu\") (net 1) (uuid \"t1\"))\n"
+                   "  (segment (start 12 8) (end 12 9.8) (width 0.3) (layer \"F.Cu\") (net 2) (uuid \"t2\"))\n"),
+        // 3: tracks_crossing (anchored tracks on A and B whose centre lines cross).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (segment (start 10 10) (end 14 10) (width 0.3) (layer \"F.Cu\") (net 1) (uuid \"t1\"))\n"
+                   "  (segment (start 12 8) (end 12 12) (width 0.3) (layer \"F.Cu\") (net 2) (uuid \"t2\"))\n"),
+        // 4: hole_clearance (via on B.Cu bare hole within 0.25 mm of B track, copper clear).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (via (at 22 10) (size 0.8) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") (remove_unused_layers yes) (net 1) (uuid \"v1\"))\n"
+                   "  (segment (start 20 10.57) (end 24 10.57) (width 0.3) (layer \"B.Cu\") (net 2) (uuid \"t2\"))\n"),
+        // 5: hole_to_hole + via_dangling + unconnected_items (two vias on A far from p_a at (10,10)).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (via (at 22 10) (size 0.8) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") (net 1) (uuid \"v1\"))\n"
+                   "  (via (at 22.45 10) (size 0.8) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") (net 1) (uuid \"v2\"))\n"),
+        // 6: holes_co_located (both vias at exact same position).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (via (at 22 10) (size 0.8) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") (net 1) (uuid \"v1\"))\n"
+                   "  (via (at 22 10) (size 0.8) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") (net 1) (uuid \"v2\"))\n"),
+        // 7: copper_edge_clearance + track_width (narrow track near x=0 edge).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (segment (start 0.2 10) (end 0.2 12) (width 0.15) (layer \"F.Cu\") (net 1) (uuid \"t1\"))\n"),
+        // 8: via_diameter + drill_out_of_range + annular_width (small via, small drill, thin ring).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (via (at 12 10) (size 0.45) (drill 0.25) (layers \"F.Cu\" \"B.Cu\") (net 1) (uuid \"v1\"))\n"),
+        // 9: microvia_drill_out_of_range (microvia F.Cu-In1.Cu with drill 0.1 < 0.15 mm).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (via micro (at 12 10) (size 0.6) (drill 0.1) (layers \"F.Cu\" \"In1.Cu\") (net 1) (uuid \"vm1\"))\n"),
+        // 10: items_not_allowed (track inside keepout at 40..50, 40..50).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (segment (start 42 45) (end 48 45) (width 0.3) (layer \"F.Cu\") (net 1) (uuid \"tko\"))\n"),
+        // 11: creepage (CRP1 and CRP2 tracks 1.5 mm apart < 3 mm).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (segment (start 10 25) (end 14 25) (width 0.3) (layer \"F.Cu\") (net 7) (uuid \"tc1\"))\n"
+                   "  (segment (start 10 26.8) (end 14 26.8) (width 0.3) (layer \"F.Cu\") (net 8) (uuid \"tc2\"))\n"),
+        // 12: track_angle (two connected tracks on ANG at 45 deg < 90 deg).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (segment (start 10 30) (end 14 30) (width 0.3) (layer \"F.Cu\") (net 5) (uuid \"ta1\"))\n"
+                   "  (segment (start 14 30) (end 12 32) (width 0.3) (layer \"F.Cu\") (net 5) (uuid \"ta2\"))\n"),
+        // 13: track_segment_length (track on SEG of length 4 mm > 2 mm).
+        make_board(iso_pad_on, th_pad_solid,
+                   "  (segment (start 10 35) (end 14 35) (width 0.3) (layer \"F.Cu\") (net 6) (uuid \"ts1\"))\n"),
+        // 14: isolated_copper (remove pad touching Z_ISO) + starved_thermal (switch TH pad to thermal relief).
+        make_board("", th_pad_thermal, ""),
+        // 15: Return to clean baseline (clears isolated_copper, starved_thermal, and verifies full reset).
+        make_board(iso_pad_on, th_pad_solid, ""),
+    };
+
+    for (int threads : {1, 4}) {
+        BoardSession session;
+        DrcOptions opts;
+        opts.threads = threads;
+        opts.creepage = true;
+        opts.creepage_kicad = false;
+        std::set<std::string> prev_present, appeared, cleared;
+
+        for (std::size_t step = 0; step < steps.size(); ++step) {
+            INFO("threads=" << threads << " step=" << step);
+            auto edits = session.read(steps[step], nullptr, static_cast<unsigned>(threads));
+            if (step > 0) CHECK(edits.local);
+            auto inc = session.check(rules, opts, std::move(edits));
+            const auto full_board = read_board(steps[step]);
+            DrcOptions ref_opts = opts;
+            ref_opts.threads = 1;
+            auto fresh = run_drc(full_board, rules, ref_opts);
+
+            // Every emitted finding must have a declared reach.
+            for (const auto& v : inc.violations) {
+                INFO(v.type);
+                CHECK(reach_of(v.type).has_value());
+            }
+
+            // Incremental and fresh reports must be byte-identical.
+            REQUIRE(test::canonical(session.board, rules, inc) == test::canonical(full_board, rules, fresh));
+
+            std::set<std::string> now_present;
+            for (const auto& v : inc.violations) now_present.insert(v.type);
+            for (const auto& t : now_present)
+                if (!prev_present.count(t)) appeared.insert(t);
+            for (const auto& t : prev_present)
+                if (!now_present.count(t)) cleared.insert(t);
+            prev_present = std::move(now_present);
+        }
+
+        CHECK(appeared == checked);
+        CHECK(cleared == checked);
+    }
+}
+
+TEST_CASE("zone refill edits preserve the byte order of a full report", "[incremental][zones]") {
+    std::mt19937 random(45001);
+    for (bool propagate : {false, true}) {
+        test::ZoneEditSequence seq;
+        seq.options.propagate_nets = propagate;
+        seq.options.all_track_errors = !propagate;
+        seq.options.threads = propagate ? 4 : 1;
+        auto first = seq.render();
+        REQUIRE(seq.compare(first, seq.session.read(first)));
+        for (unsigned step = 0; step < 300; ++step) {
+            const auto text = seq.change(random() % 256);
+            INFO(step << " " << text);
+            auto edits = seq.session.read(text);
+            CAPTURE(edits.parsed, edits.local, edits.zones_changed);
+            REQUIRE(seq.compare(text, std::move(edits)));
+        }
+    }
+}
+
+TEST_CASE("zone refill diffs islands, reuses unchanged fills, and falls back on metadata edits", "[incremental][zones]") {
+    test::ZoneEditSequence seq;
+    const auto base = seq.render();
+    auto e0 = seq.session.read(base);
+    CHECK_FALSE(e0.local);
+    REQUIRE(seq.compare(base, std::move(e0)));
+    const auto* tracks_ptr = seq.session.board.tracks.data();
+
+    // Unchanged refill: reformat indentation and decimal precision across both zones.
+    seq.z0.indent = 2;
+    seq.z1.indent = 2;
+    const auto reformatted = seq.render();
+    auto e1 = seq.session.read(reformatted);
+    CHECK(e1.local);
+    CHECK_FALSE(e1.zones_changed);
+    CHECK(e1.parsed == 2);
+    CHECK(seq.session.board.tracks.data() == tracks_ptr);
+    REQUIRE(seq.compare(reformatted, std::move(e1)));
+
+    // Reorder islands inside z0: both islands still match by geometry hash.
+    seq.z0.reversed_order = true;
+    const auto reordered = seq.render();
+    auto e2 = seq.session.read(reordered);
+    CHECK(e2.local);
+    CHECK_FALSE(e2.zones_changed);
+    CHECK(e2.old_fill(0, 0) == 1);
+    CHECK(e2.old_fill(0, 1) == 0);
+    REQUIRE(seq.compare(reordered, std::move(e2)));
+
+    // Change only island 0 (introduce a keyhole hole) while island 1 stays unchanged.
+    seq.z0.reversed_order = false;
+    seq.z0.island0_mode = 2;
+    const auto holed = seq.render();
+    auto e3 = seq.session.read(holed);
+    CHECK(e3.local);
+    CHECK(e3.zones_changed);
+    CHECK(e3.old_fill(0, 0) == -1);
+    CHECK(e3.old_fill(0, 1) == 0);  // island 1 was at index 0 before un-reversing
+    REQUIRE(seq.compare(holed, std::move(e3)));
+
+    // Resize the hole inside island 0: island 0 dirty, island 1 unchanged.
+    seq.z0.island0_mode = 3;
+    const auto holed2 = seq.render();
+    auto e4 = seq.session.read(holed2);
+    CHECK(e4.local);
+    CHECK(e4.zones_changed);
+    CHECK(e4.old_fill(0, 0) == -1);
+    CHECK(e4.old_fill(0, 1) == 1);
+    REQUIRE(seq.compare(holed2, std::move(e4)));
+
+    // Remove island 1 from z0 while keeping island 0.
+    seq.z0.island1_mode = 3;
+    const auto removed_island = seq.render();
+    auto e5 = seq.session.read(removed_island);
+    CHECK(e5.local);
+    CHECK(e5.zones_changed);
+    CHECK(e5.old_fill(0, 0) == 0);
+    CHECK(e5.new_fill(0, 1).first == -1);
+    REQUIRE(seq.compare(removed_island, std::move(e5)));
+
+    // Add island 1 back with shifted coordinates (lines shift for z1, track, via).
+    seq.z0.island1_mode = 1;
+    const auto added_island = seq.render();
+    auto e6 = seq.session.read(added_island);
+    CHECK(e6.local);
+    CHECK(e6.zones_changed);
+    CHECK(e6.old_fill(0, 0) == 0);
+    CHECK(e6.old_fill(0, 1) == -1);
+    REQUIRE(seq.compare(added_island, std::move(e6)));
+
+    // Toggle filled flag (unfill then refill): updates "zones not filled" note in place.
+    seq.z0.filled = false;
+    const auto unfilled = seq.render();
+    auto e7 = seq.session.read(unfilled);
+    CHECK(e7.local);
+    CHECK(e7.zones_changed);
+    REQUIRE(seq.compare(unfilled, std::move(e7)));
+    seq.z0.filled = true;
+    const auto refilled = seq.render();
+    auto e8 = seq.session.read(refilled);
+    CHECK(e8.local);
+    CHECK(e8.zones_changed);
+    REQUIRE(seq.compare(refilled, std::move(e8)));
+
+    // Combined track move + zone refill: uses Loader path with island-by-island diffing.
+    seq.track_x = 3.2;
+    seq.z1.island1_mode = 2;
+    const auto combined = seq.render();
+    auto e9 = seq.session.read(combined);
+    CHECK(e9.local);
+    CHECK(e9.zones_changed);
+    CHECK(e9.tracks.prev[0] == -1);
+    CHECK(e9.old_fill(1, 0) == 0);
+    CHECK(e9.old_fill(1, 1) == -1);
+    REQUIRE(seq.compare(combined, std::move(e9)));
+
+    // Zone net change and zone layer change fall back cleanly to a full check.
+    seq.z0.net = 2;
+    const auto net_changed = seq.render();
+    auto e10 = seq.session.read(net_changed);
+    CHECK_FALSE(e10.local);
+    REQUIRE(seq.compare(net_changed, std::move(e10)));
+
+    seq.z0.back = true;
+    const auto layer_changed = seq.render();
+    auto e11 = seq.session.read(layer_changed);
+    CHECK_FALSE(e11.local);
+    REQUIRE(seq.compare(layer_changed, std::move(e11)));
+}
+
+TEST_CASE("zone refill handles keepout custom rules, groups, teardrops, and parallel dirty fills", "[incremental][zones]") {
+    // 1. Custom rule with intersectsKeepout: changing one island into a keepout changes the
+    //    zone's area class and must invalidate the zone's other (unchanged) island too.
+    {
+        auto make_board = [](double x2) {
+            std::ostringstream s;
+            s << "(kicad_pcb (layers (0 F.Cu signal) (2 B.Cu signal)) (net 1 A) (net 2 B)\n"
+              << "(zone (net 0) (layer F.Cu) (name \"K1\") (uuid \"k1\") "
+                 "(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) "
+                 "(polygon (pts (xy 10 0) (xy 14 0) (xy 14 4) (xy 10 4))))\n"
+              << "(zone (net 1) (layer F.Cu) (uuid \"z1\") (fill yes) "
+                 "(polygon (pts (xy 0 0) (xy 15 0) (xy 15 4) (xy 0 4)))\n"
+              << "  (filled_polygon (layer F.Cu) (pts (xy 0 0) (xy 2 0) (xy 2 2) (xy 0 2)))\n"
+              << "  (filled_polygon (layer F.Cu) (pts (xy 6 0) (xy " << x2 << " 0) (xy " << x2 << " 2) (xy 6 2))))\n"
+              << "(segment (start 2.4 0) (end 2.4 2) (width 0.2) (layer F.Cu) (net 2) (uuid \"t0\"))\n"
+              << ")";
+            return s.str();
+        };
+        test::EditSequence seq;
+        seq.rules.clearance = 200000;
+        seq.rules.custom = std::make_shared<RuleFile>(parse_rule_file(
+            "(version 1)\n"
+            "(rule wide_in_keepout\n"
+            "  (condition \"A.intersectsKeepout('K1')\")\n"
+            "  (constraint clearance (min 0.8mm)))\n",
+            {{"F.Cu"}, {"B.Cu"}}));
+        const auto b0 = make_board(8.0);
+        REQUIRE(seq.compare(b0, seq.session.read(b0)));
+        // Extend island 1 into K1 (x2 = 11.0): island 0 stays at [0,2] but now inherits the 0.8 mm
+        // rule against track t0 at x=2.4!
+        const auto b1 = make_board(11.0);
+        auto e1 = seq.session.read(b1);
+        CHECK(e1.local);
+        REQUIRE(seq.compare(b1, std::move(e1)));
+        // Shrink island 1 back out of K1: violation against island 0 must disappear.
+        auto e2 = seq.session.read(b0);
+        CHECK(e2.local);
+        REQUIRE(seq.compare(b0, std::move(e2)));
+    }
+
+    // 2. Board with a (group ...), a teardrop zone, duplicate identical islands, and a formatting-
+    //    only edit on a keepout zone: stays local and matches fresh run byte-for-byte.
+    {
+        auto make_board = [](bool dup_island, bool shift_td, bool fmt_keepout) {
+            std::ostringstream s;
+            s << "(kicad_pcb (version 20250210) (layers (0 F.Cu signal) (2 B.Cu signal)) (net 0 \"\") (net 1 A) (net 2 B)\n"
+              << "(zone (net 0) (layer F.Cu) (name \"K\") (uuid \"k0\") "
+              << (fmt_keepout ? "  " : "")
+              << "(keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) "
+                 "(polygon (pts (xy 20 0) (xy 22 0) (xy 22 2) (xy 20 2))))\n"
+              << "(zone (net 1) (layer F.Cu) (uuid \"z0\") (fill yes) "
+                 "(polygon (pts (xy 0 0) (xy 6 0) (xy 6 4) (xy 0 4)))\n"
+              << "  (filled_polygon (layer F.Cu) (pts (xy 0 0) (xy 2 0) (xy 2 2) (xy 0 2)))";
+            if (dup_island) s << "\n  (filled_polygon (layer F.Cu) (pts (xy 0 0) (xy 2 0) (xy 2 2) (xy 0 2)))";
+            s << "\n)\n"
+              << "(zone (net 2) (layer F.Cu) (uuid \"td0\") (attr (teardrop (type padvia))) (fill yes) "
+                 "(polygon (pts (xy 1 0) (xy 5 0) (xy 5 4) (xy 1 4)))\n"
+              << "  (filled_polygon (layer F.Cu) (pts (xy " << (shift_td ? 2.1 : 2.5) << " 0) (xy 4 0) (xy 4 2) (xy "
+              << (shift_td ? 2.1 : 2.5) << " 2)))\n)\n"
+              << "(segment (start 0.5 0.5) (end 1.5 0.5) (width 0.2) (layer F.Cu) (net 1) (uuid \"u0\"))\n"
+              << "(group \"G1\" (uuid \"g0\") (members \"u0\"))\n"
+              << ")";
+            return s.str();
+        };
+        test::EditSequence seq;
+        seq.rules.clearance = 300000;
+        const auto b0 = make_board(false, false, false);
+        REQUIRE(seq.compare(b0, seq.session.read(b0)));
+        const auto b1 = make_board(true, true, true);
+        auto e1 = seq.session.read(b1);
+        CHECK(e1.local);
+        CHECK(e1.zones_changed);
+        REQUIRE(seq.compare(b1, std::move(e1)));
+        auto e2 = seq.session.read(b0);
+        CHECK(e2.local);
+        CHECK(e2.zones_changed);
+        REQUIRE(seq.compare(b0, std::move(e2)));
+    }
+
+    // 3. Large multi-zone board (>4 MiB) with many changed zones and dirty fills on 4 threads:
+    //    exercises parallel changed-element parsing, parallel ring parsing, parallel polygon
+    //    building, and parallel dirty-fill checking.
+    {
+        std::string filler;
+        for (int j = 0; j < 180; ++j)
+            filler += " (fp_line (start 0 0) (end 1 1) (stroke (width 0.12)) (layer \"F.SilkS\"))";
+        auto make_large = [&](bool refill) {
+            std::ostringstream s;
+            s << "(kicad_pcb (layers (0 F.Cu signal) (2 B.Cu signal)) (net 1 A) (net 2 B)\n";
+            for (int i = 0; i < 340; ++i)
+                s << "(footprint \"Lib:R\" (layer \"F.Cu\") (at " << (i * 5) << " 20) (uuid \"f" << i << "\")" << filler
+                  << ")\n";
+            for (int i = 0; i < 12; ++i)
+                s << "(segment (start " << (i * 10 + 2.15) << " 0) (end " << (i * 10 + 2.15)
+                  << " 2) (width 0.2) (layer F.Cu) (net 2) (uuid \"t" << i << "\"))\n";
+            for (int i = 0; i < 6; ++i) {
+                const double x0 = i * 10.0;
+                const double x1 = x0 + (refill && i < 3 ? 2.1 : 1.5);
+                s << "(zone (net 1) (layer F.Cu) (uuid \"z" << i << "\") (fill yes) "
+                  << "(polygon (pts (xy " << x0 << " 0) (xy " << (x0 + 5) << " 0) (xy " << (x0 + 5) << " 4) (xy " << x0
+                  << " 4)))\n"
+                  << (refill ? "  " : " ")
+                  << "(filled_polygon (layer F.Cu) (pts (xy " << x0 << " 0) (xy " << x1 << " 0) (xy " << x1
+                  << " 2) (xy " << x0 << " 2)))\n"
+                  << (refill ? "  " : " ")
+                  << "(filled_polygon (layer F.Cu) (pts (xy " << (x0 + 3) << " 0) (xy " << (x0 + 4) << " 0) (xy "
+                  << (x0 + 4) << " 2) (xy " << (x0 + 3) << " 2)))\n"
+                  << ")\n";
+            }
+            s << ")";
+            return s.str();
+        };
+        const auto b0 = make_large(false);
+        const auto b1 = make_large(true);
+        REQUIRE(b0.size() > (std::size_t{4} << 20));
+        test::EditSequence seq;
+        seq.rules.clearance = 200000;
+        seq.options.threads = 4;
+        REQUIRE(seq.compare(b0, seq.session.read(b0, nullptr, 4)));
+        auto e1 = seq.session.read(b1, nullptr, 4);
+        CHECK(e1.local);
+        CHECK(e1.zones_changed);
+        CHECK(e1.parsed == 6);
+        CHECK(e1.old_fill(0, 0) == -1);
+        CHECK(e1.old_fill(0, 1) == 1);
+        CHECK(e1.old_fill(4, 0) == 0);
+        CHECK(e1.old_fill(4, 1) == 1);
+        REQUIRE(seq.compare(b1, std::move(e1)));
+    }
+}
+
+TEST_CASE("zone refill handles zone-only boards, via re-netting, dangling, notes, and metadata fallbacks", "[incremental][zones]") {
+    // 1. Zone-only board (zero shapes): incremental zone_pairs without a broad-phase grid.
+    {
+        auto make_board = [](double x1) {
+            std::ostringstream s;
+            s << "(kicad_pcb (version 20250210) (layers (0 F.Cu signal) (2 B.Cu signal)) (net 0 \"\") (net 1 A) (net 2 B)\n"
+              << "(zone (net 1) (layer F.Cu) (uuid \"za\") (fill yes) "
+                 "(polygon (pts (xy 0 0) (xy 5 0) (xy 5 4) (xy 0 4)))\n"
+              << "  (filled_polygon (layer F.Cu) (pts (xy 0 0) (xy " << x1 << " 0) (xy " << x1 << " 2) (xy 0 2))))\n"
+              << "(zone (net 2) (layer F.Cu) (uuid \"zb\") (fill yes) "
+                 "(polygon (pts (xy 2 0) (xy 8 0) (xy 8 4) (xy 2 4)))\n"
+              << "  (filled_polygon (layer F.Cu) (pts (xy 2.5 0) (xy 6 0) (xy 6 2) (xy 2.5 2))))\n"
+              << ")";
+            return s.str();
+        };
+        test::EditSequence seq;
+        seq.rules.clearance = 300000;
+        const auto b0 = make_board(2.0);
+        REQUIRE(seq.compare(b0, seq.session.read(b0)));
+        const auto b1 = make_board(2.6);
+        auto e1 = seq.session.read(b1);
+        CHECK(e1.local);
+        CHECK(e1.zones_changed);
+        REQUIRE(seq.compare(b1, std::move(e1)));
+        auto e2 = seq.session.read(b0);
+        CHECK(e2.local);
+        CHECK(e2.zones_changed);
+        REQUIRE(seq.compare(b0, std::move(e2)));
+    }
+
+    // 2. Via re-netting from a zone fill and dangling check across a zone's islands on a
+    //    shorting track of another net.
+    {
+        auto make_board = [](bool island1_covers_end, bool touch_via) {
+            std::ostringstream s;
+            s << "(kicad_pcb (version 20250210) (layers (0 F.Cu signal) (2 B.Cu signal)) (net 0 \"\") (net 1 A) (net 2 B)\n"
+              << "(zone (net 1) (layer F.Cu) (uuid \"z1\") (fill yes) "
+                 "(polygon (pts (xy 0 0) (xy 15 0) (xy 15 5) (xy 0 5)))\n"
+              << "  (filled_polygon (layer F.Cu) (pts (xy 0 0) (xy 2 0) (xy 2 2) (xy 0 2)))\n"
+              << "  (filled_polygon (layer F.Cu) (pts (xy 3.5 0) (xy " << (island1_covers_end ? 5.5 : 4.2)
+              << " 0) (xy " << (island1_covers_end ? 5.5 : 4.2) << " 2) (xy 3.5 2)))";
+            if (touch_via) s << "\n  (filled_polygon (layer F.Cu) (pts (xy 9 0) (xy 11 0) (xy 11 2) (xy 9 2)))";
+            s << "\n)\n"
+              << "(segment (start 1 1) (end 5 1) (width 0.2) (layer F.Cu) (net 2) (uuid \"t0\"))\n"
+              << "(via (at 10 1) (size 0.6) (drill 0.3) (layers F.Cu B.Cu) (net 2) (uuid \"v0\"))\n"
+              << ")";
+            return s.str();
+        };
+        test::EditSequence seq;
+        seq.options.propagate_nets = true;
+        const auto b0 = make_board(false, false);
+        REQUIRE(seq.compare(b0, seq.session.read(b0)));
+        const auto b1 = make_board(true, true);
+        auto e1 = seq.session.read(b1);
+        CHECK(e1.local);
+        CHECK(e1.zones_changed);
+        REQUIRE(seq.compare(b1, std::move(e1)));
+        auto e2 = seq.session.read(b0);
+        CHECK(e2.local);
+        CHECK(e2.zones_changed);
+        REQUIRE(seq.compare(b0, std::move(e2)));
+    }
+
+    // 3. Note after a line-shifted zone falls back cleanly to Loader so note line numbers stay
+    //    exact, and zone metadata edits + malformed fill coordinates behave identically to fresh.
+    {
+        auto make_board = [](const std::string& zone_extra, bool extra_line, bool drop_zone) {
+            std::ostringstream s;
+            s << "(kicad_pcb (version 20250210) (layers (0 F.Cu signal) (2 B.Cu signal)) (net 0 \"\") (net 1 A) (net 2 B)\n";
+            if (!drop_zone) {
+                s << "(zone (net 1) (layer F.Cu) (uuid \"z1\") " << zone_extra
+                  << "(polygon (pts (xy 0 0) (xy 4 0) (xy 4 4) (xy 0 4)))\n";
+                if (extra_line) s << "\n";
+                s << "  (filled_polygon (layer F.Cu) (pts (xy 0 0) (xy 2 0) (xy 2 2) (xy 0 2))))\n";
+            }
+            // Text on copper layer after the zone produces a note carrying its line number.
+            s << "(gr_text \"X\" (at 8 8) (layer F.Cu))\n"
+              << "(segment (start 0 5) (end 2 5) (width 0.2) (layer F.Cu) (net 2) (uuid \"t0\"))\n"
+              << ")";
+            return s.str();
+        };
+        test::EditSequence seq;
+        const auto b0 = make_board("(fill yes) ", false, false);
+        REQUIRE(seq.compare(b0, seq.session.read(b0)));
+        // Line shift before a note-emitting item: Loader rebuilds notes cleanly while staying local.
+        const auto b_shift = make_board("(fill yes) ", true, false);
+        auto e_shift = seq.session.read(b_shift);
+        CHECK(e_shift.local);
+        REQUIRE(seq.compare(b_shift, std::move(e_shift)));
+        // Zone clearance / priority / name / filled-with-fills / zone-removed all fall back cleanly.
+        for (const std::string& extra : {"(connect_pads (clearance 0.4)) (fill yes) ", "(priority 2) (fill yes) ",
+                                         "(name \"Z2\") (fill yes) ", "(fill no) "}) {
+            const auto b = make_board(extra, false, false);
+            auto e = seq.session.read(b);
+            CHECK_FALSE(e.local);
+            REQUIRE(seq.compare(b, std::move(e)));
+            REQUIRE(seq.compare(b0, seq.session.read(b0)));
+        }
+        const auto b_drop = make_board("(fill yes) ", false, true);
+        auto e_drop = seq.session.read(b_drop);
+        CHECK_FALSE(e_drop.local);
+        REQUIRE(seq.compare(b_drop, std::move(e_drop)));
+        REQUIRE(seq.compare(b0, seq.session.read(b0)));
+        // Bad coordinate inside a filled_polygon throws ParseError cleanly.
+        std::string bad = b0;
+        const auto pos = bad.find("(xy 2 2)");
+        REQUIRE(pos != std::string::npos);
+        bad.replace(pos, 8, "(xy bad 2)");
+        CHECK_THROWS_AS(seq.session.read(bad), ParseError);
+    }
+}

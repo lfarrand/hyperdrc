@@ -36,6 +36,9 @@ nanometre, and every value read from a file is rounded to one).
 | `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops and unplated holes as the body, copper as pieces, curves chorded on the side that shortens a path. |
 | `kicad_creep.hpp/.cpp` (internal) | KiCad 10.0.9's candidate connections between copper shapes (segments, circles, arcs), board-edge points and round holes, ported step for step for `--creepage-kicad`, quirks included. |
 | `report.hpp/.cpp` | Text lines and the JSON report (with `--timing`, its `timing` object). |
+| `incremental.hpp` (internal) | Persistent session state (`BoardSession`, `Edits`, `DrcCache`) shared by the reader, connectivity, checker, CLI and C API. |
+| `check_runner.hpp/.cpp` (internal) | Shared rule loading, DRC run, completeness tracking and note collection used by both `cli.cpp` and `capi.cpp`. |
+| `capi.h`, `capi.cpp` | Pure C99/C11 interface (`hd_capi_static`, `hd_capi`) for in-process callers. Holds no global mutable state and traps all C++ exceptions at the C boundary. |
 | `timing.hpp` | The stages of a run and a scoped timer. The reader, `run_drc` and the report each add their own stages; the CLI merges them for `--timing` and `-v`. |
 | `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, atomic report writing, exit codes. |
 
@@ -392,6 +395,63 @@ gives a note, and the board is not fully checked (exit 3):
 - a copper layer that has only the name the user gave it;
 - the rules in the board file (`net_class`, and the limits in `setup`), which KiCad then uses and
   not those of the project (`Board::unread_rules`).
+
+## Incremental re-check
+
+`--watch` and `--serve` keep one `BoardSession` alive across checks (`src/incremental.hpp`).
+Each check produces a report that is byte-identical to a fresh full run (except `seconds`,
+`threads` and `timing`).
+
+- **Incremental reading (`BoardSession::read`, `src/board.cpp`).** If the board text is
+  identical to the previous check, the session reuses the built `Board` and returns identity
+  maps with zero elements parsed. On a cold read, `parse_elements` parses the scanned
+  top-level elements in parallel. On a change, the reader scans top-level extents with
+  `scan::top_level`, hashes each element (in parallel for files of 1 MiB or more), reuses
+  unchanged `SNode` subtrees with relocated line numbers and byte offsets, and parses only
+  changed elements (in parallel when four or more elements change). When a single `segment`
+  changes in place with the same UUID, net field and line on a copper layer,
+  `replace_segment` updates that track in the existing `Board` without rebuilding it.
+- **Zone refill island diffing (item 45, `src/board.cpp`).** When top-level `zone` elements
+  change in place with identical non-fill DRC properties (net, layers, name, UUID, priority,
+  clearance, rule-area flags, teardrop flag, thick-outline flag and outline rings),
+  `try_update_zones_in_place` updates the existing `Board` without rebuilding footprints,
+  tracks, vias or groups, and shifts item line numbers when zone text grows or shrinks
+  (falling back to `Loader` if a shifted line could alter an existing loader note). Inside
+  each changed zone, unchanged `filled_polygon` children match first by raw slice without
+  parsing coordinates, and then by parallel ring parsing plus a 64-bit hash and exact point
+  comparison of `(layer, rings)`. Matching islands reuse their existing `Polygon` and edge
+  index; only new or modified islands build a `Polygon`. Combined edits (such as a moved track
+  plus a zone refill) run through `Loader`, which also reuses matching `Polygon` instances
+  from the previous board and maps unchanged tracks, vias, pads, zones and fill islands
+  (`Edits::zones`, `Edits::fills`). Any edit to rules, stackup, nets, groups, zone metadata
+  (net, layer, outline, clearance, priority, keepout), zone count/order, board edges,
+  footprint courtyards/castellated pads/edges/zones, or more than one fifth of the non-zone
+  top-level elements falls back to a full re-check.
+- **Declared check reach (item 42, `include/hd/drc.hpp`, `src/drc.cpp`).** Every checked
+  finding type declares one `CheckReach` in `finding_reaches()`: `PairDistance` (one item or
+  a pair within broad-phase margins), `Net` (a net and its touching neighbours), or
+  `FullBoard` (any item on the board, or no incremental path yet). `BoardSession::check` uses
+  only this table (via `group_reusable`, `reuse_cached_violation`, and `save_by_reach`) to
+  decide which stages run incrementally and which cached findings to reuse or save. Any
+  `FullBoard` or unknown type is never cached or reused.
+- **Incremental checking (`BoardSession::check`, `src/drc.cpp`, `src/connectivity.cpp`).**
+  `DrcCache` keeps the previous connectivity contact graph, shapes, zone margins, zone
+  area-class masks, broad-phase grids and raw findings whose declared reach permits reuse
+  (separating shape pairs, island-tagged zone-to-item findings and island-tagged zone-to-zone
+  findings). On a local edit, `update_connectivity` copies pre-propagation contacts between
+  unchanged items and tests only dirty items against the box grid (falling back to a full
+  traversal if an ambiguous multi-net cluster exists). `invalidate_nets` marks any item whose
+  propagated net, flashing or free-pad net changed, and any zone whose area-class mask changed
+  (for example, a fill entering or leaving a keepout under `intersectsKeepout`) invalidates
+  all of its islands. `PairDistance` single-item checks (`single_item_checks`) reuse findings
+  for unchanged items and check only dirty ones. When all unchanged shapes and unchanged zones
+  keep the same broad-phase margins (`same_margins`, `same_zone_margins`), `update_pairs`
+  reuses `PairDistance` shape pairs, zone-to-item findings and zone-to-zone findings,
+  subtracts old dirty pairs from `pairs_tested`, and tests only new dirty pairs, dirty shapes
+  against unchanged fills, dirty fills against shapes in their expanded search boxes, and
+  dirty fills against same-layer fills of other zones. `FullBoard` checks (`track_angle`,
+  `items_not_allowed`, `creepage`) always run on the full board before deterministic
+  post-processing.
 
 ## Robustness
 

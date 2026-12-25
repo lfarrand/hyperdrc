@@ -75,8 +75,8 @@ Items 1 to 20 (planned 2026-11-18):
   geometry with KiCad's stroke font (its glyph data, GPL-3.0-or-later, with attribution in
   `NOTICE`).
 - **E. Courtyards** (13).
-- **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
-  top of it, and a measured answer on KiCad's IPC API.
+- **G. The edit loop** (16 in progress, 17): incremental re-checking (`--watch`, `--serve`),
+  the plugin on top of it, and a measured answer on KiCad's IPC API.
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
   solder mask bridges.
 
@@ -93,9 +93,11 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   The benchmark measures peak resident memory on Linux and macOS and can check each
   result against a limit. See [BENCHMARKS.md](BENCHMARKS.md).
 - **K. The edit loop, second round** (40 to 51): a board from standard input, a written serve
-  protocol, incremental connectivity and creepage, the live board through KiCad's IPC API,
-  the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
-  and Content Manager.
+  protocol with JSON Schemas (`docs/PROTOCOL.md`, `docs/schema/`, item 41), declared check
+  reaches (item 42), incremental connectivity and creepage, zone refills diffed island by
+  island (item 45), an edit-loop benchmark (`tools/edit_bench.py`, item 51), the live board
+  through KiCad's IPC API, the plugin as an IPC plugin with markers in the editor, and a
+  package for KiCad's Plugin and Content Manager.
 - **L. Board and item checks** (52 to 63): a map of all 67 KiCad finding types (see below), then track
   angle and segment length (in progress), outline validity, disabled layers, unresolved variables,
   assertions, padstacks, footprint types, schematic parity from a netlist, physical
@@ -114,8 +116,8 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
 - **R. Creepage, second round** (98 to 103): KiCad's minimum groove width, the known limit at
   walls, creepage with copper graphics and text, a creepage table for a design review.
 - **S. Reports and integration** (104 to 111): KiCad's DRC exclusions, KiCad's report formats,
-  SARIF, a baseline of known findings, `kicad-cli`'s options and exit codes, a C interface,
-  a `pre-commit` hook, release v0.2.0.
+  SARIF, a baseline of known findings, `kicad-cli`'s options and exit codes, a C interface
+  (item 109, in progress), a `pre-commit` hook, release v0.2.0.
 - **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
   the same report on each platform, older file formats, a second corpus of open-hardware
   boards, reader fuzzing, MSVC warnings as errors.

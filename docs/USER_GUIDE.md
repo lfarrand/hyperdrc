@@ -57,6 +57,59 @@ hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
 approximately) and the time of each stage on stderr. `--timing` puts the same stage times in
 the JSON report (section 6).
 
+### Watch and serve modes
+
+Use `--watch` or `--serve` to keep one `hyperdrc` process running between edits. Both modes
+keep the parsed board, connectivity graph, broad-phase grid and findings in memory.
+
+```bash
+hyperdrc --watch my_board.kicad_pcb
+```
+
+`--watch` checks the board immediately and then polls the board, project and custom rule
+files. When a file changes, it writes one JSON line to stdout. When no file changes, it
+writes nothing.
+
+```bash
+hyperdrc --serve
+```
+
+`--serve` speaks the versioned JSON Lines protocol (version 1; full specification in
+[PROTOCOL.md](PROTOCOL.md) and JSON Schemas in `docs/schema/`). Send `hello` first, then one
+or more `check` requests, and finish with `quit` or EOF:
+
+```json
+{"op":"hello","version":1}
+{"op":"check","input":"my_board.kicad_pcb"}
+{"op":"quit"}
+```
+
+For each request, `--serve` writes one JSON line to stdout and flushes the stream:
+
+- On `hello`: `{"ok":true,"op":"hello","version":1,"hyperdrc_version":"0.1.0"}`. The server
+  refuses any unknown or missing version on the first message and closes with exit code `1`.
+- On a completed `check`: `{"ok":true,"op":"check","exit_code":0,"report":{...}}` (or
+  `exit_code` `2` or `3`). The `report` object matches `--report -` from a full run.
+- On `quit`: `{"ok":true,"op":"quit"}` and exits with code `0`.
+- On a malformed request or unreadable file: `{"ok":false,"exit_code":1,"code":"...","error":"..."}`
+  (with `"op"` when known). After handshake, the session resets cached board state so a bad
+  request does not corrupt later checks.
+
+Local edits to tracks, arcs, vias or plain footprints parse only the changed top-level
+elements and re-check only the affected items, nets and broad-phase pairs. Global edits
+(rules, stackup, nets, groups, zones, board edges, courtyards or large changes) trigger a
+full re-check automatically. Neither mode accepts `--report`.
+
+### In-process C API
+
+Callers in the same process can link the static library (`hd_capi_static`) or shared
+library (`hd_capi`) and include `include/hd/capi.h`. The interface opens a board session
+from in-memory text (`hd_session_open`), applies updated board text incrementally
+(`hd_session_edit`), updates rules or options (`hd_session_set_rules`,
+`hd_session_set_options`), returns the JSON report (`hd_session_check`, freed with
+`hd_free`), and closes the handle (`hd_session_close`). HyperDRC holds no global mutable
+state, so independent `hd_session` handles run safely in separate threads.
+
 ## 4. Rules
 
 HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad uses:

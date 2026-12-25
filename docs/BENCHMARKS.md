@@ -657,6 +657,87 @@ The saved KiCad 10.0.9 reports gave 650 matches on fixtures and 812 on demos, wi
 no missed findings, extra findings or severity differences. KiCad's limits prevented
 comparison of 222 more findings.
 
+## Incremental re-check (item 16)
+
+Item 16 of [PLAN.md](PLAN.md) adds `--serve` and `--watch` to keep the parsed board,
+connectivity, grids and findings in memory across edits. Measured on 2026-12-25 on an Apple
+M5 Max (Apple clang 21, Release, `--threads 8 --all-track-errors --timing`) on KiCad 10.0.9's
+demo files. Each warm edit moves one segment's endpoints by 0.125 mm and atomically replaces
+the board file; every warm report matched a fresh full run byte for byte (`local check, 1
+elements parsed` on all five edits per board).
+
+Other work ran on the computer during the measurements (load average 179 to 189 across 18
+logical CPUs), so wall times include heavy scheduler contention. Process CPU time
+(`ru_utime + ru_stime`, averaged over 10 warm single-track edits) does not depend on host
+load. Milliseconds:
+
+| Board | File (MB) | Fresh CPU | Warm edit CPU | CPU speed-up | Fresh wall (best / med) | Warm edit wall (best / med) | Unchanged `--serve` wall |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| video | 5.8 | 59.5 | 11.2 | 5.3x | 35.9 / 59.8 | 7.8 / 9.0 | 6.5 |
+| vme-wren | 69.6 | 420.4 | 84.9 | 5.0x | 2,100.7 / 2,191.7 | 374.1 / 682.8 | 631.3 |
+| jetson-agx-thor-baseboard | 84.8 | 362.9 | 73.4 | 4.9x | 2,149.0 / 2,359.8 | 696.6 / 868.8 | 151.6 |
+
+On Jetson, warm single-track edits used 73.4 ms of total CPU across 8 threads (4.9x less than
+the 362.9 ms of a fresh run), with `read_fills` at 0.0 ms, `build_board` at 1.8 ms, `scan` at
+6.2 ms, `parse` at 7.0 ms, `build_shapes` at 6.1 ms, `broad_phase` at 1.8 ms, `narrow_phase`
+at 0.6 ms and `zones` at 0.08 ms in uncontended stage minimums. The 50 ms wall-time target on
+Jetson is not confirmed under load average 189 and needs a measurement on a quiet machine.
+
+### Zone refill as an edit (item 45)
+
+Item 45 of [PLAN.md](PLAN.md) diffs zone fills island by island and re-checks only changed
+islands and the items in their search boxes. Measured on 2026-12-25 on an Apple M5 Max (18
+logical CPUs, Apple Clang 21, Release, `--threads 8 --all-track-errors --timing`) on KiCad
+10.0.9's `jetson-agx-thor-baseboard.kicad_pcb` (84.8 MB, 125 zones, 120 filled polygons, 167
+`generated` groups). The one-minute host load average was 24.6 to 25.0 during the test.
+
+Each warm series ran 10 edits through `--serve` after one cold read; fresh runs averaged 5
+independent processes. Every warm report matched a fresh full run byte for byte. Milliseconds:
+
+| Scenario | Elements parsed | Process CPU (avg) | CPU speed-up | Wall (best / med) | `timing.total` (best / med) |
+|---|---:|---:|---:|---:|---:|
+| Fresh full run (5 runs) | 28,535 | 300.6 | 1.0x | 141.1 / 143.8 | 132.0 / 133.5 |
+| All 125 zones rewritten + 1 island changed | 125 | 98.5 | 3.1x | 43.0 / 45.5 | 42.0 / 44.6 |
+| 1 zone rewritten + 124 zones shifted + 1 island changed | 1 | 59.8 | 5.0x | 31.8 / 34.7 | 30.9 / 33.7 |
+
+In the fastest run where all 125 zones were rewritten and only one island changed, stage times
+were: `map_file` 9.25 ms, `scan` 3.03 ms, `parse` 3.96 ms, `build_board` 1.95 ms, `read_fills`
+8.95 ms (119 unchanged islands reused), `connectivity` 3.83 ms, `build_shapes` 4.66 ms,
+`broad_phase` 1.24 ms, `narrow_phase` 0.22 ms, `zones` 0.24 ms, `keepouts` 2.15 ms, `write`
+1.01 ms (`total` 42.01 ms). When one zone was rewritten and the remaining 124 zones and 167
+generated blocks shifted lines, `read_fills` dropped to 0.02 ms and `total` was 30.92 ms. Both
+cases meet the 100 ms target on Jetson.
+
+## Edit-loop benchmark (item 51)
+
+Item 51 of [PLAN.md](PLAN.md) adds `tools/edit_bench.py`. It plays a fixed sequence of
+four edit types through `hyperdrc --serve --timing` using serve protocol v1 (`hello`,
+`check`, `quit`): move a track, add a via, delete a footprint and refill a zone. Between edit
+types, the tool restores the original board with one unmeasured sync request so each edit type
+starts from the same state.
+
+Measured on 2026-12-25 on an Apple M5 Max (18 cores, Apple Clang 21, Release) at commit
+`f2f4c4b` with `--threads 8 --repeats 10 --all-track-errors` on the KiCad 10.0.9 demo
+files. **The host was busy during the run: the load average was 88.60, 107.15, 150.99
+before the run and 73.10, 102.14, 147.92 after.** Wall times include scheduler contention and
+will be refreshed on an idle host. The initial cold check took 229.3 ms wall (101.2 ms check,
+357 findings) on Jetson and 222.5 ms wall (109.6 ms check, 93 findings) on vme-wren.
+
+| Board | Edit | Wall median (ms) | Wall p95 (ms) | Check median (ms) | Check p95 (ms) |
+|---|---|---:|---:|---:|---:|
+| jetson-agx-thor-baseboard | Move a track | 51.9 | 63.7 | 19.1 | 21.2 |
+| jetson-agx-thor-baseboard | Add a via | 152.0 | 338.8 | 90.6 | 188.1 |
+| jetson-agx-thor-baseboard | Delete a footprint | 322.9 | 431.0 | 190.6 | 267.5 |
+| jetson-agx-thor-baseboard | Zone refill | 150.2 | 167.8 | 89.4 | 101.1 |
+| vme-wren | Move a track | 64.3 | 66.4 | 40.5 | 42.7 |
+| vme-wren | Add a via | 175.9 | 178.9 | 107.5 | 111.3 |
+| vme-wren | Delete a footprint | 177.5 | 298.8 | 97.6 | 105.2 |
+| vme-wren | Zone refill | 172.3 | 335.7 | 106.3 | 111.4 |
+
+`tools/edit_bench.py --json` includes a compact `bench_record` summary, and the module
+exposes `to_bench_record` and `merge_into_record` so item 29's commit benchmark record can
+embed these edit-loop times.
+
 ## How to reproduce
 
 ```bash
@@ -666,6 +747,7 @@ python3 tools/bench.py --hyperdrc build/hyperdrc --no-kicad path/to/*.kicad_pcb 
 python3 tools/bench.py --hyperdrc build/hyperdrc --no-creepage board.kicad_pcb                         # KiCad without its creepage rules
 python3 tools/compare_builds.py --base old/hyperdrc --new build/hyperdrc --high-voltage --runs 15 board.kicad_pcb   # two builds
 python3 tools/old_formats.py --hyperdrc build/hyperdrc --fetch demos-old                              # boards of KiCad 6 to 9, with kicad-cli
+python3 tools/edit_bench.py --hyperdrc build/hyperdrc --demos --threads 8 --repeats 10 --all-track-errors --json edit-bench.json   # edit loop
 build/hyperdrc --input board.kicad_pcb -q -v                                                           # stage times on stderr
 python3 tools/kicad_io_timing.py --demos --json kicad-io.json                                          # KiCad's load and save (pcbnew)
 python3 tools/bench_history.py record --hyperdrc build/hyperdrc --bench bench.json --out perf.json     # instruction counts (Linux, Valgrind)
