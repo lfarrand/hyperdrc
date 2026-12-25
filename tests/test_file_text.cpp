@@ -52,7 +52,8 @@ void overwrite(const fs::path& path, std::size_t at, std::string_view bytes) {
 
 TEST_CASE("the text is the file's, mapped only where that is safe", "[file]") {
     // Sizes round a page's and a block's: the last page of a map is only partly the file's.
-    for (std::size_t size : {std::size_t{1}, std::size_t{4095}, std::size_t{4096}, std::size_t{16384}, std::size_t{70001}, kBlock, 2 * kBlock + 1}) {
+    for (std::size_t size : {std::size_t{1}, std::size_t{4095}, std::size_t{4096}, std::size_t{16384}, std::size_t{70001},
+                             kBlock, 2 * kBlock + 1, 4 * kBlock, 4 * kBlock + 1}) {
         for (bool old : {false, true}) {
             const std::string text = pattern(size);
             const auto path = hd::test::write_tmp("file_text.bin", text);
@@ -84,7 +85,7 @@ TEST_CASE("an empty file is read, and what can't be read is an error", "[file]")
 }
 
 TEST_CASE("a file that changes while it is read is an error", "[file]") {
-    const std::string text = pattern(3 * kBlock);
+    const std::string text = pattern(4 * kBlock + 1);
     struct Change {
         const char* name;
         void (*make)(const fs::path&);

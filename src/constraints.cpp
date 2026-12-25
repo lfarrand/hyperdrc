@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Lee Farrand
 #include "hd/constraints.hpp"
 
+#include "rule_program.hpp"
+
 #include <algorithm>
 #include <map>
 #include <string>
@@ -125,7 +127,9 @@ std::vector<ConstraintResolver::Reach> ConstraintResolver::reaches(Constraint c,
             mask.assign(items.size(), r->condition ? 0 : 1);
             if (!r->condition) continue;
             for (std::size_t i = 0; i < items.size(); ++i)
-                mask[i] = std::any_of(layers.begin(), layers.end(), [&](int l) { return may_hold(*r->condition, world_, items[i], side, l, c); });
+                mask[i] = std::any_of(layers.begin(), layers.end(), [&](int l) {
+                    return possible(bindings_.get(), r - first_, *r->condition, world_, items[i], side, l, c);
+                });
         }
         out.push_back(std::move(reach));
     }
@@ -143,7 +147,7 @@ bool ConstraintResolver::on_layer(const DruRule& r, int layer) {
 bool ConstraintResolver::applies(const DruRule& r, Constraint c, const RuleItem& a, const RuleItem* b, int layer) const {
     if (!on_layer(r, layer)) return false;
     if (!r.condition) return true;
-    return evaluate(*r.condition, world_, a, b, layer, c);
+    return matches(bindings_.get(), &r - first_, *r.condition, world_, a, b, layer, c);
 }
 
 std::optional<Resolved> ConstraintResolver::disallowed(const RuleItem& a, std::uint32_t mask, std::uint64_t layers,
@@ -162,7 +166,7 @@ std::optional<Resolved> ConstraintResolver::disallowed(const RuleItem& a, std::u
                 if (layers & kBack) mine |= back;
                 if (!(r->layers.copper & mine) && !(r->layers.non_copper && (layers & (kFront | kBack)))) break;
             }
-            if (r->condition && !evaluate(*r->condition, world_, a, nullptr, -1, Constraint::Disallow)) break;
+            if (r->condition && !matches(bindings_.get(), r - first_, *r->condition, world_, a, nullptr, -1, Constraint::Disallow)) break;
             Resolved res;
             res.rule = static_cast<int>(r - first_);
             res.severity = r->severity;
@@ -170,6 +174,12 @@ std::optional<Resolved> ConstraintResolver::disallowed(const RuleItem& a, std::u
             break;
         }
     return out;
+}
+
+void ConstraintResolver::cache_items(std::vector<RuleItem>& items) {
+    if (applied_.empty()) return;
+    for (std::size_t i = 0; i < items.size(); ++i) items[i].cache_index = static_cast<int>(i);
+    bindings_ = bind_rules(world_, applied_, first_, items, clearance_.size());
 }
 
 void ConstraintResolver::cache_nets(int count) {

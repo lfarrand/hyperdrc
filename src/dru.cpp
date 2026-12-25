@@ -6,6 +6,10 @@
 #include <cctype>
 #include <cmath>
 #include <map>
+#include <mutex>
+#include <unordered_map>
+
+#include "rule_program.hpp"
 
 #include "hd/sexpr.hpp"
 
@@ -148,7 +152,7 @@ enum class Op : std::uint8_t {
     Prop,       // A./B. property
     LayerL,     // L.Layer
     Call,       // A./B./AB. function
-    Unsupported,
+    Unsupported, JumpFalse, JumpTrue,
     Add, Sub, Mul, Div, Less, Greater, LessEq, GreaterEq, Eq, NotEq, And, Or, Not,
 };
 
@@ -163,9 +167,7 @@ enum class Fn : std::uint8_t {
     MemberOfSheetOrChildren, Area,
 };
 
-}  // namespace
-
-struct Expr {
+struct Operand {
     Op op = Op::Number;
     double number = 0;
     std::string str;
@@ -174,7 +176,67 @@ struct Expr {
     Prop prop = Prop::NetName;
     Fn fn = Fn::InDiffPair;
     AreaFn area = AreaFn::IntersectsArea;
+};
+
+struct Expr : Operand {
     std::vector<std::shared_ptr<Expr>> kids;
+};
+
+// The instructions of a subexpression occupy [begin, pc]. A branch skips
+// the right operand and the logical operator when the left value decides it.
+constexpr unsigned kA = 1, kB = 2, kLayer = 4;
+struct Instruction : Operand {
+    std::size_t begin = 0, target = 0;
+    unsigned inputs = 0;
+    bool nets_only = true;
+};
+
+struct Slot {
+    std::size_t end = 0;
+    int side = 0;
+    enum Key { Item, Net, Layer, Area } key = Item;
+    std::vector<double> values;
+    std::vector<std::uint64_t> masks;
+
+    std::optional<double> lookup(const RuleItem* it, int layer) const {
+        if (key == Area) {
+            if (!it || static_cast<std::size_t>(it->area_class) >= masks.size() || layer < -1 || layer >= 63) return {};
+            return static_cast<double>((masks[it->area_class] >> (layer < 0 ? 63 : layer)) & 1u);
+        }
+        std::size_t i = static_cast<std::size_t>(layer) + 1;
+        if (key != Layer) {
+            if (!it || (key == Net && !it->connected)) return {};
+            i = static_cast<std::size_t>(key == Net ? it->net : it->cache_index);
+        }
+        if (i >= values.size()) return {};
+        return values[i];
+    }
+};
+
+struct BoundRule {
+    std::vector<Slot> slots;
+    // Only conditions that need both nets allocate a pair table.
+    struct Pairs {
+        std::mutex mutex;
+        // Rows 0..n-1 have lengths 1..n. Only the lower triangle is
+        // necessary because matches() tries both orders of the pair.
+        std::size_t nets = 0;
+        std::vector<std::uint8_t> triangle;  // 0 unknown, 1 false, 2 true
+        std::unordered_map<std::uint64_t, bool> results;
+    };
+    std::unique_ptr<Pairs> pairs;
+};
+}  // namespace
+
+struct Program {
+    std::vector<Instruction> code;
+    std::size_t stack = 1;
+};
+
+struct RuleBindings {
+    std::vector<BoundRule> rules;
+    std::vector<int> classes;
+    std::vector<std::uint64_t> layer_matches;
 };
 
 namespace {
@@ -721,6 +783,8 @@ struct Ctx {
     const RuleItem* items[2];
     int layer;
     Constraint constraint;
+    const RuleBindings* bindings = nullptr;
+    const BoundRule* rule = nullptr;
 };
 
 const char* type_name(RuleItemType t) {
@@ -803,7 +867,12 @@ bool layer_matches(const Ctx& c, int layer, std::string_view pattern) {
 
 bool equal(const Ctx& c, const Value& a, const Value& b) {
     if (a.k == VK::NetClass) {
-        if (b.k == VK::NetClass) return effective_class(c.w, a.item->net) == effective_class(c.w, b.item->net);
+        if (b.k == VK::NetClass) {
+            const auto x = static_cast<std::size_t>(a.item->net), y = static_cast<std::size_t>(b.item->net);
+            if (c.bindings && x < c.bindings->classes.size() && y < c.bindings->classes.size())
+                return c.bindings->classes[x] == c.bindings->classes[y];
+            return effective_class(c.w, a.item->net) == effective_class(c.w, b.item->net);
+        }
         if (is_stringish(b.k)) {
             std::string buf;
             std::string_view bs = as_string(c, b, buf);
@@ -814,6 +883,9 @@ bool equal(const Ctx& c, const Value& a, const Value& b) {
     }
     if (a.k == VK::Net && b.k == VK::Net) return a.item->net == b.item->net;
     if (a.k == VK::Layer) {
+        if (b.k == VK::Layer && c.bindings && static_cast<std::size_t>(a.layer) < c.bindings->layer_matches.size() &&
+            static_cast<std::size_t>(b.layer) < c.bindings->layer_matches.size())
+            return (c.bindings->layer_matches[b.layer] >> a.layer & 1u) != 0;
         std::string buf;
         return layer_matches(c, a.layer, as_string(c, b, buf));
     }
@@ -846,7 +918,7 @@ Value string_value(std::string_view s) {
     return r;
 }
 
-Value property(const Ctx& c, const Expr& e) {
+Value property(const Ctx& c, const Operand& e) {
     const RuleItem* it = c.items[e.item];
     Value v;
     if (!it) return v;
@@ -940,7 +1012,7 @@ bool in_sheet(const Ctx& c, int fp, std::string_view pattern, bool children) {
     return true;
 }
 
-Value call(const Ctx& c, const Expr& e) {
+Value call(const Ctx& c, const Operand& e) {
     const RuleItem* it = e.item == 2 ? c.items[0] : c.items[e.item];
     switch (e.fn) {
         case Fn::InDiffPair: return number(in_diff_pair(c, it, e.str));
@@ -987,6 +1059,29 @@ Value call(const Ctx& c, const Expr& e) {
     return number(0);
 }
 
+// A world with nothing in it, for constant expressions.
+class EmptyWorld : public RuleWorld {
+public:
+    std::string_view net_name(int) const override { return {}; }
+    const std::vector<std::string>& net_classes(int) const override { return none_; }
+    bool net_exists(std::string_view) const override { return false; }
+    int copper_layers() const override { return 0; }
+    std::vector<std::string_view> layer_names(int) const override { return {}; }
+    std::string_view footprint_reference(int) const override { return {}; }
+    std::string_view footprint_lib_id(int) const override { return {}; }
+    std::string_view footprint_sheet(int) const override { return {}; }
+    std::string_view group_name(int) const override { return {}; }
+    int group_parent(int) const override { return -1; }
+    std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
+
+private:
+    std::vector<std::string> none_;
+};
+enum class Tri : std::uint8_t { No, Yes, Maybe };
+
+#ifdef HD_RULE_REFERENCE
+// The item 4 evaluator. Keep this separate from the instruction interpreter
+// so generated tests also check folding, jumps and partial evaluation.
 Value eval(const Ctx& c, const Expr& e) {
     switch (e.op) {
         case Op::Number: return number(e.number);
@@ -1033,37 +1128,6 @@ Value eval(const Ctx& c, const Expr& e) {
     }
 }
 
-}  // namespace
-
-static Condition compile_expression(std::string_view text, bool rule_condition) {
-    Condition c;
-    c.text = std::string(text);
-    try {
-        Parser p(text);
-        NodeP tree = p.parse(rule_condition);
-        CodeGen g(c);
-        c.root = g.gen(*tree);
-    } catch (const SyntaxError& e) {
-        c.error = e.what;
-        c.root.reset();
-    }
-    return c;
-}
-
-Condition compile_condition(std::string_view text) { return compile_expression(text, false); }
-
-bool evaluate(const Condition& cond, const RuleWorld& w, const RuleItem& a, const RuleItem* b, int layer, Constraint constraint) {
-    if (!cond.root) return false;
-    Ctx c{w, {&a, b}, layer, constraint};
-    if (as_double(eval(c, *cond.root)) != 0.0) return true;
-    if (!b) return false;
-    Ctx r{w, {b, &a}, layer, constraint};
-    return as_double(eval(r, *cond.root)) != 0.0;
-}
-
-namespace {
-enum class Tri : std::uint8_t { No, Yes, Maybe };
-
 // Whether the value of e depends on the item on `side` (0: A, 1: B). AB is A, except that
 // isCoupledDiffPair() looks at both.
 bool looks_at(const Expr& e, int side) {
@@ -1103,34 +1167,369 @@ Tri truth(const Ctx& c, const Expr& e, int unknown) {
         default: return Tri::Maybe;
     }
 }
-}  // namespace
+#endif
 
-bool may_hold(const Condition& cond, const RuleWorld& w, const RuleItem& x, int side, int layer, Constraint constraint) {
-    if (!cond.root) return false;
-    Ctx c{w, {side == 0 ? &x : nullptr, side == 0 ? nullptr : &x}, layer, constraint};
-    return truth(c, *cond.root, 1 - side) != Tri::No;
+Value leaf(const Ctx& c, const Operand& e) {
+    switch (e.op) {
+        case Op::Number: return number(e.number);
+        case Op::String: {
+            Value v = string_value(e.str);
+            v.wildcard = e.wildcard;
+            return v;
+        }
+        case Op::Null: {
+            Value v;
+            v.k = VK::Null;
+            return v;
+        }
+        case Op::Prop: return property(c, e);
+        case Op::LayerL: {
+            Value v;
+            if (c.layer < 0) return v;
+            v.k = VK::Layer;
+            v.layer = c.layer;
+            return v;
+        }
+        case Op::Call: return call(c, e);
+        case Op::Unsupported: return Value{};
+        default: return {};
+    }
 }
 
-namespace {
-// A world with nothing in it, for constant expressions.
-class EmptyWorld : public RuleWorld {
-public:
-    std::string_view net_name(int) const override { return {}; }
-    const std::vector<std::string>& net_classes(int) const override { return none_; }
-    bool net_exists(std::string_view) const override { return false; }
-    int copper_layers() const override { return 0; }
-    std::vector<std::string_view> layer_names(int) const override { return {}; }
-    std::string_view footprint_reference(int) const override { return {}; }
-    std::string_view footprint_lib_id(int) const override { return {}; }
-    std::string_view footprint_sheet(int) const override { return {}; }
-    std::string_view group_name(int) const override { return {}; }
-    int group_parent(int) const override { return -1; }
-    std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
+Value binary(const Ctx& c, Op op, const Value& a, const Value& b) {
+    switch (op) {
+        case Op::And: return number(as_double(a) != 0 && as_double(b) != 0);
+        case Op::Or: return number(as_double(a) != 0 || as_double(b) != 0);
+        case Op::Add: return number(as_double(a) + as_double(b));
+        case Op::Sub: return number(as_double(a) - as_double(b));
+        case Op::Mul: return number(as_double(a) * as_double(b));
+        case Op::Div: return number(as_double(a) / as_double(b));
+        case Op::Less: return number(as_double(a) < as_double(b));
+        case Op::Greater: return number(as_double(a) > as_double(b));
+        case Op::LessEq: return number(as_double(a) <= as_double(b));
+        case Op::GreaterEq: return number(as_double(a) >= as_double(b));
+        case Op::Eq: return number(b.k == VK::Undefined ? false : equal(c, a, b));
+        case Op::NotEq: return number(b.k == VK::Undefined ? false : not_equal(c, a, b));
+        default: return Value{};
+    }
+}
 
-private:
-    std::vector<std::string> none_;
-};
+// Each operator with constant arguments leaves one number. Use the same
+// arithmetic as the interpreter, including infinities and NaNs.
+void emit(Program& p, const Expr& e, std::size_t depth, const Ctx& constants) {
+    auto& code = p.code;
+    Instruction ins;
+    static_cast<Operand&>(ins) = e;
+    ins.begin = code.size();
+    p.stack = std::max(p.stack, depth);
+    if (e.op == Op::LayerL) ins.inputs = kLayer;
+    if (e.op == Op::Prop) ins.nets_only = e.prop == Prop::Net || e.prop == Prop::NetClass || e.prop == Prop::NetName;
+    if (e.op == Op::Call)
+        ins.nets_only = e.fn == Fn::HasNetclass || e.fn == Fn::HasExactNetclass || e.fn == Fn::InDiffPair ||
+                        e.fn == Fn::IsCoupledDiffPair;
+    if (e.op == Op::Prop || e.op == Op::Call) {
+        ins.inputs = e.item == 1 ? kB : kA;
+        if (e.op == Op::Call && e.fn == Fn::IsCoupledDiffPair) ins.inputs = kA | kB;
+        if (e.op == Op::Call && e.fn == Fn::Area) ins.inputs |= kLayer;
+    }
+    if (!e.kids.empty()) {
+        emit(p, *e.kids[0], depth, constants);
+        ins.inputs = code.back().inputs;
+        ins.nets_only = code.back().nets_only;
+        const std::size_t left = code.size() - 1;
+        if (e.kids.size() == 2) {
+            const bool branch = e.op == Op::And || e.op == Op::Or;
+            if (branch) code.emplace_back().op = e.op == Op::And ? Op::JumpFalse : Op::JumpTrue;
+            emit(p, *e.kids[1], depth + 1, constants);
+            if (branch) code[left + 1].target = code.size() + 1;
+            ins.inputs |= code.back().inputs;
+            ins.nets_only = ins.nets_only && code.back().nets_only;
+        }
+        if (!ins.inputs) {
+            const Value a = leaf(constants, code[left]);
+            ins.number = e.op == Op::Not ? as_double(a) == 0 : binary(constants, e.op, a, leaf(constants, code.back())).num;
+            ins.op = Op::Number;
+            code.resize(ins.begin);
+        }
+    }
+    code.push_back(std::move(ins));
+}
+
+// Execute one complete subexpression. The common case fits on the stack.
+// A long chain of left-associative operations needs only two values.
+Value execute(const Ctx& c, const Program& p, std::size_t last) {
+    Value local[8];
+    std::vector<Value> extra;
+    Value* stack = local;
+    if (p.stack > std::size(local)) {
+        extra.resize(p.stack);
+        stack = extra.data();
+    }
+    std::size_t n = 0;
+    for (std::size_t pc = p.code[last].begin; pc <= last;) {
+        if (c.rule && !c.rule->slots.empty()) {
+            const Slot& slot = c.rule->slots[pc];
+            if (slot.end && slot.end <= last + 1) {
+                if (auto v = slot.lookup(c.items[slot.side], c.layer)) {
+                    if (pc == p.code[last].begin && slot.end == last + 1) return number(*v);
+                    stack[n++] = number(*v);
+                    pc = slot.end;
+                    continue;
+                }
+            }
+        }
+        const Instruction& ins = p.code[pc++];
+        switch (ins.op) {
+            case Op::JumpFalse:
+            case Op::JumpTrue: {
+                const bool yes = as_double(stack[n - 1]) != 0;
+                if (yes == (ins.op == Op::JumpTrue)) {
+                    stack[n - 1] = number(yes);
+                    pc = ins.target;
+                }
+                break;
+            }
+            case Op::Not: stack[n - 1] = number(as_double(stack[n - 1]) == 0); break;
+            case Op::Number: case Op::String: case Op::Null: case Op::Prop:
+            case Op::LayerL: case Op::Call: case Op::Unsupported:
+                stack[n++] = leaf(c, ins);
+                break;
+            default:
+                --n;
+                stack[n - 1] = binary(c, ins.op, stack[n - 1], stack[n]);
+        }
+    }
+    return stack[0];
+}
+
+// For margins the other item is unknown. Each instruction records which
+// items its complete expression reads. Only logical operators can decide
+// an answer with an unknown operand.
+Tri partial(const Ctx& c, const Program& p, std::size_t last, unsigned unknown) {
+    const Instruction& ins = p.code[last];
+    if (!(ins.inputs & unknown)) return as_double(execute(c, p, last)) != 0 ? Tri::Yes : Tri::No;
+    if (ins.op == Op::Not) {
+        const Tri t = partial(c, p, last - 1, unknown);
+        return t == Tri::Maybe ? t : t == Tri::Yes ? Tri::No : Tri::Yes;
+    }
+    if (ins.op == Op::And || ins.op == Op::Or) {
+        const Tri decisive = ins.op == Op::And ? Tri::No : Tri::Yes;
+        // The branch instruction is between the two operands.
+        const Tri a = partial(c, p, p.code[last - 1].begin - 2, unknown);
+        if (a == decisive) return decisive;
+        const Tri b = partial(c, p, last - 1, unknown);
+        return b == decisive || a == b ? b : Tri::Maybe;
+    }
+    if (ins.op == Op::Call && ins.fn == Fn::IsCoupledDiffPair && unknown == kB) {
+        const RuleItem& a = *c.items[0];
+        std::string comp, base;
+        if (!a.connected || !a.net || !match_dp_suffix(c.w.net_name(a.net), comp, base)) return Tri::No;
+    }
+    return Tri::Maybe;
+}
+
 }  // namespace
+
+#ifdef HD_RULE_REFERENCE
+bool reference_condition(std::string_view text, const RuleWorld& w, const RuleItem& a, const RuleItem* b,
+                         int layer, Constraint constraint, int known_side) {
+    Condition cond;
+    const auto tree = CodeGen(cond).gen(*Parser(text).parse(false));
+    Ctx c{w, {&a, b}, layer, constraint};
+    if (known_side >= 0) {
+        c.items[known_side] = &a;
+        c.items[1 - known_side] = nullptr;
+        return truth(c, *tree, 1 - known_side) != Tri::No;
+    }
+    if (as_double(eval(c, *tree)) != 0) return true;
+    return b && as_double(eval({w, {b, &a}, layer, constraint}, *tree)) != 0;
+}
+#endif
+
+static Condition compile_expression(std::string_view text, bool rule_condition) {
+    Condition c;
+    c.text = std::string(text);
+    try {
+        Parser p(text);
+        NodeP tree = p.parse(rule_condition);
+        auto program = std::make_shared<Program>();
+        EmptyWorld empty;
+        emit(*program, *CodeGen(c).gen(*tree), 1, {empty, {nullptr, nullptr}, -1, Constraint::Other});
+        c.root = std::move(program);
+    } catch (const SyntaxError& e) {
+        c.error = e.what;
+    }
+    return c;
+}
+
+Condition compile_condition(std::string_view text) { return compile_expression(text, false); }
+
+namespace {
+// Each area class has one answer per layer. Class IDs are dense in the
+// checker. Other callers can omit them and use the ordinary area call.
+void bind_area(Slot& slot, const RuleWorld& w, const Instruction& ins, const std::vector<RuleItem>& items) {
+    slot.key = Slot::Area;
+    std::vector<bool> done;
+    for (const auto& it : items) {
+        const auto id = static_cast<std::size_t>(it.area_class);
+        if (id >= items.size()) continue;
+        if (done.size() <= id) {
+            done.resize(id + 1);
+            slot.masks.resize(id + 1);
+        }
+        if (done[id]) continue;
+        done[id] = true;
+        for (int l = -1; l < 63; ++l)
+            if (w.area(ins.area, ins.str, it, l).value_or(false))
+                slot.masks[id] |= std::uint64_t{1} << (l < 0 ? 63 : l);
+    }
+}
+
+void bind_values(Slot& slot, const RuleWorld& w, const Program& p, std::size_t i,
+                 const std::vector<RuleItem>& items, std::size_t count) {
+    const auto& ins = p.code[i];
+    slot.end = i + 1;
+    slot.side = (ins.inputs & kB) != 0;
+    if (ins.op == Op::Call && ins.fn == Fn::Area) return bind_area(slot, w, ins, items);
+    slot.values.reserve(count);
+    if (ins.inputs == kLayer) slot.key = Slot::Layer;
+    else if (ins.nets_only) slot.key = Slot::Net;
+    // A group ID or a sheet path identifies the answer to a membership
+    // call. Items in one group or sheet share the pattern match.
+    std::map<std::string_view, double> sheets;
+    std::map<int, double> groups;
+    for (std::size_t j = 0; j < count; ++j) {
+        RuleItem net;
+        net.connected = true;
+        net.net = static_cast<int>(j);
+        const RuleItem& it = slot.key == Slot::Item ? items[j] : net;
+        int layer = slot.key == Slot::Layer ? static_cast<int>(j) - 1 : -1;
+        auto value = [&] { return execute({w, {&it, &it}, layer, Constraint::Other}, p, i).num; };
+        if (ins.op == Op::Call && (ins.fn == Fn::MemberOfSheet || ins.fn == Fn::MemberOfSheetOrChildren) && it.footprint >= 0) {
+            auto [pos, added] = sheets.try_emplace(w.footprint_sheet(it.footprint));
+            if (added) pos->second = value();
+            slot.values.push_back(pos->second);
+        } else if (ins.op == Op::Call && ins.fn == Fn::MemberOfGroup) {
+            auto [pos, added] = groups.try_emplace(it.group);
+            if (added) pos->second = value();
+            slot.values.push_back(pos->second);
+        } else {
+            slot.values.push_back(value());
+        }
+    }
+}
+}  // namespace
+
+// Save the largest numeric expressions that depend on just one item.
+// Their values can be used in comparisons and arithmetic as well as in
+// branches. A property can be undefined, so never save it as a number.
+std::shared_ptr<RuleBindings> bind_rules(const RuleWorld& w, const std::vector<const DruRule*>& rules,
+                                         const DruRule* first, const std::vector<RuleItem>& items, std::size_t nets) {
+    auto data = std::make_shared<RuleBindings>();
+    data->rules.resize(static_cast<std::size_t>(rules.back() - first) + 1);
+    // Limit the auxiliary tables on large or generated rule files. A miss
+    // always executes the same program with the original operands.
+    std::size_t budget = 4 * 1024 * 1024;  // doubles
+    for (const DruRule* r : rules) {
+        if (!r->condition || !r->condition->root) continue;
+        const Condition& cond = *r->condition;
+        const Program& p = *cond.root;
+        BoundRule& bound = data->rules[r - first];
+        if (!cond.per_item && p.code.back().inputs == (kA | kB)) {
+            bound.pairs = std::make_unique<BoundRule::Pairs>();
+            // Do not allocate a quadratic table for a large set of nets.
+            if (nets <= 512) {
+                const std::size_t cells = nets * (nets + 1) / 2;
+                const std::size_t cost = (cells + sizeof(double) - 1) / sizeof(double);
+                if (cost <= budget) {
+                    bound.pairs->nets = nets;
+                    bound.pairs->triangle.resize(cells);
+                    budget -= cost;
+                }
+            }
+        }
+        for (std::size_t i = p.code.size(); i > 0;) {
+            const auto& ins = p.code[--i];
+            if (ins.op == Op::Prop || ins.op == Op::LayerL) continue;
+            const bool area = ins.op == Op::Call && ins.fn == Fn::Area;
+            if (!area && ins.inputs != kA && ins.inputs != kB && ins.inputs != kLayer) continue;
+            const std::size_t count = ins.inputs == kLayer ? static_cast<std::size_t>(std::clamp(w.copper_layers(), 0, 64)) + 1
+                                                          : ins.nets_only ? nets : items.size();
+            if (count == 0 || count > budget) continue;
+            if (bound.slots.empty()) bound.slots.resize(p.code.size());
+            bind_values(bound.slots[ins.begin], w, p, i, items, count);
+            budget -= count;
+            i = ins.begin;
+        }
+        // Cross-item comparisons use class IDs and layer masks. A layer
+        // can have an alias that matches another layer's canonical name.
+        for (const Instruction& ins : p.code) {
+            if (ins.op == Op::Prop && ins.prop == Prop::NetClass && data->classes.empty()) {
+                std::map<std::string, int> ids;
+                for (std::size_t i = 0; i < nets; ++i)
+                    data->classes.push_back(ids.emplace(effective_class(w, static_cast<int>(i)), static_cast<int>(i)).first->second);
+            }
+            if ((ins.op == Op::LayerL || (ins.op == Op::Prop && ins.prop == Prop::Layer)) && data->layer_matches.empty()) {
+                const int count = std::min(w.copper_layers(), 64);
+                Ctx ctx{w, {nullptr, nullptr}, -1, Constraint::Other};
+                for (int b = 0; b < count; ++b) {
+                    const auto names = w.layer_names(b);
+                    std::uint64_t mask = 0;
+                    for (int a = 0; a < count; ++a)
+                        if (layer_matches(ctx, a, names.empty() ? std::string_view{} : names.front()))
+                            mask |= std::uint64_t{1} << a;
+                    data->layer_matches.push_back(mask);
+                }
+            }
+        }
+    }
+    return data;
+}
+
+bool matches(const RuleBindings* bindings, std::size_t index, const Condition& cond, const RuleWorld& w,
+             const RuleItem& a, const RuleItem* b, int layer, Constraint constraint) {
+    if (!cond.root) return false;
+    const Program& p = *cond.root;
+    const BoundRule* rule = bindings ? &bindings->rules[index] : nullptr;
+    auto test = [&] {
+        Ctx c{w, {&a, b}, layer, constraint, bindings, rule};
+        if (as_double(execute(c, p, p.code.size() - 1)) != 0) return true;
+        if (!b) return false;
+        std::swap(c.items[0], c.items[1]);
+        return as_double(execute(c, p, p.code.size() - 1)) != 0;
+    };
+    // Net zero and an unconnected item have different property values.
+    // Other has a separate meaning for isCoupledDiffPair().
+    if (!rule || !rule->pairs || !b || !a.connected || !b->connected || constraint == Constraint::Other) return test();
+    auto& pairs = *rule->pairs;
+    const auto [x, y] = std::minmax(a.net, b->net);
+    std::lock_guard lock(pairs.mutex);
+    if (x >= 0 && static_cast<std::size_t>(y) < pairs.nets) {
+        auto& answer = pairs.triangle[static_cast<std::size_t>(y * (y + 1) / 2 + x)];
+        if (!answer) answer = test() ? 2 : 1;
+        return answer == 2;
+    }
+    const auto key = (static_cast<std::uint64_t>(x) << 32) | static_cast<std::uint32_t>(y);
+    auto found = pairs.results.find(key);
+    if (found != pairs.results.end()) return found->second;
+    return pairs.results.emplace(key, test()).first->second;
+}
+
+bool evaluate(const Condition& cond, const RuleWorld& w, const RuleItem& a, const RuleItem* b, int layer, Constraint constraint) {
+    return matches(nullptr, 0, cond, w, a, b, layer, constraint);
+}
+
+bool possible(const RuleBindings* bindings, std::size_t index, const Condition& cond, const RuleWorld& w,
+              const RuleItem& x, int side, int layer, Constraint constraint) {
+    if (!cond.root) return false;
+    Ctx c{w, {side == 0 ? &x : nullptr, side == 0 ? nullptr : &x}, layer, constraint, bindings,
+          bindings ? &bindings->rules[index] : nullptr};
+    return partial(c, *cond.root, cond.root->code.size() - 1, side == 0 ? kB : kA) != Tri::No;
+}
+
+bool may_hold(const Condition& cond, const RuleWorld& w, const RuleItem& x, int side, int layer, Constraint constraint) {
+    return possible(nullptr, 0, cond, w, x, side, layer, constraint);
+}
 
 std::optional<double> evaluate_number(std::string_view text) {
     Condition c = compile_condition(text);
@@ -1138,7 +1537,7 @@ std::optional<double> evaluate_number(std::string_view text) {
     EmptyWorld w;
     RuleItem none;
     Ctx ctx{w, {&none, nullptr}, -1, Constraint::Other};
-    Value v = eval(ctx, *c.root);
+    Value v = execute(ctx, *c.root, c.root->code.size() - 1);
     if (v.k != VK::Num || !std::isfinite(v.num)) return std::nullopt;
     return v.num;
 }

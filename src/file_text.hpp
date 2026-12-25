@@ -51,7 +51,11 @@ private:
     class File;  // an open file
 
     std::filesystem::path path_;
-    std::unique_ptr<char[]> copy_;
+    struct Release {
+        std::size_t mapped_bytes = 0;
+        void operator()(char* p) const noexcept;
+    };
+    std::unique_ptr<char[], Release> copy_{nullptr, Release{}};
     bool used_map_ = false;
     std::size_t size_ = 0;
 

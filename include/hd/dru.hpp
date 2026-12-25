@@ -3,7 +3,7 @@
 #pragma once
 // Custom design rules: KiCad's .kicad_dru files. The reader takes the rule file language
 // ((version), (rule name (layer ...) (severity ...) (condition "...") (constraint ...))), and
-// the condition language is compiled to a small tree and evaluated with KiCad's semantics:
+// the condition language is compiled to a flat program and evaluated with KiCad's semantics:
 // || binds tighter than &&, string == is case-insensitive and a wildcard match when the
 // right-hand literal has * or ?, a property an item doesn't have is "undefined" (equal to
 // nothing, and unequal to nothing either), and conditions are tried both ways round.
@@ -87,6 +87,7 @@ struct RuleItem {
     int zone = -1;           // zones: board zone index
     double local_clearance = -1;  // zones: their own clearance (max'ed with the implicit rules), nm; -1 none
     int id = -1;             // the checker's own id for the item, passed back to RuleWorld
+    int cache_index = -1;    // index in the immutable array passed to cache_items, else -1
     int area_class = -1;     // the checker's answers to the area functions for this item (see RuleWorld::area)
 };
 
@@ -121,11 +122,11 @@ public:
 };
 
 // One compiled condition expression.
-struct Expr;
+struct Program;
 
 struct Condition {
     std::string text;
-    std::shared_ptr<const Expr> root;
+    std::shared_ptr<const Program> root;
     std::string error;                     // a syntax error: KiCad rejects the whole rule file
     std::vector<std::string> unsupported;  // properties or functions HyperDRC can't evaluate yet
     bool geometry = false;                 // uses area or courtyard functions

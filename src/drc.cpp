@@ -371,6 +371,7 @@ struct Checker {
             StageTimer t(times, Stage::AreaClasses);
             prepare_areas();
         }
+        resolver.cache_items(rule_items);
         set_margins(uniform);
     }
 

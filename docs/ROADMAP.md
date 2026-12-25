@@ -86,8 +86,12 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   from KiCad 10.0.9 in local tests. Add these seeds to CI. Check the DRC changes in KiCad
   10.0.9. Match KiCad at the exact limits for arcs, turned polygons, holes and creepage.
 - **J. Speed, second round** (29 to 39): a benchmark record and a gate for each commit, a
-  bit-mask index in the reader, compiled rule conditions, batched narrow-phase tests, memory
-  limits, and a measured go or no-go on a GPU broad phase.
+  measurement of scan time (item 30; keeps the item 5 scanner), integer conversion of
+  coordinates (item 31), compiled rule conditions (item 32), batched narrow-phase tests
+  (item 33), peak memory measurement and limits (item 35), and a measured go or no-go on
+  a GPU broad phase.
+  The benchmark measures peak resident memory on Linux and macOS and can check each
+  result against a limit. See [BENCHMARKS.md](BENCHMARKS.md).
 - **K. The edit loop, second round** (40 to 51): a board from standard input, a written serve
   protocol, incremental connectivity and creepage, the live board through KiCad's IPC API,
   the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin

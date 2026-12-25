@@ -25,7 +25,8 @@ nanometre, and every value read from a file is rounded to one).
 | `track_checks.hpp/.cpp` (internal) | What KiCad 10.0.9 measures for `track_angle` and `track_segment_length`: the joint of two tracks and its angle, a track's length, the polygon KiCad draws for a pad, and whether a point is in a pad. |
 | `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). |
 | `areas.hpp/.cpp` (internal) | Courtyards from their graphics, and the area tests: overlap deeper than the DRC epsilon, enclosure, track keepouts. |
-| `dru.hpp/.cpp` | Custom rules: the `.kicad_dru` reader, the condition language compiled to a small tree, and its evaluation with KiCad's semantics. |
+| `dru.hpp/.cpp` | Custom rules: the `.kicad_dru` reader, a flat program for each condition, and its evaluation with KiCad's semantics. |
+| `rule_program.hpp` (internal) | The interface between the program and the board data in the constraint resolver. |
 | `constraints.hpp/.cpp` | Which value of a constraint applies to an item or a pair (`DRC_ENGINE::EvalRules`): implicit rules, then custom rules in file order. |
 | `margins.hpp/.cpp` (internal) | How far each kind of item's bounding box is grown, so that the broad phase misses no pair a rule can apply to. |
 | `resolve_cache.hpp` (internal) | The cache of resolved constraints: a flat table with a hash map behind it. |
@@ -44,16 +45,47 @@ On large boards the file, not the check, is the cost: 77% of the 85 MB Jetson de
 footprints and 16% zone fills. The reader builds only what it uses: top-level `segment`,
 `arc`, `via`, `gr_*`, `footprint` and `zone` items, and inside footprints only pads, zones,
 Edge.Cuts and courtyard graphics and copper-layer items (others are skipped by counting
-parentheses, respecting quoted strings and counting lines). Zone fills (`filled_polygon`) are
-skipped by the tree builder and read straight from the file text with a number-stream parser.
-Every scan past text goes from one parenthesis, quote or newline to the next through a bit mask
-of 64 bytes, so the bytes between them cost almost nothing.
+parentheses, respecting quoted strings and counting lines). A scan uses a bit mask for each
+64 bytes to find parentheses, quotes and newlines.
+
+For a footprint, the reader checks the full text of each simple placement, layer, UUID and
+surface-mount pad. If the field has the expected form, the reader keeps its position in
+the file. The loader reads the values directly from that text. An escape, a padstack, a
+custom primitive or an unexpected field selects the full parser. This keeps the same
+errors and line numbers. Each worker reuses a list for each depth of the tree. It moves
+the completed lists into its own memory arena. The loader releases the arenas after it
+has read the tree.
+
+For a top-level zone, the reader keeps the text of each `filled_polygon`. It counts the
+`xy` entries before it allocates the points. On large boards, workers can read different
+fills at the same time. A fill inside a footprint still uses the tree. The loader checks
+errors in file order and gives each valid fill a slot on the board. It keeps the points
+and the two indexes that identify the zone and the fill. It then releases the node tree,
+the worker arenas and the file copy. Workers move the points into the polygons and build
+the edge indexes in parallel. Each worker writes to a separate slot.
+
+The tree reader and the zone fill reader use the same coordinate conversion
+(`parse_coord` in `src/board.cpp`). For a decimal in mm with up to six fractional digits,
+the reader collects the digits in an integer. It multiplies by a power of ten to get nm.
+It applies the sign after conversion to `double` to keep negative zero. The limit of
+1 km keeps all accepted integer values within the exact range of a `double`.
+
+For an exponent or more than six fractional digits, the reader checks the value in mm
+before it rounds to nm. It uses `from_chars` for these numbers, angles and ratios.
+KiCad 10.0.9 also scales a `double` before it rounds (`parseBoardUnits` and `KiROUND`).
+For example, 0.0001245 mm gives a value just below 124.5 nm and rounds to 124 nm.
+The board reader keeps its own range check. KiCad limits the value to its display range.
 
 The parser reads a private copy of the file. Thus a later change to the file has no effect on the
 run. On Linux and macOS the reader does not map the file: another program can make a mapped file
 shorter, and the next access past the new end stops the process (`SIGBUS`). There, the reader
-reads the file two times through the same open file and compares the bytes. On Windows it copies a
-local file through a read-only map. It opens the file so that no other program can open it for
+reads the file two times through the same open file and compares the bytes. For a file of
+4 MiB or more, it requests private anonymous pages for the copy. The reader can then
+return these pages to the system immediately. If the request fails, it uses the usual
+heap allocation.
+
+On Windows the reader copies a local file through a read-only map. It opens the file
+so that no other program can open it for
 writing, and Windows does not let a program shorten a mapped file. If the map is not possible (a
 program has the file open for writing, or the file is on a different machine), Windows also uses
 the two reads. If the size, the time of change or a byte is different, the run stops with an
@@ -181,12 +213,38 @@ pattern (whole-name wildcard or anchored regular expression, case-sensitive). Th
 that of the highest-priority class that sets one, else Default's, never below the board
 minimum. A diff pair's class gap replaces the clearance between partners.
 
-**Custom rules.** Conditions are compiled once (KiCad's precedence: `||` binds tighter than
-`&&`; string `==` is case-insensitive and a wildcard match when the literal has `*` or `?`; a
-property an item lacks is undefined, equal to nothing; conditions are tried as (A, B) and then
-(B, A)) and evaluated against a `RuleItem`, what a condition can see of an item. Items that
-look the same to every condition share one interned `RuleItem`, so resolved constraints are
-cached per (constraint, kind of item, kind of item, layer) per thread. The cache
+**Custom rules.** The reader compiles each condition once. It checks the full expression
+before it folds constant operations. The program has a flat array of instructions, with a
+stack for values. A branch skips the right operand when the left operand decides `&&` or
+`||`. Each instruction records which items and test layer its expression uses. The margin
+calculation uses this information when it knows only one item.
+
+As in KiCad, `||` binds more tightly than `&&`. String equality ignores case and uses a
+wildcard match when the right literal contains `*` or `?`. An absent property is undefined.
+Neither `==` nor `!=` succeeds with an undefined operand. The checker tries (A, B) and then
+(B, A).
+
+Items that look the same to all conditions share one `RuleItem`. After net propagation and
+area classification, `ConstraintResolver::cache_items` prepares the values for this board.
+The rule file can serve other boards at the same time.
+
+- The resolver saves numeric results that depend on only one item, net or test layer.
+  It uses the item index, net number or layer number to read a result. This includes
+  Boolean results. It keeps area answers as layer masks. On a miss, the checker
+  executes the same instructions.
+- The resolver uses IDs for effective classes and masks for comparisons between layers.
+  The masks include layer aliases. Items in the same group or on the same sheet can
+  share a membership test.
+- When a condition needs both nets and no other input, the first request for that pair
+  saves the answer for both orders. A mutex for each such rule protects the answers.
+  Up to 512 nets, the resolver can use a triangular table with one byte per pair.
+  The table and the saved numeric results share a 32 MiB budget. A larger set of
+  nets, a table that exceeds the budget or an index outside the table uses a hash map.
+  A missing item, an item without a net property and the special `Other` evaluation of
+  `isCoupledDiffPair()` bypass this table. Net zero is a valid key.
+
+Each worker also saves resolved constraints by constraint type, the two item keys and
+the layer. The cache
 (`resolve_cache.hpp`) is a flat table. It makes the row of a (constraint, kind, layer) when that
 row is first necessary, and uses a hash map when the table reaches its limit (2²¹ cells, 8 MB
 for each thread, and the same limit for the index of the rows). A layer that the board does not

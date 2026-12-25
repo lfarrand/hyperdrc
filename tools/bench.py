@@ -44,6 +44,10 @@ read; and every unconnected item) goes into the board's ledger: counts by type a
 the JSON (`ledger`) and as the table "What KiCad finds that HyperDRC doesn't check", grouped by
 family. A type whose count reached KiCad's per-type limit is marked: its count is a floor.
 hyperdrc runs with --timing, and its stage times go into the JSON (`hyperdrc_timing`).
+On Linux and macOS, the table shows the peak resident set size of each hyperdrc process
+in decimal MB. The JSON gives bytes (`hyperdrc_peak_rss_bytes`). A dash or JSON null
+means the measurement is unavailable. With --max-peak-rss-mb, a missing measurement
+or a peak above the limit fails the run.
 
 Creepage: hyperdrc runs with --creepage-kicad (KiCad's model of it), and findings are matched
 tie-aware: by rule, net pair and distance (within CREEPAGE_TOL_MM), because for equal paths
@@ -750,14 +754,39 @@ def fresh(report):
         os.remove(report)
 
 
-def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run):
+def peak_rss_bytes(value, platform):
+    """wait4 reports bytes on macOS and KiB on Linux. Zero means no measurement."""
+    if value <= 0:
+        return None
+    return value * 1024 if platform == "linux" else value
+
+
+def run_measured(cmd, runner):
+    # RUSAGE_CHILDREN would include earlier boards and KiCad. Wait for this PID
+    # only. A file for diagnostics avoids blocking on a full pipe during wait4.
+    if (runner is not subprocess.run or sys.platform not in ("linux", "darwin")
+            or not hasattr(os, "wait4") or not hasattr(os, "waitstatus_to_exitcode")):
+        return runner(cmd, capture_output=True, text=True), None
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as errors:
+        with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=errors) as proc:
+            _, status, usage = os.wait4(proc.pid, 0)
+            # wait4 has reaped this child. Tell Popen it need not wait again.
+            proc.returncode = os.waitstatus_to_exitcode(status)
+        errors.seek(0)
+        result = subprocess.CompletedProcess(cmd, proc.returncode, stderr=errors.read())
+    return result, peak_rss_bytes(usage.ru_maxrss, sys.platform)
+
+
+def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run, *, metrics=None):
     fresh(report)
+    cmd = [binary, "--input", board, "--report", report, "-q", "--all-track-errors", "--creepage-kicad", "--timing"] + list(extra)
     t0 = time.perf_counter()
-    p = runner([binary, "--input", board, "--report", report, "-q", "--all-track-errors", "--creepage-kicad", "--timing"] + list(extra),
-               capture_output=True, text=True)
+    p, peak = run_measured(cmd, runner)
     secs = time.perf_counter() - t0
     if p.returncode not in (0, 2, 3) or not os.path.exists(report):
         raise RuntimeError("hyperdrc failed on %s: %s" % (board, (p.stderr or "no report").strip()))
+    if metrics is not None:
+        metrics["hyperdrc_peak_rss_bytes"] = peak
     return secs
 
 
@@ -786,7 +815,7 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
     tmp = tempfile.mkdtemp(prefix="hyperdrc-bench-") if no_creepage else None
     try:
         target = without_creepage(board, tmp) if no_creepage else board
-        row["hyperdrc_s"] = run_hyperdrc(binary, target, hrep, list(extra), runner)
+        row["hyperdrc_s"] = run_hyperdrc(binary, target, hrep, list(extra), runner, metrics=row)
         ours = read_report(hrep)
         row["hyperdrc_internal_s"] = ours.get("seconds")
         row["hyperdrc_counts"] = ours.get("counts", {})
@@ -969,19 +998,21 @@ def check_extras(rows, allowed):
 
 def table(rows):
     lines = ["| Board | hyperdrc (s) | KiCad DRC (s) | Speed-up | Both | Missed | Extra | Beyond KiCad's limit | "
-             "Overlaps KiCad misses |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+             "Overlaps KiCad misses | hyperdrc peak RSS (MB) |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for r in rows:
         if "error" in r:
-            lines.append("| %s | error: %s | | | | | | | |" % (r["board"], r["error"]))
+            lines.append("| %s | error: %s | | | | | | | | - |" % (r["board"], r["error"]))
             continue
         k = r.get("kicad_s")
         c = r.get("compare")
-        lines.append("| %s | %.3f | %s | %s | %s | %s | %s | %s | %s |" % (
+        peak = r.get("hyperdrc_peak_rss_bytes")
+        lines.append("| %s | %.3f | %s | %s | %s | %s | %s | %s | %s | %s |" % (
             r["board"], r["hyperdrc_s"], "%.2f" % k if k is not None else "-",
             "%.0fx" % (k / r["hyperdrc_s"]) if k is not None and r["hyperdrc_s"] > 0 else "-",
             c["both"] if c else "-", c["missed"] if c else "-", c["extra"] if c else "-",
-            c.get("capped", 0) if c else "-", c.get("overlap", 0) if c else "-"))
+            c.get("capped", 0) if c else "-", c.get("overlap", 0) if c else "-",
+            "%.2f" % (peak / 1e6) if peak is not None else "-"))
     for r in rows:
         pairs = (r.get("compare") or {}).get("clearances_after_short_limit")
         if pairs:
@@ -1006,6 +1037,7 @@ def main(argv=None, runner=subprocess.run):
     ap.add_argument("--no-kicad", action="store_true", help="time hyperdrc only")
     ap.add_argument("--no-creepage", action="store_true",
                     help="run both checkers without the creepage constraints of the custom rules")
+    ap.add_argument("--max-peak-rss-mb", type=int, help="fail if any hyperdrc peak exceeds this many MB or is unavailable")
     ap.add_argument("--max-missed", type=int, help="exit 1 if more than this many KiCad findings are missed")
     ap.add_argument("--max-extra", type=int, help="exit 1 if the boards have more than this many extra findings in all")
     ap.add_argument("--max-severity-diff", type=int, help="exit 1 if more than this many matched findings differ in severity")
@@ -1013,6 +1045,8 @@ def main(argv=None, runner=subprocess.run):
     ap.add_argument("--kicad-reports", help="use the KiCad reports in this folder (<board>.kicad.json) "
                                             "instead of running kicad-cli")
     a = ap.parse_args(argv)
+    if a.max_peak_rss_mb is not None and a.max_peak_rss_mb < 0:
+        ap.error("--max-peak-rss-mb must be nonnegative")
     boards = list(a.boards) + (demo_boards() if a.demos else [])
     if not boards:
         ap.error("no boards (give some, or --demos with KiCad's demos installed)")
@@ -1039,6 +1073,13 @@ def main(argv=None, runner=subprocess.run):
     if any("error" in r for r in rows):
         return 1
     rc = 0
+    if a.max_peak_rss_mb is not None:
+        for row in rows:
+            peak = row["hyperdrc_peak_rss_bytes"]
+            if peak is None or peak > a.max_peak_rss_mb * 1_000_000:
+                value = "unavailable" if peak is None else "%d bytes" % peak
+                print("%s: hyperdrc peak RSS %s (limit %d MB)" % (row["board"], value, a.max_peak_rss_mb), file=sys.stderr)
+                rc = 1
     missed = sum(r["compare"]["missed"] for r in rows if r.get("compare"))
     if a.max_missed is not None and missed > a.max_missed:
         print("missed %d KiCad findings (allowed %d)" % (missed, a.max_missed), file=sys.stderr)

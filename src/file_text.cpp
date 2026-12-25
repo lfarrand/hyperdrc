@@ -19,6 +19,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -88,7 +89,7 @@ bool FileText::map() {
     std::memcpy(bytes.get(), view, size);
     UnmapViewOfFile(view);
     if (!file.stamp(after) || after != before) changed();
-    copy_ = std::move(bytes);
+    copy_.reset(bytes.release());
     size_ = size;
     used_map_ = true;
     return true;
@@ -141,6 +142,16 @@ FileText::FileText(const std::filesystem::path& path, Mode mode, const OnBlock& 
 
 void FileText::changed() const { throw std::runtime_error(path_.string() + " changed while it was read; run the check again"); }
 
+void FileText::Release::operator()(char* p) const noexcept {
+#ifdef MAP_ANONYMOUS
+    if (mapped_bytes) {
+        munmap(p, mapped_bytes);
+        return;
+    }
+#endif
+    delete[] p;
+}
+
 void FileText::read(const OnBlock& on_block) {
     const File file(path_, false);
     if (!file.is_open()) throw std::runtime_error("cannot open " + path_.string());
@@ -161,7 +172,21 @@ void FileText::read(const OnBlock& on_block) {
             if (on_block) on_block(blocks += static_cast<std::size_t>(got));
         }
     };
-    copy_ = std::make_unique_for_overwrite<char[]>(size);
+#ifdef MAP_ANONYMOUS
+    // Return large input buffers to the OS before building the polygon indexes.
+    // These are private anonymous pages. Neither pass maps the input file.
+    if (size >= 4 * kBlock) {
+        void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == nullptr) {
+            // A mapping at address zero cannot be held by a unique_ptr.
+            munmap(p, size);
+        } else if (p != MAP_FAILED) {
+            copy_.get_deleter().mapped_bytes = size;
+            copy_.reset(static_cast<char*>(p));
+        }
+    }
+#endif
+    if (!copy_) copy_.reset(new char[size]);
     pass([&](std::size_t at) { return copy_.get() + at; }, [](const char*, std::size_t, std::size_t) {});
     {
         // A writer can restore the previous timestamp. Compare bytes on the same open file.

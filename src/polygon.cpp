@@ -37,6 +37,10 @@ Closest none() { return {kNoLimit, {}, {}}; }
 }  // namespace
 
 Polygon::Polygon(std::vector<std::vector<Vec>> rings) : rings_(std::move(rings)) {
+    std::size_t count = 0;
+    for (const auto& ring : rings_)
+        if (ring.size() > 1) count += ring.size();
+    edges_.reserve(count);
     bool first = true;
     for (const auto& r : rings_) {
         for (std::size_t i = 0; i < r.size(); ++i) {
@@ -76,8 +80,8 @@ void Polygon::build_index() {
     };
     const std::size_t ncell = ix->nx * ix->ny;
     ix->cell_start.assign(ncell + 1, 0);
+    std::vector<std::uint32_t> fill;
     for (int pass = 0; pass < 2; ++pass) {
-        std::vector<std::uint32_t> fill;
         if (pass == 1) {
             for (std::size_t c = 0; c < ncell; ++c) ix->cell_start[c + 1] += ix->cell_start[c];
             ix->cell_edges.resize(ix->cell_start.back());
@@ -102,7 +106,6 @@ void Polygon::build_index() {
     };
     ix->band_start.assign(ix->nbands + 1, 0);
     for (int pass = 0; pass < 2; ++pass) {
-        std::vector<std::uint32_t> fill;
         if (pass == 1) {
             for (std::size_t c = 0; c < ix->nbands; ++c) ix->band_start[c + 1] += ix->band_start[c];
             ix->band_edges.resize(ix->band_start.back());
