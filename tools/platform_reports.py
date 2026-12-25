@@ -246,6 +246,12 @@ def files_in(folder):
     return found
 
 
+def expected_platform(name):
+    """The platform part of a bundle label: 'linux-x86-64' for both 'linux-x86-64' and
+    'linux-x86-64:lto'."""
+    return name.split(":", 1)[0]
+
+
 def bundle_problems(name, folder, expected):
     """What is wrong with one bundle, before its files are compared."""
     if not os.path.isdir(folder):
@@ -254,7 +260,7 @@ def bundle_problems(name, folder, expected):
     try:
         with open(os.path.join(folder, PLATFORM), encoding="utf-8") as f:
             platform = json.load(f)["platform"]
-        if platform != name:
+        if platform != expected_platform(name):
             problems.append("%s: the bundle is from hyperdrc for %s" % (name, platform))
     except (OSError, ValueError, KeyError, TypeError) as e:
         problems.append("%s: cannot read %s: %r" % (name, PLATFORM, e))
@@ -295,7 +301,11 @@ def some(texts, limit):
 def named_bundle(text):
     name, eq, folder = text.partition("=")
     if not (name and eq and folder):
-        raise argparse.ArgumentTypeError("%r is not PLATFORM=DIR" % text)
+        raise argparse.ArgumentTypeError("%r is not PLATFORM[:LABEL]=DIR" % text)
+    if ":" in name:
+        plat, _, label = name.partition(":")
+        if not (plat and label):
+            raise argparse.ArgumentTypeError("%r is not PLATFORM[:LABEL]=DIR" % text)
     return name, folder
 
 
@@ -306,8 +316,8 @@ def main(argv=None, runner=subprocess.run):
     w.add_argument("--hyperdrc", required=True)
     w.add_argument("--out", required=True, help="a new or empty folder")
     w.add_argument("--jobs", type=int, default=2, help="runs of hyperdrc at the same time (default 2)")
-    c = sub.add_parser("compare", help="compare the reports of two or more platforms")
-    c.add_argument("bundles", nargs="+", type=named_bundle, metavar="PLATFORM=DIR")
+    c = sub.add_parser("compare", help="compare the reports of two or more platforms or builds")
+    c.add_argument("bundles", nargs="+", type=named_bundle, metavar="PLATFORM[:LABEL]=DIR")
     for p in (w, c):
         p.add_argument("--fixtures", default=FIXTURES, help="folder of the fixture boards (default tests/kicad)")
         p.add_argument("--seeds", default=SEEDS, help="seeds as start:stop or with commas (default %s)" % SEEDS)

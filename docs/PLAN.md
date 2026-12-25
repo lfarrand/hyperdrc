@@ -395,12 +395,12 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 31 | Reader: numbers as integers | agent | `src/sexpr.cpp` | 5 | done 2026-12-25 |
 | 32 | Rule conditions: compile one time | agent | `src/dru.cpp`, `src/constraints.cpp` | 4 | done 2026-12-25 |
 | 33 | Narrow phase: tests in batches | agent | `src/drc.cpp`, `src/geometry.cpp` | 4 | done 2026-12-25 |
-| 34 | Thread scaling on Lee's machines | Lee's machine | `tools/thread_sweep.py` (new), `docs/BENCHMARKS.md` | 5, 6 | not started |
+| 34 | Thread scaling on Lee's machines | Lee's machine | `tools/thread_sweep.py` (new), `docs/BENCHMARKS.md` | 5, 6 | done 2026-12-25 |
 | 35 | Peak memory: measured and limited | agent | `tools/bench.py`, `src/board.cpp`, `docs/BENCHMARKS.md` | 6 | done 2026-12-25 |
-| 36 | Release builds: link-time and profile-guided optimisation | agent, CI | `CMakeLists.txt`, `.github/workflows/release.yml` | 29 | not started |
-| 37 | Large reports in limited memory | agent | `src/report.cpp`, `src/cli.cpp`, `README.md` | none | not started |
-| 38 | Select the checks; read only what they use | agent | `src/cli.cpp`, `src/board.cpp`, `src/drc.cpp` | none | not started |
-| 39 | GPU broad phase: go or no-go | agent | `docs/BENCHMARKS.md`, `docs/ROADMAP.md` | 4, 33 | not started |
+| 36 | Release builds: link-time and profile-guided optimisation | agent, CI | `CMakeLists.txt`, `.github/workflows/release.yml` | 29 | done 2026-12-25 |
+| 37 | Large reports in limited memory | agent | `src/report.cpp`, `src/cli.cpp`, `README.md` | none | done 2026-12-25 |
+| 38 | Select the checks; read only what they use | agent | `src/checks.cpp`, `src/cli.cpp`, `src/board.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
+| 39 | GPU broad phase: go or no-go | agent | `docs/BENCHMARKS.md`, `docs/ROADMAP.md` | 4, 33 | done 2026-12-25 |
 | 40 | Read a board from standard input | agent | `src/cli.cpp`, `src/sexpr.cpp`, `README.md` | none | not started |
 | 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | not started |
 | 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 5 in progress, 34 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 26 done, 5 in progress, 29 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -608,12 +608,12 @@ flowchart LR
     i31["31 Reader: numbers as integers"]:::done
     i32["32 Rule conditions: compile one time"]:::done
     i33["33 Narrow phase: tests in batches"]:::done
-    i34["34 Thread scaling on Lee's machines"]:::ready
+    i34["34 Thread scaling on Lee's machines"]:::done
     i35["35 Peak memory: measured and limited"]:::done
-    i36["36 Release builds: link-time and profile-guided..."]:::ready
-    i37["37 Large reports in limited memory"]:::ready
-    i38["38 Select the checks; read only what they use"]:::ready
-    i39["39 GPU broad phase: go or no-go"]:::ready
+    i36["36 Release builds: link-time and profile-guided..."]:::done
+    i37["37 Large reports in limited memory"]:::done
+    i38["38 Select the checks; read only what they use"]:::done
+    i39["39 GPU broad phase: go or no-go"]:::done
   end
   subgraph gK ["K: The edit loop, second round"]
     i40["40 Read a board from standard input"]:::ready
@@ -2203,7 +2203,7 @@ Thread-count invariance. TSan.
 
 **Done when:** The reports are byte-identical, and the times before and after are recorded.
 
-#### 34. Thread scaling on Lee's machines
+#### 34. Thread scaling on Lee's machines (done 2026-12-25)
 
 **Why:** All speed figures come from a 2-core machine. The effect of more cores is not known.
 
@@ -2233,7 +2233,7 @@ with a rule on each pair (item 15).
 **Done when:** The column is in `BENCHMARKS.md`. *Target:* the peak on Jetson is 4 times the
 file size or less.
 
-#### 36. Release builds: link-time and profile-guided optimisation
+#### 36. Release builds: link-time and profile-guided optimisation (done 2026-12-25)
 
 **Why:** The release build uses `-O3` only. MSVC 19.52 compiled `closest_polygons` incorrectly
 at `/O2`, so a new optimisation needs a proof.
@@ -2249,7 +2249,7 @@ at `/O2`, so a new optimisation needs a proof.
 **Done when:** The decision and its numbers are in `BENCHMARKS.md`, and the reports of the two
 builds are byte-identical.
 
-#### 37. Large reports in limited memory
+#### 37. Large reports in limited memory (done 2026-12-25)
 
 **Why:** Jetson with a creepage rule on each pair gave 898,725 findings and used 3.4 GB (item
 15). KiCad stops at 199 findings of a type (499 for two types).
@@ -2266,7 +2266,7 @@ no limit.
 **Done when:** The peak memory of the Jetson run with and without the limit is recorded, and
 `--help` and `README.md` describe the option.
 
-#### 38. Select the checks; read only what they use
+#### 38. Select the checks; read only what they use (done 2026-12-25)
 
 **Why:** Each new check makes the reader do more work. A user who wants only copper checks after
 an edit must not get slower runs. One user report says that KiCad's DRC on one board went from
@@ -2283,7 +2283,11 @@ more than 10 minutes to 8.5 s without the silkscreen check. This was not measure
 **Done when:** A run with `--only clearance` on Jetson is not slower than the run before item
 10, and the number is recorded.
 
-#### 39. GPU broad phase: go or no-go
+**Result (2026-12-24):** 5,564 million instructions and 423 ms of CPU time, against 5,817 million
+and 465 ms before (`BENCHMARKS.md`, "One check alone"). The steps to add a check are in
+`ARCHITECTURE.md`, "Add a check". Item 10 was not merged at that time: measure again after it.
+
+#### 39. GPU broad phase: go or no-go (done 2026-12-25)
 
 **Why:** *Hypothesis.* A GPU sweep can find candidate pairs faster. Its source measured 55 ms
 for 1,097,664 segments, against 12,821 ms for its own R-tree checker (PDRC, DAC 2024; a copied

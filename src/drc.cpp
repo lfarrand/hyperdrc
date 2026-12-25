@@ -31,6 +31,8 @@
 #include <optional>
 #include <queue>
 #include <set>
+#include <stdexcept>
+#include <string>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -319,9 +321,42 @@ struct Requirement {
 // "error" is above "warning", and "warning" is above all others.
 int severity_rank(const std::string& severity) { return severity == "error" ? 2 : severity == "warning" ? 1 : 0; }
 
+// The parts of the checker that a selection of checks needs. Findings are filtered by type at
+// the end, so a part may find types that were not asked for, but a selected type must never
+// lose a part that can change its findings.
+struct Parts {
+    bool copper;          // copper against copper
+    bool hole_clearance;  // copper against holes
+    bool edge;            // copper against the outline
+    bool holes;           // holes against holes
+    bool zone_copper;     // zone fills against copper, and against each other
+    bool track_width, track_length, track_angle, via_sizes, pad_holes, annular;
+    bool keepouts, creepage;
+
+    explicit Parts(const CheckSet& c)
+        // A pair's worst copper finding decides its type, so the three types are found together.
+        // A hole clearance finding is dropped for a pair that has a copper finding.
+        : copper(c.any({vt::kClearance, vt::kShorting, vt::kTracksCrossing, vt::kHoleClearance})),
+          hole_clearance(c.has(vt::kHoleClearance)),
+          edge(c.has(vt::kEdgeClearance)),
+          holes(c.any({vt::kHoleToHole, vt::kHolesColocated})),
+          zone_copper(c.has(vt::kClearance)),
+          track_width(c.has(vt::kTrackWidth)),
+          track_length(c.has(vt::kTrackSegmentLength)),
+          track_angle(c.has(vt::kTrackAngle)),
+          via_sizes(c.any({vt::kViaDiameter, vt::kDrill, vt::kMicroviaDrill, vt::kAnnular})),
+          pad_holes(c.has(vt::kDrill)),
+          annular(c.has(vt::kAnnular)),
+          keepouts(c.has(vt::kNotAllowed)),
+          creepage(c.has(vt::kCreepage)) {}
+    bool pairs() const { return copper || hole_clearance || edge || holes; }       // shape against shape
+    bool zones() const { return zone_copper || hole_clearance || edge; }           // fill against shape
+};
+
 struct Checker {
     const Board& board;
     const Rules& rules;
+    const Parts parts;
     std::vector<Shape> shapes;
     std::vector<double> net_clearance;
     std::vector<int> partner;                          // diff pair partner net id, or -1
@@ -345,9 +380,9 @@ struct Checker {
         return compute_connectivity(b, propagate, track_links);
     }
 
-    Checker(const Board& b, const Rules& r, bool propagate, bool uniform, StageTimes* times = nullptr)
-        : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world),
-          flash(timed_connectivity(b, propagate, resolver.has_custom(Constraint::TrackAngle), times)) {
+    Checker(const Board& b, const Rules& r, const Parts& p, bool propagate, bool uniform, StageTimes* times = nullptr)
+        : board(b), rules(r), parts(p), world(b, r), resolver(r, r.custom.get(), world),
+          flash(timed_connectivity(b, propagate, p.track_angle && resolver.has_custom(Constraint::TrackAngle), times)) {
         for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
         resolver.cache_nets(static_cast<int>(b.nets.size()));
         make_rule_items();
@@ -937,6 +972,7 @@ struct Checker {
         };
         bool both_pads = pa && pb;
         if (a->kind == SKind::Copper && b->kind == SKind::Copper) {
+            if (!parts.copper) return;
             if (a->net == b->net && (a->net != 0 || !both_pads)) return;
             // KiCad runs testTrackClearances for copper or hole clearance. Inside
             // that test, crossings need either clearance or shorts to be enabled.
@@ -993,6 +1029,7 @@ struct Checker {
             }
         } else if (a->kind == SKind::Copper && b->kind == SKind::Hole) {
             // Copper of one item against the hole of another.
+            if (!parts.hole_clearance) return;
             if (a->net == b->net && (a->net != 0 || !pa)) return;
             // KiCad's pad test: a pad's copper against another pad's hole only where it has a
             // pad, never within one logical pad.
@@ -1013,7 +1050,7 @@ struct Checker {
                 return (v > 0 || !(pa && (both_pads || a->net == b->net))) && collides(gap, limit(v), *a, *b);
             });
         } else if ((a->kind == SKind::Copper && a->edge_test) || a->kind == SKind::Probe) {
-            if (b->kind != SKind::Edge) return;
+            if (b->kind != SKind::Edge || !parts.edge) return;
             // KiCad evaluates edge clearance rules on no particular layer (UNDEFINED_LAYER), so
             // a rule's (layer ...) clause doesn't limit it (DRC_ENGINE::EvalRules).
             req = requirement(Constraint::EdgeClearance, *a, b, 0, cache, [&] { return rules.edge_clearance; });
@@ -1032,7 +1069,7 @@ struct Checker {
             // KiCad's hole to hole test: only when a hole to hole constraint above 0 exists;
             // drilled holes only (round pad holes; slots are milled later), and not two
             // laser-drilled microvias.
-            if (!hole_to_hole_tested) return;
+            if (!parts.holes || !hole_to_hole_tested) return;
             if ((pa && pa->drill.x != pa->drill.y) || (pb && pb->drill.x != pb->drill.y)) return;
             if (!pa && !pb && board.vias[static_cast<std::size_t>(a->src_index)].micro &&
                 board.vias[static_cast<std::size_t>(b->src_index)].micro)
@@ -1156,7 +1193,7 @@ struct Checker {
             out.push_back(std::move(v));
         };
         // Hole size: the narrow side against the min, the long side against the max.
-        {
+        if (parts.pad_holes) {
             Requirement q;
             if (auto lim = limits(Constraint::HoleSize, pad_key[i], -1, cache, q)) {
                 const double minor = std::min(p.drill.x, p.drill.y), major = std::max(p.drill.x, p.drill.y);
@@ -1164,7 +1201,7 @@ struct Checker {
                 else if (lim->second && major > *lim->second) report(vt::kDrill, major, *lim->second, -1, q);
             }
         }
-        if (p.attr != PadAttr::PTH) return;
+        if (!parts.annular || p.attr != PadAttr::PTH) return;
         // Annular ring, on each distinct copper shape of the pad.
         std::vector<const Pad*> same;
         const Footprint& f = board.footprints[static_cast<std::size_t>(p.footprint)];
@@ -1670,6 +1707,7 @@ struct Checker {
         std::size_t pairs = 0;     // net pairs within the largest creepage of each other
         std::size_t searches = 0;  // engine runs
         std::size_t arcs_unreached = 0;  // KiCad's model: arcs near a curved wall (Network::kicad_unreached)
+        std::size_t removed = 0;         // findings beyond the number to keep
     };
 
     static double box_gap(const BBox& a, const BBox& b) {
@@ -1899,7 +1937,9 @@ struct Checker {
         return resolver.resolve(Constraint::Creepage, a, &b, layer);
     }
 
-    CreepStats creepage_checks(std::vector<Violation>& out, bool kicad_mode) const {
+    // `keep`: how many findings the caller wants (DrcOptions::max_per_type), the first ones by
+    // item pair, as run_drc sorts them; stats.removed counts the rest.
+    CreepStats creepage_checks(std::vector<Violation>& out, bool kicad_mode, std::optional<std::size_t> keep) const {
         CreepStats stats;
         if (!custom[static_cast<int>(Constraint::Creepage)]) return stats;
         const double worst = resolver.worst(Constraint::Creepage);
@@ -2118,12 +2158,81 @@ struct Checker {
             return net;
         };
         // One search from each net on each network to all its partners there (the same answers
-        // as one search per pair), then the findings in the jobs' order.
+        // as one search per pair). Each answer is judged as it comes and its path is dropped
+        // unless it is a finding: on a dense board the paths of all the searches are most of
+        // the memory of the run.
         struct Found {
             creep::Result r;
             const CreepCopper *a = nullptr, *b = nullptr;  // the witnesses, of nets na and nb
         };
-        std::vector<Found> results(jobs.size());
+        // The searches run network by network, not in the jobs' order. That changes nothing
+        // here: both sets only relate jobs of one pair of nets, and those come in the same
+        // order either way (by sheet, then outline).
+        std::set<std::pair<std::tuple<int, int>, std::tuple<int, int>>> reported;
+        std::set<std::tuple<std::size_t, std::size_t, int>> on_layer;  // pairs with a finding from the joined faces, by layer
+        const std::size_t before = out.size();  // this check's findings come after these
+        // Drops all but the first `keep` findings. The item pairs are all different, so which
+        // ones stay does not depend on when this runs.
+        auto trim = [&] {
+            if (!keep || out.size() - before <= *keep) return;
+            const auto first = out.begin() + static_cast<std::ptrdiff_t>(before);
+            const auto cut = first + static_cast<std::ptrdiff_t>(*keep);
+            std::nth_element(first, cut, out.end(), [](const Violation& x, const Violation& y) {
+                return std::make_pair(ref_key(x.items[0]), ref_key(x.items[1])) < std::make_pair(ref_key(y.items[0]), ref_key(y.items[1]));
+            });
+            stats.removed += static_cast<std::size_t>(out.end() - cut);
+            out.erase(cut, out.end());
+        };
+        stats.searches = jobs.size();
+        auto judge = [&](const Job& job, const Found& found) {
+            const CreepSheet& sheet = sheets[job.sheet];
+            const creep::Result& r = found.r;
+            if (!r.found || !found.a || !found.b) return;
+            const CreepCopper& wa = *found.a;
+            const CreepCopper& wb = *found.b;
+            // The layer whose rules are asked: the one the path starts and ends on. A path from
+            // one outer face to the other is asked what either face asks, whichever is more.
+            const int faces = static_cast<int>(sheet.layers.size());
+            const int fa = std::clamp(wa.piece.face, 0, faces - 1), fb = std::clamp(wb.piece.face, 0, faces - 1);
+            Resolved res;
+            int layer = -1;
+            double value = 0;
+            for (int f : {fa, fb}) {
+                const int l = sheet.layers[static_cast<std::size_t>(f)];
+                if (l == layer) continue;
+                const Resolved q = conditional ? creep_resolve(wa.rkey, wb.rkey, l)
+                                               : creep_placeholder(static_cast<int>(job.na), static_cast<int>(job.nb), l);
+                if (q.severity == "ignore") continue;
+                if (const double v = q.min.value_or(0.0); v > value) {
+                    value = v;
+                    res = q;
+                    layer = l;
+                }
+            }
+            if (value <= 0 || r.distance >= value) return;
+            if (sheet.alone && on_layer.count({job.na, job.nb, layer})) return;  // already told, from the joined faces
+            if (!reported.insert({ref_key(wa.ref), ref_key(wb.ref)}).second) return;
+            if (faces > 1 && fa == fb) on_layer.insert({job.na, job.nb, layer});
+            Violation v;
+            v.type = vt::kCreepage;
+            v.actual = v.gap = r.distance;
+            v.required = value;
+            v.layer = layer;
+            v.pos = r.path.empty() ? Vec{} : r.path.front().from;
+            v.items = {wa.ref, wb.ref};
+            if (res.rule >= 0) {
+                v.rule = res.rule;
+                v.rule_severity = res.severity;
+            }
+            if (!r.path.empty()) v.path.reserve(r.path.size() + 1);
+            for (const auto& st : r.path) {
+                if (v.path.empty()) v.path.push_back(st.from);
+                v.path.push_back(st.to);
+            }
+            out.push_back(std::move(v));
+            // Twice the limit and some, so that trimming costs little per finding.
+            if (keep && (out.size() - before) / 2 > *keep + 32) trim();
+        };
         auto witness = [](const Net& net, std::size_t c, int piece) -> const CreepCopper* {
             return piece >= 0 && static_cast<std::size_t>(piece) < net.members[c].size() ? net.members[c][static_cast<std::size_t>(piece)] : nullptr;
         };
@@ -2145,10 +2254,11 @@ struct Checker {
                 if (!targets.empty()) {
                     std::vector<creep::Result> rs = net.engine->shortest(key.second, targets, !kicad_mode);
                     for (std::size_t i = 0; i < which.size(); ++i) {
-                        Found& f = results[which[i]];
+                        Found f;
                         f.a = witness(net, key.second, rs[i].source_piece);
                         f.b = witness(net, targets[i].first, rs[i].target_piece);
                         f.r = std::move(rs[i]);
+                        judge(jobs[which[i]], f);
                     }
                 }
                 for (std::size_t k : ks) {
@@ -2166,65 +2276,17 @@ struct Checker {
                     for (std::size_t i = 0; i < rs.size(); ++i)
                         if (rs[i].found && (best == rs.size() || rs[i].distance < rs[best].distance)) best = i;
                     if (best == rs.size()) continue;
-                    Found& f = results[k];
+                    Found f;
                     f.a = witness(net, floats[best].first, rs[best].target_piece);
                     f.b = witness(net, key.second, rs[best].source_piece);
                     f.r = std::move(rs[best]);
                     std::reverse(f.r.path.begin(), f.r.path.end());
                     for (auto& st : f.r.path) std::swap(st.from, st.to);
+                    judge(jobs[k], f);
                 }
             }
         }
-        std::set<std::pair<std::tuple<int, int>, std::tuple<int, int>>> reported;
-        std::set<std::tuple<std::size_t, std::size_t, int>> on_layer;  // pairs with a finding from the joined faces, by layer
-        for (std::size_t k = 0; k < jobs.size(); ++k) {
-            const Job& job = jobs[k];
-            const CreepSheet& sheet = sheets[job.sheet];
-            ++stats.searches;
-            const creep::Result& r = results[k].r;
-            if (!r.found || !results[k].a || !results[k].b) continue;
-            const CreepCopper& wa = *results[k].a;
-            const CreepCopper& wb = *results[k].b;
-            // The layer whose rules are asked: the one the path starts and ends on. A path from
-            // one outer face to the other is asked what either face asks, whichever is more.
-            const int faces = static_cast<int>(sheet.layers.size());
-            const int fa = std::clamp(wa.piece.face, 0, faces - 1), fb = std::clamp(wb.piece.face, 0, faces - 1);
-            Resolved res;
-            int layer = -1;
-            double value = 0;
-            for (int f : {fa, fb}) {
-                const int l = sheet.layers[static_cast<std::size_t>(f)];
-                if (l == layer) continue;
-                const Resolved q = conditional ? creep_resolve(wa.rkey, wb.rkey, l)
-                                               : creep_placeholder(static_cast<int>(job.na), static_cast<int>(job.nb), l);
-                if (q.severity == "ignore") continue;
-                if (const double v = q.min.value_or(0.0); v > value) {
-                    value = v;
-                    res = q;
-                    layer = l;
-                }
-            }
-            if (value <= 0 || r.distance >= value) continue;
-            if (sheet.alone && on_layer.count({job.na, job.nb, layer})) continue;  // already told, from the joined faces
-            if (!reported.insert({ref_key(wa.ref), ref_key(wb.ref)}).second) continue;
-            if (faces > 1 && fa == fb) on_layer.insert({job.na, job.nb, layer});
-            Violation v;
-            v.type = vt::kCreepage;
-            v.actual = v.gap = r.distance;
-            v.required = value;
-            v.layer = layer;
-            v.pos = r.path.empty() ? Vec{} : r.path.front().from;
-            v.items = {wa.ref, wb.ref};
-            if (res.rule >= 0) {
-                v.rule = res.rule;
-                v.rule_severity = res.severity;
-            }
-            for (const auto& st : r.path) {
-                if (v.path.empty()) v.path.push_back(st.from);
-                v.path.push_back(st.to);
-            }
-            out.push_back(std::move(v));
-        }
+        trim();
         return stats;
     }
 
@@ -2425,10 +2487,12 @@ struct Checker {
         Requirement req;
         const char* type = nullptr;
         if (s.kind == SKind::Edge) {
+            if (!parts.edge) return;
             req = requirement(Constraint::EdgeClearance, zs, &s, 0, cache, [&] { return rules.edge_clearance; });  // no layer, as above
             if (req.skip) return;
             type = vt::kEdgeClearance;
         } else if (s.kind == SKind::Copper || s.kind == SKind::Hole) {
+            if (!(s.kind == SKind::Copper ? parts.zone_copper : parts.hole_clearance)) return;
             if (!(s.layers & on)) return;
             // A pad's hole goes through the board, but KiCad tests it against zones only on
             // the pad's own layers.
@@ -2623,17 +2687,19 @@ struct Checker {
             tag(v, q);
             out.push_back(std::move(v));
         };
-        for (std::size_t i = 0; i < board.tracks.size(); ++i) {
+        for (std::size_t i = 0; (parts.track_width || parts.track_length) && i < board.tracks.size(); ++i) {
             const Track& t = board.tracks[i];
             Vec pos = t.arc ? t.a : (t.a + t.b) * 0.5;  // KiCad marks an arc at its start
-            check(Constraint::TrackWidth, t.width, track_key[i], t.layer, vt::kTrackWidth, t.layer, pos,
-                  {ItemKind::Track, static_cast<int>(i)});
-            if (custom[static_cast<int>(Constraint::TrackSegmentLength)])
+            if (parts.track_width)
+                check(Constraint::TrackWidth, t.width, track_key[i], t.layer, vt::kTrackWidth, t.layer, pos,
+                      {ItemKind::Track, static_cast<int>(i)});
+            if (parts.track_length && custom[static_cast<int>(Constraint::TrackSegmentLength)])
                 check(Constraint::TrackSegmentLength, track_length(t), track_key[i], t.layer, vt::kTrackSegmentLength, t.layer, pos,
                       {ItemKind::Track, static_cast<int>(i)});
         }
-        for (std::size_t i = 0; i < board.pads.size(); ++i) pad_checks(i, out, cache);
-        for (std::size_t i = 0; i < board.vias.size(); ++i) {
+        if (parts.pad_holes || parts.annular)
+            for (std::size_t i = 0; i < board.pads.size(); ++i) pad_checks(i, out, cache);
+        for (std::size_t i = 0; parts.via_sizes && i < board.vias.size(); ++i) {
             const Via& v = board.vias[i];
             ItemRef r{ItemKind::Via, static_cast<int>(i)};
             // KiCad checks a via's size and ring on its first padstack layer (F.Cu for a
@@ -2660,15 +2726,51 @@ auto violation_key(const Violation& v) {
     return std::make_tuple(type_group(v.type), ref_key(a), ref_key(b));
 }
 
+// Moves what each thread found to the end of `to`, and frees each thread's list as it goes.
+void append_found(std::vector<Violation>& to, std::vector<std::vector<Violation>>& found) {
+    std::size_t n = to.size();
+    for (const auto& f : found) n += f.size();
+    to.reserve(n);
+    for (auto& f : found) {
+        std::move(f.begin(), f.end(), std::back_inserter(to));
+        std::vector<Violation>().swap(f);
+    }
+}
+
+// Keeps the first `n` findings of each type (they are sorted by type) and counts the others.
+void limit_per_type(DrcResult& res, std::size_t n) {
+    std::string type;
+    std::size_t seen = 0, o = 0;
+    for (auto& v : res.violations) {
+        if (v.type != type) {
+            type = v.type;
+            seen = 0;
+        }
+        if (seen++ >= n) {
+            ++res.removed[type];
+            continue;
+        }
+        if (&v != &res.violations[o]) res.violations[o] = std::move(v);
+        ++o;
+    }
+    res.violations.resize(o);
+}
+
 }  // namespace
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt) {
     auto t0 = std::chrono::steady_clock::now();
     DrcResult res;
+    res.max_per_type = opt.max_per_type;
+    res.checks = opt.checks;
+    if (!opt.creepage) res.checks.remove(vt::kCreepage);
+    const Parts parts(res.checks);
+    const Reads needed = res.checks.reads() | (rules.custom ? rule_reads(*rules.custom) : 0);
+    if (needed & ~board.read) throw std::logic_error("the board was read without items that the selected checks need");
     StageTimes* times = &res.times;
     // Building the checker: its whole time, less connectivity and area classes timed inside.
     StageTimer build(times, Stage::BuildShapes);
-    Checker ck(board, rules, opt.propagate_nets, opt.uniform_margins, times);
+    Checker ck(board, rules, parts, opt.propagate_nets, opt.uniform_margins, times);
     build.stop();
     res.times[Stage::BuildShapes] -= res.times[Stage::Connectivity] + res.times[Stage::AreaClasses];
     res.ambiguous_nets = ck.flash.ambiguous;
@@ -2676,22 +2778,24 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         StageTimer t(times, Stage::SingleItemChecks);
         ResolveCache cache = ck.make_cache();
         ck.single_item_checks(res.violations, cache, res.track_lengths_unchecked);
-        res.track_joints_unchecked = ck.track_angle_checks(res.violations, cache);
+        if (parts.track_angle) res.track_joints_unchecked = ck.track_angle_checks(res.violations, cache);
     }
     {
         StageTimer t(times, Stage::Keepouts);
-        ck.keepout_checks(res.violations);
+        if (parts.keepouts) ck.keepout_checks(res.violations);
     }
-    if (opt.creepage) {
+    if (parts.creepage) {
         StageTimer t(times, Stage::Creepage);
-        const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad);
+        const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad, opt.max_per_type);
+        // An ignored type is never reported, so nothing of it is removed by the limit.
+        if (st.removed && rules.severity(vt::kCreepage) != "ignore") res.removed[vt::kCreepage] = st.removed;
         res.creepage_pairs = st.pairs;
         res.creepage_searches = st.searches;
         res.creepage_arcs_unchecked = st.arcs_unreached;
     }
     res.shapes = ck.shapes.size();
 
-    if (!ck.shapes.empty()) {
+    if ((parts.pairs() || parts.zones()) && !ck.shapes.empty()) {
         StageTimer broad(times, Stage::BroadPhase);
         const BroadPhase bp(ck.shapes);
         broad.stop();
@@ -2756,17 +2860,15 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
             for (auto& t : pool) t.join();
         }
         if (error) std::rethrow_exception(error);
-        for (std::size_t w = 0; w < found.size(); ++w) {
-            res.pairs_tested += tested[w];
-            for (auto& v : found[w]) res.violations.push_back(std::move(v));
-        }
+        for (std::size_t n : tested) res.pairs_tested += n;
+        append_found(res.violations, found);
         narrow.stop();
 
         StageTimer zones(times, Stage::Zones);
         // Zone fills against everything near them: each fill looks at the cells under it in both
         // grids.
         std::vector<std::pair<std::size_t, const ZoneFill*>> fills_todo;
-        for (std::size_t zi = 0; zi < board.zones.size(); ++zi)
+        for (std::size_t zi = 0; parts.zones() && zi < board.zones.size(); ++zi)
             if (!board.zones[zi].rule_area)
                 for (const auto& f : board.zones[zi].fills) fills_todo.emplace_back(zi, &f);
         std::atomic<std::size_t> next_fill{0};
@@ -2799,10 +2901,9 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
             for (auto& t : pool) t.join();
         }
         if (error) std::rethrow_exception(error);
-        for (auto& f : zfound)
-            for (auto& v : f) res.violations.push_back(std::move(v));
+        append_found(res.violations, zfound);
     }
-    {
+    if (parts.zone_copper) {
         StageTimer t(times, Stage::Zones);
         ResolveCache cache = ck.make_cache();
         ck.zone_pairs(res.violations, cache);
@@ -2819,8 +2920,10 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         if (x.actual != y.actual) return x.actual < y.actual;
         // Two that overlap both have 0 there (the hole of each via in the copper of the other).
         if (x.gap != y.gap) return x.gap < y.gap;
-        return std::tie(x.pos.x, x.pos.y, x.layer, x.required, x.type, x.rule) <
-               std::tie(y.pos.x, y.pos.y, y.layer, y.required, y.type, y.rule);
+        // The rest only makes the order total: std::sort places equal findings by what else is in
+        // the list, which depends on the thread count and on the selected checks.
+        return std::tie(x.pos.x, x.pos.y, x.layer, x.required, x.type, x.rule, x.rule_label, x.rule_severity) <
+               std::tie(y.pos.x, y.pos.y, y.layer, y.required, y.type, y.rule, y.rule_label, y.rule_severity);
     });
     auto rank = [&](const Violation& v) { return severity_rank(v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity); };
     std::size_t kept = 0;
@@ -2832,8 +2935,12 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         ++kept;
     }
     res.violations.resize(kept);
-    std::stable_sort(res.violations.begin(), res.violations.end(),
-                     [](const Violation& x, const Violation& y) { return x.type < y.type; });
+    // The keys are all different now, so this order is total. (A stable sort by type alone gives
+    // the same, but needs memory for a second list.)
+    std::sort(res.violations.begin(), res.violations.end(), [](const Violation& x, const Violation& y) {
+        if (x.type != y.type) return x.type < y.type;
+        return violation_key(x) < violation_key(y);
+    });
 
     // Like KiCad, report a hole clearance only when the same two items have no copper
     // violation: one finding per pair (unless all track errors are wanted, which KiCad's pad
@@ -2903,11 +3010,21 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     }
 
     // Severities: a type the board ignores is never reported (KiCad doesn't run it); otherwise
-    // the custom rule's severity wins over the board's, as on KiCad's markers.
+    // the custom rule's severity wins over the board's, as on KiCad's markers. Types that were
+    // not selected go here too: until now they could decide what a selected type reports.
+    std::map<std::string, bool> reported;
+    for (const Check& c : all_checks()) reported[c.type] = res.checks.has(c.type) && rules.severity(c.type) != "ignore";
     res.violations.erase(std::remove_if(res.violations.begin(), res.violations.end(),
-                                        [&](const Violation& v) { return rules.severity(v.type) == "ignore"; }),
+                                        [&](const Violation& v) {
+                                            const auto it = reported.find(v.type);
+                                            if (it == reported.end())
+                                                throw std::logic_error("finding type '" + v.type + "' has no row in the table of checks (src/checks.cpp)");
+                                            return !it->second;
+                                        }),
                          res.violations.end());
     for (auto& v : res.violations) v.severity = v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity;
+
+    if (opt.max_per_type) limit_per_type(res, *opt.max_per_type);
 
     // Each item's net as checked: tracks and vias after propagation, as KiCad names them in its
     // findings ("Blind via [N1]" for a via the file puts on HV2 that touches N1's copper). The

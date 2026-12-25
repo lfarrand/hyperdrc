@@ -2,20 +2,25 @@
 // Copyright (C) 2026 Lee Farrand
 // libFuzzer harness: any input must either be rejected with ParseError or read and checked
 // without crashing, hanging or tripping the sanitizers. Half of the inputs are made by a change to
-// a full S-expression (sexpr_mutator.hpp), the others by libFuzzer's own mutations.
+// a full S-expression (sexpr_mutator.hpp), the others by libFuzzer's own mutations. One check
+// alone, on the board read for that check only, must give the findings that the full run has of
+// its type.
 //   cmake -S . -B build-fuzz -DHD_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ && cmake --build build-fuzz
 //   build-fuzz/fuzz/fuzz_board fuzz/corpus
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "hd/board.hpp"
+#include "hd/checks.hpp"
 #include "hd/drc.hpp"
 #include "hd/json.hpp"
 #include "hd/project.hpp"
+#include "hd/report.hpp"
 #include "hd/sexpr.hpp"
 #include "sexpr_mutator.hpp"
 
@@ -35,12 +40,24 @@ extern "C" std::size_t LLVMFuzzerCustomMutator(std::uint8_t* data, std::size_t s
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     std::string_view text(reinterpret_cast<const char*>(data), size);
+    bool good = false;  // the whole board was read
     try {
         hd::Board b = hd::read_board(text);
+        good = true;
         hd::DrcOptions o;
         o.threads = 1;
-        hd::run_drc(b, hd::Rules{}, o);
+        const hd::DrcResult full = hd::run_drc(b, hd::Rules{}, o);
+        const hd::Check& c = hd::all_checks()[size % hd::all_checks().size()];
+        o.checks = hd::CheckSet::none();
+        o.checks.add(c.type);
+        const hd::Board part = hd::read_board(text, nullptr, 0, c.reads);
+        std::vector<std::string> want, got;
+        for (const auto& v : full.violations)
+            if (std::string_view(v.type) == c.type) want.push_back(hd::describe(b, v));
+        for (const auto& v : hd::run_drc(part, hd::Rules{}, o).violations) got.push_back(hd::describe(part, v));
+        if (got != want) std::abort();
     } catch (const hd::ParseError&) {
+        if (good) std::abort();  // a part of a good board is good
     }
     try {
         hd::Rules r;

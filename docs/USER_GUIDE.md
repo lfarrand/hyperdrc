@@ -46,8 +46,9 @@ Each line gives the type (KiCad's name for it), the actual distance or size agai
 rule (or, for a barred item, the keepout or rule that bars it), the layer, where to look, and
 the items with their nets and their line in the board file. The exit code is 0 when clean, 2
 when there are violations, and 3 when there are none but the board isn't proven clean (a
-custom rule HyperDRC can't apply or can't fully check, a zone KiCad hasn't filled, or a part of a
-KiCad 5 file that it doesn't read), so it drops into scripts and pre-commit hooks:
+custom rule HyperDRC can't apply or can't fully check, a zone KiCad hasn't filled, a part of a
+KiCad 5 file that it doesn't read, or a check that you did not select), so it drops into scripts
+and pre-commit hooks:
 
 ```bash
 hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
@@ -56,6 +57,27 @@ hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
 `-v` adds notes (which project and rule files were read, what was skipped or read
 approximately) and the time of each stage on stderr. `--timing` puts the same stage times in
 the JSON report (section 6).
+
+### Select the checks
+
+Use `--only` or `--skip` for a faster run after an edit:
+
+```bash
+hyperdrc --input board.kicad_pcb --only clearance,shorting_items   # only these two types
+hyperdrc --input board.kicad_pcb --skip creepage                   # all types but this one
+```
+
+- Give the types as a list with commas and no spaces. You can repeat each option.
+- With the two options together, HyperDRC checks the types of `--only` that are not in `--skip`.
+- `hyperdrc --help` lists the types. An unknown type, or a selection with no type, is an error
+  (exit code 64).
+- The findings of a selected type are the same as in a full run.
+- HyperDRC does not read the items that no selected check uses. Thus it does not find an error in
+  the file inside such an item.
+
+A type that is not selected is not checked. The summary and the report list these types
+(`checks`, section 6), and the exit code is 3 when there are no violations. Do a full run before
+you call the board clean.
 
 ## 4. Rules
 
@@ -212,7 +234,9 @@ starts and ends on. Of equally short paths, the witnesses are the items with the
 uuids. One item pair is reported once, on the first layer where it fails. The report adds the
 path to each creepage finding (`path`: its points, mm) and the counts `creepage_pairs` and
 `creepage_searches` to `stats`. `--no-creepage` skips creepage: its rules are then listed as
-not applied and the exit code is 3.
+not applied and the exit code is 3. When the rule file has no creepage rule, `--no-creepage` does
+not change the exit code. `--skip creepage` also skips creepage, but it does not change the rules:
+a rule with a clearance and a creepage constraint still applies its clearance.
 
 Creepage depends on all the copper being there, because other copper bridges a path.
 Graphics and text on copper layers are not read yet, so on a board that has any (on the board
@@ -265,6 +289,7 @@ Known differences from KiCad, by design or KiCad's:
   "rules": {"clearance": 0.1, "min_clearance": 0.1, "...": 0},
   "custom_rules": {"file": "board.kicad_dru", "complete": true, "errors": [],
                    "rules": [{"name": "85_ohm_inner", "line": 4, "status": "applied", "why": []}]},
+  "checks": {"checked": ["annular_width", "clearance", "..."], "not_checked": []},
   "counts": {"clearance": 357},
   "notes": ["rules from board.kicad_pro", "custom rules in board.kicad_dru: 5 applied, 0 not applied, ..."],
   "violations": [
@@ -285,6 +310,10 @@ An item's `net` (and the net in `description`) is the net it was checked with: f
 via, its net after net propagation, as KiCad names it in its own findings. A via the file puts
 on `HV2` that touches `N1`'s copper with no pad in the group is reported on `N1`. With
 `--keep-nets` it is the net in the file.
+
+`checks` lists the finding types that the run checked, and the types that it did not check because
+of `--only`, `--skip` or `--no-creepage`. A type with the severity *ignore* in the project stays in
+`checked`, but its findings are not reported. `stats` counts only the items that were read.
 
 With `--timing` the report also has a `timing` object, right after `threads`: the run's
 wall time in seconds (`total`), and the seconds spent in each stage, in this order:
@@ -314,6 +343,22 @@ up to `total`, less a little glue between stages. The stages run in a different 
 list (single-item checks and keepouts run before the broad phase). Like `seconds` and
 `threads`, `timing` describes the run, not the board: leave all three out when comparing two
 reports. Without `--timing` the report has no `timing` object.
+
+`--max-per-type N` limits the size of a report. The report then lists only the first N
+findings of each type. These are the same findings, in the same order, as the first N of a run
+with no limit. Two more fields come after `counts`:
+
+```json
+  "counts": {"clearance": 357, "creepage": 803482},
+  "max_per_type": 199,
+  "removed": {"clearance": 158, "creepage": 803283},
+```
+
+`removed` gives the number of findings that are not in the list, for each type (`{}` when the
+limit removed none). `counts` always gives all the findings, so the list has `counts` minus
+`removed` findings of a type. The exit code does not change: it is 2 when there are findings,
+also with `--max-per-type 0`, which lists none. A report without the option does not have these
+two fields.
 
 Distances and positions are in mm; for `track_angle`, `actual`, `gap` and `required` are in
 degrees. `actual` is more than `required` when a maximum is exceeded. `actual` is clamped at 0

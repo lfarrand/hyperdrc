@@ -15,6 +15,7 @@
 #include <system_error>
 
 #include "hd/board.hpp"
+#include "hd/checks.hpp"
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
 #include "hd/json.hpp"
@@ -68,6 +69,14 @@ Distances are in micrometres.
   --epsilon-um N            distance rules are relaxed by this much (default 0.5, KiCad's
                             DRCEpsilon)
 
+Choose the checks. TYPES is a list with commas, and each option can be repeated:
+  --only TYPES              check only these types
+  --skip TYPES              check all types (or those of --only) except these
+The findings of a type are the same as in a full run. The reader skips the items that no
+selected check uses. A type that is not selected is not checked: the report lists it, and the
+exit code is 3 when there are no violations. The types are:
+@TYPES@
+
 Other options:
   --report FILE             write the JSON report to FILE ("-" = stdout)
                             "complete" is false if a requested check was incomplete
@@ -85,6 +94,10 @@ Other options:
   --threads N               threads for reading and checking (default: all cores, up to 8 to
                             read; output is the same for any N)
   --max-print N             violations listed on stdout (default 20, 0 = none)
+  --max-per-type N          list only the first N findings of each type, in the report and on
+                            stdout (default: no limit; 0 = none, only their number). The
+                            report gives the number removed for each type ("removed"); its
+                            "counts" and the exit code still cover all of them
   -q, --quiet               no summary on stdout
   -v, --verbose             notes and the time of each stage on stderr
   --timing                  add the time of each stage to the report ("timing", in seconds;
@@ -93,9 +106,29 @@ Other options:
   --version                 print version
 
 Exit codes: 0 no violations, 2 violations found, 3 no violations but some custom rules
-not applied or not fully checked, or some zones not filled (the board isn't proven clean),
-1 error, 64 bad command line.
+not applied or not fully checked, some zones not filled or some checks not selected (the
+board isn't proven clean), 1 error, 64 bad command line.
 )";
+
+// The names of the checks, in lines of at most 90 characters.
+std::string type_lines() {
+    std::string out, line = " ";
+    for (const Check& c : all_checks()) {
+        const std::string word = " " + std::string(c.type);
+        if (line.size() + word.size() > 90) {
+            out += line + "\n";
+            line = " ";
+        }
+        line += word;
+    }
+    return out + line + "\n";
+}
+
+std::string usage_text() {
+    std::string s = kUsage;
+    const std::string mark = "@TYPES@\n";
+    return s.replace(s.find(mark), mark.size(), type_lines());
+}
 
 bool to_number(const std::string& s, double& v) {
     std::size_t pos = 0;
@@ -127,7 +160,10 @@ struct Options {
     bool all_track_errors = false;
     bool keep_nets = false;
     bool no_creepage = false, creepage_kicad = false;
+    CheckSet checks = CheckSet::all();
+    bool selected = false;  // --only or --skip was given
     long max_print = 20;
+    std::optional<std::size_t> max_per_type;
     bool quiet = false, verbose = false;
     bool timing = false;
 };
@@ -161,6 +197,17 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
         return kExitUsage;
     };
     constexpr double kMaxUm = 1e6;  // 1 m: anything larger is a typo
+    std::optional<CheckSet> only;
+    CheckSet skip;
+    // Adds the types of a list with commas to `set`; an empty message when all are known.
+    auto add_types = [](const std::string& list, CheckSet& set) -> std::string {
+        std::istringstream in(list + ",");
+        for (std::string t; std::getline(in, t, ',');) {
+            if (t.empty()) return "has an empty type in '" + list + "'";
+            if (!set.add(t)) return "'" + t + "' is not a type that HyperDRC checks. The types are:\n" + type_lines();
+        }
+        return "";
+    };
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         auto value = [&](std::string& v) -> bool {
@@ -170,7 +217,7 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
         };
         std::string v;
         if (a == "-h" || a == "--help") {
-            out << kUsage;
+            out << usage_text();
             return kExitClean;
         }
         if (a == "--version") {
@@ -201,6 +248,11 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             o.no_creepage = true;
         } else if (a == "--creepage-kicad") {
             o.creepage_kicad = true;
+        } else if (a == "--only" || a == "--skip") {
+            if (!value(v)) return usage_error(a + " needs a list of types");
+            if (a == "--only" && !only) only = CheckSet::none();
+            if (const std::string bad = add_types(v, a == "--only" ? *only : skip); !bad.empty()) return usage_error(a + ": " + bad);
+            o.selected = true;
         } else if (Rules probe; rule_field(probe, a)) {
             double n = 0;
             if (!value(v) || !to_number(v, n) || n < 0 || n > kMaxUm)
@@ -230,29 +282,43 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             if (!value(v) || !to_number(v, n) || n < 0 || n > 1e9 || n != std::floor(n))
                 return usage_error("--max-print needs a whole number >= 0");
             o.max_print = static_cast<long>(n);
+        } else if (a == "--max-per-type") {
+            double n = 0;
+            if (!value(v) || !to_number(v, n) || n < 0 || n > 1e9 || n != std::floor(n))
+                return usage_error("--max-per-type needs a whole number >= 0");
+            o.max_per_type = static_cast<std::size_t>(n);
         } else {
             return usage_error("unknown option " + a);
         }
     }
     if (o.input.empty()) return usage_error("--input is required");
     if (o.no_project && !o.project.empty()) return usage_error("--project and --no-project are exclusive");
+    if (only) o.checks = *only;
+    for (const char* t : skip.types()) o.checks.remove(t);
+    if (o.no_creepage) o.checks.remove(vt::kCreepage);
+    if (o.checks.empty()) return usage_error("the options leave no check to run");
     return std::nullopt;
 }
 
-// Read the custom rules, note what can't be applied; true if some can't (or the file is
-// rejected), so the board can't be called clean.
-bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::vector<std::string>& notes, bool creepage) {
+std::string read_rule_text(const fs::path& path) {
     std::error_code ec;
     std::ifstream f(path, std::ios::binary);
     if (!f || !fs::is_regular_file(path, ec)) throw std::runtime_error("cannot read " + path.string());
     std::ostringstream text;
     text << f.rdbuf();
+    return text.str();
+}
+
+// Read the custom rules, note what can't be applied; true if some can't (or the file is
+// rejected), so the board can't be called clean.
+bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::vector<std::string>& notes, bool creepage) {
+    const std::string text = read_rule_text(path);
     std::vector<std::vector<std::string>> names;
     for (std::size_t l = 0; l < b.copper_layers.size(); ++l) {
         names.push_back({b.copper_layers[l]});
         if (l < b.copper_user_names.size() && !b.copper_user_names[l].empty()) names.back().push_back(b.copper_user_names[l]);
     }
-    auto file = std::make_shared<RuleFile>(parse_rule_file(text.str(), names));
+    auto file = std::make_shared<RuleFile>(parse_rule_file(text, names));
     if (!creepage)
         for (auto& r : file->rules)
             for (const auto& k : r.constraints)
@@ -321,7 +387,17 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
     try {
         const auto t_start = std::chrono::steady_clock::now();
         ReportTiming timing;
-        Board b = load_board(o.input, &timing.stages, static_cast<unsigned>(o.threads));
+        const fs::path dru = fs::path(o.input).replace_extension(".kicad_dru");
+        std::error_code dru_ec;
+        const bool custom_rules = !o.no_custom_rules && fs::exists(dru, dru_ec);
+        Reads what = o.checks.reads();
+        // The conditions of the custom rules can read more. The names of the copper layers are not
+        // known yet, and they do not change what a condition reads.
+        if (custom_rules && what != reads::kAll) {
+            StageTimer t(&timing.stages, Stage::ReadRules);
+            what |= rule_reads(parse_rule_file(read_rule_text(dru), {}));
+        }
+        Board b = load_board(o.input, &timing.stages, static_cast<unsigned>(o.threads), what);
         StageTimer read_rules(&timing.stages, Stage::ReadRules);
         Rules rules;
         std::vector<std::string> rule_notes;
@@ -336,14 +412,10 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             }
         }
         apply_overrides(o, rules);
-        bool incomplete = false;
-        if (!o.no_custom_rules) {
-            fs::path dru = fs::path(o.input).replace_extension(".kicad_dru");
-            std::error_code ec;
-            if (fs::exists(dru, ec)) {
-                incomplete = load_custom_rules(dru, b, rules, rule_notes, !o.no_creepage);
-                rules.custom_source = dru.filename().string();
-            }
+        bool incomplete = o.selected && !o.checks.types(false).empty();
+        if (custom_rules) {
+            if (load_custom_rules(dru, b, rules, rule_notes, !o.no_creepage)) incomplete = true;
+            rules.custom_source = dru.filename().string();
         }
         read_rules.stop();
         if (b.incomplete_geometry || b.unread_rules) incomplete = true;
@@ -353,7 +425,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             if (!z.rule_area && !z.filled && z.layers) incomplete = true;
         // Creepage runs over all the copper there is, and other copper bridges a path: with
         // copper that is not read (graphics and text on copper layers) it isn't fully checked.
-        if (!o.no_creepage && b.unread_copper > 0 && rules.custom) {
+        if (o.checks.has(vt::kCreepage) && b.unread_copper > 0 && rules.custom) {
             bool asked = false;
             for (const auto& rule : rules.custom->rules)
                 for (const auto& k : rule.constraints) asked = asked || (rule.applied() && k.type == Constraint::Creepage && k.min.value_or(0.0) > 0);
@@ -369,6 +441,8 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         dopt.propagate_nets = !o.keep_nets;
         dopt.creepage = !o.no_creepage;
         dopt.creepage_kicad = o.creepage_kicad;
+        dopt.max_per_type = o.max_per_type;
+        dopt.checks = o.checks;
         DrcResult r = run_drc(b, rules, dopt);
         if (r.ambiguous_nets)
             b.notes.push_back(std::to_string(r.ambiguous_nets) +
@@ -426,8 +500,9 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             }
         }
         if (o.verbose) err << verbose_timing(timing);
+        const std::size_t total = count_all(r);  // with those --max-per-type removed
         if (!o.quiet && o.report != "-") {
-            out << r.violations.size() << " violation" << (r.violations.size() == 1 ? "" : "s");
+            out << total << " violation" << (total == 1 ? "" : "s");
             auto counts = count_by_type(r);
             if (!counts.empty()) {
                 out << " (";
@@ -445,12 +520,25 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                 out << "  " << describe(b, v) << "\n";
                 ++shown;
             }
-            if (static_cast<long>(r.violations.size()) > shown && shown > 0)
-                out << "  ... and " << (static_cast<long>(r.violations.size()) - shown) << " more\n";
+            if (static_cast<long>(total) > shown && shown > 0) out << "  ... and " << (static_cast<long>(total) - shown) << " more\n";
+            if (!r.removed.empty()) {
+                out << "removed by --max-per-type " << *o.max_per_type << ":";
+                bool first = true;
+                for (const auto& [t, n] : r.removed) {
+                    out << (first ? " " : ", ") << t << ": " << n;
+                    first = false;
+                }
+                out << "\n";
+            }
             if (std::size_t n = zones_not_checked(b))
                 out << "not checked yet: " << n << " zones (not filled)\n";
+            if (o.selected && !r.checks.types(false).empty()) {
+                out << "not checked (not selected):";
+                for (const char* t : r.checks.types(false)) out << " " << t;
+                out << "\n";
+            }
         }
-        if (!r.violations.empty()) return kExitViolations;
+        if (total > 0) return kExitViolations;
         return incomplete ? kExitIncomplete : kExitClean;
     } catch (const ParseError& e) {
         err << "hyperdrc: " << o.input << ": " << e.what() << "\n";
