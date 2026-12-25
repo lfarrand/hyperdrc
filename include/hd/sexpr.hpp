@@ -9,6 +9,7 @@
 //    backslash is kept literally, as KiCad's own lexer does.
 
 #include <cstddef>
+#include <memory_resource>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -36,7 +37,7 @@ struct SNode {
     std::size_t raw_begin = 0;    // skipped lists: where the list is in the parsed text, '(' to ')'
     std::size_t raw_end = 0;
     std::string atom;             // valid when !is_list
-    std::vector<SNode> items;     // valid when is_list
+    std::pmr::vector<SNode> items;  // valid when is_list
 
     // Keyword of a list, i.e. its first atom ("" if none).
     const std::string& head() const;

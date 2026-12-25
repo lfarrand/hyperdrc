@@ -1,5 +1,6 @@
 add_executable(hd_tests
   test_sexpr.cpp
+  test_numbers.cpp
   test_scan.cpp
   test_file_text.cpp
   test_geometry.cpp

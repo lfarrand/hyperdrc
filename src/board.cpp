@@ -4,22 +4,30 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
+#include <exception>
 #include <iterator>
 #include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
 
+#include "board_number.hpp"
 #include "file_text.hpp"
 #include "hd/rules.hpp"
 #include "hd/sexpr.hpp"
 #include "kicad_arc.hpp"
+#include "parallel.hpp"
+#include "scan.hpp"
+#include "sexpr_parallel.hpp"
 
 namespace hd {
 
@@ -76,6 +84,43 @@ bool copper_order_key(std::string_view name, int& key) {
     return false;
 }
 
+CoordStatus parse_coord(std::string_view text, double& nm) {
+    // Reject coordinates outside the board reader's limit of 1 km before rounding.
+    constexpr std::uint64_t kMaxMm = 1000000;
+    if (text.empty() || text.size() > 64) return CoordStatus::Invalid;
+    const bool negative = text.front() == '-';
+    std::size_t i = negative || text.front() == '+' ? 1 : 0;
+    const std::size_t start = i;
+    std::uint64_t value = 0;
+    // Stop at the first excess digit. An exponent can still bring the value into range.
+    while (i < text.size() && text[i] >= '0' && text[i] <= '9' && value <= kMaxMm)
+        value = value * 10 + (text[i++] - '0');
+    const bool whole = i != start;
+    std::size_t decimals = 0;
+    if (i < text.size() && text[i] == '.') {
+        ++i;
+        while (i < text.size() && text[i] >= '0' && text[i] <= '9' && decimals < 6) {
+            value = value * 10 + (text[i++] - '0');
+            ++decimals;
+        }
+    }
+    if (i == text.size() && (whole || decimals)) {
+        // At most 10,000,009 mm and six fractional digits fit on this path.
+        static constexpr unsigned scale[] = {1000000, 100000, 10000, 1000, 100, 10, 1};
+        value *= scale[decimals];
+        if (value > kMaxMm * 1000000) return CoordStatus::OutOfRange;
+        nm = negative ? -static_cast<double>(value) : static_cast<double>(value);
+        return CoordStatus::Ok;
+    }
+
+    // Exponents and sub-nm values need the same double rounding as the old reader.
+    double mm;
+    if (!parse_number(text, mm)) return CoordStatus::Invalid;
+    if (std::abs(mm) > kMaxMm) return CoordStatus::OutOfRange;
+    nm = to_nm(mm);
+    return CoordStatus::Ok;
+}
+
 namespace {
 
 // Collects repeated notes as one line each with a count.
@@ -116,14 +161,14 @@ const SNode& req(const SNode& n, std::string_view key) {
     return *c;
 }
 
-// Board coordinates are within +-1 km: anything else is corrupt input, and rejecting it keeps
-// every later computation finite.
-constexpr double kMaxMm = 1e6;
-
 double coord(const SNode& n, std::size_t i) {
-    double v = n.number_at(i);
-    if (std::abs(v) > kMaxMm) throw ParseError("'" + n.head() + "' value out of range", n.items[i].line);
-    return to_nm(v);
+    const std::string& text = n.atom_at(i);
+    double nm;
+    const auto status = parse_coord(text, nm);
+    if (status == CoordStatus::Invalid)
+        throw ParseError("'" + n.head() + "' expected a number, got '" + text + "'", n.items[i].line);
+    if (status == CoordStatus::OutOfRange) throw ParseError("'" + n.head() + "' value out of range", n.items[i].line);
+    return nm;
 }
 
 double size_of(const SNode& n) {
@@ -215,11 +260,119 @@ bool is_unsigned_int(const std::string& s) {
            std::all_of(s.begin(), s.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); });
 }
 
+// The common footprint fields and surface-mount pads that KiCad writes.
+// Match the whole list before omitting its nodes. An escape, a different order,
+// an extra field or a bad number leaves the list to the full reader, with all
+// its line numbers and checks. The views live only while we read the board.
+struct SimpleFields {
+    std::string_view text;
+    std::string_view value, number, shape, layer, net, pin;
+    bool quoted_net = false;
+    Vec at{}, size{};
+    double angle = 0, ratio = 0;
+
+    explicit SimpleFields(std::string_view raw) : text(raw) {}
+
+    void space() {
+        while (!text.empty() && scan::is_space(text.front())) text.remove_prefix(1);
+    }
+
+    bool take(std::string_view s) {
+        space();
+        if (!text.starts_with(s)) return false;
+        text.remove_prefix(s.size());
+        return true;
+    }
+
+    bool quoted(std::string_view& out) {
+        if (!take("\"")) return false;
+        const auto end = text.find_first_of("\"\\");
+        if (end == text.npos || text[end] != '"') return false;
+        out = text.substr(0, end);
+        text.remove_prefix(end + 1);
+        return true;
+    }
+
+    bool word(std::string_view& out) {
+        space();
+        std::size_t n = 0;
+        while (n < text.size() && !scan::is_space(text[n]) && text[n] != ')' && text[n] != '(' && text[n] != '"') ++n;
+        out = text.substr(0, n);
+        text.remove_prefix(n);
+        return n != 0 && (text.empty() || text.front() != '"');
+    }
+
+    bool numeric(double& v) {
+        std::string_view s;
+        return word(s) && parse_number(s, v);
+    }
+
+    bool position(Vec& v) {
+        std::string_view sx, sy;
+        return word(sx) && word(sy) && parse_coord(sx, v.x) == CoordStatus::Ok &&
+               parse_coord(sy, v.y) == CoordStatus::Ok;
+    }
+
+    bool placement() {
+        return take("(at ") && position(at) && (take(")") || (numeric(angle) && take(")")));
+    }
+
+    bool pad() {
+        if (!take("(pad ") || !quoted(number) || !take("smd ") || !word(shape)) return false;
+        if (shape != "roundrect" && shape != "rect" && shape != "circle" && shape != "oval") return false;
+        if (!placement() || !take("(size ") || !position(size) || size.x < 0 || !take(")")) return false;
+        if (!take("(layers ") || !quoted(layer) || (layer != "F.Cu" && layer != "B.Cu")) return false;
+        std::string_view other;
+        while (!take(")")) {
+            if (!quoted(other) || (other != "F.Mask" && other != "F.Paste" && other != "B.Mask" && other != "B.Paste"))
+                return false;
+        }
+        if (take("(roundrect_rratio ") && (!numeric(ratio) || !take(")"))) return false;
+        if (take("(net ")) {
+            space();
+            quoted_net = text.starts_with('"');
+            if (quoted_net ? !quoted(net) : !word(net)) return false;
+            if (!take(")") && (!quoted(other) || !take(")"))) return false;
+        }
+        if (take("(pinfunction ") && (!quoted(other) || !take(")"))) return false;
+        if (take("(pintype ") && (!quoted(pin) || !take(")"))) return false;
+        return take("(uuid ") && quoted(value) && take(")") && take(")") && text.empty();
+    }
+
+    bool header(std::string_view key) {
+        if (key == "at") return placement() && text.empty();
+        return take(key == "uuid" ? "(uuid " : "(layer ") && quoted(value) && take(")") && text.empty();
+    }
+};
+
+// Store indices because zones and their fills can move as the board grows.
+// Each job owns its points. It needs neither the file nor the node tree.
+struct PolygonJob {
+    std::size_t zone, fill;
+    std::vector<Vec> points;
+};
+
+template <class Work>
+void for_fills(std::size_t count, unsigned threads, const Work& work) {
+    if (threads == 1 || count < 2) {
+        for (std::size_t i = 0; i < count; ++i) work(i);
+        return;
+    }
+    std::atomic<std::size_t> next{0};
+    run_parallel(static_cast<unsigned>(std::min<std::size_t>(threads, count)), [&](unsigned) {
+        for (;;) {
+            const auto i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= count) break;
+            work(i);
+        }
+    });
+}
+
 class Loader {
 public:
     Loader(Board& b, std::string_view text, StageTimes* times = nullptr) : b_(b), text_(text), times_(times) {}
 
-    void load(const SNode& root) {
+    std::vector<PolygonJob> load(const SNode& root, unsigned threads) {
         if (root.head() != "kicad_pcb") throw ParseError("not a KiCad board (expected 'kicad_pcb')", root.line);
         if (const SNode* v = root.find("version")) {
             b_.version = v->atom_at(1);
@@ -230,9 +383,20 @@ public:
         find_legacy_rules(root);
         if (const SNode* g = root.find("general"))
             if (const SNode* t = g->find("thickness"); t && t->size() >= 2) b_.thickness = coord(*t, 1);
-        for (const SNode* n : root.find_all("net")) {
-            if (n->size() >= 3) net_table_[n->atom_at(1)] = version_ < 20210606 ? new_overbar(n->atom_at(2)) : n->atom_at(2);
+        // Count the large arrays while reading the net table. Growing a vector
+        // during loading would keep its old and new storage alive together.
+        std::size_t tracks = 0, vias = 0;
+        for (const auto& n : root.items) {
+            if (!n.is_list) continue;
+            const auto& h = n.head();
+            if (h == "segment" || h == "arc") ++tracks;
+            else if (h == "via") ++vias;
+            else if (h == "net" && n.size() >= 3)
+                net_table_[n.atom_at(1)] = version_ < 20210606 ? new_overbar(n.atom_at(2)) : n.atom_at(2);
         }
+        b_.tracks.reserve(tracks);
+        b_.vias.reserve(vias);
+        if (threads > 1) prepare_fills(root, threads);
         b_.net_id("");
         for (const auto& c : root.items) {
             if (!c.is_list) continue;
@@ -253,6 +417,7 @@ public:
         if (unfilled)
             b_.notes.push_back(std::to_string(unfilled) + " zones not filled: not checked (fill them in KiCad, then check again)");
         notes_.flush(b_.notes);
+        return std::move(polygons_);
     }
 
 private:
@@ -420,13 +585,17 @@ private:
         if (!net || net->size() < 2) return 0;
         const SNode& a = net->items[1];
         if (a.is_list) throw ParseError("'net' item 1 should be an atom", a.line);
-        if (!a.quoted && !net_table_.empty()) {
-            auto it = net_table_.find(a.atom);
+        return net_value(a.atom, a.quoted, a.line);
+    }
+
+    int net_value(const std::string& name, bool quoted, int line) {
+        if (!quoted && !net_table_.empty()) {
+            auto it = net_table_.find(name);
             if (it != net_table_.end()) return b_.net_id(it->second);
-            if (is_unsigned_int(a.atom)) notes_.add("net number not in the net table, treated as its own net", a.line);
+            if (is_unsigned_int(name)) notes_.add("net number not in the net table, treated as its own net", line);
         }
-        if (!a.quoted && a.atom == "0") return 0;  // KiCad's "no net" code
-        return b_.net_id(a.atom);
+        if (!quoted && name == "0") return 0;  // KiCad's "no net" code
+        return b_.net_id(name);
     }
 
     int copper_layer(const SNode& n, std::string_view what) {
@@ -730,7 +899,9 @@ private:
             Vec a = point(req(n, "start")), b = point(req(n, "end"));
             g.pts = {place(a), place({b.x, a.y}), place(b), place({a.x, b.y})};
         } else if (h == "poly") {
-            for (const auto& p : req(n, "pts").items) {
+            const auto& pts = req(n, "pts").items;
+            g.pts.reserve(pts.size());
+            for (const auto& p : pts) {
                 if (!p.is_list) continue;
                 if (p.head() == "xy") {
                     g.pts.push_back(place(point(p)));
@@ -849,7 +1020,9 @@ private:
                     notes_.add("custom pad rectangle with rounded corners read with square corners", c.line);
             } else if (h == "gr_poly" || h == "gr_curve") {
                 p.kind = PadPrimitive::Kind::Poly;
-                for (const auto& q : req(c, "pts").items) {
+                const auto& pts = req(c, "pts").items;
+                p.pts.reserve(pts.size());
+                for (const auto& q : pts) {
                     if (!q.is_list) continue;
                     if (q.head() == "xy") {
                         p.pts.push_back(point(q));
@@ -919,10 +1092,43 @@ private:
         else if (h == "primitives") read_primitives(c, g);
     }
 
-    void read_pad(const SNode& n, Footprint& fp, const Placement& place, int fp_index, bool usable) {
+    SimpleFields direct(const SNode& n) const {
+        SimpleFields fields(text_.substr(n.raw_begin, n.raw_end - n.raw_begin));
+        const bool valid = n.head() == "pad" ? fields.pad() : fields.header(n.head());
+        if (!valid) throw ParseError("invalid footprint field", n.line);
+        return fields;
+    }
+
+    void read_simple_pad(const SNode& n, Footprint& fp, const Placement& place, int fp_index, bool usable) {
+        const auto fields = direct(n);
         Pad pad;
         pad.footprint = fp_index;
-        pad.number = n.size() > 1 && !n.items[1].is_list ? n.items[1].atom : std::string();
+        pad.number = fields.number;
+        pad.at = place(fields.at);
+        pad.angle = fields.angle;
+        const int layer = b_.copper_index(fields.layer);
+        if (layer >= 0 && layer < 64) pad.layers = std::uint64_t{1} << layer;
+        if (!fields.net.empty()) {
+            const auto start = text_.data() + n.raw_begin;
+            const int line = n.line + static_cast<int>(std::count(start, fields.net.data(), '\n'));
+            pad.net = net_value(std::string(fields.net), fields.quoted_net, line);
+        }
+        pad.free = fields.pin == "free";
+        pad.uuid = fields.value;
+        pad.line = n.line;
+        if (!usable) return;
+        PadGeom g;
+        g.shape = shape_kind(std::string(fields.shape), n.line);
+        g.size = fields.size;
+        g.rratio = std::clamp(fields.ratio, 0.0, 0.5);
+        finish_pad(n, fp, pad, g);
+    }
+
+    void read_pad(const SNode& n, Footprint& fp, const Placement& place, int fp_index, bool usable) {
+        if (n.skipped) return read_simple_pad(n, fp, place, fp_index, usable);
+        Pad pad;
+        pad.footprint = fp_index;
+        if (n.size() > 1 && !n.items[1].is_list) pad.number = n.items[1].atom;
         const std::string& attr = n.atom_at(2);
         if (attr == "thru_hole") pad.attr = PadAttr::PTH;
         else if (attr == "smd") pad.attr = PadAttr::SMD;
@@ -1005,12 +1211,22 @@ private:
         pad.line = n.line;
         if (!usable) return;
 
+        finish_pad(n, fp, pad, g);
+    }
+
+    void finish_pad(const SNode& n, Footprint& fp, Pad& pad, const PadGeom& g) {
         // Copper: the main shape on every layer, or a padstack's per-layer shapes.
-        std::vector<PadGeom> geoms{g};
-        if (const SNode* ps = n.find("padstack")) read_padstack(*ps, g, geoms, pad);
-        for (const auto& pg : geoms) {
+        auto add_copper = [&](const PadGeom& pg) {
             pad.copper.push_back(build_pad_copper(pg, pad.at, pad.angle));
             if (pad.copper.back().large_arc) note_large_arc(n);
+        };
+        if (const SNode* ps = n.find("padstack")) {
+            std::vector<PadGeom> geoms{g};
+            read_padstack(*ps, g, geoms, pad);
+            pad.copper.reserve(geoms.size());
+            for (const auto& pg : geoms) add_copper(pg);
+        } else {
+            add_copper(g);
         }
         if (pad.has_hole()) pad.hole = build_pad_hole(pad.drill, pad.oblong, pad.at, pad.angle);
         if (pad.layers == 0 && pad.attr != PadAttr::NPTH)
@@ -1081,9 +1297,12 @@ private:
 
     // The points of a (pts (xy x y) ...) list in the raw text, quickly: fills are most of the
     // coordinates in a large board.
-    void raw_points(std::string_view raw, int line, std::vector<Vec>& out) {
+    static void raw_points(std::string_view raw, int line, std::vector<Vec>& out) {
         std::size_t at = raw.find("(pts");
         if (at == std::string_view::npos) return;
+        std::size_t count = 0;
+        for (auto p = at; (p = raw.find("(xy", p)) != std::string_view::npos; p += 3) ++count;
+        out.reserve(count);
         for (;;) {
             at = raw.find("(xy", at);
             if (at == std::string_view::npos) break;
@@ -1093,11 +1312,11 @@ private:
                 while (at < raw.size() && (raw[at] == ' ' || raw[at] == '\t' || raw[at] == '\n' || raw[at] == '\r')) ++at;
                 std::size_t end = at;
                 while (end < raw.size() && raw[end] != ' ' && raw[end] != ')' && raw[end] != '\t' && raw[end] != '\n' && raw[end] != '\r') ++end;
-                if (!parse_number(raw.substr(at, end - at), d) || std::abs(d) > kMaxMm)
+                if (parse_coord(raw.substr(at, end - at), d) != CoordStatus::Ok)
                     throw ParseError("filled_polygon: bad coordinate", line);
                 at = end;
             }
-            out.push_back({to_nm(v[0]), to_nm(v[1])});
+            out.push_back({v[0], v[1]});
         }
     }
 
@@ -1121,6 +1340,68 @@ private:
     bool has_layer(const SNode& fill) const {
         return fill.skipped ? text_.substr(fill.raw_begin, fill.raw_end - fill.raw_begin).find("(layer") != std::string_view::npos
                             : fill.find("layer") != nullptr;
+    }
+
+    struct FillPoints {
+        int layer = -1;
+        std::vector<Vec> ring;
+    };
+
+    FillPoints read_fill(const SNode& c, int default_layer = -1) const {
+        FillPoints points;
+        auto& [layer, ring] = points;
+        if (c.skipped) {
+            const auto raw = text_.substr(c.raw_begin, c.raw_end - c.raw_begin);
+            layer = raw_layer(raw);
+            raw_points(raw, c.line, ring);
+        } else {
+            if (const SNode* l = c.find("layer"); l && l->size() > 1) layer = b_.copper_index(l->atom_at(1));
+            if (const SNode* pts = c.find("pts")) {
+                ring.reserve(pts->size());
+                for (const auto& p : pts->items)
+                    if (p.is_list && p.head() == "xy") ring.push_back(point(p));
+            }
+        }
+        if (layer < 0 && default_layer >= 0 && !has_layer(c)) layer = default_layer;  // KiCad 5: the zone's layer
+        return points;
+    }
+
+    struct PendingFill {
+        const SNode* node;
+        int default_layer = -1;
+        FillPoints fill;
+        std::exception_ptr error;
+    };
+    std::vector<PendingFill> fills_;
+    std::size_t next_fill_ = 0;
+
+    std::vector<PolygonJob> polygons_;
+
+    // Parse the raw coordinates in parallel. Report errors in file order,
+    // before we release the tree and build the polygon indexes.
+    void prepare_fills(const SNode& root, unsigned threads) {
+        StageTimer timer(times_, Stage::ReadFills);
+        for (const auto& zone : root.items) {
+            if (!zone.is_list || zone.head() != "zone") continue;
+            std::uint64_t zl = 0;
+            if (const SNode* l = zone.find("layer")) zl = layer_mask(l);
+            if (const SNode* l = zone.find("layers")) zl |= layer_mask(l);
+            const int fallback = zl ? static_cast<int>(std::countr_zero(zl)) : -1;
+            for (const auto& c : zone.items)
+                if (c.skipped && c.head() == "filled_polygon") fills_.push_back({&c, fallback, {}, {}});
+        }
+        if (fills_.size() < 2) {
+            fills_.clear();
+            return;
+        }
+        for_fills(fills_.size(), threads, [&](std::size_t i) {
+            auto& job = fills_[i];
+            try {
+                job.fill = read_fill(*job.node, job.default_layer);
+            } catch (const ParseError&) {
+                job.error = std::current_exception();
+            }
+        });
     }
 
     void read_zone(const SNode& n, int footprint, const Placement& place) {
@@ -1161,9 +1442,11 @@ private:
         const SNode* thickness = n.find("filled_areas_thickness");
         const SNode* min_width = n.find("min_thickness");
         z.thick_outline = version_ < 20250210 && !z.rule_area && !(thickness && !flag(thickness)) && !(min_width && size_of(*min_width) == 0);
-        for (const SNode* poly : n.find_all("polygon")) {
+        for (const auto& poly : n.items) {
+            if (!poly.is_list || poly.head() != "polygon") continue;
             std::vector<Vec> ring;
-            if (const SNode* pts = poly->find("pts"))
+            if (const SNode* pts = poly.find("pts")) {
+                ring.reserve(pts->size());
                 for (const auto& p : pts->items) {
                     if (!p.is_list) continue;
                     if (p.head() == "xy") {
@@ -1175,6 +1458,7 @@ private:
                         if (st && m && e) append_arc_points(ring, place(point(*st)), place(point(*m)), place(point(*e)));
                     }
                 }
+            }
             if (!ring.empty()) z.outline.push_back(std::move(ring));
         }
         StageTimer fill_timer(times_, Stage::ReadFills);
@@ -1183,21 +1467,18 @@ private:
         // before KiCad 11.
         for (const auto& c : n.items) {
             if (!c.is_list || c.head() != "filled_polygon") continue;
-            std::vector<Vec> ring;
-            int layer = -1;
-            if (c.skipped) {
-                std::string_view raw = text_.substr(c.raw_begin, c.raw_end - c.raw_begin);
-                layer = raw_layer(raw);
-                raw_points(raw, c.line, ring);
+            FillPoints points;
+            if (next_fill_ < fills_.size() && fills_[next_fill_].node == &c) {
+                auto& job = fills_[next_fill_++];
+                if (job.error) std::rethrow_exception(job.error);
+                points = std::move(job.fill);
             } else {
-                if (const SNode* l = c.find("layer"); l && l->size() > 1) layer = b_.copper_index(l->atom_at(1));
-                if (const SNode* pts = c.find("pts"))
-                    for (const auto& p : pts->items)
-                        if (p.is_list && p.head() == "xy") ring.push_back(point(p));
+                const int fallback = z.layers ? static_cast<int>(std::countr_zero(z.layers)) : -1;
+                points = read_fill(c, fallback);
             }
-            if (layer < 0 && z.layers && !has_layer(c)) layer = std::countr_zero(z.layers);  // KiCad 5: the zone's layer
-            if (layer < 0 || ring.size() < 3) continue;
-            z.fills.push_back({layer, Polygon({std::move(ring)})});
+            if (points.layer < 0 || points.ring.size() < 3) continue;
+            polygons_.push_back({b_.zones.size(), z.fills.size(), std::move(points.ring)});
+            z.fills.push_back({points.layer, {}});
         }
         fill_timer.stop();
         if (n.find("fill_segments")) {
@@ -1215,11 +1496,18 @@ private:
         Footprint fp;
         fp.line = n.line;
         if (n.size() > 1 && !n.items[1].is_list) fp.lib_id = n.items[1].atom;
-        fp.uuid = uuid_of(n);
+        if (const auto* id = n.find("uuid"); id && id->skipped) fp.uuid = direct(*id).value;
+        else fp.uuid = uuid_of(n);
         bool usable = true;
         if (const SNode* at = n.find("at")) {
-            fp.at = point(*at);
-            if (at->size() > 3 && !at->items[3].is_list) fp.angle = at->number_at(3);
+            if (at->skipped) {
+                const auto fields = direct(*at);
+                fp.at = fields.at;
+                fp.angle = fields.angle;
+            } else {
+                fp.at = point(*at);
+                if (at->size() > 3 && !at->items[3].is_list) fp.angle = at->number_at(3);
+            }
         }
         if (const SNode* tr = n.find("transform")) {
             if (const SNode* t = tr->find("translate")) fp.at = point(*t);
@@ -1230,7 +1518,10 @@ private:
             }
         }
         if (version_ >= 20260616) notes_.add("footprints in a board file newer than KiCad 10 read as KiCad 10 writes them", n.line);
-        if (const SNode* l = n.find("layer"); l && l->size() > 1) fp.back = l->atom_at(1) == "B.Cu";
+        if (const SNode* l = n.find("layer")) {
+            if (l->skipped) fp.back = direct(*l).value == "B.Cu";
+            else if (l->size() > 1) fp.back = l->atom_at(1) == "B.Cu";
+        }
         if (const SNode* c = n.find("clearance")) {
             double v = size_of(*c);
             if (!(version_ <= 20240201 && v == 0)) fp.clearance = v;
@@ -1272,7 +1563,7 @@ private:
         fp.first_pad = static_cast<int>(b_.pads.size());
         int copper_graphics = 0, copper_text = 0;
         for (const auto& c : n.items) {
-            if (!c.is_list || c.skipped) continue;
+            if (!c.is_list || (c.skipped && c.head() != "pad")) continue;
             const std::string& h = c.head();
             if (h == "property" || h == "fp_text") {
                 bool ref = c.size() > 2 && !c.items[1].is_list &&
@@ -1297,7 +1588,7 @@ private:
                 if (usable) read_zone(c, index, version_ < 20260616 ? Placement{} : place);
             } else if (h.rfind("fp_", 0) == 0 && usable) {
                 const SNode* l = c.find("layer");
-                const std::string layer = l && l->size() > 1 ? l->atom_at(1) : std::string();
+                const std::string_view layer = l && l->size() > 1 ? std::string_view(l->atom_at(1)) : std::string_view();
                 if (layer == "Edge.Cuts") {
                     edge_footprint_ = index;
                     add_outline(c, place);
@@ -1366,9 +1657,10 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw) {
 
 bool keep_nested(std::string_view parent, std::string_view kw, std::string_view raw) {
     if (parent == "zone") return kw != "filled_polygon" && kw != "fill_segments";  // fills: read from the text
+    if (kw == "pad") return !SimpleFields(raw).pad();
+    if (kw == "at" || kw == "layer" || kw == "uuid") return !SimpleFields(raw).header(kw);
     return keep_in_footprint(kw, raw);
 }
-
 // KiCad 9 wrote some teardrop values without their '(' : "(curved_edges no)filter_ratio 0.9)".
 // KiCad reads them all the same (parseTEARDROP_PARAMETERS). Returns the text with each '(' put
 // back, on the same lines, or an empty string if none is missing.
@@ -1403,47 +1695,65 @@ std::string repair_teardrops(std::string_view text) {
     if (copied) out.append(text.substr(copied));
     return out;
 }
-}  // namespace
 
-Board read_board(std::string_view text, StageTimes* times, unsigned threads) {
+Board read_impl(std::string_view text, StageTimes* times, unsigned threads, std::optional<FileText>* file) {
     ParseFilter filter;
     filter.top = keep_item;
     filter.parents[0] = "footprint";
     filter.parents[1] = "zone";
     filter.nested = keep_nested;
-    SNode root;
+    NodeArenas arenas;
+    std::optional<SNode> root;
     std::string repaired;  // must outlive the loader, which reads the fills from the text
     try {
-        root = parse_sexpr(text, filter, times, threads);
+        root.emplace(parse_board_tree(text, filter, times, threads, arenas));
     } catch (const ParseError&) {
         repaired = repair_teardrops(text);
         if (repaired.empty()) throw;
         text = repaired;
-        root = parse_sexpr(text, filter, times, threads);
+        arenas.clear();
+        root.emplace(parse_board_tree(text, filter, times, threads, arenas));
     }
+    const unsigned workers = reader_threads(text.size(), threads, std::thread::hardware_concurrency());
     Board b;
     // Building the board: its whole time, less the fills timed inside it.
     const double fills_before = times ? (*times)[Stage::ReadFills] : 0;
     StageTimer build(times, Stage::BuildBoard);
-    Loader(b, text, times).load(root);
+    auto polygons = Loader(b, text, times).load(*root, workers);
     build.stop();
     if (times) (*times)[Stage::BuildBoard] -= (*times)[Stage::ReadFills] - fills_before;
     {
         // Freeing the tree is part of parsing it (tens of ms on the largest boards).
         StageTimer free_tree(times, Stage::Parse);
-        SNode gone = std::move(root);
+        root.reset();
+        arenas.clear();
     }
+    if (file) {
+        StageTimer unmap(times, Stage::MapFile);
+        file->reset();
+    }
+    // Only the board and the point lists are needed from here on. Each
+    // worker writes one distinct slot. No vector on the board grows here.
+    StageTimer indexes(times, Stage::ReadFills);
+    for_fills(polygons.size(), workers, [&](std::size_t i) {
+        auto& job = polygons[i];
+        std::vector<std::vector<Vec>> rings;
+        rings.push_back(std::move(job.points));
+        b.zones[job.zone].fills[job.fill].poly = Polygon(std::move(rings));
+    });
     return b;
+}
+}  // namespace
+
+Board read_board(std::string_view text, StageTimes* times, unsigned threads) {
+    return read_impl(text, times, threads, nullptr);
 }
 
 Board load_board(const std::filesystem::path& path, StageTimes* times, unsigned threads) {
     StageTimer map(times, Stage::MapFile);
     std::optional<FileText> file(std::in_place, path);
     map.stop();
-    Board b = read_board(file->view(), times, threads);
-    StageTimer unmap(times, Stage::MapFile);  // releasing the file's text is part of reading it
-    file.reset();
-    return b;
+    return read_impl(file->view(), times, threads, &file);
 }
 
 }  // namespace hd

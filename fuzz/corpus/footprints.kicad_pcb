@@ -6,6 +6,8 @@
   (property "Reference" "U1" (at 0 0) (layer "B.SilkS"))
   (fp_rect (start -2 -1) (end 2 1) (stroke (width 0.05)) (layer "B.CrtYd"))
   (fp_line (start 3 0) (end 4 0) (stroke (width 0.1)) (layer "Edge.Cuts"))
+  (pad "6" smd roundrect (at 0 2 90) (size 1.2 1) (layers "B.Cu" "B.Mask" "B.Paste")
+   (roundrect_rratio 0.2) (net 1 "GND") (pinfunction "VSS") (pintype "passive") (uuid "simple"))
   (pad "1" thru_hole oval (at -1 0 33) (size 1.6 0.9) (drill oval 1 0.5 (offset 0.1 0)) (layers "*.Cu" "*.Mask") (net 1 "GND"))
   (pad "2" smd roundrect (at 1 0 123) (size 1.4 1) (layers "B.Cu") (roundrect_rratio 0.2) (chamfer_ratio 0.2) (chamfer top_left))
   (pad "3" smd trapezoid (at 2 0 33) (size 1.2 0.8) (rect_delta 0.3 0) (layers "B.Cu"))

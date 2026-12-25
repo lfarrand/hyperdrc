@@ -367,7 +367,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 3 | Randomised parity against KiCad | agent, CI | `tools/parity_fuzz.py`, `.github/workflows` | 2 | done 2026-11-19 |
 | 4 | Per-item broad-phase margin, flat constraint cache | agent | `src/drc.cpp`, `src/constraints.cpp`, `src/margins.cpp` | 1 | done 2026-12-25 |
 | 5 | Reader: one pass, wide scanning | agent | `src/sexpr.cpp`, `src/board.cpp`, `src/cli.cpp` | 1 | done 2026-12-25 |
-| 6 | Reader: build less | agent | `src/board.cpp`, `src/sexpr.cpp`, `src/polygon.cpp` | 5 | not started |
+| 6 | Reader: build less | agent | `src/board.cpp`, `src/sexpr.cpp`, `src/polygon.cpp` | 5 | done 2026-12-25 |
 | 7 | Zone islands in connectivity; dangling tracks and vias | agent, CI | `src/connectivity.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
 | 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | not started |
 | 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | not started |
@@ -391,12 +391,12 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 27 | KiCad's integer ties: turned polygons | agent, CI | `src/kicad_int.cpp`, `src/polygon.cpp`, `tools/parity_fuzz.py` | 26 | not started |
 | 28 | KiCad's integer ties: hole to hole, and creepage | agent, CI | `src/kicad_int.cpp`, `src/kicad_creep.cpp`, `tools/parity_fuzz.py` | 22, 27 | not started |
 | 29 | A benchmark record for each commit, and a gate | agent, CI | `tools/bench_history.py` (new), `tools/perf_budget.json` (new), `.github/workflows/ci.yml` | none | done 2026-12-25 |
-| 30 | Reader: a bit-mask index of the structure | agent | `src/sexpr.cpp` | 5 | not started |
-| 31 | Reader: numbers as integers | agent | `src/sexpr.cpp` | 5 | not started |
-| 32 | Rule conditions: compile one time | agent | `src/dru.cpp`, `src/constraints.cpp` | 4 | not started |
-| 33 | Narrow phase: tests in batches | agent | `src/drc.cpp`, `src/geometry.cpp` | 4 | not started |
+| 30 | Reader: a bit-mask index of the structure | agent | `src/sexpr.cpp` | 5 | done 2026-12-25 |
+| 31 | Reader: numbers as integers | agent | `src/sexpr.cpp` | 5 | done 2026-12-25 |
+| 32 | Rule conditions: compile one time | agent | `src/dru.cpp`, `src/constraints.cpp` | 4 | done 2026-12-25 |
+| 33 | Narrow phase: tests in batches | agent | `src/drc.cpp`, `src/geometry.cpp` | 4 | done 2026-12-25 |
 | 34 | Thread scaling on Lee's machines | Lee's machine | `tools/thread_sweep.py` (new), `docs/BENCHMARKS.md` | 5, 6 | not started |
-| 35 | Peak memory: measured and limited | agent | `tools/bench.py`, `src/board.cpp`, `docs/BENCHMARKS.md` | 6 | not started |
+| 35 | Peak memory: measured and limited | agent | `tools/bench.py`, `src/board.cpp`, `docs/BENCHMARKS.md` | 6 | done 2026-12-25 |
 | 36 | Release builds: link-time and profile-guided optimisation | agent, CI | `CMakeLists.txt`, `.github/workflows/release.yml` | 29 | not started |
 | 37 | Large reports in limited memory | agent | `src/report.cpp`, `src/cli.cpp`, `README.md` | none | not started |
 | 38 | Select the checks; read only what they use | agent | `src/cli.cpp`, `src/board.cpp`, `src/drc.cpp` | none | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 15 done, 5 in progress, 37 ready, 63 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 6, 7, 10, 13, 18, 30, 31, 32, 33, 36, 37, 38, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 21 done, 5 in progress, 34 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -564,7 +564,7 @@ flowchart LR
   subgraph gB ["B: Speed"]
     i4["4 Per-item broad-phase margin, flat constraint..."]:::done
     i5["5 Reader: one pass, wide scanning"]:::done
-    i6["6 Reader: build less"]:::ready
+    i6["6 Reader: build less"]:::done
   end
   subgraph gC ["C: Connectivity"]
     i7["7 Zone islands in connectivity; dangling tracks..."]:::ready
@@ -604,16 +604,16 @@ flowchart LR
   end
   subgraph gJ ["J: Speed, second round"]
     i29["29 A benchmark record for each commit, and a gate"]:::done
-    i30["30 Reader: a bit-mask index of the structure"]:::ready
-    i31["31 Reader: numbers as integers"]:::ready
-    i32["32 Rule conditions: compile one time"]:::ready
-    i33["33 Narrow phase: tests in batches"]:::ready
-    i34["34 Thread scaling on Lee's machines"]:::waiting
-    i35["35 Peak memory: measured and limited"]:::waiting
+    i30["30 Reader: a bit-mask index of the structure"]:::done
+    i31["31 Reader: numbers as integers"]:::done
+    i32["32 Rule conditions: compile one time"]:::done
+    i33["33 Narrow phase: tests in batches"]:::done
+    i34["34 Thread scaling on Lee's machines"]:::ready
+    i35["35 Peak memory: measured and limited"]:::done
     i36["36 Release builds: link-time and profile-guided..."]:::ready
     i37["37 Large reports in limited memory"]:::ready
     i38["38 Select the checks; read only what they use"]:::ready
-    i39["39 GPU broad phase: go or no-go"]:::waiting
+    i39["39 GPU broad phase: go or no-go"]:::ready
   end
   subgraph gK ["K: The edit loop, second round"]
     i40["40 Read a board from standard input"]:::ready
@@ -1100,7 +1100,7 @@ are in `BENCHMARKS.md`. *Target:* Jetson at 0.55 s or less on the benchmark VM.
   before keeping it".
 - The `ci` run: the mapping and the two reads on Windows, and the `fuzz_scan` step.
 
-#### 6. Reader: build less
+#### 6. Reader: build less (done 2026-12-25)
 
 **Why:** allocation and `SNode` growth are about 15%, `read_zone` 13%, polygon construction
 and indexing 11% (1.2).
@@ -2121,7 +2121,16 @@ on purpose.
   runner's counts agree with it. If they do not agree, find the cause before you change the
   budget. The item is done when the job is green on `main`.
 
-#### 30. Reader: a bit-mask index of the structure
+#### 30. Reader: a bit-mask index of the structure (done 2026-12-25)
+
+**Decision:** Stop at the measurement. On Jetson with eight threads, the scan
+stage took 4.34% of read time (median of 15 runs at `c616a647`, 3.62% on the
+best run). At two, four and eight threads, all median and best-run shares
+were below the 10% limit. Two separate NEON bit-mask prototypes with
+`vmull_p64` cut scan-only time on Jetson, but saved less than 1 ms (< 1%) in
+the full reader and did not beat the item 5 scanner across the three demos.
+Keep the item 5 scanner. See
+[the measurements](BENCHMARKS.md#item-30-keep-the-item-5-scanner).
 
 **Why:** *Hypothesis.* The method of simdjson stage 1 finds all special bytes of 64 bytes at one
 time. Its source measured 1.2 to 5.3 GB/s for JSON (Langdale and Lemire, arXiv 1902.08318; the
@@ -2141,7 +2150,7 @@ alignment and at lengths 0 to 130.
 **Done when:** The reports are byte-identical, and the scan times before and after are in
 `BENCHMARKS.md`.
 
-#### 31. Reader: numbers as integers
+#### 31. Reader: numbers as integers (done 2026-12-25)
 
 **Why:** *Hypothesis.* A KiCad coordinate is a decimal number in mm with 6 decimals or fewer. It
 can become nm with integer arithmetic only. The reader uses `from_chars` and `strtod` now. It
@@ -2159,7 +2168,7 @@ boards.
 **Done when:** The reports are byte-identical, and the times before and after are in
 `BENCHMARKS.md`.
 
-#### 32. Rule conditions: compile one time
+#### 32. Rule conditions: compile one time (done 2026-12-25)
 
 **Why:** Rule evaluation and `Checker::resolved` are 12.7% of the instructions on Jetson
 (section 1.2).
@@ -2176,7 +2185,7 @@ rules and items.
 **Done when:** The reports are byte-identical on each board, and the share on Jetson before and
 after is recorded.
 
-#### 33. Narrow phase: tests in batches
+#### 33. Narrow phase: tests in batches (done 2026-12-25)
 
 **Why:** *Hypothesis.* A structure of arrays, with a quick lower limit of the distance for 8
 pairs at one time, removes most exact tests. The exact integer test stays the decision. It can
@@ -2209,7 +2218,7 @@ Thread-count invariance. TSan.
 **Done when:** The sweep table is in `BENCHMARKS.md`, and each stage that does not scale has a
 named cause.
 
-#### 35. Peak memory: measured and limited
+#### 35. Peak memory: measured and limited (done 2026-12-25)
 
 **Why:** `BENCHMARKS.md` has no memory figures for a usual run. Creepage used 3.4 GB on Jetson
 with a rule on each pair (item 15).

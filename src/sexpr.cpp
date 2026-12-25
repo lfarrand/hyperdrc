@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Lee Farrand
 #include "hd/sexpr.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <algorithm>
+#include <iterator>
+#include <limits>
 #include <optional>
 #include <string>
 #include <thread>
@@ -27,7 +29,8 @@ using scan::is_space;
 class Reader {
 public:
     Reader(std::string_view t, KeepFn keep) : text_(t), keep_(keep) {}
-    Reader(std::string_view t, const ParseFilter& f) : text_(t), keep_(f.top), nested_(f.nested) {
+    Reader(std::string_view t, const ParseFilter& f, std::pmr::memory_resource* arena = nullptr)
+        : text_(t), keep_(f.top), nested_(f.nested), arena_(arena) {
         for (int i = 0; i < 4; ++i) parents_[i] = f.parents[i];
     }
 
@@ -73,6 +76,11 @@ private:
     std::string_view parents_[4];
     NestedKeepFn nested_ = nullptr;
 
+    std::pmr::memory_resource* arena_ = nullptr;
+    // Reuse the growing list at each depth. Only its final contents go in the
+    // arena. Otherwise a doubling vector would leave all its old buffers there.
+    std::deque<SNode> scratch_;
+
     bool filtered_parent(const std::string& head) const {
         for (const auto& p : parents_)
             if (!p.empty() && head == p) return true;
@@ -95,7 +103,22 @@ private:
     SNode read_list() {
         // precondition: text_[pos_] == '('
         if (++depth_ > kMaxDepth) throw ParseError("nesting too deep", line_);
+        if (arena_ && depth_ > 1) {
+            const auto level = static_cast<std::size_t>(depth_ - 2);
+            if (level == scratch_.size()) scratch_.emplace_back();
+            SNode& temp = scratch_[level];
+            read_contents(temp);
+            SNode node{.is_list = true, .line = temp.line, .atom = {}, .items = std::pmr::vector<SNode>(arena_)};
+            node.items.assign(std::make_move_iterator(temp.items.begin()), std::make_move_iterator(temp.items.end()));
+            temp.items.clear();
+            return node;
+        }
         SNode node;
+        read_contents(node);
+        return node;
+    }
+
+    void read_contents(SNode& node) {
         node.is_list = true;
         node.line = line_;
         ++pos_;
@@ -107,7 +130,7 @@ private:
             if (c == ')') {
                 ++pos_;
                 --depth_;
-                return node;
+                return;
             }
             read_item(node);
         }
@@ -134,7 +157,11 @@ private:
                 std::string_view kw = peek_keyword();
                 skip_list(save_line);
                 if (!nested_(node.head(), kw, text_.substr(save, pos_ - save))) {
-                    node.items.push_back(skipped_list(kw, save_line, save, pos_));
+                    // The board loader needs no placeholder for ignored graphics.
+                    // Keep position 1 for the library name even on malformed input.
+                    if (!arena_ || node.head() != "footprint" || node.size() < 2 || kw == "pad" ||
+                        kw == "at" || kw == "layer" || kw == "uuid")
+                        node.items.push_back(skipped_list(kw, save_line, save, pos_));
                     return;
                 }
                 pos_ = save;
@@ -261,28 +288,17 @@ double SNode::number_at(std::size_t i) const {
 
 bool parse_number(std::string_view s, double& out) {
     if (s.empty() || s.size() > 64) return false;
-    {
-        // The common case, quickly: plain decimals (what KiCad writes).
-        const char* b = s.data();
-        const char* e = b + s.size();
-        if (*b == '+') ++b;
-        double v = 0;
-        auto [ptr, ec] = std::from_chars(b, e, v, std::chars_format::fixed);
-        if (ec == std::errc() && ptr == e && b != e && std::isfinite(v)) {
-            out = v;
-            return true;
-        }
+    // from_chars accepts a minus sign. Remove one plus sign only.
+    if (s.front() == '+') {
+        s.remove_prefix(1);
+        if (s.empty() || s.front() == '-') return false;
     }
-    // reject inf/nan and hex spellings that strtod accepts
-    for (char c : s)
-        if (c == 'n' || c == 'N' || c == 'i' || c == 'I' || c == 'x' || c == 'X') return false;
-    char buf[65];
-    s.copy(buf, s.size());
-    buf[s.size()] = '\0';
-    char* end = nullptr;
-    errno = 0;
-    double v = std::strtod(buf, &end);
-    if (end != buf + s.size() || errno == ERANGE || !std::isfinite(v)) return false;
+    double v = 0;
+    const char* end = s.data() + s.size();
+    const auto [ptr, ec] = std::from_chars(s.data(), end, v, std::chars_format::general);
+    if (ec != std::errc() || ptr != end || !std::isfinite(v)) return false;
+    // Keep the old range error for exponents that give a subnormal number.
+    if (v != 0 && std::abs(v) < std::numeric_limits<double>::min()) return false;
     out = v;
     return true;
 }
@@ -292,7 +308,7 @@ SNode parse_sexpr(std::string_view text) { return Reader(text, nullptr).read_top
 SNode parse_sexpr(std::string_view text, KeepFn keep) { return Reader(text, keep).read_top(); }
 
 std::optional<SNode> parse_in_parallel(std::string_view text, const ParseFilter& filter, unsigned threads, unsigned scan_chunks,
-                                       double* scan_seconds) {
+                                       double* scan_seconds, NodeArenas* arenas) {
     const auto t0 = std::chrono::steady_clock::now();
     const std::optional<scan::TopLevel> top = scan::top_level(text, scan_chunks);
     if (scan_seconds) *scan_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -308,7 +324,10 @@ std::optional<SNode> parse_in_parallel(std::string_view text, const ParseFilter&
     cut.push_back(elements.size());
     std::vector<SNode> parts(threads);
     try {
-        run_parallel(threads, [&](unsigned t) { Reader(text, filter).read_elements(elements, cut[t], cut[t + 1], parts[t]); });
+        if (arenas) arenas->resize(threads);
+        run_parallel(threads, [&](unsigned t) {
+            Reader(text, filter, arenas ? &(*arenas)[t] : nullptr).read_elements(elements, cut[t], cut[t + 1], parts[t]);
+        });
     } catch (const ParseError&) {
         return std::nullopt;
     }
@@ -323,7 +342,7 @@ std::optional<SNode> parse_in_parallel(std::string_view text, const ParseFilter&
 
 SNode parse_sexpr(std::string_view text, const ParseFilter& filter) { return parse_sexpr(text, filter, nullptr); }
 
-SNode parse_sexpr(std::string_view text, const ParseFilter& filter, StageTimes* times, unsigned threads) {
+static SNode parse_filtered(std::string_view text, const ParseFilter& filter, StageTimes* times, unsigned threads, NodeArenas* arenas) {
     const auto t0 = std::chrono::steady_clock::now();
     double scan = 0;
     // The scan is its own stage; the rest of the time (building the tree) is parsing.
@@ -335,15 +354,27 @@ SNode parse_sexpr(std::string_view text, const ParseFilter& filter, StageTimes* 
     };
     const unsigned n = reader_threads(text.size(), threads, std::thread::hardware_concurrency());
     if (n > 1) {
-        if (std::optional<SNode> root = parse_in_parallel(text, filter, n, n, &scan)) {
+        if (std::optional<SNode> root = parse_in_parallel(text, filter, n, n, &scan, arenas)) {
             account();
             return std::move(*root);
         }
         // Else the plain reader reads it, or reports the error precisely.
     }
-    SNode root = Reader(text, filter).read_top();
+    if (arenas) {
+        arenas->clear();
+        arenas->emplace_back();
+    }
+    SNode root = Reader(text, filter, arenas ? &arenas->front() : nullptr).read_top();
     account();
     return root;
+}
+
+SNode parse_sexpr(std::string_view text, const ParseFilter& filter, StageTimes* times, unsigned threads) {
+    return parse_filtered(text, filter, times, threads, nullptr);
+}
+
+SNode parse_board_tree(std::string_view text, const ParseFilter& filter, StageTimes* times, unsigned threads, NodeArenas& arenas) {
+    return parse_filtered(text, filter, times, threads, &arenas);
 }
 
 unsigned reader_threads(std::size_t bytes, unsigned wanted, unsigned cores) {

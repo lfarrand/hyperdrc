@@ -851,3 +851,109 @@ TEST_CASE("old formats: what is not read is not proven clean", "[board][formats]
     }
     CHECK_FALSE(read_board(old_board(20211014, "(setup (stackup) (pad_to_mask_clearance 0) (grid_origin 0 0) (pcbplotparams))")).unread_rules);
 }
+
+TEST_CASE("the simple footprint fields and the full tree give the same pads", "[board][footprint]") {
+    // An older module uses the full tree. A footprint with the same fields can
+    // read the common fields directly. Put the placement after the pads.
+    const std::string fields = R"pcb("L:X"
+        (pad "1" smd roundrect (at 1 -2 90) (size 1.2 2) (layers "B.Cu" "B.Mask" "B.Paste")
+            (roundrect_rratio 0.8) (net 1 "ignored") (pinfunction "a(b)") (pintype "free") (uuid "one"))
+        (pad "2" smd oval (at 2 0) (size 1 2) (layers "F.Cu") (net "1") (uuid "two"))
+        (pad "3" smd circle (at 1 0) (size 1 1) (layers "B.Cu") (net 9) (uuid "three"))
+        (pad "4" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "a\"b") (uuid "four"))
+        (pad "5" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "B.Cu") (uuid "five"))
+        (layer "B.Cu") (uuid "first") (uuid "second") (at 10 20 90) (at 1 1)
+    )pcb";
+    auto read = [&](const std::string& kind) {
+        return read_board("(kicad_pcb (net 1 \"GND\") (" + kind + " " + fields + "))");
+    };
+    const Board direct = read("footprint"), tree = read("module");
+    REQUIRE(direct.footprints.size() == 1);
+    CHECK(direct.footprints.front().back);
+    CHECK(direct.footprints.front().uuid == "first");
+    CHECK(direct.notes == tree.notes);
+    CHECK(direct.nets == tree.nets);
+    REQUIRE(direct.pads.size() == 5);
+    REQUIRE(tree.pads.size() == direct.pads.size());
+    for (std::size_t i = 0; i < direct.pads.size(); ++i) {
+        const Pad& a = direct.pads[i];
+        const Pad& b = tree.pads[i];
+        CHECK(a.number == b.number);
+        CHECK(a.line == b.line);
+        CHECK(a.uuid == b.uuid);
+        CHECK(a.net == b.net);
+        CHECK(a.layers == b.layers);
+        CHECK(a.free == b.free);
+        CHECK(a.at.x == b.at.x);
+        CHECK(a.at.y == b.at.y);
+        CHECK(a.angle == b.angle);
+        CHECK(a.copper.at(0).rratio == b.copper.at(0).rratio);
+        CHECK(a.copper.at(0).kind == b.copper.at(0).kind);
+        CHECK(a.copper.at(0).size.x == b.copper.at(0).size.x);
+        CHECK(a.copper.at(0).size.y == b.copper.at(0).size.y);
+    }
+}
+
+TEST_CASE("a bad simple field still gives the original error and line", "[board][footprint]") {
+    const std::string pad = R"pcb((kicad_pcb (footprint "L"
+        (pad "1" smd rect (at 1 0)
+        (size -1 1) (layers "F.Cu") (uuid "p")))))pcb";
+    CHECK_THROWS_WITH(read_board(pad), "line 3: 'size' must not be negative");
+    CHECK_THROWS_WITH(read_board("(kicad_pcb (footprint X (at 1\n 1000001)))"), "line 2: 'at' value out of range");
+    CHECK_THROWS_WITH(read_board("(kicad_pcb (footprint X (at 1 2\n bad)))"), "line 2: 'at' expected a number, got 'bad'");
+}
+
+TEST_CASE("parallel fills keep file order and the first error", "[board][zone]") {
+    const std::string start = "(kicad_pcb\n" + std::string(4 << 20, ' ') + "\n";
+    const std::string a = "(filled_polygon (layer F.Cu) (pts (xy 0 0) (xy 1 0) (xy 1 1)))";
+    const std::string b = "(filled_polygon (layer B.Cu) (pts (xy 1 1) (xy 2 1) (xy 1 2)))";
+    const std::string bad = "(filled_polygon (layer F.Cu) (pts (xy 1 bad)))";
+    const std::string small = "(filled_polygon (layer F.Cu) (pts (xy 1 1)))";
+    for (unsigned threads : {1u, 8u}) {
+        const Board board = read_board(start + "(zone " + a + small + b + ")(zone " + b + "))", nullptr, threads);
+        REQUIRE(board.zones.size() == 2);
+        REQUIRE(board.zones[0].fills.size() == 2);
+        CHECK(board.zones[0].fills[0].layer == 0);
+        CHECK(board.zones[0].fills[1].layer == 1);
+        CHECK(board.zones[0].fills[1].poly.edge_a(0).x == 1e6);
+        REQUIRE(board.zones[1].fills.size() == 1);
+        CHECK(board.zones[1].fills[0].layer == 1);
+        CHECK_THROWS_WITH(read_board(start + "(zone " + a + "\n" + bad + "\n" + bad + "))", nullptr, threads),
+                          "line 4: filled_polygon: bad coordinate");
+        CHECK_THROWS_WITH(read_board(start + "(segment) (zone " + bad + bad + "))", nullptr, threads),
+                          "line 3: 'segment' is missing (start)");
+    }
+    CHECK(read_board(start + "(zone " + b + "))", nullptr, 8).zones.at(0).fills.size() == 1);
+}
+
+TEST_CASE("zone indexes use the right points after the reader releases the file", "[board][zone][file]") {
+    std::string text = "(kicad_pcb\n" + std::string(4 << 20, ' ');
+    const std::string triangle = "(filled_polygon (layer B.Cu) (pts (xy 0 0) (xy 1 0) (xy 1 1)))";
+    text += "(footprint X (at 5 5) (zone " + triangle + "))";
+    for (int y = 1; y <= 12; ++y) {
+        text += "(zone (filled_polygon (layer F.Cu) (pts (xy 1 1)))";
+        text += "(filled_polygon (layer F.Mask) (pts (xy 0 0) (xy 1 0) (xy 1 1)))";
+        text += "(filled_polygon (layer F.Cu) (pts";
+        for (int x = 0; x <= 60; ++x)
+            text += "(xy " + std::to_string(x) + " " + std::to_string(y) + ")";
+        text += "(xy 60 20) (xy 0 20)))" + triangle + ")";
+    }
+    const auto path = hd::test::write_tmp("zone_indexes.kicad_pcb", text + ")");
+    for (unsigned threads : {1u, 8u}) {
+        const Board board = load_board(path, nullptr, threads);
+        REQUIRE(board.zones.size() == 13);
+        REQUIRE(board.zones.front().fills.size() == 1);
+        CHECK(board.zones.front().fills.front().poly.edge_count() == 3);
+        for (std::size_t i = 1; i < board.zones.size(); ++i) {
+            const auto& fills = board.zones[i].fills;
+            REQUIRE(fills.size() == 2);
+            CHECK(fills[0].layer == 0);
+            const Polygon& poly = fills[0].poly;
+            REQUIRE(poly.edge_count() == 63);
+            CHECK(poly.contains({30e6, 15e6}));
+            CHECK(closest_point_polygon({30e6, 0}, poly).dist == i * 1e6);
+            CHECK(fills[1].layer == 1);
+            CHECK(fills[1].poly.edge_count() == 3);
+        }
+    }
+}

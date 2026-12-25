@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "fixtures.hpp"
@@ -103,7 +104,8 @@ TEST_CASE("the wide scans find what the scalar one finds, at every alignment and
     INFO("wide scan: " << scan::kWideName);
     std::mt19937 rng(5);
     // Bytes that differ from a structural one in one bit, or only in the sign, among them.
-    const std::string near = "()\"\n\\ *!#\x08\x0b\x00\xa8\xa9\xa2\x8a\x01\x80\xff aZ09.-";
+    static constexpr char values[] = "()\"\n\\ *!#\x08\x0b\x00\xa8\xa9\xa2\x8a\x01\x80\xff aZ09.-";
+    constexpr std::string_view near(values, sizeof(values) - 1);
     std::vector<char> buffer(64 + 200);
     int wrong = 0;
     for (int round = 0; round < 60; ++round) {
@@ -134,6 +136,108 @@ TEST_CASE("the wide scans find what the scalar one finds, at every alignment and
         wrong += scan::mask_scalar(block) != want || scan::mask_swar(block) != want || scan::mask_wide(block) != want;
     }
     CHECK(wrong == 0);
+}
+
+TEST_CASE("the scan finds the same bytes at all 64 offsets and lengths up to 130", "[scan][scan-boundaries]") {
+    std::mt19937 rng(30);
+    alignas(64) char bytes[64 + 130];
+    for (char& c : bytes) c = static_cast<char>(rng() & 255);
+    for (std::size_t i = 0; i < sizeof(bytes); i += 11) bytes[i] = "()\"\n"[i % 4];
+    for (std::size_t at = 0; at < 64; ++at) {
+        for (std::size_t len = 0; len <= 130; ++len) {
+            const std::string_view text(bytes + at, len);
+            CAPTURE(at, len);
+            CHECK(walk(text, 0) == walk_bytes(text, 0));
+            for (std::size_t start = 0; start + 64 <= len; start += 64) {
+                const char* block = text.data() + start;
+                const auto expected = scan::mask_scalar(block);
+                CHECK(scan::mask_swar(block) == expected);
+                CHECK(scan::mask_wide(block) == expected);
+            }
+        }
+    }
+}
+
+TEST_CASE("each 64-byte window in the fuzz corpus gives the scalar mask", "[scan][scan-boundaries]") {
+    std::size_t windows = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(std::string(HD_SOURCE_DIR) + "/fuzz/corpus")) {
+        if (!entry.is_regular_file()) continue;
+        INFO(entry.path().string());
+        const auto bytes = slurp(entry.path());
+        REQUIRE_FALSE(bytes.empty());
+        for (std::size_t i = 0; i + scan::kBlock <= bytes.size(); ++i) {
+            const char* block = bytes.data() + i;
+            const auto expected = scan::mask_scalar(block);
+            CAPTURE(i);
+            CHECK(scan::mask_swar(block) == expected);
+            CHECK(scan::mask_wide(block) == expected);
+            ++windows;
+        }
+    }
+    CHECK(windows > 0);
+}
+
+TEST_CASE("escaped quotes and parentheses across blocks keep the same tree and line numbers", "[scan][scan-boundaries]") {
+    // The first byte after the outer '(' starts the scan. Move each quote across
+    // two block boundaries. An odd run of backslashes escapes the next quote.
+    for (std::size_t pad = 0; pad <= 130; ++pad) {
+        for (int run : {0, 1, 2, 3, 63, 64, 65, 128, 129}) {
+            CAPTURE(pad, run);
+            std::string text = "(k (a (x \"" + std::string(pad, 'x') + std::string(run, '\\');
+            if (run % 2) text += "\" ) ( \\\"";
+            text += "\")\n(b \"; # (\\\"inner\\\")\n)\"))\n(tail))";
+            const auto want = reference_scan(text);
+            REQUIRE(want.top);
+            const auto got = scan::top_level(text, 1);
+            REQUIRE(got);
+            CHECK(got->elements == want.top->elements);
+            if (pad == 0 || pad == 63 || pad == 64 || pad == 127 || pad == 128) {
+                const auto multi = scan::top_level(text, 3);
+                REQUIRE(multi);
+                CHECK(multi->elements == want.top->elements);
+            }
+            const auto tree = parse_in_parallel(text, ParseFilter{}, 1, 1, nullptr);
+            REQUIRE(tree);
+            REQUIRE(same_tree(*tree, parse_sexpr(text)));
+            REQUIRE_FALSE(tree->items.empty());
+            CHECK(tree->items.back().line == 4);
+        }
+    }
+}
+
+TEST_CASE("comment markers and control bytes keep their meaning at chunk boundaries", "[scan][scan-boundaries]") {
+    // The board reader has no line comments. NUL is part of an atom.
+    std::string text = "(k\t;#\f(a\v#\r\"(x)\n;#\")\n(b foo";
+    text.push_back('\0');
+    text += "bar)\n(c))";
+    const auto plain = parse_sexpr(text);
+    CHECK(plain.atom_at(1) == ";#");
+    REQUIRE(plain.find("b"));
+    CHECK(plain.find("b")->atom_at(1) == std::string("foo\0bar", 7));
+    compare_scans(text);
+    compare_readers(text, ParseFilter{}, true);
+    compare_readers(text, some_filter(), true);
+}
+
+TEST_CASE("the parallel reader reports the plain reader's error on truncated input", "[scan][scan-boundaries]") {
+    auto error = [](std::string_view text, unsigned threads) {
+        std::pair<int, std::string> result;
+        try {
+            parse_sexpr(text, ParseFilter{}, nullptr, threads);
+        } catch (const ParseError& e) {
+            result = {e.line(), e.what()};
+        }
+        return result;
+    };
+    // The public entry point must retry on one thread to give the diagnostic.
+    const std::string prefix = "(k\n" + std::string(std::size_t{4} << 20, ' ') + "\n";
+    for (const char* suffix : {"(a \"open\n(b))", "(a \"escaped\\\"))", "(a (b)", "(a)) (b)", "(a)))"}) {
+        CAPTURE(suffix);
+        const std::string text = prefix + suffix;
+        const auto plain = error(text, 1);
+        REQUIRE(plain.first > 0);
+        CHECK(plain == error(text, 3));
+    }
 }
 
 TEST_CASE("the end of a quoted string is found past escapes, newlines and block ends", "[scan]") {

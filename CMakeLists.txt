@@ -75,6 +75,7 @@ add_executable(hd_dump_pads tools/dump_pads.cpp)
 target_link_libraries(hd_dump_pads PRIVATE hd_core)
 
 if(HD_BUILD_TESTS)
+  target_compile_definitions(hd_core PRIVATE HD_RULE_REFERENCE)
   enable_testing()
   find_package(Catch2 3 QUIET)
   if(NOT Catch2_FOUND)

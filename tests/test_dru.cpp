@@ -4,10 +4,12 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <map>
+#include <random>
 #include <string>
 #include <vector>
 
 #include "hd/dru.hpp"
+#include "rule_program.hpp"
 
 using namespace hd;
 using Catch::Matchers::ContainsSubstring;
@@ -647,4 +649,164 @@ TEST_CASE("the demo boards' rule files parse cleanly", "[dru]") {
     CHECK(w.rules[0].condition->area_calls.size() == 2);
     CHECK(w.rules[1].applied());
     CHECK_FALSE(w.rules[2].checked());
+}
+
+namespace hd {
+// Built only with the test suite. This runs the tree evaluator from item 4.
+bool reference_condition(std::string_view, const RuleWorld&, const RuleItem&, const RuleItem*, int, Constraint, int);
+}  // namespace hd
+
+TEST_CASE("flat and board-bound conditions agree with the tree evaluator", "[dru]") {
+    World world;
+    std::vector<RuleItem> items{RuleItem{}, track(0, 0, 0), track(1, 0), track(2, 1), via(3, 3), via(4, 1),
+                                via(5, 2), via(6), pad(4, 0, 0), pad(2, 1), pad(0, 2), pad(7, 3)};
+    for (int i = 0; auto& it : items) {
+        it.id = i;
+        it.group = i % 4 - 1;
+        it.fab_property = i % 9;
+        it.cache_index = i++;
+    }
+    items.back().type = RuleItemType::Footprint;
+    items[2].layer = 9;  // disabled layer
+    std::vector<std::string> terms{
+        "A.NetClass == B.NetClass", "A.NetClass != 'HS,*'", "B.NetClass == 'Fast'", "A.Net == B.Net",
+        "A.NetName != 'uSb*'", "A.Layer == B.Layer", "L.Layer == 'top'", "L.Layer != A.Layer",
+        "A.Width + B.Width < 1mm", "A.Diameter / B.Hole >= 2", "A.Hole - 1mil <= B.Width",
+        "-A.Width * 2 > -1mm", "A.Type == 'pad'", "B.Via_Type == 'Micro'", "A.Pad_Type != 'SMD'",
+        "B.Pad_Number == '3'", "B.Pad_Shape == 'Rounded rectangle'", "A.Fabrication_Property == 'None'",
+        "A.Reference == 'R*'", "A.inDiffPair('D')", "AB.isCoupledDiffPair()", "A.hasNetclass('Fast')",
+        "A.hasExactNetclass('HS,Fast')", "A.isPlated()", "A.isMicroVia()", "A.isBlindVia()", "A.isBuriedVia()",
+        "A.isBlindBuriedVia()", "B.existsOnLayer('In?.Cu')", "A.memberOfFootprint('Package_QFP:*')",
+        "AB.memberOfGroup('Buck A*?')", "B.memberOfSheet('/')", "A.memberOfSheetOrChildren('/a\\/b')",
+        "A.intersectsArea('zoneA')", "B.enclosedByArea('zoneA')", "A.intersectsKeepout('zoneA')",
+        "A.insideArea('unknown')", "A.intersectsCourtyard('U1')", "B.intersectsFrontCourtyard('U1')",
+        "B.intersectsBackCourtyard('U1')", "A.insideCourtyard('U1')", "A.insideFrontCourtyard('U1')",
+        "B.insideBackCourtyard('U1')", "null == null", "'A' != 'a'", "0 / 0", "!0", "1 + 2 * 3 == 7",
+        "A.NetName == B.NetName && A.Net != 0", "B.isCoupledDiffPair()", "A.Width != null", "B.Net",
+        "A.Net + (B.Net + (A.Net + (B.Net + (A.Net + (B.Net + (A.Net + (B.Net + A.Net)))))))"};
+    const std::vector<std::string> ops{"+", "-", "*", "/", "<", "<=", ">", ">=", "==", "!=", "&&", "||"};
+    std::mt19937 rng(32);
+    const auto initial = terms.size();
+    for (int i = 0; i < 240; ++i) {
+        const auto& x = terms[rng() % initial];
+        const auto& y = terms[rng() % initial];
+        const auto& z = terms[rng() % initial];
+        terms.push_back("!((" + x + ") " + ops[i % ops.size()] + " (" + y + ")) " + (i % 2 ? "||" : "&&") + " (" + z + ")");
+    }
+    for (const std::string& text : terms) {
+        INFO(text);
+        DruRule rule;
+        const Condition& c = rule.condition.emplace(compile_condition(text));
+        REQUIRE(c.root);
+        REQUIRE(c.unsupported.empty());
+        auto bindings = bind_rules(world, {&rule}, &rule, items, world.nets.size());
+        for (const auto& a : items) {
+            const auto* b = rng() % 4 ? &items[rng() % items.size()] : nullptr;
+            const int layer = static_cast<int>(rng() % 6) - 1;
+            const auto type = rng() % 3 ? Constraint::Clearance : Constraint::Other;
+            CAPTURE(a.id, layer);
+            const bool expected = reference_condition(text, world, a, b, layer, type, -1);
+            CHECK(evaluate(c, world, a, b, layer, type) == expected);
+            CHECK(matches(bindings.get(), 0, c, world, a, b, layer, type) == expected);
+            if (b) CHECK(matches(bindings.get(), 0, c, world, *b, &a, layer, type) == expected);
+            for (int side : {0, 1}) {
+                const bool may = reference_condition(text, world, a, nullptr, layer, type, side);
+                CHECK(may_hold(c, world, a, side, layer, type) == may);
+                CHECK(possible(bindings.get(), 0, c, world, a, side, layer, type) == may);
+            }
+        }
+    }
+}
+
+TEST_CASE("short circuit skips calls but never hides invalid code", "[dru]") {
+    struct CountingWorld : World {
+        mutable int calls = 0;
+        std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override {
+            ++calls;
+            return true;
+        }
+    } w;
+    const auto a = track(0, 0);
+    CHECK(evaluate(compile_condition("(A.Net || 2 || A.intersectsArea('x')) == 1"), w, a, nullptr, 0));
+    CHECK_FALSE(evaluate(compile_condition("A.Net && A.intersectsArea('x')"), w, a, nullptr, 0));
+    CHECK(w.calls == 0);
+    CHECK(evaluate(compile_condition("A.Net || (A.intersectsArea('x') && !B.Net)"), w, a, nullptr, 0));
+    CHECK(w.calls == 1);
+    for (const char* text : {"1 || A.bad()", "0 && B.memberOfGroup()", "1 || (A.Net == B.Net == 0)", "1 && ("}) {
+        const auto c = compile_condition(text);
+        CHECK_FALSE(c.error.empty());
+        CHECK_FALSE(evaluate(c, w, a, nullptr, -1));
+        CHECK_FALSE(may_hold(c, w, a, 1, -1));
+    }
+    CHECK_FALSE(compile_condition("1 || A.getField('x')").unsupported.empty());
+    CHECK_FALSE(evaluate_number("0 / 0"));
+}
+
+TEST_CASE("bound conditions use the board and the complete set of inputs", "[dru]") {
+    struct CountingWorld : World {
+        mutable int names = 0;
+        std::string_view net_name(int n) const override {
+            ++names;
+            return World::net_name(n);
+        }
+        std::optional<bool> area(AreaFn, std::string_view, const RuleItem& it, int layer) const override {
+            return it.area_class == 0 && (layer == -1 || layer == 1 || layer == 62);
+        }
+    } w;
+    std::vector<RuleItem> items{track(2, 0), via(3), pad(2, 0), track(0, 1), RuleItem{}};
+    for (std::size_t i = 0; i < items.size(); ++i) items[i].cache_index = static_cast<int>(i);
+    items[0].area_class = items[1].area_class = 0;
+    items[2].area_class = 1;
+    DruRule rule;
+    auto bind = [&](std::string_view text) {
+        rule.condition = compile_condition(text);
+        REQUIRE(rule.condition->root);
+        return bind_rules(w, {&rule}, &rule, items, w.nets.size());
+    };
+    auto data = bind("A.isCoupledDiffPair()");
+    auto check = [&](int i, int j, int layer = 0, Constraint type = Constraint::Clearance) {
+        return matches(data.get(), 0, *rule.condition, w, items[i], j < 0 ? nullptr : &items[j], layer, type);
+    };
+    CHECK(check(0, 1));
+    const int reads = w.names;
+    CHECK(reads > 0);
+    CHECK(check(1, 2, 3, Constraint::HoleClearance));
+    CHECK(w.names == reads);  // new items and layer, same pair of nets
+    CHECK_FALSE(check(0, 3));
+    CHECK(check(0, 3, 0, Constraint::Other));
+    CHECK_FALSE(check(0, -1));
+    // The last cell, the first cell and the same pair in both orders.
+    // With 513 nets the resolver uses the sparse table.
+    w.nets.resize(513, "OTHER");
+    for (int count : {0, 512, 513}) {
+        data = bind_rules(w, {&rule}, &rule, items, count);
+        RuleItem end = track(511, 0);
+        CHECK_FALSE(matches(data.get(), 0, *rule.condition, w, end, &end, 0, Constraint::Clearance));
+        CHECK_FALSE(check(3, 3));
+        CHECK(check(0, 1));
+        int before = w.names;
+        CHECK(check(1, 2));
+        CHECK(w.names == before);
+    }
+    CountingWorld other;
+    other.nets[3] = "GND2";
+    auto second = bind_rules(other, {&rule}, &rule, items, other.nets.size());
+    CHECK_FALSE(matches(second.get(), 0, *rule.condition, other, items[0], &items[1], 0, Constraint::Clearance));
+    CHECK(check(0, 1));
+
+    data = bind("L.Layer == 'top' && A.Net != B.Net");
+    CHECK(check(0, 3));
+    CHECK_FALSE(check(0, 4));  // undefined, even with the same net number
+    CHECK_FALSE(check(0, 3, 1));
+    CHECK_FALSE(check(0, 3, -1));
+    data = bind("A.intersectsArea('zoneA')");
+    for (int l : {-1, 0, 1, 62, 63, 64}) {
+        CHECK(check(1, -1, l) == (l == -1 || l == 1 || l == 62));
+        CHECK_FALSE(check(2, -1, l));
+    }
+    data = bind("A.NetName == 'USB*' && B.NetClass == 'USB'");
+    w.names = 0;
+    CHECK(check(0, 1));
+    CHECK_FALSE(check(0, 3));
+    CHECK(w.names == 0);
 }

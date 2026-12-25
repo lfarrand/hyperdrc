@@ -317,6 +317,226 @@ reader then has no threads. `record` thus stops on a machine with one processor.
 - A new KiCad version can change the demo boards, and a new compiler can move a count with no
   change here. `check` names both. Measure the budget again, and give that as the cause.
 
+### The reader of item 6
+
+On 2026-12-25 we used the 10.0.9 demos on macOS 27.3 (18 cores, Apple Clang 21,
+Release). The base was `1771e2a0` with the approved item 5 patch. Before this change,
+we sampled the reader alone on Jetson with one thread. Of 6,110 samples, 3,576 were
+in the parser. The samples included calls to grow node vectors. Polygon index
+construction accounted for 400 samples at the top of the stack. This profile covers
+file input and board construction. It excludes the checker.
+
+We ran each build three times for each thread count. We reversed the order on the
+second run. We used `--timing --all-track-errors` and wrote the report to standard
+output. The one-minute load average was 339 to 379. **The machine was too busy to
+measure the minimum time on an idle system.** The tables give local results only.
+The targets of 500 ms for Jetson and 600 ms for vme-wren still need a test on the
+benchmark machine.
+
+The first table gives the lowest instruction count and the lowest peak memory
+footprint from `/usr/bin/time -l`. We took each minimum separately. Instructions
+are in billions and memory is in MB.
+
+| Board | Threads | Instructions before | After | Change | Memory before | After |
+|---|---:|---:|---:|---:|---:|---:|
+| video | 1 | 0.689 | 0.588 | -14.65% | 53.2 | 48.4 |
+| video | 8 | 0.729 | 0.622 | -14.61% | 55.7 | 52.5 |
+| vme-wren | 1 | 5.606 | 5.132 | -8.45% | 301.7 | 254.2 |
+| vme-wren | 8 | 5.856 | 5.364 | -8.40% | 302.1 | 268.6 |
+| Jetson | 1 | 4.614 | 3.930 | -14.82% | 313.2 | 229.5 |
+| Jetson | 8 | 5.092 | 4.423 | -13.14% | 312.1 | 237.5 |
+
+Each cell below gives the time before and after the change, in ms. The stages
+come from the run with the lowest `timing.total` for each build. Reading includes
+file input and the scan. The last column gives the median total of the three runs.
+
+| Board | Threads | Parse | Build board | Read fills | All reading | Best total | Median total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| video | 1 | 254.67 → 29.86 | 10.78 → 191.53 | 560.08 → 214.32 | 828.86 → 437.54 | 1375.16 → 722.33 | 1836.40 → 2236.45 |
+| video | 8 | 23.61 → 32.60 | 113.32 → 5.04 | 257.66 → 37.58 | 409.33 → 95.18 | 551.70 → 430.02 | 829.78 → 628.64 |
+| vme-wren | 1 | 3489.69 → 2122.72 | 1571.37 → 1340.42 | 5583.71 → 5189.99 | 10708.14 → 8909.42 | 18636.92 → 16458.91 | 19343.01 → 16867.81 |
+| vme-wren | 8 | 915.71 → 633.83 | 1391.87 → 829.31 | 2449.07 → 651.59 | 4843.68 → 2322.50 | 6424.40 → 5742.67 | 9231.91 → 7461.60 |
+| Jetson | 1 | 2714.44 → 2021.12 | 535.79 → 651.66 | 1966.78 → 2487.86 | 5236.39 → 5315.86 | 14166.24 → 13791.23 | 18912.95 → 15840.96 |
+| Jetson | 8 | 1009.77 → 628.39 | 1305.46 → 393.53 | 2056.79 → 647.12 | 5021.61 → 2026.66 | 6479.35 → 3401.54 | 6486.82 → 5613.93 |
+
+With one thread, the median total for video increased by 21.78%. On Jetson with
+one thread, reading took 79.48 ms longer in the fastest full runs. With eight threads,
+the median totals decreased by 24.24% on video, 19.18% on vme-wren and 13.46% on
+Jetson. The load makes the size of each time change uncertain.
+
+The item 5 and item 6 reports were identical on 69 test boards and 19 demos with
+one and eight threads after removal of `seconds`, `threads` and `timing`. The exit
+codes also matched. The comparison with KiCad 10.0.9 used new reports for the 69
+test boards and saved reports for the 13 demos in the comparison suite. It matched
+650 and 812 findings respectively. There were no missed findings, extra findings
+or differences in severity.
+
+### Peak resident memory (item 35)
+
+On Linux and macOS, `tools/bench.py` gets the peak resident set size (RSS) of each
+HyperDRC process from `wait4`. This excludes KiCad and earlier boards. The table
+uses decimal MB. The JSON field `hyperdrc_peak_rss_bytes` gives bytes. A dash in the
+table and `null` in JSON mean that the value is unavailable. The optional limit
+applies to each board. The benchmark fails if a peak exceeds the limit or a value
+is unavailable. The limit does not stop a running process.
+
+To check the Jetson demo with a limit of 339 MB, use this command in the source
+directory. Set `JETSON` to the path of the board file.
+
+```sh
+python3 tools/bench.py --hyperdrc build/hyperdrc --no-kicad --max-peak-rss-mb 339 \
+    --json peak.json "$JETSON" -- --threads 8
+```
+
+On 2026-12-25 we compared item 6 with item 35 on the KiCad 10.0.9 demos. We used
+macOS 27.3, 18 cores, Apple Clang 21, Release and eight threads. We ran each build
+seven times with `--all-track-errors --creepage-kicad --timing`. We alternated the
+order of the two builds. The table gives the median of each measurement.
+The times are `timing.total` in ms.
+
+| Board | File (bytes) | Peak RSS before (bytes) | Peak RSS after (bytes) | RSS change | Time before | Time after | Time change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| video | 5,818,113 | 55,050,240 | 47,136,768 | −14.38% | 499.030 | 62.939 | −87.39% |
+| vme-wren | 69,638,531 | 272,138,240 | 200,556,544 | −26.30% | 3,273.244 | 3,890.821 | +18.87% |
+| Jetson | 84,806,775 | 238,190,592 | 192,544,768 | −19.16% | 2,358.272 | 2,925.088 | +24.04% |
+
+The target on Jetson is four times the file size (339,227,100 bytes). The largest
+peak in the seven runs of item 35 was 195,411,968 bytes, or 2.30 times the file size.
+The RSS values here and the peak memory footprint in the item 6 table are different
+system measurements.
+
+**The one-minute load average was 241 to 263.** The times varied widely. For
+example, video took 29.909 to 1,055.367 ms with item 35. The slower runs on Jetson
+and vme-wren need a repeat on an idle machine. In a separate test, the lowest
+instruction counts in three runs with `/usr/bin/time -l` decreased by 0.10% on
+video, 1.14% on vme-wren and 0.81% on Jetson.
+
+After a change to handle a mapping at address zero, we repeated the comparison
+three times. The load average was 314 to 324. The medians again show less memory
+on all three boards. On Jetson the time change reversed.
+
+| Board | Peak RSS before (bytes) | Peak RSS after (bytes) | Time before (ms) | Time after (ms) | Time change |
+|---|---:|---:|---:|---:|---:|
+| video | 55,312,384 | 47,316,992 | 853.894 | 114.853 | −86.55% |
+| vme-wren | 271,368,192 | 203,030,528 | 5,157.171 | 6,306.331 | +22.28% |
+| Jetson | 237,371,392 | 192,462,848 | 4,207.944 | 3,556.265 | −15.49% |
+
+We also measured the storage of the item 6 reader on Jetson with one thread.
+The three largest arrays or groups of arrays were the file copy (84,806,775 bytes),
+the node arrays (74,604,320 bytes) and the polygon edge arrays (17,174,368 bytes).
+We counted the capacity of the arrays in bytes. This excludes the allocator's
+overhead. The tree had 928,322 nodes, including the root.
+The polygon indexes used a further 6,411,836 bytes. Item 35 reserves space for
+tracks and vias before it reads them. It releases the tree and file copy before
+it builds the edges and indexes of zone fills.
+
+The item 6 and item 35 reports and exit codes agreed on 69 test boards and 19
+demos with one and eight threads. We removed only `seconds`, `threads` and `timing`
+before the byte comparison. We compared the results with saved KiCad 10.0.9 reports
+for the 69 test boards and 13 demos. We matched 650 and 812 findings respectively,
+with no misses, extra findings or severity differences. KiCad's limits prevented
+comparison of 222 more findings. All 82 runs passed the 339 MB limit.
+
+### Item 30. Keep the item 5 scanner
+
+On 2026-12-25 we measured the reader at `c616a647` (items 5 and 31) on an 18-core
+Arm Mac with macOS 27.3, Apple Clang 21 and Release builds (NEON). We used the
+KiCad 10.0.9 demos (`video`, `vme-wren` and `jetson-agx-thor-baseboard`). The
+one-minute load average was 8.66 at the start and 38.13 at the end. A single
+thread skips the scan stage.
+
+**Scan share of read time.** For each of 15 runs of `load_board` we divided
+`scan` by the sum of `map_file`, `scan`, `parse`, `build_board` and `read_fills`
+(in milliseconds). The best column gives the run with the lowest read time.
+
+| Board | Threads | Median read (ms) | Median scan (ms) | Median share | Best read (ms) | Scan in best (ms) | Best share |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| video | 8 | 17.82 | 0.49 | 2.72% | 15.79 | 0.39 | 2.46% |
+| vme-wren | 8 | 118.17 | 2.97 | 2.62% | 105.53 | 2.95 | 2.79% |
+| jetson-agx-thor-baseboard | 2 | 217.09 | 11.09 | 9.00% | 101.83 | 9.83 | 9.65% |
+| jetson-agx-thor-baseboard | 4 | 249.19 | 6.69 | 6.13% | 92.07 | 5.67 | 6.15% |
+| jetson-agx-thor-baseboard | 8 | 97.52 | 4.69 | 4.34% | 88.11 | 3.19 | 3.62% |
+
+On Jetson with eight threads (the default on this Mac), the median scan share
+was **4.34%** and the share in the best run was **3.62%**. At two, four and
+eight threads, both the median share and the best-run share on Jetson were below
+the 10% limit in the plan.
+
+We kept the production code unchanged. We also measured two separate NEON
+bit-mask prototypes. Each prototype removed escaped quotes and used `vmull_p64`
+to calculate the prefix XOR of the remaining quotes. Each tracked depth only on
+parentheses outside strings. Both kept the same chunk boundaries and join code.
+The **six-mask prototype** made separate masks for `(`, `)`, `"`, `\`, `\n` and
+white space, and skipped blocks of white space alone. The **five-mask prototype**
+loaded each 64-byte block one time into four NEON registers and made masks for
+`(`, `)`, `"`, `\` and `\n` with no white-space mask. All runs gave the same
+top-level element offsets and line numbers as the item 5 scanner.
+
+We rotated the order of the three versions after each run. CPU time is process
+time across all threads (in milliseconds).
+
+**Scan only.** We loaded each file into memory first and timed the call that
+finds the top-level elements. Each column gives the median of 15 runs per
+version and thread count. One thread here means a direct call with one chunk.
+
+| Board | Threads | CPU, item 5 | CPU, 6-mask | CPU, 5-mask | Elapsed, item 5 | Elapsed, 6-mask | Elapsed, 5-mask |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| video | 1 | 1.384 | 1.315 | 1.044 | 1.384 | 1.337 | 1.045 |
+| video | 8 | 1.688 | 1.639 | 1.339 | 0.467 | 0.470 | 0.409 |
+| vme-wren | 1 | 12.942 | 11.523 | 8.686 | 12.977 | 11.687 | 8.717 |
+| vme-wren | 8 | 13.409 | 13.717 | 10.525 | 3.075 | 2.490 | 3.324 |
+| jetson-agx-thor-baseboard | 1 | 20.411 | 13.818 | 11.286 | 20.659 | 14.265 | 11.342 |
+| jetson-agx-thor-baseboard | 8 | 20.324 | 16.013 | 12.883 | 2.908 | 2.468 | 1.984 |
+
+**Full reader.** We measured `load_board` with eight threads for 15 runs per
+version. We rotated the order of the three versions after each run. Elapsed time
+is the sum of the five reader stages in each run. It excludes the DRC.
+
+| Board | CPU med (item 5 / 6-mask / 5-mask) | Elapsed med (item 5 / 6-mask / 5-mask) | Elapsed best (item 5 / 6-mask / 5-mask) | Scan med (item 5 / 6-mask / 5-mask) |
+|---|---:|---:|---:|---:|
+| video | 33.22 / 32.64 / 33.45 | 19.34 / 20.26 / 20.04 | 18.08 / 17.61 / 17.44 | 0.55 / 0.59 / 0.51 |
+| vme-wren | 172.08 / 174.55 / 182.43 | 175.64 / 170.46 / 190.15 | 108.32 / 109.12 / 108.09 | 2.77 / 2.35 / 1.94 |
+| jetson-agx-thor-baseboard | 177.56 / 170.86 / 172.69 | 105.67 / 120.04 / 107.65 | 89.59 / 86.88 / 90.15 | 3.16 / 2.60 / 2.24 |
+
+In isolation, the five-mask prototype decreased scan CPU time by 20.7% to 44.7%.
+It decreased Jetson eight-thread scan elapsed time from 2.908 ms to 1.984 ms
+(-31.8%). In the full reader, scan is only 2.6% to 4.3% of read time. The
+five-mask prototype saved less than 1 ms on `jetson-agx-thor-baseboard` (3.16 ms
+to 2.24 ms) and on `vme-wren` (2.77 ms to 1.94 ms). That saving is less than 1%
+of the full read time. Neither prototype beat the item 5 scanner across the
+three boards in median or best full-read time. We keep the item 5 scanner.
+
+### Item 31. Coordinate conversion
+
+On 2026-12-25, the item 5 reader spent 134 of 1,561 CPU samples (8.6%) in
+`parse_number` on Jetson. This exceeds the 5% limit in the plan. We set a flag
+during each call and sampled it with `ITIMER_PROF` at 1 ms intervals while one
+thread loaded the board repeatedly. The timing runs below had no sampling code.
+
+We used the KiCad 10.0.9 demos, macOS 27.3 on Arm, and Apple Clang 21 in Release mode.
+The baseline was `1771e2a` with the approved item 5 patch (local commit `675e890`).
+We measured one call to `load_board(path, nullptr, 1)` per process. This includes the
+file checks and the construction of the board. It excludes the DRC and the destruction
+of the board. We used `std::clock` for process CPU time and `proc_pid_rusage` for
+instruction counts. Each column gives the median of six runs. We changed the order
+of the two builds after each pair.
+
+| Board | CPU ms before | CPU ms after | Change | Million instructions before | Million instructions after |
+|---|---:|---:|---:|---:|---:|
+| video | 34.80 | 29.72 | -14.6% | 521.0 | 431.4 |
+| vme-wren | 230.01 | 200.25 | -12.9% | 3382.6 | 2752.4 |
+| jetson-agx-thor-baseboard | 209.88 | 191.64 | -8.7% | 3067.2 | 2684.2 |
+
+The 18-core host had a load average above 250. Elapsed times varied widely.
+In the single run for report comparison, the one-thread Jetson read increased from
+5.45 s to 7.56 s (+38.7%). The eight-thread read decreased from 3.61 s to 2.96 s.
+Use an idle host to measure the change in elapsed time.
+
+`tools/stage_compare.py --threads 1,8 --repeat 1` gave identical exit codes and reports
+for both builds on 69 fixtures and 13 demos after removal of the run fields. A separate
+comparison with `strtod` checked 7,146,980 numeric atoms in these boards and the four
+board files in `fuzz/corpus`. All conversions agreed.
+
 ## KiCad's own load and save
 
 The action plugin saves the board before every check, so a check from KiCad's editor costs a
@@ -380,6 +600,62 @@ numbers are not those of the MPS board.
 **There are no times here.** Other work ran on the computer (load average 70 to 390 with 18
 logical CPUs), so the times were not usable. The pair count of the MPS board and its check
 time are not measured yet. The `mps-board` job prints both numbers.
+
+## Item 32. Compile rule conditions once
+
+On 2026-12-25 we compared the local item 4 build (`f4f8247`, its patch on
+`1771e2a`) with item 32. Both builds used Apple Clang 21 in Release mode.
+We used one checker thread, `--all-track-errors` and `--creepage-kicad`.
+Each build ran five times. The order changed after each pair of runs.
+
+On the Jetson demo, the share of checker samples in rule evaluation and constraint
+resolution decreased from 14.0% (3,299 of 23,517) to 7.1% (1,049 of 14,712).
+We used macOS `sample` at 1 ms intervals during five runs per build. We counted
+main-thread samples in `run_drc` with a frame for condition evaluation, partial
+evaluation, board preparation for conditions or constraint resolution. Each sample
+counts once. These are wall-clock samples on a busy Mac. The Callgrind percentages
+in section 1.2 of the plan use instructions across the full command on a different machine.
+
+We measured CPU time and instructions for the check in a separate set of five runs
+per build. A local test program read the process counters with `proc_pid_rusage`
+before and after `run_drc`. We converted the sum of user and system time to ms
+with `mach_timebase_info`. The table gives the medians. CPU time increased by
+0.14% on vme-wren and by 2.22% on the board with four rules. It decreased by
+2.21% on Jetson and by 17.90% on the board with 28 rules.
+
+| Board | CPU before (ms) | CPU after (ms) | Before (million instructions) | After (million instructions) |
+|---|---:|---:|---:|---:|
+| video | 18.46 | 18.46 | 155.87 | 155.42 |
+| vme-wren | 190.65 | 190.91 | 2,041.77 | 2,058.63 |
+| Jetson | 124.53 | 121.78 | 1,121.53 | 1,077.65 |
+| Generated high voltage, 4 rules | 9.87 | 10.09 | 90.16 | 76.58 |
+| Generated high voltage, 28 rules | 22.97 | 18.86 | 356.18 | 193.96 |
+
+We also ran `tools/compare_builds.py`. The table below gives median elapsed check
+time from `seconds` and the smallest instruction count for the full command from
+`/usr/bin/time -l`. The one-minute load average was 303 at the start and 327 at
+the end on 18 logical CPUs. **The elapsed times include long waits for the CPU.**
+For example, the median elapsed time on vme-wren increased by 13.0%.
+
+| Board | Before (ms) | After (ms) | Before (million instructions) | After (million instructions) |
+|---|---:|---:|---:|---:|
+| video | 472.9 | 400.5 | 779.8 | 779.2 |
+| vme-wren | 6,037.3 | 6,822.8 | 6,482.9 | 6,473.5 |
+| Jetson | 2,593.2 | 2,498.5 | 5,473.7 | 5,438.7 |
+| Generated high voltage, 4 rules | 168.8 | 109.5 | 323.5 | 310.0 |
+| Generated high voltage, 28 rules | 284.0 | 253.4 | 672.7 | 509.2 |
+
+For the last two rows we used `tools/compare_builds.py --write-high-voltage`.
+For the last row we added 24 clearance rules with a 0.2 mm minimum. Each rule
+used `A.NetName == 'SIGn*' && B.NetClass == 'Default'` with one integer from 1 to 24
+in place of `n`. Both boards are public test data. We did not run the private board.
+
+We compared the JSON reports from item 4 with one thread and item 32 with one
+and eight threads. All 69 fixtures and 13 public demos gave identical bytes after
+removal of `seconds` and `threads`. We ran without `--timing` and kept the pair counts.
+The saved KiCad 10.0.9 reports gave 650 matches on fixtures and 812 on demos, with
+no missed findings, extra findings or severity differences. KiCad's limits prevented
+comparison of 222 more findings.
 
 ## How to reproduce
 

@@ -78,7 +78,12 @@ public:
     // world's names), so resolving doesn't match net class patterns again for every pair.
     void cache_nets(int count);
 
+    // Bind after net propagation and area classification, before starting workers.
+    // The items must keep their values and indices until the end of the check.
+    void cache_items(std::vector<RuleItem>& items);
+
 private:
+    std::shared_ptr<struct RuleBindings> bindings_;
     const Rules& rules_;
     const RuleWorld& world_;
     std::vector<const DruRule*> applied_;

@@ -1,0 +1,7 @@
+(version 1)
+(rule "branch" (condition "(A.NetName == 'USB*' && B.NetClass == 'Default') || AB.isCoupledDiffPair()")
+  (constraint clearance (min 0.3mm)))
+(rule "layers" (condition "A.Layer == B.Layer && (L.Layer == 'top' || A.intersectsArea('fast'))")
+  (constraint clearance (min 0.4mm)))
+(rule "stack" (condition "(A.Width + (B.Width + (A.Width + (B.Width + (A.Width + (B.Width + (A.Width + (B.Width + A.Width)))))))) > 2 * 1mm")
+  (constraint hole_clearance (min 0.2mm)))

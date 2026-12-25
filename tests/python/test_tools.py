@@ -658,6 +658,68 @@ class RunTests(unittest.TestCase):
             return Proc(hd_rc, err="bad board")
         return run
 
+    def test_peak_rss_units_and_table(self):
+        self.assertEqual(bench.peak_rss_bytes(1234, "linux"), 1234 * 1024)
+        self.assertEqual(bench.peak_rss_bytes(1234, "darwin"), 1234)
+        self.assertIsNone(bench.peak_rss_bytes(0, "linux"))
+        rows = [{"board": "measured", "hyperdrc_s": 1, "hyperdrc_peak_rss_bytes": 12345678},
+                {"board": "unknown", "hyperdrc_s": 1, "hyperdrc_peak_rss_bytes": None},
+                {"board": "failed", "error": "no report"}]
+        table = bench.table(rows).splitlines()
+        self.assertIn("hyperdrc peak RSS (MB)", table[0])
+        self.assertTrue(table[2].endswith("| 12.35 |"))
+        self.assertTrue(table[3].endswith("| - |"))
+        for line in table:
+            self.assertEqual(line.count("|"), table[0].count("|"))
+
+    def test_peak_rss_is_for_one_process(self):
+        # A later small child must have its own result, even if the earlier one
+        # had a larger peak. Use controlled values to avoid assumptions about RSS.
+        if not hasattr(os, "wait4") or not hasattr(os, "waitstatus_to_exitcode"):
+            self.skipTest("wait4 unavailable")
+        with mock.patch.object(bench.sys, "platform", "linux"), mock.patch.object(bench.subprocess, "Popen") as popen, \
+                mock.patch.object(bench.os, "wait4") as wait:
+            child = popen.return_value.__enter__.return_value
+            child.pid = 123
+            wait.side_effect = [(123, code << 8, mock.Mock(ru_maxrss=peak)) for code, peak in [(2, 4096), (3, 512)]]
+            for code, size in [(2, 4096), (3, 512)]:
+                result, rss = bench.run_measured(["hd"], subprocess.run)
+                self.assertEqual(result.returncode, code)
+                self.assertEqual(rss, size * 1024)
+            self.assertEqual(wait.call_args_list, [mock.call(123, 0)] * 2)
+
+    def test_peak_rss_stderr_and_unsupported_platform(self):
+        cmd = [sys.executable, "-c", "import sys; sys.stderr.write('x' * 131072); sys.exit(1)"]
+        result, rss = bench.run_measured(cmd, subprocess.run)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "x" * 131072)
+        if sys.platform in ("linux", "darwin") and hasattr(os, "wait4") and hasattr(os, "waitstatus_to_exitcode"):
+            self.assertGreater(rss, 0)
+        with mock.patch.object(bench.sys, "platform", "other"):
+            result, rss = bench.run_measured([sys.executable, "-c", "pass"], subprocess.run)
+            self.assertEqual(result.returncode, 0)
+            self.assertIsNone(rss)
+
+    def test_peak_rss_budget(self):
+        path = os.path.join(self.tmp, "results.json")
+        args = [self.board, "--hyperdrc", "hd", "--out", self.out, "--no-kicad", "--json", path]
+        fake = self.fake_runner({"violations": []}, {})
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(bench.main(args, runner=fake), 0)
+            with open(path) as report:
+                self.assertIsNone(json.load(report)["rows"][0]["hyperdrc_peak_rss_bytes"])
+            with self.assertRaises(SystemExit):
+                bench.main(args + ["--max-peak-rss-mb", "-1"], runner=fake)
+            limit = args + ["--max-peak-rss-mb", "2"]
+            self.assertEqual(bench.main(limit, runner=fake), 1)
+            self.assertIn("peak RSS unavailable", err.getvalue())
+            for peak, expected in [(2000000, 0), (2000001, 1)]:
+                with mock.patch.object(bench, "run_measured", side_effect=lambda cmd, runner: (runner(cmd), peak)):
+                    self.assertEqual(bench.main(limit, runner=fake), expected)
+                with open(path) as report:
+                    self.assertEqual(json.load(report)["rows"][0]["hyperdrc_peak_rss_bytes"], peak)
+            self.assertIn("2000001 bytes", err.getvalue())
+
     def test_bench_board_with_fake_checkers(self):
         ours = {"seconds": 0.001, "counts": {"clearance": 1}, "timing": {"total": 0.002, "parse": 0.001},
                 "violations": [{"type": "clearance", "severity": "error", "items": self.items("t1", "t2")}]}
