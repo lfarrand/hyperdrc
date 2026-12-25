@@ -874,7 +874,7 @@ struct Checker {
         std::uint64_t cut = 0, gone = 0;
         for (std::uint64_t m = s.layers & bores.layers; m; m &= m - 1) {
             const int l = std::countr_zero(m);
-            (static_cast<double>(bores.cut[static_cast<std::size_t>(l)]) >= 2 * reach ? gone : cut) |= m & -m;
+            (static_cast<double>(bores.cut[static_cast<std::size_t>(l)]) >= 2 * reach ? gone : cut) |= std::uint64_t{1} << l;
         }
         const std::uint64_t whole = s.layers & ~(cut | gone);
         if (whole) {
