@@ -353,18 +353,19 @@ struct Checker {
         make_rule_items();
         net_clearance.resize(std::max<std::size_t>(b.nets.size(), 1));
         net_clearance[0] = std::max(r.clearance, r.min_clearance);
-        for (std::size_t n = 1; n < b.nets.size(); ++n) net_clearance[n] = r.clearance_for(b.nets[n]);
         partner.assign(net_clearance.size(), -1);
         pair_gap.assign(net_clearance.size(), std::nullopt);
         std::map<std::string, int> ids;
         for (std::size_t n = 1; n < b.nets.size(); ++n) ids.emplace(b.nets[n], static_cast<int>(n));
         for (std::size_t n = 1; n < b.nets.size(); ++n) {
+            const ClassValues values = r.values_for(b.nets[n]);
+            net_clearance[n] = values.clearance;
             std::string other;
             if (!diff_pair_partner(b.nets[n], other)) continue;
             auto it = ids.find(other);
             if (it == ids.end()) continue;
             partner[n] = it->second;
-            pair_gap[n] = r.diff_pair_gap_for(b.nets[n]);
+            pair_gap[n] = values.diff_pair_gap;
         }
         build_shapes();
         {

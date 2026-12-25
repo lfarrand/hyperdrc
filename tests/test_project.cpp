@@ -66,10 +66,10 @@ TEST_CASE("project rules and KiCad 9 net classes", "[project]") {
     CHECK_FALSE(r.classes["Neg"].clearance.has_value());  // negative values are ignored
     CHECK(r.classes["Neg"].priority == 3);                // so is a negative priority: list order
     CHECK(r.patterns.size() == 3);
-    CHECK(r.clearance_for("MAINS") == 1000000);
-    CHECK(r.clearance_for("USB_DP") == 150000);
-    CHECK(r.clearance_for("PSU_HV") == 1000000);
-    CHECK(r.clearance_for("X") == 150000);
+    CHECK(r.values_for("MAINS").clearance == 1000000);
+    CHECK(r.values_for("USB_DP").clearance == 150000);
+    CHECK(r.values_for("PSU_HV").clearance == 1000000);
+    CHECK(r.values_for("X").clearance == 150000);
     CHECK(has(notes, "net class Ghost is assigned but not defined"));
     CHECK(has(notes, "net class Phantom is assigned but not defined"));
 }
@@ -96,8 +96,8 @@ TEST_CASE("KiCad 6/7 projects list members inside each class", "[project]") {
     Rules r;
     std::vector<std::string> notes;
     apply_project(parse_json(kicad6), r, notes);
-    CHECK(r.clearance_for("+5V") == 300000);
-    CHECK(r.clearance_for("GND") == 200000);
+    CHECK(r.values_for("+5V").clearance == 300000);
+    CHECK(r.values_for("GND").clearance == 200000);
     CHECK(r.classes["Power"].priority == 1);
     CHECK(notes.empty());
 }

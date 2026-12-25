@@ -381,21 +381,27 @@ def class_pairs():
     """Item 113: the diff pair gap of a net with an incomplete class or with two classes. KiCad
     takes the gap and the clearance each from the highest-priority class that sets it, and from
     Default when none does. A gap smaller than the clearance applies between the two nets of a
-    pair."""
+    pair. Of two classes with the same priority, the first by name comes first: TieA, although
+    the pattern of TieB is first."""
     b = Board("class_pairs", classes=[{"name": "GapOnly", "priority": 0, "diff_pair_gap": 0.1},
                                       {"name": "Both", "priority": 1, "clearance": 0.3, "diff_pair_gap": 0.1},
                                       {"name": "ClearOnly", "priority": 2, "clearance": 0.3},
-                                      {"name": "Empty", "priority": 3}])
+                                      {"name": "Empty", "priority": 3},
+                                      {"name": "TieB", "priority": 4, "clearance": 0.15, "diff_pair_gap": 0.2},
+                                      {"name": "TieA", "priority": 4, "clearance": 0.3, "diff_pair_gap": 0.1}])
     b.project_patterns = [{"netclass": "GapOnly", "pattern": "G?_*"}, {"netclass": "Both", "pattern": "B?_*"},
-                          {"netclass": "Empty", "pattern": "BE_*"}, {"netclass": "ClearOnly", "pattern": "C?_*"}]
+                          {"netclass": "Empty", "pattern": "BE_*"}, {"netclass": "ClearOnly", "pattern": "C?_*"},
+                          {"netclass": "TieB", "pattern": "T?_*"}, {"netclass": "TieA", "pattern": "T?_*"}]
     b.outline(-5, -5, 65, 10)
     pairs = [("G1", 0.15), ("G2", 0.05),    # its own gap 0.1, Default's clearance 0.2: fine; too close
              ("B1", 0.15), ("BE", 0.15),    # gap 0.1 of Both, also with Empty: fine
              ("C1", 0.27), ("C2", 0.22),    # clearance 0.3, Default's gap 0.25: fine; too close
-             ("D1", 0.15)]                  # Default: the gap 0.25 is not smaller than 0.2: too close
+             ("D1", 0.15),                  # Default: the gap 0.25 is not smaller than 0.2: too close
+             ("T1", 0.12)]                  # TieA's gap 0.1: fine (TieB's clearance is 0.15)
     for i, (net, gap) in enumerate(pairs):
         b.track(8 * i, 0, 8 * i + 5, 0, 0.2, "F.Cu", net + "_P")
         b.track(8 * i, 0.2 + gap, 8 * i + 5, 0.2 + gap, 0.2, "F.Cu", net + "_N")
+    b.track(0, 5, 5, 5, 0.2, "F.Cu", "T2_A").track(0, 5.4, 5, 5.4, 0.2, "F.Cu", "T3_A")  # not a pair: TieA's 0.3: too close
     return b
 
 

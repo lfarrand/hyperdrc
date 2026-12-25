@@ -3585,7 +3585,7 @@ The tool, the baseline, the job step and the fixtures are complete and pass loca
 item is done when the `coverage` job on GitHub shows the number in its summary and passes.
 
 - *The number.* The 13 demo boards and the 57 test boards did not run 1,406 of 8,026 lines of
-  `src` (17.5%). With three more boards the number is 1,298 of 8,023 (16.2%). GCC 13.3 on
+  `src` (17.5%). With three more boards the number is 1,298 of 8,020 (16.2%). GCC 13.3 on
   Ubuntu 24.04 x86-64 (a container on macOS) gave these numbers, not the GitHub runner.
 - *The gate.* `tools/compared_coverage.py` runs the boards and reads the counters with `gcov`.
   It fails when the number is above `tools/compared_coverage.json`. It also fails when a demo
@@ -3597,13 +3597,14 @@ item is done when the `coverage` job on GitHub shows the number in its summary a
   more are the command line (`parse`, `run_cli`). Thus the new fixtures are for the three
   largest functions that a compared board can run: `CodeGen::gen` (26 lines), `eval` (21) and
   `call` (20) in `src/dru.cpp`. The boards are `rule_operators` and `rule_functions`.
-- *Two faults found.* Unit tests pinned both of them. (1) `hasNetclass()` accepted the joined name
+- *Three faults found.* Unit tests pinned the first two. (1) `hasNetclass()` accepted the joined name
   of the classes and no wildcard. Also, KiCad adds Default to the classes of a net when they
   leave a parameter unset (`NET_SETTINGS::makeEffectiveNetclass`). HyperDRC did not, so
   `hasNetclass('Default')` and `hasExactNetclass()` gave different answers. (2) HyperDRC used
   the diff pair gap of a class only when a net had one class with a clearance and a gap. KiCad
-  takes each from the class with the highest priority that sets it, or from Default. The board
-  is `class_pairs`.
+  takes each from the class with the highest priority that sets it, or from Default. (3) Of two
+  classes with the same priority, HyperDRC used the first assigned one. KiCad uses the first by
+  name. The board for (2) and (3) is `class_pairs`.
 - *Not in the number.* The random boards of `tools/parity_fuzz.py` also run code. They need
   KiCad, and the `coverage` job does not install it.
 

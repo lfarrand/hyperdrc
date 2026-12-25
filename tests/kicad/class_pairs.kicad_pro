@@ -48,6 +48,18 @@
       {
         "name": "Empty",
         "priority": 3
+      },
+      {
+        "name": "TieB",
+        "priority": 4,
+        "clearance": 0.15,
+        "diff_pair_gap": 0.2
+      },
+      {
+        "name": "TieA",
+        "priority": 4,
+        "clearance": 0.3,
+        "diff_pair_gap": 0.1
       }
     ],
     "meta": {
@@ -69,6 +81,14 @@
       {
         "netclass": "ClearOnly",
         "pattern": "C?_*"
+      },
+      {
+        "netclass": "TieB",
+        "pattern": "T?_*"
+      },
+      {
+        "netclass": "TieA",
+        "pattern": "T?_*"
       }
     ]
   }

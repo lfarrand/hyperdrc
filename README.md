@@ -20,7 +20,7 @@ board's custom rules (`.kicad_dru`), area and courtyard conditions included, and
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
-CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched 1,505
+CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched 1,506
 findings on 13 KiCad demo boards and 72 test boards. There were no missed or extra
 findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
 for some checks. This prevented comparison of 222 more findings.

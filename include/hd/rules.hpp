@@ -35,6 +35,12 @@ constexpr const char* kNetClassParameters[] = {"clearance", "track_width", "via_
                                                "microvia_drill", "diff_pair_width", "diff_pair_gap", "wire_width", "bus_width"};
 constexpr unsigned kTuningProfileBit = 1u << std::size(kNetClassParameters);
 
+// What the classes of a net give it (Rules::values_for).
+struct ClassValues {
+    double clearance = 0;
+    std::optional<double> diff_pair_gap;  // only when it is smaller than the clearance
+};
+
 struct NetClassPattern {
     std::string pattern;
     std::string netclass;
@@ -73,21 +79,18 @@ struct Rules {
     // (* and ?), case-sensitive, like KiCad.
     void add_pattern(const std::string& pattern, const std::string& netclass);
 
-    // The clearance KiCad would use for a net: of the classes it is assigned to or matches
-    // (all of them, as KiCad 9 combines them), the highest-priority one that sets a clearance;
-    // otherwise Default. Never below min_clearance. The empty net is always Default.
-    double clearance_for(const std::string& net) const;
+    // The clearance and the diff pair gap KiCad would use for a net. Each comes from the
+    // highest-priority class that sets it, of all the classes that the net is assigned to or
+    // matches (as KiCad 9 combines them), otherwise from Default. Of two classes with the same
+    // priority, the first by name comes first. The gap is there only when it is smaller than
+    // the clearance: it then applies between the net and its partner. Neither is below
+    // min_clearance. The empty net is always Default.
+    ClassValues values_for(const std::string& net) const;
     // The same before the min_clearance floor (a custom rule overriding it isn't floored).
-    double class_clearance_for(const std::string& net) const;
+    ClassValues class_values_for(const std::string& net) const;
     // The classes a net belongs to: its explicit assignments plus every matching pattern,
     // without duplicates (empty: Default).
     std::vector<std::string> classes_of(const std::string& net) const;
-    // KiCad's diff pair override: the gap comes from the highest-priority class of the net that
-    // sets one, otherwise Default, as the clearance does. A gap smaller than the clearance
-    // applies between the net and its partner. Returns the gap, or nullopt.
-    std::optional<double> diff_pair_gap_for(const std::string& net) const;
-    // The same before the min_clearance floor.
-    std::optional<double> class_diff_pair_gap_for(const std::string& net) const;
     // The classes of a net in KiCad's order for a composite class: by priority, then name, and
     // Default last when the others leave a parameter unset. Empty: in no class (Default).
     std::vector<std::string> classes_by_priority(const std::string& net) const;

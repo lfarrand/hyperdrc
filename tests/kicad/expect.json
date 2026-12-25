@@ -484,9 +484,9 @@
       }
     },
     "class_pairs": {
-      "why": "the diff pair gap and the clearance of a net come each from the highest-priority class that sets it, or from Default: also for a class that sets only one of them and for a net in two classes",
+      "why": "the diff pair gap and the clearance of a net come each from the highest-priority class that sets it, or from Default: also for a class that sets only one of them, for a net in two classes, and for two classes with the same priority, where the first by name comes first",
       "kicad": {
-        "clearance/error": 3
+        "clearance/error": 4
       }
     }
   }

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 #include <utility>
 
 #include "hd/dru.hpp"
@@ -81,19 +82,32 @@ std::vector<std::string> Rules::classes_of(const std::string& net) const {
     return out;
 }
 
-double Rules::class_clearance_for(const std::string& net) const {
-    double c = clearance;
-    const NetClass* best = nullptr;
+ClassValues Rules::class_values_for(const std::string& net) const {
+    // The class that comes first in classes_by_priority of those that set a value: by priority,
+    // then name (NET_SETTINGS::makeEffectiveNetclass).
+    auto first = classes.end(), first_gap = classes.end();
+    const auto before = [&](auto x, auto y) {
+        return y == classes.end() || std::tie(x->second.priority, x->first) < std::tie(y->second.priority, y->first);
+    };
     for (const auto& name : classes_of(net)) {
         auto it = classes.find(name);
-        if (it == classes.end() || !it->second.clearance) continue;
-        if (!best || it->second.priority < best->priority) best = &it->second;
+        if (it == classes.end()) continue;
+        if (it->second.clearance && before(it, first)) first = it;
+        if (it->second.diff_pair_gap && before(it, first_gap)) first_gap = it;
     }
-    if (best) c = *best->clearance;
-    return c;
+    ClassValues v;
+    v.clearance = first != classes.end() ? *first->second.clearance : clearance;
+    const std::optional<double> gap = first_gap != classes.end() ? first_gap->second.diff_pair_gap : default_diff_pair_gap;
+    if (gap && *gap < v.clearance) v.diff_pair_gap = gap;
+    return v;
 }
 
-double Rules::clearance_for(const std::string& net) const { return std::max(class_clearance_for(net), min_clearance); }
+ClassValues Rules::values_for(const std::string& net) const {
+    ClassValues v = class_values_for(net);
+    v.clearance = std::max(v.clearance, min_clearance);
+    if (v.diff_pair_gap) v.diff_pair_gap = std::max(*v.diff_pair_gap, min_clearance);
+    return v;
+}
 
 std::vector<std::string> Rules::classes_by_priority(const std::string& net) const {
     constexpr int kLast = std::numeric_limits<int>::max();
@@ -113,25 +127,6 @@ std::vector<std::string> Rules::classes_by_priority(const std::string& net) cons
         if (auto it = classes.find(n); it != classes.end()) missing &= ~it->second.parameters;
     if (missing) cls.emplace_back("Default");
     return cls;
-}
-
-std::optional<double> Rules::diff_pair_gap_for(const std::string& net) const {
-    std::optional<double> g = class_diff_pair_gap_for(net);
-    if (g) return std::max(*g, min_clearance);
-    return std::nullopt;
-}
-
-std::optional<double> Rules::class_diff_pair_gap_for(const std::string& net) const {
-    std::optional<double> gap = default_diff_pair_gap;
-    const NetClass* best = nullptr;
-    for (const auto& name : classes_of(net)) {
-        auto it = classes.find(name);
-        if (it == classes.end() || !it->second.diff_pair_gap) continue;
-        if (!best || it->second.priority < best->priority) best = &it->second;
-    }
-    if (best) gap = best->diff_pair_gap;
-    if (gap && *gap < class_clearance_for(net)) return gap;
-    return std::nullopt;
 }
 
 bool diff_pair_partner(std::string_view net, std::string& partner) {

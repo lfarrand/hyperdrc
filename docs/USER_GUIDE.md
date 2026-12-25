@@ -79,7 +79,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
 - **Net classes**: each class's clearance and diff pair gap, nets assigned explicitly, and
   pattern assignments (wildcards and regular expressions, matched case-sensitively against
   the whole net name). With KiCad 9's multiple classes per net, the highest-priority class
-  that sets a clearance wins; otherwise Default. The diff pair gap is found in the same way.
+  that sets a clearance wins; otherwise Default. Of two classes with the same priority, the
+  first by name wins. The diff pair gap is found in the same way.
 - **Diff pair gaps**: within a differential pair (nets named like `USB_DP`/`USB_DN`,
   `CLK+`/`CLK-`, `TX_P_1`/`TX_N_1`), a class's diff pair gap replaces its clearance when it
   is smaller, as KiCad does.

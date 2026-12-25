@@ -440,7 +440,7 @@ TEST_CASE("two margins add up to what any rule requires of the pair", "[margins]
         resolver.cache_nets(static_cast<int>(kNets.size()));
         MarginItems in{items, {}, {}, {}};
         for (const RuleItem& it : items) {
-            in.clearance.push_back(std::max(rules.clearance_for(kNets[static_cast<std::size_t>(it.net)]), it.local_clearance));
+            in.clearance.push_back(std::max(rules.values_for(kNets[static_cast<std::size_t>(it.net)]).clearance, it.local_clearance));
             in.copper.push_back(1 + r.below(50));
             in.holes.push_back(it.type == RuleItemType::Via ? 5 : 0);
         }

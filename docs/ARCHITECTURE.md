@@ -213,7 +213,9 @@ copper clearance or shorts. The output is identical for any thread count.
 pattern (whole-name wildcard or anchored regular expression, case-sensitive). The clearance is
 that of the highest-priority class that sets one, else Default's, never below the board
 minimum. The diff pair gap comes from the highest-priority class that sets one, else Default's.
-When it is smaller than the clearance, it replaces the clearance between partners. Rule
+When it is smaller than the clearance, it replaces the clearance between partners. Of two
+classes with the same priority, the first by name comes first. `Rules::values_for` finds the
+two values with one search for the classes. Rule
 conditions see the classes in KiCad's order (`Rules::classes_by_priority`): by priority, then
 name, and Default last when the others leave one of KiCad's parameters unset.
 

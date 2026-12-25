@@ -63,8 +63,8 @@ The 72 test boards in `tests/kicad` include the following cases.
 - Track angles in each direction, segment lengths, group membership and sheet membership
 - 35 creepage cases, including rotated slots and four project tolerances for curved walls
 
-On 2026-12-25, this build matched 693 findings on the 72 test
-boards and 812 on the 13 public demos. The 693 matches include all eight findings on
+On 2026-12-25, this build matched 694 findings on the 72 test
+boards and 812 on the 13 public demos. The 694 matches include all eight findings on
 `hole_spacing_limit`. There were no missed findings, extra findings or severity differences
 on these boards. KiCad's limits prevented comparison of 222 further findings. This
 macOS test used fresh KiCad 10.0.9 reports on the test boards and saved 10.0.9 reports on
