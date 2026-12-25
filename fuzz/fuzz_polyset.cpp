@@ -44,21 +44,30 @@ struct Bytes {
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     Bytes b{data, size};
     const PolySet s = b.set(), t = b.set();
+    // Arbitrary (possibly malformed) inputs with uncontained holes must never crash and must stay
+    // deterministic. Clipper2 2.0.1's Difference with NonZero fill (and KiCad 10.0.9's
+    // SHAPE_POLY_SET::BooleanSubtract) does not subtract a negative-winding orphan hole that
+    // crosses the subject outline, so boolean set-algebra is checked on normalized sets (u, v).
     for (const Op op : {Op::Union, Op::Intersection, Op::Difference}) {
         const PolySet r = combine(op, s, t);
         if (r != combine(op, s, t)) std::abort();
-        for (int k = 0; k < 24; ++k) {
-            const double x = (k % 6) * 60000 + 5123.5, y = (k / 6) * 90000 + 4321.5;
-            if (oracle::edge_distance(s, x, y) < 50 || oracle::edge_distance(t, x, y) < 50) continue;
-            const bool in = oracle::inside(s, x, y), other = oracle::inside(t, x, y);
-            if (op == Op::Union) continue;  // windings of the two sets add: checked below on one set
-            if (oracle::inside(r, x, y) != (op == Op::Intersection ? in && other : in && !other)) std::abort();
-        }
     }
-    const PolySet u = unite(s);
+    const PolySet u = unite(s), v = unite(t);
     for (int k = 0; k < 24; ++k) {
         const double x = (k % 6) * 60000 + 5123.5, y = (k / 6) * 90000 + 4321.5;
         if (oracle::edge_distance(s, x, y) >= 50 && oracle::inside(u, x, y) != oracle::inside(s, x, y)) std::abort();
+        if (oracle::edge_distance(t, x, y) >= 50 && oracle::inside(v, x, y) != oracle::inside(t, x, y)) std::abort();
+    }
+    for (const Op op : {Op::Union, Op::Intersection, Op::Difference}) {
+        const PolySet r = combine(op, u, v);
+        if (r != combine(op, u, v)) std::abort();
+        for (int k = 0; k < 24; ++k) {
+            const double x = (k % 6) * 60000 + 5123.5, y = (k / 6) * 90000 + 4321.5;
+            if (oracle::edge_distance(u, x, y) < 50 || oracle::edge_distance(v, x, y) < 50) continue;
+            const bool in = oracle::inside(u, x, y), other = oracle::inside(v, x, y);
+            const bool want = op == Op::Union ? (in || other) : op == Op::Intersection ? (in && other) : (in && !other);
+            if (oracle::inside(r, x, y) != want) std::abort();
+        }
     }
     const auto delta = static_cast<std::int32_t>(b.next() - 128);
     const auto join = static_cast<Join>(b.next() % 4);

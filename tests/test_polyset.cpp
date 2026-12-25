@@ -382,4 +382,27 @@ TEST_CASE("inscribed hole touching outline at every vertex stays a hole", "[poly
         CHECK(oracle::inside(u, 11000000.0, 8000000.0) == oracle::inside(s, 11000000.0, 8000000.0));
         CHECK(unite(u) == u);
     }
+
+    SECTION("orphan hole in Difference matches KiCad 10.0.9 and normalizes under unite") {
+        // Minimized from CI fuzz_polyset 76-byte reproducer: a clip Region whose outline is
+        // degenerate and whose hole crosses the subject outline. Both KiCad 10.0.9's
+        // SHAPE_POLY_SET::BooleanSubtract and hd::polyset::combine(Difference) match Clipper2
+        // 2.0.1 (area 22499952572), while uniting the clip first produces a positive outline and
+        // exact set subtraction (area 18899940000).
+        const PolySet subj = {{{{210000, 70000}, {220000, 280000}, {0, 160000}}, {}}};
+        const PolySet orphan_clip = {{{{190000, 190000}},
+                                      {{{190000, 190000}, {190000, 100000}, {110000, 210000}, {70000, 220000}}}}};
+        const PolySet raw_diff = combine(Op::Difference, subj, orphan_clip);
+        CHECK(raw_diff == combine(Op::Difference, subj, orphan_clip));
+        REQUIRE(raw_diff.size() == 1);
+        CHECK(area(raw_diff) == Catch::Approx(22499952572.0).margin(1.0));
+
+        const PolySet norm_clip = unite(orphan_clip);
+        REQUIRE(norm_clip.size() == 1);
+        CHECK(signed_area(norm_clip[0].outline) > 0.0);
+        const PolySet norm_diff = combine(Op::Difference, subj, norm_clip);
+        CHECK(area(norm_diff) == Catch::Approx(18899940000.0).margin(1.0));
+        CHECK_FALSE(oracle::inside(norm_diff, 185123.5, 184321.5));
+        CHECK(oracle::inside(norm_diff, 50000.0, 160000.0));
+    }
 }
