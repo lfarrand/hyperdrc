@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "lines_not_run": 1460,
+  "lines_not_run": 1537,
   "gcc": "13.3.0",
   "files": {
     "areas.cpp": 53,
@@ -11,7 +11,7 @@
     "creepage.cpp": 454,
     "creepage_board.cpp": 20,
     "drc.cpp": 150,
-    "dru.cpp": 164,
+    "dru.cpp": 241,
     "file_text.cpp": 3,
     "input.cpp": 26,
     "json.cpp": 49,
@@ -30,5 +30,5 @@
     "sexpr.cpp": 18,
     "track_checks.cpp": 6
   },
-  "cause": "Rebased from ba539fc to main 5593b38 (PRs #26, #28, #32: fast reader, SIMD scan, file_text, margins, compiled rules, track_checks) plus item 40 (--input - stdin reader in src/input.cpp, which file-based compared runs do not invoke)."
+  "cause": "Rebased from ba539fc to main 5593b38 (PRs #26, #28, #32: fast reader, SIMD scan, file_text, margins, compiled rules, track_checks) plus item 40 (--input - stdin reader in src/input.cpp, which file-based compared runs do not invoke) and 77 test-only lines in src/dru.cpp under HD_RULE_REFERENCE when built with HD_BUILD_TESTS=ON in CI coverage."
 }
