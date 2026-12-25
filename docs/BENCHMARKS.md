@@ -762,6 +762,23 @@ cold pass). Average process CPU time (`ru_utime + ru_stime`) per warm edit decre
 2.35 ms on 1 thread and 3.26 ms on 8 threads. Cold `connectivity` increased by 1.7 to 3.0 ms
 to build the cache.
 
+### Incremental creepage (item 44)
+
+Item 44 of [PLAN.md](PLAN.md) caches `CreepBody`, per-sheet snapshots, rule targets,
+per-network unreached arc counts and per-pair creepage results in `DrcCache::creep`. Measured
+on 2026-12-25 on macOS (Apple Clang 21, Release, `--serve --threads 4 --timing`), moving one
+track by 0.1 to 0.5 mm either far from the high-voltage nets or on a high-voltage net. Median
+`creepage` stage time in milliseconds across 9 alternating warm edits:
+
+| Board | Model | Searches | Cold creepage (ms) | Far-edit creepage (ms) | Far speed-up | Near-edit creepage (ms) | Near speed-up |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 20-net isolated HV board (10 slots) | physical | 360 | 30.01 | 0.204 | 146.9x | 1.07 | 27.9x |
+| 20-net isolated HV board (10 slots) | `--creepage-kicad` | 54 | 2.10 | 0.082 | 25.6x | 0.47 | 4.5x |
+| `video` demo (12 HV nets, 8 mm rule) | `--creepage-kicad` | 117 | 233.35 | 27.391 | 8.5x | 14.68 | 15.9x |
+
+The private MPS Switching Cell board cannot be run locally; its single-moved-track creepage
+time will be recorded from CI.
+
 ## How to reproduce
 
 ```bash

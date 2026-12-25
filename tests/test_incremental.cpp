@@ -1216,3 +1216,404 @@ TEST_CASE("incremental connectivity falls back safely on zone fill, no-net pad, 
         CHECK_FALSE(run_step(session, four).incremental);
     }
 }
+
+TEST_CASE("incremental creepage reuses unaffected pairs and handles barriers, bridges and fallbacks", "[incremental][creepage]") {
+    auto make_board = [](double hv1_y, double lv_x, double lv_y, double bridge_x, double float_x,
+                         double hole_x, bool include_arc, bool keep_hv3_close) {
+        std::ostringstream s;
+        s << "(kicad_pcb (general (thickness 1.6))\n"
+          << " (layers (0 F.Cu signal) (1 In1.Cu signal) (2 B.Cu signal) (25 Edge.Cuts user))\n"
+          << " (net 0 \"\") (net 1 HV1) (net 2 HV2) (net 3 HV3) (net 4 HV4) (net 5 LV) (net 6 BRIDGE)\n"
+          << " (gr_rect (start 0 0) (end 100 40) (stroke (width 0.05)) (fill no) (layer Edge.Cuts) (uuid e0))\n"
+          // Left HV pair (HV1/HV2, ~4 mm apart; via + pad + zone witnesses too).
+          << " (segment (start 5 " << hv1_y << ") (end 15 " << hv1_y << ") (width 0.3) (layer F.Cu) (net 1) (uuid t_hv1))\n"
+          << " (segment (start 5 14) (end 15 14) (width 0.3) (layer F.Cu) (net 2) (uuid t_hv2))\n"
+          << " (via (at 7 14) (size 0.8) (drill 0.4) (layers F.Cu B.Cu) (net 2) (uuid v_hv2))\n"
+          // Right HV pair (HV3/HV4, far away at x=75..85, with pad and zone witnesses).
+          << " (footprint \"Lib:R\" (layer \"F.Cu\") (at 75 10) (uuid \"fp_hv3\")"
+          << "  (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 3) (uuid \"pad_hv3\")))\n"
+          << " (zone (net 4) (layer F.Cu) (uuid \"z_hv4\") (polygon (pts (xy 74 " << (keep_hv3_close ? 12 : 30)
+          << ") (xy 76 " << (keep_hv3_close ? 12 : 30) << ") (xy 76 " << (keep_hv3_close ? 14 : 32)
+          << ") (xy 74 " << (keep_hv3_close ? 14 : 32) << ")))"
+          << "  (filled_polygon (layer F.Cu) (pts (xy 74 " << (keep_hv3_close ? 12 : 30)
+          << ") (xy 76 " << (keep_hv3_close ? 12 : 30) << ") (xy 76 " << (keep_hv3_close ? 14 : 32)
+          << ") (xy 74 " << (keep_hv3_close ? 14 : 32) << "))))\n"
+          // Movable LV track (starts far away at x=45; can move to block HV1/HV2 in KiCad mode).
+          << " (segment (start " << lv_x << " " << lv_y << ") (end " << (lv_x + 12) << " " << lv_y
+          << ") (width 0.25) (layer F.Cu) (net 5) (uuid t_lv))\n"
+          // Movable other-net bridge track (can bridge HV1/HV2 in physical mode).
+          << " (segment (start " << bridge_x << " 11.5) (end " << (bridge_x + 4) << " 12.5) (width 0.3) (layer F.Cu) (net 6) (uuid t_bridge))\n"
+          // Movable floating track (net 0).
+          << " (segment (start " << float_x << " 25) (end " << (float_x + 3) << " 25) (width 0.3) (layer F.Cu) (net 0) (uuid t_float))\n"
+          // Inner-layer track (unchanged on F.Cu/B.Cu edits).
+          << " (segment (start 5 10) (end 15 10) (width 0.25) (layer In1.Cu) (net 1) (uuid t_in1))\n"
+          << " (segment (start 5 12) (end 15 12) (width 0.25) (layer In1.Cu) (net 2) (uuid t_in2))\n"
+          // NPTH hole near x=hole_x.
+          << " (footprint \"Lib:H\" (layer \"F.Cu\") (at " << hole_x << " 30) (uuid \"fp_hole\")"
+          << "  (pad \"\" np_thru_hole circle (at 0 0) (size 2 2) (drill 2) (layers \"*.Cu\") (uuid \"pad_hole\")))\n";
+        if (include_arc)
+            s << " (arc (start 46 28) (mid 48 27) (end 50 28) (width 0.3) (layer F.Cu) (net 5) (uuid a_lv))\n";
+        s << ")";
+        return s.str();
+    };
+
+    const std::string dru_plain =
+        "(version 1)\n"
+        "(rule hv_all (condition \"A.NetName == 'HV*' && B.NetName == 'HV*'\") (constraint creepage (min 6mm)))\n";
+    const auto rules_plain = std::make_shared<RuleFile>(parse_rule_file(dru_plain, {{"F.Cu"}, {"In1.Cu"}, {"B.Cu"}}));
+    const auto rules_wider = std::make_shared<RuleFile>(
+        parse_rule_file("(version 1)\n(rule all (constraint creepage (min 7mm)))\n", {{"F.Cu"}, {"In1.Cu"}, {"B.Cu"}}));
+
+    for (bool kicad_mode : {false, true}) {
+        INFO("kicad_mode=" << kicad_mode);
+        test::EditSequence seq;
+        seq.options.creepage = true;
+        seq.options.creepage_kicad = kicad_mode;
+        seq.rules.custom = rules_plain;
+
+        // 1. Cold run.
+        const std::string b0 = make_board(10, 45, 20, 45, 55, 50, true, true);
+        REQUIRE(seq.compare(b0, seq.session.read(b0)));
+        auto st = creep_cache_stats(seq.session);
+        CHECK(st.full);
+        CHECK(st.reused == 0);
+        CHECK(st.searched >= 2);
+
+        // 2. Move far-away LV track: all HV pairs reused, 0 searched!
+        const std::string b_far = make_board(10, 46, 21, 45, 55, 50, true, true);
+        auto e_far = seq.session.read(b_far);
+        CHECK(e_far.local);
+        REQUIRE(seq.compare(b_far, std::move(e_far)));
+        st = creep_cache_stats(seq.session);
+        CHECK_FALSE(st.full);
+        CHECK(st.reused >= 2);
+        CHECK(st.searched == 0);
+
+        // 3. Move HV1 slightly: HV1/HV2 re-searched, HV3/HV4 (and In1.Cu) reused!
+        const std::string b_hv1 = make_board(10.5, 46, 21, 45, 55, 50, true, true);
+        auto e_hv1 = seq.session.read(b_hv1);
+        CHECK(e_hv1.local);
+        REQUIRE(seq.compare(b_hv1, std::move(e_hv1)));
+        st = creep_cache_stats(seq.session);
+        CHECK_FALSE(st.full);
+        CHECK(st.reused >= 1);
+        CHECK(st.searched >= 1);
+
+        // 4. Move LV track into the gap between HV1 and HV2 (blocks path in KiCad mode, bridges in physical mode).
+        const std::string b_block = make_board(10.5, 4, 12.0, 45, 55, 50, true, true);
+        auto e_block = seq.session.read(b_block);
+        CHECK(e_block.local);
+        REQUIRE(seq.compare(b_block, std::move(e_block)));
+        st = creep_cache_stats(seq.session);
+        CHECK_FALSE(st.full);
+        CHECK(st.reused >= 1);
+        CHECK(st.searched >= 1);
+
+        // 5. Move LV track back out (unblocks in KiCad mode, unbridges in physical mode).
+        const std::string b_unblock = make_board(10.5, 46, 21, 45, 55, 50, true, true);
+        auto e_unblock = seq.session.read(b_unblock);
+        CHECK(e_unblock.local);
+        REQUIRE(seq.compare(b_unblock, std::move(e_unblock)));
+        st = creep_cache_stats(seq.session);
+        CHECK_FALSE(st.full);
+        CHECK(st.reused >= 1);
+        CHECK(st.searched >= 1);
+
+        // 6. Move other-net bridge track near HV1/HV2, then back away (tests physical bridging chain).
+        const std::string b_bridge = make_board(10.5, 46, 21, 8, 55, 50, true, true);
+        REQUIRE(seq.compare(b_bridge, seq.session.read(b_bridge)));
+        const std::string b_unbridge = make_board(10.5, 46, 21, 45, 55, 50, true, true);
+        REQUIRE(seq.compare(b_unbridge, seq.session.read(b_unbridge)));
+
+        // 7. Move NPTH hole: must fall back to full creepage check!
+        const std::string b_hole = make_board(10.5, 46, 21, 45, 55, 48, true, true);
+        REQUIRE(seq.compare(b_hole, seq.session.read(b_hole)));
+        CHECK(creep_cache_stats(seq.session).full);
+
+        // 8. Switch creepage model: must fall back to full creepage check!
+        seq.options.creepage_kicad = !kicad_mode;
+        REQUIRE(seq.compare(b_hole, seq.session.read(b_hole)));
+        CHECK(creep_cache_stats(seq.session).full);
+        seq.options.creepage_kicad = kicad_mode;
+
+        // 9. Switch custom rules (including all-net creepage with unreached arc near curved hole!).
+        seq.rules.custom = rules_wider;
+        REQUIRE(seq.compare(b_hole, seq.session.read(b_hole)));
+        CHECK(creep_cache_stats(seq.session).full);
+
+        // 10. Remove the arc near the curved hole while HV3/HV4 stays clean (tests unreached-arc recompute).
+        const std::string b_noarc = make_board(10.5, 46, 21, 45, 55, 48, false, true);
+        REQUIRE(seq.compare(b_noarc, seq.session.read(b_noarc)));
+        CHECK_FALSE(creep_cache_stats(seq.session).full);
+
+        // 11. Disable creepage, then re-enable it.
+        seq.options.creepage = false;
+        REQUIRE(seq.compare(b_noarc, seq.session.read(b_noarc)));
+        CHECK(creep_cache_stats(seq.session).full);
+        seq.options.creepage = true;
+        REQUIRE(seq.compare(b_noarc, seq.session.read(b_noarc)));
+        CHECK(creep_cache_stats(seq.session).full);
+    }
+}
+
+TEST_CASE("randomized edit sequences with creepage rules match fresh runs byte-for-byte", "[incremental][creepage]") {
+    for (bool kicad_mode : {false, true}) {
+        for (bool conditional : {false, true}) {
+            INFO("kicad_mode=" << kicad_mode << " conditional=" << conditional);
+            std::mt19937 rng(44001u + (kicad_mode ? 10u : 0u) + (conditional ? 1u : 0u));
+            test::CreepEditSequence seq(kicad_mode, conditional);
+            seq.options.threads = kicad_mode ? 4 : 1;
+            // Seed initial board with several items.
+            for (unsigned init : {1, 14, 27, 40, 53, 66, 79, 92, 105, 118}) seq.change(init);
+            std::size_t total_reused = 0;
+            for (unsigned step = 0; step < 120; ++step) {
+                const unsigned b = (step % 29 == 0) ? (254u + (step / 29u) % 2u) : (rng() % 250u);
+                const auto text = seq.change(b);
+                INFO("step=" << step << " byte=" << b);
+                auto edits = seq.session.read(text);
+                REQUIRE(seq.compare(text, std::move(edits)));
+                total_reused += creep_cache_stats(seq.session).reused;
+            }
+            CHECK(total_reused > 0);
+        }
+    }
+}
+
+TEST_CASE("serve reuses creepage across re-parsed rule files and matches fresh cli runs", "[incremental][creepage]") {
+    auto board_text = [](double lv_x) {
+        std::ostringstream s;
+        s << "(kicad_pcb (general (thickness 1.6))\n"
+          << " (layers (0 F.Cu signal) (2 B.Cu signal) (25 Edge.Cuts user))\n"
+          << " (net 0 \"\") (net 1 HV1) (net 2 HV2) (net 3 LV)\n"
+          << " (gr_rect (start 0 0) (end 80 30) (stroke (width 0.05)) (fill no) (layer Edge.Cuts) (uuid e0))\n"
+          << " (segment (start 5 10) (end 15 10) (width 0.3) (layer F.Cu) (net 1) (uuid hv1))\n"
+          << " (segment (start 5 13) (end 15 13) (width 0.3) (layer F.Cu) (net 2) (uuid hv2))\n"
+          << " (segment (start " << lv_x << " 10) (end " << (lv_x + 5) << " 10) (width 0.25) (layer F.Cu) (net 3) (uuid lv))\n"
+          << ")";
+        return s.str();
+    };
+    const auto path = test::write_tmp("serve_creep.kicad_pcb", board_text(50.0));
+    test::write_tmp("serve_creep.kicad_dru",
+                    "(version 1)\n(rule hv (condition \"A.NetName == 'HV*' && B.NetName == 'HV*'\") (constraint creepage (min 6mm)))\n");
+    for (const bool kicad_mode : {false, true}) {
+        test::write_tmp("serve_creep.kicad_pcb", board_text(50.0));
+        std::vector<std::string> base_args = {"--no-project", "--threads", "1"};
+        if (kicad_mode) base_args.push_back("--creepage-kicad");
+        std::vector<std::string> serve_args = base_args;
+        serve_args.push_back("--serve");
+        const std::string hello = "{\"op\":\"hello\",\"version\":1}\n";
+        const std::string req = "{\"op\":\"check\",\"input\":" + json_string(path.string()) + "}\n";
+        const std::string quit = "{\"op\":\"quit\"}\n";
+        std::istringstream in(hello + req + req + quit);
+        std::ostringstream out, err;
+        auto* saved = std::cin.rdbuf(in.rdbuf());
+        CHECK(run_cli(serve_args, out, err) == 0);
+        std::cin.rdbuf(saved);
+
+        std::vector<std::string> fresh_args = base_args;
+        fresh_args.insert(fresh_args.end(), {"--input", path.string(), "--report", "-"});
+        std::ostringstream fresh_out, fresh_err;
+        CHECK(run_cli(fresh_args, fresh_out, fresh_err) == kExitViolations);
+        auto strip_time = [](const std::string& json_line) {
+            auto j = parse_json(json_line);
+            const auto* rep = j.get("report") ? j.get("report") : &j;
+            REQUIRE(rep->get("violations"));
+            return std::make_pair(rep->get("violations")->array.size(), rep->get("stats")->get("creepage_searches")->number);
+        };
+        std::istringstream lines(out.str());
+        std::string l_hello, l1, l2;
+        REQUIRE(std::getline(lines, l_hello).good());
+        REQUIRE(std::getline(lines, l1).good());
+        REQUIRE(std::getline(lines, l2).good());
+        CHECK(strip_time(l1) == strip_time(fresh_out.str()));
+        CHECK(strip_time(l2) == strip_time(fresh_out.str()));
+    }
+}
+
+TEST_CASE("incremental kicad creepage preserves kicad_unreached when non-arc copper activates a round hole",
+          "[incremental][creepage]") {
+    // Round NPTH hole (r = 0.5 mm) at (15, 15), creepage min 5.0 mm:
+    // - Net 1 arc has d_arc ~= 3.6 mm -> d_arc - r <= 5.0 mm, but 2*d_arc - 2*r > 5.0 mm.
+    // - Net 2 non-arc segment at x = 14.0 has d ~= 1.0 mm -> 2*d - 2*r <= 5.0 mm, so the hole
+    //   enters circles_ ONLY because Net 2's non-arc copper is in the network.
+    // Both partial-dirty edits (Net 3 y: 25 -> 26) and clean-probe edits (Net 3 x: 35 -> 60,
+    // shrinking all_wanted) must keep kicad_unreached == 1 and complete == false, byte-identical
+    // to fresh runs.
+    auto make_board = [](double n3_x, double n3_y) {
+        std::ostringstream s;
+        s << "(kicad_pcb (version 20241229) (general (thickness 1.6))\n"
+          << " (layers (0 F.Cu signal) (2 B.Cu signal) (25 Edge.Cuts user))\n"
+          << " (net 0 \"\") (net 1 N1) (net 2 N2) (net 3 N3) (net 4 N4)\n"
+          << " (gr_rect (start 0 0) (end 50 40) (stroke (width 0.05)) (fill no) (layer Edge.Cuts) (uuid e0))\n"
+          << " (footprint H (layer F.Cu) (at 15 15) (uuid fp-h)\n"
+          << "   (pad \"\" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) (layers *.Cu *.Mask) (uuid hole-1)))\n"
+          << " (arc (start 19 14) (mid 18.6 15) (end 19 16) (width 0.4) (layer F.Cu) (net 1) (uuid n1-arc))\n"
+          << " (segment (start 14 14.5) (end 14 15.5) (width 0.4) (layer F.Cu) (net 2) (uuid n2-seg))\n"
+          << " (segment (start " << n3_x << " " << n3_y << ") (end " << (n3_x + 4) << " " << n3_y
+          << ") (width 0.4) (layer F.Cu) (net 3) (uuid n3-seg))\n"
+          << " (segment (start 35 28) (end 39 28) (width 0.4) (layer F.Cu) (net 4) (uuid n4-seg))\n"
+          << ")";
+        return s.str();
+    };
+    const std::string dru = "(version 1)\n(rule cr (constraint creepage (min 5mm)))\n";
+    Rules rules;
+    rules.custom = std::make_shared<RuleFile>(parse_rule_file(dru, {{"F.Cu"}, {"B.Cu"}}));
+    REQUIRE(rules.custom->errors.empty());
+    DrcOptions opt;
+    opt.threads = 1;
+    opt.creepage_kicad = true;
+
+    const std::string b0 = make_board(35.0, 25.0);
+    const std::string b_partial = make_board(35.0, 26.0);  // Reproducer A: partial dirty
+    const std::string b_clean = make_board(60.0, 25.0);    // Reproducer B: clean probe (all_wanted shrinks)
+
+    // 1. Direct BoardSession differential check for both reproducers.
+    for (const auto& [label, edited] : std::vector<std::pair<const char*, std::string>>{
+             {"partial-dirty", b_partial}, {"clean-probe", b_clean}}) {
+        INFO("reproducer=" << label);
+        BoardSession sess;
+        auto e0 = sess.read(b0);
+        const DrcResult r0 = sess.check(rules, opt, e0);
+        REQUIRE(r0.creepage_arcs_unchecked == 1);
+
+        auto e1 = sess.read(edited);
+        REQUIRE(e1.local);
+        const DrcResult inc = sess.check(rules, opt, e1);
+        const DrcResult fresh = run_drc(read_board(edited), rules, opt);
+        CHECK(inc.creepage_arcs_unchecked == 1);
+        CHECK(fresh.creepage_arcs_unchecked == 1);
+        CHECK(creep_cache_stats(sess).reused > 0);
+        CHECK(test::canonical(sess.board, rules, inc) == test::canonical(read_board(edited), rules, fresh));
+    }
+
+    // 2. End-to-end CLI --serve --creepage-kicad vs fresh CLI (byte-identical complete: false).
+    auto normalize_cli = [](const std::string& json_text) {
+        auto j = parse_json(json_text);
+        const Json* rep = j.get("report") ? j.get("report") : &j;
+        REQUIRE(rep->get("complete"));
+        REQUIRE(rep->get("violations"));
+        REQUIRE(rep->get("notes"));
+        REQUIRE(rep->get("stats"));
+        std::ostringstream s;
+        s << "complete=" << (rep->get("complete")->boolean ? "true" : "false")
+          << ";viols=" << rep->get("violations")->array.size()
+          << ";searches=" << rep->get("stats")->get("creepage_searches")->number
+          << ";notes=" << rep->get("notes")->array.size();
+        for (const auto& n : rep->get("notes")->array) s << "|" << n.string;
+        return s.str();
+    };
+    struct EditBetweenRequests : std::streambuf {
+        std::filesystem::path file;
+        std::string req, edited;
+        int stage = 0;
+        std::string cur;
+        int_type underflow() override {
+            if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
+            if (stage == 0) {
+                cur = "{\"op\":\"hello\",\"version\":1}\n" + req;
+                ++stage;
+            } else if (stage == 1) {
+                std::ofstream f(file, std::ios::binary | std::ios::trunc);
+                f << edited;
+                cur = req + "{\"op\":\"quit\"}\n";
+                ++stage;
+            } else {
+                return traits_type::eof();
+            }
+            setg(cur.data(), cur.data(), cur.data() + cur.size());
+            return traits_type::to_int_type(*gptr());
+        }
+    };
+    const auto path = test::write_tmp("serve_unreached.kicad_pcb", b0);
+    test::write_tmp("serve_unreached.kicad_dru", dru);
+    for (const auto& [label, edited] : std::vector<std::pair<const char*, std::string>>{
+             {"partial-dirty", b_partial}, {"clean-probe", b_clean}}) {
+        INFO("cli-serve=" << label);
+        test::write_tmp("serve_unreached.kicad_pcb", b0);
+        EditBetweenRequests buf;
+        buf.file = path;
+        buf.req = "{\"op\":\"check\",\"input\":" + json_string(path.string()) + "}\n";
+        buf.edited = edited;
+        std::istream in(&buf);
+        std::ostringstream out, err;
+        auto* saved = std::cin.rdbuf(in.rdbuf());
+        CHECK(run_cli({"--no-project", "--threads", "1", "--creepage-kicad", "--serve"}, out, err) == 0);
+        std::cin.rdbuf(saved);
+
+        test::write_tmp("serve_unreached.kicad_pcb", edited);
+        std::ostringstream fresh_out, fresh_err;
+        const int fresh_rc = run_cli({"--no-project", "--threads", "1", "--creepage-kicad", "--input", path.string(), "--report", "-"},
+                                     fresh_out, fresh_err);
+        CHECK(fresh_rc == (std::string(label) == "partial-dirty" ? kExitViolations : kExitIncomplete));
+
+        std::istringstream lines(out.str());
+        std::string l_hello, l1, l2;
+        REQUIRE(std::getline(lines, l_hello).good());
+        REQUIRE(std::getline(lines, l1).good());
+        REQUIRE(std::getline(lines, l2).good());
+        const auto j2 = parse_json(l2);
+        REQUIRE(j2.get("exit_code"));
+        CHECK(j2.get("exit_code")->number == fresh_rc);
+        REQUIRE(j2.get("report"));
+        CHECK(j2.get("report")->get("complete")->boolean == false);
+        CHECK(normalize_cli(l2) == normalize_cli(fresh_out.str()));
+    }
+}
+
+TEST_CASE("incremental creepage invalidates refilled zones while reusing unaffected pairs", "[incremental][creepage]") {
+    auto make_board = [](double z1_y1, double z2_y1) {
+        std::ostringstream s;
+        s << "(kicad_pcb (version 20241229) (general (thickness 1.6))\n"
+          << " (layers (0 F.Cu signal) (2 B.Cu signal) (25 Edge.Cuts user))\n"
+          << " (net 0 \"\") (net 1 HV1) (net 2 HV2) (net 3 HV3) (net 4 HV4)\n"
+          << " (gr_rect (start 0 0) (end 100 40) (stroke (width 0.05)) (fill no) (layer Edge.Cuts) (uuid e0))\n"
+          // Left HV pair: track HV1 + filled zone HV2 (refill moves z1_y1).
+          << " (segment (start 5 10) (end 15 10) (width 0.3) (layer F.Cu) (net 1) (uuid t_hv1))\n"
+          << " (zone (net 2) (net_name \"HV2\") (layer \"F.Cu\") (uuid \"z_hv2\")\n"
+          << "  (polygon (pts (xy 5 11) (xy 15 11) (xy 15 20) (xy 5 20)))\n"
+          << "  (filled_polygon (layer \"F.Cu\") (pts (xy 5 " << z1_y1 << ") (xy 15 " << z1_y1
+          << ") (xy 15 20) (xy 5 20))))\n"
+          // Right HV pair far away: track HV3 + filled zone HV4 (untouched when z_hv2 refills).
+          << " (segment (start 75 10) (end 85 10) (width 0.3) (layer F.Cu) (net 3) (uuid t_hv3))\n"
+          << " (zone (net 4) (net_name \"HV4\") (layer \"F.Cu\") (uuid \"z_hv4\")\n"
+          << "  (polygon (pts (xy 75 11) (xy 85 11) (xy 85 20) (xy 75 20)))\n"
+          << "  (filled_polygon (layer \"F.Cu\") (pts (xy 75 " << z2_y1 << ") (xy 85 " << z2_y1
+          << ") (xy 85 20) (xy 75 20))))\n"
+          << ")";
+        return s.str();
+    };
+    const auto rules_file = std::make_shared<RuleFile>(
+        parse_rule_file("(version 1)\n(rule cr (constraint creepage (min 6mm)))\n", {{"F.Cu"}, {"B.Cu"}}));
+    for (bool kicad_mode : {false, true}) {
+        INFO("kicad_mode=" << kicad_mode);
+        test::EditSequence seq;
+        seq.options.creepage = true;
+        seq.options.creepage_kicad = kicad_mode;
+        seq.rules.custom = rules_file;
+
+        const std::string b0 = make_board(14.0, 14.0);
+        REQUIRE(seq.compare(b0, seq.session.read(b0)));
+        CHECK(creep_cache_stats(seq.session).full);
+
+        // Refill left zone HV2 closer to HV1: HV1/HV2 must re-search while HV3/HV4 reuses cache.
+        const std::string b1 = make_board(12.0, 14.0);
+        auto e1 = seq.session.read(b1);
+        CHECK(e1.local);
+        CHECK(e1.zones_changed);
+        REQUIRE(seq.compare(b1, std::move(e1)));
+        const auto st1 = creep_cache_stats(seq.session);
+        CHECK_FALSE(st1.full);
+        CHECK(st1.reused >= 1);
+        CHECK(st1.searched >= 1);
+
+        // Refill left zone HV2 back to 14.0 (distance increases again).
+        auto e2 = seq.session.read(b0);
+        CHECK(e2.local);
+        CHECK(e2.zones_changed);
+        REQUIRE(seq.compare(b0, std::move(e2)));
+        const auto st2 = creep_cache_stats(seq.session);
+        CHECK_FALSE(st2.full);
+        CHECK(st2.reused >= 1);
+        CHECK(st2.searched >= 1);
+    }
+}

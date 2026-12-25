@@ -457,8 +457,23 @@ Each check produces a report that is byte-identical to a fresh full run (except 
   and zone-to-zone findings, subtracts old dirty pairs from `pairs_tested`, and tests only new
   dirty pairs, dirty shapes against unchanged fills, dirty fills against shapes in their
   expanded search boxes, and dirty fills against same-layer fills of other zones. `FullBoard`
-  checks (`track_angle`, `items_not_allowed`, `creepage`) always run on the full board before
-  deterministic post-processing.
+  checks (`track_angle`, `items_not_allowed`) always run on the full board before
+  deterministic post-processing; `creepage` uses `CreepCache` below.
+- **Incremental creepage (item 44, `CreepCache` in `src/drc.cpp`).** `DrcCache::creep` keeps
+  the board surface (`CreepBody`), per-sheet copper and barrier snapshots, cached
+  `(sheet, na, nb)` rule targets, per-network unreached arc counts and per-pair search results
+  across local edits (including island-diffed zone refills from item 45). When the outline,
+  any unplated hole or slot, the rules, the stackup or the creepage mode changes, the checker
+  runs a full creepage pass. On a local edit, KiCad's model searches again only pairs whose
+  nets or zone fills changed on that sheet, whose `net_limit` changed, or where a changed
+  straight-track barrier (at its old or new position) lies within the pair's target distance
+  of both nets' copper boxes. The physical model builds per-sheet connected components chained
+  at the worst creepage distance and searches again only pairs whose conductors lie in a
+  component with a changed conductor or zone fill (old or new). Clean pairs reuse their cached
+  paths and remapped witness references; dirty pairs build a targeted `creep::Network` for
+  only those pairs or components (plus all wanted-net copper when curved holes and arcs are
+  present in KiCad's model so `kicad_unreached()` stays exact) and release it after searching
+  so output stays byte-identical to a fresh run.
 
 ## Robustness
 
