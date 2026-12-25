@@ -636,3 +636,15 @@ TEST_CASE("cli: --creepage-table writes deterministic CSV matching findings and 
     }
 }
 
+TEST_CASE("cli: malformed board outlines fail closed in creepage", "[cli][creepage]") {
+    hd::test::Pcb p(false);
+    p.edge_rect(0, 0, 40, 40);
+    p.edge_rect(15, -5, 25, 25);  // crosses the outer outline
+    p.segment(8, 10, 8, 12, 0.5, "F.Cu", "A").segment(32, 10, 32, 12, 0.5, "F.Cu", "B");
+    auto in = hd::test::write_tmp("creep_malformed.kicad_pcb", p.str());
+    hd::test::write_tmp("creep_malformed.kicad_dru", "(version 1)\n(rule cr (constraint creepage (min 10mm)))\n");
+    Run r = run({"--input", in.string(), "--no-project", "-v"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.err, ContainsSubstring("creepage not fully checked:"));
+    CHECK_THAT(r.err, ContainsSubstring("board outline or cutout overlap"));
+}

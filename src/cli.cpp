@@ -454,6 +454,11 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                               " arc(s) within reach of a curved board edge or hole, which KiCad's model joins in a way "
                               "--creepage-kicad doesn't reproduce (a path round that edge from the arc isn't searched)");
         }
+        if (r.creepage_outlines_unchecked) {
+            incomplete = true;
+            b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_outlines_unchecked) +
+                              " board outline or cutout overlap(s) are malformed or not fully modelled across two-sided walls");
+        }
         if (r.track_lengths_unchecked) {
             incomplete = true;
             b.notes.push_back("track_segment_length not fully checked: " + std::to_string(r.track_lengths_unchecked) +

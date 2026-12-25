@@ -79,7 +79,9 @@ struct EdgeSeg {
     Vec drawn_centre, drawn_start, drawn_end;
     double width = 0;          // the line width
     double corner_radius = 0;  // of a rectangle, which is read with square corners
-    std::string kind;     // gr_line, gr_arc, gr_circle, gr_rect, gr_poly (fp_... in a footprint)
+    bool filled = false;       // filled Edge.Cuts graphic (solid rect/poly, or solid/hatched circle)
+    int fill_poly = -1;        // index into Board::edge_polys for a filled rect or poly, else -1
+    std::string kind;          // gr_line, gr_arc, gr_circle, gr_rect, gr_poly (fp_... in a footprint)
     std::string uuid;
     int line = 0;
 };
@@ -207,6 +209,7 @@ struct Board {
     std::vector<Track> tracks;
     std::vector<Via> vias;
     std::vector<EdgeSeg> edges;
+    std::vector<Polygon> edge_polys;        // filled Edge.Cuts rectangles and polygons (EdgeSeg::fill_poly)
     std::size_t edge_items = 0;             // source outline graphics (board and footprints)
     std::vector<Footprint> footprints;
     std::vector<Pad> pads;

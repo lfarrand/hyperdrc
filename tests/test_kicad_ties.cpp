@@ -82,11 +82,15 @@ TEST_CASE("touching at a required distance of 0: only shapes measured from their
     CHECK(edge(footprint("R", 10, 0.5, "(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 1 \"GND\"))")) == 1);
     // An arc track is measured from its outline as well.
     CHECK(edge("(arc (start 9 1.1) (mid 10 0.1) (end 11 1.1) (width 0.2) (layer \"F.Cu\") (net 1))") == 1);
-    // A circle on the outline is an arc in KiCad: a via touching it collides, a track doesn't.
-    const std::string hole = "(gr_circle (center 25 25) (end 26 25) (layer \"Edge.Cuts\") (uuid \"c\"))";
+    // An unfilled circle on the outline is an arc in KiCad: a via touching it collides, a track
+    // doesn't. Without width or fill, KiCad auto-fills the circle as a SHAPE_CIRCLE (adds radius),
+    // so a touching via doesn't collide.
+    const std::string hole = "(gr_circle (center 25 25) (end 26 25) (stroke (width 0.1)) (fill none) (layer \"Edge.Cuts\") (uuid \"c\"))";
     CHECK(edge(hole + " (via (at 25 23.7) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net 1))") == 1);
     CHECK(edge(hole + " (segment (start 24 23.9) (end 26 23.9) (width 0.2) (layer \"F.Cu\") (net 1))") == 0);
     CHECK(edge(hole + " (segment (start 24 23.900001) (end 26 23.900001) (width 0.2) (layer \"F.Cu\") (net 1))") == 1);
+    const std::string filled_hole = "(gr_circle (center 25 25) (end 26 25) (layer \"Edge.Cuts\") (uuid \"c2\"))";
+    CHECK(edge(filled_hole + " (via (at 25 23.7) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net 1))") == 0);
 
     // Hole clearance 0: a hole adds its radius, so touching it isn't a collision.
     auto npth = [&](const std::string& item) {

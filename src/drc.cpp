@@ -721,7 +721,36 @@ struct Checker {
         for (std::size_t i = 0; i < board.edges.size(); ++i) {
             const EdgeSeg& e = board.edges[i];
             if (static_cast<std::size_t>(e.item) >= first_edge.size()) first_edge.resize(static_cast<std::size_t>(e.item) + 1, -1);
-            if (first_edge[static_cast<std::size_t>(e.item)] < 0) first_edge[static_cast<std::size_t>(e.item)] = static_cast<int>(i);
+            const bool is_first = first_edge[static_cast<std::size_t>(e.item)] < 0;
+            if (is_first) first_edge[static_cast<std::size_t>(e.item)] = static_cast<int>(i);
+            if (e.filled) {
+                if (e.fill_poly >= 0) {
+                    if (!is_first) continue;  // one filled polygon shape for the whole graphic
+                    Shape s;
+                    s.kind = SKind::Edge;
+                    s.src = ItemKind::Edge;
+                    s.src_index = static_cast<int>(i);
+                    s.item = e.item;
+                    s.poly = &board.edge_polys[static_cast<std::size_t>(e.fill_poly)];
+                    s.layers = all_layers;
+                    s.rkey = edge_key[i];
+                    shapes.push_back(s);
+                } else if (e.curved) {
+                    // Solid or hatched Edge.Cuts circle: KiCad tests it as a filled SHAPE_CIRCLE.
+                    Shape s;
+                    s.kind = SKind::Edge;
+                    s.src = ItemKind::Edge;
+                    s.src_index = static_cast<int>(i);
+                    s.item = e.item;
+                    s.a = s.b = e.geom.c;
+                    s.r = e.geom.r;
+                    s.circle = true;
+                    s.layers = all_layers;
+                    s.rkey = edge_key[i];
+                    shapes.push_back(s);
+                }
+                continue;
+            }
             Shape s;
             s.kind = SKind::Edge;
             s.src = ItemKind::Edge;
@@ -1672,9 +1701,10 @@ struct Checker {
     struct CreepStats {
         std::size_t pairs = 0;     // net pairs within the largest creepage of each other
         std::size_t searches = 0;  // engine runs
-        std::size_t arcs_unreached = 0;  // KiCad's model: arcs near a curved wall (Network::kicad_unreached)
-        std::size_t groove_unsettled = 0;  // DrcResult::creepage_groove_unsettled
-        std::string groove_unchecked;      // DrcResult::creepage_groove_unchecked
+        std::size_t arcs_unreached = 0;      // KiCad's model: arcs near a curved wall (Network::kicad_unreached)
+        std::size_t groove_unsettled = 0;    // DrcResult::creepage_groove_unsettled
+        std::string groove_unchecked;        // DrcResult::creepage_groove_unchecked
+        std::size_t outlines_unchecked = 0;  // Malformed outer outlines or unmerged curved two-sided overlaps.
     };
 
     static double box_gap(const BBox& a, const BBox& b) {
@@ -1923,6 +1953,7 @@ struct Checker {
         bool groove = kicad_mode && kicad_groove && rules.min_groove_width > 0;
         const double physical_width = kicad_mode ? 0 : rules.min_groove_width;
         CreepBody body = creep_body(board, rules.max_error, groove, physical_width > 0);
+        stats.outlines_unchecked += static_cast<std::size_t>(std::max(0, body.malformed_outlines));
         if (physical_width > 0) stats.groove_unchecked = body.groove_unchecked;
         if (groove && (body.outlines.empty() || body.open_pieces > 0)) {
             groove = false;
@@ -2113,8 +2144,11 @@ struct Checker {
                 const std::size_t si = ni / per_sheet, oi = ni % per_sheet;
                 const CreepSheet& sheet = sheets[si];
                 creep::Surface b;
-                if (oi < no) b.outline = body.outlines[oi];
-                b.obstacles = body.holes;
+                if (oi < no) {
+                    b.outline = body.outlines[oi];
+                    if (!kicad_mode && oi < body.outline_runs.size()) b.outline_runs = body.outline_runs[oi];
+                }
+                b.obstacles = !kicad_mode && !body.physical_holes.empty() ? body.physical_holes : body.holes;
                 b.thickness = thickness;
                 b.barriers = sheet.barriers;
                 b.kicad = kicad_mode;
@@ -2150,6 +2184,7 @@ struct Checker {
                 stats.arcs_unreached += net.engine->kicad_unreached();
                 if (net.engine->grooves_unchecked() && stats.groove_unchecked.empty())
                     stats.groove_unchecked = "the minimum groove width cannot be checked on a complex cutout or notch";
+                stats.outlines_unchecked += net.engine->overlap_walls_unchecked();
             }
             return net;
         };
@@ -2819,6 +2854,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         res.creepage_arcs_unchecked = st.arcs_unreached;
         res.creepage_groove_unsettled = st.groove_unsettled;
         res.creepage_groove_unchecked = st.groove_unchecked;
+        res.creepage_outlines_unchecked = st.outlines_unchecked;
     }
     res.shapes = ck.shapes.size();
 
@@ -3003,6 +3039,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
             ItemRef e = edge_of(v);
             if (e.kind != ItemKind::Edge) return false;
             const EdgeSeg& seg = board.edges[static_cast<std::size_t>(e.index)];
+            if (seg.filled) return false;
             return length(v.pos - seg.a) < 1 || length(v.pos - seg.b) < 1;
         };
         std::map<std::tuple<int, int, int>, std::size_t> best;

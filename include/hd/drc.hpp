@@ -119,6 +119,9 @@ struct DrcResult {
     // KiCad's model: arc tracks (and custom pads' arcs) within reach of a curved board edge or
     // hole, which KiCad joins in a way HyperDRC doesn't reproduce: creepage not fully checked.
     std::size_t creepage_arcs_unchecked = 0;
+    // Malformed outer outlines (crossing/touching an outer board edge) or unmerged curved
+    // obstacle overlaps on two-sided walls: creepage not fully checked.
+    std::size_t creepage_outlines_unchecked = 0;
     // Track joints at a wrong angle that HyperDRC can't tell to be in a pad or out of it, as KiCad
     // does (it reports none in a pad): the track_angle rules are not fully checked.
     std::size_t track_joints_unchecked = 0;

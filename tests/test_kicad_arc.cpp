@@ -119,18 +119,26 @@ TEST_CASE("kicad arc: a very large circle is not fully checked", "[kicad_arc][bo
     for (const bool large : {false, true}) {
         const std::string end = large ? "(end 1074 0)" : "(end 1073 0)";
         for (const std::string& item : {
-                 "(gr_circle (center 0 0) " + end + " (layer \"Edge.Cuts\"))",
-                 "(footprint \"a\" (layer \"F.Cu\") (at 4 2 45) (fp_circle (center 0 0) " + end + " (layer \"Edge.Cuts\")))",
+                 "(gr_circle (center 0 0) " + end + " (stroke (width 0.1)) (fill none) (layer \"Edge.Cuts\"))",
+                 "(footprint \"a\" (layer \"F.Cu\") (at 4 2 45) (fp_circle (center 0 0) " + end +
+                     " (stroke (width 0.1)) (fill none) (layer \"Edge.Cuts\")))",
                  pad + end + " (width 0.2) (fill no)))))", pad + end + " (width 0.2) (fill yes)))))"}) {
             test::Pcb p;
             p.raw(item);
             INFO(item);
             CHECK(read_board(p.str()).incomplete_geometry == large);
         }
-        // Without a line KiCad has the disc only (SHAPE_CIRCLE).
-        test::Pcb p;
-        p.raw(pad + end + " (width 0) (fill yes)))))");
-        CHECK_FALSE(read_board(p.str()).incomplete_geometry);
+        // Without a line KiCad has the disc only (SHAPE_CIRCLE); on Edge.Cuts, width is always 0
+        // in edge clearance, so any filled circle is also a SHAPE_CIRCLE only.
+        for (const std::string& item : {
+                 pad + end + " (width 0) (fill yes)))))",
+                 "(gr_circle (center 0 0) " + end + " (layer \"Edge.Cuts\"))",
+                 "(gr_circle (center 0 0) " + end + " (stroke (width 0.1)) (fill solid) (layer \"Edge.Cuts\"))"}) {
+            test::Pcb p;
+            p.raw(item);
+            INFO(item);
+            CHECK_FALSE(read_board(p.str()).incomplete_geometry);
+        }
     }
 }
 

@@ -474,6 +474,18 @@
       "kicad": {
         "creepage/error": 12
       }
+    },
+    "creep_overlap_cutouts": {
+      "why": "Overlapping cutouts in creepage: two overlapping rectangular cutouts (second cutout starts inside the first, 35.3945 mm), a round cutout overlapped by a rectangular cutout where hugging the circle arc crosses the rectangle (31.0000 mm, tested at both 30 mm pass and 32 mm fail), and three overlapping unplated holes (24.7403 mm).",
+      "kicad": {
+        "creepage/error": 3
+      }
+    },
+    "filled_edge_cuts": {
+      "why": "Filled Edge.Cuts graphics in copper_edge_clearance: solid gr_rect, legacy zero-width gr_rect, solid and hatched gr_circle, concave solid gr_poly, and rotated solid fp_rect, fp_circle, and fp_poly report interior copper at 0 mm (and outside near copper at 0.3 mm), while hatched gr_rect, hatched gr_poly, and copper in the concave bay report no violation.",
+      "kicad": {
+        "copper_edge_clearance/error": 9
+      }
     }
   }
 }
