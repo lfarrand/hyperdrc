@@ -1,0 +1,3 @@
+(version 1)
+(rule warn (severity warning) (condition "A.NetName == 'W*' || B.NetName == 'W*'") (constraint clearance (min 0.2mm)))
+(rule accept (severity exclusion) (condition "A.NetName == 'X*' || B.NetName == 'X*'") (constraint clearance (min 0.2mm)))

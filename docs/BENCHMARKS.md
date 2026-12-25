@@ -53,14 +53,37 @@ number of occurrences. It checks the angle at the precision that KiCad prints.
 | One-Air-Max | 211 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
 
-The 69 test boards in `tests/kicad` include the following cases.
+The 73 test boards in `tests/kicad` include the following cases.
 
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
 - Arc centres, turned pads, net assignment, severity of shorts, severity of a pair on several
   layers and hole spacing at a limit
 - Track angles in each direction, segment lengths, group membership and sheet membership
+- DRC exclusions in the project, with and without comments, at KiCad's marker and 1 nm away,
+  for tracks, vias, pads and holes
+- One finding of each severity, for the `--severity` options
 - 35 creepage cases, including rotated slots and four project tolerances for curved walls
+
+On 2026-12-25, the Group S build matched 701 findings on 73 test boards and 812 on
+13 public demos. The macOS test used fresh KiCad 10.0.9 reports for the test boards
+and saved 10.0.9 reports for the demos. There were no missed findings, extra findings
+or severity differences. KiCad's limits prevented comparison of 222 more findings.
+HyperDRC confirmed 42 exclusions. It kept one more finding active on `exclusions`
+because it could not confirm the marker position. The report comparison found no
+differences in the descriptions or item order that it checks.
+
+The table compares the Group S Release build with `1771e2a0` on the same Mac.
+Each value is the median of ten runs after one warm-up. The builds alternated
+with one checker thread and the default JSON format (`bench.run_hyperdrc`).
+The machine ran other builds at the same time. CPU time includes user and system
+time for the child process. Elapsed times varied widely with the load.
+
+| Demo | Base CPU (ms) | Group S CPU (ms) | CPU change | Base elapsed (ms) | Group S elapsed (ms) |
+|---|---:|---:|---:|---:|---:|
+| video | 66.52 | 68.98 | +3.70% | 1440 | 1463 |
+| RoyalBlue54L-Feather | 39.22 | 39.80 | +1.49% | 827 | 1106 |
+| One-Air-Max | 27.27 | 26.47 | −2.96% | 568 | 1028 |
 
 On 2026-12-24, the combined build for items 52, 53 and 65 matched 650 findings on the 69 test
 boards and 812 on the 13 public demos. The 650 matches include all eight findings on

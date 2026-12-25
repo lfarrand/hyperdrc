@@ -43,7 +43,7 @@ def complete(report):
                 or any(not isinstance(i, dict) or not isinstance(i.get("uuid"), str) or not i["uuid"]
                        for i in finding["items"])):
             return False
-    return counts == dict(Counter(v["type"] for v in findings))
+    return counts == dict(Counter(v["type"] for v in findings if not v.get("excluded")))
 
 
 def comparison(board):
@@ -78,7 +78,7 @@ def main(mode):
                     for model, args in creepage_summary.MODES:
                         result = creepage_summary.run("build/hyperdrc", str(board), args, timeout=900, max_mb=5000)
                         code, report, seconds, peak = result
-                        if code not in (0, 2) or not report or not complete(report) or (code == 2) != bool(report["violations"]):
+                        if code not in (0, 2) or not report or not complete(report) or (code == 2) != bool(report["counts"]):
                             failed = True
                             lines.append("| %s | %s | incomplete or failed | | | | | | |" % (label, model))
                             continue

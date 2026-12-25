@@ -17,7 +17,7 @@ CI also fails on any extra finding.
       via drill, annular ring. KiCad's epsilon and same-net rules. Item 26 covers the
       incomplete checks for polygon outline arcs, large-radius arcs and three-point full circles.
 - [x] Multithreaded uniform-grid broad phase; identical output for any thread count.
-- [x] JSON report, KiCad action plugin, benchmark harness, CI (Linux, Windows, macOS,
+- [x] JSON and SARIF reports, KiCad action plugin, benchmark harness, CI (Linux, Windows, macOS,
       coverage, sanitizers, fuzzing).
 
 ## The next ten (done)
@@ -114,8 +114,9 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
 - **R. Creepage, second round** (98 to 103): KiCad's minimum groove width, the known limit at
   walls, creepage with copper graphics and text, a creepage table for a design review.
 - **S. Reports and integration** (104 to 111): KiCad's DRC exclusions, KiCad's report formats,
-  SARIF, a baseline of known findings, `kicad-cli`'s options and exit codes, a C interface,
-  a `pre-commit` hook, release v0.2.0.
+  SARIF, a baseline of known findings, `kicad-cli` options and exit codes, and the
+  [pre-commit hook and CI example](CI.md) are in progress. A C interface and release
+  v0.2.0 are planned.
 - **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
   the same report on each platform, older file formats, a second corpus of open-hardware
   boards, reader fuzzing, MSVC warnings as errors.

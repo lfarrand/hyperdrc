@@ -12,6 +12,7 @@ constexpr int kExitClean = 0;       // no violations
 constexpr int kExitError = 1;       // failure (no report written)
 constexpr int kExitViolations = 2;  // checked, violations found
 constexpr int kExitIncomplete = 3;  // no violations found, but some custom rules couldn't be applied
+constexpr int kExitKicadViolations = 5;  // violations found, with --exit-code-violations (as kicad-cli)
 constexpr int kExitUsage = 64;      // bad command line
 
 int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err);

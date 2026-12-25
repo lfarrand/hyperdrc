@@ -49,6 +49,13 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
                                                             (legacy->string == "error" || legacy->string == "warning" || legacy->string == "ignore"))
             rules.severities["hole_to_hole"] = legacy->string;
     }
+    if (const Json* ex = ds ? ds->get("drc_exclusions") : nullptr) {
+        std::size_t skipped = 0;
+        rules.exclusions = read_exclusions(*ex, &skipped);
+        if (skipped)
+            notes.push_back(std::to_string(skipped) + " DRC exclusion" + (skipped == 1 ? "" : "s") +
+                            " in the project not used: incomplete, or for via_diameter, which KiCad does not keep");
+    }
 
     const Json* ns = project.get("net_settings");
     if (!ns) return;

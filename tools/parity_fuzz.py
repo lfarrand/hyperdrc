@@ -23,7 +23,8 @@ with every pad shape at any rotation on either side (custom pads with arcs among
 pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; both checkers
 then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
 drawn from the grammar hyperdrc supports.
-The generator also tests track angles and segment lengths on about 40% of the boards.
+The generator also tests track angles and segment lengths on about 40% of the boards. The project
+has DRC exclusions for some of the tracks and vias, a third of them 1 nm from KiCad's marker.
 
 `run` fails (exit 1) on a missed or extra finding, a severity difference, a checker failure,
 or an incomplete check. HyperDRC must report a complete check even with findings and exit 2.
@@ -105,6 +106,10 @@ def rot(x, y, a):
 # ---------------------------------------------------------------------------------------------
 # The board
 
+TRACK_ITEM = re.compile(r'\t\(segment \(start (\S+) (\S+)\) \(end (\S+) (\S+)\) .*\(uuid "([^"]+)"\)\)$')
+VIA_ITEM = re.compile(r'\t\(via( \w+)? \(at (\S+) (\S+)\) .*\(uuid "([^"]+)"\)\)$')
+
+
 class Case:
     """A generated board: its items (one top-level s-expression each), nets, project rules, net
     classes and custom rules. Uuids come from the seed and a counter, so a seed always gives
@@ -165,9 +170,43 @@ class Case:
         ns = {"classes": [default] + self.classes, "meta": {"version": 4}}
         if self.patterns:
             ns["netclass_patterns"] = self.patterns
-        return {"board": {"design_settings": {"rules": self.rules}}, "meta": {"filename": self.name + ".kicad_pro",
+        settings = {"rules": self.rules, "drc_exclusions": self.exclusions()}
+        return {"board": {"design_settings": settings}, "meta": {"filename": self.name + ".kicad_pro",
                                                                                "version": 3},
                 "net_settings": ns}
+
+    def exclusions(self):
+        """DRC exclusions for findings that the board can have, where KiCad's marker is at a place that
+        the items give: the middle of a straight track, the centre of a via, and the centre of the first
+        of two vias for their holes. A third of them are 1 nm away and match nothing. From a random
+        stream of their own, so that they change no board."""
+        r = random.Random("exclusions/%d" % self.seed)
+        nil = "00000000-0000-0000-0000-000000000000"
+        out, vias = [], []
+
+        def exclude(kinds, x, y, main, aux=nil):
+            for kind in kinds:
+                if r.random() < 0.5:
+                    text = "%s|%d|%d|%s|%s" % (kind, x + (r.random() < 1 / 3), y, main, aux)
+                    out.append(r.choice([text, [text, ""], [text, "note %d" % len(out)]]))
+
+        def half(v):
+            return (abs(v) + 1) // 2 * (1 if v > 0 else -1)
+
+        for item in self.items:
+            m = TRACK_ITEM.match(item)
+            if m:
+                x0, y0, x1, y1 = (round(float(v) * 1e6) for v in m.groups()[:4])
+                exclude(["track_width", "track_segment_length"], half(x0 + x1), half(y0 + y1), m[5])
+            m = VIA_ITEM.match(item)
+            if m:
+                x, y, uid = round(float(m[2]) * 1e6), round(float(m[3]) * 1e6), m[4]
+                exclude(["annular_width", "microvia_drill_out_of_range" if m[1] == " micro" else "drill_out_of_range"], x, y, uid)
+                for micro, vx, vy, other in vias:
+                    if (x - vx) ** 2 + (y - vy) ** 2 < 1500000 ** 2 and not micro:
+                        exclude(["hole_to_hole"], vx, vy, *sorted((other, uid)))
+                vias.append((m[1] == " micro", x, y, uid))
+        return out
 
     def dru_text(self, rules=None):
         rules = self.dru if rules is None else rules
@@ -1020,12 +1059,17 @@ def write_corpus(folder, cli, runner=subprocess.run):
 # Checking one board
 
 # How KiCad is run again on a seed that differs (the "kicad_varies" ignore entry): the length of
-# the board's folder name, and how many freed blocks of a size glibc's allocator keeps for reuse
-# (GLIBC_TUNABLES; macOS has no such setting and ignores it). Both change KiCad's heap layout, and
-# with it any answer that depends on memory order. Neither can change an answer that the file
-# decides. One answer can hold for many lengths (seed 125 on macOS), or for all the lengths tried
-# with the normal allocator (seed 103941488 on Linux, 1 to 15), so both change together.
-VARIANTS = list(zip([1, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110], [0, 2, None, 1] * 3))
+# the board's folder name, and glibc's malloc tunables (tcache_count and mxfast in GLIBC_TUNABLES;
+# macOS has no such setting and ignores it). Both change KiCad's heap layout, and with it any
+# answer that depends on memory order. Neither can change an answer that the file decides. One
+# answer can hold for many lengths (seed 125 on macOS), for all lengths with default fastbins
+# (seed 104061128 on Linux when tcache_count=0 leaves LIFO fastbins active), or for all lengths
+# tried with the normal allocator (seed 103941488 on Linux, 1 to 15), so all three vary together.
+VARIANTS = list(zip(
+    [1, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110],
+    [0, 2, None, 1] * 3,
+    [0, None, None, None, None, None, None, None, 0, None, None, None],
+))
 
 
 def load_ignore(path=IGNORE_FILE):
@@ -1154,10 +1198,15 @@ def kicad_variant(board, ours, cli, runner=subprocess.run):
     with open(board, encoding="utf-8") as f:
         board_text = f.read()
     scope = bench.checked_uuids(board_text)
-    for n, tcache in VARIANTS:
+    for n, tcache, mxfast in VARIANTS:
         env = dict(os.environ)
+        tunables = []
         if tcache is not None:
-            env["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=%d" % tcache
+            tunables.append("glibc.malloc.tcache_count=%d" % tcache)
+        if mxfast is not None:
+            tunables.append("glibc.malloc.mxfast=%d" % mxfast)
+        if tunables:
+            env["GLIBC_TUNABLES"] = ":".join(tunables)
         top = tempfile.mkdtemp(prefix="hd-")
         try:
             folder = os.path.join(top, "v" * n)
@@ -1175,7 +1224,10 @@ def kicad_variant(board, ours, cli, runner=subprocess.run):
         finally:
             shutil.rmtree(top, ignore_errors=True)
         if not signature(bench.compare_reports(kicad, ours, scope, board_text=board_text)):
-            return {"folder_length": n, "tcache_count": tcache}
+            matched = {"folder_length": n, "tcache_count": tcache}
+            if mxfast is not None:
+                matched["mxfast"] = mxfast
+            return matched
     return None
 
 

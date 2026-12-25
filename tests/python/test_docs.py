@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Lee Farrand
 """Tests that the briefs for agents and the plan hold together: AGENTS.md, CLAUDE.md and
-docs/PLAN.md exist, every file they link to exists, the plan's items are numbered 1 to N with
+docs/PLAN.md exist, their links and the links in docs/CI.md work, the plan has items 1 to N with
 none missing, and its table and its item headings agree on which items are done and when.
 The plan's dependency graph has its own test, test_plan_graph.py.
 Also tests AGENTS.md's rule for the files in this folder: ctest runs each one as a script, and
@@ -16,7 +16,7 @@ import re
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BRIEFS = ["AGENTS.md", "CLAUDE.md", "docs/PLAN.md"]
+BRIEFS = ["AGENTS.md", "CLAUDE.md", "docs/PLAN.md", "docs/CI.md"]
 ITEMS = 120
 
 LINK = re.compile(r"\[[^\]\n]*\]\(([^)\s]+)\)")
@@ -200,7 +200,7 @@ class BriefTests(unittest.TestCase):
         # don't link to them.
         readme = read("README.md")
         links = local_links(readme)
-        for rel in BRIEFS:
+        for rel in BRIEFS + [".pre-commit-hooks.yaml"]:
             self.assertIn("`%s`" % rel, readme)
             self.assertNotIn(rel, links)
 

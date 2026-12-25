@@ -1,0 +1,141 @@
+# Check a KiCad board before a commit and in CI
+
+Keep the board, project and rule files together. Save the zone fills in KiCad.
+HyperDRC reads the saved fills. See the [user guide](USER_GUIDE.md) for the limits of each check.
+
+## Check each staged board
+
+1. Install [pre-commit](https://pre-commit.com/), Python 3 and [HyperDRC](../README.md#build).
+2. Put `python3` and `hyperdrc` on the Git user's `PATH`.
+3. Add this entry to `.pre-commit-config.yaml` in the board repository.
+   Replace `HYPERDRC_COMMIT` with the full commit ID of the HyperDRC version that you installed.
+   Select a version that contains the [hook](../.pre-commit-hooks.yaml).
+
+```yaml
+repos:
+  - repo: https://github.com/lfarrand/hyperdrc
+    rev: HYPERDRC_COMMIT
+    hooks:
+      - id: hyperdrc
+```
+
+4. Install the hook. Then check all tracked boards once.
+
+```sh
+pre-commit install
+pre-commit run hyperdrc --all-files
+```
+
+On each commit, the hook runs `hyperdrc --input` for each staged `.kicad_pcb` file.
+It prints the file name before each check. It continues after a finding and returns the
+first nonzero exit code. A change to a project or rule file alone does not select a board.
+After such a change, run the command with `--all-files` again.
+
+## Use three levels of checks
+
+Lee's projects use these three levels with KiCad 10.0.9.
+
+| When | Tool | Check |
+|---|---|---|
+| On each push | HyperDRC | Check the saved boards. Include creepage. |
+| On each push | KiCad | Check a temporary copy without creepage constraints. Keep all other rules. |
+| Each night | KiCad | Check the original project with all rules, including creepage. |
+
+The first two checks give early results. Use the full KiCad check before release.
+For the second check, remove only the creepage constraints from the copy of the rule file.
+Keep other constraints in the same rule. See `without_creepage` in [bench.py](../tools/bench.py).
+Run this command in each KiCad job with the applicable copy of the board.
+
+```sh
+kicad-cli pcb drc --refill-zones --all-track-errors --exit-code-violations --output drc.rpt hardware/board.kicad_pcb
+```
+
+## Upload SARIF with GitHub Actions
+
+Enable code scanning for the board repository. Set the Actions variable `HYPERDRC_COMMIT`
+to a reviewed HyperDRC commit ID that includes SARIF support. Save this workflow in
+`.github/workflows/board.yml`. Change the relative board path to match your repository.
+The example implements the first level. It keeps the check failure when it uploads findings.
+
+```yaml
+name: Board checks
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+jobs:
+  drc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: lfarrand/hyperdrc
+          ref: ${{ vars.HYPERDRC_COMMIT }}
+          path: checker
+          persist-credentials: false
+      - name: Build HyperDRC
+        run: |
+          cmake -S checker -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
+          cmake --build build --parallel 4 --target hyperdrc
+      - name: Check the board
+        id: check
+        run: |
+          status=0
+          build/hyperdrc --input hardware/board.kicad_pcb --format sarif --report "$RUNNER_TEMP/board.sarif" || status=$?
+          if test -f "$RUNNER_TEMP/board.sarif"; then
+            echo "report=ready" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+      - name: Upload the report
+        if: ${{ !cancelled() && steps.check.outputs.report == 'ready' }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ runner.temp }}/board.sarif
+          category: hyperdrc-board
+```
+
+Use a separate file and category for each board. GitHub needs permission to write security events.
+Check the job log if the repository restricts uploads from forks.
+
+## Count only new findings
+
+Make a baseline from a reviewed revision. Use the default HyperDRC JSON format.
+Check that `complete` is true. Review each finding before you accept the file.
+
+```sh
+hyperdrc --input hardware/board.kicad_pcb --report baseline.json
+```
+
+Keep the approved file under version control. Use the same checks on the new revision.
+For GitHub Actions, add `--baseline baseline.json` to the board check step.
+
+```sh
+hyperdrc --input hardware/board.kicad_pcb --baseline baseline.json --format sarif --report board.sarif
+```
+
+The type and item IDs identify a finding. A smaller gap on the same items can remain known.
+The JSON report gives the new and known counts. SARIF sets `baselineState` to `new` or
+`unchanged`. Only new findings count for the exit code. Keep the baseline separate from the output.
+Both `--format kicad-json` and `--format kicad-report` reject `--baseline` with exit code 64.
+
+## Read the HyperDRC exit code
+
+| Code | Meaning |
+|---|---|
+| 0 | The requested checks finished. No selected finding counts. |
+| 1 | An input, output or processing error occurred. |
+| 2 | There are findings that count. |
+| 3 | No finding counts, but a check is incomplete. Read the notes with `-v`. |
+| 5 | There are findings that count and you used `--exit-code-violations`. |
+| 64 | The command line is incorrect. |
+
+Fail the job on any nonzero code. A finding can take priority over an incomplete check.
+Read `complete` in JSON or `executionSuccessful` in SARIF to check for both conditions.
+By default, errors and warnings count. Use `--severity-error` to select only errors.
+Use `--severity-exclusions` to count exclusions alone or `--severity-all` to count all three.
+If HyperDRC cannot confirm an exclusion, the finding keeps its original severity.
+Both KiCad formats send a warning to stderr in this case.

@@ -71,9 +71,10 @@ struct EdgeSeg {
     bool curved = false;
     Arc geom;
     int item = 0;
+    Vec at;               // the item's position as KiCad gives it: an arc's or circle's centre, else its first point
     int footprint = -1;   // a footprint's own outline graphic: index into Board::footprints
     int group = -1;       // index into Board::groups, -1 = in no group
-    std::string kind;     // gr_line, gr_arc, gr_circle, gr_rect, gr_poly
+    std::string kind;     // gr_line, gr_arc, gr_circle, gr_rect, gr_poly (fp_... in a footprint)
     std::string uuid;
     int line = 0;
 };
@@ -196,6 +197,7 @@ struct Board {
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
     std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
+    std::string edge_user_name;             // the same for Edge.Cuts
     std::vector<std::string> nets;          // nets[0] == "" (no net)
     double thickness = 1600000;             // (general (thickness ...)), nm; KiCad's default 1.6 mm
     std::vector<Track> tracks;

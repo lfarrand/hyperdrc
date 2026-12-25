@@ -465,13 +465,13 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad` | none | not started |
 | 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | not started |
 | 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `README.md` | 15 | not started |
-| 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | not started |
-| 105 | A report in KiCad's formats | agent, CI | `src/report.cpp`, `src/cli.cpp` | none | not started |
-| 106 | A SARIF report | agent | `src/report.cpp`, `src/cli.cpp` | none | not started |
-| 107 | A baseline: only the new findings | agent | `src/cli.cpp`, `src/report.cpp` | none | not started |
-| 108 | The options and exit codes of `kicad-cli` | agent | `src/cli.cpp`, `README.md` | none | not started |
+| 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | done 2026-12-25 |
+| 105 | A report in KiCad's formats | agent, CI | `src/kicad_report.cpp`, `src/cli.cpp` | none | done 2026-12-25 |
+| 106 | A SARIF report | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tests/sarif` (new) | none | done 2026-12-25 |
+| 107 | A baseline: only the new findings | agent | `src/cli.cpp`, `src/report.cpp` | none | done 2026-12-25 |
+| 108 | The options and exit codes of `kicad-cli` | agent, CI | `src/cli.cpp`, `src/drc.cpp`, `src/report.cpp`, `README.md` | none | done 2026-12-25 |
 | 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | not started |
-| 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | not started |
+| 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | done 2026-12-25 |
 | 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
 | 112 | Tests by transformation | agent | `tools/metamorphic.py` (new), `tests/python` | none | not started |
 | 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new) | none | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 5 in progress, 34 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 27 done, 5 in progress, 29 ready, 59 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -696,13 +696,13 @@ flowchart LR
     i103["103 A creepage table for a design review"]:::waiting
   end
   subgraph gS ["S: Reports and integration"]
-    i104["104 DRC exclusions from the project file"]:::ready
-    i105["105 A report in KiCad's formats"]:::ready
-    i106["106 A SARIF report"]:::ready
-    i107["107 A baseline: only the new findings"]:::ready
-    i108["108 The options and exit codes of kicad-cli"]:::ready
+    i104["104 DRC exclusions from the project file"]:::done
+    i105["105 A report in KiCad's formats"]:::done
+    i106["106 A SARIF report"]:::done
+    i107["107 A baseline: only the new findings"]:::done
+    i108["108 The options and exit codes of kicad-cli"]:::done
     i109["109 A C interface for callers in one process"]:::waiting
-    i110["110 A pre-commit hook and a CI recipe"]:::waiting
+    i110["110 A pre-commit hook and a CI recipe"]:::done
     i111["111 Release v0.2.0"]:::waiting
   end
   subgraph gT ["T: Test depth"]
@@ -3403,7 +3403,7 @@ report.
 Lee's KiCad projects call HyperDRC from continuous integration (CI). These items let other tools
 read its results.
 
-#### 104. DRC exclusions from the project file
+#### 104. DRC exclusions from the project file (done 2026-12-25)
 
 **Why:** A user can exclude a finding in KiCad. The project file keeps the exclusions in
 `drc_exclusions`. HyperDRC reports each excluded finding as a new one.
@@ -3419,7 +3419,49 @@ a comment.
 
 **Done when:** The fixture matches KiCad's excluded and not excluded findings.
 
-#### 105. A report in KiCad's formats
+**In progress (2026-12-24, KiCad 10.0.9).** `src/exclusions.cpp` reads the list.
+`src/kicad_marker.cpp` and `src/kicad_collide.cpp` find the position of KiCad's marker.
+`ExclusionPass` in `src/drc.cpp` compares each finding with the list. The checks in CI must still
+pass. The facts below were read in the source at the tag. `kicad-cli` confirmed the comparison, the
+marker positions and the severity.
+
+- *Comparison.* KiCad writes a text for each excluded finding: the type, the position of the marker
+  in nm, and the uuids of the two items. A finding is excluded only when its own text is the same
+  (`BOARD::ResolveDRCExclusions`). A marker that moved 1 nm is a new finding. The same two items in
+  the opposite order are also a new finding.
+- *Position.* KiCad's marker is not at the position in HyperDRC's report. HyperDRC thus calculates
+  the marker again, with KiCad's integer collision functions and in KiCad's order of the items. It
+  checks the marker position only for a finding whose items are in an exclusion. For a hole
+  clearance between two drilled items, the report also needs the order of the first collision.
+- *Not confirmed.* For zones, arcs, chamfered pads and custom pads, HyperDRC does not calculate the
+  marker. For creepage, KiCad selects one of the paths of equal length by the order of its graph.
+  Such a finding stays in the report and in the count, with `"exclusion_unconfirmed": true` and a
+  note. HyperDRC can thus count a finding that KiCad excludes. No test found the opposite: a
+  finding that HyperDRC excludes and KiCad does not.
+- *Board edge.* KiCad stops at the first outline graphic that it finds near an item. The order of
+  its search tree sets which one. The finding is excluded only when there is an exclusion for each
+  outline graphic that is too near.
+- *Types.* KiCad drops an exclusion for `via_diameter` when it loads the project, because the type
+  is not in `DRC_ITEM::allItemTypes`. HyperDRC does the same and writes a note.
+- *Severity.* An excluded finding has the severity of its type on the board, not the severity of its
+  custom rule. Generated seed 17 showed this. The exit code and the counts do not include the
+  finding. A custom rule with `(severity exclusion)` also excludes its findings.
+- *Comparison tool.* `kicad-cli --severity-all` includes the excluded findings, so
+  `tools/bench.py` does not need `--severity-exclusions`. A difference in an exclusion or its
+  comment is a severity difference. The table gives the number that is not confirmed.
+- *Randomised parity.* Each generated project has exclusions for its tracks and vias. A third of
+  them are 1 nm from the marker. The generated boards did not change.
+- *Fixtures.* `exclusions` has the cases that match and the cases that do not. `exclusion_pads` has
+  the five pad shapes that HyperDRC can calculate, and each type of hole. On 100 generated boards,
+  HyperDRC made an exclusion for each finding whose marker it can calculate. KiCad agreed on all
+  1,204 findings that HyperDRC then excluded. When each second
+  marker moved 1 nm, there was also no difference.
+- *Cost.* Two runs on three demo boards with no matching exclusion changed the number of
+  instructions by between -0.03% and +0.86%. On a synthetic board with 30,000 findings and an
+  exclusion for each, it increased by 60%, and the memory by 6% and 14%. The size of a finding in
+  memory did not change.
+
+#### 105. A report in KiCad's formats (done 2026-12-25)
 
 **Why:** Tools that read KiCad's DRC report (KiBot is one) cannot read HyperDRC's report.
 
@@ -3433,7 +3475,27 @@ a comment.
 **Done when:** `tools/bench.py` can read HyperDRC's `kicad-json` report with the function that
 reads KiCad's.
 
-#### 106. A SARIF report
+**In progress.** `--format kicad-json` and `--format kicad-report`
+(`src/kicad_report.cpp`). The texts come from `drc_report.cpp`, `drc_item.cpp`, the
+`GetItemDescription` functions of the board items and the test providers at the tag.
+
+- *The reader.* `read_report` and `kicad_findings` of `tools/bench.py` read the report and give the
+  same findings as HyperDRC's own format (`tests/python/test_kicad_report.py`). With `kicad_board`
+  the reader needs all three severities. The default report has errors and warnings only, as in
+  KiCad. The comparison uses `--severity-all`.
+- *The schema.* `tests/schemas/drc.v1.json` is a copy from the tag. KiCad's packages do not contain
+  the file. The reports of all the boards in `tests/kicad` agree with it.
+- *Compared with KiCad's reports.* `tests/kicad/check_report.py` compares the severity, the
+  description and the text, position and order of the items of each finding that both have. It
+  runs in `kicad-compare`. The local comparison on macOS with KiCad 10.0.9 found no differences
+  in these fields for 701 findings on 73 test boards and 812 findings on 13 demo boards.
+- *Not the same as KiCad.* The user guide, section 6b, lists the limits. The one that a later item
+  can remove: the text report names the board setup, not the net class, for a via's diameter and
+  hole, because HyperDRC does not read those net class values.
+- *Exclusions.* Both formats use the project comment and the selected severities. If HyperDRC
+  cannot confirm an exclusion, it sends a warning to stderr and keeps the original severity.
+
+#### 106. A SARIF report (done 2026-12-25)
 
 **Why:** GitHub's code scanning shows a SARIF 2.1.0 file on a pull request. KiCad writes no
 SARIF.
@@ -3449,7 +3511,19 @@ when an item that is not related moves.
 
 **Done when:** The SARIF file of a fixture board agrees with the schema.
 
-#### 107. A baseline: only the new findings
+**In progress.** `--format sarif` writes the report as SARIF 2.1.0. The files of all the
+boards in `tests/kicad` agree with the schema of OASIS, and their results are the findings of the
+JSON report (`tests/python/test_sarif.py`, in the coverage job of CI).
+- *Fingerprint:* a hash of the type and the sorted item ids, then a number for findings with the
+  same type and items. Its name is `primaryLocationLineHash`, because GitHub reads no other name.
+- *Not complete:* a check that is not complete gives `executionSuccessful: false` and an
+  `error` notification. SARIF then does not let a reader assume that the results are complete.
+- *Schema:* `tests/sarif` has an exact copy, with the notice that OASIS asks for.
+- *Not tested:* an upload to GitHub. See the [CI example](CI.md).
+- *With items 104 and 107:* an excluded finding has its comment as the `justification` of the entry
+  in `suppressions`. With `--baseline`, each result has the `baselineState` `new` or `unchanged`.
+
+#### 107. A baseline: only the new findings (done 2026-12-25)
 
 **Why:** A board with known findings fails CI on each run. A user wants to know only what a
 change added.
@@ -3463,7 +3537,23 @@ change added.
 
 **Done when:** The tests pass, and `README.md` describes the option.
 
-#### 108. The options and exit codes of `kicad-cli`
+**As built:**
+- *The comparison.* `read_baseline` and `mark_known` in `src/report.cpp`. The key is the type and the
+  UUIDs of the items, in any order and in either letter case.
+- *One for one.* Each finding in the baseline makes one finding known. Item 53 can give two
+  `track_angle` findings for the same two items, so a new second joint must not be hidden.
+- *Fail closed.* A finding with an item that has no UUID is new. A baseline that can't be read, or that
+  is not a HyperDRC report, is an error. `--report` can't replace the baseline.
+- *With item 104.* `Violation::known` is separate from an exclusion. An excluded finding is not in the
+  numbers of new and known findings. A finding whose exclusion was removed is new.
+- *With item 108.* The baseline is compared with all the findings, then the severities are selected.
+  In the other order, a finding that is left out could make a new one with the same items known. Of
+  two findings at one place, the one with the severity of the baseline is known. The exit code counts
+  the findings that are selected and not known.
+- *KiCad reports.* KiCad has no field for known findings. With either KiCad output format,
+  `--baseline` gives exit code 64. Only a HyperDRC JSON report can be a baseline.
+
+#### 108. The options and exit codes of `kicad-cli` (done 2026-12-25)
 
 **Why:** A CI script that calls `kicad-cli pcb drc` cannot call HyperDRC with the same options.
 
@@ -3476,6 +3566,21 @@ change added.
 **Tests:** CLI tests for each option.
 
 **Done when:** The tests pass, and `--help` and `README.md` describe the options.
+
+**In progress.** The five options work as in KiCad 10.0.9. HyperDRC counts the findings by
+severity, then removes the severities that are not selected. The exit code comes from these
+counts, not from the list. A run without the options gives the same report as before.
+- *KiCad's rule:* without a `--severity` option, `kicad-cli` selects errors and warnings. It
+  counts an exclusion only with `--severity-exclusions` or `--severity-all`. A finding of a rule
+  with `(severity exclusion)` is an exclusion. In KiCad's JSON its severity is `error` and
+  `excluded` is true.
+- *CI:* `tests/kicad/check_severity.py` compares the exit codes, the severities and the findings
+  with `kicad-cli` in 14 runs on two new boards, `severities` and `severity_exclusion`.
+- *Kept different:* a check that is not complete still gives exit code 3 when it has no selected
+  finding.
+- *With item 104:* an excluded finding of the project is an exclusion too. It counts only when
+  exclusions are asked for. If a run asks for exclusions and leaves out a finding whose exclusion is
+  not confirmed, the run is not complete.
 
 #### 109. A C interface for callers in one process
 
@@ -3491,7 +3596,7 @@ mode of item 16 keeps a board in memory, but a caller in the same process needs 
 
 **Done when:** The test program gives the same report as the CLI for each fixture board.
 
-#### 110. A `pre-commit` hook and a CI recipe
+#### 110. A `pre-commit` hook and a CI recipe (done 2026-12-25)
 
 **Why:** Each user writes the CI call again.
 
@@ -3504,6 +3609,10 @@ mode of item 16 keeps a board in memory, but a caller in the same process needs 
 **Tests:** A test that runs the hook command on a fixture board.
 
 **Done when:** The documents test of `tests/python/test_docs.py` covers `docs/CI.md`.
+
+**In progress.** The [hook](../.pre-commit-hooks.yaml) checks each staged board.
+The [CI guide](CI.md) gives the three tiers and a GitHub Actions workflow.
+The tests run the hook and the example commands on fixture boards. CI must still pass.
 
 #### 111. Release v0.2.0
 

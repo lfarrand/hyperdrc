@@ -4,6 +4,7 @@
 // Design rules, in nanometres. KiCad keeps them in the project file (.kicad_pro), not the
 // board: see project.hpp. The command line can override every value.
 
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <optional>
@@ -11,6 +12,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "hd/exclusions.hpp"
 
 namespace hd {
 
@@ -93,6 +96,9 @@ struct Rules {
     // Custom rules from the board's .kicad_dru (null: none), and the file's name.
     std::shared_ptr<const RuleFile> custom;
     std::string custom_source;
+
+    // The findings that the user excluded in KiCad, from the project file: sorted, each one once.
+    std::vector<Exclusion> exclusions;
 };
 
 // KiCad-style wildcard over the whole text: '*' any run, '?' one character, case-sensitive.
