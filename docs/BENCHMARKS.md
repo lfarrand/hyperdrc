@@ -37,29 +37,54 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 `shorting_items`, `tracks_crossing`, `hole_clearance`, `hole_to_hole`, `holes_co_located`,
 `copper_edge_clearance`, `track_width`, `via_diameter`, `drill_out_of_range`,
 `microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`, and since
-2026-12-24 `track_angle` and `track_segment_length`) whose items are all
-items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
+2026-12-24 `track_angle`, `track_segment_length`, `track_dangling` and `via_dangling`, plus
+`unconnected_items`, `isolated_copper` and `starved_thermal` from 2026-12-25) whose
+items are all items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
 by type and item UUIDs (`tools/bench.py`). Uppercase and lowercase letters in a UUID
 identify the same item. For track angles the comparison keeps both directions and the
 number of occurrences. It checks the angle at the precision that KiCad prints.
 
+For `isolated_copper`, the KiCad JSON gives the zone UUID for each island.
+The comparison keeps repeated occurrences. For `starved_thermal`, it checks
+the zone and pad UUIDs, the layer and the counts that KiCad gives. These are the required
+and actual spoke counts or the number of spokes to an isolated island.
+
+For `unconnected_items`, KiCad reports the edges of its ratsnest in a separate list.
+It can select different items when distances are equal. The comparison checks each
+edge against the clusters of its net. It rejects cycles and compares the count and
+severity per net. A zone can stand for more than one island. For a pair of zones the
+comparison also checks which clusters they touch. At 499 edges the comparison checks
+the reported part of the tree. The CLI does not list the full cluster membership.
+On fixtures and demos, `check_kicad.py --clusters bench.json bench-out` also
+uses KiCad's Python module. It checks the net and the full list of item UUIDs
+for every reported cluster. It checks the total edge count before KiCad's limit.
+Filled board rectangles are in scope for missing connections only.
+
+The demo rows are from 2026-12-25 against KiCad 10.0.9. The MPS_Switching_Cell row is from
+2026-11-17 against KiCad 10.0.8, before the four types of 2026-12-24 were in scope.
+
 | Board | Both | Missed | Extra | Beyond KiCad's limit |
 |---|---:|---:|---:|---:|
-| ecc83-pp, pic_programmer, StickHub, complex_hierarchy, kit-dev-coldfire-xilinx_5213, video, vme-wren, MPS_Switching_Cell | 0 | 0 | 0 | 0 |
+| ecc83-pp, pic_programmer, StickHub, complex_hierarchy, kit-dev-coldfire-xilinx_5213, video, MPS_Switching_Cell | 0 | 0 | 0 | 0 |
 | interf_u | 1 | 0 | 0 | 0 |
-| CM5_MINIMA_3 | 4 | 0 | 0 | 0 |
-| tinytapeout-demo | 12 | 0 | 0 | 0 |
+| CM5_MINIMA_3 | 7 | 0 | 0 | 0 |
+| tinytapeout-demo | 17 | 0 | 0 | 0 |
+| vme-wren | 93 | 0 | 0 | 0 |
 | RoyalBlue54L-Feather | 227 | 0 | 0 | 0 |
 | One-Air-Max | 211 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
 
-The 69 test boards in `tests/kicad` include the following cases.
+The 73 test boards in `tests/kicad` include the following cases.
 
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
 - Arc centres, turned pads, net assignment, severity of shorts, severity of a pair on several
   layers and hole spacing at a limit
 - Track angles in each direction, segment lengths, group membership and sheet membership
+- Dangling tracks and vias: each place where a track can end, blind and buried vias, and vias
+  that only zones connect
+- Missing connections on split planes, stacked pads, free pads and inner layers
+- Isolated fills on outer and inner layers, thermal spokes, overrides and a manual spoke
 - 35 creepage cases, including rotated slots and four project tolerances for curved walls
 
 On 2026-12-24, the combined build for items 52, 53 and 65 matched 650 findings on the 69 test
@@ -69,6 +94,30 @@ on these boards. KiCad's limits prevented comparison of 222 further findings. Th
 macOS test used fresh KiCad 10.0.9 reports on the test boards and saved 10.0.9 reports on
 the demos. It did not include the private board. The `custom_rules` test deliberately
 uses an unsupported `fromTo` rule. HyperDRC reported that check as incomplete.
+
+With item 7, on the same date, HyperDRC matched 1,365 findings on the 65 test boards (753 of
+them dangling tracks and vias) and 912 on the 13 public demos (100 of them dangling). There
+were no missed findings, extra findings or severity differences. KiCad's limits prevented
+comparison of 233 further findings. All reports were from KiCad 10.0.9 on macOS. This test did
+not include the private board.
+
+On 2026-12-25 the build with items 7 and 8 matched 1,985 findings on 71 test
+boards and 913 on 13 demos. This includes 523 missing connections. The Python
+check verified all 593 clusters on split nets. There were no missed or extra
+findings and all severities agreed. KiCad's limits prevented comparison of 233
+more findings. This run used fresh KiCad 10.0.9 reports on macOS. It excluded
+the private board.
+
+On 2026-12-25 the build with items 7 to 9 matched 2,056 findings on 73 test boards
+and 916 on 13 demos. The totals include 59 isolated fills and 9 starved thermal
+reliefs. There were no misses, extras or severity differences. The limits prevented
+comparison of 233 other findings. The Python check verified 599 clusters. This
+local run used KiCad 10.0.9 reports on macOS and excluded the private board.
+
+The median CPU time in three alternating runs with one thread changed from
+523 to 516 ms on vme-wren and from 488 to 479 ms on the Jetson board after
+item 9. These small differences are within the spread of the measurements.
+The host was busy. These are process CPU times, including file input and output.
 
 In a separate test, 230 pairs of pads on different nets overlapped. HyperDRC reported
 230 shorts. In five runs, KiCad 10.0.9 reported 199 shorts and 29 to 31 clearances with
@@ -89,9 +138,12 @@ Notes:
 - **One-Air-Max**: hyperdrc reports all 410 vias whose 0.4 mm drill is under the project's
   0.508 mm minimum through hole; KiCad stops after 199 findings of a type (499 for
   clearances), so 211 are *beyond KiCad's limit*, not extra.
+- **Dangling tracks and vias** are 100 of the demo findings: 98 `via_dangling` (92 on vme-wren,
+  3 on CM5_MINIMA_3, 3 on tinytapeout-demo) and 2 `track_dangling` (vme-wren and
+  tinytapeout-demo).
 - **vme-wren** and **MPS_Switching_Cell**: their custom rules relax clearances in areas (under
   the FPGA and DDR on vme-wren) and between named nets; with the rules applied neither has a
-  finding in scope. Before custom rules and area functions were applied, hyperdrc reported
+  clearance finding. Before custom rules and area functions were applied, hyperdrc reported
   1,280 and 360 findings there that KiCad waives.
 - **jetson-agx-thor-baseboard**: the 357 clearance findings are tracks and vias against its
   zone fills; its 34 footprint keepouts bar copper pours and footprints, and nothing breaks
@@ -149,12 +201,13 @@ include the effect of the other work on the Mac.
 ## What KiCad finds that HyperDRC doesn't check
 
 Every KiCad finding outside the comparison's scope (a type hyperdrc doesn't check, an item it
-doesn't read, and every unconnected item) is counted per board by `tools/bench.py` (`ledger`
+doesn't read or a schematic parity finding) is counted per board by `tools/bench.py` (`ledger`
 in its JSON, by type and severity) and summed by family in a table under the comparison, so
 the `kicad-compare` job's summary and artifact carry it on every run. From run 44312242400 on
 `6d4ceb6` (KiCad 10.0.8, 13 demo boards and 11 fixture boards). KiCad stops at 199 findings
 per type per board (499 for `clearance` and `unconnected_items`), so a count that includes a
-board at the limit is a floor, marked ≥.
+board at the limit is a floor, marked ≥. This table predates the checks for
+`via_dangling`, `track_dangling`, `unconnected_items`, `isolated_copper` and `starved_thermal`.
 
 | Family | KiCad types (count) | Total | Boards |
 |---|---|---:|---:|
@@ -536,6 +589,35 @@ Use an idle host to measure the change in elapsed time.
 for both builds on 69 fixtures and 13 demos after removal of the run fields. A separate
 comparison with `strtod` checked 7,146,980 numeric atoms in these boards and the four
 board files in `fuzz/corpus`. All conversions agreed.
+
+### Connectivity with zones (item 7)
+
+Item 7 of [PLAN.md](PLAN.md) adds the zone fills to the connectivity pass and adds the
+`dangling` stage. The table above is older than this change. These numbers are from 2026-12-24
+on an Apple M5 Max, before (`d48a0c7`) and after. The other work on the computer was very high
+(a load average of 230 to 240 on 18 cores), so wall times are not useful here. The table gives
+the CPU time of one thread (the lowest of 20 runs; `dangling`: the lowest wall time of
+6 runs) and the instructions of the full command with `--threads 1` (the lowest of 4 runs):
+
+| | jetson-agx-thor-baseboard | vme-wren |
+|---|---:|---:|
+| connectivity, before (ms) | 19.1 | 26.0 |
+| connectivity, after (ms) | 46.6 | 43.5 |
+| dangling (ms) | 3.1 | 5.0 |
+| full command, before (million instructions) | 5,890 | 6,628 |
+| full command, after (million instructions) | 5,951 (+1.0%) | 6,499 (-2.0%) |
+
+The pass is on one thread, so a run with many threads gets 20 to 30 ms longer on these boards.
+The point-in-polygon test now skips the edges fully above or below the point first. That saves
+most of the added work in the full command, because the zone checks use the same test.
+
+### Missing connections (item 8)
+
+On 2026-12-25, the median CPU time of the full command on one thread changed
+from 527.4 to 512.7 ms on vme-wren (2.8% faster) and from 489.9 to 494.9 ms on
+Jetson (1.0% slower). These are three runs of each Release build on macOS with
+`bench.run_hyperdrc`, alternating the order of item 7 alone and items 7 and 8.
+The machine was busy. The Jetson times overlap, so the change may be measurement noise.
 
 ## KiCad's own load and save
 

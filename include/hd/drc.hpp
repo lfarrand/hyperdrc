@@ -33,9 +33,14 @@ inline constexpr const char* kAnnular = "annular_width";
 inline constexpr const char* kCreepage = "creepage";
 inline constexpr const char* kTrackAngle = "track_angle";
 inline constexpr const char* kTrackSegmentLength = "track_segment_length";
+inline constexpr const char* kTrackDangling = "track_dangling";
+inline constexpr const char* kIsolated = "isolated_copper";
+inline constexpr const char* kStarved = "starved_thermal";
+inline constexpr const char* kUnconnected = "unconnected_items";
+inline constexpr const char* kViaDangling = "via_dangling";
 }  // namespace vt
 
-enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint };
+enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint, Graphic };
 
 struct ItemRef {
     ItemKind kind = ItemKind::Track;
@@ -45,11 +50,11 @@ struct ItemRef {
 struct Violation {
     std::string type;
     double actual = 0;    // nm: a size, or a distance clamped at 0 as KiCad reports it (track_angle:
-                          // this, gap and required are degrees)
+                          // this, gap and required are degrees, starved_thermal uses spoke counts)
     double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
     int layer = -1;       // copper layer index, or -1 when it applies to several
-    Vec pos;              // where to look, nm
+    Vec pos;              // where to look, nm (track_dangling: the end that isn't connected)
     std::vector<ItemRef> items;
     int outline = -1;     // copper_edge_clearance: which of `items` is the outline piece (an
                           // Edge.Cuts graphic, or an NPTH slot acting as one)
@@ -61,6 +66,7 @@ struct Violation {
     // Per item: the net it was checked with where that can differ from the file's (a track's or
     // via's net after propagation), else -1. The report names these; empty: the file's nets.
     std::vector<int> nets;
+    int ignored_spokes = 0;  // spokes to a fill connected to this pad alone
 };
 
 struct DrcOptions {
@@ -88,7 +94,16 @@ struct DrcOptions {
     bool uniform_margins = false;
 };
 
+// Items in one cluster in a split net. KiCad can display a zone that
+// touches a member of the cluster instead of that member.
+struct SplitCluster {
+    int net;
+    std::vector<ItemRef> items;
+    std::vector<int> zone_links;
+};
+
 struct DrcResult {
+    std::vector<SplitCluster> split_clusters;
     std::vector<Violation> violations;
     std::size_t shapes = 0;        // shapes in the broad phase
     std::size_t pairs_tested = 0;  // narrow-phase tests run
@@ -103,6 +118,7 @@ struct DrcResult {
     std::size_t creepage_arcs_unchecked = 0;
     // Track joints at a wrong angle that HyperDRC can't tell to be in a pad or out of it, as KiCad
     // does (it reports none in a pad): the track_angle rules are not fully checked.
+    bool thermals_unchecked = false;
     std::size_t track_joints_unchecked = 0;
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
 };

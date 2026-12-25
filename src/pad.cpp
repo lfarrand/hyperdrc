@@ -34,14 +34,15 @@ public:
     // Pad-frame point to board coordinates.
     Vec place(Vec p) const { return rotate_board(p, angle_) + centre_; }
 
-    void point(Vec p, double r) { add({p, p, false, {}, -1, r}); }
-    void segment(Vec a, Vec b, double r) { add({a, b, false, {}, -1, r}); }
+    void point(Vec p, double r) { add({p, p, false, {}, -1, r, {}, false}); }
+    void segment(Vec a, Vec b, double r) { add({a, b, false, {}, -1, r, {}, false}); }
     // An arc given in the pad's frame, which KiCad turns into a SHAPE_ARC there and then places.
     void arc(Vec s, Vec m, Vec e, double r) {
         const ArcPoints q = shape_arc_points(drawn_arc(s, m, e));
         const Vec a = place(q.start), b = place(q.end);
+        const Vec mid = place(q.mid);
         Arc g;
-        if (make_arc(s, m, e, g) && make_kicad_arc(a, place(q.mid), b, g, &out_.large_arc)) add({a, b, true, g, -1, r});
+        if (make_arc(s, m, e, g) && make_kicad_arc(a, mid, b, g, &out_.large_arc)) add({a, b, true, g, -1, r, mid, false});
         else segment(place(s), place(e), r);
     }
     void note_circle(double r) { out_.large_arc = out_.large_arc || kicad_large_circle(r); }
@@ -52,14 +53,15 @@ public:
         note_circle(g.r);
         g.a0 = std::atan2(start.y - c.y, start.x - c.x);
         g.s = g.e = start;
-        add({g.s, g.e, true, g, -1, r});
+        add({g.s, g.e, true, g, -1, r, c * 2 - start, false});
     }
-    void polygon(std::vector<Vec> pts, double r) {
+    void polygon(std::vector<Vec> pts, double r, bool rect = false) {
         out_.polys.emplace_back(std::vector<std::vector<Vec>>{std::move(pts)});
         PadPart p;
         p.a = p.b = out_.polys.back().rings()[0].empty() ? Vec{} : out_.polys.back().rings()[0][0];
         p.poly = static_cast<int>(out_.polys.size()) - 1;
         p.radius = r;
+        p.rect = rect;
         add(p);
     }
 
@@ -92,6 +94,15 @@ private:
 // Rectangle corners in KiCad's order for half size (hx, hy) and trapezoid half delta td.
 std::vector<Vec> rect_corners(double hx, double hy, Vec td) {
     return {{-hx - td.y, hy + td.x}, {hx + td.y, hy - td.x}, {hx - td.y, -hy + td.x}, {-hx + td.y, -hy - td.x}};
+}
+
+// Are the four corners, placed, those of a rectangle on the axes? KiCad then has a SHAPE_RECT, not
+// a polygon (PAD::buildEffectiveShape). Without a width or a height it has fewer corners (a chain
+// drops repeated points), and is a polygon.
+bool on_axes(const std::vector<Vec>& c) {
+    if (c[0].x == c[2].x || c[0].y == c[2].y) return false;
+    return (c[0].y == c[1].y && c[1].x == c[2].x && c[2].y == c[3].y && c[3].x == c[0].x) ||
+           (c[0].x == c[1].x && c[1].y == c[2].y && c[2].x == c[3].x && c[3].y == c[0].y);
 }
 
 // KiCad's chamfered rectangle (TransformRoundChamferedRectToPolygon), with its remaining
@@ -172,7 +183,8 @@ void basic_shape(Builder& out, PadShapeKind shape, const PadGeom& g) {
             }
             std::vector<Vec> pts = rect_corners(hx, hy, td);
             for (auto& p : pts) p = out.place(p);
-            out.polygon(std::move(pts), r);
+            const bool rect = on_axes(pts);
+            out.polygon(std::move(pts), r, rect);
             return;
         }
         case PadShapeKind::ChamferedRect:
@@ -243,6 +255,7 @@ PadCopper build_pad_copper(const PadGeom& g, Vec pos, double angle) {
     c.chamfer_ratio = g.chamfer_ratio;
     c.rratio = g.rratio;
     c.chamfers = g.chamfers;
+    c.custom_spokes = g.custom_spokes;
     c.delta = g.delta;
     return c;
 }

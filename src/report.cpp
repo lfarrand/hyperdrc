@@ -38,9 +38,10 @@ std::string degrees(double x) {
     return s;
 }
 
-// A violation's actual, gap and required: mm, or degrees for an angle.
+// Values are mm, degrees for angles, or whole spokes for thermal reliefs.
 bool in_degrees(const Violation& v) { return v.type == vt::kTrackAngle; }
 std::string value(const Violation& v, double x, int decimals = 6) {
+    if (v.type == vt::kStarved) return std::to_string(static_cast<std::int64_t>(x));
     if (!in_degrees(v)) return mm(x, decimals);
     return decimals == 6 ? degrees(x) : mm(x * 1e6, decimals);
 }
@@ -69,6 +70,11 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
         case ItemKind::Via: {
             const Via& v = b.vias[static_cast<std::size_t>(r.index)];
             i = {"via", net(v.net), v.uuid, layer_name(b, v.layer_from) + "-" + layer_name(b, v.layer_to), v.line, ""};
+            break;
+        }
+        case ItemKind::Graphic: {
+            const auto& rect = b.copper_rects[r.index];
+            i = {"gr_rect", net(rect.net), rect.uuid, layer_name(b, rect.layer), rect.line, ""};
             break;
         }
         case ItemKind::Edge: {
@@ -181,6 +187,13 @@ std::string describe(const Board& b, const Violation& v) {
     std::ostringstream s;
     s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": ";
     if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
+    else if (v.type == vt::kIsolated) s << "zone fill has no path to a pad";
+    else if (v.type == vt::kStarved) {
+        s << "thermal spokes " << v.actual << ", required " << v.required;
+        if (v.ignored_spokes) s << ", " << v.ignored_spokes << " connected to an isolated island";
+    } else if (v.type == vt::kUnconnected) s << "missing connection between items";
+    else if (v.type == vt::kTrackDangling) s << "an end is not connected";
+    else if (v.type == vt::kViaDangling) s << "connected on fewer than two layers";
     else {
         const char* unit = in_degrees(v) ? " deg" : " mm";
         s << value(v, v.actual, 3) << unit << (v.actual > v.required ? " > " : " < ") << value(v, v.required, 3) << unit;
@@ -254,6 +267,22 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << "  \"notes\": [";
     for (std::size_t i = 0; i < b.notes.size(); ++i) os << (i ? ", " : "") << json_string(b.notes[i]);
     os << "],\n";
+    if (!r.split_clusters.empty()) {
+        os << "  \"split_clusters\": [";
+        for (std::size_t j = 0; j < r.split_clusters.size(); ++j) {
+            const auto& c = r.split_clusters[j];
+            os << (j ? ", " : "") << "{\"net\": " << json_string(b.nets.at(c.net)) << ", \"items\": [";
+            for (std::size_t k = 0; k < c.items.size(); ++k)
+                os << (k ? ", " : "") << json_string(info(b, c.items[k]).uuid);
+            if (!c.zone_links.empty()) {
+                os << "], \"zone_links\": [";
+                for (std::size_t k = 0; k < c.zone_links.size(); ++k)
+                    os << (k ? ", " : "") << json_string(b.zones[c.zone_links[k]].uuid);
+            }
+            os << "]}";
+        }
+        os << "],\n";
+    }
     os << "  \"violations\": [";
     for (std::size_t k = 0; k < r.violations.size(); ++k) {
         const Violation& v = r.violations[k];
@@ -262,6 +291,7 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
            << ", \"required\": " << value(v, v.required) << ", \"layer\": " << json_string(layer_name(b, v.layer))
            << ", \"pos\": [" << mm(v.pos.x) << ", " << mm(v.pos.y) << "], \"rule\": " << json_string(rule_name(rules, v))
            << ", \"description\": " << json_string(describe(b, v));
+        if (v.ignored_spokes) os << ", \"ignored_spokes\": " << v.ignored_spokes;
         if (!v.path.empty()) {
             os << ", \"path\": [";
             for (std::size_t j = 0; j < v.path.size(); ++j) os << (j ? ", " : "") << "[" << mm(v.path[j].x) << ", " << mm(v.path[j].y) << "]";

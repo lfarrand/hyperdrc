@@ -14,11 +14,13 @@ both with --all-track-errors: without it KiCad stops at the first finding for ea
 layer, in an order that can't be reproduced. KiCad checks far more than hyperdrc does today
 (silkscreen, library checks, ...). The comparison includes only the types and board items
 that HyperDRC checks. It matches findings by type and UUIDs. UUID case has no effect.
+For unconnected_items it checks each tree against the copper clusters and compares
+counts and severity by net. Different witnesses can give the same minimum tree weight.
   both      found by both
   missed    found by KiCad only (hyperdrc should have found it)
   extra     found by hyperdrc only (a false positive, or a KiCad finding we failed to match)
   capped    found by hyperdrc only, of a type KiCad stopped reporting: KiCad reports at most
-            199 findings of each type (499 clearance findings), so beyond that its report can't
+            199 findings of each type (499 clearance or unconnected findings), so beyond that its report can't
             confirm or refute ours. After 199 matching shorts, KiCad can report additional
             touching or overlapping pads as zero-gap clearances. The table counts these pairs and
             the JSON lists their UUIDs in clearances_after_short_limit. Each pair stays
@@ -40,7 +42,7 @@ findings (CI: 0, an exact match on every board), and --max-missed N when more th
 findings are missed. --max-severity-diff N limits the number of matched findings with different severities.
 
 Every KiCad finding outside that scope (a type hyperdrc doesn't check, or an item it doesn't
-read; and every unconnected item) goes into the board's ledger: counts by type and severity, in
+read) goes into the board's ledger: counts by type and severity, in
 the JSON (`ledger`) and as the table "What KiCad finds that HyperDRC doesn't check", grouped by
 family. A type whose count reached KiCad's per-type limit is marked: its count is a floor.
 hyperdrc runs with --timing, and its stage times go into the JSON (`hyperdrc_timing`).
@@ -83,7 +85,8 @@ else:
 # Use KiCad's names. Keep this list equal to the checked types in tools/kicad_types.json.
 TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "holes_co_located",
          "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "microvia_drill_out_of_range",
-         "annular_width", "items_not_allowed", "creepage", "track_angle", "track_segment_length"]
+         "annular_width", "items_not_allowed", "creepage", "track_angle", "track_segment_length", "track_dangling",
+         "via_dangling", "unconnected_items", "isolated_copper", "starved_thermal"]
 
 # Creepage findings are matched by rule, net pair and distance, not by item: for equal paths
 # KiCad's witness items vary from run to run. Distances within this much (mm) are the same
@@ -171,11 +174,24 @@ CHECKED = {"segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect",
 FOOTPRINT_CHECKED = {"pad", "zone", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly"}
 
 
+class CheckedUUIDs(set):
+    """Solid copper rectangles are in scope only for connectivity."""
+    def __init__(self):
+        super().__init__()
+        self.rectangles = set()
+        self.layer_names = {}  # KiCad prints the user name in thermal findings.
+
+
+def in_scope(scope, kind, uid):
+    return uid in scope or (kind == "unconnected_items" and uid in getattr(scope, "rectangles", ()))
+
+
 def checked_uuids(board_text):
     """uuids of the items hyperdrc checks: top-level tracks, arcs, vias, zones and Edge.Cuts
-    graphics, footprints themselves (keepouts), and the pads, zones and Edge.Cuts graphics of
-    footprints. Everything else (footprint silkscreen and text) is skipped unbuilt."""
-    out = set()
+    graphics, footprints themselves (keepouts), and the pads, zones and Edge.Cuts
+    graphics of footprints. Include the zone UUID for each isolated fill and
+    both pad and zone UUIDs for thermal reliefs, including footprint zones."""
+    out = CheckedUUIDs()
     heads = []      # head of each open list (None until read)
     stack = None    # lists being built, inside a wanted item
     want = 0        # depth of the wanted item
@@ -206,7 +222,7 @@ def checked_uuids(board_text):
             heads[-1] = value if isinstance(t, str) else ""
             d = len(heads)
             if stack is None and isinstance(t, str) and (
-                    (d == 2 and t in CHECKED) or (d == 3 and heads[1] in ("footprint", "module") and t in FOOTPRINT_CHECKED)):
+                    (d == 2 and (t in CHECKED or t == "layers")) or (d == 3 and heads[1] in ("footprint", "module") and t in FOOTPRINT_CHECKED)):
                 stack = [[t]]
                 want = d
                 continue
@@ -217,10 +233,21 @@ def checked_uuids(board_text):
 
 def finish_item(item, out):
     head = item[0]
+    if head == "layers":
+        for row in item[1:]:
+            if isinstance(row, list) and len(row) >= 4 and row[3]:
+                out.layer_names[row[1]] = row[3]
+        return
     if head.startswith("gr_") or head.startswith("fp_"):
         layer = child(item, "layer")
-        if not layer or len(layer) < 2 or layer[1] != "Edge.Cuts":
+        if not layer or len(layer) < 2:
             return
+        if layer[1] != "Edge.Cuts":
+            if (head != "gr_rect" or not layer[1].endswith(".Cu")
+                    or child(item, "fill") not in (["fill", "yes"], ["fill", "solid"])
+                    or child(item, "radius") or child(item, "corner_radius")):
+                return
+            out = out.rectangles
     u = child(item, "uuid") or child(item, "tstamp")
     if u and len(u) > 1:
         out.add(item_id(u))
@@ -233,7 +260,7 @@ def finish_item(item, out):
 KICAD_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 KICAD_5_TIME = re.compile(r"[0-9a-f]{1,8}", re.IGNORECASE)
 PAIR_TYPES = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance",
-              "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle"}
+              "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle", "unconnected_items", "starved_thermal"}
 
 
 def canonical_uuid(value):
@@ -299,7 +326,7 @@ def kicad_findings(report, scope):
     found = set()
     for v in report.get("violations", []):
         t = v.get("type")
-        if t in ("creepage", "track_angle"):
+        if t in ("creepage", "track_angle", "isolated_copper", "starved_thermal"):
             continue
         uu = tuple(sorted(i.get("uuid", "") for i in v.get("items", [])))
         if t in TYPES and uu and all(u in scope for u in uu):
@@ -312,7 +339,6 @@ def kicad_findings(report, scope):
 FAMILIES = {
     "Library parity": ["lib_footprint_issues", "lib_footprint_mismatch"],
     "Silkscreen": ["silk_overlap", "silk_edge_clearance", "silk_over_copper"],
-    "Connectivity": ["via_dangling", "unconnected_items", "track_dangling", "isolated_copper", "starved_thermal"],
     "Neck width": ["connection_width"],
     "Solder mask": ["solder_mask_bridge"],
     "Text": ["text_height", "text_thickness", "nonmirrored_text_on_back_layer", "mirrored_text_on_front_layer"],
@@ -332,8 +358,7 @@ KICAD_LISTS = ["violations", "unconnected_items", "schematic_parity"]
 
 def ledger(report, scope):
     """KiCad findings outside hyperdrc's scope: those of a type it doesn't check, with no items,
-    or naming an item it doesn't read (the complement of kicad_findings), and every unconnected
-    item or schematic parity finding. {"total": n, "by_type": {type: {severity: n}},
+    or naming an item it does not read, and all schematic parity findings. {"total": n, "by_type": {type: {severity: n}},
     "floor_types": [types whose count reached KiCad's limit: a floor]}."""
     by_type, counts = {}, {}
     for key in KICAD_LISTS:
@@ -341,7 +366,7 @@ def ledger(report, scope):
             t = v.get("type") or ("unconnected_items" if key == "unconnected_items" else "unknown")
             counts[t] = counts.get(t, 0) + 1
             uu = [i.get("uuid", "") for i in v.get("items", [])]
-            if key == "violations" and t in TYPES and uu and all(u in scope for u in uu):
+            if key != "schematic_parity" and t in TYPES and uu and all(in_scope(scope, t, u) for u in uu):
                 continue  # in scope: compared, not in the ledger
             sev = v.get("severity") or "unknown"
             by_type.setdefault(t, {})
@@ -380,7 +405,7 @@ def ledger_table(rows):
 
 def hyperdrc_findings(report):
     return {(v["type"], tuple(sorted(i.get("uuid", "") for i in v["items"]))) for v in report.get("violations", [])
-            if v["type"] not in ("creepage", "track_angle")}
+            if v["type"] not in ("creepage", "track_angle", "unconnected_items", "isolated_copper", "starved_thermal")}
 
 
 # KiCad writes very small distances in exponent form ("actual 1.000e-06 mm").
@@ -481,6 +506,106 @@ def creepage_keys(kicad, ours, tol=CREEPAGE_TOL_MM):
     return kk, ok, ks, os_
 
 
+def unconnected_keys(kicad, ours, scope):
+    """Check both ratsnests against the copper clusters of each split net.
+
+    KiCad sorts edges by weight only. When edges tie, different trees are valid.
+    Each pair must join two disjoint components of one net. With N-1 edges this
+    checks that the tree reaches all N clusters. At 499 KiCad can leave a forest.
+    """
+    kind = "unconnected_items"
+    clusters = ours.get("split_clusters", [])
+    members, zone_links = {}, {}
+    for index, cluster in enumerate(clusters):
+        for uid in cluster["items"]:
+            members.setdefault(canonical_uuid(uid), set()).add(index)
+        for uid in cluster.get("zone_links", []):
+            zone_links.setdefault(canonical_uuid(uid), set()).add(index)
+
+    def keys(findings, reference):
+        edges = []
+        choices = {}
+        uses = Counter()
+        for finding in findings:
+            if finding.get("type") != kind:
+                continue
+            a, b = (canonical_uuid(item["uuid"]) for item in finding["items"])
+            if reference and not (in_scope(scope, kind, a) and in_scope(scope, kind, b)):
+                continue
+            # OptimizeRNEdges can replace both endpoints by zones that touch
+            # them, even a zone of another net (the dangling fixture).
+            lookup = zone_links if reference and a in zone_links and b in zone_links else members
+            key = min(a, b), max(a, b)
+            if key not in choices:
+                # All pairs between the two sets on one net form a connected graph.
+                # A spanning tree of these choices crosses every cut they can cross.
+                # This keeps a large zone with N islands at O(N) pairs, even when
+                # both endpoints have the same UUID on all N-1 edges.
+                left, right = lookup.get(a, ()), lookup.get(b, ())
+                pairs = set()
+                for first, second in ((left, right), (right, left)):
+                    by_net = {clusters[x]["net"]: x for x in sorted(first)}
+                    for y in second:
+                        x = by_net.get(clusters[y]["net"])
+                        if x is not None and x != y:
+                            pairs.add((min(x, y), max(x, y)))
+                choices[key] = sorted(pairs)
+            # Repeating a witness more often than the number of available
+            # links forces a cycle. Reject it before trying permutations.
+            uses[key] += 1
+            edges.append((choices[key] if uses[key] <= len(choices[key]) else [], a, b, finding["severity"]))
+        edges.sort(key=lambda e: len(e[0]))
+        parent = list(range(len(clusters)))
+
+        def root(i):
+            while parent[i] != i:
+                i = parent[i]
+            return i
+
+        # One UUID can name several islands. Try unambiguous pairs first.
+        # Backtrack only at a choice. A stack also works for large unrouted boards.
+        chosen = []
+        retry = 0
+        while len(chosen) < len(edges):
+            pairs, a, b, severity = edges[len(chosen)]
+            for j in range(retry, len(pairs)):
+                x, y = pairs[j]
+                u, v = root(x), root(y)
+                if u != v:
+                    # Keep the first cluster as the root for a star of islands.
+                    if u < v:
+                        u, v = v, u
+                    parent[u] = v
+                    chosen.append((u, j))
+                    retry = 0
+                    break
+            else:
+                while chosen:
+                    u, j = chosen.pop()
+                    parent[u] = u
+                    if j + 1 < len(edges[len(chosen)][0]):
+                        retry = j + 1
+                        break
+                else:
+                    if reference:
+                        # Preserve a mismatch for the fuzzer and its KiCad reruns.
+                        return {(kind, ("invalid pair", a, b)): severity}
+                    raise ValueError("invalid HyperDRC ratsnest at %s, %s" % (a, b))
+        result = {}
+        counts = Counter()
+        for (u, _), (_, _, _, severity) in zip(chosen, edges):
+            net = clusters[u]["net"]
+            counts[net] += 1
+            result[kind, (net, str(counts[net]))] = severity
+        if not reference:
+            for net, n in Counter(c["net"] for c in clusters).items():
+                if counts[net] != n - 1:
+                    raise ValueError("incomplete HyperDRC ratsnest on %s" % net)
+        return result
+
+    return keys(kicad.get(kind, []), True), keys(ours.get("violations", []), False)
+
+
 def angle_keys(kicad, ours, scope):
     """Match each angle by ordered track IDs and the precision KiCad prints.
     Pair equal severities first. Number repeated occurrences so a set cannot hide them."""
@@ -517,7 +642,11 @@ def angle_keys(kicad, ours, scope):
             out.setdefault(key, Counter())[v["severity"]] += 1
         return out
 
-    left, right = groups(kicad, True), groups(ours, False)
+    return occurrence_keys("track_angle", groups(kicad, True), groups(ours, False))
+
+
+def occurrence_keys(kind, left, right):
+    """Match equal severities first and retain each occurrence of the same items."""
     ks, os_ = {}, {}
     for key in left.keys() | right.keys():
         a, b = left.get(key, Counter()), right.get(key, Counter())
@@ -525,8 +654,45 @@ def angle_keys(kicad, ours, scope):
         for counts, result in ((a, ks), (b, os_)):
             values = sorted(common.elements()) + sorted((counts - common).elements())
             for n, severity in enumerate(values, 1):
-                result[("track_angle", key + (str(n),))] = severity
+                result[(kind, key + (str(n),))] = severity
     return ks, os_
+
+
+def zone_keys(kicad, ours, scope):
+    """KiCad gives the zone UUID for every isolated polygon, without a polygon ID.
+    For a thermal it also gives the pad UUID and either the spoke counts or the
+    number of spokes to an isolated island."""
+    def groups(report, kind, reference):
+        out = {}
+        for v in report.get("violations", []):
+            if v["type"] != kind:
+                continue
+            key = tuple(i["uuid"] for i in v["items"])
+            if reference and not all(u in scope for u in key):
+                continue
+            if kind == "starved_thermal":
+                if reference:
+                    layer = re.search(r"\(layer (.+?); ", v["description"])
+                    counts = re.search(r"spoke count (\d+); actual (\d+)\)$", v["description"])
+                    ignored = re.search(r"; (\d+) spokes connected to isolated island\)$", v["description"])
+                    if not layer or not (counts or ignored):
+                        raise ValueError("cannot read KiCad thermal spoke count")
+                    key += (layer[1],) + (counts.groups() if counts else ignored.groups())
+                else:
+                    key += (getattr(scope, "layer_names", {}).get(v["layer"], v["layer"]),)
+                    fields = ("ignored_spokes",) if v.get("ignored_spokes") else ("required", "actual")
+                    if any(type(v[n]) not in (int, float) or v[n] < 0 or int(v[n]) != v[n] for n in fields):
+                        raise ValueError("invalid thermal spoke count")
+                    key += tuple(str(int(v[n])) for n in fields)
+            out.setdefault(key, Counter())[v["severity"]] += 1
+        return out
+
+    left, right = {}, {}
+    for kind in ("isolated_copper", "starved_thermal"):
+        a, b = occurrence_keys(kind, groups(kicad, kind, True), groups(ours, kind, False))
+        left.update(a)
+        right.update(b)
+    return left, right
 
 
 SEVERITY_RANK = {"error": 2, "warning": 1}
@@ -549,7 +715,7 @@ def kicad_capped(report):
     """Violation types KiCad stopped reporting because it hit its per-type limit. The limit
     counts every finding of the type, in scope or not."""
     counts = {}
-    for v in report.get("violations", []):
+    for v in report.get("violations", []) + report.get("unconnected_items", []):
         counts[v.get("type")] = counts.get(v.get("type"), 0) + 1
     return {t for t, n in counts.items() if n >= KICAD_LIMITS.get(t, KICAD_LIMIT)}
 
@@ -957,11 +1123,12 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
     hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra."""
     k, o = kicad_findings(kicad, scope), hyperdrc_findings(ours)
     ksev, osev = severities(kicad), severities(ours)
-    ka, oa = angle_keys(kicad, ours, scope)
-    k.update(ka)
-    o.update(oa)
-    ksev.update(ka)
-    osev.update(oa)
+    for make_keys in (angle_keys, unconnected_keys, zone_keys):
+        left, right = make_keys(kicad, ours, scope)
+        k.update(left)
+        o.update(right)
+        ksev.update(left)
+        osev.update(right)
     if creepage:
         ck, co, cks, cos = creepage_keys(kicad_creepage(kicad, scope), hyperdrc_creepage(ours))
         k |= ck

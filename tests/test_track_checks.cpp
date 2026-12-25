@@ -73,6 +73,7 @@ Rules with_rules(const Board& b, const std::string& text) {
     std::vector<std::vector<std::string>> names;
     for (const auto& l : b.copper_layers) names.push_back({l});
     Rules r;
+    hd::test::ignore_dangling(r);  // most tracks here end in air
     r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1)\n" + text, names));
     REQUIRE(r.custom->errors.empty());
     return r;
@@ -570,6 +571,7 @@ TEST_CASE("track_angle in the report and on the command line", "[track_checks][c
 
     auto run = [](const std::string& name, const std::string& board, const std::string& extra = "") {
         const auto in = hd::test::write_tmp(name + ".kicad_pcb", board);
+        hd::test::write_tmp(name + ".kicad_pro", hd::test::kIgnoreDanglingProject);
         hd::test::write_tmp(name + ".kicad_dru", "(version 1)\n(rule sharp (constraint track_angle (min 90)))\n" + extra);
         std::ostringstream o, e;
         const int rc = run_cli({"--input", in.string(), "--report", "-", "-v"}, o, e);

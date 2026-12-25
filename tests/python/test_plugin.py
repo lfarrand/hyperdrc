@@ -136,8 +136,9 @@ class HelperTests(unittest.TestCase):
         with open(board, "w") as f:
             f.write(BOARD)
         report = self.action.run_check(os.environ["HD_BIN"], board, None)
-        self.assertEqual(report["counts"], {"clearance": 1})
-        self.assertIn("1 violation (clearance: 1)", self.action.summary(report))
+        # Each track touches nothing, so it is dangling too.
+        self.assertEqual(report["counts"], {"clearance": 1, "track_dangling": 2})
+        self.assertIn("3 violations (clearance: 1, track_dangling: 2)", self.action.summary(report))
 
 
 class PluginTests(unittest.TestCase):
@@ -232,6 +233,8 @@ class PluginTests(unittest.TestCase):
                     for track in tracks:
                         f.write('(segment (start %g %g) (end %g %g) (width %g) (layer "F.Cu") (net 1))' % track)
                     f.write(")")
+                with open(base + ".kicad_pro", "w") as f:     # the tracks' ends are not the subject here
+                    f.write('{"board": {"design_settings": {"rule_severities": {"track_dangling": "ignore"}}}}')
                 with open(base + ".kicad_dru", "w") as f:
                     f.write("(version 1)\n" + rules)
                 messages = []
@@ -251,7 +254,7 @@ class PluginTests(unittest.TestCase):
         action, p = self.plugin(messages)
         p.Run()
         text, style = messages[-1]
-        self.assertIn("1 violation (clearance: 1)", text)
+        self.assertIn("3 violations (clearance: 1, track_dangling: 2)", text)
         self.assertIn("Not checked yet: 1 zones (not filled)", text)
         self.assertEqual(style, 1 | 4)
 

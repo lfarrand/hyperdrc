@@ -154,7 +154,7 @@ jobs:
           build/fuzz/fuzz_geometry -max_total_time=90 -max_len=2048 -rss_limit_mb=2048 corpus_geometry
       - run: build/fuzz/fuzz_creepage -max_total_time=90 -max_len=512 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
-      - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=64 -rss_limit_mb=2048
+      - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_track_checks -max_total_time=60 -max_len=64 -rss_limit_mb=2048
       - run: |
           mkdir -p corpus_scan && cp fuzz/corpus/*.kicad_pcb corpus_scan/
@@ -211,7 +211,7 @@ jobs:
           python3 tools/bench.py --hyperdrc build/hyperdrc --demos tests/kicad/*.kicad_pcb --out bench-out \
             --json bench.json --max-missed 0 --max-extra 0 --max-severity-diff 0 | tee bench.md
       - name: KiCad's answers on the purpose-made boards
-        run: python3 tests/kicad/check_kicad.py bench-out
+        run: python3 tests/kicad/check_kicad.py --clusters bench.json bench-out
       - name: Check the finding types in the KiCad reports
         run: python3 tools/kicad_types.py --reports bench-out
       - name: Check the 199-short limit on 230 overlapping pad pairs

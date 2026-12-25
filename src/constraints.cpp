@@ -244,6 +244,7 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
         case Constraint::HoleSize:
             res.min = a.type == RuleItemType::Via && a.via_type == 3 ? rules_.min_microvia_drill : rules_.min_drill;
             break;
+        case Constraint::MinSpokes: res.min = rules_.min_resolved_spokes; break;
         case Constraint::AnnularWidth: res.min = rules_.min_annular; break;
         default: break;
     }

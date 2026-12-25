@@ -27,13 +27,16 @@ add_library(hd_core STATIC
   src/pad.cpp
   src/areas.cpp
   src/connectivity.cpp
+  src/thermal.cpp
+  src/dangling.cpp
   src/kicad_int.cpp
-  src/kicad_arc.cpp
+  src/kicad_arc_collide.cpp
   src/track_checks.cpp
   src/dru.cpp
   src/constraints.cpp
   src/margins.cpp
   src/creepage_board.cpp
+  src/kicad_arc.cpp
   src/kicad_creep.cpp
   src/drc.cpp
   src/creepage.cpp

@@ -178,6 +178,23 @@ class CompareTests(Base):
         self.assertIn("b2 (format 20211014), 30 differences:", text)
         self.assertEqual(text.count("\n- d"), 20)
 
+    def test_undo_empty_zone_connections(self):
+        p = self.write("u.kicad_pcb",
+                       '(via\n\t(remove_unused_layers yes)\n\t(zone_layer_connections)\n\t(net "A"))\n'
+                       '(via (remove_unused_layers yes) (zone_layer_connections) (net "B"))\n'
+                       '(via (remove_unused_layers yes) (zone_layer_connections "In1.Cu") (net "C"))\n')
+        of.undo_empty_zone_connections(p)
+        with open(p, encoding="utf-8") as f:
+            out = f.read()
+        self.assertEqual(out,
+                         '(via\n\t(remove_unused_layers yes)\n\t(net "A"))\n'
+                         '(via (remove_unused_layers yes) (net "B"))\n'
+                         '(via (remove_unused_layers yes) (zone_layer_connections "In1.Cu") (net "C"))\n')
+        # A second call makes no change.
+        of.undo_empty_zone_connections(p)
+        with open(p, encoding="utf-8") as f:
+            self.assertEqual(f.read(), out)
+
 
 class NotCompleteTests(Base):
     def check(self, message, args, runner=None, **kwargs):
@@ -280,9 +297,9 @@ class FormatTests(Base):
                 rows = json.load(f)
             self.assertEqual([r["version"] for r in rows], sorted(FORMATS.values())[:-1])
             for r in rows:
-                # The rules of the project: the two tracks, and the via with one of them (its copper
-                # and its hole). The strict rules: more, on all items.
-                self.assertEqual((r["own"], r["complete"]), (3, True), r)
+                # The rules of the project: the two tracks, the via with one of them (its copper
+                # and its hole), plus the dangling tracks/via and isolated zone fill.
+                self.assertEqual((r["own"], r["complete"]), (7, True), r)
                 self.assertGreater(r["strict"], 5, r)
             with open(files[1], encoding="utf-8") as f:
                 self.assertEqual(f.read(), out)
@@ -302,7 +319,50 @@ class FormatTests(Base):
         self.write("kicad-6/b.kicad_dru", "(version 1)\n(rule wide (constraint track_width (min 0.4mm)))\n")
         with redirect_stdout(io.StringIO()):
             row = of.check_board(path, HD_BIN, "kicad-cli", FakeKicad(board(10)))
-        self.assertEqual((row["own"], row["differences"]), (5, []))  # the two tracks are too narrow
+        self.assertEqual((row["own"], row["differences"]), (9, []))  # the two tracks are too narrow
+
+    def test_pre_zone_layer_connections_upgrade(self):
+        """A KiCad 6 via with remove_unused_layers connects to an inner zone. KiCad 10's upgrade
+        writes empty (zone_layer_connections), which old_formats strips only below format 20221018."""
+        def inner_board(kicad, zone_conn=""):
+            old = kicad < 10
+            ident = (lambda n: '(uuid "%s")' % uid(n)) if kicad >= 8 else (lambda n: "(tstamp %s)" % uid(n))
+            net = (lambda c, nm, pad=False: ('(net %d "%s")' % (c, nm) if pad else "(net %d)" % c)) if old else (lambda c, nm, pad=False: '(net "%s")' % nm)
+            layers = ('(0 "F.Cu" signal) (4 "In1.Cu" power) (6 "In2.Cu" power) (2 "B.Cu" signal) (25 "Edge.Cuts" user)'
+                      if kicad >= 9 else '(0 "F.Cu" signal) (1 "In1.Cu" power) (2 "In2.Cu" power) (31 "B.Cu" signal) (44 "Edge.Cuts" user)')
+            stroke = "(width 0.1)" if kicad == 6 else "(stroke (width 0.1) (type default))"
+            remove = "(remove_unused_layers) (keep_end_layers)" if kicad < 8 else "(remove_unused_layers yes) (keep_end_layers yes)"
+            return "\n".join([
+                "(kicad_pcb (version %d) (generator %s)" % (FORMATS[kicad], '"pcbnew"' if kicad >= 8 else "pcbnew"),
+                '  (general (thickness 1.6)) (paper "A4") (layers %s)' % layers,
+                '  (setup (pad_to_mask_clearance 0))',
+                '  (net 0 "") (net 1 "GND")' if old else "",
+                '  (gr_rect (start 0 0) (end 20 12) %s (fill %s) (layer "Edge.Cuts") %s)' % (stroke, "none" if kicad < 9 else "no", ident(1)),
+                '  (footprint "L:P" (layer "F.Cu") %s (at 4 6) (attr smd) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") %s %s))'
+                % (ident(2), net(1, "GND", True), ident(3)),
+                '  (footprint "L:P" (layer "F.Cu") %s (at 14 6) (attr smd) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") %s %s))'
+                % (ident(4), net(1, "GND", True), ident(5)),
+                '  (segment (start 4 6) (end 6 6) (width 0.3) (layer "F.Cu") %s %s)' % (net(1, "GND"), ident(6)),
+                '  (segment (start 12 6) (end 14 6) (width 0.3) (layer "F.Cu") %s %s)' % (net(1, "GND"), ident(7)),
+                '  (via (at 6 6) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") %s %s %s %s)' % (remove, zone_conn, net(1, "GND"), ident(8)),
+                '  (via (at 12 6) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") %s %s %s %s)' % (remove, zone_conn, net(1, "GND"), ident(9)),
+                '  (zone %s %s (layer "In1.Cu") %s (hatch edge 0.5) (connect_pads yes (clearance 0.2)) (min_thickness 0.25) %s'
+                % (net(1, "GND"), '(net_name "GND")' if old else "", ident(10), "(filled_areas_thickness no)" if old else ""),
+                "    (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))",
+                "    (polygon (pts (xy 2 2) (xy 16 2) (xy 16 10) (xy 2 10)))",
+                '    (filled_polygon (layer "In1.Cu") (pts (xy 2 2) (xy 16 2) (xy 16 10) (xy 2 10)))))', ""])
+
+        upgraded_empty = inner_board(10, "\n\t\t(zone_layer_connections)\n\t\t")
+        p6 = self.write("k6-zlc/b.kicad_pcb", inner_board(6))
+        row6 = of.check_board(p6, HD_BIN, "kicad-cli", FakeKicad(upgraded_empty))
+        self.assertEqual((row6["own"], row6["differences"]), (0, []))
+        # Format 20221018+ keeps empty (zone_layer_connections), so a mismatch is still reported.
+        p7 = self.write("k7-zlc/b.kicad_pcb", inner_board(7, '(zone_layer_connections "In1.Cu")'))
+        row7 = of.check_board(p7, HD_BIN, "kicad-cli", FakeKicad(upgraded_empty))
+        self.assertTrue(any("unconnected_items" in d for d in row7["differences"]), row7["differences"])
+        if bench.find_kicad_cli():
+            row_live = of.check_board(p6, HD_BIN, bench.find_kicad_cli(), subprocess.run)
+            self.assertEqual((row_live["own"], row_live["differences"]), (0, []))
 
     @unittest.skipUnless(bench.find_kicad_cli(), "kicad-cli not found")
     def test_with_kicad(self):

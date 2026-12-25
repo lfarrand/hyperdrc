@@ -24,6 +24,8 @@ pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; b
 then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
 drawn from the grammar hyperdrc supports.
 The generator also tests track angles and segment lengths on about 40% of the boards.
+On each board it joins copper of one net end to end through tracks, arcs, pads, vias and zones,
+or almost (what dangles).
 
 `run` fails (exit 1) on a missed or extra finding, a severity difference, a checker failure,
 or an incomplete check. HyperDRC must report a complete check even with findings and exit 2.
@@ -122,6 +124,7 @@ class Case:
         self.classes = []
         self.patterns = []
         self.default_class = {}
+        self.severities = {}          # the project's rule_severities (absent when empty)
         self.zones = False
         self.fixed = 0                # leading items (the board's outline) the shrinker keeps
 
@@ -165,8 +168,10 @@ class Case:
         ns = {"classes": [default] + self.classes, "meta": {"version": 4}}
         if self.patterns:
             ns["netclass_patterns"] = self.patterns
-        return {"board": {"design_settings": {"rules": self.rules}}, "meta": {"filename": self.name + ".kicad_pro",
-                                                                               "version": 3},
+        settings = {"rules": self.rules}
+        if self.severities:
+            settings["rule_severities"] = self.severities
+        return {"board": {"design_settings": settings}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
                 "net_settings": ns}
 
     def dru_text(self, rules=None):
@@ -578,6 +583,72 @@ class Gen:
                 body = "(min %smm)" % mm(r.choice(near or [200000]))
             self.c.dru.append('(rule m%d (condition "%s") (constraint %s %s))' % (len(self.c.dru) + 1, cond, kind, body))
 
+    def joined_copper(self):
+        """Joined copper and dangling severities, drawn from a generator of their own after all the
+        rest, so the rest of each board is what it was before they were generated."""
+        self.r = random.Random(self.c.seed * 2654435761 + 7)
+        self.dangling_rules()
+        for _ in range(self.r.randint(1, 4)):
+            self.m_ends()
+        for _ in range(self.r.randint(0, 3)):
+            self.m_arc_pad()
+
+    def split_net(self):
+        """Add a split net and a single pad. Keep the earlier motifs for each seed."""
+        self.r = random.Random(self.c.seed * 2654435761 + 8)
+        cx, cy = self.cell()
+        side = self.pick(["F", "B"])
+        layer = side + ".Cu"
+        for i, (x, y) in enumerate(((-2, -2), (2, -2), (-2, 2), (2, 2), (0, 0))):
+            net = "SINGLE" if i == 4 else "SPLIT"
+            pos = cx + x * 1000000, cy + y * 1000000
+            body = self.pad_body("circle", (600000, 600000), side, net, "smd", None)
+            self.footprint("S%d" % i, pos, 0, side == "B", [("1", "smd", "circle", (0, 0), 0, body)])
+        if self.r.choice([False, True]):
+            self.track((cx - 2000000, cy - 2000000), (cx - 2000000, cy + 2000000), 200000, layer, "SPLIT")
+        self.track((cx + 3000000, cy), (cx + 3500000, cy), 200000, self.layer(), "SPLIT")
+        if self.r.choice([False, True]):
+            self.c.add(self.zone_text("SPLIT", layer, [(cx + x, cy + y) for x, y in
+                            [(1400000, -2600000), (2600000, -2600000), (2600000, 2600000), (1400000, 2600000)]]))
+            self.c.zones = True
+        if self.r.random() < 0.25:
+            self.c.severities["unconnected_items"] = self.pick(["warning", "ignore"])
+
+    def thermal_zone(self):
+        """Cut off spokes at a zone edge. Keep a separate island on another layer."""
+        self.r = random.Random(self.c.seed * 2654435761 + 9)
+        cx, cy = self.cell()
+        side = self.pick(["F", "B"])
+        shape = self.pick(["circle", "rect", "roundrect"])
+        body = self.pad_body(shape, (1600000, 1600000), side, "HEAT",
+                             extra=self.pick(["", "(thermal_gap 0.4)", "(zone_connect 2)"]))
+        self.footprint("TH1", (cx, cy), 0, side == "B", [("1", "smd", shape, (0, 0), 0, body)])
+        edge = self.pick([300000, 3000000])
+        for net, layer in (("HEAT", side + ".Cu"), ("FLOAT", "B.Cu" if side == "F" else "F.Cu")):
+            pts = [(cx + x, cy + y) for x, y in [(-3000000, -3000000), (edge, -3000000),
+                                                  (edge, 3000000), (-3000000, 3000000)]]
+            self.c.add(self.zone_text(net, layer, pts).replace("(fill ", "(fill (island_removal_mode 1) "))
+        self.c.zones = True
+        self.c.rules["min_resolved_spokes"] = self.pick([2, 3, 4])
+        if self.r.choice([True, False]):
+            self.c.dru.append("""(rule hot (condition "A.NetName == 'HEAT'") (constraint min_resolved_spokes 4))""")
+        self.c.severities["isolated_copper"] = self.pick(["warning", "error", "ignore"])
+        self.c.severities["starved_thermal"] = self.pick(["warning", "error", "ignore"])
+
+    def dangling_rules(self):
+        """Severities for dangling tracks and vias, in the project and by via_dangling rules."""
+        r = self.r
+        if r.random() < 0.25:
+            for t in ("track_dangling", "via_dangling"):
+                if r.random() < 0.6:
+                    self.c.severities[t] = r.choice(["error", "warning", "ignore"])
+        for _ in range(r.choice([0, 0, 0, 1, 2])):
+            cond = r.choice(["", "A.NetName == '%s'" % r.choice([x for x in self.netnames if x]), "A.NetName == 'N*'",
+                             "A.Via_Type != 'Through'", "A.NetClass == 'HV'", "A.existsOnLayer('B.Cu')"])
+            self.c.dru.append('(rule d%d %s%s%s(constraint via_dangling))' % (
+                len(self.c.dru) + 1, r.choice(["", "(severity ignore) ", "(severity ignore) ", "(severity error) "]),
+                r.choice(["", "", "(layer outer) ", '(layer "B.Cu") ']), '(condition "%s") ' % cond if cond else ""))
+
     def custom_rule(self):
         r = self.r
         n = len(self.c.dru) + 1
@@ -894,6 +965,91 @@ class Gen:
         s, d = self.via_dims(kind)
         self.via((cx - h - s / 2 - self.pick([-600, 0, 600, 200000]), cy + 500000), s, d, net, kind)
 
+    def m_ends(self):
+        """One net's copper joined end to end, for the dangling tests: a pad, a via, a zone or
+        nothing at the start, one to three tracks or arcs, and at the far end a pad, a via, a
+        zone, a track's middle or nothing. Each joint is on the spot, or off by what its copper
+        reaches plus or minus the deltas."""
+        cx, cy = self.cell()
+        net, lay, w = self.pick([n for n in self.netnames if n]), self.layer(), self.width()
+        a = self.angle()
+        exact = self.turned_ties(self.axis(a))
+        # Steps along the direction, all from the cell's middle: at() is a point on that line.
+        at = lambda x, y=0: tuple(c + d for c, d in zip((cx, cy), rot(x, y, a)))
+
+        def touch(*curved):
+            """A gap near 0, off a tie where an arc meets it (docs/PLAN.md, item 26)."""
+            return self.pick(TOUCH_NM if exact and not any(curved) else INEXACT_TOUCH_NM)
+
+        def reach(r, curved):
+            """How far a track end sits from the middle of something round of radius r."""
+            return self.pick([0, 0, 0, r + w / 2 + touch(curved)])
+
+        def anchor(x, toward, curved):
+            """Something at x for the end of a track (or arc) to meet; returns that end."""
+            kind = self.pick(["pad", "via", "zone", "track", "air"])
+            r = 0
+            if kind == "pad":
+                pth = self.r.random() < 0.4
+                r = 400000
+                body = self.pad_body("circle", (2 * r, 2 * r), lay[0] if lay in ("F.Cu", "B.Cu") else "F", net,
+                                     "thru_hole" if pth else "smd", mm(400000) if pth else None)
+                self.footprint("J%d" % len(self.c.items), at(x), 0, False, [("1", "thru_hole" if pth else "smd", "circle", (0, 0), 0, body)])
+            elif kind == "via":
+                vk = self.via_kind()
+                size, drill = self.via_dims(vk)
+                r = size / 2
+                self.via(at(x), size, drill, net, vk)
+                for _ in range(self.r.randint(0, 2)):
+                    self.track(at(x), at(x, self.pick([-900000, 900000])), w, self.layer(), net)
+            elif kind == "zone":
+                h = 900000
+                x0, y0 = at(x)
+                self.c.add(self.zone_text(net, self.pick([lay, lay, self.layer()]),
+                                          [(x0 - h, y0 - h), (x0 + h, y0 - h), (x0 + h, y0 + h), (x0 - h, y0 + h)]))
+                self.c.zones = True
+            elif kind == "track":
+                self.track(at(x, -900000), at(x, 900000), w, lay, net)
+                r = w / 2
+            return x + toward * reach(r, curved)
+
+        stops = sorted(self.r.randint(-1500000, 1500000) for _ in range(self.r.randint(0, 2)))
+        # Which pieces are arcs. The first and last pieces are always long enough for one.
+        ends = [-1500000] + stops + [1500000]
+        arcs = [self.r.random() < 0.25 and (i in (0, len(stops)) or ends[i + 1] - ends[i] > 1000000) for i in range(len(stops) + 1)]
+        x0, x1 = anchor(-3000000, 1, arcs[0]), anchor(3000000, -1, arcs[-1])
+        points = [x0] + stops + [x1]
+        for i, (p, q) in enumerate(zip(points, points[1:])):
+            if i < len(stops) and self.r.random() >= 0.7:
+                q -= w + touch(arcs[i], arcs[i + 1])
+            if arcs[i]:
+                self.arc(at(p), at((p + q) / 2, (q - p) / 4), at(q), w, lay, net)
+            else:
+                self.track(at(p), at(q), w, lay, net)
+        if self.r.random() < 0.3:                    # both its ends on whatever is there
+            x = self.pick(points)
+            self.track(at(x - 50000), at(x + self.pick([-50000, 50000, 60000])), 100000, lay, net)
+
+    def m_arc_pad(self):
+        """An arc that starts in or near a pad of its net and ends on a track: KiCad connects it to a
+        rectangle on the axes only if its centre line crosses the outline."""
+        r = self.r
+        cx, cy = self.cell()
+        net, side = self.pick([n for n in self.netnames if n]), self.pick(["F", "B"])
+        shape = self.pick(["rect", "rect", "roundrect", "trapezoid", "oval", "circle"])
+        sx, sy = r.randint(300000, 1500000), r.randint(300000, 1500000)
+        if shape == "circle":
+            sy = sx
+        body = self.pad_body(shape, (sx, sy), side, net, "smd", None)
+        self.footprint("J%d" % len(self.c.items), (cx, cy), self.pick([0, 0, 90, 37]), False,
+                       [("1", "smd", shape, (0, 0), 0, body)])
+        s = (cx + r.uniform(-0.7, 0.7) * sx, cy + r.uniform(-0.7, 0.7) * sy)
+        R, a0 = r.randint(150000, 1200000), r.uniform(-math.pi, math.pi)
+        pts = self.arc_points(s[0] - R * math.cos(a0), s[1] - R * math.sin(a0), R, a0, r.uniform(0.5, 4.5), True)
+        e, w = pts[2], self.width()
+        self.track(e, (e[0] + self.pick([-800000, 800000]), e[1]), w, side + ".Cu", net)
+        self.arc(*(pts if r.random() < 0.5 else pts[::-1]), w=w, layer=side + ".Cu", net=net)
+
     MOTIFS = ["m_parallel", "m_parallel", "m_end_to_end", "m_cross", "m_arc_track", "m_arc_track", "m_arc_arc",
               "m_via_track", "m_via_via", "m_via_via", "m_sizes", "m_pad_track", "m_pad_track", "m_pad_pad",
               "m_edge", "m_edge", "m_zone", "m_area"]
@@ -937,6 +1093,9 @@ class Gen:
             getattr(self, self.pick(self.MOTIFS))()
         self.membership()
         self.shape_rules()
+        self.joined_copper()
+        self.split_net()
+        self.thermal_zone()
         return self.c
 
 

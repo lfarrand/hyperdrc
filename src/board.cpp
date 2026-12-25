@@ -385,19 +385,22 @@ public:
             if (const SNode* t = g->find("thickness"); t && t->size() >= 2) b_.thickness = coord(*t, 1);
         // Count the large arrays while reading the net table. Growing a vector
         // during loading would keep its old and new storage alive together.
+        b_.net_id("");
         std::size_t tracks = 0, vias = 0;
         for (const auto& n : root.items) {
             if (!n.is_list) continue;
             const auto& h = n.head();
             if (h == "segment" || h == "arc") ++tracks;
             else if (h == "via") ++vias;
-            else if (h == "net" && n.size() >= 3)
-                net_table_[n.atom_at(1)] = version_ < 20210606 ? new_overbar(n.atom_at(2)) : n.atom_at(2);
+            else if (h == "net" && n.size() >= 3) {
+                const std::string name = version_ < 20210606 ? new_overbar(n.atom_at(2)) : n.atom_at(2);
+                net_table_[n.atom_at(1)] = name;
+                b_.net_id(name);  // the nets in the table's order, as KiCad numbers them
+            }
         }
         b_.tracks.reserve(tracks);
         b_.vias.reserve(vias);
         if (threads > 1) prepare_fills(root, threads);
-        b_.net_id("");
         for (const auto& c : root.items) {
             if (!c.is_list) continue;
             const std::string& h = c.head();
@@ -580,6 +583,17 @@ private:
         notes_.add("rules in the board file (KiCad 5) not read, KiCad uses them: upgrade the board in KiCad", found->line);
     }
 
+    // The copper layers a list names: (zone_layer_connections "F.Cu" "In1.Cu").
+    std::uint64_t copper_mask(const SNode& n) const {
+        std::uint64_t m = 0;
+        for (std::size_t i = 1; i < n.size(); ++i) {
+            if (n.items[i].is_list) continue;
+            const int l = b_.copper_index(n.items[i].atom);
+            if (l >= 0 && l < 64) m |= std::uint64_t{1} << l;
+        }
+        return m;
+    }
+
     int net_of(const SNode& n) {
         const SNode* net = n.find("net");
         if (!net || net->size() < 2) return 0;
@@ -685,13 +699,7 @@ private:
         if (flag(n.find("remove_unused_layers")))
             v.unused = flag(n.find("keep_end_layers")) ? UnusedLayers::RemoveExceptStartEnd : UnusedLayers::RemoveAll;
         if (flag(n.find("start_end_only"))) v.unused = UnusedLayers::StartEndOnly;
-        if (const SNode* z = n.find("zone_layer_connections")) {
-            for (std::size_t i = 1; i < z->size(); ++i) {
-                if (z->items[i].is_list) continue;
-                int l = b_.copper_index(z->items[i].atom);
-                if (l >= 0 && l < 64) v.zone_layers |= std::uint64_t{1} << l;
-            }
-        }
+        if (const SNode* z = n.find("zone_layer_connections")) v.zone_connections = copper_mask(*z);
         v.net = net_of(n);
         v.free = flag(n.find("free"));
         v.uuid = uuid_of(n);
@@ -743,7 +751,19 @@ private:
             add_outline(n, Placement{});  // a curve is noted there as skipped
         } else if (b_.copper_index(layer->atom_at(1)) >= 0) {
             ++b_.unread_copper;
-            notes_.add("graphics on copper layers not checked yet", n.line);
+            const SNode* fill = n.find("fill");
+            if (n.head() == "gr_rect" && !n.find("radius") && !n.find("corner_radius") &&
+                fill && fill->size() > 1 && !fill->items[1].is_list &&
+                (fill->items[1].atom == "yes" || fill->items[1].atom == "solid")) {
+                const Vec a = point(req(n, "start")), b = point(req(n, "end"));
+                Polygon poly({{a, {b.x, a.y}, b, {a.x, b.y}}});
+                b_.copper_rects.push_back({std::move(poly), stroke_width(n), b_.copper_index(layer->atom_at(1)),
+                                           net_of(n), n.line, uuid_of(n)});
+                notes_.add("filled copper rectangles checked for connectivity only", n.line);
+            } else {
+                b_.unread_connections = true;
+                notes_.add("graphics on copper layers not checked yet", n.line);
+            }
         }
     }
 
@@ -972,10 +992,10 @@ private:
         throw ParseError("unknown pad shape '" + s + "'", line);
     }
 
-    // KiCad's ZONE_CONNECTION (0 none .. 3 full, 4 PTH thermal); anything else reads as unset.
+    // KiCad's ZONE_CONNECTION (0 none .. 2 full, 3 PTH thermal); anything else reads as unset.
     static int zone_connection(const SNode& n) {
         double v = n.number_at(1);
-        return v >= 0 && v <= 4 && v == std::floor(v) ? static_cast<int>(v) : -1;
+        return v >= 0 && v <= 3 && v == std::floor(v) ? static_cast<int>(v) : -1;
     }
 
     static double ratio_of(const SNode& n) {
@@ -985,9 +1005,11 @@ private:
 
     void read_primitives(const SNode& prims, PadGeom& g) {
         g.primitives.clear();
+        g.custom_spokes = 0;
         for (const auto& c : prims.items) {
             if (!c.is_list) continue;
             const std::string& h = c.head();
+            if (h == "gr_vector") ++g.custom_spokes;
             if (h == "gr_bbox" || h == "gr_vector") continue;  // proxies: not copper
             PadPrimitive p;
             p.width = stroke_width(c);
@@ -1180,14 +1202,12 @@ private:
                 if (!(version_ <= 20240201 && v == 0)) pad.clearance = v;  // pre-9.0: 0 meant inherit
             } else if (h == "zone_connect") {
                 pad.zone_connect = zone_connection(c);
+            } else if (h == "thermal_gap") {
+                pad.thermal_gap = size_of(c);
             } else if (h == "remove_unused_layers") {
                 if (flag(&c)) pad.unused = flag(n.find("keep_end_layers")) ? UnusedLayers::RemoveExceptStartEnd : UnusedLayers::RemoveAll;
             } else if (h == "zone_layer_connections") {
-                for (std::size_t i = 1; i < c.size(); ++i) {
-                    if (c.items[i].is_list) continue;
-                    int l = b_.copper_index(c.items[i].atom);
-                    if (l >= 0 && l < 64) pad.zone_layers |= std::uint64_t{1} << l;
-                }
+                pad.zone_connections = copper_mask(c);
             } else if (h == "property") {
                 static const char* const kFab[] = {"pad_prop_bga", "pad_prop_fiducial_glob", "pad_prop_fiducial_loc",
                                                    "pad_prop_testpoint", "pad_prop_heatsink", "pad_prop_castellated",
@@ -1419,8 +1439,16 @@ private:
         if (const SNode* l = n.find("layers")) z.layers |= layer_mask(l);
         if (const SNode* nm = n.find("name"); nm && nm->size() > 1 && !nm->items[1].is_list) z.name = nm->items[1].atom;
         if (const SNode* pr = n.find("priority"); pr && pr->size() > 1) z.priority = static_cast<int>(std::clamp(pr->number_at(1), -1e9, 1e9));
-        if (const SNode* cp = n.find("connect_pads"))
+        if (const SNode* cp = n.find("connect_pads")) {
             if (const SNode* cl = cp->find("clearance")) z.clearance = size_of(*cl);
+            for (const auto& mode : cp->items) {
+                if (mode.atom == "yes") z.zone_connect = 2;
+                if (mode.atom == "no") z.zone_connect = 0;
+                if (mode.atom == "thru_hole_only") z.zone_connect = 3;
+            }
+        }
+        if (const SNode* f = n.find("fill"))
+            if (const SNode* gap = f->find("thermal_gap")) z.thermal_gap = size_of(*gap);
         if (const SNode* k = n.find("keepout")) {
             z.rule_area = true;
             auto barred = [&](std::string_view what) {

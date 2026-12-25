@@ -21,6 +21,10 @@ double kicad_arc_length(Vec start, Vec mid, Vec end);
 // The angle of a vector in degrees, (-180, 180] but for -180 on the axis (EDA_ANGLE(VECTOR2D)).
 double kicad_angle_deg(Vec v);
 
+// SHAPE_ARC::IsEffectiveLine: the two chords run on in one line, to the nanometre. KiCad then
+// measures the segment start-end.
+bool kicad_effective_line(Vec start, Vec mid, Vec end);
+
 // CalcArcCenter (its VECTOR2I form): the centre of the circle through three points, in whole nm.
 Vec kicad_arc_center(Vec start, Vec mid, Vec end);
 

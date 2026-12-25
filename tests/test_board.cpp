@@ -234,7 +234,7 @@ TEST_CASE("via types, layer spans and unused-layer modes follow KiCad", "[board]
     CHECK(b.vias[3].micro);
     CHECK(b.vias[0].unused == UnusedLayers::KeepAll);
     CHECK(b.vias[4].unused == UnusedLayers::RemoveExceptStartEnd);
-    CHECK(b.vias[4].zone_layers == 4u);  // In2.Cu only; non-copper names and lists are ignored
+    CHECK(b.vias[4].zone_connections == 4u);  // In2.Cu only; non-copper names and lists are ignored
     CHECK(b.vias[5].unused == UnusedLayers::RemoveAll);
     CHECK(b.vias[6].unused == UnusedLayers::StartEndOnly);
 }
@@ -397,7 +397,7 @@ TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
     CHECK(pth.has_hole());
     CHECK(pth.hole.radius == 400000);
     CHECK(pth.unused == UnusedLayers::RemoveExceptStartEnd);
-    CHECK(pth.zone_layers == 0b10u);
+    CHECK(pth.zone_connections == 0b10u);
     CHECK(pth.on_layer(3));
     CHECK_FALSE(pth.on_layer(64));
     CHECK_FALSE(pth.on_layer(-1));

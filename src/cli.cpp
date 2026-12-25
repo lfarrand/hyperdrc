@@ -36,9 +36,12 @@ Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
 
 Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
-rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
-are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
-filled (the report says how many were skipped). The report marks a check incomplete
+rule areas (keepouts), with KiCad's rules and semantics. Finds dangling tracks and vias
+and missing connections in each net. Checks for isolated copper and starved
+thermal reliefs in stored fills. Connectivity includes filled copper rectangles
+on the board. Other board graphics on copper layers make the check for missing
+connections incomplete. Copper graphics and text make a creepage check incomplete.
+The report lists unfilled zones as skipped. It also marks a check incomplete
 for arcs in Edge.Cuts polygons, arcs with equal ends, large-radius arcs that KiCad
 measures as two chords, Edge.Cuts graphics that are not read (Bezier curves and
 pre-KiCad-6 arcs), and parts of a file older than KiCad 6 that it does not read (some
@@ -347,6 +350,10 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         }
         read_rules.stop();
         if (b.incomplete_geometry || b.unread_rules) incomplete = true;
+        if (b.unread_connections && rules.severity(vt::kUnconnected) != "ignore") {
+            incomplete = true;
+            b.notes.push_back("unconnected_items not fully checked: board graphics on copper layers can connect items");
+        }
         b.notes.insert(b.notes.begin(), rule_notes.begin(), rule_notes.end());
         // A copper zone KiCad hasn't filled has no copper to check yet: not proven clean.
         for (const auto& z : b.zones)
@@ -380,6 +387,15 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                               " arc(s) within reach of a curved board edge or hole, which KiCad's model joins in a way "
                               "--creepage-kicad doesn't reproduce (a path round that edge from the arc isn't searched)");
         }
+        if (r.thermals_unchecked) {
+            incomplete = true;
+            b.notes.push_back("starved_thermal not fully checked: unsupported custom pad, outline, gap or coordinate range");
+        }
+        if (b.unread_connections && !b.zones.empty() &&
+            (rules.severity(vt::kIsolated) != "ignore" || rules.severity(vt::kStarved) != "ignore")) {
+            incomplete = true;
+            b.notes.push_back("zone connections not fully checked: copper graphics can connect fills or add spokes");
+        }
         if (r.track_lengths_unchecked) {
             incomplete = true;
             b.notes.push_back("track_segment_length not fully checked: " + std::to_string(r.track_lengths_unchecked) +
@@ -391,6 +407,14 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                               " track joint(s) at a wrong angle are so near the edge of a custom pad, or so far from the "
                               "origin, that HyperDRC can't tell if KiCad finds them in the pad (it reports none there)");
         }
+        // A track or via that ends on copper HyperDRC does not read looks dangling.
+        const auto dangling = static_cast<std::size_t>(std::count_if(r.violations.begin(), r.violations.end(), [](const Violation& v) {
+            return v.type == vt::kTrackDangling || v.type == vt::kViaDangling;
+        }));
+        if (b.unread_connections && dangling > 0)
+            b.notes.push_back("dangling items: " + std::to_string(b.unread_copper - b.copper_rects.size()) +
+                              " graphics or text item(s) on copper layers are not read. A track or via that ends on a graphic on the board "
+                              "is connected in KiCad, but HyperDRC reports it as dangling");
         timing.stages.merge(r.times);
         timing.total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
         // Formatting the report is timed when the times are wanted (in the report or on stderr).

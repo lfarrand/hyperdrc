@@ -4,7 +4,8 @@
 // segments and points within a few millimetres. The portable 128-bit division agrees with the
 // compiler's; a nearest point lies in its segment's box; the segment distance, and the
 // intersection test of two segments with length, are symmetric; a squared distance is within 2 nm of the exact distance;
-// and anything touching collides at a clearance of 1 nm.
+// and anything touching collides at a clearance of 1 nm. Then an arc track against a circle,
+// a segment, a rectangle and another arc (src/kicad_arc_collide.hpp).
 //   build-fuzz/fuzz/fuzz_kicad_int
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,8 @@
 #include <cstdlib>
 
 #include "hd/geometry.hpp"
+#include "hd/polygon.hpp"
+#include "kicad_arc_collide.hpp"
 #include "kicad_int.hpp"
 
 namespace {
@@ -76,5 +79,29 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             if (ki::touching(q, ha, hb) && !ki::collides(q, 1, ha, hb)) std::abort();
             if (ki::collides(q, 0, ha, hb) && !ki::touching(q, ha, hb) && q != 0) std::abort();
         }
+    // An arc through three of the points against a circle, a segment, a rectangle and an arc:
+    // KiCad's test can miss an overlap, but finds none where the exact gap is more than its
+    // rounding: that of the point where two circles cross is up to about sqrt(8 R) nm along the arc.
+    auto v = [](ki::P q) { return hd::Vec{static_cast<double>(q.x), static_cast<double>(q.y)}; };
+    const hd::Vec start = v(a), mid = v(bb), end = v(c), at = v(d);
+    hd::Arc arc;
+    if (!(a == bb) && !(bb == c) && !(a == c) && hd::make_arc(start, mid, end, arc) && arc.r < 1e8) {
+        const double width = 2000.0 * b.small(100), r = 1000.0 * (1 + b.small(200));
+        const hd::kicad_arc::ArcShape shape(start, mid, end, width);
+        const double slack = 200 + std::sqrt(16 * arc.r);
+        if (shape.meets_circle(at, r) && hd::closest_point_arc(at, arc).dist - width / 2 - r > slack) std::abort();
+        const hd::Vec far = v(pt()), u = v(pt()), w = v(pt());
+        // (KiCad takes an arc that is nearly a circle for a disc against a wider segment.)
+        if (hd::length(start - end) > r && shape.meets_segment(at, far, r) && hd::closest_segment_arc(at, far, arc).dist - width / 2 - r > slack) std::abort();
+        const hd::BBox box{std::min(at.x, far.x), std::min(at.y, far.y), std::max(at.x, far.x), std::max(at.y, far.y)};
+        if (box.minx < box.maxx && box.miny < box.maxy && shape.meets_rect(box)) {
+            const hd::Polygon rect({{{box.minx, box.miny}, {box.maxx, box.miny}, {box.maxx, box.maxy}, {box.minx, box.maxy}}});
+            if (hd::closest_arc_polygon(arc, rect).dist - width / 2 > slack) std::abort();
+        }
+        hd::Arc other;
+        if (hd::make_arc(at, u, w, other) && other.r < 1e8 && shape.meets_arc({at, u, w, 2 * r}) &&
+            hd::closest_arcs(arc, other).dist - width / 2 - r > slack + std::sqrt(16 * other.r))
+            std::abort();
+    }
     return 0;
 }

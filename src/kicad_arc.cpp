@@ -132,9 +132,8 @@ double kicad_arc_length(Vec start, Vec mid, Vec end) {
     return radius * std::abs(angle * kDegree);
 }
 
-// SHAPE_ARC::IsEffectiveLine: the two chords run on in one line, to the nanometre
-// (SEG::ApproxCollinear with its default threshold of 1 nm).
-static bool effective_line(Vec start, Vec mid, Vec end) {
+// SEG::ApproxCollinear with its default threshold of 1 nm.
+bool kicad_effective_line(Vec start, Vec mid, Vec end) {
     Vec from = start, a = mid - start, b = end - mid, p0 = mid, p1 = end;  // the longer chord is the line
     const bool on = dot(a, b) > 0;
     if (dot(a, a) < dot(b, b)) {
@@ -161,7 +160,7 @@ bool make_kicad_arc(Vec start, Vec mid, Vec end, Arc& out, bool* large_arc) {
     if (!make_arc(start, mid, end, out)) return false;
     // KiCad does not use the circle of an arc that is a line to the nanometre: it measures the
     // chord. The exact arc stays, within a nanometre or so of it; the rounded centre can be far off.
-    if (effective_line(start, mid, end)) return true;
+    if (kicad_effective_line(start, mid, end)) return true;
     const Vec c = kicad_arc_center(start, mid, end);
     const double r = length(start - c);
     // The two chords are not reproduced (docs/PLAN.md, item 26): the exact arc stays.

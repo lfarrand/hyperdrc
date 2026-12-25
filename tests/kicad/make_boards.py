@@ -233,17 +233,22 @@ def via_over_via():
     b.via(0, 0, 0.6, 0.3, "A").via(0.4, 0, 0.6, 0.3, "B")       # copper overlaps on every layer
     b.via(10, 0, 0.6, 0.3, "A").via(10.7, 0, 0.6, 0.3, "B")     # gap 0.1 on every layer
     b.via(10, 10, 0.6, 0.3, "A", ("F.Cu", "In1.Cu")).via(10.7, 10, 0.6, 0.3, "B", ("In1.Cu", "B.Cu"))  # one layer
+    # Set the net of the overlapping vias. Without a pad it depends on KiCad's heap.
+    smd_pad(b, "P1", 0, 0, 0.1, 0.1, "A", shape="circle")
     return b
 
 
 def arc_touch():
     """Item 2: tracks_crossing is for two straight tracks only; an arc crossing or touching a
-    straight track of another net is a short."""
+    straight track takes the net of the pad in its group."""
     b = Board("arc_touch")
     b.outline(-5, -5, 25, 25)
     b.arc((0, 0), (2, 2), (4, 0), 0.2, "F.Cu", "A").track(2, -1, 2, 4, 0.2, "F.Cu", "B")      # crossing
     b.arc((10, 0), (12, 2), (14, 0), 0.2, "F.Cu", "A").track(14, 0, 18, 0, 0.2, "F.Cu", "B")  # end to end
     b.track(0, 10, 4, 10, 0.2, "F.Cu", "A").track(2, 10, 2, 14, 0.2, "F.Cu", "B")             # straight T
+    # Each group needs a pad to select the same net on every run.
+    for i, (x, y) in enumerate(((2, 2), (12, 2), (1, 10))):
+        smd_pad(b, "P%d" % i, x, y, 0.1, 0.1, "A", shape="circle")
     return b
 
 
@@ -255,6 +260,8 @@ def colocated():
     b.via(0, 0, 0.6, 0.3, "A").via(0, 0, 0.6, 0.3, "A")          # same net, same place
     b.via(10, 0, 0.6, 0.3, "A").via(10.0002, 0, 0.6, 0.3, "B")   # other nets, 0.2 um apart
     b.via(0, 10, 0.6, 0.3, "A").via(0.5, 10, 0.6, 0.3, "A")      # holes 0.2 mm apart: hole_to_hole
+    # Fix the net of the vias that are 0.2 um apart.
+    smd_pad(b, "P1", 10, 0, 0.1, 0.1, "A", shape="circle")
     return b
 
 
@@ -409,6 +416,9 @@ def pad_rules():
     b.footprint("E3", 60, -4.7, 0, [pad("1", "smd", "rect", (0, 0), smd + " (property pad_prop_castellated)", "A")])
     b.footprint("E4", 70, 15, 0, [pad("", "np_thru_hole", "oval", (0, 0), '(size 1 2) (drill oval 1 2) (layers "*.Cu" "*.Mask")')])
     b.track(70.9, 12, 70.9, 18, 0.2, "F.Cu", "A")
+    # Set the net of each track on a free pad and of the via on the inner track.
+    for i, (x, y) in enumerate(((2, 15), (82, 30), (92, 30), (20, 15))):
+        smd_pad(b, "N%d" % i, x, y, 0.1, 0.1, "A", shape="circle")
     return b
 
 
@@ -1780,11 +1790,225 @@ CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_n
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
                    creep_no_net] + REVIEW_CREEPAGE_BOARDS
 
+def filled_zone(b, net, layer, fills, outline=None, indent="\t"):
+    """A copper pour with its fill written out: rectangles (x0, y0, x1, y1), one island each.
+    Returned, for a footprint's own zone; `filled` below adds it to the board."""
+    x0, y0, x1, y1 = outline or (min(f[0] for f in fills), min(f[1] for f in fills),
+                                 max(f[2] for f in fills), max(f[3] for f in fills))
+    pts = lambda a, b, c, d: "(pts (xy %g %g) (xy %g %g) (xy %g %g) (xy %g %g))" % (a, b, c, b, c, d, a, d)
+    return ('%s(zone (net %d) (net_name "%s") (layer "%s") (uuid "%s") (hatch edge 0.5) (connect_pads yes (clearance 0.2))'
+            ' (min_thickness 0.25) (filled_areas_thickness no) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+            ' (polygon %s)%s)' % (indent, b.net(net), net, layer, b.uuid(), pts(x0, y0, x1, y1), "".join(
+                ' (filled_polygon (layer "%s") %s)' % (layer, pts(*f)) for f in fills)))
+
+
+def isolated():
+    """A via must reach a pad, even on an inner layer. Each empty fill gets a marker."""
+    b = Board("isolated", inner=2, severities={"isolated_copper": "error"})
+    b.outline(-5, -5, 45, 30)
+    for i, layer in enumerate(["F.Cu", "In1.Cu"]):
+        y, net = 10 * i, "PLANE%d" % i
+        b.raw(filled_zone(b, net, layer, [(x, y, x + 6, y + 6) for x in (0, 10, 20, 30)]))
+        b.via(13, y + 3, 0.6, 0.3, net).via(23, y + 3, 0.6, 0.3, net)
+        smd_pad(b, "J%d" % i, 26, y + 3, 1, 1, net, layer="B")
+        b.track(23, y + 3, 26, y + 3, 0.2, "B.Cu", net)
+        b.track(31, y + 3, 35, y + 3, 0.2, layer, net)
+    b.raw(filled_zone(b, "", "B.Cu", [(0, 20, 5, 25)]))
+    return b
+
+
+def thermals():
+    """One to four spokes, pad and rule overrides, a manual spoke and a single connection."""
+    b = Board("thermals", rules={"min_resolved_spokes": 3}, dru="""(version 1)
+(rule four (condition "A.NetName == 'N3'") (constraint min_resolved_spokes 4))
+(rule solid (condition "A.NetName == 'N6'") (constraint zone_connection solid))
+(rule gap (condition "A.NetName == 'N7'") (constraint thermal_relief_gap (min 0.4mm)) (severity warning))
+(rule skip (condition "A.NetName == 'N9'") (constraint min_resolved_spokes 2) (severity ignore))
+""")
+    b.outline(-5, -6, 110, 7)
+    for i, count in enumerate([1, 2, 3, 3, 4, 1, 1, 2, 2, 1, 2]):
+        x, net = i * 10, "N%d" % i
+        extra = {5: " (zone_connect 2)", 10: " (thermal_gap 0.8)"}.get(i, "")
+        smd_pad(b, "T%d" % i, x, 0, 2, 2, net, extra=extra)
+        fills = [(x + 0.7, -0.2, x + 3, 0.2), (x - 3, -0.2, x - 0.7, 0.2),
+                 (x - 0.2, 0.7, x + 0.2, 3), (x - 0.2, -3, x + 0.2, -0.7)]
+        b.raw(filled_zone(b, net, "F.Cu", fills[:count], (x - 4, -4, x + 4, 4)).replace("connect_pads yes", "connect_pads"))
+        if i == 8:
+            b.track(x, 0, x + 2, 0, 0.2, "F.Cu", net)
+        if i == 10:
+            smd_pad(b, "END", x + 2, 0, 0.5, 0.5, net, extra=" (zone_connect 2)")
+    # The three proxy vectors override the minimum of one. The end pad
+    # gives the fill another connection, so the one spoke counts.
+    custom = (" (options (clearance outline) (anchor circle))"
+              " (primitives (gr_poly (pts (xy -1 -1) (xy 1 -1) (xy 1 1) (xy -1 1)) (width 0) (fill yes))"
+              " (gr_vector (start 0 0) (end 2 0)) (gr_vector (start 0 0) (end 0 2))"
+              " (gr_vector (start 0 0) (end -2 0)))")
+    smd_pad(b, "P1", 106, 0, 0.5, 0.5, "PROXY", shape="custom", extra=custom)
+    smd_pad(b, "P2", 108.5, 0, 0.5, 0.5, "PROXY", extra=" (zone_connect 2)")
+    b.raw(filled_zone(b, "PROXY", "F.Cu", [(106.7, -0.2, 109, 0.2)], (104, -4, 109, 4))
+          .replace("connect_pads yes", "connect_pads"))
+    b.dru += """(rule one (condition "A.NetName == 'PROXY'") (constraint min_resolved_spokes 1))\n"""
+    return b
+
+
+def unconnected():
+    """Split planes, a bridge, inner connections, and ratsnest ties."""
+    b = Board("unconnected", inner=2, severities={"unconnected_items": "warning"})
+    b.outline(-5, -5, 45, 35)
+    # One zone, two populated islands and an empty island. Only one connection is missing.
+    b.raw(filled_zone(b, "PLANE", "F.Cu", [(0, 0, 8, 5), (12, 0, 20, 5), (25, 0, 30, 5)]))
+    smd_pad(b, "P1", 3, 2, 1, 1, "PLANE")
+    smd_pad(b, "P2", 17, 2, 1, 1, "PLANE")
+    b.track(5, 2, 10, 2, 0.2, "F.Cu", "PLANE")
+    b.track(-1, 2, 1, 2, 0.2, "F.Cu", "PLANE")
+    # The first two vias connect only through the inner fill. The third has no pad there.
+    b.raw(filled_zone(b, "INNER", "In1.Cu", [(0, 9, 20, 12)]))
+    b.via(2, 10, 0.6, 0.3, "INNER").via(7, 10, 0.6, 0.3, "INNER")
+    b.raw('\t(via (at 14 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (remove_unused_layers yes)'
+          ' (keep_end_layers yes) (zone_layer_connections) (net %d) (uuid "%s"))' % (b.net("INNER"), b.uuid()))
+    smd_pad(b, "P3", 25, 10, 1, 1, "SINGLE")
+    for i, (x, y) in enumerate(((0, 20), (10, 20), (10, 30), (0, 30))):
+        smd_pad(b, "T%d" % i, x, y, 1, 1, "SQUARE")
+    smd_pad(b, "F1", 22, 20, 1, 1, "STACK")
+    smd_pad(b, "B1", 22, 20, 1, 1, "STACK", layer="B")
+    # The first pad can take a net for clearance. Its ratsnest still uses its own net.
+    name = "unconnected-(J1-Pad1)"
+    smd_pad(b, "J1", 30, 20, 1, 1, name, extra=' (pintype "free")')
+    smd_pad(b, "J2", 35, 20, 1, 1, name)
+    b.track(30, 20, 30, 24, 0.2, "F.Cu", "OTHER")
+    # As on One-Air-Max, two pads connect through a solid copper rectangle.
+    # A separate rectangle supplies the other ratsnest anchor.
+    smd_pad(b, "R1", 21, 29, 1, 1, "BRIDGE")
+    smd_pad(b, "R2", 26, 29, 1, 1, "BRIDGE")
+    for x in (20, 33):
+        b.raw('\t(gr_rect (start %d 28) (end %d 30) (stroke (width 0.2) (type solid))'
+              ' (fill yes) (layer "F.Cu") (net %d) (uuid "%s"))' % (x, x + 7, b.net("BRIDGE"), b.uuid()))
+    smd_pad(b, "J3", 30, 23, 0.1, 0.1, "OTHER", shape="circle")
+    return b
+
+
+def dangling():
+    """Item 7 of docs/PLAN.md (group C): what KiCad calls a dangling track or via. Row by row, 10 mm
+    apart: every kind of track end, tracks with both ends on one item, arcs and tracks of no
+    length, vias by layer and span, vias connected through zones, the net a via takes from the
+    zones it touches, unused layers, and via_dangling rules. The fills are written out, not made
+    by KiCad."""
+    dru = """(version 1)
+(rule stitch (severity ignore) (condition "A.NetName == 'STITCH'") (constraint via_dangling))
+(rule power (severity error) (condition "A.NetName == 'POWER'") (constraint via_dangling))
+(rule back (layer "B.Cu") (severity error) (constraint via_dangling))
+"""
+    b = Board("dangling", inner=2, dru=dru)
+    b.outline(-5, -5, 135, 75)
+    smd = '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "A")' % b.net("A")
+    pth = '(size 1 1) (drill 0.5) (layers "*.Cu" "*.Mask") (net %d "A")' % b.net("A")
+    both = '(size 1 1) (layers "F.Cu" "B.Cu") (net %d "A")' % b.net("A")
+    n = [0]
+
+    def pad(x, y, kind="smd", shape="rect", body=smd, extra=""):
+        n[0] += 1
+        b.footprint("P%d" % n[0], x, y, 0, [("1", kind, shape, (0, 0), 0, body)], extra=extra)
+
+    def zone(net, layer, *fills):
+        b.raw(filled_zone(b, net, layer, fills))
+
+    def track(x0, y0, x1, y1, layer="F.Cu", net="A", w=0.2):
+        # %g has six digits: enough here except for the ends 1 nm apart
+        b.raw('\t(segment (start %.6f %.6f) (end %.6f %.6f) (width %g) (layer "%s") (net %d) (uuid "%s"))' % (
+            x0, y0, x1, y1, w, layer, b.net(net), b.uuid()))
+
+    # Row 0: from a pad to each kind of end.
+    for i in range(9):
+        pad(10 * i, 0)
+    track(0, 0, 4, 0)                                                   # air: dangles
+    track(10, 0, 14, 0); pad(14, 0)                                     # a pad
+    track(20, 0, 24, 0); b.via(24, 0, 0.6, 0.3, "A"); track(24, 0, 20, 0, "B.Cu")  # a via; the B.Cu track's end is in air
+    track(30, 0, 34, 0); track(34, 0, 34, 4); pad(34, 4)                # a track's end
+    track(40, 0, 44, 0); track(44, -3, 44, 3); pad(44, -3); pad(44, 3)  # a track's middle
+    track(50, 0, 54, 0); zone("A", "F.Cu", (53, -1, 56, 1))             # a zone
+    track(60, 0, 64, 0); zone("A", "B.Cu", (63, -1, 66, 1))             # a zone on another layer: dangles
+    track(70, 0, 70.6, 0); track(80, 0, 80.7, 0, w=0.4)                 # the far end only touches its own pad: both dangle
+    track(90.6, 0, 94, 0); pad(90, 0); pad(94, 0)                       # an end that only touches a pad: dangles
+    track(100.599999, 0, 104, 0); pad(100, 0); pad(104, 0)              # 1 nm more
+    track(110, 0, 114, 0, net=""); track(120, 0, 124, 0, net="LOOSE")   # nothing at all: both dangle
+    # Row 1: both ends on one item, and past it on both sides.
+    pad(0, 10); track(-0.2, 10, 0.2, 10, w=0.1)
+    b.via(10, 10, 0.6, 0.3, "A"); track(9.9, 10, 10.1, 10, w=0.1); track(9.9, 10, 10.1, 10, "B.Cu", w=0.1)
+    zone("A", "F.Cu", (19, 9, 21, 11)); track(19.8, 10, 20.2, 10, w=0.1)
+    zone("A", "F.Cu", (29, 9, 31, 11), (33, 9, 35, 11)); track(30, 10, 34, 10)      # two islands of one zone
+    pad(40, 10); pad(48, 10); track(40, 10, 48, 10, w=0.5); track(43, 10, 43.2, 10, w=0.1)  # in another track: dangles
+    track(47, 10, 47.2, 10, w=0.1)                                       # ... nearer its other end
+    pad(60, 10); track(58, 10, 62, 10)                                   # over a pad: dangles
+    zone("B", "F.Cu", (69, 9, 71, 11)); track(70, 10, 74, 10)            # a zone of another net counts
+    pad(74, 10)
+    b.footprint("Z1", 80, 10, 0, [("1", "smd", "rect", (0, 0), 0, smd)],
+                extra=filled_zone(b, "A", "F.Cu", [(83, 9, 85, 11)], indent=""))
+    track(80, 10, 84, 10)                                                # a footprint's own zone doesn't: dangles
+    pad(90, 10, "smd", "rect", both); track(90, 10, 94, 10, "B.Cu"); pad(94, 10, "thru_hole", "circle", pth)  # KiCad knows an SMD pad on its first layer only: dangles
+    # Row 2: arcs and tracks of no length.
+    pad(0, 20); pad(4, 20); b.arc((0, 20), (2, 22), (4, 20), 0.2, "F.Cu", "A"); track(2, 22, 2, 25)  # from an arc's middle: dangles
+    pad(10, 20); b.arc((10, 20), (12, 22), (14, 20), 0.2, "F.Cu", "A")   # dangles
+    pad(20, 20); track(20, 20, 20, 20)
+    track(30, 20, 30, 20)                                                # dangles
+    pad(40, 20); pad(44, 20); track(40, 20, 44, 20); track(42, 20, 42, 20)   # on a track: dangles
+    pad(50, 20); pad(54, 20); b.arc((50, 20), (52, 22), (54, 20), 0.2, "F.Cu", "A")
+    b.arc((50, 20), (52, 22), (54, 20), 0.2, "F.Cu", "A")                # one arc on another: connected at both ends
+    # Row 3: vias by layer and span.
+    b.via(0, 30, 0.6, 0.3, "A").via(5, 30, 0.6, 0.3, "")                 # alone: dangles only with a net
+    b.via(10, 30, 0.6, 0.3, "A"); track(10, 30, 13, 30)                  # one layer: dangles
+    b.via(20, 30, 0.6, 0.3, "A"); track(20, 30, 23, 30); track(20, 30, 23, 30, "In2.Cu")
+    blind, buried = ("F.Cu", "In1.Cu"), ("In1.Cu", "In2.Cu")
+    b.via(30, 30, 0.6, 0.3, "A", blind, " blind"); track(30, 30, 33, 30, "In1.Cu")      # dangles
+    b.via(40, 30, 0.6, 0.3, "A", blind, " blind"); track(40, 30, 43, 30, "In1.Cu"); track(40, 30, 43, 30)
+    b.via(50, 30, 0.6, 0.3, "A", buried, " buried"); track(50, 30, 53, 30, "In2.Cu")    # dangles
+    b.via(60, 30, 0.6, 0.3, "A", buried, " buried"); track(60, 30, 63, 30, "In2.Cu"); track(60, 30, 63, 30, "In1.Cu")
+    b.via(70, 30, 0.6, 0.3, "A", blind, " blind"); track(70, 30, 73, 30, "B.Cu")        # out of its span: dangles
+    pad(80, 30, "thru_hole", "circle", pth); b.via(80.6, 30, 0.6, 0.3, "A"); track(80.6, 30, 84, 30)  # dangles
+    pad(90, 30, "thru_hole", "circle", pth); b.via(90.6, 30, 0.6, 0.3, "A"); track(90.6, 30, 94, 30, "B.Cu")
+    b.via(100, 30, 0.6, 0.3, "A").via(100.4, 30, 0.6, 0.3, "A")          # two through vias: both dangle
+    b.via(110, 30, 0.6, 0.3, "A", blind, " blind").via(110.4, 30, 0.6, 0.3, "A", buried, " buried")  # stacked: both dangle
+    # Row 4: vias connected through zones.
+    b.via(0, 40, 0.6, 0.3, "A"); zone("A", "In1.Cu", (-1, 39, 1, 41))    # one inner layer: dangles
+    b.via(10, 40, 0.6, 0.3, "A"); zone("A", "In1.Cu", (9, 39, 11, 41)); track(10, 40, 13, 40)
+    b.via(20, 40, 0.6, 0.3, "A"); zone("A", "In1.Cu", (19, 39, 21, 41)); zone("A", "In2.Cu", (19, 39, 21, 41))
+    b.via(30, 40, 0.6, 0.3, "A"); zone("A", "In1.Cu", (30.3, 39, 32, 41)); track(30, 40, 30, 43)  # only touches it: dangles
+    zone("A", "F.Cu", (39, 39, 41, 41)); zone("A", "F.Cu", (40.5, 39, 43, 41)); b.via(40.75, 40, 0.6, 0.3, "A")  # dangles
+    # Row 5: the net a via takes from the zones it touches: with it, no clearance findings.
+    b.via(0, 50, 0.6, 0.3, "C"); zone("A", "In1.Cu", (-1, 49, 1, 51))
+    b.via(10, 50, 0.6, 0.3, ""); zone("B", "In1.Cu", (9, 49, 11, 51)); zone("B", "In2.Cu", (9, 49, 11, 51))
+    b.via(20, 50, 0.6, 0.3, "C", ("F.Cu", "B.Cu"), ""); zone("B", "In1.Cu", (19, 49, 21, 51)); zone("A", "In2.Cu", (19, 49, 21, 51))
+    b.via(30, 50, 0.6, 0.3, "B"); zone("B", "In1.Cu", (29, 49, 31, 51)); zone("A", "In2.Cu", (29, 49, 31, 51))
+    b.via(40, 50, 0.6, 0.3, "C"); zone("A", "In1.Cu", (39, 49, 41, 51)); track(40, 50, 43, 50, net="C")  # a track: keeps C
+    b.raw('\t(via (at 50 50) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (free yes) (net %d) (uuid "%s"))' % (b.net("C"), b.uuid()))
+    zone("A", "In1.Cu", (49, 49, 51, 51))                                # free: keeps C, and isn't connected
+    # Row 6: unused layers, and the rules.
+    for x, extra in ((0, ""), (10, " (zone_layer_connections)"), (20, ' (zone_layer_connections "In1.Cu")')):
+        b.raw('\t(via (at %d 60) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (remove_unused_layers yes) (keep_end_layers yes)%s'
+              ' (net %d) (uuid "%s"))' % (x, extra, b.net("A"), b.uuid()))
+        zone("A", "In1.Cu", (x - 1, 59, x + 1, 61))
+        track(x, 60, x + 3, 60)
+    b.via(40, 60, 0.6, 0.3, "STITCH").via(50, 60, 0.6, 0.3, "POWER").via(60, 60, 0.6, 0.3, "A")
+    # Row 7: arcs whose copper overlaps other copper that KiCad does not connect (seed 70 of the
+    # nightly comparison): it needs their centre line to cross the outline of a rectangle on the axes.
+    def small(x):
+        b.arc((x, 70), (x + 0.2, 69.92), (x + 0.4, 70), 0.1, "F.Cu", "A")
+    pad(0, 70); small(0)                                                 # fully in the pad: dangles
+    b.footprint("T1", 10, 70, 0, [("1", "smd", "rect", (0, 0), 30, smd)]); small(10)  # in a turned pad, a polygon
+    pad(20, 70, "smd", "roundrect", smd + " (roundrect_rratio 0.1)"); small(20 - 0.2)  # in a rounded pad: dangles
+    pad(30, 70, "smd", "roundrect", smd + " (roundrect_rratio 0.1)"); small(30)  # ... on the stroke of its corners
+    pad(40, 70); b.arc((40.55, 70), (41.7, 71), (43, 70), 0.2, "F.Cu", "A"); pad(43, 70)  # only its end cap is on a pad: dangles
+    pad(50, 70); b.arc((50.45, 70), (51.7, 71), (53, 70), 0.2, "F.Cu", "A"); pad(53, 70)
+    pad(58, 70); pad(62, 70)                                             # end caps of two arcs about one centre: both dangle
+    b.arc((58, 70), (58.585786, 68.585786), (60, 68), 0.2, "F.Cu", "A")
+    b.arc((60.104672, 68.002741), (61.450749, 68.62329), (62, 70), 0.2, "F.Cu", "A")
+    return b
+
+
 BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit,
           arc_centres, turned_pads, net_of_group, track_shape, track_directed, track_precision, track_half_turn,
-          rule_members, group_number, group_property, group_literal] + CREEPAGE_BOARDS
+          rule_members, group_number, group_property, group_literal, dangling, unconnected, isolated, thermals] + CREEPAGE_BOARDS
 
 
 def stable_uuids(text, given, name):

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -31,6 +32,10 @@ const char* constraint_name(Constraint c) {
         case Constraint::Creepage: return "creepage";
         case Constraint::TrackAngle: return "track_angle";
         case Constraint::TrackSegmentLength: return "track_segment_length";
+        case Constraint::ZoneConnection: return "zone_connection";
+        case Constraint::ThermalGap: return "thermal_relief_gap";
+        case Constraint::MinSpokes: return "min_resolved_spokes";
+        case Constraint::ViaDangling: return "via_dangling";
         case Constraint::Other: break;
     }
     return "other";
@@ -1598,6 +1603,10 @@ Constraint constraint_of(const std::string& name) {
         {"creepage", Constraint::Creepage},
         {"track_angle", Constraint::TrackAngle},
         {"track_segment_length", Constraint::TrackSegmentLength},
+        {"via_dangling", Constraint::ViaDangling},
+        {"zone_connection", Constraint::ZoneConnection},
+        {"thermal_relief_gap", Constraint::ThermalGap},
+        {"min_resolved_spokes", Constraint::MinSpokes},
     };
     auto it = kTypes.find(name);
     return it == kTypes.end() ? Constraint::Other : it->second;
@@ -1789,7 +1798,22 @@ private:
             r.constraints.push_back(std::move(k));
             return;
         }
-        if (k.type == Constraint::Other) {  // not checked: its arguments don't matter here
+        if (k.type == Constraint::MinSpokes || k.type == Constraint::ZoneConnection) {
+            const std::string arg = c.size() == 3 ? c.items[2].atom : "";
+            if (k.type == Constraint::MinSpokes) {
+                double number = 0;
+                if (parse_number(arg, number) && number >= -2147483648.0 && number <= 2147483647.0)
+                    k.min = static_cast<double>(std::strtol(arg.c_str(), nullptr, 10));
+            } else if (arg == "none") k.min = 0;
+            else if (arg == "thermal_reliefs") k.min = 1;
+            else if (arg == "solid") k.min = 2;
+            if (!k.min) error(c.line, "rule '" + r.name + "': invalid " + k.name + " value");
+            r.constraints.push_back(std::move(k));
+            return;
+        }
+        // via_dangling has no value: only the rule's severity counts. Other: not checked, so its
+        // arguments don't matter here.
+        if (k.type == Constraint::Other || k.type == Constraint::ViaDangling) {
             r.constraints.push_back(std::move(k));
             return;
         }

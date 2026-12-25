@@ -6,9 +6,10 @@
 #include <bit>
 #include <cmath>
 #include <map>
-#include <unordered_map>
+#include <numeric>
+#include <tuple>
 
-#include "core_shape.hpp"
+#include "item_shape.hpp"
 
 namespace hd {
 
@@ -27,13 +28,102 @@ std::uint64_t span(int from, int to) {
 
 std::uint64_t bit(int l) { return l >= 0 && l < 64 ? std::uint64_t{1} << l : 0; }
 
-enum class Kind : std::uint8_t { Track, Via, Pad };
+using Kind = CopperKind;
 
+// A track, via, pad or solid board rectangle.
 struct Item {
     Kind kind;
     int index;
     BBox box;
     std::uint64_t layers;
+    // The layers KiCad files the item under (CN_ITEM's start and end layer): two items meet only
+    // where these ranges do. A plated pad has every layer. A pad of another type has only its
+    // first copper layer, even when it is on more (CN_LIST::Add(PAD*)).
+    std::uint64_t range;
+};
+
+// One filled polygon of a copper zone on one layer.
+struct Island {
+    int zone, fill;
+    const Polygon* poly;
+};
+
+// A uniform grid over the items' boxes.
+class BoxGrid {
+public:
+    BoxGrid() = default;
+    explicit BoxGrid(const std::vector<Item>& items) : items_(&items) {
+        if (items.empty()) return;
+        all_ = items[0].box;
+        double extent = 0;
+        for (const auto& it : items) {
+            all_.minx = std::min(all_.minx, it.box.minx);
+            all_.miny = std::min(all_.miny, it.box.miny);
+            all_.maxx = std::max(all_.maxx, it.box.maxx);
+            all_.maxy = std::max(all_.maxy, it.box.maxy);
+            extent += std::max(it.box.maxx - it.box.minx, it.box.maxy - it.box.miny);
+        }
+        cell_ = std::max(extent / static_cast<double>(items.size()), 50000.0);
+        const double w = all_.maxx - all_.minx, h = all_.maxy - all_.miny;
+        const double max_cells = std::max(4096.0, 4.0 * static_cast<double>(items.size()));
+        while ((std::floor(w / cell_) + 1) * (std::floor(h / cell_) + 1) > max_cells) cell_ *= 2;
+        nx_ = static_cast<std::size_t>(std::floor(w / cell_)) + 1;
+        ny_ = static_cast<std::size_t>(std::floor(h / cell_)) + 1;
+        start_.assign(nx_ * ny_ + 1, 0);
+        for (const auto& it : items) each_cell(it.box, [&](std::size_t c) { ++start_[c + 1]; });
+        for (std::size_t c = 0; c < nx_ * ny_; ++c) start_[c + 1] += start_[c];
+        ids_.resize(start_.back());
+        std::vector<std::size_t> fill(start_.begin(), start_.end() - 1);
+        for (std::uint32_t i = 0; i < items.size(); ++i) each_cell(items[i].box, [&](std::size_t c) { ids_[fill[c]++] = i; });
+    }
+
+    // Every pair of items whose boxes overlap, once.
+    template <class F>
+    void pairs(F&& f) const {
+        for (std::size_t c = 0; c < nx_ * ny_; ++c)
+            for (std::size_t a = start_[c]; a < start_[c + 1]; ++a)
+                for (std::size_t b = a + 1; b < start_[c + 1]; ++b) {
+                    const std::uint32_t i = ids_[a], j = ids_[b];
+                    if (meet_in(c, (*items_)[i].box, (*items_)[j].box)) f(std::min(i, j), std::max(i, j));
+                }
+    }
+
+    // Every item whose box overlaps `box`, once.
+    template <class F>
+    void near(const BBox& box, F&& f) const {
+        if (ids_.empty() || !box.overlaps(all_)) return;
+        each_cell(box, [&](std::size_t c) {
+            for (std::size_t a = start_[c]; a < start_[c + 1]; ++a)
+                if (meet_in(c, (*items_)[ids_[a]].box, box)) f(ids_[a]);
+        });
+    }
+
+private:
+    const std::vector<Item>* items_ = nullptr;
+    BBox all_;
+    double cell_ = 1;
+    std::size_t nx_ = 0, ny_ = 0;
+    std::vector<std::size_t> start_;
+    std::vector<std::uint32_t> ids_;
+
+    static std::size_t at(double v, double low, double cell, std::size_t n) {
+        return static_cast<std::size_t>(std::clamp(std::floor((v - low) / cell), 0.0, static_cast<double>(n - 1)));
+    }
+    std::size_t ix(double x) const { return at(x, all_.minx, cell_, nx_); }
+    std::size_t iy(double y) const { return at(y, all_.miny, cell_, ny_); }
+
+    template <class F>
+    void each_cell(const BBox& b, F&& f) const {
+        const std::size_t x0 = ix(b.minx), x1 = ix(b.maxx), y1 = iy(b.maxy);
+        for (std::size_t y = iy(b.miny); y <= y1; ++y)
+            for (std::size_t x = x0; x <= x1; ++x) f(y * nx_ + x);
+    }
+
+    // The boxes overlap, and cell c holds the low corner of the overlap: the one cell a pair
+    // that shares several is taken in.
+    bool meet_in(std::size_t c, const BBox& p, const BBox& q) const {
+        return p.overlaps(q) && iy(std::max(p.miny, q.miny)) * nx_ + ix(std::max(p.minx, q.minx)) == c;
+    }
 };
 
 // KiCad's FlashLayer for an NPTH pad: no copper where the hole takes all of the pad.
@@ -45,6 +135,10 @@ bool npth_has_copper(const Pad& p, const PadCopper& c) {
 }
 
 bool removes_unused(UnusedLayers u) { return u == UnusedLayers::RemoveAll || u == UnusedLayers::RemoveExceptStartEnd; }
+
+bool is_free_pad(const Board& b, const Pad& p) {
+    return p.free && p.net != 0 && short_net_name(b.nets[static_cast<std::size_t>(p.net)]).starts_with("unconnected-(");
+}
 
 class Pass {
 public:
@@ -58,9 +152,12 @@ public:
         index();
         connect();
         if (track_links) links(out);
+        connect_zones();
+        zone_nets(out);
         propagate(out);
         flash(out);
         free_pads(out);
+        graph(out.graph);
         return out;
     }
 
@@ -69,21 +166,18 @@ private:
     bool propagate_ = true;
     std::uint64_t board_ = 0;
     int last_ = 0;
-    double cell_ = 2e6;
-    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> grid_;
+    BoxGrid grid_;
     std::vector<Item> items_;
     std::vector<int> net_;                         // per item, propagated
     std::vector<std::vector<std::uint32_t>> adj_;  // connections
     std::vector<std::uint32_t> via_id_, pad_id_;   // item ids
+    std::vector<Island> islands_;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> on_island_;   // (item, island) connections
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> island_pair_;  // connected islands
 
-    long cell(double v) const { return static_cast<long>(std::floor(v / cell_)); }
-    static std::uint64_t key(long x, long y) {
-        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y);
-    }
-
-    std::uint32_t add(Kind k, int i, const BBox& box, std::uint64_t layers, int net) {
+    std::uint32_t add(Kind k, int i, const BBox& box, std::uint64_t layers, std::uint64_t range, int net) {
         auto id = static_cast<std::uint32_t>(items_.size());
-        items_.push_back({k, i, box, layers & board_});
+        items_.push_back({k, i, box, layers & board_, range & board_});
         net_.push_back(net);
         return id;
     }
@@ -91,13 +185,15 @@ private:
     void index() {
         for (std::size_t i = 0; i < b_.tracks.size(); ++i) {
             const Track& t = b_.tracks[i];
-            add(Kind::Track, static_cast<int>(i), t.curved ? arc_box(t.geom, t.width / 2) : segment_box(t.a, t.b, t.width / 2),
-                bit(t.layer), t.net);
+            // KiCad's box of an arc has the half width twice (SHAPE_ARC::BBox, then
+            // PCB_TRACK::GetBoundingBox). It matters where its arc test joins what doesn't touch.
+            add(Kind::Track, static_cast<int>(i), t.curved ? arc_box(t.geom, t.width + 2) : segment_box(t.a, t.b, t.width / 2),
+                bit(t.layer), bit(t.layer), t.net);
         }
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
             const Via& v = b_.vias[i];
             via_id_.push_back(add(Kind::Via, static_cast<int>(i), segment_box(v.at, v.at, std::max(v.size, v.drill) / 2),
-                                  span(v.layer_from, v.layer_to), v.net));
+                                  span(v.layer_from, v.layer_to), span(v.layer_from, v.layer_to), v.net));
         }
         for (std::size_t i = 0; i < b_.pads.size(); ++i) {
             const Pad& p = b_.pads[i];
@@ -116,45 +212,37 @@ private:
                     const int l = std::countr_zero(r);
                     if (!npth_has_copper(p, p.copper_on(l))) layers &= ~bit(l);
                 }
-            pad_id_.push_back(add(Kind::Pad, static_cast<int>(i), box, layers, p.net));
+            const std::uint64_t range = p.attr == PadAttr::PTH ? board_ : bit(p.layers ? std::countr_zero(p.layers) : -1);
+            pad_id_.push_back(add(Kind::Pad, static_cast<int>(i), box, layers, range, p.net));
+        }
+        for (std::size_t i = 0; i < b_.copper_rects.size(); ++i) {
+            const auto& rect = b_.copper_rects[i];
+            const auto& box = rect.poly.box();
+            add(Kind::Graphic, static_cast<int>(i), segment_box({box.minx, box.miny}, {box.maxx, box.maxy}, rect.width / 2),
+                bit(rect.layer), bit(rect.layer), rect.net);
         }
         adj_.resize(items_.size());
-    }
-
-    // The hash grid for near(), built when first needed (only free pads ask).
-    void hash_grid() {
-        if (!grid_.empty() || items_.empty()) return;
-        for (std::uint32_t id = 0; id < items_.size(); ++id) {
-            const BBox& box = items_[id].box;
-            for (long x = cell(box.minx); x <= cell(box.maxx); ++x)
-                for (long y = cell(box.miny); y <= cell(box.maxy); ++y) grid_[key(x, y)].push_back(id);
+        grid_ = BoxGrid(items_);
+        for (std::size_t z = 0; z < b_.zones.size(); ++z) {
+            const Zone& zone = b_.zones[z];
+            // KiCad's graph has the board's own zones only, not those of footprints
+            // (CN_CONNECTIVITY_ALGO::Build).
+            if (zone.rule_area || zone.footprint >= 0) continue;
+            for (std::size_t f = 0; f < zone.fills.size(); ++f)
+                if ((bit(zone.fills[f].layer) & board_) && !zone.fills[f].poly.empty())
+                    islands_.push_back({static_cast<int>(z), static_cast<int>(f), &zone.fills[f].poly});
         }
-    }
-
-    template <class F>
-    void near(const BBox& box, F&& f) const {
-        std::vector<std::uint32_t> seen;
-        for (long x = cell(box.minx); x <= cell(box.maxx); ++x)
-            for (long y = cell(box.miny); y <= cell(box.maxy); ++y) {
-                auto it = grid_.find(key(x, y));
-                if (it == grid_.end()) continue;
-                seen.insert(seen.end(), it->second.begin(), it->second.end());
-            }
-        std::sort(seen.begin(), seen.end());
-        seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
-        for (std::uint32_t id : seen)
-            if (items_[id].box.overlaps(box)) f(id);
     }
 
     bool can_change_net(const Item& it) const {
-        if (it.kind == Kind::Track) return true;
+        if (it.kind == Kind::Track || it.kind == Kind::Graphic) return true;
         if (it.kind == Kind::Via) return !b_.vias[static_cast<std::size_t>(it.index)].free;
         return false;
     }
 
     // KiCad's ConditionallyFlashed: may this item lose its pad on layer l?
     bool conditional(const Item& it, int l) const {
-        if (it.kind == Kind::Track) return false;
+        if (it.kind == Kind::Track || it.kind == Kind::Graphic) return false;
         UnusedLayers u;
         int start = 0, end = last_;
         if (it.kind == Kind::Via) {
@@ -184,44 +272,12 @@ private:
     }
 
     void shapes(const Item& it, int v, std::vector<CoreShape>& out) const {
+        const auto i = static_cast<std::size_t>(it.index);
         out.clear();
-        if (it.kind == Kind::Track) {
-            const Track& t = b_.tracks[static_cast<std::size_t>(it.index)];
-            CoreShape s;
-            s.a = t.a;
-            s.b = t.b;
-            s.curved = t.curved;
-            s.arc = t.geom;
-            s.r = t.width / 2;
-            out.push_back(s);
-        } else if (it.kind == Kind::Via) {
-            const Via& via = b_.vias[static_cast<std::size_t>(it.index)];
-            CoreShape s;
-            s.a = s.b = via.at;
-            s.r = (v < 0 ? via.drill : via.size) / 2;
-            s.circle = true;  // KiCad's via shape, flashed or not, is a SHAPE_CIRCLE
-            out.push_back(s);
-        } else {
-            const Pad& p = b_.pads[static_cast<std::size_t>(it.index)];
-            if (v < 0) {
-                CoreShape s;
-                s.a = p.hole.a;
-                s.b = p.hole.b;
-                s.r = p.hole.radius;
-                out.push_back(s);
-                return;
-            }
-            const PadCopper& c = p.copper[static_cast<std::size_t>(v)];
-            for (const auto& part : c.parts) out.push_back(core_of(c, part));
-        }
-    }
-
-    // KiCad's Collide with no clearance: overlapping, not just touching (or cores meeting).
-    static bool overlap(const CoreShape& p, const CoreShape& q) {
-        const double d = closest_cores(p, q, p.r + q.r + 1).dist;
-        // At a tie within a nanometre, KiCad's integer arithmetic decides (kicad_int.hpp).
-        if (const auto t = kicad_tie(p, q, d - p.r - q.r)) return kicad_int::collides(*t, 0, kicad_half(p.r), kicad_half(q.r));
-        return d == 0 || d - p.r - q.r < 0;
+        if (it.kind == Kind::Track) out.push_back(track_shape(b_.tracks[i]));
+        else if (it.kind == Kind::Via) out.push_back(via_shape(b_.vias[i], v < 0));
+        else if (it.kind == Kind::Graphic) out.push_back(rect_shape(b_.copper_rects[i]));
+        else pad_shapes(b_.pads[i], v, out);
     }
 
     static bool touch(const std::vector<CoreShape>& x, const std::vector<CoreShape>& y) {
@@ -253,67 +309,19 @@ private:
         return false;
     }
 
-    // Every pair of items whose boxes overlap, once: a uniform grid, each pair taken in the
-    // cell holding the low corner of the overlap of their boxes.
-    template <class F>
-    void pairs(F&& f) const {
-        if (items_.empty()) return;
-        BBox all = items_[0].box;
-        double extent = 0;
-        for (const auto& it : items_) {
-            all.minx = std::min(all.minx, it.box.minx);
-            all.miny = std::min(all.miny, it.box.miny);
-            all.maxx = std::max(all.maxx, it.box.maxx);
-            all.maxy = std::max(all.maxy, it.box.maxy);
-            extent += std::max(it.box.maxx - it.box.minx, it.box.maxy - it.box.miny);
-        }
-        double cell = std::max(extent / static_cast<double>(items_.size()), 50000.0);
-        const double w = all.maxx - all.minx, h = all.maxy - all.miny;
-        const double max_cells = std::max(4096.0, 4.0 * static_cast<double>(items_.size()));
-        while ((std::floor(w / cell) + 1) * (std::floor(h / cell) + 1) > max_cells) cell *= 2;
-        const auto nx = static_cast<std::size_t>(std::floor(w / cell)) + 1;
-        const auto ny = static_cast<std::size_t>(std::floor(h / cell)) + 1;
-        auto ix = [&](double x) { return static_cast<std::size_t>(std::clamp(std::floor((x - all.minx) / cell), 0.0, static_cast<double>(nx - 1))); };
-        auto iy = [&](double y) { return static_cast<std::size_t>(std::clamp(std::floor((y - all.miny) / cell), 0.0, static_cast<double>(ny - 1))); };
-        std::vector<std::size_t> start(nx * ny + 1, 0);
-        for (const auto& it : items_)
-            for (std::size_t y = iy(it.box.miny); y <= iy(it.box.maxy); ++y)
-                for (std::size_t x = ix(it.box.minx); x <= ix(it.box.maxx); ++x) ++start[y * nx + x + 1];
-        for (std::size_t c = 0; c < nx * ny; ++c) start[c + 1] += start[c];
-        std::vector<std::uint32_t> cells(start.back());
-        std::vector<std::size_t> fill(start.begin(), start.end() - 1);
-        for (std::uint32_t i = 0; i < items_.size(); ++i) {
-            const BBox& b = items_[i].box;
-            for (std::size_t y = iy(b.miny); y <= iy(b.maxy); ++y)
-                for (std::size_t x = ix(b.minx); x <= ix(b.maxx); ++x) cells[fill[y * nx + x]++] = i;
-        }
-        for (std::size_t c = 0; c < nx * ny; ++c)
-            for (std::size_t a = start[c]; a < start[c + 1]; ++a)
-                for (std::size_t b = a + 1; b < start[c + 1]; ++b) {
-                    const std::uint32_t i = cells[a], j = cells[b];
-                    const BBox& bi = items_[i].box;
-                    const BBox& bj = items_[j].box;
-                    if (!bi.overlaps(bj)) continue;
-                    if (iy(std::max(bi.miny, bj.miny)) * nx + ix(std::max(bi.minx, bj.minx)) != c) continue;
-                    f(std::min(i, j), std::max(i, j));
-                }
-    }
-
     void connect() {
         auto cond = [&](std::uint32_t id, int l) { return conditional(items_[id], l); };
-        pairs([&](std::uint32_t x, std::uint32_t y) {
+        grid_.pairs([&](std::uint32_t x, std::uint32_t y) {
             const Item& ix = items_[x];
             const Item& iy = items_[y];
             if (!can_change_net(ix) && !can_change_net(iy) && net_[x] != net_[y]) return;
             const std::uint64_t common = ix.layers & iy.layers;
-            if (!common) return;
+            if (!common || !(ix.range & iy.range)) return;
             if (ix.kind == Kind::Track && iy.kind == Kind::Track) {  // the common case, quickly
-                const Track& a = b_.tracks[static_cast<std::size_t>(ix.index)];
-                const Track& b = b_.tracks[static_cast<std::size_t>(iy.index)];
-                CoreShape p, q;
-                p.a = a.a; p.b = a.b; p.curved = a.curved; p.arc = a.geom; p.r = a.width / 2;
-                q.a = b.a; q.b = b.b; q.curved = b.curved; q.arc = b.geom; q.r = b.width / 2;
-                if (!overlap(p, q)) return;
+                // Two arcs: KiCad calls the test of the one it made later, as a rule.
+                if (!overlap(track_shape(b_.tracks[static_cast<std::size_t>(iy.index)]),
+                             track_shape(b_.tracks[static_cast<std::size_t>(ix.index)])))
+                    return;
             } else if (!touching(x, y, common, cond)) {
                 return;
             }
@@ -330,11 +338,122 @@ private:
         std::sort(out.track_links.begin(), out.track_links.end());
     }
 
+    // Is an item on this island (CN_VISITOR::checkZoneItemConnection)? Its full copper counts,
+    // even where it may lose its pad, except on a layer where the file says that no zone
+    // connects to it.
+    bool touches_island(const Item& it, const Island& is, int layer) const {
+        const auto i = static_cast<std::size_t>(it.index);
+        const Polygon& poly = *is.poly;
+        if (it.kind != Kind::Track && conditional(it, layer)) {
+            const auto& on = it.kind == Kind::Via ? b_.vias[i].zone_connections : b_.pads[i].zone_connections;
+            if (on && !(*on & bit(layer))) return false;
+        }
+        CoreShape fill;
+        fill.poly = &poly;
+        if (it.kind == Kind::Track) return overlap(track_shape(b_.tracks[i]), fill);
+        if (it.kind == Kind::Graphic) return overlap(rect_shape(b_.copper_rects[i]), fill);
+        if (it.kind == Kind::Via) return overlap(via_shape(b_.vias[i], false), fill);
+        const Pad& p = b_.pads[i];
+        // KiCad's anchors are the centres of the pad's shapes on every layer: with a shape per
+        // layer, the centre of another layer's shape in the fill connects it too.
+        if (p.copper.size() > 1)
+            for (const auto& c : p.copper)
+                if (poly.contains(p.at + rotate_board(c.offset, p.angle))) return true;
+        for (const auto& part : p.copper_on(layer).parts)
+            if (overlap(core_of(p.copper_on(layer), part), fill)) return true;
+        return false;
+    }
+
+    // Two islands of one net touch when a corner of one is in the other (checkZoneZoneConnection).
+    bool islands_touch(const Island& p, const Island& q) const {
+        auto corner_in = [](const Polygon& a, const Polygon& b) {
+            for (const auto& ring : a.rings())
+                for (Vec v : ring)
+                    if (b.box().overlaps({v.x, v.y, v.x, v.y}) && b.contains(v)) return true;
+            return false;
+        };
+        const bool p_small = p.poly->edge_count() <= q.poly->edge_count();
+        const Polygon& small = p_small ? *p.poly : *q.poly;
+        const Polygon& large = p_small ? *q.poly : *p.poly;
+        return corner_in(small, large) || corner_in(large, small);
+    }
+
+    const Zone& zone_of(const Island& is) const { return b_.zones[static_cast<std::size_t>(is.zone)]; }
+    int layer_of(const Island& is) const { return zone_of(is).fills[static_cast<std::size_t>(is.fill)].layer; }
+
+    void connect_zones() {
+        // KiCad looks an island up by the box of the zone's outline, which its fill lies in.
+        std::vector<BBox> outline(b_.zones.size());
+        for (const Island& is : islands_) {
+            const Zone& z = zone_of(is);
+            BBox& box = outline[static_cast<std::size_t>(is.zone)];
+            box = is.poly->box();
+            bool first = true;
+            for (const auto& ring : z.outline)
+                for (Vec v : ring) {
+                    box = first ? BBox{v.x, v.y, v.x, v.y}
+                                : BBox{std::min(box.minx, v.x), std::min(box.miny, v.y), std::max(box.maxx, v.x), std::max(box.maxy, v.y)};
+                    first = false;
+                }
+        }
+        for (std::uint32_t k = 0; k < islands_.size(); ++k) {
+            const Island& is = islands_[k];
+            const Zone& z = zone_of(is);
+            const int layer = layer_of(is);
+            grid_.near(is.poly->box(), [&](std::uint32_t id) {
+                const Item& it = items_[id];
+                if (!(it.layers & it.range & bit(layer))) return;
+                if (!can_change_net(it) && net_[id] != z.net) return;
+                if (!it.box.overlaps(outline[static_cast<std::size_t>(is.zone)]) || !touches_island(it, is, layer)) return;
+                on_island_.emplace_back(id, k);
+            });
+        }
+        std::sort(on_island_.begin(), on_island_.end());
+
+        // Islands against islands: by layer and net, then from left to right.
+        std::vector<std::uint32_t> order(islands_.size());
+        for (std::uint32_t k = 0; k < order.size(); ++k) order[k] = k;
+        auto group = [&](std::uint32_t k) { return std::make_pair(layer_of(islands_[k]), zone_of(islands_[k]).net); };
+        std::sort(order.begin(), order.end(), [&](std::uint32_t x, std::uint32_t y) {
+            return std::make_tuple(group(x), islands_[x].poly->box().minx, x) < std::make_tuple(group(y), islands_[y].poly->box().minx, y);
+        });
+        for (std::size_t i = 0; i < order.size(); ++i)
+            for (std::size_t j = i + 1; j < order.size() && group(order[i]) == group(order[j]); ++j) {
+                const Island& p = islands_[order[i]];
+                const Island& q = islands_[order[j]];
+                if (q.poly->box().minx > p.poly->box().maxx) break;
+                if (p.zone != q.zone && p.poly->box().overlaps(q.poly->box()) && islands_touch(p, q))
+                    island_pair_.emplace_back(std::min(order[i], order[j]), std::max(order[i], order[j]));
+            }
+        std::sort(island_pair_.begin(), island_pair_.end());
+    }
+
+    // A via that touches zones and nothing else takes a net from them, unless one of them has
+    // its own: the first net in the board's list (CN_CONNECTIVITY_ALGO::searchConnections).
+    void zone_nets(Connectivity& out) {
+        if (!propagate_) return;
+        for (std::size_t a = 0, e = 0; a < on_island_.size(); a = e) {
+            const std::uint32_t id = on_island_[a].first;
+            bool own = false;
+            int lowest = zone_of(islands_[on_island_[a].second]).net;
+            for (e = a; e < on_island_.size() && on_island_[e].first == id; ++e) {
+                const int n = zone_of(islands_[on_island_[e].second]).net;
+                own = own || n == net_[id];
+                lowest = std::min(lowest, n);
+            }
+            if (own || items_[id].kind != Kind::Via || !can_change_net(items_[id]) || !adj_[id].empty()) continue;
+            net_[id] = lowest;
+            ++out.renetted;
+        }
+    }
+
     int line_of(const Item& it) const {
         switch (it.kind) {
             case Kind::Track: return b_.tracks[static_cast<std::size_t>(it.index)].line;
             case Kind::Via: return b_.vias[static_cast<std::size_t>(it.index)].line;
             case Kind::Pad: return b_.pads[static_cast<std::size_t>(it.index)].line;
+            case Kind::Graphic: return b_.copper_rects[it.index].line;
+            case Kind::Island: break;  // never an item here
         }
         return 0;
     }
@@ -342,7 +461,7 @@ private:
     bool free_pad(const Item& it) const {
         if (it.kind != Kind::Pad) return false;
         const Pad& p = b_.pads[static_cast<std::size_t>(it.index)];
-        return p.free && p.net != 0 && short_net_name(b_.nets[static_cast<std::size_t>(p.net)]).rfind("unconnected-(", 0) == 0;
+        return is_free_pad(b_, p);
     }
 
     void propagate(Connectivity& out) {
@@ -379,12 +498,13 @@ private:
             if (!origin) {
                 // No pad decides: KiCad takes the net of the first item with one in its cluster
                 // search (CN_CLUSTER::Add), which starts from the item it built first: tracks
-                // and vias in file order, then pads (CN_CONNECTIVITY_ALGO::Build; strictly the
+                // and vias in file order, then pads and graphics (CN_CONNECTIVITY_ALGO::Build; the
                 // lowest CN_ITEM address in a std::set, which follows that order).
-                std::pair<int, int> first{2, 0};
+                std::pair<int, int> first{3, 0};
                 for (std::uint32_t m : members) {
                     if (net_[m] <= 0) continue;
-                    const std::pair<int, int> key{items_[m].kind == Kind::Pad ? 1 : 0, line_of(items_[m])};
+                    const int order = items_[m].kind == Kind::Graphic ? 2 : items_[m].kind == Kind::Pad ? 1 : 0;
+                    const std::pair<int, int> key{order, line_of(items_[m])};
                     if (key < first) {
                         first = key;
                         origin = net_[m];
@@ -402,20 +522,21 @@ private:
         for (std::size_t i = 0; i < b_.vias.size(); ++i) out.via_net[i] = net_[via_id_[i]];
     }
 
-    // Layers on which something of the item's net connected to it reaches (IsConnectedOnLayer).
+    // Layers on which something of the item's net connected to it reaches (IsConnectedOnLayer,
+    // which FlashLayer asks about tracks, vias and pads only: zones don't count).
     std::uint64_t connected(std::uint32_t x) const {
         const Item& ix = items_[x];
         const Pad* pad = ix.kind == Kind::Pad ? &b_.pads[static_cast<std::size_t>(ix.index)] : nullptr;
         std::uint64_t m = 0;
         for (std::uint32_t y : adj_[x]) {
-            if (net_[y] != net_[x]) continue;
+            if (net_[y] != net_[x] || items_[y].kind == Kind::Graphic) continue;
             const Item& iy = items_[y];
             if (pad && iy.kind == Kind::Pad) {
                 const Pad& q = b_.pads[static_cast<std::size_t>(iy.index)];
                 if (q.footprint == pad->footprint) continue;
                 if (removes_unused(pad->unused) && removes_unused(q.unused)) continue;
             }
-            if (iy.layers) m |= span(std::countr_zero(iy.layers), 63 - std::countl_zero(iy.layers));
+            m |= iy.range;
         }
         return m;
     }
@@ -430,8 +551,8 @@ private:
             switch (v.unused) {
                 case UnusedLayers::KeepAll: break;
                 case UnusedLayers::StartEndOnly: keep = on & ends; break;
-                case UnusedLayers::RemoveExceptStartEnd: keep = on & (ends | v.zone_layers | connected(via_id_[i])); break;
-                case UnusedLayers::RemoveAll: keep = on & (v.zone_layers | connected(via_id_[i])); break;
+                case UnusedLayers::RemoveExceptStartEnd: keep = on & (ends | v.zone_connections.value_or(0) | connected(via_id_[i])); break;
+                case UnusedLayers::RemoveAll: keep = on & (v.zone_connections.value_or(0) | connected(via_id_[i])); break;
             }
             out.via[i] = keep;
         }
@@ -449,7 +570,7 @@ private:
             } else if (p.attr != PadAttr::PTH || p.unused == UnusedLayers::KeepAll) {
                 out.pad[i] = on;
             } else {
-                std::uint64_t keep = p.zone_layers | connected(pad_id_[i]);
+                std::uint64_t keep = p.zone_connections.value_or(0) | connected(pad_id_[i]);
                 if (p.unused == UnusedLayers::RemoveExceptStartEnd) keep |= bit(0) | bit(last_);
                 out.pad[i] = on & keep;
             }
@@ -468,12 +589,11 @@ private:
             const std::uint32_t pid = pad_id_[i];
             const Item& ip = items_[pid];
             if (!free_pad(ip)) continue;
-            hash_grid();
             int found = -1;
             bool several = false;
-            near(ip.box, [&](std::uint32_t y) {
+            grid_.near(ip.box, [&](std::uint32_t y) {
                 const Item& iy = items_[y];
-                if (iy.kind == Kind::Pad) return;
+                if (iy.kind == Kind::Pad || iy.kind == Kind::Graphic) return;
                 const std::uint64_t common = ip.layers & iy.layers;
                 if (!common || !touching(pid, y, common, hole)) return;
                 if (found >= 0 && found != net_[y]) several = true;
@@ -482,9 +602,300 @@ private:
             out.free_pad_net[i] = several ? -1 : found;
         }
     }
+
+    void graph(CopperGraph& g) const {
+        auto first = [](std::uint64_t m) { return m ? std::countr_zero(m) : -1; };
+        for (std::uint32_t i = 0; i < items_.size(); ++i)
+            g.nodes.push_back({items_[i].kind, items_[i].index, -1, items_[i].layers, first(items_[i].range), net_[i], -1});
+        for (const Island& is : islands_)
+            g.nodes.push_back({Kind::Island, is.zone, is.fill, bit(layer_of(is)), layer_of(is), zone_of(is).net, -1});
+        g.tracks = b_.tracks.size();
+        g.vias = b_.vias.size();
+        g.pads = b_.pads.size();
+
+        const auto n = static_cast<std::uint32_t>(items_.size());
+        auto links = [&](auto&& f) {  // both ways
+            for (std::uint32_t i = 0; i < n; ++i)
+                for (std::uint32_t j : adj_[i]) f(i, j);
+            for (const auto& [i, k] : on_island_) {
+                f(i, n + k);
+                f(n + k, i);
+            }
+            for (const auto& [j, k] : island_pair_) {
+                f(n + j, n + k);
+                f(n + k, n + j);
+            }
+        };
+        g.start.assign(g.nodes.size() + 1, 0);
+        links([&](std::uint32_t i, std::uint32_t) { ++g.start[i + 1]; });
+        for (std::size_t i = 0; i < g.nodes.size(); ++i) g.start[i + 1] += g.start[i];
+        g.links.resize(g.start.back());
+        std::vector<std::size_t> fill(g.start.begin(), g.start.end() - 1);
+        links([&](std::uint32_t i, std::uint32_t j) { g.links[fill[i]++] = j; });
+        for (std::size_t i = 0; i < g.nodes.size(); ++i)
+            std::sort(g.links.begin() + static_cast<std::ptrdiff_t>(g.start[i]), g.links.begin() + static_cast<std::ptrdiff_t>(g.start[i + 1]));
+
+        std::vector<std::uint32_t> members;
+        for (std::uint32_t root = 0; root < g.nodes.size(); ++root) {
+            if (g.nodes[root].net <= 0 || g.nodes[root].cluster >= 0) continue;
+            members.assign(1, root);
+            g.nodes[root].cluster = g.clusters;
+            for (std::size_t k = 0; k < members.size(); ++k)
+                for (std::uint32_t m : g.neighbours(members[k]))
+                    if (g.nodes[m].net == g.nodes[root].net && g.nodes[m].cluster < 0) {
+                        g.nodes[m].cluster = g.clusters;
+                        members.push_back(m);
+                    }
+            ++g.clusters;
+        }
+    }
 };
 
+// CN_CONNECTIVITY_ALGO::Build inserts zone islands directly. They join copper, but
+// unlike CN_LIST::Add(zone, layer) this does not add anchors. A cluster that has
+// only islands therefore has no ratsnest edge.
+struct Anchor {
+    Vec pos;
+    std::uint32_t node;
+    std::size_t group;
+};
+
+struct Link {
+    double weight = kNoLimit;
+    std::size_t a = 0, b = 0;
+};
+
+// RN_NET::compute uses Kruskal on a triangulation plus zero-cost board edges.
+// Contract the board edges first. Boruvka's algorithm gives the same minimum
+// weight without a triangulation library. A k-d tree finds the cheapest edge out
+// of each component. Equal weights use a stable order, never a pointer address.
+class Ratsnest {
+public:
+    std::vector<Anchor> points;
+
+    template <class Emit>
+    void connect(std::size_t count, Emit emit) {
+        build(0, points.size(), false);
+        std::vector<std::size_t> parent(count);
+        std::iota(parent.begin(), parent.end(), 0);
+        auto root = [&](std::size_t i) {
+            while (parent[i] != i) {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            return i;
+        };
+        std::vector<Link> best(count);
+        uniform_.resize(points.size());
+        while (count > 1) {
+            mark(0, points.size());
+            std::fill(best.begin(), best.end(), Link{});
+            for (std::size_t i = 0; i < points.size(); ++i)
+                nearest(i, 0, points.size(), false, best[points[i].group]);
+            for (const auto& edge : best) {
+                if (edge.weight == kNoLimit) continue;
+                const Anchor& a = points[edge.a];
+                const Anchor& b = points[edge.b];
+                const auto x = root(a.group), y = root(b.group);
+                if (x == y) continue;
+                parent[y] = x;
+                --count;
+                emit(a, b);
+            }
+            for (auto& a : points) a.group = root(a.group);
+        }
+    }
+
+private:
+    static constexpr std::size_t mixed = static_cast<std::size_t>(-1);
+    std::vector<std::size_t> uniform_;
+
+    void build(std::size_t lo, std::size_t hi, bool y) {
+        if (hi - lo < 2) return;
+        const auto m = (lo + hi) / 2;
+        std::nth_element(points.begin() + lo, points.begin() + m, points.begin() + hi,
+                         [y](const Anchor& a, const Anchor& b) {
+                             if (y && a.pos.y != b.pos.y) return a.pos.y < b.pos.y;
+                             return std::tie(a.pos.x, a.pos.y, a.node) < std::tie(b.pos.x, b.pos.y, b.node);
+                         });
+        build(lo, m, !y);
+        build(m + 1, hi, !y);
+    }
+
+    // Skip whole subtrees of the query component, especially on a split ground plane.
+    std::size_t mark(std::size_t lo, std::size_t hi) {
+        const auto m = (lo + hi) / 2;
+        auto group = points[m].group;
+        if (lo < m && mark(lo, m) != group) group = mixed;
+        if (m + 1 < hi && mark(m + 1, hi) != group) group = mixed;
+        return uniform_[m] = group;
+    }
+
+    void nearest(std::size_t i, std::size_t lo, std::size_t hi, bool y, Link& best) const {
+        if (lo == hi) return;
+        const auto m = (lo + hi) / 2;
+        if (uniform_[m] == points[i].group) return;
+        const Vec d = points[i].pos - points[m].pos;
+        if (points[i].group != points[m].group) {
+            // CN_ANCHOR::Dist rounds to whole nm. Coincident anchors on separate
+            // layers have weight one so that Kruskal reports the edge.
+            const double w = std::max(1.0, std::round(std::hypot(d.x, d.y)));
+            auto [a, b] = std::minmax(i, m);
+            if (std::tie(w, a, b) < std::tie(best.weight, best.a, best.b)) best = {w, a, b};
+        }
+        const double delta = y ? d.y : d.x;
+        const bool left = delta < 0;
+        nearest(i, left ? lo : m + 1, left ? m : hi, !y, best);
+        if (std::abs(delta) <= best.weight)
+            nearest(i, left ? m + 1 : lo, left ? hi : m, !y, best);
+    }
+};
+
+// RN_NET::OptimizeRNEdges changes the witnesses after it builds the tree.
+// Keep the net and both clusters of the original edge. A zone of a different
+// net can be a KiCad display witness, but it cannot join these clusters.
+void zone_witnesses(const Board& board, const CopperGraph& g, Anchor& a, Anchor& b) {
+    auto polygon = [&](std::uint32_t id) -> const Polygon& {
+        const auto& n = g.nodes[id];
+        return board.zones[n.index].fills[n.fill].poly;
+    };
+    auto zones = [&](const Anchor& p) {
+        std::vector<std::uint32_t> result;
+        for (auto id : g.neighbours(p.node))
+            if (g.nodes[id].kind == Kind::Island && g.nodes[id].net == g.nodes[p.node].net) result.push_back(id);
+        return result;
+    };
+    const auto left = zones(a), right = zones(b);
+    if (left.empty() && right.empty()) return;
+    auto connected = [&](const Anchor& p) {
+        CoreShape point;
+        point.a = point.b = p.pos;
+        std::vector<CoreShape> shapes;
+        for (auto id : g.neighbours(p.node)) {
+            const auto& n = g.nodes[id];
+            if (n.kind == Kind::Island) {
+                if (polygon(id).contains(p.pos)) return true;
+            } else if (n.kind == Kind::Via) {
+                const auto& via = board.vias[n.index];
+                if (length(via.at - p.pos) <= via.size / 2) return true;
+            } else if (n.kind == Kind::Graphic) {
+                const auto rect = rect_shape(board.copper_rects[n.index]);
+                if (closest_cores(point, rect).dist <= rect.r) return true;
+            } else if (n.kind == Kind::Track) {
+                const auto t = track_shape(board.tracks[n.index]);
+                if (closest_cores(point, t).dist <= t.r) return true;
+            } else {
+                const auto& pad = board.pads[n.index];
+                shapes.clear();
+                for (std::size_t i = 0; i < pad.copper.size(); ++i) pad_shapes(pad, static_cast<int>(i), shapes);
+                for (const auto& s : shapes)
+                    if (closest_cores(point, s).dist <= s.r) return true;
+            }
+        }
+        return false;
+    };
+    auto nearer = [&](const Anchor& p, Anchor& q, const auto& candidates) {
+        double best = dot(p.pos - q.pos, p.pos - q.pos);
+        for (auto id : candidates) {
+            if (!(g.nodes[id].layers & g.nodes[p.node].layers)) continue;
+            for (Vec v : polygon(id).rings().front()) {
+                const double d = dot(v - p.pos, v - p.pos);
+                if (d < best) {
+                    best = d;
+                    q = {v, id, q.group};
+                }
+            }
+        }
+    };
+    if (!connected(a)) nearer(a, b, right);
+    else if (!connected(b)) nearer(b, a, left);
+    else if (!left.empty() && !right.empty()) {
+        auto center = [&](std::uint32_t id) {
+            const auto& box = polygon(id).box();
+            return Vec{std::floor((box.minx + box.maxx) / 2), std::floor((box.miny + box.maxy) / 2)};
+        };
+        // KiCad considers up to three pairs by centre distance. Each successful
+        // pair replaces the previous one. The last pair supplies the witnesses.
+        std::vector<std::tuple<double, std::uint32_t, std::uint32_t>> pairs;
+        for (auto i : left)
+            for (auto j : right) {
+                const Vec d = center(i) - center(j);
+                pairs.emplace_back(dot(d, d), i, j);
+            }
+        std::sort(pairs.begin(), pairs.end());
+        const auto [dist, i, j] = pairs[std::min<std::size_t>(pairs.size(), 3) - 1];
+        const auto hit = closest_polygons(polygon(i), polygon(j));
+        a = {hit.pa, i, a.group};
+        b = {hit.pb, j, b.group};
+    }
+}
+
 }  // namespace
+
+// FillIsolatedIslandsMap uses the origin pad of the whole same-net cluster.
+// A via alone cannot supply one. HasSingleConnection counts all neighbours.
+std::vector<std::vector<IslandState>> island_states(const Board& b, const CopperGraph& graph) {
+    std::vector<std::vector<IslandState>> states;
+    for (const auto& z : b.zones) states.emplace_back(z.fills.size(), IslandState::Connected);
+    std::vector<bool> has_pad(graph.clusters);
+    for (const auto& node : graph.nodes)
+        if (node.kind == CopperKind::Pad && node.cluster >= 0 && !is_free_pad(b, b.pads[node.index]))
+            has_pad[node.cluster] = true;
+    for (std::uint32_t i = 0; i < graph.nodes.size(); ++i) {
+        const auto& node = graph.nodes[i];
+        if (node.kind != CopperKind::Island || b.zones[node.index].teardrop) continue;
+        auto& state = states[node.index][node.fill];
+        if (node.cluster < 0 || !has_pad[node.cluster]) state = IslandState::Isolated;
+        else if (graph.neighbours(i).size() == 1) state = IslandState::Single;
+    }
+    return states;
+}
+
+RatsnestResult find_unconnected(const Board& b, const CopperGraph& g) {
+    RatsnestResult out;
+    std::vector<std::vector<std::uint32_t>> members(g.clusters);
+    std::map<int, std::vector<int>> nets;
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i) {
+        const auto& n = g.nodes[i];
+        if (n.cluster < 0 || n.kind == Kind::Island || !n.layers) continue;
+        auto& c = members[n.cluster];
+        if (c.empty()) nets[n.net].push_back(n.cluster);
+        c.push_back(i);
+    }
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i) {
+        const auto& n = g.nodes[i];
+        if (n.kind == Kind::Island && n.cluster >= 0 && !members[n.cluster].empty())
+            members[n.cluster].push_back(i);
+    }
+    for (const auto& [net, groups] : nets) {
+        if (groups.size() < 2) continue;
+        Ratsnest tree;
+        for (std::size_t k = 0; k < groups.size(); ++k) {
+            auto& cluster = members[groups[k]];
+            for (auto id : cluster) {
+                const auto& n = g.nodes[id];
+                auto add = [&](Vec pos) { tree.points.push_back({pos, id, k}); };
+                if (n.kind == Kind::Track) {
+                    add(b.tracks[n.index].a);
+                    add(b.tracks[n.index].b);
+                } else if (n.kind == Kind::Via) {
+                    add(b.vias[n.index].at);
+                } else if (n.kind == Kind::Graphic) {
+                    add(b.copper_rects[n.index].center());
+                } else if (n.kind == Kind::Pad) {
+                    const auto& pad = b.pads[n.index];
+                    for (const auto& shape : pad.copper) add(pad.at + rotate_board(shape.offset, pad.angle));
+                }
+            }
+            out.clusters.push_back(std::move(cluster));
+        }
+        tree.connect(groups.size(), [&](Anchor a, Anchor z) {
+            zone_witnesses(b, g, a, z);
+            out.edges.push_back({a.node, z.node, a.pos});
+        });
+    }
+    return out;
+}
 
 Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links) { return Pass(b, propagate).run(track_links); }
 

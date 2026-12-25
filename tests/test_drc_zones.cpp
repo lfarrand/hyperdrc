@@ -30,7 +30,7 @@ Rules rules0() {
     r.hole_to_hole = 0;
     r.hole_clearance = 0;
     r.edge_clearance = 0;
-    return r;
+    return hd::test::ignore_dangling(r);
 }
 
 std::vector<std::vector<std::string>> names(const Board& b) {
@@ -383,4 +383,111 @@ TEST_CASE("a finding that several layers share is on the first of them, for any 
         CHECK(count(res, "copper_edge_clearance") == 1);
         CHECK(std::all_of(res.violations.begin(), res.violations.end(), [](const Violation& v) { return v.layer == 0; }));
     }
+}
+
+TEST_CASE("each stored island needs a path to a pad of its net", "[zones][thermal]") {
+    Pcb p(false, 2);
+    p.raw(zone("GND", "In1.Cu", square(-2, -2, 2, 2),
+               "(filled_polygon (layer \"In1.Cu\") " + square(3, 3, 4, 4) + ")"));
+    p.via(0, 0, 0.6, 0.3, "GND");
+    Rules rules = rules0();
+    rules.severities.erase(vt::kIsolated);
+    auto r = check(read_board(p.str()), rules);
+    REQUIRE(r.violations.size() == 2);
+    for (const auto& v : r.violations) {
+        CHECK(v.type == vt::kIsolated);
+        CHECK(v.severity == "warning");
+        CHECK(v.layer == 1);
+        CHECK(v.items.at(0).kind == ItemKind::Zone);
+    }
+    p.raw(R"((footprint "f" (layer "F.Cu") (at 0 0) (pad "1" smd circle (at 0 0)
+          (size 1 1) (layers "F.Cu") (net "GND"))))");
+    r = check(read_board(p.str()), rules);
+    REQUIRE(r.violations.size() == 1);
+    CHECK(r.violations[0].pos.x == 3000000);
+    CHECK(r.violations[0].pos.y == 3000000);
+}
+
+namespace {
+Board thermal_board(const std::string& shape, const std::string& pad = "", const std::string& mode = "",
+                    const std::string& fp = "", const std::string& size = "2 2") {
+    Pcb p(false);
+    p.raw("(footprint \"f\" (layer \"F.Cu\") (at 0 0) " + fp + " (pad \"1\" smd " + shape +
+          " (at 0 0) (size " + size + ") (layers \"F.Cu\") (net \"GND\") " + pad + "))");
+    p.raw(zone("GND", "F.Cu", square(0.6, -0.1, 1.3, 0.1), "(connect_pads " + mode + " (clearance 0.2))"));
+    return read_board(p.str());
+}
+
+DrcResult thermal(const Board& b, const std::string& rule = "") {
+    Rules rules = rules0();
+    rules.severities.erase(vt::kStarved);
+    auto file = std::make_shared<RuleFile>(parse_rule_file("(version 1)" + rule, names(b)));
+    REQUIRE(file->errors.empty());
+    for (const auto& r : file->rules) REQUIRE(r.applied());
+    rules.custom = file;
+    return check(b, rules);
+}
+}  // namespace
+
+TEST_CASE("thermal outline crosses the fill twice for one spoke", "[zones][thermal]") {
+    for (const auto& b : {thermal_board("circle"), thermal_board("rect"), thermal_board("oval", "", "", "", "2 1"),
+                          thermal_board("trapezoid", "(rect_delta 0.2 0)"),
+                          thermal_board("roundrect", "(roundrect_rratio 0.2)"),
+                          thermal_board("roundrect", "(roundrect_rratio 0.2) (chamfer_ratio 0.2) (chamfer top_left)")}) {
+        auto r = thermal(b);
+        REQUIRE(r.violations.size() == 1);
+        const auto& v = r.violations[0];
+        CHECK(v.type == vt::kStarved);
+        CHECK(v.actual == 1);
+        CHECK(v.required == 2);
+        CHECK(v.layer == 0);
+        CHECK(v.items.at(0).kind == ItemKind::Zone);
+        CHECK(v.items.at(1).kind == ItemKind::Pad);
+        CHECK_THAT(describe(b, v), ContainsSubstring("thermal spokes 1"));
+    }
+}
+
+TEST_CASE("thermal overrides take precedence over pad rules, then parent rules and defaults", "[zones][thermal]") {
+    const auto normal = thermal_board("rect");
+    const std::string solid = "(rule solid (constraint zone_connection solid))";
+    const std::string relief = "(rule t (constraint zone_connection thermal_reliefs))";
+    const std::string wide = "(rule gap (constraint thermal_relief_gap (min 0.8mm)))";
+    const std::string parent = "(rule fp (condition \"A.Type == 'Footprint'\") (constraint zone_connection none))";
+    CHECK(thermal(normal, solid).violations.empty());
+    CHECK(thermal(normal, parent).violations.empty());
+    CHECK(thermal(thermal_board("rect", "", "yes")).violations.empty());
+    CHECK(thermal(thermal_board("rect", "", "thru_hole_only")).violations.empty());
+    CHECK(thermal(thermal_board("rect", "", "no"), relief).violations.size() == 1);
+    CHECK(thermal(thermal_board("rect", "(zone_connect 1)", "yes"), solid).violations.size() == 1);
+    CHECK(thermal(thermal_board("rect", "", "", "(zone_connect 2)")).violations.empty());
+    CHECK(thermal(thermal_board("rect", "", "", "(zone_connect 2)"), relief).violations.size() == 1);
+    CHECK(thermal(normal, wide).violations.empty());
+    CHECK(thermal(thermal_board("rect", "(thermal_gap 0.4)"), wide).violations.size() == 1);
+    CHECK(thermal(normal, "(rule zero (constraint min_resolved_spokes 0))").violations.empty());
+    CHECK(thermal(normal, "(rule ignore (severity ignore) (constraint min_resolved_spokes 4))").violations.empty());
+    auto r = thermal(normal, "(rule n (constraint min_resolved_spokes 4))"
+                             "(rule g (severity warning) (constraint thermal_relief_gap (min 0.4mm)))");
+    REQUIRE(r.violations.size() == 1);
+    CHECK(r.violations[0].severity == "warning");
+    CHECK(r.violations[0].rule == 1);
+    CHECK(r.violations[0].required == 4);
+    CHECK_FALSE(parse_rule_file("(version 1) (rule a (constraint min_resolved_spokes 2mm))", names(normal)).errors.empty());
+}
+
+TEST_CASE("a custom pad uses the number of spoke proxies", "[zones][thermal]") {
+    const std::string options = "(options (clearance outline) (anchor circle)) (primitives ";
+    const std::string poly = "(gr_poly (pts (xy -1 -1) (xy 1 -1) (xy 1 1) (xy -1 1)) (width 0) (fill yes))";
+    const std::string proxies = "(gr_vector (start 0 0) (end 1 0)) (gr_vector (start 0 0) (end -1 0)))";
+    const Board b = thermal_board("custom", options + poly + proxies, "", "", "0.5 0.5");
+    CHECK(b.pads[0].copper[0].custom_spokes == 2);
+    auto r = thermal(b, "(rule low (constraint min_resolved_spokes 1))");
+    REQUIRE_FALSE(r.thermals_unchecked);
+    REQUIRE(r.violations.size() == 1);
+    CHECK(r.violations[0].required == 2);
+    CHECK(r.violations[0].actual == 0);
+    CHECK(r.violations[0].ignored_spokes == 1);
+    CHECK_THAT(describe(b, r.violations[0]), ContainsSubstring("isolated island"));
+    CHECK(thermal(thermal_board("custom", options + proxies)).violations.size() == 1);
+    const auto complex = thermal_board("custom", options + "(gr_line (start 0 0) (end 2 0) (width 1)))");
+    CHECK(thermal(complex).thermals_unchecked);
 }

@@ -9,8 +9,10 @@
 #include "margins.hpp"
 #include "resolve_cache.hpp"
 #include "track_checks.hpp"
+#include "thermal.hpp"
 #include "hd/creepage.hpp"
 #include "hd/connectivity.hpp"
+#include "hd/dangling.hpp"
 #include "hd/constraints.hpp"
 #include "hd/dru.hpp"
 
@@ -42,6 +44,7 @@ const char* kind_name(ItemKind k) {
     switch (k) {
         case ItemKind::Track: return "track";
         case ItemKind::Via: return "via";
+        case ItemKind::Graphic: return "gr_rect";
         case ItemKind::Edge: return "edge";
         case ItemKind::Pad: return "pad";
         case ItemKind::Zone: return "zone";
@@ -1138,6 +1141,17 @@ struct Checker {
         return std::max(0.0, w);
     }
 
+    static BBox pad_box(const Pad& x) {
+        BBox b = x.has_hole() ? segment_box(x.hole.a, x.hole.b, x.hole.radius) : x.copper[0].box;
+        for (const auto& c : x.copper) {
+            b.minx = std::min(b.minx, c.box.minx);
+            b.miny = std::min(b.miny, c.box.miny);
+            b.maxx = std::max(b.maxx, c.box.maxx);
+            b.maxy = std::max(b.maxy, c.box.maxy);
+        }
+        return b;
+    }
+
     // A pad's hole size and annular ring, as KiCad checks them.
     void pad_checks(std::size_t i, std::vector<Violation>& out, ResolveCache& cache) const {
         const Pad& p = board.pads[i];
@@ -1171,17 +1185,7 @@ struct Checker {
         for (int k = f.first_pad; k < f.first_pad + f.pad_count; ++k)
             if (static_cast<std::size_t>(k) != i && board.pads[static_cast<std::size_t>(k)].number == p.number)
                 same.push_back(&board.pads[static_cast<std::size_t>(k)]);
-        auto box_of = [](const Pad& x) {
-            BBox b = x.has_hole() ? segment_box(x.hole.a, x.hole.b, x.hole.radius) : x.copper[0].box;
-            for (const auto& c : x.copper) {
-                b.minx = std::min(b.minx, c.box.minx);
-                b.miny = std::min(b.miny, c.box.miny);
-                b.maxx = std::max(b.maxx, c.box.maxx);
-                b.maxy = std::max(b.maxy, c.box.maxy);
-            }
-            return b;
-        };
-        const BBox mine = box_of(p);
+        const BBox mine = pad_box(p);
         std::vector<int> seen;
         const int nl = static_cast<int>(board.copper_layers.size());
         for (int layer = 0; layer < nl; ++layer) {
@@ -1216,7 +1220,7 @@ struct Checker {
             std::vector<const Pad*> overlapping;
             bool covers = false, cuts = false;
             for (const Pad* o : same) {
-                const BBox ob = box_of(*o);
+                const BBox ob = pad_box(*o);
                 if (!o->on_layer(layer) && layer != 0) continue;
                 if (!ob.overlaps(mine)) continue;
                 overlapping.push_back(o);
@@ -1319,6 +1323,7 @@ struct Checker {
             case ItemKind::Pad: return board.pads[i].layers & all_layers();
             case ItemKind::Zone: return board.zones[i].layers & all_layers();
             case ItemKind::Footprint: return board.footprints[i].back ? layer_bit(nlayers() - 1) : layer_bit(0);
+            case ItemKind::Graphic: return layer_bit(board.copper_rects[i].layer);
             case ItemKind::Edge: return 0;
         }
         return 0;
@@ -1354,6 +1359,7 @@ struct Checker {
                     for (std::uint32_t s : pad_shapes[static_cast<std::size_t>(p)]) add(shapes[s].box);
                 break;
             }
+            case ItemKind::Graphic: add(board.copper_rects[i].poly.box()); break;
             case ItemKind::Edge: break;
         }
         return b;
@@ -1591,6 +1597,7 @@ struct Checker {
                 case ItemKind::Via: s.rkey = via_key[i]; break;
                 case ItemKind::Pad: s.rkey = pad_key[i]; break;
                 case ItemKind::Zone: s.rkey = zone_key[i]; break;
+                case ItemKind::Graphic:
                 case ItemKind::Edge:
                 case ItemKind::Footprint: break;
             }
@@ -1620,6 +1627,7 @@ struct Checker {
                 if (!board.zones[i].outline.empty() && !board.zones[i].outline[0].empty()) return board.zones[i].outline[0][0];
                 if (!board.zones[i].fills.empty()) return board.zones[i].fills[0].poly.rings()[0][0];
                 return {};
+            case ItemKind::Graphic: return board.copper_rects[i].center();
             case ItemKind::Edge: return {};
         }
         return {};
@@ -2228,6 +2236,17 @@ struct Checker {
         return stats;
     }
 
+    int footprint_key(int f) {
+        RuleItem it;
+        it.type = RuleItemType::Footprint;
+        it.footprint = f;
+        it.group = board.footprints[f].group;
+        it.layers = item_layers(ItemKind::Footprint, f);
+        it.layer = lowest_layer(it.layers);
+        if (!areas.calls.empty()) it.area_class = area_class_of(ItemKind::Footprint, f);
+        return intern(it);
+    }
+
     void keepout_checks(std::vector<Violation>& out) {
         std::vector<std::size_t> keepouts;  // board rule areas first, then footprints', as KiCad
         for (int pass = 0; pass < 2; ++pass)
@@ -2276,16 +2295,7 @@ struct Checker {
         std::vector<int> fp_key;
         if (custom_rules) {
             fp_key.resize(board.footprints.size());
-            for (std::size_t f = 0; f < board.footprints.size(); ++f) {
-                RuleItem it;
-                it.type = RuleItemType::Footprint;
-                it.footprint = static_cast<int>(f);
-                it.group = board.footprints[f].group;
-                it.layers = item_layers(ItemKind::Footprint, static_cast<int>(f));
-                it.layer = lowest_layer(it.layers);
-                if (!areas.calls.empty()) it.area_class = area_class_of(ItemKind::Footprint, static_cast<int>(f));
-                fp_key[f] = intern(it);
-            }
+            for (std::size_t f = 0; f < board.footprints.size(); ++f) fp_key[f] = footprint_key(static_cast<int>(f));
         }
         auto key_of = [&](ItemKind k, int idx) {
             const std::size_t i = static_cast<std::size_t>(idx);
@@ -2295,6 +2305,7 @@ struct Checker {
                 case ItemKind::Pad: return pad_key[i];
                 case ItemKind::Zone: return zone_key[i];
                 case ItemKind::Footprint: return fp_key[i];
+                case ItemKind::Graphic: return -1;
                 case ItemKind::Edge: break;
             }
             return edge_key[i];
@@ -2644,6 +2655,139 @@ struct Checker {
             check(Constraint::AnnularWidth, annular, via_key[i], 0, vt::kAnnular, -1, v.at, r);
         }
     }
+
+    // A pad override wins over rules on the pad and its parent. The minimum
+    // applies only to the pad. The gap rule supplies the marker's severity.
+    void thermal_check(DrcResult& res, std::size_t zi, std::size_t pi, int layer,
+                       const std::vector<IslandState>& states, ResolveCache& cache) {
+        const auto& z = board.zones[zi];
+        const auto& p = board.pads[pi];
+        auto inherited = [&](Constraint c) -> Resolved {
+            if (!custom[static_cast<int>(c)]) return {};
+            auto r = resolved(c, pad_key[pi], zone_key[zi], layer, cache);
+            if (r.rule < 0 && p.footprint >= 0)
+                r = resolved(c, footprint_key(p.footprint), zone_key[zi], layer, cache);
+            return r;
+        };
+        double mode = p.zone_connect;
+        if (mode < 0) {
+            const int fp = p.footprint < 0 ? -1 : board.footprints[p.footprint].zone_connect;
+            mode = inherited(Constraint::ZoneConnection).min.value_or(fp < 0 ? z.zone_connect : fp);
+        }
+        if (mode != 1 && !(mode == 3 && p.attr == PadAttr::PTH)) return;
+        const auto& minimum = resolved(Constraint::MinSpokes, pad_key[pi], zone_key[zi], layer, cache);
+        if (minimum.severity == "ignore" || minimum.min.value_or(0) <= 0) return;
+        Resolved gap;
+        if (p.thermal_gap > 0) gap.min = p.thermal_gap;
+        else gap = inherited(Constraint::ThermalGap);
+        if (gap.severity == "ignore") return;
+        const auto spokes = count_spokes(board, flash.graph, pi, z, states, layer, gap.min.value_or(z.thermal_gap),
+                                         *minimum.min, rules.max_error);
+        res.thermals_unchecked |= spokes.unchecked;
+        const int proxies = p.copper_on(layer).custom_spokes;
+        const double required = proxies ? proxies : *minimum.min;
+        if ((!spokes.count && !spokes.ignored) || spokes.count >= required) return;
+        Violation v;
+        v.type = vt::kStarved;
+        v.layer = layer;
+        v.items = {{ItemKind::Zone, static_cast<int>(zi)}, {ItemKind::Pad, static_cast<int>(pi)}};
+        v.pos = spokes.pos;
+        v.actual = v.gap = spokes.count;
+        v.required = required;
+        v.ignored_spokes = spokes.ignored;
+        v.rule = gap.rule;
+        v.rule_severity = gap.severity;
+        res.violations.push_back(std::move(v));
+    }
+
+    void zone_connections(DrcResult& res) {
+        const bool isolated = rules.severity(vt::kIsolated) != "ignore";
+        const bool thermal = rules.severity(vt::kStarved) != "ignore";
+        if (board.zones.empty() || (!isolated && !thermal)) return;
+        const auto states = island_states(board, flash.graph);
+        ResolveCache cache = make_cache();
+        std::vector<std::vector<std::size_t>> pads(board.nets.size());
+        if (thermal)
+            for (std::size_t i = 0; i < board.pads.size(); ++i)
+                if (board.pads[i].net > 0) pads[board.pads[i].net].push_back(i);
+        for (std::size_t zi = 0; zi < board.zones.size(); ++zi) {
+            const auto& z = board.zones[zi];
+            if (z.rule_area || z.teardrop || z.fills.empty()) continue;
+            std::uint64_t filled = 0;
+            for (std::size_t f = 0; f < z.fills.size(); ++f) {
+                const auto& fill = z.fills[f];
+                filled |= layer_bit(fill.layer);
+                if (!isolated || states[zi][f] != IslandState::Isolated) continue;
+                Violation v;
+                v.type = vt::kIsolated;
+                v.layer = fill.layer;
+                v.pos = fill.poly.edge_a(0);
+                v.items = {{ItemKind::Zone, static_cast<int>(zi)}};
+                res.violations.push_back(std::move(v));
+            }
+            if (!thermal || z.net <= 0) continue;
+            for (auto pi : pads[z.net]) {
+                auto layers = filled & flash.pad[pi] & z.layers;
+                if (!layers || !pad_box(board.pads[pi]).overlaps(outline(zi).box())) continue;
+                for (; layers; layers &= layers - 1) thermal_check(res, zi, pi, lowest_layer(layers), states[zi], cache);
+            }
+        }
+    }
+
+    void unconnected_checks(DrcResult& res) const {
+        if (rules.severity(vt::kUnconnected) == "ignore") return;
+        const auto& graph = flash.graph;
+        const auto tree = find_unconnected(board, graph);
+        auto ref = [&](std::uint32_t id) {
+            const auto& n = graph.nodes[id];
+            const auto kind = n.kind == CopperKind::Track ? ItemKind::Track :
+                              n.kind == CopperKind::Via ? ItemKind::Via :
+                              n.kind == CopperKind::Graphic ? ItemKind::Graphic :
+                              n.kind == CopperKind::Pad ? ItemKind::Pad : ItemKind::Zone;
+            return ItemRef{kind, n.index};
+        };
+        for (const auto& nodes : tree.clusters) {
+            auto& cluster = res.split_clusters.emplace_back(SplitCluster{graph.nodes[nodes.front()].net, {}, {}});
+            for (auto id : nodes) {
+                cluster.items.push_back(ref(id));
+                if (graph.nodes[id].kind == CopperKind::Island) continue;
+                for (auto j : graph.neighbours(id))
+                    if (graph.nodes[j].kind == CopperKind::Island) cluster.zone_links.push_back(graph.nodes[j].index);
+            }
+            auto& links = cluster.zone_links;
+            std::sort(links.begin(), links.end());
+            links.erase(std::unique(links.begin(), links.end()), links.end());
+        }
+        for (const auto& edge : tree.edges) {
+            Violation v;
+            v.type = vt::kUnconnected;
+            v.pos = edge.pos;
+            v.items = {ref(edge.source), ref(edge.target)};
+            v.nets = {graph.nodes[edge.source].net, graph.nodes[edge.target].net};
+            res.violations.push_back(std::move(v));
+        }
+    }
+
+    // Tracks and vias that end in nothing (hd/dangling.hpp). A via_dangling rule can change a
+    // via's severity or, with "ignore", drop its finding; tracks have no such rule.
+    void dangling_checks(std::vector<Violation>& out, ResolveCache& cache) const {
+        if (rules.severity(vt::kTrackDangling) == "ignore" && rules.severity(vt::kViaDangling) == "ignore") return;
+        for (const Dangling& d : find_dangling(board, flash)) {
+            const auto i = static_cast<std::size_t>(d.index);
+            Violation v;
+            v.type = d.via ? vt::kViaDangling : vt::kTrackDangling;
+            v.layer = d.via ? board.vias[i].layer_from : board.tracks[i].layer;
+            v.pos = d.pos;
+            v.items = {{d.via ? ItemKind::Via : ItemKind::Track, d.index}};
+            if (d.via && custom[static_cast<int>(Constraint::ViaDangling)]) {
+                Requirement q;
+                q.res = &resolved(Constraint::ViaDangling, via_key[i], -1, v.layer, cache);
+                if (q.res->severity == "ignore") continue;
+                tag(v, q);
+            }
+            out.push_back(std::move(v));
+        }
+    }
 };
 
 // Clearance, short and crossing are one finding per item pair: group them so only the worst
@@ -2673,10 +2817,20 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     res.times[Stage::BuildShapes] -= res.times[Stage::Connectivity] + res.times[Stage::AreaClasses];
     res.ambiguous_nets = ck.flash.ambiguous;
     {
+        StageTimer t(times, Stage::Connectivity);
+        ck.unconnected_checks(res);
+        ck.zone_connections(res);
+    }
+    {
         StageTimer t(times, Stage::SingleItemChecks);
         ResolveCache cache = ck.make_cache();
         ck.single_item_checks(res.violations, cache, res.track_lengths_unchecked);
         res.track_joints_unchecked = ck.track_angle_checks(res.violations, cache);
+    }
+    {
+        StageTimer t(times, Stage::Dangling);
+        ResolveCache cache = ck.make_cache();
+        ck.dangling_checks(res.violations, cache);
     }
     {
         StageTimer t(times, Stage::Keepouts);
@@ -2826,7 +2980,11 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     std::size_t kept = 0;
     for (std::size_t i = 0, end = 0; i < res.violations.size(); i = end) {
         std::size_t best = i;
-        for (end = i + 1; end < res.violations.size() && violation_key(res.violations[end]) == violation_key(res.violations[i]); ++end)
+        const auto& type = res.violations[i].type;
+        // Separate edges, fill polygons and layers can have the same item UUIDs.
+        const bool repeated = type == vt::kUnconnected || type == vt::kIsolated || type == vt::kStarved;
+        for (end = i + 1; end < res.violations.size() && !repeated &&
+                             violation_key(res.violations[end]) == violation_key(res.violations[i]); ++end)
             if (res.violations[end].type == res.violations[i].type && rank(res.violations[end]) > rank(res.violations[best])) best = end;
         if (kept != best) res.violations[kept] = std::move(res.violations[best]);
         ++kept;
@@ -2913,6 +3071,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     // findings ("Blind via [N1]" for a via the file puts on HV2 that touches N1's copper). The
     // creepage comparison pairs findings by these names.
     for (auto& v : res.violations) {
+        if (v.type == vt::kUnconnected) continue;
         v.nets.clear();
         v.nets.reserve(v.items.size());
         for (const ItemRef& r : v.items) {

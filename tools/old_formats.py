@@ -52,6 +52,7 @@ RELEASES = {
     "9.0.9": "92e7567e8c97db7d713818576838599b8d0779b0",
 }
 KICAD_6 = 20211014   # the board format of the KiCad 6 release
+ZONE_LAYER_CONNECTIONS = 20221018  # format that added (zone_layer_connections ...)
 KICAD_10 = 20260206  # and of KiCad 10
 
 STRICT_RULES = """(version 1)
@@ -68,6 +69,10 @@ STRICT_RULES = """(version 1)
 
 VERSION = re.compile(r"\(\s*kicad_pcb\s*\(\s*version\s+(\d+)\s*\)")
 ITEM_ID = re.compile(r'\((uuid|tstamp)\s+"?([^"()\s]+)"?\s*\)')
+EMPTY_ZONE_CONN = re.compile(
+    r"(?:^[ \t]*\(zone_layer_connections\)\r?\n|[ \t]+\(zone_layer_connections\)(?=[ \t\r\n)]))",
+    re.MULTILINE,
+)
 
 
 class NotComplete(Exception):
@@ -129,6 +134,20 @@ def read_board(path):
 def upgrade(cli, board, runner=subprocess.run):
     """Writes the board in KiCad's present format, in place."""
     run([cli, "pcb", "upgrade", board], runner)
+
+
+def undo_empty_zone_connections(path):
+    """Remove empty (zone_layer_connections) clauses written by KiCad 10 when upgrading older
+    formats. Before format 20221018 the clause did not exist, so KiCad loads those vias and pads
+    with ZLO_NONE (inner zones still connect). "kicad-cli pcb upgrade" saves without refilling
+    zones and writes empty (zone_layer_connections) whenever remove_unused_layers is set, which
+    reloads as ZLO_FORCE_NO_ZONE_CONNECTION and disconnects those items from inner zones."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    updated = EMPTY_ZONE_CONN.sub("", text)
+    if updated != text:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(updated)
 
 
 def check(binary, board, report, runner=subprocess.run):
@@ -203,6 +222,8 @@ def check_board(board, binary, cli, runner=subprocess.run):
             raise NotComplete("%s is in the format of KiCad 10 already (%d)" % (board, version))
         if new_version != KICAD_10:
             raise NotComplete("KiCad wrote %s in format %d, not %d" % (board, new_version, KICAD_10))
+        if version < ZONE_LAYER_CONNECTIONS:
+            undo_empty_zone_connections(copies[2])
         row = {"board": board, "version": version, "differences": []}
         for rules in ("own", "strict"):
             reports = []

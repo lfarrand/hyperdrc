@@ -641,7 +641,8 @@ TEST_CASE("a pair at the limit of a rule that only one side matches", "[margins]
         const DrcResult r = run_drc(b, rules, o);
         o.uniform_margins = true;
         CHECK(run_drc(b, rules, o).violations.size() == r.violations.size());
-        return r.violations.size();
+        return static_cast<std::size_t>(std::count_if(r.violations.begin(), r.violations.end(),
+                                                      [](const Violation& v) { return v.type == vt::kClearance; }));
     };
     const std::string wide = rule("A.NetClass == 'HV'", "clearance", 8), one_way = rule("A.NetClass == 'HV' && B.NetClass == 'LV'", "clearance", 8);
     for (const std::string& dru : {wide, one_way}) {

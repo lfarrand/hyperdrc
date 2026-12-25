@@ -5,7 +5,7 @@ full DRC takes, so you can re-check after every change. It checks the copper of 
 vias, pads and zone fills against each other, the board outline and rule areas, with the
 board's net classes and custom rules (creepage included), and finds exactly what KiCad's DRC
 finds for those checks on every board it has been compared on. It is a fast first pass, not
-yet a replacement: connectivity, silkscreen, solder mask and courtyard overlap are left to
+yet a replacement. Leave silkscreen, solder mask and courtyard overlap to
 KiCad (see [What it doesn't check yet](#what-it-doesnt-check-yet)).
 
 ## 1. Get it
@@ -86,7 +86,9 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
   `track_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
-  `track_segment_length`, `disallow` and `creepage` (section 5a). A rule using
+  `track_segment_length`, `via_dangling` (its severity only), `zone_connection`,
+  `min_resolved_spokes`, `thermal_relief_gap`, `disallow` and `creepage`
+  (section 5a). A rule using
   something HyperDRC can't evaluate yet (`fromTo()`, `getField()`, text variables, ...)
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
   Use a nonempty string for a group or sheet name. An empty name, a missing name,
@@ -155,6 +157,38 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   than half a turn from one of its ends.
 - Vias and pads with "remove unused layers" have copper only where something of their net
   connects; elsewhere their bare hole is checked with the copper clearance.
+- A track with an end that touches no pad, via, pour or other track of its net is a
+  `track_dangling` finding: one for each track, at the end that is not connected. When one other
+  track touches both ends, it counts for one end only, as in KiCad. A pad, via or pour that
+  touches both ends counts for both. A pour of another net also counts, as in KiCad.
+- KiCad does not connect an arc to a rectangular pad on the axes unless the arc's centre line
+  crosses the outline of the pad. Thus an arc that is fully in such a pad, or that only touches
+  it with its edge, is a `track_dangling` finding, as in KiCad.
+- A via that does not connect at least two layers is a `via_dangling` finding. The other items
+  must start on two different layers. A plated pad starts on the front layer. Thus a via that
+  touches only a plated pad and a front track dangles, as in KiCad. A pour on an inner layer
+  counts as a connection. A via with no net and no connection is not a finding.
+- Both types are warnings unless the project gives a different severity. A custom rule with
+  `(constraint via_dangling)` changes the severity for the vias it matches, or ignores them.
+- A missing connection is an `unconnected_items` error unless the project changes the
+  severity. A net with three separate copper clusters needs two connections. A zone
+  fill can connect items. An island without an anchor adds no connection.
+  Items with no net do not count. Two equally short routes can give different item
+  pairs in KiCad and HyperDRC.
+- Connectivity includes solid, square-cornered rectangles drawn on a board copper
+  layer. Each rectangle has an anchor at its centre. Other board graphics on
+  copper layers can cause extra dangling findings. They make the check for
+  missing connections and zone connections incomplete.
+- `isolated_copper` is a warning for each stored fill with no path to a non-free
+  pad of its net. A via alone does not give the fill a connection.
+- `starved_thermal` is an error when a thermal relief has too few spokes. The
+  default minimum is two. Set `min_resolved_spokes` in the project or use
+  `(constraint min_resolved_spokes 3)` in a rule. Zero disables this test.
+  The pad can override the connection type and thermal gap. Otherwise pad rules
+  take precedence over footprint rules, then local footprint and zone settings.
+  Width affects the fill. Refill the board in KiCad after you change it.
+  If the pad needs a polygon union or the geometry exceeds the integer range
+  of the test, the report marks the check incomplete.
 - Zone fills are checked as they are in the file: refill your zones in KiCad before checking
   (HyperDRC can't tell a stale fill from a current one). A zone with no fill at all is
   reported as not checked.
@@ -215,7 +249,7 @@ path to each creepage finding (`path`: its points, mm) and the counts `creepage_
 not applied and the exit code is 3.
 
 Creepage depends on all the copper being there, because other copper bridges a path.
-Graphics and text on copper layers are not read yet, so on a board that has any (on the board
+The creepage check excludes copper graphics and text. On a board that has any (on the board
 or in a footprint; hidden text doesn't count) a run with a creepage rule adds the note
 "creepage not fully checked" and exits 3 when it finds nothing, not 0.
 
@@ -286,6 +320,10 @@ via, its net after net propagation, as KiCad names it in its own findings. A via
 on `HV2` that touches `N1`'s copper with no pad in the group is reported on `N1`. With
 `--keep-nets` it is the net in the file.
 
+For nets with missing connections, `split_clusters` gives the net and the item UUIDs
+in each cluster. One zone UUID can occur in several clusters. The optional `zone_links`
+list gives the zones that touch the cluster. KiCad can display them as endpoints.
+
 With `--timing` the report also has a `timing` object, right after `threads`: the run's
 wall time in seconds (`total`), and the seconds spent in each stage, in this order:
 
@@ -297,13 +335,14 @@ wall time in seconds (`total`), and the seconds spent in each stage, in this ord
 | `build_board` | turning the tree into tracks, vias, pads, footprints and zones, fills excepted |
 | `read_fills` | zone fills: their coordinates and polygons |
 | `read_rules` | the project file and the custom rules |
-| `connectivity` | net propagation, and on which layers vias and pads have copper |
+| `connectivity` | which items and fills touch, net propagation, via and pad copper layers, missing connections and zone connections |
 | `area_classes` | the custom-rule area and courtyard functions, answered for every item |
 | `build_shapes` | rule keys, shapes and their boxes |
 | `broad_phase` | the grid |
 | `narrow_phase` | the pair tests |
 | `zones` | zone fills against the shapes, and zone against zone |
 | `single_item_checks` | track widths, via diameters, drills, annular rings, hole sizes, track angles and lengths |
+| `dangling` | tracks and vias that connect to nothing |
 | `keepouts` | rule areas and `disallow` rules |
 | `creepage` | creepage: the board as a surface, and the shortest paths between nets |
 | `sort` | ordering, de-duplication and severities |
@@ -311,12 +350,14 @@ wall time in seconds (`total`), and the seconds spent in each stage, in this ord
 
 `connectivity` to `sort` are the checker's own stages and add up to `seconds`; all of them add
 up to `total`, less a little glue between stages. The stages run in a different order from the
-list (single-item checks and keepouts run before the broad phase). Like `seconds` and
+list (single-item checks, dangling items and keepouts run before the broad phase). Like `seconds` and
 `threads`, `timing` describes the run, not the board: leave all three out when comparing two
 reports. Without `--timing` the report has no `timing` object.
 
 Distances and positions are in mm; for `track_angle`, `actual`, `gap` and `required` are in
-degrees. `actual` is more than `required` when a maximum is exceeded. `actual` is clamped at 0
+degrees. For `starved_thermal` these fields give spoke counts. If present,
+`ignored_spokes` gives the number that connect to an isolated island.
+`actual` is more than `required` when a maximum is exceeded. `actual` is clamped at 0
 for overlapping items, as in KiCad's reports. `rule` names the custom rule (or keepout) behind a finding, when there is
 one. Item `kind` is `track`, `arc`, `via`, `pad`, `zone`, `footprint` or `edge`. `layer` is empty when the finding applies to several layers (two through
 vias, say). Item `uuid`s match KiCad's, so findings can be matched with a
@@ -325,9 +366,8 @@ order is fixed: sorted by type and then by item, identical for any thread count.
 
 ## What it doesn't check yet
 
-- **Connectivity**: unconnected items, dangling tracks and vias, isolated copper, starved
-  thermal reliefs.
-- **Graphics and text on copper layers**, on the board or inside footprints (noted in the
+- **Graphics and text on copper layers** except filled board rectangles for connectivity.
+  This applies to the board and its footprints (noted in the
   report when present, and creepage then says it is not fully checked), and custom
   `disallow text` / `disallow graphic` rules (reported as not applied).
 - Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
