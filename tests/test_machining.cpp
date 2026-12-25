@@ -541,3 +541,118 @@ TEST_CASE("machining: the command line reports it and exits 2, or 3 where a pair
     CHECK(rc3 == kExitIncomplete);
     CHECK_THAT(text3, ContainsSubstring("1 pair(s) closer than the rules allow at a backdrilled or post-machined via or pad"));
 }
+
+TEST_CASE("machining: copper clearance on one layer does not hide hole clearance on another", "[machining][drc]") {
+    // Two PTH pads 0.8 mm apart with a 0.7 mm backdrill on pad 1 (r=0.35) and a 0.6 mm backdrill
+    // on pad 2 (r=0.30, drill=0.25 -> r=0.125). Default clearance is 0.10 mm (gap 0.15 mm passes
+    // on F.Cu), a custom B.Cu rule asks 0.50 mm clearance, and hole_clearance asks 0.35 mm
+    // (actual 0.325 mm on both layers -> F.Cu remains after B.Cu is covered by clearance).
+    const std::string p1 = pad("P1", 0, 0, "A", "(backdrill (size 0.7) (layers \"B.Cu\" \"F.Cu\")) (remove_unused_layers yes) (keep_end_layers yes)",
+                               "thru_hole circle (at 0 0) (size 0.6 0.6) (drill 0.4) (layers \"*.Cu\")");
+    const std::string p2 = pad("P2", 0.8, 0, "B", "(backdrill (size 0.6) (layers \"B.Cu\" \"F.Cu\")) (remove_unused_layers yes) (keep_end_layers yes)",
+                               "thru_hole circle (at 0 0) (size 0.6 0.6) (drill 0.25) (layers \"*.Cu\")");
+    const Board b = read_board(four().raw(p1).raw(p2).str());
+    Rules r = bare_rules(100000);
+    r.hole_clearance = 350000;
+    std::vector<std::vector<std::string>> names;
+    for (const auto& l : b.copper_layers) names.push_back({l});
+    r.custom = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1)\n"
+        "(rule r_back (severity warning) (layer \"B.Cu\") (condition \"A.Pad_Type == 'Through-hole'\") (constraint clearance (min 0.5mm)))\n",
+        names));
+    REQUIRE(r.custom->errors.empty());
+    const DrcResult res = check(b, r);
+    const auto clr = of(res, vt::kClearance);
+    const auto hole = of(res, vt::kHoleClearance);
+    REQUIRE(clr.size() == 1);
+    CHECK(clr[0].layer == 3);  // B.Cu only
+    REQUIRE(hole.size() == 1);
+    CHECK(hole[0].layer == 0);  // F.Cu remains uncovered by B.Cu clearance
+
+    // A short on F.Cu only (B.Cu clearance ignored by rule) still leaves B.Cu hole clearance.
+    const Board b2 = read_board(four()
+                                    .raw(pad("S1", 0, 0, "A", "", "thru_hole circle (at 0 0) (size 0.8 0.8) (drill 0.3) (layers \"*.Cu\")"))
+                                    .raw(pad("S2", 0.6, 0, "B", "", "thru_hole circle (at 0 0) (size 0.8 0.8) (drill 0.3) (layers \"*.Cu\")"))
+                                    .str());
+    Rules r2 = bare_rules(100000);
+    r2.hole_clearance = 250000;
+    r2.custom = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1)\n"
+        "(rule no_back (severity ignore) (layer \"B.Cu\") (constraint clearance (min 0.1mm)))\n",
+        names));
+    REQUIRE(r2.custom->errors.empty());
+    const DrcResult res2 = check(b2, r2);
+    CHECK(of(res2, vt::kShorting).size() == 1);
+    const auto hole2 = of(res2, vt::kHoleClearance);
+    REQUIRE(hole2.size() == 1);
+    CHECK(hole2[0].layer == 3);
+}
+
+TEST_CASE("machining: unflashed NPTH pad bore tests via holes, not copper or zones", "[machining][drc]") {
+    // Seed 104064933: an all-hole NPTH pad (size == drill == 0.45) with a 1.05 mm backdrill on
+    // B.Cu and 1.05 mm tertiary drill on F.Cu tests its bore against a nearby via's hole, but
+    // produces no copper clearance against another pad, track, or zone.
+    const std::string npth = pad("H1", 0, 0, "",
+                                 "(backdrill (size 1.05) (layers \"B.Cu\" \"B.Cu\")) (tertiary_drill (size 1.05) (layers \"F.Cu\" \"F.Cu\"))",
+                                 "np_thru_hole circle (at 0 0) (size 0.45 0.45) (drill 0.45) (layers \"*.Cu\")");
+    Rules r = bare_rules(200000);
+    r.hole_clearance = 200000;
+    // Against a via at 0.67 mm (bore r=0.525, via drill r=0.20 -> overlaps via hole).
+    {
+        const Board b = read_board(four().raw(npth).raw(via(0.67, 0, "A", "", "v1")).str());
+        const DrcResult res = check(b, r);
+        CHECK(of(res, vt::kClearance).empty());
+        CHECK(of(res, vt::kShorting).empty());
+        const auto hole = of(res, vt::kHoleClearance);
+        REQUIRE(hole.size() == 1);
+        CHECK(hole[0].actual == Approx(0));
+    }
+    // Against another pad at 0.90 mm (outside NPTH drill 0.225 + pad r 0.3 + 0.20 = 0.725, inside
+    // NPTH bore 0.525 + pad r 0.3 + 0.20 = 1.025): no clearance or hole_clearance.
+    {
+        const Board b = read_board(four().raw(npth).raw(pad("P2", 0.9, 0, "A", "")).str());
+        const DrcResult res = check(b, r);
+        CHECK(of(res, vt::kClearance).empty());
+        CHECK(of(res, vt::kHoleClearance).empty());
+    }
+    // Against a copper zone on B.Cu at x=0.50..2.0 (outside NPTH drill 0.225 + 0.20 = 0.425,
+    // inside NPTH bore 0.525 + 0.20 = 0.725): no copper clearance from the unflashed NPTH bore.
+    {
+        const std::string zone =
+            "(zone (net 1) (net_name \"A\") (layer \"B.Cu\") (uuid \"z1\") (polygon (pts (xy 0.5 -1) (xy 2 -1) (xy 2 1) (xy 0.5 1)))"
+            " (filled_polygon (layer \"B.Cu\") (pts (xy 0.5 -1) (xy 2 -1) (xy 2 1) (xy 0.5 1))))";
+        const Board b = read_board(four().raw(npth).raw(zone).str());
+        const DrcResult res = check(b, r);
+        CHECK(of(res, vt::kClearance).empty());
+        CHECK(of(res, vt::kHoleClearance).empty());
+    }
+    // Seed 176: an unflashed backdrilled NPTH pad is not placed into the creepage copper box on
+    // its own, so a nearby track with a creepage rule reports no creepage finding.
+    {
+        const Board b = read_board(four().edge_rect(-20, -20, 20, 20)
+                                       .raw(npth)
+                                       .segment(0.7, -1, 0.7, 1, 0.2, "B.Cu", "A", "t1")
+                                       .str());
+        Rules cr = bare_rules(0);
+        cr.custom = std::make_shared<RuleFile>(
+            parse_rule_file("(version 1)\n(rule c (layer \"B.Cu\") (condition \"A.NetName == 'A'\") (constraint creepage (min 3mm)))\n",
+                            {{"F.Cu"}, {"In1.Cu"}, {"In2.Cu"}, {"B.Cu"}}));
+        REQUIRE(cr.custom->errors.empty());
+        CHECK(of(check(b, cr, true), vt::kCreepage).empty());
+    }
+    // Seed 68: two PTH pads counterbored from opposite sides with copper findings on every layer
+    // suppress hole_clearance on all layers even though deduplication keeps one shorting finding.
+    {
+        const std::string a = "thru_hole circle (at 0 0) (size 0.45 0.45) (drill 0.2) (layers \"*.Cu\")";
+        const std::string c = "thru_hole circle (at 0 0) (size 0.8 0.8) (drill 0.4) (layers \"*.Cu\") (remove_unused_layers yes) (keep_end_layers yes)";
+        const Board b = read_board(four()
+                                       .raw(pad("P1", 0, 0, "A", "(back_post_machining counterbore (size 0.5) (depth 0.846))", a))
+                                       .raw(pad("P2", 0, 0.5794, "B", "(front_post_machining counterbore (size 0.9) (depth 0.891))", c))
+                                       .str());
+        Rules r68 = bare_rules(450000);
+        r68.hole_clearance = 200000;
+        const DrcResult res = check(b, r68);
+        CHECK(of(res, vt::kShorting).size() == 1);
+        CHECK(of(res, vt::kHoleClearance).empty());
+    }
+}

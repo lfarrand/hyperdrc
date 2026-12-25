@@ -685,11 +685,20 @@ std::vector<std::pair<P, P>> boundary_of(const Polygon& rings, bool as_drawn) {
         if (from[i] == to[i]) continue;
         std::sort(cuts[i].begin(), cuts[i].end(), [](const Cut& a, const Cut& b) { return a.t < b.t; });
         const Vec a = to_v(from[i]), d = to_v(to[i] - from[i]);
-        const Vec normal = Vec{-d.y, d.x} * (0.25 / length(d));
+        const Vec unit = Vec{-d.y, d.x} * (1.0 / length(d));
         for (std::size_t k = 0; k + 1 < cuts[i].size(); ++k) {
             const Cut &c0 = cuts[i][k], &c1 = cuts[i][k + 1];
             if (c0.p == c1.p) continue;
             const Vec m = a + d * ((c0.t + c1.t) / 2);
+            // Step less than the distance from m to any other edge so a thin self-intersecting
+            // notch at a concave corner or tangent arc join is sampled inside the notch.
+            double clearance = 0.25;
+            rings.edges_near(segment_box(m, m, 0.5), near);
+            for (std::uint32_t e : near) {
+                const double dist = closest_point_segment(m, rings.edge_a(e), rings.edge_b(e)).dist;
+                if (dist > 1e-6) clearance = std::min(clearance, dist * 0.25);
+            }
+            const Vec normal = unit * std::max(clearance, 1e-5);
             const bool left = filled(rings, as_drawn, m + normal, near);
             if (left == filled(rings, as_drawn, m - normal, near)) continue;
             if (left) out.push_back({c0.p, c1.p});
@@ -1040,6 +1049,22 @@ CourtyardRegion::CourtyardRegion(const CourtyardContours& c) {
         }
         loops_ = Polygon(std::move(rings));
         pieces = boundary_of(loops_, as_drawn_);
+        // Clipper2 discards zero-area / two-vertex degenerate rings left when a thin courtyard
+        // shrinks to a sliver (nightly seed 104060097).
+        if (!as_drawn_ && !pieces.empty()) {
+            bool touching = false;
+            const std::vector<std::vector<P>> closed = rings_of(pieces, touching);
+            if (!closed.empty()) {
+                std::vector<std::pair<P, P>> kept;
+                for (const std::vector<P>& ring : closed) {
+                    if (ring.size() < 3 || area_of(ring) == 0) continue;
+                    for (std::size_t i = 0; i < ring.size(); ++i)
+                        kept.push_back({ring[i], ring[(i + 1) % ring.size()]});
+                }
+                pieces = std::move(kept);
+                if (pieces.empty()) loops_ = Polygon();
+            }
+        }
     }
     set_pieces(pieces);
     find_triangles(pieces);

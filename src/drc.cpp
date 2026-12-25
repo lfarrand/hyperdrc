@@ -543,19 +543,22 @@ struct Checker {
     // largest value, then the lowest layer.
     template <class F>
     Requirement most_severe(Constraint c, const char* type, const Shape& a, const Shape& b, std::uint64_t layers,
-                            const Requirement& q, ResolveCache& cache, F breaks) const {
+                            const Requirement& q, ResolveCache& cache, F breaks, std::uint64_t* hit_layers = nullptr) const {
         if (!q.res || std::popcount(layers) < 2) return q;
         const std::string board_severity = rules.severity(type);
         auto rank = [&](const Resolved& r) { return severity_rank(r.severity.empty() ? board_severity : r.severity); };
         Requirement best = q;
+        std::uint64_t hits = 0;
         for (std::uint64_t m = layers; m; m &= m - 1) {
             const int layer = std::countr_zero(m);
             const Resolved& r = resolved(c, a.rkey, b.rkey, layer, cache);
             const double v = r.min.value_or(0.0);
             if (r.severity == "ignore" || !breaks(v)) continue;
+            hits |= std::uint64_t{1} << layer;
             const int more = rank(r) - rank(*best.res);
             if (more > 0 || (more == 0 && v > best.value)) best = {v, layer, &r, false};
         }
+        if (hit_layers && hits) *hit_layers = hits;
         return best;
     }
 
@@ -803,7 +806,7 @@ struct Checker {
                     for (const Shape& part : parts) add_copper(part, p.bores, reach, edge_bored);
                 }
             }
-            add_bores(base, bore_core(p), p.bores, on & cu, p.attr == PadAttr::PTH ? on & ~cu : 0, edge_bored ? on : 0);
+            add_bores(base, bore_core(p), p.bores, on & cu, (p.attr == PadAttr::PTH || p.attr == PadAttr::NPTH) ? on & ~cu : 0, edge_bored ? on : 0);
             if (edge_variant != -2 && !variants.count(edge_variant)) {
                 Shape s = base;
                 s.kind = SKind::Probe;
@@ -1196,6 +1199,7 @@ struct Checker {
         };
         bool both_pads = pa && pb;
         if (a->kind == SKind::Copper && b->kind == SKind::Copper) {
+            if ((pa && pa->attr == PadAttr::NPTH && a->bare_hole) || (pb && pb->attr == PadAttr::NPTH && b->bare_hole)) return;
             if (a->net == b->net && (a->net != 0 || !both_pads)) return;
             // KiCad runs testTrackClearances for copper or hole clearance. Inside
             // that test, crossings need either clearance or shorts to be enabled.
@@ -1247,7 +1251,17 @@ struct Checker {
                     if (!test_clearance) return;
                     type = vt::kClearance;
                     req = most_severe(Constraint::Clearance, type, *a, *b, common, req, cache,
-                                      [&](double v) { return v > 0 && collides(gap, limit(v), *a, *b); });
+                                      [&](double v) { return v > 0 && collides(gap, limit(v), *a, *b); }, &common);
+                }
+                if ((type == vt::kShorting || type == vt::kTracksCrossing) && req.res && std::popcount(common) >= 2 &&
+                    (resolver.layer_dependent() || area_varies(a->rkey) || area_varies(b->rkey))) {
+                    std::uint64_t hits = 0;
+                    for (std::uint64_t m = common; m; m &= m - 1) {
+                        const int layer = std::countr_zero(m);
+                        const Resolved& r = resolved(Constraint::Clearance, a->rkey, b->rkey, layer, cache);
+                        if (r.severity != "ignore" && r.min.value_or(0.0) > 0) hits |= std::uint64_t{1} << layer;
+                    }
+                    if (hits) common = hits;
                 }
             }
         } else if (a->kind == SKind::Copper && b->kind == SKind::Hole) {
@@ -1275,7 +1289,7 @@ struct Checker {
             type = vt::kHoleClearance;
             req = most_severe(Constraint::HoleClearance, type, *a, *b, common, req, cache, [&](double v) {
                 return (v > 0 || !(pa && (both_pads || a->net == b->net))) && collides(gap, limit(v), *a, *b);
-            });
+            }, &common);
         } else if ((a->kind == SKind::Copper && a->edge_test) || a->kind == SKind::Probe) {
             if (b->kind != SKind::Edge) return;
             // KiCad evaluates edge clearance rules on no particular layer (UNDEFINED_LAYER), so
@@ -2085,6 +2099,7 @@ struct Checker {
         };
         for (const Shape& s : shapes) {
             if (s.kind != SKind::Copper) continue;
+            if (s.bare_hole && s.src == ItemKind::Pad && board.pads[static_cast<std::size_t>(s.src_index)].attr == PadAttr::NPTH) continue;
             // The physical model has the copper a bore leaves. KiCad's has a bored pad as the
             // bore's circle, if any of the pad is left, and a via as below.
             if (kicad_mode ? (s.cut || s.src == ItemKind::Via) : (s.bored || s.gone)) continue;
@@ -2932,6 +2947,9 @@ struct Checker {
             type = vt::kEdgeClearance;
         } else if (s.kind == SKind::Copper || s.kind == SKind::Hole) {
             if (!(s.layers & on) || s.gone) return;
+            // KiCad skips zone copper clearance for an unflashed NPTH pad (testItemAgainstZone).
+            if (s.kind == SKind::Copper && s.src == ItemKind::Pad && board.pads[static_cast<std::size_t>(s.src_index)].attr == PadAttr::NPTH && s.bare_hole)
+                return;
             // A pad's hole goes through the board, but KiCad tests it against zones only on
             // the pad's own layers.
             if (s.kind == SKind::Hole && s.src == ItemKind::Pad && !(board.pads[static_cast<std::size_t>(s.src_index)].layers & on)) return;
@@ -3328,6 +3346,35 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     }
     StageTimer sort_timer(times, Stage::Sort);
 
+    // Like KiCad, report a hole clearance on a layer only when the same two items have no copper
+    // violation on that layer (unless all track errors are wanted, which KiCad's pad to pad test
+    // ignores). Run before deduplication so every copper-violating layer of a pair is seen even
+    // when deduplication keeps a single finding per type.
+    {
+        std::map<std::pair<std::tuple<int, int>, std::tuple<int, int>>, std::uint64_t> copper_layers;
+        for (const auto& v : res.violations)
+            if (!v.unreported && v.items.size() == 2 &&
+                (v.type == std::string(vt::kClearance) || v.type == std::string(vt::kShorting) || v.type == std::string(vt::kTracksCrossing)))
+                copper_layers[std::minmax(ref_key(v.items[0]), ref_key(v.items[1]))] |= v.layers;
+        if (!copper_layers.empty())
+            res.violations.erase(std::remove_if(res.violations.begin(), res.violations.end(),
+                                                [&](Violation& v) {
+                                                    if (v.unreported || v.type != std::string(vt::kHoleClearance)) return false;
+                                                    bool pads = v.items[0].kind == ItemKind::Pad && v.items[1].kind == ItemKind::Pad;
+                                                    // KiCad's zone test reports both, always.
+                                                    if (v.items[0].kind == ItemKind::Zone || v.items[1].kind == ItemKind::Zone) return false;
+                                                    if (opt.all_track_errors && !pads) return false;
+                                                    auto it = copper_layers.find(std::minmax(ref_key(v.items[0]), ref_key(v.items[1])));
+                                                    if (it == copper_layers.end()) return false;
+                                                    const std::uint64_t remaining = v.layers & ~it->second;
+                                                    if (remaining == 0) return true;
+                                                    v.layers = remaining;
+                                                    v.layer = std::popcount(remaining) == 1 ? lowest_layer(remaining) : -1;
+                                                    return false;
+                                                }),
+                                 res.violations.end());
+    }
+
     // One violation per item pair and type (an outline is several pieces): keep the worst,
     // then sort so the output doesn't depend on the thread count. The worst gives the type.
     // KiCad reports each layer of a pair, and a rule can make one layer a warning and a
@@ -3395,26 +3442,6 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         res.violations.erase(std::remove_if(res.violations.begin(), res.violations.end(), [](const Violation& v) { return v.unreported; }),
                              res.violations.end());
     }
-
-    // Like KiCad, report a hole clearance only when the same two items have no copper
-    // violation: one finding per pair (unless all track errors are wanted, which KiCad's pad
-    // to pad test ignores).
-    std::set<std::pair<std::tuple<int, int>, std::tuple<int, int>>> copper_pairs;
-    for (const auto& v : res.violations)
-        if (v.items.size() == 2 && (v.type == std::string(vt::kClearance) || v.type == std::string(vt::kShorting) ||
-                                    v.type == std::string(vt::kTracksCrossing)))
-            copper_pairs.insert({ref_key(v.items[0]), ref_key(v.items[1])});
-    if (!copper_pairs.empty())
-        res.violations.erase(std::remove_if(res.violations.begin(), res.violations.end(),
-                                            [&](const Violation& v) {
-                                                if (v.type != std::string(vt::kHoleClearance)) return false;
-                                                bool pads = v.items[0].kind == ItemKind::Pad && v.items[1].kind == ItemKind::Pad;
-                                                // KiCad's zone test reports both, always.
-                                                if (v.items[0].kind == ItemKind::Zone || v.items[1].kind == ItemKind::Zone) return false;
-                                                if (opt.all_track_errors && !pads) return false;
-                                                return copper_pairs.count({ref_key(v.items[0]), ref_key(v.items[1])}) > 0;
-                                            }),
-                             res.violations.end());
 
     // KiCad reports one outline finding per via, pad or zone (and layer): it stops at the first
     // outline piece it finds. Keep the closest one, preferring a piece the item meets along

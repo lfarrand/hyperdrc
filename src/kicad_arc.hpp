@@ -7,6 +7,8 @@
 // rounding error, and takes the radius from the start point. The copper can thus be tens of
 // nanometres from the exact arc (nightly seed 103902843; tests/kicad/arc_centres).
 
+#include <optional>
+
 #include "hd/geometry.hpp"
 
 namespace hd {
@@ -49,5 +51,10 @@ struct ArcPoints {
     Vec start, mid, end;
 };
 ArcPoints shape_arc_points(const DrawnArc& a);
+
+// SHAPE_ARC::Collide(SHAPE_CIRCLE, 0) as KiCad 10.0.9 decides it for connectivity between an arc
+// track and a circle (via, round pad, or bore): nullopt when the arc is an effective line or
+// outside KiCad's 32-bit range so the caller falls back to exact geometry.
+std::optional<bool> kicad_arc_circle_collides(Vec start, Vec mid, Vec end, double width, Vec center, double radius);
 
 }  // namespace hd

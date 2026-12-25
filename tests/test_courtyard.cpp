@@ -391,3 +391,45 @@ TEST_CASE("the shrunk area against the distance to the drawn outline", "[courtya
         }
     }
 }
+
+TEST_CASE("thin rotated sliver shrinks to empty and concave notches close cleanly", "[courtyard]") {
+    // Seed 104060097: a 10.002 um tall polygon rotated by 32.4 deg shrinks to two opposite edges
+    // enclosing zero area. Clipper2 discards it, so the courtyard is empty.
+    {
+        const double ang = -32.4 * std::numbers::pi / 180.0;
+        const double ca = std::cos(ang), sa = std::sin(ang);
+        auto rot_pt = [&](double x, double y) -> Vec {
+            return {67 * mm + std::round(x * ca - y * sa), 75 * mm + std::round(x * sa + y * ca)};
+        };
+        const auto thin = region({poly({rot_pt(-1976889, -5001), rot_pt(1976889, -5000), rot_pt(1976889, 5001), rot_pt(-1976889, 5000)})});
+        CHECK(thin.empty());
+        CHECK_FALSE(thin.squared_distance(P{67274139, 74605650}, P{67274139, 74605650}, 300000));
+    }
+    // Seed 104062042: a concave polygon whose offset notch is narrower than 0.25 nm must not keep
+    // dead-end stub edges that break ring closure and make overlap_of unknown.
+    {
+        const auto ca1 = region({poly({{24230646, 75000000}, {22996345, 76869961}, {21707511, 76065545}, {21111295, 75402767},
+                                       {20695861, 73598480}, {22197925, 74021210}, {23544395, 74412231}})});
+        const auto cb1 = region({rect(24320645, 75245170, 26829523, 75255250)});
+        const CourtyardOverlap ov = overlap_of(ca1, cb1, 250000);
+        CHECK(ov.known);
+        REQUIRE(ov.d2.has_value());
+        CHECK(std::sqrt(static_cast<double>(*ov.d2)) < 250000);
+    }
+    // Seed 104060488: tangent arc-to-line stadium courtyard offset notch stays closed and known.
+    {
+        const Vec c{69904484, 75168422};
+        const std::vector<FpGraphic> stadium = {
+            line(c + Vec{633902, 619650}, c + Vec{-633902, 619650}),
+            line(c + Vec{633902, -619650}, c + Vec{-633902, -619650}),
+            arc(c + Vec{-633902, -619650}, c + Vec{-1267805, 0}, c + Vec{-633902, 619650}),
+            arc(c + Vec{633902, 619650}, c + Vec{1267805, 0}, c + Vec{633902, -619650}),
+        };
+        const auto cb4 = region(stadium);
+        const auto ch4 = region({rect(67014746, 73934313, 68414746, 75334313)});
+        const CourtyardOverlap ov = overlap_of(cb4, ch4, 250000);
+        CHECK(ov.known);
+        REQUIRE(ov.d2.has_value());
+        CHECK(std::sqrt(static_cast<double>(*ov.d2)) < 250000);
+    }
+}

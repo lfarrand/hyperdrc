@@ -10,6 +10,7 @@
 #include <numbers>
 
 #include "hd/pad.hpp"
+#include "kicad_int.hpp"
 
 namespace hd {
 
@@ -205,6 +206,118 @@ DrawnArc drawn_arc(Vec start, Vec mid, Vec end) {
 ArcPoints shape_arc_points(const DrawnArc& a) {
     const double turn = arc_angle_deg(a);
     return {a.start, turned_start(a, turn / 2), turned_start(a, turn)};
+}
+
+std::optional<bool> kicad_arc_circle_collides(Vec start, Vec mid, Vec end, double width, Vec center, double radius) {
+    if (effective_line(start, mid, end)) return std::nullopt;
+    const Vec c1v = kicad_arc_center(start, mid, end);
+    const double r1d = kicad_norm(start - c1v);
+    constexpr double kBound = 5e8;
+    if (r1d >= kLargeRadius || r1d > kBound) return std::nullopt;
+    auto in_bound = [](Vec p) { return std::abs(p.x) <= kBound && std::abs(p.y) <= kBound; };
+    if (!in_bound(start) || !in_bound(mid) || !in_bound(end) || !in_bound(c1v) || !in_bound(center) || radius < 0 || radius > kBound ||
+        width < 0 || width > kBound)
+        return std::nullopt;
+
+    const std::int64_t cx = std::llround(c1v.x), cy = std::llround(c1v.y);
+    const std::int64_t sx = std::llround(start.x), sy = std::llround(start.y);
+    const std::int64_t mx = std::llround(mid.x), my = std::llround(mid.y);
+    const std::int64_t ex = std::llround(end.x), ey = std::llround(end.y);
+    const std::int64_t vx = std::llround(center.x), vy = std::llround(center.y);
+    const std::int64_t r1 = static_cast<std::int64_t>(r1d);
+    const std::int64_t r2 = static_cast<std::int64_t>(std::floor(radius));
+    const std::int64_t hw = static_cast<std::int64_t>(std::floor(width / 2.0));
+    if (cx == vx && cy == vy && r1d == static_cast<double>(r2)) return true;
+
+    auto norm360 = [](double a) {
+        while (a < -0.0) a += 360.0;
+        while (a >= 360.0) a -= 360.0;
+        return a;
+    };
+    const bool is_ccw = (ex - mx) * (sy - my) - (ey - my) * (sx - mx) > 0;
+    const double sa = norm360(kicad_angle_deg({static_cast<double>(sx - cx), static_cast<double>(sy - cy)}));
+    double ca = 360.0;
+    if (sx != ex || sy != ey) {
+        ca = kicad_angle_deg({static_cast<double>(ex - cx), static_cast<double>(ey - cy)}) -
+             kicad_angle_deg({static_cast<double>(sx - cx), static_cast<double>(sy - cy)});
+        if (is_ccw) {
+            if (ca < 0.0) ca += 360.0;
+        } else {
+            if (ca > 0.0) ca -= 360.0;
+        }
+    }
+    const double ea = sa + ca;
+    auto slice = [&](std::int64_t px, std::int64_t py) {
+        double phi = norm360(kicad_angle_deg({static_cast<double>(px - cx), static_cast<double>(py - cy)}));
+        if (ca >= 0.0) {
+            while (phi < sa) phi += 360.0;
+            return phi >= sa && phi <= ea;
+        }
+        while (phi > sa) phi -= 360.0;
+        return phi <= sa && phi >= ea;
+    };
+
+    // CIRCLE::Intersect(const CIRCLE&)
+    const std::int64_t dcx = vx - cx, dcy = vy - cy;
+    const std::int64_t d = std::llround(kicad_norm({static_cast<double>(dcx), static_cast<double>(dcy)}));
+    if (d > 0 && d <= r1 + r2 && d >= std::abs(r1 - r2)) {
+        const std::int64_t x = (d * d + r1 * r1 - r2 * r2) / (2 * d);
+        const std::int64_t r1sq_xsq = r1 * r1 - x * x;
+        if (r1sq_xsq >= 0) {
+            const std::int64_t y = std::llround(std::sqrt(static_cast<double>(r1sq_xsq)));
+            const double rot_deg = kicad_angle_deg({static_cast<double>(dcx), static_cast<double>(dcy)});
+            const double s_rot = kicad_sin(-rot_deg), c_rot = kicad_cos(-rot_deg);
+            auto check_sol = [&](std::int64_t sy_val) {
+                const std::int64_t ix = cx + std::llround(static_cast<double>(sy_val) * s_rot + static_cast<double>(x) * c_rot);
+                const std::int64_t iy = cy + std::llround(static_cast<double>(sy_val) * c_rot - static_cast<double>(x) * s_rot);
+                return slice(ix, iy);
+            };
+            if (check_sol(y)) return true;
+            if (y != 0 && check_sol(-y)) return true;
+        }
+    }
+
+    // VECTOR2I::Resize
+    auto resize_vec = [](std::int64_t dx, std::int64_t dy, std::int64_t new_len) -> std::pair<std::int64_t, std::int64_t> {
+        if (dx == 0 && dy == 0) return {0, 0};
+        double nx, ny;
+        if (std::abs(dx) == std::abs(dy)) {
+            nx = ny = static_cast<double>(std::abs(new_len)) * (std::numbers::sqrt2 / 2.0);
+        } else {
+            const std::int64_t x_sq = dx * dx, y_sq = dy * dy, l_sq = x_sq + y_sq;
+            const std::int64_t len_sq = new_len * new_len;
+            nx = std::sqrt(static_cast<double>(kicad_int::rescale(len_sq, x_sq, l_sq)));
+            ny = std::sqrt(static_cast<double>(kicad_int::rescale(len_sq, y_sq, l_sq)));
+        }
+        const std::int64_t s = new_len > 0 ? 1 : (new_len < 0 ? -1 : 0);
+        return {(dx < 0 ? -std::llround(nx) : std::llround(nx)) * s, (dy < 0 ? -std::llround(ny) : std::llround(ny)) * s};
+    };
+    auto nearest_on_circle = [&](std::int64_t pcx, std::int64_t pcy, std::int64_t pr, std::int64_t px, std::int64_t py) {
+        std::int64_t dx = px - pcx, dy = py - pcy;
+        if (dx == 0 && dy == 0) dx = 1;
+        const auto [rx, ry] = resize_vec(dx, dy, pr);
+        return std::pair<std::int64_t, std::int64_t>{pcx + rx, pcy + ry};
+    };
+    const auto [nx1, ny1] = nearest_on_circle(cx, cy, r1, vx, vy);
+    std::int64_t best = std::numeric_limits<std::int64_t>::max();
+    std::int64_t best_ax = 0, best_ay = 0, best_bx = 0, best_by = 0;
+    const std::pair<std::int64_t, std::int64_t> cands[3] = {{sx, sy}, {ex, ey}, {nx1, ny1}};
+    for (const auto& [px, py] : cands) {
+        if (!slice(px, py)) continue;
+        const auto [qx, qy] = nearest_on_circle(vx, vy, r2, px, py);
+        const std::int64_t d2 = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+        if (d2 < best) {
+            best = d2;
+            best_ax = px;
+            best_ay = py;
+            best_bx = qx;
+            best_by = qy;
+        }
+    }
+    if (best == std::numeric_limits<std::int64_t>::max()) return false;
+    if (best < hw * hw) return true;
+    const auto [adx, ady] = resize_vec(best_bx - best_ax, best_by - best_ay, hw);
+    return best_ax + adx == best_bx && best_ay + ady == best_by;
 }
 
 }  // namespace hd

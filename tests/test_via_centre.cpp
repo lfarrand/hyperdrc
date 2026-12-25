@@ -180,3 +180,21 @@ TEST_CASE("the findings do not depend on the number of threads", "[via_centre]")
         for (std::size_t i = 0; i < one.size(); ++i) CHECK(describe(b, many[i]) == describe(b, one[i]));
     }
 }
+
+TEST_CASE("arc-to-via connectivity follows KiCad SHAPE_ARC::Collide", "[via_centre][connectivity]") {
+    // Seed 104064735: an arc strictly inside a via's circle at >= width/2 from the rim is not
+    // connected in KiCad, so it produces no track_not_centered_on_via finding (in either order).
+    const std::string via_str = "(via (at 55 45) (size 0.8) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") (net 1))\n";
+    const std::string arc_inside = "(arc (start 55.103603 44.825922) (mid 55.03455 44.95644) (end 55 45.1) (width 0.25) (layer \"F.Cu\") (net 1))\n";
+    CHECK(findings(read_board(Pcb().raw(via_str).raw(arc_inside).str())).empty());
+    CHECK(findings(read_board(Pcb().raw(arc_inside).raw(via_str).str())).empty());
+
+    // Seed 104062284: clockwise arc ending 1 nm inside the via rim is disconnected in KiCad; the
+    // same arc drawn counter-clockwise connects and reports track_not_centered_on_via.
+    const std::string via2 = "(via (at 65 5) (size 0.45) (drill 0.4) (layers \"F.Cu\" \"B.Cu\") (net 1))\n";
+    const std::string cw = "(arc (start 65.947277 4.402009) (mid 65.492481 4.587882) (end 65.224999 5) (width 0.3) (layer \"F.Cu\") (net 1))\n";
+    const std::string ccw = "(arc (start 65.224999 5) (mid 65.492481 4.587882) (end 65.947277 4.402009) (width 0.3) (layer \"F.Cu\") (net 1))\n";
+    CHECK(findings(read_board(Pcb().raw(via2).raw(cw).str())).empty());
+    CHECK(findings(read_board(Pcb().raw(via2).raw(ccw).str())).size() == 1);
+    CHECK(findings(read_board(Pcb().raw(ccw).raw(via2).str())).size() == 1);
+}

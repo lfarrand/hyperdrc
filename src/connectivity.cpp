@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "core_shape.hpp"
+#include "kicad_arc.hpp"
 
 namespace hd {
 
@@ -255,10 +256,24 @@ private:
         return d == 0 || d - p.r - q.r < 0;
     }
 
-    static bool touch(const std::vector<CoreShape>& x, const std::vector<CoreShape>& y) {
+    bool touch(const Item& ix, const std::vector<CoreShape>& x, const Item& iy, const std::vector<CoreShape>& y) const {
+        const Track* arc_x = ix.kind == Kind::Track && b_.tracks[static_cast<std::size_t>(ix.index)].curved
+                                 ? &b_.tracks[static_cast<std::size_t>(ix.index)]
+                                 : nullptr;
+        const Track* arc_y = iy.kind == Kind::Track && b_.tracks[static_cast<std::size_t>(iy.index)].curved
+                                 ? &b_.tracks[static_cast<std::size_t>(iy.index)]
+                                 : nullptr;
         for (const auto& p : x)
-            for (const auto& q : y)
+            for (const auto& q : y) {
+                if (const CoreShape* circ = arc_x && q.circle ? &q : (arc_y && p.circle ? &p : nullptr)) {
+                    const Track* arc = arc_x ? arc_x : arc_y;
+                    if (const auto hit = kicad_arc_circle_collides(arc->a, arc->mid, arc->b, arc->width, circ->a, circ->r)) {
+                        if (*hit) return true;
+                        continue;
+                    }
+                }
                 if (overlap(p, q)) return true;
+            }
         return false;
     }
 
@@ -279,7 +294,7 @@ private:
             tried.emplace_back(vx, vy);
             shapes(ix, vx, sx);
             shapes(iy, vy, sy);
-            if (touch(sx, sy)) return true;
+            if (touch(ix, sx, iy, sy)) return true;
         }
         return false;
     }
