@@ -57,11 +57,11 @@ class FakeBoard:
     def _save_copy_kw(self, path, overwrite=True):
         assert overwrite
         if self._save_writes:
-            Path(path).write_text(self._saved_text, encoding="utf-8")
+            Path(path).write_bytes(self._saved_text.encode("utf-8"))
 
     def _save_copy_pos(self, path):
         if self._save_writes:
-            Path(path).write_text(self._saved_text, encoding="utf-8")
+            Path(path).write_bytes(self._saved_text.encode("utf-8"))
 
 
 class FakeKipy:

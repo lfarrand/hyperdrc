@@ -524,7 +524,7 @@ class ActionBackgroundToggleTests(unittest.TestCase):
     def test_board_snapshot_provider_and_create_checker(self):
         action = test_plugin.load_action()
         dru = os.path.join(self.tmp, "b.kicad_dru")
-        Path(dru).write_text("(version 1)\n", encoding="utf-8")
+        Path(dru).write_bytes(b"(version 1)\n")
         board = types.SimpleNamespace(GetFileName=lambda: self.board)
         work = os.path.join(self.tmp, "work")
 

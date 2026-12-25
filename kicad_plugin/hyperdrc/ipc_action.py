@@ -129,7 +129,7 @@ def _write_board_string(board, staging):
     text = get_as_string()
     if not isinstance(text, str) or not text:
         raise RuntimeError("KiCad IPC returned empty board text")
-    with open(staging, "w", encoding="utf-8") as f:
+    with open(staging, "w", encoding="utf-8", newline="") as f:
         f.write(text)
     return True
 

@@ -509,7 +509,7 @@ class IpcPluginTests(unittest.TestCase):
             work = os.path.join(self.tmp, "bg-work")
             board_file = os.path.join(self.tmp, "ipc_bg.kicad_pcb")
             Path(board_file).write_text(BOARD, encoding="utf-8")
-            Path(os.path.join(self.tmp, "ipc_bg.kicad_dru")).write_text("(version 1)\n", encoding="utf-8")
+            Path(os.path.join(self.tmp, "ipc_bg.kicad_dru")).write_bytes(b"(version 1)\n")
             b_bg = FakeIpcBoard(text=BOARD, filename=board_file)
             prov = self.ipc.make_ipc_snapshot_provider(b_bg, work)
             b_bytes, d_bytes = prov()

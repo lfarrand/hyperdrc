@@ -163,7 +163,7 @@ def compare_hyperdrc_reports(binary, ipc_text, saved_text, project=None, custom_
             cmd += ["--no-project"]
         results = {}
         for label, text in (("ipc", ipc_text), ("saved", saved_text)):
-            Path(pcb).write_text(text, encoding="utf-8")
+            Path(pcb).write_bytes(text.encode("utf-8"))
             proc = run(cmd, capture_output=True, text=True, check=False)
             if proc.returncode not in (0, 2, 3):
                 return {
@@ -281,7 +281,7 @@ def main(argv=None):
     if args.json_out == "-":
         print(json.dumps(result, indent=2))
     elif args.json_out:
-        Path(args.json_out).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        Path(args.json_out).write_bytes((json.dumps(result, indent=2) + "\n").encode("utf-8"))
 
     if args.markdown or not args.json_out:
         print(format_markdown(result))
