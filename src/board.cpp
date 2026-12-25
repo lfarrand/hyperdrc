@@ -1594,14 +1594,18 @@ private:
                 const SNode* l = c.find("layer");
                 const std::string_view layer = l && l->size() > 1 ? std::string_view(l->atom_at(1)) : std::string_view();
                 if (layer == "Edge.Cuts") {
-                    edge_footprint_ = index;
-                    add_outline(c, place);
-                    edge_footprint_ = -1;
+                    if (b_.read & reads::kOutline) {
+                        edge_footprint_ = index;
+                        add_outline(c, place);
+                        edge_footprint_ = -1;
+                    }
                 } else if (layer == "F.CrtYd" || layer == "B.CrtYd") {
-                    FpGraphic g = fp_graphic(c, place);
-                    if (!g.kind.empty()) fp.courtyard[layer == "B.CrtYd" ? 1 : 0].push_back(std::move(g));
+                    if (b_.read & reads::kCourtyards) {
+                        FpGraphic g = fp_graphic(c, place);
+                        if (!g.kind.empty()) fp.courtyard[layer == "B.CrtYd" ? 1 : 0].push_back(std::move(g));
+                    }
                 } else if (b_.copper_index(layer) >= 0) {
-                    ++copper_graphics;
+                    if (b_.read & reads::kCopperGraphics) ++copper_graphics;
                 }
             }
         }
@@ -1655,12 +1659,17 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
     if (kw == "pad") return (what & reads::kPads) != 0;
     if (kw == "zone") return (what & (reads::kZones | reads::kZoneFills)) != 0;
     if (kw.substr(0, 3) == "fp_" && kw != "fp_text") {
-        // The graphic's own (layer "name"): the last one, as the points come first.
-        std::size_t at = raw.rfind("(layer ");
-        if (at == std::string_view::npos) return true;  // unusual: let the loader decide
-        std::string_view rest = raw.substr(at + 7);
+        if (!(what & (reads::kCourtyards | reads::kOutline | reads::kCopperGraphics))) return false;
+        // Match Loader::read_footprint (first (layer ...)); if more than one or unusual, let the loader decide.
+        const std::size_t at = raw.find("(layer");
+        if (at == std::string_view::npos || at + 6 >= raw.size() ||
+            !std::isspace(static_cast<unsigned char>(raw[at + 6])) ||
+            raw.find("(layer", at + 6) != std::string_view::npos)
+            return true;
+        std::string_view rest = raw.substr(at + 6);
+        while (!rest.empty() && std::isspace(static_cast<unsigned char>(rest.front()))) rest.remove_prefix(1);
         if (!rest.empty() && rest[0] == '"') rest.remove_prefix(1);
-        std::string_view name = rest.substr(0, rest.find_first_of("\") "));
+        std::string_view name = rest.substr(0, rest.find_first_of("\") \t\r\n\f\v"));
         auto ends = [&](std::string_view e) { return name.size() >= e.size() && name.substr(name.size() - e.size()) == e; };
         return ((what & reads::kCourtyards) && ends("CrtYd")) || ((what & reads::kOutline) && name == "Edge.Cuts") ||
                ((what & reads::kCopperGraphics) && ends(".Cu"));

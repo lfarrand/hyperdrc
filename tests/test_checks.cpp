@@ -23,6 +23,7 @@
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
 #include "hd/json.hpp"
+#include "hd/report.hpp"
 #include "hd/sexpr.hpp"
 
 using namespace hd;
@@ -395,4 +396,63 @@ TEST_CASE("cli: a selection leaves the rules of the other checks alone", "[check
     CHECK(dir.rc == kExitError);
     CHECK_THAT(dir.err, ContainsSubstring("cannot read"));
     fs::remove(dru);
+}
+
+TEST_CASE("footprint graphic with repeated layer fields matches full read under every check", "[checks]") {
+    // Regression for fuzz_board crash-f6b0ed05: fp_rect has (layer "Edge.Cuts") followed by
+    // (layer "B.CrtYd"). Loader::read_footprint takes the first layer, so keep_in_footprint
+    // must agree across every selective Reads mask.
+    const std::string crash_board = R"pcb((kicad_pcb (version 20241229) (generator "pcbnew")
+ (at -1 0 33)
+ (net 0 "") (net 1 "GND")
+ (segment (start 0 0) (end 3 0) (width 0.2) (layer "F.Cu") (net 1))
+ (footprint "L:X" (layer "B.Cu") (property "Reference" "U1" (at 0 0) (layer "B.SilkS")) (size 1.2 0.8) 
+  (at 1 2 33)
+  (fp_rect (start -2 -1)(at 2 0 33) (end 2 1) (layer "Edge.Cuts") (layer "B.CrtYd"))
+  
+  (pad "1" thru_hole oval (layers "*.Cu") (size 1.6 0.9) (drill oval 1 0.5 (offset 0.1 0)) (layers "*.Cu" "*.Mask") (net 1 "GND"))
+  (pad "2" smd roundrect  (size 1.4 1) (layers "B.Cu") (roundrect_rratio 0.2) (chamfer_ratio 0.2) )
+  (pad "3" smd trapezoid (at 2 0 33)  (rect_delta 0.3 0) (layers "B.Cu"))
+  
+  (pad "5" thru_hole circle (at 4 0 33) (size 1.4 1.4)  (layers (0 "F.Cu" signal) (4 "In1.Cu" signdl) (2 "B.Cu" signal) )
+   )))
+)pcb";
+    const Board full_b = read_board(crash_board);
+    DrcOptions o;
+    o.threads = 1;
+    const DrcResult full = run_drc(full_b, Rules{}, o);
+    for (const Check& c : all_checks()) {
+        INFO(c.type);
+        o.checks = CheckSet::none();
+        o.checks.add(c.type);
+        const Board part = read_board(crash_board, nullptr, 0, c.reads);
+        std::vector<std::string> want, got;
+        for (const auto& v : full.violations)
+            if (std::string_view(v.type) == c.type) want.push_back(describe(full_b, v));
+        for (const auto& v : run_drc(part, Rules{}, o).violations) got.push_back(describe(part, v));
+        CHECK(got == want);
+    }
+
+    // Verify Loader::read_footprint also gates outline, courtyard and copper graphics by Reads.
+    const std::string multi = R"pcb((kicad_pcb (version 20241229) (net 0 "")
+        (footprint "L:Y" (layer "F.Cu") (at 0 0)
+            (fp_rect (start -1 -1) (end 1 1) (layer "Edge.Cuts") (layer "F.CrtYd"))
+            (fp_rect (start -2 -2) (end 2 2) (layer "F.CrtYd") (layer "Edge.Cuts"))
+            (fp_line (start 0 0) (end 1 0) (layer "F.Cu") (layer "F.SilkS")))))pcb";
+    const Board b_out = read_board(multi, nullptr, 0, reads::kOutline);
+    CHECK(b_out.edges.size() == 4);
+    CHECK(b_out.footprints[0].courtyard[0].empty());
+    CHECK(b_out.unread_copper == 0);
+    const Board b_cy = read_board(multi, nullptr, 0, reads::kCourtyards);
+    CHECK(b_cy.edges.empty());
+    CHECK(b_cy.footprints[0].courtyard[0].size() == 1);
+    CHECK(b_cy.unread_copper == 0);
+    const Board b_cu = read_board(multi, nullptr, 0, reads::kCopperGraphics);
+    CHECK(b_cu.edges.empty());
+    CHECK(b_cu.footprints[0].courtyard[0].empty());
+    CHECK(b_cu.unread_copper == 1);
+    const Board b_none = read_board(multi, nullptr, 0, reads::kNetItems);
+    CHECK(b_none.edges.empty());
+    CHECK(b_none.footprints[0].courtyard[0].empty());
+    CHECK(b_none.unread_copper == 0);
 }
