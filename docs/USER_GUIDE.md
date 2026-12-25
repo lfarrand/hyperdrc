@@ -22,11 +22,32 @@ The release has two zips: `hyperdrc-<version>-<os>.zip` with the command-line bi
 2. **Tools > External Plugins > Refresh Plugins**.
 3. Click the HyperDRC toolbar button, or **Tools > External Plugins > HyperDRC**.
 
-The plugin checks a temporary copy of the board. The copy includes unsaved board edits.
-For a named board, the plugin uses the project settings and copies the saved `.kicad_dru`
-file if it exists. Save changes to custom rules before you run the check. If the plugin
-cannot copy the rules, it shows an error. The result shows the number of violations, the
-first 40 violations and the counts of unchecked track joints and lengths.
+The plugin keeps one persistent `hyperdrc --serve` process (protocol version 1,
+[PROTOCOL.md](PROTOCOL.md)) and one stable temporary folder per open board, so repeated runs
+reuse the incremental cache and shut down cleanly when KiCad exits. The copy includes unsaved
+board edits. For a named board, the plugin uses the project settings and syncs the saved
+`.kicad_dru` file if it exists. Save changes to custom rules before you run the check. If the
+plugin cannot copy the rules, it shows an error. When findings are reported, a dialog lists
+them; clicking a finding selects its items and zooms the PCB canvas to the first item
+(`FocusOnItem`). Turn on **Check in background** (off by default) to poll the board, wait for
+a short quiet window after edits stop, update the list automatically, and discard stale results
+if a newer edit arrives while a check runs. Turning the option off or closing the dialog stops
+the background threads. Clean boards show a summary message.
+
+For KiCad 10 and KiCad 11 (where the SWIG `pcbnew` module is removed), the `kicad_plugin/`
+folder also provides an IPC plugin manifest (`plugin.json`, `requirements.txt`) and entry
+point (`hyperdrc/ipc_action.py`) built on `kicad-python` (`kipy`). Enable the IPC API in
+KiCad Preferences, install `kicad_plugin/` in KiCad's IPC plugins folder, and run **Run
+HyperDRC** from the PCB editor toolbar. Both the SWIG plugin (`action.py`) and the IPC plugin
+(`ipc_action.py`) share `serve_client.py`, `background.py`, and `findings.py` (including the
+opt-in **Check in background** toggle; in the SWIG plugin, background `SaveBoard` calls are
+marshaled onto the wx UI thread). Selecting a finding in the list selects its items in the
+editor. To place one DRC marker per finding on the board (each message starting with
+`HyperDRC`), turn on **Add HyperDRC markers to board** in the findings dialog, pass
+`--inject-markers`, or set `HYPERDRC_INJECT_MARKERS=1`. Running KiCad's own DRC removes those
+markers automatically. By default, the IPC plugin reads the live board via
+`Board.get_as_string()` and falls back to `Board.save_copy()`; pass
+`--board-transport save_copy` or set `HYPERDRC_IPC_TRANSPORT=save_copy` to force `save_copy`.
 
 ## 3. Check a board from the command line
 

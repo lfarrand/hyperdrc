@@ -1,0 +1,21 @@
+{
+  "identifier": "org.hyperdrc.plugin",
+  "name": "HyperDRC",
+  "description": "Fast incremental design rule checker for KiCad",
+  "runtime": {
+    "type": "python",
+    "min_version": "3.9"
+  },
+  "actions": [
+    {
+      "identifier": "check-board",
+      "name": "Run HyperDRC",
+      "description": "Check the open board with HyperDRC using the persistent --serve process",
+      "show-button": true,
+      "scopes": [
+        "pcb"
+      ],
+      "entrypoint": "hyperdrc/ipc_action.py"
+    }
+  ]
+}

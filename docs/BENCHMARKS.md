@@ -738,6 +738,77 @@ will be refreshed on an idle host. The initial cold check took 229.3 ms wall (10
 exposes `to_bench_record` and `merge_into_record` so item 29's commit benchmark record can
 embed these edit-loop times.
 
+## KiCad 10.0.9 IPC API spike (item 17)
+
+We audited KiCad 10.0.9's IPC API (`api/proto/board/*.proto`,
+`api/proto/common/commands/editor_commands.proto`, `pcbnew/api/api_handler_pcb.cpp`,
+`pcbnew/kicad_clipboard.cpp`, and `common/api/api_server.cpp`) and compared its two routes
+against `pcbnew.SaveBoard` plus incremental `--serve` (items 1 and 16).
+
+| Path | Jetson (84.8 MB) | Parity with KiCad 10.0.9 | Requirements |
+|---|---|---|---|
+| `SaveBoard` + warm `--serve` (item 17) | 3.04 s save (CI runner) + 73.4 ms CPU incremental check (macOS) | Exact (0 missed, 0 extra) | SWIG plugin; stable temp file per board |
+| IPC `GetItems` + `GetBoardStackup` + `GetNets` + `GetNetClasses` | Not measured (fails parity) | Incomplete: cannot match KiCad DRC | Running GUI editor with IPC enabled; still reads `.kicad_pro` and `.kicad_dru` from disk |
+| IPC `SaveDocumentToString` (`Board.get_as_string()`) | Not measured headless (needs live GUI editor; item 46) | Exact (same S-expression formatter as `SaveBoard`) | Running GUI editor with IPC enabled; needs `--input -` / inline text protocol (item 40) |
+
+Audit findings from KiCad 10.0.9 source:
+
+- **Structured `GetItems` cannot give 0-diff parity.** `BoardDesignRules` in
+  `api/proto/board/board.proto` is empty (`message BoardDesignRules {}`), and no IPC handler
+  returns board-wide constraints, severities or `.kicad_dru` custom rules. Custom pad curves
+  are exposed only as chorded polygons (`GetPadShapeAsPolygon`), thermal relief bridge settings
+  are absent from the protos, and the IPC server emits no board-change notifications.
+- **`SaveDocumentToString` does not remove KiCad's formatting cost.**
+  `API_HANDLER_PCB::handleSaveDocumentToString` calls `CLIPBOARD_IO::SaveBoard`, which runs
+  the same S-expression `Format(aBoard)` and `KICAD_FORMAT::Prettify` as `SaveBoard`, then
+  copies the 85 MB board text through `wxString`, UTF-8 protobuf and the NNG Unix socket
+  (`ipc:///tmp/kicad/api.sock`). It avoids temporary-file disk I/O only, not formatting time.
+- **DRC markers require the IPC API.** `API_HANDLER_PCB::handleInjectDrcError` creates real
+  `PCB_MARKER` items with `DRC_ITEM::Create`, message, position and item `KIID`s. In contrast,
+  live KiCad 10.0.9 SWIG `pcbnew` exposes `PCB_MARKER` but omits `RC_ITEM` and `DRC_ITEM`, so
+  a SWIG action plugin cannot construct markers.
+
+Recommendation (recorded in [ROADMAP.md](ROADMAP.md)): do not build a structured IPC board
+reader for KiCad 10.0.9. Keep `SaveBoard` into a stable per-board temporary copy with the
+persistent `--serve` process for item 17. Defer live GUI timing of `SaveDocumentToString` to
+item 46 (after item 40), KiCad 11 IPC plugin migration to item 47, and `InjectDrcError`
+markers to item 48.
+
+## Live board through IPC (`SaveDocumentToString`, item 46)
+
+We audited KiCad 10.0.9's live-board IPC handlers (`pcbnew/api/api_handler_pcb.cpp`,
+`pcbnew/kicad_clipboard.cpp`, `pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp`, and
+`common/api/api_server.cpp`):
+
+- **Unsaved edits:** `API_HANDLER_PCB::handleSaveDocumentToString` (exposed by `kipy` as
+  `Board.get_as_string()`) serializes `frame()->GetBoard()` directly from memory, so unsaved
+  edits are included with no disk write.
+- **Differences from `SaveBoard` / `SaveCopyOfDocument`:** Both `CLIPBOARD_IO::SaveBoard` and
+  `PCB_IO_KICAD_SEXPR::FormatBoardToFormatter` write the same `(kicad_pcb (version ...)
+  (generator "pcbnew") (generator_version ...))` header, run the same `Format(aBoard)`, and
+  run `KICAD_FORMAT::Prettify` (`COMPACT_TEXT_PROPERTIES`). `CLIPBOARD_IO::SaveBoard` skips
+  `EmbedFonts()` / `ClearEmbeddedFonts()` (not read by HyperDRC, though embedded-font
+  changes can differ by bytes) and omits `checkForBusy()`. Unlike `SaveCopyOfDocument` (which
+  writes `.kicad_pcb` and by default `.kicad_pro` to disk), `SaveDocumentToString` writes no
+  files but copies the full board string through `std::string`, `wxString`, UTF-8 protobuf,
+  and the NNG Unix socket (`ipc:///tmp/kicad/api.sock`).
+- **UI thread blocking:** `common/api/api_server.cpp` dispatches every IPC request via
+  `QueueEvent` onto KiCad's wxWidgets main loop, so both `SaveDocumentToString` and
+  `SaveCopyOfDocument` block the GUI thread during `Format(aBoard)` and `Prettify`.
+
+**Pending live measurement (needs Lee):** KiCad's IPC server runs only inside the interactive
+GUI editor, so the Jetson timing is not measured headless. Open
+`jetson-agx-thor-baseboard.kicad_pcb` in KiCad 10 with the IPC API enabled and run:
+
+```bash
+python3 tools/ipc_board_timing.py --repeat 3 --hyperdrc build/hyperdrc --markdown --json ipc-jetson.json
+```
+
+The command times `Board.get_as_string()` and `Board.save_copy()`, checks byte equality,
+verifies identical HyperDRC reports, and prints the Markdown table row for this section. If
+`save_copy()` is faster than `get_as_string()`, the IPC plugin supports
+`--board-transport save_copy` (or `HYPERDRC_IPC_TRANSPORT=save_copy`) without code changes.
+
 ## How to reproduce
 
 ```bash
@@ -752,4 +823,5 @@ build/hyperdrc --input board.kicad_pcb -q -v                                    
 python3 tools/kicad_io_timing.py --demos --json kicad-io.json                                          # KiCad's load and save (pcbnew)
 python3 tools/bench_history.py record --hyperdrc build/hyperdrc --bench bench.json --out perf.json     # instruction counts (Linux, Valgrind)
 python3 tools/bench_history.py check --record perf.json                                                # against tools/perf_budget.json
+python3 tools/ipc_board_timing.py --repeat 3 --hyperdrc build/hyperdrc --markdown                      # KiCad 10/11 live IPC get_as_string() vs save_copy()
 ```

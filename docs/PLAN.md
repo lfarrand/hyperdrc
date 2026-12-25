@@ -378,7 +378,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | in progress |
 | 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | done 2026-12-25 |
-| 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py` | 16, 1 | not started |
+| 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py`, `kicad_plugin/hyperdrc/serve_client.py`, `docs/BENCHMARKS.md` | 16, 1 | done 2026-12-25 |
 | 18 | Connection width, intersecting zones | agent, CI | `src/drc.cpp`, `src/polygon.cpp` | none | not started |
 | 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
 | 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
@@ -407,10 +407,10 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | not started |
 | 44 | Incremental creepage | agent | `src/creepage_board.cpp`, `src/drc.cpp` | 16, 15 | not started |
 | 45 | A zone refill as an edit | agent | `src/board.cpp`, `src/drc.cpp` | 16 | done 2026-12-25 |
-| 46 | The live board through the IPC API, with no save | agent, Lee's machine | `kicad_plugin/hyperdrc`, `docs/BENCHMARKS.md` | 17, 40 | not started |
-| 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/hyperdrc`, `README.md` | 46 | not started |
-| 48 | Findings as markers in the editor | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47 | not started |
-| 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47, 16 | not started |
+| 46 | The live board through the IPC API, with no save | agent, Lee's machine | `tools/ipc_board_timing.py`, `kicad_plugin/hyperdrc/ipc_action.py`, `docs/BENCHMARKS.md` | 17, 40 | in progress |
+| 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/plugin.json`, `kicad_plugin/hyperdrc/ipc_action.py`, `README.md` | 46 | in progress |
+| 48 | Findings as markers in the editor | agent, Lee's machine | `kicad_plugin/hyperdrc/ipc_action.py`, `kicad_plugin/hyperdrc/findings.py` | 47 | in progress |
+| 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc/background.py`, `kicad_plugin/hyperdrc/findings.py`, `kicad_plugin/hyperdrc/action.py` | 47, 16 | in progress |
 | 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` (new) | 47 | not started |
 | 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | done 2026-12-25 |
 | 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | in progress |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 27 done, 5 in progress, 35 ready, 53 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 17, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 28 done, 9 in progress, 34 ready, 49 waiting. In progress: 15, 24, 46, 47, 48, 49, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -585,7 +585,7 @@ flowchart LR
   end
   subgraph gG ["G: Incremental checking and the plugin"]
     i16["16 Incremental re-check"]:::done
-    i17["17 Plugin on the serve mode; IPC spike"]:::ready
+    i17["17 Plugin on the serve mode; IPC spike"]:::done
   end
   subgraph gH ["H: Neck width, silkscreen, solder mask"]
     i18["18 Connection width, intersecting zones"]:::ready
@@ -622,10 +622,10 @@ flowchart LR
     i43["43 Incremental connectivity"]:::waiting
     i44["44 Incremental creepage"]:::waiting
     i45["45 A zone refill as an edit"]:::done
-    i46["46 The live board through the IPC API, with no..."]:::waiting
-    i47["47 The plugin as an IPC plugin"]:::waiting
-    i48["48 Findings as markers in the editor"]:::waiting
-    i49["49 Checks in the background"]:::waiting
+    i46["46 The live board through the IPC API, with no..."]:::busy
+    i47["47 The plugin as an IPC plugin"]:::busy
+    i48["48 Findings as markers in the editor"]:::busy
+    i49["49 Checks in the background"]:::busy
     i50["50 A PCM package with the binaries"]:::waiting
     i51["51 A benchmark of the edit loop"]:::done
   end
@@ -1637,7 +1637,7 @@ target; protocol tests for `--serve` (malformed request, board deleted, board re
 **Done when:** the differential test is green in CI. *Target:* Jetson, one track moved, 50 ms
 or less from file change to report.
 
-#### 17. Plugin on the serve mode; IPC spike
+#### 17. Plugin on the serve mode; IPC spike (done 2026-12-25)
 
 **Why:** the plugin starts a new process and forces a save for every check; item 16 removes
 the first cost, and item 1 measures the second.
@@ -2420,6 +2420,12 @@ so; KiCad's source was not read. It can fail if the call is slower than a save.
 
 **Done when:** The two times are in `BENCHMARKS.md`, and the plugin uses the faster path.
 
+**State (2026-12-25, in progress):** KiCad 10.0.9 `SaveDocumentToString` source audit is in
+`BENCHMARKS.md`, `tools/ipc_board_timing.py` is ready, and `ipc_action.py` supports
+`--board-transport` (`auto`, `get_as_string`, `save_copy`). Remaining: Lee's live Jetson GUI
+timing measurement in KiCad 10 (`python3 tools/ipc_board_timing.py --repeat 3 --hyperdrc
+build/hyperdrc --markdown --json ipc-jetson.json`).
+
 #### 47. The plugin as an IPC plugin
 
 **Why:** KiCad 11 removes the SWIG `pcbnew` module (KiCad's `kicad-python` repository says so).
@@ -2436,6 +2442,11 @@ The plugin is a SWIG action plugin.
 answer.
 
 **Done when:** The plugin runs a check in KiCad 10 and in KiCad 11.0.0-rc1 with no SWIG module.
+
+**State (2026-12-25, in progress):** `kicad_plugin/plugin.json` (validated against KiCad
+10.0.9's `api/schemas/api.v1.schema.json`), `requirements.txt`, `ipc_action.py`, shared
+`serve_client.py` and `findings.py`, and unit + real-`hyperdrc` tests pass with `pcbnew`
+absent. Remaining: Lee's live GUI trial in KiCad 10 and KiCad 11.0.0-rc1.
 
 #### 48. Findings as markers in the editor
 
@@ -2454,7 +2465,33 @@ board.
 **Done when:** A finding selected in the list selects its items in the editor, and the result of
 the trial is in `ROADMAP.md`.
 
+**State (2026-12-25, in progress):** KiCad 10.0.9 `InjectDrcError` source audit is in
+`ROADMAP.md`; opt-in `HyperDRC` marker creation (`--inject-markers`,
+`HYPERDRC_INJECT_MARKERS=1`, and dialog checkbox) and item selection are implemented and
+unit-tested. Remaining: Lee's live GUI trial in KiCad 10 and KiCad 11.0.0-rc1 to confirm
+marker creation and removal by KiCad's own DRC.
+
 #### 49. Checks in the background
+
+**Why:** The IPC API sends no message when the board changes (stated by the same review). The
+user must start each check.
+
+**Do:**
+- The plugin gets the board text at an interval and compares a hash.
+- It waits until the board does not change for a set time, then starts a check.
+- It discards a result if the board changed while the check ran.
+
+**Tests:** Plugin tests with a false clock: no check while the board changes, one check after,
+an old result discarded.
+
+**Done when:** With the option on, an edit in KiCad's editor updates the list with no action
+from the user.
+
+**State (2026-12-25, in progress):** `background.py`, the shared opt-in **Check in background**
+checkbox in `findings.py` (used by both SWIG and IPC dialogs), UI-thread marshaling for SWIG
+`SaveBoard` calls, and deterministic fake-clock + real-`--serve` tests are complete.
+Remaining: Lee's live GUI trial in KiCad 10 / KiCad 11.0.0-rc1 to confirm edits refresh the
+list automatically.
 
 **Why:** The IPC API sends no message when the board changes (stated by the same review). The
 user must start each check.
