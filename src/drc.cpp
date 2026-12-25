@@ -888,7 +888,7 @@ struct Checker {
     static bool collides(double gap, double lim, const Shape& a, const Shape& b, std::optional<double>* actual = nullptr) {
         if (a.curved || b.curved || a.poly || b.poly) {
             if (auto hit = kicad_int::collision(a, b, gap, lim)) {
-                if (actual) *actual = hit->actual;
+                if (actual) *actual = static_cast<double>(hit->actual);
                 return hit->hit;
             }
         }
@@ -1099,7 +1099,7 @@ struct Checker {
             } else {
                 req = requirement(Constraint::HoleToHole, *a, b, 0, cache, [&] { return rules.hole_to_hole; });
                 if (req.skip || req.value <= 0) return;
-                integer_actual = kicad_int::hole_gap(*a, *b);
+                integer_actual = static_cast<double>(kicad_int::hole_gap(*a, *b));
                 if (*integer_actual >= limit(req.value)) return;
                 type = vt::kHoleToHole;
             }
@@ -2532,7 +2532,7 @@ struct Checker {
         const auto hit = kicad_int::collision(fill, s, gap, lim);
         if (hit ? !hit->hit : gap >= lim) return;
         zone_violation(type, gap, req, f.layer, c, ref_of(s, first_edge), {ItemKind::Zone, static_cast<int>(zi)}, out);
-        if (hit) out.back().actual = hit->actual;
+        if (hit) out.back().actual = static_cast<double>(hit->actual);
     }
 
     // Pours compare edges only. KiCad rounds the distance between the two
@@ -2872,7 +2872,9 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
                     const BBox& pb = f->poly.box();
                     const double zm = ck.zone_margin[zi];
                     const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
-                    auto near = [&, zi = zi, f = f](std::uint32_t i) { ck.test_zone(ck.shapes[i], zi, zs, *f, zfound[static_cast<std::size_t>(w)], cache); };
+                    auto near = [&, zone_i = zi, fill = f](std::uint32_t i) {
+                        ck.test_zone(ck.shapes[i], zone_i, zs, *fill, zfound[static_cast<std::size_t>(w)], cache);
+                    };
                     bp.fine.each_near(fb, near);
                     bp.coarse.each_near(fb, near);
                 }

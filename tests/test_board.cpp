@@ -957,7 +957,7 @@ TEST_CASE("zone indexes use the right points after the reader releases the file"
             const Polygon& poly = fills[0].poly;
             REQUIRE(poly.edge_count() == 63);
             CHECK(poly.contains({30e6, 15e6}));
-            CHECK(closest_point_polygon({30e6, 0}, poly).dist == i * 1e6);
+            CHECK(closest_point_polygon({30e6, 0}, poly).dist == static_cast<double>(i) * 1e6);
             CHECK(fills[1].layer == 1);
             CHECK(fills[1].poly.edge_count() == 3);
         }

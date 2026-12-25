@@ -130,8 +130,11 @@ bool interior_point(const Ring& r, double& px, double& py) {
 }
 
 bool tree_is_well_formed(const Clipper2Lib::PolyPath64& node, bool expect_outline) {
-    const double a = Clipper2Lib::Area(node.Polygon());
-    if (expect_outline ? !(a > 0.0) : !(a < 0.0)) return false;
+    // Only flag negative-area rings misplaced at an outline level (e.g. a hole whose vertices all
+    // lie on its parent outline, which Clipper2 2.0.1 places at the top level). Positive-area
+    // islands placed at a hole level match KiCad 10.0.9's SHAPE_POLY_SET::importPolyPath and stay
+    // sound under NonZero winding unless they carry a misplaced negative child at the next level.
+    if (expect_outline && Clipper2Lib::Area(node.Polygon()) < 0.0) return false;
     for (const auto& ch : node) {
         if (!tree_is_well_formed(*ch, !expect_outline)) return false;
     }

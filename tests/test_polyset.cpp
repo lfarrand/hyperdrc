@@ -355,4 +355,31 @@ TEST_CASE("inscribed hole touching outline at every vertex stays a hole", "[poly
         CHECK(oracle::inside(r, 3500.0, 500.0));
         CHECK(oracle::inside(r, -350.0, 0.0));
     }
+
+    SECTION("positive island at hole level stays identical to KiCad importPolyPath") {
+        // random238 from tools/polyset/kicad_union.py --random 3000: an island inside a hole
+        // whose vertices all lie on the hole boundary is placed by Clipper2 2.0.1 at the hole
+        // level (level 2) with positive area. KiCad 10.0.9 imports that ring as a hole entry of
+        // the outer region (seen in 190/3000 random cases), and NonZero winding / area() stay exact.
+        const PolySet s = {
+            {{{9829315, 18714777}, {9829315, 18545665}, {14803664, 2700485}}, {}},
+            {{{15157922, 4531580}, {12398579, 2036375}, {3953869, 2036375}, {3953869, 905040},
+              {3247602, 6248851}, {11891079, 16906243}, {11891079, 5777126}}, {}},
+            {{{14485383, 16978299}, {12937901, 8513940}, {5074342, 14621064},
+              {9967929, 14621064}, {9967929, 3282630}}, {}},
+        };
+        const PolySet u = unite(s);
+        REQUIRE(u.size() == 1);
+        REQUIRE(u[0].holes.size() == 2);
+        CHECK(signed_area(u[0].outline) > 0.0);
+        CHECK(signed_area(u[0].holes[0]) < 0.0);
+        CHECK(signed_area(u[0].holes[1]) > 0.0);
+        // Inside the positive-area island at hole level: solid under NonZero winding.
+        CHECK(oracle::inside(u, 11905000.0, 9240000.0));
+        // Inside the enclosing hole outside the island: empty.
+        CHECK_FALSE(oracle::inside(u, 11000000.0, 8000000.0));
+        CHECK(oracle::inside(u, 11905000.0, 9240000.0) == oracle::inside(s, 11905000.0, 9240000.0));
+        CHECK(oracle::inside(u, 11000000.0, 8000000.0) == oracle::inside(s, 11000000.0, 8000000.0));
+        CHECK(unite(u) == u);
+    }
 }

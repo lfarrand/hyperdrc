@@ -216,9 +216,9 @@ private:
             }
             const PadCopper& c = p.copper[static_cast<std::size_t>(v)];
             if (c.kind == PadShapeKind::ChamferedRect) {
-                if (auto it = outlines_.find(&c); it != outlines_.end()) {
+                if (auto found = outlines_.find(&c); found != outlines_.end()) {
                     CoreShape shape;
-                    shape.poly = &it->second;
+                    shape.poly = &found->second;
                     out.push_back(shape);
                     return;
                 }

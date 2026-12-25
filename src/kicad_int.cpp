@@ -251,8 +251,8 @@ struct Ring {
         const Vec v = vec(sub(p, c));
         const double l2 = dot(v, v);
         auto component = [&](double x) {
-            const double size = std::abs(v.x) == std::abs(v.y) ? r * 0.70710678118654752440
-                                                              : std::sqrt(double(sq(r)) * (x * x) / l2);
+            const double size = std::abs(v.x) == std::abs(v.y) ? static_cast<double>(r) * 0.70710678118654752440
+                                                              : std::sqrt(static_cast<double>(sq(r)) * (x * x) / l2);
             return x < 0 ? -size : size;
         };
         const Vec nearest = l2 ? Vec{component(v.x), component(v.y)} : Vec{double(r), 0};
@@ -302,7 +302,7 @@ Hit segment_hit(const Ring& a, P mid, P p, P q, I half, I limit) {
         return hit;
     }
     if (a.turn > 180 && norm2(sub(a.s, a.e)) < sq(clearance)) {
-        const I inner = sq(static_cast<I>(radius - clearance));
+        const I inner = sq(static_cast<I>(radius - static_cast<double>(clearance)));
         if (norm2(sub(p, a.c)) < inner && norm2(sub(q, a.c)) < inner) return {};
         const I d = norm2(sub(nearest_point(p, q, a.c), a.c));
         return {collides(d, clearance, a.r, 0), std::max<I>(0, isqrt(d) - a.r - half)};
@@ -361,7 +361,7 @@ I arc_distance(const Ring& a, const Ring& b, double ar, double br) {
     }
     if (close) return best.distance;
     if (circles_meet(a.c, a.r, b.c, b.r, [&](P p) { return a.contains(p) && b.contains(p); })) return 0;
-    const bool inside = centres < (ar - br) * (ar - br);
+    const bool inside = static_cast<double>(centres) < (ar - br) * (ar - br);
     const P x = on_circle(a.c, a.r, b.c, inside && ar < br);
     const P y = on_circle(b.c, b.r, a.c, inside && ar > br);
     if (a.contains(x) && b.contains(y)) best.keep(x, y);
@@ -412,10 +412,10 @@ std::optional<Hit> arc_collision(const CoreShape& a, const CoreShape& b, double 
     if (!(first && second) && !q.circle)
         return segment_hit(ring, ip(p.arc.mid), ip(q.a), ip(q.b), kicad_half(q.r), limit);
     // NearestPoints returns the shared start before rounding either point.
-    if (q.circle && ring.c == ip(q.a) && p.arc.r == kicad_half(q.r)) return Hit{true, 0};
+    if (q.circle && ring.c == ip(q.a) && p.arc.r == static_cast<double>(kicad_half(q.r))) return Hit{true, 0};
     const I d = q.circle ? circle_distance(ring, ip(q.a), kicad_half(q.r))
                          : arc_distance(ring, Ring(q), p.arc.r, q.arc.r);
-    return Hit{d == 0 || d < sq(limit), std::llround(std::sqrt(d))};
+    return Hit{d == 0 || d < sq(limit), std::llround(std::sqrt(static_cast<double>(d)))};
 }
 
 namespace {
@@ -454,12 +454,12 @@ Hit polygon_hit(const CoreShape& poly, const CoreShape& other, I limit) {
     std::vector<std::uint32_t> near;
     if (other.curved && !other.arc.line) {
         const Ring arc(other);
-        outline.edges_near(core_box(other, limit + side + 4), near);
+        outline.edges_near(core_box(other, static_cast<double>(limit + side + 4)), near);
         for (auto e : near) {
             const P a = ip(outline.edge_a(e)), b = ip(outline.edge_b(e));
             if (poly.rect && !side) {
                 const I d = arc_side(arc, a, b);
-                if (!d || d < sq(limit)) best = std::min<I>(best, std::llround(std::sqrt(d)));
+                if (!d || d < sq(limit)) best = std::min<I>(best, std::llround(std::sqrt(static_cast<double>(d))));
             } else {
                 const Hit h = segment_hit(arc, ip(other.arc.mid), a, b, side, limit);
                 // SHAPE_SIMPLE checks the minimum again. A stroked side is a
@@ -471,7 +471,7 @@ Hit polygon_hit(const CoreShape& poly, const CoreShape& other, I limit) {
     }
     const bool chains = other.poly && !side && !half && poly.rect == other.rect;
     auto check = [&](Vec start, Vec end) {
-        outline.edges_near(segment_box(start, end, reach + 2), near);
+        outline.edges_near(segment_box(start, end, static_cast<double>(reach + 2)), near);
         const P c = ip(start), d = ip(end);
         for (auto e : near) {
             const P a = ip(outline.edge_a(e)), b = ip(outline.edge_b(e));

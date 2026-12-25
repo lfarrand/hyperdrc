@@ -56,7 +56,7 @@ std::vector<P> circle_polygon(std::int64_t radius, double max_error, bool outsid
     std::vector<P> out;
     const int count = pad_circle_segments(static_cast<double>(radius), max_error);
     const double delta = 360.0 / count;
-    if (outside) radius += std::llround(std::abs(radius * (1 - 1 / std::cos(std::numbers::pi / count))));
+    if (outside) radius += std::llround(std::abs(static_cast<double>(radius) * (1 - 1 / std::cos(std::numbers::pi / count))));
     for (double angle = delta / 2; angle < 360; angle += delta) out.push_back(rotate({radius, 0}, angle));
     return out;
 }
