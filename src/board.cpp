@@ -383,6 +383,8 @@ public:
         find_legacy_rules(root);
         if (const SNode* g = root.find("general"))
             if (const SNode* t = g->find("thickness"); t && t->size() >= 2) b_.thickness = coord(*t, 1);
+        if (const SNode* setup = root.find("setup"))
+            if (const SNode* stack = setup->find("stackup")) read_stackup(*stack);
         // Count the large arrays while reading the net table. Growing a vector
         // during loading would keep its old and new storage alive together.
         b_.net_id("");
@@ -447,7 +449,11 @@ private:
         GroupInfo g;
         g.group.footprint = footprint;
         g.generated = n.head() == "generated";
-        if (g.generated) g.group.name = "Tuning Pattern";
+        if (g.generated) {
+            g.group.name = "Tuning Pattern";
+            const auto* type = n.find("type");
+            g.group.tuning = type && type->size() > 1 && type->atom_at(1) == "tuning_pattern";
+        }
         // parseGROUP uses the last id or uuid. parseGENERATOR takes
         // the first field as its id. Both append every members list.
         for (std::size_t i = 1; i < n.size(); ++i) {
@@ -540,6 +546,7 @@ private:
                 const std::string& name = l.atom_at(1);
                 int key = 0;
                 std::string user = l.size() > 3 && !l.items[3].is_list ? l.items[3].atom : std::string();
+                if (name == "F.Mask" || name == "B.Mask") ++b_.mask_layers;
                 if (copper_order_key(name, key)) {
                     cu.emplace_back(key, name, user);
                 } else if (version_ < 20200922 && l.size() > 2 && !l.items[2].is_list) {
@@ -581,6 +588,30 @@ private:
         if (!found) return;
         b_.unread_rules = true;
         notes_.add("rules in the board file (KiCad 5) not read, KiCad uses them: upgrade the board in KiCad", found->line);
+    }
+
+    void read_stackup(const SNode& stack) {
+        std::int64_t above = 0;
+        for (const SNode* layer : stack.find_all("layer")) {
+            const auto& name = layer->atom_at(1);
+            const int i = b_.copper_index(name);
+            // KiCad treats any other layer name as a dielectric.
+            if (name == "F.Mask" || name == "B.Mask" || name == "F.SilkS" || name == "B.SilkS" ||
+                name == "F.Paste" || name == "B.Paste") continue;
+            // Each addsublayer has another thickness in the same layer record.
+            std::int64_t thickness = 0;
+            for (const SNode* t : layer->find_all("thickness")) thickness += std::llround(size_of(*t));
+            if (i < 0) {
+                above += thickness;
+                continue;
+            }
+            // KiCad stops at a repeated layer in old boards with two copies of the stack.
+            if (static_cast<std::size_t>(i) != b_.stackup.size()) break;
+            b_.stackup.push_back({layer->find("thickness") ? thickness : 35000, above});
+            above = 0;
+        }
+        // A partial stack cannot supply a reliable distance between layers.
+        if (b_.stackup.empty()) b_.stackup.push_back({0, 0});
     }
 
     // The copper layers a list names: (zone_layer_connections "F.Cu" "In1.Cu").
@@ -669,9 +700,15 @@ private:
         v.at = point(req(n, "at"));
         v.size = size_of(req(n, "size"));
         v.drill = size_of(req(n, "drill"));
-        if (n.find("padstack")) notes_.add("via padstack per-layer sizes ignored; the main size is used", n.line);
         for (const auto& a : n.items) {
-            if (a.is_list || a.quoted) continue;
+            if (a.is_list) {
+                const auto& h = a.head();
+                if (h == "padstack") notes_.add("via padstack per-layer sizes ignored; the main size is used", n.line);
+                if (h == "padstack" || h == "backdrill" || h == "tertiary_drill" ||
+                    h == "front_post_machining" || h == "back_post_machining") v.complex_bore = true;
+                continue;
+            }
+            if (a.quoted) continue;
             if (a.atom == "micro") v.type = ViaType::Micro;
             else if (a.atom == "blind") v.type = ViaType::Blind;
             else if (a.atom == "buried") v.type = ViaType::Buried;
@@ -704,6 +741,7 @@ private:
         v.free = flag(n.find("free"));
         v.uuid = uuid_of(n);
         v.line = n.line;
+        v.preceding_tracks = static_cast<int>(b_.tracks.size());
         b_.vias.push_back(std::move(v));
     }
 
@@ -1218,6 +1256,11 @@ private:
                         if (c.items[i].atom == kFab[k]) pad.fab_property = k + 1;
                     if (c.items[i].atom == "pad_prop_castellated") pad.castellated = true;
                 }
+            } else if (h == "die_delay") {
+                // Both the old distance scale and the KiCad 10 time scale are 1e6.
+                pad.die_delay = std::llround(coord(c, 1));
+            } else if (h == "die_length") {
+                pad.die_length = std::llround(coord(c, 1));
             } else if (h == "pintype") {
                 pad.free = c.size() > 1 && !c.items[1].is_list && c.items[1].atom == "free";
             } else if (h == "backdrill" || h == "tertiary_drill" || h == "front_post_machining" || h == "back_post_machining") {
@@ -1649,7 +1692,7 @@ namespace {
 // Top-level items the loader reads (text, dimensions and curves only to know of those on
 // copper layers); everything else is only scanned past.
 bool keep_item(std::string_view kw) {
-    static constexpr std::string_view kKeep[] = {"version", "general", "layers",  "net",     "segment",   "arc",    "via",
+    static constexpr std::string_view kKeep[] = {"version", "general", "setup", "layers",  "net",     "segment",   "arc",    "via",
                                                  "gr_line", "gr_arc",  "gr_circle", "gr_rect", "gr_poly", "footprint", "module", "zone",
                                                  "gr_curve", "gr_text", "gr_text_box", "dimension", "group", "generated", "setup"};
     for (auto k : kKeep)

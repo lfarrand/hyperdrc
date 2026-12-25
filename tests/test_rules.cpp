@@ -32,9 +32,9 @@ TEST_CASE("to_nm rounds to whole nanometres", "[rules]") {
 TEST_CASE("net class resolution follows KiCad 9: union of classes, priority wins", "[rules]") {
     Rules r;
     r.clearance = 200000;
-    r.classes["HV"] = {2000000, 0};
-    r.classes["Fine"] = {100000, 3};
-    r.classes["Impedance"] = {std::nullopt, 1};  // inherits the clearance
+    r.classes["HV"] = {2000000, 0, std::nullopt, 0};
+    r.classes["Fine"] = {100000, 3, std::nullopt, 0};
+    r.classes["Impedance"] = {std::nullopt, 1, std::nullopt, 0};  // inherits the clearance
     r.assignments["MAINS_L"] = {"HV"};
     r.assignments["ORPHAN"] = {"Missing"};
     r.assignments["DDR_CLK"] = {"Impedance"};
@@ -70,7 +70,7 @@ TEST_CASE("net class resolution follows KiCad 9: union of classes, priority wins
 
 TEST_CASE("set_class_clearance adds classes after the existing ones", "[rules]") {
     Rules r;
-    r.classes["A"] = {std::nullopt, 7};
+    r.classes["A"] = {std::nullopt, 7, std::nullopt, 0};
     r.set_class_clearance("B", 1000);
     CHECK(r.classes["B"].priority == 8);
     CHECK(*r.classes["B"].clearance == 1000);
@@ -119,10 +119,21 @@ TEST_CASE("diff pair gap override", "[rules]") {
     r.min_clearance = 130000;
     CHECK(r.diff_pair_gap_for("USB_DP") == 130000);  // floor
     r.min_clearance = 0;
-    r.classes["USB"].clearance.reset();  // no clearance of its own: no override (KiCad needs both)
+    r.classes["USB"].clearance.reset();  // inherits Default clearance (200 um): 120 < 200 applies
+    CHECK(r.diff_pair_gap_for("USB_DP") == 120000);
+    r.assignments["USB_DP"] = {"Nowhere"};  // undefined class falls back to Default (250 >= 200)
     CHECK_FALSE(r.diff_pair_gap_for("USB_DP").has_value());
-    r.assignments["USB_DP"] = {"Nowhere"};
-    CHECK_FALSE(r.diff_pair_gap_for("USB_DP").has_value());
-    r.assignments["USB_DP"] = {"USB", "Other"};  // composite class: not "exactly" USB
-    CHECK_FALSE(r.diff_pair_gap_for("USB_DP").has_value());
+    NetClass hv;
+    hv.clearance = 500000;  // omits diff_pair_gap: inherits Default (250 < 500)
+    hv.priority = 0;
+    r.classes["HV"] = hv;
+    r.assignments["USB_DP"] = {"HV"};
+    CHECK(r.diff_pair_gap_for("USB_DP") == 250000);
+    // Composite class: HV (priority 0) gives clearance 500 um, USB (priority 1) gives gap 120 um.
+    r.classes["USB"].priority = 1;
+    r.assignments["USB_DP"] = {"HV", "USB"};
+    CHECK(r.diff_pair_gap_for("USB_DP") == 120000);
+    // Higher-priority class diff_pair_gap overrides lower-priority class.
+    r.classes["HV"].diff_pair_gap = 300000;
+    CHECK(r.diff_pair_gap_for("USB_DP") == 300000);
 }

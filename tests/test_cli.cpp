@@ -280,7 +280,7 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
           "(rule lengths (constraint length (max 10mm)))\n");
     Run ok = run({"--input", in.string(), "-v"});
     CHECK(ok.rc == kExitClean);
-    CHECK_THAT(ok.err, ContainsSubstring("custom rules in dru_board.kicad_dru: 1 applied, 0 not applied, 1 only with constraints"));
+    CHECK_THAT(ok.err, ContainsSubstring("custom rules in dru_board.kicad_dru: 2 applied, 0 not applied, 0 only with constraints"));
     CHECK(run({"--input", in.string(), "--no-custom-rules"}).rc == kExitViolations);
 
     // a rule tightening it: the violation names the rule, with the rule's severity
@@ -295,10 +295,10 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
 
     // a rule HyperDRC can't apply: listed, and the exit code says the board isn't proven clean
     rules("(version 1)\n(rule relax (condition \"A.NetName == 'GND' && B.NetName == '+5V'\") (constraint clearance (min 0.1mm)))\n"
-          "(rule areas (condition \"A.fromTo('U1-1', 'U2-1')\") (constraint clearance (min 1mm)))\n");
+          "(rule areas (condition \"A.getField('Part') == 'test'\") (constraint clearance (min 1mm)))\n");
     Run part = run({"--input", in.string(), "-v", "--report", "-"});
     CHECK(part.rc == kExitIncomplete);
-    CHECK_THAT(part.err, ContainsSubstring("custom rule 'areas' (line 3) not applied: condition uses fromTo()"));
+    CHECK_THAT(part.err, ContainsSubstring("custom rule 'areas' (line 3) not applied: condition uses getField()"));
     CHECK_THAT(part.out, ContainsSubstring("\"status\": \"not applied\""));
     CHECK_THAT(part.out, ContainsSubstring("\"complete\": false"));
 
@@ -361,6 +361,26 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK_THAT(dir.err, ContainsSubstring("cannot read"));
     fs::remove(dru);
     CHECK(run({"--input", in.string(), "--no-custom-rules"}).rc == kExitViolations);
+}
+
+TEST_CASE("cli lists the limits of differential pair checks", "[cli][diffpair]") {
+    Pcb board(false);
+    board.segment(0, 0, 5, 0, 0.2, "F.Cu", "D+").segment(0, 1, 5, 1, 0.2, "F.Cu", "D-");
+    const auto path = write_board("diff_limits.kicad_pcb", board.str());
+    hd::test::write_tmp("diff_limits.kicad_dru", "(version 1)(rule length (constraint diff_pair_uncoupled (max 3mm)))");
+    const auto length = run({"--input", path.string(), "-v"});
+    CHECK(length.rc == kExitClean);
+    board.raw("(gr_line (start 0 0.5) (end 4 0.5) (layer F.Cu) (width 0.1))");
+    write_board("diff_limits.kicad_pcb", board.str());
+    const auto blocked = run({"--input", path.string(), "-v"});
+    CHECK(blocked.rc == kExitIncomplete);
+    CHECK_THAT(blocked.err, ContainsSubstring("diff_pair_uncoupled not fully checked"));
+    hd::test::write_tmp("diff_limits.kicad_dru", "(version 1)(rule gap (constraint diff_pair_gap (max 0.6mm)))");
+    CHECK_THAT(run({"--input", path.string(), "-v"}).err, ContainsSubstring("can block a gap"));
+    Pcb far(false);
+    far.segment(1001, 0, 1005, 0, 0.2, "F.Cu", "D+").segment(1001, 1, 1005, 1, 0.2, "F.Cu", "D-");
+    write_board("diff_limits.kicad_pcb", far.str());
+    CHECK_THAT(run({"--input", path.string(), "-v"}).err, ContainsSubstring("coordinate outside the integer range"));
 }
 
 TEST_CASE("cli: KiCad's creepage model is not fully checked where an arc meets a curved edge", "[cli][review]") {
@@ -471,4 +491,108 @@ TEST_CASE("cli notes that a dangling item can end on a copper graphic", "[cli]")
     CHECK(r.rc == kExitViolations);
     CHECK_THAT(r.err, !ContainsSubstring("dangling items:"));
     CHECK_THAT(r.err, !ContainsSubstring("unconnected_items not fully checked"));
+}
+
+TEST_CASE("cli applies fromTo to routed pads and reports a malformed call", "[cli]") {
+    Pcb p;
+    p.raw(R"((footprint "Test" (layer "F.Cu") (at 0 0) (property "Reference" "J1")
+                (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))
+                (pad "2" smd circle (at 10 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))))");
+    p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND");
+    auto in = write_board("from_to.kicad_pcb", p.str());
+    auto check = [&](const std::string& args) {
+        hd::test::write_tmp("from_to.kicad_dru",
+            "(version 1) (rule route (condition \"A.fromTo(" + args + ")\") (constraint track_width (min 0.4mm)))");
+        return run({"--input", in.string(), "-v", "--report", "-"});
+    };
+    Run hit = check("'j1-1', 'J1-2'");
+    CHECK(hit.rc == kExitViolations);
+    CHECK_THAT(hit.out, ContainsSubstring("\"rule\": \"route\""));
+    CHECK_THAT(hit.out, ContainsSubstring("\"complete\": true"));
+    CHECK(check("'J1-1', 'MISSING'").rc == kExitClean);
+    Run invalid = check("'J1-1'");
+    CHECK(invalid.rc == kExitIncomplete);
+    CHECK_THAT(invalid.err, ContainsSubstring("KiCad rejects the file"));
+    CHECK_THAT(invalid.err, ContainsSubstring("missing argument to fromTo()"));
+
+    // The project ignores unconnected_items. A missing connection still changes fromTo.
+    p.raw(R"((gr_line (start 0 0) (end 10 0) (stroke (width 0.2) (type solid)) (layer "F.Cu")))");
+    write_board("from_to.kicad_pcb", p.str());
+    Run unread = check("'J1-1', 'J1-2'");
+    CHECK(unread.rc == kExitIncomplete);
+    CHECK_THAT(unread.err, ContainsSubstring("fromTo() needs board graphics"));
+    CHECK_THAT(unread.out, ContainsSubstring("\"complete\": false"));
+}
+
+TEST_CASE("cli: report net lengths that cannot be checked", "[cli][length]") {
+    Pcb p(false);
+    p.segment(0, 0, 2, 0, 0.2, "F.Cu", "N");
+    p.raw("(footprint X (layer F.Cu) (at 0 0) (pad 1 smd custom (size 1 1) (layers F.Cu) (net N)))");
+    auto in = write_board("cannot_measure.kicad_pcb", p.str());
+    hd::test::write_tmp("cannot_measure.kicad_dru", "(version 1) (rule r (constraint length (max 5mm)))");
+    auto result = run({"--input", in.string(), "-v", "--report", "-"});
+    CHECK(result.rc == kExitIncomplete);
+    CHECK_THAT(result.err, ContainsSubstring("length_out_of_range not fully checked"));
+    CHECK_THAT(result.out, ContainsSubstring("\"net_lengths_unchecked\": 1"));
+    hd::test::write_tmp("cannot_measure.kicad_dru", "(version 1) (rule r (constraint length (min 5ps)))");
+    result = run({"--input", in.string(), "-v"});
+    CHECK(result.rc == kExitIncomplete);
+    CHECK_THAT(result.err, ContainsSubstring("propagation delay"));
+    hd::test::write_tmp("cannot_measure.kicad_dru", "(version 1) (rule r (constraint skew (max 5ps)))");
+    result = run({"--input", in.string(), "-v"});
+    CHECK(result.rc == kExitIncomplete);
+    CHECK_THAT(result.err, ContainsSubstring("propagation delay"));
+
+    Pcb sk(false);
+    sk.segment(0, 0, 10, 0, 0.2, "F.Cu", "A").segment(0, 2, 8, 2, 0.2, "F.Cu", "B");
+    auto skin = write_board("skew_cli.kicad_pcb", sk.str());
+    hd::test::write_tmp("skew_cli.kicad_dru", "(version 1) (rule r (constraint skew (min 0.5mm) (max 1mm)))");
+    result = run({"--input", skin.string(), "--report", "-"});
+    CHECK(result.rc == kExitViolations);
+    CHECK_THAT(result.out, ContainsSubstring("\"type\": \"skew_out_of_range\""));
+    CHECK_THAT(result.out, ContainsSubstring("max 1.000000 mm"));
+    hd::test::write_tmp("skew_cli.kicad_dru", "(version 1) (rule r (constraint skew (min 3mm)))");
+    result = run({"--input", skin.string(), "--report", "-"});
+    CHECK(result.rc == kExitViolations);
+    CHECK_THAT(result.out, ContainsSubstring("min 3.000000 mm"));
+}
+
+TEST_CASE("cli: unread copper graphics make fromTo length checks incomplete", "[cli][length]") {
+    auto make_board = [](bool graphic) {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        p.raw(R"((footprint "L:U1" (layer "F.Cu") (uuid "fp1") (at 10 15) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "S") (uuid "p1"))))");
+        p.raw(R"((footprint "L:U2" (layer "F.Cu") (uuid "fp2") (at 20 15) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "S") (uuid "p2"))))");
+        p.segment(10, 15, 20, 15, 0.2, "F.Cu", "S");
+        if (graphic) p.raw(R"((gr_line (start 12 20) (end 18 20) (stroke (width 0.2) (type solid)) (layer "F.Cu") (uuid "g1")))");
+        return p.str();
+    };
+    const std::string pro_ignore_unconnected = R"({
+      "board": { "design_settings": { "rule_severities": { "unconnected_items": "ignore" } } }
+    })";
+    const std::string dru_from_to = "(version 1)\n(rule r (condition \"A.fromTo('U1-1', 'U2-1')\") (constraint length (max 20mm)))\n";
+    const std::string dru_plain = "(version 1)\n(rule r (condition \"A.NetName == 'S'\") (constraint length (max 20mm)))\n";
+
+    auto in = hd::test::write_tmp("fromto_unread.kicad_pcb", make_board(true));
+    hd::test::write_tmp("fromto_unread.kicad_pro", pro_ignore_unconnected);
+    hd::test::write_tmp("fromto_unread.kicad_dru", dru_from_to);
+    Run r = run({"--input", in.string(), "-v", "--report", "-"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.err, ContainsSubstring("fromTo() needs board graphics"));
+    CHECK_THAT(r.err, !ContainsSubstring("unconnected_items not fully checked"));
+
+    // Not when no applied length rule uses fromTo().
+    hd::test::write_tmp("fromto_unread.kicad_dru", dru_plain);
+    Run plain = run({"--input", in.string(), "-v", "--report", "-"});
+    CHECK(plain.rc == kExitClean);
+    CHECK_THAT(plain.err, !ContainsSubstring("fromTo() needs board graphics"));
+
+    // Not when the board has no unread copper graphics.
+    hd::test::write_tmp("fromto_unread.kicad_pcb", make_board(false));
+    hd::test::write_tmp("fromto_unread.kicad_dru", dru_from_to);
+    Run clean = run({"--input", in.string(), "-v", "--report", "-"});
+    CHECK(clean.rc == kExitClean);
+    CHECK_THAT(clean.out, ContainsSubstring("\"complete\": true"));
+    CHECK_THAT(clean.err, !ContainsSubstring("fromTo() needs board graphics"));
 }

@@ -28,7 +28,9 @@ add_library(hd_core STATIC
   src/areas.cpp
   src/connectivity.cpp
   src/thermal.cpp
+  src/length.cpp
   src/dangling.cpp
+  src/diffpair.cpp
   src/kicad_int.cpp
   src/kicad_arc_collide.cpp
   src/track_checks.cpp
@@ -76,6 +78,10 @@ install(TARGETS hyperdrc RUNTIME DESTINATION bin)
 # Developer tool, not installed: dumps the pads as read (tests/kicad/check_pads.py).
 add_executable(hd_dump_pads tools/dump_pads.cpp)
 target_link_libraries(hd_dump_pads PRIVATE hd_core)
+
+# Developer probe for the matched-length calculation (plan item 72).
+add_executable(hd_length_probe tests/length/probe.cpp)
+target_link_libraries(hd_length_probe PRIVATE hd_core)
 
 if(HD_BUILD_TESTS)
   target_compile_definitions(hd_core PRIVATE HD_RULE_REFERENCE)

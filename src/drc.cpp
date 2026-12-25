@@ -13,8 +13,11 @@
 #include "hd/creepage.hpp"
 #include "hd/connectivity.hpp"
 #include "hd/dangling.hpp"
+#include "hd/diffpair.hpp"
+#include "item_shape.hpp"
 #include "hd/constraints.hpp"
 #include "hd/dru.hpp"
+#include "hd/length.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -333,7 +336,7 @@ struct Checker {
     BoardWorld world;
     ConstraintResolver resolver;
     std::vector<RuleItem> rule_items;            // interned: what conditions see of an item
-    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string, double, int, int, int>, int> rule_index;
+    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string, double, int, int, int, std::vector<FromTo>>, int> rule_index;
     std::vector<int> track_key, via_key, pad_key, zone_key, edge_key;
     Connectivity flash;                          // propagated nets; where vias and pads have copper
     std::vector<int> castellated;                // pads whose holes tracks may cross the edge in
@@ -352,6 +355,10 @@ struct Checker {
         : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world),
           flash(timed_connectivity(b, propagate, resolver.has_custom(Constraint::TrackAngle), times)) {
         for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
+        if (!r.profiles.empty()) {
+            custom[static_cast<int>(Constraint::TrackWidth)] = true;
+            custom[static_cast<int>(Constraint::Clearance)] = true;
+        }
         resolver.cache_nets(static_cast<int>(b.nets.size()));
         make_rule_items();
         net_clearance.resize(std::max<std::size_t>(b.nets.size(), 1));
@@ -388,7 +395,7 @@ struct Checker {
                                    sizes_matter ? it.width : 0.0, sizes_matter ? it.diameter : 0.0, sizes_matter ? it.hole : 0.0,
                                    footprints_matter ? it.footprint : -1, it.pad_type, it.pad_shape,
                                    footprints_matter ? std::string(it.pad_number) : std::string(), it.local_clearance, it.area_class,
-                                   it.fab_property, groups_matter ? it.group : -1);
+                                   it.fab_property, groups_matter ? it.group : -1, it.paths);
         auto [pos, added] = rule_index.emplace(key, static_cast<int>(rule_items.size()));
         if (added) rule_items.push_back(it);
         return pos->second;
@@ -403,13 +410,32 @@ struct Checker {
         sizes_matter = false;
         footprints_matter = false;
         groups_matter = false;
+        std::set<FromTo> calls;
         if (rules.custom)
             for (const auto& r : rules.custom->rules) {
                 if (r.condition && r.condition->uses_sizes) sizes_matter = true;
                 if (r.condition && r.condition->uses_footprint) footprints_matter = true;
                 if (r.condition && r.condition->uses_group) groups_matter = true;
+                if (r.applied() && r.condition)
+                    calls.insert(r.condition->path_calls.begin(), r.condition->path_calls.end());
             }
-        const int nl = static_cast<int>(board.copper_layers.size());
+        // Build the cache before workers start. All islands of a zone have the same parent.
+        const auto& graph = flash.graph;
+        std::map<std::size_t, std::vector<FromTo>> paths;
+        for (const auto& call : calls) {
+            for (auto id : from_to(board, graph, call.first, call.second)) {
+                const auto& node = graph.nodes[id];
+                auto& list = paths[node.kind == CopperKind::Island ? graph.nodes.size() + node.index : id];
+                if (list.empty() || list.back() != call) list.push_back(call);
+            }
+        }
+        auto key = [&](RuleItem& it, std::size_t id) {
+            if (!paths.empty()) {
+                auto pos = paths.find(id);
+                if (pos != paths.end()) it.paths = std::move(pos->second);
+            }
+            return intern(it);
+        };
         for (const Track& t : board.tracks) {
             RuleItem it;
             it.type = t.arc ? RuleItemType::Arc : RuleItemType::Track;
@@ -419,7 +445,7 @@ struct Checker {
             it.layers = span_mask(t.layer, t.layer);
             it.width = t.width;
             it.group = t.group;
-            track_key.push_back(intern(it));
+            track_key.push_back(key(it, graph.track(track_key.size())));
         }
         for (const Via& v : board.vias) {
             RuleItem it;
@@ -431,7 +457,7 @@ struct Checker {
             it.diameter = v.size;
             it.hole = v.drill;
             it.group = v.group;
-            via_key.push_back(intern(it));
+            via_key.push_back(key(it, graph.via(via_key.size())));
         }
         for (const Pad& p : board.pads) {
             RuleItem it;
@@ -446,7 +472,7 @@ struct Checker {
             it.pad_number = p.number;
             it.fab_property = p.fab_property;
             it.group = group_of(p.group, p.footprint);
-            pad_key.push_back(intern(it));
+            pad_key.push_back(key(it, graph.pad(pad_key.size())));
         }
         for (std::size_t i = 0; i < board.zones.size(); ++i) {
             const Zone& z = board.zones[i];
@@ -459,7 +485,7 @@ struct Checker {
             it.local_clearance = z.clearance.value_or(-1.0);
             it.footprint = z.footprint;
             it.group = group_of(z.group, z.footprint);
-            zone_key.push_back(intern(it));
+            zone_key.push_back(key(it, graph.nodes.size() + i));
         }
         // A board outline graphic is a PCB_SHAPE, which in KiCad 10 is a connected item: its
         // Net, NetName and NetClass are defined (net 0) for rule conditions, so
@@ -473,7 +499,6 @@ struct Checker {
             it.group = group_of(e.group, e.footprint);
             edge_key.push_back(intern(it));
         }
-        (void)nl;
     }
 
     const Resolved& resolved(Constraint c, int ka, int kb, int layer, ResolveCache& cache) const {
@@ -555,7 +580,10 @@ struct Checker {
     }
 
     static void tag(Violation& v, const Requirement& q) {
-        if (q.res && q.res->rule >= 0) {
+        if (q.res && q.res->profile) {
+            v.rule_label = "tuning profile '" + q.res->profile->name + "'";
+            v.rule_severity = q.res->severity;
+        } else if (q.res && q.res->rule >= 0) {
             v.rule = q.res->rule;
             v.rule_severity = q.res->severity;
         }
@@ -2591,6 +2619,215 @@ struct Checker {
         return undecided;
     }
 
+    // DRC_RTREE::CheckColliding uses the cross section at the nearest points
+    // of straight tracks and at the midpoints of clipped arcs. Zones are absent
+    // from this tree. A pad that either track exits does not block the pair.
+    bool gap_blocked(int pi, int ni, const Coupling& part, const BroadPhase& bp, DrcResult& result) const {
+        const auto& p = board.tracks[pi];
+        const auto& n = board.tracks[ni];
+        CoreShape probe;
+        probe.a = part.n;
+        probe.b = part.p;
+        const BBox box = segment_box(probe.a, probe.b, 0);
+        for (const auto& rect : board.copper_rects)
+            if (p.layer == rect.layer && overlap(probe, rect_shape(rect))) return true;
+        bool blocked = false, unsure = false;
+        auto check_shape = [&](std::uint32_t idx) {
+            if (blocked) return;
+            const Shape& s = shapes[idx];
+            if (s.kind != SKind::Copper || !(s.layers & span_mask(p.layer, p.layer))) return;
+            const int id = s.src_index;
+            if (s.src == ItemKind::Track && (id == pi || id == ni)) return;
+            if (s.src == ItemKind::Track || s.src == ItemKind::Via) {
+                if (p.arc) {
+                    if (s.net == flash.track_net[pi] || s.net == flash.track_net[ni]) return;
+                } else if (std::any_of(part.ends.begin(), part.ends.end(), [&](Vec at) {
+                    return s.src == ItemKind::Via ? length(board.vias[id].at - at) <= std::trunc(board.vias[id].size / 2)
+                                                  : track_hits(board.tracks[id], at);
+                })) return;
+            }
+            if (!overlap(probe, s.src == ItemKind::Track ? track_shape(board.tracks[id]) : static_cast<const CoreShape&>(s))) return;
+            if (s.src == ItemKind::Pad) {
+                auto hit = [&](Vec at) {
+                    const auto answer = pad_hit(board.pads[id], {std::llround(at.x), std::llround(at.y)}, rules.max_error);
+                    if (answer == PadHit::Unsure) unsure = true;
+                    return answer == PadHit::Yes;
+                };
+                if (hit(p.a) != hit(p.b) || hit(n.a) != hit(n.b)) return;
+            }
+            blocked = true;
+        };
+        bp.fine.each_near(box, check_shape);
+        if (!blocked) bp.coarse.each_near(box, check_shape);
+        if (unsure) ++result.pair_gaps_unchecked;
+        return blocked || unsure;
+    }
+
+    void diff_pair_checks(const BroadPhase& bp, DrcResult& result) const {
+        const bool check_gap = rules.severity(vt::kDiffPairGap) != "ignore";
+        const bool check_length = resolver.has_custom(Constraint::DiffPairUncoupled) &&
+                                  (check_gap || rules.severity(vt::kDiffPairUncoupled) != "ignore");
+        if (!check_gap && !check_length) return;
+        ResolveCache cache = make_cache();
+        struct Side {
+            std::vector<int> tracks;
+            std::vector<ItemRef> witnesses;
+        };
+        struct Set {
+            Resolved gap, uncoupled;
+            int first_net = 0;
+            Side positive, negative;
+        };
+        // KiCad inserts an item after each applicable constraint. With a
+        // named gap rule, DIFF_PAIR_KEY groups by the uncoupled rule name.
+        // With an empty gap name, it groups all rules for the pair. Keep
+        // the first rule even when it has no maximum.
+        std::map<std::tuple<int, bool, std::string>, Set> sets;
+        auto collect = [&](int net, int item, int layer, ItemRef ref) {
+            if (net <= 0 || partner[net] < 0 || layer < 0) return;
+            std::string other, base;
+            const bool positive = match_dp_suffix(board.nets[net], other, base) > 0;
+            const auto& gap = resolved(Constraint::DiffPairGap, item, -1, layer, cache);
+            const bool has_gap = gap.severity != "ignore";
+            const bool named_gap = has_gap && (gap.rule < 0
+                ? (gap.profile || rules.has_diff_pair_gap_rule(board.nets[net]) || rules.min_clearance > 0)
+                : !rules.custom->rules[gap.rule].name.empty());
+            auto add = [&](const std::string& name, const Resolved& limit) {
+                const int key = positive ? net : partner[net];
+                auto [it, fresh] = sets.try_emplace(std::make_tuple(key, named_gap, name));
+                auto& set = it->second;
+                if (fresh) {
+                    if (has_gap) set.gap = gap;
+                    set.first_net = net;
+                    set.uncoupled = limit;
+                }
+                Side& side = positive ? set.positive : set.negative;
+                // Vias and tuning patterns can select a rule and serve as
+                // witnesses. Only other tracks and arcs add to the length.
+                if (set.uncoupled.max && side.witnesses.size() < 2) side.witnesses.push_back(ref);
+                if (ref.kind == ItemKind::Track) {
+                    const int group = board.tracks[ref.index].group;
+                    if (group < 0 || !board.groups[group].tuning) side.tracks.push_back(ref.index);
+                }
+            };
+            if (has_gap && (check_gap || !named_gap)) add("", {});
+            // An unnamed gap already put this item in the only set for
+            // the pair. KiCad's set of pointers cannot contain it twice.
+            if (!check_length || (has_gap && !named_gap)) return;
+            const auto& limit = resolved(Constraint::DiffPairUncoupled, item, -1, layer, cache);
+            if (limit.rule < 0 || limit.severity == "ignore") return;
+            const auto& name = rules.custom->rules[limit.rule].name;
+            if (!has_gap || !name.empty()) add(has_gap ? name : "", limit);
+        };
+        std::size_t via = 0;
+        for (std::size_t i = 0; i <= board.tracks.size(); ++i) {
+            while (via < board.vias.size() && board.vias[via].preceding_tracks <= static_cast<int>(i)) {
+                collect(flash.via_net[via], via_key[via], board.vias[via].layer_from, {ItemKind::Via, static_cast<int>(via)});
+                ++via;
+            }
+            if (i < board.tracks.size())
+                collect(flash.track_net[i], track_key[i], board.tracks[i].layer, {ItemKind::Track, static_cast<int>(i)});
+        }
+
+        for (const auto& entry : sets) {
+            const Set& set = entry.second;
+            const auto& limit = set.uncoupled;
+            if (limit.rule >= 0 && (!limit.max || *limit.max < 0)) continue;
+            const auto unchecked = result.pair_gaps_unchecked;
+            const auto before = result.violations.size();
+            double coupled = 0;
+            for (int pi : set.positive.tracks) {
+                const auto& p = board.tracks[pi];
+                for (int ni : set.negative.tracks) {
+                    const auto& n = board.tracks[ni];
+                    if (p.layer != n.layer || p.arc != n.arc) continue;
+                    if (!joint_in_reach(p) || !joint_in_reach(n)) {
+                        ++result.pair_gaps_unchecked;
+                        continue;
+                    }
+                    const auto part = coupled_tracks(p, n);
+                    if (!part) continue;
+                    const double gap = part->gap;
+                    const bool low = set.gap.min && *set.gap.min >= 0 && gap < *set.gap.min - rules.epsilon;
+                    const bool high = set.gap.max && *set.gap.max >= 0 && gap > *set.gap.max + rules.epsilon;
+                    if (!low && !high) {
+                        if (limit.max && !gap_blocked(pi, ni, *part, bp, result)) coupled += part->length;
+                        continue;
+                    }
+                    if (!check_gap) continue;
+                    // Recheck the two actual items. This comparison has no
+                    // epsilon. The first rule still names and rates the finding.
+                    const auto& pair = resolved(Constraint::DiffPairGap, track_key[pi], track_key[ni], p.layer, cache);
+                    const bool below = low && pair.min && *pair.min >= 0 && gap < *pair.min;
+                    const bool above = high && pair.max && *pair.max >= 0 && gap > *pair.max;
+                    if ((!below && !above) || gap_blocked(pi, ni, *part, bp, result)) continue;
+                    Violation v;
+                    v.type = vt::kDiffPairGap;
+                    v.gap = v.actual = gap;
+                    v.required = below ? *pair.min : *pair.max;
+                    v.layer = p.layer;
+                    v.pos = n.arc ? n.mid : Vec{std::trunc((n.a.x + n.b.x) / 2), std::trunc((n.a.y + n.b.y) / 2)};
+                    v.items = {{ItemKind::Track, pi}, {ItemKind::Track, ni}};
+                    v.rule = set.gap.rule;
+                    v.rule_severity = set.gap.severity;
+                    if (set.gap.profile) {
+                        v.rule_label = "tuning profile '" + set.gap.profile->name + "'";
+                    } else if (v.rule < 0 && rules.has_diff_pair_gap_rule(board.nets[set.first_net])) {
+                        std::string source = "Default";
+                        for (const auto& name : world.net_classes(set.first_net)) {
+                            auto it = rules.classes.find(name);
+                            if (it != rules.classes.end() && it->second.diff_pair_gap) {
+                                source = name;
+                                break;
+                            }
+                        }
+                        v.rule_label = "netclass '" + source + "' (diff pair)";
+                    }
+                    result.violations.push_back(std::move(v));
+                }
+            }
+            if (!limit.max) continue;
+            const auto actual = uncoupled_length(board, set.positive.tracks, set.negative.tracks, coupled);
+            if (!actual || unchecked != result.pair_gaps_unchecked) {
+                ++result.pair_lengths_unchecked;
+                result.violations.resize(before);
+                continue;
+            }
+            // Unread copper can only reduce the coupled length. Keep any
+            // proven violation and mark the measurement incomplete.
+            if (coupled > 0 && board.unread_copper > board.copper_rects.size()) ++result.pair_lengths_unchecked;
+            // The length test has no epsilon. KiCad repeats the gap reports
+            // for this set only when the uncoupled length exceeds the limit.
+            if (*actual <= *limit.max) {
+                result.violations.resize(before);
+                continue;
+            }
+            Violation v;
+            v.type = vt::kDiffPairUncoupled;
+            v.actual = v.gap = *actual;
+            v.required = *limit.max;
+            v.rule = limit.rule;
+            v.rule_severity = limit.severity;
+            // KiCad shows the first item of each polarity in pointer order.
+            // Use file order for a stable choice. If only one side has items,
+            // show up to two on that side and put the marker on the first.
+            const auto& p = set.positive.witnesses;
+            const auto& n = set.negative.witnesses;
+            if (p.empty() || n.empty()) v.items = p.empty() ? n : p;
+            else v.items = {p.front(), n.front()};
+            const ItemRef marker = n.empty() ? p.front() : n.front();
+            if (marker.kind == ItemKind::Via) {
+                v.pos = board.vias[marker.index].at;
+                v.layer = board.vias[marker.index].layer_from;
+            } else {
+                const auto& track = board.tracks[marker.index];
+                v.pos = track.arc ? track.geom.c : track.a;
+                v.layer = track.layer;
+            }
+            result.violations.push_back(std::move(v));
+        }
+    }
+
     // Track width, via diameter, via drill and annular ring, as KiCad checks them: against the
     // min and the max of the constraint that applies, with no epsilon (sizes are whole nm). And the
     // length of each track and arc, when a custom rule asks for it.
@@ -2734,6 +2971,198 @@ struct Checker {
         }
     }
 
+    // KiCad selects items before it measures them. Two rules can select
+    // different parts of the same net. Each part uses its own rule's limits.
+    // A rule can hold length, skew and via_count constraints; all three share
+    // the union of items selected for that parent rule.
+    void length_checks(DrcResult& res) {
+        const bool any_len = custom[static_cast<int>(Constraint::Length)];
+        const bool any_skew = custom[static_cast<int>(Constraint::Skew)];
+        const bool any_via = custom[static_cast<int>(Constraint::ViaCount)];
+        if ((!any_len || rules.severity(vt::kLength) == "ignore") &&
+            (!any_skew || rules.severity(vt::kSkew) == "ignore") &&
+            (!any_via || rules.severity(vt::kViaCount) == "ignore"))
+            return;
+        const auto& graph = flash.graph;
+        std::map<int, std::map<int, std::vector<std::uint32_t>>> groups;
+        auto layer = [&](const CopperNode& n) {
+            if (n.kind == CopperKind::Track) return board.tracks[n.index].layer;
+            if (n.kind == CopperKind::Via) return board.vias[n.index].drill_start;
+            return 0;  // PAD::GetLayer() on load, independent of the pad's layer set
+        };
+        auto node_ref = [&](const CopperNode& n) -> ItemRef {
+            return {n.kind == CopperKind::Track ? ItemKind::Track :
+                    n.kind == CopperKind::Via ? ItemKind::Via : ItemKind::Pad, n.index};
+        };
+        auto node_pos = [&](const CopperNode& n) -> Vec {
+            return n.kind == CopperKind::Track ? board.tracks[n.index].a :
+                   n.kind == CopperKind::Via ? board.vias[n.index].at : board.pads[n.index].at;
+        };
+        for (std::uint32_t id = 0; id < graph.tracks + graph.vias + graph.pads; ++id) {
+            const auto& n = graph.nodes[id];
+            if (!n.layers) continue;
+            const int key = n.kind == CopperKind::Track ? track_key[n.index] :
+                            n.kind == CopperKind::Via ? via_key[n.index] : pad_key[n.index];
+            const RuleItem& item = rule_items[key];
+            const int l = layer(n);
+            std::array<int, 3> matched{-1, -1, -1};
+            int nmatch = 0;
+            auto pick = [&](Constraint c) {
+                const auto match = resolver.resolve(c, item, nullptr, l);
+                if (match.rule < 0 || match.severity == "ignore") return;
+                for (int j = 0; j < nmatch; ++j)
+                    if (matched[static_cast<std::size_t>(j)] == match.rule) return;
+                matched[static_cast<std::size_t>(nmatch++)] = match.rule;
+                groups[match.rule][n.net].push_back(id);
+            };
+            if (any_len) pick(Constraint::Length);
+            if (any_skew) pick(Constraint::Skew);
+            if (any_via) pick(Constraint::ViaCount);
+        }
+        struct Measured {
+            int net = 0;
+            std::string_view name;
+            const std::vector<std::uint32_t>* ids = nullptr;
+            std::optional<NetLength> length;
+        };
+        for (const auto& [rule_idx, by_net] : groups) {
+            const auto& rule = rules.custom->rules[rule_idx];
+            const RuleConstraint* len_c = nullptr;
+            const RuleConstraint* skew_c = nullptr;
+            const RuleConstraint* via_c = nullptr;
+            for (const auto& k : rule.constraints) {
+                if (k.type == Constraint::Length) len_c = &k;
+                else if (k.type == Constraint::Skew) skew_c = &k;
+                else if (k.type == Constraint::ViaCount) via_c = &k;
+            }
+            const bool want_len = len_c && rules.severity(vt::kLength) != "ignore" && (len_c->min || len_c->max);
+            const bool want_skew = skew_c && rules.severity(vt::kSkew) != "ignore" && (skew_c->min || skew_c->max);
+            const bool want_via = via_c && rules.severity(vt::kViaCount) != "ignore" && (via_c->min || via_c->max);
+            if (!want_len && !want_skew && !want_via) continue;
+            if (want_via) {
+                for (const auto& [net, ids] : by_net) {
+                    int count = 0;
+                    for (auto id : ids)
+                        if (graph.nodes[id].kind == CopperKind::Via && rules.use_height_for_length_calcs) ++count;
+                    Violation v;
+                    if (via_c->max && count > *via_c->max) v.required = *via_c->max;
+                    else if (via_c->min && count < *via_c->min) v.required = *via_c->min;
+                    else continue;
+                    v.type = vt::kViaCount;
+                    v.actual = v.gap = count;
+                    v.rule = rule_idx;
+                    v.rule_severity = rule.severity;
+                    const auto& first = graph.nodes[ids.front()];
+                    v.layer = layer(first);
+                    if (first.kind == CopperKind::Track) {
+                        const auto& track = board.tracks[first.index];
+                        v.pos = track.curved ? track.geom.c : track.a;
+                    } else {
+                        v.pos = node_pos(first);
+                    }
+                    v.items.reserve(ids.size());
+                    for (auto id : ids) v.items.push_back(node_ref(graph.nodes[id]));
+                    res.violations.push_back(std::move(v));
+                }
+            }
+            if (!want_len && !want_skew) continue;
+            std::vector<Measured> measured;
+            measured.reserve(by_net.size());
+            for (const auto& [net, ids] : by_net) {
+                auto length = measure_length(board, flash, rules, ids);
+                if (!length) ++res.net_lengths_unchecked;
+                measured.push_back({net, board.nets[static_cast<std::size_t>(net)], &ids, length});
+            }
+            if (want_len) {
+                for (const auto& m : measured) {
+                    if (!m.length) continue;
+                    Violation v;
+                    v.actual = v.gap = static_cast<double>(m.length->total());
+                    if (len_c->min && v.actual < *len_c->min) v.required = *len_c->min;
+                    else if (len_c->max && v.actual > *len_c->max) v.required = *len_c->max;
+                    else continue;
+                    v.type = vt::kLength;
+                    v.rule = rule_idx;
+                    v.rule_severity = rule.severity;
+                    // RC_ITEM writes the first two IDs from a set of pointers.
+                    // Use graph order so that repeated runs give the same witnesses.
+                    const auto& first = graph.nodes[m.ids->front()];
+                    v.layer = layer(first);
+                    v.pos = node_pos(first);
+                    for (auto id : *m.ids) {
+                        v.items.push_back(node_ref(graph.nodes[id]));
+                        if (v.items.size() == 2) break;
+                    }
+                    res.violations.push_back(std::move(v));
+                }
+            }
+            if (want_skew) {
+                auto check_group = [&](const std::vector<const Measured*>& entries) {
+                    if (entries.empty()) return;
+                    const Measured* ref = nullptr;
+                    std::int64_t max_len = 0;
+                    for (const Measured* e : entries) {
+                        if (!e->length) return;  // already counted in net_lengths_unchecked
+                        const std::int64_t total = e->length->total();
+                        if (!ref || total > max_len) {
+                            max_len = total;
+                            ref = e;
+                        }
+                    }
+                    for (const Measured* e : entries) {
+                        const std::int64_t diff = e->length->total() - max_len;
+                        // KiCad converts (ent.total - maxLength) to signed 32-bit int and calls abs().
+                        if (diff < -2147483647LL) {
+                            ++res.net_lengths_unchecked;
+                            continue;
+                        }
+                        const double abs_skew = static_cast<double>(-diff);
+                        std::optional<double> req;
+                        if (skew_c->max && abs_skew > *skew_c->max) req = *skew_c->max;
+                        else if (skew_c->min && e != ref && abs_skew < *skew_c->min) req = *skew_c->min;
+                        if (!req) continue;
+                        Violation v;
+                        v.type = vt::kSkew;
+                        v.actual = v.gap = static_cast<double>(diff);
+                        v.required = *req;
+                        v.rule = rule_idx;
+                        v.rule_severity = rule.severity;
+                        // KiCad's checkSkews calls SetItems() in a loop, keeping one witness item.
+                        // Use the first item in graph order for repeatable output.
+                        const auto& first = graph.nodes[e->ids->front()];
+                        v.layer = layer(first);
+                        v.pos = node_pos(first);
+                        v.items.push_back(node_ref(first));
+                        res.violations.push_back(std::move(v));
+                    }
+                };
+                if (skew_c->within_diff_pairs) {
+                    // KiCad puts matched connections in std::map<int, CONNECTION> keyed by netcode,
+                    // pairs each net with its DpCoupledNet, and erases the partner so each pair is
+                    // tested once with the lower-netcode net first.
+                    std::map<int, const Measured*> by_code;
+                    for (const auto& m : measured) by_code.emplace(m.net, &m);
+                    std::set<int> consumed;
+                    for (const auto& [code, m] : by_code) {
+                        if (consumed.count(code)) continue;
+                        const int other = code > 0 && static_cast<std::size_t>(code) < partner.size() ? partner[code] : -1;
+                        if (other <= 0 || consumed.count(other)) continue;
+                        auto it = by_code.find(other);
+                        if (it == by_code.end()) continue;
+                        consumed.insert(other);
+                        check_group({m, it->second});
+                    }
+                } else {
+                    std::vector<const Measured*> sorted;
+                    sorted.reserve(measured.size());
+                    for (const auto& m : measured) sorted.push_back(&m);
+                    std::sort(sorted.begin(), sorted.end(), [](const Measured* a, const Measured* b) { return a->name < b->name; });
+                    check_group(sorted);
+                }
+            }
+        }
+    }
+
     void unconnected_checks(DrcResult& res) const {
         if (rules.severity(vt::kUnconnected) == "ignore") return;
         const auto& graph = flash.graph;
@@ -2820,11 +3249,21 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         StageTimer t(times, Stage::Connectivity);
         ck.unconnected_checks(res);
         ck.zone_connections(res);
+        // DRC_TEST_PROVIDER_MISC checks all named classes, even unused
+        // classes. Its report has no board item and excludes Default.
+        for (const auto& [name, profile] : rules.tuning_by_class) {
+            if (name == "Default" || rules.profile_for({name})) continue;
+            Violation v;
+            v.type = vt::kMissingProfile;
+            v.rule_label = "Missing tuning profile (Net Class: " + name + ", Tuning Profile: " + profile + ")";
+            res.violations.push_back(std::move(v));
+        }
     }
     {
         StageTimer t(times, Stage::SingleItemChecks);
         ResolveCache cache = ck.make_cache();
         ck.single_item_checks(res.violations, cache, res.track_lengths_unchecked);
+        ck.length_checks(res);
         res.track_joints_unchecked = ck.track_angle_checks(res.violations, cache);
     }
     {
@@ -2849,6 +3288,10 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         StageTimer broad(times, Stage::BroadPhase);
         const BroadPhase bp(ck.shapes);
         broad.stop();
+        {
+            StageTimer t(times, Stage::SingleItemChecks);
+            ck.diff_pair_checks(bp, res);
+        }
         StageTimer narrow(times, Stage::NarrowPhase);
         unsigned hw = std::max(1u, std::thread::hardware_concurrency());
         std::size_t want = opt.threads > 0 ? static_cast<std::size_t>(opt.threads) : hw;
@@ -2931,12 +3374,13 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
                 for (;;) {
                     std::size_t k = next_fill.fetch_add(1);
                     if (k >= fills_todo.size()) break;
-                    const auto [zi, f] = fills_todo[k];
+                    const std::size_t zi = fills_todo[k].first;
+                    const ZoneFill* f = fills_todo[k].second;
                     const Shape zs = ck.zone_shape(zi);
                     const BBox& pb = f->poly.box();
                     const double zm = ck.zone_margin[zi];
                     const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
-                    auto near = [&, zi = zi, f = f](std::uint32_t i) { ck.test_zone(ck.shapes[i], zi, zs, *f, zfound[static_cast<std::size_t>(w)], cache); };
+                    auto near = [&](std::uint32_t i) { ck.test_zone(ck.shapes[i], zi, zs, *f, zfound[static_cast<std::size_t>(w)], cache); };
                     bp.fine.each_near(fb, near);
                     bp.coarse.each_near(fb, near);
                 }
@@ -2970,6 +3414,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     std::sort(res.violations.begin(), res.violations.end(), [](const Violation& x, const Violation& y) {
         auto kx = violation_key(x), ky = violation_key(y);
         if (kx != ky) return kx < ky;
+        if (x.type == vt::kMissingProfile) return x.rule_label < y.rule_label;
         if (x.actual != y.actual) return x.actual < y.actual;
         // Two that overlap both have 0 there (the hole of each via in the copper of the other).
         if (x.gap != y.gap) return x.gap < y.gap;
@@ -2981,8 +3426,10 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     for (std::size_t i = 0, end = 0; i < res.violations.size(); i = end) {
         std::size_t best = i;
         const auto& type = res.violations[i].type;
-        // Separate edges, fill polygons and layers can have the same item UUIDs.
-        const bool repeated = type == vt::kUnconnected || type == vt::kIsolated || type == vt::kStarved;
+        // Separate edges, fill polygons, matched-length rules, missing profiles, diff pair gaps and layers can share item UUIDs.
+        const bool repeated = type == vt::kUnconnected || type == vt::kIsolated || type == vt::kStarved ||
+                              type == vt::kViaCount || type == vt::kMissingProfile || type == vt::kDiffPairGap ||
+                              type == vt::kDiffPairUncoupled || type == vt::kLength || type == vt::kSkew;
         for (end = i + 1; end < res.violations.size() && !repeated &&
                              violation_key(res.violations[end]) == violation_key(res.violations[i]); ++end)
             if (res.violations[end].type == res.violations[i].type && rank(res.violations[end]) > rank(res.violations[best])) best = end;

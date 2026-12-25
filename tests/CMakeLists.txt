@@ -14,6 +14,8 @@ add_executable(hd_tests
   test_constraints.cpp
   test_margins.cpp
   test_connectivity.cpp
+  test_length.cpp
+  test_tuning.cpp
   test_dangling.cpp
   test_drc.cpp
   test_drc_pads.cpp
@@ -27,6 +29,8 @@ add_executable(hd_tests
   test_kicad_creep.cpp
   test_kicad_ties.cpp
   test_track_checks.cpp
+  test_via_count.cpp
+  test_diffpair.cpp
   test_creepage.cpp
   test_report.cpp
   test_cli.cpp

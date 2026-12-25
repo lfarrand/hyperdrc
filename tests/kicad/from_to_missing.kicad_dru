@@ -1,0 +1,3 @@
+(version 1)
+(rule good (constraint track_width (min 0.4mm)))
+(rule bad (condition "A.fromTo('J1')") (constraint track_width (min 0.5mm)))

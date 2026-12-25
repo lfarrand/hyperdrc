@@ -104,6 +104,76 @@ class FormatTests(unittest.TestCase):
 
 
 class GeneratorTests(Tmp):
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
+    def test_via_count(self):
+        limits, severities = set(), set()
+        for seed in range(0, 200, 8):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "via_count", lambda self: None):
+                old = pf.generate(seed)
+            self.assertEqual(case.items, old.items)
+            self.assertEqual(case.dru[:-1], old.dru)
+            rule = bench.parse_sexpr(case.dru[-1])
+            constraint = bench.child(rule, "constraint")
+            self.assertEqual(constraint[1], "via_count")
+            limits.add(int(bench.child(constraint, "min")[1]))
+            severities.add(bench.child(rule, "severity")[1])
+        self.assertEqual(limits, {0, 1, 2})
+        self.assertEqual(severities, {"warning", "error"})
+        self.assertNotIn("constraint via_count", pf.generate(1).dru_text())
+
+    def test_tuning_profiles(self):
+        severities, missing, gaps = set(), set(), set()
+        for seed in range(3, 200, 8):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "tuning", lambda self: None):
+                before = pf.generate(seed)
+            self.assertEqual(case.items[:-2], before.items)
+            self.assertNotIn("tuning_profiles", before.project())
+            project = case.project()
+            self.assertEqual(project["net_settings"]["meta"]["version"], 5)
+            classes = {c["name"]: c.get("tuning_profile") for c in project["net_settings"]["classes"]}
+            self.assertEqual(classes["Pair"], "Z90")
+            missing.add(classes.get("Unused"))
+            severities.add(case.severities["tuning_profile_track_geometries"])
+            profile, = project["tuning_profiles"]["tuning_profiles_impedance_geometric"]
+            self.assertEqual(profile["profile_name"], "Z90")
+            self.assertEqual(profile["layer_entries"][0]["diff_pair_gap"], 200000)
+            a, b = [bench.parse_sexpr(t) for t in case.items[-2:]]
+            distance = float(bench.child(b, "start")[2]) - float(bench.child(a, "start")[2])
+            gaps.add(round((distance - float(bench.child(a, "width")[1])) * 1e6))
+        self.assertEqual(severities, {"ignore", "warning", "error"})
+        self.assertEqual(missing, {None, "Missing"})
+        self.assertLess(min(gaps), 199500)
+        self.assertGreater(max(gaps), 200500)
+
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "length_rule", lambda self: None)
+    def test_diff_pair_gaps(self):
+        gaps, limits = set(), set()
+        for seed in range(0, 200, 8):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "diff_pair", lambda self: None):
+                before = pf.generate(seed)
+            self.assertEqual(case.items[:-2], before.items)
+            self.assertEqual(case.dru[:-1], before.dru)
+            self.assertIn("constraint diff_pair_gap", case.dru[-1])
+            self.assertIn("constraint diff_pair_uncoupled", case.dru[-1])
+            limits.add(bench.parse_sexpr(case.dru[-1])[-1][-1][1])
+            self.assertIn(case.severities[bench.UNCOUPLED], {"error", "warning"})
+            self.assertIn(case.severities["diff_pair_gap_out_of_range"], {"error", "warning"})
+            tracks = [bench.parse_sexpr(t) for t in case.items[-2:]]
+            first, second = (case.nets[int(bench.child(t, "net")[1])] for t in tracks)
+            self.assertIn((first, second), [("DP_P", "DP_N"), ("DP+", "DP-"), ("DPP_2", "DPN_2")])
+            y, z = (float(bench.child(t, "start")[2]) for t in tracks)
+            gaps.add(round((z - y) * 1e6) - 200000)
+        self.assertTrue(min(gaps) < 349500 and max(gaps) > 650500)
+        self.assertTrue({"0.999999mm", "1mm", "1.000001mm", "3.999999mm"} <= limits)
+        self.assertNotIn("constraint diff_pair_gap", pf.generate(1).dru_text())
+
     def test_deterministic_per_seed(self):
         for seed in (0, 1, 17, 123456):
             a, b = pf.generate(seed), pf.generate(seed)
@@ -167,7 +237,7 @@ class GeneratorTests(Tmp):
         with_rules, arcs_without, arcs_with, words = 0, 0, 0, set()
         for seed in range(150):
             case = pf.generate(seed)
-            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s", "(rule d"))]
+            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s", "(rule d", "(rule path", "(rule length73", "(rule skew74", "(rule count ", "(rule pair "))]
             rules = [r for r in dru if "constraint creepage" in r]
             if not rules:
                 arcs_without += "\n\t(arc (start" in case.pcb()
@@ -192,6 +262,12 @@ class GeneratorTests(Tmp):
         self.assertEqual(pf.generate(7).dru, pf.generate(7).dru)
 
     @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "from_to", lambda self: None)
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "length_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "via_count", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
     @mock.patch.object(pf.Gen, "split_net", lambda self: None)
     @mock.patch.object(pf.Gen, "joined_copper", lambda self: None)     # it comes after the shape rules
     def test_shape_rules(self):
@@ -226,6 +302,12 @@ class GeneratorTests(Tmp):
                                  "(drill (offset", "(chamfer ", "(rect_delta ", "(roundrect_rratio "})
 
     @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "from_to", lambda self: None)
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "length_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "via_count", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
     @mock.patch.object(pf.Gen, "split_net", lambda self: None)
     @mock.patch.object(pf.Gen, "joined_copper", lambda self: None)
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
@@ -269,7 +351,9 @@ class GeneratorTests(Tmp):
             settings = c.project()["board"]["design_settings"]
             self.assertEqual("rule_severities" in settings, bool(c.severities))   # absent when empty
             self.assertLessEqual(set(c.severities), {"track_dangling", "via_dangling", "unconnected_items",
-                                                      "isolated_copper", "starved_thermal"})
+                                                     "isolated_copper", "starved_thermal", "skew_out_of_range",
+                                                     "diff_pair_gap_out_of_range", "tuning_profile_track_geometries",
+                                                     bench.UNCOUPLED})
             severities.update(c.severities.values())
             for rule in c.dru:
                 if "via_dangling" in rule:
@@ -290,6 +374,59 @@ class GeneratorTests(Tmp):
             seen.add(g.c.rules["min_resolved_spokes"])
         self.assertEqual(seen, {2, 3, 4})
 
+    def test_from_to(self):
+        seen, counts = set(), set()
+        for seed in range(100):
+            g = pf.Gen(seed)
+            g.from_to()
+            counts.add(len(g.c.dru))
+            if not g.c.dru:
+                self.assertFalse(g.c.items)
+                continue
+            self.assertEqual(g.c.pcb().count("(segment "), 3)
+            self.assertEqual(g.c.pcb().count(" smd circle "), 3)
+            self.assertEqual("(via " in g.c.pcb(), len(g.c.dru) == 2)
+            args = re.search(r"fromTo\('([^']+)', '([^']+)'\)", g.c.dru[0]).groups()
+            self.assertIn("FT1-1", args)
+            seen.update(args)
+            for rule in g.c.dru:
+                self.assertIn("A.fromTo('%s', '%s')" % args, rule)
+        self.assertEqual(counts, {0, 1, 2})
+        self.assertEqual(seen, {"FT1-1", "FT2", "ft2-?", "FT3-*", "FT?-1", "FT2*", "MISSING"})
+
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
+    @mock.patch.object(pf.Gen, "via_count", lambda self: None)
+    def test_length_rules(self):
+        words = set()
+        for seed in range(60):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "length_rule", lambda self: None):
+                old = pf.generate(seed)
+            self.assertEqual(case.pcb(), old.pcb())
+            self.assertEqual(case.dru[:len(old.dru)], old.dru)
+            for rule in case.dru[len(old.dru):]:
+                self.assertIn("(constraint length ", rule)
+                words.update(w for w in ("SPLIT", "fromTo", "layer outer", "severity warning",
+                                         "(min ", "(max ", "(opt ", "3.999999mm", "4.000001mm") if w in rule)
+        self.assertEqual(len(words), 9, words)
+
+    def test_skew_rules(self):
+        words = set()
+        for seed in range(120):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "skew_rule", lambda self: None):
+                old = pf.generate(seed)
+            self.assertEqual(case.pcb(), old.pcb())
+            self.assertEqual(case.dru[:len(old.dru)], old.dru)
+            for rule in case.dru[len(old.dru):]:
+                self.assertIn("(constraint skew ", rule)
+                words.update(w for w in ("SPLIT", "inDiffPair", "within_diff_pairs", "layer outer",
+                                         "severity warning", "(min ", "(max ", "(opt ",
+                                         "(constraint length ", "0.499999mm", "0.500001mm") if w in rule)
+        self.assertEqual(len(words), 11, words)
+
     def test_split_nets(self):
         seen = set()
         for seed in range(30):
@@ -301,6 +438,12 @@ class GeneratorTests(Tmp):
         self.assertEqual(seen, {(True, 1), (True, 2), (False, 1), (False, 2)})
 
     @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "from_to", lambda self: None)
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "length_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "via_count", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
     @mock.patch.object(pf.Gen, "split_net", lambda self: None)
     def test_joined_copper_comes_last(self):
         # The motif for dangling items has its own random numbers and runs after the others, so

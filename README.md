@@ -10,12 +10,16 @@ runs it on the open board in one click.
 
 **Status: in development (after v0.1).** It checks the copper of tracks, arcs, vias, pads
 and zone fills against each other, the board outline and rule areas: copper clearance (net
-classes, diff pair gaps, pad and footprint overrides, net ties), shorts, crossing tracks, hole
-clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, drill
-size (vias and pads), annular ring (vias and pads), dangling tracks and vias, missing connections,
-isolated copper, starved thermal reliefs, keepouts
-(`items_not_allowed`), the angle between connected tracks and the length of each track (when a
-custom rule asks), and the board's custom rules (`.kicad_dru`), area and courtyard conditions included, and creepage
+classes, diff pair gaps, tuning profiles, pad and footprint overrides, net ties), shorts,
+crossing tracks, hole clearance, hole to hole, co-located holes, copper to edge, track width,
+via diameter, drill size (vias and pads), annular ring (vias and pads), dangling tracks and
+vias, missing connections, isolated copper, starved thermal reliefs, keepouts
+(`items_not_allowed`), track angles, track segment lengths, net and path lengths
+(`length_out_of_range`), group and differential-pair skew (`skew_out_of_range`), via counts
+(`too_many_vias`), differential pair gaps (`diff_pair_gap_out_of_range`), differential pair
+uncoupled lengths (`diff_pair_uncoupled_length_too_long`), missing tuning profiles
+(`missing_tuning_profile`), custom rules (`.kicad_dru`, including `fromTo()`, groups, sheets,
+area and courtyard conditions), and creepage
 (exact shortest paths over the board's surface: the physical one by default, KiCad's with
 `--creepage-kicad`). Like KiCad, it
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
@@ -26,10 +30,12 @@ the check incomplete. For each stored zone fill, HyperDRC looks for a path to
 a pad and counts thermal spokes. It marks the check incomplete if a custom pad
 needs a polygon union that it cannot calculate.
 
-CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched 2,972
-findings on 13 KiCad demo boards and 73 test boards. There were no missed or extra
-findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
-for some checks. This prevented comparison of 233 more findings.
+CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched all findings
+on 91 test boards and the 13 KiCad demo boards with 0 missed, 0 extra and 0 severity
+differences in the checks that the two tools share (on `vme-wren`, one `fromTo()` net
+has two paths straddling the 32 mm limit whose KiCad result varies with memory layout;
+HyperDRC matches KiCad's 31.9044 mm path). KiCad stopped at its reporting limits
+for some checks, preventing comparison of 233 more findings.
 
 HyperDRC marks the check incomplete for arcs in Edge.Cuts polygons and for
 large-radius arcs that KiCad measures with two chords. This also applies to a

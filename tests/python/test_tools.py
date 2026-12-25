@@ -142,6 +142,191 @@ class CreepageStripTests(unittest.TestCase):
 
 
 class CompareTests(unittest.TestCase):
+    def test_net_lengths(self):
+        scope = bench.checked_uuids(BOARD)
+        self.assertEqual(scope.length_items, {"t1", "t2", "v1", "a1", "pad"})
+        items = [{"uuid": u, "description": "Track [D[0]] on top"} for u in ("t1", "a1")]
+        k = {"type": "length_out_of_range", "severity": "error", "items": items,
+             "description": "Track length out of range (rule 'bus' min length 4.000001 mm; actual 4 mm)"}
+        ours = dict(k, rule="bus", required=4.000001, actual=4, items=[{"uuid": u, "net": "D[0]"} for u in ("v1", "pad")])
+
+        def compare(left, right):
+            return bench.compare_reports({"violations": left}, {"violations": right}, scope)
+
+        self.assertEqual(compare([k], [ours])["both"], 1)
+        self.assertEqual(compare([k, k], [ours])["missed"], 1)
+        self.assertEqual(compare([k], [ours, ours])["extra"], 1)
+        self.assertEqual(compare([k], [dict(ours, severity="warning")])["severity_diff"], 1)
+        path = {"rules": [{"name": "bus", "from_to": True, "status": "applied"}]}
+        tied = dict(k, description=k["description"].replace("4.000001", "5.0000"))
+        result = bench.compare_reports({"violations": [tied]}, {
+            "custom_rules": path, "violations": [dict(ours, required=5, actual=4.2)]}, scope)
+        self.assertEqual(result["both"], 1)
+        for wrong in (dict(ours, actual=3), dict(ours, required=4.000002), dict(ours, rule="other"), dict(ours, required=5), dict(ours, actual=5),
+                      dict(ours, items=ours["items"][:1]), dict(ours, items=[dict(i, net="D") for i in ours["items"]])):
+            self.assertEqual(compare([k], [wrong])["missed"], 1)
+        for wrong in (dict(k, description="unknown"), dict(k, items=[{"uuid": "e1"}]),
+                      dict(k, items=[{"uuid": "t1"}]), dict(k, items=[items[0]] * 2),
+                      dict(k, items=[items[0], dict(items[1], description="Track [E]")]),
+                      dict(k, description=k["description"].replace("min", "max"))):
+            with self.assertRaises(ValueError):
+                compare([wrong], [ours])
+
+    def test_via_count(self):
+        scope = bench.checked_uuids("""(kicad_pcb (segment (uuid s)) (arc (uuid a)) (via (uuid v))
+                                     (footprint U (uuid f) (pad 1 smd rect (uuid p))) (zone (uuid z)))""")
+        self.assertEqual(scope.count_items, set("savp"))
+
+        def report(*findings):
+            return {"violations": list(findings)}
+
+        def items(ids):
+            return [{"uuid": uid} for uid in ids]
+
+        kind = "too_many_vias"
+        over = dict(type=kind, items=items("v"), severity="error",
+                    description="Too many vias on a connection (rule 'test' max count 0; actual 1)")
+        under = dict(type=kind, items=items("p"), severity="warning",
+                     description="Too few vias on a connection (rule 'test' min count 1; actual 0)")
+        a = dict(type=kind, items=items("vs"), severity="error", actual=1, required=0, rule="test")
+        b = dict(type=kind, items=items("pa"), severity="warning", actual=0, required=1, rule="test")
+        for uid in "vs":
+            cmp = bench.compare_reports(report(under, dict(over, items=items(uid))), report(a, b), scope)
+            self.assertEqual((cmp["both"], cmp["missed"], cmp["extra"], cmp["severity_diff"]), (2, 0, 0, 0))
+        for wrong in [dict(a, items=items("a")), dict(a, rule="wrong"), dict(a, actual=2)]:
+            cmp = bench.compare_reports(report(over), report(wrong), scope)
+            self.assertEqual((cmp["missed"], cmp["extra"]), (1, 1))
+        self.assertEqual(bench.compare_reports(report(over, over), report(a), scope)["missed"], 1)
+        self.assertEqual(bench.compare_reports(report(over), report(a, a), scope)["extra"], 1)
+        self.assertEqual(bench.compare_reports(report(under), report(dict(b, severity="error")), scope)["severity_diff"], 1)
+        for bad in [dict(over, items=items("f")), dict(over, items=items("vs")), dict(over, description="bad"),
+                    dict(over, description=over["description"].replace("many", "few"))]:
+            with self.assertRaises(ValueError):
+                bench.compare_reports(report(bad), report(a), scope)
+        for bad in [dict(a, actual=0), dict(a, actual=0.1), dict(a, items=items("vv")), dict(a, items=items("z"))]:
+            with self.assertRaises(ValueError):
+                bench.compare_reports(report(over), report(bad), scope)
+
+    def test_tuning_profiles(self):
+        scope = bench.checked_uuids("(kicad_pcb)")
+        label = "Missing tuning profile (Net Class: Ghost, Tuning Profile: X)"
+        k = dict(type="missing_tuning_profile", severity="warning", description=label, items=[])
+        h = dict(k, rule=label)
+        ref = {"violations": [k, k]}
+
+        def compare(*ours):
+            return bench.compare_reports(ref, {"violations": list(ours)}, scope)
+
+        self.assertEqual(bench.ledger(ref, scope)["total"], 0)
+        self.assertEqual(compare(h, h)["both"], 2)
+        self.assertEqual(compare(h)["missed"], 1)
+        self.assertEqual(compare(h, dict(h, severity="error"))["severity_diff"], 1)
+        wrong = compare(h, dict(h, rule=label.replace("Ghost", "Other")))
+        self.assertEqual((wrong["missed"], wrong["extra"]), (1, 1))
+        for bad in (dict(h, rule="unknown"), dict(h, items=[{"uuid": "p"}])):
+            with self.assertRaises(ValueError):
+                compare(bad)
+
+    def test_net_skews(self):
+        scope = bench.checked_uuids(BOARD)
+        k = {"type": "skew_out_of_range", "severity": "error",
+             "items": [{"uuid": "t1", "description": "Track [D[0]] on top"}],
+             "description": "Skew between tracks out of range (rule 'bus' max skew 0.5000 mm; "
+                            "actual -1.0000 mm; target net length 5.0000 mm (from A); actual 4.0000 mm)"}
+        ours = {"type": "skew_out_of_range", "severity": "error", "rule": "bus",
+                "required": 0.5, "actual": -1.0, "items": [{"uuid": "v1", "net": "D[0]"}]}
+
+        def compare(left, right):
+            return bench.compare_reports({"violations": left}, {"violations": right}, scope)
+
+        self.assertEqual(compare([k], [ours])["both"], 1)
+        self.assertEqual(compare([k], [dict(ours, severity="warning")])["severity_diff"], 1)
+        # Exponent form for 1 nm skew.
+        tiny_k = dict(k, description="Skew between tracks out of range (rule 'bus' max skew 0.0000 mm; "
+                                     "actual -1.000e-06 mm; target net length 5.0000 mm (from A); actual 5.0000 mm)")
+        tiny_o = dict(ours, required=0.0, actual=-1e-6)
+        self.assertEqual(compare([tiny_k], [tiny_o])["both"], 1)
+        # 1 nm violation that KiCad's MessageTextFromValue rounds to equal 4-decimal strings.
+        tie_k = dict(k, description="Skew between tracks out of range (rule 'bus' max skew 4.5000 mm; "
+                                    "actual -4.5000 mm; target net length 4.5000 mm (from A); actual 0.0000 mm)")
+        tie_o = dict(ours, required=4.499999, actual=-4.5)
+        self.assertEqual(compare([tie_k], [tie_o])["both"], 1)
+        # Min skew at 0 (tied with reference) and NPTH pad with no net.
+        min_k = dict(k, items=[{"uuid": "pad", "description": "NPTH pad 1 of J1"}],
+                     description="Skew between tracks out of range (rule 'bus' min skew 0.5000 mm; "
+                                 "actual 0.0000 mm; target net length 5.0000 mm (from ); actual 5.0000 mm)")
+        min_o = dict(ours, required=0.5, actual=0.0, items=[{"uuid": "pad", "net": ""}])
+        self.assertEqual(compare([min_k], [min_o])["both"], 1)
+        # from_to rule ignores exact skew value on path ties.
+        path_r = bench.compare_reports(
+            {"violations": [k]},
+            {"custom_rules": {"rules": [{"name": "bus", "from_to": True, "status": "applied"}]},
+             "violations": [dict(ours, actual=-2.0)]},
+            scope,
+        )
+        self.assertEqual(path_r["both"], 1)
+        for wrong in (dict(ours, actual=-2.0), dict(ours, required=0.4), dict(ours, rule="other"),
+                      dict(ours, items=[{"uuid": "v1", "net": "E"}])):
+            self.assertEqual(compare([k], [wrong])["missed"], 1)
+        for wrong in (dict(k, description="unknown"), dict(k, items=[{"uuid": "e1"}]),
+                      dict(k, items=[{"uuid": "t1"}, {"uuid": "t2"}]),
+                      dict(k, items=[{"uuid": "t1", "description": "Track on top"}]),
+                      dict(k, description=k["description"].replace("max skew 0.5000", "min skew 0.5000")),
+                      dict(k, description=k["description"].replace("actual -1.0000", "actual 1.0000"))):
+            with self.assertRaises(ValueError):
+                compare([wrong], [ours])
+
+    def test_diff_pair_gaps(self):
+        scope = bench.checked_uuids('(kicad_pcb (segment (uuid p)) (arc (uuid n)) (via (uuid v)))')
+        self.assertEqual(scope.tracks, {"p", "n"})
+
+        def report(*pairs):
+            return {"violations": [{"type": "diff_pair_gap_out_of_range", "severity": severity,
+                                    "items": [{"uuid": uid} for uid in ids]} for ids, severity in pairs]}
+
+        both = report(("pn", "error"), ("pn", "warning"))
+        self.assertEqual(bench.compare_reports(both, both, scope)["both"], 2)
+        one = bench.compare_reports(both, report(("pn", "warning")), scope)
+        self.assertEqual((one["missed"], one["severity_diff"]), (1, 0))
+        other = bench.compare_reports(both, report(("np", "warning"), ("pn", "error"), ("pn", "error")), scope)
+        self.assertEqual((other["extra"], other["severity_diff"]), (1, 1))
+        for ids in ("p", "pv"):
+            with self.assertRaises(ValueError):
+                bench.compare_reports(report((ids, "error")), both, scope)
+
+    def test_uncoupled_lengths(self):
+        scope = bench.checked_uuids(BOARD)
+        self.assertEqual(scope.vias, {"v1"})
+        ref = {"type": bench.UNCOUPLED, "severity": "warning",
+               "description": "Differential uncoupled length too long (r maximum uncoupled length 5.0000 mm; actual 5.1574 mm)",
+               "items": [{"uuid": "v1", "description": "Via [D[1]+] on F.Cu - B.Cu"},
+                         {"uuid": "t1", "description": "Track [D[1]-] on F.Cu, length 1 mm"}]}
+        ours = {"type": bench.UNCOUPLED, "severity": "warning", "rule": "r", "required": 5, "actual": 5.157419,
+                "items": [{"uuid": "a1", "net": "D[1]+"}, {"uuid": "t1", "net": "D[1]-"}]}
+
+        def compare(k, o):
+            return bench.compare_reports({"violations": k}, {"violations": o}, scope)
+
+        self.assertEqual(compare([ref], [ours])["both"], 1)
+        escaped = dict(ours, items=[{"uuid": "t2", "net": "D{slash}1+"}])
+        shown = dict(ref, items=[{"uuid": "v1", "description": "Via [D/1+] on F.Cu - B.Cu"}])
+        self.assertEqual(compare([shown], [escaped])["both"], 1)
+        self.assertEqual(compare([ref, ref], [ours])["missed"], 1)
+        self.assertEqual(compare([ref], [dict(ours, severity="error")])["severity_diff"], 1)
+        for wrong in (dict(ours, rule="other"), dict(ours, required=4), dict(ours, actual=5.1575),
+                      dict(ours, items=ours["items"][::-1])):
+            result = compare([ref], [wrong])
+            self.assertEqual((result["missed"], result["extra"]), (1, 1))
+        for limit, actual in [("0.999999", "1"), ("0", "1.000e-06")]:
+            desc = "(r maximum uncoupled length %s mm; actual %s mm)" % (limit, actual)
+            left = dict(ref, items=ref["items"][:1], description=desc)
+            right = dict(ours, items=ours["items"][:1], required=float(limit), actual=float(actual))
+            self.assertEqual(compare([left], [right])["both"], 1)
+        for bad in (dict(ref, description="unknown"), dict(ref, items=[]), dict(ref, items=[{"uuid": "pad"}]),
+                    dict(ref, items=[{"uuid": "a1"}]), dict(ref, description="(r maximum uncoupled length 5 mm; actual 2 mm)")):
+            with self.assertRaises(ValueError):
+                compare([bad], [ours])
+
     def test_directed_angles(self):
         def angle(a, b, value, severity="error"):
             return {"type": "track_angle", "items": [{"uuid": a}, {"uuid": b}], "severity": severity,
@@ -538,6 +723,19 @@ class CheckKicadTests(unittest.TestCase):
             graph.GetUnconnectedCount.return_value = 2
             graph.GetConnectedItems.side_effect = lambda item: [a, b]
             self.assertEqual(len(check_kicad.check_clusters(tmp, summary)), 3)
+
+    def test_from_to_fixture(self):
+        folder = os.path.join(ROOT, "tests", "kicad")
+        with mock.patch.object(sys, "path", [folder] + sys.path):
+            import make_boards
+        with tempfile.TemporaryDirectory() as tmp:
+            for make in (make_boards.custom_rules, make_boards.from_to, make_boards.from_to_missing):
+                board = make()
+                board.write(tmp)
+                for kind in ("pcb", "pro", "dru"):
+                    name = board.name + ".kicad_" + kind
+                    with open(os.path.join(tmp, name), "rb") as actual, open(os.path.join(folder, name), "rb") as expected:
+                        self.assertEqual(actual.read(), expected.read(), name)
 
     def test_stable_uuids(self):
         sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
@@ -941,6 +1139,19 @@ class RunTests(unittest.TestCase):
 
         valid = kicad_report(self.board)
         self.assertEqual(read(valid), valid)
+        missing = dict(type="missing_tuning_profile", severity="warning", items=[])
+        with_profile = dict(valid, violations=[missing])
+        self.assertEqual(read(with_profile), with_profile)
+        with self.assertRaisesRegex(ValueError, "wrong item count"):
+            read(dict(valid, violations=[dict(missing, items=[{"uuid": "p"}])]))
+        for n in range(4):
+            items = self.items("t1", "v1", "a1")[:n]
+            report = dict(valid, violations=[{"type": bench.UNCOUPLED, "severity": "error", "items": items}])
+            if n in (1, 2):
+                self.assertEqual(read(report), report)
+            else:
+                with self.assertRaisesRegex(ValueError, "item count"):
+                    read(report)
         for key in valid:
             partial = valid.copy()
             del partial[key]

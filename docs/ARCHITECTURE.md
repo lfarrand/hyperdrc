@@ -24,7 +24,9 @@ nanometre, and every value read from a file is rounded to one).
 | `kicad_arc.hpp/.cpp` (internal) | KiCad 10.0.9 uses `CalcArcCenter` to round the centre and measures the radius from the start point. The reader uses this geometry for tracks, custom pads and outline arcs. It sets `Board::incomplete_geometry` for the two-chord fallback (arcs and circles), arcs in Edge.Cuts polygons and three-point arcs with equal ends and a different midpoint. The reader also sets it for an Edge.Cuts graphic that it skips (a Bezier curve or an arc in the format before KiCad 6). |
 | `kicad_arc_collide.hpp/.cpp` (internal) | KiCad 10.0.9's test of an arc against a circle, a segment, a rectangle on the axes and another arc, ported step for step. It is not the exact distance: KiCad connects an arc to a rectangle only where the arc's centre line crosses its outline, and its angle test loses the far end of some arcs. An arc that is a line to the nanometre is a segment there, as in KiCad. |
 | `track_checks.hpp/.cpp` (internal) | What KiCad 10.0.9 measures for `track_angle` and `track_segment_length`: the joint of two tracks and its angle, a track's length, the polygon KiCad draws for a pad, and whether a point is in a pad. |
-| `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). Also the graph of what touches what (`CopperGraph`), with each island of each zone fill as a node. |
+| `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). Also the graph of what touches what (`CopperGraph`), with each island of each zone fill as a node, and `fromTo()` path selection between pads. |
+| `length.hpp/.cpp` | Net and path length as KiCad 10.0.9 measures it: tracks, arcs, merged collinear tracks, clipped traces inside pads and vias, stackup via heights, pad-to-die lengths, and tuning-profile delay sums. |
+| `diffpair.hpp/.cpp` (internal) | Differential pair coupling geometry (`coupled_tracks`), blocking tests, and uncoupled track/arc length sums (`uncoupled_length`). |
 | `thermal.hpp/.cpp` (internal) | Pad outlines at half the thermal gap, fill crossings and manual spokes. |
 | `dangling.hpp/.cpp` | Track ends and vias that connect to nothing (`TestTrackEndpointDangling`), from the graph. |
 | `areas.hpp/.cpp` (internal) | Courtyards from their graphics, and the area tests: overlap deeper than the DRC epsilon, enclosure, track keepouts. |
@@ -33,7 +35,7 @@ nanometre, and every value read from a file is rounded to one).
 | `constraints.hpp/.cpp` | Which value of a constraint applies to an item or a pair (`DRC_ENGINE::EvalRules`): implicit rules, then custom rules in file order. |
 | `margins.hpp/.cpp` (internal) | How far each kind of item's bounding box is grown, so that the broad phase misses no pair a rule can apply to. |
 | `resolve_cache.hpp` (internal) | The cache of resolved constraints: a flat table with a hash map behind it. |
-| `json.hpp/.cpp`, `rules.hpp/.cpp`, `project.hpp/.cpp` | The `.kicad_pro` reader: constraints, net classes, assignments, patterns, priorities, diff pair gaps, severities. |
+| `json.hpp/.cpp`, `rules.hpp/.cpp`, `project.hpp/.cpp` | The `.kicad_pro` reader: constraints, net classes, assignments, patterns, priorities, diff pair gaps, tuning profiles and severities. |
 | `drc.hpp/.cpp` | The checker. |
 | `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a tangent visibility graph and Dijkstra; a `Network` of many conductors for many searches. |
 | `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops and unplated holes as the body, copper as pieces, curves chorded on the side that shortens a path. |
@@ -234,6 +236,36 @@ minimum through hole: the narrow side against the minimum, the long side against
 maximum), annular ring (vias by formula; pads by formula for simple shapes and measured for
 custom, offset, trapezoid and chamfered pads), and the length of each track and arc when a
 `track_segment_length` rule asks for it.
+
+**Matched length, skew and via count** (`DRC_TEST_PROVIDER_MATCHED_LENGTH`, `Checker::length_checks`).
+Every track, arc, via and pad on copper is evaluated against `length`, `skew` and `via_count`
+rules. Each item enters the union set for the last matching parent rule of each constraint type,
+grouped by propagated net. For `via_count`, each selected via counts as one only when
+`use_height_for_length_calcs` is enabled in the project. For `length` and `skew`, `measure_length`
+(`src/length.cpp`) merges collinear tracks, clips tracks inside pads and vias, adds stackup via
+heights and pad-to-die lengths, and checks min/max bounds (`length_out_of_range`,
+`skew_out_of_range` for groups or `within_diff_pairs`). Unsupported geometry increments
+`DrcResult::net_lengths_unchecked` and marks the run incomplete; time-domain (`ps`/`fs`) length
+and skew rules are marked not applied.
+
+**Differential pairs and tuning profiles** (`DRC_TEST_PROVIDER_DIFF_PAIR_COUPLING`,
+`Checker::diff_pair_checks`). Tracks, arcs and vias of differential pairs (`+`/`-`, `P`/`N`,
+with optional trailing digits and underscores) are grouped by pair and `diff_pair_uncoupled`
+rule name. `coupled_tracks` (`src/diffpair.cpp`) matches parallel segments and concentric arcs
+on the same layer; `gap_blocked` probes the broad phase (`BroadPhase`) for intervening copper
+that blocks coupling. Gaps outside `diff_pair_gap` (from custom rules, tuning profiles or board
+minimum) report `diff_pair_gap_out_of_range`; uncoupled length exceeding `diff_pair_uncoupled`
+reports `diff_pair_uncoupled_length_too_long`. Project tuning profiles (`src/project.cpp`,
+`src/rules.cpp`, `src/constraints.cpp`) generate `missing_tuning_profile` findings for named
+classes whose profile is absent, and implicit track width, diff pair gap and clearance rules
+ordered in KiCad 10.0.9's three buckets (`Default`, complete single netclasses, and composite
+netclasses by full effective name including `,Default`).
+
+**`fromTo()` paths** (`from_to` in `src/connectivity.cpp`). For each `fromTo(from, to)` call in
+applied rules, the checker matches pad patterns (case-insensitive, with KiCad's reversed argument
+order from `LIBEVAL`) and collects all copper graph nodes on shortest paths between them into
+`RuleItem::paths` before rule binding. Unread board copper graphics mark `fromTo()` rules not
+applied so the run fails closed.
 
 **Track angles** (`DRC_TEST_PROVIDER_TRACK_ANGLE`, `Checker::track_angle_checks`). The
 connectivity pass lists the pairs of tracks whose copper meets, only when a `track_angle` rule

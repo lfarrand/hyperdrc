@@ -72,6 +72,9 @@ enum class IslandState { Connected, Single, Isolated };
 // One entry per zone and stored fill. A single connection affects the thermal check.
 std::vector<std::vector<IslandState>> island_states(const Board& b, const CopperGraph& graph);
 
+// Graph nodes on the paths selected by KiCad's fromTo rule function, including both pads.
+std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::string_view from, std::string_view to);
+
 struct RatsnestResult {
     struct Edge {
         std::uint32_t source, target;  // indices in CopperGraph::nodes

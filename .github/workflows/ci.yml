@@ -132,7 +132,7 @@ jobs:
         run: |
           mkdir -p corpus
           echo "inputs from earlier runs: $(ls corpus | wc -l)"
-          cp fuzz/corpus/* corpus/
+          cp fuzz/corpus/* tests/length/length_probe.kicad_pcb corpus/
           build/fuzz/fuzz_board -max_total_time=120 -max_len=8192 -rss_limit_mb=2048 corpus
       - name: Keep only the inputs that add coverage
         # Without this step the corpus grows with each run.
@@ -210,6 +210,12 @@ jobs:
           set -o pipefail
           python3 tools/bench.py --hyperdrc build/hyperdrc --demos tests/kicad/*.kicad_pcb --out bench-out \
             --json bench.json --max-missed 0 --max-extra 0 --max-severity-diff 0 | tee bench.md
+      - name: Compare net lengths with KiCad
+        run: |
+          python3 tests/length/make_board.py
+          git diff --exit-code -- tests/length
+          python3 tests/length/check.py build/hd_length_probe /usr/share/kicad/demos/vme-wren/vme-wren.kicad_pcb \
+            bench-out/vme-wren.hyperdrc.json
       - name: KiCad's answers on the purpose-made boards
         run: python3 tests/kicad/check_kicad.py --clusters bench.json bench-out
       - name: Check the finding types in the KiCad reports

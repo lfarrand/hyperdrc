@@ -1,6 +1,14 @@
 {
   "kicad_version": "10.0.9",
   "boards": {
+    "lengths": {
+      "why": "KiCad groups items by rule and net. The limits include equality. Two layer rules fail by 1 nm. A path omits a branch. A selector with two matching pad names has no path. The via, arc and pad add length. A target alone and an ignored rule replace earlier limits.",
+      "kicad": {
+        "length_out_of_range/error": 7,
+        "length_out_of_range/warning": 1,
+        "track_dangling/warning": 12
+      }
+    },
     "kicad_limits": {
       "why": "KiCad stops at 199 findings of a type (210 vias here); with --all-track-errors both tracks at the joint are reported",
       "kicad": {
@@ -46,6 +54,21 @@
         "track_dangling/warning": 18,
         "via_dangling/warning": 1,
         "unconnected_items/error": 1
+      }
+    },
+    "from_to": {
+      "why": "KiCad starts at each pad that matches the second pattern. The first pattern must select one name on another pad. The paths include the pads, two branches and a via. A zone can shorten a path only after tracks connect the pads.",
+      "kicad": {
+        "items_not_allowed/error": 6,
+        "track_width/error": 2,
+        "track_width/warning": 2,
+        "via_diameter/error": 1
+      }
+    },
+    "from_to_missing": {
+      "why": "The fromTo call has only one argument. KiCad rejects the rule file and skips the independent width rule.",
+      "kicad": {
+        "track_dangling/warning": 1
       }
     },
     "pad_shapes": {
@@ -613,6 +636,129 @@
       "kicad": {
         "starved_thermal/error": 6,
         "starved_thermal/warning": 1
+      }
+    },
+    "via_counts": {
+      "why": "Count each net separately. Four vias of different types exceed two. Two meet the limit. A pad, a track and an arc each select a net with zero vias. The pad on B.Cu uses the F.Cu rule. Also check warning and ignore. On MIX a length rule and a second rule both check the same two vias.",
+      "kicad": {
+        "via_dangling/warning": 12,
+        "too_many_vias/error": 7,
+        "unconnected_items/error": 5,
+        "track_dangling/warning": 2,
+        "too_many_vias/warning": 1
+      }
+    },
+    "via_counts_no_height": {
+      "why": "With via height disabled, KiCad counts zero vias on a net with two. The minimum is one.",
+      "kicad": {
+        "via_dangling/warning": 2,
+        "too_many_vias/error": 1,
+        "unconnected_items/error": 1
+      }
+    },
+    "diff_pairs": {
+      "why": "Check P/N, +/-, a numeric suffix, a back layer warning and two arcs. A third track blocks the gap. The class gap is a routing target. The board minimum applies to CLK. Check a length 1 nm above the limit, an ignored gap rule and repeated gaps when the length fails.",
+      "kicad": {
+        "clearance/error": 1,
+        "diff_pair_gap_out_of_range/error": 7,
+        "diff_pair_uncoupled_length_too_long/error": 7,
+        "track_dangling/warning": 21,
+        "diff_pair_gap_out_of_range/warning": 1
+      }
+    },
+    "tuning": {
+      "why": "The warning profile sets a minimum and maximum width and gap. The gap also reduces clearance. Check a missing profile on a used and an unused class. Check different profiles on the two nets of a pair.",
+      "kicad": {
+        "clearance/warning": 3,
+        "missing_tuning_profile/warning": 2,
+        "track_width/warning": 2,
+        "diff_pair_gap_out_of_range/warning": 3
+      }
+    },
+    "tuning_ignore": {
+      "why": "Ignore geometry violations. The missing profile warnings still apply.",
+      "kicad": {
+        "missing_tuning_profile/warning": 2
+      }
+    },
+    "tuning_error": {
+      "why": "Check error severity for each geometry rule and for both missing profiles.",
+      "kicad": {
+        "clearance/error": 1,
+        "missing_tuning_profile/error": 2,
+        "track_width/error": 2,
+        "diff_pair_gap_out_of_range/error": 2
+      }
+    },
+    "tuning_fast": {
+      "why": "No net class reduces clearance for a pair. KiCad uses its fast clearance check and skips the profile clearance. The width and gap rules still apply.",
+      "kicad": {
+        "clearance/error": 3,
+        "missing_tuning_profile/warning": 2,
+        "track_width/warning": 2,
+        "diff_pair_gap_out_of_range/warning": 2
+      }
+    },
+    "tuning_inherit": {
+      "why": "Named and composite net classes inherit Default diff_pair_gap and clearance in priority order, disabling KiCad's fast clearance path when effective gap is below effective clearance.",
+      "kicad": {
+        "clearance/error": 3,
+        "diff_pair_gap_out_of_range/error": 1
+      }
+    },
+    "tuning_comp_override": {
+      "why": "A non-pair board net on a composite net class with effective diff_pair_gap below effective clearance disables KiCad's fast clearance path so another pair's tuning profile clearance applies.",
+      "kicad": {
+        "diff_pair_gap_out_of_range/error": 1
+      }
+    },
+    "tuning_order_bucket": {
+      "why": "KiCad evaluates complete single netclasses (bucket 1) before composite netclasses (bucket 2), so composite [A, B] (PZZ 0.20 mm) overrides complete single class Z (PAA 0.12 mm) for clearance in either net order, and for diff_pair_gap_out_of_range on the pair whose positive net carries [A, B].",
+      "kicad": {
+        "clearance/error": 2,
+        "diff_pair_gap_out_of_range/error": 1
+      }
+    },
+    "tuning_order_prefix": {
+      "why": "KiCad orders composite netclasses by their full effective name including ',Default', so 'A,Default' (PZZ 0.20 mm) overrides 'A,B,Default' (PAA 0.12 mm) for clearance in either net order, and for diff_pair_gap_out_of_range on the pair whose positive net carries [A].",
+      "kicad": {
+        "clearance/error": 2,
+        "diff_pair_gap_out_of_range/error": 1
+      }
+    },
+    "skews": {
+      "why": "Check group skew and within_diff_pairs skew, reference ties by net name and netcode, 1 nm skew in exponent form, negative max, opt-only, rule severities, combined length and skew with a second skew override, layer filters, fromTo paths, via height and pad-to-die length.",
+      "kicad": {
+        "length_out_of_range/error": 1,
+        "skew_out_of_range/error": 11,
+        "skew_out_of_range/warning": 1,
+        "track_dangling/warning": 28,
+        "unconnected_items/error": 1
+      }
+    },
+    "diff_uncoupled": {
+      "why": "Check one and two tails, a gap that the project hides, an empty side, vias, two layers and two arcs of different radii. With an ignored gap rule, the first length rule sets the limit. Check an escaped net name.",
+      "kicad": {
+        "diff_pair_uncoupled_length_too_long/error": 1,
+        "track_dangling/warning": 18,
+        "via_dangling/warning": 1,
+        "diff_pair_uncoupled_length_too_long/warning": 6
+      }
+    },
+    "diff_uncoupled_no_gap": {
+      "why": "When Default omits diff_pair_gap and min_clearance is 0, KiCad suppresses diff_pair_uncoupled on Default-only pairs (D+) because the gap rule has no name, while a custom netclass (HS_A+) and a named custom diff_pair_gap rule (CG+) still run. A 45-degree diagonal coupled segment rounds to 1,414,214 nm, so uncoupled 1,999,999 nm passes max 1.999999 mm (DIAGP+) and fails max 1.999998 mm (DIAGF+).",
+      "kicad": {
+        "diff_pair_uncoupled_length_too_long/error": 3,
+        "track_dangling/warning": 12
+      }
+    },
+    "diff_uncoupled_min_clr": {
+      "why": "When Default omits diff_pair_gap but min_clearance is above 0, KiCad names the gap rule 'board minimum', so diff_pair_uncoupled still runs on Default-only pairs (D+ and MIN+) and MIN+ also gets board-minimum diff_pair_gap findings.",
+      "kicad": {
+        "clearance/error": 1,
+        "diff_pair_gap_out_of_range/error": 2,
+        "diff_pair_uncoupled_length_too_long/error": 2,
+        "track_dangling/warning": 4
       }
     }
   }

@@ -119,6 +119,9 @@ TEST_CASE("kicad wildcard and diff pair suffix", "[dru]") {
     // '?' is one character, not one byte
     CHECK(kicad_matches("R?", "R\xCE\xA9"));
     CHECK_FALSE(kicad_matches("R??", "R\xCE\xA9"));
+    CHECK(kicad_matches("r?", "R\xCE\xA9", false));
+    CHECK_FALSE(kicad_matches("r??", "R\xCE\xA9", false));
+    CHECK_FALSE(kicad_matches("*??", "\xCE\xA9", false));
     CHECK(kicad_matches("", ""));
     CHECK_FALSE(kicad_matches("", "a"));
     CHECK_FALSE(kicad_matches("a?", "a"));
@@ -351,9 +354,9 @@ TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
 
     Condition u = compile_condition("A.fromTo('U1-*', 'U2-*') && A.Pin_Name == 'x' && A.memberOf('g')");
     CHECK(u.error.empty());
-    REQUIRE(u.unsupported.size() == 3);
-    CHECK_THAT(u.unsupported[0], ContainsSubstring("fromTo()"));
-    CHECK_THAT(u.unsupported[1], ContainsSubstring("A.Pin_Name"));
+    REQUIRE(u.unsupported.size() == 2);
+    CHECK_THAT(u.unsupported[0], ContainsSubstring("A.Pin_Name"));
+    CHECK_THAT(u.unsupported[1], ContainsSubstring("memberOf()"));
     CHECK_FALSE(evaluate(u, w, a, nullptr, 0));
     CHECK(compile_condition("A.inDiffPair()").unsupported.size() == 1);        // wrong argument count
     CHECK(compile_condition("A.inDiffPair(1)").unsupported.size() == 1);       // not a string
@@ -544,9 +547,8 @@ TEST_CASE("rule files: rules, layers, severities and constraints", "[dru]") {
     CHECK(f.rules[7].condition->area_calls[0].first == AreaFn::IntersectsKeepout);
     CHECK(f.rules[7].condition->area_calls[0].second == "k");
     CHECK(f.rules[7].checked());
-    CHECK_FALSE(f.rules[8].checked());  // length: not something HyperDRC checks
-    CHECK_FALSE(f.rules[8].applied());
-    CHECK(f.rules[8].not_applied.size() == 1);  // fromTo noted all the same
+    CHECK(f.rules[8].applied());
+    CHECK(f.rules[8].condition->path_calls == std::vector<FromTo>{{"b", "a"}});
     CHECK_THAT(f.rules[9].not_applied[0], ContainsSubstring("text variables"));
     CHECK(constraint_name(Constraint::HoleToHole) == std::string("hole_to_hole"));
     CHECK_FALSE(constraint_checked(Constraint::Other));
@@ -648,7 +650,50 @@ TEST_CASE("the demo boards' rule files parse cleanly", "[dru]") {
     REQUIRE(w.rules[0].condition);
     CHECK(w.rules[0].condition->area_calls.size() == 2);
     CHECK(w.rules[1].applied());
-    CHECK_FALSE(w.rules[2].checked());
+    CHECK(w.rules[2].applied());
+    CHECK(w.rules[2].constraints.front().type == Constraint::Length);
+    CHECK(w.rules[2].constraints.front().opt == 43000000);
+    CHECK(std::string(constraint_name(Constraint::Length)) == "length");
+}
+
+TEST_CASE("length: delay requires a separate calculation", "[dru][length]") {
+    auto file = parse_rule_file(R"((version 1)
+        (rule delay (constraint length (min 25ps) (opt 30000fs)))
+        (rule long (constraint length (max 3000mm)))
+        (rule shared (constraint length (max 5mm)) (constraint via_count (max 2)))
+        (rule space (constraint length (min 2mil) (max 1in))))", kLayers);
+    CHECK(file.errors.empty());
+    REQUIRE(file.rules.size() == 4);
+    CHECK_FALSE(file.rules[0].applied());
+    CHECK_FALSE(file.rules[1].applied());
+    CHECK(file.rules[2].applied());
+    CHECK(file.rules[3].applied());
+    CHECK_FALSE(parse_rule_file("(version 1) (rule mixed (constraint length (min 2mm) (max 4ps)))", kLayers).errors.empty());
+}
+
+TEST_CASE("fromTo argument count matches KiCad 10.0.9", "[dru][length]") {
+    // KiCad rejects fromTo() with 0 or 1 arguments, including nested calls.
+    CHECK_THAT(compile_condition("A.fromTo()").error, ContainsSubstring("missing argument to fromTo()"));
+    CHECK_THAT(compile_condition("A.fromTo('U1-1')").error, ContainsSubstring("missing argument to fromTo()"));
+    CHECK_FALSE(parse_rule_file(R"X((version 1) (rule r (condition "A.fromTo()") (constraint length (min 1mm))))X", kLayers).errors.empty());
+    CHECK_FALSE(parse_rule_file(R"X((version 1) (rule r (condition "A.fromTo('U1-1')") (constraint length (min 1mm))))X", kLayers).errors.empty());
+    CHECK_FALSE(parse_rule_file(R"X((version 1) (rule r (condition "A.getField(A.fromTo('U1-1'))") (constraint length (min 1mm))))X", kLayers).errors.empty());
+
+    // Two empty strings are accepted.
+    const RuleFile empty_pair = parse_rule_file(R"X((version 1) (rule r (condition "A.fromTo('', '')") (constraint length (min 1mm))))X", kLayers);
+    CHECK(empty_pair.errors.empty());
+    REQUIRE(empty_pair.rules.size() == 1);
+    CHECK(empty_pair.rules[0].applied());
+
+    // Three arguments do not reject the rule file; HyperDRC marks only the rule not applied.
+    const Condition three = compile_condition("A.fromTo('U1-1', 'U2-1', 'U3-1')");
+    CHECK(three.error.empty());
+    REQUIRE(three.unsupported.size() == 1);
+    CHECK_THAT(three.unsupported[0], ContainsSubstring("fromTo() with 3 arguments"));
+    const RuleFile extra = parse_rule_file(R"X((version 1) (rule r (condition "A.fromTo('U1-1', 'U2-1', 'U3-1')") (constraint length (min 1mm))))X", kLayers);
+    CHECK(extra.errors.empty());
+    REQUIRE(extra.rules.size() == 1);
+    CHECK_FALSE(extra.rules[0].applied());
 }
 
 namespace hd {
@@ -809,4 +854,62 @@ TEST_CASE("bound conditions use the board and the complete set of inputs", "[dru
     CHECK(check(0, 1));
     CHECK_FALSE(check(0, 3));
     CHECK(w.names == 0);
+}
+
+TEST_CASE("fromTo tests the selected item and the ordered pair of patterns", "[dru]") {
+    World w;
+    auto a = track(1, 0), b = track(1, 0);
+    auto c = compile_condition("B.FROMTO('U1-*', 'J?') && A.Width == 0.2mm");
+    REQUIRE(c.error.empty());
+    CHECK(c.unsupported.empty());
+    CHECK(c.per_item);
+    CHECK(c.uses_b);
+    // LIBEVAL runs the second argument first. J? supplies the starts.
+    REQUIRE(c.path_calls == std::vector<FromTo>{{"J?", "U1-*"}});
+    b.paths = c.path_calls;
+    CHECK(evaluate(c, w, a, &b, 0));
+    CHECK(evaluate(c, w, b, &a, 0));
+    CHECK_FALSE(evaluate(c, w, b, nullptr, 0));
+    CHECK_FALSE(evaluate(compile_condition("A.fromTo('J?', 'U1-*')"), w, b, nullptr, 0));
+    CHECK(evaluate(compile_condition("!A.fromTo('U1-*', 'J?')"), w, a, nullptr, 0));
+    CHECK_FALSE(compile_condition("A.fromTo(1,'J1')").error.empty());  // comma is the decimal separator
+    CHECK_FALSE(compile_condition("A.fromTo()").error.empty());
+    CHECK_FALSE(compile_condition("A.fromTo('U1')").error.empty());
+    CHECK(compile_condition("A.fromTo('U1','')").error.empty());
+    for (const char* text : {"A.fromTo('a','b','c')", "A.fromTo('J1',1mm)", "A.fromTo('U1',B.Reference)"}) {
+        CAPTURE(text);
+        CHECK(compile_condition(text).unsupported.size() == 1);
+    }
+}
+
+TEST_CASE("skew: parsing, options, and fail-closed time limits", "[dru][skew]") {
+    CHECK(std::string(constraint_name(Constraint::Skew)) == "skew");
+    CHECK(constraint_checked(Constraint::Skew));
+    auto file = parse_rule_file(R"rules((version 1)
+        (rule bus (constraint skew (min 0.2mm) (opt 0.5mm) (max 1mm)))
+        (rule dp (constraint skew (max 0.1mm) (within_diff_pairs)))
+        (rule both (constraint length (min 5mm) (max 10mm)) (constraint skew (max 0.5mm) (within_diff_pairs)))
+        (rule delay_ps (constraint skew (max 5ps)))
+        (rule delay_fs (constraint skew (min 500fs) (within_diff_pairs)))
+        (rule huge (constraint skew (max 3000mm)))
+        (rule with_via (constraint skew (max 1mm)) (constraint via_count (max 2)))
+        (rule fromto_skew (condition "A.fromTo('U1-1','U2-1')") (constraint skew (max 1mm))))rules", kLayers);
+    CHECK(file.errors.empty());
+    REQUIRE(file.rules.size() == 8);
+    CHECK(file.rules[0].applied());
+    CHECK_FALSE(file.rules[0].constraints[0].within_diff_pairs);
+    CHECK(file.rules[0].constraints[0].min == 200000);
+    CHECK(file.rules[0].constraints[0].opt == 500000);
+    CHECK(file.rules[0].constraints[0].max == 1000000);
+    CHECK(file.rules[1].applied());
+    CHECK(file.rules[1].constraints[0].within_diff_pairs);
+    CHECK(file.rules[2].applied());
+    CHECK_FALSE(file.rules[3].applied());
+    CHECK_FALSE(file.rules[4].applied());
+    CHECK_FALSE(file.rules[5].applied());
+    CHECK(file.rules[6].applied());
+    CHECK(file.rules[7].applied());
+    CHECK_FALSE(parse_rule_file("(version 1) (rule m (constraint skew (min 1mm) (max 5ps)))", kLayers).errors.empty());
+    CHECK_FALSE(parse_rule_file("(version 1) (rule bad (constraint clearance (min 0.2mm) (within_diff_pairs)))", kLayers).errors.empty());
+    CHECK_FALSE(parse_rule_file("(version 1) (rule extra (constraint skew (within_diff_pairs yes)))", kLayers).errors.empty());
 }

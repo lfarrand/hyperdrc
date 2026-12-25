@@ -60,7 +60,9 @@ struct Via {
     std::optional<std::uint64_t> zone_connections;
     int net = 0;
     bool free = false;    // (free yes): keeps its net whatever it touches
+    bool complex_bore = false;  // per-layer sizes or machining need more than one via diameter
     bool micro = false;   // microvia: the via size and drill rules don't apply to it
+    int preceding_tracks = 0;  // restore file order for differential pair rules
     int group = -1;       // index into Board::groups, -1 = in no group
     std::string uuid;
     int line = 0;
@@ -91,6 +93,8 @@ struct Pad {
     std::uint64_t layers = 0;     // copper layers: bit i is Board::copper_layers[i]
     std::vector<PadCopper> copper;            // copper[0] unless layer_shape says otherwise
     std::vector<std::uint8_t> layer_shape;    // per copper layer, an index into copper (empty: 0)
+    std::int64_t die_delay = 0;   // pad-to-die time, attoseconds
+    std::int64_t die_length = 0;  // pad-to-die distance, nm
     Vec drill;                    // drill size; (0, 0) when there is no hole
     bool oblong = false;          // a slot
     HoleShape hole;               // valid when has_hole()
@@ -195,6 +199,7 @@ struct Group {
     std::string name;
     int parent = -1;              // the group that it is in, -1 = none; never makes a loop
     int footprint = -1;           // a group inside a footprint: index into Board::footprints
+    bool tuning = false;          // a tuning generator, distinct from a group with the same name
 };
 
 // Board copper used for connectivity only. Other checks on graphics are item 10.
@@ -217,6 +222,12 @@ struct Board {
     std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
     std::vector<std::string> nets;          // nets[0] == "" (no net)
     double thickness = 1600000;             // (general (thickness ...)), nm; KiCad's default 1.6 mm
+    // Each copper foil and the dielectric above it. Empty for the default stackup.
+    struct Foil {
+        std::int64_t thickness, above;
+    };
+    std::vector<Foil> stackup;
+    int mask_layers = 0;
     std::vector<Track> tracks;
     std::vector<Via> vias;
     std::vector<EdgeSeg> edges;

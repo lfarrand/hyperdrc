@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -30,11 +31,16 @@ const char* constraint_name(Constraint c) {
         case Constraint::PhysicalClearance: return "physical_clearance";
         case Constraint::PhysicalHoleClearance: return "physical_hole_clearance";
         case Constraint::Creepage: return "creepage";
+        case Constraint::Length: return "length";
+        case Constraint::Skew: return "skew";
         case Constraint::TrackAngle: return "track_angle";
         case Constraint::TrackSegmentLength: return "track_segment_length";
         case Constraint::ZoneConnection: return "zone_connection";
         case Constraint::ThermalGap: return "thermal_relief_gap";
         case Constraint::MinSpokes: return "min_resolved_spokes";
+        case Constraint::ViaCount: return "via_count";
+        case Constraint::DiffPairUncoupled: return "diff_pair_uncoupled";
+        case Constraint::DiffPairGap: return "diff_pair_gap";
         case Constraint::ViaDangling: return "via_dangling";
         case Constraint::Other: break;
     }
@@ -97,10 +103,18 @@ bool wx_matches(std::string_view mask, std::string_view text) {
 
 bool kicad_matches(std::string_view p, std::string_view t, bool case_sensitive) {
     if (case_sensitive) return wx_matches(p, t);
-    auto eq = [](char x, char y) { return lower(x) == lower(y); };
+    // WildCompareString advances by a character for '?' and when it retries '*'.
+    auto next = [t](std::size_t i) {
+        ++i;
+        while (i < t.size() && (static_cast<unsigned char>(t[i]) & 0xC0u) == 0x80u) ++i;
+        return i;
+    };
     std::size_t pi = 0, ti = 0, star = std::string_view::npos, mark = 0;
     while (ti < t.size()) {
-        if (pi < p.size() && (p[pi] == '?' || (p[pi] != '*' && eq(p[pi], t[ti])))) {
+        if (pi < p.size() && p[pi] == '?') {
+            ++pi;
+            ti = next(ti);
+        } else if (pi < p.size() && p[pi] != '*' && lower(p[pi]) == lower(t[ti])) {
             ++pi;
             ++ti;
         } else if (pi < p.size() && p[pi] == '*') {
@@ -108,7 +122,7 @@ bool kicad_matches(std::string_view p, std::string_view t, bool case_sensitive) 
             mark = ti;
         } else if (star != std::string_view::npos) {
             pi = star + 1;
-            ti = ++mark;
+            ti = mark = next(mark);
         } else {
             return false;
         }
@@ -169,13 +183,14 @@ enum class Prop : std::uint8_t {
 enum class Fn : std::uint8_t {
     InDiffPair, IsCoupledDiffPair, HasNetclass, HasExactNetclass, IsPlated, IsMicroVia, IsBlindVia, IsBuriedVia,
     IsBlindBuriedVia, ExistsOnLayer, MemberOfFootprint, MemberOfGroup, MemberOfSheet,
-    MemberOfSheetOrChildren, Area,
+    MemberOfSheetOrChildren, Area, FromToPath,
 };
 
 struct Operand {
     Op op = Op::Number;
     double number = 0;
     std::string str;
+    FromTo path;
     bool wildcard = false;  // string literal holding * or ?
     int item = 0;           // 0 = A, 1 = B, 2 = AB
     Prop prop = Prop::NetName;
@@ -520,6 +535,9 @@ private:
         // LIBEVAL passes the text of each argument node to the function during
         // compilation. The function pops the last argument. A property or an
         // operator has no text. getField checks only that an argument exists.
+        // fromToFunc pops two values even during preflight. An empty stack
+        // makes LIBEVAL reject the rule file. An empty string is a value.
+        if (name == "fromto" && field.kids.size() < 2) throw SyntaxError{"missing argument to fromTo()"};
         const bool group_name = name == "memberofgroup" || name == "memberof";
         const bool sheet_name = name == "memberofsheet" || name == "memberofsheetorchildren";
         const bool component_name = name == "hascomponentclass";
@@ -580,6 +598,7 @@ struct FnInfo {
     int args;
 };
 const FnInfo kFns[] = {
+    {"fromto", Fn::FromToPath, AreaFn::IntersectsArea, 2},
     {"indiffpair", Fn::InDiffPair, AreaFn::IntersectsArea, 1},
     {"iscoupleddiffpair", Fn::IsCoupledDiffPair, AreaFn::IntersectsArea, 0},
     {"hasnetclass", Fn::HasNetclass, AreaFn::IntersectsArea, 1},
@@ -606,7 +625,7 @@ const FnInfo kFns[] = {
     {"insidebackcourtyard", Fn::Area, AreaFn::IntersectsBackCourtyard, 1},
 };
 // Functions KiCad has that HyperDRC doesn't evaluate yet.
-const char* const kKnownFns[] = {"fromto", "memberof",
+const char* const kKnownFns[] = {"memberof",
                                   "getfield", "innetchain", "hasnetchain", "innetchainclass", "hascomponentclass",
                                   "customproperty", "hascustomproperty", "isstackedvia"};
 
@@ -737,9 +756,15 @@ private:
             e->fn = f.fn;
             e->area = f.area;
             e->item = item;
-            for (const auto& k : field.kids) {
+            for (const auto& k : field.kids)
                 if (k->kind != Node::Str) return unsupported(field.text + "() with an argument that isn't a string");
-                e->str = k->text;
+            if (f.fn == Fn::FromToPath) {
+                // LIBEVAL pushes parameters on its compiler stack in source order.
+                // They run in reverse order, so fromToFunc pops the first as "to".
+                e->path = {field.kids[1]->text, field.kids[0]->text};
+                c_.path_calls.push_back(e->path);
+            } else if (f.args == 1) {
+                e->str = field.kids[0]->text;
             }
             if (f.fn == Fn::Area) c_.geometry = true;
             if (f.fn == Fn::ExistsOnLayer) c_.uses_layer = true;
@@ -1020,6 +1045,8 @@ bool in_sheet(const Ctx& c, int fp, std::string_view pattern, bool children) {
 Value call(const Ctx& c, const Operand& e) {
     const RuleItem* it = e.item == 2 ? c.items[0] : c.items[e.item];
     switch (e.fn) {
+        case Fn::FromToPath:
+            return number(it && std::find(it->paths.begin(), it->paths.end(), e.path) != it->paths.end());
         case Fn::InDiffPair: return number(in_diff_pair(c, it, e.str));
         case Fn::IsCoupledDiffPair: {
             const RuleItem* a = c.items[0];
@@ -1550,6 +1577,13 @@ std::optional<double> evaluate_number(std::string_view text) {
 // ---------------------------------------------------------------------------------------------
 // Rule files
 
+bool tuning_pair(const RuleWorld& world, const RuleItem& a, const RuleItem* b, Constraint c) {
+    if (c != Constraint::Clearance) return in_diff_pair({world, {&a, b}, a.layer, c}, &a, "*");
+    std::string other, base;
+    return b && b->connected && a.net && match_dp_suffix(world.net_name(a.net), other, base) &&
+           world.net_name(b->net) == other;
+}
+
 bool DruRule::checked() const {
     return std::any_of(constraints.begin(), constraints.end(), [](const RuleConstraint& c) { return constraint_checked(c.type); });
 }
@@ -1603,10 +1637,15 @@ Constraint constraint_of(const std::string& name) {
         {"creepage", Constraint::Creepage},
         {"track_angle", Constraint::TrackAngle},
         {"track_segment_length", Constraint::TrackSegmentLength},
+        {"length", Constraint::Length},
+        {"skew", Constraint::Skew},
+        {"via_count", Constraint::ViaCount},
         {"via_dangling", Constraint::ViaDangling},
         {"zone_connection", Constraint::ZoneConnection},
         {"thermal_relief_gap", Constraint::ThermalGap},
         {"min_resolved_spokes", Constraint::MinSpokes},
+        {"diff_pair_gap", Constraint::DiffPairGap},
+        {"diff_pair_uncoupled", Constraint::DiffPairUncoupled},
     };
     auto it = kTypes.find(name);
     return it == kTypes.end() ? Constraint::Other : it->second;
@@ -1732,9 +1771,8 @@ private:
             }
         if (r.condition && r.condition->text.find("${") != std::string::npos)
             r.not_applied.push_back("condition uses text variables, which HyperDRC doesn't expand");
-        if (r.condition) {
+        if (r.condition)
             for (const auto& u : r.condition->unsupported) r.not_applied.push_back("condition uses " + u + ", which HyperDRC doesn't evaluate yet");
-        }
         f_.rules.push_back(std::move(r));
     }
 
@@ -1817,9 +1855,19 @@ private:
             r.constraints.push_back(std::move(k));
             return;
         }
+        std::optional<bool> time;
         for (std::size_t i = 2; i < c.items.size(); ++i) {
             const SNode& v = c.items[i];
             const std::string& h = v.head();
+            if (v.is_list && h == "within_diff_pairs") {
+                if (k.type != Constraint::Skew)
+                    error(v.line, "rule '" + r.name + "': within_diff_pairs option invalid for constraint type");
+                else if (v.size() != 1)
+                    error(v.line, "rule '" + r.name + "': unexpected argument to within_diff_pairs");
+                else
+                    k.within_diff_pairs = true;
+                continue;
+            }
             if (!v.is_list || (h != "min" && h != "max" && h != "opt")) {
                 error(v.line, "rule '" + r.name + "': expected min, max or opt");
                 continue;
@@ -1830,20 +1878,35 @@ private:
                 error(v.line, "rule '" + r.name + "': bad " + h + " value '" + text + "'");
                 continue;
             }
-            // Distances need units (mm, mil, in); KiCad rejects a bare number. An angle is a number
-            // of degrees with no unit; KiCad rejects any, "deg" too, and rounds it to whole degrees.
+            // Distances need units (mm, mil, in). Angles and counts take no units.
+            // KiCad rounds both to the nearest integer.
             const bool units = std::any_of(text.begin(), text.end(), [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)); });
-            if (k.type == Constraint::TrackAngle) {
+            if (k.type == Constraint::TrackAngle || k.type == Constraint::ViaCount) {
                 if (units) {
-                    error(v.line, "rule '" + r.name + "': an angle takes no units: '" + text + "'");
+                    error(v.line, "rule '" + r.name + "': " + (k.type == Constraint::ViaCount ? "a count" : "an angle") +
+                                  " takes no units: '" + text + "'");
                     continue;
                 }
             } else if (!units) {
                 error(v.line, "rule '" + r.name + "': missing units for '" + text + "'");
                 continue;
             }
-            (h == "min" ? k.min : h == "max" ? k.max : k.opt) = std::round(*val);
+            if (k.type == Constraint::Length || k.type == Constraint::Skew) {
+                const bool delay = text.find("ps") != std::string::npos || text.find("fs") != std::string::npos;
+                if (time && *time != delay) error(v.line, "rule '" + r.name + "': mixed units for " + k.name);
+                time = delay;
+                if (text.find("deg") != std::string::npos || *val < -2147483648.0 || *val > 2147483647.0)
+                    r.not_applied.push_back(k.name + " limit outside the supported range");
+            }
+            const double value = std::round(*val);
+            if (k.type == Constraint::DiffPairUncoupled &&
+                !(value >= std::numeric_limits<int>::min() && value <= std::numeric_limits<int>::max())) {
+                error(v.line, "rule '" + r.name + "': uncoupled length outside the signed 32-bit range");
+                continue;
+            }
+            (h == "min" ? k.min : h == "max" ? k.max : k.opt) = value;
         }
+        if (time.value_or(false)) r.not_applied.push_back(k.name + " in time units needs propagation delay");
         r.constraints.push_back(std::move(k));
     }
 };

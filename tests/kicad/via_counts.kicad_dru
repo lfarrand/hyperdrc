@@ -1,0 +1,8 @@
+(version 1)
+(rule range (constraint via_count (min 1) (opt 1) (max 2)))
+(rule quiet (condition "A.NetName == 'SKIP'") (severity ignore) (constraint via_count (max 0)))
+(rule one (condition "A.NetName == 'LOW'") (severity warning) (constraint via_count (min 2)))
+(rule inner (layer inner) (condition "A.NetName == 'LAYER'") (constraint via_count (max 0)))
+(rule pad (layer "F.Cu") (condition "A.NetName == 'PAD'") (constraint via_count (min 2)))
+(rule mixed (condition "A.NetName == 'MIX'") (constraint length (max 40mm)) (constraint via_count (max 1)))
+(rule other (condition "A.NetName == 'MIX'") (constraint via_count (max 0)))

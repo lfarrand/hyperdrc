@@ -15,6 +15,7 @@
 #include "hd/board.hpp"
 #include "hd/drc.hpp"
 #include "hd/json.hpp"
+#include "hd/length.hpp"
 #include "hd/project.hpp"
 #include "hd/sexpr.hpp"
 #include "sexpr_mutator.hpp"
@@ -40,6 +41,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         hd::DrcOptions o;
         o.threads = 1;
         hd::run_drc(b, hd::Rules{}, o);
+        const auto c = hd::compute_connectivity(b);
+        if (!c.graph.nodes.empty()) hd::net_length(b, c, {}, c.graph.nodes.front().net);
+        if (b.pads.size() >= 2) hd::length_path(c.graph, 0, 1);
     } catch (const hd::ParseError&) {
     }
     try {

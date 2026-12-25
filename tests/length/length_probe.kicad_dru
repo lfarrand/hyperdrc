@@ -1,0 +1,2 @@
+(version 1)
+(rule probe (constraint length (min 100mm)))

@@ -240,7 +240,7 @@ TEST_CASE("size rules: min and max, net and type conditions", "[constraints]") {
 
 TEST_CASE("custom rules the checker can't apply are ignored, and so is a rejected file", "[constraints]") {
     Rules r = base_rules();
-    r.custom = rules_file("(version 1) (rule a (condition \"A.fromTo('x', 'y')\") (constraint clearance (min 0.1mm)))");
+    r.custom = rules_file("(version 1) (rule a (condition \"A.getField('Part') == 'test'\") (constraint clearance (min 0.1mm)))");
     CHECK(check(pair_board(), r).violations.size() == 1);
     auto bad = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule a (constraint clearance (min 0.1)))", {{"F.Cu"}, {"B.Cu"}}));
     REQUIRE_FALSE(bad->errors.empty());
@@ -323,4 +323,22 @@ TEST_CASE("the resolver on its own", "[constraints]") {
     CHECK(none.max_distance() == 0);
     RuleItem nonet;
     CHECK(*none.resolve(Constraint::Clearance, nonet, &a, 0).min == 200000);
+}
+
+TEST_CASE("fromTo separates equal tracks on different branches in the rule cache", "[constraints]") {
+    Pcb p;
+    p.raw(R"((footprint "pair" (layer "F.Cu") (at 0 0) (property "Reference" "J1")
+               (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))
+               (pad "2" smd circle (at 10 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))))");
+    // The stub and the route have the same net, width, layer and gap to +5V.
+    p.segment(5, 0, 5, 5, 0.2, "F.Cu", "GND").segment(0, 0, 10, 0, 0.2, "F.Cu", "GND");
+    p.segment(5.5, 2, 5.5, 4, 0.2, "F.Cu", "+5V").segment(1, 0.5, 3, 0.5, 0.2, "F.Cu", "+5V");
+    Rules r = base_rules();
+    r.custom = rules_file(R"X((version 1)
+        (rule gap (condition "B.fromTo('J1-1', 'J1-2') && A.NetName == '+5V'") (constraint clearance (min 0.4mm)))
+        (rule width (condition "A.fromTo('J1-1', 'J1-2') && !A.intersectsArea('missing')")
+                    (constraint track_width (min 0.3mm))))X");
+    const auto result = check(p.str(), r);
+    CHECK(count(result, vt::kClearance) == 1);
+    CHECK(count(result, vt::kTrackWidth) == 1);
 }
