@@ -18,6 +18,9 @@
 // of its net connected to it reaches that layer (PCB_VIA::FlashLayer, PAD::FlashLayer). Where
 // it has no pad, KiCad's DRC tests its bare hole with the copper clearance.
 //
+// On a layer a backdrill, counterbore or countersink reaches, a via or pad counts as the bore's
+// circle, whatever its copper there (GetEffectiveShape).
+//
 // Free pads (pin type free, on an unconnected-(...) net) take the net of the first track that
 // touches them: the net that does, when only one does.
 
@@ -30,12 +33,24 @@
 
 namespace hd {
 
+// A track or arc connected to a via or pad on a layer where that is backdrilled or
+// post-machined.
+struct BoredEnd {
+    int track = 0;     // index into Board::tracks
+    bool pad = false;  // `index` is into Board::pads, else Board::vias
+    int index = 0;
+};
+
 struct Connectivity {
     std::vector<int> track_net;       // per track: its net after propagation
     std::vector<int> via_net;         // per via: its net after propagation
     std::vector<std::uint64_t> via;   // per via: copper layers where it has its pad
     std::vector<std::uint64_t> pad;   // per pad: copper layers where it has copper
     std::vector<int> free_pad_net;    // per pad: the one net of the tracks and vias touching a free pad, else -1
+    std::vector<BoredEnd> bored_ends; // by track, then vias before pads, each in file order
+    // The (track, via) pairs that are connected, sorted. Only when compute_connectivity is asked
+    // for them.
+    std::vector<std::pair<int, int>> track_vias;
     std::size_t renetted = 0;         // tracks and vias whose net propagation changed
     // Clusters of copper of several nets with no pad to decide: KiCad gives each the net of the
     // item it holds first in memory (a std::set of pointers), so its answer for them can change
@@ -48,7 +63,8 @@ struct Connectivity {
 
 // `propagate`: false keeps every item's own net (connections and flashing then use those).
 // `track_links`: fill Connectivity::track_links.
-Connectivity compute_connectivity(const Board& b, bool propagate = true, bool track_links = false);
+// `track_vias`: fill Connectivity::track_vias.
+Connectivity compute_connectivity(const Board& b, bool propagate = true, bool track_links = false, bool track_vias = false);
 
 // KiCad's short net name (after the last '/').
 std::string_view short_net_name(std::string_view net);

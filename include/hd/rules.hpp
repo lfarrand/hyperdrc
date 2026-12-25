@@ -49,8 +49,8 @@ struct Rules {
     std::optional<double> default_diff_pair_gap;  // the Default class's diff pair gap
 
     // Violation type -> "error", "warning" or "ignore" (KiCad's rule_severities). A type not
-    // listed gets KiCad's default: a warning for hole_to_hole and holes_co_located, otherwise
-    // an error. Ignored types are not reported.
+    // listed gets KiCad's default: a warning for hole_to_hole and holes_co_located, ignore for
+    // track_not_centered_on_via, otherwise an error. Ignored types are not reported.
     std::map<std::string, std::string> severities;
 
     std::map<std::string, NetClass> classes;                      // excluding Default

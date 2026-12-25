@@ -119,7 +119,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks fuzz_scan
+      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks fuzz_scan fuzz_courtyard
       - name: Get the reader corpus of an earlier run
         # Each run starts from what the runs before it found: on its branch, else on main. A cache
         # does not change once it is saved, so each run saves its own and takes the newest.
@@ -156,6 +156,7 @@ jobs:
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=64 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_track_checks -max_total_time=60 -max_len=64 -rss_limit_mb=2048
+      - run: build/fuzz/fuzz_courtyard -max_total_time=60 -max_len=512 -rss_limit_mb=2048
       - run: |
           mkdir -p corpus_scan && cp fuzz/corpus/*.kicad_pcb corpus_scan/
           build/fuzz/fuzz_scan -max_total_time=60 -max_len=8192 -rss_limit_mb=2048 corpus_scan

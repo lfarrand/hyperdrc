@@ -1,0 +1,3 @@
+(version 1)
+(rule hv (condition "A.NetName == 'H*' && B.NetName == 'L*'") (constraint creepage (min 2mm)))
+(rule all_hole (condition "A.NetName == 'AH' && B.NetName == ''") (constraint creepage (min 0.45mm)))

@@ -19,6 +19,7 @@ add_library(hd_core STATIC
   src/scan.cpp
   src/sexpr.cpp
   src/geometry.cpp
+  src/machining.cpp
   src/board.cpp
   src/rules.cpp
   src/json.cpp
@@ -26,7 +27,9 @@ add_library(hd_core STATIC
   src/polygon.cpp
   src/pad.cpp
   src/areas.cpp
+  src/courtyard.cpp
   src/connectivity.cpp
+  src/via_centre.cpp
   src/kicad_int.cpp
   src/kicad_arc.cpp
   src/track_checks.cpp

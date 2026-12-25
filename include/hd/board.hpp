@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "hd/geometry.hpp"
+#include "hd/machining.hpp"
 #include "hd/pad.hpp"
 #include "hd/timing.hpp"
 
@@ -60,6 +61,7 @@ struct Via {
     bool free = false;    // (free yes): keeps its net whatever it touches
     bool micro = false;   // microvia: the via size and drill rules don't apply to it
     int group = -1;       // index into Board::groups, -1 = in no group
+    Bores bores;          // its backdrills, counterbores and countersinks
     std::string uuid;
     int line = 0;
 };
@@ -104,6 +106,7 @@ struct Pad {
     int fab_property = 0;
     bool free = false;            // (pintype "free"): a "free" pin, which takes a track's net
     int group = -1;               // its own group (one inside the footprint), -1 = none
+    Bores bores;                  // its backdrills, counterbores and countersinks
     std::string uuid;
     int line = 0;
 
@@ -119,7 +122,8 @@ struct Pad {
 // (curved), or a closed polygon (pts).
 struct FpGraphic {
     std::string kind;             // fp_line, fp_arc, fp_circle, fp_rect, fp_poly
-    Vec a, b;
+    Vec a, b;                     // fp_rect, fp_poly: the points KiCad keeps as its ends
+    std::optional<Vec> mid;       // fp_arc: the middle point as given; fp_circle: the point given on it
     bool curved = false;
     Arc geom;
     std::vector<Vec> pts;         // fp_rect and fp_poly: the corners, closed implicitly
@@ -148,6 +152,9 @@ struct Footprint {
     // The net-tie group a pad number belongs to (the last one naming it), or -1.
     int net_tie_group(std::string_view number) const;
     std::vector<FpGraphic> courtyard[2];  // F.CrtYd, B.CrtYd
+    // A graphic on that layer isn't read as KiCad reads it (a curve, a rounded rectangle, a
+    // scaled footprint): the courtyard checks list the side as not checked.
+    bool courtyard_unread[2] = {false, false};
     int first_pad = 0;            // its pads are Board::pads[first_pad, first_pad + pad_count)
     int pad_count = 0;
     int line = 0;
@@ -207,7 +214,7 @@ struct Board {
     std::vector<Zone> zones;
     std::vector<Group> groups;
     std::vector<std::string> notes;         // things read approximately or skipped
-    bool incomplete_geometry = false;      // geometry that is not read as KiCad's collision check has it
+    bool incomplete_geometry = false;      // geometry KiCad reads in a way HyperDRC doesn't: a note says which
     bool unread_rules = false;             // rules in the board file (KiCad 5), which KiCad uses
     // Graphics and visible text on copper layers, on the board or in footprints, that are not
     // read yet (docs/PLAN.md, items 10 to 12). They are copper all the same: a check that

@@ -132,6 +132,7 @@ TEST_CASE("severities default as in KiCad, and the KiCad 6 hole_near_hole key is
     CHECK(r.severity("hole_to_hole") == "warning");
     CHECK(r.severity("holes_co_located") == "warning");
     CHECK(r.severity("clearance") == "error");
+    CHECK(r.severity("track_not_centered_on_via") == "ignore");
     std::vector<std::string> notes;
     Rules legacy;
     apply_project(parse_json(R"({"board": {"design_settings": {"rule_severities": {"hole_near_hole": "error"}}}})"), legacy, notes);
@@ -146,4 +147,12 @@ TEST_CASE("severities default as in KiCad, and the KiCad 6 hole_near_hole key is
     Rules notstr;
     apply_project(parse_json(R"({"board": {"design_settings": {"rule_severities": {"hole_near_hole": 3}}}})"), notstr, notes);
     CHECK(notstr.severity("hole_to_hole") == "warning");
+    // KiCad 5's courtyard switches win over the current names; missing courtyards are off by default.
+    CHECK(r.severity("missing_courtyard") == "ignore");
+    CHECK(r.severity("malformed_courtyard") == "error");
+    Rules five;
+    apply_project(parse_json(R"({"board": {"design_settings": {"rule_severities": {"legacy_no_courtyard_defined": true, "legacy_courtyards_overlap": false,
+                                "courtyards_overlap": "warning"}}}})"), five, notes);
+    CHECK(five.severity("missing_courtyard") == "error");
+    CHECK(five.severity("courtyards_overlap") == "ignore");
 }

@@ -14,6 +14,8 @@ both with --all-track-errors: without it KiCad stops at the first finding for ea
 layer, in an order that can't be reproduced. KiCad checks far more than hyperdrc does today
 (silkscreen, library checks, ...). The comparison includes only the types and board items
 that HyperDRC checks. It matches findings by type and UUIDs. UUID case has no effect.
+Repeated findings of the courtyard types each count (REPEATED_TYPES); of the other types,
+all findings with the same items count as one:
   both      found by both
   missed    found by KiCad only (hyperdrc should have found it)
   extra     found by hyperdrc only (a false positive, or a KiCad finding we failed to match)
@@ -54,6 +56,11 @@ tie-aware: by rule, net pair and distance (within CREEPAGE_TOL_MM), because for 
 KiCad's witness items vary from run to run. Within a rule and pair, distances are paired in
 ascending order (as many as can be); the rest are missed or extra.
 
+track_not_centered_on_via: KiCad reports one via for each track. When a track is off the centre of
+more than one via, KiCad takes the one that comes first in memory, which varies from run to run. So
+these findings are matched by the track. `other_via` counts the matched findings that name
+different vias.
+
 --no-creepage runs both checkers on a temporary copy whose custom rules (.kicad_dru) have their
 creepage constraints removed: KiCad's creepage engine can run out of memory on large boards
 (it did on the 12-layer MPS Switching Cell board), and the comparison shouldn't wait on a check
@@ -83,7 +90,9 @@ else:
 # Use KiCad's names. Keep this list equal to the checked types in tools/kicad_types.json.
 TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "holes_co_located",
          "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "microvia_drill_out_of_range",
-         "annular_width", "items_not_allowed", "creepage", "track_angle", "track_segment_length"]
+         "annular_width", "items_not_allowed", "creepage", "track_angle", "track_segment_length",
+         "courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard", "malformed_courtyard",
+         "missing_courtyard", "track_on_post_machined_layer", "track_not_centered_on_via"]
 
 # Creepage findings are matched by rule, net pair and distance, not by item: for equal paths
 # KiCad's witness items vary from run to run. Distances within this much (mm) are the same
@@ -233,7 +242,14 @@ def finish_item(item, out):
 KICAD_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 KICAD_5_TIME = re.compile(r"[0-9a-f]{1,8}", re.IGNORECASE)
 PAIR_TYPES = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance",
-              "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle"}
+              "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle",
+              "courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard",
+              "track_on_post_machined_layer", "track_not_centered_on_via"}
+# Types whose repeated findings are each compared: a courtyard can be malformed in many places,
+# and two courtyards can overlap on both sides of the board. In the other types KiCad repeats a
+# finding for each layer or hole of the same two items. HyperDRC gives one finding for the items.
+REPEATED_TYPES = {"courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard", "malformed_courtyard",
+                  "missing_courtyard"}
 
 
 def canonical_uuid(value):
@@ -293,18 +309,26 @@ def read_report(path, *, kicad_board=None):
     return report
 
 
-def kicad_findings(report, scope):
-    """Set of (type, uuids) from a kicad-cli JSON report, limited to hyperdrc's types and to
-    violations whose items are all in `scope`. Creepage and track angles have separate keys."""
-    found = set()
+def finding_keys(report):
+    """[((type, uuids), severity)] for every violation of a report (KiCad's or hyperdrc's). The
+    second and later findings of a type in REPEATED_TYPES with the same items get "#2", "#3" and
+    so on after the uuids, so that a set of keys counts each of them."""
+    found, seen = [], {}
     for v in report.get("violations", []):
-        t = v.get("type")
-        if t in ("creepage", "track_angle"):
-            continue
-        uu = tuple(sorted(i.get("uuid", "") for i in v.get("items", [])))
-        if t in TYPES and uu and all(u in scope for u in uu):
-            found.add((t, uu))
-    return found
+        found.append((v.get("type"), tuple(sorted(i.get("uuid", "") for i in v.get("items", []))), v.get("severity")))
+    keys = []
+    for t, uu, severity in sorted(found, key=str):  # by severity too: not by the order in the report
+        n = seen[t, uu] = seen.get((t, uu), 0) + 1
+        keys.append(((t, uu + ("#%d" % n,) if n > 1 and t in REPEATED_TYPES else uu), severity))
+    return keys
+
+
+def kicad_findings(report, scope):
+    """Set of finding keys from a kicad-cli JSON report, limited to hyperdrc's types and to
+    violations whose items are all in `scope`. Creepage and track angles have separate keys."""
+    return {(t, uu) for (t, uu), _ in finding_keys(report)
+            if t in TYPES and t not in ("creepage", "track_angle") and uu
+            and all(u in scope or u.startswith("#") for u in uu)}
 
 
 # Families of KiCad violation types, for the ledger table (docs/PLAN.md, section 1.1). A type not
@@ -318,8 +342,6 @@ FAMILIES = {
     "Text": ["text_height", "text_thickness", "nonmirrored_text_on_back_layer", "mirrored_text_on_front_layer"],
     "Length and pairs": ["length_out_of_range", "diff_pair_gap_out_of_range", "diff_pair_uncoupled_length_too_long",
                          "skew_out_of_range", "too_many_vias"],
-    "Courtyards": ["courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard", "malformed_courtyard",
-                   "missing_courtyard"],
     "Padstack and footprint": ["padstack_invalid", "padstack", "footprint_type_mismatch", "footprint"],
     "Zone outlines": ["zones_intersect"],
 }
@@ -378,9 +400,31 @@ def ledger_table(rows):
     return "\n".join(lines)
 
 
+def name_kicads_end(kicad, ours):
+    """hyperdrc's report with the item KiCad names in each track_on_post_machined_layer finding.
+    A track that connects to several bored vias and pads is one finding in both. hyperdrc names
+    them all; KiCad names the one it comes to first, which varies from run to run. Such a finding
+    is reduced to KiCad's two items if hyperdrc names both; if not it stays as it is, and the two
+    count as one missed and one extra."""
+    named = {}
+    for v in kicad.get("violations", []):
+        if v.get("type") == "track_on_post_machined_layer":
+            for i in v.get("items", []):
+                named.setdefault(i.get("uuid", ""), []).append({j.get("uuid", "") for j in v["items"]})
+    out = []
+    for v in ours.get("violations", []):
+        if v["type"] == "track_on_post_machined_layer" and len(v["items"]) > 2:
+            # The track is hyperdrc's first item.
+            all_of = {i.get("uuid", "") for i in v["items"]}
+            theirs = [t for t in named.get(v["items"][0].get("uuid", ""), []) if t <= all_of]
+            if len(theirs) == 1:
+                v = dict(v, items=[i for i in v["items"] if i.get("uuid", "") in theirs[0]])
+        out.append(v)
+    return dict(ours, violations=out)
+
+
 def hyperdrc_findings(report):
-    return {(v["type"], tuple(sorted(i.get("uuid", "") for i in v["items"]))) for v in report.get("violations", [])
-            if v["type"] not in ("creepage", "track_angle")}
+    return {key for key, _ in finding_keys(report) if key[0] not in ("creepage", "track_angle")}
 
 
 # KiCad writes very small distances in exponent form ("actual 1.000e-06 mm").
@@ -533,13 +577,11 @@ SEVERITY_RANK = {"error": 2, "warning": 1}
 
 
 def severities(report):
-    """{(type, uuids): severity} for every violation in a report (KiCad's or hyperdrc's). KiCad
+    """{finding key: severity} for every violation in a report (KiCad's or hyperdrc's). KiCad
     reports a pair one time for each layer, and a rule can make one layer a warning and a
     different layer an error. The highest severity is used, whatever the order of the findings."""
     out = {}
-    for v in report.get("violations", []):
-        key = (v.get("type"), tuple(sorted(i.get("uuid", "") for i in v.get("items", []))))
-        severity = v.get("severity")
+    for key, severity in finding_keys(report):
         if key not in out or SEVERITY_RANK.get(severity, 0) > SEVERITY_RANK.get(out[key], 0):
             out[key] = severity
     return out
@@ -951,10 +993,27 @@ def clearances_after_short_limit(kicad, ours, k, o, board_text):
     return verified
 
 
+def same_track_other_via(kicad, ours, k, o):
+    """{KiCad's finding: hyperdrc's} for the track_not_centered_on_via findings of `k` and `o` that
+    are for the same track but name different vias. Both reports give the track first, and have one
+    finding of this type for each track."""
+    def by_track(report, keys):
+        out = {}
+        for v in report.get("violations", []):
+            uu = [i.get("uuid", "") for i in v.get("items", [])]
+            key = (v.get("type"), tuple(sorted(uu)))
+            if v.get("type") == "track_not_centered_on_via" and key in keys:
+                out[uu[0]] = key
+        return out
+    theirs, mine = by_track(kicad, k), by_track(ours, o)
+    return {key: mine[t] for t, key in theirs.items() if t in mine and mine[t] != key}
+
+
 def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
     """compare() of a KiCad report and a hyperdrc report of the same board, whose checked items
     are `scope` (checked_uuids of the board's text). creepage=False: KiCad didn't check it, so
     hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra."""
+    ours = name_kicads_end(kicad, ours)
     k, o = kicad_findings(kicad, scope), hyperdrc_findings(ours)
     ksev, osev = severities(kicad), severities(ours)
     ka, oa = angle_keys(kicad, ours, scope)
@@ -962,6 +1021,11 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
     o.update(oa)
     ksev.update(ka)
     osev.update(oa)
+    other_via = same_track_other_via(kicad, ours, k, o)
+    for theirs, mine in other_via.items():
+        k.remove(theirs)
+        k.add(mine)
+        ksev[mine] = ksev[theirs]
     if creepage:
         ck, co, cks, cos = creepage_keys(kicad_creepage(kicad, scope), hyperdrc_creepage(ours))
         k |= ck
@@ -972,6 +1036,7 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
     fallback = clearances_after_short_limit(kicad, ours, k, o, board_text) if "shorting_items" in capped else set()
     k.difference_update(("clearance", ids) for ids in fallback)
     result = compare(k, o, capped, ksev, osev, overlaps(ours))
+    result["other_via"] = len(other_via)
     if fallback:
         result["clearances_after_short_limit"] = sorted(fallback)
     if not creepage:

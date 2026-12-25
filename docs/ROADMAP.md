@@ -74,7 +74,9 @@ Items 1 to 20 (planned 2026-11-18):
 - **D. Copper graphics and text** (10 to 12): graphics, text sizes and mirroring, text
   geometry with KiCad's stroke font (its glyph data, GPL-3.0-or-later, with attribution in
   `NOTICE`).
-- **E. Courtyards** (13).
+- **E. Courtyards** (13, done): `courtyards_overlap`, `pth_inside_courtyard`,
+  `npth_inside_courtyard`, `malformed_courtyard`, `missing_courtyard`, and the
+  `courtyard_clearance` custom rule constraint.
 - **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
   top of it, and a measured answer on KiCad's IPC API.
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
@@ -106,8 +108,8 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   skew, via count, pair gap and uncoupled length, tuning profiles.
 - **O. Polygon sets** (79 to 83): a measured report on a polygon union (Lee decides), then
   copper slivers and the solder mask and silkscreen constraints that need one.
-- **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills, and a note for every item kind
-  that is not read.
+- **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills and post-machined layers (84, done),
+  `track_not_centered_on_via` (85, done), and a note for every item kind that is not read (86).
 - **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
@@ -131,7 +133,7 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
+KiCad 10.0.9 has 67 finding types: 23 checked, 42 planned, 2 out of scope.
 
 | KiCad type | Status |
 |---|---|
@@ -161,11 +163,11 @@ KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
 | `padstack` | item 58 |
 | `padstack_invalid` | item 58 |
 | `microvia_drill_out_of_range` | checked |
-| `courtyards_overlap` | item 13 |
-| `missing_courtyard` | item 13 |
-| `malformed_courtyard` | item 13 |
-| `pth_inside_courtyard` | item 13 |
-| `npth_inside_courtyard` | item 13 |
+| `courtyards_overlap` | checked |
+| `missing_courtyard` | checked |
+| `malformed_courtyard` | checked |
+| `pth_inside_courtyard` | checked |
+| `npth_inside_courtyard` | checked |
 | `item_on_disabled_layer` | item 55 |
 | `invalid_outline` | item 54 |
 | `duplicate_footprints` | item 60 |
@@ -200,8 +202,8 @@ KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
 | `nonmirrored_text_on_back_layer` | item 11 |
 | `missing_tuning_profile` | item 78 |
 | `tuning_profile_track_geometries` | item 78 (KiCad gives no finding of this type: it is the severity of the rules that a tuning profile makes) |
-| `track_on_post_machined_layer` | item 84 |
-| `track_not_centered_on_via` | item 85 |
+| `track_on_post_machined_layer` | checked |
+| `track_not_centered_on_via` | checked |
 
 <!-- kicad-types:end -->
 

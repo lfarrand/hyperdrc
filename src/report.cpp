@@ -46,6 +46,8 @@ std::string value(const Violation& v, double x, int decimals = 6) {
 }
 
 std::string layer_name(const Board& b, int layer) {
+    if (layer == kFrontCourtyard) return "F.CrtYd";
+    if (layer == kBackCourtyard) return "B.CrtYd";
     if (layer < 0 || static_cast<std::size_t>(layer) >= b.copper_layers.size()) return "";
     return b.copper_layers[static_cast<std::size_t>(layer)];
 }
@@ -181,6 +183,12 @@ std::string describe(const Board& b, const Violation& v) {
     std::ostringstream s;
     s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": ";
     if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
+    else if (v.type == vt::kMalformedCourtyard) s << "the courtyard is malformed (" << v.detail << ")";
+    else if (v.type == vt::kMissingCourtyard) s << "the footprint has no courtyard";
+    else if (v.type == vt::kPthInCourtyard || v.type == vt::kNpthInCourtyard) s << "a pad's hole is inside another footprint's courtyard";
+    else if (v.type == vt::kCourtyardsOverlap && v.required <= 0) s << "the courtyards overlap";
+    else if (v.type == vt::kPostMachined) s << "ends on a via or pad that is backdrilled or post-machined there";
+    else if (v.type == vt::kViaCentre) s << "a track end is " << mm(v.actual) << " mm from the centre of the via";
     else {
         const char* unit = in_degrees(v) ? " deg" : " mm";
         s << value(v, v.actual, 3) << unit << (v.actual > v.required ? " > " : " < ") << value(v, v.required, 3) << unit;
@@ -237,6 +245,7 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
        << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
+       << ", \"courtyards_not_checked\": " << r.courtyards_unchecked
        << ", \"creepage_pairs\": " << r.creepage_pairs << ", \"creepage_searches\": " << r.creepage_searches << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
        << ", \"min_track_width\": " << mm(rules.min_track_width) << ", \"min_via_diameter\": " << mm(rules.min_via_diameter)

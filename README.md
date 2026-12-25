@@ -12,16 +12,19 @@ runs it on the open board in one click.
 and zone fills against each other, the board outline and rule areas: copper clearance (net
 classes, diff pair gaps, pad and footprint overrides, net ties), shorts, crossing tracks, hole
 clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, drill
-size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), the
+size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), courtyards
+(`courtyards_overlap`, `pth_inside_courtyard`, `npth_inside_courtyard`, `malformed_courtyard`,
+`missing_courtyard`), tracks on backdrilled or post-machined layers (`track_on_post_machined_layer`),
+track ends off a via centre (`track_not_centered_on_via`, ignored by default as in KiCad), the
 angle between connected tracks and the length of each track (when a custom rule asks), and the
-board's custom rules (`.kicad_dru`), area and courtyard conditions included, and creepage
+board's custom rules (`.kicad_dru`), area, courtyard clearance, and creepage conditions included
 (exact shortest paths over the board's surface: the physical one by default, KiCad's with
 `--creepage-kicad`). Like KiCad, it
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
-CI uses KiCad 10.0.9. In a local comparison on 2026-12-24, HyperDRC matched 1,284
-findings on 13 KiCad demo boards and 58 test boards. There were no missed or extra
+CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched 1,675
+findings on 13 KiCad demo boards (862) and 73 test boards (813). There were no missed or extra
 findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
 for some checks. This prevented comparison of 222 more findings.
 
@@ -31,6 +34,11 @@ three-point arc with equal ends and a different midpoint, and to Edge.Cuts graph
 that it does not read: Bezier curves and arcs in the format before KiCad 6. Use KiCad to check
 these boards. A circle specified with a centre and an end point is supported if its
 radius is less than about 1.074 m.
+
+HyperDRC reads backdrills, counterbores and countersinks on vias and pads. It uses the bore
+circle on every copper layer that the bore reaches, as KiCad does. KiCad does not check copper
+that remains around a bore narrower than its pad; when other copper is too close there,
+HyperDRC marks the check incomplete.
 
 CI checks the demo boards, the test boards, 200 fixed seeds and all previous failed seeds in
 [the regression list](tools/parity_seeds.json). A missed or extra
@@ -44,8 +52,8 @@ HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson b
 
 Not checked yet: connectivity (unconnected and
 dangling items, isolated copper, starved thermals), copper graphics and text (on the board or
-in footprints: a board that has any is not called clean by the creepage check), silkscreen,
-solder mask and courtyard overlap. Use it for fast iteration and KiCad's
+in footprints: a board that has any is not called clean by the creepage check), silkscreen
+and solder mask. Use it for fast iteration and KiCad's
 DRC as the final sign-off; see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
 New here? Start with the [user guide](docs/USER_GUIDE.md).

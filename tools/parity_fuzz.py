@@ -18,12 +18,16 @@ aside). Geometry is placed near thresholds on purpose: gaps at a rule plus or mi
       --run-url URL                                          # open or update the mismatch issue
 
 A board is 2, 4 or 6 copper layers with a rectangular or round-cornered outline and a round
-cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, footprints
+cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, backdrilled
+and post-machined vias and pads, footprints
 with every pad shape at any rotation on either side (custom pads with arcs among them), copper
 pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; both checkers
 then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
 drawn from the grammar hyperdrc supports.
 The generator also tests track angles and segment lengths on about 40% of the boards.
+Half the boards also have groups of footprints with courtyards below the board: good, open,
+crossing and missing ones, near a threshold. Every project sets track_not_centered_on_via to
+"error", because KiCad ignores it by default.
 
 `run` fails (exit 1) on a missed or extra finding, a severity difference, a checker failure,
 or an incomplete check. HyperDRC must report a complete check even with findings and exit 2.
@@ -119,6 +123,7 @@ class Case:
         self.dru = []                 # custom rules, one string each
         self.n = 0
         self.rules = {}
+        self.severities = {}
         self.classes = []
         self.patterns = []
         self.default_class = {}
@@ -165,7 +170,10 @@ class Case:
         ns = {"classes": [default] + self.classes, "meta": {"version": 4}}
         if self.patterns:
             ns["netclass_patterns"] = self.patterns
-        return {"board": {"design_settings": {"rules": self.rules}}, "meta": {"filename": self.name + ".kicad_pro",
+        severities = {"track_not_centered_on_via": "error"}
+        severities.update(self.severities)
+        settings = {"rules": self.rules, "rule_severities": severities}
+        return {"board": {"design_settings": settings}, "meta": {"filename": self.name + ".kicad_pro",
                                                                                "version": 3},
                 "net_settings": ns}
 
@@ -280,7 +288,7 @@ class Gen:
         self.c.add('\t(arc (start %s %s) (mid %s %s) (end %s %s) (width %s) (layer "%s") (net %d) (uuid "%s"))' % (
             mm(s[0]), mm(s[1]), mm(m[0]), mm(m[1]), mm(e[0]), mm(e[1]), mm(w), layer, self.c.net(net), self.c.uuid()))
 
-    def via(self, p, size, drill, net, kind=None):
+    def via(self, p, size, drill, net, kind=None, machining="", extra=""):
         """kind: None (through), 'blind', 'buried' or 'micro', with layers to suit."""
         cu = self.c.copper()
         if kind is None or self.c.inner == 0:
@@ -293,8 +301,8 @@ class Gen:
         else:
             a = self.r.randint(1, len(cu) - 3)
             layers, word = (cu[a], cu[self.r.randint(a + 1, len(cu) - 2)]), " buried"
-        self.c.add('\t(via%s (at %s %s) (size %s) (drill %s) (layers "%s" "%s") (net %d) (uuid "%s"))' % (
-            word, mm(p[0]), mm(p[1]), mm(size), mm(drill), layers[0], layers[1], self.c.net(net), self.c.uuid()))
+        self.c.add('\t(via%s (at %s %s) (size %s) (drill %s)%s (layers "%s" "%s")%s (net %d) (uuid "%s"))' % (
+            word, mm(p[0]), mm(p[1]), mm(size), mm(drill), machining, layers[0], layers[1], extra, self.c.net(net), self.c.uuid()))
 
     def via_kind(self):
         return self.pick([None, None, None, "blind", "buried", "micro"])
@@ -894,9 +902,232 @@ class Gen:
         s, d = self.via_dims(kind)
         self.via((cx - h - s / 2 - self.pick([-600, 0, 600, 200000]), cy + 500000), s, d, net, kind)
 
+    def machining(self, width):
+        """The fields of a bore `width` wide: a second drill from either side, one or two of them,
+        or a counterbore or countersink of some depth."""
+        cu = self.c.copper()
+        k = self.r.randrange(len(cu))
+        span = self.pick([(cu[-1], cu[k]), (cu[0], cu[k])])
+        kind = self.pick(["backdrill", "backdrill", "tertiary_drill", "both", "counterbore", "countersink"])
+        drill = ' (%s (size %s) (layers "%s" "%s"))'
+        if kind == "both":
+            return drill % ("backdrill", mm(width), cu[-1], cu[k]) + drill % ("tertiary_drill", mm(width), cu[0], cu[0])
+        if kind in ("backdrill", "tertiary_drill"):
+            return drill % ((kind, mm(width)) + span)
+        text = " (%s_post_machining %s (size %s)" % (self.pick(["front", "back"]), kind, mm(width))
+        if kind == "counterbore" or self.r.random() < 0.5:
+            text += " (depth %s)" % mm(self.r.randint(10, 1700) * 1000)
+        if kind == "countersink":
+            text += " (angle %d)" % self.pick([60, 82, 90, 100, 120])
+        return text + ")"
+
+    def m_bored(self):
+        """A backdrilled or post-machined via or pad, tracks of its net ending on it on some
+        layers, and a track or a second via or pad near the bore. A bore narrower than its pad
+        has no neighbour: KiCad doesn't look at the copper left round it, and hyperdrc then says
+        that its check isn't complete."""
+        cx, cy = self.cell()
+        n1, n2 = self.nets2()
+        a = self.angle()
+        narrow = self.r.random() < 0.2
+
+        def item(p, net):
+            kind = self.via_kind()
+            size, drill = self.via_dims(kind)
+            width = size - 100000 if narrow else size + self.pick([0, 50000, 100000, 300000, 600000])
+            fields = self.machining(width)
+            if self.r.random() < 0.3:
+                fields += " (remove_unused_layers yes) (keep_end_layers %s)" % self.pick(["yes", "no"])
+            if self.r.random() < 0.6:
+                self.via(p, size, drill, net, kind, fields)
+            else:
+                pad = "thru_hole"
+                if not narrow and self.r.random() < 0.25:
+                    # Not plated, so without a net, and in half of them all hole.
+                    pad, net = "np_thru_hole", None
+                    drill = self.pick([drill, size])
+                body = self.pad_body("circle", (size, size), "F", net, pad, mm(drill), extra=fields.strip())
+                self.footprint("B%d" % len(self.c.items), p, 0, False, [("1", pad, "circle", (0, 0), 0, body)])
+            return width, drill, net
+
+        # No pad then decides the net of tracks at an unplated pad: they have none either, for
+        # KiCad picks one of two by memory layout where they touch the second item.
+        width, drill, n1 = item((cx, cy), n1)
+        for layer in self.r.sample(self.c.copper(), self.r.randint(1, len(self.c.copper()))):
+            q = rot(-self.r.randint(1000000, 3000000), 0, a)
+            self.track((cx, cy), (cx + q[0], cy + q[1]), self.width(), layer, n1)
+        if narrow:
+            return
+        exact = self.turned_ties(self.axis(a))
+        if self.r.random() < 0.7:
+            w = self.width()
+            d = width / 2 + w / 2 + self.gap(exact=exact)
+            p, q = rot(d, -1500000, a), rot(d, 1500000, a)
+            self.track((cx + p[0], cy + p[1]), (cx + q[0], cy + q[1]), w, self.layer(), n2)
+        else:
+            # The second item's bore isn't known yet: a gap to a bore of the first one's size.
+            d = self.off_hole_ties(width + abs(self.gap(exact=False)), drill)
+            p = rot(d, 0, a)
+            item((cx + p[0], cy + p[1]), n2)
+
     MOTIFS = ["m_parallel", "m_parallel", "m_end_to_end", "m_cross", "m_arc_track", "m_arc_track", "m_arc_arc",
               "m_via_track", "m_via_via", "m_via_via", "m_sizes", "m_pad_track", "m_pad_track", "m_pad_pad",
               "m_edge", "m_edge", "m_zone", "m_area"]
+
+    # -- courtyards (drawn from a generator of their own, after everything else, so the rest of
+    # a board is what it was before courtyards were generated) --
+    COURTYARDS = ["rect", "rect", "rect", "rect", "lines", "lines", "circle", "poly", "slot", "ring", "round", "bowtie", "open", "apart", "missing", "thin"]
+    COURTYARD_GAPS_NM = [0, 5000, 15000, 19999, 20000, 20001, 25000]    # KiCad joins ends up to 20 um apart
+
+    def courtyard_graphic(self, kind, body, side):
+        return '(fp_%s %s (stroke (width 0.05) (type default))%s (layer "%s.CrtYd") (uuid "%s"))' % (
+            kind, body, "" if kind in ("line", "arc") else " (fill no)", side, self.c.uuid())
+
+    def courtyard_lines(self, r, pts, side, close=True):
+        """Lines from point to point, in any order and direction."""
+        out = []
+        for p, q in zip(pts, pts[1:] + (pts[:1] if close else [])):
+            if r.random() < 0.3:
+                p, q = q, p
+            out.append(self.courtyard_graphic("line", "(start %s %s) (end %s %s)" % tuple(mm(v) for v in p + q), side))
+        r.shuffle(out)
+        return out
+
+    def courtyard(self, r, shape, hx, hy, side):
+        """The graphics of one courtyard, reaching to x = hx on its right (thin ones apart)."""
+        g, xy = self.courtyard_graphic, lambda pts: " ".join("(xy %s %s)" % (mm(x), mm(y)) for x, y in pts)
+        box = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+        rect = lambda x, y: g("rect", "(start %s %s) (end %s %s)" % (mm(-x), mm(-y), mm(x), mm(y)), side)
+        if shape == "missing":
+            return []
+        if shape == "thin":
+            # The 5 um shrink leaves nothing, too little for KiCad's triangles (10 and 24 nm), or
+            # enough (80 and 200 nm). In between it depends on the order of the corners.
+            return [rect(hx, r.choice([4000, 5000, 5005, 5012, 5040, 5100]))]
+        if shape == "apart":                                    # lines with gaps: a finding for each
+            return [g("line", "(start %s %s) (end %s %s)" % (mm(hx * x // 3), mm(hy * y // 3), mm(hx * x // 3 + hx // 9), mm(hy * (y + s) // 3)), side)
+                    for x in (-3, 0, 2) for y in (-3, 0, 2)[:r.randint(1, 3)] for s in (r.choice((0, 1)),)]
+        if shape == "lines":
+            return self.courtyard_lines(r, box + [(-hx, -hy + r.choice(self.COURTYARD_GAPS_NM))], side, close=False)
+        if shape == "open":
+            return self.courtyard_lines(r, box, side, close=False) + ([rect(hx // 2, hy // 2)] if r.random() < 0.3 else [])
+        if shape == "bowtie":
+            # Unequal halves: of equal ones KiCad can keep either, by the order of the lines, which
+            # it changes when it saves the board (the fixture `courtyards` has such a one).
+            return self.courtyard_lines(r, [(-hx, -hy), (hx, hy), (hx, -hy), (-hx, hy // 2)], side)
+        if shape == "circle":
+            return [g("circle", "(center 0 0) (end %s 0)" % mm(hx), side)]
+        if shape == "poly":
+            n = r.randint(3, 9)
+            turn = [(k + 0.7 * r.random()) * 2 * math.pi / n for k in range(1, n)]
+            size = [hx * r.uniform(0.4, 1) for _ in turn]
+            return [g("poly", "(pts %s)" % xy([(hx, 0)] + [(round(d * math.cos(a)), round(d * math.sin(a))) for a, d in zip(turn, size)]), side)]
+        if shape == "ring":
+            return [rect(hx, hy), rect(hx * 3 // 5, hy * 3 // 5)] + ([rect(hx // 5, hy // 5)] if r.random() < 0.3 else [])
+        if shape == "round":                                    # a polygon with an arc for its right side
+            return [g("poly", "(pts %s (arc (start 0 %s) (mid %s 0) (end 0 %s)))" % (
+                xy([(-hx, hy), (-hx, -hy)]), mm(-hy), mm(hx), mm(hy)), side)]
+        if shape == "slot":                                     # two lines and two arcs
+            x = hx // 2
+            bow = "(start %s %s) (mid %s 0) (end %s %s)"
+            ends = [bow % tuple(mm(v) for v in ((sx * x, e * hy, sx * hx, sx * x, -e * hy)))
+                    for sx, e in ((1, r.choice([-1, 1])), (-1, r.choice([-1, 1])))]
+            return [g("arc", ends[0], side), g("arc", ends[1], side)] + [
+                g("line", "(start %s %s) (end %s %s)" % (mm(-x), mm(y), mm(x), mm(y)), side) for y in (-hy, hy)]
+        return [rect(hx, hy)]
+
+    def courtyards(self):
+        """Groups of footprints below the board, each with one in the middle, one placed by its
+        courtyard's right edge and one whose hole is placed there: at the distance where KiCad's
+        shrunk courtyards touch (or are at a rule's clearance), and a few nm either side."""
+        r = random.Random(self.c.seed * 2654435761 + 17)
+        if r.random() < 0.5:
+            return
+        self.c.severities = {t: s for t, s in (
+            ("missing_courtyard", r.choice(["warning", "error", ""])), ("malformed_courtyard", r.choice(["", "", "warning", "ignore"])),
+            ("courtyards_overlap", r.choice(["", "", "", "warning", "ignore"])), ("pth_inside_courtyard", r.choice(["", "", "warning", "ignore"]))) if s}
+        n, rules, near = r.randint(2, 6), [], [0]
+        for k in range(r.choice([0, 1, 2])):
+            v = r.choice([100000, 250000, 400001, 0, -100000])
+            near.append(max(v, 0))
+            cond = r.choice(["", "A.Reference == 'CA%d'" % r.randrange(n), "A.Reference == 'CB%d' && B.Reference == 'CA%d'" % ((r.randrange(n),) * 2),
+                             "A.Layer == 'B.Cu'", "A.Type == 'Footprint'"])
+            rules.append("(rule y%d %s%s%s(constraint courtyard_clearance (min %smm)))" % (
+                k + 1, r.choice(["", "", "", "(severity warning) ", "(severity ignore) "]), r.choice(["", "", '(layer "F.Cu") ', '(layer "B.Cu") ', "(layer outer) "]),
+                '(condition "%s") ' % cond if cond else "", mm(v)))
+        self.c.dru[:0] = rules
+        for k in range(n):
+            cx, cy = 7000000 + k % 5 * 15000000, self.H + 15000000 + k // 5 * 15000000
+            turn = r.choice([0, 0, 90, 180, 270, 45, round(r.uniform(0, 360), 1)])
+            hx, hy = r.randint(1000000, 2500000), r.randint(600000, 2500000)
+            wide = hx if turn % 180 == 0 else hy                # how far the middle one reaches to the right
+            exact = turn % 90 == 0
+            sides = lambda: r.choice(["F", "F", "F", "B", "FB"])
+
+            def one(ref, p, angle, shape, x, y, pads=()):
+                extra = [t for side in sides() for t in self.courtyard(r, shape, x, y, side)]
+                if r.random() < 0.3 or shape == "missing" and r.random() < 0.6:
+                    extra.insert(0, "(attr allow_missing_courtyard)")
+                self.footprint(ref + str(k), p, angle, r.random() < 0.2, list(pads), "\n\t\t".join(extra))
+
+            one("CA", (cx, cy), turn, r.choice(self.COURTYARDS), hx, hy)
+            off = r.choice(near) - 10000 + r.choice([-600, -2, -1, 0, 1, 2, 600]) if r.random() < 0.7 else r.randint(-2000000, 500000)
+            bx, by = r.randint(500000, 1500000), r.randint(500000, 1500000)
+            one("CB", (cx + wide + bx + off, cy + r.randint(-300000, 300000)), 180 if r.random() < 0.8 else r.choice([0, 90, 33.3]),
+                r.choice(self.COURTYARDS), bx, by)
+            d = r.choice([600000, 800000, 1000000])
+            slot = r.random() < 0.3
+            at = wide - 5000 + d // 2 + r.choice([-600, -2, -1, 0, 1, 2, 600]) if exact and r.random() < 0.6 else r.randint(0, wide + 500000)
+            plated = r.random() < 0.6
+            body = "(size %s %s) (drill %s) (layers \"%s\" \"*.Mask\")%s%s" % (
+                (mm(d + 400000 * plated), mm(d + 400000 * plated + 600000 * slot), "oval %s %s" % (mm(d), mm(d + 600000)) if slot else mm(d),
+                 "*.Cu" if plated else "F&B.Cu", " (property pad_prop_heatsink)" if plated and r.random() < 0.2 else "",
+                 ' (net %d "N1")' % self.c.net("N1") if plated else ""))
+            # above the pair, so that its hole is not at theirs
+            one("CH", (cx + at, cy - hy // 2), 0, "missing" if r.random() < 0.8 else "rect", 700000, 700000,
+                [("1" if plated else "", "thru_hole" if plated else "np_thru_hole", "oval" if slot else "circle", (0, 0), 0, body)])
+
+    def m_via_centre(self):
+        """One to three tracks or arcs of one net with an end at the centre of a via, 1 nm or more
+        from it, or at the edge of the via plus or minus 1 nm. Sometimes the other end of a track is
+        in the same via, or near the centre of a second one."""
+        cx, cy = self.cell()
+        kind, net = self.via_kind(), self.pick(self.netnames)
+        size, drill = self.via_dims(kind)
+        # Without arcs, the via can lose its pad on unused layers. KiCad then connects a track to the
+        # bare hole. That can be an exact tie, which hyperdrc decides as KiCad does for straight tracks only.
+        removed = self.r.random() < 0.3 and not self.creepage
+        self.via((cx, cy), size, drill, net, kind, extra=" (remove_unused_layers yes)" if removed else "")
+
+        def off(size):
+            d = self.pick([0, 0, 1, 100, 100000, size // 2 - 1, size // 2, size // 2 + 1, self.r.randint(0, size)])
+            return rot(d, 0, self.angle())
+        lay = self.layer()
+        for _ in range(self.r.randint(1, 3)):
+            x, y = off(size)
+            p, w = (cx + x, cy + y), self.width()
+            if self.r.random() < 0.3:
+                lay = self.layer()
+            if not removed and self.r.random() < 0.3:
+                R, a = self.r.randint(500000, 1000000), self.r.uniform(-math.pi, math.pi)
+                s, m, e = self.arc_points(p[0] - R * math.cos(a), p[1] - R * math.sin(a), R, a, self.r.uniform(0.5, 2.5), True)
+                if self.r.random() < 0.5:
+                    s, e = e, s
+                self.arc(s, m, e, w, lay, net)
+                continue
+            roll = self.r.random()
+            if roll < 0.1:
+                x, y = off(size)
+                q = (cx + x, cy + y)
+            else:
+                x, y = rot(self.r.randint(2000000, 3500000), 0, self.angle())
+                q = (cx + x, cy + y)
+                if roll < 0.25:
+                    x, y = off(size)
+                    self.via((q[0] + x, q[1] + y), size, drill, net, kind)
+            if self.r.random() < 0.5:
+                p, q = q, p
+            self.track(p, q, w, lay, net)
 
     def outline(self):
         W, H = self.W, self.H
@@ -937,6 +1168,19 @@ class Gen:
             getattr(self, self.pick(self.MOTIFS))()
         self.membership()
         self.shape_rules()
+        # Off-centre tracks on vias: drawn from a generator of their own after the rest.
+        saved_r = self.r
+        self.r = random.Random(self.c.seed * 2654435761 + 85)
+        for _ in range(self.r.randint(0, 2)):
+            self.m_via_centre()
+        # Bores on about a third of the boards. They are drawn from a generator of their own,
+        # after the rest, so everything else on a seed's board is what it was before them.
+        self.r = random.Random(self.c.seed * 2654435761 + 84)
+        if self.r.random() < 0.35:
+            for _ in range(self.r.randint(1, 4)):
+                self.m_bored()
+        self.r = saved_r
+        self.courtyards()
         return self.c
 
 
@@ -1102,7 +1346,8 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
     stats = ours.get("stats") or {}
     if (p.returncode == 3 or ours.get("complete") is not True
             or any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked",
-                                                 "track_joints_unchecked", "track_lengths_unchecked"))
+                                                 "track_joints_unchecked", "track_lengths_unchecked",
+                                                 "courtyards_not_checked"))
             or (ours.get("custom_rules") or {}).get("complete") is False):
         out.update(status="incomplete", notes=ours.get("notes", []))
         out["signature"].append(["incomplete", "hyperdrc"])

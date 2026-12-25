@@ -162,6 +162,12 @@ edit. This file holds the standing rules. What to build next is in
   like KiCad's. On Linux the folder names of 1 to 15 characters all gave one answer for seed
   103941488, and the allocator setting gave the other. A fixture board must have a pad in each
   such group, or its answer changes from run to run (`net_of_group`).
+- KiCad holds the items connected to a track in the order of their heap addresses. A check that
+  stops at the first one gives answers that vary: for a track off the centre of two vias,
+  `track_not_centered_on_via` names either via (probed with KiCad 10.0.9, 60 tracks). `bench.py`
+  matches that type by the track and counts the other names as `other_via`.
+- KiCad ignores some types by default (`track_not_centered_on_via`). A board that does not set the
+  severity proves nothing about such a type, and no demo board sets this one.
 - Compare the two checkers on one file. `kicad-cli --refill-zones --save-board` checks the board
   in memory and then saves it, and the file can be 1 nm different (a pad of a turned footprint:
   seed 104042263, a short in memory and a clearance finding in the file). Let KiCad check the

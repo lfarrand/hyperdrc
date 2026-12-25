@@ -212,6 +212,26 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(c["severity_diff_items"], [["clearance", ["t1", "t2"], "warning", "error"]])
         self.assertEqual(bench.compare(k, ours, frozenset(), ksev, ksev)["severity_diff"], 0)
 
+    def test_repeated_courtyard_findings_each_count(self):
+        def report(*found):
+            return {"violations": [{"type": t, "severity": s, "items": [{"uuid": u} for u in uu]} for t, s, *uu in found]}
+
+        def compared(kicad, ours):
+            c = bench.compare_reports(kicad, ours, {"f1", "f2"})
+            return c["both"], c["missed"], c["extra"], c["severity_diff"]
+        bad = ("malformed_courtyard", "error", "f1")
+        self.assertEqual(compared(report(bad, bad, bad), report(bad)), (1, 2, 0, 0))
+        self.assertEqual(compared(report(bad), report(bad, bad, bad)), (1, 0, 2, 0))
+        self.assertEqual(compared(report(bad, bad), report(bad, bad)), (2, 0, 0, 0))
+        front, back = ("courtyards_overlap", "error", "f1", "f2"), ("courtyards_overlap", "warning", "f2", "f1")
+        self.assertEqual(compared(report(front, back), report(back, front)), (2, 0, 0, 0))
+        self.assertEqual(compared(report(front, back), report(front)), (1, 1, 0, 0))
+        self.assertEqual(compared(report(front, back), report(front, front)), (2, 0, 0, 1))
+        self.assertEqual(compared(report(bad + ("gone",), bad + ("gone",)), report()), (0, 0, 0, 0))  # out of scope
+        # KiCad repeats other findings for each layer of the same two items: one of ours for all.
+        short = ("shorting_items", "error", "f1", "f2")
+        self.assertEqual(compared(report(short, short), report(short)), (1, 0, 0, 0))
+
     def test_overlaps_kicad_does_not_report(self):
         rep = {"violations": [
             {"type": "shorting_items", "gap": -0.1, "items": [{"kind": "via", "uuid": "v"}, {"kind": "track", "uuid": "t"}]},
@@ -440,6 +460,49 @@ class CompareTests(unittest.TestCase):
         c = bench.compare_reports({"violations": []}, ours, {"a", "b", "c"}, creepage=False)
         self.assertEqual((c["both"], c["extra"], c["creepage_unchecked"]), (0, 0, 1))
         self.assertIn("creepage", bench.TYPES)
+
+    def test_compare_reports_bored_ends(self):
+        # A track with several bored ends is one finding: hyperdrc names every via and pad, KiCad
+        # one of them, not always the same.
+        kind = "track_on_post_machined_layer"
+
+        def report(*items):
+            return {"violations": [{"type": kind, "severity": "error", "items": [{"uuid": u} for u in items]}]}
+        scope = {"t", "u", "v1", "v2", "v3"}
+
+        def counts(theirs, ours):
+            c = bench.compare_reports(theirs, ours, scope)
+            return c["both"], c["missed"], c["extra"]
+        self.assertEqual(counts(report("t", "v1"), report("t", "v1", "v2")), (1, 0, 0))
+        self.assertEqual(counts(report("v2", "t"), report("t", "v1", "v2")), (1, 0, 0))
+        self.assertEqual(counts(report("t", "v1"), report("t", "v1")), (1, 0, 0))
+        self.assertEqual(counts(report("t", "v3"), report("t", "v1", "v2")), (0, 1, 1))   # an item we don't name
+        self.assertEqual(counts(report("u", "v1"), report("t", "v1", "v2")), (0, 1, 1))   # another track
+        self.assertEqual(counts({"violations": []}, report("t", "v1", "v2")), (0, 0, 1))
+        twice = {"violations": report("t", "v1")["violations"] + report("t", "v2")["violations"]}
+        self.assertEqual(counts(twice, report("t", "v1", "v2")), (0, 2, 1))               # KiCad gives one per track
+        ours = report("t", "v1", "v2")
+        bench.name_kicads_end(report("t", "v1"), ours)
+        self.assertEqual(len(ours["violations"][0]["items"]), 3)                          # the report isn't changed
+        self.assertIn(kind, bench.TYPES)
+        self.assertIn(kind, bench.PAIR_TYPES)
+
+    def test_track_off_the_centre_of_two_vias(self):
+        def rep(*found):
+            return {"violations": [{"type": "track_not_centered_on_via", "severity": s,
+                                    "items": [{"uuid": t}, {"uuid": v}]} for t, v, s in found]}
+        scope = {"t1", "t2", "t3", "v1", "v2"}
+        # the same track, a different via: one finding, and its severities are still compared
+        c = bench.compare_reports(rep(("t1", "v2", "error"), ("t2", "v1", "error")),
+                                  rep(("t1", "v1", "warning"), ("t2", "v1", "error")), scope)
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"], c["severity_diff"]), (2, 0, 0, 1, 1))
+        # different tracks at the same via are different findings
+        c = bench.compare_reports(rep(("t1", "v1", "error")), rep(("t2", "v1", "error")), scope)
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"]), (0, 1, 1, 0))
+        # other types keep the exact match
+        clr = [{"violations": [{"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": v}]}]} for v in ("v1", "v2")]
+        c = bench.compare_reports(clr[0], clr[1], scope)
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"]), (0, 1, 1, 0))
 
     def test_check_extras(self):
         rows = [{"board": "a", "compare": {"extra": 3}}, {"board": "b", "compare": {"extra": 1}},
@@ -1120,7 +1183,8 @@ class RunTests(unittest.TestCase):
         self.assertEqual(set(row["hyperdrc_timing"]), {"total", "map_file", "scan", "parse", "build_board",
                                                        "read_fills", "read_rules", "connectivity", "area_classes",
                                                        "build_shapes", "broad_phase", "narrow_phase", "zones",
-                                                       "single_item_checks", "keepouts", "creepage", "sort", "write"})
+                                                       "single_item_checks", "courtyards", "keepouts", "creepage",
+                                                       "sort", "write"})
 
 
 
@@ -1166,6 +1230,12 @@ class PrivateSummaryTests(unittest.TestCase):
                            dict(items=[{"uuid": "a"}]), dict(items=None), dict(items=[{"uuid": "a"}, {}]),
                            dict(items=[{"uuid": ""}, {"uuid": "b"}])):
                 with mock.patch.dict(finding, change):
+                    self.assertIn("incomplete", check("creepage", 1))
+            bored = dict(type="track_on_post_machined_layer", items=[{"uuid": "a"}, {"uuid": "b"}, {"uuid": "c"}])
+            with mock.patch.dict(finding, bored), \
+                    mock.patch.dict(report, counts={"track_on_post_machined_layer": 1}):
+                self.assertNotIn("incomplete", check("creepage", 0))
+                with mock.patch.dict(finding, items=[{"uuid": "a"}]):
                     self.assertIn("incomplete", check("creepage", 1))
             with mock.patch.dict(report["timing"], creepage=True):
                 self.assertIn("check failed", check("creepage", 1))

@@ -6,6 +6,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <utility>
 
 namespace hd {
 
@@ -48,6 +49,9 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         if (const Json* legacy = sv->get("hole_near_hole"); legacy && legacy->is_string() && !sv->get("hole_to_hole") &&
                                                             (legacy->string == "error" || legacy->string == "warning" || legacy->string == "ignore"))
             rules.severities["hole_to_hole"] = legacy->string;
+        // KiCad 5's two courtyard switches: KiCad puts them over the current names.
+        for (const auto& [old, type] : {std::pair{"legacy_no_courtyard_defined", "missing_courtyard"}, std::pair{"legacy_courtyards_overlap", "courtyards_overlap"}})
+            if (const Json* on = sv->get(old); on && on->type == Json::Type::Bool) rules.severities[type] = on->boolean ? "error" : "ignore";
     }
 
     const Json* ns = project.get("net_settings");

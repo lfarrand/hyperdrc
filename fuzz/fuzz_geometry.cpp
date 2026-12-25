@@ -92,7 +92,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             g[k].b = rings[k].back();
         }
     }
-    hd::Courtyard c = hd::build_courtyard(g, 1 + b.small(100), b.small(100));
-    if (c.malformed && !c.empty()) std::abort();
+    hd::Courtyard c = hd::build_courtyard(g);
+    if (c.malformed && c.contours.fault == hd::CourtyardFault::Open && !c.empty()) std::abort();
     return 0;
 }

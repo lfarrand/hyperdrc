@@ -36,13 +36,14 @@ Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
 
 Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
-rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
-are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
-filled (the report says how many were skipped). The report marks a check incomplete
-for arcs in Edge.Cuts polygons, arcs with equal ends, large-radius arcs that KiCad
-measures as two chords, Edge.Cuts graphics that are not read (Bezier curves and
-pre-KiCad-6 arcs), and parts of a file older than KiCad 6 that it does not read (some
-arcs, zone fills and layer names, and the rules in the board file).
+rule areas (keepouts), and the courtyards of footprints, with KiCad's rules and semantics.
+Graphics and text on copper layers are not checked yet (a creepage check then says it is not
+complete), nor zones KiCad hasn't filled (the report says how many were skipped). The report
+marks a check incomplete for arcs in Edge.Cuts polygons, arcs with equal ends, large-radius
+arcs that KiCad measures as two chords, Edge.Cuts graphics that are not read (Bezier curves
+and pre-KiCad-6 arcs), parts of a file older than KiCad 6 that it does not read (some
+arcs, zone fills and layer names, and the rules in the board file), and copper too near a
+backdrilled or post-machined via or pad where KiCad does not test it.
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
@@ -93,8 +94,8 @@ Other options:
   --version                 print version
 
 Exit codes: 0 no violations, 2 violations found, 3 no violations but some custom rules
-not applied or not fully checked, or some zones not filled (the board isn't proven clean),
-1 error, 64 bad command line.
+not applied or not fully checked, some zones not filled, or some courtyards not checked
+(the board isn't proven clean), 1 error, 64 bad command line.
 )";
 
 bool to_number(const std::string& s, double& v) {
@@ -390,6 +391,27 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             b.notes.push_back("track_angle not fully checked: " + std::to_string(r.track_joints_unchecked) +
                               " track joint(s) at a wrong angle are so near the edge of a custom pad, or so far from the "
                               "origin, that HyperDRC can't tell if KiCad finds them in the pad (it reports none there)");
+        }
+        if (r.courtyards_unchecked) {
+            incomplete = true;
+            b.notes.push_back("courtyards not fully checked: " + std::to_string(r.courtyards_unchecked) +
+                              " footprint(s) with a courtyard HyperDRC can't make as KiCad does (a curve, a rounded rectangle, "
+                              "an arc in the pre-KiCad-6 format, a scaled footprint, or nested outlines that cross), or an overlap that "
+                              "depends on corners 50 nm or less apart");
+        }
+        if (r.bores_unreported) {
+            incomplete = true;
+            b.notes.push_back(std::to_string(r.bores_unreported) +
+                              " pair(s) closer than the rules allow at a backdrilled or post-machined via or pad, which KiCad "
+                              "doesn't report: the rest of a pad outside a narrower bore, or a bore much wider than its pad "
+                              "(the other of the pair can be a rule area that bars the via or pad)");
+        }
+        if (r.creepage_bores_unchecked) {
+            incomplete = true;
+            b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_bores_unchecked) +
+                              (o.creepage_kicad ? " pad(s) with a bore so close to the pad's size that KiCad may or may not count the pad as removed"
+                                                : " backdrilled or post-machined via(s) or pad(s) near other copper (a path down the bore to "
+                                                  "what is left of the plating isn't searched)"));
         }
         timing.stages.merge(r.times);
         timing.total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();

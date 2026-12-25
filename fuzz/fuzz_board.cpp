@@ -39,7 +39,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         hd::Board b = hd::read_board(text);
         hd::DrcOptions o;
         o.threads = 1;
-        hd::run_drc(b, hd::Rules{}, o);
+        hd::Rules r;
+        r.severities["track_not_centered_on_via"] = "error";  // off by default
+        hd::run_drc(b, r, o);
     } catch (const hd::ParseError&) {
     }
     try {

@@ -34,6 +34,7 @@ class Board:
         self.dru = dru
         self.default_class = default_class or {}
         self.project_patterns = []
+        self.stackup = ""
 
     def uuid(self, fixed=None):
         if fixed:
@@ -61,9 +62,10 @@ class Board:
             s[0], s[1], m[0], m[1], e[0], e[1], w, layer, self.net(net), self.uuid(uid)))
         return self
 
-    def via(self, x, y, size, drill, net, layers=("F.Cu", "B.Cu"), extra="", uid=None):
-        self.items.append('\t(via%s (at %g %g) (size %g) (drill %g) (layers "%s" "%s") (net %d) (uuid "%s"))' % (
-            extra, x, y, size, drill, layers[0], layers[1], self.net(net), self.uuid(uid)))
+    def via(self, x, y, size, drill, net, layers=("F.Cu", "B.Cu"), extra="", uid=None, machining=""):
+        self.items.append('\t(via%s (at %g %g) (size %g) (drill %g)%s (layers "%s" "%s") (net %d) (uuid "%s"))' % (
+            extra, x, y, size, drill, " " + machining if machining else "", layers[0], layers[1], self.net(net),
+            self.uuid(uid)))
         return self
 
     def outline(self, x0, y0, x1, y1):
@@ -103,8 +105,8 @@ class Board:
         nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(self.nets))
         return ('(kicad_pcb\n\t(version 20241229)\n\t(generator "hyperdrc-tests")\n\t(generator_version "9.0")\n'
                 '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")\n'
-                '\t(layers\n%s\n\t)\n\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t)\n%s\n%s\n)\n') % (
-                    layers, nets, "\n".join(self.items))
+                '\t(layers\n%s\n\t)\n\t(setup\n%s\t\t(pad_to_mask_clearance 0)\n\t)\n%s\n%s\n)\n') % (
+                    layers, self.stackup, nets, "\n".join(self.items))
 
     def project(self):
         ds = {"rules": self.rules}
@@ -1082,6 +1084,60 @@ def rule_members():
 HV_RULE = "(rule hv (condition \"A.NetName == 'HV*' || B.NetName == 'HV*'\") (constraint creepage (min 6mm)))\n"
 
 
+def via_centre():
+    """Item 85: track_not_centered_on_via, which KiCad ignores unless the project gives it a
+    severity. A finding is a track or arc with an end in a via, but not at the via's centre: 1 nm is
+    enough. One centred track makes that layer of the via good. A track gets one finding at most.
+    One case every 10 mm, all on one net."""
+    b = Board("via_centre", inner=2, severities={"track_not_centered_on_via": "error"})
+    b.outline(-5, -5, 75, 35)
+
+    def seg(x0, y0, x1, y1, layer="F.Cu", w=0.2):
+        # written out in full: track() writes %g, six digits, which would lose the nanometre
+        b.raw('\t(segment (start %.6f %.6f) (end %.6f %.6f) (width %g) (layer "%s") (net %d) (uuid "%s"))' % (
+            x0, y0, x1, y1, w, layer, b.net("A"), b.uuid()))
+
+    def via(x, y, layers=("F.Cu", "B.Cu"), kind="", extra=""):
+        b.raw('\t(via%s (at %g %g) (size 0.6) (drill 0.3) (layers "%s" "%s")%s (net %d) (uuid "%s"))' % (
+            kind, x, y, layers[0], layers[1], extra, b.net("A"), b.uuid()))
+
+    for i in range(8):
+        via(10 * i, 0)
+    seg(0, 0, 4, 0)                                      # at the centre: ok
+    seg(10.000001, 0, 14, 0)                             # 1 nm off: finding
+    seg(24, 0, 20.2, 0, "B.Cu")                          # the end, 0.2 mm off: finding
+    seg(30.3, 0, 34, 0)                                  # on the edge of the via: finding
+    seg(40.300001, 0, 44, 0)                             # connected, but the end is not in the via: ok
+    seg(46, 0.1, 54, 0.1)                                # goes across the via: ok
+    seg(60.1, 0, 59.8, 0)                                # both ends off in one via: one finding
+    seg(70.1, 0, 74, 0)                                  # two tracks off on one layer: two findings
+    seg(70, 0.1, 70, 4)
+    for i in range(5):
+        via(10 * i, 10)
+    seg(0.1, 10, 4, 10)                                  # a different track is at the centre: ok
+    seg(0, 10, 0, 14)
+    seg(10.1, 10, 14, 10)                                # that track is on a different layer: finding
+    seg(10, 10, 10, 14, "B.Cu")
+    b.arc((20, 10.1), (21, 11), (20, 12), 0.2, "F.Cu", "A")   # an arc off the centre: finding
+    b.arc((30, 10), (31, 11), (30, 12), 0.2, "F.Cu", "A")     # an arc at the centre: ok, and good for the track
+    seg(30.1, 10, 34, 10)
+    seg(40.1, 10, 44.9, 10)                              # off the centre of two vias: one finding, for one of them
+    via(45, 10)
+    via(0, 20, ("F.Cu", "In1.Cu"), " blind")
+    seg(0.1, 20, 4, 20, "In1.Cu")                        # a layer of the blind via: finding
+    via(10, 20, ("F.Cu", "In1.Cu"), " blind")
+    seg(10.1, 20, 14, 20, "In2.Cu")                      # not a layer of it: ok
+    for x in (20, 30):
+        via(x, 20, extra=" (remove_unused_layers yes)")
+    seg(20.25, 20, 24, 20, "In1.Cu", 0.1)                # over the pad only, which the via can lose there: ok
+    seg(30.1, 20, 34, 20, "In1.Cu", 0.1)                 # over the hole: finding
+    b.footprint("P1", 40, 20, 0, [("1", "smd", "rect", (0, 0), 0,
+                                   '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "A")' % b.net("A"))])
+    via(40.2, 20)
+    seg(40, 20, 44, 20)                                  # at the centre of the pad, not of its via: finding
+    return b
+
+
 def creep_board(name, dru, outline=(0, 0, 40, 30), **kw):
     b = Board(name, dru="(version 1)\n" + dru, **kw)
     if outline:
@@ -1353,6 +1409,136 @@ def creep_kicad_arcs():
         round_pad = '(size 1.5 1.5) (layers "F.Cu" "F.Mask") (net %d "%s")' % (b.net(na), na)
         rr = '(size 1 0.5) (layers "F.Cu" "F.Mask") (roundrect_rratio %g) (net %d "%s")' % (ratio, b.net(nb), nb)
         b.footprint(ref, x, y, 106.1, [("1", "smd", "circle", (0, 0), 0, round_pad), ("2", "smd", "roundrect", (0, off), 0, rr)])
+    return b
+
+
+def graphic(b, kind, body, side="F"):
+    """A courtyard graphic (footprint coordinates), for Board.footprint's extra."""
+    fill = "" if kind in ("line", "arc") else " (fill no)"
+    return '(fp_%s %s (stroke (width 0.05) (type default))%s (layer "%s.CrtYd") (uuid "%s"))' % (kind, body, fill, side, b.uuid())
+
+
+def lines(b, pts, side="F", closed=True):
+    """Courtyard lines from point to point."""
+    ends = zip(pts, pts[1:] + (pts[:1] if closed else []))
+    return " ".join(graphic(b, "line", "(start %g %g) (end %g %g)" % (p + q), side) for p, q in ends)
+
+
+def courtyards():
+    """Item 13: courtyards. Each cell of the board, 10 mm wide, holds one case. KiCad shrinks a
+    courtyard by 5 um and then asks if two touch, so courtyards that share an edge are 10 um
+    apart, and those that overlap by 10 um touch.
+    Row 1, pairs: overlapping; sharing an edge (not); overlapping by 10 um (touching) and by 9.999 um
+    (not); one on each side of the board (not); both sides of both (two findings); one inside the
+    other; one inside the hole of a ring (not); a turned one against a circle.
+    Row 2, bad ones: open; lines that cross (a bow tie); a line on another; none; none, but
+    allowed; one that the 5 um leave nothing of (KiCad: missing); a gap of 15 um between two lines
+    (joined) and of 25 um (open); an open back courtyard beside a good front one, in an area that
+    bars footprints (KiCad: a malformed footprint is in no area). A bow tie and a star against
+    courtyards and holes (KiCad does not shrink an outline that crosses itself).
+    Row 3, holes: a plated and an unplated hole inside; a slot that only touches the shrunk
+    courtyard (not) and one 1 nm inside it; a heat sink pad's hole and an SMD pad (not); a hole in a courtyard on the
+    back; a hole in both of a footprint's courtyards (one finding); a via (not).
+    Row 4, rules: too near for a rule, with that rule's severity; at the rule's clearance (not); a
+    rule below 0 and one of severity ignore, which turn off the overlap and the holes; a rule on
+    the back layer, for a pair in front (not) and one behind; a slot of lines and arcs.
+    Row 5: bow ties that KiCad takes for good outlines; courtyards too thin for the triangles that
+    KiCad's overlap test uses; a layer field with two spaces; lines with gaps between them."""
+    b = Board("courtyards", severities={"missing_courtyard": "warning"}, dru="""(version 1)
+(rule near (severity warning) (condition "A.Reference == 'N1' && B.Reference == 'N2'") (constraint courtyard_clearance (min 0.5mm)))
+(rule at_limit (condition "A.Reference == 'N3'") (constraint courtyard_clearance (min 0.51mm)))
+(rule below_zero (condition "A.Reference == 'N5'") (constraint courtyard_clearance (min -1mm)))
+(rule ignored (severity ignore) (condition "A.Reference == 'N7'") (constraint courtyard_clearance (min 1mm)))
+(rule back (layer B.Cu) (condition "A.Reference == 'N9' || A.Reference == 'N11'") (constraint courtyard_clearance (min 0.5mm)))
+""")
+    b.outline(-5, -5, 105, 45)
+    smd = [("1", "smd", "rect", (0, 0), 0, SMD)]
+
+    def fp(ref, x, y, extra, pads=smd, angle=0, back=False):
+        b.footprint(ref, x, y, angle, pads, back=back, extra=extra)
+
+    def rect(ref, x, y, w=2, h=2, **more):
+        fp(ref, x, y, courtyard(b, -w, -h, w, h, "B" if more.get("back") else "F"), **more)
+
+    def both(ref, x, y, **more):
+        fp(ref, x, y, courtyard(b, -2, -2, 2, 2) + " " + courtyard(b, -2, -2, 2, 2, "B"), **more)
+
+    def hole(kind="thru_hole", size="1", more=""):
+        layers = '"F&B.Cu" "*.Mask"' if kind == "np_thru_hole" else '"*.Cu" "*.Mask"'
+        shape = "oval" if " " in size else "circle"
+        pad = "2 2" if shape == "circle" else "1.5 3"
+        if kind == "np_thru_hole":
+            pad = size if shape == "oval" else size + " " + size
+        drill = "oval " + size if shape == "oval" else size
+        return [("" if kind == "np_thru_hole" else "1", kind, shape, (0, 0), 0, "(size %s) (drill %s) (layers %s)%s" % (pad, drill, layers, more))]
+
+    # Row 1: pairs.
+    rect("A1", 0, 0), rect("A2", 3, 1)
+    rect("A3", 10, 0), rect("A4", 14, 0)
+    rect("A5", 20, 0), rect("A6", 23.99, 0)
+    rect("A7", 30, 0), fp("A8", 33.99, 0, graphic(b, "rect", "(start -1.999999 -2) (end 2 2)"))
+    rect("A9", 40, 0), rect("A10", 43, 1, back=True)
+    both("A11", 50, 0), both("A12", 53, 1)
+    rect("A13", 60, 0, 3, 3), rect("A14", 61, 0, 1, 1)
+    fp("A15", 70, 0, courtyard(b, -3, -3, 3, 3) + " " + courtyard(b, -2, -2, 2, 2))
+    rect("A16", 70, 0, 1.5, 1.5)
+    fp("A17", 80, 0, courtyard(b, -2, -1, 2, 1), angle=30)
+    fp("A18", 83, 2, graphic(b, "circle", "(center 0 0) (end 1.5 0)"))
+    # Row 2: bad courtyards.
+    box = [(-2, -2), (2, -2), (2, 2), (-2, 2)]
+    fp("B1", 0, 10, lines(b, box, closed=False)), rect("B2", 3, 11)
+    fp("B3", 10, 10, lines(b, [(-2, -2), (2, 2), (2, -2), (-2, 2)]))
+    fp("B4", 20, 10, lines(b, box) + " " + lines(b, [(-1, -2), (1, -2)], closed=False))
+    fp("B5", 30, 10, "")
+    fp("B6", 40, 10, "(attr smd allow_missing_courtyard)")
+    fp("B7", 50, 10, courtyard(b, -2, -0.004, 2, 0.004))
+    fp("B8", 60, 10, lines(b, [(-2, -2), (2, -2), (2, 2), (-2, 2), (-2, -1.985)], closed=False)), rect("B9", 63, 11)
+    fp("B10", 70, 10, lines(b, [(-2, -2), (2, -2), (2, 2), (-2, 2), (-2, -1.975)], closed=False))
+    rule_area(b, "no_fp", ["F.Cu"], [(76, 6), (84, 6), (84, 14), (76, 14)], tracks=False, vias=False, pads=False, pours=False)
+    fp("B11", 80, 10, courtyard(b, -2, -2, 2, 2) + " " + lines(b, box, "B", closed=False))
+    # A bow tie's halves go round in opposite directions, and it is not shrunk: 7 um of overlap
+    # is enough (B14). The middle of a star counts against a courtyard (B18), not a hole (B19).
+    tie = lines(b, [(-3, -3), (3, 3), (3, -3), (-3, 3)])
+    fp("B12", 92, 10, tie), rect("B13", 90, 10, 0.4, 0.4), rect("B14", 95.993, 10, 1, 1)
+    fp("B15", 94, 10, "(attr allow_missing_courtyard)", hole())
+    star = lines(b, [(0, -4), (2.351, 3.236), (-3.804, -1.236), (3.804, -1.236), (-2.351, 3.236)])
+    fp("B17", 90, 20, star), rect("B18", 89.4, 20, 0.3, 0.3), fp("B19", 90.4, 20, "(attr allow_missing_courtyard)", hole(size="0.4"))
+    fp("B20", 90, 17.5, "(attr allow_missing_courtyard)", hole(size="0.4"))
+    # Row 3: holes.
+    rect("C1", 0, 20), both("C2", 5, 20), fp("C3", 1, 20, "(attr allow_missing_courtyard)", hole())
+    rect("C4", 10, 20), fp("C5", 11, 20, "(attr allow_missing_courtyard)", hole("np_thru_hole"))
+    # The hole ends 0.5 mm from its axis: at the edge of the shrunk courtyard, or 1 nm inside it.
+    for i, (x, edge) in enumerate(((20, "2"), (30, "2.000001"))):
+        fp("C%d" % (6 + 2 * i), x, 20, graphic(b, "rect", "(start -2 -2) (end %s 2)" % edge))
+        fp("C%d" % (7 + 2 * i), x + 2.495, 20, "(attr allow_missing_courtyard)", hole(size="1 2"))
+    rect("C10", 40, 20), fp("C11", 41, 20, "(attr allow_missing_courtyard)", hole(more=" (property pad_prop_heatsink)"))
+    rect("C12", 50, 20, back=True), fp("C13", 51, 20, "(attr allow_missing_courtyard)", hole())
+    both("C14", 60, 20), fp("C15", 61, 20, "(attr allow_missing_courtyard)", hole())
+    rect("C16", 70, 20), b.via(71, 21.5, 0.6, 0.3, "V")
+    # Row 4: rules.
+    rect("N1", 0, 30), rect("N2", 4.4, 30)
+    rect("N3", 10, 30), rect("N4", 14.5, 30)
+    rect("N5", 20, 30), fp("N6", 22, 30, courtyard(b, -2, -2, 2, 2), hole())
+    rect("N7", 30, 30), fp("N8", 32, 30, courtyard(b, -2, -2, 2, 2), hole())
+    rect("N9", 40, 30), rect("N10", 44.2, 30)
+    rect("N11", 50, 30, back=True), rect("N12", 54.2, 30, back=True)
+    # A slot of two lines and two arcs, the lines drawn against the way round.
+    slot = (graphic(b, "line", "(start 2 -1) (end -2 -1)") + " " + graphic(b, "arc", "(start 2 -1) (mid 3 0) (end 2 1)") + " " +
+            graphic(b, "arc", "(start -2 1) (mid -3 0) (end -2 -1)") + " " + graphic(b, "line", "(start -2 1) (end 2 1)"))
+    fp("N13", 60, 30, slot, angle=45), rect("N14", 63.2, 28, 0.9, 0.9)
+    # Row 5: KiCad does not find where the lines of these cross (it stops its search too early). As
+    # their halves are equal the outline has no area, and KiCad then grows it by 5 um and drops the
+    # half that goes round the wrong way: by the order of the lines, one or the other.
+    tie = [(1.5, 1), (-1.5, -1), (-1.5, 1), (1.5, -1)]
+    for x, pts in ((10, tie), (25, tie[::-1])):
+        fp("T%d" % x, x, 40, lines(b, pts), angle=45)
+        rect("R%d" % x, x + 1.1, 38.9, 0.3, 0.3), rect("L%d" % x, x - 1.1, 41.1, 0.3, 0.3)
+    # Courtyards that the shrink leaves 20 to 60 nm of, each in another courtyard.
+    for i, end in enumerate(("2 0.01002", "2 0.01004", "0.01004 2", "0.01006 2")):
+        fp("U%d" % (i + 1), 35 + 7 * i, 40, graphic(b, "rect", "(start 0 0) (end %s)" % end)), rect("S%d" % (i + 1), 36 + 7 * i, 40.5)
+    # Two spaces in the layer field; and three lines apart, with two gaps.
+    fp("D1", 65, 40, courtyard(b, -2, -2, 2, 2).replace("(layer ", "(layer  ")), rect("D2", 67, 41)
+    fp("G1", 75, 40, " ".join(graphic(b, "line", "(start %d 0) (end %d 1)" % (x, x + 1)) for x in (0, 3, 6)))
     return b
 
 
@@ -1780,11 +1966,173 @@ CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_n
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
                    creep_no_net] + REVIEW_CREEPAGE_BOARDS
 
+BD = '(backdrill (size %g) (layers "B.Cu" "In2.Cu"))'
+UNUSED = "(remove_unused_layers yes) (keep_end_layers no)"
+BORED_CREEPAGE = ("(rule hv (condition \"A.NetName == 'H*' && B.NetName == 'L*'\") (constraint creepage (min 2mm)))\n"
+                  "(rule all_hole (condition \"A.NetName == 'AH' && B.NetName == ''\") (constraint creepage (min 0.45mm)))\n")
+FIRST, LAST = "00000000-0000-4000-8000-%012d", "ffffffff-0000-4000-8000-%012d"
+
+
+def bored_pad(b, ref, x, y, net, machining, kind="thru_hole", shape="circle", body="(size 0.6 0.6) (drill 0.3)",
+              layers='"*.Cu" "*.Mask"'):
+    b.footprint(ref, x, y, 0, [("1", kind, shape, (0, 0), 0, "%s %s (layers %s)%s" % (
+        body, machining, layers, ' (net %d "%s")' % (b.net(net), net) if net else ""))])
+
+
+def backdrill():
+    """Item 84: vias and pads drilled out from the back on In2.Cu and B.Cu. A track that ends on
+    one there is a finding. Elsewhere KiCad takes the bore's circle for the copper on those
+    layers, whether it is wider or narrower than the pad, but looks only as far as the pad's box
+    allows. For creepage a pad narrower than the bore is gone."""
+    b = Board("backdrill", inner=2, rules={"min_copper_edge_clearance": 0.2}, dru="(version 1)\n" + BORED_CREEPAGE)
+    b.outline(-5, -5, 95, 75)
+    # A track on every layer to each: found on In2.Cu and B.Cu only.
+    ends = [BD % 0.7, '(backdrill (size 0.7) (layers "In2.Cu" "B.Cu"))', BD % 0.4,
+            '(tertiary_drill (size 0.7) (layers "F.Cu" "In1.Cu"))', "(backdrill (size 0.7))", UNUSED + " " + BD % 0.7]
+    for i, m in enumerate(ends):
+        b.via(12 * i, 0, 0.6, 0.3, "E%d" % i, machining=m)
+        for layer in b.copper():
+            b.track(12 * i, 0, 12 * i + 3, 0, 0.2, layer, "E%d" % i)
+    bored_pad(b, "J1", 72, 0, "E6", BD % 0.7)
+    for layer in b.copper():
+        b.track(72, 0, 75, 0, 0.2, layer, "E6")
+    b.via(82, 0, 0.6, 0.3, "E7", machining=BD % 0.7).via(88, 0, 0.6, 0.3, "E7", machining=BD % 0.7)
+    b.track(82, 0, 88, 0, 0.2, "B.Cu", "E7")                       # bored at both ends: one finding
+
+    # A track beside each on In2.Cu (bored) and In1.Cu (not), 0.05 mm from a bore of 0.9 mm.
+    n = 0
+    for i, m in enumerate([BD % 0.9, BD % 0.4, UNUSED + " " + BD % 0.9]):
+        for k, (first, second) in enumerate([(FIRST, LAST), (LAST, FIRST)]):
+            x, n = 8 * (2 * i + k), n + 1
+            b.via(x, 8, 0.6, 0.3, "V%d" % n, uid=first % n, machining=m)
+            b.track(x - 2, 8.6, x + 2, 8.6, 0.2, "In2.Cu", "T%d" % n, uid=second % (100 + n))
+            b.track(x - 2, 8.6, x + 2, 8.6, 0.2, "In1.Cu", "T%d" % n)
+            b.track(x - 2, 7.45, x + 2, 7.45, 0.2, "In2.Cu", "S%d" % n, uid=second % (200 + n))
+    for i, m in enumerate([BD % 0.9, BD % 0.4, UNUSED + " " + BD % 0.9]):
+        x = 48 + 8 * i
+        bored_pad(b, "K%d" % i, x, 8, "P%d" % i, m)
+        b.track(x - 2, 8.6, x + 2, 8.6, 0.2, "In2.Cu", "PT%d" % i)
+    # Two together: bored with bored, bored with plain (the plain one tested first and last).
+    for i, (m1, m2, u1, u2) in enumerate([(BD % 0.9, BD % 0.9, FIRST, LAST), (UNUSED + " " + BD % 0.9, "", FIRST, LAST),
+                                          (UNUSED + " " + BD % 0.9, "", LAST, FIRST)]):
+        b.via(8 * i, 16, 0.6, 0.3, "W%d" % i, uid=u1 % (300 + i), machining=m1)
+        b.via(8 * i + 0.8, 16, 0.6, 0.3, "X%d" % i, uid=u2 % (310 + i), machining=m2)
+    # A short on the bored layers and a clearance on the others: both are reported.
+    b.via(60, 16, 0.6, 0.3, "Y1", machining=BD % 1.1).via(60.75, 16, 0.6, 0.3, "Y2")
+    # Pads whose hole is a slot, or unplated, with and without copper round it.
+    bored_pad(b, "M1", 24, 16, "M1", BD % 0.9, shape="rect", body="(size 2 2) (drill oval 1.2 0.6)")
+    b.track(22, 16.6, 26, 16.6, 0.2, "In2.Cu", "M2")
+    bored_pad(b, "M2", 32, 16, "", BD % 0.9, kind="np_thru_hole", shape="rect", body="(size 2 2) (drill 0.6)")
+    b.track(30, 16.6, 34, 16.6, 0.2, "In2.Cu", "M3")
+    bored_pad(b, "M3", 40, 16, "", BD % 0.9, kind="np_thru_hole", body="(size 0.6 0.6) (drill 0.6)")
+    b.track(38, 16.6, 42, 16.6, 0.2, "In2.Cu", "M4")
+    # A bore of 3 mm: found from the pad's box and twice the board's largest clearance (1 mm).
+    b.via(52, 16, 0.6, 0.3, "N1", machining=BD % 3).track(50, 17.65, 54, 17.65, 0.2, "In2.Cu", "N2")
+
+    # Pours filled beforehand, 0.05 mm from a narrow bore, 0.21 mm from it, and under a wide one;
+    # the last is 0.01 mm from a bore but outside the pad's box and clearance: KiCad is silent.
+    for i, (size, gap) in enumerate([(0.4, 0.25), (0.4, 0.41), (1.0, 0.49), (1.0, 0.51)]):
+        x, y = 8 * i, 24 + gap
+        b.via(x, 24, 0.6, 0.3, "ZV%d" % i, machining=BD % size)
+        pts = "(xy %g %g) (xy %g %g) (xy %g %g) (xy %g %g)" % (x - 2, y, x + 2, y, x + 2, y + 2, x - 2, y + 2)
+        b.raw('\t(zone (net %d) (net_name "Z%d") (layer "In2.Cu") (uuid "%s") (hatch edge 0.5) (connect_pads (clearance 0.2))'
+              ' (min_thickness 0.25) (filled_areas_thickness no) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+              ' (polygon (pts %s)) (filled_polygon (layer "In2.Cu") (pts %s)))' % (b.net("Z%d" % i), i, b.uuid(), pts, pts))
+    # The board's edge: 0.05 mm from a bore, and under one; then 0.05 mm from a bore too wide to be found.
+    for i, (y, size) in enumerate([(-4.3, 1.3), (-4.4, 1.3), (-3.0, 3.9)]):
+        b.via(12 * i, y, 0.6, 0.3, "ED%d" % i, machining='(backdrill (size %g) (layers "F.Cu" "In1.Cu"))' % size)
+
+    # Creepage on In2.Cu, to a track 1.4 mm from the centre: a pad no bore removes counts with its
+    # bore's circle (a pad) or its full width (a via).
+    bores = [BD % 0.4, BD % 0.6, BD % 1.0, UNUSED, UNUSED + " " + BD % 0.4,
+             '(tertiary_drill (size 0.6) (layers "B.Cu" "In2.Cu"))', ""]
+    for i, m in enumerate(bores):
+        b.via(12 * i, 34, 0.6, 0.3, "HV%d" % i, machining=m)
+        b.track(12 * i + 1.5, 33, 12 * i + 1.5, 35, 0.2, "In2.Cu", "LV%d" % i)
+    pads = [("circle", m) for m in bores] + [("circle", BD % d) for d in (0.603, 0.606, 0.612)] + [
+        ("rect", BD % d) for d in (0.848, 0.85, 0.6)]
+    for i, (shape, m) in enumerate(pads):
+        x, y = 12 * (i % 7), 44 + 10 * (i // 7)
+        bored_pad(b, "H%d" % i, x, y, "HP%d" % i, m, shape=shape)
+        b.track(x + 1.5, y - 1, x + 1.5, y + 1, 0.2, "In2.Cu", "LP%d" % i)
+    # An unplated pad that is all hole counts for creepage too, with its shape or its bore's, where
+    # the box round the other copper of its net (none here) is near the track.
+    bored_pad(b, "HN", 60, 24, "", BD % 0.8, kind="np_thru_hole", body="(size 1 1) (drill 1)")
+    for layer in b.copper():
+        b.track(57, 23.35, 63, 23.35, 0.1, layer, "AH")
+    b.track(58, 23.8, 58, 28, 0.2, "F.Cu", "")
+
+    # A rule area on In2.Cu that bars vias and pads: it meets the bore, but KiCad sees it only where
+    # it meets the pad's box too (the first of each two).
+    for i, gap in enumerate([0.25, 0.35, 0.25, 0.35]):
+        x = 70 + 6 * i
+        if i < 2:
+            b.via(x, 24, 0.6, 0.3, "AR%d" % i, machining=BD % 0.9)
+        else:
+            bored_pad(b, "AR%d" % i, x, 24, "AR%d" % i, BD % 0.9)
+        b.raw('\t(zone (net 0) (net_name "") (layer "In2.Cu") (uuid "%s") (hatch edge 0.5) (connect_pads (clearance 0))'
+              ' (min_thickness 0.25) (keepout (tracks allowed) (vias not_allowed) (pads not_allowed) (copperpour allowed)'
+              ' (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy %g 23.5)'
+              ' (xy %g 23.5) (xy %g 24.5) (xy %g 24.5))))' % (b.uuid(), x + gap, x + gap + 1, x + gap + 1, x + gap))
+    # A net tie whose pad 2 is bored: its track may enter pad 1 where pad 2's bore covers the place.
+    for i, size in enumerate([2, 0.6]):
+        x, nets = 34 + 10 * i, [b.net("NA%d" % i), b.net("NB%d" % i)]
+        b.footprint("NT%d" % i, x, 24, 0, [
+            ("1", "thru_hole", "circle", (0, 0), 0, '(size 2 2) (drill 0.3) (layers "*.Cu") (net %d "NA%d")' % (nets[0], i)),
+            ("2", "thru_hole", "circle", (1.4, 0), 0, '(size 1 1) (drill 0.3) %s (layers "*.Cu") (net %d "NB%d")' % (BD % size, nets[1], i))],
+                    extra='(net_tie_pad_groups "1,2")')
+        b.track(x + 0.95, 24, x + 5, 24, 0.2, "In2.Cu", "NB%d" % i)
+    return b
+
+
+def post_machining():
+    """Item 84: counterbores and countersinks, on a board whose dielectrics differ (0.1 mm in two
+    sublayers, 1.2 mm, 0.15 mm), so the layers a bore reaches depend on the stackup. A track ends
+    on each via on every layer."""
+    b = Board("post_machining", inner=2)
+    b.outline(-5, -5, 75, 45)
+    layer = '\t\t\t(layer "%s" (type "%s") (thickness %s))\n'
+    b.stackup = ('\t\t(stackup\n' + layer % ("F.Mask", "Top Solder Mask", "0.01") + layer % ("F.Cu", "copper", "0.035") +
+                 '\t\t\t(layer "dielectric 1" (type "prepreg") (thickness 0.06) addsublayer (thickness 0.04))\n' +
+                 layer % ("In1.Cu", "copper", "0.0175") + layer % ("dielectric 2", "core", "1.2") +
+                 layer % ("In2.Cu", "copper", "0.0175") + layer % ("dielectric 3", "prepreg", "0.15") +
+                 layer % ("B.Cu", "copper", "0.035") + layer % ("B.Mask", "Bottom Solder Mask", "0.01") + '\t\t)\n')
+    # In1.Cu is 0.14375 mm down from F.Cu, In2.Cu 0.19375 mm up from B.Cu.
+    F, B = "(front_post_machining %s)", "(back_post_machining %s)"
+    cases = [F % "counterbore (size 0.8) (depth 0.1437)", F % "counterbore (size 0.8) (depth 0.1438)",
+             F % "counterbore (size 0.8) (depth 1.5)", F % "counterbore (size 0.8)",
+             B % "counterbore (size 0.8) (depth 0.1937)", B % "counterbore (size 0.8) (depth 0.1938)",
+             F % "countersink (size 0.2875) (angle 90)", F % "countersink (size 0.2876) (angle 90)",
+             B % "countersink (size 1.2) (angle 90)", B % "countersink (size 1.2) (depth 0.19) (angle 90)",
+             B % "countersink (size 1.2) (depth 0.6)", F % "countersink (size 1) (depth 0.2) (angle 82)" + " " + BD % 0.7]
+    for i, m in enumerate(cases):
+        x, y, net = 12 * (i % 6), 8 * (i // 6), "N%d" % i
+        b.via(x, y, 0.6, 0.3, net, machining=m)
+        for cu in b.copper():
+            b.track(x, y, x + 3, y, 0.2, cu, net)
+    # On an SMD pad, and beside other copper: the bore's full width counts on every layer it
+    # reaches, however narrow its taper is there.
+    bored_pad(b, "J1", 0, 20, "P1", F % "counterbore (size 1.4) (depth 0.05)", kind="smd", shape="rect",
+              body="(size 1 1)", layers='"F.Cu" "F.Mask"')
+    b.track(0, 20, 3, 20, 0.2, "F.Cu", "P1").track(-2, 20.85, 2, 20.85, 0.2, "F.Cu", "P2")
+    b.via(12, 20, 0.6, 0.3, "C1", machining=F % "countersink (size 0.9) (angle 90)")
+    b.track(10, 20.6, 14, 20.6, 0.2, "In1.Cu", "C2").track(10, 20.6, 14, 20.6, 0.2, "In2.Cu", "C3")
+    # KiCad looks for the tracks at an unplated pad on its first copper layer only, and nowhere at
+    # one that is all hole: of these, the track on F.Cu at H1.
+    for i, (size, m) in enumerate([(1, F % "counterbore (size 1.2) (depth 0.5)"), (1, BD % 1.2),
+                                   (0.6, F % "counterbore (size 1.2) (depth 0.5)")]):
+        bored_pad(b, "H%d" % (i + 1), 24 + 12 * i, 20, "", m, kind="np_thru_hole", body="(size %g %g) (drill 0.6)" % (size, size))
+        for cu in b.copper():
+            b.track(24 + 12 * i, 20, 27 + 12 * i, 20, 0.2, cu, "H%d" % (i + 1))
+    return b
+
+
 BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit,
           arc_centres, turned_pads, net_of_group, track_shape, track_directed, track_precision, track_half_turn,
-          rule_members, group_number, group_property, group_literal] + CREEPAGE_BOARDS
+          rule_members, group_number, group_property, group_literal, courtyards, backdrill, post_machining,
+          via_centre] + CREEPAGE_BOARDS
 
 
 def stable_uuids(text, given, name):

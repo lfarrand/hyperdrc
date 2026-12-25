@@ -18,6 +18,14 @@ def measurement(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
+def item_count_ok(finding):
+    """A track that ends on several bored vias and pads is one finding that names them all."""
+    n = len(finding["items"])
+    if finding["type"] == "track_on_post_machined_layer":
+        return n >= 2
+    return n == (2 if finding["type"] in bench.PAIR_TYPES else 1)
+
+
 def complete(report):
     """A missing field must not produce a normal row with a zero count."""
     if not isinstance(report, dict) or report.get("complete") is not True or "custom_rules" not in report:
@@ -39,7 +47,7 @@ def complete(report):
         if (not isinstance(finding, dict) or finding.get("type") not in bench.TYPES
                 or finding.get("severity") not in ("error", "warning")
                 or not isinstance(finding.get("items"), list)
-                or len(finding["items"]) != (2 if finding["type"] in bench.PAIR_TYPES else 1)
+                or not item_count_ok(finding)
                 or any(not isinstance(i, dict) or not isinstance(i.get("uuid"), str) or not i["uuid"]
                        for i in finding["items"])):
             return False
