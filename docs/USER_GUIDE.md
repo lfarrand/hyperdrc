@@ -83,14 +83,19 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   footprints (`A.memberOfFootprint('U1')`, `A.Reference`), groups (`A.memberOfGroup('Buck*')`),
   schematic sheets (`A.memberOfSheet('/power/')`, `A.memberOfSheetOrChildren('/power/')`),
   diff pairs (`A.inDiffPair('*')`, `isCoupledDiffPair()`), and areas and courtyards (`A.intersectsArea('underBGA')`,
-  `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). The
+  `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). With `'A'` or
+  `'B'` as its argument, an area function asks about that item itself: `A.intersectsArea('B')`
+  is true for a track inside the outline of the pour it is checked against, and
+  `A.intersectsCourtyard('A')` for a footprint in its own courtyard. KiCad's old names
+  `memberOf()`, `insideCourtyard()`, `insideFrontCourtyard()` and `insideBackCourtyard()` work too. The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
   `track_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
   `track_segment_length`, `disallow` and `creepage` (section 5a). A rule using
   something HyperDRC can't evaluate yet (`fromTo()`, `getField()`, text variables, ...)
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
-  Use a nonempty string for a group or sheet name. An empty name, a missing name,
-  a property such as `A.Reference` or a single number without units can invalidate the file.
+  Use a nonempty string for a group, sheet, area, courtyard or footprint name. An empty name, a
+  missing name, a property such as `A.Reference` or a single number without units can
+  invalidate the file.
   `--no-custom-rules` ignores the file.
 - **Rule areas** (keepouts): tracks, vias, pads, copper pours and footprints they bar.
 
@@ -161,7 +166,9 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - A keepout's "vias" are through vias only (KiCad's meaning); an item barely touching a rule
   area's outline (within the epsilon) isn't in it.
 - HyperDRC uses circular arcs for clearance. KiCad can use chords for an arc in an
-  Edge.Cuts polygon or for an arc or circle with a radius of about 1.074 m or more. A three-point
+  Edge.Cuts polygon or for an arc or circle with a radius of about 1.074 m or more. A rectangle with
+  rounded corners is such a polygon when it is filled, or when its footprint is turned by an
+  angle that is not a multiple of 90 degrees. A three-point
   arc with equal ends and a different midpoint also needs a KiCad check. HyperDRC does not
   read Bezier curves on Edge.Cuts or arcs in the format before KiCad 6. In these
   cases, the report identifies the geometry and sets `complete` to false. Use KiCad
@@ -331,8 +338,8 @@ order is fixed: sorted by type and then by item, identical for any thread count.
   report when present, and creepage then says it is not fully checked), and custom
   `disallow text` / `disallow graphic` rules (reported as not applied).
 - Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
-- A few custom rule functions: `fromTo()`, `getField()`, component classes, and the
-  `'A'`/`'B'` forms of the area functions. A rule using one is reported as not applied.
+- A few custom rule functions: `fromTo()`, `getField()` and component classes. A rule using one
+  is reported as not applied.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the
 order these are coming in.

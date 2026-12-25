@@ -134,6 +134,38 @@ class GeneratorTests(Tmp):
             for item in case.items[:case.fixed]:
                 self.assertIn('(layer "Edge.Cuts")', item)
 
+    def test_rounded_outlines_in_both_forms(self):
+        # A rounded outline is four lines and four arcs, or one rectangle with a corner radius.
+        # The other items of the board do not depend on the form, except for footprint numbers.
+        forms = {}
+        for seed in range(80):
+            case = pf.generate(seed)
+            outline = case.items[:case.fixed]
+            corners = [i for i in outline if "(radius " in i]
+            arcs = [i for i in outline if i.startswith("\t(gr_arc ")]
+            if corners:
+                self.assertEqual((len(corners), len(outline)), (1, 1), seed)
+                self.assertIn("(start 0 0)", corners[0])
+            elif arcs:
+                self.assertEqual((len(arcs), len(outline)), (4, 8), seed)
+            forms["radius" if corners else "arcs" if arcs else "square"] = seed
+        self.assertEqual(set(forms), {"radius", "arcs", "square"})
+        seed, real = forms["radius"], pf.random.Random
+
+        def lines_and_arcs(value):
+            r = real(value)
+            if value == seed * 2654435761 + 101:
+                r.random = lambda: 1.0
+            return r
+        case = pf.generate(seed)
+        with mock.patch.object(pf.random, "Random", side_effect=lines_and_arcs):
+            other = pf.generate(seed)
+        self.assertEqual(other.fixed, 8)
+
+        def rest(c):        # a footprint's number counts the items before it
+            return [re.sub(r"\b([PQ])(\d+)\b", lambda m: "%s%d" % (m[1], int(m[2]) - c.fixed), i) for i in c.items[c.fixed:] + c.dru]
+        self.assertEqual(rest(case), rest(other))
+
     def test_covers_every_kind_of_item(self):
         seen = set()
         for seed in range(80):
@@ -166,7 +198,7 @@ class GeneratorTests(Tmp):
         with_rules, arcs_without, arcs_with, words = 0, 0, 0, set()
         for seed in range(150):
             case = pf.generate(seed)
-            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s"))]
+            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule p", "(rule s"))]
             rules = [r for r in dru if "constraint creepage" in r]
             if not rules:
                 arcs_without += "\n\t(arc (start" in case.pcb()
@@ -240,7 +272,7 @@ class GeneratorTests(Tmp):
             self.assertEqual(len(case.items) - len(groups), len(old.items))
             for a, b in zip(case.items, old.items):
                 self.assertEqual(re.sub(r'\t\t\((?:sheetname|group) .*\n', "", a), b)
-            functions |= set(re.findall(r"memberOf\w+", " ".join(rules)))
+            functions |= set(re.findall(r"memberOf\w*", " ".join(rules)))
             sheets |= set(re.findall(r'\(sheetname "([^"]+)"\)', case.pcb()))
             inside += case.pcb().count("\t\t(group ")
             ids = set(re.findall(r'\(uuid "([^"]+)"\)', case.pcb()))
@@ -250,10 +282,38 @@ class GeneratorTests(Tmp):
             self.assertEqual(len(named), len(set(named)))
             nested += len(own & set(named))
         self.assertTrue(10 <= used <= 32, used)
-        self.assertEqual(functions, {"memberOfGroup", "memberOfSheet", "memberOfSheetOrChildren"})
+        self.assertEqual(functions, {"memberOf", "memberOfGroup", "memberOfSheet", "memberOfSheetOrChildren"})
         self.assertEqual(sheets, set(pf.Gen.SHEETS))
         self.assertGreater(nested, 0)
         self.assertGreater(inside, 0)
+
+    @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "membership", lambda self: None)
+    def test_pair_rules(self):
+        # About a third of the boards have rules with the 'A' and 'B' forms and the old function
+        # names, and the pours and courtyards they are about, after everything else.
+        with mock.patch.object(pf.Gen, "pair_rules", lambda self: None):
+            before = [pf.generate(s) for s in range(200)]
+        used, words = 0, set()
+        fns = [f + "('%s')" % a for f in pf.Gen.AREA_FNS for a in "AB"] + [f + "('A')" for f in pf.Gen.COURTYARD_FNS]
+        for old in before:
+            case = pf.generate(old.seed)
+            rules, items = case.dru[len(old.dru):], case.items[len(old.items):]
+            self.assertEqual(case.dru[:len(old.dru)], old.dru)
+            self.assertEqual(case.items[:len(old.items)], old.items)
+            self.assertEqual(bool(rules), bool(items))
+            if not rules:                     # the other boards are what they were
+                self.assertEqual(case.pcb(), old.pcb())
+                continue
+            used += 1
+            self.assertEqual([r[:9] for r in rules], ["(rule p1 ", "(rule p2 "])
+            words |= {w for w in fns + ["B.", "disallow footprint"] if w in " ".join(rules)}
+            words |= {w for w in ("(filled_polygon ", "F.CrtYd", "B.CrtYd") if w in " ".join(items)}
+            for r in rules:                   # KiCad's answer would depend on its order
+                if "Keepout('" in r or "insideArea" in r:
+                    self.assertRegex(r, r"[AB]\.Type != 'Zone' && ")
+        self.assertTrue(45 <= used <= 95, used)
+        self.assertEqual(words, set(fns) | {"B.", "disallow footprint", "(filled_polygon ", "F.CrtYd", "B.CrtYd"})
 
     def test_arcs_run_both_ways(self):
         cw = ccw = 0

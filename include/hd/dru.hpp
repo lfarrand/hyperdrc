@@ -119,6 +119,10 @@ public:
     // Area and courtyard tests; nullopt when the checker can't answer (the rule is then not
     // applied, which compile-time checks normally catch first).
     virtual std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int layer) const = 0;
+    // The same tests against one item of the pair, for the argument 'A' or 'B': `target` is a
+    // zone (any zone, not only a rule area) for the area functions, a footprint for the
+    // courtyard functions.
+    virtual std::optional<bool> area_of(AreaFn fn, const RuleItem& target, const RuleItem& item, int layer) const = 0;
 };
 
 // One compiled condition expression.
@@ -130,9 +134,9 @@ struct Condition {
     std::string error;                     // a syntax error: KiCad rejects the whole rule file
     std::vector<std::string> unsupported;  // properties or functions HyperDRC can't evaluate yet
     bool geometry = false;                 // uses area or courtyard functions
-    bool uses_b = false;                   // refers to item B (B. or AB.)
+    bool uses_b = false;                   // refers to item B (B., AB., or 'B' to an area function)
     bool uses_footprint = false;           // memberOfFootprint, memberOfSheet, Reference, ...
-    bool uses_group = false;               // memberOfGroup
+    bool uses_group = false;               // memberOfGroup, memberOf
     bool uses_sizes = false;               // Width, Diameter or Hole
     bool uses_layer = false;               // Layer, L.Layer or existsOnLayer()
     bool uses_test_layer = false;          // L.Layer: the layer under test, not one of the item's
@@ -142,6 +146,9 @@ struct Condition {
     bool per_item = false;
     // Every area or courtyard function call: (function, argument), each once.
     std::vector<std::pair<AreaFn, std::string>> area_calls;
+    // The area and courtyard functions called with 'A' or 'B', each once: the area or the
+    // footprint is then an item of the pair, not one found by name.
+    std::vector<AreaFn> area_item_calls;
 };
 
 Condition compile_condition(std::string_view text);

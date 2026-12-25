@@ -5,6 +5,9 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
 
 #include "fixtures.hpp"
 #include "hd/board.hpp"
@@ -181,6 +184,96 @@ TEST_CASE("reads every kind of board outline", "[board]") {
     CHECK(b.edges.front().item == 0);
     CHECK(b.edges[3].item == 0);
     CHECK(it->item == 1);
+}
+
+TEST_CASE("an outline rectangle with rounded corners", "[board][footprint]") {
+    // Sides and arcs as KiCad divides it, in a ring: each piece ends where the next one starts.
+    auto ring = [](const Board& b) {
+        for (std::size_t i = 0; i < b.edges.size(); ++i) {
+            const Vec end = b.edges[i].b, next = b.edges[(i + 1) % b.edges.size()].a;
+            CHECK(length(end - next) == 0);
+        }
+        CHECK(b.edge_items == 1);
+    };
+    auto rect = [](const std::string& body) {
+        Pcb p;
+        p.raw("(gr_rect " + body + " (layer \"Edge.Cuts\") (uuid \"r\"))");
+        return read_board(p.str());
+    };
+    // The arcs: centre and radius (to 10 nm: the three points are whole nanometres) and the
+    // direction of the middle of each.
+    auto arcs = [](const Board& b) {
+        std::vector<std::array<double, 5>> out;
+        for (const auto& e : b.edges) {
+            if (!e.curved) continue;
+            const double t = e.geom.a0 + e.geom.sweep / 2;
+            auto to = [](double v, double unit) { return std::round(v / unit) * unit; };
+            const Arc& g = e.geom;
+            out.push_back({to(g.c.x, 10) / 1e6, to(g.c.y, 10) / 1e6, to(g.r, 10) / 1e6, std::round(std::cos(t) * 100) / 100, std::round(std::sin(t) * 100) / 100});
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    using Arcs = std::vector<std::array<double, 5>>;
+    const Arcs quarters = {{2, 3, 1, -0.71, -0.71}, {2, 6, 1, -0.71, 0.71}, {10, 3, 1, 0.71, -0.71}, {10, 6, 1, 0.71, 0.71}};
+    for (const char* ends : {"(start 1 2) (end 11 7)", "(start 11 7) (end 1 2)", "(start 1 7) (end 11 2)"}) {
+        INFO(ends);
+        const Board b = rect(std::string(ends) + " (radius 1) (fill no)");
+        ring(b);
+        CHECK(b.edges.size() == 8);
+        CHECK(arcs(b) == quarters);
+        CHECK_FALSE(b.incomplete_geometry);
+        for (const auto& e : b.edges)
+            if (e.curved) CHECK(e.geom.sweep == Approx(std::numbers::pi / 2));
+    }
+    // Two half circles when a side has no straight part. The radius is at most half a side.
+    for (const char* radius : {"2", "9"}) {
+        const Board wide = rect(std::string("(start 0 0) (end 10 4) (fill no) (radius ") + radius + ")");
+        ring(wide);
+        CHECK(wide.edges.size() == 4);
+        CHECK(arcs(wide) == Arcs{{2, 2, 2, -1, 0}, {8, 2, 2, 1, 0}});
+        const Board tall = rect(std::string("(start 0 0) (end 4 10) (fill no) (radius ") + radius + ")");
+        ring(tall);
+        CHECK(tall.edges.size() == 4);
+        CHECK(arcs(tall) == Arcs{{2, 2, 2, 0, -1}, {2, 8, 2, 0, 1}});
+        const Board round = rect(std::string("(start 0 0) (end 4 4) (fill no) (radius ") + radius + ")");
+        ring(round);
+        CHECK(round.edges.size() == 2);
+        CHECK(arcs(round) == Arcs{{2, 2, 2, -1, 0}, {2, 2, 2, 1, 0}});
+    }
+    // An odd width in nanometres: KiCad cuts half of it down, and a side of 1 nm stays.
+    const Board odd = rect("(start 0 0) (end 4.000001 10) (radius 3) (fill no)");
+    ring(odd);
+    CHECK(odd.edges.size() == 8);
+    // No rounding: the plain rectangle.
+    for (const char* radius : {"", "(radius 0)", "(radius -1)", "(radius 0.0000001)"}) {
+        const Board b = rect(std::string("(start 0 0) (end 4 10) ") + radius);
+        ring(b);
+        CHECK(b.edges.size() == 4);
+        CHECK(arcs(b).empty());
+    }
+    // In a footprint. Turned by 90 degrees, KiCad turns the corners and divides the result.
+    auto in_footprint = [](const char* at) {
+        Pcb p;
+        p.raw(std::string("(footprint \"F\" (layer \"F.Cu\") (at ") + at +
+              ") (fp_rect (start 0 0) (end 10 5) (radius 1) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\")))");
+        return read_board(p.str());
+    };
+    const Board turned = in_footprint("20 30 90");  // x 20 to 25, y 20 to 30
+    ring(turned);
+    CHECK(arcs(turned) == Arcs{{21, 21, 1, -0.71, -0.71}, {21, 29, 1, -0.71, 0.71}, {24, 21, 1, 0.71, -0.71}, {24, 29, 1, 0.71, 0.71}});
+    CHECK_FALSE(turned.incomplete_geometry);
+    // At another angle KiCad makes a polygon, and a filled rectangle is measured as one: the arcs
+    // stay, but the board is not certified.
+    const Board askew = in_footprint("20 30 30");
+    ring(askew);
+    CHECK(arcs(askew).size() == 4);
+    const Board filled = rect("(start 1 2) (end 11 7) (radius 1) (stroke (width 0.05) (type solid)) (fill yes)");
+    CHECK(arcs(filled) == quarters);
+    for (const Board* b : {&askew, &filled}) {
+        CHECK(b->incomplete_geometry);
+        CHECK(has_note(*b, "arc in an Edge.Cuts polygon not fully checked"));
+    }
 }
 
 TEST_CASE("board-level errors", "[board]") {

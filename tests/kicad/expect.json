@@ -73,11 +73,12 @@
       }
     },
     "area_rules": {
-      "why": "custom rules with intersectsArea, enclosedByArea and intersectsCourtyard conditions, and disallow rules for vias, footprints and holes",
+      "why": "custom rules with intersectsArea, enclosedByArea and intersectsCourtyard conditions, and disallow rules for vias, footprints and holes; 'A' and 'B' as the argument of the area and courtyard functions (a pour of the pair, a footprint's own courtyard, its front one on either side of the board); and the old names insideCourtyard, insideFrontCourtyard, insideBackCourtyard, insideArea and memberOf",
       "kicad": {
-        "clearance/error": 2,
-        "items_not_allowed/error": 3,
-        "track_width/error": 2
+        "clearance/error": 6,
+        "drill_out_of_range/error": 1,
+        "items_not_allowed/error": 8,
+        "track_width/error": 12
       }
     },
     "via_types": {
@@ -467,6 +468,25 @@
         "track_angle/warning": 2,
         "track_segment_length/error": 7,
         "hole_clearance/error": 2
+      }
+    },
+    "creep_rounded_slot": {
+      "why": "KiCad issue 23578, corrected in 10.0.4: the path follows the rounded corners of a slot drawn as a rectangle. The paths measure 12.8583 mm (corner radius 0.5 mm) and 12.9666 mm (0.2 mm) < 13 mm; with square corners it is 13.0416 mm, not a finding. A via is 0.4 mm from the rounded corner of the outline",
+      "kicad": {
+        "creepage/error": 2,
+        "copper_edge_clearance/error": 1
+      }
+    },
+    "creep_two_slots": {
+      "why": "KiCad issue 24523, corrected in 10.0.4: the path between the ends of two parallel NPTH slots measures 4.3478 mm < 5 mm",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_joined_slots": {
+      "why": "KiCad issue 24875: two rounded slots that overlap are one hole, and an arc of each ends at the same point. The path is round the end of the first slot, 4.3209 mm < 5 mm, and not through the joint",
+      "kicad": {
+        "creepage/error": 1
       }
     }
   }

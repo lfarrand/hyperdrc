@@ -126,6 +126,7 @@ CreepBody creep_body(const Board& b, double max_error) {
         Loop l;
         l.runs.push_back(run_of(e, false));
         const Vec start = l.runs.front().a;
+        int item = e.item;  // the graphic at the loop's end
         bool closed = false;
         while (true) {
             const Vec end = l.runs.back().b;
@@ -135,25 +136,29 @@ CreepBody creep_body(const Board& b, double max_error) {
             }
             std::size_t best = n;
             bool rev = false;
-            double bd = kJoin;
+            // A piece of the same graphic goes before all others: a rectangle or a polygon is a
+            // loop of its own, also where another graphic has a corner at the same point.
+            double bd = 2 * kJoin + 1;
             for (std::size_t j = 0; j < n; ++j) {
                 if (used[j]) continue;
                 const EdgeSeg& f = b.edges[j];
                 if (f.curved && std::abs(f.geom.sweep) >= 2 * kPi - 1e-9) continue;
                 const Vec fa = f.curved ? f.geom.s : f.a, fb = f.curved ? f.geom.e : f.b;
-                if (const double d = length(fa - end); d <= bd) {
-                    bd = d;
+                const double after = f.item == item ? 0 : kJoin + 1;
+                if (const double d = length(fa - end); d <= kJoin && d + after <= bd) {
+                    bd = d + after;
                     best = j;
                     rev = false;
                 }
-                if (const double d = length(fb - end); d < bd) {
-                    bd = d;
+                if (const double d = length(fb - end); d < kJoin && d + after < bd) {
+                    bd = d + after;
                     best = j;
                     rev = true;
                 }
             }
             if (best == n) break;
             used[best] = true;
+            item = b.edges[best].item;
             l.runs.push_back(run_of(b.edges[best], rev));
         }
         if (closed && l.runs.size() >= 2) loops.push_back(std::move(l));

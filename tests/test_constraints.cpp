@@ -294,6 +294,7 @@ TEST_CASE("the resolver on its own", "[constraints]") {
         std::string_view group_name(int) const override { return {}; }
         int group_parent(int) const override { return -1; }
         std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
+        std::optional<bool> area_of(AreaFn, const RuleItem&, const RuleItem&, int) const override { return std::nullopt; }
 
     private:
         std::vector<std::string> none_;

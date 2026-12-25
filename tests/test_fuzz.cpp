@@ -29,6 +29,7 @@ std::string seed_board() {
     p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 25 25) (uuid \"f1\") (sheetname \"/a/b/\") (pad \"1\" smd rect (at 0 0) (size 1 1)"
           " (layers \"F.Cu\") (uuid \"2\")) (group \"in\" (uuid \"a3\") (members \"2\")))");
     p.raw("(generated (uuid \"a2\") (type tuning_pattern) (members \"f1\" \"a1\"))");
+    p.raw("(gr_rect (start 20 20) (end 22 26) (radius 0.5) (fill no) (layer \"Edge.Cuts\"))");
     p.raw("(gr_poly (pts (xy 2 2) (xy 3 2) (arc (start 3 2) (mid 3.5 2.5) (end 3 3))) (layer \"Edge.Cuts\"))");
     return p.str();
 }

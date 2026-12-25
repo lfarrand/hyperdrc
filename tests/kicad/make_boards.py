@@ -1371,10 +1371,11 @@ def creep_renet(*, with_net_pad=True):
     return b
 
 
-def edge_rect(b, x0, y0, x1, y1):
-    """A rectangular cutout."""
-    b.raw('\t(gr_rect (start %g %g) (end %g %g) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
-        x0, y0, x1, y1, b.uuid()))
+def edge_rect(b, x0, y0, x1, y1, radius=0):
+    """A rectangular cutout (or outline), its corners rounded with `radius`."""
+    corners = " (radius %g)" % radius if radius else ""
+    b.raw('\t(gr_rect (start %g %g) (end %g %g)%s (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+        x0, y0, x1, y1, corners, b.uuid()))
 
 
 def edge_circle(b, x, y, r):
@@ -1771,10 +1772,51 @@ def track_shape():
     return b
 
 
+def creep_rounded_slot():
+    """KiCad issue 23578 (plan item 101): a routed slot drawn as a rectangle with rounded corners.
+    KiCad corrected the path in 10.0.4. Three slots of 1 x 10 mm between two pads, limit 13 mm:
+    corner radius 0.5 mm (half circles, 12.8583 mm), 0.2 mm (12.9666 mm) and no radius
+    (13.0416 mm: no finding). The board's outline is rounded too, with a via 0.4 mm from the arc
+    of one corner."""
+    b = creep_board("creep_rounded_slot", HV_RULE.replace("6mm", "13mm") + "(rule edge (constraint edge_clearance (min 0.5mm)))\n",
+                    outline=None)
+    edge_rect(b, 0, 0, 100, 30, radius=4)
+    for n, (x, radius) in enumerate(((6, 0.5), (40, 0.2), (74, 0)), 1):
+        smd_pad(b, "P%d" % n, x, 15, 2, 2, "HV%d" % n)
+        smd_pad(b, "Q%d" % n, x + 12, 15, 2, 2, "LV%d" % n)
+        edge_rect(b, x + 5.5, 10, x + 6.5, 20, radius=radius)
+    b.via(98.33345, 1.66655, 0.6, 0.3, "V")
+    return b
+
+
+def creep_two_slots():
+    """KiCad issue 24523 (plan item 101): two parallel NPTH slots, and a path between their ends.
+    KiCad corrected the path in 10.0.4. The slot ends are one above the other, 0.5 mm apart: down
+    past the first end, across, and down past the second: 2.5 + sqrt(1.5^2 - 1) + asin(1 / 1.5)
+    = 4.3478 mm < 5 mm."""
+    b = creep_board("creep_two_slots", HV_RULE.replace("6mm", "5mm"))
+    for ref, x, y in (("H1", 17.5, 14), ("H2", 12.5, 15.5)):
+        b.footprint(ref, x, y, 0, [("", "np_thru_hole", "oval", (0, 0), 0, '(size 6 1) (drill oval 6 1) (layers "*.Cu" "*.Mask")')])
+    b.track(13, 12.5, 17, 12.5, 0.5, "F.Cu", "HV").track(13, 17, 17, 17, 0.5, "F.Cu", "LV")
+    return b
+
+
+def creep_joined_slots():
+    """KiCad issue 24875 (plan item 101): two rounded slots that overlap, so they are one hole in
+    the board. An arc of each ends at the same point (16, 14.35), in the hole. The path is round
+    the left end of the first slot, 4.3209 mm; there is none through the joint."""
+    b = creep_board("creep_joined_slots", HV_RULE.replace("6mm", "5mm"))
+    edge_rect(b, 10, 14, 16, 15.3, radius=0.35)
+    edge_rect(b, 15.6, 13.35, 22, 14.35, radius=0.4)
+    b.track(11, 12.5, 15.2, 12.5, 0.5, "F.Cu", "HV").track(11, 16.8, 17, 16.8, 0.5, "F.Cu", "LV")
+    return b
+
+
 REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
-                          creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks]
+                          creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks,
+                          creep_rounded_slot, creep_two_slots, creep_joined_slots]
 
 CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_npth_slot, creep_notch, creep_arcs,
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
@@ -1884,6 +1926,25 @@ def rule_area(b, name, layers, pts, tracks=True, vias=True, pads=True, pours=Tru
                                              flag(pads), flag(pours), flag(footprints), body))
 
 
+def box(x0, y0, x1, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+def poured(b, net, layer, outline, fill, priority=0):
+    """A copper pour with the fill given, which need not follow its outline: the rule functions
+    ask about the outline, the clearance test measures from the fill."""
+    pts = lambda ring: " ".join("(xy %g %g)" % p for p in ring)
+    return b.raw('\t(zone (net %d) (net_name "%s") (layer "%s") (uuid "%s") (hatch edge 0.5) (priority %d)'
+                 ' (connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes)'
+                 ' (polygon (pts %s)) (filled_polygon (layer "%s") (pts %s)))' % (
+                     b.net(net), net, layer, b.uuid(), priority, pts(outline), layer, pts(fill)))
+
+
+def last_uuid(b):
+    """The uuid of the item added last (a footprint's own)."""
+    return b.items[-1].split('(uuid "')[1].split('"')[0]
+
+
 def courtyard(b, x0, y0, x1, y1, side="F"):
     """A courtyard rectangle (footprint coordinates), for Board.footprint's extra."""
     return '(fp_rect (start %g %g) (end %g %g) (stroke (width 0.05) (type default)) (fill no) (layer "%s.CrtYd") (uuid "%s"))' % (
@@ -1963,7 +2024,16 @@ def area_rules():
     too close); a track wholly inside 'fast' (enclosedByArea: 0.3 mm minimum width) and one
     crossing its outline (not enclosed); two tracks 0.3 mm apart in U1's courtyard (0.5 mm
     there); a via in the 'novia' area and a footprint whose courtyard reaches into 'nofp'
-    (disallow rules); a via's hole in 'nohole'."""
+    (disallow rules); a via's hole in 'nohole'.
+
+    Item 68: 'A' and 'B' as the argument, for the item of the pair itself. Tracks 0.4 mm from a
+    pour's fill, inside its outline (0.5 mm there) or not; a track enclosed by the outline or
+    crossing it; two pours with their outlines overlapping or apart; a via beside pours on two
+    layers, inside the outline on one of them; footprints in their own courtyard, on the front
+    and on the back, where KiCad's front courtyard is the footprint's own front. And the old
+    names insideCourtyard, insideFrontCourtyard, insideBackCourtyard, insideArea and memberOf:
+    a track in a group, one in a group inside it, one in another group, a tuning pattern's
+    track, and a footprint in the group with its pad."""
     dru = """(version 1)
 (rule fast (condition "A.intersectsArea('fast') && B.intersectsArea('fast')") (constraint clearance (min 0.1mm)))
 (rule thick (condition "A.enclosedByArea('fast')") (constraint track_width (min 0.3mm)))
@@ -1971,9 +2041,23 @@ def area_rules():
 (rule no_via (condition "A.intersectsArea('novia')") (constraint disallow via))
 (rule no_fp (condition "A.intersectsArea('nofp')") (constraint disallow footprint))
 (rule no_hole (condition "A.intersectsArea('nohole')") (constraint disallow hole))
+(rule over_pour (condition "A.intersectsArea('B') && A.NetName == 'D*'") (constraint clearance (min 0.5mm)))
+(rule in_pour (condition "B.enclosedByArea('A') && B.NetName == 'E*'") (constraint clearance (min 0.5mm)))
+(rule pours (condition "A.intersectsKeepout('B') && A.NetName == 'F*'") (constraint clearance (min 0.5mm)))
+(rule itself (condition "A.intersectsArea('A') && A.NetName == 'G*'") (constraint clearance (min 0.5mm)))
+(rule own (condition "A.intersectsCourtyard('A') && A.Reference == 'V1'") (constraint disallow footprint))
+(rule own_front (condition "A.intersectsFrontCourtyard('A') && A.Reference == 'V2*'") (constraint disallow footprint))
+(rule own_back (condition "A.intersectsBackCourtyard('A') && A.Reference == 'V3*'") (constraint disallow footprint))
+(rule no_other (condition "A.intersectsCourtyard('B') && A.Reference == 'V4'") (constraint disallow footprint))
+(rule old_any (condition "A.insideCourtyard('W*') && A.NetName == 'H*'") (constraint track_width (min 0.3mm)))
+(rule old_front (condition "A.insideFrontCourtyard('W*') && A.NetName == 'J*'") (constraint track_width (min 0.4mm)))
+(rule old_back (condition "A.insideBackCourtyard('W*') && A.NetName == 'K*'") (constraint track_width (min 0.5mm)))
+(rule old_area (condition "A.insideArea('old')") (constraint track_width (min 0.6mm)))
+(rule old_group (condition "A.memberOf('pw?')") (constraint track_width (min 0.7mm)) (constraint hole_size (min 0.7mm)) (constraint disallow footprint))
+(rule old_tuned (condition "A.memberOf('Tuning Pattern')") (constraint track_width (min 0.8mm)))
 """
     b = Board("area_rules", inner=2, dru=dru)
-    b.outline(0, 0, 100, 50)
+    b.outline(0, 0, 100, 100)
     rule_area(b, "fast", ["F.Cu", "B.Cu"], [(5, 5), (25, 5), (25, 25), (5, 25)], keepout=False)
     b.track(8, 10, 20, 10, 0.2, "F.Cu", "A1").track(8, 10.35, 20, 10.35, 0.2, "F.Cu", "A2")   # inside: ok
     b.track(8, 30, 20, 30, 0.2, "F.Cu", "A3").track(8, 30.35, 20, 30.35, 0.2, "F.Cu", "A4")   # outside: too close
@@ -1987,6 +2071,45 @@ def area_rules():
     b.footprint("U2", 79, 10, 0, [("1", "smd", "rect", (-2, 0), 0, SMD)], extra=courtyard(b, -3, -2, 2, 2))
     rule_area(b, "nohole", ["F.Cu", "B.Cu"], [(65, 30), (75, 30), (75, 40), (65, 40)], keepout=False)
     b.via(70, 35, 0.6, 0.3, "C3")
+    # A pour, and a track 0.4 mm left of its fill: in the outline, crossing it, and outside it.
+    for x, net, left in ((2, "D1", 0), (12, "D2", 2), (22, "E1", 0), (32, "E2", 1.5)):
+        poured(b, "P", "F.Cu", box(x + left, 55, x + 8, 65), box(x + 2, 57, x + 6, 63))
+        b.track(x + 1.5, 58, x + 1.5, 62, 0.2, "F.Cu", net)
+    b.track(43.5, 58, 43.5, 62, 0.2, "F.Cu", "G1")                 # its rule asks about the track itself
+    poured(b, "P", "F.Cu", box(42, 55, 50, 65), box(44, 57, 48, 63))
+    # Two pours, 0.3 mm between the fills (one in the corner of the other's L).
+    for x, net, inner in ((55, "F1", box(57, 57, 63, 63)), (70, "F2", box(74, 59, 79, 63))):
+        poured(b, "P", "In1.Cu", box(x, 55, x + 10, 65) if net == "F1" else [(70, 55), (80, 55), (80, 56), (71, 56), (71, 65), (70, 65)],
+               [(x, 55), (x + 10, 55), (x + 10, 56), (x + 1, 56), (x + 1, 65), (x, 65)])
+        poured(b, net, "In1.Cu", inner, box(x + 1.3, 56.3, x + 8, 62), priority=1)
+    # A via 0.4 mm from the fills of a pour on In1.Cu (in its outline) and one on In2.Cu (not).
+    b.via(85, 60, 0.6, 0.3, "D3")
+    poured(b, "P", "In1.Cu", box(84, 55, 95, 65), box(85.7, 57, 92, 63))
+    poured(b, "P", "In2.Cu", box(85.7, 57, 92, 63), box(85.7, 57, 92, 63))
+    pad = [("1", "smd", "rect", (0, 0), 0, SMD)]
+    for i, (ref, back, side) in enumerate((("V1", False, "F"), ("V2f", False, "F"), ("V2b", True, "B"), ("V2x", False, "B"),
+                                           ("V3f", False, "F"), ("V3b", True, "B"), ("V3x", False, "B"), ("V4", False, "F"))):
+        # V1 has no pads: its courtyard's own lines are in the courtyard.
+        b.footprint(ref, 5 + 6 * i, 72, 0, [] if ref == "V1" else pad, back=back, extra=courtyard(b, -2, -2, 2, 2, side))
+    # Tracks across the courtyard of a footprint on the front, one on the back, one on the front
+    # with a back courtyard: insideCourtyard finds all three, the front the first two, the back the last.
+    for i, (ref, back, side) in enumerate((("W1", False, "F"), ("W2", True, "B"), ("W3", False, "B"))):
+        b.footprint(ref, 8 + 10 * i, 82, 0, [], back=back, extra=courtyard(b, -4, -3, 4, 3, side))
+        for j, net in enumerate("HJK"):
+            b.track(5 + 10 * i, 80 + 2 * j, 11 + 10 * i, 80 + 2 * j, 0.25, "F.Cu", net + ref[1])
+    rule_area(b, "old", ["F.Cu"], box(40, 79, 50, 85), keepout=False)
+    b.track(42, 82, 48, 82, 0.25, "F.Cu", "L1").track(42, 88, 48, 88, 0.25, "F.Cu", "L2")
+    members = {}
+    for i, name in enumerate(("in", "deep", "other", "tuned", "none")):
+        b.track(5, 90 + 1.5 * i, 15, 90 + 1.5 * i, 0.25, "F.Cu", "M%d" % (i + 1))
+        members[name] = last_uuid(b)
+    for ref, x in (("X1", 25), ("X2", 35)):
+        b.footprint(ref, x, 92, 0, [("1", "thru_hole", "circle", (0, 0), 0, '(size 1.2 1.2) (drill 0.5) (layers "*.Cu" "*.Mask")')])
+        members[ref] = last_uuid(b)
+    group(b, "inner", [members["deep"], members["X1"]])
+    group(b, "pwr", [members["in"], last_uuid(b)])
+    group(b, "PWR", [members["other"], members["X2"]])
+    b.raw('\t(generated (uuid "%s") (type tuning_pattern) (name "mine") (layer "F.Cu") (members "%s"))' % (b.uuid(), members["tuned"]))
     return b
 
 

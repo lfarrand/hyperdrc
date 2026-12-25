@@ -233,6 +233,9 @@ public:
     std::optional<bool> area(AreaFn, std::string_view, const RuleItem& item, int layer) const override {
         return item.area_class == 1 && layer != 2;  // in it on two of the three layers
     }
+    std::optional<bool> area_of(AreaFn, const RuleItem& target, const RuleItem& item, int layer) const override {
+        return item.area_class == 1 && target.type == RuleItemType::Zone && layer != 2;
+    }
 };
 
 std::vector<RuleItem> some_items() {

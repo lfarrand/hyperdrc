@@ -101,7 +101,7 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   assertions, padstacks, footprint types, schematic parity from a netlist, physical
   clearance.
 - **M. The rule language** (64 to 71): `fromTo()`, groups and sheets (in progress), `getField()`, component
-  classes, the `'A'` and `'B'` forms, every property KiCad's rules can name.
+  classes, the `'A'` and `'B'` forms and old function names (item 68, done), every property KiCad's rules can name.
 - **N. Length and differential pairs** (72 to 78): net length as KiCad measures it, length,
   skew, via count, pair gap and uncoupled length, tuning profiles.
 - **O. Polygon sets** (79 to 83): a measured report on a polygon union (Lee decides), then
@@ -112,7 +112,7 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
 - **R. Creepage, second round** (98 to 103): KiCad's minimum groove width, the known limit at
-  walls, creepage with copper graphics and text, a creepage table for a design review.
+  walls (item 100, done), KiCad's reported slot cases (item 101, done), creepage with copper graphics and text, a creepage table for a design review.
 - **S. Reports and integration** (104 to 111): KiCad's DRC exclusions, KiCad's report formats,
   SARIF, a baseline of known findings, `kicad-cli`'s options and exit codes, a C interface,
   a `pre-commit` hook, release v0.2.0.

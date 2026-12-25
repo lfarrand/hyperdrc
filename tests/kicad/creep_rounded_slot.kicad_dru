@@ -1,0 +1,3 @@
+(version 1)
+(rule hv (condition "A.NetName == 'HV*' || B.NetName == 'HV*'") (constraint creepage (min 13mm)))
+(rule edge (constraint edge_clearance (min 0.5mm)))

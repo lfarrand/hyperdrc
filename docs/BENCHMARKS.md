@@ -53,14 +53,15 @@ number of occurrences. It checks the angle at the precision that KiCad prints.
 | One-Air-Max | 211 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
 
-The 69 test boards in `tests/kicad` include the following cases.
+The 72 test boards in `tests/kicad` include the following cases.
 
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
 - Arc centres, turned pads, net assignment, severity of shorts, severity of a pair on several
   layers and hole spacing at a limit
 - Track angles in each direction, segment lengths, group membership and sheet membership
-- 35 creepage cases, including rotated slots and four project tolerances for curved walls
+- 38 creepage cases, including rotated slots, rounded slots and four project tolerances for
+  curved walls
 
 On 2026-12-24, the combined build for items 52, 53 and 65 matched 650 findings on the 69 test
 boards and 812 on the 13 public demos. The 650 matches include all eight findings on

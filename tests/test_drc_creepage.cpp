@@ -126,6 +126,7 @@ TEST_CASE("creepage: the resolver's worst, conditional and bound", "[creepage][d
             std::string_view group_name(int) const override { return {}; }
             int group_parent(int) const override { return -1; }
             std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return false; }
+            std::optional<bool> area_of(AreaFn, const RuleItem&, const RuleItem&, int) const override { return false; }
         } w(b);
         ConstraintResolver res(r, r.custom.get(), w);
         body(res);
@@ -308,6 +309,85 @@ TEST_CASE("creepage: plated pads on every layer are reported once", "[creepage][
         CHECK(c[0].actual == Approx(2.4 * MM).margin(1));
         CHECK(c[0].items[0].kind == ItemKind::Pad);
         CHECK(c[0].items[1].kind == ItemKind::Pad);
+    }
+}
+
+TEST_CASE("creepage: KiCad's reported slot cases, by hand", "[creepage][drc]") {
+    // The boards tests/kicad/creep_rounded_slot, creep_two_slots and creep_joined_slots (plan
+    // item 101).
+    auto run = [&](Pcb& p, bool kicad) {
+        const Board b = read_board(p.str());
+        auto c = creepage(check(b, with_rules(b, "(version 1)\n(rule all (constraint creepage (min 30mm)))\n"), kicad));
+        REQUIRE(c.size() == 1);
+        return c[0].actual / MM;
+    };
+    // An arc is given as chords, at most 100 nm from it and on the material's side of a slot:
+    // the path is short of the true one by a few hundred nanometres at most, never long.
+    constexpr double chords = 5e-4;
+    auto check_path = [&](Pcb& p, double by_hand) {
+        for (bool kicad : {true, false}) {
+            const double d = run(p, kicad);
+            INFO((kicad ? "KiCad's model " : "physical model ") << d << " by hand " << by_hand);
+            CHECK(std::abs(d - by_hand) < chords);
+        }
+    };
+    SECTION("issue 23578: a slot drawn as a rectangle with rounded corners") {
+        // Pads 2 x 2 mm at x 6 and 18, y 15; the slot is x 11.5 to 12.5, y 10 to 20.
+        auto board = [](const std::string& slot) {
+            Pcb p(false);
+            p.edge_rect(0, 0, 40, 30).raw(pad("P1", 6, 15, 2, 2, "HV")).raw(pad("P2", 18, 15, 2, 2, "LV"));
+            p.raw("(gr_rect " + slot + " (fill no) (layer \"Edge.Cuts\") (uuid \"slot\"))");
+            return p;
+        };
+        // From the pad's corner (7, 14) to the tangent point of a corner circle, round it by the
+        // angle between the tangent and the slot's end, along the end, and the same down again.
+        auto by_hand = [](double r) {
+            const double dx = 11.5 + r - 7, dy = 14 - (10 + r), d = std::hypot(dx, dy);
+            const double tangent = std::sqrt(d * d - r * r);
+            const double turn = std::atan2(dy, dx) + std::asin(r / d);  // the tangent's slope
+            return 2 * (tangent + r * turn) + (1 - 2 * r);
+        };
+        CHECK(by_hand(0.5) == Approx(12.8583).margin(5e-5));  // KiCad 10.0.9's answers
+        CHECK(by_hand(0.2) == Approx(12.9666).margin(5e-5));
+        CHECK(by_hand(0) == Approx(13.0416).margin(5e-5));
+        for (const auto& [slot, r] : std::vector<std::pair<std::string, double>>{{"(start 11.5 10) (end 12.5 20) (radius 0.5)", 0.5},
+                                                                                {"(start 12.5 20) (end 11.5 10) (radius 0.5)", 0.5},
+                                                                                {"(start 11.5 10) (end 12.5 20) (radius 7)", 0.5},
+                                                                                {"(start 11.5 10) (end 12.5 20) (radius 0.2)", 0.2},
+                                                                                {"(start 11.5 10) (end 12.5 20) (radius 0)", 0},
+                                                                                {"(start 11.5 10) (end 12.5 20)", 0}}) {
+            INFO(slot);
+            Pcb p = board(slot);
+            check_path(p, by_hand(r));
+        }
+    }
+    SECTION("issue 24523: between the ends of two parallel slots") {
+        // Slots 6 x 1 mm: one ends at a half circle about (15, 14), the other at one about
+        // (15, 15.5). Straight down 1.25 mm from the track, round the first circle until the
+        // tangent that crosses to the other one, round that, and 1.25 mm down to the track.
+        const std::string npth = "(pad \"\" np_thru_hole oval (at 0 0) (size 6 1) (drill oval 6 1) (layers \"*.Cu\")))";
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        p.raw("(footprint \"L:H\" (layer \"F.Cu\") (at 17.5 14) " + npth).raw("(footprint \"L:H\" (layer \"F.Cu\") (at 12.5 15.5) " + npth);
+        p.segment(13, 12.5, 17, 12.5, 0.5, "F.Cu", "HV").segment(13, 17, 17, 17, 0.5, "F.Cu", "LV");
+        const double by_hand = 2 * 1.25 + std::sqrt(1.5 * 1.5 - 1) + 2 * 0.5 * std::asin(1 / 1.5);
+        CHECK(by_hand == Approx(4.3478).margin(5e-5));  // KiCad 10.0.9's answer
+        for (bool kicad : {true, false}) CHECK(run(p, kicad) == Approx(by_hand).margin(1e-6));  // slot ends are exact
+    }
+    SECTION("issue 24875: two rounded slots that overlap") {
+        // They are one hole, with no path through the joint. An arc of each ends at (16, 14.35):
+        // each slot is still a loop of its own. The path is round the left end of the first slot.
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        p.raw("(gr_rect (start 10 14) (end 16 15.3) (radius 0.35) (fill no) (layer \"Edge.Cuts\") (uuid \"slot1\"))");
+        p.raw("(gr_rect (start 15.6 13.35) (end 22 14.35) (radius 0.4) (fill no) (layer \"Edge.Cuts\") (uuid \"slot2\"))");
+        p.segment(11, 12.5, 15.2, 12.5, 0.5, "F.Cu", "HV").segment(11, 16.8, 17, 16.8, 0.5, "F.Cu", "LV");
+        // From the round end of the track about (11, 12.5) to the corner circle about
+        // (10.35, 14.35), round it until the path goes straight down, and the same down again.
+        const double r = 0.35, dx = 0.65, dy = 1.85, d = std::hypot(dx, dy);
+        const double by_hand = 2 * (std::sqrt(d * d - r * r) - 0.25 + r * (std::atan2(dx, dy) + std::asin(r / d))) + 0.6;
+        CHECK(by_hand == Approx(4.3209).margin(5e-5));  // KiCad 10.0.9's answer
+        check_path(p, by_hand);
     }
 }
 

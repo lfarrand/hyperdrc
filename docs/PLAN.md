@@ -186,7 +186,7 @@ These parts of the first plan were not items. Each one is now an item, so that n
 | GPU broad phase | Section 6 | Item 39 |
 | Unit tests for `tests/kicad/*.py` | Section 1.5, "not planned" | Item 118 |
 | MSVC warnings as errors | Section 1.5, "not planned" | Item 119 |
-| Creepage across a wall: the known limit | Item 15, "known limit, not fixed" | Item 100 |
+| Creepage across a wall: the known limit | Item 15, "known limit, not fixed" (text removed) | Item 100, done |
 | Integer ties on turned polygons, arcs, curved edges, hole to hole and creepage | [AGENTS.md](../AGENTS.md), "aren't ported yet" | Items 26, 27 and 28 |
 | The PPA moves past KiCad 10.0.8 | Section 3 | Item 25 |
 
@@ -429,7 +429,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | in progress |
 | 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | not started |
 | 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | not started |
-| 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | not started |
+| 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | done 2026-12-25 |
 | 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` (new) | 10, 11 | not started |
 | 70 | Rule files: compare what KiCad accepts | agent, CI | `tools/parity_fuzz.py`, `src/dru.cpp` | 69 | not started |
 | 71 | `disallow` for text and graphics | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10, 11 | not started |
@@ -461,8 +461,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 97 | Clipper2 3.0.0 for the KiCad 11 baseline | agent, CI | `third_party`, `src/polyset.cpp` | 79, 88 | not started |
 | 98 | The minimum groove width in KiCad's model | agent, CI | `src/project.cpp`, `src/kicad_creep.cpp`, `tests/kicad` | none | not started |
 | 99 | The groove width in the physical model | agent, needs Lee | `src/creepage.cpp`, `src/cli.cpp` | 98 | not started |
-| 100 | Creepage across a wall: the known limit | agent | `src/creepage.cpp`, `fuzz/fuzz_creepage.cpp` | none | not started |
-| 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad` | none | not started |
+| 100 | Creepage across a wall: the known limit | agent | `src/creepage.cpp`, `fuzz/fuzz_creepage.cpp` | none | done 2026-12-25 |
+| 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad`, `src/board.cpp`, `src/creepage_board.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-25 |
 | 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | not started |
 | 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `README.md` | 15 | not started |
 | 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 5 in progress, 34 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 24 done, 5 in progress, 31 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 79, 84, 85, 86, 98, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -648,7 +648,7 @@ flowchart LR
     i65["65 memberOfGroup(), memberOfSheet() and..."]:::busy
     i66["66 getField() and footprint fields"]:::ready
     i67["67 Component classes"]:::ready
-    i68["68 The 'A' and 'B' forms, and the old function..."]:::ready
+    i68["68 The 'A' and 'B' forms, and the old function..."]:::done
     i69["69 Each property of the rule language"]:::waiting
     i70["70 Rule files: compare what KiCad accepts"]:::waiting
     i71["71 disallow for text and graphics"]:::waiting
@@ -690,8 +690,8 @@ flowchart LR
   subgraph gR ["R: Creepage, second round"]
     i98["98 The minimum groove width in KiCad's model"]:::ready
     i99["99 The groove width in the physical model"]:::waiting
-    i100["100 Creepage across a wall: the known limit"]:::ready
-    i101["101 Pin KiCad's reported slot cases"]:::ready
+    i100["100 Creepage across a wall: the known limit"]:::done
+    i101["101 Pin KiCad's reported slot cases"]:::done
     i102["102 Creepage with copper graphics and text"]:::waiting
     i103["103 A creepage table for a design review"]:::waiting
   end
@@ -1519,10 +1519,6 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
 
     The findings added are ones the direct-gap test had dropped. A rule on every pair of a
     dense board is the worst case: nearly every pair is joined through a pour.
-  - *Known limit, not fixed:* over a wall, a piece of a conductor that is never its nearest
-    copper to a wall piece is left out even where everything nearer is cut off from that wall
-    by a slot or cutout (see `Graph::Local` in `creepage.cpp`). Copper lying wholly inside a
-    hole does the same. The distance can then come out too long.
 - **Arc tracks in KiCad's model** (Lee's decision, 2026-11-19: match KiCad).
   - *How.* `src/kicad_creep.cpp` ports KiCad 10.0.8's `CU_SHAPE_SEGMENT`, `CU_SHAPE_CIRCLE`
     and `CU_SHAPE_ARC::Paths` functions step for step. That includes integer rounding,
@@ -2822,7 +2818,7 @@ HyperDRC can evaluate the outer call.
 
 **Done when:** The fixture matches KiCad.
 
-#### 68. The `'A'` and `'B'` forms, and the old function names
+#### 68. The `'A'` and `'B'` forms, and the old function names (done 2026-12-25)
 
 **Why:** The area functions accept `'A'` and `'B'` as their argument in KiCad. KiCad also
 accepts names that it marks as deprecated: `memberOf`, `insideCourtyard`, `insideFrontCourtyard`
@@ -2837,6 +2833,21 @@ and `insideBackCourtyard`.
 
 **Done when:** The fixture matches KiCad, and the list of unknown functions in `USER_GUIDE.md`
 is empty.
+
+**Done (2026-12-25).** Added the `'A'` and `'B'` forms and the four old function names
+(`memberOf`, `insideCourtyard`, `insideFrontCourtyard`, `insideBackCourtyard`), with unit tests,
+cases in `area_rules`, and generator support in `tools/parity_fuzz.py`. Note: `USER_GUIDE.md`
+still lists the functions owned by separate items 64, 66 and 67.
+
+- *The area of `'B'`.* It is the outline of the zone, also when the zone is a pour.
+- *Front courtyard.* The front courtyard is the front of the footprint (`B.CrtYd` for a
+  footprint on the back).
+- *Footprint courtyard test.* The courtyard lines of a footprint count when KiCad tests the
+  footprint against a courtyard.
+- *Missing name argument.* KiCad rejects the rule file if an area or courtyard function or
+  `memberOfFootprint()` has no name, an empty name, or a property as its name. HyperDRC does
+  the same.
+- *`memberOf`.* Runs the code of `memberOfGroup` (item 65), matching KiCad.
 
 #### 69. Each property of the rule language
 
@@ -3334,7 +3345,7 @@ now, so it can give a path that is longer than the standard permits.
 
 **Done when:** The cases are exact to 1 nm, and `USER_GUIDE.md` gives the rule and its source.
 
-#### 100. Creepage across a wall: the known limit
+#### 100. Creepage across a wall: the known limit (done 2026-12-25)
 
 **Why:** A piece of a conductor is left out when it is not the conductor's nearest copper to a
 wall piece. It is left out also when a slot cuts off all nearer copper (`Graph::Local`; found in
@@ -3350,7 +3361,39 @@ item 15, not corrected). The distance can then be too long, and a finding can be
 
 **Done when:** 0 of the 4,000 cases differ, and the limit is removed from item 15's text.
 
-#### 101. Pin KiCad's reported slot cases
+**Done (2026-12-25).** This changes the physical model only. KiCad's model has no walls.
+
+- *The boards that show the fault* are in `tests/test_creepage.cpp`, with the distance calculated
+  by hand. HyperDRC now gives each distance to 1 nm:
+
+  | Board | By hand | Before |
+  |---|---:|---:|
+  | Nearer copper behind a slot; the way goes over a short piece of the board edge | 12.5 mm | 12.500918 mm |
+  | Copper fully in a round hole, and other copper of the same net on the board | 10 mm | 26 mm |
+  | A track with no width that crosses the board edge | 10.570330 mm | no path |
+
+- *Selection.* The search first uses the copper that can be nearest to the wall piece. If each
+  crossing it needs is clear, the answer is exact and the search stops. If something is in the
+  way, a second search uses all copper within the limit. A piece is left out of that search only
+  on proof: at the two ends of a part of the wall, the same hole or edge is in the way.
+- *Copper in a hole or over an edge.* From a point on the wall, the way to copper behind the
+  wall goes through the air. These parts of the wall are now left out for that copper. Before,
+  they hid the other copper, and also the place where the copper itself meets the wall.
+- *More faults found in the same search:*
+  - The search stopped after 32 blocked crossings. It now continues.
+  - The two points on the edges of the wall were searched from the best point of a coarse grid.
+    One disc to one disc over the edge was 645 nm too long. The search now uses the full range.
+  - When a path went over a wall from copper at the rim, directly to the other net or to other
+    copper at the rim, the result named no piece for that end. It now names one.
+- *Random boards.* The test makes boards with copper anywhere, and compares the answer with each
+  pair of single pieces and with a sampled search of the walls that does not use the engine.
+  0 of 4,000 cases differ; before, 66 did. The unit test runs the first 600.
+  `HD_CREEPAGE_CASES=4000` runs them all. `fuzz_creepage` now also compares with the pairs of
+  pieces.
+- *Not in this item:* where two holes overlap, or a hole cuts the board edge, a wall is searched
+  as if it were complete.
+
+#### 101. Pin KiCad's reported slot cases (done 2026-12-25)
 
 **Why:** KiCad's issues #23578 and #24523 report creepage paths round slots that KiCad's
 development builds missed. A generated research report gives the issues; they were not read. It
@@ -3365,6 +3408,31 @@ is not known what KiCad 10.0.x answers.
 **Tests:** The two fixtures, and a unit test of the physical distance for each.
 
 **Done when:** The two boards are in `kicad-compare`.
+
+**Done (2026-12-25, KiCad 10.0.9).** KiCad corrected both cases in 10.0.4, so 10.0.9 finds both
+paths. HyperDRC already had the correct answer for #24523. It had a wrong one for #23578.
+
+- *Issue #23578, `creep_rounded_slot`.* The slot is a rectangle with rounded corners on
+  `Edge.Cuts`. The reader ignored the corner radius and gave no note. The path round a slot was
+  then too long (13.0416 mm, not 12.8583 mm), in both models, and a finding could be missed.
+  Copper near a rounded corner of the outline was measured to the square corner, which also
+  missed findings.
+- *Issue #24523, `creep_two_slots`.* The path goes between the ends of two parallel NPTH slots:
+  4.3478 mm.
+- *The correction.* `add_round_rect` in `src/board.cpp` divides the rectangle as KiCad does:
+  sides and quarter circles, or two half circles, with the radius cut to half of the shorter
+  side. KiCad measures a filled rectangle, or one in a footprint turned by an angle that is not
+  a multiple of 90 degrees, as a polygon. HyperDRC then keeps the arcs and sets `complete` to
+  false, as for other arcs in a polygon.
+- *A second fault, `creep_joined_slots`.* KiCad's own test for issue #24875 has two rounded
+  slots that overlap, with an arc end of each at one point. `creep_body` joined the pieces of the
+  two slots into one loop, and the path went through the joint (1.87 mm; KiCad: 3.90 mm). A
+  piece of the same graphic now goes first.
+- *Tests.* The three fixtures (`creep_rounded_slot`, `creep_two_slots`, `creep_joined_slots`).
+  Unit tests compare both models with distances calculated by hand, and test the division of the
+  rectangle.
+- *Generator.* `parity_fuzz.py` writes half of its rounded outlines as one rectangle with a
+  corner radius.
 
 #### 102. Creepage with copper graphics and text
 
