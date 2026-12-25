@@ -44,10 +44,21 @@ not checked yet: 1 zones (not filled)
 
 Each line gives the type (KiCad's name for it), the actual distance or size against the
 rule (or, for a barred item, the keepout or rule that bars it), the layer, where to look, and
-the items with their nets and their line in the board file. The exit code is 0 when clean, 2
-when there are violations, and 3 when there are none but the board isn't proven clean (a
-custom rule HyperDRC can't apply or can't fully check, a zone KiCad hasn't filled, or a part of a
-KiCad 5 file that it doesn't read), so it drops into scripts and pre-commit hooks:
+the items with their nets and their line in the board file.
+
+The exit code is 0 if all requested checks finished and there are no violations. It is 2 if
+there are violations. If a check is incomplete and there are no violations, the exit code
+is 3. This can occur if HyperDRC cannot apply or fully check a custom rule, if KiCad did not
+fill a zone, if an outline, pad, or net tie cannot be fully checked, if a KiCad 5 file has
+unread rules, or if HyperDRC skipped a footprint because of its scale.
+
+HyperDRC accepts one `(scale 1 1)` inside a single footprint transform. It skips the
+footprint pads and graphics if the scale is different, repeated or outside the transform.
+It also skips them if the footprint has two transforms. The summary gives the number
+of skipped footprints. A scale on a 3D model does not change the copper. KiCad 10.0.9
+cannot load a footprint transform.
+
+You can use this command in a script or a pre-commit hook.
 
 ```bash
 hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
@@ -63,11 +74,11 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
 
 - **Board-wide constraints** (Board Setup > Design Rules > Constraints): minimum clearance,
   track width, via diameter, through-hole (via drill), annular width, hole to hole, hole
-  clearance and copper to edge clearance.
-- **Net classes**: each class's clearance and diff pair gap, nets assigned explicitly, and
-  pattern assignments (wildcards and regular expressions, matched case-sensitively against
-  the whole net name). With KiCad 9's multiple classes per net, the highest-priority class
-  that sets a clearance wins; otherwise Default.
+  clearance, copper to edge clearance, and microvia diameter and drill.
+- **Net classes**: each class's clearance, diff pair gap and microvia diameter, nets
+  assigned explicitly, and pattern assignments (wildcards and regular expressions, matched
+  case-sensitively against the whole net name). With KiCad 9's multiple classes per net, the
+  highest-priority class that sets a value wins; otherwise Default.
 - **Diff pair gaps**: within a differential pair (nets named like `USB_DP`/`USB_DN`,
   `CLK+`/`CLK-`, `TX_P_1`/`TX_N_1`), a class's diff pair gap replaces its clearance when it
   is smaller, as KiCad does.
@@ -86,8 +97,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
   `track_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
-  `track_segment_length`, `disallow` and `creepage` (section 5a). A rule using
-  something HyperDRC can't evaluate yet (`fromTo()`, `getField()`, text variables, ...)
+  `track_segment_length`, `disallow`, `creepage` (section 5a) and `assertion` (section 5b).
+  A rule using something HyperDRC can't evaluate yet (`fromTo()`, `getField()`, text variables, ...)
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
   Use a nonempty string for a group or sheet name. An empty name, a missing name,
   a property such as `A.Reference` or a single number without units can invalidate the file.
@@ -120,10 +131,15 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - Hole to hole only applies to holes whose layers overlap (never two microvias, never slots);
   holes closer than the epsilon are `holes_co_located`. As in KiCad, neither is checked when
   no hole to hole rule (the board's or a custom rule's) is above 0.
-- Microvias are held to the board's microvia minimums (diameter and drill) instead of the
-  via ones, and a microvia drill out of range is a `microvia_drill_out_of_range` finding; the
-  annular ring minimum applies to them as to any via. (Unit-tested; not yet one of the cases
-  compared with KiCad in `tests/kicad`.)
+- A microvia has its own minimum diameter and drill. A microvia drill out of range is a
+  `microvia_drill_out_of_range` finding. The annular ring minimum applies to it as to any via.
+  - **Diameter:** the microvia diameter of the net class replaces the board's minimum, also
+    when it is smaller. If the class of the net has no value, the Default class gives it.
+  - **Drill:** the board's minimum applies. The microvia drill of a net class is only KiCad's
+    preferred size for a new via.
+  - If the Default class has no value, a net without a class keeps the board's minimum, and a
+    net with a class that has no value gets no minimum. KiCad does the same.
+  - If the project does not define the Default class, KiCad's built-in value applies (0.3 mm).
 - Tracks and vias first take the net of the pads they touch, as KiCad does before its DRC,
   so a stray track joining a pad to copper of another net is reported where KiCad reports it
   (`--keep-nets` keeps the nets in the file instead). Copper of several nets touching with no
@@ -169,6 +185,21 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - Boards in the formats of KiCad 6 to 10 are read. In a file older than KiCad 6, HyperDRC does not
   read some arcs, zone fills, layer names and the rules in the board file. The notes give each, and
   `complete` is false. Make a copy, upgrade it with `kicad-cli pcb upgrade` and check the copy.
+- Copper keeps its edge clearance from the lines of a graphic on `Edge.Cuts`, and from the
+  whole area of a solid graphic (`fill yes`, or a zero-width rectangle or circle with no fill
+  flag in older files). Missing, open, too-small, or self-crossing outlines give
+  `invalid_outline`. Text on `Edge.Cuts` gives `text_on_edge_cuts`.
+- Pad definitions are checked layer by layer (`padstack`, `padstack_invalid`,
+  `through_hole_pad_without_hole`), and net-tie drawn copper is checked for shorts between
+  ungrouped pads. Footprints are checked for unknown net-tie pad numbers (`footprint`) and,
+  when enabled in project severities, for SMD vs through-hole type mismatches
+  (`footprint_type_mismatch`).
+- Items on disabled copper layers (tracks, non-through via ends, graphics, text, fields,
+  dimensions, targets, tables and board barcodes) give `item_on_disabled_layer`.
+- With `--netlist FILE` (from `kicad-cli sch export netlist`), HyperDRC runs all seven
+  schematic parity checks (`duplicate_footprints`, `missing_footprint`, `extra_footprint`,
+  `net_conflict`, `footprint_symbol_mismatch`, `footprint_filters_mismatch`,
+  `footprint_symbol_field_mismatch`) with KiCad's messages.
 - One finding per pair of items: a board outline made of many pieces counts as one item.
   KiCad reports a pair one time for each layer, with the severity of the rule for that layer.
   If one of the layers has an error, the HyperDRC finding is an error.
@@ -246,6 +277,41 @@ Known differences from KiCad, by design or KiCad's:
   holds copper of both nets, each bounded by its own outline (copper outside every outline
   is searched unbounded).
 
+## 5b. Assertions
+
+An `assertion` constraint gives an expression that must be true for each item that the rule
+selects:
+
+```
+(rule power_vias (condition "A.Type == 'Via' && A.NetClass == 'Power'")
+   (constraint assertion "A.Hole >= 0.4mm"))
+```
+
+HyperDRC calculates the expression for each selected item. If the expression is false, it reports
+an `assertion_failure` with the rule and the item. The results are the same as KiCad's:
+
+- Each assertion rule applies independently. A later rule does not replace an earlier rule.
+- `(layer ...)` does not limit an assertion rule. Use `A.Layer` or `L.Layer` in the condition.
+- There is no item B.
+- A property that an item does not have is not equal to a value and not different from it.
+  Thus `A.Width > 0mm` is false for a via.
+- An empty expression is true.
+- A number without a unit is in nanometres. One such number alone is an error in a condition, but
+  not in an assertion.
+- The severity `exclusion` gives an error, as in KiCad's report.
+
+KiCad also applies assertions to text, text boxes, tables, dimensions, targets, barcodes and
+graphics. HyperDRC does not read these items, and it reads only some properties of the board
+outline graphics. If a rule can fail for one of them, HyperDRC reports the failures that it finds
+and gives the rule the status `partly applied`. The note "custom rule '...' not fully checked"
+tells you which kinds of item are the cause. If there are no violations, the exit code is then 3.
+
+To get a complete check, put the item type in the condition. For example, use
+`A.Type == 'Via'`. For the board outline, use `A.Type == 'Graphic' && A.Layer == 'Edge.Cuts'`.
+
+If the expression has a property or a function that HyperDRC does not know, or if it has a syntax
+error, the rule is not applied. KiCad reports each selected item for such a rule.
+
 ## 6. The JSON report
 
 `--report drc.json` writes:
@@ -315,6 +381,10 @@ list (single-item checks and keepouts run before the broad phase). Like `seconds
 `threads`, `timing` describes the run, not the board: leave all three out when comparing two
 reports. Without `--timing` the report has no `timing` object.
 
+In `custom_rules`, the `status` of a rule is `applied`, `partly applied` (an assertion that can
+fail for items that HyperDRC does not read, section 5b) or `not applied`, and `why` gives the
+reasons. `complete` is true only if each rule is `applied`.
+
 Distances and positions are in mm; for `track_angle`, `actual`, `gap` and `required` are in
 degrees. `actual` is more than `required` when a maximum is exceeded. `actual` is clamped at 0
 for overlapping items, as in KiCad's reports. `rule` names the custom rule (or keepout) behind a finding, when there is
@@ -329,7 +399,8 @@ order is fixed: sorted by type and then by item, identical for any thread count.
   thermal reliefs.
 - **Graphics and text on copper layers**, on the board or inside footprints (noted in the
   report when present, and creepage then says it is not fully checked), and custom
-  `disallow text` / `disallow graphic` rules (reported as not applied).
+  `disallow text` / `disallow graphic` rules (reported as not applied). An assertion rule that
+  can fail for text or graphics is `partly applied` (section 5b).
 - Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
 - A few custom rule functions: `fromTo()`, `getField()`, component classes, and the
   `'A'`/`'B'` forms of the area functions. A rule using one is reported as not applied.

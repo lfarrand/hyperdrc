@@ -83,7 +83,7 @@ TEST_CASE("touching at a required distance of 0: only shapes measured from their
     // An arc track is measured from its outline as well.
     CHECK(edge("(arc (start 9 1.1) (mid 10 0.1) (end 11 1.1) (width 0.2) (layer \"F.Cu\") (net 1))") == 1);
     // A circle on the outline is an arc in KiCad: a via touching it collides, a track doesn't.
-    const std::string hole = "(gr_circle (center 25 25) (end 26 25) (layer \"Edge.Cuts\") (uuid \"c\"))";
+    const std::string hole = "(gr_circle (center 25 25) (end 26 25) (fill no) (layer \"Edge.Cuts\") (uuid \"c\"))";
     CHECK(edge(hole + " (via (at 25 23.7) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net 1))") == 1);
     CHECK(edge(hole + " (segment (start 24 23.9) (end 26 23.9) (width 0.2) (layer \"F.Cu\") (net 1))") == 0);
     CHECK(edge(hole + " (segment (start 24 23.900001) (end 26 23.900001) (width 0.2) (layer \"F.Cu\") (net 1))") == 1);

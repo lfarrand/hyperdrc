@@ -33,8 +33,12 @@ struct PadPrimitive {
     Kind kind = Kind::Line;
     Vec a, b, mid;            // Line a-b; Arc a-mid-b; Circle centre a, a point on it b; Rect corners a, b
     std::vector<Vec> pts;     // Poly
+    std::vector<Vec> chords;  // Poly with arcs: the corners KiCad gives it (pts follows the arcs more closely)
     double width = 0;         // stroke width
     bool filled = false;      // Circle, Rect, Poly
+    bool proxy = false;       // gr_bbox, gr_vector: not copper, but KiCad's mask margin check sees it
+    bool approximate = false; // read as another shape (a note says so): KiCad's own checks can't use it
+    const std::vector<Vec>& corners() const { return chords.empty() ? pts : chords; }  // KiCad's
 };
 
 // Everything that shapes a pad's copper on one layer, in the pad's own frame (as in the
@@ -45,7 +49,7 @@ struct PadGeom {
     Vec offset;               // copper centre relative to the pad position, unrotated
     Vec delta;                // trapezoid rect_delta
     double rratio = 0;        // round-rect radius ratio
-    double chamfer_ratio = 0;
+    double chamfer_ratio = 0; // as the file gives it (KiCad doesn't limit it)
     unsigned chamfers = 0;    // bit 0 top left, 1 top right, 2 bottom left, 3 bottom right
     PadShapeKind anchor = PadShapeKind::Circle;  // custom pads: Circle or Rect
     std::vector<PadPrimitive> primitives;        // custom pads

@@ -225,6 +225,11 @@ TEST_CASE("conditions: nets, classes, types and layers", "[dru]") {
     CHECK(eval("A.Layer == B.Layer", usbp, &usbn));
     CHECK(eval("L.Layer == 'In2.Cu'", gnd, nullptr, 2));
     CHECK_FALSE(eval("L.Layer == 'In2.Cu'", gnd, nullptr, -1));
+    CHECK(eval("L.Layer != 'In2.Cu'", gnd, nullptr, -1));  // no particular layer: unequal to each
+    RuleItem many = gnd;  // a zone on several layers
+    many.layer = kManyLayers;
+    CHECK_FALSE(eval("A.Layer == '*'", many));
+    CHECK(eval("A.Layer != 'F.Cu'", many));
     // a property the item doesn't have is undefined: equal to nothing, unequal to nothing
     CHECK_FALSE(eval("A.Layer == 'F.Cu'", via(1)));
     CHECK_FALSE(eval("A.Layer != 'F.Cu'", via(1)));
@@ -255,6 +260,11 @@ TEST_CASE("conditions: sizes, vias, pads, footprints and diff pairs", "[dru]") {
     CHECK(eval("A.existsOnLayer('In1.Cu')", via(1)));
     CHECK_FALSE(eval("A.existsOnLayer('In1.Cu')", t));
     CHECK(eval("A.existsOnLayer('*.Cu')", t));
+    RuleItem all_layers = pad(1, 0);  // on "*.Cu": also on the inner layers that the board doesn't have
+    CHECK_FALSE(eval("A.existsOnLayer('In3?.Cu') || A.existsOnLayer('In29.Cu')", all_layers));
+    all_layers.absent_inner = 1u << 29 | 1u << 30;
+    CHECK(eval("A.existsOnLayer('In3?.Cu') && A.existsOnLayer('In29.Cu')", all_layers));
+    CHECK_FALSE(eval("A.existsOnLayer('In28.Cu')", all_layers));
     CHECK(compile_condition("A.existsOnLayer('*')").unsupported.size() == 1);  // '*' matches F.Mask too
     RuleItem p = pad(1, 0);
     CHECK(eval("A.Pad_Shape == 'Rounded rectangle'", p));
@@ -320,6 +330,89 @@ TEST_CASE("Net and Fabrication_Property, and && / || stop early", "[dru]") {
     CHECK_FALSE(evaluate(compile_condition("A.NetName == 'nope' && A.NetName == 'GND'"), w, a, nullptr, 0));
     CHECK(evaluate(compile_condition("A.NetName == 'nope' || A.NetName == 'GND'"), w, a, nullptr, 0));
     CHECK_FALSE(evaluate(compile_condition("A.NetName == 'GND' && A.NetName == 'nope'"), w, a, nullptr, 0));
+}
+
+TEST_CASE("holds(): three-valued logic", "[dru]") {
+    World w;
+    RuleItem g = track(1, 0);  // an item with a net and a width that aren't known
+    g.type = RuleItemType::Graphic;
+    g.unknown = unknown::kNet | unknown::kWidth | unknown::kFootprint | unknown::kCourtyards | unknown::kEnclosed;
+    auto t = [&](const std::string& e, const RuleItem& it) {
+        const Condition c = compile_condition(e);
+        INFO(e);
+        REQUIRE(c.error.empty());
+        REQUIRE(c.unsupported.empty());
+        return holds(c, w, it, 0, Constraint::Assertion);
+    };
+    const std::string u = "A.Width > 1mm";
+    CHECK(t(u, g) == Tri::Unknown);
+    CHECK(t("!(" + u + ")", g) == Tri::Unknown);
+    CHECK(t(u + " && 1", g) == Tri::Unknown);
+    CHECK(t("1 && " + u, g) == Tri::Unknown);
+    CHECK(t(u + " && 0", g) == Tri::False);  // whatever the width is
+    CHECK(t("0 && " + u, g) == Tri::False);
+    CHECK(t(u + " || 1", g) == Tri::True);
+    CHECK(t("1 || " + u, g) == Tri::True);
+    CHECK(t(u + " || 0", g) == Tri::Unknown);
+    CHECK(t("0 || " + u, g) == Tri::Unknown);
+    CHECK(t("A.Width + 1mm > 0mm", g) == Tri::Unknown);
+    CHECK(t("A.Width == 1mm", g) == Tri::Unknown);
+    CHECK(t("A.Width == A.Diameter", g) == Tri::False);  // undefined equals nothing
+    CHECK(t("A.Diameter != A.Width", g) == Tri::False);
+    for (const char* e : {"A.NetName == 'GND'", "A.NetClass == 'USB'", "A.Net == 1", "A.inDiffPair('*')", "AB.isCoupledDiffPair()", "A.hasNetclass('USB')",
+                          "A.hasExactNetclass('USB')", "A.Reference == 'U1'", "A.memberOfFootprint('U1')", "A.memberOfGroup('*')",
+                          "A.memberOfSheet('/')", "A.memberOfSheetOrChildren('/')", "A.enclosedByArea('zoneA')", "A.intersectsCourtyard('U1')",
+                          "A.intersectsArea('unknown')"})
+        CHECK(t(e, g) == Tri::Unknown);
+    g.footprint = 0;
+    CHECK(t("A.intersectsCourtyard('U1')", g) == Tri::True);  // a yes is sure
+    g.connected = false;
+    CHECK(t("A.NetName == 'GND'", g) == Tri::False);  // no net at all
+    // With nothing unknown it is evaluate() for one item.
+    const RuleItem k = track(1, 0);
+    CHECK(t("A.Width == 0.2mm && A.NetName == 'GND'", k) == Tri::True);
+    CHECK(t("A.Width > 0.2mm || !(A.NetName == 'GND')", k) == Tri::False);
+    CHECK(t("A.isCoupledDiffPair()", track(2, 0)) == Tri::False);
+    // An expression that wasn't compiled: a blank one holds, a malformed one can't be answered.
+    CHECK(holds(Condition{}, w, k, 0, Constraint::Assertion) == Tri::True);
+    CHECK(holds(compile_condition("A."), w, k, 0, Constraint::Assertion) == Tri::Unknown);
+}
+
+TEST_CASE("assertion constraints", "[dru]") {
+    auto file = [](const std::string& c) { return parse_rule_file("(version 1) (rule r " + c + ")", {{"F.Cu"}, {"B.Cu"}}); };
+    RuleFile f = file("(condition \"A.Type == 'Via'\") (constraint assertion \"A.Hole > 0.2mm\")");
+    CHECK(f.errors.empty());
+    REQUIRE(f.rules.size() == 1);
+    CHECK(f.rules[0].applied());
+    CHECK(f.rules[0].only_assertions());
+    REQUIRE(f.rules[0].constraints.size() == 1);
+    CHECK(f.rules[0].constraints[0].type == Constraint::Assertion);
+    CHECK(constraint_name(Constraint::Assertion) == std::string("assertion"));
+    REQUIRE(f.rules[0].constraints[0].test);
+    CHECK(f.rules[0].constraints[0].test->text == "A.Hole > 0.2mm");
+    CHECK_FALSE(file("(constraint assertion \"1\") (constraint clearance (min 1mm))").rules.at(0).only_assertions());
+    CHECK_FALSE(DruRule{}.only_assertions());
+    // A blank expression holds. A symbol will do for a string.
+    CHECK(file("(constraint assertion \" \")").rules.at(0).applied());
+    CHECK(file("(constraint assertion 1)").rules.at(0).applied());
+    // One number without units is an error in a condition, but not here: KiCad compiles the rule
+    // conditions again with an error check (DRC_ENGINE::compileRules), and not the assertions.
+    CHECK(file("(constraint assertion \"A.Width > 1\")").errors.empty());
+    CHECK(file("(constraint assertion \"A.Width > 1\")").rules.at(0).applied());
+    CHECK(file("(condition \"A.Width > 1\") (constraint assertion \"1\")").errors.size() == 1);
+    // KiCad takes a file with these, and every item fails: HyperDRC doesn't apply the rule.
+    for (const char* e : {"A.Hole >", "A.Bogus == 1", "A.bogus()", "A.NetName == '${X}'", "A.memberOfGroup('')"}) {
+        INFO(e);
+        const RuleFile g = file("(constraint assertion \"" + std::string(e) + "\")");
+        CHECK(g.errors.empty());
+        CHECK(g.rules.at(0).checked());
+        CHECK_FALSE(g.rules.at(0).applied());
+    }
+    // Not one expression, or two assertions in one rule: KiCad rejects the file.
+    CHECK(file("(constraint assertion \"1\") (constraint assertion \"2\")").errors.size() == 1);
+    CHECK(file("(constraint assertion)").errors.size() == 1);
+    CHECK(file("(constraint assertion (min 1mm))").errors.size() == 1);
+    CHECK(file("(constraint assertion \"1\" \"2\")").errors.size() == 1);
 }
 
 TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
@@ -536,7 +629,7 @@ TEST_CASE("rule files: rules, layers, severities and constraints", "[dru]") {
     CHECK(f.rules[6].layers.copper == 0);
     CHECK_FALSE(f.rules[6].layers.non_copper);
     CHECK(f.rules[7].constraints[0].type == Constraint::Disallow);
-    CHECK(f.rules[7].constraints[0].disallow == (disallow::kTracks | disallow::kAnyVia));
+    CHECK(f.rules[7].constraints[0].disallow == (disallow::kTracks | disallow::kAnyVia));  // via: every kind of via
     CHECK(f.rules[7].applied());  // disallow and the area functions are both applied
     CHECK(f.rules[7].not_applied.empty());
     REQUIRE(f.rules[7].condition);

@@ -341,6 +341,8 @@ class CommittedBoardTests(Folder):
                 ids = UUID.findall(b.pcb())
                 self.assertEqual(len(ids), len(set(ids)))  # findings are compared by uuid
                 layers = {'"%s"' % c for c in b.copper()}
+                if b.name == "disabled_layer":
+                    layers |= {'"In5.Cu"', '"In7.Cu"'}
                 for node in walk(root):
                     if node and node[0] == "net" and node[1].isdigit():
                         self.assertLess(int(node[1]), len(b.nets))
@@ -508,7 +510,7 @@ class MainTests(Folder):
     def test_script_without_kicad(self):
         # A copy of the script writes to its own folder. The PATH has no kicad-cli.
         script = shutil.copy(os.path.join(KICAD, "make_boards.py"), self.tmp)
-        env = dict(os.environ, PATH=self.tmp)
+        env = dict(os.environ, PATH=self.tmp, PYTHONPATH=os.path.join(ROOT, "tools"))
         p = subprocess.run([sys.executable, script], capture_output=True, text=True, env=env, cwd=self.tmp)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.splitlines(), ["kicad-cli not found: %s.kicad_pcb left as it is" % n

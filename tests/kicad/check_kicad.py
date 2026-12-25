@@ -23,7 +23,7 @@ import kicad_version  # noqa: E402
 
 def counts(report):
     out = {}
-    for v in report.get("violations", []):
+    for v in (report.get("violations") or []) + (report.get("schematic_parity") or []):
         if v.get("type") in bench.TYPES:
             key = "%s/%s" % (v["type"], v.get("severity"))
             out[key] = out.get(key, 0) + 1

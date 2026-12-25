@@ -153,7 +153,7 @@ TEST_CASE("reads every kind of board outline", "[board]") {
     p.raw("(gr_line (start 0 0) (end 0 -3) (layer \"Edge.Cuts\") (tstamp \"old-style\"))");
     p.raw("(gr_arc (start 1 0) (mid 0 1) (end -1 0) (layer \"Edge.Cuts\"))");
     p.raw("(gr_arc (start 1 0) (mid 2 0) (end 3 0) (layer \"Edge.Cuts\"))");  // collinear: a line
-    p.raw("(gr_circle (center 20 20) (end 21 20) (layer \"Edge.Cuts\"))");
+    p.raw("(gr_circle (center 20 20) (end 21 20) (fill no) (layer \"Edge.Cuts\"))");
     p.raw("(gr_poly (pts (xy 30 30) (xy 31 30) (arc (start 31 30) (mid 31.5 30.5) (end 31 31)) (xy 30 31) (junk)) (layer \"Edge.Cuts\"))");
     p.raw("(gr_poly (pts (arc (start 40 40) (mid 41 41) (end 40 42))) (layer \"Edge.Cuts\"))");
     p.raw("(gr_poly (pts (xy 50 50)) (layer \"Edge.Cuts\"))");               // degenerate: nothing
@@ -181,6 +181,40 @@ TEST_CASE("reads every kind of board outline", "[board]") {
     CHECK(b.edges.front().item == 0);
     CHECK(b.edges[3].item == 0);
     CHECK(it->item == 1);
+    CHECK(b.skipped_items == 1);  // the polygon with one point
+    CHECK(it->footprint == -1);
+}
+
+TEST_CASE("layers that aren't copper: names, zones on them, and what was skipped", "[board]") {
+    Board b = read_board(
+        "(kicad_pcb (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user) (1 \"F.Mask\" user \"Green\") (39 \"User.1\" user))"
+        " (zone (layer \"F.SilkS\")) (zone (layers \"F&B.Cu\" \"*.Mask\" \"F.Mask\")) (zone (layers \"F&B.CrtYd\")) (zone (layer \"B.Cu\"))"
+        " (footprint \"L:A\" (layer \"F.Cu\") (at 0 0) (fp_line (start 0 0) (end 1 0) (layer \"Edge.Cuts\")))"
+        " (gr_line (start 0 0) (end 1 0) (layer \"Edge.Cuts\"))"
+        " (segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.SilkS\"))"
+        " (via (at 0 0) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"F.Mask\"))"
+        " (gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)) (layer \"Edge.Cuts\")))");
+    using P = std::pair<std::string, std::string>;
+    REQUIRE(b.tech_layers.size() >= 4);
+    CHECK(b.tech_layers[0] == P("F.SilkS", "F.Silkscreen"));  // KiCad's standard name
+    CHECK(b.tech_layers[1] == P("F.Mask", "Green"));          // the board's own
+    CHECK(b.tech_layers[2] == P("User.1", ""));
+    CHECK(b.tech_layers[static_cast<std::size_t>(b.edge_layer)].first == "Edge.Cuts");  // though the board doesn't list it
+    auto names = [&](std::size_t z) {
+        std::vector<std::string> out;
+        for (int l : b.zones.at(z).tech_layers) out.push_back(b.tech_layers[static_cast<std::size_t>(l)].first);
+        return out;
+    };
+    CHECK(names(0) == std::vector<std::string>{"F.SilkS"});
+    CHECK(b.zones[0].layers == 0);
+    CHECK(names(1) == std::vector<std::string>{"F.Mask", "B.Mask"});  // each once
+    CHECK(b.zones[1].layers == 3);
+    CHECK(names(2) == std::vector<std::string>{"F.CrtYd", "B.CrtYd"});
+    CHECK(names(3).empty());
+    REQUIRE(b.edges.size() == 2);
+    CHECK((b.edges[0].footprint == 0 || b.edges[1].footprint == 0));
+    CHECK((b.edges[0].footprint == -1 || b.edges[1].footprint == -1));
+    CHECK(b.skipped_items == 3);  // the track, the via and the curve
 }
 
 TEST_CASE("board-level errors", "[board]") {
@@ -225,7 +259,7 @@ TEST_CASE("via types, layer spans and unused-layer modes follow KiCad", "[board]
     REQUIRE(b.vias.size() == 7);
     CHECK(b.vias[0].type == ViaType::Through);
     CHECK((b.vias[0].layer_from == 0 && b.vias[0].layer_to == 3));
-    CHECK((b.vias[0].drill_start == 0 && b.vias[0].drill_end == 1));
+    CHECK((b.vias[0].layers == 0xF && b.vias[0].span == 0xF));
     CHECK(b.vias[1].type == ViaType::Blind);
     CHECK((b.vias[1].layer_from == 0 && b.vias[1].layer_to == 2));
     CHECK(b.vias[2].type == ViaType::Buried);
@@ -402,14 +436,14 @@ TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
     CHECK_FALSE(pth.on_layer(64));
     CHECK_FALSE(pth.on_layer(-1));
     const Pad& slot = pad_numbered(b, "2");
-    CHECK(slot.layers == 0b0110u);
+    CHECK(slot.layers == 0b1111u);  // KiCad puts a plated pad on every copper layer, whatever its list says
     CHECK(slot.oblong);
     CHECK(slot.drill.x == 1200000);
     CHECK(slot.drill.y == 600000);
     CHECK(slot.hole.a.x == Approx(4.7e6));  // the hole stays at the pad; the offset moves the copper
     CHECK(slot.copper[0].parts[0].a.x == Approx(4.6e6));
     const Pad& nodrill = pad_numbered(b, "3");
-    CHECK(nodrill.layers == 0b1001u);
+    CHECK(nodrill.layers == 0b1111u);
     CHECK(nodrill.drill.x == 1);  // KiCad gives a through-hole pad without a drill a 1 nm one
     const Pad& smd = pad_numbered(b, "4");
     CHECK_FALSE(smd.has_hole());  // SMD pads have no hole, whatever the file says
@@ -486,7 +520,40 @@ TEST_CASE("footprint transforms, newer files and malformed pads", "[board][footp
     CHECK(b.footprints.size() == 2);
     CHECK(b.edges.empty());
     CHECK(has_note(b, "scaled footprint not read"));
+    CHECK(b.scaled_footprints == 1);
     CHECK(has_note(b, "footprints in a board file newer than KiCad 10 read as KiCad 10 writes them"));
+
+    // One axis is enough, and a scale without its two numbers is not taken for 1.
+    for (auto [scale, scaled] : {std::pair{"(scale 1 1)", false}, {"(scale 1 2)", true}, {"(scale 0.5 1)", true},
+                                 {"(scale 2)", true}, {"(scale)", true}, {"(scale 1 1 2)", true}}) {
+        INFO(scale);
+        Pcb s;
+        s.raw(std::string("(footprint \"S\" (layer \"F.Cu\") (transform (translate 5 6) ") + scale +
+              ") (pad \"1\" smd rect (at 1 0) (size 1 1) (layers \"F.Cu\")))");
+        Board sb = read_board(with_version(s.str(), "20260616"));
+        CHECK(sb.scaled_footprints == (scaled ? 1u : 0u));
+        CHECK(sb.pads.size() == (scaled ? 0u : 1u));
+        CHECK(has_note(sb, "scaled footprint not read") == scaled);
+    }
+
+    // A second scale must not be hidden by the first. A model scale is unrelated.
+    for (auto [fields, skip] : {
+             std::pair{"(transform (scale 1 1) (scale 2 2))", true},
+             {"(transform (scale 2 2) (scale 1 1))", true},
+             {"(transform (scale 1 1) (scale 1 1))", true},
+             {"(transform (scale 1 1)) (transform (scale 2 2))", true},
+             {"(transform (scale 2 2)) (transform (scale 1 1))", true},
+             {"(scale 2 2)", true},
+             {"(scale 1 1) (transform (scale 1 1))", true},
+             {R"((model "part.step" (scale (xyz 2 2 2))))", false}}) {
+        INFO(fields);
+        Pcb s;
+        s.raw(std::string(R"((footprint "S" (layer "F.Cu") )") + fields +
+              R"( (pad "1" smd rect (at 1 0) (size 1 1) (layers "F.Cu"))))");
+        Board sb = read_board(s.str());
+        CHECK(sb.scaled_footprints == (skip ? 1u : 0u));
+        CHECK(sb.pads.size() == (skip ? 0u : 1u));
+    }
 
     Pcb bad;
     bad.raw("(footprint \"X\" (pad \"1\" weird rect (at 0 0)))");
@@ -494,12 +561,13 @@ TEST_CASE("footprint transforms, newer files and malformed pads", "[board][footp
     Pcb bad2;
     bad2.raw("(footprint \"X\" (pad \"1\" smd hexagon (at 0 0)))");
     CHECK_THROWS_WITH(read_board(bad2.str()), ContainsSubstring("unknown pad shape 'hexagon'"));
-    Pcb bad3;
-    bad3.raw("(footprint \"X\" (pad \"1\" smd rect (at 0 0) (size -1 1)))");
-    CHECK_THROWS_WITH(read_board(bad3.str()), ContainsSubstring("must not be negative"));
-    Pcb bad4;
-    bad4.raw("(footprint \"X\" (pad \"1\" thru_hole circle (at 0 0) (size 1 1) (drill -1)))");
-    CHECK_THROWS_WITH(read_board(bad4.str()), ContainsSubstring("must not be negative"));
+    // KiCad makes a pad with a size of 0 or less 1 um. A negative drill is no hole.
+    Pcb odd;
+    odd.raw("(footprint \"X\" (pad \"1\" smd rect (at 0 0) (size -1 1)) (pad \"2\" thru_hole circle (at 5 0) (size 1 1) (drill -1)))");
+    const Board n = read_board(odd.str());
+    CHECK(pad_numbered(n, "1").geoms.at(0).size.x == 1000);
+    CHECK(pad_numbered(n, "1").geoms.at(0).size.y == 1000);
+    CHECK_FALSE(pad_numbered(n, "2").has_hole());
 }
 
 TEST_CASE("footprint filter keeps what matters and skips the rest", "[board][footprint]") {
@@ -537,7 +605,7 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
           " (fp_text user \"x\" (at 0 2) (layer \"B.Cu\") (uuid \"p3\"))"
           " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.Cu\") (uuid \"l1\"))"
           " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.SilkS\") (uuid \"l2\")))");
-    Board b = read_board(p.str());
+    Board b = read_board(p.bare());
     // Board: 3 graphics, 3 texts, 1 text box, 1 dimension. Footprint: 2 visible texts, 1 line.
     CHECK(b.unread_copper == 11);
     CHECK(has_note(b, "graphics on copper layers not checked yet (3 times"));
@@ -897,8 +965,8 @@ TEST_CASE("the simple footprint fields and the full tree give the same pads", "[
 TEST_CASE("a bad simple field still gives the original error and line", "[board][footprint]") {
     const std::string pad = R"pcb((kicad_pcb (footprint "L"
         (pad "1" smd rect (at 1 0)
-        (size -1 1) (layers "F.Cu") (uuid "p")))))pcb";
-    CHECK_THROWS_WITH(read_board(pad), "line 3: 'size' must not be negative");
+        (size bad 1) (layers "F.Cu") (uuid "p")))))pcb";
+    CHECK_THROWS_WITH(read_board(pad), "line 3: 'size' expected a number, got 'bad'");
     CHECK_THROWS_WITH(read_board("(kicad_pcb (footprint X (at 1\n 1000001)))"), "line 2: 'at' value out of range");
     CHECK_THROWS_WITH(read_board("(kicad_pcb (footprint X (at 1 2\n bad)))"), "line 2: 'at' expected a number, got 'bad'");
 }

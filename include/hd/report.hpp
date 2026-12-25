@@ -20,6 +20,7 @@ std::map<std::string, std::size_t> count_by_type(const DrcResult& r);
 
 // One line per violation, e.g.
 //   clearance: 0.150 mm < 0.200 mm on F.Cu at (10.000, 20.000) mm: track GND / via +5V
+//   extra_footprint (warning): Extra footprint at (10.000, 20.000) mm: footprint R1
 std::string describe(const Board& b, const Violation& v);
 
 // Stage times for the report's "timing" object (hyperdrc --timing). `total` is the run's wall
@@ -46,9 +47,10 @@ std::size_t zones_not_checked(const Board& b);
 
 // The custom rule behind a violation ("" if none).
 std::string rule_name(const Rules& rules, const Violation& v);
-// Whether every custom rule HyperDRC should check was applied (true without custom rules).
-bool custom_rules_complete(const Rules& rules);
+// Whether every custom rule HyperDRC should check was applied (true without custom rules), and to
+// every item it is about when the run's result is given (DrcResult::partial_rules).
+bool custom_rules_complete(const Rules& rules, const DrcResult* r = nullptr);
 // The "custom_rules" object of the JSON report ("null" without a rule file).
-std::string custom_rules_json(const Rules& rules);
+std::string custom_rules_json(const Rules& rules, const DrcResult* r = nullptr);
 
 }  // namespace hd

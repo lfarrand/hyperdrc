@@ -7,10 +7,12 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "hd/board.hpp"
 #include "hd/geometry.hpp"
+#include "hd/netlist.hpp"
 #include "hd/rules.hpp"
 
 namespace hd {
@@ -33,13 +35,34 @@ inline constexpr const char* kAnnular = "annular_width";
 inline constexpr const char* kCreepage = "creepage";
 inline constexpr const char* kTrackAngle = "track_angle";
 inline constexpr const char* kTrackSegmentLength = "track_segment_length";
+inline constexpr const char* kDisabledLayer = "item_on_disabled_layer";
+inline constexpr const char* kInvalidOutline = "invalid_outline";
+inline constexpr const char* kTextOnEdge = "text_on_edge_cuts";
+inline constexpr const char* kFootprint = "footprint";
+inline constexpr const char* kFootprintTypeMismatch = "footprint_type_mismatch";
+inline constexpr const char* kPadstack = "padstack";
+inline constexpr const char* kPadstackInvalid = "padstack_invalid";
+inline constexpr const char* kPadWithoutHole = "through_hole_pad_without_hole";
+// Schematic parity: only checked with a netlist (DrcOptions::netlist).
+inline constexpr const char* kDuplicateFootprints = "duplicate_footprints";
+inline constexpr const char* kMissingFootprint = "missing_footprint";
+inline constexpr const char* kExtraFootprint = "extra_footprint";
+inline constexpr const char* kNetConflict = "net_conflict";
+inline constexpr const char* kSymbolMismatch = "footprint_symbol_mismatch";
+inline constexpr const char* kFiltersMismatch = "footprint_filters_mismatch";
+inline constexpr const char* kFieldMismatch = "footprint_symbol_field_mismatch";
+inline constexpr const char* kAssertion = "assertion_failure";
 }  // namespace vt
 
-enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint };
+// Graphic: copper drawn in a net-tie footprint.
+enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint, Disabled, Outline, EdgeText, Board, Graphic };
 
 struct ItemRef {
     ItemKind kind = ItemKind::Track;
-    int index = 0;  // into Board::tracks, Board::vias, Board::edges (first piece of the item) Board::pads or Board::zones
+    // Into Board::tracks, Board::vias, Board::edges (first piece of the item), Board::pads,
+    // Board::zones, Board::footprints, Board::disabled_items, Board::outline, Board::edge_texts
+    // or Board::net_tie_copper; 0 for the board.
+    int index = 0;
 };
 
 struct Violation {
@@ -48,19 +71,27 @@ struct Violation {
                           // this, gap and required are degrees)
     double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
-    int layer = -1;       // copper layer index, or -1 when it applies to several
+    int layer = -1;       // copper layer index (Board::layer_name), or -1 when it applies to several
     Vec pos;              // where to look, nm
     std::vector<ItemRef> items;
     int outline = -1;     // copper_edge_clearance: which of `items` is the outline piece (an
                           // Edge.Cuts graphic, or an NPTH slot acting as one)
-    std::string severity = "error";  // from the rules: "error", "warning" (or "exclusion")
+    std::string severity = "error";  // from the rules: "error" or "warning"
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
-    std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")
+    // Else the implicit rule's name, when it has one ("keepout area 'x'"). An assertion failure:
+    // the rule and its expression.
+    std::string rule_label;
     std::string rule_severity;       // that rule's severity, if it sets one
     std::vector<Vec> path;           // creepage: the path found, as the points it runs through
+    std::string detail;              // a finding that is not a distance: what is wrong, as KiCad says it
     // Per item: the net it was checked with where that can differ from the file's (a track's or
     // via's net after propagation), else -1. The report names these; empty: the file's nets.
     std::vector<int> nets;
+    // Schematic parity, padstack, footprint or net-tie findings (actual and required are 0):
+    // what differs or is wrong, in KiCad's words. "" for all others. A finding about a footprint
+    // not on the board has no items and no position.
+    std::string message;
+    int part = 0;                    // counts the findings with the same items and type, from 1
 };
 
 struct DrcOptions {
@@ -86,6 +117,9 @@ struct DrcOptions {
     // grown by half of the largest distance any rule can require, and no pair is refused by its
     // boxes. Slower, with the same findings; only `pairs_tested` differs.
     bool uniform_margins = false;
+    // The schematic's netlist, for the schematic parity checks (null: they are not run). The
+    // board must be read with ReadFields::Yes.
+    const Netlist* netlist = nullptr;
 };
 
 struct DrcResult {
@@ -105,6 +139,14 @@ struct DrcResult {
     // does (it reports none in a pad): the track_angle rules are not fully checked.
     std::size_t track_joints_unchecked = 0;
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
+    // Schematic parity: footprints whose pads HyperDRC doesn't read, so their nets are not checked.
+    std::size_t parity_unchecked = 0;
+    // Custom rules (by index) that were applied but not to every item they can be about, and why:
+    // the board isn't proven clean.
+    std::vector<std::pair<int, std::string>> partial_rules;
+    std::vector<std::string> outline_not_checked;  // parts of the outline test not evaluated, and why
+    std::size_t pads_unchecked = 0;      // pads whose shape is too large or too complex for the padstack check
+    std::size_t net_ties_unchecked = 0;  // net-tie footprints with copper that the net-tie check can't use
 };
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});

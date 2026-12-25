@@ -49,7 +49,14 @@ public:
            << ") (stroke (width 0.05) (type default)) (fill none) (layer \"Edge.Cuts\") (uuid \"edge-rect\"))\n";
         return *this;
     }
-    std::string str() const { return s_.str() + ")\n"; }
+    // The board. One with nothing on Edge.Cuts gets an outline 0.4 m away from everything, last in
+    // the file: without any, each check would also give invalid_outline. bare() leaves it out.
+    std::string str() const {
+        const std::string text = s_.str();
+        const bool has_edges = text.find("\"Edge.Cuts\")") != std::string::npos;
+        return text + (has_edges ? "" : " (gr_rect (start -400 -400) (end 400 400) (fill no) (layer \"Edge.Cuts\"))\n") + ")\n";
+    }
+    std::string bare() const { return s_.str() + ")\n"; }
 
 private:
     std::ostringstream s_;

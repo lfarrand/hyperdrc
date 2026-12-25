@@ -39,7 +39,8 @@ def complete(report):
         if (not isinstance(finding, dict) or finding.get("type") not in bench.TYPES
                 or finding.get("severity") not in ("error", "warning")
                 or not isinstance(finding.get("items"), list)
-                or len(finding["items"]) != (2 if finding["type"] in bench.PAIR_TYPES else 1)
+                or len(finding["items"]) != (0 if finding["type"] == "missing_footprint" else
+                                            2 if finding["type"] in bench.PAIR_TYPES or finding["type"] == "duplicate_footprints" else 1)
                 or any(not isinstance(i, dict) or not isinstance(i.get("uuid"), str) or not i["uuid"]
                        for i in finding["items"])):
             return False

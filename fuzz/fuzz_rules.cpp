@@ -24,12 +24,16 @@ const char* kBoard = R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal "
  (segment (start 0 0.4) (end 10 0.4) (width 0.1) (layer "F.Cu") (net 3))
  (via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2))
  (via micro (at 6 5) (size 0.3) (drill 0.1) (layers "F.Cu" "In1.Cu") (net 3))
+ (segment (start 3 3) (end 9 3) (width 0.2) (layer "In5.Cu") (net 1))
+ (via blind (at 3 4) (size 0.6) (drill 0.3) (layers "F.Cu" "In5.Cu") (net 2))
+ (via buried (at 4 4) (size 0.6) (drill 0.3) (layers "In5.Cu" "In7.Cu") (net 3))
  (gr_rect (start -1 -1) (end 11 11) (layer "Edge.Cuts"))
  (zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (uuid "0000aaaa-0000-4000-8000-000000000001") (name "fast")
   (keepout (tracks not_allowed) (vias allowed) (pads not_allowed) (copperpour allowed) (footprints not_allowed))
   (polygon (pts (xy 2 -1) (xy 8 -1) (xy 8 6) (xy 2 6))))
  (zone (net 1) (layer "B.Cu") (uuid "z") (name "pour") (fill yes) (polygon (pts (xy 0 6) (xy 4 6) (xy 4 9) (xy 0 9)))
   (filled_polygon (layer "B.Cu") (pts (xy 0 6) (xy 4 6) (xy 4 9) (xy 0 9))))
+ (zone (net 0) (layers "F.Cu" "F.SilkS") (uuid "s") (name "silk") (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9))))
  (group "buck" (uuid "a1") (members "a2" "f1")) (group "" (uuid "a2") (members "1"))
  (footprint "L:R" (layer "F.Cu") (at 7 7) (uuid "f1") (sheetname "/power/buck/") (property "Reference" "R1") (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))
   (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") (net 1))))
@@ -39,7 +43,7 @@ const char* kBoard = R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal "
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     std::string_view text(reinterpret_cast<const char*>(data), size);
     static const hd::Board board = hd::read_board(kBoard);
-    auto rules = std::make_shared<hd::RuleFile>(hd::parse_rule_file(text, {{"F.Cu", "top"}, {"In1.Cu"}, {"B.Cu"}}));
+    auto rules = std::make_shared<hd::RuleFile>(hd::parse_rule_file(text, {{"F.Cu", "top"}, {"In1.Cu"}, {"B.Cu"}}, board.disabled_layers));
     hd::Rules r;
     r.custom = rules;
     hd::DrcOptions o;

@@ -36,15 +36,37 @@
       }
     },
     "pad_shapes": {
-      "why": "every pad shape, front and back, at five angles, nothing close to anything: KiCad finds nothing HyperDRC checks (its own padstack and library warnings aside); check_pads.py compares the pads themselves",
-      "kicad": {}
+      "why": "every pad shape, front and back, at five angles, nothing close to anything: the only findings are the custom pads whose parts do not join (20); check_pads.py compares the pads themselves",
+      "kicad": {
+        "padstack_invalid/error": 20
+      }
+    },
+    "padstacks": {
+      "why": "one pad for each message of KiCad's pad checks that a file can give (padstack, padstack_invalid, through_hole_pad_without_hole), a sound pad of each kind beside them, and eight net ties: a plated pad without a hole size has a 1 nm hole, a padstack's layers are checked one by one (front, inner and back always as three), a plated pad is on every copper layer unless its footprint has its own layers, parts of a custom pad that touch only at a corner are not one polygon; a net tie's copper is checked on F.Cu, In1.Cu and B.Cu against every pad, whatever the pad's own layers, an unplated pad with no copper on the layer counts with its shape there, and a pad in no group is reported. Two groups refer to pad 2. The footprint tienogroup has no pad 2. The unplated hole in tieunplated has no number.",
+      "kicad": {
+        "clearance/error": 1,
+        "footprint/error": 2,
+        "padstack/warning": 28,
+        "padstack_invalid/error": 11,
+        "shorting_items/error": 7,
+        "through_hole_pad_without_hole/error": 3
+      }
+    },
+    "footprint_faults": {
+      "why": "A plated hole takes priority over surface pads. KiCad checks the type even when the footprint is excluded from the bill of materials. Both type bits give a mismatch. KiCad reports each unknown group number once. An aperture and an unplated hole lose their numbers. An escaped comma stays in the number. Without a layer list an SMD pad keeps back copper and both mask layers.",
+      "kicad": {
+        "footprint/error": 5,
+        "footprint_type_mismatch/warning": 5,
+        "padstack/warning": 1
+      }
     },
     "pad_rules": {
-      "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net; a free pad takes a net only from copper overlapping it, so another track of that net touching it (gap 0) or 0.6 nm off is a short",
+      "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net; a free pad takes a net only from copper overlapping it, so another track of that net touching it (gap 0) or 0.6 nm off is a short; a castellated pad that is not plated is questionable",
       "kicad": {
         "clearance/error": 8,
         "copper_edge_clearance/error": 2,
         "hole_clearance/error": 2,
+        "padstack/warning": 1,
         "shorting_items/error": 4
       }
     },
@@ -80,14 +102,48 @@
         "track_width/error": 2
       }
     },
-    "via_types": {
-      "why": "micro, blind and buried vias in KiCad 10.0.8: microvias get min_microvia_diameter and min_microvia_drill (their drill its own type), blind and buried vias the through-via minimums, and every via the annular ring minimum; hole to hole only between vias sharing a copper layer, never between two microvias, and between a pad's hole and a microvia",
+    "assertions": {
+      "why": "54 assertion rules: (layer ...) limits none; a pad on \"*.Cu\" is also on the inner layers that the board doesn't have, a zone is not; A.Layer is the footprint's side for a pad, nothing for a via and equal to no layer for a zone on two layers; L.Layer is F.Cu for every pad; a teardrop is a Track without Width; a footprint isn't a member of itself; the front courtyard is the one on the footprint's own side; severity exclusion is reported as an error, and ignore not at all",
       "kicad": {
-        "via_diameter/error": 2,
-        "annular_width/error": 2,
+        "assertion_failure/error": 160,
+        "assertion_failure/warning": 6
+      }
+    },
+    "disabled_layer": {
+      "why": "items on In5.Cu of a board with four copper layers: one finding for each track, each via end (not for a through via), graphic, text, field, dimension, target, table, table cell and board barcode, and none for a pad, a zone or a footprint's table or barcode; what such tracks, vias, zones and rule areas do in the other checks; disallow via in a rule bars a blind via; creepage takes a via's pad on each layer between its ends, also where it is removed as unused",
+      "kicad": {
+        "clearance/error": 11,
+        "copper_edge_clearance/error": 2,
+        "creepage/error": 4,
+        "hole_clearance/error": 16,
+        "hole_to_hole/warning": 2,
+        "item_on_disabled_layer/error": 88,
+        "items_not_allowed/error": 9,
+        "padstack/warning": 1,
+        "shorting_items/error": 1,
+        "track_width/error": 3
+      }
+    },
+    "via_types": {
+      "why": "micro, blind and buried vias in KiCad 10.0.9: microvias get min_microvia_drill (their drill its own type) and the microvia diameter of their net class, which replaces min_microvia_diameter, larger or smaller (of two classes the higher priority's; Default's for a class without one, no class and no net), while a class's microvia drill changes nothing; blind and buried vias the through-via minimums, and every via the annular ring minimum; hole to hole only between vias sharing a copper layer, never between two microvias, and between a pad's hole and a microvia",
+      "kicad": {
+        "via_diameter/error": 8,
+        "annular_width/error": 7,
         "drill_out_of_range/error": 1,
-        "microvia_drill_out_of_range/error": 1,
+        "microvia_drill_out_of_range/error": 2,
         "hole_to_hole/warning": 4
+      }
+    },
+    "uvia_default_unset": {
+      "why": "the Default class has no microvia diameter: a microvia without a class or a net keeps min_microvia_diameter, one of a class with a value gets that, and one of a class without a value, or assigned to Default, has no minimum (KiCad copies Default's missing value as -1)",
+      "kicad": {
+        "via_diameter/error": 3
+      }
+    },
+    "uvia_no_classes": {
+      "why": "a project without net_settings: KiCad's built-in Default class applies, with a microvia diameter of 0.3 mm over a min_microvia_diameter of 0.2 mm",
+      "kicad": {
+        "via_diameter/error": 2
       }
     },
     "codex_pins": {
@@ -204,6 +260,12 @@
         "creepage/error": 1
       }
     },
+    "creep_round_slot": {
+      "why": "creep_slot with rounded cutouts, a slot with half circles as ends and a wider one with a corner radius: the path follows their arcs, 18.1554 mm < 25 mm",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
     "creep_vias": {
       "why": "a via as a conductor: 3.5 mm < 6 mm",
       "kicad": {
@@ -248,10 +310,11 @@
       }
     },
     "creep_kicad_arcs": {
-      "why": "KiCad's model where KiCad's distance is not the surface one (PLAN section 3, Lee's decision: reproduce it): a track crossing an arc's circle near its end gives no path (copper 0.13 mm apart); two arcs whose rings face each other give 0.2244 mm (copper 0.149 mm apart); a via inside an arc's ring, 0.6 mm to the ring; overlapping round pads, crossing tracks and a track inside a round-rect pad give no path; a custom pad's stroked arc primitive, 0.5994 mm to a track; an unfilled circle in a custom pad, a whole ring 0.2 mm from a round pad; round pads overlapping turned round rects: 0.1834 mm (an inner rectangle of no height has no edges in KiCad) and 0.05 mm (its inner edge)",
+      "why": "KiCad's model where KiCad's distance is not the surface one (PLAN section 3, Lee's decision: reproduce it): a track crossing an arc's circle near its end gives no path (copper 0.13 mm apart); two arcs whose rings face each other give 0.2244 mm (copper 0.149 mm apart); a via inside an arc's ring, 0.6 mm to the ring; overlapping round pads, crossing tracks and a track inside a round-rect pad give no path; a custom pad's stroked arc primitive, 0.5994 mm to a track; an unfilled circle in a custom pad, a whole ring 0.2 mm from a round pad; round pads overlapping turned round rects: 0.1834 mm (an inner rectangle of no height has no edges in KiCad) and 0.05 mm (its inner edge); one custom pad is in two parts",
       "kicad": {
         "creepage/error": 6,
         "clearance/error": 2,
+        "padstack_invalid/error": 1,
         "shorting_items/error": 3
       }
     },
@@ -274,6 +337,7 @@
       "kicad": {
         "clearance/error": 4,
         "copper_edge_clearance/error": 8,
+        "invalid_outline/error": 6,
         "items_not_allowed/error": 35,
         "track_width/error": 28,
         "via_diameter/error": 1
@@ -420,10 +484,12 @@
       }
     },
     "arc_centres": {
-      "why": "KiCad moves an arc's centre to a round number inside its rounding error (CalcArcCenter): for an arc track, a turned custom pad's arc, an outline arc and a turned footprint's outline arc, one track is inside the limit on that circle only (found), and one on the exact circle only (not found); an arc whose mid point is far from its middle is the rest of its circle (SetArcGeometry): for an outline arc and a pad, the track there is found and the track at the drawn arc is not (nightly seed 103902843, issue #22)",
+      "why": "KiCad moves an arc's centre to a round number inside its rounding error (CalcArcCenter): for an arc track, a turned custom pad's arc, an outline arc and a turned footprint's outline arc, one track is inside the limit on that circle only (found), and one on the exact circle only (not found); an arc whose mid point is far from its middle is the rest of its circle (SetArcGeometry): for an outline arc and a pad, the track there is found and the track at the drawn arc is not (nightly seed 103902843, issue #22); the four custom pads are each in two parts",
       "kicad": {
         "clearance/error": 3,
-        "copper_edge_clearance/error": 3
+        "copper_edge_clearance/error": 3,
+        "invalid_outline/error": 3,
+        "padstack_invalid/error": 4
       }
     },
     "turned_pads": {
@@ -467,6 +533,51 @@
         "track_angle/warning": 2,
         "track_segment_length/error": 7,
         "hole_clearance/error": 2
+      }
+    },
+    "schematic_parity": {
+      "why": "the board against its schematic, every finding of KiCad's schematic parity test: a reference used three times, in upper and lower case (2: the board-only footprint is none); two symbols without a footprint; a footprint without a symbol, one whose symbol is not for the board, and the lower-case double (3); value, footprint, two attributes, a library name in other case, and a value with a variable, which the netlist has replaced (6); filters that fit neither the name nor, with a colon, the whole id (2: KiCad ignores this type unless the project asks for it); a missing field and three that differ, one finding for each footprint; pads with another net, no net or no pin, and pins without a pad, stacked pins, an unplated hole and a pad without copper among them (11)",
+      "kicad": {
+        "duplicate_footprints/warning": 2,
+        "missing_footprint/error": 2,
+        "extra_footprint/warning": 3,
+        "footprint_symbol_mismatch/warning": 6,
+        "footprint_filters_mismatch/warning": 2,
+        "footprint_symbol_field_mismatch/warning": 4,
+        "net_conflict/warning": 11
+      }
+    },
+    "schematic_parity_old": {
+      "why": "a board file from before KiCad 6 against its schematic: overbars written ~RST~ are converted, \"virtual\" is \"not in the bill of materials\" (1), %R in a value is the variable, which the netlist has replaced (1), and two pads have each other's net (2)",
+      "kicad": {
+        "footprint_symbol_mismatch/warning": 2,
+        "net_conflict/warning": 2
+      }
+    },
+    "outline_faults": {
+      "why": "the board outline: ends 5 um apart are joined and give nothing; loops open by 1 mm and by 11 um, a doubled line (4 findings), a circle under 1 um, two rectangles and a rectangle and a circle that cross, a footprint's own open outline and a lone arc (2 findings) are invalid_outline; a loop and a polygon that cross themselves give nothing here, because KiCad looks for that only when every loop is closed (outline_cross has them); a text of every kind on Edge.Cuts, hidden or in a footprint too, is text_on_edge_cuts",
+      "kicad": {
+        "invalid_outline/error": 12,
+        "text_on_edge_cuts/error": 9
+      }
+    },
+    "outline_cross": {
+      "why": "a loop of lines, a polygon and a footprint's own curve and line that cross themselves, on a board where every loop is closed: one invalid_outline each",
+      "kicad": {
+        "invalid_outline/error": 3
+      }
+    },
+    "edge_areas": {
+      "why": "the edge clearance to a solid graphic on Edge.Cuts is measured to its whole area (a pad, track, via and zone fill well inside a polygon, circle and rectangle, and a footprint's own polygon: seeds 42 and 62 of tools/parity_fuzz.py), and to the lines of one that is hatched or not filled; a rectangle's rounded corner is measured as the arc it is (a via on the arc, 0.9 mm from the two sides)",
+      "kicad": {
+        "copper_edge_clearance/error": 6
+      }
+    },
+    "outline_none": {
+      "why": "no graphic on Edge.Cuts is one invalid_outline finding about the board; text on the layer is not an outline",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "text_on_edge_cuts/error": 1
       }
     }
   }

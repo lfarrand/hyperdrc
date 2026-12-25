@@ -330,7 +330,7 @@ TEST_CASE("creepage: holes, slots, cutouts and outlines", "[creepage][drc]") {
         // A routed slot (an Edge.Cuts rectangle inside the outline), corner to corner.
         Pcb p(false);
         p.edge_rect(0, 0, 40, 30).raw(pad("P1", 6, 15, 2, 2, "HV")).raw(pad("P2", 18, 15, 2, 2, "LV"));
-        p.raw("(gr_rect (start 11.5 10) (end 12.5 20) (layer \"Edge.Cuts\") (uuid \"slot\"))");
+        p.raw("(gr_rect (start 11.5 10) (end 12.5 20) (fill no) (layer \"Edge.Cuts\") (uuid \"slot\"))");
         CHECK(run(p) == Approx(2 * std::hypot(4.5, 4.0) + 1).margin(1e-6));
     }
     {
@@ -372,13 +372,13 @@ TEST_CASE("creepage: holes, slots, cutouts and outlines", "[creepage][drc]") {
             o << "(gr_line (start " << x0 << " " << y0 << ") (end " << x1 << " " << y1 << ") (layer \"Edge.Cuts\"))";
             p.raw(o.str());
         }
-        p.raw("(gr_rect (start 50 0) (end 60 30) (layer \"Edge.Cuts\") (uuid \"board-b\"))");
+        p.raw("(gr_rect (start 50 0) (end 60 30) (fill no) (layer \"Edge.Cuts\") (uuid \"board-b\"))");
         p.raw(pad("P1", 15, 28, 1, 1, "HV")).raw(pad("P2", 25, 28, 1, 1, "LV"));
         const double around = 2 * std::hypot(2.5, 5.5) + 4;
         for (bool kicad : {true, false}) CHECK(run(p, kicad) == Approx(around).margin(1e-6));
         // The same with the other board first in the file.
         Pcb q(false);
-        q.raw("(gr_rect (start 50 0) (end 60 30) (layer \"Edge.Cuts\") (uuid \"board-a\"))");
+        q.raw("(gr_rect (start 50 0) (end 60 30) (fill no) (layer \"Edge.Cuts\") (uuid \"board-a\"))");
         for (auto [x0, y0, x1, y1] : std::vector<std::array<double, 4>>{{0, 0, 40, 0},
                                                                          {40, 0, 40, 30},
                                                                          {40, 30, 22, 30},
@@ -395,15 +395,15 @@ TEST_CASE("creepage: holes, slots, cutouts and outlines", "[creepage][drc]") {
         CHECK(run(q) == Approx(around).margin(1e-6));
         // Copper outside every outline: unbounded, so straight across.
         Pcb o(false);
-        o.edge_rect(0, 0, 10, 10).raw("(gr_rect (start 50 0) (end 60 30) (layer \"Edge.Cuts\") (uuid \"board-b\"))");
+        o.edge_rect(0, 0, 10, 10).raw("(gr_rect (start 50 0) (end 60 30) (fill no) (layer \"Edge.Cuts\") (uuid \"board-b\"))");
         o.raw(pad("P1", 15, 28, 1, 1, "HV")).raw(pad("P2", 25, 28, 1, 1, "LV"));
         CHECK(run(o) == Approx(9).margin(1e-6));
     }
     {
         // A circle cut out of the board, and a round board.
         Pcb p(false);
-        p.raw("(gr_circle (center 20 15) (end 40 15) (layer \"Edge.Cuts\"))");
-        p.raw("(gr_circle (center 20 15) (end 21 15) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_circle (center 20 15) (end 40 15) (fill no) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_circle (center 20 15) (end 21 15) (fill no) (layer \"Edge.Cuts\"))");
         p.raw(pad("P1", 17, 15, 1, 1, "HV")).raw(pad("P2", 23, 15, 1, 1, "LV"));
         const double d = run(p);
         CHECK(d > 5);
@@ -560,7 +560,7 @@ TEST_CASE("creepage: every board of a panel is searched", "[creepage][drc][revie
     // the other.
     Pcb p(false);
     p.edge_rect(0, 0, 30, 30);
-    p.raw("(gr_rect (start 40 0) (end 70 30) (layer \"Edge.Cuts\") (uuid \"board-b\"))");
+    p.raw("(gr_rect (start 40 0) (end 70 30) (fill no) (layer \"Edge.Cuts\") (uuid \"board-b\"))");
     p.raw(pad("A1", 5, 15, 1, 1, "HV")).raw(pad("B1", 15, 15, 1, 1, "LV"));
     p.raw(pad("A2", 50, 15, 1, 1, "HV")).raw(pad("B2", 55, 15, 1, 1, "LV"));
     Board b = read_board(p.str());
@@ -621,13 +621,13 @@ TEST_CASE("creepage: a round board drawn as two arcs has its cutout", "[creepage
     auto run = [&](const std::string& outline) {
         Pcb p(false);
         p.raw(outline);
-        p.raw("(gr_circle (center 20 15) (end 21 15) (layer \"Edge.Cuts\"))");
+        p.raw("(gr_circle (center 20 15) (end 21 15) (fill no) (layer \"Edge.Cuts\"))");
         p.raw(pad("P1", 17, 15, 1, 1, "HV")).raw(pad("P2", 23, 15, 1, 1, "LV"));
         Board b = read_board(p.str());
         auto c = creepage(check(b, with_rules(b, "(version 1)\n(rule hv (condition \"A.NetName == 'HV'\") (constraint creepage (min 30mm)))\n"), true));
         return c.empty() ? -1.0 : c[0].actual / MM;
     };
-    const double circle = run("(gr_circle (center 20 15) (end 40 15) (layer \"Edge.Cuts\"))");
+    const double circle = run("(gr_circle (center 20 15) (end 40 15) (fill no) (layer \"Edge.Cuts\"))");
     const double arcs = run("(gr_arc (start 0 15) (mid 20 -5) (end 40 15) (layer \"Edge.Cuts\")) (gr_arc (start 40 15) (mid 20 35) (end 0 15) (layer \"Edge.Cuts\"))");
     CHECK(circle > 5.05);  // round the 1 mm cutout, not the 5 mm straight through it
     CHECK(arcs == Approx(circle).margin(1e-3));
@@ -646,9 +646,9 @@ TEST_CASE("creepage: a small cutout near a curved board edge is a hole", "[creep
         auto c = creepage(check(b, with_rules(b, "(version 1)\n(rule hv (condition \"A.NetName == 'HV'\") (constraint creepage (min 2mm)))\n"), true));
         return c.empty() ? -1.0 : c[0].actual / MM;
     };
-    const std::string circle = "(gr_circle (center 0 0) (end 10 0) (layer \"Edge.Cuts\"))";
+    const std::string circle = "(gr_circle (center 0 0) (end 10 0) (fill no) (layer \"Edge.Cuts\"))";
     const std::string arcs = "(gr_arc (start -10 0) (mid 0 -10) (end 10 0) (layer \"Edge.Cuts\")) (gr_arc (start 10 0) (mid 0 10) (end -10 0) (layer \"Edge.Cuts\"))";
-    const std::string cut = "(gr_circle (center 9.7 1.93) (end 9.8 1.93) (layer \"Edge.Cuts\"))";
+    const std::string cut = "(gr_circle (center 9.7 1.93) (end 9.8 1.93) (fill no) (layer \"Edge.Cuts\"))";
     const std::string drilled = "(footprint \"L:H\" (layer \"F.Cu\") (at 9.7 1.93) (pad \"\" np_thru_hole circle (at 0 0) (size 0.2 0.2) (drill 0.2) (layers \"*.Cu\")))";
     const double want = run(circle, drilled);
     CHECK(want > 0.39 + 0.02);  // 0.39 mm is straight across

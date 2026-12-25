@@ -77,9 +77,11 @@ def row(label, mode, code, rep, secs, mb):
     rules = (rep.get("custom_rules") or {}).get("rules", [])
     applied = sum(1 for r in rules if r.get("status") == "applied")
     not_applied = sum(1 for r in rules if r.get("status") == "not applied")
-    return "| %s | %s | %d | %d | %d | %.2f | %.2f | %.0f | %d applied, %d not applied |" % (
+    partly = sum(1 for r in rules if r.get("status") == "partly applied")
+    return "| %s | %s | %d | %d | %d | %.2f | %.2f | %.0f | %d applied, %d not applied%s |" % (
         label, mode, (rep.get("counts") or {}).get("creepage", 0), stats.get("creepage_pairs", 0),
-        stats.get("creepage_searches", 0), (rep.get("timing") or {}).get("creepage", 0.0), secs, mb, applied, not_applied)
+        stats.get("creepage_searches", 0), (rep.get("timing") or {}).get("creepage", 0.0), secs, mb, applied, not_applied,
+        ", %d partly applied" % partly if partly else "")
 
 
 def main(argv=None, runner=subprocess.run):

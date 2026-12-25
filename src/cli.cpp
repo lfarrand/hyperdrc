@@ -18,6 +18,7 @@
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
 #include "hd/json.hpp"
+#include "hd/netlist.hpp"
 #include "hd/project.hpp"
 #include "hd/report.hpp"
 #include "hd/rules.hpp"
@@ -36,7 +37,9 @@ Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
 
 Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
-rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
+rule areas (keepouts), with KiCad's rules and semantics, and that the board outline is closed,
+doesn't cross itself and has no text on its layer. Checks footprint types and net-tie pad
+groups (the project must enable footprint_type_mismatch). Graphics and text on copper layers
 are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
 filled (the report says how many were skipped). The report marks a check incomplete
 for arcs in Edge.Cuts polygons, arcs with equal ends, large-radius arcs that KiCad
@@ -46,7 +49,8 @@ arcs, zone fills and layer names, and the rules in the board file).
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
-notes and the report, and the exit code says so. Any option below overrides the project.
+notes and the report, and the exit code says so. So is an assertion that can fail on an item
+that isn't read (text, dimensions, graphics). Any option below overrides the project.
 Distances are in micrometres.
   --project FILE            read the rules from FILE instead
   --no-project              ignore the project: hyperdrc defaults plus the options below
@@ -67,6 +71,11 @@ Distances are in micrometres.
   --edge-clearance-um N     copper to board outline (default 500)
   --epsilon-um N            distance rules are relaxed by this much (default 0.5, KiCad's
                             DRCEpsilon)
+
+The board is checked against its schematic only when you give the schematic's netlist, which
+KiCad writes (kicad-cli sch export netlist -o board.net board.kicad_sch):
+  --netlist FILE            check the footprints, their fields and their nets against FILE, as
+                            kicad-cli pcb drc --schematic-parity does
 
 Other options:
   --report FILE             write the JSON report to FILE ("-" = stdout)
@@ -92,9 +101,11 @@ Other options:
   -h, --help                this text
   --version                 print version
 
-Exit codes: 0 no violations, 2 violations found, 3 no violations but some custom rules
-not applied or not fully checked, or some zones not filled (the board isn't proven clean),
-1 error, 64 bad command line.
+Exit codes: 0 no violations, 2 violations found, 3 no violations but something was not
+fully checked, for example a custom rule not applied or not fully checked, a zone not
+filled, a scaled footprint, an incomplete outline, a footprint not compared with the
+netlist, or a net tie with text on copper (the board isn't proven clean), 1 error, 64 bad
+command line.
 )";
 
 bool to_number(const std::string& s, double& v) {
@@ -116,7 +127,7 @@ bool split_eq(const std::string& s, std::string& k, std::string& v) {
 }
 
 struct Options {
-    std::string input, report, project;
+    std::string input, report, project, netlist;
     bool no_project = false;
     bool no_custom_rules = false;
     // Rule overrides, applied after the project: option name -> nm.
@@ -189,6 +200,8 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             if (!value(o.report)) return usage_error("--report needs a file");
         } else if (a == "--project") {
             if (!value(o.project)) return usage_error("--project needs a file");
+        } else if (a == "--netlist") {
+            if (!value(o.netlist) || o.netlist.empty()) return usage_error("--netlist needs a file");
         } else if (a == "--no-project") {
             o.no_project = true;
         } else if (a == "--no-custom-rules") {
@@ -252,7 +265,7 @@ bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::
         names.push_back({b.copper_layers[l]});
         if (l < b.copper_user_names.size() && !b.copper_user_names[l].empty()) names.back().push_back(b.copper_user_names[l]);
     }
-    auto file = std::make_shared<RuleFile>(parse_rule_file(text.str(), names));
+    auto file = std::make_shared<RuleFile>(parse_rule_file(text.str(), names, b.disabled_layers));
     if (!creepage)
         for (auto& r : file->rules)
             for (const auto& k : r.constraints)
@@ -317,11 +330,17 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             err << "hyperdrc: --report must not name the input file or its project\n";
             return kExitUsage;
         }
+        if (!o.netlist.empty() && same_file(o.report, o.netlist)) {
+            err << "hyperdrc: --report must not name the netlist\n";
+            return kExitUsage;
+        }
     }
+    std::string reading = o.input;  // the file that a ParseError is about
     try {
         const auto t_start = std::chrono::steady_clock::now();
         ReportTiming timing;
-        Board b = load_board(o.input, &timing.stages, static_cast<unsigned>(o.threads));
+        Board b = load_board(o.input, &timing.stages, static_cast<unsigned>(o.threads),
+                             o.netlist.empty() ? ReadFields::No : ReadFields::Yes);
         StageTimer read_rules(&timing.stages, Stage::ReadRules);
         Rules rules;
         std::vector<std::string> rule_notes;
@@ -347,10 +366,20 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         }
         read_rules.stop();
         if (b.incomplete_geometry || b.unread_rules) incomplete = true;
+        std::optional<Netlist> netlist;
+        if (!o.netlist.empty()) {
+            StageTimer read(&timing.stages, Stage::ReadNetlist);
+            reading = o.netlist;
+            netlist = load_netlist(o.netlist);
+            rule_notes.push_back("schematic parity checked against " + fs::path(o.netlist).filename().string() + ": " +
+                                 std::to_string(netlist->components.size()) + " symbols");
+        }
         b.notes.insert(b.notes.begin(), rule_notes.begin(), rule_notes.end());
         // A copper zone KiCad hasn't filled has no copper to check yet: not proven clean.
         for (const auto& z : b.zones)
             if (!z.rule_area && !z.filled && z.layers) incomplete = true;
+        // The pads and graphics of a scaled footprint are not read: not proven clean.
+        if (b.scaled_footprints > 0) incomplete = true;
         // Creepage runs over all the copper there is, and other copper bridges a path: with
         // copper that is not read (graphics and text on copper layers) it isn't fully checked.
         if (!o.no_creepage && b.unread_copper > 0 && rules.custom) {
@@ -369,7 +398,13 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         dopt.propagate_nets = !o.keep_nets;
         dopt.creepage = !o.no_creepage;
         dopt.creepage_kicad = o.creepage_kicad;
+        if (netlist) dopt.netlist = &*netlist;
         DrcResult r = run_drc(b, rules, dopt);
+        if (r.parity_unchecked) {
+            incomplete = true;
+            b.notes.push_back("schematic parity not fully checked: the pads of " + std::to_string(r.parity_unchecked) +
+                              " scaled footprint(s) are not read, so their nets are not compared");
+        }
         if (r.ambiguous_nets)
             b.notes.push_back(std::to_string(r.ambiguous_nets) +
                               " group(s) of touching copper of different nets with no pad: KiCad gives each the net of an "
@@ -390,6 +425,26 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             b.notes.push_back("track_angle not fully checked: " + std::to_string(r.track_joints_unchecked) +
                               " track joint(s) at a wrong angle are so near the edge of a custom pad, or so far from the "
                               "origin, that HyperDRC can't tell if KiCad finds them in the pad (it reports none there)");
+        }
+        for (const auto& [i, why] : r.partial_rules) {
+            incomplete = true;
+            const DruRule& rule = rules.custom->rules[static_cast<std::size_t>(i)];
+            b.notes.push_back("custom rule '" + rule.name + "' (line " + std::to_string(rule.line) + ") not fully checked: " + why);
+        }
+        for (const auto& why : r.outline_not_checked) {
+            incomplete = true;
+            b.notes.push_back("board outline not fully checked: " + why);
+        }
+        if (r.pads_unchecked) {
+            incomplete = true;
+            b.notes.push_back("padstacks not fully checked: " + std::to_string(r.pads_unchecked) +
+                              " pad(s) with a shape that is too large, too complex or read approximately, or with a hole "
+                              "that leaves copper less than 1 nm wide");
+        }
+        if (r.net_ties_unchecked) {
+            incomplete = true;
+            b.notes.push_back("net ties not fully checked: " + std::to_string(r.net_ties_unchecked) +
+                              " net-tie footprint(s) with copper that is not read (text) or is read approximately");
         }
         timing.stages.merge(r.times);
         timing.total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
@@ -449,11 +504,13 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                 out << "  ... and " << (static_cast<long>(r.violations.size()) - shown) << " more\n";
             if (std::size_t n = zones_not_checked(b))
                 out << "not checked yet: " << n << " zones (not filled)\n";
+            if (b.scaled_footprints > 0)
+                out << "not checked yet: " << b.scaled_footprints << " scaled footprint(s) (pads and graphics not read)\n";
         }
         if (!r.violations.empty()) return kExitViolations;
         return incomplete ? kExitIncomplete : kExitClean;
     } catch (const ParseError& e) {
-        err << "hyperdrc: " << o.input << ": " << e.what() << "\n";
+        err << "hyperdrc: " << reading << ": " << e.what() << "\n";
     } catch (const JsonError& e) {
         err << "hyperdrc: " << e.what() << "\n";
     } catch (const std::exception& e) {

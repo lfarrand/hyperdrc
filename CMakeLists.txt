@@ -21,20 +21,28 @@ add_library(hd_core STATIC
   src/geometry.cpp
   src/board.cpp
   src/rules.cpp
+  src/kicad_text.cpp
+  src/netlist.cpp
+  src/schematic_parity.cpp
   src/json.cpp
   src/project.cpp
   src/polygon.cpp
   src/pad.cpp
   src/areas.cpp
+  src/assertions.cpp
   src/connectivity.cpp
   src/kicad_int.cpp
   src/kicad_arc.cpp
   src/track_checks.cpp
+  src/kicad_poly.cpp
+  src/padstack.cpp
   src/dru.cpp
   src/constraints.cpp
   src/margins.cpp
   src/creepage_board.cpp
   src/kicad_creep.cpp
+  src/kicad_shapes.cpp
+  src/outline.cpp
   src/drc.cpp
   src/creepage.cpp
   src/report.cpp

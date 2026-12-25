@@ -130,7 +130,8 @@ TEST_CASE("pads against pads: nets, logical pads, net ties", "[drc][pads]") {
     CHECK(count(r, vt::kClearance) == 3);  // R1, R2, R5
     CHECK(count(r, vt::kShorting) == 1);   // R4
 
-    // One logical pad (same number) on two nets: a short, if both are real nets.
+    // One logical pad (same number) on two nets: a short, if the pad with the lower uuid has a
+    // net (in U2 it has none; below, in U5 and U6, the uuids are given).
     Pcb l;
     l.raw(fp("U1", 0, 0, smd("5", 0, 0, "GND") + smd("5", 1.15, 0, "+5V")));
     l.raw(fp("U2", 0, 10, smd("5", 0, 0, "GND") + smd("5", 1.15, 0, "")));
@@ -142,6 +143,41 @@ TEST_CASE("pads against pads: nets, logical pads, net ties", "[drc][pads]") {
     Rules no_shorts = rules0();
     no_shorts.severities["shorting_items"] = "ignore";
     CHECK(check(read_board(l.str()), no_shorts).violations.empty());
+    auto logical = [](const std::string& with_net, const std::string& without) {
+        auto pad = [](double x, const std::string& net, const std::string& uuid) {
+            return "(pad \"5\" smd rect (at " + std::to_string(x) + " 0) (size 1 1) (layers \"F.Cu\")" + net + " (uuid \"" + uuid + "\"))";
+        };
+        Pcb u;
+        u.raw(fp("U5", 0, 0, pad(0, " (net \"GND\")", with_net) + pad(1.15, "", without)));
+        u.raw(fp("U6", 0, 10, pad(0, "", without + "b") + pad(1.15, " (net \"GND\")", with_net + "b")));
+        return count(check(read_board(u.str()), rules0()), vt::kShorting);
+    };
+    CHECK(logical("a", "b") == 2);
+    CHECK(logical("b", "a") == 0);
+    // KiCad looks 1 mm far, or as far as the largest clearance of the board, whatever its kind.
+    auto apart = [](double gap, const std::string& extra = "", const std::string& rule = "") {
+        Pcb u;
+        u.raw(fp("U7", 0, 0, smd("5", 0, 0, "GND", 1, 1, extra) + smd("5", 1 + gap, 0, "+5V")));
+        const Board board = read_board(u.str());
+        Rules rules = rules0();
+        if (!rule.empty()) rules.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule x (constraint " + rule + "))", names(board)));
+        return count(check(board, rules), vt::kShorting);
+    };
+    CHECK(apart(0.9) == 1);
+    CHECK(apart(0.999999) == 1);
+    CHECK(apart(1) == 0);
+    CHECK(apart(2.4) == 0);
+    CHECK(apart(2.4, "(clearance 2.5)") == 1);
+    CHECK(apart(2.4, "", "physical_clearance (min 2.5mm)") == 1);
+    CHECK(apart(2.4, "", "physical_hole_clearance (min 2.5mm)") == 1);
+    // Not in a net-tie group: its pads may be on more than one net.
+    Pcb group;
+    group.raw(fp("U9", 0, 0, smd("5", 0, 0, "GND") + smd("5", 1.9, 0, "+5V") + smd("6", 0, 3, "GND"), "(net_tie_pad_groups \"5,6\")"));
+    CHECK(check(read_board(group.str()), rules0()).violations.empty());
+    // Only neighbours: of two pads on each net, the two in the middle.
+    Pcb row;
+    row.raw(fp("U8", 0, 0, smd("5", 0, 0, "GND") + smd("5", 1.9, 0, "GND") + smd("5", 3.8, 0, "+5V") + smd("5", 5.7, 0, "+5V")));
+    CHECK(count(check(read_board(row.str()), rules0()), vt::kShorting) == 1);
 
     // Net-tie pads may touch.
     Pcb t;
@@ -414,8 +450,43 @@ TEST_CASE("pad annular rings", "[drc][pads][holes]") {
         if (v.type == std::string(vt::kAnnular)) {
             const Pad& pad = b.pads[static_cast<std::size_t>(v.items[0].index)];
             flagged.push_back(b.footprints[static_cast<std::size_t>(pad.footprint)].reference + "-" + pad.number);
-            if (pad.number == "4") CHECK(v.actual == Approx(100000).margin(2000));
+            if (pad.number == "4") CHECK(v.actual == Approx(96100).margin(50));  // KiCad's polygon is inside the circle
         }
     std::sort(flagged.begin(), flagged.end());
     CHECK(flagged == std::vector<std::string>{"A1-1", "A1-2", "A1-4", "A1-6", "A1-7", "A2-1", "A2-1", "A2-3"});
+}
+
+// Every width here is from kicad-cli 10.0.9's report for the same pad.
+TEST_CASE("pad annular rings: KiCad's polygons, and layers that the board does not have", "[drc][pads][holes]") {
+    auto width = [](const std::string& pad, const std::string& rule = "annular_width (min 2mm)") {
+        Pcb p;
+        p.raw(fp("A", 0, 0, pad));
+        const Board b = read_board(p.str());
+        Rules r = rules0();
+        r.min_annular = 0;
+        r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule x " + (rule[0] == '(' ? rule : "(constraint " + rule + ")") + ")", names(b)));
+        for (const auto& v : check(b, r).violations)
+            if (v.type == std::string(vt::kAnnular)) return v.actual;
+        return -1.0;
+    };
+    auto pad = [](const std::string& shape, const std::string& size, const std::string& drill, const std::string& extra = "") {
+        return "(pad \"1\" thru_hole " + shape + " (at 0 0) (size " + size + ") (drill " + drill + ") (layers \"*.Cu\") " + extra + ")";
+    };
+    const std::string bar = "(options (clearance outline) (anchor circle)) (primitives (gr_poly (pts (xy 0 -0.4) (xy 1.2 -0.4)"
+                            " (xy 1.2 0.4) (xy 0 0.4)) (width 0) (fill yes)))";
+    CHECK(width(pad("custom", "1 1", "0.6", bar)) == Approx(195700).margin(50));
+    // The hole comes out of the copper: KiCad's width is not 0.
+    CHECK(width(pad("custom", "0.2 0.2", "0.6 (offset 0.05 0)", bar)) == Approx(103100).margin(50));
+    CHECK(width(pad("oval", "2 1", "oval 0.4 1.4 (offset 0.1 0)")) == 0);
+    // The copper goes round an empty part. KiCad joins that hole to the outline with a cut, and
+    // the cut is a side of the copper too (seed 411 of the parity generator).
+    const std::string loop = "(options (clearance outline) (anchor circle)) (primitives (gr_poly (pts (xy 1.3 0.4) (xy -0.8 0.6)"
+                             " (xy -0.8 -0.5) (xy -1.3 0.194592) (xy 0.3 -0.89) (xy -0.7 -1.1) (xy -0.59 -0.09)) (width 0.3) (fill no)))";
+    CHECK(width(pad("custom", "1 1.59", "0.6", loop)) == Approx(38600).margin(50));
+    // A trapezoid that crosses itself keeps its long sides (seed 489).
+    CHECK(width(pad("trapezoid", "1.53 0.5", "1", "(rect_delta 0.99 0)")) == Approx(265000).margin(50));
+    // In7.Cu is a layer of the padstack, though not of the board: a rule for F.Cu is not for it.
+    const std::string in7 = pad("circle", "1 1", "0.5", "(padstack (mode custom) (layer \"In7.Cu\" (shape circle) (size 0.6 0.6) (offset 0.01 0)))");
+    CHECK(width(in7) == Approx(37400).margin(50));
+    CHECK(width(in7, "(layer \"F.Cu\") (constraint annular_width (min 2mm))") == Approx(250000));
 }

@@ -1,0 +1,567 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+// KiCad's checks of a pad's own definition (padstack, padstack_invalid,
+// through_hole_pad_without_hole) and of a net tie's drawn copper. Every expected message was
+// seen in kicad-cli 10.0.9's report for the same pad; tests/kicad/padstacks compares them again.
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <algorithm>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "../src/padstack.hpp"
+#include "fixtures.hpp"
+#include "hd/board.hpp"
+#include "hd/drc.hpp"
+#include "hd/json.hpp"
+#include "hd/project.hpp"
+#include "hd/report.hpp"
+
+using namespace hd;
+using hd::test::Pcb;
+using Catch::Approx;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+
+using Messages = std::vector<std::string>;
+
+Board board_with(const std::string& body, const std::string& extra = "", int inner = 2) {
+    return read_board(Pcb(true, inner).raw("(footprint \"T\" (layer \"F.Cu\") (at 10 10) " + extra + " " + body + ")").str());
+}
+
+// The findings for one pad, as "type message".
+Messages found(const std::string& pad, const std::string& extra = "") {
+    const Board b = board_with(pad, extra);
+    REQUIRE(b.pads.size() == 1);
+    const PadFaults f = check_pad(b.pads[0], Rules{}.max_error);
+    CHECK(f.complete);
+    Messages out;
+    for (const PadFault& x : f.found) out.push_back(std::string(x.type) + (*x.message ? " " : "") + x.message);
+    return out;
+}
+
+Messages one(const char* m) { return {m}; }
+
+const std::string kAll = "(layers \"*.Cu\" \"*.Mask\")", kFront = "(layers \"F.Cu\" \"F.Mask\" \"F.Paste\")";
+
+std::string pth(const std::string& shape, const std::string& drill, const std::string& extra = "", const std::string& size = "1 1") {
+    return "(pad \"1\" thru_hole " + shape + " (at 0 0) (size " + size + ") " + drill + " " + kAll + " " + extra + ")";
+}
+std::string npth(const std::string& shape, const std::string& drill, const std::string& extra = "") {
+    return "(pad \"\" np_thru_hole " + shape + " (at 0 0) (size 1 1) " + drill + " " + kAll + " " + extra + ")";
+}
+std::string smd(const std::string& shape, const std::string& extra = "", const std::string& layers = kFront, const std::string& size = "1 1") {
+    return "(pad \"1\" smd " + shape + " (at 0 0) (size " + size + ") " + layers + " " + extra + ")";
+}
+std::string on(const std::string& layers) { return smd("rect", "", "(layers " + layers + ")"); }
+std::string custom(const std::string& primitives, const std::string& extra = "") {
+    return smd("custom", "(options (clearance outline) (anchor circle)) (primitives " + primitives + ") " + extra, kFront, "0.4 0.4");
+}
+
+constexpr const char* kSize = "padstack_invalid (Pad must have a positive size)";
+constexpr const char* kTinyHole = "padstack_invalid (PTH pad hole size must be larger than 0.000004 mm)";
+constexpr const char* kNoCopper = "padstack (PTH pad hole leaves no copper)";
+constexpr const char* kOutside = "padstack (pad hole not inside pad shape)";
+constexpr const char* kClearance = "padstack (negative local clearance values have no effect)";
+constexpr const char* kMask = "padstack (negative solder mask clearance is larger than pad; no solder mask will be generated)";
+constexpr const char* kMaskParts =
+    "padstack (negative solder mask clearance is larger than some shape primitives; results may be surprising)";
+constexpr const char* kPaste = "padstack (negative solder paste margin is larger than pad; no solder paste mask will be generated)";
+constexpr const char* kChamferLow = "padstack_invalid (negative corner chamfer is not allowed)";
+constexpr const char* kChamferHigh = "padstack_invalid (corner chamfer is too large)";
+constexpr const char* kDelta = "padstack_invalid (trapezoid delta is too large)";
+constexpr const char* kIslands = "padstack_invalid (custom pad shape must resolve to a single polygon)";
+constexpr const char* kNoOuter = "padstack (plated through holes normally have a copper pad on at least one outer layer)";
+constexpr const char* kNoHole = "through_hole_pad_without_hole";
+
+std::size_t count(const DrcResult& r, const std::string& type) {
+    return static_cast<std::size_t>(std::count_if(r.violations.begin(), r.violations.end(), [&](const Violation& v) { return v.type == type; }));
+}
+
+}  // namespace
+
+TEST_CASE("padstack: a sound pad of each kind has no finding", "[padstack]") {
+    CHECK(found(pth("circle", "(drill 0.5)")).empty());
+    CHECK(found(pth("rect", "(drill oval 0.7 0.4)")).empty());
+    CHECK(found(npth("circle", "(drill 1)")).empty());  // the usual mounting hole: no copper at all
+    CHECK(found(npth("oval", "(drill oval 1 1)")).empty());
+    CHECK(found(npth("rect", "(drill 0.5)")).empty());
+    CHECK(found(npth("rect", "")).empty());  // no (drill): KiCad gives it a 30 mil hole
+    CHECK(found(smd("roundrect", "(roundrect_rratio 60)")).empty());  // KiCad limits the ratio to 0..0.5
+    CHECK(found(smd("roundrect", "(roundrect_rratio -1)")).empty());
+    CHECK(found(smd("rect", "(drill 0.5)")).empty());                 // and takes an SMD pad's drill away
+    CHECK(found(custom("(gr_line (start 0 0) (end 1 0) (width 0.2))")).empty());
+    CHECK(found(custom("")).empty());
+}
+
+TEST_CASE("padstack: holes", "[padstack]") {
+    CHECK(found(pth("circle", "")) == one(kTinyHole));  // a plated pad without (drill) has a 1 nm hole
+    CHECK(found(pth("circle", "(drill (offset 0.1 0))")) == one(kTinyHole));
+    CHECK(found(pth("circle", "(drill 0)")) == one(kNoHole));
+    CHECK(found(pth("circle", "(drill -0.5)")) == Messages{kNoHole});
+    CHECK(found(npth("circle", "(drill 0)")) == one(kNoHole));
+    CHECK(found(pth("oval", "(drill oval 0.5 0)")) == Messages{kTinyHole, kNoHole});
+    CHECK(found(pth("oval", "(drill 0.5 0)")) == one(kTinyHole));  // round: only the first size counts
+    CHECK(found(pth("circle", "(drill 0.000004)")) == one(kTinyHole));
+    CHECK(found(pth("circle", "(drill 0.000005)")).empty());
+    CHECK(found(pth("circle", "(drill 1)")) == one(kNoCopper));
+    CHECK(found(pth("circle", "(drill 1.2)")) == one(kNoCopper));
+    CHECK(found(pth("circle", "(drill 0.9)")).empty());
+    CHECK(found(pth("rect", "(drill 1)")).empty());        // the corners are left
+    CHECK(found(pth("rect", "(drill 1.5)")) == one(kNoCopper));
+    CHECK(found(pth("rect", "(drill oval 2 1.2)")) == one(kNoCopper));
+    CHECK(found(pth("circle", "(drill 1 (offset 0.2 0))")).empty());
+    CHECK(found(npth("rect", "(drill 0.5 (offset 2 0))")) == one(kOutside));
+    CHECK(found(npth("rect", "(drill 0.5 (offset 0.5 0))")).empty());  // on the edge
+    CHECK(found(npth("circle", "(drill 0.5 (offset 2 0))")) == one(kOutside));
+    // The hole takes a round pad's size but not its place: there is copper, and not at the hole.
+    CHECK(found(npth("circle", "(drill 1 (offset 2 0))")) == one(kOutside));
+}
+
+TEST_CASE("padstack: sizes, margins and corners", "[padstack]") {
+    // KiCad makes a pad without a size 1 um: only the margins can be wrong then.
+    CHECK(found(smd("rect", "", kFront, "0 1")).empty());
+    CHECK(found(smd("rect", "", kFront, "-1 1")).empty());
+    CHECK(found(smd("rect", "(clearance -0.1)")) == one(kClearance));
+    CHECK(found(smd("rect", "(solder_mask_margin -1.1)")) == one(kMask));
+    CHECK(found(smd("rect", "(solder_mask_margin -1)")).empty());
+    CHECK(found(smd("rect", "(solder_paste_margin -1)")) == one(kPaste));
+    CHECK(found(smd("rect", "(solder_paste_margin -0.999999)")).empty());
+    CHECK(found(smd("rect", "(solder_paste_margin -0.5) (solder_paste_margin_ratio -0.5)")) == one(kPaste));
+    CHECK(found(smd("roundrect", "(chamfer_ratio -0.1) (chamfer top_left)")) == one(kChamferLow));
+    CHECK(found(smd("roundrect", "(chamfer_ratio 60) (chamfer top_left)")) == one(kChamferHigh));
+    CHECK(found(smd("roundrect", "(chamfer_ratio 1) (chamfer top_left)")).empty());
+    CHECK(found(smd("trapezoid", "(rect_delta 1 0)")).empty());
+    CHECK(found(smd("trapezoid", "(rect_delta 1.000001 0)")) == one(kDelta));
+    CHECK(found(smd("trapezoid", "(rect_delta 0 -1.1)")) == one(kDelta));
+}
+
+TEST_CASE("padstack: custom pads", "[padstack]") {
+    auto rect = [](const std::string& a, const std::string& b) { return "(gr_rect (start " + a + ") (end " + b + ") (width 0) (fill yes))"; };
+    CHECK(found(custom(rect("1 0", "2 1"))) == one(kIslands));
+    CHECK(found(custom(rect("0 0", "1 1") + rect("1 0", "2 1"))).empty());                 // a shared side
+    CHECK(found(custom(rect("0 0", "1 1") + rect("1 1", "2 2"))) == one(kIslands));        // only a corner
+    CHECK(found(custom(rect("0 0", "1 1") + rect("1.000001 0", "2 1"))) == one(kIslands)); // 1 nm apart
+    CHECK(found(custom("(gr_circle (center 0 0) (end 1 0) (width 0.1) (fill no))")) == one(kIslands));  // the anchor in a ring
+    CHECK(found(custom("(gr_bbox (start 5 5) (end 6 6))")).empty());                      // not copper
+    CHECK(found(custom("(gr_line (start 0 0) (end 1 0) (width 0.2))", "(solder_mask_margin -0.3)")) == one(kMaskParts));
+    CHECK(found(custom("(gr_line (start 0 0) (end 1 1) (width 0.2))", "(solder_mask_margin -0.3)")).empty());
+    CHECK(found(custom("(gr_bbox (start 0 0) (end 0.1 0.1))", "(solder_mask_margin -0.3)")) == one(kMaskParts));  // seen here
+    CHECK(found(custom("(gr_circle (center 0 0) (end 0.1 0) (width 0) (fill yes))", "(solder_mask_margin -0.3)")) == one(kMaskParts));
+    CHECK(found(custom("(gr_arc (start 0 0) (mid 0.5 0.1) (end 1 0) (width 0.1))", "(solder_mask_margin -0.3)")) == one(kMaskParts));
+    CHECK(found(custom("(gr_poly (pts (xy 0 0) (xy 1 0) (xy 0 1)) (width 0) (fill yes))", "(solder_mask_margin -0.3)")).empty());
+    CHECK(found(custom("(gr_poly (pts) (width 0) (fill yes))", "(solder_mask_margin -0.3)")) == one(kMaskParts));
+    // An arc in a polygon has KiCad's own corners: half a micrometre outside the arc.
+    auto dome = [](const std::string& gap) {
+        return "(gr_poly (pts (xy 0 0) (arc (start 1 0) (mid 1.5 0.5) (end 1 1)) (xy 0 1)) (width 0) (fill yes)) (gr_rect (start " + gap +
+               " 0) (end 3 1) (width 0) (fill yes))";
+    };
+    CHECK(found(custom(dome("1.5"))).empty());
+    CHECK(found(custom(dome("1.501"))) == one(kIslands));
+    // A custom pad's size is the box round all its copper, here 1.2 by 0.4 mm.
+    CHECK(found(custom("(gr_line (start 0 0) (end 0.9 0) (width 0.2))", "(solder_paste_margin -0.4)")) == one(kPaste));
+    CHECK(found(custom("(gr_line (start 0 0) (end 0.9 0) (width 0.2))", "(solder_paste_margin -0.39)")).empty());
+    // A plated custom pad: its hole can leave a part of it.
+    const std::string body = "(options (clearance outline) (anchor rect)) (primitives (gr_line (start 0 0) (end 2 0) (width 0.2)))";
+    CHECK(found(pth("custom", "(drill 1)", body, "0.5 0.5")).empty());
+    CHECK(found(pth("custom", "(drill 5)", body, "0.5 0.5")) == one(kNoCopper));
+    CHECK(found(npth("custom", "(drill 0.3)", body)).empty());
+}
+
+TEST_CASE("padstack: what KiCad expects of each kind of pad", "[padstack]") {
+    auto prop = [](const std::string& p) { return "(property pad_prop_" + p + ")"; };
+    CHECK(found(npth("rect", "(drill 0.5)", prop("fiducial_glob"))) == one("padstack ('fiducial' pads are normally plated)"));
+    CHECK(found(npth("rect", "(drill 0.5)", prop("fiducial_loc"))) == one("padstack ('fiducial' pads are normally plated)"));
+    CHECK(found(npth("rect", "(drill 0.5)", prop("testpoint"))) == one("padstack ('testpoint' pads are normally plated)"));
+    CHECK(found(npth("rect", "(drill 0.5)", prop("heatsink"))) == one("padstack ('heatsink' pads are normally plated)"));
+    CHECK(found(smd("rect", prop("castellated"))) == one("padstack ('castellated' pads are normally PTH)"));
+    CHECK(found(smd("rect", prop("mechanical"))) == one("padstack ('mechanical' pads are normally PTH)"));
+    CHECK(found(pth("rect", "(drill 0.5)", prop("bga"))) == one("padstack ('BGA' property is for SMD pads)"));
+    const Messages pressfit = one("padstack ('press-fit' pads are normally PTH with round holes)");
+    CHECK(found(smd("rect", prop("pressfit"))) == pressfit);
+    CHECK(found(pth("rect", "(drill oval 0.6 0.4)", prop("pressfit"))) == pressfit);
+    for (const char* p : {"fiducial_glob", "testpoint", "heatsink", "castellated", "mechanical", "pressfit"})
+        CHECK(found(pth("rect", "(drill 0.5)", prop(p))).empty());
+    CHECK(found(smd("rect", prop("bga"))).empty());
+
+    CHECK(found(on("\"*.Cu\"")) == one("padstack (SMD pad has copper on both sides of the board)"));
+    CHECK(found(on("\"F&B.Cu\"")) == one("padstack (SMD pad has copper on both sides of the board)"));
+    const Messages mask = one("padstack (SMD pad has copper and mask layers on different sides of the board)");
+    const Messages paste = one("padstack (SMD pad has copper and paste layers on different sides of the board)");
+    CHECK(found(on("\"F.Cu\" \"B.Mask\"")) == mask);
+    CHECK(found(on("\"B.Cu\" \"F.Mask\" \"F.Paste\"")) == mask);  // the mask first, and only it
+    CHECK(found(on("\"F.Cu\" \"*.Paste\"")) == paste);
+    CHECK(found(on("\"B.Cu\" \"F.Paste\"")) == paste);
+    CHECK(found(on("\"B.Cu\" \"B.Mask\" \"B.Paste\"")).empty());
+    const Messages inner = one("padstack (SMD pad has no outer layers)");
+    CHECK(found(on("\"In1.Cu\"")) == inner);
+    CHECK(found(on("\"*In.Cu\"")) == inner);
+    CHECK(found(on("\"In9.Cu\"")) == inner);  // not a layer of this board
+    CHECK(found(on("\"F.Paste\"")).empty());  // no copper: an opening in the stencil
+    const Messages connector = one("padstack (connector pads normally have no solder paste; use a SMD pad instead)");
+    CHECK(found("(pad \"1\" connect rect (at 0 0) (size 1 1) " + kFront + ")") == connector);
+    CHECK(found("(pad \"1\" connect rect (at 0 0) (size 1 1) (layers \"F.Cu\" \"F.Mask\"))").empty());
+    CHECK(found("(pad \"1\" connect rect (at 0 0) (size 1 1) (layers \"B.Cu\" \"F.Paste\"))") == Messages{connector[0], paste[0]});
+}
+
+TEST_CASE("padstack: a plated pad is on every copper layer, unless its footprint has its own layers", "[padstack]") {
+    const std::string inner = "(pad \"1\" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers \"In1.Cu\"))";
+    CHECK(found(inner).empty());
+    CHECK(board_with(inner).pads[0].layers == 0b1111u);
+    const std::string stackup = "(stackup (layer \"F.Cu\") (layer \"In1.Cu\") (layer \"In2.Cu\") (layer \"B.Cu\"))";
+    CHECK(found(inner, stackup) == one(kNoOuter));
+    CHECK(board_with(inner, stackup).pads[0].layers == 0b0010u);
+    CHECK(found("(pad \"1\" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers \"F.Mask\"))", stackup) == one(kNoOuter));
+}
+
+TEST_CASE("padstack: each layer of a padstack is checked", "[padstack]") {
+    auto stack = [](const std::string& mode, const std::string& layers) { return "(padstack (mode " + mode + ") " + layers + ")"; };
+    const std::string back = "(layer \"B.Cu\" (shape rect) (size 1 1))";
+    // Front, inner and back are always three, whatever the file gives.
+    CHECK(found(smd("rect", "(clearance -0.1) " + stack("front_inner_back", ""))) == Messages(3, kClearance));
+    CHECK(found(smd("rect", "(clearance -0.1) " + stack("custom", back))) == Messages(2, kClearance));
+    CHECK(found(smd("rect", "(clearance -0.1) " + stack("custom", "(layer \"In9.Cu\" (size 1 1))"))) == Messages(2, kClearance));
+    // The front has the pad's own shape, not the inner one.
+    const std::string small_inner = "(layer \"Inner\" (shape rect) (size 0.2 0.2)) (layer \"B.Cu\" (shape rect) (size 1 1))";
+    CHECK(found(smd("rect", "(solder_mask_margin -0.5) " + stack("front_inner_back", small_inner))).size() == 1);
+    // A layer starts from a round pad of size 0, not from the pad's shape.
+    CHECK(found(smd("rect", stack("custom", "(layer \"B.Cu\" (shape rect))"))) == Messages{kSize, kPaste});
+    CHECK(found(pth("rect", "(drill 0.5)", stack("custom", "(layer \"B.Cu\")"))) == Messages{kSize, kNoCopper, kPaste});
+    // A hole of 1 nm is too small, and it takes no copper away.
+    CHECK(found(pth("roundrect", "(drill 0.000001)", "(roundrect_rratio 0.2)")).size() == 1);
+    // The same layer again goes on from what it was; a clearance on another layer is not used.
+    CHECK(found(smd("rect", stack("custom", back + "(layer \"B.Cu\" (clearance -0.1))"))).empty());
+    CHECK(found(smd("rect", stack("custom", "(layer \"F.Cu\" (clearance -0.1))"))) == one(kClearance));
+    // Two layers have the fault: two findings, and both are in the report.
+    const Board b = board_with(pth("circle", "(drill 0.9)",
+                                   stack("custom", "(layer \"In1.Cu\" (shape circle) (size 0.8 0.8)) (layer \"B.Cu\" (shape circle) (size 0.8 0.8))")));
+    Rules rules;
+    const DrcResult r = run_drc(b, rules);
+    CHECK(count(r, vt::kPadstack) == 2);
+}
+
+TEST_CASE("padstack: findings, their severity and the report", "[padstack]") {
+    const Board b = board_with(pth("circle", "(drill 0)", "(clearance -0.1)") + smd("roundrect", "(chamfer_ratio 60)"));
+    Rules rules;
+    const DrcResult r = run_drc(b, rules);
+    REQUIRE(r.violations.size() == 3);
+    CHECK(r.violations[0].type == vt::kPadstack);
+    CHECK(r.violations[0].severity == "warning");  // KiCad's default for this one
+    CHECK(r.violations[1].type == vt::kPadstackInvalid);
+    CHECK(r.violations[1].severity == "error");
+    CHECK(r.violations[2].type == vt::kPadWithoutHole);
+    CHECK(r.violations[2].severity == "error");
+    CHECK(r.violations[2].pos.x == 10000000);
+    CHECK_THAT(describe(b, r.violations[0]), ContainsSubstring("padstack (warning): padstack is questionable (negative local"));
+    CHECK_THAT(describe(b, r.violations[1]), ContainsSubstring("padstack is not valid (corner chamfer is too large)"));
+    CHECK_THAT(describe(b, r.violations[2]), ContainsSubstring("through hole pad has no hole at (10.000, 10.000)"));
+    std::ostringstream os;
+    write_json(os, b, rules, r, "x");
+    CHECK_THAT(os.str(), ContainsSubstring("\"message\": \"(corner chamfer is too large)\""));
+    rules.severities[vt::kPadstack] = "ignore";
+    rules.severities[vt::kPadstackInvalid] = "warning";
+    const DrcResult less = run_drc(b, rules);
+    REQUIRE(less.violations.size() == 2);
+    CHECK(less.violations[0].severity == "warning");
+}
+
+TEST_CASE("padstack: a shape too large for the check is counted, not passed over", "[padstack]") {
+    const Board b = board_with(pth("rect", "(drill 1100)", "", "1200 1200") +
+                               custom("(gr_line (start 0 0) (end 2000 0) (width 0.2))"));
+    CHECK_FALSE(check_pad(b.pads[0], 5000).complete);
+    CHECK_FALSE(check_pad(b.pads[1], 5000).complete);
+    const DrcResult r = run_drc(b, Rules{});
+    CHECK(r.pads_unchecked == 2);
+    std::ostringstream os;
+    write_json(os, b, Rules{}, r, "x");
+    CHECK_THAT(os.str(), ContainsSubstring("\"pads_not_checked\": 2, \"net_ties_not_checked\": 0"));
+    // With the three types ignored nothing is checked, so nothing is left undecided.
+    Rules off;
+    for (const char* t : {vt::kPadstack, vt::kPadstackInvalid}) off.severities[t] = "ignore";
+    CHECK(run_drc(b, off).pads_unchecked == 2);
+    off.severities[vt::kPadWithoutHole] = "ignore";
+    CHECK(run_drc(b, off).pads_unchecked == 0);
+    // A shape that is read as another one can't answer KiCad's question.
+    const Board round = board_with(custom("(gr_rect (start 0 0) (end 1 1) (radius 0.1) (width 0) (fill yes))"));
+    CHECK_FALSE(check_pad(round.pads[0], 5000).complete);
+}
+
+TEST_CASE("padstack: the project's max error, and KiCad's limits for it", "[padstack]") {
+    auto read = [](const std::string& v) {
+        Rules r;
+        std::vector<std::string> notes;
+        apply_project(parse_json("{\"board\": {\"design_settings\": {\"rules\": {\"max_error\": " + v + "}}}}"), r, notes);
+        return r.max_error;
+    };
+    CHECK(read("0.02") == 20000);
+    CHECK(read("0.0001") == 100);
+    CHECK(read("0.00005") == 5000);
+    CHECK(read("2") == 5000);
+    // Two discs whose polygons touch only when the polygons are close to round.
+    const std::string discs = "(gr_circle (center 0.79 0) (end 1.19 0) (width 0) (fill yes))";
+    const Board b = board_with(smd("custom", "(options (anchor circle)) (primitives " + discs + ")", kFront, "0.8 0.8"));
+    CHECK(check_pad(b.pads[0], 1000).found.empty());
+    CHECK(check_pad(b.pads[0], 100000).found.size() == 1);
+}
+
+TEST_CASE("a negative clearance override leaves only the board minimum", "[padstack][drc]") {
+    // KiCad: any override that isn't 0 replaces the net class, and is raised to the minimum.
+    auto gaps = [](const std::string& own, const std::string& other, double minimum) {
+        Pcb p;
+        auto at = [](double x, const std::string& net, const std::string& c) {
+            return "(footprint \"T\" (layer \"F.Cu\") (at " + std::to_string(x) + " 0) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net " +
+                   net + ") " + c + "))";
+        };
+        p.raw(at(0, "1", own)).raw(at(1.08, "2", other)).segment(-0.68, -1, -0.68, 1, 0.2, "F.Cu", "+5V");
+        Rules r;
+        r.min_clearance = minimum;
+        return count(run_drc(read_board(p.str()), r), vt::kClearance);
+    };
+    CHECK(gaps("", "", 0) == 2);  // 0.08 mm on both sides, against the class's 0.2 mm
+    CHECK(gaps("(clearance -0.1)", "", 0) == 0);
+    CHECK(gaps("(clearance -0.1)", "", 0.1e6) == 2);
+    CHECK(gaps("(clearance -0.1)", "(clearance 0.3)", 0) == 1);  // the larger of the two
+    CHECK(gaps("", "(clearance -0.2)", 0) == 1);
+}
+
+namespace {
+
+std::string tie_pads(const std::string& a = "1", const std::string& b = "2", const std::string& layers = "(layers \"F.Cu\")") {
+    return "(pad \"" + a + "\" smd rect (at 0 0) (size 1 1) " + layers + " (uuid \"p1\")) (pad \"" + b +
+           "\" smd rect (at 2 0) (size 1 1) (layers \"F.Cu\") (uuid \"p2\"))";
+}
+std::string bar(const std::string& layer = "F.Cu", const std::string& from = "0 0", const std::string& to = "2 0") {
+    return "(fp_line (start " + from + ") (end " + to + ") (stroke (width 0.2)) (layer \"" + layer + "\") (uuid \"bar\"))";
+}
+const std::string kApart = "(net_tie_pad_groups \"1\" \"2\")";
+
+// Each short of the one footprint, as "item first-pad pad".
+Messages ties(const std::string& body, const std::string& groups = kApart, const std::string& at = "") {
+    const Board b = read_board(Pcb(true, 2).raw("(footprint \"T\" (layer \"F.Cu\") (at 10 10 " + at + ") " + groups + " " + body + ")").str());
+    const Footprint& f = b.footprints.at(0);
+    std::vector<std::uint64_t> copper;
+    for (const Pad& p : b.pads) copper.push_back(p.layers);
+    const TieShorts t = check_net_tie(b, f, copper, 5000);
+    CHECK(t.complete);
+    Messages out;
+    for (const TieShort& s : t.found) {
+        std::string item = "-";
+        if (s.copper) item = s.copper->kind == ItemKind::Zone ? "zone" : b.net_tie_copper.at(static_cast<std::size_t>(s.copper->index)).uuid;
+        out.push_back(item + " " + b.pads.at(static_cast<std::size_t>(s.first_pad)).number + " " + b.pads.at(static_cast<std::size_t>(s.pad)).number);
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("net ties: drawn copper that joins pads of no common group", "[padstack][net_tie]") {
+    CHECK(ties(tie_pads() + bar(), "(net_tie_pad_groups \"1,2\")").empty());
+    CHECK(ties(tie_pads() + bar()) == one("bar 1 2"));
+    CHECK(ties(tie_pads("1", "3") + bar(), "(net_tie_pad_groups \"1,2\")") == one("bar 1 3"));
+    CHECK(ties(tie_pads("3", "3") + bar(), "(net_tie_pad_groups \"1,2\")") == one("bar 3 3"));  // in no group: never allowed
+    CHECK(ties(tie_pads() + bar("F.Cu", "0 0", "1 0")).empty());  // reaches one pad only
+    CHECK(ties(tie_pads() + bar("F.Cu", "0.6 0", "1.4 0")) == one("bar 1 2"));   // touches both
+    CHECK(ties(tie_pads() + bar("F.Cu", "0.61 0", "1.4 0")).empty());
+    CHECK(ties(tie_pads() + bar("B.Cu")) == one("bar 1 2"));     // KiCad doesn't ask for the pads' layers
+    CHECK(ties(tie_pads() + bar("In1.Cu")) == one("bar 1 2"));
+    CHECK(ties(tie_pads() + bar("In2.Cu")).empty());             // and only looks at these three
+    CHECK(ties(tie_pads() + bar() + bar("B.Cu")).size() == 2);
+    CHECK(ties(tie_pads()).empty());
+    CHECK(ties(tie_pads() + bar() + "(pad \"3\" smd rect (at 1 0) (size 0.1 0.1) (layers \"F.Cu\"))", "(net_tie_pad_groups \"1\" \"2,3\")") ==
+          Messages{"bar 1 2", "bar 1 3"});
+}
+
+TEST_CASE("net ties: every kind of drawn copper", "[padstack][net_tie]") {
+    const std::string end = " (layer \"F.Cu\") (uuid \"g\"))";
+    const std::string solid = " (stroke (width 0.2)) (fill yes)", open = " (stroke (width 0.2)) (fill no)";
+    const Messages g = one("g 1 2");
+    CHECK(ties(tie_pads() + "(fp_rect (start 0 -0.2) (end 2 0.2)" + solid + end) == g);
+    CHECK(ties(tie_pads() + "(fp_rect (start 0 -1) (end 2 1)" + open + end) == g);
+    CHECK(ties(tie_pads() + "(fp_rect (start 0 -0.2) (end 2 0.2)" + solid + end, kApart, "30") == one("- 1 2"));  // a polygon now: see below
+    CHECK(ties(tie_pads() + "(fp_circle (center 1 0) (end 4 0)" + open + end) == g);  // round both, and touches neither
+    CHECK(ties(tie_pads() + "(fp_circle (center 1 0) (end 2 0)" + solid + end) == g);
+    CHECK(ties(tie_pads() + "(fp_poly (pts (xy 0 0) (xy 2 0) (xy 1 1.5)) (stroke (width 0)) (fill yes)" + end) == g);
+    // The nearest point is on KiCad's polygon, which is outside the shape by its error: it names no graphic.
+    CHECK(ties(tie_pads() + "(fp_poly (pts (xy 0.3 0) (xy 1.7 0) (xy 1 1.5)) (stroke (width 0.2)) (fill yes)" + end) == one("- 1 2"));
+    CHECK(ties(tie_pads() + "(fp_arc (start 0 0) (mid 1 -1) (end 2 0) (stroke (width 0.2))" + end) == one("- 1 2"));
+    const std::string fill = "(filled_polygon (layer \"F.Cu\") (pts (xy 10 9.9) (xy 12 9.9) (xy 12 10.1) (xy 10 10.1)))";
+    const std::string zone = "(zone (net 1) (layer \"F.Cu\") (filled_areas_thickness no) (polygon (pts (xy 10 9.9) (xy 12 9.9) (xy 12 10.1) (xy 10 10.1))) " + fill + ")";
+    CHECK(ties(tie_pads() + zone) == one("zone 1 2"));
+    // KiCad asks each graphic for the point, whatever its layer: here the one behind it.
+    const std::string front = tie_pads() + "(fp_poly (pts (xy 0.3 0) (xy 1.7 0) (xy 1 1.5)) (stroke (width 0.2)) (fill yes)" + end;
+    const std::string behind = " (stroke (width 0)) (fill yes) (layer \"B.Cu\") (uuid \"u\"))";
+    for (const char* shape : {"(fp_rect (start -5 -5) (end 7 5)", "(fp_circle (center 1 0) (end 6 0)", "(fp_poly (pts (xy -5 -5) (xy 7 -5) (xy 7 5) (xy -5 5))"}) {
+        CAPTURE(shape);
+        CHECK(ties(front + shape + behind) == Messages{"u 1 2", "u 1 2"});
+    }
+    // A keepout is no copper.
+    CHECK(ties(tie_pads() + "(zone (net 0) (layer \"F.Cu\") (keepout (tracks not_allowed)) (polygon (pts (xy 10 9) (xy 12 9) (xy 12 11))))").empty());
+    // Plated pads without copper on the layer count as their holes.
+    const std::string holes = "(pad \"1\" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers \"*.Cu\")) "
+                              "(pad \"2\" thru_hole circle (at 2 0) (size 1 1) (drill 0.5) (layers \"*.Cu\"))";
+    const Board b = read_board(Pcb(true, 2).raw("(footprint \"T\" (layer \"F.Cu\") (at 0 0) " + kApart + holes + bar("In1.Cu", "0.4 0", "1.6 0") + ")").str());
+    CHECK(check_net_tie(b, b.footprints[0], {0b1111, 0b1111}, 5000).found.size() == 1);
+    CHECK(check_net_tie(b, b.footprints[0], {0b1001, 0b1001}, 5000).found.empty());
+    // An unplated pad has its shape on each layer, also with no copper there (kicad-cli 10.0.9).
+    const std::string unplated = "(pad \"\" np_thru_hole circle (at 2 0) (size 1 1) (drill 0.4) (layers \"*.Mask\"))";
+    CHECK(ties("(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\"))" + unplated + bar("F.Cu", "0 0", "1.5 0")) == one("bar 1 "));
+}
+
+TEST_CASE("net ties: a board with one or two copper layers gives each short once", "[padstack][net_tie]") {
+    // KiCad 10.0.9 does not open a file with one copper layer. HyperDRC does.
+    for (const char* back : {"", "(2 \"B.Cu\" signal)"}) {
+        CAPTURE(back);
+        const Board b = read_board("(kicad_pcb (version 20241229) (generator \"x\") (layers (0 \"F.Cu\" signal) " + std::string(back) +
+                                   " (25 \"Edge.Cuts\" user)) (net 0 \"\") (footprint \"T\" (layer \"F.Cu\") (at 10 10) " + kApart +
+                                   tie_pads() + bar() + "))");
+        REQUIRE(b.copper_layers.size() == (*back ? 2 : 1));
+        const TieShorts t = check_net_tie(b, b.footprints.at(0), {1, 1}, 5000);
+        CHECK(t.complete);
+        CHECK(t.found.size() == 1);
+        CHECK(count(run_drc(b, Rules{}), vt::kShorting) == 1);
+    }
+}
+
+TEST_CASE("net ties: when a footprint is one", "[padstack][net_tie]") {
+    auto tie = [](const std::string& groups) { return board_with(tie_pads(), groups).footprints[0].net_tie; };
+    CHECK_FALSE(tie(""));
+    CHECK_FALSE(tie("(net_tie_pad_groups \"\")"));
+    CHECK(tie("(net_tie_pad_groups \",\")"));  // text, though no pad number
+    CHECK(tie("(net_tie_pad_groups \"1, 2\")"));
+    CHECK(board_with(tie_pads() + bar()).net_tie_copper.empty());
+}
+
+TEST_CASE("net ties: the finding, and copper that can't be checked", "[padstack][net_tie]") {
+    const Board b = board_with(tie_pads() + bar(), kApart);
+    const DrcResult r = run_drc(b, Rules{});
+    CHECK(r.net_ties_unchecked == 0);
+    REQUIRE(count(r, vt::kShorting) == 1);
+    const Violation& v = r.violations[0];
+    REQUIRE(v.items.size() == 3);
+    CHECK(v.items[0].kind == ItemKind::Graphic);
+    CHECK(std::string(kind_name(v.items[0].kind)) == "graphic");
+    CHECK(v.layer == 0);
+    CHECK_THAT(describe(b, v), ContainsSubstring("net-tie copper joins pads that no net-tie group allows on F.Cu"));
+    CHECK_THAT(describe(b, v), ContainsSubstring("fp_line"));
+    std::ostringstream os;
+    write_json(os, b, Rules{}, r, "x");
+    CHECK_THAT(os.str(), ContainsSubstring("{\"kind\": \"graphic\", \"net\": \"\", \"layer\": \"F.Cu\", \"uuid\": \"bar\""));
+    auto unchecked = [](const std::string& extra) { return run_drc(board_with(tie_pads() + bar() + extra, kApart), Rules{}).net_ties_unchecked; };
+    CHECK(unchecked("(fp_text user \"X\" (at 0 0) (layer \"F.Cu\"))") == 1);
+    CHECK(unchecked("(fp_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 2 0)) (stroke (width 0.2)) (layer \"F.Cu\"))") == 1);
+    CHECK(unchecked("(fp_arc (start 0 0) (end 1 0) (angle 90) (width 0.2) (layer \"F.Cu\"))") == 1);
+    CHECK(unchecked("(fp_line (start 0 0) (end 2000 0) (stroke (width 0.2)) (layer \"F.Cu\"))") == 1);
+    CHECK(unchecked("(fp_text user \"X\" (at 0 0) (layer \"F.SilkS\"))") == 0);
+    // KiCad grows the zone fills of an older file, unless the file says no.
+    auto zone = [](const std::string& more) {
+        return "(zone (net 1) (layer \"F.Cu\") (min_thickness 0.2) " + more + " (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))) " +
+               "(filled_polygon (layer \"F.Cu\") (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
+    };
+    CHECK(unchecked(zone("")) == 1);
+    CHECK(unchecked(zone("(filled_areas_thickness no)")) == 0);
+    Rules off;
+    off.severities[vt::kShorting] = "ignore";
+    const DrcResult none = run_drc(board_with(tie_pads() + bar() + "(fp_text user \"X\" (at 0 0) (layer \"F.Cu\"))", kApart), off);
+    CHECK(none.violations.empty());
+    CHECK(none.net_ties_unchecked == 0);
+}
+
+TEST_CASE("footprints: the declared type and the types of the pads", "[footprint]") {
+    const auto surface = smd("rect"), plated = pth("circle", "(drill 0.5)");
+    const std::string expect_tht = "(expected 'Through hole'; actual 'SMD')";
+    const std::string expect_smd = "(expected 'SMD'; actual 'Through hole')";
+    Rules rules;
+    CHECK(rules.severity(vt::kFootprintTypeMismatch) == "ignore");
+    CHECK(count(run_drc(board_with(plated, "(attr smd)"), rules), vt::kFootprintTypeMismatch) == 0);
+    rules.severities[vt::kFootprintTypeMismatch] = "warning";
+    auto mismatch = [&](const std::string& attr, const std::string& pads) {
+        const auto b = board_with(pads, "(attr " + attr + ")");
+        const auto result = run_drc(b, rules);
+        CHECK(count(result, vt::kFootprintTypeMismatch) <= 1);
+        for (const auto& v : result.violations)
+            if (v.type == vt::kFootprintTypeMismatch) {
+                CHECK(v.severity == "warning");
+                CHECK_THAT(describe(b, v), ContainsSubstring("Footprint component type doesn't match footprint pads"));
+                return v.message;
+            }
+        return std::string{};
+    };
+    for (const auto& pads : {std::string{}, surface, plated, surface + plated, plated + surface}) {
+        CAPTURE(pads);
+        CHECK(mismatch("", pads).empty());
+        CHECK(mismatch("board_only exclude_from_bom", pads).empty());
+        CHECK(mismatch("smd", pads) == (pads.find("thru_hole") != std::string::npos ? expect_tht : ""));
+        CHECK(mismatch("through_hole", pads) == (pads == surface ? expect_smd : ""));
+    }
+    CHECK(mismatch("smd exclude_from_bom", plated) == expect_tht);
+    CHECK(mismatch("through_hole board_only dnp", surface) == expect_smd);
+    CHECK(mismatch("smd through_hole", plated) == expect_tht);
+    CHECK(mismatch("smd through_hole", surface) == "(expected 'SMD'; actual 'SMD')");
+    CHECK(mismatch("through_hole", "(pad 1 smd rect (size 1 1))") == expect_smd);
+    CHECK(mismatch("through_hole", on("\"F.Paste\"")).empty());
+    CHECK(mismatch("through_hole", on("\"In1.Cu\"")) == expect_smd);
+    CHECK(mismatch("through_hole", "(pad 5 connect rect (size 1 1) (layers F.Cu))").empty());
+    CHECK(mismatch("smd", npth("circle", "(drill 0.5)")).empty());
+    CHECK(mismatch("smd", pth("circle", "(drill 0)")) == expect_tht);
+    for (const std::string property : {"fiducial_glob", "fiducial_loc", "heatsink", "castellated", "mechanical"}) {
+        CAPTURE(property);
+        const auto prop = "(property pad_prop_" + property + ")";
+        CHECK(mismatch("smd", surface + pth("circle", "(drill 0.5)", prop)).empty());
+        CHECK(mismatch("through_hole", smd("rect", prop)).empty());
+    }
+    for (const std::string property : {"pad_prop_bga", "pad_prop_testpoint", "pad_prop_pressfit", "pad_prop_mechanical none"}) {
+        CAPTURE(property);
+        CHECK(mismatch("through_hole", smd("rect", "(property " + property + ")")) == expect_smd);
+    }
+}
+
+TEST_CASE("footprints: legacy files can imply a through-hole attribute", "[footprint]") {
+    auto legacy = [](const std::string& version, const std::string& attr) {
+        std::string text = Pcb().raw("(module \"T\" (layer F.Cu) " + attr + ")").str();
+        text.replace(text.find("20241229"), 8, version);
+        return read_board(text).footprints.at(0).has_attribute("through_hole");
+    };
+    CHECK(legacy("20200825", ""));
+    CHECK(legacy("20200825", "(attr allow_missing_courtyard)"));
+    CHECK_FALSE(legacy("20200825", "(attr virtual)"));
+    CHECK_FALSE(legacy("20200826", ""));
+}
+
+TEST_CASE("footprints: KiCad checks each distinct group number once, even with shorts disabled", "[footprint]") {
+    const auto b = read_board(Pcb(true, 2).raw(R"((footprint "T" (layer "B.Cu") (at 3 4) (uuid "f")
+        (attr board_only) (attr through_hole)
+        (net_tie_pad_groups " 1, X , ,1,Z,X " "A\\,B, Z") (net_tie_pad_groups "1,Y")
+        (pad "1" smd rect (size 1 1) (layers "B.Cu"))
+        (pad "A,B" smd rect (size 1 1) (at 2 0) (layers "B.Cu"))))").str());
+    Rules rules;
+    rules.severities[vt::kShorting] = "ignore";
+    rules.severities[vt::kFootprintTypeMismatch] = "error";
+    const auto result = run_drc(b, rules);
+    REQUIRE(result.violations.size() == 4);
+    for (const auto& v : result.violations) {
+        REQUIRE(v.items.size() == 1);
+        CHECK(v.items[0].kind == ItemKind::Footprint);
+        CHECK(v.items[0].index == 0);
+        CHECK(v.pos.x == 3e6);
+        CHECK(v.pos.y == 4e6);
+        CHECK(v.layer == 3);
+        CHECK(v.severity == "error");
+    }
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& v = result.violations[i];
+        CHECK(v.type == vt::kFootprint);
+        CHECK(v.message == std::string("(net-tie pad group contains unknown pad number ") + "XYZ"[i] + ")");
+        CHECK_THAT(describe(b, v), ContainsSubstring("Footprint is not valid"));
+    }
+    CHECK(result.violations.back().type == vt::kFootprintTypeMismatch);
+    rules.severities[vt::kFootprint] = "ignore";
+    CHECK(run_drc(b, rules).violations.size() == 1);
+    CHECK(count(run_drc(board_with("", "(net_tie_pad_groups \"X\")"), Rules{}), vt::kFootprint) == 1);
+    const auto scaled = board_with(smd("rect"), "(transform (scale 2 2)) (net_tie_pad_groups \"1\")");
+    CHECK(scaled.incomplete_geometry);
+    CHECK(count(run_drc(scaled, Rules{}), vt::kFootprint) == 0);
+}

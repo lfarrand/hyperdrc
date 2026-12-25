@@ -1,0 +1,7 @@
+(version 1)
+(rule hole (condition "A.Type == 'Via'") (constraint assertion "A.Hole >= 0.3mm && A.Width != null"))
+(rule all (layer "B.Cu") (severity exclusion) (constraint assertion "!A.Layer || L.Layer == 'F.Silk*' || A.NetClass != 'HV'"))
+(rule area (condition "A.Layer == 'Edge.Cuts' || A.memberOfFootprint('R1')") (constraint assertion "A.enclosedByArea('silk') && !A.intersectsArea('fast')"))
+(rule blank (condition "A.Reference == 'R*'") (constraint assertion "") (constraint clearance (min 0.3mm)))
+(rule courtyard (constraint assertion "A.intersectsFrontCourtyard('R1') || A.Net + 1 > 1"))
+(rule broken (constraint assertion "A.Width >"))
