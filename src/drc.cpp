@@ -6,6 +6,7 @@
 #include "core_shape.hpp"
 #include "creepage_board.hpp"
 #include "kicad_creep.hpp"
+#include "track_checks.hpp"
 #include "hd/creepage.hpp"
 #include "hd/connectivity.hpp"
 #include "hd/constraints.hpp"
@@ -211,6 +212,17 @@ public:
         return fp >= 0 && static_cast<std::size_t>(fp) < b_.footprints.size() ? std::string_view(b_.footprints[static_cast<std::size_t>(fp)].lib_id)
                                                                              : std::string_view();
     }
+    std::string_view footprint_sheet(int fp) const override {
+        return fp >= 0 && static_cast<std::size_t>(fp) < b_.footprints.size() ? std::string_view(b_.footprints[static_cast<std::size_t>(fp)].sheet)
+                                                                             : std::string_view();
+    }
+    std::string_view group_name(int g) const override {
+        return g >= 0 && static_cast<std::size_t>(g) < b_.groups.size() ? std::string_view(b_.groups[static_cast<std::size_t>(g)].name)
+                                                                       : std::string_view();
+    }
+    int group_parent(int g) const override {
+        return g >= 0 && static_cast<std::size_t>(g) < b_.groups.size() ? b_.groups[static_cast<std::size_t>(g)].parent : -1;
+    }
     std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int layer) const override {
         if (!areas_) return std::nullopt;
         const int c = areas_->call(fn, arg);
@@ -254,24 +266,24 @@ struct Checker {
     BoardWorld world;
     ConstraintResolver resolver;
     std::vector<RuleItem> rule_items;            // interned: what conditions see of an item
-    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string, double, int, int>, int> rule_index;
-    std::vector<int> track_key, via_key, pad_key, zone_key;
+    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string, double, int, int, int>, int> rule_index;
+    std::vector<int> track_key, via_key, pad_key, zone_key, edge_key;
     Connectivity flash;                          // propagated nets; where vias and pads have copper
     std::vector<int> castellated;                // pads whose holes tracks may cross the edge in
-    int edge_key = 0;
     const bool test_shorts = rules.severity(vt::kShorting) != "ignore";
     const bool test_clearance = rules.severity(vt::kClearance) != "ignore";
     const bool test_tracks = test_clearance || rules.severity(vt::kHoleClearance) != "ignore";
     bool hole_to_hole_tested = rules.hole_to_hole_tested();  // KiCad's hole to hole test runs at all
     bool custom[static_cast<int>(Constraint::Other) + 1] = {};
 
-    static Connectivity timed_connectivity(const Board& b, bool propagate, StageTimes* times) {
+    static Connectivity timed_connectivity(const Board& b, bool propagate, bool track_links, StageTimes* times) {
         StageTimer t(times, Stage::Connectivity);
-        return compute_connectivity(b, propagate);
+        return compute_connectivity(b, propagate, track_links);
     }
 
     Checker(const Board& b, const Rules& r, bool propagate, StageTimes* times = nullptr)
-        : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world), flash(timed_connectivity(b, propagate, times)) {
+        : board(b), rules(r), world(b, r), resolver(r, r.custom.get(), world),
+          flash(timed_connectivity(b, propagate, resolver.has_custom(Constraint::TrackAngle), times)) {
         for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
         resolver.cache_nets(static_cast<int>(b.nets.size()));
         make_rule_items();
@@ -299,24 +311,32 @@ struct Checker {
     // are cached per kind of item, not per item. Sizes only count when a condition asks.
     bool sizes_matter = true;
     bool footprints_matter = true;
+    bool groups_matter = true;
     int intern(const RuleItem& it) {
         auto key = std::make_tuple(static_cast<int>(it.type), it.connected, it.net, it.layer, it.layers, it.via_type,
                                    sizes_matter ? it.width : 0.0, sizes_matter ? it.diameter : 0.0, sizes_matter ? it.hole : 0.0,
                                    footprints_matter ? it.footprint : -1, it.pad_type, it.pad_shape,
                                    footprints_matter ? std::string(it.pad_number) : std::string(), it.local_clearance, it.area_class,
-                                   it.fab_property);
+                                   it.fab_property, groups_matter ? it.group : -1);
         auto [pos, added] = rule_index.emplace(key, static_cast<int>(rule_items.size()));
         if (added) rule_items.push_back(it);
         return pos->second;
     }
 
+    // The group a condition sees an item in: its own, else its footprint's (KiCad's memberOfGroup).
+    int group_of(int own, int footprint) const {
+        return own >= 0 || footprint < 0 ? own : board.footprints[static_cast<std::size_t>(footprint)].group;
+    }
+
     void make_rule_items() {
         sizes_matter = false;
         footprints_matter = false;
+        groups_matter = false;
         if (rules.custom)
             for (const auto& r : rules.custom->rules) {
                 if (r.condition && r.condition->uses_sizes) sizes_matter = true;
                 if (r.condition && r.condition->uses_footprint) footprints_matter = true;
+                if (r.condition && r.condition->uses_group) groups_matter = true;
             }
         const int nl = static_cast<int>(board.copper_layers.size());
         for (const Track& t : board.tracks) {
@@ -327,6 +347,7 @@ struct Checker {
             it.layer = t.layer;
             it.layers = span_mask(t.layer, t.layer);
             it.width = t.width;
+            it.group = t.group;
             track_key.push_back(intern(it));
         }
         for (const Via& v : board.vias) {
@@ -338,6 +359,7 @@ struct Checker {
             it.via_type = static_cast<int>(v.type);
             it.diameter = v.size;
             it.hole = v.drill;
+            it.group = v.group;
             via_key.push_back(intern(it));
         }
         for (const Pad& p : board.pads) {
@@ -352,6 +374,7 @@ struct Checker {
             it.pad_shape = static_cast<int>(p.copper.empty() ? PadShapeKind::Circle : p.copper[0].kind);
             it.pad_number = p.number;
             it.fab_property = p.fab_property;
+            it.group = group_of(p.group, p.footprint);
             pad_key.push_back(intern(it));
         }
         for (std::size_t i = 0; i < board.zones.size(); ++i) {
@@ -364,16 +387,21 @@ struct Checker {
             if (std::popcount(z.layers) == 1) it.layer = lowest_layer(z.layers);
             it.local_clearance = z.clearance.value_or(-1.0);
             it.footprint = z.footprint;
+            it.group = group_of(z.group, z.footprint);
             zone_key.push_back(intern(it));
         }
         // A board outline graphic is a PCB_SHAPE, which in KiCad 10 is a connected item: its
         // Net, NetName and NetClass are defined (net 0) for rule conditions, so
         // "A.Net != B.Net" holds between a track and the edge (tools/parity_fuzz.py).
-        RuleItem edge;
-        edge.type = RuleItemType::Graphic;
-        edge.connected = true;
-        edge.net = 0;
-        edge_key = intern(edge);
+        for (const EdgeSeg& e : board.edges) {
+            RuleItem it;
+            it.type = RuleItemType::Graphic;
+            it.connected = true;
+            it.net = 0;
+            it.footprint = e.footprint;
+            it.group = group_of(e.group, e.footprint);
+            edge_key.push_back(intern(it));
+        }
         (void)nl;
     }
 
@@ -567,7 +595,7 @@ struct Checker {
             s.curved = e.curved;
             s.arc = e.geom;
             s.layers = all_layers;
-            s.rkey = edge_key;
+            s.rkey = edge_key[i];
             shapes.push_back(s);
         }
         for (std::size_t i = 0; i < board.pads.size(); ++i) {
@@ -639,12 +667,12 @@ struct Checker {
                 hole_core(s);
                 shapes.push_back(s);
             }
-            // KiCad counts a non-plated slot as board outline (it is milled).
+            // KiCad counts a non-plated slot as board outline (it is milled). To a rule it is
+            // still the pad.
             if (p.attr == PadAttr::NPTH && p.has_hole() && p.drill.x != p.drill.y) {
                 Shape s = base;
                 s.kind = SKind::Edge;
                 s.layers = all_layers;
-                s.rkey = edge_key;
                 hole_core(s);
                 shapes.push_back(s);
             }
@@ -2105,6 +2133,7 @@ struct Checker {
                 RuleItem it;
                 it.type = RuleItemType::Footprint;
                 it.footprint = static_cast<int>(f);
+                it.group = board.footprints[f].group;
                 it.layers = item_layers(ItemKind::Footprint, static_cast<int>(f));
                 it.layer = lowest_layer(it.layers);
                 if (!areas.calls.empty()) it.area_class = area_class_of(ItemKind::Footprint, static_cast<int>(f));
@@ -2119,9 +2148,9 @@ struct Checker {
                 case ItemKind::Pad: return pad_key[i];
                 case ItemKind::Zone: return zone_key[i];
                 case ItemKind::Footprint: return fp_key[i];
-                case ItemKind::Edge: return edge_key;
+                case ItemKind::Edge: break;
             }
-            return edge_key;
+            return edge_key[i];
         };
         auto custom_rule = [&](ItemKind k, int idx, std::uint32_t mask, std::uint64_t layers) -> std::optional<Resolved> {
             if (!custom_rules) return std::nullopt;
@@ -2359,10 +2388,62 @@ struct Checker {
         }
     }
 
+    // KiCad evaluates both orders. Rounding the intersection can give a different
+    // angle for each order. Keep the order of the tracks in each finding.
+    std::size_t track_angle_checks(std::vector<Violation>& out, ResolveCache& cache) const {
+        if (rules.severity(vt::kTrackAngle) == "ignore") return 0;  // KiCad doesn't run it
+        std::size_t undecided = 0;
+        std::optional<PadFinder> pads;  // made for the first joint at a wrong angle
+        for (const auto& [i, j] : flash.track_links) {
+            const Track& a = board.tracks[static_cast<std::size_t>(i)];
+            const Track& b = board.tracks[static_cast<std::size_t>(j)];
+            if (a.arc || b.arc) continue;
+            bool unsure = false;
+            for (int turn = 0; turn < 2; ++turn) {
+                const int first = turn ? j : i, second = turn ? i : j;
+                const Resolved& r = resolved(Constraint::TrackAngle, track_key[static_cast<std::size_t>(first)],
+                                             track_key[static_cast<std::size_t>(second)], a.layer, cache);
+                if (r.severity == "ignore" || (!r.min && !r.max)) continue;
+                if (!joint_in_reach(a) || !joint_in_reach(b)) {
+                    unsure = true;
+                    continue;
+                }
+                const std::optional<TrackJoint> joint = turn ? track_joint(b, a) : track_joint(a, b);
+                if (!joint) continue;
+                double required = 0;
+                // When both bounds fail, KiCad records the maximum last.
+                if (r.max && joint->angle > *r.max) required = *r.max;
+                else if (r.min && joint->angle < *r.min) required = *r.min;
+                else continue;
+                if (!pads) pads.emplace(board, rules.max_error);
+                const PadHit hit = pads->at(joint->at, a.layer);
+                if (hit == PadHit::Yes) continue;
+                if (hit == PadHit::Unsure) {
+                    unsure = true;
+                    continue;
+                }
+                Violation v;
+                v.type = vt::kTrackAngle;
+                v.actual = v.gap = joint->angle;
+                v.required = required;
+                v.layer = a.layer;
+                v.pos = {static_cast<double>(joint->at.x), static_cast<double>(joint->at.y)};
+                v.items = {{ItemKind::Track, first}, {ItemKind::Track, second}};
+                Requirement q;
+                q.res = &r;
+                tag(v, q);
+                out.push_back(std::move(v));
+            }
+            if (unsure) ++undecided;
+        }
+        return undecided;
+    }
+
     // Track width, via diameter, via drill and annular ring, as KiCad checks them: against the
-    // min and the max of the constraint that applies, with no epsilon (sizes are whole nm).
+    // min and the max of the constraint that applies, with no epsilon (sizes are whole nm). And the
+    // length of each track and arc, when a custom rule asks for it.
     // Microvias get the board's microvia minimums, and their drill its own violation type.
-    void single_item_checks(std::vector<Violation>& out, ResolveCache& cache) const {
+    void single_item_checks(std::vector<Violation>& out, ResolveCache& cache, std::size_t& unchecked_lengths) const {
         auto check = [&](Constraint c, double actual, int key, int layer, const char* type, int vlayer, Vec pos, ItemRef ref) {
             Requirement q;
             double minimum = 0;
@@ -2373,12 +2454,21 @@ struct Checker {
                 q.res = &r;
                 minimum = r.min.value_or(0.0);
                 maximum = r.max;
+                // KiCad stores the truncated length in a signed int. The conversion
+                // outside its range has no portable result.
+                if (c == Constraint::TrackSegmentLength && (r.min || r.max) &&
+                    rules.severity(vt::kTrackSegmentLength) != "ignore" &&
+                    !(actual >= 0 && actual <= std::numeric_limits<std::int32_t>::max())) {
+                    ++unchecked_lengths;
+                    return;
+                }
             } else {
                 const Resolved r = resolver.resolve(c, rule_items[static_cast<std::size_t>(key)], nullptr, layer);
                 minimum = r.min.value_or(0.0);
             }
             double required = 0;
-            if (minimum > 0 && actual < minimum) required = minimum;
+            if (c == Constraint::TrackSegmentLength && maximum && actual > *maximum) required = *maximum;
+            else if (minimum > 0 && actual < minimum) required = minimum;
             else if (maximum && actual > *maximum) required = *maximum;
             else return;
             Violation v;
@@ -2397,6 +2487,9 @@ struct Checker {
             Vec pos = t.arc ? t.a : (t.a + t.b) * 0.5;  // KiCad marks an arc at its start
             check(Constraint::TrackWidth, t.width, track_key[i], t.layer, vt::kTrackWidth, t.layer, pos,
                   {ItemKind::Track, static_cast<int>(i)});
+            if (custom[static_cast<int>(Constraint::TrackSegmentLength)])
+                check(Constraint::TrackSegmentLength, track_length(t), track_key[i], t.layer, vt::kTrackSegmentLength, t.layer, pos,
+                      {ItemKind::Track, static_cast<int>(i)});
         }
         for (std::size_t i = 0; i < board.pads.size(); ++i) pad_checks(i, out, cache);
         for (std::size_t i = 0; i < board.vias.size(); ++i) {
@@ -2441,7 +2534,8 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     {
         StageTimer t(times, Stage::SingleItemChecks);
         ResolveCache cache;
-        ck.single_item_checks(res.violations, cache);
+        ck.single_item_checks(res.violations, cache, res.track_lengths_unchecked);
+        res.track_joints_unchecked = ck.track_angle_checks(res.violations, cache);
     }
     {
         StageTimer t(times, Stage::Keepouts);

@@ -7,6 +7,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -196,7 +197,8 @@ TEST_CASE("custom disallow rules: kinds, layers, severities, holes", "[drc][dru]
         std::sort(out.begin(), out.end());
         return out;
     };
-    CHECK(types("(rule x (constraint disallow via))") == std::vector<std::string>{"via A", "via Z"});
+    CHECK(types("(rule x (constraint disallow via))") == std::vector<std::string>{"via A", "via B", "via C", "via D", "via Z"});
+    CHECK(types("(rule x (constraint disallow through_via))") == std::vector<std::string>{"via A", "via Z"});
     CHECK(types("(rule x (constraint disallow blind_via))") == std::vector<std::string>{"via B"});
     CHECK(types("(rule x (constraint disallow buried_via))") == std::vector<std::string>{"via C"});
     CHECK(types("(rule x (constraint disallow micro_via))") == std::vector<std::string>{"via D"});
@@ -212,7 +214,7 @@ TEST_CASE("custom disallow rules: kinds, layers, severities, holes", "[drc][dru]
     CHECK(types("(rule x (severity ignore) (constraint disallow track))").empty());
     // A later rule that doesn't bar it doesn't lift an earlier one; one that matches decides.
     CHECK(types("(rule x (constraint disallow track))\n(rule y (constraint disallow via))") ==
-          std::vector<std::string>{"track", "via A", "via Z"});
+          std::vector<std::string>{"track", "via A", "via B", "via C", "via D", "via Z"});
     Rules r = with_rules(b, "(version 1)\n(rule a (constraint disallow track))\n(rule b (severity warning) (constraint disallow track))\n");
     auto v = barred(check(b, r));
     REQUIRE(v.size() == 1);
@@ -409,4 +411,68 @@ TEST_CASE("a pad's hole goes through the board, but meets zones only on the pad'
     CHECK(res.violations[0].type == "hole_clearance");
     CHECK(res.violations[0].layer == 1);
     CHECK(res.violations[0].items[0].kind == ItemKind::Track);
+}
+
+TEST_CASE("group and sheet membership in the checker", "[drc][dru][groups]") {
+    Pcb p(false);
+    p.segment(0, 0, 10, 0, 0.2, "F.Cu", "A", "1").segment(0, 5, 10, 5, 0.2, "F.Cu", "A", "2");
+    p.raw("(via (at 20 0) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net \"A\") (uuid \"3\"))").via(25, 0, 0.6, 0.3, "A");
+    auto part = [&](const std::string& ref, const std::string& uuid, double x, const std::string& extra) {
+        p.raw("(footprint \"L:F\" (layer \"F.Cu\") (uuid \"" + uuid + "\") (at " + std::to_string(x) + " 20) (property \"Reference\" \"" + ref +
+              "\") (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"" + uuid + "1\")) " + extra + ")");
+    };
+    part("U1", "f1", 0, "(sheetname \"/power/\")");
+    part("U2", "f2", 10, "(sheetname \"/power/buck/\")");
+    part("U3", "f3", 20, "(group \"pins\" (uuid \"a3\") (members \"f31\"))");
+    p.raw("(group \"in\" (uuid \"a1\") (members \"1\" \"3\" \"f1\" \"f3\"))").raw("(group \"out\" (uuid \"a2\") (members \"a1\"))");
+    const Board b = read_board(p.str());
+    auto found = [&](const std::string& condition) {
+        const Rules r = with_rules(b, "(version 1) (rule x (condition \"" + condition + "\") (constraint disallow track via pad footprint))");
+        std::vector<std::string> out;
+        for (const Violation& v : barred(check(b, r))) {
+            const auto i = static_cast<std::size_t>(v.items[0].index);
+            const ItemKind k = v.items[0].kind;
+            std::string what = kind_name(k);
+            if (k == ItemKind::Pad) what += " " + b.footprints[static_cast<std::size_t>(b.pads[i].footprint)].reference;
+            else if (k == ItemKind::Footprint) what += " " + b.footprints[i].reference;
+            else what += " " + std::to_string(i);
+            out.push_back(what);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    using Found = std::vector<std::string>;
+    // a pad is in its footprint's group, unless a group inside the footprint has it
+    CHECK(found("A.memberOfGroup('in')") == Found{"footprint U1", "footprint U3", "pad U1", "track 0", "via 0"});
+    CHECK(found("A.memberOfGroup('out')") == found("A.memberOfGroup('in')"));
+    CHECK(found("A.memberOfGroup('pins')") == Found{"pad U3"});
+    CHECK(found("A.memberOfSheet('/power')") == Found{"footprint U1", "pad U1"});
+    CHECK(found("A.memberOfSheetOrChildren('/power')") == Found{"footprint U1", "footprint U2", "pad U1", "pad U2"});
+    CHECK(found("A.memberOfSheet('/')") == Found{"footprint U3", "pad U3"});
+}
+
+TEST_CASE("outline graphics and slots as items of a group and of a footprint", "[drc][dru][groups]") {
+    // Tracks 0.7 mm from the middle of four outlines: a line in a group, a line, a line of U1 and
+    // a slot of U1.
+    Pcb p(false);
+    p.raw("(gr_line (start 0 0) (end 0 5) (layer \"Edge.Cuts\") (uuid \"1\"))").raw("(gr_line (start 10 0) (end 10 5) (layer \"Edge.Cuts\") (uuid \"2\"))");
+    p.raw("(footprint \"L:F\" (layer \"F.Cu\") (uuid \"f1\") (at 20 0) (property \"Reference\" \"U1\") (sheetname \"/io/\")"
+          " (fp_line (start 0 0) (end 0 5) (layer \"Edge.Cuts\") (uuid \"3\"))"
+          " (pad \"\" np_thru_hole oval (at 10 2.5) (size 1 5) (drill oval 1 5) (layers \"*.Cu\" \"*.Mask\") (uuid \"4\")))");
+    p.raw("(group \"edges\" (uuid \"a1\") (members \"1\"))").raw("(group \"parts\" (uuid \"a2\") (members \"f1\"))");
+    for (double x : {0.7, 10.7, 20.7, 31.2}) p.segment(x, 1, x, 4, 0.2, "F.Cu", "A");
+    const Board b = read_board(p.str());
+    auto near = [&](const std::string& condition) {
+        const Rules r = with_rules(b, "(version 1) (rule x (condition \"" + condition + "\") (constraint edge_clearance (min 1mm)))");
+        std::vector<double> x;
+        for (const Violation& v : check(b, r).violations)
+            if (v.type == "copper_edge_clearance") x.push_back(std::floor(v.pos.x / 1e7) * 10);
+        std::sort(x.begin(), x.end());
+        return x;
+    };
+    CHECK(near("A.memberOfGroup('edges')") == std::vector<double>{0});
+    CHECK(near("A.memberOfGroup('parts')") == std::vector<double>{20, 30});
+    CHECK(near("A.memberOfSheet('/io')") == std::vector<double>{20, 30});
+    CHECK(near("A.memberOfFootprint('U1')") == std::vector<double>{20, 30});
+    CHECK(near("A.Type == 'Pad'") == std::vector<double>{30});  // to a rule the slot is a pad
 }

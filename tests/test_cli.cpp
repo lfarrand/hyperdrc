@@ -295,6 +295,16 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK(txt.rc == kExitIncomplete);
     CHECK_THAT(txt.err, ContainsSubstring("custom rule 'ban' (line 2) not applied: disallow text or graphic"));
 
+    // A rejected membership condition also disables the independent width rule.
+    for (const std::string arg : {"1", "A.Reference", "''", ""}) {
+        rules("(version 1)\n(rule good (constraint track_width (min 0.4mm)))\n"
+              "(rule test (condition \"A.memberOfGroup(" + arg + ")\") (constraint track_width (min 0.5mm)))\n");
+        Run rejected = run({"--input", in.string(), "--clearance-um", "100", "--report", "-", "-v"});
+        CHECK(rejected.rc == kExitIncomplete);
+        CHECK_THAT(rejected.err, ContainsSubstring("KiCad rejects the file"));
+        CHECK_THAT(rejected.out, ContainsSubstring("\"complete\": false"));
+    }
+
     // a rule file KiCad would reject: no custom rule is applied
     rules("(version 1)\n(rule relax (constraint clearance (min 0.1)))\n(rule other (frob))\n");
     Run bad = run({"--input", in.string(), "-v", "--report", "-"});

@@ -1,0 +1,4 @@
+(version 1)
+(rule all (constraint track_angle (min 120)))
+(rule lower (condition "A.NetName == 'LOW'") (constraint track_angle (min 45)))
+(rule upper (condition "A.NetName == 'HIGH'") (constraint track_angle (max 45)))

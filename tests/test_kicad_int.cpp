@@ -78,6 +78,17 @@ TEST_CASE("kicad_int: segments intersect as SEG::Intersects decides", "[kicad_in
     CHECK_FALSE(intersects({0, 10}, {10, 0}, {6, 9}, {10, 6}));
 }
 
+TEST_CASE("kicad_int: the point where segments meet, as SEG::Intersect gives it", "[kicad_int]") {
+    CHECK(intersection({0, 0}, {10, 10}, {0, 10}, {10, 0}) == P{5, 5});
+    CHECK(intersection({0, 0}, {5, 0}, {5, 0}, {5, 5}) == P{5, 0});
+    CHECK(intersection({0, 0}, {3, 0}, {1, -1}, {2, 1}) == P{2, 0});   // x = 1.5, away from 0
+    CHECK(intersection({0, 0}, {5, 0}, {3, 0}, {8, 0}) == P{4, 0});    // the middle of an overlap
+    CHECK(intersection({0, 0}, {0, 5}, {0, 8}, {0, 2}) == P{0, 3});    // on y, 3.5 cut to 3
+    CHECK(intersection({0, 0}, {9, 3}, {3, 1}, {6, 2}) == P{4, 1});    // off the axes: (4.5, 1.5) by x
+    CHECK_FALSE(intersection({0, 0}, {2, 0}, {3, 0}, {5, 0}));
+    CHECK_FALSE(intersection({0, 0}, {10, 10}, {1, 0}, {11, 10}));
+}
+
 TEST_CASE("kicad_int: segment to segment, and the collision squares", "[kicad_int]") {
     CHECK(squared_distance(P{0, 0}, P{0, 0}, P{3, -5}, P{3, 5}) == 9);
     CHECK(squared_distance(P{3, -5}, P{3, 5}, P{0, 0}, P{0, 0}) == 9);

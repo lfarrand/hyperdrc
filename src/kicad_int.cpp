@@ -110,6 +110,27 @@ bool intersects(P a, P b, P c, P d) {
     return !(p1 > 0 || p1 < det || p2 > 0 || p2 < det);
 }
 
+std::optional<P> intersection(P a, P b, P c, P d) {
+    if (!intersects(a, b, c, d)) return std::nullopt;
+    const P dir1 = sub(b, a), dir2 = sub(d, c), offset = sub(c, a);
+    const std::int64_t det = cross(dir2, dir1);
+    if (det != 0) {
+        const std::int64_t t = cross(dir1, offset);
+        return P{c.x + rescale(t, dir2.x, det), c.y + rescale(t, dir2.y, det)};
+    }
+    // Collinear (checkCollinearOverlap): the middle of the overlap on the axis of a-b's larger
+    // extent, and a-b's other coordinate there.
+    const bool use_x = std::abs(dir1.x) >= std::abs(dir1.y);
+    auto along = [&](P p) { return use_x ? p.x : p.y; };
+    auto across = [&](P p) { return use_x ? p.y : p.x; };
+    const std::int64_t lo = std::max(std::min(along(a), along(b)), std::min(along(c), along(d)));
+    const std::int64_t hi = std::min(std::max(along(a), along(b)), std::max(along(c), along(d)));
+    const std::int64_t s = (lo + hi) / 2;
+    const std::int64_t extent = along(b) - along(a);
+    const std::int64_t o = across(a) + (extent ? rescale(s - along(a), across(b) - across(a), extent) : 0);
+    return use_x ? P{s, o} : P{o, s};
+}
+
 std::int64_t squared_distance(P a, P b, P c, P d) {
     if (a == b) return squared_distance(c, d, a);
     if (c == d) return squared_distance(a, b, c);

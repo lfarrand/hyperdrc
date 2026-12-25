@@ -5,6 +5,7 @@
 #include "hd/dru.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <sstream>
 
@@ -17,6 +18,31 @@ std::string mm(double nm, int decimals = 6) {
     std::string s = buf;
     if (s == "-0.000000" || s == "-0.000") s.erase(0, 1);
     return s;
+}
+
+// An angle for the JSON report. The last bits of std::acos are not the same on each platform, and
+// a small angle can be a difference from 90 degrees with the error of the larger angle. Print 10
+// decimal places, without zeros at the end after the sixth. Below 0.0005 degrees, where KiCad
+// prints an exponent, print 8 digits.
+std::string degrees(double x) {
+    if (x == 0) return mm(0);
+    char buf[64];
+    if (std::abs(x) < 0.0005) {
+        std::snprintf(buf, sizeof buf, "%.8g", x);
+        return buf;
+    }
+    std::snprintf(buf, sizeof buf, "%.10f", x);
+    std::string s = buf;
+    const std::size_t shortest = s.size() - 4;
+    while (s.size() > shortest && s.back() == '0') s.pop_back();
+    return s;
+}
+
+// A violation's actual, gap and required: mm, or degrees for an angle.
+bool in_degrees(const Violation& v) { return v.type == vt::kTrackAngle; }
+std::string value(const Violation& v, double x, int decimals = 6) {
+    if (!in_degrees(v)) return mm(x, decimals);
+    return decimals == 6 ? degrees(x) : mm(x * 1e6, decimals);
 }
 
 std::string layer_name(const Board& b, int layer) {
@@ -155,7 +181,10 @@ std::string describe(const Board& b, const Violation& v) {
     std::ostringstream s;
     s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": ";
     if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
-    else s << mm(v.actual, 3) << " mm < " << mm(v.required, 3) << " mm";
+    else {
+        const char* unit = in_degrees(v) ? " deg" : " mm";
+        s << value(v, v.actual, 3) << unit << (v.actual > v.required ? " > " : " < ") << value(v, v.required, 3) << unit;
+    }
     if (std::string l = layer_name(b, v.layer); !l.empty()) s << " on " << l;
     s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm:";
     for (std::size_t k = 0; k < v.items.size(); ++k) {
@@ -203,6 +232,8 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << "  \"seconds\": " << r.seconds << ",\n";
     os << "  \"threads\": " << r.threads_used << ",\n";
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()
+       << ", \"track_joints_unchecked\": " << r.track_joints_unchecked
+       << ", \"track_lengths_unchecked\": " << r.track_lengths_unchecked
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
        << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
@@ -227,8 +258,8 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     for (std::size_t k = 0; k < r.violations.size(); ++k) {
         const Violation& v = r.violations[k];
         os << (k ? "," : "") << "\n    {\"type\": " << json_string(v.type) << ", \"severity\": " << json_string(v.severity)
-           << ", \"actual\": " << mm(v.actual) << ", \"gap\": " << mm(v.gap)
-           << ", \"required\": " << mm(v.required) << ", \"layer\": " << json_string(layer_name(b, v.layer))
+           << ", \"actual\": " << value(v, v.actual) << ", \"gap\": " << value(v, v.gap)
+           << ", \"required\": " << value(v, v.required) << ", \"layer\": " << json_string(layer_name(b, v.layer))
            << ", \"pos\": [" << mm(v.pos.x) << ", " << mm(v.pos.y) << "], \"rule\": " << json_string(rule_name(rules, v))
            << ", \"description\": " << json_string(describe(b, v));
         if (!v.path.empty()) {

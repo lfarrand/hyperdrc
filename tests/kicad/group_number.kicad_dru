@@ -1,0 +1,3 @@
+(version 1)
+(rule good (constraint track_width (min 0.4mm)))
+(rule test (condition "A.memberOfGroup(1)") (constraint track_width (min 0.5mm)))

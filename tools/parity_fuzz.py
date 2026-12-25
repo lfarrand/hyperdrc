@@ -20,8 +20,9 @@ A board is 2, 4 or 6 copper layers with a rectangular or round-cornered outline 
 cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, footprints
 with every pad shape at any rotation on either side (custom pads with arcs among them), copper
 pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; both checkers
-then read the saved board), rule areas, net classes and board minimums in the project, and custom rules
+then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
 drawn from the grammar hyperdrc supports.
+The generator also tests track angles and segment lengths on about 40% of the boards.
 
 `run` fails (exit 1) on a missed or extra finding, a severity difference, a checker failure,
 or an incomplete check. HyperDRC must report a complete check even with findings and exit 2.
@@ -49,6 +50,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -205,6 +207,7 @@ class Gen:
                         "track_width": [], "via_diameter": [], "hole_size": [], "annular_width": []}
         self.areas = []           # names of rule areas, for intersectsArea()
         self.creepage = False     # the board has creepage rules (creepage_rules())
+        self.shape = None         # a generator of its own when the board has track shape rules (shape_rules())
         self.cells = [(x, y) for x in range(self.W // self.CELL) for y in range(self.H // self.CELL)]
         self.r.shuffle(self.cells)
 
@@ -387,6 +390,192 @@ class Gen:
             body = "(min %smm)" % mm(v) if r.random() < 0.9 else "(max %smm)" % mm(v)
             self.c.dru.append('(rule c%d %s%s%s(constraint creepage %s))' % (
                 n, sev, layer, '(condition "%s") ' % cond if cond else "", body))
+
+    # Angles that shape_rules() asks for, and lengths in nm.
+    ANGLES = [30, 45, 60, 89, 90, 91, 120, 135, 150, 179, 180]
+    LENGTHS = [300000, 500000, 1000000, 2000000, 2500000]
+
+    def shape_rules(self):
+        """Rules for the angle between tracks and the length of a track on about 40 % of the boards,
+        and motifs for them (m_joint, m_length). Drawn from a generator of their own, after
+        everything else, so the other items and rules are what they were before."""
+        r = random.Random(self.c.seed * 2654435761 + 53)
+        if r.random() >= 0.4:
+            return
+        self.shape = r
+        nets = [x for x in self.netnames if x]
+        for kind in ["track_angle"] * r.randint(1, 2) + ["track_segment_length"] * r.randint(1, 2):
+            layer = r.choice(["", "", "", '(layer outer) ', '(layer "F.Cu") '])
+            sev = r.choice(["", "", "", "", "(severity warning) ", "(severity ignore) "])
+            cond = r.choice(["", "", "", "A.NetName == '%s'" % r.choice(nets), "A.NetClass == 'HV'", "A.Type == 'Track'",
+                             "A.NetName == 'N*' && B.NetName == 'N*'" if kind == "track_angle" else "A.NetName == 'N*'"])
+            if kind == "track_angle":
+                lo, hi = "%d" % r.choice(self.ANGLES), "%d" % r.choice(self.ANGLES)
+            else:
+                lo, hi = "%smm" % mm(r.choice(self.LENGTHS)), "%smm" % mm(r.choice(self.LENGTHS))
+            body = r.choice(["(min %s)" % lo, "(min %s)" % lo, "(max %s)" % hi, "(min %s) (max %s)" % (lo, hi)])
+            self.c.dru.append('(rule s%d %s%s%s(constraint %s %s))' % (
+                len(self.c.dru) + 1, sev, layer, '(condition "%s") ' % cond if cond else "", kind, body))
+        for _ in range(r.randint(3, 8)):
+            (self.m_joint if r.random() < 0.7 else self.m_length)()
+
+    def m_joint(self):
+        """Two tracks that meet: at their ends, at the end of one, or crossing; the angle is a multiple
+        of 45 degrees to the nanometre, or near a limit, or any. An exact tie at another angle is
+        left out: KiCad's own answer there depends on how its compiler rounds. The joint may be
+        near the edge of a pad, on the pad's layer or not, for KiCad reports none in a pad."""
+        r = self.shape
+        x, y = self.cell()
+        lay, net = r.choice(self.c.copper()), r.choice(self.netnames)
+        other = net if r.random() < 0.9 else r.choice(self.netnames)
+        grid = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+        how = r.choice(["grid", "grid", "near", "any"])
+        L = r.choice([400000, 800000, 1500000])
+        if how == "grid":
+            u, v = r.choice(grid), r.choice(grid)
+            a, b = (u[0] * L, u[1] * L), (v[0] * L, v[1] * L)
+        else:
+            t = r.uniform(-math.pi, math.pi)
+            turn = math.radians(r.choice(self.ANGLES[:-2]) + r.choice([-0.01, 0.01])) if how == "near" else r.uniform(0.1, 3.0)
+            t2 = t + r.choice([-1, 1]) * turn
+            a, b = rot(L, 0, t), rot(L, 0, t2)
+        kind = r.choice(["ends", "ends", "ends", "tee", "cross", "arc", "flat"])
+        p = (x, y)
+        ends = [((x + a[0], y + a[1]), p), (p, (x + b[0], y + b[1]))]
+        if kind in ("tee", "cross"):    # the first track goes on past the joint, or both do
+            k = r.choice([1, 0.5])
+            ends[0] = (ends[0][0], (x - k * a[0], y - k * a[1]))
+        if kind == "cross":
+            ends[1] = ((x - b[0], y - b[1]), ends[1][1])
+        w = r.choice([100000, 150000, 200000])
+        for first, (s, e), n in zip((True, False), ends, (net, other)):
+            if r.random() < 0.5:
+                s, e = e, s
+            if kind == "flat" and first:   # an arc of three points in a line: a straight track to KiCad
+                self.arc(s, ((s[0] + e[0]) / 2, (s[1] + e[1]) / 2), e, w, lay, n)
+            elif kind == "arc" and first:
+                self.arc(s, ((s[0] + e[0]) / 2 + (e[1] - s[1]) / 5, (s[1] + e[1]) / 2 - (e[0] - s[0]) / 5), e, w, lay, n)
+            else:
+                self.track(s, e, w, lay, n)
+        if r.random() < 0.5:
+            self.pad_at_joint(p, lay, net)
+
+    def pad_at_joint(self, p, lay, net):
+        """A pad whose edge is near point p, inside or outside, or anywhere about it."""
+        r = self.shape
+        shape = r.choice(["circle", "oval", "rect", "roundrect", "trapezoid", "chamfer"])
+        sx, sy = r.choice([800000, 1000000, 1500000]), r.choice([500000, 700000, 1000000])
+        if shape == "circle":
+            sy = sx
+        side = r.choice(["F", "B"]) if lay.startswith("In") else r.choice([lay[0], lay[0], lay[0], "F", "B"])
+        through = lay.startswith("In") or r.random() < 0.3
+        body = "(size %s %s)" % (mm(sx), mm(sy))
+        off = (0, 0)
+        if through:
+            body += " (drill %s)" % mm(200000)
+        elif r.random() < 0.3:
+            off = (r.choice([0, 300000, 1200000]), 100000)
+            body += " (drill (offset %s %s))" % (mm(off[0]), mm(off[1]))
+        body += ' (layers "*.Cu" "*.Mask")' if through else ' (layers "%s.Cu" "%s.Mask")' % (side, side)
+        if shape == "roundrect":
+            body += " (roundrect_rratio %s)" % r.choice(["0.1", "0.25", "0.5"])
+        elif shape == "trapezoid":
+            body += " (rect_delta %s %s)" % r.choice([("0.2", "0"), ("0", "0.2"), ("-0.15", "0")])
+        elif shape == "chamfer":
+            body += " (roundrect_rratio %s) (chamfer_ratio %s) (chamfer %s)" % (
+                r.choice(["0", "0.2"]), r.choice(["0.2", "0.5"]), r.choice(["top_left", "top_left bottom_right", "bottom_left top_right bottom_right"]))
+        if net:
+            body += ' (net %d "%s")' % (self.c.net(net), net)
+        angle = r.choice([0.0, 90.0, 45.0, round(r.uniform(-180, 180), 1)])
+        # From the pad's centre to p, in the pad's own frame.
+        depth = r.choice([0, 1, -1, 1000, -1000, 5000, -5000, 50000, -50000])
+        where = r.choice(["side", "side", "end", "arc", "at"])
+        if where == "side":
+            q = (r.randint(-sx // 2, sx // 2), r.choice([-1, 1]) * (sy // 2 - depth))
+        elif where == "end":
+            q = (r.choice([-1, 1]) * (sx // 2 - depth), r.randint(-sy // 2, sy // 2))
+        elif where == "arc":
+            q = rot(sx / 2 - depth, 0, r.uniform(-math.pi, math.pi))
+        else:
+            q = (-off[0], -off[1])     # p is at the pad's position, off its copper when it has an offset
+        dx, dy = rot(q[0] + off[0], q[1] + off[1], math.radians(-angle))
+        self.footprint("J%d" % len(self.c.items), (round(p[0] - dx), round(p[1] - dy)), angle, side == "B",
+                       [("1", "thru_hole" if through else "smd", {"chamfer": "roundrect"}.get(shape, shape), (0, 0), 0.0, body)])
+
+    def m_length(self):
+        """A track or an arc about as long as one of the lengths the rules ask for: a track to the
+        nanometre, along an axis or on a 3-4-5 triangle; an arc a little off it, or any."""
+        r = self.shape
+        x, y = self.cell()
+        lay, net, w = r.choice(self.c.copper()), r.choice(self.netnames), r.choice([100000, 200000])
+        n = r.choice(self.LENGTHS)
+        kind = r.choice(["axis", "345", "any", "arc", "arc"])
+        if kind == "axis":
+            self.track((x, y), (x + n + r.choice([-1, 0, 1, 1000, -1000]), y), w, lay, net)
+        elif kind == "345":
+            self.track((x, y), (x + n * 3 // 5, y - n * 4 // 5 - r.choice([-2, -1, 0, 1, 2])), w, lay, net)
+        elif kind == "any":
+            t = r.uniform(-math.pi, math.pi)
+            self.track((x, y), (x + n * math.cos(t), y + n * math.sin(t)), w, lay, net)
+        else:
+            # The mid anywhere on the arc: KiCad gets another length when it is near an end.
+            span = r.choice([math.pi / 2, math.pi, 3 * math.pi / 2, r.uniform(0.3, 6.0)])
+            R, a0 = (n + r.choice([-1000, 1000, 100000])) / span, r.uniform(-math.pi, math.pi)
+            mid = r.choice([0.5, 0.5, 0.2, 0.9])
+            s, m, e = [(x + R * math.cos(a0 + f * span), y + R * math.sin(a0 + f * span)) for f in (0, mid, 1)]
+            if r.random() < 0.5:
+                s, e = e, s
+            self.arc(s, m, e, min(w, int(R)), lay, net)
+
+    GROUP_NAMES = ["Buck A", "Buck B", "boost", "", "a*b"]
+    GROUP_PATTERNS = ["Buck A", "Buck*", "Buck ?", "*o*t", "*", "buck a", "B*?", "a*b"]
+    SHEETS = ["/", "/power/", "/power/buck/", "/io/"]
+    SHEET_PATTERNS = ["/", "/power", "/power/", "/power/*", "/p*/buck", "/io/", "*", "/Power"]
+
+    def membership(self):
+        """Groups, sheets and rules that ask for them, on about a third of the boards. Drawn from a
+        generator of their own once the rest of the board is made, so the other boards are what
+        they were before. The rules use distances that the board's gaps are placed around already."""
+        r = random.Random(self.c.seed * 2654435761 + 65)
+        if r.random() >= 0.35:
+            return
+        free = []                 # items that can go in a group of the board
+        for i, item in enumerate(self.c.items):
+            ids = re.findall(r'\(uuid "([^"]+)"\)', item)
+            if item.startswith("\t(footprint "):
+                extra = ""
+                if r.random() < 0.8:
+                    extra += '\t\t(sheetname "%s")\n' % r.choice(self.SHEETS)
+                if r.random() < 0.3:        # a group inside the footprint: its last pad
+                    extra += '\t\t(group "%s" (uuid "%s") (members "%s"))\n' % (
+                        r.choice(self.GROUP_NAMES), self.c.uuid(), ids[-1])
+                self.c.items[i] = item[:-len("\t)")] + extra + "\t)"
+            free.append(ids[0])
+        r.shuffle(free)
+        for name in r.sample(self.GROUP_NAMES, r.randint(1, 4)):
+            n = r.randint(1, max(1, len(free) // 3))
+            members, free = free[:n], free[n:]
+            uid = self.c.uuid()
+            self.c.add('\t(group "%s" (uuid "%s") (members %s))' % (name, uid, " ".join('"%s"' % m for m in members)))
+            if r.random() < 0.5:
+                free.insert(0, uid)          # the next group has this one in it
+        for _ in range(r.randint(1, 3)):
+            call = lambda item: r.choice([
+                "%s.memberOfGroup('%s')" % (item, r.choice(self.GROUP_PATTERNS)),
+                "%s.memberOfGroup('%s')" % (item, r.choice(self.GROUP_PATTERNS)),
+                "%s.memberOfSheet('%s')" % (item, r.choice(self.SHEET_PATTERNS)),
+                "%s.memberOfSheetOrChildren('%s')" % (item, r.choice(self.SHEET_PATTERNS))])
+            kind = r.choice(["clearance", "clearance", "hole_clearance", "edge_clearance", "track_width", "disallow"]
+                            + (["creepage"] if self.creepage else []))
+            cond = call("A")
+            if kind in ("clearance", "hole_clearance", "creepage") and r.random() < 0.4:
+                cond += r.choice([" && ", " && !"]) + call("B")
+            if kind == "disallow":
+                body = r.choice(["track", "via", "pad", "footprint", "track via pad"])
+            else:
+                near = sorted({t for t in self.targets["clearance" if kind == "creepage" else kind] if t > 0})
+                body = "(min %smm)" % mm(r.choice(near or [200000]))
+            self.c.dru.append('(rule m%d (condition "%s") (constraint %s %s))' % (len(self.c.dru) + 1, cond, kind, body))
 
     def custom_rule(self):
         r = self.r
@@ -745,6 +934,8 @@ class Gen:
         # 10.0.8's creepage from them (src/kicad_creep.cpp; docs/PLAN.md section 3).
         for _ in range(self.r.randint(6, 16)):
             getattr(self, self.pick(self.MOTIFS))()
+        self.membership()
+        self.shape_rules()
         return self.c
 
 
@@ -843,7 +1034,8 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
     # 2), so the report's own fields decide too.
     stats = ours.get("stats") or {}
     if (p.returncode == 3 or ours.get("complete") is not True
-            or any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked"))
+            or any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked",
+                                                 "track_joints_unchecked", "track_lengths_unchecked"))
             or (ours.get("custom_rules") or {}).get("complete") is False):
         out.update(status="incomplete", notes=ours.get("notes", []))
         out["signature"].append(["incomplete", "hyperdrc"])

@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+// KiCad 10.0.9's track angle and track length, step for step. See track_checks.hpp.
+#include "track_checks.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+#include "hd/geometry.hpp"
+#include "hd/pad.hpp"
+#include "hd/polygon.hpp"
+#include "kicad_arc.hpp"
+
+namespace hd {
+
+namespace {
+
+using kicad_int::P;
+
+constexpr double kDegree = std::numbers::pi / 180;  // EDA_ANGLE::DEGREES_TO_RADIANS
+
+P to_p(Vec v) { return {std::llround(v.x), std::llround(v.y)}; }
+Vec to_vec(P p) { return {static_cast<double>(p.x), static_cast<double>(p.y)}; }
+P operator+(P a, P b) { return {a.x + b.x, a.y + b.y}; }
+P operator-(P a, P b) { return {a.x - b.x, a.y - b.y}; }
+P rotate(P p, double deg) { return to_p(kicad_rotate(to_vec(p), deg)); }
+
+// VECTOR2D::Resize(1): a unit vector, exact on the axes and equal in x and y at 45 degrees; 0 for a
+// track of no length.
+Vec unit(P v) {
+    if (v.x == 0 && v.y == 0) return {};
+    const Vec d = to_vec(v);
+    double x = std::numbers::sqrt2 / 2, y = x;
+    if (std::abs(d.x) != std::abs(d.y)) {
+        const double xx = d.x * d.x, yy = d.y * d.y, sum = xx + yy;
+        x = std::sqrt(xx / sum);
+        y = std::sqrt(yy / sum);
+    }
+    return {d.x < 0 ? -x : x, d.y < 0 ? -y : y};
+}
+
+// GetArcToSegmentCount for a whole circle.
+int circle_segments(double radius, double max_error) {
+    const double r = std::max(1.0, radius), err = std::max(1.0, max_error);
+    const double increment = std::min(360.0 / 8, 180 / std::numbers::pi * std::acos(1.0 - err / r) * 2);
+    return std::max(static_cast<int>(std::round(360.0 / increment)), 2);
+}
+
+// The segments of a round pad's circle: 16 at least, and a multiple of 8.
+int pad_circle_segments(double radius, double max_error) { return (std::max(16, circle_segments(radius, max_error)) + 7) / 8 * 8; }
+
+// TransformCircleToPolygon, about the origin.
+std::vector<P> circle_polygon(std::int64_t radius, double max_error) {
+    std::vector<P> out;
+    const double delta = 360.0 / pad_circle_segments(static_cast<double>(radius), max_error);
+    for (double angle = delta / 2; angle < 360; angle += delta) out.push_back(rotate({radius, 0}, angle));
+    return out;
+}
+
+// TransformOvalToPolygon: built along x from the origin, then turned and moved into place.
+std::vector<P> oval_polygon(P start, P end, std::int64_t radius, double max_error) {
+    if ((end - start).x < 0) std::swap(start, end);
+    const Vec along = to_vec(end - start);
+    const double turn = -kicad_angle_deg(along);
+    const std::int64_t len = std::llround(kicad_norm(along));
+    const double delta = 360.0 / pad_circle_segments(static_cast<double>(radius), max_error);
+    std::vector<P> out{{len, radius}};
+    for (double angle = delta / 2; angle < 180; angle += delta) out.push_back(rotate({0, radius}, angle) + P{len, 0});
+    out.push_back({len, -radius});
+    out.push_back({0, -radius});
+    for (double angle = delta / 2; angle < 180; angle += delta) out.push_back(rotate({0, -radius}, angle));
+    out.push_back({0, radius});
+    for (P& p : out) p = rotate(p, turn) + start;
+    return out;
+}
+
+struct Corner {
+    P at;
+    std::int64_t radius = 0;
+};
+
+// CornerListToPolygon, for corners in clockwise order whose round ones are square: all that a round
+// or chamfered rectangle has. False when a round corner is not.
+bool corner_polygon(const std::vector<Corner>& corners, double max_error, std::vector<P>& out) {
+    auto sign = [](std::int64_t v) { return static_cast<std::int64_t>((v > 0) - (v < 0)); };
+    const std::size_t n = corners.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& [at, radius] = corners[i];
+        if (!radius) {
+            out.push_back(at);
+            continue;
+        }
+        const P in = at - corners[(i + n - 1) % n].at, next = corners[(i + 1) % n].at - at;
+        if (!((in.x == 0 && next.y == 0 && in.y != 0) || (in.y == 0 && next.x == 0 && in.x != 0))) return false;
+        const P dir{sign(in.x), sign(in.y)};
+        const P start{at.x - dir.x * radius, at.y - dir.y * radius};
+        const P centre{start.x - dir.y * radius, start.y + dir.x * radius};
+        // The arc's end: its start mirrored in the line from the corner to the centre
+        // (SEG::ReflectPoint), the projection rounded to whole nm.
+        const P d = centre - at, s = start - at;
+        const std::int64_t l2 = d.x * d.x + d.y * d.y, t = d.x * s.x + d.y * s.y;
+        const P foot{at.x + kicad_int::rescale(t, d.x, l2), at.y + kicad_int::rescale(t, d.y, l2)};
+        const P end{2 * foot.x - start.x, 2 * foot.y - start.y};
+
+        const double step = 360.0 / std::max(16, circle_segments(static_cast<double>(radius), max_error));
+        double last = 90;
+        while (last > step) last -= step;
+        out.push_back(start);
+        for (double angle = last == 0 ? step : (step + last) / 2; angle < 90; angle += step)
+            out.push_back(rotate(start - centre, -angle) + centre);
+        out.push_back(end);
+    }
+    return true;
+}
+
+// SHAPE_LINE_CHAIN_BASE::PointInside: crossings of a ray to the right, so of a rectangle's edges
+// the left and the bottom one are inside and the right and the top one are not.
+bool point_inside(const std::vector<P>& poly, P p) {
+    if (poly.size() < 3) return false;
+    bool inside = false;
+    for (std::size_t i = 0; i < poly.size(); ++i) {
+        const P a = poly[i], b = poly[(i + 1) % poly.size()];
+        if ((a.y >= p.y) == (b.y >= p.y)) continue;
+        if (p.x - a.x < kicad_int::rescale(b.x - a.x, p.y - a.y, b.y - a.y)) inside = !inside;
+    }
+    return inside;
+}
+
+// A custom pad's copper is the union of its anchor and primitives. KiCad makes a polygon of each,
+// with chords inside the round ones, and joins them. Only near an edge can that union differ from
+// the exact shape: by the chord error where it is round or has a line width, else by rounding.
+PadHit custom_hit(const PadCopper& c, Vec p, double max_error) {
+    bool near = false;
+    for (const PadPart& part : c.parts) {
+        double depth = 0;  // how far inside the part (negative: outside)
+        double unsure = 2 * max_error + 2;
+        if (part.poly >= 0) {
+            const Polygon& poly = c.polys[static_cast<std::size_t>(part.poly)];
+            double edge = kNoLimit;
+            for (const auto& ring : poly.rings())
+                for (std::size_t i = 0; i < ring.size(); ++i)
+                    edge = std::min(edge, closest_segments(p, p, ring[i], ring[(i + 1) % ring.size()]).dist);
+            depth = (poly.contains(p) ? edge : -edge) + part.radius;
+            if (part.radius == 0) unsure = 2;
+        } else if (part.curved) {
+            depth = part.radius - closest_segment_arc(p, p, part.geom).dist;
+        } else {
+            depth = part.radius - closest_segments(p, p, part.a, part.b).dist;
+        }
+        if (depth > unsure) return PadHit::Yes;
+        near = near || depth >= -unsure;
+    }
+    return near ? PadHit::Unsure : PadHit::No;
+}
+
+}  // namespace
+
+std::optional<TrackJoint> track_joint(const Track& ta, const Track& tb) {
+    const P a0 = to_p(ta.a), a1 = to_p(ta.b), b0 = to_p(tb.a), b1 = to_p(tb.b);
+    const std::optional<P> at = kicad_int::intersection(a0, a1, b0, b1);
+    if (!at) return std::nullopt;
+    // Each direction points away from the joint when the joint is an end of the track. Else it is
+    // the track's own, and an obtuse angle less 90 degrees is what KiCad reports.
+    bool below_90 = false;
+    auto direction = [&](P start, P end) {
+        Vec d = unit(end - start);
+        if (end == *at) d = d * -1;
+        else if (!(start == *at)) below_90 = true;
+        return d;
+    };
+    const Vec da = direction(a0, a1), db = direction(b0, b1);
+    double angle = std::acos(da.x * db.x + da.y * db.y) / kDegree;
+    if (below_90 && angle > 90) angle -= 90;
+    return TrackJoint{*at, angle};
+}
+
+bool joint_in_reach(const Track& t) {
+    constexpr double kReach = 1e9;
+    return std::abs(t.a.x) <= kReach && std::abs(t.a.y) <= kReach && std::abs(t.b.x) <= kReach && std::abs(t.b.y) <= kReach;
+}
+
+double track_length(const Track& t) {
+    return std::trunc(t.arc ? kicad_arc_length(t.a, t.mid, t.b) : kicad_norm(t.b - t.a));
+}
+
+std::vector<P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_error) {
+    const std::int64_t hx = to_p({half_of(c.size.x), 0}).x, hy = to_p({half_of(c.size.y), 0}).x;
+    const P centre = to_p(at) + rotate(to_p(c.offset), angle);  // PAD::ShapePos
+    std::vector<P> out;
+    switch (c.kind) {
+        case PadShapeKind::Circle:
+        case PadShapeKind::Oval: {
+            if (hx == hy || c.kind == PadShapeKind::Circle) {
+                out = circle_polygon(hx, max_error);
+                for (P& p : out) p = p + centre;
+                return out;
+            }
+            const std::int64_t r = std::min(hx, hy);
+            const P half = rotate({hx - r, hy - r}, angle);
+            return oval_polygon(centre - half, centre + half, r, max_error);
+        }
+        case PadShapeKind::Rect:
+        case PadShapeKind::Trapezoid: {
+            const bool trapezoid = c.kind == PadShapeKind::Trapezoid;
+            const std::int64_t dx = trapezoid ? to_p({half_of(c.delta.x), 0}).x : 0, dy = trapezoid ? to_p({half_of(c.delta.y), 0}).x : 0;
+            out = {{-hx + dy, -hy - dx}, {hx - dy, -hy + dx}, {hx + dy, hy - dx}, {-hx - dy, hy + dx}};
+            break;
+        }
+        case PadShapeKind::RoundRect:
+        case PadShapeKind::ChamferedRect: {
+            const double shorter = std::min(c.size.x, c.size.y);
+            const std::int64_t radius = std::llround(shorter * c.rratio);
+            const unsigned chamfers = c.kind == PadShapeKind::ChamferedRect ? c.chamfers : 0;
+            const std::int64_t chamfer = std::max<std::int64_t>(0, std::llround(c.chamfer_ratio * shorter));
+            // Clockwise from the top left: the corner, its flag (PadGeom::chamfers) and the way the
+            // edge before it and the edge after it run.
+            const struct {
+                P at;
+                unsigned flag;
+                P in, next;
+            } square[4] = {{{-hx, -hy}, 1u, {0, -1}, {1, 0}},
+                           {{hx, -hy}, 2u, {1, 0}, {0, 1}},
+                           {{hx, hy}, 8u, {0, 1}, {-1, 0}},
+                           {{-hx, hy}, 4u, {-1, 0}, {0, -1}}};
+            std::vector<Corner> corners;
+            for (const auto& s : square) {
+                if (!(chamfers & s.flag)) {
+                    corners.push_back({s.at, radius});
+                } else if (chamfer == 0) {
+                    corners.push_back({s.at, 0});
+                } else {
+                    corners.push_back({{s.at.x - s.in.x * chamfer, s.at.y - s.in.y * chamfer}, 0});
+                    corners.push_back({{s.at.x + s.next.x * chamfer, s.at.y + s.next.y * chamfer}, 0});
+                }
+            }
+            if (!corner_polygon(corners, max_error, out)) return {};
+            break;
+        }
+        case PadShapeKind::Custom: return {};
+    }
+    for (P& p : out) p = rotate(p, angle) + centre;
+    return out;
+}
+
+PadHit pad_hit(const Pad& pad, P p, double max_error) {
+    // The hole, first of all: SHAPE_SEGMENT::Collide with no clearance. Without one it is a point at
+    // the pad's position.
+    if (p == to_p(pad.at)) return PadHit::Yes;
+    if (pad.has_hole() && closest_segments(to_vec(p), to_vec(p), pad.hole.a, pad.hole.b).dist < pad.hole.radius) return PadHit::Yes;
+    // PAD::GetBoundingRadius, to whole nm: a point exactly on the far corner of a pad can be outside
+    // it. Round shapes get a polygon outside the exact shape there, which no point in them reaches.
+    const bool square = std::all_of(pad.copper.begin(), pad.copper.end(), [](const PadCopper& c) {
+        return c.kind == PadShapeKind::Rect || c.kind == PadShapeKind::Trapezoid;
+    });
+    if (square) {
+        double reach = 0;
+        for (const PadCopper& c : pad.copper)
+            for (P v : pad_polygon(c, pad.at, pad.angle, max_error)) reach = std::max(reach, std::round(kicad_norm(to_vec(v) - pad.at)));
+        const Vec d = to_vec(p) - pad.at;
+        if (d.x * d.x + d.y * d.y > reach * reach) return PadHit::No;
+    }
+    // Then every shape the pad has, also those of the layers the point is not on.
+    bool unsure = false;
+    for (const PadCopper& c : pad.copper) {
+        PadHit hit = PadHit::No;
+        const std::vector<P> poly = pad_polygon(c, pad.at, pad.angle, max_error);
+        if (poly.empty()) {
+            hit = custom_hit(c, to_vec(p), max_error);
+        } else if (point_inside(poly, p)) {
+            hit = PadHit::Yes;
+        }
+        if (hit == PadHit::Yes) return hit;
+        unsure = unsure || hit == PadHit::Unsure;
+    }
+    return unsure ? PadHit::Unsure : PadHit::No;
+}
+
+PadFinder::PadFinder(const Board& board, double max_error) : board_(board), max_error_(max_error) {
+    // A margin for what KiCad's polygons add to the exact shape: rounding only, but custom shapes
+    // are not sure this near to it.
+    const double margin = 2 * max_error + 4;
+    for (std::size_t i = 0; i < board.pads.size(); ++i) {
+        const Pad& p = board.pads[i];
+        BBox box{p.at.x, p.at.y, p.at.x, p.at.y};
+        auto add = [&](const BBox& b) {
+            box = {std::min(box.minx, b.minx), std::min(box.miny, b.miny), std::max(box.maxx, b.maxx), std::max(box.maxy, b.maxy)};
+        };
+        for (const PadCopper& c : p.copper)
+            if (!c.parts.empty()) add(c.box);
+        if (p.has_hole()) add(segment_box(p.hole.a, p.hole.b, p.hole.radius));
+        entries_.push_back({{box.minx - margin, box.miny - margin, box.maxx + margin, box.maxy + margin}, 0, static_cast<int>(i)});
+    }
+    std::sort(entries_.begin(), entries_.end(), [](const Entry& a, const Entry& b) { return a.box.minx < b.box.minx; });
+    double far = -kNoLimit;
+    for (Entry& e : entries_) e.max_before = far = std::max(far, e.box.maxx);
+}
+
+PadHit PadFinder::at(P p, int layer) const {
+    const Vec v = to_vec(p);
+    PadHit found = PadHit::No;
+    auto it = std::upper_bound(entries_.begin(), entries_.end(), v.x, [](double x, const Entry& e) { return x < e.box.minx; });
+    while (it != entries_.begin()) {
+        --it;
+        if (it->max_before < v.x) break;  // nor does any pad before it reach the point
+        if (it->box.maxx < v.x || it->box.miny > v.y || it->box.maxy < v.y) continue;
+        const Pad& pad = board_.pads[static_cast<std::size_t>(it->pad)];
+        if (!pad.on_layer(layer)) continue;
+        const PadHit hit = pad_hit(pad, p, max_error_);
+        if (hit == PadHit::Yes) return hit;
+        if (hit == PadHit::Unsure) found = hit;
+    }
+    return found;
+}
+
+}  // namespace hd

@@ -290,6 +290,9 @@ TEST_CASE("the resolver on its own", "[constraints]") {
         }
         std::string_view footprint_reference(int) const override { return {}; }
         std::string_view footprint_lib_id(int) const override { return {}; }
+        std::string_view footprint_sheet(int) const override { return {}; }
+        std::string_view group_name(int) const override { return {}; }
+        int group_parent(int) const override { return -1; }
         std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
 
     private:

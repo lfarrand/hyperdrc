@@ -89,11 +89,11 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   protocol, incremental connectivity and creepage, the live board through KiCad's IPC API,
   the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
   and Content Manager.
-- **L. Board and item checks** (52 to 63): a map of all 67 KiCad finding types, then track
-  angle and segment length, outline validity, disabled layers, unresolved variables,
+- **L. Board and item checks** (52 to 63): a map of all 67 KiCad finding types (see below), then track
+  angle and segment length (in progress), outline validity, disabled layers, unresolved variables,
   assertions, padstacks, footprint types, schematic parity from a netlist, physical
   clearance.
-- **M. The rule language** (64 to 71): `fromTo()`, groups and sheets, `getField()`, component
+- **M. The rule language** (64 to 71): `fromTo()`, groups and sheets (in progress), `getField()`, component
   classes, the `'A'` and `'B'` forms, every property KiCad's rules can name.
 - **N. Length and differential pairs** (72 to 78): net length as KiCad measures it, length,
   skew, via count, pair gap and uncoupled length, tuning profiles.
@@ -112,6 +112,91 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
 - **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
   the same report on each platform, older file formats, a second corpus of open-hardware
   boards, reader fuzzing, MSVC warnings as errors.
+
+## KiCad's finding types
+
+This table shows what HyperDRC does with each finding type of KiCad's DRC. "Checked" means that
+HyperDRC gives the type for the item kinds that it reads, and that CI compares it with KiCad.
+"Item N" means that item N of [PLAN.md](PLAN.md) adds the type.
+
+Do not edit the table. Change `tools/kicad_types.json`, then run
+`python3 tools/kicad_types.py --write`. The pull request that adds a check does this.
+
+<!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
+
+KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
+
+| KiCad type | Status |
+|---|---|
+| `unconnected_items` | item 8 |
+| `shorting_items` | checked |
+| `items_not_allowed` | checked |
+| `text_on_edge_cuts` | item 54 |
+| `clearance` | checked |
+| `creepage` | checked |
+| `tracks_crossing` | checked |
+| `copper_edge_clearance` | checked |
+| `zones_intersect` | item 18 |
+| `isolated_copper` | item 9 |
+| `starved_thermal` | item 9 |
+| `via_dangling` | item 7 |
+| `track_dangling` | item 7 |
+| `hole_clearance` | checked |
+| `hole_to_hole` | checked |
+| `holes_co_located` | checked |
+| `connection_width` | item 18 |
+| `track_width` | checked |
+| `track_angle` | checked |
+| `track_segment_length` | checked |
+| `annular_width` | checked |
+| `drill_out_of_range` | checked |
+| `via_diameter` | checked |
+| `padstack` | item 58 |
+| `padstack_invalid` | item 58 |
+| `microvia_drill_out_of_range` | checked |
+| `courtyards_overlap` | item 13 |
+| `missing_courtyard` | item 13 |
+| `malformed_courtyard` | item 13 |
+| `pth_inside_courtyard` | item 13 |
+| `npth_inside_courtyard` | item 13 |
+| `item_on_disabled_layer` | item 55 |
+| `invalid_outline` | item 54 |
+| `duplicate_footprints` | item 60 |
+| `missing_footprint` | item 60 |
+| `extra_footprint` | item 60 |
+| `net_conflict` | item 60 |
+| `footprint_symbol_mismatch` | item 60 |
+| `footprint_filters_mismatch` | item 60 |
+| `footprint_symbol_field_mismatch` | item 60 |
+| `lib_footprint_issues` | out of scope: the check needs the footprint libraries |
+| `lib_footprint_mismatch` | out of scope: the check needs the footprint libraries |
+| `unresolved_variable` | item 56 |
+| `assertion_failure` | item 57 |
+| `generic_warning` | item 56 |
+| `generic_error` | item 56 |
+| `copper_sliver` | item 80 |
+| `solder_mask_bridge` | item 20 |
+| `silk_over_copper` | item 19 |
+| `silk_edge_clearance` | item 19 |
+| `silk_overlap` | item 19 |
+| `text_height` | item 11 |
+| `text_thickness` | item 11 |
+| `length_out_of_range` | item 73 |
+| `skew_out_of_range` | item 74 |
+| `too_many_vias` | item 75 |
+| `diff_pair_gap_out_of_range` | item 76 |
+| `diff_pair_uncoupled_length_too_long` | item 77 |
+| `footprint` | item 59 |
+| `footprint_type_mismatch` | item 59 |
+| `through_hole_pad_without_hole` | item 58 |
+| `mirrored_text_on_front_layer` | item 11 |
+| `nonmirrored_text_on_back_layer` | item 11 |
+| `missing_tuning_profile` | item 78 |
+| `tuning_profile_track_geometries` | item 78 (KiCad gives no finding of this type: it is the severity of the rules that a tuning profile makes) |
+| `track_on_post_machined_layer` | item 84 |
+| `track_not_centered_on_via` | item 85 |
+
+<!-- kicad-types:end -->
 
 ## Later
 

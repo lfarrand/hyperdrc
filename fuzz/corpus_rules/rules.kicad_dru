@@ -8,3 +8,5 @@
 (rule c (condition "A.existsOnLayer('In*.Cu') && A.hasNetclass('Default') && A.isPlated()")
   (constraint edge_clearance (min 0.5mm)) (constraint hole_to_hole (min 0.25mm)) (constraint hole_clearance (min 0.2mm)))
 (rule d (condition "A.intersectsArea('x')") (constraint disallow track via))
+(rule e (condition "A.memberOfGroup('b*k') && !B.memberOfGroup('*?')") (constraint clearance (min 0.3mm)))
+(rule f (condition "A.memberOfSheet('/power/buck') || A.memberOfSheetOrChildren('/p*/')") (constraint disallow pad footprint))

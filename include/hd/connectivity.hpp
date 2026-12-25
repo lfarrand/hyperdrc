@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "hd/board.hpp"
@@ -40,10 +41,14 @@ struct Connectivity {
     // item it holds first in memory (a std::set of pointers), so its answer for them can change
     // from run to run; HyperDRC takes the first in the file.
     std::size_t ambiguous = 0;
+    // Pairs of tracks that connect, by their overlapping copper (track indices, the lower first,
+    // sorted). Only when asked for.
+    std::vector<std::pair<int, int>> track_links;
 };
 
 // `propagate`: false keeps every item's own net (connections and flashing then use those).
-Connectivity compute_connectivity(const Board& b, bool propagate = true);
+// `track_links`: fill Connectivity::track_links.
+Connectivity compute_connectivity(const Board& b, bool propagate = true, bool track_links = false);
 
 // KiCad's short net name (after the last '/').
 std::string_view short_net_name(std::string_view net);

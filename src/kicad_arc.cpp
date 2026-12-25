@@ -13,51 +13,47 @@
 
 namespace hd {
 
+static constexpr double kDegree = std::numbers::pi / 180;  // EDA_ANGLE::DEGREES_TO_RADIANS
+
 double kicad_angle_deg(Vec v) {
     if (v.x == 0 && v.y == 0) return 0;
     if (v.y == 0) return v.x >= 0 ? 0 : -180;
     if (v.x == 0) return v.y >= 0 ? 90 : -90;
     if (v.x == v.y) return v.x >= 0 ? 45 : -135;
     if (v.x == -v.y) return v.x >= 0 ? -45 : 135;
-    return std::atan2(v.y, v.x) / (std::numbers::pi / 180);
+    return std::atan2(v.y, v.x) / kDegree;  // not * 180 / pi: the last bit decides which way half a turn goes
+}
+
+double kicad_norm(Vec v) {
+    const double x = std::abs(v.x), y = std::abs(v.y);
+    if (x == y) return x * std::numbers::sqrt2;
+    if (x == 0) return y;
+    if (y == 0) return x;
+    return std::hypot(x, y);
 }
 
 // The centre comes from the slopes of two chords. It is snapped to a multiple of 100 or 10 nm
 // when that lies within the propagated rounding error, then clamped and rounded to whole nm (the
 // VECTOR2I overload). A whole circle (start == end) has its centre halfway to the mid.
-Vec kicad_arc_center(Vec aStart, Vec aMid, Vec aEnd) {
-    auto finish = [](Vec c) {
-        auto clampround = [](double v) {
-            constexpr double lo = -2147483648.0 + 100, hi = 2147483647.0 - 100;
-            return std::round(std::clamp(v, lo, hi));
-        };
-        return Vec{clampround(c.x), clampround(c.y)};
-    };
+static Vec arc_center_before_clamp(Vec aStart, Vec aMid, Vec aEnd) {
     constexpr double kCoincidentRadius = 5.0;
     const auto [minX, maxX] = std::minmax({aStart.x, aMid.x, aEnd.x});
     const auto [minY, maxY] = std::minmax({aStart.y, aMid.y, aEnd.y});
     if (maxX - minX < kCoincidentRadius && maxY - minY < kCoincidentRadius)
-        return finish({(aStart.x + aMid.x + aEnd.x) / 3.0, (aStart.y + aMid.y + aEnd.y) / 3.0});
+        return {(aStart.x + aMid.x + aEnd.x) / 3.0, (aStart.y + aMid.y + aEnd.y) / 3.0};
     double yDelta_21 = aMid.y - aStart.y, xDelta_21 = aMid.x - aStart.x;
     double yDelta_32 = aEnd.y - aMid.y, xDelta_32 = aEnd.x - aMid.x;
     if ((xDelta_21 == 0.0 && yDelta_32 == 0.0) || (yDelta_21 == 0.0 && xDelta_32 == 0.0))
-        return finish({(aStart.x + aEnd.x) / 2.0, (aStart.y + aEnd.y) / 2.0});
+        return {(aStart.x + aEnd.x) / 2.0, (aStart.y + aEnd.y) / 2.0};
     if (xDelta_21 == 0.0) xDelta_21 = std::numeric_limits<double>::epsilon();
     if (xDelta_32 == 0.0) xDelta_32 = -std::numeric_limits<double>::epsilon();
     double aSlope = yDelta_21 / xDelta_21;
     double bSlope = yDelta_32 / xDelta_32;
-    // VECTOR2D::EuclideanNorm, its 45-degree and on-axis cases included.
-    auto enorm = [](double x, double y) {
-        if (std::abs(x) == std::abs(y)) return std::abs(x) * 1.41421356237309504880;  // M_SQRT2
-        if (x == 0) return std::abs(y);
-        if (y == 0) return std::abs(x);
-        return std::hypot(x, y);
-    };
-    const double daSlope = aSlope * enorm(0.5 / yDelta_21, 0.5 / xDelta_21);
-    const double dbSlope = bSlope * enorm(0.5 / yDelta_32, 0.5 / xDelta_32);
+    const double daSlope = aSlope * kicad_norm({0.5 / yDelta_21, 0.5 / xDelta_21});
+    const double dbSlope = bSlope * kicad_norm({0.5 / yDelta_32, 0.5 / xDelta_32});
     if (aSlope == bSlope) {
         if (aStart.x == aEnd.x && aStart.y == aEnd.y)
-            return finish({(aStart.x + aMid.x) / 2.0, (aStart.y + aMid.y) / 2.0});  // 360 degrees
+            return {(aStart.x + aMid.x) / 2.0, (aStart.y + aMid.y) / 2.0};  // 360 degrees
         aSlope += std::numeric_limits<double>::epsilon();  // collinear: a centre far away
         bSlope -= std::numeric_limits<double>::epsilon();
     }
@@ -90,10 +86,50 @@ Vec kicad_arc_center(Vec aStart, Vec aMid, Vec aEnd) {
     const double rounded10CenterX = std::floor((centerX + 5.0) / 10.0) * 10.0;
     const double rounded10CenterY = std::floor((centerY + 5.0) / 10.0) * 10.0;
     if (std::abs(rounded100CenterX - centerX) < dCenterX && std::abs(rounded100CenterY - centerY) < dCenterY)
-        return finish({rounded100CenterX, rounded100CenterY});
+        return {rounded100CenterX, rounded100CenterY};
     if (std::abs(rounded10CenterX - centerX) < dCenterX && std::abs(rounded10CenterY - centerY) < dCenterY)
-        return finish({rounded10CenterX, rounded10CenterY});
-    return finish({centerX, centerY});
+        return {rounded10CenterX, rounded10CenterY};
+    return {centerX, centerY};
+}
+
+namespace {
+
+// KiCad's coordinates are 32-bit integers, and an arc's centre keeps 100 nm from their ends.
+constexpr double kMinCenter = -2147483648.0 + 100, kMaxCenter = 2147483647.0 - 100;
+
+// EDA_ANGLE::Normalize180: to (-180, 180].
+double normalize180(double deg) {
+    while (deg <= -180) deg += 360;
+    while (deg > 180) deg -= 360;
+    return deg;
+}
+
+}  // namespace
+
+Vec kicad_arc_center(Vec start, Vec mid, Vec end) {
+    const Vec c = arc_center_before_clamp(start, mid, end);
+    return {std::round(std::clamp(c.x, kMinCenter, kMaxCenter)), std::round(std::clamp(c.y, kMinCenter, kMaxCenter))};
+}
+
+bool kicad_straight_arc(Vec start, Vec mid, Vec end) {
+    if (start.x == end.x && start.y == end.y) return false;
+    // Kahan's determinant of the two chords from the start: 0 only for collinear points.
+    const Vec b = mid - start, c = end - start;
+    const double w = b.y * c.x;
+    const double e = std::fma(-b.y, c.x, w);
+    const double f = std::fma(b.x, c.y, -w);
+    if (f + e == 0) return true;
+    const Vec o = arc_center_before_clamp(start, mid, end);
+    return !(o.x >= kMinCenter && o.x <= kMaxCenter && o.y >= kMinCenter && o.y <= kMaxCenter);
+}
+
+double kicad_arc_length(Vec start, Vec mid, Vec end) {
+    const Vec c = kicad_arc_center(start, mid, end);
+    const double radius = std::min(kicad_norm(start - c), 2147483647 / 2.0);
+    // From the start to the mid and from the mid to the end, each to (-180, 180]: where the mid is
+    // more than half a turn from an end, KiCad's length is that of a shorter arc.
+    const double angle = normalize180(kicad_angle_deg(mid - c) - kicad_angle_deg(start - c)) + normalize180(kicad_angle_deg(end - c) - kicad_angle_deg(mid - c));
+    return radius * std::abs(angle * kDegree);
 }
 
 // SHAPE_ARC::IsEffectiveLine: the two chords run on in one line, to the nanometre

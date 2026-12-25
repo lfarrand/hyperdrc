@@ -241,6 +241,9 @@ PadCopper build_pad_copper(const PadGeom& g, Vec pos, double angle) {
     c.size = g.size;
     c.offset = g.offset;
     c.chamfer_ratio = g.chamfer_ratio;
+    c.rratio = g.rratio;
+    c.chamfers = g.chamfers;
+    c.delta = g.delta;
     return c;
 }
 
@@ -287,9 +290,6 @@ double kicad_cos(double deg) {
     return std::cos(d * (std::numbers::pi / 180.0));
 }
 
-namespace {
-
-// RotatePoint (libs/kimath trigo.cpp) of an integer point about the origin.
 Vec kicad_rotate(Vec p, double deg) {
     double d = std::fmod(deg, 360.0);
     if (d < 0) d += 360.0;
@@ -300,8 +300,6 @@ Vec kicad_rotate(Vec p, double deg) {
     const double s = kicad_sin(d), c = kicad_cos(d);
     return {std::round(p.y * s + p.x * c), std::round(p.y * c - p.x * s)};  // KiROUND: half away from 0
 }
-
-}  // namespace
 
 double kicad_rotated_distance(Vec a, Vec b, double angle_deg) {
     const Vec ra = kicad_rotate(a, angle_deg), rb = kicad_rotate(b, angle_deg);

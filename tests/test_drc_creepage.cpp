@@ -122,6 +122,9 @@ TEST_CASE("creepage: the resolver's worst, conditional and bound", "[creepage][d
             std::vector<std::string_view> layer_names(int l) const override { return {b.copper_layers[static_cast<std::size_t>(l)]}; }
             std::string_view footprint_reference(int) const override { return ""; }
             std::string_view footprint_lib_id(int) const override { return ""; }
+            std::string_view footprint_sheet(int) const override { return {}; }
+            std::string_view group_name(int) const override { return {}; }
+            int group_parent(int) const override { return -1; }
             std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return false; }
         } w(b);
         ConstraintResolver res(r, r.custom.get(), w);

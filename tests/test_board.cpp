@@ -561,3 +561,133 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
     CHECK(curve.unread_copper == 0);
 }
 
+namespace {
+// The names of the groups that an item is in, the inner one first: "a < b".
+std::string groups_of(const Board& b, int group) {
+    std::string out;
+    for (int g = group; g >= 0; g = b.groups[static_cast<std::size_t>(g)].parent)
+        out += (g == group ? "" : " < ") + b.groups[static_cast<std::size_t>(g)].name;
+    return out;
+}
+}  // namespace
+
+TEST_CASE("groups: each item, a group in a group, and members that come later", "[board][groups]") {
+    Pcb p(false);
+    p.raw("(group \"outer\" (uuid \"a1\") (members \"a2\" \"f1\" \"b9\"))");
+    p.raw("(group \"\" (uuid \"a2\") (locked yes) (members \"1\" \"2\" \"3\" \"4\" \"5\"))");
+    p.segment(0, 0, 1, 0, 0.2, "F.Cu", "A", "1").segment(0, 1, 1, 1, 0.2, "F.Cu", "A", "6");
+    p.raw("(via (at 5 5) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net \"A\") (uuid \"2\"))");
+    p.raw("(zone (net \"A\") (layer \"F.Cu\") (uuid \"3\") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))");
+    p.raw("(gr_line (start 0 0) (end 9 0) (layer \"Edge.Cuts\") (uuid \"7\"))");
+    p.raw("(gr_rect (start 0 0) (end 9 9) (layer \"Edge.Cuts\") (uuid \"4\"))");  // four pieces
+    p.raw("(arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layer \"F.Cu\") (net \"A\") (uuid \"5\"))");
+    p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 0 0) (uuid \"f1\") (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"8\")))");
+    const Board b = read_board(p.str());
+    REQUIRE(b.groups.size() == 2);
+    REQUIRE(b.tracks.size() == 3);
+    CHECK(groups_of(b, b.tracks[0].group) == " < outer");
+    CHECK(b.tracks[1].group == -1);
+    CHECK(groups_of(b, b.tracks[2].group) == " < outer");
+    CHECK(groups_of(b, b.vias[0].group) == " < outer");
+    CHECK(groups_of(b, b.zones[0].group) == " < outer");
+    REQUIRE(b.edges.size() == 5);
+    for (const EdgeSeg& e : b.edges) CHECK(groups_of(b, e.group) == (e.uuid == "4" ? " < outer" : ""));
+    CHECK(groups_of(b, b.footprints[0].group) == "outer");
+    CHECK(b.pads[0].group == -1);  // its footprint is in the group, not the pad itself
+}
+
+TEST_CASE("groups: one inside a footprint has only items of that footprint", "[board][groups]") {
+    Pcb p(false);
+    p.segment(0, 0, 1, 0, 0.2, "F.Cu", "A", "1");
+    p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 0 0) (uuid \"f1\")"
+          " (fp_line (start 0 0) (end 4 0) (layer \"Edge.Cuts\") (uuid \"b1\"))"
+          " (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"b2\"))"
+          " (pad \"2\" smd rect (at 2 0) (size 1 1) (layers \"F.Cu\") (uuid \"b3\"))"
+          " (zone (net \"\") (layer \"F.Cu\") (uuid \"b4\") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))"
+          " (group \"pins\" (uuid \"a1\") (members \"b1\" \"b2\" \"b4\" \"1\" \"f1\")))");
+    p.raw("(group \"board\" (uuid \"a2\") (members \"b2\" \"b3\" \"a1\" \"1\"))");
+    const Board b = read_board(p.str());
+    CHECK(b.edges[0].footprint == 0);
+    CHECK(groups_of(b, b.edges[0].group) == "pins");
+    CHECK(groups_of(b, b.pads[0].group) == "pins");
+    CHECK(b.pads[1].group == -1);
+    CHECK(groups_of(b, b.zones[0].group) == "pins");
+    CHECK(b.footprints[0].group == -1);
+    CHECK(groups_of(b, b.tracks[0].group) == "board");
+}
+
+TEST_CASE("groups: odd data gives what KiCad makes of it", "[board][groups]") {
+    Pcb p(false);
+    const std::string full = "0000beef-0000-4000-8000-0000000000aa";
+    p.segment(0, 0, 1, 0, 0.2, "F.Cu", "A", "1")
+        .segment(0, 1, 1, 1, 0.2, "F.Cu", "A", "2")
+        .segment(0, 2, 1, 2, 0.2, "F.Cu", "A", "3")
+        .segment(0, 3, 1, 3, 0.2, "F.Cu", "A", "4")
+        .segment(0, 4, 1, 4, 0.2, "F.Cu", "A", "abc123")  // an id of KiCad 5
+        .segment(0, 5, 1, 5, 0.2, "F.Cu", "A", full)
+        .segment(0, 6, 1, 6, 0.2, "F.Cu", "A", "not-an-id")
+        .segment(0, 7, 1, 7, 0.2, "F.Cu", "A", "d1")  // the id of a group too
+        .segment(0, 8, 1, 8, 0.2, "F.Cu", "A", "9")   // two tracks with one id: the last has it
+        .segment(0, 9, 1, 9, 0.2, "F.Cu", "A", "9");
+    // two groups that name each other, and one that names itself: no loop
+    p.raw("(group \"a\" (uuid \"a1\") (members \"1\" \"a2\"))").raw("(group \"b\" (uuid \"a2\") (members \"2\" \"a1\"))");
+    p.raw("(group \"self\" (uuid \"a3\") (members \"a3\"))");
+    // two groups with one id: the last one has the members of both
+    p.raw("(group \"c\" (uuid \"a4\") (members \"3\"))").raw("(group \"d\" (uuid \"a4\") (members \"4\"))");
+    p.raw("(group \"ids\" (id \"a5\") (members \"00000000-0000-0000-0000-000000ABC123\" \"{0000BEEF-0000-4000-8000-0000000000AA}\""
+          " \"not-an-id\" \"\" \"0000beef-0000-4000-8000_0000000000aa\" \"d1\" \"9\"))");
+    p.raw("(group \"has d1\" (uuid \"d1\") (members))");
+    p.raw("(group \"no members\" (uuid \"a6\"))").raw("(group)").raw("(group \"no id\" (members \"7\"))");
+    const Board b = read_board(p.str());
+    REQUIRE(b.groups.size() == 10);
+    REQUIRE(b.tracks.size() == 10);
+    const char* want[] = {"a", "b < a", "d", "d", "ids", "ids", "", "", "", "ids"};
+    for (std::size_t i = 0; i < b.tracks.size(); ++i) {
+        INFO(i);
+        CHECK(groups_of(b, b.tracks[i].group) == want[i]);
+    }
+    CHECK(b.groups[2].parent == -1);
+    CHECK(groups_of(b, 6) == "has d1 < ids");  // the group has the id, not the track
+}
+
+TEST_CASE("groups: member lists accumulate and plain groups use the last identifier", "[board][groups]") {
+    Pcb p(false);
+    for (int i = 1; i <= 5; ++i) p.segment(0, i, 1, i, 0.2, "F.Cu", "A", std::to_string(i));
+    p.raw(R"((group "a" (uuid "a1") (members) (members "1") (id "b1") (members "2")))")
+        .raw(R"((group "b" (id "a2") (uuid "a3") (uuid "b2") (members "3")))")
+        .raw(R"((generated (id "b3") (type tuning_pattern) (members "4") (members "5")))")
+        .raw(R"((group "parent" (uuid "c1") (members "b1" "b2" "b3")))")
+        .raw(R"((group "old" (uuid "c2") (members "a1" "a2" "a3")))");
+    const Board b = read_board(p.str());
+    REQUIRE(b.tracks.size() == 5);
+    CHECK(groups_of(b, b.tracks[0].group) == "a < parent");
+    CHECK(groups_of(b, b.tracks[1].group) == "a < parent");
+    CHECK(groups_of(b, b.tracks[2].group) == "b < parent");
+    CHECK(groups_of(b, b.tracks[3].group) == "Tuning Pattern < parent");
+    CHECK(groups_of(b, b.tracks[4].group) == "Tuning Pattern < parent");
+}
+
+TEST_CASE("groups: the last group to name an item has it, a tuning pattern after the others", "[board][groups]") {
+    Pcb p(false);
+    p.segment(0, 0, 1, 0, 0.2, "F.Cu", "A", "1").segment(0, 1, 1, 1, 0.2, "F.Cu", "A", "2");
+    p.raw("(generated (uuid \"a1\") (type tuning_pattern) (name \"mine\") (layer \"F.Cu\") (members \"1\"))");
+    p.raw("(group \"first\" (uuid \"a2\") (members \"1\" \"2\"))").raw("(group \"second\" (uuid \"a3\") (members \"2\" \"a1\"))");
+    const Board b = read_board(p.str());
+    CHECK(groups_of(b, b.tracks[0].group) == "Tuning Pattern < second");
+    CHECK(groups_of(b, b.tracks[1].group) == "second");
+}
+
+TEST_CASE("the sheet of a footprint, and the property that had it before KiCad 8", "[board]") {
+    auto sheet = [](const std::string& version, const std::string& what) {
+        const Board b = read_board("(kicad_pcb (version " + version + ") (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal))"
+                                   " (footprint \"L:F\" (layer \"F.Cu\") (at 0 0) " + what + "))");
+        return b.footprints.at(0).sheet;
+    };
+    CHECK(sheet("20241229", "(sheetname \"/power/buck/\") (sheetfile \"x.kicad_sch\")") == "/power/buck/");
+    CHECK(sheet("20241229", "").empty());
+    CHECK(sheet("20241229", "(sheetname)").empty());
+    CHECK(sheet("20241229", "(property \"Sheetname\" \"/old/\")").empty());  // an ordinary field
+    CHECK(sheet("20221018", "(property \"Sheetname\" \"/old/\")") == "/old/");
+    CHECK(sheet("20221018", "(property \"Sheet name\" \"/old/\")") == "/old/");
+    CHECK(sheet("20221018", "(property \"Sheetfile\" \"x.kicad_sch\")").empty());
+}

@@ -255,6 +255,30 @@
         "shorting_items/error": 3
       }
     },
+    "group_number": {
+      "why": "A condition with a single number without a unit invalidates the rule file. KiCad skips both width rules.",
+      "kicad": {}
+    },
+    "group_property": {
+      "why": "A.Reference gives the group function no name at compile time. KiCad skips both width rules.",
+      "kicad": {}
+    },
+    "group_literal": {
+      "why": "The group name is valid. The group is absent. The independent width rule finds both tracks.",
+      "kicad": {
+        "track_width/error": 2
+      }
+    },
+    "rule_members": {
+      "why": "memberOfGroup(), memberOfSheet() and memberOfSheetOrChildren() (item 65): 22 tracks, a via of each kind (a rule that disallows \"via\" is for all four), a pour, a tuning pattern, pads, footprints and edges of groups, a group in a group (3 names), one inside a footprint (its pad is in that one only), a track that two groups name (the last has it); 26 pads by sheet; patterns where wxString::Matches is not a usual wildcard match ('Buck A*?' matches 'Buck A'); a slot and an outline line of a footprint have its group and sheet. A pad belongs to its footprint. A footprint does not belong to itself. At y = 17 two member lists put both tracks in Buck A. Two children use the final identifier. The link to the old identifier does not match. The tuning pattern starts with an empty member list.",
+      "kicad": {
+        "clearance/error": 4,
+        "copper_edge_clearance/error": 8,
+        "items_not_allowed/error": 35,
+        "track_width/error": 28,
+        "via_diameter/error": 1
+      }
+    },
     "creep_renet": {
       "why": "The N1 pad sets the net of the blind HV2 via. KiCad reports 1.475 mm of creepage between D_N and N1. The minimum is 3 mm (nightly seed 103885465, issue #20).",
       "kicad": {
@@ -416,6 +440,33 @@
         "drill_out_of_range/error": 1,
         "via_diameter/error": 2,
         "track_width/error": 2
+      }
+    },
+    "track_precision": {
+      "why": "Two angles round incorrectly if the report first rounds to six decimal places. KiCad prints one small angle in exponent form and two angles near 45 degrees to four places. It reports each angle twice.",
+      "kicad": {
+        "track_angle/error": 10
+      }
+    },
+    "track_half_turn": {
+      "why": "24 arcs with the mid opposite an end. KiCad adds two turns of at most half a circle, and the last bit of the two directions decides if half a turn is 180 or -179.99999999999997 degrees: the length is one quarter or three quarters of the circle, or 0 or all of it when the start is also the end. 11 are more than 8 mm.",
+      "kicad": {
+        "track_segment_length/error": 11
+      }
+    },
+    "track_directed": {
+      "why": "A joint 1 nm from an end gives 26.565 degrees in one direction and 63.435 in the other. The four rules fail in both directions, only the first, only the second and neither.",
+      "kicad": {
+        "track_angle/error": 4
+      }
+    },
+    "track_shape": {
+      "why": "the angle between connected straight tracks and the length of tracks and arcs: a pair at a wrong angle is reported from each of its tracks (22 pairs), a crossing at an obtuse angle is measured less 90 degrees, a joint in the polygon KiCad draws for a pad on that layer is not reported, an (arc ...) of three points in a line is a straight track, an arc's length adds two turns of at most half a circle; the unplated hole gives the two hole_clearance findings",
+      "kicad": {
+        "track_angle/error": 42,
+        "track_angle/warning": 2,
+        "track_segment_length/error": 7,
+        "hole_clearance/error": 2
       }
     }
   }
