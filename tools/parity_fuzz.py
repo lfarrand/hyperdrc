@@ -21,7 +21,8 @@ A board is 2, 4 or 6 copper layers with a rectangular or round-cornered outline 
 cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, footprints
 with every pad shape at any rotation on either side (custom pads with arcs among them), copper
 pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; both checkers
-then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
+then read the saved board), rule areas, groups, sheets, fields of footprints, net classes and board
+minimums in the project, and custom rules
 drawn from the grammar hyperdrc supports.
 The generator also tests track angles and segment lengths on about 40% of the boards.
 
@@ -578,6 +579,44 @@ class Gen:
                 body = "(min %smm)" % mm(r.choice(near or [200000]))
             self.c.dru.append('(rule m%d (condition "%s") (constraint %s %s))' % (len(self.c.dru) + 1, cond, kind, body))
 
+    FIELDS = ["Voltage", "voltage", "Value", "Datasheet", "Tolerance", "Footprint", "ki_fp_filters", ""]
+    TEXTS = ["230V", "12V", "10\u00b5F", "", "1%", "a*c"]
+    FIELD_NAMES = ["Voltage", "Voltage", "voltage", "Value", "Datasheet", "Tolerance", "Reference", "Footprint",
+                   "Field5", "Field42", "None"]
+    TEXT_PATTERNS = ["230V", "230v", "2*", "*V", "10?F", "", "", "?*", "1%", "a*c", "abc"]
+
+    def fields(self):
+        """Fields of footprints and rules with getField(), on about a third of the boards. Drawn from
+        a generator of their own once the rest of the board is made, so the other boards are what
+        they were before. The rules use distances that the board's gaps are placed around already."""
+        r = random.Random(self.c.seed * 2654435761 + 66)
+        if r.random() >= 0.35:
+            return
+        for i, item in enumerate(self.c.items):
+            if not item.startswith("\t(footprint "):
+                continue
+            extra = ""
+            for _ in range(r.randint(0, 4)):
+                extra += '\t\t(property "%s" "%s" (at 0 2 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))\n' % (
+                    r.choice(self.FIELDS), r.choice(self.TEXTS), self.c.uuid())
+            if r.random() < 0.3:            # text of an older file: a field if it is hidden
+                extra += '\t\t(fp_text user "%s" (at 0 3 0) (layer "F.Fab")%s (uuid "%s") (effects (font (size 1 1))))\n' % (
+                    r.choice(self.TEXTS), r.choice([" hide", " (hide yes)", ""]), self.c.uuid())
+            self.c.items[i] = item[:-len("\t)")] + extra + "\t)"
+        for _ in range(r.randint(1, 3)):
+            call = lambda item: "%s.getField('%s') %s '%s'" % (
+                item, r.choice(self.FIELD_NAMES), r.choice(["==", "==", "!="]), r.choice(self.TEXT_PATTERNS))
+            kind = r.choice(["disallow", "disallow", "disallow", "clearance", "edge_clearance", "track_width"])
+            cond = call("A")
+            if r.random() < 0.4:
+                cond += r.choice([" && ", " || "]) + call(r.choice(["A", "B", "AB"]))
+            if kind == "disallow":
+                body = r.choice(["footprint", "footprint", "footprint", "pad footprint", "track"])
+            else:
+                near = sorted({t for t in self.targets[kind] if t > 0})
+                body = "(min %smm)" % mm(r.choice(near or [200000]))
+            self.c.dru.append('(rule f%d (condition "%s") (constraint %s %s))' % (len(self.c.dru) + 1, cond, kind, body))
+
     def custom_rule(self):
         r = self.r
         n = len(self.c.dru) + 1
@@ -937,6 +976,7 @@ class Gen:
             getattr(self, self.pick(self.MOTIFS))()
         self.membership()
         self.shape_rules()
+        self.fields()
         return self.c
 
 

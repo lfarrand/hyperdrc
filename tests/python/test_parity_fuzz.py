@@ -166,7 +166,7 @@ class GeneratorTests(Tmp):
         with_rules, arcs_without, arcs_with, words = 0, 0, 0, set()
         for seed in range(150):
             case = pf.generate(seed)
-            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s"))]
+            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s", "(rule f"))]
             rules = [r for r in dru if "constraint creepage" in r]
             if not rules:
                 arcs_without += "\n\t(arc (start" in case.pcb()
@@ -190,6 +190,7 @@ class GeneratorTests(Tmp):
         # the same rules every time
         self.assertEqual(pf.generate(7).dru, pf.generate(7).dru)
 
+    @mock.patch.object(pf.Gen, "fields", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item: the rest of the board is as before.
@@ -221,6 +222,7 @@ class GeneratorTests(Tmp):
                                  "(severity ignore)", "(max ", "(min ", "(segment ", "(arc ", " smd ", " thru_hole ",
                                  "(drill (offset", "(chamfer ", "(rect_delta ", "(roundrect_rratio "})
 
+    @mock.patch.object(pf.Gen, "fields", lambda self: None)
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
@@ -254,6 +256,35 @@ class GeneratorTests(Tmp):
         self.assertEqual(sheets, set(pf.Gen.SHEETS))
         self.assertGreater(nested, 0)
         self.assertGreater(inside, 0)
+
+    def test_fields(self):
+        with mock.patch.object(pf.Gen, "fields", lambda self: None):
+            before = [pf.generate(s) for s in range(100)]
+        used, names, asked, hidden, kinds = 0, set(), set(), 0, set()
+        for old in before:
+            case = pf.generate(old.seed)
+            rules = case.dru[len(old.dru):]
+            self.assertEqual(case.dru[:len(old.dru)], old.dru)
+            if not rules:                     # the other boards are what they were
+                self.assertEqual(case.pcb(), old.pcb())
+                continue
+            used += 1
+            # nothing of the board goes away, and nothing moves
+            self.assertEqual(len(case.items), len(old.items))
+            added = "".join(case.items)
+            for a, b in zip(case.items, old.items):
+                self.assertEqual(re.sub(r'\t\t\((?:property "(?!Reference")|fp_text user ).*\n', "", a), b)
+            names |= set(re.findall(r'\(property "([^"]*)"', added)) - {"Reference"}
+            hidden += len(re.findall(r'\(fp_text user .*hide', added))
+            for r in rules:
+                self.assertRegex(r, r"^\(rule f\d+ \(condition \"A\.getField\('")
+                asked |= set(re.findall(r"getField\('(\w+)'\)", r))
+                kinds.add(re.search(r"\(constraint (\w+)", r).group(1))
+        self.assertTrue(20 <= used <= 50, used)
+        self.assertEqual(names, set(pf.Gen.FIELDS))
+        self.assertEqual(asked, set(pf.Gen.FIELD_NAMES))
+        self.assertEqual(kinds, {"disallow", "clearance", "edge_clearance", "track_width"})
+        self.assertGreater(hidden, 0)
 
     def test_arcs_run_both_ways(self):
         cw = ccw = 0

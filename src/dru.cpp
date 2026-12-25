@@ -44,7 +44,69 @@ namespace {
 
 char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
 
+bool ascii(std::string_view s) {
+    return std::all_of(s.begin(), s.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+}
+
+// The case of letters outside ASCII that values of parts can have: Latin-1, Greek and Cyrillic,
+// and the ohm sign. KiCad compares with towlower and matches patterns with towupper, which differ:
+// the micro sign has the capital of the Greek mu, but is not the lower case of it.
+unsigned change_case(unsigned c, bool upper) {
+    if (c < 0x80) return static_cast<unsigned char>(upper ? std::toupper(static_cast<int>(c)) : std::tolower(static_cast<int>(c)));
+    auto in = [&](unsigned from, unsigned to) { return c >= from && c <= to; };
+    if (upper) {
+        if (c == 0xB5) return 0x39C;
+        if (c == 0xFF) return 0x178;
+        if (c == 0x3C2) return 0x3A3;
+        if ((in(0xE0, 0xFE) && c != 0xF7) || in(0x3B1, 0x3C9) || in(0x430, 0x44F)) return c - 0x20;
+        if (in(0x450, 0x45F)) return c - 0x50;
+    } else {
+        if (c == 0x178) return 0xFF;
+        if (c == 0x2126) return 0x3C9;
+        if ((in(0xC0, 0xDE) && c != 0xD7) || (in(0x391, 0x3A9) && c != 0x3A2) || in(0x410, 0x42F)) return c + 0x20;
+        if (in(0x400, 0x40F)) return c + 0x50;
+    }
+    return c;
+}
+
+// UTF-8 text in one case. Characters of three bytes other than the ohm sign, and of four, have no
+// case here and are copied, as is text that is not UTF-8.
+std::string in_case(std::string_view s, bool upper) {
+    std::string out;
+    out.reserve(s.size());
+    auto cont = [&](std::size_t i) { return i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0u) == 0x80u; };
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const unsigned b = static_cast<unsigned char>(s[i]);
+        unsigned c = b;
+        if (b >= 0xC2 && b <= 0xDF && cont(i + 1)) {
+            c = (b & 0x1Fu) << 6 | (static_cast<unsigned char>(s[++i]) & 0x3Fu);
+        } else if (s.substr(i, 3) == "\xE2\x84\xA6") {  // the ohm sign
+            if (upper) {
+                out += s.substr(i, 3);
+                i += 2;
+                continue;
+            }
+            c = 0x2126;
+            i += 2;
+        } else if (b >= 0x80) {
+            out += s[i];
+            continue;
+        }
+        c = change_case(c, upper);
+        if (c < 0x80) {
+            out += static_cast<char>(c);
+        } else {
+            out += static_cast<char>(0xC0u | c >> 6);
+            out += static_cast<char>(0x80u | (c & 0x3Fu));
+        }
+    }
+    return out;
+}
+
+// Equal in any case, as wxString::IsSameAs(..., false).
 bool iequals(std::string_view a, std::string_view b) {
+    if (a == b) return true;
+    if (!ascii(a) || !ascii(b)) return in_case(a, false) == in_case(b, false);
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i)
         if (lower(a[i]) != lower(b[i])) return false;
@@ -92,10 +154,24 @@ bool wx_matches(std::string_view mask, std::string_view text) {
 
 bool kicad_matches(std::string_view p, std::string_view t, bool case_sensitive) {
     if (case_sensitive) return wx_matches(p, t);
+    std::string upper_p, upper_t;
+    if (!ascii(p) || !ascii(t)) {
+        p = upper_p = in_case(p, true);
+        t = upper_t = in_case(t, true);
+    }
     auto eq = [](char x, char y) { return lower(x) == lower(y); };
+    // Past the character at i: all of its bytes in UTF-8, as '?' is one character to KiCad.
+    auto next = [&](std::size_t i) {
+        do ++i;
+        while (i < t.size() && (static_cast<unsigned char>(t[i]) & 0xC0u) == 0x80u);
+        return i;
+    };
     std::size_t pi = 0, ti = 0, star = std::string_view::npos, mark = 0;
     while (ti < t.size()) {
-        if (pi < p.size() && (p[pi] == '?' || (p[pi] != '*' && eq(p[pi], t[ti])))) {
+        if (pi < p.size() && p[pi] == '?') {
+            ++pi;
+            ti = next(ti);
+        } else if (pi < p.size() && p[pi] != '*' && eq(p[pi], t[ti])) {
             ++pi;
             ++ti;
         } else if (pi < p.size() && p[pi] == '*') {
@@ -103,7 +179,7 @@ bool kicad_matches(std::string_view p, std::string_view t, bool case_sensitive) 
             mark = ti;
         } else if (star != std::string_view::npos) {
             pi = star + 1;
-            ti = ++mark;
+            ti = mark = next(mark);
         } else {
             return false;
         }
@@ -164,7 +240,7 @@ enum class Prop : std::uint8_t {
 enum class Fn : std::uint8_t {
     InDiffPair, IsCoupledDiffPair, HasNetclass, HasExactNetclass, IsPlated, IsMicroVia, IsBlindVia, IsBuriedVia,
     IsBlindBuriedVia, ExistsOnLayer, MemberOfFootprint, MemberOfGroup, MemberOfSheet,
-    MemberOfSheetOrChildren, Area,
+    MemberOfSheetOrChildren, GetField, Area,
 };
 
 struct Operand {
@@ -589,6 +665,7 @@ const FnInfo kFns[] = {
     {"memberofgroup", Fn::MemberOfGroup, AreaFn::IntersectsArea, 1},
     {"memberofsheet", Fn::MemberOfSheet, AreaFn::IntersectsArea, 1},
     {"memberofsheetorchildren", Fn::MemberOfSheetOrChildren, AreaFn::IntersectsArea, 1},
+    {"getfield", Fn::GetField, AreaFn::IntersectsArea, 1},
     {"intersectsarea", Fn::Area, AreaFn::IntersectsArea, 1},
     {"enclosedbyarea", Fn::Area, AreaFn::EnclosedByArea, 1},
     {"intersectskeepout", Fn::Area, AreaFn::IntersectsKeepout, 1},
@@ -602,7 +679,7 @@ const FnInfo kFns[] = {
 };
 // Functions KiCad has that HyperDRC doesn't evaluate yet.
 const char* const kKnownFns[] = {"fromto", "memberof",
-                                  "getfield", "innetchain", "hasnetchain", "innetchainclass", "hascomponentclass",
+                                  "innetchain", "hasnetchain", "innetchainclass", "hascomponentclass",
                                   "customproperty", "hascustomproperty", "isstackedvia"};
 
 class CodeGen {
@@ -743,6 +820,7 @@ private:
             if (f.fn == Fn::ExistsOnLayer)
                 for (const char* nc : kNonCopper)
                     if (kicad_matches(e->str, nc)) return unsupported("existsOnLayer('" + e->str + "') (a non-copper layer)");
+            if (f.fn == Fn::GetField) c_.uses_footprint = true;
             if (f.fn == Fn::MemberOfFootprint) {
                 c_.uses_footprint = true;
                 if (e->str.size() > 1 && e->str[0] == '$') return unsupported("memberOfFootprint('" + e->str + "')");
@@ -1050,6 +1128,10 @@ Value call(const Ctx& c, const Operand& e) {
         case Fn::MemberOfGroup: return number(it && in_group(c, it->group, e.str));
         case Fn::MemberOfSheet: return number(it && in_sheet(c, it->footprint, e.str, false));
         case Fn::MemberOfSheetOrChildren: return number(it && in_sheet(c, it->footprint, e.str, true));
+        // Only a footprint has fields. For all else, an item in a footprint too, KiCad gives an
+        // empty string (not an undefined value, so != is true).
+        case Fn::GetField:
+            return string_value(it && it->type == RuleItemType::Footprint ? c.w.footprint_field(it->footprint, e.str) : std::string_view());
         case Fn::Area: {
             if (!it) return number(0);
             std::optional<bool> r = c.w.area(e.area, e.str, *it, c.layer);
@@ -1072,6 +1154,7 @@ public:
     std::string_view footprint_sheet(int) const override { return {}; }
     std::string_view group_name(int) const override { return {}; }
     int group_parent(int) const override { return -1; }
+    std::string_view footprint_field(int, std::string_view) const override { return {}; }
     std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
 
 private:
@@ -1450,7 +1533,7 @@ std::shared_ptr<RuleBindings> bind_rules(const RuleWorld& w, const std::vector<c
         }
         for (std::size_t i = p.code.size(); i > 0;) {
             const auto& ins = p.code[--i];
-            if (ins.op == Op::Prop || ins.op == Op::LayerL) continue;
+            if (ins.op == Op::Prop || ins.op == Op::LayerL || (ins.op == Op::Call && ins.fn == Fn::GetField)) continue;
             const bool area = ins.op == Op::Call && ins.fn == Fn::Area;
             if (!area && ins.inputs != kA && ins.inputs != kB && ins.inputs != kLayer) continue;
             const std::size_t count = ins.inputs == kLayer ? static_cast<std::size_t>(std::clamp(w.copper_layers(), 0, 64)) + 1

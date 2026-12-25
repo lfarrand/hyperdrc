@@ -31,7 +31,8 @@ const char* kBoard = R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal "
  (zone (net 1) (layer "B.Cu") (uuid "z") (name "pour") (fill yes) (polygon (pts (xy 0 6) (xy 4 6) (xy 4 9) (xy 0 9)))
   (filled_polygon (layer "B.Cu") (pts (xy 0 6) (xy 4 6) (xy 4 9) (xy 0 9))))
  (group "buck" (uuid "a1") (members "a2" "f1")) (group "" (uuid "a2") (members "1"))
- (footprint "L:R" (layer "F.Cu") (at 7 7) (uuid "f1") (sheetname "/power/buck/") (property "Reference" "R1") (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))
+ (footprint "L:R" (layer "F.Cu") (at 7 7) (uuid "f1") (sheetname "/power/buck/") (property "Reference" "R1")
+  (property "Voltage" "230V") (property "" "10uF") (fp_text user "h" (layer "F.Fab") hide) (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))
   (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") (net 1))))
 )";
 }  // namespace

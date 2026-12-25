@@ -116,6 +116,8 @@ public:
     virtual std::string_view footprint_sheet(int fp) const = 0;
     virtual std::string_view group_name(int group) const = 0;
     virtual int group_parent(int group) const = 0;  // the group that it is in, or -1
+    // The text of the footprint's field with exactly this name; empty if there is none.
+    virtual std::string_view footprint_field(int fp, std::string_view name) const = 0;
     // Area and courtyard tests; nullopt when the checker can't answer (the rule is then not
     // applied, which compile-time checks normally catch first).
     virtual std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int layer) const = 0;
@@ -131,7 +133,7 @@ struct Condition {
     std::vector<std::string> unsupported;  // properties or functions HyperDRC can't evaluate yet
     bool geometry = false;                 // uses area or courtyard functions
     bool uses_b = false;                   // refers to item B (B. or AB.)
-    bool uses_footprint = false;           // memberOfFootprint, memberOfSheet, Reference, ...
+    bool uses_footprint = false;           // memberOfFootprint, memberOfSheet, getField, Reference, ...
     bool uses_group = false;               // memberOfGroup
     bool uses_sizes = false;               // Width, Diameter or Hole
     bool uses_layer = false;               // Layer, L.Layer or existsOnLayer()

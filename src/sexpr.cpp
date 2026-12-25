@@ -70,6 +70,16 @@ public:
         }
     }
 
+    std::size_t read_leading(std::span<SNode> out) {
+        std::size_t n = 0;
+        for (++pos_; n < out.size(); ++n) {
+            skip_space();
+            if (pos_ >= text_.size() || text_[pos_] == '(' || text_[pos_] == ')') break;
+            out[n] = read_atom();
+        }
+        return n;
+    }
+
 private:
     std::string_view text_;
     KeepFn keep_ = nullptr;
@@ -302,6 +312,8 @@ bool parse_number(std::string_view s, double& out) {
     out = v;
     return true;
 }
+
+std::size_t leading_atoms(std::string_view list, std::span<SNode> out) { return Reader(list, nullptr).read_leading(out); }
 
 SNode parse_sexpr(std::string_view text) { return Reader(text, nullptr).read_top(); }
 

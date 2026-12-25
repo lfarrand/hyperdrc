@@ -219,8 +219,9 @@ stack for values. A branch skips the right operand when the left operand decides
 `||`. Each instruction records which items and test layer its expression uses. The margin
 calculation uses this information when it knows only one item.
 
-As in KiCad, `||` binds more tightly than `&&`. String equality ignores case and uses a
-wildcard match when the right literal contains `*` or `?`. An absent property is undefined.
+As in KiCad, `||` binds more tightly than `&&`. String equality ignores case (also for Latin,
+Greek and Cyrillic letters) and uses a wildcard match when the right literal contains `*` or
+`?`. An absent property is undefined.
 Neither `==` nor `!=` succeeds with an undefined operand. The checker tries (A, B) and then
 (B, A).
 
@@ -264,6 +265,15 @@ not in a footprint is in no sheet. The group is part of the interned `RuleItem` 
 asks for it. KiCad refuses the whole rule file if one of these functions has no name to look for,
 and HyperDRC does the same. Names are compared with a port of `wxString::Matches`, which is not a
 usual wildcard match (`a*?` matches `a`).
+
+**Fields of footprints.** The reader keeps the fields of each footprint as KiCad has them
+(`Loader::read_field`): Reference, Value, Datasheet and Description, which each footprint has, and
+then the others in the order of the file. If a name occurs again, the last text counts. Most fields
+are in lists that the parser skips, so the reader takes the name and the text from the raw text
+(`leading_atoms`) and builds no tree. Some properties are not fields to KiCad, such as `Footprint`,
+and `Sheetname` in files before version 20230620. Hidden `fp_text user` is a field to KiCad 10.
+`getField()` gives the text as it is in the file. It is an empty string for each item that is not a
+footprint, not an undefined value, so `!=` can be true.
 
 **Area and courtyard functions** (`intersectsArea`, `enclosedByArea`, `intersectsKeepout` and
 the deprecated `insideArea`, `intersectsCourtyard` and its front and back forms) depend on

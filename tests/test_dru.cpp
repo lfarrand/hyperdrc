@@ -41,6 +41,14 @@ public:
     std::string_view footprint_lib_id(int fp) const override { return fp == 0 ? "Package_QFP:LQFP-48" : "Resistor_SMD:R_0603"; }
     std::string_view footprint_sheet(int fp) const override { return sheets[static_cast<std::size_t>(fp)]; }
     std::string_view group_name(int g) const override { return g == 0 ? "Buck A" : g == 1 ? "" : "boost"; }
+    std::string_view footprint_field(int fp, std::string_view name) const override {
+        if (fp != 0) return {};
+        if (name == "Voltage") return "230V";
+        if (name == "Value") return "10\xC2\xB5" "F";
+        if (name == "Stars") return "a*c";
+        if (name == "Number") return "5";
+        return {};
+    }
     int group_parent(int g) const override { return g == 1 ? 0 : -1; }  // the group with no name is in 'Buck A'
     std::vector<std::string> sheets = {"/power/buck/", "", "/", "/a\\/b/c/"};
     std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int) const override {
@@ -107,6 +115,11 @@ TEST_CASE("kicad wildcard and diff pair suffix", "[dru]") {
     CHECK(kicad_matches("In?.Cu", "In1.Cu"));
     CHECK_FALSE(kicad_matches("In?.Cu", "In12.Cu"));
     CHECK(kicad_matches("a*b*c", "aXbYc"));
+    // '?' is one character, not one byte
+    CHECK(kicad_matches("10?F", "10\xC2\xB5" "F"));
+    CHECK(kicad_matches("*?F", "10\xC2\xB5" "F", false));
+    CHECK_FALSE(kicad_matches("10??F", "10\xC2\xB5" "F"));
+    CHECK_FALSE(kicad_matches("*b??d", "ab\xC2\xB5" "d"));
     CHECK_FALSE(kicad_matches("a*b", "aXc"));
     // wxString::Matches is not a usual wildcard match: '?' after '*' matches nothing too, ...
     CHECK(kicad_matches("a*?", "a"));
@@ -809,4 +822,80 @@ TEST_CASE("bound conditions use the board and the complete set of inputs", "[dru
     CHECK(check(0, 1));
     CHECK_FALSE(check(0, 3));
     CHECK(w.names == 0);
+}
+
+TEST_CASE("text that is not ASCII is compared in any case", "[dru]") {
+    // As KiCad 10.0.9 compares these (checked with kicad-cli): '==' in lower case, a pattern in
+    // upper case.
+    const std::string kOhm = "\xE2\x84\xA6", kMicro = "\xC2\xB5", kMu = "\xCE\xBC";
+    auto same = [](const std::string& text, const std::string& rule) { return evaluate_number("'" + text + "' == '" + rule + "'") == 1.0; };
+    CHECK(same("Ω é", "ω É"));
+    CHECK(same("4K7Ω", "4k7ω"));
+    CHECK(same("4K7Ω", "?k?ω*"));
+    CHECK(same("ДЁ", "дё"));
+    CHECK(same("дё", "ДЁ*"));
+    CHECK(same("ÿ", "Ÿ"));
+    CHECK(same("Ÿ", "ÿ*"));
+    CHECK(same("ς", "Σ*"));
+    CHECK_FALSE(same("ς", "Σ"));
+    CHECK_FALSE(same("×", "÷"));
+    CHECK_FALSE(same("×", "÷*"));
+    CHECK(same("10" + kMicro + "F", "10" + kMicro + "f"));
+    CHECK_FALSE(same("10" + kMicro + "F", "10" + kMu + "F"));
+    CHECK(same("10" + kMicro + "F", "10" + kMu + "*"));
+    CHECK(same(kOhm, "Ω"));
+    CHECK_FALSE(same(kOhm, "Ω*"));
+    CHECK(same("1" + kOhm, "?" + kOhm));
+    CHECK(same("漢x", "漢X"));
+    CHECK(same("漢x", "?X"));
+    CHECK_FALSE(same("漢", "字"));
+    CHECK(same("\xFFx", "\xFFX"));  // not UTF-8
+    CHECK_FALSE(same("\xC3", "\xC3\xA9"));
+}
+
+TEST_CASE("getField gives the text of a footprint's field", "[dru]") {
+    RuleItem u1;
+    u1.type = RuleItemType::Footprint;
+    u1.footprint = 0;
+    RuleItem r12 = u1;
+    r12.footprint = 1;
+    CHECK(eval("A.getField('Voltage') == '230V'", u1));
+    CHECK(eval("A.GETFIELD('Voltage') == '230v'", u1));       // function and text in any case,
+    CHECK_FALSE(eval("A.getField('voltage') == '230V'", u1));  // but the field's name exactly
+    CHECK_FALSE(eval("A.getField('Volt*') == '230V'", u1));
+    CHECK(eval("A.getField('Voltage') == '2*V'", u1));
+    CHECK(eval("A.getField('Value') == '10?F'", u1));
+    CHECK_FALSE(eval("A.getField('Value') == '10??F'", u1));
+    // a field that holds '*' is not a pattern; the text of the rule is
+    CHECK_FALSE(eval("'abc' == A.getField('Stars')", u1));
+    CHECK(eval("A.getField('Stars') == 'a*c'", u1));
+    CHECK_FALSE(eval("A.getField('Voltage') == '230V'", r12));
+    // no such field: empty, which is a value (so != is true)
+    CHECK(eval("A.getField('None') == ''", u1));
+    CHECK(eval("A.getField('None') != 'x'", u1));
+    CHECK_FALSE(eval("A.getField('None') != ''", u1));
+    // text is no number, and is not true
+    CHECK_FALSE(eval("A.getField('Number') == 5mm", u1));
+    CHECK_FALSE(eval("A.getField('Number') > 4mm", u1));
+    CHECK_FALSE(eval("A.getField('Number')", u1));
+
+    // only the footprint has fields: its pads, tracks and an absent B give empty text
+    RuleItem p = pad(1, 0), t = track(1, 0);
+    for (const RuleItem* it : {&p, &t}) {
+        CHECK(eval("A.getField('Voltage') == ''", *it));
+        CHECK_FALSE(eval("A.getField('Voltage') == '230V'", *it));
+    }
+    CHECK(eval("B.getField('Voltage') == ''", u1));
+    CHECK(eval("A.getField('Voltage') == '230V' && B.getField('Voltage') == ''", p, &u1));  // the other way round
+    CHECK(eval("AB.getField('Voltage') == '230V'", u1, &r12));                               // AB is A
+
+    Condition c = compile_condition("A.getField('Voltage') == 'x'");
+    CHECK(c.uses_footprint);
+    CHECK(c.per_item);
+    CHECK_FALSE(c.uses_b);
+    CHECK_THAT(compile_condition("A.getField() == 'x'").error, ContainsSubstring("missing field name"));  // as KiCad: no rule of the file is used
+    CHECK(eval("A.getField('') == ''", u1));
+    CHECK(compile_condition("A.getField(5mm) == 'x'").unsupported.size() == 1);
+    CHECK(compile_condition("A.getField(A.Reference) == 'x'").unsupported.size() == 1);
+    CHECK_FALSE(evaluate_number("A.getField('x')"));
 }

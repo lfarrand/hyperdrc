@@ -80,18 +80,23 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   net names and classes (`A.NetName == 'USB_*'`, `A.NetClass == 'HV'`, `hasNetclass()`), item
   types and properties (`A.Type == 'Via'`, `A.Pad_Type`, `A.Via_Type`, `A.Width`,
   `A.Fabrication_Property`, `A.Net != B.Net`), layers (`(layer outer)`, `A.existsOnLayer()`),
-  footprints (`A.memberOfFootprint('U1')`, `A.Reference`), groups (`A.memberOfGroup('Buck*')`),
+  footprints (`A.memberOfFootprint('U1')`, `A.Reference`), the fields of a footprint
+  (`A.getField('Voltage') == '230V'`, see below), groups (`A.memberOfGroup('Buck*')`),
   schematic sheets (`A.memberOfSheet('/power/')`, `A.memberOfSheetOrChildren('/power/')`),
   diff pairs (`A.inDiffPair('*')`, `isCoupledDiffPair()`), and areas and courtyards (`A.intersectsArea('underBGA')`,
   `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
   `track_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
   `track_segment_length`, `disallow` and `creepage` (section 5a). A rule using
-  something HyperDRC can't evaluate yet (`fromTo()`, `getField()`, text variables, ...)
+  something HyperDRC can't evaluate yet (`fromTo()`, component classes, text variables, ...)
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
   Use a nonempty string for a group or sheet name. An empty name, a missing name,
   a property such as `A.Reference` or a single number without units can invalidate the file.
   `--no-custom-rules` ignores the file.
+  `getField()` gives the text of a field only if the item is a footprint, as in KiCad 10. Use it
+  in a rule such as `disallow footprint`. For a pad, a track, a via or a zone it gives an empty
+  text, also when the item is part of a footprint. A field that the footprint does not have gives
+  an empty text too. Write the name of the field exactly, with its capital letters.
 - **Rule areas** (keepouts): tracks, vias, pads, copper pours and footprints they bar.
 
 Any rule can be overridden on the command line (`--clearance-um 150`, `--netclass HV=2000`,
@@ -331,7 +336,7 @@ order is fixed: sorted by type and then by item, identical for any thread count.
   report when present, and creepage then says it is not fully checked), and custom
   `disallow text` / `disallow graphic` rules (reported as not applied).
 - Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
-- A few custom rule functions: `fromTo()`, `getField()`, component classes, and the
+- A few custom rule functions: `fromTo()`, component classes, and the
   `'A'`/`'B'` forms of the area functions. A rule using one is reported as not applied.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the

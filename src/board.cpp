@@ -13,6 +13,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -30,6 +31,12 @@
 #include "sexpr_parallel.hpp"
 
 namespace hd {
+
+std::string_view Footprint::field(std::string_view name) const {
+    for (const FootprintField& f : fields)
+        if (f.name == name) return f.text;
+    return {};
+}
 
 bool Footprint::has_attribute(std::string_view a) const {
     return std::find(attributes.begin(), attributes.end(), a) != attributes.end();
@@ -1492,8 +1499,64 @@ private:
         b_.zones.push_back(std::move(z));
     }
 
+    // A footprint's (property NAME TEXT ...) or (fp_text KIND TEXT ...), put in its fields as
+    // KiCad 10.0.9 does (pcb_io_kicad_sexpr_parser.cpp). `own` counts the fields it added.
+    void read_field(const SNode& n, Footprint& fp, int& own) {
+        SNode raw_atoms[4];
+        std::span<const SNode> atoms = n.items;
+        std::string_view raw;
+        if (n.skipped) {
+            raw = text_.substr(n.raw_begin, n.raw_end - n.raw_begin);
+            atoms = {raw_atoms, leading_atoms(raw, raw_atoms)};
+        }
+        const bool property = n.head() == "property";
+        std::size_t at = 2;
+        // KiCad 7 and older: (fp_text user locked "text" ...).
+        if (!property && atoms.size() > 2 && !atoms[2].is_list && !atoms[2].quoted && atoms[2].atom == "locked") at = 3;
+        if (atoms.size() <= at || atoms[1].is_list || atoms[at].is_list) return;
+        std::string name = n.skipped ? std::move(raw_atoms[1].atom) : atoms[1].atom;
+        std::string text = n.skipped ? std::move(raw_atoms[at].atom) : atoms[at].atom;
+        auto set = [&](std::string_view field) {
+            for (FootprintField& f : fp.fields)
+                if (f.name == field) {
+                    f.text = std::move(text);
+                    return true;
+                }
+            return false;
+        };
+        if (property) {
+            if (version_ < 20230620) {  // before fields, properties held other things too
+                if (name == "ki_keywords" || name == "ki_locked" || name == "Sheetfile" || name == "Sheet file") return;
+                if (name == "Sheetname" || name == "Sheet name") {
+                    fp.sheet = std::move(text);
+                    return;
+                }
+                if (name == "ki_description") {
+                    set("Description");
+                    return;
+                }
+            }
+            if (name == "ki_fp_filters" || name == "Footprint" || set(name)) return;
+            // Its ordinal, which names a field that has no name: from 42 up.
+            const int ordinal = 42 + own++;
+            if (name.empty()) name = "Field" + std::to_string(ordinal);
+            fp.fields.push_back({std::move(name), std::move(text)});
+            return;
+        }
+        for (const auto& [code, variable] : {std::pair{"%V", "${VALUE}"}, std::pair{"%R", "${REFERENCE}"}})
+            for (std::size_t p = text.find(code); p != std::string::npos; p = text.find(code, p)) text.replace(p, 2, variable);
+        if (name == "reference") set("Reference");
+        else if (name == "value") set("Value");
+        // Hidden text is a field to KiCad 10, named by how many there are already. A field with
+        // that name can be there: the first one counts.
+        else if (name == "user" && (n.skipped ? raw.find("hide") != std::string_view::npos && hidden(parse_sexpr(raw)) : hidden(n)))
+            fp.fields.push_back({"Field" + std::to_string(fp.fields.size()), std::move(text)});
+    }
+
     void read_footprint(const SNode& n) {
         Footprint fp;
+        fp.fields.reserve(16);
+        for (const char* always : {"Reference", "Value", "Datasheet", "Description"}) fp.fields.push_back({always, ""});
         fp.line = n.line;
         if (n.size() > 1 && !n.items[1].is_list) fp.lib_id = n.items[1].atom;
         if (const auto* id = n.find("uuid"); id && id->skipped) fp.uuid = direct(*id).value;
@@ -1561,18 +1624,14 @@ private:
         Placement place{fp.at, fp.angle};
         const int index = static_cast<int>(b_.footprints.size());
         fp.first_pad = static_cast<int>(b_.pads.size());
-        int copper_graphics = 0, copper_text = 0;
+        int copper_graphics = 0, copper_text = 0, own_fields = 0;
         for (const auto& c : n.items) {
-            if (!c.is_list || (c.skipped && c.head() != "pad")) continue;
+            if (!c.is_list) continue;
             const std::string& h = c.head();
-            if (h == "property" || h == "fp_text") {
-                bool ref = c.size() > 2 && !c.items[1].is_list &&
-                           ((h == "property" && c.items[1].atom == "Reference") || (h == "fp_text" && c.items[1].atom == "reference"));
-                if (ref && !c.items[2].is_list) fp.reference = c.items[2].atom;
-                // Before KiCad 8 the sheet of a footprint was a property.
-                if (version_ < 20230620 && h == "property" && c.size() > 2 && !c.items[1].is_list && !c.items[2].is_list &&
-                    (c.items[1].atom == "Sheetname" || c.items[1].atom == "Sheet name"))
-                    fp.sheet = c.items[2].atom;
+            const bool text = h == "property" || h == "fp_text";
+            if (text) read_field(c, fp, own_fields);
+            if (c.skipped && h != "pad") continue;
+            if (text) {
                 if (const SNode* l = c.find("layer"); l && l->size() > 1 && b_.copper_index(l->atom_at(1)) >= 0) {
                     ++copper_text;
                     if (!hidden(c)) ++b_.unread_copper;
@@ -1601,6 +1660,7 @@ private:
                 }
             }
         }
+        fp.reference = fp.fields[0].text;
         // Before KiCad 7, a net tie was a footprint whose keywords began "net tie": all its pads.
         if (version_ <= 20220815 && fp.net_tie_groups.empty())
             if (const SNode* t = n.find("tags"); t && t->size() > 1 && !t->items[1].is_list && t->items[1].atom.rfind("net tie", 0) == 0) {
@@ -1650,8 +1710,7 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw) {
         return ends("CrtYd") || name == "Edge.Cuts" || ends(".Cu");
     }
     if (kw == "property" || kw == "fp_text")
-        return contains(raw.substr(0, 40), "\"Reference\"") || contains(raw.substr(0, 40), "reference") || contains(raw, ".Cu\"") ||
-               contains(raw.substr(0, 40), "\"Sheetname\"") || contains(raw.substr(0, 40), "\"Sheet name\"");
+        return contains(raw.substr(0, 40), "\"Reference\"") || contains(raw.substr(0, 40), "reference") || contains(raw, ".Cu\"");
     return false;
 }
 

@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <memory_resource>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -78,6 +79,11 @@ SNode parse_sexpr(std::string_view text, const ParseFilter& filter);
 // of the rest of the parse to `times` (may be null). The filter's functions are called on
 // those threads. The tree is the same for any number of them.
 SNode parse_sexpr(std::string_view text, const ParseFilter& filter, StageTimes* times, unsigned threads = 0);
+
+// The atoms that a list starts with (its text from '(' on): the keyword, then what follows it, up
+// to the first list or the end. Fills `out` and returns how many there are. For skipped lists,
+// whose names and values are read later from the raw text.
+std::size_t leading_atoms(std::string_view list, std::span<SNode> out);
 
 // True if `s` parses completely as a finite floating point number.
 bool parse_number(std::string_view s, double& out);

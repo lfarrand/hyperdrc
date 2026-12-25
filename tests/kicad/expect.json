@@ -468,6 +468,22 @@
         "track_segment_length/error": 7,
         "hole_clearance/error": 2
       }
+    },
+    "rule_fields": {
+      "why": "getField() (item 66), one footprint for each case with a rule that disallows it: the text in any case and as a pattern ('?' is one character of UTF-8, not one byte), the name exactly, a field that is empty or is not there (an empty text, so != is true), AB and an absent B, a text that is a pattern or a variable (not used as one), the last of two fields with one name, Footprint and ki_fp_filters (never fields), a field with no name (Field42 and up), hidden fp_text (a field) and fp_text value; then a pad, tracks and a pair of tracks, which have no fields and give an empty text",
+      "kicad": {
+        "clearance/error": 1,
+        "items_not_allowed/error": 25,
+        "track_width/error": 1
+      }
+    },
+    "rule_fields_old": {
+      "why": "rule_fields as a file of KiCad 7 (version 20221018): Sheetname, Sheet file and ki_keywords are not fields, and ki_description is the Description",
+      "kicad": {
+        "clearance/error": 1,
+        "items_not_allowed/error": 23,
+        "track_width/error": 1
+      }
     }
   }
 }

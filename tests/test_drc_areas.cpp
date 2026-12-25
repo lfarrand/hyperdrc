@@ -223,6 +223,35 @@ TEST_CASE("custom disallow rules: kinds, layers, severities, holes", "[drc][dru]
     CHECK_THAT(describe(b, v[0]), ContainsSubstring("barred by rule 'b'"));
 }
 
+TEST_CASE("a rule on the fields of a footprint", "[drc][dru]") {
+    Pcb p(false);
+    auto part = [&](const std::string& ref, int x, const std::string& voltage) {
+        p.raw("(footprint \"L:X\" (layer \"F.Cu\") (at " + std::to_string(x) + " 10) (property \"Reference\" \"" + ref + "\")" + voltage +
+              " (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"N\")))");
+    };
+    part("R1", 10, "(property \"Voltage\" \"230V\")");
+    part("R2", 20, "(property \"Voltage\" \"12V\")");
+    part("R3", 30, "");
+    part("R4", 40, "(property \"Voltage\" \"230V\")");
+    Board b = read_board(p.str());
+    auto found = [&](const std::string& condition, const std::string& what) {
+        Rules r = with_rules(b, "(version 1)\n(rule x (condition \"" + condition + "\") (constraint disallow " + what + "))\n");
+        std::vector<int> out;
+        for (int threads : {1, 4}) {
+            DrcResult res = check(b, r, threads);
+            std::vector<int> now;
+            for (const Violation& v : barred(res)) now.push_back(v.items[0].index);
+            if (threads == 1) out = now;
+            else CHECK(now == out);
+        }
+        return out;
+    };
+    CHECK(found("A.getField('Voltage') == '230V'", "footprint") == std::vector<int>{0, 3});
+    CHECK(found("A.getField('Voltage') != '230V'", "footprint") == std::vector<int>{1, 2});
+    CHECK(found("A.getField('Voltage') == '230V'", "pad").empty());        // a pad has no fields
+    CHECK(found("A.getField('Voltage') == ''", "pad").size() == 4);
+}
+
 TEST_CASE("area functions in rule conditions", "[drc][dru][area]") {
     Pcb p(false);
     p.raw(area("fast", "\"F.Cu\" \"B.Cu\"", 5, 5, 25, 25, "", "0000aaaa-0000-4000-8000-000000000001"));

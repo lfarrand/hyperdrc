@@ -34,6 +34,7 @@ class Board:
         self.dru = dru
         self.default_class = default_class or {}
         self.project_patterns = []
+        self.version = 20241229
 
     def uuid(self, fixed=None):
         if fixed:
@@ -101,10 +102,10 @@ class Board:
                    '\n\t\t(31 "F.CrtYd" user "F.Courtyard")\n\t\t(29 "B.CrtYd" user "B.Courtyard")'
                    '\n\t\t(35 "F.Fab" user)\n\t\t(33 "B.Fab" user)')
         nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(self.nets))
-        return ('(kicad_pcb\n\t(version 20241229)\n\t(generator "hyperdrc-tests")\n\t(generator_version "9.0")\n'
+        return ('(kicad_pcb\n\t(version %d)\n\t(generator "hyperdrc-tests")\n\t(generator_version "9.0")\n'
                 '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")\n'
                 '\t(layers\n%s\n\t)\n\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t)\n%s\n%s\n)\n') % (
-                    layers, nets, "\n".join(self.items))
+                    self.version, layers, nets, "\n".join(self.items))
 
     def project(self):
         ds = {"rules": self.rules}
@@ -1990,6 +1991,85 @@ def area_rules():
     return b
 
 
+def rule_fields(name="rule_fields"):
+    """Item 66: getField(). One footprint for each case, with a rule for it that disallows it if
+    KiCad gives the field that text. Only a footprint has fields: a pad, a track and an absent B
+    give an empty text, which is a value ('!=' is true for it)."""
+    prop = lambda n, v: '(property "%s" "%s" (at 0 2 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))' % (n, v, b.uuid())
+    bare = lambda n, v: '(property "%s" "%s")' % (n, v)
+    text = lambda kind, v, end="": '(fp_text %s "%s" (at 0 3 0) (layer "F.Fab")%s (uuid "%s") (effects (font (size 1 1))))' % (kind, v, end, b.uuid())
+    b = Board(name)
+    # The content of the footprint, and the condition on it. X: KiCad finds the condition true.
+    volt = lambda: prop("Voltage", "230V")
+    cases = [
+        (volt, "A.getField('Voltage') == '230V'"),                                      # X
+        (volt, "A.getField('Voltage') != '230V'"),
+        (volt, "A.getField('Voltage') == '230v'"),                                      # X: the text in any case
+        (volt, "A.getField('voltage') == '230V'"),                                      # the name exactly
+        (volt, "A.getField('Volt*') == '230V'"),                                        # the name is no pattern
+        (volt, "A.getField('Voltage') == '2?0*'"),                                      # X: the text of the rule is
+        (volt, "A.getField('None') == ''"),                                             # X: no such field
+        (volt, "A.getField('None') != 'x'"),                                            # X
+        (volt, "A.getField('Voltage')"),                                                # text is not true
+        (volt, "A.getField('Voltage') > 1mm"),                                          # nor a number
+        (volt, "AB.getField('Voltage') == '230V'"),                                     # X: AB is A
+        (volt, "B.getField('Voltage') == ''"),                                          # X: there is no B
+        (lambda: prop("Empty", ""), "A.getField('Empty') == ''"),                       # X
+        (lambda: prop("Empty", ""), "A.getField('Empty') == '?*'"),
+        (lambda: prop("Star", "a*c"), "'abc' == A.getField('Star')"),                   # the text of a field is no pattern
+        (lambda: prop("Star", "a*c"), "A.getField('Star') == 'a*c'"),                   # X
+        (lambda: prop("Value", "10\u00b5F"), "A.getField('Value') == '10?F'"),          # X: '?' is a character, not a byte
+        (lambda: prop("Value", "10\u00b5F"), "A.getField('Value') == '10??F'"),
+        (lambda: prop("Value", "10\u00b5F"), "A.getField('Value') == '10\u00b5f'"),     # X
+        (lambda: prop("Note", '5 \\"in\\" (x)'), "A.getField('Note') == '5 ?in? (x)'"),  # X
+        (lambda: "", "A.getField('Reference') == 'F*' && A.getField('Datasheet') == ''"),  # X: always there
+        (lambda: prop("Datasheet", "~"), "A.getField('Datasheet') == '~'"),             # X
+        (lambda: prop("Value", "${REFERENCE}"), "A.getField('Value') == 'F*'"),         # not expanded
+        (lambda: prop("Value", "${REFERENCE}"), "A.getField('Value') == '?{*}'"),       # X
+        (lambda: volt() + prop("Voltage", "12V"), "A.getField('Voltage') == '12V'"),    # X: the last one
+        (lambda: prop("Footprint", "a:b"), "A.getField('Footprint') == 'a:b'"),         # never a field
+        (lambda: prop("ki_fp_filters", "R_*"), "A.getField('ki_fp_filters') != ''"),    # nor this
+        # Before file version 20230620 these are not fields, or are the description:
+        (lambda: bare("Sheetname", "top"), "A.getField('Sheetname') == 'top'"),
+        (lambda: bare("Sheet file", "top"), "A.getField('Sheet file') == 'top'"),
+        (lambda: bare("ki_keywords", "k"), "A.getField('ki_keywords') == 'k'"),
+        (lambda: bare("ki_description", "d"), "A.getField('Description') == 'd'"),
+        (lambda: prop("", "a") + prop("", "b"), "A.getField('Field43') == 'b'"),        # X: numbered from 42
+        (lambda: text("user", "h", " (hide yes)"), "A.getField('Field4') == 'h'"),      # X: hidden text is a field
+        (lambda: volt() + text("user", "h", " hide"), "A.getField('Field5') == 'h'"),   # X
+        (lambda: text("user", "h"), "A.getField('Field4') == 'h'"),                     # text that shows is not
+        (lambda: text("value", "4k7 %R"), "A.getField('Value') == '4k7 ?{REF*}'"),  # X
+        (lambda: text("value locked", "4k7"), "A.getField('Value') == '4k7'"),          # X
+    ]
+    smd = '(size 1 1) (layers "F.Cu" "F.Mask")'
+    dru = ["(version 1)"]
+    for i, (content, cond) in enumerate(cases):
+        ref = "F%d" % (i + 1)
+        b.footprint(ref, 5 * (i % 10), 10 * (i // 10), 0, [("1", "smd", "rect", (0, 0), 0, smd)], extra=content())
+        dru.append("(rule %s (condition \"A.Reference == '%s' && %s\") (constraint disallow footprint))" % (ref, ref, cond.replace('"', '\\"')))
+    # Items that are not footprints: X for the pad of F1, the track W and the pair C, D.
+    b.track(0, 40, 5, 40, 0.2, "F.Cu", "W").track(10, 40, 15, 40, 0.2, "F.Cu", "V")
+    b.track(20, 40, 25, 40, 0.2, "F.Cu", "C").track(20, 40.5, 25, 40.5, 0.2, "F.Cu", "D")
+    b.track(30, 40, 35, 40, 0.2, "F.Cu", "E").track(30, 40.5, 35, 40.5, 0.2, "F.Cu", "G")
+    dru += [
+        "(rule pad_none (condition \"A.memberOfFootprint('F1') && A.getField('Voltage') == ''\") (constraint disallow pad))",
+        "(rule pad_volt (condition \"A.memberOfFootprint('F2') && A.getField('Voltage') == '230V'\") (constraint disallow pad))",
+        "(rule w (condition \"A.NetName == 'W' && A.getField('Voltage') != 'x' && B.getField('Voltage') == ''\") (constraint track_width (min 0.3mm)))",
+        "(rule v (condition \"A.NetName == 'V' && A.getField('Voltage') == 'x'\") (constraint track_width (min 0.3mm)))",
+        "(rule c (condition \"A.NetName == 'C' && B.getField('Voltage') == ''\") (constraint clearance (min 0.4mm)))",
+        "(rule e (condition \"A.NetName == 'E' && B.getField('Voltage') == 'G'\") (constraint clearance (min 0.4mm)))"]
+    b.dru = "\n".join(dru) + "\n"
+    b.outline(-5, -5, 55, 45)
+    return b
+
+
+def rule_fields_old():
+    """The same board as a file of KiCad 7, where some properties are not fields."""
+    b = rule_fields("rule_fields_old")
+    b.version = 20221018
+    return b
+
+
 def creep_zones_board(folder=HERE):
     """Creepage from zone fills (KiCad fills the pours first, as in zones_board): an HV pour on
     F.Cu against an LV track, and an LV pour on B.Cu against an HV track."""
@@ -2021,6 +2101,8 @@ def main():
         make().write()
     creep_zones_board()
     area_rules().write()
+    rule_fields().write()
+    rule_fields_old().write()
     zones_board()
     keepouts_board()
 

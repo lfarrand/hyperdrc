@@ -290,6 +290,10 @@ public:
     int group_parent(int g) const override {
         return g >= 0 && static_cast<std::size_t>(g) < b_.groups.size() ? b_.groups[static_cast<std::size_t>(g)].parent : -1;
     }
+    std::string_view footprint_field(int fp, std::string_view name) const override {
+        return fp >= 0 && static_cast<std::size_t>(fp) < b_.footprints.size() ? b_.footprints[static_cast<std::size_t>(fp)].field(name)
+                                                                             : std::string_view();
+    }
     std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int layer) const override {
         if (!areas_) return std::nullopt;
         const int c = areas_->call(fn, arg);

@@ -166,6 +166,20 @@ TEST_CASE("sexpr can filter the children of chosen top-level items", "[sexpr]") 
     CHECK_THROWS_WITH(parse_sexpr("(a (footprint (fp_line (x)", f), ContainsSubstring("unterminated list"));
 }
 
+TEST_CASE("sexpr reads the atoms that a list starts with", "[sexpr]") {
+    SNode out[4];
+    REQUIRE(leading_atoms("(property \"a \\\"b\\\" (c)\"\n  bare (at 1 2) after)", out) == 3);
+    CHECK(out[0].atom == "property");
+    CHECK_FALSE(out[0].quoted);
+    CHECK(out[1].atom == "a \"b\" (c)");
+    CHECK(out[1].quoted);
+    CHECK(out[2].atom == "bare");
+    CHECK(leading_atoms("(a b c d e f)", out) == 4);  // no more than there is room for
+    CHECK(leading_atoms("(a)", out) == 1);
+    CHECK(leading_atoms("( (a))", out) == 0);
+    CHECK(leading_atoms("(a b", out) == 2);
+}
+
 TEST_CASE("large files are parsed in parallel, with the same tree and lines", "[sexpr]") {
     // Over 4 MB: parsed on several threads when the machine has them.
     std::string text = "(kicad_pcb (version 20241229)\n \"a \\\"quoted\\\"\nstring\" atom\n";

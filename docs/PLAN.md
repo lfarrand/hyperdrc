@@ -427,7 +427,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | none | not started |
 | 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | not started |
 | 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | in progress |
-| 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | not started |
+| 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | in progress |
 | 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | not started |
 | 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | not started |
 | 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` (new) | 10, 11 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 5 in progress, 34 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 21 done, 6 in progress, 33 ready, 60 waiting. In progress: 15, 24, 52, 53, 65, 66. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -646,7 +646,7 @@ flowchart LR
   subgraph gM ["M: The rule language"]
     i64["64 fromTo()"]:::waiting
     i65["65 memberOfGroup(), memberOfSheet() and..."]:::busy
-    i66["66 getField() and footprint fields"]:::ready
+    i66["66 getField() and footprint fields"]:::busy
     i67["67 Component classes"]:::ready
     i68["68 The 'A' and 'B' forms, and the old function..."]:::ready
     i69["69 Each property of the rule language"]:::waiting
@@ -2795,7 +2795,7 @@ HyperDRC can evaluate the outer call.
   (`drc_rule_parser.cpp`). HyperDRC applied it to through vias only, as for a keepout. The generated
   board of seed 60 showed it. It is corrected, and `rule_members` has one via of each kind for it.
 
-#### 66. `getField()` and footprint fields
+#### 66. `getField()` and footprint fields (in progress)
 
 **Why:** A rule with `getField()` is not applied.
 
@@ -2807,6 +2807,26 @@ HyperDRC can evaluate the outer call.
 **Tests:** Unit tests for a field that exists, one that does not, and an empty one.
 
 **Done when:** The fixture matches KiCad.
+
+**In progress (2026-12-24).** The code, the fixtures and the local checks are complete. The checks in
+CI on Linux and Windows are pending. `rule_fields` has 27 findings in the two checkers and
+`rule_fields_old` has 25, none missed and none extra.
+
+- *Only a footprint has fields.* For a pad, a track or an absent `B`, `getFieldFunc`
+  (`pcbexpr_functions.cpp`) gives an empty text, also if the item is part of a footprint. It does not
+  give the field of that footprint. The text is a value, so `!=` can be true.
+- *Fixtures.* The cases are in two boards of their own and not in `rule_members`. One board has the
+  file version of KiCad 7, in which some properties are not fields. `rule_members` cannot show this.
+- *Names.* The name must agree exactly. If a name occurs again, the last text counts. `Footprint` and
+  `ki_fp_filters` are not fields. A field with no name gets the name `Field42`, `Field43`, and so on.
+  Hidden `fp_text user` becomes a field.
+- *Letters that are not ASCII.* Values contain letters such as `µ` and `Ω`. In `==`, KiCad compares
+  such letters in any case, and `?` is one character, not one byte. HyperDRC now does the same for
+  Latin-1, Greek and Cyrillic letters. This also applies to the names of nets and classes.
+  Letters of other alphabets must have the same case.
+- *Randomised parity.* About a third of the generated boards have fields and rules that ask for
+  them (`Gen.fields` in `tools/parity_fuzz.py`). The other boards did not change.
+- *Speed.* The reader needs 1% to 2% more instructions on the two largest demo boards.
 
 #### 67. Component classes
 
