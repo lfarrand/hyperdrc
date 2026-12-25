@@ -66,6 +66,11 @@ struct ConnectivityStats {
 };
 
 struct DrcCache;
+struct CreepCacheStats {
+    bool full = true;
+    std::size_t reused = 0;
+    std::size_t searched = 0;
+};
 struct BoardSession {
     Board board;
     SNode root;
@@ -82,6 +87,8 @@ struct BoardSession {
     // Last connectivity pass stats (for tests and diagnostics).
     ConnectivityStats last_connectivity_stats() const;
 };
+
+CreepCacheStats creep_cache_stats(const BoardSession& session);
 
 void append_element(std::string_view text, const ParseFilter& filter, const std::vector<scan::Element>& elements,
                     std::size_t i, SNode& root);

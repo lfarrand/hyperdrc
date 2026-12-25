@@ -405,7 +405,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | done 2026-12-25 |
 | 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | done 2026-12-25 |
 | 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | done 2026-12-25 |
-| 44 | Incremental creepage | agent | `src/creepage_board.cpp`, `src/drc.cpp` | 16, 15 | not started |
+| 44 | Incremental creepage | agent | `src/creepage_board.cpp`, `src/drc.cpp` | 16, 15 | done 2026-12-25 |
 | 45 | A zone refill as an edit | agent | `src/board.cpp`, `src/drc.cpp` | 16 | done 2026-12-25 |
 | 46 | The live board through the IPC API, with no save | agent, Lee's machine | `kicad_plugin/hyperdrc`, `docs/BENCHMARKS.md` | 17, 40 | not started |
 | 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/hyperdrc`, `README.md` | 46 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 28 done, 5 in progress, 35 ready, 52 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 17, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 29 done, 5 in progress, 35 ready, 51 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 17, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -620,7 +620,7 @@ flowchart LR
     i41["41 The serve protocol: a specification and..."]:::done
     i42["42 Each check declares its reach"]:::done
     i43["43 Incremental connectivity"]:::done
-    i44["44 Incremental creepage"]:::waiting
+    i44["44 Incremental creepage"]:::done
     i45["45 A zone refill as an edit"]:::done
     i46["46 The live board through the IPC API, with no..."]:::waiting
     i47["47 The plugin as an IPC plugin"]:::waiting
@@ -2379,7 +2379,17 @@ ambiguity, option toggles, and cluster compaction) in `tests/test_incremental.cp
 connectivity times on `jetson-agx-thor-baseboard` are recorded in
 [BENCHMARKS.md](BENCHMARKS.md#incremental-connectivity-item-43).
 
-#### 44. Incremental creepage
+#### 44. Incremental creepage (done 2026-12-25)
+
+`DrcCache` holds `CreepCache` with the board surface (`CreepBody`), per-sheet snapshots,
+cached rule targets, per-network unreached arc counts and per-pair results. On a local edit
+(including zone refill diffs from item 45), only affected net pairs are searched again
+(barrier-proximate or modified pairs in `--creepage-kicad`; changed-component pairs in the
+physical model). Outline, unplated hole/slot, rule, stackup and mode changes fall back to a
+full creepage check. Differential tests verify byte-identical output across both models, and
+warm creepage times are recorded in
+[BENCHMARKS.md](BENCHMARKS.md#incremental-creepage-item-44). The private MPS Switching Cell
+board measurement runs in CI.
 
 **Why:** Creepage is the slowest check: 49 s on the MPS board in KiCad's model (item 15). An
 edit far from the high-voltage nets changes no path.

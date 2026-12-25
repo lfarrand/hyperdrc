@@ -5,7 +5,7 @@
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     if (size == 0) return 0;
-    const unsigned mode = data[0] % 3u;
+    const unsigned mode = data[0] % 4u;
     if (mode == 0) {
         hd::test::EditSequence seq;
         for (std::size_t i = 1; i < size && i < 65; ++i) {
@@ -18,9 +18,15 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             auto text = seq.change(data[i]);
             if (!seq.compare(text, seq.session.read(text))) std::abort();
         }
-    } else {
+    } else if (mode == 2) {
         hd::test::ZoneEditSequence seq;
         for (std::size_t i = 1; i < size && i < 65; ++i) {
+            auto text = seq.change(data[i]);
+            if (!seq.compare(text, seq.session.read(text))) std::abort();
+        }
+    } else {
+        hd::test::CreepEditSequence seq((data[0] & 4u) != 0, (data[0] & 8u) != 0);
+        for (std::size_t i = 1; i < size && i <= 48; ++i) {
             auto text = seq.change(data[i]);
             if (!seq.compare(text, seq.session.read(text))) std::abort();
         }

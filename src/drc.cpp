@@ -320,6 +320,113 @@ struct Requirement {
 // "error" is above "warning", and "warning" is above all others.
 int severity_rank(const std::string& severity) { return severity == "error" ? 2 : severity == "warning" ? 1 : 0; }
 
+int image(const Edits& e, ItemKind kind, int index, bool forward) {
+    if (index < 0) return -1;
+    const IndexMap* map = nullptr;
+    if (kind == ItemKind::Track) map = &e.tracks;
+    else if (kind == ItemKind::Via) map = &e.vias;
+    else if (kind == ItemKind::Pad) map = &e.pads;
+    else if (kind == ItemKind::Zone) map = &e.zones;
+    else return index;
+    const auto& table = forward ? map->next : map->prev;
+    const auto idx = static_cast<std::size_t>(index);
+    return idx < table.size() ? table[idx] : -1;
+}
+
+}  // namespace
+
+struct CreepRulesKey {
+    struct RuleKey {
+        std::size_t index = 0;
+        bool any_layer = true;
+        std::uint64_t copper_layers = 0;
+        bool non_copper = false;
+        std::string severity;
+        std::string condition;
+        std::vector<std::tuple<bool, double, bool, double>> constraints;  // (has_min, min, has_max, max)
+        bool operator==(const RuleKey&) const = default;
+    };
+    std::vector<RuleKey> rules;
+    std::map<std::string, std::vector<std::string>> assignments;
+    std::vector<std::pair<std::string, std::string>> patterns;
+    std::vector<std::pair<std::string, int>> class_priorities;
+    bool operator==(const CreepRulesKey&) const = default;
+};
+
+CreepRulesKey creep_rules_key(const Rules& rules) {
+    CreepRulesKey key;
+    if (rules.custom && rules.custom->errors.empty()) {
+        for (std::size_t i = 0; i < rules.custom->rules.size(); ++i) {
+            const DruRule& r = rules.custom->rules[i];
+            if (!r.applied()) continue;
+            CreepRulesKey::RuleKey rk;
+            rk.index = i;
+            rk.any_layer = r.layers.any;
+            rk.copper_layers = r.layers.copper;
+            rk.non_copper = r.layers.non_copper;
+            rk.severity = r.severity;
+            if (r.condition) rk.condition = r.condition->text;
+            for (const auto& c : r.constraints)
+                if (c.type == Constraint::Creepage)
+                    rk.constraints.emplace_back(c.min.has_value(), c.min.value_or(0.0), c.max.has_value(), c.max.value_or(0.0));
+            if (!rk.constraints.empty()) key.rules.push_back(std::move(rk));
+        }
+    }
+    key.assignments = rules.assignments;
+    for (const auto& p : rules.patterns) key.patterns.emplace_back(p.pattern, p.netclass);
+    for (const auto& [name, nc] : rules.classes) key.class_priorities.emplace_back(name, nc.priority);
+    return key;
+}
+
+// Persistent creepage state across local edits: board surface (outlines and unplated holes),
+// per-sheet geometry snapshots for invalidation, cached rule targets, per-network unreached
+// arc counts and per-pair search results.
+struct CreepCache {
+    struct CachedResult {
+        creep::Result r;
+        ItemRef a_ref{}, b_ref{};
+        int a_face = 0, b_face = 0;
+        double target = 0;
+        bool floats = false;
+    };
+    struct PieceInfo {
+        ItemRef ref;
+        std::size_t net = 0;
+        std::size_t float_idx = 0;
+    };
+    struct SheetSnapshot {
+        std::vector<BBox> net_box;
+        std::vector<char> has_net;
+        std::vector<PieceInfo> pieces;
+        std::vector<std::pair<int, BBox>> barriers;  // KiCad mode: straight track index + centre-line box
+        std::vector<BBox> float_box;                 // Physical mode: per-sheet floating item boxes
+        std::vector<std::size_t> comp;               // Physical mode: per-sheet <= worst components
+    };
+    using JobKey = std::tuple<std::size_t, std::size_t, std::size_t, std::size_t>;
+
+    bool valid = false;
+    bool kicad_mode = false;
+    bool conditional = false;
+    bool by_face = false;
+    double max_error = 0;
+    double thickness = 0;
+    double worst = 0;
+    std::size_t n_nets = 0;
+    std::size_t n_layers = 0;
+    CreepRulesKey rules_key;
+    CreepBody body;
+    std::vector<int> npth_pads;
+    std::vector<SheetSnapshot> sheets;
+    std::vector<double> net_limit;
+    std::vector<std::size_t> net_unreached;
+    std::vector<std::vector<std::size_t>> net_wanted;
+    std::unordered_map<std::uint64_t, double> targets;  // cached target_of(si, na, nb)
+    std::map<JobKey, CachedResult> results;
+    CreepCacheStats stats;
+};
+
+namespace {
+
 struct Checker {
     const Board& board;
     const Rules& rules;
@@ -1904,18 +2011,56 @@ struct Checker {
         return resolver.resolve(Constraint::Creepage, a, &b, layer);
     }
 
-    CreepStats creepage_checks(std::vector<Violation>& out, bool kicad_mode) const {
+    CreepStats creepage_checks(std::vector<Violation>& out, bool kicad_mode, CreepCache* cache = nullptr,
+                               const Edits* edits = nullptr) const {
         CreepStats stats;
-        if (!custom[static_cast<int>(Constraint::Creepage)]) return stats;
+        if (!custom[static_cast<int>(Constraint::Creepage)]) {
+            if (cache) *cache = {};
+            return stats;
+        }
         const double worst = resolver.worst(Constraint::Creepage);
-        if (worst <= 0) return stats;
+        if (worst <= 0) {
+            if (cache) *cache = {};
+            return stats;
+        }
         const bool conditional = resolver.has_conditional(Constraint::Creepage);
         // The rules can ask different amounts on the two outer faces when one names layers or
         // looks at the items; then each face is also searched by itself.
         const bool by_face = !kicad_mode && (conditional || resolver.has_layered(Constraint::Creepage));
-        const CreepBody body = creep_body(board, rules.max_error);
-        const std::vector<CreepSheet> sheets = creep_sheets(kicad_mode, by_face);
         const std::size_t nn = std::max<std::size_t>(board.nets.size(), 1);
+        const double thickness = std::max(0.0, board.thickness);
+
+        // Current NPTH holes/slots in the board: any change to them changes CreepBody walls.
+        std::vector<int> cur_npth;
+        for (std::size_t i = 0; i < board.pads.size(); ++i)
+            if (board.pads[i].attr == PadAttr::NPTH && board.pads[i].has_hole())
+                cur_npth.push_back(static_cast<int>(i));
+        CreepRulesKey cur_rules;
+        if (cache) cur_rules = creep_rules_key(rules);
+
+        bool can_reuse = edits && cache && cache->valid && cache->kicad_mode == kicad_mode &&
+                         cache->conditional == conditional && cache->by_face == by_face &&
+                         cache->max_error == rules.max_error && cache->thickness == thickness &&
+                         cache->worst == worst && cache->n_nets == nn &&
+                         cache->n_layers == board.copper_layers.size() && cache->rules_key == cur_rules;
+        if (can_reuse) {
+            for (int idx : cache->npth_pads)
+                if (image(*edits, ItemKind::Pad, idx, true) < 0) {
+                    can_reuse = false;
+                    break;
+                }
+            for (int idx : cur_npth)
+                if (image(*edits, ItemKind::Pad, idx, false) < 0) {
+                    can_reuse = false;
+                    break;
+                }
+        }
+
+        CreepBody owned_body;
+        const CreepBody& body = can_reuse ? cache->body : (owned_body = creep_body(board, rules.max_error));
+        const std::vector<CreepSheet> sheets = creep_sheets(kicad_mode, by_face);
+        if (can_reuse && cache->sheets.size() != sheets.size()) can_reuse = false;
+
         // Each net's box over every sheet (KiCad: NETINFO_ITEM::GetBoundingBox).
         std::vector<BBox> net_box(nn, empty_box());
         std::vector<bool> has(nn, false);
@@ -1942,25 +2087,133 @@ struct Checker {
         // for free, so the direct gap bounds nothing: there, two conductors can only be joined
         // by a path through conductors each within `worst` of the next, that is, in the same
         // group of the conductors chained by gaps of at most `worst`.
-        const std::size_t nodes = nn + float_box.size();
-        auto node_box = [&](std::size_t v) -> const BBox& { return v < nn ? net_box[v] : float_box[v - nn]; };
-        auto node_has = [&](std::size_t v) { return v < nn ? (v != 0 && has[v]) : true; };
-        std::vector<std::size_t> comp(nodes);
-        std::iota(comp.begin(), comp.end(), std::size_t{0});
-        if (!kicad_mode) {
+        auto build_components = [&](const std::vector<BBox>& nbox, const std::vector<char>& nhas,
+                                    const std::vector<BBox>& fbox) {
+            const std::size_t total = nn + fbox.size();
+            auto nbox_at = [&](std::size_t v) -> const BBox& { return v < nn ? nbox[v] : fbox[v - nn]; };
+            auto nhas_at = [&](std::size_t v) { return v < nn ? (v != 0 && nhas[v]) : true; };
+            std::vector<std::size_t> c(total);
+            std::iota(c.begin(), c.end(), std::size_t{0});
             auto find = [&](std::size_t v) {
-                while (comp[v] != v) v = comp[v] = comp[comp[v]];
+                while (c[v] != v) v = c[v] = c[c[v]];
                 return v;
             };
-            for (std::size_t a = 0; a < nodes; ++a) {
-                if (!node_has(a)) continue;
-                for (std::size_t b = a + 1; b < nodes; ++b)
-                    if (node_has(b) && box_gap(node_box(a), node_box(b)) <= worst) {
+            for (std::size_t a = 0; a < total; ++a) {
+                if (!nhas_at(a)) continue;
+                for (std::size_t b = a + 1; b < total; ++b)
+                    if (nhas_at(b) && box_gap(nbox_at(a), nbox_at(b)) <= worst) {
                         const std::size_t ra = find(a), rb = find(b);
-                        if (ra != rb) comp[std::max(ra, rb)] = std::min(ra, rb);
+                        if (ra != rb) c[std::max(ra, rb)] = std::min(ra, rb);
                     }
             }
-            for (std::size_t v = 0; v < nodes; ++v) comp[v] = find(v);
+            for (std::size_t v = 0; v < total; ++v) c[v] = find(v);
+            return c;
+        };
+        std::vector<char> has_char(nn, 0);
+        for (std::size_t n = 0; n < nn; ++n) has_char[n] = has[n] ? 1 : 0;
+        std::vector<std::size_t> comp(nn + float_box.size());
+        std::iota(comp.begin(), comp.end(), std::size_t{0});
+        if (!kicad_mode) comp = build_components(net_box, has_char, float_box);
+
+        // Per-sheet snapshot for incremental invalidation and next-step caching.
+        std::vector<CreepCache::SheetSnapshot> cur_sheets;
+        if (cache) {
+            cur_sheets.resize(sheets.size());
+            const int nl = static_cast<int>(board.copper_layers.size());
+            for (std::size_t si = 0; si < sheets.size(); ++si) {
+                auto& snap = cur_sheets[si];
+                const CreepSheet& s = sheets[si];
+                snap.net_box.assign(nn, empty_box());
+                snap.has_net.assign(nn, 0);
+                for (std::size_t n = 0; n < nn; ++n)
+                    for (const auto& c : s.nets[n]) {
+                        grow(snap.net_box[n], c.piece);
+                        snap.has_net[n] = 1;
+                    }
+                for (std::size_t n = 1; n < nn; ++n)
+                    for (const auto& c : s.nets[n]) snap.pieces.push_back({c.ref, n, 0});
+                if (kicad_mode) {
+                    for (const auto& c : s.nets[0]) snap.pieces.push_back({c.ref, 0, 0});
+                    const int layer = s.layers[0];
+                    for (std::size_t ti = 0; ti < board.tracks.size(); ++ti) {
+                        const Track& t = board.tracks[ti];
+                        if (!t.arc && t.layer == layer && layer >= 0 && layer < nl)
+                            snap.barriers.emplace_back(static_cast<int>(ti), segment_box(t.a, t.b, 0));
+                    }
+                } else {
+                    snap.float_box.assign(s.floats.size(), empty_box());
+                    for (std::size_t g = 0; g < s.floats.size(); ++g)
+                        for (std::size_t k = s.floats[g].first; k < s.floats[g].second; ++k) {
+                            const auto& c = s.nets[0][k];
+                            grow(snap.float_box[g], c.piece);
+                            snap.pieces.push_back({c.ref, 0, g});
+                        }
+                    snap.comp = build_components(snap.net_box, snap.has_net, snap.float_box);
+                }
+            }
+        }
+
+        // Zone refill diffing (item 45) keeps edits->zones linked while marking changed
+        // fill islands in edits->fills[zi]. Mark any zone with a changed fill as dirty.
+        std::vector<char> zone_dirty;
+        if (can_reuse && edits->zones_changed) {
+            zone_dirty.assign(board.zones.size(), 0);
+            for (std::size_t zi = 0; zi < board.zones.size(); ++zi) {
+                if (zi >= edits->zones.prev.size() || edits->zones.prev[zi] < 0) {
+                    zone_dirty[zi] = 1;
+                    continue;
+                }
+                if (zi >= edits->fills.size()) {
+                    zone_dirty[zi] = 1;
+                    continue;
+                }
+                const IndexMap& fmap = edits->fills[zi];
+                if (std::any_of(fmap.next.begin(), fmap.next.end(), [](int x) { return x < 0; }) ||
+                    std::any_of(fmap.prev.begin(), fmap.prev.end(), [](int x) { return x < 0; }))
+                    zone_dirty[zi] = 1;
+            }
+        }
+        auto piece_unchanged = [&](ItemRef ref, bool forward) {
+            const int mapped = image(*edits, ref.kind, ref.index, forward);
+            if (mapped < 0) return false;
+            if (ref.kind == ItemKind::Zone && edits->zones_changed) {
+                const std::size_t new_z = static_cast<std::size_t>(forward ? mapped : ref.index);
+                if (new_z >= zone_dirty.size() || zone_dirty[new_z]) return false;
+            }
+            return true;
+        };
+
+        // Per-sheet dirty state when reusing cache.
+        std::vector<std::vector<char>> dirty_nets(can_reuse ? sheets.size() : 0);
+        std::vector<std::vector<BBox>> dirty_barriers(can_reuse ? sheets.size() : 0);
+        std::vector<std::vector<char>> old_comp_dirty(can_reuse && !kicad_mode ? sheets.size() : 0);
+        std::vector<std::vector<char>> new_comp_dirty(can_reuse && !kicad_mode ? sheets.size() : 0);
+        if (can_reuse) {
+            for (std::size_t si = 0; si < sheets.size(); ++si) {
+                dirty_nets[si].assign(nn, 0);
+                const auto& old_s = cache->sheets[si];
+                const auto& new_s = cur_sheets[si];
+                if (!kicad_mode) {
+                    old_comp_dirty[si].assign(old_s.comp.size(), 0);
+                    new_comp_dirty[si].assign(new_s.comp.size(), 0);
+                }
+                for (const auto& p : old_s.pieces) {
+                    if (piece_unchanged(p.ref, true)) continue;
+                    dirty_nets[si][p.net] = 1;
+                    if (!kicad_mode) old_comp_dirty[si][old_s.comp[p.net > 0 ? p.net : nn + p.float_idx]] = 1;
+                }
+                for (const auto& p : new_s.pieces) {
+                    if (piece_unchanged(p.ref, false)) continue;
+                    dirty_nets[si][p.net] = 1;
+                    if (!kicad_mode) new_comp_dirty[si][new_s.comp[p.net > 0 ? p.net : nn + p.float_idx]] = 1;
+                }
+                if (kicad_mode) {
+                    for (const auto& [ti, box] : old_s.barriers)
+                        if (image(*edits, ItemKind::Track, ti, true) < 0) dirty_barriers[si].push_back(box);
+                    for (const auto& [ti, box] : new_s.barriers)
+                        if (image(*edits, ItemKind::Track, ti, false) < 0) dirty_barriers[si].push_back(box);
+                }
+            }
         }
 
         // A pair is searched on each sheet, within each board outline that holds copper of both
@@ -1994,24 +2247,29 @@ struct Checker {
         // The searches, pair by pair (in KiCad's order: by net, then layer), each with the most
         // any rule can ask of it.
         struct Job {
-            std::size_t na, nb, sheet, net;  // net: the network, sheet-major by outline
+            std::size_t na, nb, sheet, oi, net;  // net: the network, sheet-major by outline
             double target;
             bool floats;  // physical model, na == 0: from net nb to each floating item near it
         };
         std::vector<Job> jobs;
         const std::size_t per_sheet = no + 1;
         std::vector<double> net_limit(sheets.size() * per_sheet, 0);
-        auto target_of = [&](const CreepSheet& sheet, std::size_t na, std::size_t nb) {
+        std::unordered_map<std::uint64_t, double> local_targets;
+        auto& target_map = cache ? (can_reuse ? cache->targets : (cache->targets.clear(), cache->targets)) : local_targets;
+        auto target_of = [&](std::size_t si, const CreepSheet& sheet, std::size_t na, std::size_t nb) {
+            const std::uint64_t key = (static_cast<std::uint64_t>(si) * nn + na) * nn + nb;
+            if (auto it = target_map.find(key); it != target_map.end()) return it->second;
             double target = 0;
             for (int l : sheet.layers)
                 target = std::max(target, conditional ? resolver.bound(Constraint::Creepage, static_cast<int>(na), static_cast<int>(nb), l)
                                                       : creep_placeholder(static_cast<int>(na), static_cast<int>(nb), l).min.value_or(0.0));
+            target_map.emplace(key, target);
             return target;
         };
         auto add_jobs = [&](std::size_t na, std::size_t nb, std::size_t si, double target, bool floats, const std::vector<std::uint32_t>& where) {
             for (std::uint32_t oi : where) {
                 const std::size_t ni = si * per_sheet + oi;
-                jobs.push_back({na, nb, si, ni, target, floats});
+                jobs.push_back({na, nb, si, oi, ni, target, floats});
                 // KiCad's limit, where a rule has a condition, is the largest creepage any rule
                 // asks for, whatever the nets and the layer (testCreepage). The connections KiCad
                 // draws between two shapes depend on it (GeneratePaths sifts the shapes by it, and
@@ -2037,7 +2295,7 @@ struct Checker {
                 for (std::size_t si = 0; si < sheets.size(); ++si) {
                     const CreepSheet& sheet = sheets[si];
                     if (sheet.nets[na].empty() || sheet.nets[nb].empty()) continue;
-                    const double target = target_of(sheet, na, nb);
+                    const double target = target_of(si, sheet, na, nb);
                     if (target <= 0) continue;
                     if (kicad_mode && box_gap(net_box[na], net_box[nb]) > target) continue;
                     if (!kicad_mode && na == 0) {
@@ -2061,29 +2319,113 @@ struct Checker {
                 }
             }
         }
-        const double thickness = std::max(0.0, board.thickness);
-        // One network per sheet and outline, built once at the largest target it serves. Its
-        // conductors: each net's copper there (in KiCad's model no net is one more net), and in
-        // the physical model each floating item after them.
-        // Only the copper a search can use goes in. KiCad's model passes other nets by (and has
-        // the layer's track centre lines as barriers), so only the nets searched from or to. The
-        // physical one crosses other copper for free, so every conductor chained to those.
+
+        auto rkey_of = [&](ItemRef ref) -> int {
+            const auto idx = static_cast<std::size_t>(ref.index);
+            if (ref.kind == ItemKind::Track) return track_key[idx];
+            if (ref.kind == ItemKind::Via) return via_key[idx];
+            if (ref.kind == ItemKind::Pad) return pad_key[idx];
+            return zone_key[idx];
+        };
+
+        struct Found {
+            creep::Result r;
+            ItemRef a_ref{}, b_ref{};
+            int a_face = 0, b_face = 0;
+            int a_rkey = -1, b_rkey = -1;
+            bool valid = false;
+        };
+        std::vector<Found> results(jobs.size());
+        std::vector<char> job_reused(jobs.size(), 0);
+        std::size_t reused_count = 0, searched_count = 0;
+
+        if (can_reuse) {
+            for (std::size_t k = 0; k < jobs.size(); ++k) {
+                const Job& j = jobs[k];
+                const std::size_t si = j.sheet;
+                const auto it = cache->results.find({j.na, j.nb, j.sheet, j.oi});
+                if (it == cache->results.end()) continue;
+                const auto& cached = it->second;
+                if (cached.target != j.target || cached.floats != j.floats) continue;
+                if (kicad_mode) {
+                    if (j.net >= cache->net_limit.size() || net_limit[j.net] != cache->net_limit[j.net]) continue;
+                    if (dirty_nets[si][j.na] || dirty_nets[si][j.nb]) continue;
+                    const BBox& ba = cur_sheets[si].net_box[j.na];
+                    const BBox& bb = cur_sheets[si].net_box[j.nb];
+                    bool blocked = false;
+                    for (const BBox& db : dirty_barriers[si])
+                        if (box_gap(db, ba) <= j.target && box_gap(db, bb) <= j.target) {
+                            blocked = true;
+                            break;
+                        }
+                    if (blocked) continue;
+                } else {
+                    if (dirty_nets[si][j.nb]) continue;
+                    if (!j.floats && dirty_nets[si][j.na]) continue;
+                    if (old_comp_dirty[si][cache->sheets[si].comp[j.nb]] || new_comp_dirty[si][cur_sheets[si].comp[j.nb]]) continue;
+                    if (!j.floats && (old_comp_dirty[si][cache->sheets[si].comp[j.na]] || new_comp_dirty[si][cur_sheets[si].comp[j.na]]))
+                        continue;
+                }
+                Found f;
+                if (cached.r.found) {
+                    if (!piece_unchanged(cached.a_ref, true) || !piece_unchanged(cached.b_ref, true)) continue;
+                    const int ai = image(*edits, cached.a_ref.kind, cached.a_ref.index, true);
+                    const int bi = image(*edits, cached.b_ref.kind, cached.b_ref.index, true);
+                    if (ai < 0 || bi < 0) continue;
+                    f.a_ref = {cached.a_ref.kind, ai};
+                    f.b_ref = {cached.b_ref.kind, bi};
+                    f.a_face = cached.a_face;
+                    f.b_face = cached.b_face;
+                    f.a_rkey = rkey_of(f.a_ref);
+                    f.b_rkey = rkey_of(f.b_ref);
+                    f.valid = true;
+                }
+                f.r = cached.r;
+                results[k] = std::move(f);
+                job_reused[k] = 1;
+                ++reused_count;
+            }
+        }
+        searched_count = jobs.size() - reused_count;
+
+        // One network per sheet and outline, built at the largest target it serves. On an
+        // incremental run, only dirty pairs (KiCad) or dirty components (physical) are built
+        // and searched; clean networks reuse their cached results and unreached arc counts.
         struct Net {
             std::unique_ptr<creep::Network> engine;
             std::vector<std::vector<const CreepCopper*>> members;  // per conductor, its pieces as given
         };
-        std::vector<std::vector<std::size_t>> wanted(net_limit.size());
-        std::vector<std::vector<std::pair<std::size_t, std::size_t>>> pairs(net_limit.size());  // KiCad's: searched pairs
-        for (const Job& j : jobs) {
-            if (!j.floats) wanted[j.net].push_back(j.na);
-            wanted[j.net].push_back(j.nb);
-            if (kicad_mode) pairs[j.net].emplace_back(j.na, j.nb);
+        std::vector<std::vector<std::size_t>> all_wanted(net_limit.size());
+        std::vector<std::vector<std::size_t>> dirty_wanted(net_limit.size());
+        std::vector<std::vector<std::pair<std::size_t, std::size_t>>> dirty_pairs(net_limit.size());
+        std::vector<std::size_t> total_jobs(net_limit.size(), 0), dirty_jobs(net_limit.size(), 0);
+        for (std::size_t k = 0; k < jobs.size(); ++k) {
+            const Job& j = jobs[k];
+            ++total_jobs[j.net];
+            if (!j.floats) all_wanted[j.net].push_back(j.na);
+            all_wanted[j.net].push_back(j.nb);
+            if (!job_reused[k]) {
+                ++dirty_jobs[j.net];
+                if (!j.floats) dirty_wanted[j.net].push_back(j.na);
+                dirty_wanted[j.net].push_back(j.nb);
+                if (kicad_mode) dirty_pairs[j.net].emplace_back(j.na, j.nb);
+            }
         }
-        for (auto& w : wanted) {
+        for (auto& w : all_wanted) {
             std::sort(w.begin(), w.end());
             w.erase(std::unique(w.begin(), w.end()), w.end());
         }
+        for (auto& w : dirty_wanted) {
+            std::sort(w.begin(), w.end());
+            w.erase(std::unique(w.begin(), w.end()), w.end());
+        }
+
+        const bool has_curved_holes = kicad_mode && std::any_of(body.holes.begin(), body.holes.end(), [](const creep::Obstacle& o) {
+                                          return o.poly.empty() && o.r > 0;
+                                      });
         std::vector<Net> networks(net_limit.size());
+        std::vector<std::size_t> next_unreached(net_limit.size(), 0);
+
         auto network = [&](std::size_t ni) -> const Net& {
             Net& net = networks[ni];
             if (!net.engine) {
@@ -2096,10 +2438,10 @@ struct Checker {
                 b.barriers = sheet.barriers;
                 b.kicad = kicad_mode;
                 std::vector<char> keep(nn, 0);
-                for (std::size_t n : wanted[ni]) keep[n] = 1;
+                for (std::size_t n : dirty_wanted[ni]) keep[n] = 1;
                 std::set<std::size_t> groups;
                 if (!kicad_mode) {
-                    for (std::size_t n : wanted[ni]) groups.insert(comp[n]);
+                    for (std::size_t n : dirty_wanted[ni]) groups.insert(comp[n]);
                     for (std::size_t n = 1; n < nn; ++n)
                         if (has[n] && groups.count(comp[n])) keep[n] = 1;
                     keep[0] = 0;
@@ -2117,28 +2459,79 @@ struct Checker {
                 std::vector<std::vector<creep::Piece>> conductors(net.members.size());
                 for (std::size_t c = 0; c < conductors.size(); ++c)
                     for (const CreepCopper* m : net.members[c]) conductors[c].push_back(m->piece);
-                net.engine = std::make_unique<creep::Network>(b, std::move(conductors), net_limit[ni], std::move(pairs[ni]));
-                stats.arcs_unreached += net.engine->kicad_unreached();
+                // In KiCad mode with curved holes and any arc on this network, include all pieces
+                // (arc and non-arc) from unchanged wanted nets so prune_cores(), useful(p, r) and
+                // kicad_unreached() match a fresh run identically.
+                if (has_curved_holes && dirty_jobs[ni] < total_jobs[ni]) {
+                    bool any_arc = false;
+                    for (std::size_t n : all_wanted[ni])
+                        for (std::size_t i = 0; i < sheet.nets[n].size() && !any_arc; ++i)
+                            if (here(n, i) && sheet.nets[n][i].piece.kicad_arc) any_arc = true;
+                    if (any_arc) {
+                        for (std::size_t n : all_wanted[ni])
+                            if (!keep[n])
+                                for (std::size_t i = 0; i < sheet.nets[n].size(); ++i)
+                                    if (here(n, i)) conductors[n].push_back(sheet.nets[n][i].piece);
+                    }
+                }
+                net.engine = std::make_unique<creep::Network>(b, std::move(conductors), net_limit[ni], std::move(dirty_pairs[ni]));
+                next_unreached[ni] = net.engine->kicad_unreached();
+                stats.arcs_unreached += next_unreached[ni];
             }
             return net;
         };
-        // One search from each net on each network to all its partners there (the same answers
-        // as one search per pair), then the findings in the jobs' order.
-        struct Found {
-            creep::Result r;
-            const CreepCopper *a = nullptr, *b = nullptr;  // the witnesses, of nets na and nb
-        };
-        std::vector<Found> results(jobs.size());
+
+        // Account for unreached arcs on clean networks with jobs.
+        for (std::size_t ni = 0; ni < net_limit.size(); ++ni) {
+            if (!has_curved_holes || total_jobs[ni] == 0 || dirty_jobs[ni] > 0) continue;
+            const std::size_t si = ni / per_sheet, oi = ni % per_sheet;
+            // Every net in all_wanted[ni] is clean when dirty_jobs[ni] == 0.
+            const bool net_same = can_reuse && ni < cache->net_wanted.size() && all_wanted[ni] == cache->net_wanted[ni] &&
+                                  net_limit[ni] == cache->net_limit[ni];
+            if (net_same) {
+                next_unreached[ni] = cache->net_unreached[ni];
+                stats.arcs_unreached += next_unreached[ni];
+                continue;
+            }
+            const CreepSheet& sheet = sheets[si];
+            auto here = [&](std::size_t n, std::size_t i) { return !panel || piece_outline[si][n][i] == oi; };
+            bool any_arc = false;
+            for (std::size_t n : all_wanted[ni])
+                for (std::size_t i = 0; i < sheet.nets[n].size() && !any_arc; ++i)
+                    if (here(n, i) && sheet.nets[n][i].piece.kicad_arc) any_arc = true;
+            if (!any_arc) continue;
+            // Include all pieces (arc and non-arc) from every wanted net so prune_cores(),
+            // useful(p, r) and kicad_unreached() match a fresh Network identically.
+            std::vector<std::vector<creep::Piece>> conductors(nn);
+            for (std::size_t n : all_wanted[ni])
+                for (std::size_t i = 0; i < sheet.nets[n].size(); ++i)
+                    if (here(n, i)) conductors[n].push_back(sheet.nets[n][i].piece);
+            creep::Surface b;
+            if (oi < no) b.outline = body.outlines[oi];
+            b.obstacles = body.holes;
+            b.thickness = thickness;
+            b.kicad = true;
+            creep::Network probe(b, std::move(conductors), net_limit[ni], {{0, 0}});
+            next_unreached[ni] = probe.kicad_unreached();
+            stats.arcs_unreached += next_unreached[ni];
+        }
+
+        // One search from each net on each network to all its dirty partners there (the same
+        // answers as one search per pair), then the findings in the jobs' order.
         auto witness = [](const Net& net, std::size_t c, int piece) -> const CreepCopper* {
             return piece >= 0 && static_cast<std::size_t>(piece) < net.members[c].size() ? net.members[c][static_cast<std::size_t>(piece)] : nullptr;
         };
+        auto finish_net = [&](std::size_t ni) { networks[ni] = {}; };
         {
-            std::map<std::pair<std::size_t, std::size_t>, std::vector<std::size_t>> from;  // (network, net searched from) -> jobs
-            for (std::size_t k = 0; k < jobs.size(); ++k) from[{jobs[k].net, jobs[k].floats ? jobs[k].nb : jobs[k].na}].push_back(k);
+            std::map<std::pair<std::size_t, std::size_t>, std::vector<std::size_t>> from;  // (network, net searched from) -> dirty jobs
+            for (std::size_t k = 0; k < jobs.size(); ++k)
+                if (!job_reused[k]) from[{jobs[k].net, jobs[k].floats ? jobs[k].nb : jobs[k].na}].push_back(k);
             std::size_t last = 0;
+            bool has_last = false;
             for (const auto& [key, ks] : from) {
-                if (key.first != last) networks[last] = {};  // done with it: the map is network-major
+                if (has_last && key.first != last) finish_net(last);  // done with it: the map is network-major
                 last = key.first;
+                has_last = true;
                 const Net& net = network(key.first);
                 std::vector<std::pair<std::size_t, double>> targets;
                 std::vector<std::size_t> which;
@@ -2151,8 +2544,17 @@ struct Checker {
                     std::vector<creep::Result> rs = net.engine->shortest(key.second, targets, !kicad_mode);
                     for (std::size_t i = 0; i < which.size(); ++i) {
                         Found& f = results[which[i]];
-                        f.a = witness(net, key.second, rs[i].source_piece);
-                        f.b = witness(net, targets[i].first, rs[i].target_piece);
+                        const CreepCopper* wa = witness(net, key.second, rs[i].source_piece);
+                        const CreepCopper* wb = witness(net, targets[i].first, rs[i].target_piece);
+                        if (wa && wb) {
+                            f.a_ref = wa->ref;
+                            f.b_ref = wb->ref;
+                            f.a_face = wa->piece.face;
+                            f.b_face = wb->piece.face;
+                            f.a_rkey = wa->rkey;
+                            f.b_rkey = wb->rkey;
+                            f.valid = true;
+                        }
                         f.r = std::move(rs[i]);
                     }
                 }
@@ -2172,13 +2574,23 @@ struct Checker {
                         if (rs[i].found && (best == rs.size() || rs[i].distance < rs[best].distance)) best = i;
                     if (best == rs.size()) continue;
                     Found& f = results[k];
-                    f.a = witness(net, floats[best].first, rs[best].target_piece);
-                    f.b = witness(net, key.second, rs[best].source_piece);
+                    const CreepCopper* wa = witness(net, floats[best].first, rs[best].target_piece);
+                    const CreepCopper* wb = witness(net, key.second, rs[best].source_piece);
+                    if (wa && wb) {
+                        f.a_ref = wa->ref;
+                        f.b_ref = wb->ref;
+                        f.a_face = wa->piece.face;
+                        f.b_face = wb->piece.face;
+                        f.a_rkey = wa->rkey;
+                        f.b_rkey = wb->rkey;
+                        f.valid = true;
+                    }
                     f.r = std::move(rs[best]);
                     std::reverse(f.r.path.begin(), f.r.path.end());
                     for (auto& st : f.r.path) std::swap(st.from, st.to);
                 }
             }
+            if (has_last) finish_net(last);
         }
         std::set<std::pair<std::tuple<int, int>, std::tuple<int, int>>> reported;
         std::set<std::tuple<std::size_t, std::size_t, int>> on_layer;  // pairs with a finding from the joined faces, by layer
@@ -2186,21 +2598,20 @@ struct Checker {
             const Job& job = jobs[k];
             const CreepSheet& sheet = sheets[job.sheet];
             ++stats.searches;
-            const creep::Result& r = results[k].r;
-            if (!r.found || !results[k].a || !results[k].b) continue;
-            const CreepCopper& wa = *results[k].a;
-            const CreepCopper& wb = *results[k].b;
+            const Found& found = results[k];
+            const creep::Result& r = found.r;
+            if (!r.found || !found.valid) continue;
             // The layer whose rules are asked: the one the path starts and ends on. A path from
             // one outer face to the other is asked what either face asks, whichever is more.
             const int faces = static_cast<int>(sheet.layers.size());
-            const int fa = std::clamp(wa.piece.face, 0, faces - 1), fb = std::clamp(wb.piece.face, 0, faces - 1);
+            const int fa = std::clamp(found.a_face, 0, faces - 1), fb = std::clamp(found.b_face, 0, faces - 1);
             Resolved res;
             int layer = -1;
             double value = 0;
             for (int f : {fa, fb}) {
                 const int l = sheet.layers[static_cast<std::size_t>(f)];
                 if (l == layer) continue;
-                const Resolved q = conditional ? creep_resolve(wa.rkey, wb.rkey, l)
+                const Resolved q = conditional ? creep_resolve(found.a_rkey, found.b_rkey, l)
                                                : creep_placeholder(static_cast<int>(job.na), static_cast<int>(job.nb), l);
                 if (q.severity == "ignore") continue;
                 if (const double v = q.min.value_or(0.0); v > value) {
@@ -2211,7 +2622,7 @@ struct Checker {
             }
             if (value <= 0 || r.distance >= value) continue;
             if (sheet.alone && on_layer.count({job.na, job.nb, layer})) continue;  // already told, from the joined faces
-            if (!reported.insert({ref_key(wa.ref), ref_key(wb.ref)}).second) continue;
+            if (!reported.insert({ref_key(found.a_ref), ref_key(found.b_ref)}).second) continue;
             if (faces > 1 && fa == fb) on_layer.insert({job.na, job.nb, layer});
             Violation v;
             v.type = vt::kCreepage;
@@ -2219,7 +2630,7 @@ struct Checker {
             v.required = value;
             v.layer = layer;
             v.pos = r.path.empty() ? Vec{} : r.path.front().from;
-            v.items = {wa.ref, wb.ref};
+            v.items = {found.a_ref, found.b_ref};
             if (res.rule >= 0) {
                 v.rule = res.rule;
                 v.rule_severity = res.severity;
@@ -2229,6 +2640,34 @@ struct Checker {
                 v.path.push_back(st.to);
             }
             out.push_back(std::move(v));
+        }
+
+        if (cache) {
+            std::map<CreepCache::JobKey, CreepCache::CachedResult> next_results;
+            for (std::size_t k = 0; k < jobs.size(); ++k) {
+                const Job& j = jobs[k];
+                Found& f = results[k];
+                next_results.emplace(CreepCache::JobKey{j.na, j.nb, j.sheet, j.oi},
+                                     CreepCache::CachedResult{std::move(f.r), f.a_ref, f.b_ref, f.a_face, f.b_face, j.target, j.floats});
+            }
+            if (!can_reuse) cache->body = std::move(owned_body);
+            cache->valid = true;
+            cache->kicad_mode = kicad_mode;
+            cache->conditional = conditional;
+            cache->by_face = by_face;
+            cache->max_error = rules.max_error;
+            cache->thickness = thickness;
+            cache->worst = worst;
+            cache->n_nets = nn;
+            cache->n_layers = board.copper_layers.size();
+            cache->rules_key = std::move(cur_rules);
+            cache->npth_pads = std::move(cur_npth);
+            cache->sheets = std::move(cur_sheets);
+            cache->net_limit = std::move(net_limit);
+            cache->net_unreached = std::move(next_unreached);
+            cache->net_wanted = std::move(all_wanted);
+            cache->results = std::move(next_results);
+            cache->stats = {!can_reuse, reused_count, searched_count};
         }
         return stats;
     }
@@ -2706,6 +3145,7 @@ struct DrcCache {
     std::optional<BroadPhase> grid;
     std::vector<Violation> singles, pairs;
     std::vector<Checker::ZoneViolation> zone_item_pairs, zone_zone_pairs;
+    std::unique_ptr<CreepCache> creep;
     std::size_t count = 0, unchecked = 0;
 };
 
@@ -2721,19 +3161,6 @@ void invalidate_nets(Edits& e, const Connectivity& old, const Connectivity& now)
     compare(e.vias, old.via, now.via);
     compare(e.pads, old.pad, now.pad);
     compare(e.pads, old.free_pad_net, now.free_pad_net);
-}
-
-int image(const Edits& e, ItemKind kind, int index, bool forward) {
-    if (index < 0) return -1;
-    const IndexMap* map = nullptr;
-    if (kind == ItemKind::Track) map = &e.tracks;
-    else if (kind == ItemKind::Via) map = &e.vias;
-    else if (kind == ItemKind::Pad) map = &e.pads;
-    else if (kind == ItemKind::Zone) map = &e.zones;
-    else return index;
-    const auto& table = forward ? map->next : map->prev;
-    const auto idx = static_cast<std::size_t>(index);
-    return idx < table.size() ? table[idx] : -1;
 }
 
 struct CheckSpec {
@@ -3015,10 +3442,13 @@ DrcResult check_board(const Board& board, const Rules& rules, const DrcOptions& 
     }
     if (opt.creepage) {
         StageTimer t(times, Stage::Creepage);
-        const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad);
+        if (saved && !saved->creep) saved->creep = std::make_unique<CreepCache>();
+        const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad, saved ? saved->creep.get() : nullptr, edits);
         res.creepage_pairs = st.pairs;
         res.creepage_searches = st.searches;
         res.creepage_arcs_unchecked = st.arcs_unreached;
+    } else if (saved) {
+        saved->creep.reset();
     }
     res.shapes = ck.shapes.size();
 
@@ -3394,6 +3824,11 @@ DrcResult BoardSession::check(const Rules& rules, const DrcOptions& options, Edi
 
 ConnectivityStats BoardSession::last_connectivity_stats() const {
     return cache ? cache->conn_stats : ConnectivityStats{};
+}
+
+CreepCacheStats creep_cache_stats(const BoardSession& session) {
+    if (!session.cache || !session.cache->creep) return {};
+    return session.cache->creep->stats;
 }
 
 }  // namespace hd
