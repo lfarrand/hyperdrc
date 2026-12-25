@@ -1,0 +1,3 @@
+(version 1)
+(rule annular_slow (condition "A.Type == 'Pad' && (A.memberOfFootprint('P17') || A.memberOfFootprint('P18') || A.memberOfFootprint('P19') || A.memberOfFootprint('P21'))") (constraint annular_width (min 0.25mm)))
+(rule annular_protrude (condition "A.Type == 'Pad' && A.memberOfFootprint('P20')") (constraint annular_width (min 0.05mm)))

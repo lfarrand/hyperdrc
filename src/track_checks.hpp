@@ -17,9 +17,11 @@
 
 namespace hd {
 
-// Where two tracks meet, and the angle between them in degrees. KiCad takes the arc cosine of a
-// product of two rounded unit vectors, which can be a little more than 1 for parallel tracks:
-// the angle is then not a number, and KiCad reports nothing for it.
+// Where two tracks meet, and the angle between them in degrees. KiCad takes the unclamped arc
+// cosine of the dot product of two rounded unit vectors, which can exceed 1 for parallel tracks:
+// the angle is then NaN, and KiCad reports no finding. Built with -ffp-contract=off, HyperDRC
+// matches KiCad 10.0.9 on x86-64 deterministically across platforms; ARM builds of KiCad contract
+// VECTOR2D::Dot to FMA and can differ across |dot| == 1 on off-axis collinear tracks.
 struct TrackJoint {
     kicad_int::P at;
     double angle = 0;
@@ -42,6 +44,16 @@ enum class PadHit { No, Yes, Unsure };
 // (PAD::TransformShapeToPolygon, error inside), for a board with this max error in nm. Empty when
 // the shape is custom, or is one that KiCad cannot make in its pad editor.
 std::vector<kicad_int::P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_error);
+
+// Diameter of the circle that contains the pad's outer polygon and drill.
+// No value for shapes whose outer polygon we do not construct.
+std::optional<double> pad_bounding_diameter(const Pad& pad, double max_error);
+
+// KiCad 10.0.9's slow-path annular width for a single pad on one layer
+// (drc_test_provider_annular_width.cpp): TransformShapeToPolygon(ERROR_INSIDE), Collide(pos),
+// SHAPE_POLY_SET::NearestPoints(slot), and EuclideanNorm. Empty when the shape is custom, invalid,
+// or outside KiCad's integer coordinate range.
+std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error);
 
 // PAD::HitTest: the point is in the pad's polygon on any layer, or in its hole. A pad with no hole
 // has a hole of size 0 in KiCad, so its position is always a hit.

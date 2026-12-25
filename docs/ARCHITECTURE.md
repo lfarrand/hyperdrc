@@ -1,7 +1,7 @@
 # Architecture
 
 HyperDRC is a C++20 library (`hd_core`) with a thin CLI (`hyperdrc`). Everything is in
-namespace `hd`; units are nanometres held as `double` (KiCad's internal unit is the integer
+namespace `hd`; most coordinates are nanometres held as `double` (KiCad's internal unit is the integer
 nanometre, and every value read from a file is rounded to one).
 
 ```
@@ -19,9 +19,10 @@ nanometre, and every value read from a file is rounded to one).
 | `board.hpp/.cpp` | The board model: copper stack, nets (KiCad ≤ 9 net table or KiCad 10 names), tracks, exact arcs, vias, Edge.Cuts graphics, footprints (placement, attributes, net ties, overrides, courtyard graphics), pads (shape, padstack layers, holes and slots, overrides) and zones (outline, fills, rule-area flags). |
 | `pad.hpp/.cpp` | Pad copper and holes as exact shapes in board coordinates: circles and ovals as segments with a radius, rectangles, round-rects, chamfered rects, trapezoids and custom pads as polygons (with a radius where rounded). |
 | `polygon.hpp/.cpp` | Polygons with holes (even-odd), with a grid index of edges and a banded point-in-polygon test for large ones; exact distances from points, segments, arcs and other polygons. |
+| `polyset.hpp/.cpp` | `hd::PolySet` stores outlines and holes as signed 32-bit points in nm. The functions in `hd::polyset` use KiCad 10.0.9's Clipper2 for union, difference, intersection, offset and simplification. |
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
-| `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.8's integer distances between straight shapes (`SEG::NearestPoint`, `SquaredDistance`, `Intersects`, the circle and segment `Collide`, an exact `rescale`), for ties within a nanometre. |
-| `kicad_arc.hpp/.cpp` (internal) | KiCad 10.0.9 uses `CalcArcCenter` to round the centre and measures the radius from the start point. The reader uses this geometry for tracks, custom pads and outline arcs. It sets `Board::incomplete_geometry` for the two-chord fallback (arcs and circles), arcs in Edge.Cuts polygons and three-point arcs with equal ends and a different midpoint. The reader also sets it for an Edge.Cuts graphic that it skips (a Bezier curve or an arc in the format before KiCad 6). |
+| `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.9's integer distances between segments, circles, polygons and arcs. An arc against a segment tests candidate points. Against a circle or another arc, it compares the squared distance after it adjusts the nearest points for the arc widths. |
+| `kicad_arc.hpp/.cpp` (internal) | KiCad's `CalcArcCenter` rounds the centre. The radius comes from the start point. The reader keeps all three points for large arcs and builds the chords of outline polygons. The checker divides Bezier edges into segments with the project tolerance. |
 | `track_checks.hpp/.cpp` (internal) | What KiCad 10.0.9 measures for `track_angle` and `track_segment_length`: the joint of two tracks and its angle, a track's length, the polygon KiCad draws for a pad, and whether a point is in a pad. |
 | `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). |
 | `areas.hpp/.cpp` (internal) | Courtyards from their graphics, and the area tests: overlap deeper than the DRC epsilon, enclosure, track keepouts. |
@@ -38,6 +39,16 @@ nanometre, and every value read from a file is rounded to one).
 | `report.hpp/.cpp` | Text lines and the JSON report (with `--timing`, its `timing` object). |
 | `timing.hpp` | The stages of a run and a scoped timer. The reader, `run_drc` and the report each add their own stages; the CLI merges them for `--timing` and `-v`. |
 | `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, atomic report writing, exit codes. |
+
+## Polygon sets
+
+Each region has a closed outline and zero or more holes. The last edge joins the last
+point to the first. The wrapper sets the direction of each ring and uses the non-zero
+fill rule. It keeps the input order and puts islands before the outline around them.
+`simplify` first splits an outline where two edges overlap and both sides are outside
+the copper. `offset` sends each region to Clipper2 as a group. The wrapper throws an
+exception if a result point is outside the coordinate range. The checker does not yet
+call these operations. See the [comparison with KiCad](research/polygon-union/README.md).
 
 ## Reading a board fast
 
@@ -164,8 +175,11 @@ shapes are too far apart.
 | copper / outline | connector and castellated pads; an NPTH slot counts as outline | copper to edge clearance; touching counts | `copper_edge_clearance` (one per via, pad or zone and layer) |
 | hole / hole | layers don't overlap; two microvias; slots | hole to hole | `holes_co_located`, else `hole_to_hole` |
 
-Distances are exact for segments, arcs and polygons. A finding is raised when the gap is below
-`max(0, rule - epsilon)` (KiCad's `DRCEpsilon`, 0.5 µm).
+The effective limit is `max(0, rule - epsilon)`. KiCad's `DRCEpsilon` is 0.5 µm.
+Near a tie the integer collision test decides. A segment against an arc can collide
+at the limit. A full circle can use a different test even far from a tie. For a
+radius of at least `INT_MAX / 2.0` nm the segment test uses the two chords that meet
+at the midpoint. For a circle they form the diameter through the specified end.
 
 **Zones.** Fills are as KiCad left them (no refill; a zone with no fill is reported as not
 checked and makes the exit code 3). Each fill looks at the cells under it in both grids: items and
@@ -175,14 +189,19 @@ compared only when their fills' boxes meet, by their edges; a teardrop is tested
 
 **Single items.** Track width, via diameter, drill size (vias, and pad holes against the
 minimum through hole: the narrow side against the minimum, the long side against the
-maximum), annular ring (vias by formula; pads by formula for simple shapes and measured for
-custom, offset, trapezoid and chamfered pads), and the length of each track and arc when a
+maximum), annular ring (vias by formula; pads by formula for simple shapes, by KiCad's integer
+polygon and nearest-point arithmetic for other single pads, and by sampling for custom and
+overlapping same-number pads), and the length of each track and arc when a
 `track_segment_length` rule asks for it.
 
 **Track angles** (`DRC_TEST_PROVIDER_TRACK_ANGLE`, `Checker::track_angle_checks`). The
 connectivity pass lists the pairs of tracks whose copper meets, only when a `track_angle` rule
-exists. The joint is KiCad's `SEG::Intersect`, rounded to whole nm, and the angle is KiCad's arc
-cosine of two unit vectors. Each direction has its own rounded joint and angle. Each direction that fails
+exists. The joint is KiCad's `SEG::Intersect`, rounded to whole nm, and the angle is KiCad's
+unclamped arc cosine of the dot product of two unit vectors. `track_checks.cpp` evaluates this
+dot product without FMA (`-ffp-contract=off`) so HyperDRC matches KiCad 10.0.9 on x86-64
+deterministically on every platform; ARM builds of KiCad contract `VECTOR2D::Dot` to FMA and can
+differ across `|dot| == 1` on off-axis collinear tracks. Each direction has its own rounded joint
+and angle. Each direction that fails
 gives a finding with the tracks in that order. KiCad skips a joint in a pad, and finds the pad by the polygon it draws for it: chords
 inside the round parts, by the project's `max_error`, and an even-odd ray test that has the left
 and bottom edges inside. `track_checks.cpp` makes the same polygons. For a custom pad, KiCad
@@ -211,7 +230,8 @@ copper clearance or shorts. The output is identical for any thread count.
 `Rules::classes_of(net)` is a net's set of classes: explicit assignments plus every matching
 pattern (whole-name wildcard or anchored regular expression, case-sensitive). The clearance is
 that of the highest-priority class that sets one, else Default's, never below the board
-minimum. A diff pair's class gap replaces the clearance between partners.
+minimum. The class name sets the order for equal priorities. A diff pair's class gap
+replaces the clearance between partners.
 
 **Custom rules.** The reader compiles each condition once. It checks the full expression
 before it folds constant operations. The program has a flat array of instructions, with a
@@ -251,6 +271,9 @@ for each thread, and the same limit for the index of the rows). A layer that the
 use has no row: its answers are always in the hash map. A rule using anything
 HyperDRC can't evaluate is "not applied": listed in the report, and the run can't come out
 clean (exit 3).
+
+The KiCad rule compiler checks each function call with a stack of 100 values.
+A call with more than 100 arguments invalidates the rule file.
 
 **Groups and sheets.** The reader puts each item in its group once it has read the whole board,
 as KiCad does: a group names its members by id, and they can come after it in the file. An item
@@ -349,6 +372,13 @@ Copper with no net is one more net in KiCad's model; in the physical one each su
 conductor of its own (a floating pad bridges where it is, and joins the faces only if it is
 on both), and a net is measured to the nearest floating item it can reach.
 
+In KiCad's model, `VECTOR2I::EuclideanNorm` gives a length in whole nm. For
+example, two circles use the rounded distance between their centres. A track
+uses its rounded length to select its side or end. Two tracks keep the square
+root of the squared distance between the selected points in double precision.
+The checker adds the step lengths in double precision and compares the sum
+with the full creepage minimum.
+
 Both models search through one `Network` per sheet and board outline, built at the largest
 target it serves, with one search per net to all its partners there. In KiCad's model, where a
 rule has a condition, the network is built at the largest creepage of all the rules, as in
@@ -360,6 +390,13 @@ equally near ones). The value that applies is resolved for them (or for placehol
 when no rule is conditional) on the layer the path starts and ends on, or the larger of the
 two for a path from one outer face to the other, and a finding needs the path shorter than
 it, with one finding per item pair, as KiCad reports.
+
+The reader stores each backdrill and tertiary drill with its first and last layer in
+stack order. For creepage, `creep_sheets` removes those layers if the bore covers
+the via diameter or the full pad. The pad diameter includes its drill and the
+outer polygons of all its copper shapes. The calculation supports circles,
+rectangles and trapezoids. Other shapes and post-machining still need item 84.
+All boards with machining get an incomplete report.
 
 Creepage needs all the copper: the reader counts the graphics and visible text on copper
 layers that it doesn't read (`Board::unread_copper`), and the command line reports creepage
@@ -412,9 +449,16 @@ gives a note, and the board is not fully checked (exit 3):
   (`rotate_board`), and between straight shapes (tracks, vias, round and oval pads, holes) the
   checker and the connectivity pass decide such a tie with KiCad's own `SEG` and circle
   collisions (`kicad_int.hpp`: the nearest point rounded through `rescale`, squared distances
-  compared as integers). Turned polygons (rectangular and round-rect pads off the axes), arcs,
-  curved board edges, hole to hole and creepage are not ported yet; the generator keeps those a
-  few nm away from every tie.
+  compared as integers). Two simple polygons use the four squared point distances.
+  A segment or axis-aligned rectangle against a simple polygon uses rounded projections.
+  A round rectangle has a stroke on each side of its inner rectangle. A chamfered pad
+  has one polygon. For clearance and connectivity, `pad_outlines` uses the project
+  tolerance to make the chords of any remaining round corners. For two pours, the
+  checker rounds the distance between the nearest points and uses the full clearance.
+  For two round drills, the checker compares the squared centre distance with
+  the squared epsilon first. For hole spacing it rounds the centre distance
+  to whole nm and subtracts the two truncated radii. It compares the result
+  with the minimum less the epsilon. The generator tests these limits at all angles.
 - The same report on each platform: each `build-test` job in CI runs `tools/platform_reports.py
   write` on the fixture boards and on 200 generated boards, without KiCad. It checks each board in
   the default mode and in KiCad's mode, with 1 and with 8 threads. The `platform-reports` job then
@@ -427,14 +471,16 @@ gives a note, and the board is not fully checked (exit 3):
   takes the radius from the start point. The copper can then be up to about 40 nm from the exact
   arc, thus HyperDRC uses the same circle (`kicad_arc.hpp`). An outline arc or a custom pad's arc
   whose mid point is far from its middle is the rest of the circle for KiCad, and for HyperDRC.
-  Courtyards, zones and the arcs of
-  polygons keep the exact circle.
+  Before it places a graphic, the reader uses KiCad's `IsStraightArc` test for tracks,
+  Edge.Cuts, courtyard graphics and custom pad primitives. Collinear points or a centre
+  outside the coordinate range give a segment unless the ends coincide. Other courtyard
+  arcs, zone arcs and arcs in polygons keep the exact circle.
 - `parity_fuzz.py` lets KiCad fill the zones and save the board, and then compares the two
   checkers on the saved file. KiCad's report from the run that saves is not used: it is for the
   board in memory, where a pad of a turned footprint can be 1 nm from its place in the file.
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
-  kernel and area tests, the creepage engine (determinism, the limit, continuous paths whose
+  kernel, polygon sets and area tests, the creepage engine (determinism, the limit, continuous paths whose
   steps add up, the straight-gap lower bound, on both faces with walls), the ports of KiCad's
   integer, arc and pad geometry, the scan and the parallel reader of large files, and the whole
   suite under ASan/UBSan and TSan.

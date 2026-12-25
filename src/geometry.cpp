@@ -51,6 +51,8 @@ bool make_arc(Vec start, Vec mid, Vec end, Arc& out) {
     double tm = std::atan2(mid.y - c.y, mid.x - c.x);
     double t1 = std::atan2(end.y - c.y, end.x - c.x);
     double sweep = ccw(t0, t1);
+    out = {};
+    out.mid = mid;
     out.c = c;
     out.r = r;
     if (ccw(t0, tm) <= sweep) {  // counter-clockwise start -> end passes through mid
@@ -59,6 +61,7 @@ bool make_arc(Vec start, Vec mid, Vec end, Arc& out) {
         out.s = start;
         out.e = end;
     } else {  // clockwise: store it counter-clockwise from end to start
+        out.reversed = true;
         out.a0 = t1;
         out.sweep = kTwoPi - sweep;
         out.s = end;
@@ -73,6 +76,7 @@ Arc full_circle(Vec centre, double radius) {
     a.r = radius;
     a.a0 = 0;
     a.sweep = kTwoPi;
+    a.mid = {centre.x - radius, centre.y};
     a.s = a.e = {centre.x + radius, centre.y};
     return a;
 }
@@ -86,6 +90,12 @@ bool angle_in(const Arc& arc, Vec p) {
 
 BBox arc_box(const Arc& arc, double r) {
     BBox b = segment_box(arc.s, arc.e, 0);
+    // SHAPE_ARC::update_values includes the saved midpoint. The rounded centre
+    // can put it outside the circle, and the two chords must stay in the box.
+    b.minx = std::min(b.minx, arc.mid.x);
+    b.miny = std::min(b.miny, arc.mid.y);
+    b.maxx = std::max(b.maxx, arc.mid.x);
+    b.maxy = std::max(b.maxy, arc.mid.y);
     for (int q = 0; q < 4; ++q) {
         double ang = q * std::numbers::pi / 2;
         if (arc.sweep >= kTwoPi || ccw(arc.a0, ang) <= arc.sweep) {

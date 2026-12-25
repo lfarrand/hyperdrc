@@ -53,6 +53,11 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     hd::Closest lim = hd::closest_segment_polygon(a, e, poly, limit);
     if (full.dist < limit && std::abs(full.dist - lim.dist) > 1e-6) std::abort();
     if (full.dist >= limit && lim.dist < limit) std::abort();
+    const auto chords = hd::polygon_arc_points(a, m, e);
+    const auto curve = hd::bezier_points(a, m, {b.coord(), b.coord()}, e, limit);
+    for (const auto* points : {&chords, &curve})
+        for (const auto& p : *points)
+            if (!std::isfinite(p.x) || !std::isfinite(p.y)) std::abort();
     hd::Arc arc;
     if (hd::make_arc(a, m, e, arc)) check(hd::closest_arc_polygon(arc, poly), hd::kNoLimit);
     // KiCad's circle for the same points: a track's, and a graphic's.

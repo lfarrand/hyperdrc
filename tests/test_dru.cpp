@@ -810,3 +810,11 @@ TEST_CASE("bound conditions use the board and the complete set of inputs", "[dru
     CHECK_FALSE(check(0, 3));
     CHECK(w.names == 0);
 }
+
+TEST_CASE("KiCad checks the argument stack for each call", "[dru]") {
+    std::string args = "'G'";
+    for (int i = 1; i < 100; ++i) args += ",'G'";
+    const std::string full = "A.memberOfGroup(" + args + ")";
+    CHECK(compile_condition(full + " || " + full).error.empty());
+    CHECK_FALSE(compile_condition("A.memberOfGroup(" + args + ",'G')").error.empty());
+}

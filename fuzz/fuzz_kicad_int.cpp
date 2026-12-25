@@ -14,6 +14,8 @@
 
 #include "hd/geometry.hpp"
 #include "kicad_int.hpp"
+#include "core_shape.hpp"
+#include "kicad_arc.hpp"
 
 namespace {
 namespace ki = hd::kicad_int;
@@ -56,6 +58,37 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     auto pt = [&] { return ki::P{b.coord(scale), b.coord(scale)}; };
     const ki::P a = pt(), c = pt();
     const ki::P bb = b.small(4) ? pt() : a, d = b.small(4) ? pt() : c;
+    // Use the same coordinates for an arc against a segment, a disc or another arc.
+    auto vec = [](ki::P p) { return hd::Vec{double(p.x), double(p.y)}; };
+    hd::CoreShape x, y;
+    x.a = vec(a);
+    x.b = vec(bb);
+    y.a = vec(c);
+    y.b = vec(d);
+    x.r = b.small(100) * 1000;
+    y.r = b.small(100) * 1000;
+    if (ki::hole_gap(x, y) != std::max(0.0, std::round(exact(a, a, c, c)) - x.r - y.r)) std::abort();
+    x.curved = hd::make_kicad_arc(x.a, vec(pt()), x.b, x.arc);
+    if (c == d) y.circle = true;
+    else if (b.small(2)) y.curved = hd::make_kicad_arc(y.a, vec(pt()), y.b, y.arc);
+    const double limit = 1000 * b.small(100);
+    if (auto hit = ki::arc_collision(x, y, limit, limit)) {
+        if (hit->actual < 0 || (hit->hit && hit->actual > limit)) std::abort();
+    }
+    const hd::Polygon triangle({{vec(a), vec(bb), vec(pt())}});
+    const hd::Polygon box = hd::rect_polygon(vec(c), 2000, 4000, 0);
+    hd::CoreShape poly;
+    poly.poly = &triangle;
+    poly.r = b.small(2) ? x.r : 0;
+    if (b.small(2)) {
+        y = {};
+        y.poly = &box;
+        y.rect = true;
+    }
+    const double gap = hd::closest_cores(poly, y).dist - poly.r - y.r;
+    const auto limit_hit = ki::collision(poly, y, gap, std::max(0.0, std::round(gap)));
+    const auto reverse = ki::collision(y, poly, gap, std::max(0.0, std::round(gap)));
+    if (limit_hit && reverse && (limit_hit->hit != reverse->hit || limit_hit->actual != reverse->actual)) std::abort();
     const ki::P n = ki::nearest_point(a, bb, c);
     if (n.x < std::min(a.x, bb.x) || n.x > std::max(a.x, bb.x) || n.y < std::min(a.y, bb.y) || n.y > std::max(a.y, bb.y)) std::abort();
     // (KiCad's own test isn't symmetric when one side is a point, and is never asked then:

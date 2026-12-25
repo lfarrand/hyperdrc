@@ -9,6 +9,8 @@
 #include <unordered_map>
 
 #include "core_shape.hpp"
+#include "pad_outlines.hpp"
+#include "track_checks.hpp"
 
 namespace hd {
 
@@ -48,7 +50,7 @@ bool removes_unused(UnusedLayers u) { return u == UnusedLayers::RemoveAll || u =
 
 class Pass {
 public:
-    Pass(const Board& b, bool propagate) : b_(b), propagate_(propagate) {}
+    Pass(const Board& b, bool propagate, const PadOutlines& outlines) : b_(b), outlines_(outlines), propagate_(propagate) {}
 
     Connectivity run(bool track_links) {
         Connectivity out;
@@ -66,6 +68,7 @@ public:
 
 private:
     const Board& b_;
+    const PadOutlines& outlines_;
     bool propagate_ = true;
     std::uint64_t board_ = 0;
     int last_ = 0;
@@ -91,7 +94,7 @@ private:
     void index() {
         for (std::size_t i = 0; i < b_.tracks.size(); ++i) {
             const Track& t = b_.tracks[i];
-            add(Kind::Track, static_cast<int>(i), t.curved ? arc_box(t.geom, t.width / 2) : segment_box(t.a, t.b, t.width / 2),
+            add(Kind::Track, static_cast<int>(i), t.curved ? arc_box(t.geom, t.width / 2 + 2) : segment_box(t.a, t.b, t.width / 2),
                 bit(t.layer), t.net);
         }
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
@@ -212,6 +215,14 @@ private:
                 return;
             }
             const PadCopper& c = p.copper[static_cast<std::size_t>(v)];
+            if (c.kind == PadShapeKind::ChamferedRect) {
+                if (auto found = outlines_.find(&c); found != outlines_.end()) {
+                    CoreShape shape;
+                    shape.poly = &found->second;
+                    out.push_back(shape);
+                    return;
+                }
+            }
             for (const auto& part : c.parts) out.push_back(core_of(c, part));
         }
     }
@@ -220,6 +231,19 @@ private:
     static bool overlap(const CoreShape& p, const CoreShape& q) {
         const double d = closest_cores(p, q, p.r + q.r + 1).dist;
         // At a tie within a nanometre, KiCad's integer arithmetic decides (kicad_int.hpp).
+        if (p.curved || q.curved || p.poly || q.poly) {
+            const double gap = d - p.r - q.r;
+            const auto a = kicad_int::collision(p, q, gap, 0);
+            if (a && a->hit) return true;
+            // SHAPE_ARC::NearestPoints(SHAPE_ARC) is asymmetric: for concentric arcs it stops at
+            // the first endpoint of the receiver inside the other arc, and adjusts the receiver
+            // before the argument. In KiCad's connectivity pass (CN_VISITOR::operator()),
+            // CN_ITEM::BBox() clears m_dirty before each query, so both directions run and either
+            // hit connects the two arcs.
+            if (p.curved && q.curved && !p.arc.line && !q.arc.line)
+                if (const auto b = kicad_int::collision(q, p, gap, 0); b && b->hit) return true;
+            if (a) return false;
+        }
         if (const auto t = kicad_tie(p, q, d - p.r - q.r)) return kicad_int::collides(*t, 0, kicad_half(p.r), kicad_half(q.r));
         return d == 0 || d - p.r - q.r < 0;
     }
@@ -486,6 +510,25 @@ private:
 
 }  // namespace
 
-Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links) { return Pass(b, propagate).run(track_links); }
+PadOutlines pad_outlines(const Board& board, double max_error) {
+    PadOutlines outlines;
+    for (const Pad& p : board.pads) {
+        for (const PadCopper& c : p.copper) {
+            if (c.kind != PadShapeKind::ChamferedRect || !c.rratio) continue;
+            std::vector<Vec> ring;
+            for (auto v : pad_polygon(c, p.at, p.angle, max_error)) ring.push_back({double(v.x), double(v.y)});
+            if (!ring.empty()) outlines.emplace(&c, Polygon({std::move(ring)}));
+        }
+    }
+    return outlines;
+}
+
+Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links, const PadOutlines& outlines) {
+    return Pass(b, propagate, outlines).run(track_links);
+}
+
+Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links) {
+    return compute_connectivity(b, propagate, track_links, pad_outlines(b, 5000));
+}
 
 }  // namespace hd

@@ -275,4 +275,75 @@ TEST_CASE("a turned pad's annular ring is measured between rounded turned points
     };
     CHECK(annular(0) == 0);
     CHECK(annular(67.6) == 1);
+
+    // Seed 104061373: rotated trapezoid pad (1 x 0.7 mm, delta 0 x 0.2 mm, 0.2 mm drill).
+    // At 0 degrees the annular width is 0.250000 mm; at 103.2 degrees KiCad's integer polygon
+    // and NearestPoints give 0.249999 mm (1 nm below 0.25 mm).
+    Rules trap_rules = zero_rules();
+    trap_rules.min_annular = 250000;
+    auto trap_annular = [&](double angle) {
+        Pcb p;
+        p.raw("(footprint \"L:J32\" (layer \"F.Cu\") (uuid \"fj\") (at 35 15 " + std::to_string(angle) +
+              ") (property \"Reference\" \"J32\") (pad \"1\" thru_hole trapezoid (at 0 0 " + std::to_string(angle) +
+              ") (size 1 0.7) (drill 0.2) (rect_delta 0 0.2) (layers \"*.Cu\") (net 1 \"HV1\")))");
+        return check(p.str(), trap_rules);
+    };
+    CHECK(count(trap_annular(0), vt::kAnnular) == 0);
+    const DrcResult trap_hit = trap_annular(103.2);
+    REQUIRE(count(trap_hit, vt::kAnnular) == 1);
+    CHECK(trap_hit.violations[0].actual == 249999.0);
+}
+
+TEST_CASE("concentric arcs connect in either operand order, as in KiCad connectivity",
+          "[drc][connectivity][kicad-ties]") {
+    // Seeds 104060059, 104061006, 104063396, 104063752 and 104064375 from parity-nightly:
+    // SHAPE_ARC::NearestPoints(SHAPE_ARC) returns false in (A, B) order and true in (B, A) order.
+    // KiCad's CN_VISITOR tests both orders once BBox() clears m_dirty, so connectivity joins them.
+    struct ArcPair {
+        const char* seed;
+        const char* a;
+        const char* b;
+    };
+    const ArcPair cases[] = {
+        {"104060059",
+         "(arc (start 64.236665 34.188636) (mid 65.503004 34.006029) (end 66.105843 35.134544) (width 0.2) (layer \"B.Cu\") (net 0) (uuid \"a\"))",
+         "(arc (start 66.310787 34.908176) (mid 65.391395 33.745646) (end 63.974029 34.17904) (width 0.2) (layer \"B.Cu\") (net 1) (uuid \"b\"))"},
+        {"104061006",
+         "(arc (start 33.403782 15.077476) (mid 34.54122 13.469172) (end 36.375727 14.186802) (width 0.12) (layer \"F.Cu\") (net 1) (uuid \"a\"))",
+         "(arc (start 36.013979 13.613023) (mid 33.865108 13.710086) (end 33.495192 15.829102) (width 0.12) (layer \"F.Cu\") (net 2) (uuid \"b\"))"},
+        {"104063396",
+         "(arc (start 4.298803 16.848244) (mid 3.16302 14.269804) (end 5.759014 13.174738) (width 0.3) (layer \"F.Cu\") (net 1) (uuid \"a\"))",
+         "(arc (start 5.854463 12.943675) (mid 2.89964 14.260358) (end 4.377435 17.137988) (width 0.2) (layer \"F.Cu\") (net 2) (uuid \"b\"))"},
+        {"104063752",
+         "(arc (start 44.527711 3.475817) (mid 46.134549 3.877952) (end 46.518857 5.489147) (width 0.12) (layer \"F.Cu\") (net 1) (uuid \"a\"))",
+         "(arc (start 46.196778 3.681464) (mid 45.620675 3.330995) (end 44.955561 3.219877) (width 0.25) (layer \"F.Cu\") (net 0) (uuid \"b\"))"},
+        {"104064375",
+         "(arc (start 55.353081 37.122581) (mid 54.43956 37.07748) (end 53.6273 36.657018) (width 0.15) (layer \"B.Cu\") (net 1) (uuid \"a\"))",
+         "(arc (start 55.905585 37.1704) (mid 55.272035 37.335961) (end 54.617395 37.320416) (width 0.25) (layer \"B.Cu\") (net 2) (uuid \"b\"))"},
+    };
+    const Rules r = zero_rules();
+    for (const ArcPair& tc : cases) {
+        for (bool swap : {false, true}) {
+            INFO("seed " << tc.seed << (swap ? " (swapped)" : ""));
+            Pcb p;
+            p.edge_rect(0, 0, 80, 60);
+            p.raw(swap ? tc.b : tc.a).raw(swap ? tc.a : tc.b);
+            const Board b = read_board(p.str());
+            const Connectivity cn = compute_connectivity(b, true);
+            REQUIRE(cn.track_net.size() == 2);
+            CHECK(cn.track_net[0] == cn.track_net[1]);
+            const DrcResult res = run_drc(b, r);
+            CHECK(count(res, vt::kClearance) == 0);
+            CHECK(count(res, vt::kShorting) == 0);
+        }
+    }
+    // Concentric arcs separated by 0.05 mm do not connect and still report clearance.
+    Pcb apart;
+    apart.edge_rect(0, 0, 80, 60);
+    apart.raw("(arc (start 40 29) (mid 41 30) (end 40 31) (width 0.2) (layer \"F.Cu\") (net 1) (uuid \"a\"))")
+        .raw("(arc (start 40 28.75) (mid 41.25 30) (end 40 31.25) (width 0.2) (layer \"F.Cu\") (net 2) (uuid \"b\"))");
+    const Board ab = read_board(apart.str());
+    const Connectivity acn = compute_connectivity(ab, true);
+    CHECK(acn.track_net[0] != acn.track_net[1]);
+    CHECK(count(run_drc(ab, r), vt::kClearance) == 1);
 }

@@ -612,25 +612,14 @@ private:
         add_track(n, t, "track");
     }
 
-    void check_arc_ends(const SNode& n, Vec start, Vec mid, Vec end) {
-        // A circle given by three points with equal ends falls back to a point in make_arc.
-        if (start.x == end.x && start.y == end.y && (mid.x != start.x || mid.y != start.y)) {
-            b_.incomplete_geometry = true;
-            notes_.add("full-circle arc not fully checked: the start and end coincide", n.line);
-        }
-    }
-
     void read_arc(const SNode& n) {
         Track t;
         t.a = point(req(n, "start"));
         Vec m = point(req(n, "mid"));
         t.mid = m;
         t.b = point(req(n, "end"));
-        check_arc_ends(n, t.a, m, t.b);
-        bool large = false;
         t.arc = !kicad_straight_arc(t.a, m, t.b);
-        t.curved = t.arc && make_kicad_arc(t.a, m, t.b, t.geom, &large);
-        if (large) note_large_arc(n);
+        t.curved = t.arc && make_kicad_arc(t.a, m, t.b, t.geom);
         add_track(n, t, "arc track");
     }
 
@@ -650,14 +639,36 @@ private:
         return f->size() < 2 || f->items[1].is_list || f->items[1].atom != "no";
     }
 
+    // KiCad 10.0.9 excludes fully drilled copper from the creepage graph. Other
+    // checks still use the original copper. Keep the report incomplete (item 84).
+    void read_machining(const SNode& c, bool via) {
+        b_.incomplete_geometry = true;
+        notes_.add(std::string(via ? "via " : "pad ") + c.head() + " not fully checked", c.line);
+        if (c.head() != "backdrill" && c.head() != "tertiary_drill") return;
+        const SNode* size = c.find("size");
+        const SNode* layers = c.find("layers");
+        if (!size || !layers || layers->size() < 3) return;
+        const int a = b_.copper_index(layers->atom_at(1)), b = b_.copper_index(layers->atom_at(2));
+        if (a < 0 || b < 0) return;
+        const double d = size_of(*size);
+        if (d > 0) b_.backdrills.push_back({via, via ? b_.vias.size() : b_.pads.size(), std::min(a, b), std::max(a, b), d});
+    }
+
     void read_via(const SNode& n) {
         Via v;
+        const auto drills_before = b_.backdrills.size();
         v.at = point(req(n, "at"));
         v.size = size_of(req(n, "size"));
         v.drill = size_of(req(n, "drill"));
         if (n.find("padstack")) notes_.add("via padstack per-layer sizes ignored; the main size is used", n.line);
         for (const auto& a : n.items) {
-            if (a.is_list || a.quoted) continue;
+            if (a.is_list) {
+                if (a.head() == "backdrill" || a.head() == "tertiary_drill" ||
+                    a.head() == "front_post_machining" || a.head() == "back_post_machining")
+                    read_machining(a, true);
+                continue;
+            }
+            if (a.quoted) continue;
             if (a.atom == "micro") v.type = ViaType::Micro;
             else if (a.atom == "blind") v.type = ViaType::Blind;
             else if (a.atom == "buried") v.type = ViaType::Buried;
@@ -669,6 +680,7 @@ private:
         if (layers && layers->size() >= 3) {
             int l0 = b_.copper_index(layers->atom_at(1)), l1 = b_.copper_index(layers->atom_at(2));
             if (l0 < 0 || l1 < 0) {
+                b_.backdrills.resize(drills_before);
                 notes_.add("via with a layer that is not copper skipped", n.line);
                 return;
             }
@@ -717,30 +729,11 @@ private:
         b_.edges.push_back(std::move(e));
     }
 
-    void note_large_arc(const SNode& n) {
-        b_.incomplete_geometry = true;
-        notes_.add("large-radius arc not fully checked: KiCad can measure two chords instead of the arc", n.line);
-    }
-
-    // KiCad checks the segments of the polygon's SHAPE_LINE_CHAIN. Keep the arc for the
-    // other checks, but do not certify the clearance to this edge.
-    void add_edge_arc(const SNode& n, int item, Vec s, Vec m, Vec e) {
-        check_arc_ends(n, s, m, e);
-        Arc a;
-        if (make_arc(s, m, e, a)) {
-            b_.incomplete_geometry = true;
-            notes_.add("arc in an Edge.Cuts polygon not fully checked: KiCad measures the polygon chords", n.line);
-            add_edge(n, item, s, e, &a);
-        } else {
-            add_edge(n, item, s, e);
-        }
-    }
-
     void read_graphic(const SNode& n) {
         const SNode* layer = n.find("layer");
         if (!layer || layer->size() < 2) return;
         if (layer->atom_at(1) == "Edge.Cuts") {
-            add_outline(n, Placement{});  // a curve is noted there as skipped
+            add_outline(n, Placement{});
         } else if (b_.copper_index(layer->atom_at(1)) >= 0) {
             ++b_.unread_copper;
             notes_.add("graphics on copper layers not checked yet", n.line);
@@ -788,19 +781,33 @@ private:
             }
             // As KiCad places it: the centre is found in the footprint's own frame, then turned.
             const Vec s = point(req(n, "start")), m = point(req(n, "mid")), e = point(req(n, "end"));
-            check_arc_ends(n, s, m, e);
-            const DrawnArc d = drawn_arc(s, m, e);
-            const ArcPoints q = shape_arc_points({place(d.centre), place(d.start), place(d.end)});
             Arc a;
-            bool large = false;
-            if (make_arc(s, m, e, a) && make_kicad_arc(q.start, q.mid, q.end, a, &large)) add_edge(n, item, place(s), place(e), &a);
-            else add_edge(n, item, place(s), place(e));
-            if (large) note_large_arc(n);
+            bool curved = false;
+            if (!kicad_straight_arc(s, m, e) && (make_arc(s, m, e, a) || (s.x == e.x && s.y == e.y))) {
+                const DrawnArc d = drawn_arc(s, m, e);
+                const ArcPoints q = shape_arc_points({place(d.centre), place(d.start), place(d.end)});
+                curved = make_kicad_arc(q.start, q.mid, q.end, a);
+            }
+            add_edge(n, item, place(s), place(e), curved ? &a : nullptr);
         } else if (h == "circle") {
             Vec c = place(point(req(n, "center")));
-            Arc a = full_circle(c, length(place(point(req(n, "end"))) - c));
+            const Vec end = place(point(req(n, "end")));
+            Arc a = full_circle(c, length(end - c));
+            a.s = a.e = end;
+            a.mid = c * 2 - end;
+            a.a0 = std::atan2(end.y - c.y, end.x - c.x);
             add_edge(n, item, a.s, a.e, &a);
-            if (kicad_large_circle(a.r)) note_large_arc(n);
+        } else if (h == "curve") {
+            std::vector<Vec> points;
+            for (const auto& p : req(n, "pts").items)
+                if (p.is_list && p.head() == "xy") points.push_back(place(point(p)));
+            if (points.size() != 4) {
+                b_.incomplete_geometry = true;
+                notes_.add("outline Bezier curve skipped: expected four control points", n.line);
+                return;
+            }
+            add_edge(n, item, points.front(), points.back());
+            b_.edges.back().controls = std::pair{points[1], points[2]};
         } else if (h == "rect") {
             Vec a = point(req(n, "start")), b = point(req(n, "end"));
             Vec pts[] = {place(a), place({b.x, a.y}), place(b), place({a.x, b.y}), place(a)};
@@ -822,10 +829,12 @@ private:
                     last = v;
                     any = true;
                 } else if (p.head() == "arc") {
-                    Vec s = place(point(req(p, "start"))), m = place(point(req(p, "mid"))), e = place(point(req(p, "end")));
+                    // Build the polygon in the footprint frame, then place its vertices.
+                    const auto pts = polygon_arc_points(point(req(p, "start")), point(req(p, "mid")), point(req(p, "end")));
+                    const Vec s = place(pts.front()), e = place(pts.back());
                     if (!any) first = s;
                     else if (last.x != s.x || last.y != s.y) add_edge(n, item, last, s);
-                    add_edge_arc(n, item, s, m, e);
+                    for (std::size_t i = 1; i < pts.size(); ++i) add_edge(n, item, place(pts[i - 1]), place(pts[i]));
                     ++pieces;
                     last = e;
                     any = true;
@@ -886,9 +895,10 @@ private:
                 g.kind.clear();
                 return g;
             }
-            g.a = place(point(req(n, "start")));
-            g.b = place(point(req(n, "end")));
-            g.curved = make_arc(g.a, place(point(req(n, "mid"))), g.b, g.geom);
+            const Vec s = point(req(n, "start")), m = point(req(n, "mid")), e = point(req(n, "end"));
+            g.a = place(s);
+            g.b = place(e);
+            g.curved = !kicad_straight_arc(s, m, e) && make_arc(g.a, place(m), g.b, g.geom);
         } else if (h == "circle") {
             Vec c = place(point(req(n, "center")));
             g.geom = full_circle(c, length(place(point(req(n, "end"))) - c));
@@ -1003,11 +1013,10 @@ private:
                     notes_.add("custom pad arc in the pre-KiCad-6 format skipped", c.line);
                     continue;
                 }
-                p.kind = PadPrimitive::Kind::Arc;
                 p.a = point(req(c, "start"));
                 p.mid = point(req(c, "mid"));
                 p.b = point(req(c, "end"));
-                check_arc_ends(c, p.a, p.mid, p.b);
+                p.kind = kicad_straight_arc(p.a, p.mid, p.b) ? PadPrimitive::Kind::Line : PadPrimitive::Kind::Arc;
             } else if (h == "gr_circle") {
                 p.kind = PadPrimitive::Kind::Circle;
                 p.a = point(req(c, "center"));
@@ -1201,11 +1210,15 @@ private:
             } else if (h == "pintype") {
                 pad.free = c.size() > 1 && !c.items[1].is_list && c.items[1].atom == "free";
             } else if (h == "backdrill" || h == "tertiary_drill" || h == "front_post_machining" || h == "back_post_machining") {
-                notes_.add("pad " + h + " ignored", c.line);
+                if (usable) read_machining(c, false);
             } else {
                 read_shape_field(c, g, &pad);
             }
         }
+        // PAD starts with a radius of one quarter of the short side. A
+        // chamfer leaves this radius on the other corners unless the file
+        // gives a ratio (including zero).
+        if (g.shape == PadShapeKind::ChamferedRect && !n.find("roundrect_rratio")) g.rratio = 0.25;
         if (pad.attr == PadAttr::NPTH) pad.number.clear();  // KiCad: a mechanical hole has no number
         pad.uuid = uuid_of(n);
         pad.line = n.line;
@@ -1216,17 +1229,13 @@ private:
 
     void finish_pad(const SNode& n, Footprint& fp, Pad& pad, const PadGeom& g) {
         // Copper: the main shape on every layer, or a padstack's per-layer shapes.
-        auto add_copper = [&](const PadGeom& pg) {
-            pad.copper.push_back(build_pad_copper(pg, pad.at, pad.angle));
-            if (pad.copper.back().large_arc) note_large_arc(n);
-        };
         if (const SNode* ps = n.find("padstack")) {
             std::vector<PadGeom> geoms{g};
             read_padstack(*ps, g, geoms, pad);
             pad.copper.reserve(geoms.size());
-            for (const auto& pg : geoms) add_copper(pg);
+            for (const auto& pg : geoms) pad.copper.push_back(build_pad_copper(pg, pad.at, pad.angle));
         } else {
-            add_copper(g);
+            pad.copper.push_back(build_pad_copper(g, pad.at, pad.angle));
         }
         if (pad.has_hole()) pad.hole = build_pad_hole(pad.drill, pad.oblong, pad.at, pad.angle);
         if (pad.layers == 0 && pad.attr != PadAttr::NPTH)
@@ -1618,7 +1627,7 @@ private:
 }  // namespace
 
 namespace {
-// Top-level items the loader reads (text, dimensions and curves only to know of those on
+// Top-level items the loader reads (text and dimensions only to know of those on
 // copper layers); everything else is only scanned past.
 bool keep_item(std::string_view kw) {
     static constexpr std::string_view kKeep[] = {"version", "general", "layers",  "net",     "segment",   "arc",    "via",

@@ -1020,3 +1020,43 @@ TEST_CASE("creepage: KiCad's model measures arc tracks and overlapping copper as
         CHECK(run(p, all, false) == std::vector<double>{0});
     }
 }
+
+TEST_CASE("creepage: a drill removes copper only on the layers that it reaches", "[creepage][board]") {
+    Pcb pcb(false, 2);
+    pcb.raw("(via (at 0 0) (size 1) (drill 0.4) (layers F.Cu B.Cu) (net HV) "
+            "(backdrill (size 1) (layers F.Cu In1.Cu)) (tertiary_drill (size 0.99) (layers B.Cu In2.Cu)))");
+    for (const std::string layer : {"F.Cu", "In1.Cu", "In2.Cu", "B.Cu"})
+        pcb.segment(-1, 1.5, 1, 1.5, 0.2, layer, layer);
+    Board b = read_board(pcb.str());
+    const Rules rules = with_rules(b, kHv);
+    REQUIRE(b.backdrills.size() == 2);
+    CHECK(b.backdrills[1].first == 2);
+    CHECK(b.backdrills[1].last == 3);
+    CHECK(creepage(check(b, rules, true)).size() == 2);
+    b.backdrills[1].diameter = MM;
+    CHECK(creepage(check(b, rules, true)).empty());
+    CHECK(creepage(check(b, rules, false)).empty());
+    b.backdrills.clear();
+    CHECK(creepage(check(b, rules, true)).size() == 4);
+}
+
+TEST_CASE("creepage: a pad uses the diameter of its outer polygon", "[creepage][board]") {
+    for (const std::string shape : {"circle", "rect", "trapezoid", "oval"}) {
+        Pcb pcb(false);
+        std::string geometry = shape == "oval" ? " (size 1 1.2)" : " (size 1 1)";
+        if (shape == "trapezoid") geometry += " (rect_delta 0.1 0)";
+        pcb.raw("(footprint F (layer F.Cu) (at 0 0) (pad 1 thru_hole " + shape + geometry +
+                " (drill 0.4) (layers *.Cu) (net HV) (backdrill (size 1) (layers F.Cu B.Cu))))");
+        pcb.segment(-1, 1.5, 1, 1.5, 0.2, "F.Cu", "LV");
+        Board b = read_board(pcb.str());
+        const Rules rules = with_rules(b, kHv);
+        REQUIRE(b.backdrills.size() == 1);
+        CHECK(creepage(check(b, rules, true)).size() == 1);
+        b.backdrills[0].diameter = 1.2 * MM;
+        CHECK(creepage(check(b, rules, true)).empty() == (shape == "circle"));
+        b.backdrills[0].diameter = 1.5 * MM;
+        // The outer polygon of an oval is not supported. Keep its copper and the incomplete flag.
+        CHECK(creepage(check(b, rules, true)).empty() == (shape != "oval"));
+        CHECK(b.incomplete_geometry);
+    }
+}

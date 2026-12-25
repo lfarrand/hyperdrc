@@ -57,6 +57,15 @@ Polygon::Polygon(std::vector<std::vector<Vec>> rings) : rings_(std::move(rings))
     if (edges_.size() > kIndexAbove) build_index();
 }
 
+// PAD::buildEffectiveShape selects SHAPE_RECT after it turns and rounds the
+// four corners. Even a small rotation can leave the sides on the axes.
+bool Polygon::axis_rectangle() const {
+    if (rings_.size() != 1 || edges_.size() != 4) return false;
+    const auto& p = rings_[0];
+    return (p[0].y == p[1].y && p[1].x == p[2].x && p[2].y == p[3].y && p[3].x == p[0].x) ||
+           (p[0].x == p[1].x && p[1].y == p[2].y && p[2].x == p[3].x && p[3].y == p[0].y);
+}
+
 void Polygon::build_index() {
     auto ix = std::make_shared<Index>();
     const double w = box_.maxx - box_.minx, h = box_.maxy - box_.miny;

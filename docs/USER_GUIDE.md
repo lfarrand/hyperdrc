@@ -67,7 +67,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
 - **Net classes**: each class's clearance and diff pair gap, nets assigned explicitly, and
   pattern assignments (wildcards and regular expressions, matched case-sensitively against
   the whole net name). With KiCad 9's multiple classes per net, the highest-priority class
-  that sets a clearance wins; otherwise Default.
+  that sets a clearance wins. For equal priorities, the first class in alphabetical
+  order wins. If no class sets a clearance, HyperDRC uses Default.
 - **Diff pair gaps**: within a differential pair (nets named like `USB_DP`/`USB_DN`,
   `CLK+`/`CLK-`, `TX_P_1`/`TX_N_1`), a class's diff pair gap replaces its clearance when it
   is smaller, as KiCad does.
@@ -91,6 +92,7 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
   Use a nonempty string for a group or sheet name. An empty name, a missing name,
   a property such as `A.Reference` or a single number without units can invalidate the file.
+  A function call with more than 100 arguments invalidates the file.
   `--no-custom-rules` ignores the file.
 - **Rule areas** (keepouts): tracks, vias, pads, copper pours and footprints they bar.
 
@@ -103,9 +105,10 @@ edge clearance, and the size checks are off.
 
 HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad's:
 
-- Distance rules are relaxed by KiCad's DRC epsilon (0.5 µm): a gap that misses the rule by
-  less than that is not a violation.
-- Items on the same net never conflict, and that includes two items that have no net.
+- For track, via, pad and edge clearance, KiCad reduces the minimum by 0.5 µm
+  (the DRC epsilon). Creepage uses the full minimum.
+- Copper tracks and vias on the same net do not conflict. This includes tracks
+  and vias with no net. Hole spacing applies even on the same net.
 - Touching or overlapping copper of different nets is a `shorting_items` finding (whichever
   side has no net; two pads only when both have one), or `tracks_crossing` when two straight
   tracks' centre lines meet, rather than a clearance one. As in KiCad, a gap under 1 nm counts
@@ -117,9 +120,11 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   polygonal pad or an arc touching the outline is; a track, via or round pad touching it, or
   anything touching a hole, isn't (1 nm over always is).
 - A hole clearance finding is only reported for two items that have no copper finding.
-- Hole to hole only applies to holes whose layers overlap (never two microvias, never slots);
-  holes closer than the epsilon are `holes_co_located`. As in KiCad, neither is checked when
-  no hole to hole rule (the board's or a custom rule's) is above 0.
+- Hole spacing applies to round drills on common layers. It excludes pairs of
+  microvias and all slots. If the centres are less than 0.5 µm apart, the result
+  is `holes_co_located`. Otherwise, HyperDRC rounds the centre distance to the
+  nearest nm and subtracts each radius in whole nm. A gap equal to the minimum
+  less 0.5 µm passes. Both checks require a hole spacing rule above zero.
 - Microvias are held to the board's microvia minimums (diameter and drill) instead of the
   via ones, and a microvia drill out of range is a `microvia_drill_out_of_range` finding; the
   annular ring minimum applies to them as to any via. (Unit-tested; not yet one of the cases
@@ -155,17 +160,26 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   than half a turn from one of its ends.
 - Vias and pads with "remove unused layers" have copper only where something of their net
   connects; elsewhere their bare hole is checked with the copper clearance.
+- Use KiCad to check boards with backdrills, tertiary drills, counterbores or
+  countersinks. HyperDRC marks the report incomplete. For creepage, it excludes
+  copper that a backdrill or tertiary drill removes completely from a layer.
+  This applies to vias of constant size and to round, rectangular and trapezoidal
+  pads. Other checks use the original copper.
 - Zone fills are checked as they are in the file: refill your zones in KiCad before checking
   (HyperDRC can't tell a stale fill from a current one). A zone with no fill at all is
   reported as not checked.
 - A keepout's "vias" are through vias only (KiCad's meaning); an item barely touching a rule
   area's outline (within the epsilon) isn't in it.
-- HyperDRC uses circular arcs for clearance. KiCad can use chords for an arc in an
-  Edge.Cuts polygon or for an arc or circle with a radius of about 1.074 m or more. A three-point
-  arc with equal ends and a different midpoint also needs a KiCad check. HyperDRC does not
-  read Bezier curves on Edge.Cuts or arcs in the format before KiCad 6. In these
-  cases, the report identifies the geometry and sets `complete` to false. Use KiCad
-  to check the board. The exit code is 3 without findings and 2 with findings.
+- Near a clearance limit, HyperDRC uses KiCad's rounding for turned pads and zone
+  fills. If the pad file omits the radius ratio for a chamfered pad, the other
+  corners have a radius of one quarter of the shorter side. An explicit zero
+  keeps these corners square.
+- HyperDRC checks arc tracks and curved edges with KiCad's integer arithmetic near a limit.
+  It checks a three-point arc with equal ends and a different midpoint as a circle.
+  For a radius of about 1.074 m or more, KiCad can use two chords against a segment.
+  HyperDRC uses these chords too. For polygon arcs, it uses KiCad's polygon segments.
+  For Bezier curves on Edge.Cuts, it uses the project setting `max_error`.
+  An outline arc in the format before KiCad 6 makes the check incomplete.
 - Boards in the formats of KiCad 6 to 10 are read. In a file older than KiCad 6, HyperDRC does not
   read some arcs, zone fills, layer names and the rules in the board file. The notes give each, and
   `complete` is false. Make a copy, upgrade it with `kicad-cli pcb upgrade` and check the copy.
@@ -203,8 +217,10 @@ It measures one of two ways:
 - **KiCad's model (`--creepage-kicad`).** What KiCad 10.0.9 measures: each copper layer on its
   own, only the two nets' copper, and a path may not cross or touch the centre line of any
   track on the layer, nor bend round a track's end. Steps along the board's edge, or from one
-  cutout to another, may cross tracks. `tools/bench.py` uses it to compare with
-  KiCad.
+  cutout to another, may cross tracks. For two circles, KiCad rounds the centre
+  distance to the nearest nm. For two track ends, it keeps the fractional part.
+  HyperDRC uses the same calculations in this model. `tools/bench.py` uses
+  this model for comparison with KiCad.
 
 Either way the rule is KiCad's: with no conditional creepage rule, each pair of nets gets the
 value for two plain tracks of those nets; with one, the value for the two items the path
@@ -227,14 +243,11 @@ Known differences from KiCad, by design or KiCad's:
   is measured the same way); where two nets' copper
   overlaps it reports a small number of its own, or nothing (overlapping round pads). With
   `--creepage-kicad`, HyperDRC measures these as KiCad does. The physical model (the default)
-  measures the surface: the true distance, and 0 for touching copper. There are two
-  exceptions:
-  - From an arc round a curved board edge or a round hole, KiCad's own connection is
-    unsound, and HyperDRC doesn't reproduce it. Such a run says "creepage not fully checked"
-    and exits 3 when it has no finding. Use the physical model for those paths.
-  - Between an arc and a track that doesn't face the arc's ring, KiCad's answer depends on
-    memory reuse in KiCad itself. HyperDRC takes the shortest candidate, so it can report a
-    distance where KiCad reports none.
+  measures the surface distance and gives 0 for touching copper. If a track misses
+  the ring of an arc, KiCad 10.0.9 and HyperDRC keep the shortest candidate path.
+- From an arc round a curved board edge or a round hole, KiCad's own connection is
+  unsound. HyperDRC reports "creepage not fully checked" and exits 3 when it has
+  no finding. Use the physical model for those paths.
 - Where two cutouts in Edge.Cuts overlap, HyperDRC can follow the wall of one through the
   other. The distance is then too short in the two models, and a finding can be false.
 - A path round an unplated hole may cross the centre line of a track that runs through the

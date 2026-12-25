@@ -20,16 +20,19 @@ board's custom rules (`.kicad_dru`), area and courtyard conditions included, and
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
-CI uses KiCad 10.0.9. In a local comparison on 2026-12-24, HyperDRC matched 1,284
-findings on 13 KiCad demo boards and 58 test boards. There were no missed or extra
+CI uses KiCad 10.0.9. In local comparisons on 2026-12-25, HyperDRC matched every
+finding in scope across the 13 KiCad demo boards and all test boards. There were no missed or extra
 findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
 for some checks. This prevented comparison of 222 more findings.
 
-HyperDRC marks the check incomplete for arcs in Edge.Cuts polygons and for
-large-radius arcs that KiCad measures with two chords. This also applies to a
-three-point arc with equal ends and a different midpoint, and to Edge.Cuts graphics
-that it does not read: Bezier curves and arcs in the format before KiCad 6. Use KiCad to check
-these boards. A circle specified with a centre and an end point is supported if its
+At a clearance limit, HyperDRC uses KiCad's integer tests for turned pads and zone fills.
+For round drills it checks co-location first. It then rounds the centre distance to
+whole nm and subtracts each truncated radius. In KiCad's creepage model it rounds
+the distance between circle centres and keeps the fractional gap between track ends.
+HyperDRC checks three-point circles and the chords that KiCad uses for large arcs,
+outline polygons and Bezier curves. HyperDRC marks the check incomplete for backdrills,
+tertiary drills and post-machining on pads and vias, and for an outline arc in the format
+before KiCad 6. A circle specified with a centre and an end point is supported if its
 radius is less than about 1.074 m.
 
 CI checks the demo boards, the test boards, 200 fixed seeds and all previous failed seeds in
@@ -53,7 +56,8 @@ New here? Start with the [user guide](docs/USER_GUIDE.md).
 ## Build
 
 Needs CMake 3.20+ and a C++20 compiler (GCC 11+, Clang 14+, MSVC 2022). Tests use Catch2,
-fetched automatically if it isn't installed.
+fetched automatically if it isn't installed. The source tree includes Clipper2 2.0.1
+from KiCad 10.0.9. The build needs no separate installation of Clipper2.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -103,9 +107,8 @@ Any option overrides the project.
 | `-q`, `-v` | | Quiet (no summary); verbose (notes, and the time of each stage, on stderr). |
 | `--timing` | | Add the time of each stage to the report (`timing`, in seconds). It describes the run, so it differs from run to run. |
 
-Exit codes: `0` no violations, `2` violations found, `3` no violations but the board isn't
-proven clean (a custom rule HyperDRC can't apply or can't fully check, or a zone KiCad hasn't filled), `1` error
-(nothing written), `64` bad command line.
+Exit codes: `0` no violations, `2` violations found, `3` no violations but incomplete
+checks, `1` error (nothing written), `64` bad command line.
 
 ### In KiCad: the action plugin
 
@@ -185,9 +188,11 @@ that the map does not have.
 | Path | What |
 |---|---|
 | `include/hd/`, `src/` | Checker library and CLI ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
+| `third_party/clipper2/` | KiCad 10.0.9 copy of Clipper2 for polygon sets. See the [comparison with KiCad](docs/research/polygon-union/README.md). |
+| `tools/polyset/` | Compare unions and simplification with KiCad on vme-wren and generated polygons |
 | `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tests of the tools, the plugin, the `tests/kicad` scripts (without KiCad) and the plan's consistency |
 | `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
-| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests; the creepage engine; the ports of KiCad's integer, arc and pad geometry; the scan and the parallel reader of large files (`-DHD_FUZZ=ON`, Clang). `sexpr_mutator.hpp`: the board reader's mutator, which changes full S-expressions. Seed corpora, including a board for each kind of item and inputs that once failed, in `fuzz/corpus*` |
+| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel, polygon sets and area tests; the creepage engine; the ports of KiCad's integer, arc and pad geometry; the scan and the parallel reader of large files (`-DHD_FUZZ=ON`, Clang). `sexpr_mutator.hpp`: the board reader's mutator, which changes full S-expressions. Seed corpora, including a board for each kind of item and inputs that once failed, in `fuzz/corpus*` |
 | `tools/` | `bench.py`: speed, peak memory and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `bench_history.py`: the benchmark record of each commit, and the instruction budget that CI holds it to (`perf_budget.json`; `perf_slowdown.c` is the slowdown put in on purpose that tests the gate); `stage_compare.py`: the stage times and the reports of two builds; `compare_builds.py`: compares two builds on speed and findings; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `kicad_types.py`: the scope map and its comparison with KiCad; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue, boards for the reader's fuzz corpus; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `old_formats.py`: boards in the formats of KiCad 6 to 9 against their upgraded copies; `platform_reports.py`: writes the reports of one platform and compares those of all platforms; `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |
@@ -202,8 +207,8 @@ modify it under the terms of the GNU Affero General Public License as published 
 Software Foundation, either version 3 of the License, or (at your option) any later version.
 It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
 the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
-[LICENSE](LICENSE) for the full text. Each source file carries the SPDX identifier
-`AGPL-3.0-or-later`.
+[LICENSE](LICENSE) for the full text. HyperDRC source files use `AGPL-3.0-or-later`.
+Clipper2 uses the [Boost Software License 1.0](third_party/clipper2/LICENSE). See [NOTICE](NOTICE).
 
 Under the AGPL, anyone who distributes the checker, or modifies it and lets others use it over
 a network (for example as a web service), must make their source available under the same

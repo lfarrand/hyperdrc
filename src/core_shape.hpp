@@ -22,6 +22,7 @@ struct CoreShape {
     Arc arc;                         // when curved
     const Polygon* poly = nullptr;   // when set, the core is this polygon (a, b unused)
     double r = 0;
+    bool rect = false;               // SHAPE_RECT. A four-sided SHAPE_SIMPLE can have the same points.
     bool circle = false;             // KiCad holds it as a SHAPE_CIRCLE (a via, a round pad)
 };
 
@@ -31,7 +32,10 @@ inline CoreShape core_of(const PadCopper& c, const PadPart& p) {
     s.b = p.b;
     s.curved = p.curved;
     s.arc = p.geom;
-    if (p.poly >= 0) s.poly = &c.polys[static_cast<std::size_t>(p.poly)];
+    if (p.poly >= 0) {
+        s.poly = &c.polys[static_cast<std::size_t>(p.poly)];
+        s.rect = p.poly == 0 && c.parts.front().poly == 0 && c.kind != PadShapeKind::ChamferedRect && s.poly->axis_rectangle();
+    }
     s.r = p.radius;
     s.circle = p.poly < 0 && !p.curved && p.a.x == p.b.x && p.a.y == p.b.y;  // a round pad, a disc
     return s;
