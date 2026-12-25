@@ -68,6 +68,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME python_metamorphic_seeds_${part} COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/metamorphic.py run
              --hyperdrc $<TARGET_FILE:hyperdrc> --seeds ${seeds} --out ${CMAKE_CURRENT_BINARY_DIR}/metamorphic-out)
   endforeach()
+  add_test(NAME python_compared_coverage COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_compared_coverage.py)
   add_test(NAME python_docs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_docs.py)
   add_test(NAME python_plan_graph COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_plan_graph.py)
   # The scripts of tests/kicad. These tests do not run KiCad.

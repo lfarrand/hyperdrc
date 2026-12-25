@@ -473,8 +473,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | not started |
 | 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | not started |
 | 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
-| 112 | Tests by transformation | agent | `tools/metamorphic.py`, `tests/python`, `tests/CMakeLists.txt`, `src/drc.cpp` | none | done 2026-12-24 |
-| 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new) | none | not started |
+| 112 | Tests by transformation | agent | `tools/metamorphic.py`, `tests/python`, `tests/CMakeLists.txt`, `src/drc.cpp` | none | done 2026-12-25 |
+| 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new), `src/dru.cpp`, `src/rules.cpp`, `src/project.cpp`, `tests/kicad` | none | in progress |
 | 114 | The same report on each platform | CI | `.github/workflows/ci.yml`, `tools/platform_reports.py` (new) | none | done 2026-12-25 |
 | 115 | Boards in the formats of KiCad 6 to 9 | agent, CI | `tools/old_formats.py` (new), `.github/workflows` | none | done 2026-12-25 |
 | 116 | A second corpus: open-hardware boards | agent, CI | `tools/corpus.json` (new), `.github/workflows` | 24 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 22 done, 6 in progress, 32 ready, 60 waiting. In progress: 15, 24, 40, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 113.
+120 items: 22 done, 7 in progress, 31 ready, 60 waiting. In progress: 15, 24, 40, 52, 53, 65, 113. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108.
 
 ```mermaid
 flowchart LR
@@ -707,7 +707,7 @@ flowchart LR
   end
   subgraph gT ["T: Test depth"]
     i112["112 Tests by transformation"]:::done
-    i113["113 Code that no compared board runs"]:::ready
+    i113["113 Code that no compared board runs"]:::busy
     i114["114 The same report on each platform"]:::done
     i115["115 Boards in the formats of KiCad 6 to 9"]:::done
     i116["116 A second corpus: open-hardware boards"]:::waiting
@@ -3579,7 +3579,33 @@ seeds 0 to 199 in four parts (`python_metamorphic_seeds_*`).
   reported `gap` depended on the sequence of the file (33 of the 200 seeds). `run_drc` now
   compares all the values of a finding before it keeps one.
 
-#### 113. Code that no compared board runs
+#### 113. Code that no compared board runs (in progress)
+
+The tool, the baseline, the job step and the fixtures are complete and pass locally. The
+item is done when the `coverage` job on GitHub shows the number in its summary and passes.
+
+- *The number.* The 13 demo boards and the 57 test boards did not run 1,406 of 8,026 lines of
+  `src` (17.5%). With three more boards the number is 1,298 of 8,023 (16.2%). GCC 13.3 on
+  Ubuntu 24.04 x86-64 (a container on macOS) gave these numbers, not the GitHub runner.
+- *The gate.* `tools/compared_coverage.py` runs the boards and reads the counters with `gcov`.
+  It fails when the number is above `tools/compared_coverage.json`. It also fails when a demo
+  board, a test board, a source file or a counter is missing. It does not use the counters of
+  the unit tests, and it measures no time.
+- *The largest functions.* Seven of the ten largest are in the physical creepage model
+  (`src/creepage.cpp` and `Checker::creepage_checks`). KiCad has no such model, so no comparison
+  can run them. Their tests are the unit tests and the reference implementations of item 14. Two
+  more are the command line (`parse`, `run_cli`). Thus the new fixtures are for the three
+  largest functions that a compared board can run: `CodeGen::gen` (26 lines), `eval` (21) and
+  `call` (20) in `src/dru.cpp`. The boards are `rule_operators` and `rule_functions`.
+- *Two faults found.* Unit tests pinned both of them. (1) `hasNetclass()` accepted the joined name
+  of the classes and no wildcard. Also, KiCad adds Default to the classes of a net when they
+  leave a parameter unset (`NET_SETTINGS::makeEffectiveNetclass`). HyperDRC did not, so
+  `hasNetclass('Default')` and `hasExactNetclass()` gave different answers. (2) HyperDRC used
+  the diff pair gap of a class only when a net had one class with a clearance and a gap. KiCad
+  takes each from the class with the highest priority that sets it, or from Default. The board
+  is `class_pairs`.
+- *Not in the number.* The random boards of `tools/parity_fuzz.py` also run code. They need
+  KiCad, and the `coverage` job does not install it.
 
 **Why:** The parity gate proves the fixtures, not the code ([AGENTS.md](../AGENTS.md)). Unit
 tests can pin an incorrect belief. No number says how much code only unit tests run.

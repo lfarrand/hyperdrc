@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "lines_not_run": 1298,
+  "gcc": "13.3.0",
+  "files": {
+    "areas.cpp": 53,
+    "board.cpp": 107,
+    "cli.cpp": 129,
+    "connectivity.cpp": 8,
+    "constraints.cpp": 35,
+    "creepage.cpp": 453,
+    "creepage_board.cpp": 20,
+    "drc.cpp": 148,
+    "dru.cpp": 134,
+    "json.cpp": 49,
+    "kicad_arc.cpp": 6,
+    "kicad_creep.cpp": 22,
+    "kicad_int.cpp": 28,
+    "pad.cpp": 6,
+    "polygon.cpp": 34,
+    "project.cpp": 8,
+    "report.cpp": 9,
+    "rules.cpp": 15,
+    "sexpr.cpp": 34
+  }
+}

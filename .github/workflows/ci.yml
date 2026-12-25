@@ -61,15 +61,31 @@ jobs:
           windows-x86-64=bundles/platform-reports-windows-x86-64
           macos-arm64=bundles/platform-reports-macos-arm64
   coverage:
-    runs-on: ubuntu-latest
+    # A fixed release: tools/compared_coverage.json holds a number from its GCC, and the package
+    # store has KiCad's demo boards for it.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - name: Install KiCad's demo boards
+        # The boards only, from the package store as in kicad-compare: this job does not run KiCad.
+        uses: lfarrand/kicad-packages@ae141b87213936c3b8d472889a5ad0f48c2a652a
+        with:
+          version: "10.0.9"
+          packages: kicad-demos
       - run: pip install gcovr coverage
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DHD_COVERAGE=ON
       - run: cmake --build build --parallel 4
       - run: ctest --test-dir build --output-on-failure -E python
       - name: C++ line coverage (>= 90%)
         run: gcovr -r . --filter src --filter include build --fail-under-line 90
+      - name: Code that no compared board runs
+        # The lines of src/ that none of the boards of kicad-compare runs (the demo boards and
+        # tests/kicad): only unit tests, or nothing, say that they are correct. A gate: it fails
+        # when the number is above tools/compared_coverage.json, and when a board or a counter is
+        # missing. It counts lines, not time.
+        run: |
+          set -o pipefail
+          python3 tools/compared_coverage.py --build build --json compared-coverage.json | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Python coverage (>= 90%)
         env:
           HD_BIN: build/hyperdrc
@@ -80,6 +96,12 @@ jobs:
           for script in tests/kicad/*.py; do
             python3 -m coverage report --include="$script" --fail-under=90
           done
+      - name: Keep the lines that no compared board runs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compared-coverage
+          path: compared-coverage.json
   sanitizers:
     # Address + undefined-behaviour sanitizers over the whole suite (including the fuzz tests),
     # and the thread sanitizer over the same tests (the checker runs on several threads).
