@@ -3584,9 +3584,11 @@ seeds 0 to 199 in four parts (`python_metamorphic_seeds_*`).
 The tool, the baseline, the job step and the fixtures are complete and pass locally. The
 item is done when the `coverage` job on GitHub shows the number in its summary and passes.
 
-- *The number.* The 13 demo boards and the 57 test boards did not run 1,406 of 8,026 lines of
-  `src` (17.5%). With three more boards the number is 1,298 of 8,020 (16.2%). GCC 13.3 on
-  Ubuntu 24.04 x86-64 (a container on macOS) gave these numbers, not the GitHub runner.
+- *The number.* On `ba539fc`, the 13 demo boards and 57 test boards did not run 1,406 of 8,026
+  lines of `src` (17.5%); with three more boards the number was 1,298 of 8,020 (16.2%). Rebased
+  onto `5593b38` (PRs #26, #28, #32) with item 40 (`src/input.cpp`), the 13 demo boards and 72
+  test boards do not run 1,460 of 9,583 lines (15.2%). GCC 13.3.0 on Ubuntu 24.04 x86-64 (a
+  container on macOS) gave these numbers, not the GitHub runner.
 - *The gate.* `tools/compared_coverage.py` runs the boards and reads the counters with `gcov`.
   It fails when the number is above `tools/compared_coverage.json`. It also fails when a demo
   board, a test board, a source file or a counter is missing. It does not use the counters of
