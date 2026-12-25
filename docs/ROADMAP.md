@@ -100,8 +100,8 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   angle and segment length (in progress), outline validity, disabled layers, unresolved variables,
   assertions, padstacks, footprint types, schematic parity from a netlist, physical
   clearance.
-- **M. The rule language** (64 to 71): `fromTo()`, groups and sheets (in progress), `getField()` (in progress), component
-  classes, the `'A'` and `'B'` forms, every property KiCad's rules can name.
+- **M. The rule language** (64 to 71): `fromTo()`, groups and sheets (in progress), `getField()`,
+  component classes, the `'A'` and `'B'` forms, every property KiCad's rules can name.
 - **N. Length and differential pairs** (72 to 78): net length as KiCad measures it, length,
   skew, via count, pair gap and uncoupled length, tuning profiles.
 - **O. Polygon sets** (79 to 83): a measured report on a polygon union (Lee decides), then

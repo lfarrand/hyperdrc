@@ -83,12 +83,14 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   footprints (`A.memberOfFootprint('U1')`, `A.Reference`), the fields of a footprint
   (`A.getField('Voltage') == '230V'`, see below), groups (`A.memberOfGroup('Buck*')`),
   schematic sheets (`A.memberOfSheet('/power/')`, `A.memberOfSheetOrChildren('/power/')`),
+  component classes (`A.hasComponentClass('power')`, `A.ComponentClass == 'power'`, and
+  `'${Class:power}'` in place of a footprint's reference),
   diff pairs (`A.inDiffPair('*')`, `isCoupledDiffPair()`), and areas and courtyards (`A.intersectsArea('underBGA')`,
   `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
   `track_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
   `track_segment_length`, `disallow` and `creepage` (section 5a). A rule using
-  something HyperDRC can't evaluate yet (`fromTo()`, component classes, text variables, ...)
+  something HyperDRC can't evaluate yet (`fromTo()`, text variables, ...)
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
   Use a nonempty string for a group or sheet name. An empty name, a missing name,
   a property such as `A.Reference` or a single number without units can invalidate the file.
@@ -97,6 +99,11 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   in a rule such as `disallow footprint`. For a pad, a track, a via or a zone it gives an empty
   text, also when the item is part of a footprint. A field that the footprint does not have gives
   an empty text too. Write the name of the field exactly, with its capital letters.
+- **Component classes**: the classes in the board file, and the classes that the project assigns
+  (Board Setup > Component Classes) by reference, footprint, footprint field, side, rotation,
+  sheet name or a custom condition. HyperDRC can't evaluate one class for each sheet yet. If the
+  project enables sheet component classes, each custom rule that uses component classes is
+  reported as not applied.
 - **Rule areas** (keepouts): tracks, vias, pads, copper pours and footprints they bar.
 
 Any rule can be overridden on the command line (`--clearance-um 150`, `--netclass HV=2000`,
@@ -336,8 +343,8 @@ order is fixed: sorted by type and then by item, identical for any thread count.
   report when present, and creepage then says it is not fully checked), and custom
   `disallow text` / `disallow graphic` rules (reported as not applied).
 - Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
-- A few custom rule functions: `fromTo()`, component classes, and the
-  `'A'`/`'B'` forms of the area functions. A rule using one is reported as not applied.
+- A few custom rule functions: `fromTo()`, and the `'A'`/`'B'` forms of the area
+  functions. A rule using one is reported as not applied.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the
 order these are coming in.

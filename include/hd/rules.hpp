@@ -15,6 +15,7 @@
 namespace hd {
 
 struct RuleFile;
+struct ClassAssignments;
 
 // KiCad's DRC epsilon (its advanced-config DRCEpsilon, 0.5 um): distance rules are relaxed
 // by this much, so geometry that misses a rule by less is not a violation.
@@ -93,6 +94,9 @@ struct Rules {
     // Custom rules from the board's .kicad_dru (null: none), and the file's name.
     std::shared_ptr<const RuleFile> custom;
     std::string custom_source;
+
+    // The project's component class assignments (null: none).
+    std::shared_ptr<const ClassAssignments> class_assignments;
 };
 
 // KiCad-style wildcard over the whole text: '*' any run, '?' one character, case-sensitive.

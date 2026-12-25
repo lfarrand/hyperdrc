@@ -153,6 +153,9 @@ struct Footprint {
     // (attr ...): smd, through_hole, board_only, exclude_from_pos_files, exclude_from_bom,
     // allow_missing_courtyard, dnp, allow_soldermask_bridges
     std::vector<std::string> attributes;
+    // (component_classes (class "name") ...): the classes the schematic gave it, in file order.
+    // The project file can add more (ClassAssignments).
+    std::vector<std::string> component_classes;
     // Groups of pad numbers allowed to short (net ties).
     std::vector<std::vector<std::string>> net_tie_groups;
     // The net-tie group a pad number belongs to (the last one naming it), or -1.

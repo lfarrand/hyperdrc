@@ -286,6 +286,34 @@ class GeneratorTests(Tmp):
         self.assertEqual(kinds, {"disallow", "clearance", "edge_clearance", "track_width"})
         self.assertGreater(hidden, 0)
 
+    def test_component_classes(self):
+        # About a third of the boards have component classes: in the footprints, from the project,
+        # and in one to three rules. The other boards have none.
+        with_rules, in_board, in_project, words = 0, 0, 0, set()
+        for seed in range(150):
+            case = pf.generate(seed)
+            rules = [r for r in case.dru if r.startswith("(rule k")]
+            static, assigned = "(component_classes (class " in case.pcb(), "component_class_settings" in case.project()
+            if not rules:
+                self.assertFalse(static or assigned)
+                continue
+            with_rules += 1
+            in_board += static
+            in_project += assigned
+            self.assertLessEqual(len(rules), 3)
+            for r in rules:
+                self.assertRegex(r, r'^\(rule k\d+ \(condition "[^"]+"\) \(constraint (hole_)?clearance \(min [0-9.]+mm\)\)\)$')
+                words |= {w for w in ("hasComponentClass(", "A.ComponentClass ==", "A.ComponentClass !=", "== B.ComponentClass", "${Class:") if w in r}
+            for a in case.class_assignments:
+                self.assertEqual(sorted(a), ["component_class", "conditions", "conditions_operator"])
+                words |= set(a["conditions"] or ["always"])
+        self.assertGreater(with_rules, 30)
+        self.assertLess(with_rules, 75)
+        self.assertGreater(in_board, 20)
+        self.assertGreater(in_project, 20)
+        self.assertEqual(words, {"hasComponentClass(", "A.ComponentClass ==", "A.ComponentClass !=", "== B.ComponentClass", "${Class:", "always",
+                                 "REFERENCE", "FOOTPRINT", "SIDE", "ROTATION", "SHEET_NAME", "CUSTOM"})
+
     def test_arcs_run_both_ways(self):
         cw = ccw = 0
         for seed in range(40):

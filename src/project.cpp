@@ -2,10 +2,18 @@
 // Copyright (C) 2026 Lee Farrand
 #include "hd/project.hpp"
 
+#include <algorithm>
+#include <cerrno>
+#include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
+#include <utility>
+
+#include "hd/dru.hpp"
 
 namespace hd {
 
@@ -20,6 +28,116 @@ bool mm_member(const Json& obj, const std::string& key, double& out) {
 }
 
 constexpr int kDefaultPriority = std::numeric_limits<int>::max();
+
+std::string trimmed(const std::string& s) {
+    constexpr const char* kSpace = " \t\r\n\v\f";
+    const std::size_t from = s.find_first_not_of(kSpace);
+    return from == std::string::npos ? std::string() : s.substr(from, s.find_last_not_of(kSpace) - from + 1);
+}
+
+// wxString::ToInt: all of the text is one whole decimal number in the range of an int.
+bool is_int(const std::string& s) {
+    if (s.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    const long long v = std::strtoll(s.c_str(), &end, 10);
+    return errno == 0 && *end == '\0' && v >= std::numeric_limits<int>::min() && v <= std::numeric_limits<int>::max();
+}
+
+// One condition of a component class assignment as a rule expression, as KiCad writes it
+// (COMPONENT_CLASS_ASSIGNMENT_DATA::GetAssignmentInDRCLanguage). Empty: it has no effect. nullopt:
+// not a condition type of KiCad 10.
+std::optional<std::string> assignment_expression(const std::string& type, const std::string& primary, const std::string& secondary) {
+    const std::string p = trimmed(primary);
+    if (type == "REFERENCE") {
+        if (p.empty()) return p;
+        std::string s;
+        for (std::size_t from = 0;;) {  // the names between the commas, with their spaces
+            const std::size_t comma = p.find(',', from);
+            s += (from ? " || A.Reference == '" : "A.Reference == '") + p.substr(from, comma == std::string::npos ? comma : comma - from) + "'";
+            if (comma == std::string::npos) return "( " + s + " )";
+            from = comma + 1;
+        }
+    }
+    if (type == "SIDE") {
+        if (primary == "Any") return std::string();
+        return std::string(primary == "Front" ? "( A.Layer == 'F.Cu' )" : "( A.Layer == 'B.Cu' )");
+    }
+    if (type == "ROTATION") return is_int(p) ? "( A.Orientation == " + p + " deg )" : std::string();
+    if (type == "FOOTPRINT") return p.empty() ? p : "( A.Library_Link == '" + p + "' )";
+    if (type == "CUSTOM") return p.empty() ? p : "( " + p + " )";
+    if (type == "SHEET_NAME") return p.empty() ? p : "( A.memberOfSheet('" + p + "') )";
+    if (type == "FOOTPRINT_FIELD") {
+        const std::string match = trimmed(secondary);
+        return p.empty() || match.empty() ? std::string() : "( A.getField('" + p + "') == '" + match + "' )";
+    }
+    return std::nullopt;
+}
+
+// Text that KiCad's rule file reader or its text variables would change, or that KiCad cuts (NUL).
+bool changes_in_rule_text(const std::string& s) {
+    return s.find_first_of(std::string_view("\"\\\r\n\0", 5)) != std::string::npos || s.find("${") != std::string::npos;
+}
+
+// Reads one assignment into `out`, and returns why HyperDRC can't tell what KiCad makes of it
+// (empty: it can).
+std::string read_assignment(const Json& j, ClassAssignment& out) {
+    const Json* name = j.get("component_class");
+    const Json* op = j.get("conditions_operator");
+    const Json* conditions = j.get("conditions");
+    if (name) out.component_class = name->string;
+    if (!name || !name->is_string() || !op || !op->is_string() || !conditions || !(conditions->is_object() || conditions->is_null()))
+        return "is malformed";
+    if (changes_in_rule_text(name->string)) return "has special characters";
+    std::string text;
+    for (const auto& [key, c] : conditions->object) {
+        std::string value[2];
+        if (!c.is_object() && !c.is_null()) return "is malformed";
+        for (int i = 0; i < 2; ++i) {
+            const Json* v = c.get(i ? "secondary" : "primary");
+            if (!v) continue;
+            if (!v->is_string()) return "is malformed";
+            value[i] = v->string;
+            if (changes_in_rule_text(v->string)) return "has special characters";
+        }
+        const std::string type = key.substr(0, key.find('-'));  // KiCad numbers the repeated types: SIDE, SIDE-1
+        const auto e = assignment_expression(type, value[0], value[1]);
+        if (!e) return "has the unknown condition type " + type;
+        if (!e->empty()) text += (text.empty() ? "" : op->string == "ALL" ? " && " : " || ") + *e;
+    }
+    if (text.empty()) return {};
+    Condition c = compile_condition(text, ConditionFor::Assignment);
+    if (!c.error.empty()) return "has a condition that HyperDRC can't read (" + c.error + ")";
+    if (!c.unsupported.empty()) return "uses " + c.unsupported.front() + ", which HyperDRC doesn't evaluate yet";
+    out.condition = std::move(c);
+    return {};
+}
+
+// The component class assignments (KiCad's COMPONENT_CLASS_SETTINGS); null when there are none.
+std::shared_ptr<const ClassAssignments> read_class_assignments(const Json& project, std::vector<std::string>& notes) {
+    const Json* settings = project.get("component_class_settings");
+    if (!settings) return nullptr;
+    auto out = std::make_shared<ClassAssignments>();
+    if (const Json* sheets = settings->get("sheet_component_classes"))
+        if (const Json* on = sheets->get("enabled"); on && (on->type != Json::Type::Bool || on->boolean))
+            out->unknown = "the project gives a class to each sheet, which HyperDRC doesn't evaluate yet";
+    if (const Json* list = settings->get("assignments"); list && list->is_array()) {
+        for (const Json& j : list->array) {
+            ClassAssignment a;
+            const std::string why = read_assignment(j, a);
+            if (!why.empty() && out->unknown.empty())
+                out->unknown = "the project's assignment of component class '" + a.component_class + "' " + why;
+            out->list.push_back(std::move(a));
+        }
+    }
+    // KiCad compiles the assignments together, and an assignment without a class name fails.
+    if (out->unknown.empty() && std::any_of(out->list.begin(), out->list.end(), [](const ClassAssignment& a) { return a.component_class.empty(); })) {
+        notes.push_back("a component class assignment has no class name; KiCad then applies none of the project's assignments");
+        out->list.clear();
+    }
+    if (out->unknown.empty() && out->list.empty()) return nullptr;
+    return out;
+}
 
 }  // namespace
 
@@ -49,6 +167,8 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
                                                             (legacy->string == "error" || legacy->string == "warning" || legacy->string == "ignore"))
             rules.severities["hole_to_hole"] = legacy->string;
     }
+
+    rules.class_assignments = read_class_assignments(project, notes);
 
     const Json* ns = project.get("net_settings");
     if (!ns) return;

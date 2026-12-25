@@ -35,6 +35,7 @@ class Board:
         self.default_class = default_class or {}
         self.project_patterns = []
         self.version = 20241229
+        self.class_assignments = []
 
     def uuid(self, fixed=None):
         if fixed:
@@ -118,8 +119,12 @@ class Board:
         ns = {"classes": classes, "meta": {"version": 4}}
         if self.project_patterns:
             ns["netclass_patterns"] = self.project_patterns
-        return {"board": {"design_settings": ds}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
-                "net_settings": ns}
+        out = {"board": {"design_settings": ds}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
+               "net_settings": ns}
+        if self.class_assignments:
+            out["component_class_settings"] = {"assignments": self.class_assignments, "meta": {"version": 0},
+                                               "sheet_component_classes": {"enabled": False}}
+        return out
 
     def write(self, folder=HERE):
         with open(os.path.join(folder, self.name + ".kicad_pcb"), "w", encoding="utf-8", newline="\n") as f:
@@ -2070,6 +2075,102 @@ def rule_fields_old():
     return b
 
 
+def assign(name, conditions, op="ALL"):
+    """A component class assignment of the project: conditions are {type: primary value}."""
+    return {"component_class": name, "conditions_operator": op,
+            "conditions": {k: {"primary": v} for k, v in conditions.items()} or None}
+
+
+def component_classes():
+    """Item 67: component classes, from the board file and from the project's assignments. Row 1:
+    each footprint has the same row of pads, and pad n is not allowed when condition n is true, so
+    the findings are a table of KiCad's answers (footprint by condition). N1 has no class, C1 has
+    one, C2 has two (not in name order in the file), C3 has one from the file and more from the
+    project; R1 to R5 only have classes from the project (by sheet and by group too). Row 2: classes of A and B compared (two
+    pairs of pads 0.3 mm apart, 0.5 mm when the classes are equal), a class as the selector of a
+    courtyard (a via in it is not allowed), and the footprint as the item itself. Row 3: the
+    outline graphic and the milled slot of a footprint with a class, 0.6 mm from a track (1 mm for
+    that class), and those of a footprint without a class (allowed)."""
+    conditions = [
+        "A.hasComponentClass('one')",
+        "A.hasComponentClass('ONE')",                # never: the name is case-sensitive
+        "A.hasComponentClass('o*')",                 # never: no wildcards
+        "A.ComponentClass == 'analog'",              # one of its classes
+        "A.ComponentClass == 'analog,power'",        # all of them, in name order
+        "A.ComponentClass == 'power,analog'",        # never
+        "A.componentclass == 'ANALOG'",              # not case-sensitive here
+        "A.ComponentClass == 'pow*'",
+        "A.ComponentClass == 'analog,p*'",
+        "A.ComponentClass != 'power'",
+        "A.ComponentClass == ''",                    # no class
+        "A.hasComponentClass('byref')",
+        "A.hasComponentClass('byfp')",
+        "A.hasComponentClass('back')",
+        "A.hasComponentClass('turned')",
+        "A.hasComponentClass('rot270')",             # never: KiCad's angles end at 180
+        "A.hasComponentClass('rotm90')",
+        "A.hasComponentClass('custom')",
+        "A.hasComponentClass('either')",
+        "A.memberOfFootprint('${class:one}')",
+        "A.memberOfFootprint('${Class:ONE}')",       # never
+        "A.hasComponentClass('sheet')",
+        "A.hasComponentClass('group')",
+    ]
+    rules = "".join('(rule c%d (condition "A.Pad_Number == \'%d\' && %s") (constraint disallow pad))\n' % (i, i, c)
+                    for i, c in enumerate(conditions, 1))
+    dru = "(version 1)\n" + rules + """(rule same (condition "A.NetName == 'M*' && B.NetName == 'M*' && A.ComponentClass == B.ComponentClass") (constraint clearance (min 0.5mm)))
+(rule yard (condition "A.intersectsCourtyard('${Class:yard}')") (constraint disallow via))
+(rule itself (condition "A.hasComponentClass('yard')") (constraint disallow footprint))
+(rule not_in_itself (condition "A.memberOfFootprint('N1')") (constraint disallow footprint))
+(rule cutout (condition "A.hasComponentClass('cutout')") (constraint edge_clearance (min 1mm)))
+"""
+    b = Board("component_classes", dru=dru)
+    b.class_assignments = [
+        assign("byref", {"REFERENCE": " R1, R2,R3 "}),       # not R2: the name is ' R2'
+        assign("byfp", {"FOOTPRINT": "hyperdrc:R2"}),
+        assign("back", {"SIDE": "Back"}),
+        assign("turned", {"SIDE": "Front", "ROTATION": "90"}),
+        assign("rot270", {"ROTATION": "270"}),
+        assign("rotm90", {"ROTATION": "-90"}),
+        assign("custom", {"CUSTOM": "A.Reference == '*4' && A.Type == 'Footprint'"}),
+        assign("either", {"REFERENCE": "R1", "ROTATION": "Any", "SIDE": "Back"}, "ANY"),
+        assign("one", {"REFERENCE": "C3,R3"}),
+        assign("sheet", {"SHEET_NAME": "/power/"}),         # not the sheet /power/buck/
+        assign("group", {"CUSTOM": "A.memberOfGroup('G*')"}),
+    ]
+    b.outline(-5, -5, 115, 65)
+    grouped = "67676767-0000-4000-8000-000000000001"
+    classes = lambda *names: "(component_classes %s)" % " ".join('(class "%s")' % n for n in names)
+    pads = [(str(i), "smd", "rect", (0, 1.0 * i), 0, '(size 0.5 0.5) (layers "$S.Cu" "$S.Mask")') for i in range(1, len(conditions) + 1)]
+    for i, (ref, angle, back, extra) in enumerate((
+            ("N1", 0, False, ""), ("C1", 0, False, classes("one")), ("C2", 0, False, classes("power", "analog")),
+            ("C3", 0, False, '(sheetname "/power/") ' + classes("power")), ("R1", 0, False, '(sheetname "/power/buck/")'),
+            ("R2", 0, True, '(sheetname "/power/")'))):
+        b.footprint(ref, 10 * i, 0, angle, pads, back=back, extra=extra, uid=grouped if ref == "R2" else None)
+    group(b, "G1", [grouped])
+    b.footprint("R3", 60, 0, 90, pads)
+    b.footprint("R4", 85, 10, 270, pads)
+    b.footprint("R5", 85, 20, 90, pads, back=True)
+    # Row 2.
+    def one_pad(net):
+        return [("1", "smd", "rect", (0, 0), 0, SMD + ' (net %d "%s")' % (b.net(net), net))]
+    for i, (ca, cb) in enumerate(((classes("x", "y"), classes("y", "x")), (classes("x"), classes("x", "y")), ("", ""))):
+        b.footprint("M%da" % i, 10 * i, 35, 0, one_pad("M%dA" % i), extra=ca)
+        b.footprint("M%db" % i, 10 * i + 1.3, 35, 0, one_pad("M%dB" % i), extra=cb)
+    b.footprint("Y1", 40, 35, 0, one_pad("Y"), extra=courtyard(b, -1, -1, 4, 1) + " " + classes("yard"))
+    b.footprint("Y2", 50, 35, 0, one_pad("Y"), extra=courtyard(b, -1, -1, 4, 1))
+    b.via(42.5, 35, 0.6, 0.3, "V").via(52.5, 35, 0.6, 0.3, "V")
+    # Row 3.
+    slot = [("", "np_thru_hole", "oval", (5, 0), 0, '(size 1 2) (drill oval 1 2) (layers "*.Cu" "*.Mask")')]
+    for ref, x, extra in (("E1", 5, classes("cutout")), ("E2", 25, "")):
+        hole = ('(fp_circle (center 0 0) (end 1 0) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))'
+                % b.uuid())
+        b.footprint(ref, x, 50, 0, slot, extra=(hole + " " + extra).strip())
+        b.track(x - 1.5, 51.7, x + 1.5, 51.7, 0.2, "F.Cu", "T")          # 0.6 from the circle
+        b.track(x + 4.5, 51.7, x + 6.5, 51.7, 0.2, "F.Cu", "T")          # 0.6 from the slot
+    return b
+
+
 def creep_zones_board(folder=HERE):
     """Creepage from zone fills (KiCad fills the pours first, as in zones_board): an HV pour on
     F.Cu against an LV track, and an LV pour on B.Cu against an HV track."""
@@ -2103,6 +2204,7 @@ def main():
     area_rules().write()
     rule_fields().write()
     rule_fields_old().write()
+    component_classes().write()
     zones_board()
     keepouts_board()
 

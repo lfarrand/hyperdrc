@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hd {
@@ -118,6 +119,10 @@ public:
     virtual int group_parent(int group) const = 0;  // the group that it is in, or -1
     // The text of the footprint's field with exactly this name; empty if there is none.
     virtual std::string_view footprint_field(int fp, std::string_view name) const = 0;
+    // The footprint's component classes, each once, in byte order (empty: none).
+    virtual const std::vector<std::string>& footprint_classes(int fp) const = 0;
+    // The footprint's orientation, in degrees: more than -180, at most 180.
+    virtual double footprint_angle(int fp) const = 0;
     // Area and courtyard tests; nullopt when the checker can't answer (the rule is then not
     // applied, which compile-time checks normally catch first).
     virtual std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int layer) const = 0;
@@ -138,6 +143,7 @@ struct Condition {
     bool uses_sizes = false;               // Width, Diameter or Hole
     bool uses_layer = false;               // Layer, L.Layer or existsOnLayer()
     bool uses_test_layer = false;          // L.Layer: the layer under test, not one of the item's
+    bool uses_component_class = false;     // ComponentClass, hasComponentClass() or '${Class:name}'
     // Looks at the item itself, not only at its net: any property or function other than
     // NetName, NetClass, Net, inDiffPair, isCoupledDiffPair, hasNetclass and hasExactNetclass.
     // Otherwise every item of a net gets the same answer.
@@ -146,7 +152,13 @@ struct Condition {
     std::vector<std::pair<AreaFn, std::string>> area_calls;
 };
 
-Condition compile_condition(std::string_view text);
+// What a condition is for: a rule, or a component class assignment of the project. An assignment
+// looks at one footprint, before the footprint has classes. In an assignment, Library_Link and
+// Orientation are known, and what needs the classes, the areas or the layers of the footprint is
+// recorded as unsupported.
+enum class ConditionFor : std::uint8_t { Rule, Assignment };
+
+Condition compile_condition(std::string_view text, ConditionFor use = ConditionFor::Rule);
 
 // Evaluate for items A and B (B may be null) on copper layer `layer` (-1: no particular
 // layer), as KiCad does: (A, B), then (B, A) if that fails. `constraint` matters only to
@@ -161,6 +173,30 @@ bool evaluate(const Condition& c, const RuleWorld& w, const RuleItem& a, const R
 // refuses.
 bool may_hold(const Condition& c, const RuleWorld& w, const RuleItem& x, int side, int layer,
               Constraint constraint = Constraint::Other);
+
+// The component class assignments of the project file. KiCad makes one rule from each of them and
+// gives a footprint the class of each rule that matches it. The footprint also has the classes
+// that the board file gives (Footprint::component_classes).
+struct ClassAssignment {
+    std::string component_class;
+    std::optional<Condition> condition;  // nullopt: each footprint
+};
+
+struct ClassAssignments {
+    std::vector<ClassAssignment> list;
+    // Why HyperDRC can't tell which footprints get which class (empty: it can). A rule that uses
+    // component classes is then not applied.
+    std::string unknown;
+};
+
+// The classes of a footprint: `own` (from the board file) and each class that an assignment gives
+// it. `item` is the footprint as a rule condition sees it. Each class once, in byte order.
+std::vector<std::string> component_classes_of(const std::vector<std::string>& own, const ClassAssignments* assignments,
+                                              const RuleWorld& w, const RuleItem& item);
+
+// Whether a footprint is one that `selector` names (KiCad's testFootprintSelector): '${Class:name}'
+// is a component class; other text is a pattern for the reference or, with a ':', the library id.
+bool footprint_selected(const RuleWorld& w, int fp, std::string_view selector);
 
 // A numeric expression with units, as in (min 0.2mm): the value in nm (mm, mil, in), or as
 // written for unitless numbers. nullopt if it isn't one.
@@ -202,8 +238,10 @@ struct RuleFile {
 
 // Parse rule file text. Copper layer names resolve (layer ...) items (index order); names
 // not in it are matched against KiCad's non-copper layers. Never throws: problems go to
-// RuleFile::errors or the rule's not_applied list.
-RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names);
+// RuleFile::errors or the rule's not_applied list. `assignments` (may be null) are the project's
+// component class assignments: when they are unknown, a rule that uses the classes isn't applied.
+RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names,
+                         const ClassAssignments* assignments = nullptr);
 
 // KiCad's wildcard match, '*' and '?'. Case-sensitive: wxString::Matches with its differences
 // from a usual wildcard match ('?' after '*' matches nothing too, and it does not try again after

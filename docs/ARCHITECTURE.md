@@ -275,6 +275,14 @@ and `Sheetname` in files before version 20230620. Hidden `fp_text user` is a fie
 `getField()` gives the text as it is in the file. It is an empty string for each item that is not a
 footprint, not an undefined value, so `!=` can be true.
 
+**Component classes.** A footprint has the classes of the board file
+(`Footprint::component_classes`) and those that the project assigns (`ClassAssignments`).
+`project.cpp` writes each assignment as the rule condition that KiCad makes of it, and compiles
+it with `ConditionFor::Assignment`. `BoardWorld` evaluates the assignments one time for each
+footprint, and only when a rule uses component classes. KiCad applies no assignment at all when
+one of them does not compile, so one assignment that HyperDRC can't read makes all of them
+unknown, and the rules that use component classes are not applied.
+
 **Area and courtyard functions** (`intersectsArea`, `enclosedByArea`, `intersectsKeepout` and
 the deprecated `insideArea`, `intersectsCourtyard` and its front and back forms) depend on
 geometry, not on what an item is. They are answered once, before checking: for each call in

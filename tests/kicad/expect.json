@@ -80,6 +80,14 @@
         "track_width/error": 2
       }
     },
+    "component_classes": {
+      "why": "a footprint has the classes of the board file and those of the project's assignments; hasComponentClass takes one exact name, ComponentClass one name or all of them in name order (no case, wildcards); '${Class:x}' selects footprints; two footprints without a class are equal; outline graphics and slots have the classes of their footprint; a footprint is not a member of itself; an assignment can ask for the sheet and the group of the footprint; a name with a space after the comma of a reference list matches nothing, and no footprint has the rotation 270",
+      "kicad": {
+        "clearance/error": 2,
+        "copper_edge_clearance/error": 2,
+        "items_not_allowed/error": 36
+      }
+    },
     "via_types": {
       "why": "micro, blind and buried vias in KiCad 10.0.8: microvias get min_microvia_diameter and min_microvia_drill (their drill its own type), blind and buried vias the through-via minimums, and every via the annular ring minimum; hole to hole only between vias sharing a copper layer, never between two microvias, and between a pad's hole and a microvia",
       "kicad": {

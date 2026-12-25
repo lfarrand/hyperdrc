@@ -230,6 +230,12 @@ public:
     std::string_view footprint_sheet(int fp) const override { return fp == 0 ? "/power/" : "/logic/"; }
     std::string_view group_name(int g) const override { return g == 0 ? "outer" : "inner"; }
     int group_parent(int g) const override { return g == 1 ? 0 : -1; }
+    std::string_view footprint_field(int, std::string_view) const override { return {}; }
+    const std::vector<std::string>& footprint_classes(int) const override {
+        static const std::vector<std::string> kNone;
+        return kNone;
+    }
+    double footprint_angle(int) const override { return 0; }
     std::optional<bool> area(AreaFn, std::string_view, const RuleItem& item, int layer) const override {
         return item.area_class == 1 && layer != 2;  // in it on two of the three layers
     }

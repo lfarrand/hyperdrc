@@ -427,8 +427,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | none | not started |
 | 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | not started |
 | 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | in progress |
-| 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | in progress |
-| 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | not started |
+| 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | done 2026-12-25 |
+| 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | done 2026-12-25 |
 | 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | not started |
 | 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` (new) | 10, 11 | not started |
 | 70 | Rule files: compare what KiCad accepts | agent, CI | `tools/parity_fuzz.py`, `src/dru.cpp` | 69 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 6 in progress, 33 ready, 60 waiting. In progress: 15, 24, 52, 53, 65, 66. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 23 done, 5 in progress, 32 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -646,8 +646,8 @@ flowchart LR
   subgraph gM ["M: The rule language"]
     i64["64 fromTo()"]:::waiting
     i65["65 memberOfGroup(), memberOfSheet() and..."]:::busy
-    i66["66 getField() and footprint fields"]:::busy
-    i67["67 Component classes"]:::ready
+    i66["66 getField() and footprint fields"]:::done
+    i67["67 Component classes"]:::done
     i68["68 The 'A' and 'B' forms, and the old function..."]:::ready
     i69["69 Each property of the rule language"]:::waiting
     i70["70 Rule files: compare what KiCad accepts"]:::waiting
@@ -2795,7 +2795,7 @@ HyperDRC can evaluate the outer call.
   (`drc_rule_parser.cpp`). HyperDRC applied it to through vias only, as for a keepout. The generated
   board of seed 60 showed it. It is corrected, and `rule_members` has one via of each kind for it.
 
-#### 66. `getField()` and footprint fields (in progress)
+#### 66. `getField()` and footprint fields (done 2026-12-25)
 
 **Why:** A rule with `getField()` is not applied.
 
@@ -2808,8 +2808,7 @@ HyperDRC can evaluate the outer call.
 
 **Done when:** The fixture matches KiCad.
 
-**In progress (2026-12-24).** The code, the fixtures and the local checks are complete. The checks in
-CI on Linux and Windows are pending. `rule_fields` has 27 findings in the two checkers and
+**Done (2026-12-25).** `rule_fields` has 27 findings in the two checkers and
 `rule_fields_old` has 25, none missed and none extra.
 
 - *Only a footprint has fields.* For a pad, a track or an absent `B`, `getFieldFunc`
@@ -2828,7 +2827,7 @@ CI on Linux and Windows are pending. `rule_fields` has 27 findings in the two ch
   them (`Gen.fields` in `tools/parity_fuzz.py`). The other boards did not change.
 - *Speed.* The reader needs 1% to 2% more instructions on the two largest demo boards.
 
-#### 67. Component classes
+#### 67. Component classes (done 2026-12-25)
 
 **Why:** A rule with `hasComponentClass()` or `A.ComponentClass` is not applied.
 
@@ -2841,6 +2840,21 @@ CI on Linux and Windows are pending. `rule_fields` has 27 findings in the two ch
 **Tests:** Unit tests for a footprint with no class, one class and two classes.
 
 **Done when:** The fixture matches KiCad.
+
+**In progress (2026-12-24, KiCad 10.0.9).** The classes come from both files. The board file gives
+the classes of each footprint. The project file gives assignments, and KiCad makes one rule
+condition from each of them.
+
+- *Names.* `hasComponentClass()` takes the exact name of one class. `A.ComponentClass` is equal to
+  one class, or to all of them in name order. It ignores case and accepts wildcards.
+- *Selector.* `'${Class:name}'` selects footprints in `memberOfFootprint()` and in the courtyard
+  functions.
+- *Assignments.* HyperDRC evaluates the reference, footprint, side, rotation, sheet name and custom
+  conditions. KiCad compiles the assignments together. If one is not valid, KiCad applies none.
+- *Not evaluated.* An assignment by footprint field needs item 66. One class for each sheet is also
+  not evaluated. The rules that use component classes are then not applied, and the exit code is 3.
+- *Randomised parity.* About a third of the generated boards have component classes
+  (`Gen.component_class_rules` in `tools/parity_fuzz.py`).
 
 #### 68. The `'A'` and `'B'` forms, and the old function names
 

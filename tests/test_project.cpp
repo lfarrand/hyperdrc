@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include "fixtures.hpp"
+#include "hd/dru.hpp"
 #include "hd/project.hpp"
 
 using namespace hd;
@@ -146,4 +147,94 @@ TEST_CASE("severities default as in KiCad, and the KiCad 6 hole_near_hole key is
     Rules notstr;
     apply_project(parse_json(R"({"board": {"design_settings": {"rule_severities": {"hole_near_hole": 3}}}})"), notstr, notes);
     CHECK(notstr.severity("hole_to_hole") == "warning");
+}
+
+namespace {
+// The project's assignments from the JSON text of component_class_settings.
+std::shared_ptr<const ClassAssignments> assignments(const std::string& settings, std::vector<std::string>* notes = nullptr) {
+    Rules r;
+    std::vector<std::string> n;
+    apply_project(parse_json("{\"component_class_settings\": " + settings + "}"), r, n);
+    if (notes) *notes = n;
+    return r.class_assignments;
+}
+
+// One assignment with these conditions: the expression HyperDRC compiles ("-": it always applies).
+std::string expression(const std::string& conditions, const std::string& op = "ALL") {
+    auto a = assignments(R"({"assignments": [{"component_class": "c", "conditions_operator": ")" + op + R"(", "conditions": )" + conditions + "}]}");
+    REQUIRE(a);
+    INFO(a->unknown);
+    REQUIRE(a->unknown.empty());
+    REQUIRE(a->list.size() == 1);
+    CHECK(a->list[0].component_class == "c");
+    return a->list[0].condition ? a->list[0].condition->text : "-";
+}
+
+// Why HyperDRC can't tell what one assignment does.
+std::string unknown(const std::string& assignment) {
+    auto a = assignments(R"({"assignments": [)" + assignment + "]}");
+    REQUIRE(a);
+    return a->unknown;
+}
+}  // namespace
+
+TEST_CASE("component class assignments become KiCad's rule expressions", "[project]") {
+    CHECK(expression("null") == "-");
+    CHECK(expression("{}") == "-");
+    CHECK(expression(R"({"REFERENCE": {"primary": " R1, R2,"}})") == "( A.Reference == 'R1' || A.Reference == ' R2' || A.Reference == '' )");
+    CHECK(expression(R"({"REFERENCE": {"primary": " "}})") == "-");
+    CHECK(expression(R"({"FOOTPRINT": {"primary": " L:x "}})") == "( A.Library_Link == 'L:x' )");
+    CHECK(expression(R"({"FOOTPRINT": null})") == "-");
+    CHECK(expression(R"({"SIDE": {"primary": "Any"}})") == "-");
+    CHECK(expression(R"({"SIDE": {"primary": "Front"}})") == "( A.Layer == 'F.Cu' )");
+    CHECK(expression(R"({"SIDE": {"primary": "Back"}})") == "( A.Layer == 'B.Cu' )");
+    CHECK(expression(R"({"SIDE": {}})") == "( A.Layer == 'B.Cu' )");
+    CHECK(expression(R"({"ROTATION": {"primary": " -90 "}})") == "( A.Orientation == -90 deg )");
+    for (const char* none : {"Any", "", "4.5", "x", "9 0", "99999999999", "999999999999999999999999"})
+        CHECK(expression(std::string(R"({"ROTATION": {"primary": ")") + none + "\"}}") == "-");
+    CHECK(expression(R"({"CUSTOM": {"primary": " A.Type == 'Footprint' "}})") == "( A.Type == 'Footprint' )");
+    CHECK(expression(R"({"CUSTOM": {}})") == "-");
+    CHECK(expression(R"({"SHEET_NAME": {"primary": " /power/ "}})") == "( A.memberOfSheet('/power/') )");
+    CHECK(expression(R"({"FOOTPRINT_FIELD": {"primary": " f ", "secondary": " v "}})") == "( A.getField('f') == 'v' )");
+    CHECK(expression(R"({"SHEET_NAME": {}, "FOOTPRINT_FIELD": {"primary": "x"}})") == "-");
+    CHECK(expression(R"({"SIDE": {"primary": "Front"}, "ROTATION": {"primary": "0"}, "ROTATION-1": {"primary": "90"}})", "ANY") ==
+          "( A.Orientation == 0 deg ) || ( A.Orientation == 90 deg ) || ( A.Layer == 'F.Cu' )");
+    CHECK(expression(R"({"SIDE": {"primary": "Front"}, "ROTATION": {"primary": "0"}})") ==
+          "( A.Orientation == 0 deg ) && ( A.Layer == 'F.Cu' )");
+}
+
+TEST_CASE("component class assignments HyperDRC can't settle", "[project]") {
+    auto with = [](const std::string& conditions) {
+        return unknown(R"({"component_class": "c", "conditions_operator": "ALL", "conditions": )" + conditions + "}");
+    };
+    for (const char* bad : {"{}", "5", R"({"component_class": "c"})", R"({"component_class": 1, "conditions_operator": "ALL", "conditions": null})",
+                            R"({"component_class": "c", "conditions_operator": 1, "conditions": null})"})
+        CHECK_THAT(unknown(bad), ContainsSubstring("is malformed"));
+    for (const char* bad : {"5", "[]", R"({"SIDE": 5})", R"({"SIDE": {"primary": 5}})", R"({"SIDE": {"secondary": null}})"})
+        CHECK_THAT(with(bad), ContainsSubstring("component class 'c' is malformed"));
+    CHECK_THAT(with(R"({"SIZE": {"primary": "x"}})"), ContainsSubstring("unknown condition type SIZE"));
+    for (const char* text : {R"(a\"b)", R"(a\\b)", R"(a\nb)", R"(a\u0000b)", "${x}"})
+        CHECK_THAT(with(std::string(R"({"REFERENCE": {"primary": ")") + text + "\"}}"), ContainsSubstring("special characters"));
+    CHECK_THAT(unknown(R"({"component_class": "${x}", "conditions_operator": "ALL", "conditions": null})"), ContainsSubstring("special characters"));
+    CHECK_THAT(with(R"({"CUSTOM": {"primary": "A.Type =="}})"), ContainsSubstring("can't read"));
+    CHECK_THAT(with(R"({"CUSTOM": {"primary": "A.Orientation == 90"}})"), ContainsSubstring("missing units"));
+    CHECK_THAT(with(R"j({"CUSTOM": {"primary": "A.hasComponentClass('x')"}})j"), ContainsSubstring("hasComponentClass()"));
+
+    // classes from the sheets
+    CHECK_THAT(assignments(R"({"sheet_component_classes": {"enabled": true}})")->unknown, ContainsSubstring("each sheet"));
+    CHECK_THAT(assignments(R"({"sheet_component_classes": {"enabled": 1}})")->unknown, ContainsSubstring("each sheet"));
+    // nothing assigned
+    CHECK_FALSE(assignments(R"({"sheet_component_classes": {"enabled": false}, "assignments": []})"));
+    CHECK_FALSE(assignments(R"({"sheet_component_classes": 5, "assignments": 5})"));
+    CHECK_FALSE(assignments("null"));
+
+    // KiCad applies no assignment when one has no class name (it can't compile it)
+    std::vector<std::string> notes;
+    const std::string good = R"({"component_class": "c", "conditions_operator": "ALL", "conditions": null})";
+    const std::string unnamed = R"({"component_class": "", "conditions_operator": "ALL", "conditions": null})";
+    CHECK_FALSE(assignments("{\"assignments\": [" + good + ", " + unnamed + "]}", &notes));
+    CHECK(has(notes, "no class name"));
+    // ... but a malformed one is not known to KiCad either way
+    CHECK_THAT(assignments("{\"assignments\": [" + unnamed + ", 5]}", &notes)->unknown, ContainsSubstring("is malformed"));
+    CHECK(notes.empty());
 }

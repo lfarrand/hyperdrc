@@ -1593,6 +1593,9 @@ private:
         if (const SNode* a = n.find("attr"))
             for (std::size_t i = 1; i < a->size(); ++i)
                 if (!a->items[i].is_list) fp.attributes.push_back(a->items[i].atom);
+        if (const SNode* cc = n.find("component_classes"))
+            for (const SNode* c : cc->find_all("class"))
+                if (c->size() > 1 && !c->items[1].is_list) fp.component_classes.push_back(c->items[1].atom);
         if (const SNode* g = n.find("net_tie_pad_groups")) {
             // KiCad: comma-separated pad numbers, backslash escapes, whitespace trimmed.
             for (std::size_t i = 1; i < g->size(); ++i) {
@@ -1696,7 +1699,8 @@ bool contains(std::string_view raw, std::string_view what) { return raw.find(wha
 // a layer that matters (courtyard, outline, copper), text when it is the reference or on copper.
 bool keep_in_footprint(std::string_view kw, std::string_view raw) {
     static constexpr std::string_view kKeep[] = {"at",    "transform",  "layer", "uuid", "tstamp", "attr", "pad",
-                                                 "clearance", "zone_connect", "net_tie_pad_groups", "tags", "zone", "group", "sheetname"};
+                                                 "clearance", "zone_connect", "net_tie_pad_groups", "tags", "zone", "group", "sheetname",
+                                                 "component_classes"};
     for (auto k : kKeep)
         if (kw == k) return true;
     if (kw.substr(0, 3) == "fp_" && kw != "fp_text") {

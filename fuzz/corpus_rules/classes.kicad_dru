@@ -1,0 +1,4 @@
+(version 1)
+(rule a (condition "A.hasComponentClass('one') && B.ComponentClass != 'two'") (constraint clearance (min 0.3mm)))
+(rule b (condition "A.ComponentClass == B.ComponentClass || A.componentclass == 'one,t*'") (constraint edge_clearance (min 0.5mm)))
+(rule c (condition "A.memberOfFootprint('${Class:one}') && A.intersectsCourtyard('${CLASS:two}')") (constraint disallow pad via))
