@@ -35,6 +35,7 @@ struct NetClassPattern {
 struct Rules {
     double clearance = 200000;        // the Default net class's clearance
     double min_clearance = 0;         // board-wide floor under every class clearance
+    double silk_clearance = 0;        // min_silk_clearance, nm
     double min_text_height = 800000;   // silkscreen only
     double min_text_thickness = 80000;
     double min_track_width = 0;       // 0 = not checked

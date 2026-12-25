@@ -826,9 +826,12 @@ private:
         const bool user_field = field && key != "Reference" && key != "Value" && key != "Datasheet" && key != "Description";
         Text t;
         t.hidden = n.head() != "gr_text" && hidden(n);
-        // DRC_TEST_PROVIDER_DISALLOW visits hidden fields. No copper
-        // pair, size or mirroring test uses their strokes.
-        if (t.hidden && (!field || !own_layer_is_copper(n, false))) return;
+        const bool box = n.head().ends_with("_box");
+        // DRC_TEST_PROVIDER_DISALLOW visits hidden copper fields.
+        // DRC_RTREE::Insert skips only hidden PCB_FIELD items (property / fp_text),
+        // keeping copper and solder-mask geometry for hidden PCB_TEXTBOX items
+        // (fp_text_box / gr_text_box).
+        if (t.hidden && (parent || (!box && (!field || !own_layer_is_copper(n, false))))) return;
         t.footprint = fp;
         t.line = n.line;
         t.uuid = uuid_of(n);
@@ -854,6 +857,7 @@ private:
         }
         if (layer && layer->size() > 1 && !layer->items[1].is_list) name = layer->items[1].atom;
         t.layer = b_.copper_index(name);
+        if (t.hidden && box && t.layer < 0 && name != "F.Mask" && name != "B.Mask") return;
         if (t.layer < 0) t.layer = other_layer(name);
         if (!at) at = n.find("start");
         if (!at)
@@ -896,7 +900,9 @@ private:
         t.pen = t.thickness;
         if (t.thickness <= 1) t.thickness = std::round(width / (t.bold ? 5 : 8));
         t.thickness = std::min(t.thickness, std::round(std::min(t.height, width) / 4));
-        if (!parent && !t.hidden) {
+        // Match DRC_RTREE::Insert: skip hidden PCB_FIELD items, not hidden PCB_TEXTBOX items.
+        const bool invisible_field = t.hidden && t.kind != Text::Box;
+        if (!parent && !invisible_field) {
             if (n.find("layers") && own_layer_is_copper(n, false)) {
                 unread("text with a layer list", n.line);
             } else if (static_cast<std::size_t>(t.layer) < b_.copper_layers.size() && !n.find("layers")) {

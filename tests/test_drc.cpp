@@ -785,4 +785,73 @@ TEST_CASE("Negative solder mask margins follow KiCad collision and shrunk-box ru
     // Curved arc graphic against negative-margin pad.
     CHECK(run_pair(z_setup,
                    rpad + R"((gr_arc (start -1 0) (mid 0 0) (end 1 0.5) (stroke (width 0.2)) (layer F.Cu) (net B)))") == 1);
+
+    // Broad-phase negative clearance depends on KiCad's m_largestClearance and QueryColliding
+    // shape collision guard (drc_test_provider_solder_mask.cpp:912-947, drc_rtree.h:320):
+    // Rect 2x2 (margin -0.9) vs circle 0.4 (margin -0.2) has limit = -1.1 mm (|limit+r| = 0.9 mm).
+    // At center-to-center (1.5, 0), copper gap is 0.3 mm; at diagonal (1.25, 1.25), bbox dx=dy=0.05
+    // overlaps within 0.3 mm while Euclidean gap is ~0.1536 mm (and at (1.3, 1.3), gap is ~0.224 mm).
+    const std::string neg_pair = R"(
+        (footprint P
+            (pad "1" smd rect (at 0 0) (size 2 2) (layers F.Cu F.Mask) (solder_mask_margin -0.9) (net A))
+            (pad "2" smd circle (at 1.5 0) (size 0.4 0.4) (layers F.Cu F.Mask) (solder_mask_margin -0.2) (net B))))";
+    // Without positive m_largestClearance, KiCad's R-tree does not reach gap 0.3 mm -> 0 findings.
+    CHECK(run_pair("(pad_to_mask_clearance 0) (solder_mask_min_width 0)", neg_pair) == 0);
+    // A distant pad with +0.6 mm margin raises m_largestClearance to 1.2 mm -> 1 finding.
+    CHECK(run_pair("(pad_to_mask_clearance 0) (solder_mask_min_width 0)",
+                   neg_pair + R"((footprint Q (pad "1" smd rect (at 50 0) (size 1 1) (layers F.Cu F.Mask) (solder_mask_margin 0.6) (net C))))") == 1);
+    // min_silk_clearance and custom silk_clearance also raise m_largestClearance -> 1 finding.
+    {
+        auto r = quiet_rules();
+        r.silk_clearance = 400000;
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + neg_pair + ")", r),
+                    vt::kMaskBridge) == 1);
+    }
+    {
+        auto r = quiet_rules();
+        r.custom = std::make_shared<RuleFile>(parse_rule_file(
+            R"((version 1) (rule s (constraint silk_clearance (min 0.4mm))))", {{"F.Cu"}, {"B.Cu"}}));
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + neg_pair + ")", r),
+                    vt::kMaskBridge) == 1);
+    }
+    // Diagonal bbox overlap outside Euclidean m_largestClearance (0.2 mm) must NOT report an extra:
+    // Pad 1 rect [-1, 1] x [-1, 1], Pad 2 circle center (1.3, 1.3) r=0.2 -> Euclidean dist to corner (1, 1)
+    // is sqrt(0.09+0.09) = 0.4243 mm -> gap = 0.2243 mm > 0.2 mm, even though bbox gap dx=dy=0.1 <= 0.2 mm.
+    {
+        const std::string diag_pair = R"(
+            (footprint P
+                (pad "1" smd rect (at 0 0) (size 2 2) (layers F.Cu F.Mask) (solder_mask_margin -0.9) (net A))
+                (pad "2" smd circle (at 1.3 1.3) (size 0.4 0.4) (layers F.Cu F.Mask) (solder_mask_margin -0.2) (net B))))";
+        auto r = quiet_rules();
+        r.silk_clearance = 200000;  // m_largestClearance = 0.2 mm < 0.2243 mm
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + ")", r),
+                    vt::kMaskBridge) == 0);
+        r.silk_clearance = 250000;  // m_largestClearance = 0.25 mm > 0.2243 mm
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + ")", r),
+                    vt::kMaskBridge) == 1);
+    }
+}
+
+TEST_CASE("Hidden mask text boxes bridge copper items while hidden fields do not", "[drc][mask]") {
+    const std::string base = R"pcb((kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0))
+        (footprint P (layer F.Cu) (at 20 20)
+            (pad "1" smd rect (at 0 0) (size 2 2) (layers F.Cu) (net A))
+            (pad "2" smd rect (at 4 0) (size 2 2) (layers F.Cu) (net B))))pcb";
+    // Hidden fp_text_box on F.Mask bridges both pads -> 1 finding.
+    const std::string fp_box = R"pcb(
+        (footprint Q (layer F.Cu) (at 20 20)
+            (fp_text_box "M" (start 0 -0.5) (end 4 0.5) (layer F.Mask) (border yes) (stroke (width 0.3) (type solid))
+                (effects (font (size 1 1) (thickness 0.2)) (hide yes)))))pcb";
+    CHECK(count(check(base + fp_box + ")", quiet_rules()), vt::kMaskBridge) == 1);
+    // Hidden gr_text_box on F.Mask bridges both pads -> 1 finding.
+    const std::string gr_box = R"pcb(
+        (gr_text_box "M" (start 20 19.5) (end 24 20.5) (layer F.Mask) (border yes) (stroke (width 0.3) (type solid))
+            (effects (font (size 1 1) (thickness 0.2)) (hide yes))))pcb";
+    CHECK(count(check(base + gr_box + ")", quiet_rules()), vt::kMaskBridge) == 1);
+    // Hidden property (PCB_FIELD) on F.Mask is skipped by KiCad -> 0 findings.
+    const std::string hid_prop = R"pcb(
+        (footprint R (layer F.Cu) (at 20 20)
+            (property "Reference" "MMMMM" (at 2 0) (layer F.Mask) (hide yes)
+                (effects (font (size 1.5 1.5) (thickness 0.3))))))pcb";
+    CHECK(count(check(base + hid_prop + ")", quiet_rules()), vt::kMaskBridge) == 0);
 }

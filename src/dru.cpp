@@ -1388,6 +1388,14 @@ private:
             return;
         }
         if (k.type == Constraint::Other) {  // not checked: its arguments don't matter here
+            // KiCad's solder-mask provider folds silk_clearance min into m_largestClearance.
+            if (k.name == "silk_clearance") {
+                for (std::size_t i = 2; i < c.items.size(); ++i) {
+                    const SNode& v = c.items[i];
+                    if (v.is_list && v.head() == "min")
+                        if (const auto val = evaluate_number(joined(v, 1))) k.min = *val;
+                }
+            }
             r.constraints.push_back(std::move(k));
             return;
         }

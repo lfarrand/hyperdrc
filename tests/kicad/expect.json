@@ -562,6 +562,12 @@
         "solder_mask_bridge/error": 10,
         "nonmirrored_text_on_back_layer/warning": 1
       }
+    },
+    "mask_neg_and_text": {
+      "why": "Negative solder-mask margins collide only within KiCad's m_largestClearance shape bound (rejecting diagonal bounding-box overlaps outside it). Hidden fp_text_box and gr_text_box items on F.Mask bridge copper pads while hidden fields on F.Mask are skipped.",
+      "kicad": {
+        "solder_mask_bridge/error": 3
+      }
     }
   }
 }

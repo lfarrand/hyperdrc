@@ -2095,7 +2095,48 @@ def mask():
     return b
 
 
-BOARDS = [mask, text_comb, text_copper, text_dims, text_properties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
+def mask_neg_and_text():
+    """Negative-margin broad phase bound (m_largestClearance) and hidden mask text boxes."""
+    b = Board("mask_neg_and_text", rules={"min_silk_clearance": 0.2}, default_class={"clearance": 0})
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0)"
+    b.outline(0, 0, 50, 30)
+    # Negative-margin rect (-0.9) vs circle (-0.2): limit -1.1 mm, |limit+r| = 0.9 mm.
+    # m_largestClearance = 0.2 mm from min_silk_clearance:
+    # - M0: gap 0.15 mm < 0.2 mm -> collides (1 finding).
+    # - M1: diagonal bbox dx=dy=0.1 <= 0.2 mm but Euclidean gap 0.2243 mm > 0.2 mm -> 0 findings.
+    b.footprint("M0", 8, 8, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net {b.net("A")} "A")'),
+        ("2", "smd", "circle", (1.35, 0), 0, f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net {b.net("B")} "B")'),
+    ])
+    b.footprint("M1", 22, 8, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net {b.net("A")} "A")'),
+        ("2", "smd", "circle", (1.3, 1.3), 0, f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net {b.net("B")} "B")'),
+    ])
+    # Hidden fp_text_box on F.Mask bridges two copper-only pads (1 finding).
+    b.footprint("H0", 8, 20, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("A")} "A")'),
+        ("2", "smd", "rect", (4, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("B")} "B")'),
+    ], extra=(f'(fp_text_box "M" (start 0 -0.5) (end 4 0.5) (layer "F.Mask") (border yes) '
+              f'(stroke (width 0.3) (type solid)) (margins 0.2 0.2 0.2 0.2) (uuid "{b.uuid()}") '
+              f'(effects (font (size 1 1) (thickness 0.2)) (hide yes)))'))
+    # Hidden gr_text_box on F.Mask bridges two copper-only pads (1 finding).
+    b.footprint("H1", 22, 20, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("A")} "A")'),
+        ("2", "smd", "rect", (4, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("B")} "B")'),
+    ])
+    b.raw(f'\t(gr_text_box "M" (start 22 19.5) (end 26 20.5) (layer "F.Mask") (border yes) '
+          f'(stroke (width 0.3) (type solid)) (margins 0.2 0.2 0.2 0.2) (uuid "{b.uuid()}") '
+          f'(effects (font (size 1 1) (thickness 0.2)) (hide yes)))')
+    # Hidden property (PCB_FIELD) on F.Mask is skipped by KiCad (0 findings).
+    b.footprint("H2", 36, 20, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("A")} "A")'),
+        ("2", "smd", "rect", (4, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("B")} "B")'),
+    ], extra=(f'(property "Value" "MMMMM" (at 2 0 0) (layer "F.Mask") (hide yes) (uuid "{b.uuid()}") '
+              f'(effects (font (size 1.5 1.5) (thickness 0.3))))'))
+    return b
+
+
+BOARDS = [mask, mask_neg_and_text, text_comb, text_copper, text_dims, text_properties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit,
           arc_centres, turned_pads, pad_circles, net_of_group, track_shape, track_directed, track_precision, track_half_turn, rule_members,

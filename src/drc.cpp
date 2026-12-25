@@ -2407,12 +2407,37 @@ struct Checker {
             openings.push_back(s);
         }
         if (openings.empty()) return;
+        // Match DRC_TEST_PROVIDER_SOLDER_MASK::Run's m_largestClearance bound
+        // (drc_test_provider_solder_mask.cpp:912-947) for negative-clearance queries.
+        double largest = 0;
+        for (const Pad& p : board.pads) largest = std::max(largest, p.mask_expansion(0));
+        for (const Track& t : board.tracks)
+            largest = std::max(largest, t.mask ? t.mask_margin : std::max(board.mask_margin, -half_of(t.width)));
+        for (const Via& v : board.vias)
+            largest = std::max(largest, std::max(board.mask_margin, -half_of(v.size)));
+        for (const CopperGraphic& g : board.graphics) largest = std::max(largest, g.mask_margin);
+        for (const CopperGraphic& g : board.mask_graphics) largest = std::max(largest, g.mask_margin);
+        if (!board.edges.empty()) largest = std::max(largest, board.mask_margin);
+        largest += largest + board.mask_min_width;
+        largest = std::max(largest, rules.mask_to_copper);
+        largest = std::max(largest, rules.silk_clearance);
+        if (rules.custom) {
+            for (const auto& r : rules.custom->rules) {
+                if (r.severity == "ignore") continue;
+                for (const auto& k : r.constraints)
+                    if (k.name == "silk_clearance" && k.min) largest = std::max(largest, *k.min);
+            }
+        }
+        largest = std::max(0.0, largest);
+
         for (auto& s : openings) s.box = core_box(s, std::max(0.0, s.expansion) + kEps);
         Grid grid(openings);
         Exposures exposed;
         auto query = [&](const MaskPart& a, bool aperture) {
             const double width = aperture ? board.mask_min_width : rules.mask_to_copper;
-            const auto box = core_box(a, std::max(0.0, a.expansion + width) + kEps);
+            const double search = a.src == ItemKind::Zone ? std::max(0.0, a.expansion + width)
+                                                          : std::max(std::max(0.0, a.expansion + width), largest);
+            const auto box = core_box(a, search + kEps);
             grid.each_cell(box, [&](std::size_t cell) {
                 for (auto i = grid.begin(cell); i != grid.end(cell); ++i) {
                     const auto& b = openings[*i];
@@ -2422,6 +2447,14 @@ struct Checker {
                     if (a.src != ItemKind::Zone && mask_exempt(a, b)) continue;
                     const double limit = width + a.expansion + b.expansion;
                     if (a.src == ItemKind::Zone && limit < 0 && !box_hits_polygon(shrink_box(core_box(b, 0), limit), *a.poly)) continue;
+                    // DRC_RTREE::QueryColliding tests refShape->Collide(otherShape, m_largestClearance)
+                    // before the visitor evaluates the negative per-pair clearance.
+                    if (a.src != ItemKind::Zone && limit < 0) {
+                        const auto qring = kicad_ring_gap(a, b, largest);
+                        const auto qc = qring ? qring->c : closest_cores(a, b, largest + a.r + b.r + 2);
+                        const double qgap = qring ? qring->gap : qc.dist - a.r - b.r;
+                        if (!collides(qgap, largest, a, b)) continue;
+                    }
                     const auto ring = kicad_ring_gap(a, b, limit);
                     const double reach = (limit < 0 ? std::abs(limit) : limit) + a.r + b.r + 2;
                     const auto c = ring ? ring->c : closest_cores(a, b, reach);
