@@ -5,12 +5,15 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <random>
+#include <sstream>
 #include <string>
 
 #include "fixtures.hpp"
 #include "hd/board.hpp"
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
+#include "hd/json.hpp"
+#include "hd/report.hpp"
 #include "hd/sexpr.hpp"
 
 using namespace hd;
@@ -102,4 +105,41 @@ TEST_CASE("mutated rule files never crash the reader or the checker", "[fuzz]") 
     }
     CHECK(clean > 50);
     CHECK(errors > 50);
+}
+
+TEST_CASE("mutated baselines are compared or rejected, never a crash", "[fuzz][baseline]") {
+    const Board b = read_board(hd::test::Pcb()
+                                   .segment(0, 0, 10, 0, 0.25, "F.Cu", "GND", "a0").segment(0, 0.4, 10, 0.4, 0.25, "F.Cu", "+5V", "b0")
+                                   .segment(0, 5, 10, 5, 0.25, "F.Cu", "GND", "a1").segment(0, 5.4, 10, 5.4, 0.25, "F.Cu", "+5V", "b1").str());
+    DrcResult r = run_drc(b, Rules{});
+    REQUIRE(r.violations.size() == 2);
+    std::ostringstream js;
+    write_json(js, b, Rules{}, r, "b.kicad_pcb");
+    const std::string seed = js.str();
+    std::mt19937 rng(24122026);
+    const std::string alphabet = "{}[]\",:\\ \n0123456789.-eEtfnu";
+    std::size_t read = 0, rejected = 0, fresh = 0;
+    for (int iter = 0; iter < 3000; ++iter) {
+        std::string s = seed;
+        for (int e = 1 + static_cast<int>(rng() % 3); e > 0; --e) {
+            const std::size_t at = rng() % s.size();
+            switch (rng() % 3) {
+                case 0: s.erase(at, 1 + rng() % 8); break;
+                case 1: s.insert(at, 1, alphabet[rng() % alphabet.size()]); break;
+                default: s[at] = alphabet[rng() % alphabet.size()]; break;
+            }
+        }
+        try {
+            const Baseline base = read_baseline(s, "base.json");
+            REQUIRE(mark_known(b, r, base) == 0);
+            fresh += count_new(r);
+            ++read;
+        } catch (const JsonError& e) {
+            REQUIRE(std::string(e.what()).rfind("base.json: ", 0) == 0);
+            ++rejected;
+        }
+    }
+    CHECK(read > 100);
+    CHECK(rejected > 100);
+    CHECK(fresh > 0);
 }

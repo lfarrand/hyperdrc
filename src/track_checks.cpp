@@ -11,6 +11,7 @@
 #include "hd/pad.hpp"
 #include "hd/polygon.hpp"
 #include "kicad_arc.hpp"
+#include "kicad_collide.hpp"
 
 namespace hd {
 
@@ -112,19 +113,6 @@ bool corner_polygon(const std::vector<Corner>& corners, double max_error, std::v
         out.push_back(end);
     }
     return true;
-}
-
-// SHAPE_LINE_CHAIN_BASE::PointInside: crossings of a ray to the right, so of a rectangle's edges
-// the left and the bottom one are inside and the right and the top one are not.
-bool point_inside(const std::vector<P>& poly, P p) {
-    if (poly.size() < 3) return false;
-    bool inside = false;
-    for (std::size_t i = 0; i < poly.size(); ++i) {
-        const P a = poly[i], b = poly[(i + 1) % poly.size()];
-        if ((a.y >= p.y) == (b.y >= p.y)) continue;
-        if (p.x - a.x < kicad_int::rescale(b.x - a.x, p.y - a.y, b.y - a.y)) inside = !inside;
-    }
-    return inside;
 }
 
 // A custom pad's copper is the union of its anchor and primitives. KiCad makes a polygon of each,
@@ -267,7 +255,7 @@ PadHit pad_hit(const Pad& pad, P p, double max_error) {
         const std::vector<P> poly = pad_polygon(c, pad.at, pad.angle, max_error);
         if (poly.empty()) {
             hit = custom_hit(c, to_vec(p), max_error);
-        } else if (point_inside(poly, p)) {
+        } else if (kicad_int::point_inside(poly, p)) {
             hit = PadHit::Yes;
         }
         if (hit == PadHit::Yes) return hit;

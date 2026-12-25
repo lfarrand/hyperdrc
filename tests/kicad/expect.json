@@ -468,6 +468,52 @@
         "track_segment_length/error": 7,
         "hole_clearance/error": 2
       }
+    },
+    "exclusions": {
+      "why": "KiCad excludes a finding only when the type, the position of its marker to 1 nm, and its two items in order are those of an entry in drc_exclusions. Not excluded: a marker 1 nm away, a pair in the other order, one of the two angles at a joint, the hole clearance of a pair whose clearance is excluded, and via_diameter, which KiCad drops when it reads the project",
+      "kicad": {
+        "clearance/error": 1,
+        "hole_clearance/error": 1,
+        "track_angle/error": 1,
+        "track_width/error": 1,
+        "via_diameter/error": 1,
+        "track_width/warning": 1,
+        "annular_width/error (excluded)": 1,
+        "items_not_allowed/error (excluded)": 1,
+        "creepage/error (excluded)": 1,
+        "clearance/error (excluded)": 2,
+        "shorting_items/error (excluded)": 1,
+        "copper_edge_clearance/error (excluded)": 2,
+        "hole_to_hole/warning (excluded)": 1,
+        "drill_out_of_range/error (excluded)": 1,
+        "track_angle/error (excluded)": 1,
+        "track_width/error (excluded)": 4
+      }
+    },
+    "exclusion_pads": {
+      "why": "KiCad excludes each finding of pads and holes at the marker that HyperDRC calculates: turned pads of five shapes, plated and unplated holes, slots, and a via with no pad on an inner layer",
+      "kicad": {
+        "tracks_crossing/error (excluded)": 1,
+        "hole_clearance/error (excluded)": 4,
+        "clearance/error (excluded)": 12,
+        "shorting_items/error (excluded)": 2,
+        "copper_edge_clearance/error (excluded)": 5,
+        "hole_to_hole/warning (excluded)": 3
+      }
+    },
+    "severities": {
+      "why": "one finding of each severity; KiCad names a finding of a rule with severity exclusion an error, and marks it excluded",
+      "kicad": {
+        "clearance/error": 1,
+        "clearance/error (excluded)": 1,
+        "clearance/warning": 1
+      }
+    },
+    "severity_exclusion": {
+      "why": "only a finding of a rule with severity exclusion",
+      "kicad": {
+        "clearance/error (excluded)": 1
+      }
     }
   }
 }

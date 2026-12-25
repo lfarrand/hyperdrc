@@ -56,11 +56,14 @@ def run_check(binary, board, project, run=subprocess.run):
 
 def summary(report, limit=MAX_LISTED):
     """Human summary of a hyperdrc report."""
-    v = report.get("violations", [])
+    found = report.get("violations", [])
+    v = [item for item in found if not item.get("excluded")]  # excluded in KiCad: not a violation
     counts = report.get("counts", {})
     head = "%d violation%s" % (len(v), "" if len(v) == 1 else "s")
     if counts:
         head += " (" + ", ".join("%s: %d" % kv for kv in sorted(counts.items())) + ")"
+    if len(found) > len(v):
+        head += ", %d excluded" % (len(found) - len(v))
     lines = [head + " in %.3f s." % report.get("seconds", 0.0)]
     for item in v[:limit]:
         lines.append("  " + item.get("description", item.get("type", "?")))

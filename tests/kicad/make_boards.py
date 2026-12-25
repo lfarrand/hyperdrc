@@ -34,6 +34,7 @@ class Board:
         self.dru = dru
         self.default_class = default_class or {}
         self.project_patterns = []
+        self.exclusions = []  # drc_exclusions of the project, as KiCad writes them
 
     def uuid(self, fixed=None):
         if fixed:
@@ -110,6 +111,8 @@ class Board:
         ds = {"rules": self.rules}
         if self.severities is not None:
             ds["rule_severities"] = self.severities
+        if self.exclusions:
+            ds["drc_exclusions"] = self.exclusions
         default = {"name": "Default", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
                    "diff_pair_gap": 0.25, "diff_pair_width": 0.2, "priority": 2147483647}
         default.update(self.default_class)
@@ -1082,6 +1085,217 @@ def rule_members():
 HV_RULE = "(rule hv (condition \"A.NetName == 'HV*' || B.NetName == 'HV*'\") (constraint creepage (min 6mm)))\n"
 
 
+def exclusions():
+    """Item 104: findings that a user excluded in KiCad (drc_exclusions in the project). KiCad keeps
+    the type, the marker's position in nm and the items in its own order, and a finding is excluded
+    only when all of that is the same. Findings with an exclusion that matches, with a comment or
+    in the old form without one; a marker 1 nm away; two items in the other order; one of the two
+    track angle findings at a joint (they differ in the order only); a pair with a clearance and a
+    hole clearance finding, only the first excluded; a rule with (severity exclusion); one with
+    (severity warning), where the excluded finding has the board's severity; an exclusion for via_diameter, which KiCad drops when it reads
+    the project; one for a finding that is gone; and a creepage finding, whose exclusion HyperDRC
+    can't confirm."""
+    dru = """(version 1)
+(rule bend (condition "A.NetName == 'BEND'") (constraint track_angle (min 100)))
+(rule ruled (severity exclusion) (condition "A.NetName == 'RULED'") (constraint track_width (min 0.3mm)))
+(rule soft (severity warning) (condition "A.NetName == 'SOFT'") (constraint track_width (min 0.3mm)))
+(rule hv (condition "A.NetName == 'HV' && B.NetName == 'LV'") (constraint creepage (min 4mm)))
+"""
+    b = Board("exclusions", dru=dru, rules={
+        "min_track_width": 0.15, "min_hole_to_hole": 0.25, "min_through_hole_diameter": 0.2, "min_via_annular_width": 0.1,
+        "min_via_diameter": 0.42, "min_copper_edge_clearance": 0.5, "min_hole_clearance": 0.25})
+    uid = "e1000000-0000-4000-8000-{:012d}".format
+    nil = "00000000-0000-0000-0000-000000000000"
+    b.raw('\t(gr_rect (start 0 0) (end 80 50) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % uid(99))
+
+    def exclude(kind, x, y, main, aux=None, comment=""):
+        ids = [nil if i is None else i if isinstance(i, str) else uid(i) for i in (main, aux)]
+        text = "%s|%d|%d|%s|%s" % (kind, x, y, *ids)
+        b.exclusions.append(text if comment is None else [text, comment])
+
+    def pad(ref, x, y, net, shape):
+        smd_pad(b, ref, x, y, 1, 1, net, shape=shape)
+        return b.items[-1].rsplit('(uuid "', 1)[1][:36]
+
+    for n, x in ((1, 5), (2, 20), (3, 35)):
+        b.track(x, 5, x + 10, 5, 0.1, "F.Cu", "W", uid(n))
+    exclude("track_width", 10000000, 5000000, 1, comment="thin on purpose | \u00b5-strip")
+    exclude("track_width", 25000000, 5000000, 2, comment=None)
+    exclude("track_width", 40000001, 5000000, 3, comment="1 nm away")
+    b.track(50, 5, 60, 5, 0.2, "F.Cu", "RULED", uid(4))
+    b.track(65, 5, 75, 5, 0.2, "F.Cu", "SOFT", uid(5)).track(65, 25, 75, 25, 0.2, "F.Cu", "SOFT", uid(6))
+    exclude("track_width", 70000000, 5000000, 5, comment="soft")
+    for n, x in ((11, 5), (13, 20)):
+        b.track(x, 10, x + 10, 10, 0.2, "F.Cu", "A", uid(n)).track(x, 10.3, x + 10, 10.3, 0.2, "F.Cu", "B", uid(n + 1))
+    exclude("clearance", 5000000, 10000000, 11, 12, comment="same signal")
+    exclude("clearance", 20000000, 10000000, 14, 13, comment="the other order")
+    b.track(5, 15, 10, 15, 0.2, "F.Cu", "BEND", uid(21)).track(10, 15, 10, 20, 0.2, "F.Cu", "BEND", uid(22))
+    exclude("track_angle", 10000000, 15000000, 21, 22, comment="from the first track only")
+    b.via(40, 10, 0.5, 0.3, "V", uid=uid(31)).via(40.5, 10, 0.5, 0.3, "V", uid=uid(32))
+    exclude("hole_to_hole", 40000000, 10000000, 31, 32)
+    b.via(45, 10, 0.5, 0.15, "V", uid=uid(33)).via(50, 10, 0.4, 0.25, "V", uid=uid(34))
+    exclude("drill_out_of_range", 45000000, 10000000, 33)
+    exclude("annular_width", 50000000, 10000000, 34)
+    exclude("via_diameter", 50000000, 10000000, 34, comment="KiCad drops this one")
+    b.via(0.6, 30, 0.5, 0.3, "V", uid=uid(41)).track(0.4, 40, 10, 40, 0.2, "F.Cu", "V", uid(42))
+    exclude("copper_edge_clearance", 0, 30000000, 99, 41, comment="panel tab")
+    exclude("copper_edge_clearance", 400000, 40000000, 99, 42)
+    b.track(20, 30, 30, 30, 0.2, "F.Cu", "A", uid(51)).via(25, 30.45, 0.5, 0.3, "B", uid=uid(52))
+    exclude("clearance", 25000000, 30000000, 51, 52, comment="the hole is still too near")
+    rule_area(b, "no_tracks", ["F.Cu", "B.Cu"], [(60, 10), (70, 10), (70, 20), (60, 20)], vias=False, pads=False, pours=False,
+              footprints=False)
+    b.track(55, 15, 65, 15, 0.2, "F.Cu", "A", uid(61))
+    exclude("items_not_allowed", 60000000, 15000000, 61)
+    p1, p2 = pad("P1", 40, 40, "A", "rect"), pad("P2", 40.75, 40, "B", "rect")
+    exclude("shorting_items", 40375000, 39500000, min(p1, p2), max(p1, p2), comment="net tie")
+    hv, lv = pad("P3", 55, 35, "HV", "circle"), pad("P4", 59, 35, "LV", "circle")
+    exclude("creepage", 58500000, 35000000, lv, hv, comment="coated")
+    exclude("track_width", 1000000, 1000000, 98, comment="its track is gone")
+    return b
+
+
+def exclusion_pads():
+    """Item 104: an exclusion for each finding of pads and holes, at KiCad's marker. Each pad shape
+    that HyperDRC can place exactly, turned and not, against a track, a pad and the board edge; plated
+    and unplated holes and slots; a via with no pad on an inner layer; two pads with one number;
+    crossing tracks; and the two pads of a net tie, which give no finding. tests/test_exclusions.cpp
+    moves each exclusion by 1 nm."""
+    b = Board("exclusion_pads", inner=2, rules={
+        "min_clearance": 0.2, "min_hole_clearance": 0.25, "min_hole_to_hole": 0.25, "min_copper_edge_clearance": 0.5})
+    count = iter(range(101, 1000))
+    a_net, b_net = b.net("A"), b.net("B")
+    names = {a_net: "A", b_net: "B"}
+
+    def uid():
+        return "e1000000-0000-4000-8000-%012d" % next(count)
+
+    def track(x0, y0, x1, y1, net="B", layer="F.Cu"):
+        b.track(x0, y0, x1, y1, 0.2, layer, net, uid())
+
+    def part(x, y, pads, extra=""):
+        out = ['\t(footprint "t:f" (layer "F.Cu") (uuid "%s") (at %g %g)%s' % (uid(), x, y, extra and " " + extra)]
+        for number, kind, shape, px, angle, w, h, net, more in pads:
+            out.append('\t\t(pad "%s" %s %s (at %g 0 %g) (size %g %g) (layers "%s.Cu") %s %s (uuid "%s"))' % (
+                number, kind, shape, px, angle, w, h, "F" if kind == "smd" else "*", more,
+                '(net %d "%s")' % (net, names[net]) if net else "", uid()))
+        b.raw("\n".join(out) + "\n\t)")
+
+    def smd(x, y, shape, w, h, net=a_net, angle=0, more=""):
+        part(x, y, [("1", "smd", shape, 0, angle, w, h, net, more)])
+
+    quarter, half, wedge = "(roundrect_rratio 0.25)", "(roundrect_rratio 0.5)", "(rect_delta 0 0.4)"
+    # Each shape and a track.
+    smd(8, 8, "rect", 1, 1)
+    track(6, 8.7, 10, 8.7)
+    smd(16, 8, "oval", 1.6, 0.8, angle=30)
+    track(14, 8.85, 18, 8.85)
+    smd(24, 8, "trapezoid", 1, 1.2, more=wedge)
+    track(22, 8.85, 26, 8.85)
+    smd(32, 8, "roundrect", 1.2, 1, angle=20, more=quarter)
+    track(30, 8.85, 34, 8.85)
+    # Two pads; the last two overlap.
+    smd(8, 14, "rect", 1, 1)
+    smd(9.1, 14, "rect", 1, 1, b_net)
+    smd(16, 14, "rect", 1, 1, angle=33)
+    smd(17.25, 14.1, "circle", 1, 1, b_net)
+    smd(24, 14, "roundrect", 1.2, 1, more=quarter)
+    smd(25.3, 14.2, "oval", 1.2, 0.8, b_net)
+    smd(32, 14, "trapezoid", 1, 1.2, more=wedge)
+    smd(33.25, 14, "rect", 1, 1, b_net, angle=45)
+    smd(40, 14, "oval", 1, 1)
+    smd(41.1, 14, "roundrect", 1, 1, b_net, more=half)
+    smd(48, 14, "rect", 1, 1)
+    smd(48.8, 14.3, "rect", 1, 1, b_net)
+    # Holes: plated, unplated, a slot, and two holes that are too near each other.
+    part(8, 22, [("1", "thru_hole", "circle", 0, 0, 0.9, 0.9, a_net, "(drill 0.8)")])
+    track(6, 22.62, 10, 22.62)
+    part(16, 22, [("", "np_thru_hole", "circle", 0, 0, 0.8, 0.8, 0, "(drill 0.8)")])
+    track(14, 22.6, 18, 22.6)
+    part(24, 22, [("", "np_thru_hole", "oval", 0, 0, 1.6, 0.8, 0, "(drill oval 1.6 0.8)")])
+    smd(24, 23.05, "rect", 1, 0.9, b_net)
+    part(32, 22, [("1", "thru_hole", "rect", 0, 0, 1, 1, a_net, "(drill 0.9)")])
+    smd(33.15, 22, "circle", 1, 1, b_net)
+    part(40, 22, [("1", "thru_hole", "circle", 0, 0, 0.9, 0.9, a_net, "(drill 0.8)")])
+    b.via(40.72, 22, 0.6, 0.3, "B", uid=uid())
+    part(48, 22, [("1", "thru_hole", "circle", 0, 0, 1.2, 1.2, a_net, "(drill 0.8)"),
+                  ("2", "thru_hole", "circle", 0.95, 0, 1.2, 1.2, a_net, "(drill 0.8)")])
+    # Two pads with one number, crossing tracks, a via with no pad on In1.Cu, a net tie.
+    part(8, 30, [("1", "smd", "rect", 0, 0, 1, 1, a_net, ""), ("1", "smd", "rect", 1.1, 0, 1, 1, b_net, "")])
+    smd(14, 29, "circle", 0.5, 0.5)
+    smd(14, 31, "circle", 0.5, 0.5, b_net)
+    track(14, 29, 18, 31, "A")
+    track(14, 31, 18, 29)
+    b.raw('\t(via (at 24 30) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (remove_unused_layers yes) (keep_end_layers yes) '
+          '(free yes) (net %d) (uuid "%s"))' % (a_net, uid()))
+    track(22, 30.3, 26, 30.3, layer="In1.Cu")
+    part(32, 30, [("1", "smd", "rect", 0, 0, 1, 1, a_net, ""), ("2", "smd", "rect", 0.9, 0, 1, 1, b_net, "")],
+         '(net_tie_pad_groups "1, 2")')
+    # The board edge, and a slot, which KiCad tests as an edge.
+    smd(0.8, 20, "rect", 1, 1)
+    part(0.6, 28, [("1", "thru_hole", "circle", 0, 0, 0.8, 0.8, a_net, "(drill 0.5)")])
+    smd(0.9, 36, "oval", 1.4, 0.8, angle=30)
+    part(40, 30, [("", "np_thru_hole", "oval", 0, 0, 1.6, 0.8, 0, "(drill oval 1.6 0.8)")])
+    track(38, 30.85, 42, 30.85)
+    b.raw('\t(gr_rect (start 0 0) (end 60 45) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % uid())
+    for kind, x, y, main, aux in [
+        ("clearance", 7500000, 8500000, 102, 103),
+        ("clearance", 15653590, 8200000, 105, 106),
+        ("clearance", 23300000, 8600000, 108, 109),
+        ("clearance", 31756613, 8354630, 111, 112),
+        ("clearance", 8500000, 13500000, 114, 116),
+        ("clearance", 16691655, 14147016, 118, 120),
+        ("clearance", 24350000, 14200000, 122, 124),
+        ("clearance", 32504289, 14012868, 126, 128),
+        ("clearance", 40550000, 14000000, 130, 132),
+        ("clearance", 8000000, 22620000, 138, 139),
+        ("clearance", 32500000, 22000000, 148, 150),
+        ("clearance", 24000000, 30300000, 166, 167),
+        ("copper_edge_clearance", 23600000, 22600000, 144, 146),
+        ("copper_edge_clearance", 39600000, 30850000, 178, 179),
+        ("copper_edge_clearance", 0, 28000000, 180, 174),
+        ("copper_edge_clearance", 300000, 19500000, 180, 172),
+        ("copper_edge_clearance", 640192, 36150000, 180, 176),
+        ("hole_clearance", 8000000, 22620000, 139, 138),
+        ("hole_clearance", 16000000, 22600000, 142, 141),
+        ("hole_clearance", 23600000, 22600000, 146, 144),
+        ("hole_clearance", 24000000, 30300000, 167, 166),
+        ("hole_to_hole", 40000000, 22000000, 152, 153),
+        ("hole_to_hole", 40720000, 22000000, 152, 153),
+        ("hole_to_hole", 48000000, 22000000, 155, 156),
+        ("shorting_items", 48300000, 13800000, 134, 136),
+        ("shorting_items", 9100000, 30000000, 158, 159),
+        ("tracks_crossing", 16000000, 30000000, 164, 165),
+    ]:
+        b.exclusions.append(["%s|%d|%d|e1000000-0000-4000-8000-%012d|e1000000-0000-4000-8000-%012d" % (kind, x, y, main, aux), ""])
+    return b
+
+
+# What KiCad also finds on loose tracks. Its exit code counts these, so two boards ignore them.
+LOOSE_TRACKS = {"track_dangling": "ignore", "unconnected_items": "ignore"}
+
+
+def severities():
+    """Item 108: one finding of each severity, for kicad-cli's --severity options
+    (check_severity.py). KiCad treats a finding of a rule with (severity exclusion) as excluded."""
+    dru = ("(version 1)\n"
+           "(rule warn (severity warning) (condition \"A.NetName == 'W*' || B.NetName == 'W*'\") (constraint clearance (min 0.2mm)))\n"
+           "(rule accept (severity exclusion) (condition \"A.NetName == 'X*' || B.NetName == 'X*'\") (constraint clearance (min 0.2mm)))\n")
+    b = Board("severities", dru=dru, severities=LOOSE_TRACKS)
+    b.outline(0, 0, 40, 30)
+    b.track(5, 5, 15, 5, 0.2, "F.Cu", "A").track(5, 5.3, 15, 5.3, 0.2, "F.Cu", "B")
+    b.track(5, 10, 15, 10, 0.2, "F.Cu", "A").track(5, 10.3, 15, 10.3, 0.2, "F.Cu", "W")
+    b.track(5, 15, 15, 15, 0.2, "F.Cu", "A").track(5, 15.3, 15, 15.3, 0.2, "F.Cu", "X")
+    return b
+
+
+def severity_exclusion():
+    """Only a finding of severity exclusion: kicad-cli's exit code counts it only when asked."""
+    b = Board("severity_exclusion", dru=severities().dru, severities=LOOSE_TRACKS)
+    b.outline(0, 0, 40, 30)
+    b.track(5, 5, 15, 5, 0.2, "F.Cu", "A").track(5, 5.3, 15, 5.3, 0.2, "F.Cu", "X")
+    return b
+
+
 def creep_board(name, dru, outline=(0, 0, 40, 30), **kw):
     b = Board(name, dru="(version 1)\n" + dru, **kw)
     if outline:
@@ -1784,7 +1998,8 @@ BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_sh
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit,
           arc_centres, turned_pads, net_of_group, track_shape, track_directed, track_precision, track_half_turn,
-          rule_members, group_number, group_property, group_literal] + CREEPAGE_BOARDS
+          rule_members, group_number, group_property, group_literal, exclusions,
+          exclusion_pads, severities, severity_exclusion] + CREEPAGE_BOARDS
 
 
 def stable_uuids(text, given, name):

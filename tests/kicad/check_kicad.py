@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Lee Farrand
 """Checks KiCad's own answers on the boards in this folder against expect.json: for each board,
-the number of KiCad findings of each type HyperDRC checks. These pin the KiCad behaviour that
+the number of KiCad findings of each type HyperDRC checks (those that the project excludes on
+their own). These pin the KiCad behaviour that
 HyperDRC is matched against (its per-type report limit, one finding per shared layer, which
 overlaps it reports), so a KiCad release that changes one fails the kicad-compare job instead of
 silently changing what "parity" means. expect.json also records the KiCad version the answers
@@ -25,7 +26,7 @@ def counts(report):
     out = {}
     for v in report.get("violations", []):
         if v.get("type") in bench.TYPES:
-            key = "%s/%s" % (v["type"], v.get("severity"))
+            key = "%s/%s%s" % (v["type"], v.get("severity"), " (excluded)" if v.get("excluded") else "")
             out[key] = out.get(key, 0) + 1
     return out
 

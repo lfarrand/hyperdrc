@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Lee Farrand
+"""Compares HyperDRC's report in KiCad's JSON format (--format kicad-json) with KiCad's own report.
+
+    python3 tests/kicad/check_report.py --hyperdrc build/hyperdrc REPORTS board.kicad_pcb ...
+
+REPORTS holds the reports that tools/bench.py made (<board>.kicad.json, all severities and all
+track errors). tools/bench.py compares which findings there are. This compares what the report says
+about each finding that both have: the severity, the description, and the text, position and order
+of its items. The header must be the same too, but for the date and the list of ignored checks.
+Both reports must agree with KiCad's schema (tests/schemas/drc.v1.json).
+
+Two things are not compared:
+- the distance after "actual". KiCad measures some shapes as polygons, and gives the overlap of two
+  zones a distance;
+- the items of a creepage finding. KiCad's own choice changes between runs. The findings are
+  matched by rule and net pair.
+
+Exit status: 0 the same, 1 different, 2 no comparison was possible."""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path[:0] = [os.path.join(ROOT, "tools"), os.path.join(ROOT, "tests", "python")]
+import bench  # noqa: E402
+import json_schema  # noqa: E402
+
+SCHEMA = os.path.join(ROOT, "tests", "schemas", "drc.v1.json")
+
+HEADER = ("$schema", "coordinate_units", "kicad_version", "source")
+ACTUAL = re.compile(r"; actual [^()]*\)$")
+NET = re.compile(r"\[[^\]]*\]")
+
+
+def key(finding):
+    """What identifies a finding in both reports."""
+    if finding["type"] == "creepage":
+        return ("creepage", ACTUAL.sub("", finding["description"]),
+                tuple(sorted("".join(NET.findall(i["description"])[:1]) for i in finding["items"])))
+    return (finding["type"], tuple(sorted(i["uuid"] for i in finding["items"])))
+
+
+def said(finding):
+    """What the report says about a finding, without what is not compared."""
+    items = [] if finding["type"] == "creepage" else [
+        (i["uuid"], i["description"], i["pos"]["x"], i["pos"]["y"]) for i in finding["items"]]
+    return (finding["severity"], ACTUAL.sub("", finding["description"]), items)
+
+
+def differences(kicad, ours):
+    """(number of findings compared, [text of each difference])."""
+    out = ["%s: KiCad has %r, HyperDRC %r" % (k, kicad.get(k), ours.get(k)) for k in HEADER if kicad.get(k) != ours.get(k)]
+    theirs, n = {}, 0
+    for f in kicad["violations"]:
+        theirs.setdefault(key(f), []).append(said(f))
+    for f in ours["violations"]:
+        candidates = theirs.get(key(f))
+        if not candidates:
+            continue            # tools/bench.py reports a finding that only one has
+        n += 1
+        mine = said(f)
+        if mine in candidates:
+            candidates.remove(mine)     # a pair can have a finding on each of several layers
+        else:
+            out.append("%s:\n    KiCad    %r\n    HyperDRC %r" % (f["type"], candidates[0], mine))
+    return n, out
+
+
+def main(argv=None, runner=subprocess.run):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--hyperdrc", required=True)
+    ap.add_argument("reports")
+    ap.add_argument("boards", nargs="*")
+    ap.add_argument("--demos", action="store_true", help="add KiCad's demo boards, as tools/bench.py --demos")
+    a = ap.parse_intermixed_args(argv)
+    boards = a.boards + (bench.demo_boards() if a.demos else [])
+    if not boards:
+        ap.error("no boards")
+    with open(SCHEMA, encoding="utf-8") as f:
+        schema = json.load(f)
+    total, bad = 0, 0
+    for board in boards:
+        name = os.path.splitext(os.path.basename(board))[0]
+        try:
+            kicad = bench.read_report(os.path.join(a.reports, name + ".kicad.json"), kicad_board=board)
+            with tempfile.TemporaryDirectory() as tmp:
+                report = os.path.join(tmp, "report.json")
+                p = runner([a.hyperdrc, "--input", board, "--format", "kicad-json", "--report", report, "-q",
+                            "--all-track-errors", "--creepage-kicad", "--severity-all"], capture_output=True, text=True)
+                if p.returncode not in (0, 2, 3) or not os.path.exists(report):
+                    raise RuntimeError("hyperdrc exit %s: %s" % (p.returncode, (p.stderr or "").strip()))
+                ours = bench.read_report(report, kicad_board=board)
+            for who, data in (("KiCad", kicad), ("HyperDRC", ours)):
+                wrong = json_schema.errors(data, schema)
+                if wrong:
+                    raise ValueError("%s's report does not agree with KiCad's schema: %s" % (who, wrong[0]))
+        except (OSError, RuntimeError, ValueError) as e:
+            print("%s: %s" % (name, e), file=sys.stderr)
+            return 2
+        n, diffs = differences(kicad, ours)
+        total += n
+        bad += len(diffs)
+        for d in diffs:
+            print("%s: %s" % (name, d))
+    if not total:
+        print("check_report: no finding to compare", file=sys.stderr)
+        return 2
+    print("check_report: %d findings on %d boards, %d differences" % (total, len(boards), bad))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

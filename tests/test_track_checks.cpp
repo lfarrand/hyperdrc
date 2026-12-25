@@ -441,6 +441,9 @@ TEST_CASE("track_angle: what is reported", "[track_checks][drc]") {
     const auto conflict = angles(v, min90 + " (rule b (constraint track_angle (max 30)))");
     REQUIRE(conflict.size() == 2);
     CHECK(conflict[0].required == 30);
+    CHECK(conflict[0].under_min);
+    CHECK_FALSE(over[0].under_min);
+    CHECK_FALSE(both[0].under_min);
     CHECK(angles(v, "(rule a (constraint track_angle (opt 90)))").empty());  // no limit
     CHECK(angles(v, "(rule a (layer \"B.Cu\") (constraint track_angle (min 90)))").empty());
     CHECK(angles(v, "(rule a (condition \"A.NetName == 'GND'\") (constraint track_angle (min 90)))").empty());
@@ -523,6 +526,9 @@ TEST_CASE("track_segment_length: what is reported", "[track_checks][drc]") {
                                   "(rule b (constraint track_segment_length (max 4mm)))");
     REQUIRE(conflict.size() == 4);
     CHECK(conflict[2].required == 4000000);
+    CHECK(conflict[2].under_min);
+    CHECK_FALSE(both[0].under_min);
+    CHECK_FALSE(both[1].under_min);
     CHECK(both[0].actual == 400000);
     CHECK(both[0].required == 500000);
     CHECK(both[1].actual == 5000000);

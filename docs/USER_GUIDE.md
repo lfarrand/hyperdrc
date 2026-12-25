@@ -45,9 +45,10 @@ not checked yet: 1 zones (not filled)
 Each line gives the type (KiCad's name for it), the actual distance or size against the
 rule (or, for a barred item, the keepout or rule that bars it), the layer, where to look, and
 the items with their nets and their line in the board file. The exit code is 0 when clean, 2
-when there are violations, and 3 when there are none but the board isn't proven clean (a
-custom rule HyperDRC can't apply or can't fully check, a zone KiCad hasn't filled, or a part of a
-KiCad 5 file that it doesn't read), so it drops into scripts and pre-commit hooks:
+when there are violations (those that you excluded in KiCad do not count, section 4a), and 3
+when there are none but the board isn't proven clean (a custom rule HyperDRC can't apply or
+can't fully check, a zone KiCad hasn't filled, or a part of a KiCad 5 file that it doesn't read),
+so it drops into scripts and pre-commit hooks:
 
 ```bash
 hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
@@ -55,7 +56,46 @@ hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
 
 `-v` adds notes (which project and rule files were read, what was skipped or read
 approximately) and the time of each stage on stderr. `--timing` puts the same stage times in
-the JSON report (section 6).
+the HyperDRC JSON report (section 6). See section 6a for SARIF and section 6b for KiCad reports.
+See [CI checks](CI.md) for the hook and a GitHub Actions example.
+
+### Only the new findings
+
+A board with known findings gives exit code 2 on each run. To see only what a change added,
+keep a report of the board as it was. Then compare with it:
+
+```bash
+hyperdrc --input board.kicad_pcb --report baseline.json
+# change the board
+hyperdrc --input board.kicad_pcb --report drc.json --baseline baseline.json
+```
+
+```
+1 new violation (clearance: 1), 12 known in the baseline
+  clearance: 0.150 mm < 0.200 mm on F.Cu at (100.250, 50.000) mm: R7 pad 1 GND (line 1234) / track +5V (line 1250)
+```
+
+- A finding is known when the baseline has one with the same type and the same items. The items are
+  compared by their UUIDs. The position, distance, severity and rule can be different. Thus a
+  known finding that becomes worse is still known.
+- Each finding in the baseline makes one finding known. If two items had one finding of a type
+  and now have two, one of the two is new. It is the one that is at a new place.
+- Only the new findings are listed on stdout, and only they count for the exit code. The JSON
+  report has all the findings (section 6).
+- A check that is not complete still gives exit code 3 when there is no new finding.
+- An item with no UUID in the board file can't be compared. Its findings are new on each run, and a
+  note gives their number.
+- Creepage names the two items at the ends of the path. If a change moves the path to different
+  items, the finding is new.
+- Use the same options and rules for the two runs. A check that the first run did not make gives
+  new findings. So does a `--severity` option of the first run: its report does not have the other
+  findings.
+- A finding that you excluded in KiCad (section 4a) is not a violation, so it is not in the two
+  numbers. If you remove the exclusion, the finding is new, because the baseline did not count it.
+- The baseline must be a JSON report of HyperDRC. KiCad's reports are not read. If the file can't be
+  read, the exit code is 1.
+- `--report` can't replace the baseline: the next run would then know the new findings. To accept
+  them, copy the new report over the baseline.
 
 ## 4. Rules
 
@@ -98,6 +138,48 @@ Any rule can be overridden on the command line (`--clearance-um 150`, `--netclas
 ...; see `hyperdrc --help`), or the project ignored with `--no-project`. Without a project
 the defaults are 0.2 mm clearance, 0.25 mm hole to hole, 0.25 mm hole clearance and 0.5 mm
 edge clearance, and the size checks are off.
+
+## 4a. Findings that you excluded in KiCad
+
+In KiCad's DRC window you can exclude a finding and write a comment. KiCad keeps these exclusions
+in the project file (`drc_exclusions`), and HyperDRC reads them there, in the form of KiCad 10 and
+in the older one without comments. An excluded finding
+
+- stays in the JSON report, with `"excluded": true` and your `comment`;
+- is not in `counts`, is not listed on stdout (the summary line gives the number of excluded
+  findings), and does not change the exit code.
+
+With `--severity-exclusions` or `--severity-all` you ask for the excluded findings. They then count
+as violations in `counts`, on stdout and in the exit code, as in `kicad-cli`.
+
+A custom rule with `(severity exclusion)` does the same for each of its findings. As in KiCad, the
+`severity` of an excluded finding is that of its type on the board, not that of its custom rule.
+
+As in KiCad, an exclusion is for one marker: the type, the position to 1 nm, and the two items in
+KiCad's order. If you move the track, the finding is new. `--no-project` reads no exclusions.
+
+**Limits.** HyperDRC must calculate the position of KiCad's marker to the nanometre. For some
+findings it cannot. If an exclusion in the project names the type and the items of such a finding,
+HyperDRC does not guess: the finding stays in the counts and in the exit code, it has
+`"exclusion_unconfirmed": true` in the report, and a note gives the number of these findings.
+If you ask for exclusions but not for the severity of such a finding, HyperDRC cannot tell if the
+finding belongs in the report. The check is then not complete (exit code 3).
+This applies to
+
+- creepage: KiCad takes one of the paths with the same length, and the others end at other points;
+- findings with a zone, an arc track, a curved outline piece, or a chamfered or custom pad;
+- pads, zones and footprints in a keepout, and arc tracks in a keepout;
+- an item that is too near two pieces of the outline, if not all of these are excluded: KiCad
+  reports only the first one that it finds;
+- pads with a different shape on each layer near the outline, a rectangle in the outline that is
+  part of a footprint, and items more than 1 m from the origin.
+
+Without `--all-track-errors`, HyperDRC reports one finding for two items that are too near each
+other, also if their copper and a hole, or their copper on two layers, are too near. KiCad can have
+a marker for each. The finding is excluded only if each marker is.
+
+`via_diameter` findings cannot be excluded: KiCad 10.0.9 drops these exclusions when it reads the
+project. HyperDRC ignores them too, and says so in a note.
 
 ## 5. How it decides, compared with KiCad
 
@@ -266,6 +348,7 @@ Known differences from KiCad, by design or KiCad's:
   "custom_rules": {"file": "board.kicad_dru", "complete": true, "errors": [],
                    "rules": [{"name": "85_ohm_inner", "line": 4, "status": "applied", "why": []}]},
   "counts": {"clearance": 357},
+  "exclusions": {"in_project": 2, "excluded": 1, "unconfirmed": 0},
   "notes": ["rules from board.kicad_pro", "custom rules in board.kicad_dru: 5 applied, 0 not applied, ..."],
   "violations": [
     {"type": "clearance", "severity": "error", "actual": 0.09, "required": 0.1, "layer": "In3.Cu",
@@ -275,6 +358,18 @@ Known differences from KiCad, by design or KiCad's:
   ]
 }
 ```
+
+`exclusions` gives the number of DRC exclusions in the project, of excluded findings and of
+findings whose exclusion is not confirmed (section 4a). A finding of the last two kinds has
+`"excluded": true` with a `comment`, or `"exclusion_unconfirmed": true`, after its `severity`.
+`counts` includes the excluded findings only with `--severity-exclusions` or `--severity-all`;
+`violations` also has them when there is no `--severity` option.
+
+With `--baseline FILE` the report also has a `baseline` object, before `counts`. It gives the file
+and the number of new and known findings: `"baseline": {"file": "baseline.json", "new": 1, "known": 12}`.
+The sum of the two numbers is the sum of `counts`. Each finding then has a `known` field, true or
+false, after `severity`. `counts` and `violations` still have the known findings, so this report
+can be the next baseline.
 
 The top-level `complete` field is false if HyperDRC could not finish a requested check.
 Read this field even when the exit code is 2. For example, a track can be too narrow on a
@@ -296,7 +391,7 @@ wall time in seconds (`total`), and the seconds spent in each stage, in this ord
 | `parse` | building the S-expression tree, and freeing it once the board is built |
 | `build_board` | turning the tree into tracks, vias, pads, footprints and zones, fills excepted |
 | `read_fills` | zone fills: their coordinates and polygons |
-| `read_rules` | the project file and the custom rules |
+| `read_rules` | the project file, the custom rules and the baseline |
 | `connectivity` | net propagation, and on which layers vias and pads have copper |
 | `area_classes` | the custom-rule area and courtyard functions, answered for every item |
 | `build_shapes` | rule keys, shapes and their boxes |
@@ -315,6 +410,20 @@ list (single-item checks and keepouts run before the broad phase). Like `seconds
 `threads`, `timing` describes the run, not the board: leave all three out when comparing two
 reports. Without `--timing` the report has no `timing` object.
 
+With a `--severity` option, the report has only the findings of the severities that you select.
+Two more fields come after `exclusions`:
+
+```json
+  "included_severities": ["error"],
+  "severity_counts": {"error": 357, "warning": 12},
+```
+
+`included_severities` gives the severities that you selected, with KiCad's names (`error`,
+`warning`, `exclusion`). `severity_counts` gives all the findings for each severity, also those
+that are not in the report. There, an excluded finding is an `exclusion`. The numbers in
+`exclusions` are also for all the findings. `counts` gives only the findings that you selected. A report without
+a `--severity` option does not have these two fields.
+
 Distances and positions are in mm; for `track_angle`, `actual`, `gap` and `required` are in
 degrees. `actual` is more than `required` when a maximum is exceeded. `actual` is clamped at 0
 for overlapping items, as in KiCad's reports. `rule` names the custom rule (or keepout) behind a finding, when there is
@@ -322,6 +431,86 @@ one. Item `kind` is `track`, `arc`, `via`, `pad`, `zone`, `footprint` or `edge`.
 vias, say). Item `uuid`s match KiCad's, so findings can be matched with a
 `kicad-cli pcb drc --format json` report (that is what `tools/bench.py` does). The violation
 order is fixed: sorted by type and then by item, identical for any thread count.
+
+## 6a. The SARIF report
+
+`--report drc.sarif --format sarif` writes the findings as a SARIF 2.1.0 file. GitHub's code
+scanning shows such a file on a pull request.
+
+- Each finding type is a rule, with KiCad's name for the type as its `ruleId`. The file lists all
+  the types, also those with no finding.
+- `level` is the severity: `error` or `warning`.
+- An excluded finding (section 4a) has an entry in `suppressions`, with your comment as its
+  `justification`. If HyperDRC cannot confirm an exclusion, the finding has no entry, and it has
+  `exclusion_unconfirmed` in `properties`.
+- With `--baseline`, each finding has a `baselineState`: `new`, or `unchanged` when the baseline has
+  it. The file does not list the findings that are only in the baseline. The baseline itself must be
+  a JSON report.
+- With a `--severity` option, the file has only the findings that you select.
+- The first item of a finding is its location, and the other items are related locations. A
+  location has the line of the item in the board file (`region.startLine`) only when HyperDRC
+  knows the line. Each location gives the item's `uuid` and `layer` in `properties`.
+- `partialFingerprints.primaryLocationLineHash` identifies a finding from one run to the next. It
+  comes from the type and the `uuid`s of the items. It does not change when other items move or
+  when the lines of the file change. GitHub reads only the fingerprint with this name.
+- `invocations[0].executionSuccessful` is false when the check is not complete, and the first
+  notification then has the level `error`. This agrees with `complete: false` in the JSON
+  report. The other notifications are the `notes`.
+- The file has no times: it is the same for each run and for any number of threads.
+
+Run HyperDRC in the root folder of the repository, with a relative path to the board:
+
+```bash
+hyperdrc --input hardware/board.kicad_pcb --report drc.sarif --format sarif -q
+```
+
+GitHub then finds the board file. A relative path stays relative in the report (to
+`%SRCROOT%`). An absolute path, or a path with `..`, becomes an absolute `file:` address, which
+is different on each computer.
+
+In the text of a message, SARIF writes `{` as `{{` and `}` as `}}`: the net `~{RESET}` is
+`~{{RESET}}` in the file. GitHub refuses a file with more than 25,000 findings or more than 10 MB
+after compression, and shows at most 5,000 findings. The upload action of GitHub also calculates
+a fingerprint from the text of the file. It prints a warning when that value is different, and
+keeps the fingerprint of HyperDRC.
+
+## 6b. The report in KiCad's formats
+
+Some tools read the report of `kicad-cli pcb drc`. They can read HyperDRC's findings too:
+
+```bash
+hyperdrc --input board.kicad_pcb --report drc.json --format kicad-json
+hyperdrc --input board.kicad_pcb --report drc.rpt --format kicad-report
+```
+
+`kicad-json` agrees with KiCad's schema `drc.v1.json`. `kicad-report` is KiCad's text report. The
+findings, the severities, the descriptions and the items are written as KiCad 10.0.9 writes them.
+The report lists selected exclusions first, then errors, then warnings.
+Use `--baseline` with HyperDRC JSON or SARIF only. Both KiCad formats give exit code 64
+with this option. Only HyperDRC JSON accepts `--timing`.
+
+Read these limits before you use one of these reports as a sign-off:
+
+- **An incomplete check.** KiCad's formats have no field for it. HyperDRC gives a warning on
+  stderr, and the exit code is 3 if there are no findings. Read the exit code and stderr, or use
+  HyperDRC's own format, which has the `complete` field.
+- **Checks that HyperDRC does not have.** `ignored_checks` lists the checks that the project
+  ignores, as KiCad does. It also lists each KiCad check that HyperDRC does not do, with
+  "(not checked by HyperDRC)" at the end of its description. An empty `unconnected_items` or
+  `schematic_parity` list does not show that the board has no such fault.
+- **`kicad_version`** is `10.0.9`: the version whose format and rules HyperDRC follows. KiCad did
+  not make the report.
+- **Severities.** By default, both formats include errors and warnings. Use
+  `--severity-exclusions` for exclusions only. Use `--severity-all` for all three.
+  Each selected exclusion has its comment, if any. If HyperDRC cannot confirm an exclusion,
+  it sends a warning to stderr. The finding still counts at its original severity (section 4a).
+- **The number after "actual"** is HyperDRC's distance. KiCad measures some curved shapes as
+  polygons, so its number can be different by a small amount. For two zones that overlap,
+  HyperDRC gives 0.
+- **Creepage.** KiCad's choice of the two items can change from run to run. HyperDRC's choice
+  does not change.
+- **The rule line of the text report.** For a via's diameter and hole, KiCad can name the net
+  class. HyperDRC names the board setup, because it does not read those net class values.
 
 ## What it doesn't check yet
 

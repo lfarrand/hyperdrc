@@ -117,6 +117,13 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn("Not checked", self.action.summary({"violations": [], "stats": {"pads_not_checked": 0}}))
         self.assertEqual(self.action.summary({"violations": [{"description": "x"}], "seconds": 1}), "1 violation in 1.000 s.\n  x")
 
+    def test_excluded_findings_are_not_violations(self):
+        report = {"seconds": 1, "counts": {"clearance": 1}, "violations": [
+            {"description": "hidden", "excluded": True, "comment": "why"}, {"description": "shown", "exclusion_unconfirmed": True}]}
+        s = self.action.summary(report)
+        self.assertIn("1 violation (clearance: 1), 1 excluded in 1.000 s.\n  shown", s)
+        self.assertNotIn("hidden", s)
+
     def test_unchecked_tracks(self):
         stats = {"track_joints_unchecked": 2, "track_lengths_unchecked": 1}
         self.assertIn("Not checked yet: 2 track joint(s), 1 track length(s).",

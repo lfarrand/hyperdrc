@@ -23,7 +23,8 @@ with every pad shape at any rotation on either side (custom pads with arcs among
 pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; both checkers
 then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
 drawn from the grammar hyperdrc supports.
-The generator also tests track angles and segment lengths on about 40% of the boards.
+The generator also tests track angles and segment lengths on about 40% of the boards. The project
+has DRC exclusions for some of the tracks and vias, a third of them 1 nm from KiCad's marker.
 
 `run` fails (exit 1) on a missed or extra finding, a severity difference, a checker failure,
 or an incomplete check. HyperDRC must report a complete check even with findings and exit 2.
@@ -105,6 +106,10 @@ def rot(x, y, a):
 # ---------------------------------------------------------------------------------------------
 # The board
 
+TRACK_ITEM = re.compile(r'\t\(segment \(start (\S+) (\S+)\) \(end (\S+) (\S+)\) .*\(uuid "([^"]+)"\)\)$')
+VIA_ITEM = re.compile(r'\t\(via( \w+)? \(at (\S+) (\S+)\) .*\(uuid "([^"]+)"\)\)$')
+
+
 class Case:
     """A generated board: its items (one top-level s-expression each), nets, project rules, net
     classes and custom rules. Uuids come from the seed and a counter, so a seed always gives
@@ -165,9 +170,43 @@ class Case:
         ns = {"classes": [default] + self.classes, "meta": {"version": 4}}
         if self.patterns:
             ns["netclass_patterns"] = self.patterns
-        return {"board": {"design_settings": {"rules": self.rules}}, "meta": {"filename": self.name + ".kicad_pro",
+        settings = {"rules": self.rules, "drc_exclusions": self.exclusions()}
+        return {"board": {"design_settings": settings}, "meta": {"filename": self.name + ".kicad_pro",
                                                                                "version": 3},
                 "net_settings": ns}
+
+    def exclusions(self):
+        """DRC exclusions for findings that the board can have, where KiCad's marker is at a place that
+        the items give: the middle of a straight track, the centre of a via, and the centre of the first
+        of two vias for their holes. A third of them are 1 nm away and match nothing. From a random
+        stream of their own, so that they change no board."""
+        r = random.Random("exclusions/%d" % self.seed)
+        nil = "00000000-0000-0000-0000-000000000000"
+        out, vias = [], []
+
+        def exclude(kinds, x, y, main, aux=nil):
+            for kind in kinds:
+                if r.random() < 0.5:
+                    text = "%s|%d|%d|%s|%s" % (kind, x + (r.random() < 1 / 3), y, main, aux)
+                    out.append(r.choice([text, [text, ""], [text, "note %d" % len(out)]]))
+
+        def half(v):
+            return (abs(v) + 1) // 2 * (1 if v > 0 else -1)
+
+        for item in self.items:
+            m = TRACK_ITEM.match(item)
+            if m:
+                x0, y0, x1, y1 = (round(float(v) * 1e6) for v in m.groups()[:4])
+                exclude(["track_width", "track_segment_length"], half(x0 + x1), half(y0 + y1), m[5])
+            m = VIA_ITEM.match(item)
+            if m:
+                x, y, uid = round(float(m[2]) * 1e6), round(float(m[3]) * 1e6), m[4]
+                exclude(["annular_width", "microvia_drill_out_of_range" if m[1] == " micro" else "drill_out_of_range"], x, y, uid)
+                for micro, vx, vy, other in vias:
+                    if (x - vx) ** 2 + (y - vy) ** 2 < 1500000 ** 2 and not micro:
+                        exclude(["hole_to_hole"], vx, vy, *sorted((other, uid)))
+                vias.append((m[1] == " micro", x, y, uid))
+        return out
 
     def dru_text(self, rules=None):
         rules = self.dru if rules is None else rules

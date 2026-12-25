@@ -6,6 +6,8 @@
 // is identical for any thread count.
 
 #include <cstddef>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +37,12 @@ inline constexpr const char* kTrackAngle = "track_angle";
 inline constexpr const char* kTrackSegmentLength = "track_segment_length";
 }  // namespace vt
 
+// The severities of findings, as a set of bits (kicad-cli's --severity-* options).
+namespace sev {
+inline constexpr unsigned kError = 1, kWarning = 2, kExclusion = 4;
+inline constexpr unsigned kAll = kError | kWarning | kExclusion;
+}  // namespace sev
+
 enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint };
 
 struct ItemRef {
@@ -49,11 +57,21 @@ struct Violation {
     double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
     int layer = -1;       // copper layer index, or -1 when it applies to several
+    // The project file's exclusion that covers it: an index into Rules::exclusions, or one of these.
+    // Unconfirmed: an exclusion names its type and its items, but the position of KiCad's marker is
+    // not known here, so the finding stays in the count.
+    static constexpr int kNotExcluded = -1, kUnconfirmed = -2;
+    int exclusion = kNotExcluded;
     Vec pos;              // where to look, nm
     std::vector<ItemRef> items;
     int outline = -1;     // copper_edge_clearance: which of `items` is the outline piece (an
                           // Edge.Cuts graphic, or an NPTH slot acting as one)
-    std::string severity = "error";  // from the rules: "error", "warning" (or "exclusion")
+    bool known = false;   // the baseline has this finding (mark_known in report.hpp)
+    // The value also fails the minimum, though `required` is the maximum: a rule set whose minimum
+    // is above its maximum. KiCad's text then says "min" with the maximum's value.
+    bool under_min = false;
+    bool hole_first = false;  // hole_clearance: reverse the pair for KiCad's copper-first report
+    std::string severity = "error";  // from the rules: "error" or "warning"
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
     std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")
     std::string rule_severity;       // that rule's severity, if it sets one
@@ -61,6 +79,10 @@ struct Violation {
     // Per item: the net it was checked with where that can differ from the file's (a track's or
     // via's net after propagation), else -1. The report names these; empty: the file's nets.
     std::vector<int> nets;
+
+    // Excluded in the project file, or by a custom rule with (severity exclusion). Such a finding
+    // is not a violation: KiCad does not count it and does not fail for it.
+    bool excluded() const { return exclusion >= 0 || rule_severity == "exclusion"; }
 };
 
 struct DrcOptions {
@@ -86,10 +108,18 @@ struct DrcOptions {
     // grown by half of the largest distance any rule can require, and no pair is refused by its
     // boxes. Slower, with the same findings; only `pairs_tested` differs.
     bool uniform_margins = false;
+    // The severities to report (sev:: bits). DrcResult::by_severity counts the others too.
+    // Empty: report all of them.
+    std::optional<unsigned> severities;
 };
 
 struct DrcResult {
-    std::vector<Violation> violations;
+    std::vector<Violation> violations;  // the findings of the severities asked for, the excluded ones too
+    std::optional<unsigned> severities;              // DrcOptions::severities, as asked
+    // The next three are for all the findings, also those of the severities not asked for.
+    std::map<std::string, std::size_t> by_severity;  // an excluded finding is an "exclusion"
+    std::size_t excluded = 0;
+    std::size_t exclusions_unconfirmed = 0;  // how many have Violation::kUnconfirmed
     std::size_t shapes = 0;        // shapes in the broad phase
     std::size_t pairs_tested = 0;  // narrow-phase tests run
     int threads_used = 1;
@@ -105,9 +135,19 @@ struct DrcResult {
     // does (it reports none in a pad): the track_angle rules are not fully checked.
     std::size_t track_joints_unchecked = 0;
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
+    std::optional<std::string> baseline;  // the report that mark_known compared the findings with
 };
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});
+
+// The sev:: bit of a severity's name. A name that is not known counts as an error.
+unsigned severity_bit(const std::string& severity);
+// The sev:: bit of a finding: kExclusion if it is excluded, whatever its severity on the board.
+unsigned severity_bit(const Violation& v);
+// Keep only the findings of these severities (run_drc does it for DrcOptions::severities).
+void select_severities(DrcResult& r, unsigned severities);
+// How many findings have one of these severities (sev:: bits), reported or not.
+std::size_t count_severities(const DrcResult& r, unsigned severities);
 
 const char* kind_name(ItemKind k);
 

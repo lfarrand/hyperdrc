@@ -64,7 +64,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: pip install gcovr coverage
+      - run: pip install gcovr coverage jsonschema pyyaml  # SARIF and CI examples
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DHD_COVERAGE=ON
       - run: cmake --build build --parallel 4
       - run: ctest --test-dir build --output-on-failure -E python
@@ -212,8 +212,13 @@ jobs:
             --json bench.json --max-missed 0 --max-extra 0 --max-severity-diff 0 | tee bench.md
       - name: KiCad's answers on the purpose-made boards
         run: python3 tests/kicad/check_kicad.py bench-out
+      - name: HyperDRC's report in KiCad's format against KiCad's own
+        # The descriptions, severities and items of the findings both have, and KiCad's schema.
+        run: python3 tests/kicad/check_report.py --hyperdrc build/hyperdrc bench-out --demos tests/kicad/*.kicad_pcb
       - name: Check the finding types in the KiCad reports
         run: python3 tools/kicad_types.py --reports bench-out
+      - name: The severity options and exit codes of kicad-cli
+        run: python3 tests/kicad/check_severity.py --hyperdrc build/hyperdrc
       - name: Check the 199-short limit on 230 overlapping pad pairs
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_short_limit_on_overlapping_pads
       - name: Check the incomplete arc cases against KiCad

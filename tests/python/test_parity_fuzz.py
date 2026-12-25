@@ -380,6 +380,35 @@ class GeneratorTests(Tmp):
         case = pf.Case(1, 0)
         self.assertNotIn("netclass_patterns", case.project()["net_settings"])
 
+    def test_exclusions(self):
+        """The project has exclusions in each form, for each type, at KiCad's marker and 1 nm away."""
+        kinds, forms, moved = set(), set(), 0
+        for seed in range(20):
+            case = pf.generate(seed)
+            pcb = case.pcb()
+            entries = case.project()["board"]["design_settings"]["drc_exclusions"]
+            self.assertEqual(entries, case.exclusions())
+            self.assertEqual(case.pcb(), pcb)
+            centres = set()
+            for item in case.items:
+                m = pf.VIA_ITEM.match(item)
+                if m:
+                    centres.add((round(float(m[2]) * 1e6), round(float(m[3]) * 1e6)))
+            for entry in entries:
+                forms.add("text" if isinstance(entry, str) else "comment" if entry[1] else "no comment")
+                kind, x, y, main, aux = (entry if isinstance(entry, str) else entry[0]).split("|")
+                kinds.add(kind)
+                self.assertIn(main, pcb)
+                self.assertEqual(aux in pcb, kind == "hole_to_hole")
+                if not kind.startswith("track"):
+                    here = (int(x), int(y)) in centres
+                    self.assertTrue(here or (int(x) - 1, int(y)) in centres)
+                    moved += not here
+        self.assertEqual(forms, {"text", "comment", "no comment"})
+        self.assertLessEqual({"track_width", "track_segment_length", "annular_width", "drill_out_of_range",
+                              "hole_to_hole"}, kinds)
+        self.assertGreater(moved, 0)
+
 
 class CorpusTests(Tmp):
     """The boards that the reader's fuzz target starts from."""

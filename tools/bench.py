@@ -27,8 +27,12 @@ that HyperDRC checks. It matches findings by type and UUIDs. UUID case has no ef
             overlaps (a negative gap in hyperdrc's report; or a hole cutting into it), which
             KiCad 10.0.8 doesn't report (exact touching it does; tests/kicad/arc_touch and
             via_over_via reproduce it). Not counted as extra.
-Matched findings whose severities differ are counted too (severity_diff). The input boards are
-never modified. Needs kicad-cli on the PATH (or $KICAD_CLI) unless --no-kicad is given, or
+Matched findings whose severities differ are counted too (severity_diff). That includes a finding
+that only one checker excludes, or excludes with another comment (KiCad's --severity-all includes
+--severity-exclusions). There is one known limit, counted as exclusion_unconfirmed and not as a
+difference: KiCad excludes the finding, and hyperdrc reports that it can't confirm the position
+of KiCad's marker. Hyperdrc never confirms a creepage exclusion. The input boards are never
+modified. Needs kicad-cli on the PATH (or $KICAD_CLI) unless --no-kicad is given, or
 --kicad-reports names a folder of KiCad reports made earlier (<board>.kicad.json).
 Use DRC JSON v1 reports for the same board and the KiCad release in tests/kicad/expect.json.
 Generate the reports in mm with --severity-all and --all-track-errors.
@@ -410,13 +414,13 @@ def kicad_creepage(report, scope):
             n = re.search(r"\[([^\]]*)\]", d)
             # An unplated pad has no net, and KiCad names none ("NPTH pad of P1").
             nets.append(n.group(1) if n else ("<no net>" if d.startswith("NPTH pad") else "?"))
-        out.append((tuple(sorted(nets)), m.group(1), float(m.group(3)), v.get("severity")))
+        out.append((tuple(sorted(nets)), m.group(1), float(m.group(3)), severity_label(v)))
     return out
 
 
 def hyperdrc_creepage(report):
     """The same for a hyperdrc report."""
-    return [(tuple(sorted(i.get("net") or NO_NET for i in v["items"])), v.get("rule", ""), float(v["actual"]), v.get("severity"))
+    return [(tuple(sorted(i.get("net") or NO_NET for i in v["items"])), v.get("rule", ""), float(v["actual"]), severity_label(v))
             for v in report.get("violations", []) if v["type"] == "creepage"]
 
 
@@ -514,7 +518,7 @@ def angle_keys(kicad, ours, scope):
                 elif shown == float("%.3f" % limit):
                     shown = float("%.4f" % actual)
             key = ids + (str(shown),)
-            out.setdefault(key, Counter())[v["severity"]] += 1
+            out.setdefault(key, Counter())[severity_label(v)] += 1
         return out
 
     left, right = groups(kicad, True), groups(ours, False)
@@ -532,17 +536,55 @@ def angle_keys(kicad, ours, scope):
 SEVERITY_RANK = {"error": 2, "warning": 1}
 
 
+def severity_label(finding):
+    """The severity, with the exclusion and its comment as KiCad's text report shows them."""
+    label = finding.get("severity")
+    if finding.get("excluded"):
+        label = "%s (excluded)" % label
+        if finding.get("comment"):
+            label += ": " + finding["comment"]
+    return label
+
+
+def finding_key(v):
+    return v.get("type"), tuple(sorted(i.get("uuid", "") for i in v.get("items", [])))
+
+
 def severities(report):
-    """{(type, uuids): severity} for every violation in a report (KiCad's or hyperdrc's). KiCad
-    reports a pair one time for each layer, and a rule can make one layer a warning and a
-    different layer an error. The highest severity is used, whatever the order of the findings."""
-    out = {}
+    """Select the highest severity for each pair across layers. Prefer active findings."""
+    out, ranks = {}, {}
     for v in report.get("violations", []):
-        key = (v.get("type"), tuple(sorted(i.get("uuid", "") for i in v.get("items", []))))
-        severity = v.get("severity")
-        if key not in out or SEVERITY_RANK.get(severity, 0) > SEVERITY_RANK.get(out[key], 0):
-            out[key] = severity
+        key = finding_key(v)
+        rank = (not v.get("excluded"), SEVERITY_RANK.get(v.get("severity"), 0))
+        if key not in ranks or rank > ranks[key]:
+            out[key] = severity_label(v)
+            ranks[key] = rank
     return out
+
+
+def match_exclusions(kicad, ours, ksev, osev):
+    """Compare the exclusions of matched findings, after severity_label() put them in the labels.
+    Changes `osev` where a different label is not an error, and returns the number of findings
+    that KiCad excludes and hyperdrc reports as not confirmed (a known limit: the finding stays
+    visible and in the count). That includes creepage, where hyperdrc confirms no exclusion.
+    Every other difference stays, and compare() counts it as a severity difference."""
+    unconfirmed = {finding_key(v) for v in ours.get("violations", []) if v.get("exclusion_unconfirmed")}
+    labels = {}  # one pair can have more than one excluded finding, each with its own comment
+    for v in kicad.get("violations", []):
+        if v.get("excluded"):
+            labels.setdefault(finding_key(v), set()).add(severity_label(v))
+    count = 0
+    for key in ksev.keys() & osev.keys():
+        k, o = ksev[key] or "", osev[key] or ""
+        if " (excluded)" not in k:
+            continue
+        if " (excluded)" in o:
+            if o in labels.get(key, ()):
+                osev[key] = ksev[key]
+        elif (key in unconfirmed or key[0] == "creepage") and k.split(" (excluded)")[0] == o:
+            osev[key] = ksev[key]
+            count += 1
+    return count
 
 
 def kicad_capped(report):
@@ -783,7 +825,7 @@ def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run, *, metr
     t0 = time.perf_counter()
     p, peak = run_measured(cmd, runner)
     secs = time.perf_counter() - t0
-    if p.returncode not in (0, 2, 3) or not os.path.exists(report):
+    if p.returncode not in (0, 2, 3, 5) or not os.path.exists(report):  # 5: --exit-code-violations
         raise RuntimeError("hyperdrc failed on %s: %s" % (board, (p.stderr or "no report").strip()))
     if metrics is not None:
         metrics["hyperdrc_peak_rss_bytes"] = peak
@@ -955,6 +997,8 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
     """compare() of a KiCad report and a hyperdrc report of the same board, whose checked items
     are `scope` (checked_uuids of the board's text). creepage=False: KiCad didn't check it, so
     hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra."""
+    if "included_severities" in ours and sum(ours["severity_counts"].values()) != sum(ours["counts"].values()):
+        raise ValueError("KiCad comparison needs all HyperDRC findings. Remove the --severity options.")
     k, o = kicad_findings(kicad, scope), hyperdrc_findings(ours)
     ksev, osev = severities(kicad), severities(ours)
     ka, oa = angle_keys(kicad, ours, scope)
@@ -968,10 +1012,13 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
         o |= co
         ksev.update(cks)
         osev.update(cos)
+    unconfirmed = match_exclusions(kicad, ours, {f: ksev.get(f) for f in k}, osev)
     capped = kicad_capped(kicad)
     fallback = clearances_after_short_limit(kicad, ours, k, o, board_text) if "shorting_items" in capped else set()
     k.difference_update(("clearance", ids) for ids in fallback)
     result = compare(k, o, capped, ksev, osev, overlaps(ours))
+    result["excluded"] = sum(" (excluded)" in (ksev.get(f) or "") for f in k & o) - unconfirmed
+    result["exclusion_unconfirmed"] = unconfirmed
     if fallback:
         result["clearances_after_short_limit"] = sorted(fallback)
     if not creepage:
@@ -1014,7 +1061,14 @@ def table(rows):
             c.get("capped", 0) if c else "-", c.get("overlap", 0) if c else "-",
             "%.2f" % (peak / 1e6) if peak is not None else "-"))
     for r in rows:
-        pairs = (r.get("compare") or {}).get("clearances_after_short_limit")
+        c = r.get("compare") or {}
+        if c.get("excluded") or c.get("exclusion_unconfirmed"):
+            text = "\n%s: %d matched findings are excluded in the project." % (r["board"], c.get("excluded", 0))
+            if c.get("exclusion_unconfirmed"):
+                text += (" KiCad excludes %d more, which HyperDRC still counts because it can't confirm the "
+                         "position of KiCad's marker." % c["exclusion_unconfirmed"])
+            lines.append(text)
+        pairs = c.get("clearances_after_short_limit")
         if pairs:
             lines.append("\n%s: KiCad reported %d pad contacts as clearances after its short limit. "
                          "They are included in the count beyond the limit." % (r["board"], len(pairs)))

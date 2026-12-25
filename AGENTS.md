@@ -178,6 +178,10 @@ edit. This file holds the standing rules. What to build next is in
 - KiCad's creepage check runs out of memory on the MPS board; `bench.py --no-creepage` takes
   those constraints out for the comparison (hyperdrc's creepage findings are then counted
   apart, not compared).
+- `--format kicad-json` and `kicad-report` give KiCad's own texts (`src/kicad_report.cpp`).
+  `tests/kicad/check_report.py` compares them with KiCad's reports in `kicad-compare`. When you
+  add a check, add its type to `kTypes` there and give its description, or the report still
+  lists it as "not checked by HyperDRC".
 - Creepage parity is in KiCad's model (`--creepage-kicad`, which `bench.py` and
   `parity_fuzz.py` pass) and tie-aware: for equal paths KiCad's witness items vary between
   runs, so findings are matched by rule, net pair and distance. KiCad 10.0.8 includes zone

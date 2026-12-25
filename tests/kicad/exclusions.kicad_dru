@@ -1,0 +1,5 @@
+(version 1)
+(rule bend (condition "A.NetName == 'BEND'") (constraint track_angle (min 100)))
+(rule ruled (severity exclusion) (condition "A.NetName == 'RULED'") (constraint track_width (min 0.3mm)))
+(rule soft (severity warning) (condition "A.NetName == 'SOFT'") (constraint track_width (min 0.3mm)))
+(rule hv (condition "A.NetName == 'HV' && B.NetName == 'LV'") (constraint creepage (min 4mm)))

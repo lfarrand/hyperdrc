@@ -212,6 +212,64 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(c["severity_diff_items"], [["clearance", ["t1", "t2"], "warning", "error"]])
         self.assertEqual(bench.compare(k, ours, frozenset(), ksev, ksev)["severity_diff"], 0)
 
+    def test_exclusions(self):
+        def finding(a, b, excluded=None, kind="clearance", severity="error", **more):
+            v = {"type": kind, "severity": severity, "items": [{"uuid": a}, {"uuid": b}], **more}
+            return v if excluded is None else dict(v, excluded=True, comment=excluded)
+
+        def compare(k, o):
+            c = bench.compare_reports({"violations": k}, {"violations": o}, {"a", "b"})
+            self.assertEqual((c["missed"], c["extra"]), (0, 0))
+            return c["severity_diff"], c["excluded"], c["exclusion_unconfirmed"]
+
+        plain, one, two = finding("a", "b"), finding("b", "a", "one"), finding("a", "b", "two")
+        unsure = dict(plain, exclusion_unconfirmed=True)
+        self.assertEqual(bench.severity_label(plain), "error")
+        self.assertEqual(bench.severity_label(one), "error (excluded): one")
+        self.assertEqual(bench.severity_label(finding("a", "b", "", severity="warning")), "warning (excluded)")
+        self.assertEqual(compare([plain], [plain]), (0, 0, 0))
+        self.assertEqual(compare([one], [one]), (0, 1, 0))
+        self.assertEqual(compare([one], [two]), (1, 1, 0))      # another comment
+        self.assertEqual(compare([one], [plain]), (1, 1, 0))    # hyperdrc reports it as new
+        self.assertEqual(compare([plain], [one]), (1, 0, 0))    # hyperdrc hides a finding
+        self.assertEqual(compare([one], [unsure]), (0, 0, 1))   # a known limit, still visible
+        self.assertEqual(compare([plain], [unsure]), (0, 0, 0))
+        self.assertEqual(compare([one], [dict(unsure, severity="warning")]), (1, 1, 0))
+        # KiCad reports the pair twice: excluded only if both are, with either comment.
+        self.assertEqual(compare([one, two], [one]), (0, 1, 0))
+        self.assertEqual(compare([one, two], [two]), (0, 1, 0))
+        for pair in ([one, plain], [plain, one]):
+            self.assertEqual(compare(pair, [plain]), (0, 0, 0))
+            self.assertEqual(compare(pair, [one]), (1, 0, 0))
+
+        warning = dict(plain, severity="warning")
+        for layers in itertools.permutations([one, plain, warning]):
+            self.assertEqual(compare(layers, [plain]), (0, 0, 0))
+            self.assertEqual(compare(layers, [warning]), (1, 0, 0))
+        for layers in ([one, warning], [warning, one]):
+            self.assertEqual(compare(layers, [warning]), (0, 0, 0))
+
+        # Creepage is matched by distance, and hyperdrc confirms no exclusion.
+        creep = {"type": "creepage", "severity": "error", "items": [{"uuid": "a", "description": "Track [HV]"}, {"uuid": "b", "description": "Track [LV]"}],
+                 "description": "Creepage violation (rule 'hv' creepage 6.0000 mm; actual 4.8000 mm)", "excluded": True, "comment": "c"}
+        ours = {"type": "creepage", "rule": "hv", "actual": 4.8, "severity": "error", "items": [{"uuid": "a", "net": "HV"}, {"uuid": "b", "net": "LV"}]}
+        self.assertEqual(compare([creep], [ours]), (0, 0, 1))
+        self.assertEqual(compare([dict(creep, excluded=False)], [dict(ours, excluded=True, comment="c")]), (1, 0, 0))
+
+        row = {"board": "a", "hyperdrc_s": 1, "compare": {"both": 5, "missed": 0, "extra": 0, "excluded": 3, "exclusion_unconfirmed": 2}}
+        self.assertIn("a: 3 matched findings are excluded in the project. KiCad excludes 2 more", bench.table([row]))
+        row["compare"]["exclusion_unconfirmed"] = 0
+        self.assertNotIn("KiCad excludes", bench.table([row]))
+
+    def test_exclusions_fixture(self):
+        """The fixture has each state, and the generator writes the project that is in the folder."""
+        with open(os.path.join(ROOT, "tests", "kicad", "exclusions.kicad_pro"), encoding="utf-8") as f:
+            entries = json.load(f)["board"]["design_settings"]["drc_exclusions"]
+        self.assertEqual({type(e) for e in entries}, {str, list})
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        import make_boards
+        self.assertEqual(make_boards.exclusions().project()["board"]["design_settings"]["drc_exclusions"], entries)
+
     def test_overlaps_kicad_does_not_report(self):
         rep = {"violations": [
             {"type": "shorting_items", "gap": -0.1, "items": [{"kind": "via", "uuid": "v"}, {"kind": "track", "uuid": "t"}]},
@@ -463,6 +521,85 @@ class CompareTests(unittest.TestCase):
         self.assertIn("| e | 0.500 | 1.00 | 2x | 0 | 0 | 0 | 7 | 0 |", t)
 
 
+class SeverityTests(unittest.TestCase):
+    """HyperDRC's --severity options and --exit-code-violations (PLAN item 108)."""
+
+    def test_comparison_needs_every_severity(self):
+        v = {"type": "clearance", "severity": "warning", "items": [{"uuid": "a"}, {"uuid": "b"}]}
+        ours = {"violations": [], "counts": {}, "included_severities": ["error"], "severity_counts": {"warning": 1}}
+        with self.assertRaisesRegex(ValueError, "needs all HyperDRC findings"):
+            bench.compare_reports({"violations": []}, ours, {"a", "b"})
+        ours = {"violations": [v], "counts": {"clearance": 1}, "included_severities": ["error", "warning"],
+                "severity_counts": {"warning": 1}}
+        c = bench.compare_reports({"violations": [v]}, ours, {"a", "b"})
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["severity_diff"]), (1, 0, 0, 0))
+
+    def test_only_one_checker_excludes_a_finding(self):
+        kicad = {"type": "clearance", "severity": "error", "excluded": True, "items": [{"uuid": "a"}, {"uuid": "b"}]}
+        ours = dict(kicad, comment="")
+        self.assertEqual(bench.compare_reports({"violations": [kicad]}, {"violations": [ours]}, {"a", "b"})["severity_diff"], 0)
+        del ours["excluded"]
+        self.assertEqual(bench.compare_reports({"violations": [kicad]}, {"violations": [ours]}, {"a", "b"})["severity_diff"], 1)
+
+    def test_run_hyperdrc_accepts_exit_code_5(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, "r.json")
+
+            def run(rc):
+                def runner(cmd, **kw):
+                    with open(report, "w") as f:
+                        f.write("{}")
+                    return Proc(rc)
+                return bench.run_hyperdrc("hd", "b", report, ["--exit-code-violations"], runner)
+            self.assertGreaterEqual(run(5), 0)
+            with self.assertRaises(RuntimeError):
+                run(4)
+
+    def check_severity(self):
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        import check_severity
+        return check_severity
+
+    def test_check_severity(self):
+        cs = self.check_severity()
+        finding = {"type": "clearance", "items": [{"uuid": "a"}, {"uuid": "b"}]}
+        other = {"type": "track_dangling", "items": [{"uuid": "a"}]}
+
+        def runner(kicad, ours):
+            """A runner that answers with (exit code, severities, findings) for each checker."""
+            def run(cmd, **kw):
+                rc, included, found = kicad if cmd[0] == "kicad-cli" else ours
+                if found is not None:
+                    with open(cmd[cmd.index("--output" if cmd[0] == "kicad-cli" else "--report") + 1], "w") as f:
+                        json.dump({"included_severities": included, "violations": found}, f)
+                return Proc(rc, err="no board")
+            return run
+        with tempfile.TemporaryDirectory() as tmp:
+            def check(options, kicad, ours):
+                return cs.check("severities", options, "hd", "kicad-cli", tmp, runner(kicad, ours))
+            error = ["--severity-error"]
+            same = (5, ["error"], [finding, other])
+            self.assertEqual(check(error, same, (5, ["error"], [finding])), [])
+            self.assertEqual(len(check(error, same, (2, ["error"], [finding]))), 1)
+            self.assertEqual(len(check(error, same, (5, ["error", "warning"], []))), 2)
+            # Without a --severity option only the exit codes are compared.
+            self.assertEqual(check([], same, (5, None, [])), [])
+            self.assertEqual(len(check([], same, (0, None, []))), 1)
+            with self.assertRaisesRegex(RuntimeError, "no board"):
+                check(error, same, (1, None, None))
+
+    def test_check_severity_main(self):
+        cs = self.check_severity()
+        with mock.patch.object(cs.bench, "find_kicad_cli", return_value=None), redirect_stderr(io.StringIO()):
+            self.assertEqual(cs.main(["--hyperdrc", "hd"]), 1)
+        for found, rc in (([], 0), (["x: exit code 2, KiCad 5"], 1)):
+            out = io.StringIO()
+            with mock.patch.object(cs.bench, "find_kicad_cli", return_value="kicad-cli"), \
+                    mock.patch.object(cs, "check", return_value=found), redirect_stdout(out):
+                self.assertEqual(cs.main(["--hyperdrc", "hd"]), rc)
+            self.assertIn("14 runs compared, %d differences" % (14 * len(found)), out.getvalue())
+
+
 class CheckKicadTests(unittest.TestCase):
     def test_check_kicad(self):
         sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
@@ -474,6 +611,8 @@ class CheckKicadTests(unittest.TestCase):
                                           {"type": "via_dangling", "severity": "warning"}]}, f)
             self.assertEqual(check_kicad.counts({"violations": [{"type": "clearance", "severity": "error"}]}),
                              {"clearance/error": 1})
+            self.assertEqual(check_kicad.counts({"violations": [{"type": "clearance", "severity": "error", "excluded": True, "comment": "c"}]}),
+                             {"clearance/error (excluded)": 1})
             ok = {"a": {"why": "w", "kicad": {"clearance/error": 1}}}
             self.assertEqual(check_kicad.check(tmp, ok), [])
             bad = {"a": {"why": "w", "kicad": {}}, "b": {"why": "x", "kicad": {}}}
@@ -1175,6 +1314,11 @@ class PrivateSummaryTests(unittest.TestCase):
             for key in ("items_not_checked", "parity_unchecked", "zones_not_checked"):
                 with mock.patch.dict(report["stats"], {key: 1}):
                     self.assertIn("incomplete", check("compare", 1))
+            # A board with excluded findings only is clean: no counts, exit code 0.
+            with mock.patch.dict(finding, excluded=True, comment=secret), mock.patch.dict(report, counts={}):
+                self.assertIn("Matched 3", check("compare", 0))
+                with mock.patch.object(creepage_summary, "run", return_value=(0, report, 1.0, 2.0)):
+                    self.assertIn("1 applied", check("creepage", 0))
             for code, partial in ((0, {}), (2, None), (3, report), (0, report),
                                   (2, dict(report, counts={})), (0, {"complete": True})):
                 with mock.patch.object(creepage_summary, "run", return_value=(code, partial, 1.0, 2.0)):

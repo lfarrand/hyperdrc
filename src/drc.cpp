@@ -6,6 +6,7 @@
 #include "core_shape.hpp"
 #include "creepage_board.hpp"
 #include "kicad_creep.hpp"
+#include "kicad_marker.hpp"
 #include "margins.hpp"
 #include "resolve_cache.hpp"
 #include "track_checks.hpp"
@@ -1059,6 +1060,7 @@ struct Checker {
         const bool swapped = ref_key(rb) < ref_key(ra);
         if (swapped) std::swap(ra, rb);
         v.items = {ra, rb};
+        if (v.type == vt::kHoleClearance) v.hole_first = swapped;
         if (b->kind == SKind::Edge) v.outline = swapped ? 0 : 1;
         // KiCad 10.0.9 tests the clearance rule before it reports a short, but
         // only attaches that rule to clearance and track crossing findings.
@@ -2228,6 +2230,10 @@ struct Checker {
         return stats;
     }
 
+    // Every items_not_allowed finding: the item and the keepout area, or -1 for a custom rule. KiCad
+    // makes a marker for each one; the report has one finding for the item. For the exclusions.
+    std::vector<std::pair<ItemRef, int>> barred;
+
     void keepout_checks(std::vector<Violation>& out) {
         std::vector<std::size_t> keepouts;  // board rule areas first, then footprints', as KiCad
         for (int pass = 0; pass < 2; ++pass)
@@ -2241,7 +2247,8 @@ struct Checker {
         index_item_shapes();
         const int nl = nlayers();
 
-        auto report = [&](ItemKind k, int idx, Vec pos, int rule, const std::string& severity, std::string label) {
+        auto report = [&](ItemKind k, int idx, Vec pos, int rule, const std::string& severity, std::string label, int zone = -1) {
+            if (!rules.exclusions.empty()) barred.push_back({{k, idx}, zone});
             Violation v;
             v.type = vt::kNotAllowed;
             v.layer = -1;
@@ -2266,7 +2273,7 @@ struct Checker {
                 const Shape& s = shapes[i];
                 if (!(k.layers & s.layers) || !s.box.overlaps(A.box())) continue;
                 Closest where;
-                if (track_overlaps(s, A, &where)) report(ItemKind::Track, static_cast<int>(i), where.pa, -1, "", keepout_name(kz));
+                if (track_overlaps(s, A, &where)) report(ItemKind::Track, static_cast<int>(i), where.pa, -1, "", keepout_name(kz), static_cast<int>(kz));
             }
         }
 
@@ -2352,7 +2359,7 @@ struct Checker {
                     for (std::uint64_t r = common; r && !hit; r &= r - 1) hit = collides_area(k, idx, std::countr_zero(r), *kz, true);
                 }
                 if (hit) {
-                    report(k, idx, item_pos(k, idx), -1, "", keepout_name(*kz));
+                    report(k, idx, item_pos(k, idx), -1, "", keepout_name(*kz), static_cast<int>(*kz));
                     return;
                 }
             }
@@ -2567,6 +2574,7 @@ struct Checker {
                 v.type = vt::kTrackAngle;
                 v.actual = v.gap = joint->angle;
                 v.required = required;
+                v.under_min = joint->angle > required && r.min && joint->angle < *r.min;
                 v.layer = a.layer;
                 v.pos = {static_cast<double>(joint->at.x), static_cast<double>(joint->at.y)};
                 v.items = {{ItemKind::Track, first}, {ItemKind::Track, second}};
@@ -2617,6 +2625,7 @@ struct Checker {
             v.actual = actual;
             v.gap = actual;
             v.required = required;
+            v.under_min = actual > required && minimum > 0 && actual < minimum;
             v.layer = vlayer;
             v.pos = pos;
             v.items = {ref};
@@ -2660,7 +2669,240 @@ auto violation_key(const Violation& v) {
     return std::make_tuple(type_group(v.type), ref_key(a), ref_key(b));
 }
 
+// The checker's rules, for the markers of KiCad's own tests.
+class CheckerRules : public MarkerRules {
+public:
+    CheckerRules(const Checker& ck, bool all_errors) : ck_(ck), cache_(ck.make_cache()) {
+        epsilon = std::llround(ck.rules.epsilon);
+        shorts = ck.test_shorts;
+        clearances = ck.test_clearance;
+        holes = ck.rules.severity(vt::kHoleClearance) != "ignore";
+        all_track_errors = all_errors;
+    }
+    std::optional<std::int64_t> clearance(ItemRef a, ItemRef b, int layer) const override {
+        const Shape sa = shape_of(a), sb = shape_of(b);
+        return value(ck_.requirement(Constraint::Clearance, sa, &sb, std::uint64_t{1} << layer, cache_,
+                                     [&] { return ck_.copper_clearance(sa.net, sb.net); }));
+    }
+    std::optional<std::int64_t> hole_clearance(ItemRef a, ItemRef b, int layer) const override {
+        const Shape sa = shape_of(a), sb = shape_of(b);
+        return value(ck_.requirement(Constraint::HoleClearance, sa, &sb, std::uint64_t{1} << layer, cache_, [&] { return ck_.rules.hole_clearance; }));
+    }
+    std::optional<std::int64_t> edge_clearance(ItemRef item, ItemRef edge) const override {
+        const Shape sa = shape_of(item), sb = shape_of(edge);
+        return value(ck_.requirement(Constraint::EdgeClearance, sa, &sb, 0, cache_, [&] { return ck_.rules.edge_clearance; }));
+    }
+    bool net_tie(int net, int layer, kicad_int::P at, ItemRef colliding) const override {
+        return net && ck_.net_tie_exempt(net, std::uint64_t{1} << layer, {static_cast<double>(at.x), static_cast<double>(at.y)}, shape_of(colliding));
+    }
+
+private:
+    const Checker& ck_;
+    mutable ResolveCache cache_;
+
+    static std::optional<std::int64_t> value(const Requirement& q) {
+        return q.skip ? std::nullopt : std::optional<std::int64_t>(std::llround(q.value));
+    }
+    // What the rules see of an item: its kind, its net and its rule key.
+    Shape shape_of(ItemRef r) const {
+        const auto i = static_cast<std::size_t>(r.index);
+        Shape s;
+        s.src = r.kind;
+        s.src_index = r.index;
+        if (r.kind == ItemKind::Track) s.net = ck_.flash.track_net[i], s.rkey = ck_.track_key[i];
+        else if (r.kind == ItemKind::Via) s.net = ck_.flash.via_net[i], s.rkey = ck_.via_key[i];
+        else if (r.kind == ItemKind::Pad) s.net = ck_.board.pads[i].net, s.rkey = ck_.pad_key[i];
+        else s.rkey = ck_.edge_key[i];
+        return s;
+    }
+};
+
+// Compares the findings with the project's exclusions, as BOARD::ResolveDRCExclusions does: a
+// marker is excluded when its type, position and items are those of an exclusion. A finding here can
+// stand for more than one marker of KiCad; it is excluded when each of them is.
+class ExclusionPass {
+public:
+    ExclusionPass(const Checker& ck, bool all_track_errors)
+        : board_(ck.board), list_(ck.rules.exclusions), barred_(ck.barred), rules_(ck, all_track_errors), find_(ck.board, ck.flash, rules_) {
+        for (std::size_t i = 0; i < list_.size(); ++i) {
+            by_item_[list_[i].main].push_back(static_cast<int>(i));
+            if (list_[i].aux != list_[i].main && list_[i].aux != kNilUuid) by_item_[list_[i].aux].push_back(static_cast<int>(i));
+        }
+        for (std::size_t i = 0; i < barred_.size(); ++i) barred_by_[ref_key(barred_[i].first)].push_back(i);
+    }
+
+    // An index into the exclusions, Violation::kNotExcluded or Violation::kUnconfirmed.
+    int match(const Violation& v) {
+        if (v.type == vt::kEdgeClearance) return match_edge(v);
+        const std::string a = item_uuid(board_, v.items[0]);
+        const std::string b = v.items.size() > 1 ? item_uuid(board_, v.items[1]) : std::string(kNilUuid);
+        std::vector<int> named;  // the exclusions for these items that can be for this finding
+        if (const auto it = by_item_.find(a); it != by_item_.end() && !b.empty())
+            for (int i : it->second) {
+                const Exclusion& e = list_[static_cast<std::size_t>(i)];
+                if (((e.main == a && e.aux == b) || (e.main == b && e.aux == a)) && covers(v, e.type)) named.push_back(i);
+            }
+        if (named.empty()) return Violation::kNotExcluded;
+        return decide(markers(v), named);
+    }
+
+private:
+    const Board& board_;
+    const std::vector<Exclusion>& list_;
+    const std::vector<std::pair<ItemRef, int>>& barred_;
+    CheckerRules rules_;
+    MarkerFinder find_;
+    std::unordered_map<std::string, std::vector<int>> by_item_;
+    std::map<std::tuple<int, int>, std::vector<std::size_t>> barred_by_;
+    std::vector<ItemRef> outline_;
+
+    static bool is(const Violation& v, ItemKind k) { return v.items[0].kind == k || v.items[1].kind == k; }
+    static bool hole_type(std::string_view t) { return t == vt::kHoleClearance; }
+    static bool copper_type(std::string_view t) { return t == vt::kClearance || t == vt::kShorting || t == vt::kTracksCrossing; }
+    // Whether copper and hole clearance are two findings for this pair, not one.
+    bool separate(const Violation& v) const {
+        if (is(v, ItemKind::Zone)) return true;
+        return rules_.all_track_errors && (is(v, ItemKind::Track) || is(v, ItemKind::Via));
+    }
+    bool covers(const Violation& v, std::string_view type) const {
+        const bool copper = copper_type(v.type), hole = hole_type(v.type);
+        if (!copper && !hole) return v.type == type;
+        if (separate(v)) return copper ? copper_type(type) : hole_type(type);
+        return copper_type(type) || hole_type(type);
+    }
+
+    // The exclusion whose text is this marker's, or -1.
+    int exact(const Marker& m, const std::vector<int>& named) const {
+        const std::string main = item_uuid(board_, m.main);
+        const std::string aux = m.aux.index < 0 ? std::string(kNilUuid) : item_uuid(board_, m.aux);
+        for (int i : named) {
+            const Exclusion& e = list_[static_cast<std::size_t>(i)];
+            if (e.type == m.type && e.x == m.at.x && e.y == m.at.y && e.main == main && e.aux == aux) return i;
+        }
+        return -1;
+    }
+    // The one to name in the report: the first with a comment, else the first.
+    int better(int a, int b) const { return a < 0 || (list_[static_cast<std::size_t>(a)].comment.empty() && !list_[static_cast<std::size_t>(b)].comment.empty()) ? b : a; }
+
+    int decide(const Markers& m, const std::vector<int>& named) const {
+        int best = Violation::kNotExcluded;
+        for (const Marker& k : m.list) {
+            const int i = exact(k, named);
+            if (i < 0) return Violation::kNotExcluded;  // a marker with no exclusion: a new finding
+            best = better(best, i);
+        }
+        return m.complete && !m.list.empty() ? best : Violation::kUnconfirmed;
+    }
+
+    static kicad_int::P whole(Vec p) { return {std::llround(p.x), std::llround(p.y)}; }
+
+    Markers markers(const Violation& v) const {
+        Markers m;
+        if (copper_type(v.type) || hole_type(v.type)) {
+            if (is(v, ItemKind::Zone)) {
+                m.complete = false;
+                return m;
+            }
+            m = find_.copper(v.items[0], v.items[1]);
+            if (separate(v)) std::erase_if(m.list, [&](const Marker& k) { return hole_type(k.type) != hole_type(v.type); });
+        } else if (v.type == vt::kHoleToHole) {
+            m = find_.holes(v.items[0], v.items[1], vt::kHoleToHole);
+        } else if (v.type == vt::kHolesColocated) {
+            m = find_.holes(v.items[0], v.items[1], vt::kHolesColocated);
+        } else if (v.type == vt::kNotAllowed) {
+            const auto it = barred_by_.find(ref_key(v.items[0]));
+            if (it != barred_by_.end())
+                for (std::size_t i : it->second) {
+                    if (barred_[i].second < 0) {
+                        m.list.push_back({vt::kNotAllowed, find_.position(v.items[0]), v.items[0], kNoItem});
+                        continue;
+                    }
+                    const Markers k = find_.keepout(v.items[0], static_cast<std::size_t>(barred_[i].second));
+                    m.list.insert(m.list.end(), k.list.begin(), k.list.end());
+                    m.complete = m.complete && k.complete && !k.list.empty();
+                }
+        } else if (v.type == vt::kCreepage) {
+            // KiCad's marker is at the end of its path. Of paths with the same length KiCad takes one
+            // by the order of its graph, which is not known here, so the end is never sure.
+            m.complete = false;
+        } else {
+            // One item at a position that the check gives, or two tracks at their joint.
+            m.list.push_back({v.type.c_str(), whole(v.pos), v.items[0], v.items.size() > 1 ? v.items[1] : kNoItem});
+        }
+        return m;
+    }
+
+    // KiCad stops at the first outline piece that it finds near an item; which one depends on its
+    // search tree. The report has the nearest one for a via, a pad or a zone, and one for each graphic
+    // for a track. So the finding is excluded only if every piece that is too near is. (With
+    // --all-track-errors KiCad does not stop for a track: then only the finding's own graphic counts.)
+    int match_edge(const Violation& v) {
+        const std::size_t o = v.outline >= 0 ? static_cast<std::size_t>(v.outline) : (v.items[0].kind == ItemKind::Edge ? 0 : 1);
+        const ItemRef own = v.items[o], item = v.items[1 - o];
+        const bool track = item.kind == ItemKind::Track;
+        const std::string item_id = item_uuid(board_, item), own_id = item_uuid(board_, own);
+        const auto it = by_item_.find(item_id);
+        if (it == by_item_.end()) return Violation::kNotExcluded;
+        std::vector<int> named, for_own;
+        for (int i : it->second) {
+            const Exclusion& e = list_[static_cast<std::size_t>(i)];
+            if (e.type != vt::kEdgeClearance || e.aux != item_id) continue;
+            named.push_back(i);
+            if (e.main == own_id) for_own.push_back(i);
+        }
+        if (track ? for_own.empty() : named.empty()) return Violation::kNotExcluded;
+        if (item.kind == ItemKind::Zone) return Violation::kUnconfirmed;
+        const Markers mine = find_.edge(item, own);
+        if (track && rules_.all_track_errors) return decide(mine, for_own);
+        int best = Violation::kNotExcluded;
+        bool all = mine.complete && !mine.list.empty();
+        for (const ItemRef& edge : outline()) {
+            const Markers m = find_.edge(item, edge);
+            all = all && m.complete;
+            for (const Marker& k : m.list) {
+                if (const int i = exact(k, named); i >= 0) best = better(best, i);
+                else all = false;
+            }
+        }
+        if (best >= 0) return all ? best : Violation::kUnconfirmed;
+        return mine.complete && !mine.list.empty() ? Violation::kNotExcluded : Violation::kUnconfirmed;
+    }
+
+    // The outline graphics (the first piece of each) and the NPTH slots, which KiCad tests as edges.
+    const std::vector<ItemRef>& outline() {
+        if (outline_.empty()) {
+            for (std::size_t i = 0; i < board_.edges.size(); ++i)
+                if (i == 0 || board_.edges[i].item != board_.edges[i - 1].item) outline_.push_back({ItemKind::Edge, static_cast<int>(i)});
+            for (std::size_t i = 0; i < board_.pads.size(); ++i) {
+                const Pad& p = board_.pads[i];
+                if (p.attr == PadAttr::NPTH && p.has_hole() && p.drill.x != p.drill.y) outline_.push_back({ItemKind::Pad, static_cast<int>(i)});
+            }
+        }
+        return outline_;
+    }
+};
+
 }  // namespace
+
+unsigned severity_bit(const std::string& severity) {
+    if (severity == "warning") return sev::kWarning;
+    if (severity == "exclusion") return sev::kExclusion;
+    return sev::kError;
+}
+
+unsigned severity_bit(const Violation& v) { return v.excluded() ? sev::kExclusion : severity_bit(v.severity); }
+
+void select_severities(DrcResult& r, unsigned severities) {
+    r.severities = severities;
+    std::erase_if(r.violations, [&](const Violation& v) { return !(severity_bit(v) & severities); });
+}
+
+std::size_t count_severities(const DrcResult& r, unsigned severities) {
+    std::size_t n = 0;
+    for (const auto& [severity, k] : r.by_severity)
+        if (severity_bit(severity) & severities) n += k;
+    return n;
+}
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt) {
     auto t0 = std::chrono::steady_clock::now();
@@ -2819,8 +3061,8 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         if (x.actual != y.actual) return x.actual < y.actual;
         // Two that overlap both have 0 there (the hole of each via in the copper of the other).
         if (x.gap != y.gap) return x.gap < y.gap;
-        return std::tie(x.pos.x, x.pos.y, x.layer, x.required, x.type, x.rule) <
-               std::tie(y.pos.x, y.pos.y, y.layer, y.required, y.type, y.rule);
+        return std::tie(x.pos.x, x.pos.y, x.layer, x.required, x.type, x.rule, x.hole_first) <
+               std::tie(y.pos.x, y.pos.y, y.layer, y.required, y.type, y.rule, y.hole_first);
     });
     auto rank = [&](const Violation& v) { return severity_rank(v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity); };
     std::size_t kept = 0;
@@ -2907,7 +3149,39 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     res.violations.erase(std::remove_if(res.violations.begin(), res.violations.end(),
                                         [&](const Violation& v) { return rules.severity(v.type) == "ignore"; }),
                          res.violations.end());
-    for (auto& v : res.violations) v.severity = v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity;
+    if (!rules.exclusions.empty()) {
+        ExclusionPass pass(ck, opt.all_track_errors);
+        for (auto& v : res.violations) {
+            v.exclusion = pass.match(v);
+            if (v.exclusion == Violation::kUnconfirmed && v.excluded()) v.exclusion = Violation::kNotExcluded;  // by its rule
+            if (v.exclusion == Violation::kUnconfirmed) ++res.exclusions_unconfirmed;
+        }
+    }
+    // KiCad lists copper before the hole. When both items have a hole it tests the
+    // smaller UUID's copper first and stops at the first hit, even if the other gap is
+    // smaller. Keep the native item order and the measured direction as a fallback.
+    const auto drilled = [&](ItemRef r) {
+        return r.kind == ItemKind::Via || (r.kind == ItemKind::Pad && board.pads[static_cast<std::size_t>(r.index)].has_hole());
+    };
+    const CheckerRules marker_rules(ck, opt.all_track_errors);
+    const MarkerFinder markers(board, ck.flash, marker_rules);
+    for (auto& v : res.violations) {
+        if (v.type != vt::kHoleClearance || !drilled(v.items[0]) || !drilled(v.items[1])) continue;
+        for (const Marker& m : markers.copper(v.items[0], v.items[1]).list) {
+            if (v.type != m.type) continue;
+            v.hole_first = ref_key(m.aux) == ref_key(v.items[0]);
+            break;
+        }
+    }
+    // An excluded finding has the board's severity, not its rule's (DRC_REPORT::WriteJsonReport).
+    for (auto& v : res.violations) {
+        v.severity = v.rule_severity.empty() || v.excluded() ? rules.severity(v.type) : v.rule_severity;
+        res.excluded += v.excluded();
+    }
+
+    // Count every finding, then leave out the severities that are not wanted.
+    for (const auto& v : res.violations) ++res.by_severity[v.excluded() ? "exclusion" : v.severity];
+    if (opt.severities) select_severities(res, *opt.severities);
 
     // Each item's net as checked: tracks and vias after propagation, as KiCad names them in its
     // findings ("Blind via [N1]" for a via the file puts on HV2 that touches N1's copper). The

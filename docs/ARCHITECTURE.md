@@ -22,6 +22,8 @@ nanometre, and every value read from a file is rounded to one).
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
 | `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.8's integer distances between straight shapes (`SEG::NearestPoint`, `SquaredDistance`, `Intersects`, the circle and segment `Collide`, an exact `rescale`), for ties within a nanometre. |
 | `kicad_arc.hpp/.cpp` (internal) | KiCad 10.0.9 uses `CalcArcCenter` to round the centre and measures the radius from the start point. The reader uses this geometry for tracks, custom pads and outline arcs. It sets `Board::incomplete_geometry` for the two-chord fallback (arcs and circles), arcs in Edge.Cuts polygons and three-point arcs with equal ends and a different midpoint. The reader also sets it for an Edge.Cuts graphic that it skips (a Bezier curve or an arc in the format before KiCad 6). |
+| `kicad_collide.hpp/.cpp` (internal) | Where KiCad 10.0.9 says that two shapes collide (`SHAPE::Collide` of circles, segments, rectangles and outlines), to the nanometre. |
+| `kicad_marker.hpp/.cpp` (internal) | The markers that KiCad 10.0.9 makes for two items: the position and the order of the items. Used for exclusions and for the order of items in KiCad reports. |
 | `track_checks.hpp/.cpp` (internal) | What KiCad 10.0.9 measures for `track_angle` and `track_segment_length`: the joint of two tracks and its angle, a track's length, the polygon KiCad draws for a pad, and whether a point is in a pad. |
 | `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). |
 | `areas.hpp/.cpp` (internal) | Courtyards from their graphics, and the area tests: overlap deeper than the DRC epsilon, enclosure, track keepouts. |
@@ -31,13 +33,15 @@ nanometre, and every value read from a file is rounded to one).
 | `margins.hpp/.cpp` (internal) | How far each kind of item's bounding box is grown, so that the broad phase misses no pair a rule can apply to. |
 | `resolve_cache.hpp` (internal) | The cache of resolved constraints: a flat table with a hash map behind it. |
 | `json.hpp/.cpp`, `rules.hpp/.cpp`, `project.hpp/.cpp` | The `.kicad_pro` reader: constraints, net classes, assignments, patterns, priorities, diff pair gaps, severities. |
+| `exclusions.hpp/.cpp` | The `drc_exclusions` of the project: the text that KiCad writes for a marker, in both forms. |
 | `drc.hpp/.cpp` | The checker. |
 | `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a tangent visibility graph and Dijkstra; a `Network` of many conductors for many searches. |
 | `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops and unplated holes as the body, copper as pieces, curves chorded on the side that shortens a path. |
 | `kicad_creep.hpp/.cpp` (internal) | KiCad 10.0.9's candidate connections between copper shapes (segments, circles, arcs), board-edge points and round holes, ported step for step for `--creepage-kicad`, quirks included. |
-| `report.hpp/.cpp` | Text lines and the JSON report (with `--timing`, its `timing` object). |
+| `report.hpp/.cpp` | Text lines, the JSON report (with `--timing`, its `timing` object) and the SARIF report. Also reads an earlier JSON report and marks the findings that it has (`--baseline`). |
+| `kicad_report.hpp/.cpp` | The findings as KiCad 10.0.9's own report, JSON or text (`--format kicad-json`, `kicad-report`): KiCad's texts for each finding and item, its order of the items and its list of ignored checks. |
 | `timing.hpp` | The stages of a run and a scoped timer. The reader, `run_drc` and the report each add their own stages; the CLI merges them for `--timing` and `-v`. |
-| `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, atomic report writing, exit codes. |
+| `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, the baseline, atomic report writing, exit codes. |
 
 ## Reading a board fast
 
@@ -205,6 +209,30 @@ the board's for a finding that has a rule. A short uses the board severity. If t
 ignores shorts, KiCad and HyperDRC test ordinary copper contacts for clearance. The track
 check runs if copper clearance or hole clearance is enabled. The crossing test also needs
 copper clearance or shorts. The output is identical for any thread count.
+
+**Exclusions.** KiCad keeps an excluded finding as a text: the type, the position of its marker in
+whole nm, and the uuids of its first and second item. A finding is excluded only if its own text is
+equal (`BOARD::ResolveDRCExclusions`). HyperDRC's `pos` is the nearest point, which is often not
+KiCad's marker, so `ExclusionPass` calculates KiCad's markers again, for the findings whose type
+and items an exclusion names and for no others. A project without exclusions skips this step.
+For a hole clearance between two drilled items, the checker also uses the first marker
+to get KiCad's item order. KiCad lists the copper first. The smallest gap can be in
+the other direction.
+One finding here can be two or more markers in KiCad (a pair on two layers, a copper and a hole
+finding): it is excluded if each of them is. KiCad stops at the first outline piece that is too
+near an item, in the order of its search tree, thus each of those must be excluded. If HyperDRC
+cannot know a position, or which of two outline pieces KiCad takes, the finding keeps its place in
+the count (`Violation::kUnconfirmed`): zone fills, arcs, chamfered and custom pads, keepouts for
+other items than tracks and vias, items more than 1 m from the origin, and creepage, where KiCad
+takes one of the paths with the same length.
+
+**What counts.** The steps have a fixed order: exclusions, count by severity
+(`DrcResult::by_severity`, where an excluded finding is an `exclusion`), baseline, selection.
+`select_severities` removes the severities that are not asked for. With a baseline the CLI calls it
+after `mark_known`. If it came first, the entry of a removed finding could make a new finding with
+the same items known. `counted` tells if a finding is a violation: an excluded finding is one only
+if exclusions are asked for. `Violation::known` is a separate field. The exit code comes from the
+counts by severity, less the known findings.
 
 ## Rules
 

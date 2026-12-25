@@ -1,0 +1,665 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include "hd/kicad_report.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <numbers>
+#include <optional>
+#include <string_view>
+#include <tuple>
+#include <utility>
+
+#include "hd/dru.hpp"
+#include "hd/exclusions.hpp"
+#include "hd/report.hpp"
+#include "kicad_arc.hpp"
+
+namespace hd {
+
+namespace {
+
+// Which list of the report a finding type goes into (PCB_MARKER's constructor).
+enum class List : std::uint8_t { Violations, Unconnected, Parity };
+
+struct TypeInfo {
+    const char* key;
+    const char* title;
+    bool checked = false;  // HyperDRC has this check
+    List list = List::Violations;
+};
+
+// KiCad's finding types in the order it lists them (pcbnew/drc/drc_item.cpp, allItemTypes),
+// without its generic error and warning, which are not checks.
+constexpr TypeInfo kTypes[] = {
+    {"shorting_items", "Items shorting two nets", true},
+    {"tracks_crossing", "Tracks crossing", true},
+    {"clearance", "Clearance violation", true},
+    {"creepage", "Creepage violation", true},
+    {"via_dangling", "Via is not connected or connected on only one layer"},
+    {"track_dangling", "Track has unconnected end"},
+    {"starved_thermal", "Thermal relief connection to zone incomplete"},
+    {"copper_edge_clearance", "Board edge clearance violation", true},
+    {"hole_clearance", "Hole clearance violation", true},
+    {"hole_to_hole", "Drilled hole too close to other hole", true},
+    {"holes_co_located", "Drilled holes co-located", true},
+    {"track_width", "Track width", true},
+    {"track_angle", "Track angle", true},
+    {"track_segment_length", "Track segment length", true},
+    {"annular_width", "Annular width", true},
+    {"drill_out_of_range", "Hole size out of range", true},
+    {"microvia_drill_out_of_range", "Micro via hole size out of range", true},
+    {"courtyards_overlap", "Courtyards overlap"},
+    {"missing_courtyard", "Footprint has no courtyard defined"},
+    {"malformed_courtyard", "Footprint has malformed courtyard"},
+    {"invalid_outline", "Board has malformed outline"},
+    {"copper_sliver", "Copper sliver"},
+    {"solder_mask_bridge", "Solder mask aperture bridges items with different nets"},
+    {"connection_width", "Copper connection too narrow"},
+    {"track_on_post_machined_layer", "Track connected to post-machined or backdrilled layer"},
+    {"track_not_centered_on_via", "Track endpoint not centered on via"},
+    {"tuning_profile_track_geometries", "Tuning profile track geometries"},
+    {"duplicate_footprints", "Duplicate footprints", false, List::Parity},
+    {"missing_footprint", "Missing footprint", false, List::Parity},
+    {"extra_footprint", "Extra footprint", false, List::Parity},
+    {"footprint_symbol_mismatch", "Footprint attributes don't match symbol", false, List::Parity},
+    {"footprint_symbol_field_mismatch", "Footprint field does not match symbol field", false, List::Parity},
+    {"footprint_filters_mismatch", "Footprint doesn't match symbol's footprint filters", false, List::Parity},
+    {"net_conflict", "Pad net doesn't match schematic", false, List::Parity},
+    {"unconnected_items", "Missing connection between items", false, List::Unconnected},
+    {"length_out_of_range", "Track length out of range"},
+    {"skew_out_of_range", "Skew between tracks out of range"},
+    {"too_many_vias", "Too many or too few vias on a connection"},
+    {"diff_pair_gap_out_of_range", "Differential pair gap out of range"},
+    {"diff_pair_uncoupled_length_too_long", "Differential uncoupled length too long"},
+    {"silk_overlap", "Silkscreen clearance"},
+    {"silk_over_copper", "Silkscreen clipped by solder mask"},
+    {"silk_edge_clearance", "Silkscreen clipped by board edge"},
+    {"text_height", "Text height out of range"},
+    {"text_thickness", "Text thickness out of range"},
+    {"mirrored_text_on_front_layer", "Mirrored text on front layer"},
+    {"nonmirrored_text_on_back_layer", "Non-Mirrored text on back layer"},
+    {"items_not_allowed", "Items not allowed", true},
+    {"text_on_edge_cuts", "Text or graphic on Edge.Cuts layer"},
+    {"zones_intersect", "Copper zones intersect"},
+    {"isolated_copper", "Isolated copper fill"},
+    {"footprint", "Footprint is not valid"},
+    {"padstack", "Padstack is questionable"},
+    {"pth_inside_courtyard", "PTH inside courtyard"},
+    {"npth_inside_courtyard", "NPTH inside courtyard"},
+    {"item_on_disabled_layer", "Item on a disabled copper layer"},
+    {"unresolved_variable", "Unresolved text variable"},
+    {"footprint_type_mismatch", "Footprint component type doesn't match footprint pads"},
+    {"lib_footprint_issues", "Footprint not found in libraries"},
+    {"lib_footprint_mismatch", "Footprint doesn't match copy in library"},
+    {"through_hole_pad_without_hole", "Through hole pad has no hole"},
+    {"missing_tuning_profile", "Missing tuning profile"},
+    {"padstack_invalid", "Padstack is not valid"},
+};
+// Not in that list, so KiCad never names it as an ignored check.
+constexpr TypeInfo kViaDiameter = {"via_diameter", "Via diameter", true};
+
+const TypeInfo* type_info(std::string_view key) {
+    if (key == kViaDiameter.key) return &kViaDiameter;
+    for (const TypeInfo& t : kTypes)
+        if (key == t.key) return &t;
+    return nullptr;
+}
+
+std::string print(const char* format, double v) {
+    char buf[400];  // "%.10f" of the largest double needs 320
+    std::snprintf(buf, sizeof buf, format, v);
+    return buf;
+}
+
+// As MessageTextFromValue: a value that would read as zero gets an exponent.
+std::string print_nonzero(const char* format, double v) {
+    std::string s = print(format, v);
+    if (v != 0 && s.find_first_of("123456789") == std::string::npos) s = print("%.3e", v);
+    return s;
+}
+
+// Without the zeros at the end.
+std::string trimmed(std::string s) {
+    s.erase(s.find_last_not_of('0') + 1);
+    if (s.back() == '.') s.pop_back();
+    return s;
+}
+
+// KiCad's exact text of a length: "0.2000004 mm" (StringFromValue).
+std::string exact_length(double nm) { return trimmed(print("%.10f", nm / 1e6)) + " mm"; }
+
+// "(<source> <what> <required>; actual <actual>)": rounded to 0.1 um, or exact where both
+// would read the same (DRC_TEST_PROVIDER::formatMsg).
+// `degrees`: the two are angles.
+std::string limit_text(const std::string& source, const char* what, double required, double actual, bool degrees = false) {
+    auto rounded = [&](double x) { return degrees ? print_nonzero("%.3f", x) + "\xc2\xb0" : kicad_length(x); };
+    auto exact = [&](double x) { return degrees ? trimmed(print("%.4f", x)) + "\xc2\xb0" : exact_length(x); };
+    std::string r = rounded(required), a = rounded(actual);
+    if (r == a) {
+        r = exact(required);
+        a = exact(actual);
+    }
+    return "(" + source + " " + what + " " + r + "; actual " + a + ")";
+}
+
+template <class T>
+const T& at(const std::vector<T>& v, int i) {
+    return v[static_cast<std::size_t>(i)];
+}
+
+// Where a requirement comes from: its name in the finding's description, and the rule the text
+// report names ("" = none: KiCad then writes "Local override").
+struct Source {
+    std::string name, rule;
+};
+
+class Describer {
+public:
+    Describer(const Board& b, const Rules& rules) : b_(b), rules_(rules) {}
+
+    std::string item(const ItemRef& r, int net) const {
+        switch (r.kind) {
+            case ItemKind::Track: return track(at(b_.tracks, r.index), net);
+            case ItemKind::Via: return via(at(b_.vias, r.index), net);
+            case ItemKind::Edge: return edge(at(b_.edges, r.index));
+            case ItemKind::Pad: return pad(at(b_.pads, r.index), net);
+            case ItemKind::Zone: return zone(at(b_.zones, r.index), net);
+            case ItemKind::Footprint: break;
+        }
+        const std::string& ref = at(b_.footprints, r.index).reference;
+        return "Footprint " + (ref.empty() ? "<no reference designator>" : ref);
+    }
+
+    // The item's position (EDA_ITEM::GetPosition): not the place of the finding.
+    Vec position(const ItemRef& r) const {
+        switch (r.kind) {
+            case ItemKind::Track: {
+                const Track& t = at(b_.tracks, r.index);
+                return t.arc ? kicad_arc_center(t.a, t.mid, t.b) : t.a;
+            }
+            case ItemKind::Via: return at(b_.vias, r.index).at;
+            case ItemKind::Edge: return at(b_.edges, r.index).at;
+            case ItemKind::Pad: return at(b_.pads, r.index).at;
+            case ItemKind::Zone: {
+                const auto& outline = at(b_.zones, r.index).outline;
+                return outline.empty() || outline[0].empty() ? Vec{} : outline[0][0];
+            }
+            case ItemKind::Footprint: break;
+        }
+        return at(b_.footprints, r.index).at;
+    }
+
+    const std::string& uuid(const ItemRef& r) const {
+        switch (r.kind) {
+            case ItemKind::Track: return at(b_.tracks, r.index).uuid;
+            case ItemKind::Via: return at(b_.vias, r.index).uuid;
+            case ItemKind::Edge: return at(b_.edges, r.index).uuid;
+            case ItemKind::Pad: return at(b_.pads, r.index).uuid;
+            case ItemKind::Zone: return at(b_.zones, r.index).uuid;
+            case ItemKind::Footprint: break;
+        }
+        return at(b_.footprints, r.index).uuid;
+    }
+
+    // The net a finding's item was checked with: Violation::nets where given, else the file's.
+    int net_of(const Violation& v, std::size_t k) const {
+        if (k < v.nets.size() && v.nets[k] >= 0) return v.nets[k];
+        const ItemRef& r = v.items[k];
+        switch (r.kind) {
+            case ItemKind::Track: return at(b_.tracks, r.index).net;
+            case ItemKind::Via: return at(b_.vias, r.index).net;
+            case ItemKind::Pad: return at(b_.pads, r.index).net;
+            case ItemKind::Zone: return at(b_.zones, r.index).net;
+            case ItemKind::Edge:
+            case ItemKind::Footprint: break;
+        }
+        return 0;
+    }
+
+    // What follows the type's title in the description, and the rule.
+    Source detail(const Violation& v) {
+        const Source s = source(v);
+        const bool under = v.actual < v.required || v.under_min;
+        // KiCad's distances are whole nm, cut off, its creepage and angles floating point numbers.
+        const double actual = v.type == vt::kCreepage || v.type == vt::kTrackAngle ? v.actual : std::floor(v.actual + 1e-3);
+        auto limit = [&](const char* what) { return limit_text(s.name, what, v.required, actual); };
+        std::string text;
+        if (v.type == vt::kShorting) {
+            text = "(nets " + (v.items.empty() ? "" : raw_net(net_of(v, 0))) + " and " + (v.items.size() < 2 ? "" : raw_net(net_of(v, 1))) + ")";
+        } else if (v.type == vt::kNotAllowed) {
+            // KiCad tests tracks against keepouts apart from the rules, and names no area.
+            const bool track = !v.items.empty() && v.items[0].kind == ItemKind::Track;
+            if (track && v.rule < 0) return {};
+            text = "(" + s.name + ")";
+        } else if (v.type == vt::kClearance) {
+            text = limit("clearance");
+        } else if (v.type == vt::kHoleClearance) {
+            text = v.required > 0 ? limit("clearance") : "(" + s.name + " clearance " + exact_length(0) + "; actual < 0)";
+        } else if (v.type == vt::kEdgeClearance) {
+            if (v.required > 0) text = limit("clearance");  // else the copper crosses the edge
+        } else if (v.type == vt::kHoleToHole) {
+            text = limit("min");
+        } else if (v.type == vt::kTrackWidth) {
+            text = limit(under ? "min width" : "max width");
+        } else if (v.type == vt::kViaDiameter) {
+            text = limit(under ? "min diameter" : "max diameter");
+        } else if (v.type == vt::kDrill || v.type == vt::kMicroviaDrill) {
+            text = limit(under ? "min hole" : "max hole");
+        } else if (v.type == vt::kAnnular) {
+            text = limit(under ? "min annular width" : "max annular width");
+        } else if (v.type == vt::kTrackSegmentLength) {
+            text = limit(under ? "min length" : "max length");
+        } else if (v.type == vt::kTrackAngle) {
+            text = limit_text(s.name, under ? "min angle" : "max angle", v.required, actual, true);
+        } else if (v.type == vt::kCreepage) {
+            text = limit("creepage");
+        }
+        return {text, s.rule};
+    }
+
+private:
+    const Board& b_;
+    const Rules& rules_;
+    std::optional<bool> names_classes_;
+
+    const std::string& raw_name(int net) const {
+        static const std::string kNone;
+        return net > 0 && static_cast<std::size_t>(net) < b_.nets.size() ? at(b_.nets, net) : kNone;
+    }
+    std::string raw_net(int net) const { return raw_name(net).empty() ? "<no net>" : raw_name(net); }
+    std::string net_text(int net) const { return "[" + (raw_name(net).empty() ? "<no net>" : kicad_unescape(raw_name(net))) + "]"; }
+
+    std::string layer(int l) const {
+        const auto i = static_cast<std::size_t>(l);
+        if (l < 0 || i >= b_.copper_layers.size()) return "";
+        return i < b_.copper_user_names.size() && !b_.copper_user_names[i].empty() ? b_.copper_user_names[i] : b_.copper_layers[i];
+    }
+
+    // The copper layers of a mask in the order of KiCad's layer numbers: front, back, inner.
+    std::vector<int> layers_of(std::uint64_t mask) const {
+        std::vector<int> out;
+        const int n = std::min(static_cast<int>(b_.copper_layers.size()), 64);
+        auto add = [&](int l) {
+            if (mask >> l & 1u) out.push_back(l);
+        };
+        if (n > 0) add(0);
+        if (n > 1) add(n - 1);
+        for (int l = 1; l < n - 1; ++l) add(l);
+        return out;
+    }
+
+    std::string track(const Track& t, int net) const {
+        double len = length(t.b - t.a);
+        if (t.arc) {  // PCB_ARC::GetLength: about the rounded centre
+            const Vec c = kicad_arc_center(t.a, t.mid, t.b);
+            auto normal = [](double deg) { return deg <= -180 ? deg + 360 : deg > 180 ? deg - 360 : deg; };
+            const double sweep = normal(kicad_angle_deg(t.mid - c) - kicad_angle_deg(t.a - c)) + normal(kicad_angle_deg(t.b - c) - kicad_angle_deg(t.mid - c));
+            len = std::min(length(t.a - c), 2147483647.0 / 2) * std::abs(sweep) * std::numbers::pi / 180;
+        }
+        return std::string(t.arc ? "Track (arc) " : "Track ") + net_text(net) + " on " + layer(t.layer) + ", length " + kicad_length(len);
+    }
+
+    std::string via(const Via& v, int net) const {
+        const char* kind = v.type == ViaType::Blind    ? "Blind via "
+                           : v.type == ViaType::Buried ? "Buried via "
+                           : v.type == ViaType::Micro  ? "Micro via "
+                                                       : "Via ";
+        return kind + net_text(net) + " on " + layer(v.layer_from) + " - " + layer(v.layer_to);
+    }
+
+    std::string edge(const EdgeSeg& e) const {
+        const std::string k = e.kind.size() > 3 ? e.kind.substr(3) : e.kind;  // after gr_ or fp_
+        const Footprint* f = e.footprint >= 0 ? &at(b_.footprints, e.footprint) : nullptr;
+        std::string s = k == "arc" ? "Arc" : k == "circle" ? "Circle" : k == "rect" ? "Rectangle" : k == "poly" ? "Polygon" : "Segment";
+        if (k == "rect" && f && std::fmod(f->angle, 90.0) != 0) s = "Polygon";  // as EDA_SHAPE::rotate leaves it
+        if (f) s += " of " + f->reference;
+        return s + " on " + (b_.edge_user_name.empty() ? "Edge.Cuts" : b_.edge_user_name);
+    }
+
+    std::string pad(const Pad& p, int net) const {
+        const std::string of = " of " + at(b_.footprints, p.footprint).reference;
+        if (p.attr == PadAttr::NPTH) return "NPTH pad" + of;
+        const std::string name = "ad " + (p.number.empty() ? "" : p.number + " ") + net_text(net) + of;
+        if (p.attr == PadAttr::PTH) return "PTH p" + name;
+        const std::vector<int> on = layers_of(p.layers);
+        if (on.size() == b_.copper_layers.size()) return "P" + name + " on all copper layers";
+        return "P" + name + " on " + (on.empty() ? "no layers" : layer(on[0]) + (on.size() > 1 ? " and others" : ""));
+    }
+
+    std::string zone(const Zone& z, int net) const {
+        const std::vector<int> on = layers_of(z.layers);
+        std::string where;
+        if (!on.empty()) where = "on " + layer(on[0]);
+        if (on.size() == 2) where += " and " + layer(on[1]);
+        if (on.size() == 3) where += ", " + layer(on[1]) + " and " + layer(on[2]);
+        if (on.size() > 3) where += ", " + layer(on[1]) + " and " + std::to_string(on.size() - 2) + " more";
+        if (z.rule_area) return z.name.empty() ? "Rule Area " + where : "Rule area '" + z.name + "' " + where;
+        if (z.teardrop) return "Teardrop " + net_text(net) + " " + where;
+        return "Zone " + (z.name.empty() ? "" : "'" + z.name + "' ") + net_text(net) + " " + where + ", priority " + std::to_string(z.priority);
+    }
+
+    Source source(const Violation& v) {
+        if (const std::string name = rule_name(rules_, v); v.rule >= 0 && !name.empty()) return {"rule '" + name + "'", name};
+        if (v.type == vt::kNotAllowed) return {v.rule_label, v.rule_label};
+        if (v.type == vt::kClearance) return clearance_source(v);
+        if (v.type == vt::kHoleClearance) {
+            Source s;
+            if (local_override(v, rules_.hole_clearance, "board minimum hole", s) > 0) return s;
+            return {"board setup constraints hole", "board setup constraints hole"};
+        }
+        if (v.type == vt::kEdgeClearance) return {"board setup constraints edge", "board setup constraints edge"};
+        // KiCad decides these two by the clearance, but its finding has no more to say.
+        if (v.type == vt::kShorting || v.type == vt::kHolesColocated) return {};
+        if (v.type == vt::kTracksCrossing) return {"", class_source(v).second.rule};
+        return {"board setup constraints", "board setup constraints"};
+    }
+
+    // A pad's clearance, or its footprint's, which beats every rule but the board's minimum.
+    // Returns the value (0: none) and where it comes from.
+    double local_override(const Violation& v, double board_minimum, const char* minimum_name, Source& s) const {
+        double value = 0;
+        for (const ItemRef& r : v.items) {
+            if (r.kind != ItemKind::Pad) continue;
+            const Pad& p = at(b_.pads, r.index);
+            const Footprint& f = at(b_.footprints, p.footprint);
+            const std::optional<double> own = p.clearance ? p.clearance : f.clearance;
+            if (!own || *own <= value) continue;
+            value = *own;
+            s.name = p.clearance ? "pad" : "footprint " + f.reference;
+        }
+        if (value > 0 && value < board_minimum) {
+            value = board_minimum;
+            s.name = minimum_name;
+        }
+        return value;
+    }
+
+    // The net class a net gets its clearance (or its diff pair gap) from.
+    std::string class_of(const std::string& net, bool gap) const {
+        for (const std::string& name : rules_.classes_by_priority(net)) {
+            auto it = rules_.classes.find(name);
+            if (it != rules_.classes.end() && (gap ? it->second.diff_pair_gap : it->second.clearance)) return name;
+        }
+        return "Default";
+    }
+
+    // Whether KiCad's description names the net class. Without a custom clearance rule and
+    // without a class whose diff pair gap is under its clearance it takes a short cut that
+    // leaves the name out (DRC_ENGINE::EvalRules).
+    bool names_classes() {
+        if (names_classes_) return *names_classes_;
+        bool names = rules_.default_diff_pair_gap && *rules_.default_diff_pair_gap < rules_.clearance;
+        for (const auto& [name, c] : rules_.classes) names = names || (c.diff_pair_gap && c.clearance && *c.diff_pair_gap < *c.clearance);
+        if (rules_.custom && rules_.custom->errors.empty())
+            for (const auto& rule : rules_.custom->rules)
+                for (const auto& k : rule.constraints) names = names || k.type == Constraint::Clearance;
+        // A net of several classes can take the gap from one and the clearance from another.
+        for (std::size_t n = 1; !names && n < b_.nets.size(); ++n) {
+            const std::string& net = b_.nets[n];
+            const auto it = rules_.classes.find(class_of(net, true));
+            const std::optional<double> gap = it == rules_.classes.end() ? rules_.default_diff_pair_gap : it->second.diff_pair_gap;
+            names = gap && *gap < rules_.class_clearance_for(net);
+        }
+        names_classes_ = names;
+        return names;
+    }
+
+    // The implicit clearance of two items' nets (ConstraintResolver::resolve), and its class.
+    std::pair<double, Source> class_source(const Violation& v) {
+        if (v.items.size() < 2) return {};
+        const std::string &na = raw_name(net_of(v, 0)), &nb = raw_name(net_of(v, 1));
+        const double a = rules_.class_clearance_for(na), b = rules_.class_clearance_for(nb);
+        const std::string ca = class_of(na, false), cb = class_of(nb, false);
+        // Two classes with the same clearance: KiCad's sorted rules leave the later name.
+        double value = std::max(a, b);
+        std::string name = "netclass '" + (a > b || (a == b && (cb == "Default" || ca > cb) && ca != "Default") ? ca : cb) + "'";
+        std::string pa, pb;
+        const bool pair = (diff_pair_partner(na, pa) && pa == nb) || (diff_pair_partner(nb, pb) && pb == na);
+        if (pair) {
+            const std::optional<double> ga = rules_.class_diff_pair_gap_for(na), gb = rules_.class_diff_pair_gap_for(nb);
+            if (ga || gb) {
+                const bool first = ga.value_or(0.0) >= gb.value_or(0.0);
+                value = std::max(ga.value_or(0.0), gb.value_or(0.0));
+                name = "netclass '" + class_of(first ? na : nb, true) + "' (diff pair)";
+            }
+        }
+        if (!names_classes()) name.clear();
+        return {value, {name, name}};
+    }
+
+    Source clearance_source(const Violation& v) {
+        Source s;
+        double value = local_override(v, rules_.min_clearance, "board minimum", s);
+        if (value <= 0) {
+            std::tie(value, s) = class_source(v);
+            for (const ItemRef& r : v.items) {
+                if (r.kind != ItemKind::Zone) continue;
+                const std::optional<double> own = at(b_.zones, r.index).clearance;
+                if (!own || *own <= value) continue;
+                value = *own;
+                s = {"zone", ""};
+            }
+            if (value < rules_.min_clearance) {
+                value = rules_.min_clearance;
+                s = {"board minimum", ""};
+            }
+        }
+        // Never name a source that does not give the clearance that was checked.
+        return std::abs(value - v.required) < 1 ? s : Source{};
+    }
+};
+
+std::string now_text() {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    // Not std::localtime: its result is one buffer for all threads.
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    char buf[32];
+    std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%S", &local);
+    return buf;
+}
+
+// The finding with its items in the order KiCad names them. HyperDRC's own order depends on its
+// search. KiCad compares two pads, tracks or vias, and two holes, in the order of their ids
+// (drc_test_provider_copper_clearance.cpp, drc_test_provider_hole_to_hole.cpp), puts a zone last,
+// and puts the outline first.
+Violation in_kicad_order(const Violation& v, const Describer& d) {
+    Violation out = v;
+    if (v.items.size() != 2) return out;
+    const bool by_id = v.type == vt::kClearance || v.type == vt::kShorting || v.type == vt::kTracksCrossing ||
+                       v.type == vt::kHoleToHole || v.type == vt::kHolesColocated;
+    const bool zones = v.items[0].kind == ItemKind::Zone || v.items[1].kind == ItemKind::Zone;
+    bool swap = v.outline == 1 || v.hole_first;
+    if (by_id && zones) swap = v.items[0].kind == ItemKind::Zone && v.items[1].kind != ItemKind::Zone;
+    else if (by_id) swap = kicad_uuid(d.uuid(v.items[1])) < kicad_uuid(d.uuid(v.items[0]));
+    if (swap) {
+        std::swap(out.items[0], out.items[1]);
+        if (out.nets.size() == 2) std::swap(out.nets[0], out.nets[1]);
+        if (out.outline >= 0) out.outline = 1 - out.outline;
+    }
+    return out;
+}
+
+// How high KiCad sorts a severity: excluded findings, errors, warnings.
+int rank(const KicadFinding& f) { return f.excluded ? 2 : f.severity == "error" ? 1 : 0; }
+
+// ---- JSON, laid out as KiCad's: four spaces, keys in alphabetical order ----
+
+// A coordinate in mm: the shortest decimal (they are whole nm), with a decimal point.
+std::string json_mm(double nm) {
+    std::string s = print("%.6f", std::round(nm) / 1e6);
+    s.erase(s.find_last_not_of('0') + 1);
+    if (s.back() == '.') s += '0';
+    return s == "-0.0" ? "0.0" : s;
+}
+
+template <class T, class F>
+void write_array(std::ostream& os, const std::string& indent, const char* key, const std::vector<T>& items, F write_item) {
+    os << indent << "\"" << key << "\": [";
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        os << (i ? ",\n" : "\n") << indent << "    ";
+        write_item(items[i], indent + "    ");
+    }
+    if (!items.empty()) os << "\n" << indent;
+    os << "]";
+}
+
+void write_findings(std::ostream& os, const char* key, const std::vector<KicadFinding>& findings) {
+    write_array(os, "    ", key, findings, [&](const KicadFinding& f, const std::string& in) {
+        os << "{\n";
+        if (f.excluded) os << in << "    \"comment\": " << json_string(f.comment) << ",\n";
+        os << in << "    \"description\": " << json_string(f.description) << ",\n";
+        if (f.excluded) os << in << "    \"excluded\": true,\n";
+        write_array(os, in + "    ", "items", f.items, [&](const KicadReportItem& i, const std::string& at) {
+            os << "{\n"
+               << at << "    \"description\": " << json_string(i.description) << ",\n"
+               << at << "    \"pos\": {\n"
+               << at << "        \"x\": " << json_mm(i.pos.x) << ",\n"
+               << at << "        \"y\": " << json_mm(i.pos.y) << "\n"
+               << at << "    },\n"
+               << at << "    \"uuid\": " << json_string(i.uuid) << "\n"
+               << at << "}";
+        });
+        os << ",\n"
+           << in << "    \"severity\": " << json_string(f.severity) << ",\n"
+           << in << "    \"type\": " << json_string(f.type) << "\n"
+           << in << "}";
+    });
+}
+
+void write_findings_text(std::ostream& os, const std::vector<KicadFinding>& findings, const char* what) {
+    os << "\n** Found " << findings.size() << " " << what << " **\n";
+    for (const KicadFinding& f : findings) {
+        os << "[" << f.type << "]: " << f.description << "\n    " << (f.rule.empty() ? "Local override" : "Rule: " + f.rule) << "; "
+           << f.severity << (f.excluded ? " (excluded)" : "") << "\n";
+        for (const KicadReportItem& i : f.items)
+            os << "    @(" << kicad_length(i.pos.x) << ", " << kicad_length(i.pos.y) << "): " << i.description << "\n";
+        if (f.excluded && !f.comment.empty()) os << "    " << f.comment << "\n";
+    }
+}
+
+}  // namespace
+
+std::string kicad_length(double nm) {
+    return print_nonzero("%.4f", nm / 1e6) + " mm";
+}
+
+std::string kicad_unescape(const std::string& s) {
+    static constexpr std::pair<std::string_view, char> kTokens[] = {
+        {"dblquote", '"'}, {"quote", '\''}, {"lt", '<'},    {"gt", '>'},     {"backslash", '\\'}, {"slash", '/'},   {"bar", '|'},
+        {"comma", ','},    {"colon", ':'},  {"space", ' '}, {"dollar", '$'}, {"tab", '\t'},       {"return", '\n'}, {"brace", '{'},
+    };
+    std::string out;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const std::size_t end = s[i] == '{' ? s.find('}', i) : std::string::npos;
+        if (end == std::string::npos) {
+            out += s[i];
+            continue;
+        }
+        const std::string_view token = std::string_view(s).substr(i + 1, end - i - 1);
+        const bool markup = i > 0 && std::string_view("$~^_").find(s[i - 1]) != std::string_view::npos;
+        const auto* known = std::find_if(std::begin(kTokens), std::end(kTokens), [&](const auto& t) { return t.first == token; });
+        if (markup || known == std::end(kTokens)) {
+            out += s[i];  // the braces stay; what is inside may hold tokens of its own
+            continue;
+        }
+        out += known->second;
+        i = end;
+    }
+    return out;
+}
+
+std::string kicad_uuid(const std::string& s) {
+    std::string id = canonical_uuid(s);
+    if (id.empty()) return std::string(kNilUuid);
+    return id;
+}
+
+KicadReport make_kicad_report(const Board& b, const Rules& rules, const DrcResult& r, const std::string& source,
+                              const KicadReportOptions& opt) {
+    KicadReport out;
+    out.source = std::filesystem::path(source).filename().string();
+    out.date = opt.date.empty() ? now_text() : opt.date;
+    if (opt.errors) out.included_severities.push_back("error");
+    if (opt.warnings) out.included_severities.push_back("warning");
+    if (opt.exclusions) out.included_severities.push_back("exclusion");
+
+    Describer d(b, rules);
+    for (const Violation& found : r.violations) {
+        const Violation v = in_kicad_order(found, d);
+        KicadFinding f;
+        f.type = v.type;
+        // A custom rule's severity can be "exclusion" too: KiCad treats both alike.
+        f.excluded = v.excluded();
+        if (f.excluded) f.comment = exclusion_comment(rules, v);
+        // An excluded finding is reported with the board's severity for its type.
+        f.severity = f.excluded ? rules.severity(v.type) : v.severity;
+        if (f.severity != "warning") f.severity = "error";
+        if (f.excluded ? !opt.exclusions : f.severity == "error" ? !opt.errors : !opt.warnings) continue;
+        const TypeInfo* type = type_info(v.type);
+        const Source detail = d.detail(v);
+        f.description = type ? type->title : v.type;
+        if (!detail.name.empty()) f.description += " " + detail.name;
+        f.rule = detail.rule;
+        for (std::size_t k = 0; k < v.items.size() && k < 2; ++k)
+            f.items.push_back({kicad_uuid(d.uuid(v.items[k])), d.item(v.items[k], d.net_of(v, k)), d.position(v.items[k])});
+        const List list = type ? type->list : List::Violations;
+        (list == List::Unconnected ? out.unconnected_items : list == List::Parity ? out.schematic_parity : out.violations).push_back(std::move(f));
+    }
+    for (auto* list : {&out.violations, &out.unconnected_items, &out.schematic_parity})
+        std::stable_sort(list->begin(), list->end(), [](const KicadFinding& x, const KicadFinding& y) { return rank(x) > rank(y); });
+
+    for (const TypeInfo& t : kTypes) {
+        const bool checked = t.checked && std::find(opt.not_checked.begin(), opt.not_checked.end(), t.key) == opt.not_checked.end();
+        if (rules.severity(t.key) == "ignore") out.ignored_checks.push_back({t.key, t.title});
+        else if (!checked) out.ignored_checks.push_back({t.key, std::string(t.title) + " (not checked by HyperDRC)"});
+    }
+    return out;
+}
+
+void write_kicad_json(std::ostream& os, const KicadReport& r) {
+    os << "{\n    \"$schema\": \"https://schemas.kicad.org/drc.v1.json\",\n    \"coordinate_units\": \"mm\",\n    \"date\": "
+       << json_string(r.date) << ",\n";
+    write_array(os, "    ", "ignored_checks", r.ignored_checks, [&](const KicadIgnoredCheck& c, const std::string& in) {
+        os << "{\n"
+           << in << "    \"description\": " << json_string(c.description) << ",\n"
+           << in << "    \"key\": " << json_string(c.key) << "\n"
+           << in << "}";
+    });
+    os << ",\n";
+    write_array(os, "    ", "included_severities", r.included_severities, [&](const std::string& s, const std::string&) { os << json_string(s); });
+    os << ",\n    \"kicad_version\": " << json_string(kKicadVersion) << ",\n";
+    write_findings(os, "schematic_parity", r.schematic_parity);
+    os << ",\n    \"source\": " << json_string(r.source) << ",\n";
+    write_findings(os, "unconnected_items", r.unconnected_items);
+    os << ",\n";
+    write_findings(os, "violations", r.violations);
+    os << "\n}\n";
+}
+
+void write_kicad_text(std::ostream& os, const KicadReport& r) {
+    os << "** Drc report for " << r.source << " **\n** Created on " << r.date << " **\n** Report includes: ";
+    for (std::size_t i = 0; i < r.included_severities.size(); ++i) {
+        const std::string& s = r.included_severities[i];
+        os << (i ? ", " : "") << (s == "error" ? "Errors" : s == "warning" ? "Warnings" : "Exclusions");
+    }
+    os << (r.included_severities.empty() ? "None" : "") << " **\n";
+    write_findings_text(os, r.violations, "DRC violations");
+    write_findings_text(os, r.unconnected_items, "unconnected pads");
+    write_findings_text(os, r.schematic_parity, "Footprint errors");
+    os << "\n** Ignored checks **\n";
+    for (const KicadIgnoredCheck& c : r.ignored_checks) os << "    - " << c.description << "\n";
+    if (r.ignored_checks.empty()) os << "    - None\n";
+    os << "\n** End of Report **\n";
+}
+
+}  // namespace hd

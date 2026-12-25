@@ -213,6 +213,65 @@ TEST_CASE("cli writes the JSON report to a file or stdout", "[cli]") {
     CHECK_FALSE(fs::exists(dir.string() + ".hyperdrc-tmp"));
 }
 
+TEST_CASE("cli writes the report in KiCad's two formats", "[cli]") {
+    auto in = hd::test::write_tmp("cli_format.kicad_pcb", bad_board());
+    auto rep = hd::test::tmp_dir() / "cli_format.out";
+    fs::remove(rep);
+    Run r = run({"--input", in.string(), "--report", rep.string(), "--format", "kicad-json", "-q"});
+    CHECK(r.rc == kExitViolations);
+    const std::string j = hd::test::read_file(rep);
+    CHECK(j.rfind("{\n    \"$schema\": \"https://schemas.kicad.org/drc.v1.json\",\n", 0) == 0);
+    CHECK_THAT(j, ContainsSubstring("\"source\": \"cli_format.kicad_pcb\""));
+    CHECK_THAT(j, ContainsSubstring("\"type\": \"clearance\""));
+    CHECK_FALSE(fs::exists(rep.string() + ".hyperdrc-tmp"));
+
+    // On stdout: only the report. -v adds the time to write it to the stages on stderr.
+    Run t = run({"--input", in.string(), "--format", "kicad-report", "--report", "-", "-v"});
+    CHECK(t.rc == kExitViolations);
+    CHECK(t.out.rfind("** Drc report for cli_format.kicad_pcb **\n", 0) == 0);
+    CHECK_THAT(t.out, ContainsSubstring("** Found 1 DRC violations **\n[clearance]: Clearance violation"));
+    CHECK_THAT(t.out, ContainsSubstring("** End of Report **\n"));
+    CHECK_THAT(t.err, ContainsSubstring("write"));
+
+    // The default is HyperDRC's own format, and can be named.
+    Run own = run({"--input", in.string(), "--format", "json", "--report", "-", "--timing"});
+    CHECK_THAT(own.out, ContainsSubstring("\"complete\": true"));
+
+    // A check that is switched off is in the list of ignored checks.
+    auto creepage_listed = [&](std::vector<std::string> more) {
+        std::vector<std::string> args = {"--input", in.string(), "--format", "kicad-json", "--report", "-"};
+        args.insert(args.end(), more.begin(), more.end());
+        return run(args).out.find("\"key\": \"creepage\"") != std::string::npos;
+    };
+    CHECK_FALSE(creepage_listed({}));
+    CHECK(creepage_listed({"--no-creepage"}));
+
+    auto usage = [](std::vector<std::string> a, const std::string& msg) {
+        Run u = run(a);
+        CHECK(u.rc == kExitUsage);
+        CHECK_THAT(u.err, ContainsSubstring(msg));
+    };
+    usage({"--input", in.string(), "--report", "-", "--format"}, "--format needs json, sarif, kicad-json or kicad-report");
+    usage({"--input", in.string(), "--report", "-", "--format", "xml"}, "--format needs json, sarif, kicad-json or kicad-report");
+    usage({"--input", in.string(), "--format", "kicad-json"}, "--format needs --report");
+    usage({"--input", in.string(), "--report", "-", "--format", "kicad-json", "--timing"}, "--timing is only for the json format");
+}
+
+TEST_CASE("cli says that a report in KiCad's format does not show an incomplete check", "[cli]") {
+    Pcb p;
+    p.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND");
+    auto in = hd::test::write_tmp("cli_format_part.kicad_pcb", p.str());
+    hd::test::write_tmp("cli_format_part.kicad_dru",
+                        "(version 1)\n(rule odd (condition \"A.NoSuchField == 1\") (constraint clearance (min 0.1mm)))\n");
+    Run k = run({"--input", in.string(), "--format", "kicad-json", "--report", "-", "-q"});
+    CHECK(k.rc == kExitIncomplete);
+    CHECK_THAT(k.err, ContainsSubstring("the check is not complete, and a report in KiCad's format can't say so"));
+    Run own = run({"--input", in.string(), "--report", "-", "-q"});
+    CHECK(own.rc == kExitIncomplete);
+    CHECK_THAT(own.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(own.err, !ContainsSubstring("KiCad's format"));
+}
+
 TEST_CASE("cli errors on unreadable or malformed boards", "[cli]") {
     Run missing = run({"--input", (hd::test::tmp_dir() / "nope.kicad_pcb").string()});
     CHECK(missing.rc == kExitError);

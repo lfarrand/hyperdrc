@@ -539,6 +539,8 @@ private:
                 std::string user = l.size() > 3 && !l.items[3].is_list ? l.items[3].atom : std::string();
                 if (copper_order_key(name, key)) {
                     cu.emplace_back(key, name, user);
+                } else if (name == "Edge.Cuts") {
+                    b_.edge_user_name = user;
                 } else if (version_ < 20200922 && l.size() > 2 && !l.items[2].is_list) {
                     // KiCad 5 let the user rename a copper layer, and wrote only the new name.
                     const std::string& type = l.items[2].atom;
@@ -778,6 +780,7 @@ private:
     void add_outline(const SNode& n, const Placement& place) {
         const std::string h = n.head().substr(3);  // gr_ or fp_
         int item = next_edge_item_;
+        const std::size_t first_piece = b_.edges.size();
         if (h == "line") {
             add_edge(n, item, place(point(req(n, "start"))), place(point(req(n, "end"))));
         } else if (h == "arc") {
@@ -837,6 +840,16 @@ private:
             b_.incomplete_geometry = true;
             notes_.add("outline graphic '" + n.head() + "' skipped: checks against the board outline are not complete", n.line);
             return;
+        }
+        if (first_piece < b_.edges.size()) {
+            Vec at = b_.edges[first_piece].a;
+            if (h == "circle") at = b_.edges[first_piece].geom.c;
+            else if (h == "arc") at = place(drawn_arc(point(req(n, "start")), point(req(n, "mid")), point(req(n, "end"))).centre);
+            else if (h == "rect" && std::fmod(place.angle, 90.0) != 0) {  // KiCad turns it into a polygon, from its corner with the least x and y
+                const Vec s = point(req(n, "start")), e = point(req(n, "end"));
+                at = place({std::min(s.x, e.x), std::min(s.y, e.y)});
+            }
+            for (std::size_t i = first_piece; i < b_.edges.size(); ++i) b_.edges[i].at = at;
         }
         ++next_edge_item_;
         ++b_.edge_items;
