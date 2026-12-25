@@ -34,6 +34,7 @@ class Board:
         self.dru = dru
         self.default_class = default_class or {}
         self.project_patterns = []
+        self.profiles = []
 
     def uuid(self, fixed=None):
         if fixed:
@@ -112,13 +113,21 @@ class Board:
             ds["rule_severities"] = self.severities
         default = {"name": "Default", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
                    "diff_pair_gap": 0.25, "diff_pair_width": 0.2, "priority": 2147483647}
-        default.update(self.default_class)
+        for k, v in self.default_class.items():
+            if v is None:
+                default.pop(k, None)
+            else:
+                default[k] = v
         classes = [default] + self.classes
         ns = {"classes": classes, "meta": {"version": 4}}
         if self.project_patterns:
             ns["netclass_patterns"] = self.project_patterns
-        return {"board": {"design_settings": ds}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
-                "net_settings": ns}
+        project = {"board": {"design_settings": ds}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
+                   "net_settings": ns}
+        if self.profiles:
+            ns["meta"]["version"] = 5
+            project["tuning_profiles"] = {"meta": {"version": 0}, "tuning_profiles_impedance_geometric": self.profiles}
+        return project
 
     def write(self, folder=HERE):
         with open(os.path.join(folder, self.name + ".kicad_pcb"), "w", encoding="utf-8", newline="\n") as f:
@@ -132,6 +141,101 @@ class Board:
                 f.write(self.dru)
         elif os.path.exists(dru):
             os.remove(dru)
+
+
+def lengths():
+    """Item 73. Each rule measures the items it selects on each net."""
+    dru = """(version 1)
+(rule range (condition "A.NetClass == 'Bus'") (constraint length (min 4mm) (opt 5mm) (max 6mm)))
+(rule target (condition "A.NetName == 'D_OPT'") (constraint length (opt 3mm)))
+(rule skip (severity ignore) (condition "A.NetName == 'D_SKIP'") (constraint length (max 1mm)))
+(rule top (layer "F.Cu") (condition "A.NetName == 'Sides'") (constraint length (min 4.000001mm)))
+(rule bottom (layer "B.Cu") (condition "A.NetName == 'Sides'") (constraint length (max 4.999999mm)))
+(rule path (severity warning) (condition "A.fromTo('u1-*','U2')") (constraint length (max 9mm)))
+(rule both_names (condition "A.fromTo('U1*','U2')") (constraint length (min 20mm)))
+(rule arc (condition "A.NetName == 'Arc'") (constraint length (max 6mm)))
+(rule die (layer "F.Cu") (condition "A.NetName == 'Pad'") (constraint length (min 1mm)))
+(rule via (condition "A.NetName == 'Via'") (constraint length (max 8mm)))
+"""
+    b = Board("lengths", dru=dru, classes=[{"name": "Bus", "priority": 0}])
+    b.project_patterns = [{"netclass": "Bus", "pattern": "D_*"}]
+    b.outline(0, 0, 30, 50)
+    for i, (name, length) in enumerate([("LOW", 3), ("MIN", 4), ("MAX", 6), ("HIGH", 7), ("OPT", 8), ("SKIP", 9)]):
+        y = 3 + 3 * i
+        b.track(3, y, 3 + length, y, 0.2, "F.Cu", "D_" + name)
+    b.track(3, 21, 7, 21, 0.2, "F.Cu", "Sides").track(7, 21, 12, 21, 0.2, "B.Cu", "Sides")
+    b.via(7, 21, 0.6, 0.3, "Sides")
+    for x, ref in [(3, "U1"), (13, "U2")]:
+        body = '(size 1 1) (layers "F.Cu") (net %d "Path")' % b.net("Path")
+        b.footprint(ref, x, 26, 0, [("1", "smd", "circle", (0, 0), 0, body)])
+    b.track(3, 26, 8, 26, 0.2, "F.Cu", "Path").track(8, 26, 13, 26, 0.2, "F.Cu", "Path")
+    b.track(8, 26, 8, 29, 0.2, "F.Cu", "Path")
+    b.arc((3, 35), (5, 33), (7, 35), 0.2, "F.Cu", "Arc")
+    body = '(size 1 1) (layers "B.Cu") (die_length 0.75) (net %d "Pad")' % b.net("Pad")
+    b.footprint("U3", 3, 39, 0, [("1", "smd", "rect", (0, 0), 0, body)], back=True)
+    b.track(3, 44, 7, 44, 0.2, "F.Cu", "Via").via(7, 44, 0.6, 0.3, "Via")
+    b.track(7, 44, 11, 44, 0.2, "B.Cu", "Via")
+    return b
+
+
+def skews():
+    """Item 74. Group skew, within_diff_pairs, reference ties, 1 nm exponent skew,
+    negative max, opt-only, severities, combined length+skew, layer filter, fromTo, vias and die length."""
+    dru = """(version 1)
+(rule grp (condition "A.NetName == 'G_*'") (constraint skew (min 0.5mm) (opt 0.75mm) (max 1mm)))
+(rule tiny (condition "A.NetName == 'TINY_*'") (constraint skew (max 0mm)))
+(rule neg (condition "A.NetName == 'NEG_*'") (constraint skew (max -0.1mm)))
+(rule opt_only (condition "A.NetName == 'OPT_*'") (constraint skew (opt 0.5mm)))
+(rule warn (severity warning) (condition "A.NetName == 'W_*'") (constraint skew (max 0.5mm)))
+(rule skip (severity ignore) (condition "A.NetName == 'W_SKIP'") (constraint skew (max 0.5mm)))
+(rule dp (condition "A.NetName == 'DP*' || A.NetName == 'U_*' || A.NetName == 'SOLO'") (constraint skew (min 0.5mm) (max 1mm) (within_diff_pairs)))
+(rule both (condition "A.inDiffPair('C')") (constraint length (min 8mm)) (constraint skew (max 1mm) (within_diff_pairs)))
+(rule both_over (condition "A.NetName == 'C-' || A.NetName == 'Q'") (constraint skew (max 0.5mm)))
+(rule top (layer "F.Cu") (condition "A.NetName == 'L_*'") (constraint skew (max 0.5mm)))
+(rule path (condition "A.fromTo('U1-*','U2-*')") (constraint skew (max 1mm)))
+(rule die_via (condition "A.NetName == 'DV_*'") (constraint skew (max 1mm)))
+"""
+    b = Board("skews", dru=dru)
+    b.outline(0, 0, 50, 80)
+    # Group: G_A=10 (ref), G_B=8 (fail max -2), G_C=10 (tied ref -> fail min 0), G_D=9.5 (ok).
+    for i, (name, length) in enumerate([("G_A", 10), ("G_B", 8), ("G_C", 10), ("G_D", 9.5)]):
+        b.track(3, 3 + 2 * i, 3 + length, 3 + 2 * i, 0.2, "F.Cu", name)
+    # 1 nm skew (exponent form in KiCad: -1.000e-06 mm). Use raw segment to keep 6 decimals.
+    b.raw('\t(segment (start 3 13) (end 11.000001 13) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))'
+          % (b.net("TINY_A"), b.uuid()))
+    b.track(3, 15, 11, 15, 0.2, "F.Cu", "TINY_B")
+    # Negative max: even reference fails.
+    b.track(3, 18, 11, 18, 0.2, "F.Cu", "NEG_A").track(3, 20, 11, 20, 0.2, "F.Cu", "NEG_B")
+    # Opt only: no findings.
+    b.track(3, 23, 10, 23, 0.2, "F.Cu", "OPT_A").track(3, 25, 5, 25, 0.2, "F.Cu", "OPT_B")
+    # Warning and ignore override: W_A=10, W_B=8 (warning), W_SKIP=4 (ignored by rule skip).
+    b.track(3, 28, 13, 28, 0.2, "F.Cu", "W_A").track(3, 30, 11, 30, 0.2, "F.Cu", "W_B").track(3, 32, 7, 32, 0.2, "F.Cu", "W_SKIP")
+    # within_diff_pairs: DP- (lower netcode)=8, DP+=8 (DP+ fails min); U_P=10, U_N=7 (U_N fails max); SOLO=1 (unpaired).
+    b.track(3, 36, 11, 36, 0.2, "F.Cu", "DP-").track(3, 38, 11, 38, 0.2, "F.Cu", "DP+")
+    b.track(3, 40, 13, 40, 0.2, "F.Cu", "U_P").track(3, 42, 10, 42, 0.2, "F.Cu", "U_N")
+    b.track(3, 44, 4, 44, 0.2, "F.Cu", "SOLO")
+    # Combined length + skew and second rule overriding skew on C- and Q.
+    b.track(3, 48, 13, 48, 0.2, "F.Cu", "C+").track(3, 50, 9, 50, 0.2, "F.Cu", "C-").track(3, 52, 8, 52, 0.2, "F.Cu", "Q")
+    # Layer filter: L_A has 6mm on F.Cu + 5mm on B.Cu; L_B has 6mm on F.Cu -> 0mm skew on F.Cu.
+    b.track(3, 56, 9, 56, 0.2, "F.Cu", "L_A").track(9, 56, 14, 56, 0.2, "B.Cu", "L_A")
+    b.track(3, 58, 9, 58, 0.2, "F.Cu", "L_B")
+    # fromTo skew: P_A has 10mm path + 2mm stub (excluded); P_B has 8mm path -> -2mm skew.
+    b.footprint("U1", 3, 62, 0, [
+        ("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu") (net %d "P_A")' % b.net("P_A")),
+        ("2", "smd", "circle", (0, 4), 0, '(size 1 1) (layers "F.Cu") (net %d "P_B")' % b.net("P_B")),
+    ])
+    b.footprint("U2", 13, 62, 0, [
+        ("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu") (net %d "P_A")' % b.net("P_A")),
+        ("2", "smd", "circle", (-2, 4), 0, '(size 1 1) (layers "F.Cu") (net %d "P_B")' % b.net("P_B")),
+    ])
+    b.track(3, 62, 8, 62, 0.2, "F.Cu", "P_A").track(8, 62, 13, 62, 0.2, "F.Cu", "P_A").track(8, 62, 8, 64, 0.2, "F.Cu", "P_A")
+    b.track(3, 66, 11, 66, 0.2, "F.Cu", "P_B")
+    # Via height + pad-to-die: DV_A has 8mm + 1.6mm via height = 9.6mm; DV_B has 7mm + 0.5mm die = 7.5mm -> -2.1mm skew.
+    b.track(3, 72, 7, 72, 0.2, "F.Cu", "DV_A").via(7, 72, 0.6, 0.3, "DV_A").track(7, 72, 11, 72, 0.2, "B.Cu", "DV_A")
+    body = '(size 1 1) (layers "F.Cu") (die_length 0.5) (net %d "DV_B")' % b.net("DV_B")
+    b.footprint("U3", 3, 76, 0, [("1", "smd", "rect", (0, 0), 0, body)])
+    b.track(3, 76, 10, 76, 0.2, "F.Cu", "DV_B")
+    return b
 
 
 def kicad_limits():
@@ -282,7 +386,7 @@ def custom_rules():
 (rule dp (condition "AB.isCoupledDiffPair()") (constraint clearance (min 0.05mm)))
 # a property tracks don't have is undefined: != is false too, so this never applies to them
 (rule undefined (condition "A.Via_Type != 'Through'") (constraint clearance (min 1mm)))
-# a rule HyperDRC can't apply yet must not stop the rest
+# neither endpoint exists on this board
 (rule later (condition "A.fromTo('U1-1', 'U2-1')") (constraint clearance (min 3mm)))
 """
     b = Board("custom_rules", inner=2, dru=dru,
@@ -1620,6 +1724,338 @@ def creep_zero_tracks():
     return b
 
 
+def via_counts():
+    """Count selected items per net, including disconnected vias and nets with no vias."""
+    b = Board("via_counts", inner=4, dru="""(version 1)
+(rule range (constraint via_count (min 1) (opt 1) (max 2)))
+(rule quiet (condition "A.NetName == 'SKIP'") (severity ignore) (constraint via_count (max 0)))
+(rule one (condition "A.NetName == 'LOW'") (severity warning) (constraint via_count (min 2)))
+(rule inner (layer inner) (condition "A.NetName == 'LAYER'") (constraint via_count (max 0)))
+(rule pad (layer "F.Cu") (condition "A.NetName == 'PAD'") (constraint via_count (min 2)))
+(rule mixed (condition "A.NetName == 'MIX'") (constraint length (max 40mm)) (constraint via_count (max 1)))
+(rule other (condition "A.NetName == 'MIX'") (constraint via_count (max 0)))
+""")
+    b.outline(0, 0, 46, 30)
+    b.via(4, 5, 0.6, 0.3, "OVER")
+    b.via(8, 5, 0.6, 0.3, "OVER", ("F.Cu", "In2.Cu"), extra=" blind")
+    b.via(12, 5, 0.6, 0.3, "OVER", ("In1.Cu", "In3.Cu"), extra=" buried")
+    b.via(16, 5, 0.3, 0.1, "OVER", ("F.Cu", "In1.Cu"), extra=" micro")
+    b.track(4, 5, 8, 5, 0.2, "F.Cu", "OVER")
+    b.via(20, 5, 0.6, 0.3, "AT").via(24, 5, 0.6, 0.3, "AT")
+    b.via(28, 5, 0.6, 0.3, "LOW").via(32, 5, 0.6, 0.3, "SKIP")
+    b.via(36, 5, 0.6, 0.3, "LAYER", ("In1.Cu", "In3.Cu"), extra=" buried")
+    b.via(40, 5, 0.6, 0.3, "LAYER")
+    b.via(5, 22, 0.6, 0.3, "MIX").via(10, 22, 0.6, 0.3, "MIX")
+    b.track(4, 14, 10, 14, 0.2, "B.Cu", "LINE")
+    b.arc((16, 14), (18, 16), (20, 14), 0.2, "F.Cu", "ARC")
+    net = b.net("PAD")
+    b.footprint("U1", 32, 16, 0, [("1", "smd", "rect", (0, 0), 0,
+                                  '(size 1 1) (layers "B.Cu") (net %d "PAD")' % net)], back=True)
+    return b
+
+
+def via_counts_no_height():
+    """A via contributes zero when the project disables via height."""
+    b = Board("via_counts_no_height", rules={"use_height_for_length_calcs": False},
+              dru="(version 1)\n(rule one (constraint via_count (min 1) (max 1)))\n")
+    b.outline(0, 0, 15, 10)
+    b.via(5, 5, 0.6, 0.3, "A").via(10, 5, 0.6, 0.3, "A")
+    return b
+
+
+def tuning(severity="warning", fast=False):
+    """KiCad uses the profile severity for geometry, even for a width below the minimum."""
+    name = "tuning_fast" if fast else "tuning" if severity == "warning" else "tuning_" + severity
+    classes = [dict(name=n, priority=i, tuning_profile=n, clearance=0.3, diff_pair_gap=0.35 if fast else 0.27)
+               for i, n in enumerate(["Pair", "Single", "Ghost", "Unused"])]
+    sevs = dict(track_dangling="ignore", unconnected_items="ignore", tuning_profile_track_geometries=severity)
+    if severity == "error":
+        sevs["missing_tuning_profile"] = "error"
+    mixed = severity == "warning" and not fast
+    if mixed:
+        classes.append(dict(name="Wide", priority=4, tuning_profile="Wide", clearance=0.3, diff_pair_gap=0.27))
+    b = Board(name, classes=classes, severities=sevs)
+    b.project_patterns = [dict(pattern=pat, netclass=nc) for pat, nc in
+                          [("USB*", "Pair"), ("SIG", "Single"), ("MISSING", "Ghost")]]
+    for n, kind in [("Single", 0), ("Pair", 1)]:
+        layer = dict(signal_layer="F.Cu", top_reference_layer="F.Cu", bottom_reference_layer="B.Cu",
+                     width=200000, diff_pair_gap=150000, delay=6000000)
+        b.profiles.append(dict(profile_name=n, type=kind, target_impedance=90 if kind else 50,
+                               enable_time_domain_tuning=True, via_prop_delay=7500000, via_overrides=[], layer_entries=[layer]))
+    if mixed:
+        # The last class in name order sets the clearance for both pairs.
+        # Only the first pair fails the initial gap test on its positive track.
+        b.profiles.append(dict(b.profiles[-1], profile_name="Wide", layer_entries=[dict(layer, diff_pair_gap=220000)]))
+        for y, net, nc in [(26, "MIX0P", "Wide"), (26.35, "MIX0N", "Pair"),
+                           (28, "MIX1P", "Pair"), (28.35, "MIX1N", "Wide")]:
+            b.project_patterns.append(dict(pattern=net, netclass=nc))
+            b.track(4, y, 12, y, 0.2, "F.Cu", net)
+    b.outline(0, 0, 30, 30)
+    for j, gap in enumerate([0.12, 0.15, 0.2]):
+        y = 4 + 3 * j
+        b.track(4, y, 12, y, 0.2, "F.Cu", "USB%dP" % j)
+        b.track(4, y + 0.2 + gap, 12, y + 0.2 + gap, 0.2, "F.Cu", "USB%dN" % j)
+    for j, net in enumerate(["SIG", "SIG", "MISSING", "PLAIN", "USBX", "SIG"]):
+        y = 14 + 2 * j
+        b.track(4, y, 12, y, 0.1 if not j else 0.3, "B.Cu" if j == 5 else "F.Cu", net)
+    return b
+
+
+def tuning_error():
+    return tuning("error")
+
+
+def tuning_ignore():
+    return tuning("ignore")
+
+
+def tuning_fast():
+    return tuning("warning", True)
+
+
+def tuning_inherit():
+    """Named and composite netclasses inherit Default diff_pair_gap and clearance."""
+    classes = [
+        dict(name="HV", priority=1, clearance=0.5, tuning_profile="DP100"),
+        dict(name="NoClr", priority=2, diff_pair_gap=0.12),
+        dict(name="C1", priority=3, clearance=0.5),
+        dict(name="C2", priority=4, diff_pair_gap=0.12),
+        dict(name="P1", priority=5, clearance=0.5, diff_pair_gap=0.3),
+        dict(name="P2", priority=6, diff_pair_gap=0.12),
+    ]
+    sevs = dict(track_dangling="ignore", via_dangling="ignore", unconnected_items="ignore",
+                tuning_profile_track_geometries="error")
+    b = Board("tuning_inherit", rules={"min_clearance": 0.05, "min_track_width": 0.1},
+              classes=classes, severities=sevs)
+    b.project_patterns = [
+        dict(pattern="HV*", netclass="HV"),
+        dict(pattern="NC*", netclass="NoClr"),
+        dict(pattern="CMP*", netclass="C1"),
+        dict(pattern="CMP*", netclass="C2"),
+        dict(pattern="PR*", netclass="P1"),
+        dict(pattern="PR*", netclass="P2"),
+    ]
+    layer = dict(signal_layer="F.Cu", top_reference_layer="F.Cu", bottom_reference_layer="B.Cu",
+                 width=200000, diff_pair_gap=150000, delay=0)
+    b.profiles.append(dict(profile_name="DP100", type=1, target_impedance=100,
+                           enable_time_domain_tuning=False, via_prop_delay=0,
+                           via_overrides=[], layer_entries=[layer]))
+    b.outline(0, 0, 30, 35)
+    # HV inherits Default diff_pair_gap (0.25 < 0.5) so DP100 clearance (0.15) fires: 0 clearance, 1 gap.
+    b.track(4, 4, 12, 4, 0.2, "F.Cu", "HV+").track(4, 4.36, 12, 4.36, 0.2, "F.Cu", "HV-")
+    # NoClr inherits Default clearance (0.2): 0.12 < 0.2 gives 0 findings at 0.15, 1 clearance at 0.10.
+    b.track(4, 8, 12, 8, 0.2, "F.Cu", "NC0+").track(4, 8.35, 12, 8.35, 0.2, "F.Cu", "NC0-")
+    b.track(4, 12, 12, 12, 0.2, "F.Cu", "NC1+").track(4, 12.30, 12, 12.30, 0.2, "F.Cu", "NC1-")
+    # Composite [C1(clr=0.5), C2(dpg=0.12)]: 0 at 0.15, 1 clearance at 0.10.
+    b.track(4, 16, 12, 16, 0.2, "F.Cu", "CMP0+").track(4, 16.35, 12, 16.35, 0.2, "F.Cu", "CMP0-")
+    b.track(4, 20, 12, 20, 0.2, "F.Cu", "CMP1+").track(4, 20.30, 12, 20.30, 0.2, "F.Cu", "CMP1-")
+    # Composite [P1(prio 5, dpg=0.3), P2(prio 6, dpg=0.12)]: P1 wins, 1 clearance at 0.20.
+    b.track(4, 24, 12, 24, 0.2, "F.Cu", "PR+").track(4, 24.40, 12, 24.40, 0.2, "F.Cu", "PR-")
+    return b
+
+
+def tuning_comp_override():
+    """A non-pair board net on a composite class enables tuning profile clearance overrides."""
+    classes = [
+        dict(name="C1", priority=1, clearance=0.5),
+        dict(name="C2", priority=2, diff_pair_gap=0.3),
+        dict(name="C3", priority=3, clearance=0.5, diff_pair_gap=0.5, tuning_profile="DP100"),
+    ]
+    sevs = dict(track_dangling="ignore", via_dangling="ignore", unconnected_items="ignore",
+                tuning_profile_track_geometries="error")
+    b = Board("tuning_comp_override", rules={"min_clearance": 0.05, "min_track_width": 0.1},
+              default_class={"clearance": 0.2, "diff_pair_gap": 0.4},
+              classes=classes, severities=sevs)
+    b.project_patterns = [
+        dict(pattern="DP*", netclass="C3"),
+        dict(pattern="OTHER", netclass="C1"),
+        dict(pattern="OTHER", netclass="C2"),
+    ]
+    layer = dict(signal_layer="F.Cu", top_reference_layer="F.Cu", bottom_reference_layer="B.Cu",
+                 width=200000, diff_pair_gap=150000, delay=0)
+    b.profiles.append(dict(profile_name="DP100", type=1, target_impedance=100,
+                           enable_time_domain_tuning=False, via_prop_delay=0,
+                           via_overrides=[], layer_entries=[layer]))
+    b.outline(0, 0, 25, 20)
+    b.track(4, 4, 12, 4, 0.2, "F.Cu", "DP+").track(4, 4.36, 12, 4.36, 0.2, "F.Cu", "DP-")
+    b.track(4, 12, 12, 12, 0.2, "F.Cu", "OTHER")
+    return b
+
+
+def tuning_order_bucket():
+    """Complete single netclass Z (bucket 1) runs before composite [A, B] (bucket 2)."""
+    classes = [
+        dict(name="A", priority=1, clearance=0.5, tuning_profile="PZZ"),
+        dict(name="B", priority=2, clearance=0.5),
+        dict(name="Z", priority=3, clearance=0.5, track_width=0.2, via_diameter=0.6, via_drill=0.3,
+             microvia_diameter=0.3, microvia_drill=0.1, diff_pair_width=0.2, diff_pair_gap=0.12,
+             wire_width=6, bus_width=12, tuning_profile="PAA"),
+    ]
+    sevs = dict(track_dangling="ignore", via_dangling="ignore", unconnected_items="ignore",
+                tuning_profile_track_geometries="error")
+    b = Board("tuning_order_bucket", rules={"min_clearance": 0.05, "min_track_width": 0.1},
+              classes=classes, severities=sevs)
+    b.project_patterns = [
+        dict(pattern="DP0+", netclass="A"),
+        dict(pattern="DP0+", netclass="B"),
+        dict(pattern="DP0-", netclass="Z"),
+        dict(pattern="DP1+", netclass="Z"),
+        dict(pattern="DP1-", netclass="A"),
+        dict(pattern="DP1-", netclass="B"),
+    ]
+    for pname, gap in [("PAA", 120000), ("PZZ", 200000)]:
+        layer = dict(signal_layer="F.Cu", top_reference_layer="F.Cu", bottom_reference_layer="B.Cu",
+                     width=200000, diff_pair_gap=gap, delay=0)
+        b.profiles.append(dict(profile_name=pname, type=1, target_impedance=100,
+                               enable_time_domain_tuning=False, via_prop_delay=0,
+                               via_overrides=[], layer_entries=[layer]))
+    b.outline(0, 0, 25, 20)
+    b.track(4, 4, 12, 4, 0.2, "F.Cu", "DP0+").track(4, 4.36, 12, 4.36, 0.2, "F.Cu", "DP0-")
+    b.track(4, 12, 12, 12, 0.2, "F.Cu", "DP1+").track(4, 12.36, 12, 12.36, 0.2, "F.Cu", "DP1-")
+    return b
+
+
+def tuning_order_prefix():
+    """Composite prefix ordering with ',Default': 'A,B,Default' < 'A,Default', so 'A,Default' wins."""
+    classes = [
+        dict(name="A", priority=1, clearance=0.5),
+        dict(name="B", priority=2, clearance=0.5, tuning_profile="PAA"),
+    ]
+    sevs = dict(track_dangling="ignore", via_dangling="ignore", unconnected_items="ignore",
+                tuning_profile_track_geometries="error")
+    b = Board("tuning_order_prefix", rules={"min_clearance": 0.05, "min_track_width": 0.1},
+              default_class={"clearance": 0.2, "diff_pair_gap": 0.25, "tuning_profile": "PZZ"},
+              classes=classes, severities=sevs)
+    b.project_patterns = [
+        dict(pattern="DP0+", netclass="A"),
+        dict(pattern="DP0-", netclass="A"),
+        dict(pattern="DP0-", netclass="B"),
+        dict(pattern="DP1+", netclass="A"),
+        dict(pattern="DP1+", netclass="B"),
+        dict(pattern="DP1-", netclass="A"),
+    ]
+    for pname, gap in [("PAA", 120000), ("PZZ", 200000)]:
+        layer = dict(signal_layer="F.Cu", top_reference_layer="F.Cu", bottom_reference_layer="B.Cu",
+                     width=200000, diff_pair_gap=gap, delay=0)
+        b.profiles.append(dict(profile_name=pname, type=1, target_impedance=100,
+                               enable_time_domain_tuning=False, via_prop_delay=0,
+                               via_overrides=[], layer_entries=[layer]))
+    b.outline(0, 0, 25, 20)
+    b.track(4, 4, 12, 4, 0.2, "F.Cu", "DP0+").track(4, 4.36, 12, 4.36, 0.2, "F.Cu", "DP0-")
+    b.track(4, 12, 12, 12, 0.2, "F.Cu", "DP1+").track(4, 12.36, 12, 12.36, 0.2, "F.Cu", "DP1-")
+    return b
+
+
+def diff_pairs():
+    """Gap limits on paired tracks and arcs. A third track can block the gap."""
+    b = Board("diff_pairs", rules={"min_clearance": 0.25}, dru="""(version 1)
+(rule gap (condition "A.inDiffPair('D*')") (constraint diff_pair_gap (min 0.4mm) (max 0.6mm)))
+(rule quiet (condition "A.inDiffPair('Dquiet')") (severity ignore) (constraint diff_pair_gap (max 0.4mm)))
+(rule back (layer "B.Cu") (severity warning) (constraint diff_pair_gap (max 0.45mm)))
+(rule tails (condition "A.inDiffPair('D*')") (constraint diff_pair_uncoupled (max 1.999999mm)))
+""")
+    b.outline(0, 0, 85, 55)
+    for i, (p, n, dy) in enumerate([("D_P", "D_N", 0.5), ("D+", "D-", 1), ("DP_1", "DN_1", 0.8),
+                                     ("DquietP", "DquietN", 2), ("Dblock+", "Dblock-", 2),
+                                     ("CLKP", "CLKN", 0.42), ("Dp", "Dn", 1)]):
+        x = 5 + 11 * i
+        b.track(x, 5, x + 8, 5, 0.2, "F.Cu", p)
+        b.track(x + 7, 5 + dy, x + 1, 5 + dy, 0.2, "F.Cu", n)
+    b.track(48, 6, 57, 6, 0.2, "F.Cu", "STOP")
+    b.track(5, 15, 12, 22, 0.2, "B.Cu", "TURN+")
+    b.track(6, 15, 13, 22, 0.2, "B.Cu", "TURN-")
+    b.track(20, 15, 30, 15, 0.2, "F.Cu", "Dangle+")
+    b.track(20, 16, 30, 17, 0.2, "F.Cu", "Dangle-")
+    b.arc((50, 35), (45, 40), (40, 35), 0.2, "F.Cu", "Darc+")
+    b.arc((39, 35), (45, 41), (51, 35), 0.2, "F.Cu", "Darc-")
+    return b
+
+
+def diff_uncoupled():
+    """The project hides gap reports. A bad gap still increases the uncoupled length."""
+    b = Board("diff_uncoupled", severities={"diff_pair_gap_out_of_range": "ignore",
+                                            "diff_pair_uncoupled_length_too_long": "warning"}, dru="""(version 1)
+(rule gap (constraint diff_pair_gap (max 0.6mm)))
+(rule length (condition "!A.inDiffPair('G*')") (constraint diff_pair_uncoupled (max 2mm)))
+(rule quiet (condition "A.inDiffPair('G*')") (severity ignore) (constraint diff_pair_gap (max 0.5mm)))
+(rule first (condition "A.NetName == 'G*+'") (constraint diff_pair_uncoupled (max 1mm)))
+(rule second (condition "A.NetName == 'G*-'") (constraint diff_pair_uncoupled (min 0mm)))
+(rule single (condition "A.inDiffPair('S*')") (severity error) (constraint diff_pair_uncoupled (max 0mm)))
+""")
+    b.outline(0, 0, 60, 45)
+    # One tail of 2 mm passes. Two tails of 1 and 2 mm fail.
+    for y, offset in [(5, 0), (10, 1)]:
+        b.track(5, y, 15, y, 0.2, "F.Cu", "D+%d" % y)
+        b.track(5 + offset, y + 0.7, 13, y + 0.7, 0.2, "F.Cu", "D-%d" % y)
+    b.track(5, 15, 15, 15, 0.2, "F.Cu", "W+")
+    b.track(5, 16, 15, 16, 0.2, "F.Cu", "W-")
+    b.track(5, 20, 10, 20, 0.2, "F.Cu", "S{slash}1-")
+    b.net("S{slash}1+")
+    b.track(5, 25, 10, 25, 0.2, "F.Cu", "V+")
+    b.via(5, 26, 0.6, 0.3, "V-")
+    # Both layers contribute. The two vias add no height.
+    for y, name in [(30, "L+"), (30.7, "L-")]:
+        b.track(5 if name == "L+" else 7, y, 15, y, 0.2, "F.Cu", name)
+        b.via(15, y, 0.5, 0.25, name)
+        b.track(15, y, 25 if name == "L+" else 23, y, 0.2, "B.Cu", name)
+    # With an ignored gap rule, only the first length rule sets the maximum.
+    b.track(5, 35, 15, 35, 0.2, "F.Cu", "G1+")
+    b.track(5, 36, 12, 36, 0.2, "F.Cu", "G1-")
+    b.track(5, 40, 12, 40, 0.2, "F.Cu", "G2-")
+    b.track(5, 41, 15, 41, 0.2, "F.Cu", "G2+")
+    # The negative semicircle has the smaller radius.
+    b.arc((46, 30), (40, 36), (34, 30), 0.2, "F.Cu", "ARC+")
+    b.arc((34.7, 30), (40, 35.3), (45.3, 30), 0.2, "F.Cu", "ARC-")
+    return b
+
+
+def diff_uncoupled_no_gap():
+    """Default omits diff_pair_gap with min_clearance 0. Also test diagonal rounding at a 1 nm tie."""
+    b = Board("diff_uncoupled_no_gap",
+              rules={"min_clearance": 0.0},
+              default_class={"clearance": 0.0, "diff_pair_gap": None},
+              classes=[{"name": "HS", "clearance": 0.2, "priority": 0}],
+              dru="""(version 1)
+(rule custom_gap (condition "A.inDiffPair('CG*')") (constraint diff_pair_gap (max 0.6mm)))
+(rule diag_gap (condition "A.inDiffPair('DIAG*')") (constraint diff_pair_gap (max 0.6mm)))
+(rule diag_pass (condition "A.inDiffPair('DIAGP*')") (constraint diff_pair_uncoupled (max 1.999999mm)))
+(rule diag_fail (condition "A.inDiffPair('DIAGF*')") (constraint diff_pair_uncoupled (max 1.999998mm)))
+(rule uncoupled (condition "!A.inDiffPair('DIAG*')") (constraint diff_pair_uncoupled (max 1mm)))
+""")
+    b.project_patterns = [{"netclass": "HS", "pattern": "HS_*"}]
+    b.outline(0, 0, 50, 30)
+    # Default only, no custom gap rule, min_clearance 0: uncoupled check is suppressed.
+    b.track(5, 5, 10, 5, 0.2, "F.Cu", "D+").track(10, 5, 15, 5, 0.2, "F.Cu", "D+")
+    b.net("D-")
+    # Custom netclass HS (also omits diff_pair_gap): named netclass rule exists -> uncoupled fails.
+    b.track(5, 10, 10, 10, 0.2, "F.Cu", "HS_A+").track(10, 10, 15, 10, 0.2, "F.Cu", "HS_A+")
+    b.net("HS_A-")
+    # Default only, custom named diff_pair_gap rule -> uncoupled fails.
+    b.track(5, 15, 10, 15, 0.2, "F.Cu", "CG+").track(10, 15, 15, 15, 0.2, "F.Cu", "CG+")
+    b.net("CG-")
+    # Diagonal 45-degree coupled segment rounds to 1,414,214 nm -> uncoupled is 1,999,999 nm.
+    b.track(30, 5, 31, 6, 0.2, "F.Cu", "DIAGP+").track(31, 6, 33, 6, 0.2, "F.Cu", "DIAGP+")
+    b.track(30.5, 4.5, 31.5, 5.5, 0.2, "F.Cu", "DIAGP-")
+    b.track(30, 15, 31, 16, 0.2, "F.Cu", "DIAGF+").track(31, 16, 33, 16, 0.2, "F.Cu", "DIAGF+")
+    b.track(30.5, 14.5, 31.5, 15.5, 0.2, "F.Cu", "DIAGF-")
+    return b
+
+
+def diff_uncoupled_min_clr():
+    """Default omits diff_pair_gap, but min_clearance > 0 names the gap rule 'board minimum'."""
+    b = Board("diff_uncoupled_min_clr",
+              rules={"min_clearance": 0.25},
+              default_class={"clearance": 0.0, "diff_pair_gap": None},
+              dru="""(version 1)
+(rule uncoupled (constraint diff_pair_uncoupled (max 1mm)))
+""")
+    b.outline(0, 0, 30, 20)
+    b.track(5, 5, 10, 5, 0.2, "F.Cu", "D+").track(10, 5, 15, 5, 0.2, "F.Cu", "D+")
+    b.net("D-")
+    b.track(5, 12, 15, 12, 0.2, "F.Cu", "MIN+").track(5, 12.3, 15, 12.3, 0.2, "F.Cu", "MIN-")
+    return b
+
+
 def track_precision():
     """These angles need full precision before formatting the result."""
     b = Board("track_precision", dru="""(version 1)
@@ -1851,6 +2287,51 @@ def thermals():
     return b
 
 
+def from_to_missing():
+    """A missing argument invalidates both rules, including the independent width rule."""
+    b = Board("from_to_missing", dru="""(version 1)
+(rule good (constraint track_width (min 0.4mm)))
+(rule bad (condition "A.fromTo('J1')") (constraint track_width (min 0.5mm)))
+""")
+    b.outline(0, 0, 40, 30)
+    b.track(5, 5, 12, 5, 0.2, "F.Cu", "N")
+    return b
+
+
+def from_to():
+    """Item 64. Select a branch, a path through a via and a path through a zone."""
+    b = Board("from_to", dru="""(version 1)
+(rule branch (condition "A.fromTo('u?-1', 'J1')") (constraint track_width (min 0.3mm)))
+(rule ends (condition "A.fromTo('U1', 'J1-*')") (constraint disallow pad))
+(rule both_names (severity warning) (condition "A.fromTo('J1*', 'U1')") (constraint track_width (min 0.6mm)))
+(rule ambiguous (condition "A.fromTo('J?-1', 'U1')") (constraint disallow via pad))
+(rule two_pads (condition "A.fromTo('U1', 'J?-1')") (constraint disallow track))
+(rule layers (condition "A.fromTo('V2-1', 'V1-1')") (constraint via_diameter (min 0.8mm)))
+(rule routes (severity warning) (condition "A.fromTo('V1', 'V2')") (constraint track_width (min 0.4mm)))
+(rule plane_only (condition "A.fromTo('P1', 'P2')") (constraint disallow pad))
+(rule plane (condition "A.fromTo('P3', 'P4')") (constraint disallow zone))
+""")
+    b.outline(-5, -5, 25, 40)
+    for ref, x, y in [("U1", 0, 0), ("J1", 20, 0), ("J2", 10, 5)]:
+        smd_pad(b, ref, x, y, 1, 1, "BRANCH")
+    for x, y in [(0, 0), (20, 0), (10, 5)]:
+        b.track(x, y, 10, 0, 0.2, "F.Cu", "BRANCH")
+    smd_pad(b, "V1", 0, 10, 1, 1, "VIA")
+    smd_pad(b, "V2", 20, 10, 1, 1, "VIA", layer="B")
+    b.track(0, 10, 10, 10, 0.2, "F.Cu", "VIA").via(10, 10, 0.6, 0.3, "VIA")
+    b.track(10, 10, 20, 10, 0.2, "B.Cu", "VIA")
+    # A zone alone cannot select the destination. Once tracks connect the pads,
+    # the search can use the shorter path through the zone.
+    for i, y in [(1, 20), (3, 30)]:
+        net = "PLANE%d" % i
+        smd_pad(b, "P%d" % i, 0, y, 1, 1, net)
+        smd_pad(b, "P%d" % (i + 1), 20, y, 1, 1, net)
+        b.raw(filled_zone(b, net, "F.Cu", [(-1, y - 1, 21, y + 1)]))
+    for x in range(0, 20, 5):
+        b.track(x, 30, x + 5, 30, 0.2, "F.Cu", "PLANE3")
+    return b
+
+
 def unconnected():
     """Split planes, a bridge, inner connections, and ratsnest ties."""
     b = Board("unconnected", inner=2, severities={"unconnected_items": "warning"})
@@ -2004,11 +2485,14 @@ def dangling():
     return b
 
 
-BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
+BOARDS = [lengths, skews, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, from_to, from_to_missing, pad_shapes, pad_rules, pad_holes, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit,
           arc_centres, turned_pads, net_of_group, track_shape, track_directed, track_precision, track_half_turn,
-          rule_members, group_number, group_property, group_literal, dangling, unconnected, isolated, thermals] + CREEPAGE_BOARDS
+          rule_members, group_number, group_property, group_literal, dangling, unconnected, isolated, thermals,
+          via_counts, via_counts_no_height, diff_pairs, diff_uncoupled, diff_uncoupled_no_gap, diff_uncoupled_min_clr,
+          tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit, tuning_comp_override,
+          tuning_order_bucket, tuning_order_prefix] + CREEPAGE_BOARDS
 
 
 def stable_uuids(text, given, name):

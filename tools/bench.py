@@ -14,8 +14,12 @@ both with --all-track-errors: without it KiCad stops at the first finding for ea
 layer, in an order that can't be reproduced. KiCad checks far more than hyperdrc does today
 (silkscreen, library checks, ...). The comparison includes only the types and board items
 that HyperDRC checks. It matches findings by type and UUIDs. UUID case has no effect.
+For too_many_vias it checks the rule, limit, count and membership of the witness in the selected set.
+For uncoupled lengths, the witnesses can change. Compare the nets, rule and both lengths.
 For unconnected_items it checks each tree against the copper clusters and compares
 counts and severity by net. Different witnesses can give the same minimum tree weight.
+For length_out_of_range it compares the rule, net, violated bound and witness count.
+It also compares the length except when fromTo can select different paths.
   both      found by both
   missed    found by KiCad only (hyperdrc should have found it)
   extra     found by hyperdrc only (a false positive, or a KiCad finding we failed to match)
@@ -83,10 +87,13 @@ else:
     import kicad_version
 
 # Use KiCad's names. Keep this list equal to the checked types in tools/kicad_types.json.
+UNCOUPLED = "diff_pair_uncoupled_length_too_long"
 TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "holes_co_located",
          "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "microvia_drill_out_of_range",
          "annular_width", "items_not_allowed", "creepage", "track_angle", "track_segment_length", "track_dangling",
-         "via_dangling", "unconnected_items", "isolated_copper", "starved_thermal"]
+         "via_dangling", "unconnected_items", "isolated_copper", "starved_thermal", "length_out_of_range",
+         "skew_out_of_range", "too_many_vias", "diff_pair_gap_out_of_range", UNCOUPLED,
+         "missing_tuning_profile"]
 
 # Creepage findings are matched by rule, net pair and distance, not by item: for equal paths
 # KiCad's witness items vary from run to run. Distances within this much (mm) are the same
@@ -175,22 +182,32 @@ FOOTPRINT_CHECKED = {"pad", "zone", "fp_line", "fp_arc", "fp_circle", "fp_rect",
 
 
 class CheckedUUIDs(set):
-    """Solid copper rectangles are in scope only for connectivity."""
+    """Keep item IDs for connectivity, length/via-count witnesses and differential pair tracks."""
     def __init__(self):
         super().__init__()
         self.rectangles = set()
         self.layer_names = {}  # KiCad prints the user name in thermal findings.
+        self.length_items = set()
+        self.count_items = set()
+        self.tracks = set()
+        self.vias = set()
 
 
 def in_scope(scope, kind, uid):
+    if kind in ("length_out_of_range", "skew_out_of_range"):
+        return uid in getattr(scope, "length_items", scope)
+    if kind == "too_many_vias":
+        return uid in getattr(scope, "count_items", scope)
     return uid in scope or (kind == "unconnected_items" and uid in getattr(scope, "rectangles", ()))
 
 
 def checked_uuids(board_text):
     """uuids of the items hyperdrc checks: top-level tracks, arcs, vias, zones and Edge.Cuts
     graphics, footprints themselves (keepouts), and the pads, zones and Edge.Cuts
-    graphics of footprints. Include the zone UUID for each isolated fill and
-    both pad and zone UUIDs for thermal reliefs, including footprint zones."""
+    graphics of footprints. Include the zone UUID for each isolated fill,
+    both pad and zone UUIDs for thermal reliefs, both tracks of a differential
+    pair (segments or arcs), via witnesses for uncoupled length, and both
+    endpoints of ratsnest edges."""
     out = CheckedUUIDs()
     heads = []      # head of each open list (None until read)
     stack = None    # lists being built, inside a wanted item
@@ -250,7 +267,15 @@ def finish_item(item, out):
             out = out.rectangles
     u = child(item, "uuid") or child(item, "tstamp")
     if u and len(u) > 1:
-        out.add(item_id(u))
+        uid = item_id(u)
+        out.add(uid)
+        if head in ("segment", "arc", "via", "pad"):
+            out.length_items.add(uid)
+            out.count_items.add(uid)
+        if head in ("segment", "arc"):
+            out.tracks.add(uid)
+        elif head == "via":
+            out.vias.add(uid)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -260,7 +285,8 @@ def finish_item(item, out):
 KICAD_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 KICAD_5_TIME = re.compile(r"[0-9a-f]{1,8}", re.IGNORECASE)
 PAIR_TYPES = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance",
-              "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle", "unconnected_items", "starved_thermal"}
+              "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle", "unconnected_items",
+              "starved_thermal", "diff_pair_gap_out_of_range"}
 
 
 def canonical_uuid(value):
@@ -311,7 +337,10 @@ def read_report(path, *, kicad_board=None):
             if kicad_board is not None:
                 items = finding["items"]
                 kind = finding["type"]
-                if kind in TYPES and len(items) != (2 if kind in PAIR_TYPES else 1):
+                counts = ((0,) if kind == "missing_tuning_profile"
+                          else (1, 2) if kind in ("length_out_of_range", UNCOUPLED)
+                          else (2,) if kind in PAIR_TYPES else (1,))
+                if kind in TYPES and len(items) not in counts:
                     raise ValueError("%s has the wrong item count at %s[%d]" % (path, key, i))
                 if any(not KICAD_UUID.fullmatch(item["uuid"]) for item in items):
                     raise ValueError("%s has an invalid UUID at %s[%d]" % (path, key, i))
@@ -322,11 +351,13 @@ def read_report(path, *, kicad_board=None):
 
 def kicad_findings(report, scope):
     """Set of (type, uuids) from a kicad-cli JSON report, limited to hyperdrc's types and to
-    violations whose items are all in `scope`. Creepage and track angles have separate keys."""
+    violations whose items are all in `scope`. Creepage, angles, lengths, via counts and differential pairs have separate keys."""
     found = set()
     for v in report.get("violations", []):
         t = v.get("type")
-        if t in ("creepage", "track_angle", "isolated_copper", "starved_thermal"):
+        if t in ("creepage", "track_angle", "isolated_copper", "starved_thermal", "length_out_of_range",
+                 "skew_out_of_range", "too_many_vias", "diff_pair_gap_out_of_range", UNCOUPLED,
+                 "missing_tuning_profile"):
             continue
         uu = tuple(sorted(i.get("uuid", "") for i in v.get("items", [])))
         if t in TYPES and uu and all(u in scope for u in uu):
@@ -342,8 +373,7 @@ FAMILIES = {
     "Neck width": ["connection_width"],
     "Solder mask": ["solder_mask_bridge"],
     "Text": ["text_height", "text_thickness", "nonmirrored_text_on_back_layer", "mirrored_text_on_front_layer"],
-    "Length and pairs": ["length_out_of_range", "diff_pair_gap_out_of_range", "diff_pair_uncoupled_length_too_long",
-                         "skew_out_of_range", "too_many_vias"],
+    "Length and pairs": [],
     "Courtyards": ["courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard", "malformed_courtyard",
                    "missing_courtyard"],
     "Padstack and footprint": ["padstack_invalid", "padstack", "footprint_type_mismatch", "footprint"],
@@ -366,6 +396,8 @@ def ledger(report, scope):
             t = v.get("type") or ("unconnected_items" if key == "unconnected_items" else "unknown")
             counts[t] = counts.get(t, 0) + 1
             uu = [i.get("uuid", "") for i in v.get("items", [])]
+            if key == "violations" and t == "missing_tuning_profile":
+                continue
             if key != "schematic_parity" and t in TYPES and uu and all(in_scope(scope, t, u) for u in uu):
                 continue  # in scope: compared, not in the ledger
             sev = v.get("severity") or "unknown"
@@ -405,7 +437,9 @@ def ledger_table(rows):
 
 def hyperdrc_findings(report):
     return {(v["type"], tuple(sorted(i.get("uuid", "") for i in v["items"]))) for v in report.get("violations", [])
-            if v["type"] not in ("creepage", "track_angle", "unconnected_items", "isolated_copper", "starved_thermal")}
+            if v["type"] not in ("creepage", "track_angle", "unconnected_items", "isolated_copper", "starved_thermal",
+                                 "length_out_of_range", "skew_out_of_range", "too_many_vias",
+                                 "diff_pair_gap_out_of_range", UNCOUPLED, "missing_tuning_profile")}
 
 
 # KiCad writes very small distances in exponent form ("actual 1.000e-06 mm").
@@ -606,6 +640,46 @@ def unconnected_keys(kicad, ours, scope):
     return keys(kicad.get(kind, []), True), keys(ours.get("violations", []), False)
 
 
+def via_count_keys(kicad, ours, scope):
+    """KiCad keeps one witness in pointer order. Match it to one selected set."""
+    kind = "too_many_vias"
+    allowed = getattr(scope, "count_items", scope)
+    remaining = {}
+    for v in ours.get("violations", []):
+        if v["type"] != kind:
+            continue
+        ids = tuple(i["uuid"] for i in v["items"])
+        actual, limit = v["actual"], v["required"]
+        if (not ids or len(set(ids)) != len(ids) or not all(u in allowed for u in ids)
+                or type(actual) is not int or type(limit) is not int or actual < 0 or actual == limit):
+            raise ValueError("invalid via count or witness set")
+        signature = (v["rule"], str(limit), str(actual))
+        remaining[len(remaining)] = (signature, ids, v["severity"])
+
+    left, right = {}, {}
+    for v in kicad.get("violations", []):
+        if v["type"] != kind:
+            continue
+        ids = tuple(i["uuid"] for i in v["items"])
+        match = re.fullmatch(r"Too (many|few) vias on a connection \(rule '(.*)' (max|min) count (-?\d+); actual (\d+)\)",
+                             v.get("description", ""), re.DOTALL)
+        if len(ids) != 1 or ids[0] not in allowed or not match:
+            raise ValueError("cannot read KiCad via count or witness")
+        direction, rule, bound, limit, actual = match.groups()
+        if (direction, bound) != (("many", "max") if int(actual) > int(limit) else ("few", "min")) or actual == limit:
+            raise ValueError("invalid KiCad via count bounds")
+        signature = (rule, limit, actual)
+        key = (kind, ids + signature + (str(len(left)),))
+        left[key] = v["severity"]
+        candidates = [n for n, (sig, members, _) in remaining.items() if sig == signature and ids[0] in members]
+        if candidates:
+            n = min(candidates, key=lambda j: remaining[j][2] != v["severity"])
+            right[key] = remaining.pop(n)[2]
+    for n, (signature, ids, severity) in remaining.items():
+        right[(kind, (ids[0],) + signature + ("extra", str(n)))] = severity
+    return left, right
+
+
 def angle_keys(kicad, ours, scope):
     """Match each angle by ordered track IDs and the precision KiCad prints.
     Pair equal severities first. Number repeated occurrences so a set cannot hide them."""
@@ -645,8 +719,195 @@ def angle_keys(kicad, ours, scope):
     return occurrence_keys("track_angle", groups(kicad, True), groups(ours, False))
 
 
+def length_keys(kicad, ours, scope):
+    """KiCad orders the two witnesses and visits fromTo neighbours by address.
+    Match the net, rule, violated bound and witness count. tests/length/check.py
+    compares measurements on identical selections down to 1 nm."""
+    kind = "length_out_of_range"
+    rules = (ours.get("custom_rules") or {}).get("rules", [])
+    paths = {r["name"] for r in rules if r.get("from_to") and r["status"] == "applied"}
+
+    def groups(report, reference):
+        out = {}
+        for v in report.get("violations", []):
+            if v["type"] != kind:
+                continue
+            items = v["items"]
+            ids = {i["uuid"] for i in items}
+            if len(items) not in (1, 2) or len(ids) != len(items) or not all(in_scope(scope, kind, u) for u in ids):
+                raise ValueError("invalid length witnesses")
+            if reference:
+                match = re.search(r"\(rule '(.*)' (min|max) length ([-+\d.eE]+) mm; actual ([-+\d.eE]+) mm\)$",
+                                  v.get("description", ""))
+                if not match:
+                    raise ValueError("cannot read KiCad length")
+                rule, bound, limit, actual = match.groups()
+                limit, actual = float(limit), float(actual)
+                nets = set()
+                for item in items:
+                    desc = item.get("description", "")
+                    name = re.search(r"\[(.*)\]", desc)
+                    if not name and not desc.startswith("NPTH pad"):
+                        raise ValueError("cannot read KiCad length net")
+                    nets.add(name[1] if name else NO_NET)
+            else:
+                rule, limit, actual = v["rule"], v["required"], v["actual"]
+                bound = "min" if actual < limit else "max"
+                nets = {display_net(i["net"]) or NO_NET for i in items}
+            if len(nets) != 1 or not 0 <= actual < float("inf") or not -2147.4837 <= limit <= 2147.4837:
+                raise ValueError("invalid length or net")
+            if not (actual < limit if bound == "min" else actual > limit):
+                raise ValueError("length does not violate the stated bound")
+            # formatMsg prints more digits if both values round to the same
+            # string. Preserve the 1 nm difference in this case.
+            digits = 6 if rule not in paths and "%.4f" % limit == "%.4f" % actual else 4
+            shown = "" if rule in paths else "%.*f" % (digits, actual)
+            witness = items[0]["uuid"] if len(items) == 1 else "pair"
+            key = (rule, nets.pop(), bound, "%.*f" % (digits, limit), witness, shown)
+            out.setdefault(key, Counter())[v["severity"]] += 1
+        return out
+
+    return occurrence_keys(kind, groups(kicad, True), groups(ours, False))
+
+
+def profile_keys(kicad, ours, scope):
+    """A missing tuning profile belongs to a class. KiCad gives it no board UUID."""
+    kind = "missing_tuning_profile"
+
+    def groups(report, field):
+        out = {}
+        for v in report.get("violations", []):
+            if v.get("type") != kind:
+                continue
+            detail = v.get(field, "")
+            if v.get("items") != [] or not re.fullmatch(r"Missing tuning profile \(Net Class: .+, Tuning Profile: .+\)", detail, re.S):
+                raise ValueError("invalid missing tuning profile finding")
+            out.setdefault((detail,), Counter())[v["severity"]] += 1
+        return out
+
+    return occurrence_keys(kind, groups(kicad, "description"), groups(ours, "rule"))
+
+
+def kicad_mm(val):
+    """Format mm as KiCad's MessageTextFromValue: 4 decimals, or %.3e if nonzero rounds to zero."""
+    text = "%.4f" % val
+    if val != 0 and not any(ch in "123456789" for ch in text):
+        return "%.3e" % val
+    return "0.0000" if text == "-0.0000" else text
+
+
+def skew_keys(kicad, ours, scope):
+    """KiCad calls SetItems in a loop over a pointer-ordered set, keeping one witness.
+    Match the rule, net, bound, limit, skew value (at KiCad's precision), count and severity."""
+    kind = "skew_out_of_range"
+    rules = (ours.get("custom_rules") or {}).get("rules", [])
+    paths = {r["name"] for r in rules if r.get("from_to") and r["status"] == "applied"}
+
+    def groups(report, reference):
+        out = {}
+        for v in report.get("violations", []):
+            if v["type"] != kind:
+                continue
+            items = v["items"]
+            if len(items) != 1 or not in_scope(scope, kind, items[0]["uuid"]):
+                raise ValueError("invalid skew witness")
+            if reference:
+                match = re.search(
+                    r"\(rule '(.*)' (min|max) skew ([-+\d.eE]+) mm; actual ([-+\d.eE]+) mm; "
+                    r"target net length [-+\d.eE]+ mm \(from .*\); actual [-+\d.eE]+ mm\)$",
+                    v.get("description", ""),
+                )
+                if not match:
+                    raise ValueError("cannot read KiCad skew")
+                rule, bound, limit, actual = match.groups()
+                limit, actual = float(limit), float(actual)
+                desc = items[0].get("description", "")
+                name = re.search(r"\[(.*)\]", desc)
+                if not name and not desc.startswith("NPTH pad"):
+                    raise ValueError("cannot read KiCad skew net")
+                net = name[1] if name else NO_NET
+            else:
+                rule, limit, actual = v["rule"], v["required"], v["actual"]
+                bound = "min" if abs(actual) < limit else "max"
+                net = display_net(items[0]["net"]) or NO_NET
+            if not -2147.4837 <= actual <= 0 or not -2147.4837 <= limit <= 2147.4837:
+                raise ValueError("invalid skew value")
+            # KiCad's checkSkews prints 4 decimals via MessageTextFromValue, so a 1 nm violation
+            # can round both limit and actual to the same printed value; monotonicity still holds.
+            ok = ((abs(actual) <= limit if bound == "min" else abs(actual) >= limit) if reference
+                  else (abs(actual) < limit if bound == "min" else abs(actual) > limit))
+            if not ok:
+                raise ValueError("skew does not violate the stated bound")
+            shown = "" if rule in paths else kicad_mm(actual)
+            key = (rule, net, bound, kicad_mm(limit), shown)
+            out.setdefault(key, Counter())[v["severity"]] += 1
+        return out
+
+    return occurrence_keys(kind, groups(kicad, True), groups(ours, False))
+
+
+def gap_keys(kicad, ours, scope):
+    """KiCad can check a gap twice. Keep both occurrences and the P, N order."""
+    kind = "diff_pair_gap_out_of_range"
+
+    def groups(report, reference):
+        out = {}
+        for v in report.get("violations", []):
+            if v.get("type") != kind:
+                continue
+            ids = tuple(i["uuid"] for i in v["items"])
+            if len(ids) != 2 or not all(ids):
+                raise ValueError("diff_pair_gap_out_of_range requires two track IDs")
+            if reference and not all(u in getattr(scope, "tracks", scope) for u in ids):
+                raise ValueError("unknown differential pair track")
+            out.setdefault(ids, Counter())[v["severity"]] += 1
+        return out
+
+    return occurrence_keys(kind, groups(kicad, True), groups(ours, False))
+
+
+def uncoupled_keys(kicad, ours, scope):
+    """KiCad selects the first track, arc or via by address. Compare the ordered
+    witness nets, rule, maximum and measured length at KiCad's print precision."""
+    def shown(value):
+        rounded = float("%.4f" % value)
+        return float("%.3e" % value) if value and not rounded else rounded
+
+    def groups(report, reference):
+        out = {}
+        for v in report.get("violations", []):
+            if v.get("type") != UNCOUPLED:
+                continue
+            items = v["items"]
+            if len(items) not in (1, 2) or any(i["uuid"] not in getattr(scope, "tracks", scope)
+                                              and i["uuid"] not in getattr(scope, "vias", ()) for i in items):
+                raise ValueError("expected one or two differential pair tracks or vias")
+            if reference:
+                m = re.search(r"\((.*) maximum uncoupled length ([\d.eE+-]+) mm; actual ([\d.eE+-]+) mm\)$",
+                              v.get("description", ""))
+                matches = [re.search(r"\[(.+)\] on ", i.get("description", "")) for i in items]
+                if not m or not all(matches):
+                    raise ValueError("cannot read KiCad uncoupled length or net")
+                nets = tuple(match[1] for match in matches)
+                rule, limit, actual = m[1], float(m[2]), float(m[3])
+            else:
+                nets = tuple(display_net(i["net"]) for i in items)
+                rule, limit, actual = v["rule"], v["required"], v["actual"]
+                # DRC_TEST_PROVIDER::formatMsg uses more places when the
+                # ordinary message would show two equal values.
+                if shown(limit) != shown(actual):
+                    limit, actual = shown(limit), shown(actual)
+            if not 0 <= limit < actual <= 2147.4837 or not all(nets):
+                raise ValueError("invalid uncoupled length or net")
+            key = nets + (rule, str(float(limit)), str(float(actual)))
+            out.setdefault(key, Counter())[v["severity"]] += 1
+        return out
+
+    return occurrence_keys(UNCOUPLED, groups(kicad, True), groups(ours, False))
+
+
 def occurrence_keys(kind, left, right):
-    """Match equal severities first and retain each occurrence of the same items."""
+    """Pair equal severities first, then number the occurrences for each key."""
     ks, os_ = {}, {}
     for key in left.keys() | right.keys():
         a, b = left.get(key, Counter()), right.get(key, Counter())
@@ -1123,7 +1384,7 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
     hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra."""
     k, o = kicad_findings(kicad, scope), hyperdrc_findings(ours)
     ksev, osev = severities(kicad), severities(ours)
-    for make_keys in (angle_keys, unconnected_keys, zone_keys):
+    for make_keys in (angle_keys, length_keys, skew_keys, via_count_keys, gap_keys, uncoupled_keys, profile_keys, unconnected_keys, zone_keys):
         left, right = make_keys(kicad, ours, scope)
         k.update(left)
         o.update(right)

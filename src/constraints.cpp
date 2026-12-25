@@ -12,11 +12,22 @@ namespace hd {
 
 ConstraintResolver::ConstraintResolver(const Rules& rules, const RuleFile* custom, const RuleWorld& world)
     : rules_(rules), world_(world) {
+    // KiCad's fast clearance path skips the tuning rules unless a class
+    // narrows the clearance for a pair or an explicit clearance rule exists.
+    // Raw netclasses only trigger this when they set both gap and clearance;
+    // board nets' effective/composite netclasses inherit defaults in cache_nets().
+    if (!rules.profiles.empty()) {
+        profile_clearance_ = rules.default_diff_pair_gap && *rules.default_diff_pair_gap < rules.clearance;
+        for (const auto& [name, nc] : rules.classes)
+            if (nc.diff_pair_gap && nc.clearance && *nc.diff_pair_gap < *nc.clearance) profile_clearance_ = true;
+    }
     if (!custom || !custom->errors.empty()) return;  // KiCad rejects a rule file with errors
     first_ = custom->rules.data();
     for (const auto& r : custom->rules) {
         if (!r.applied()) continue;
         applied_.push_back(&r);
+        for (const auto& k : r.constraints)
+            if (k.type == Constraint::Clearance) profile_clearance_ = true;
         if (!r.layers.any) layer_dependent_ = true;
         // (Area functions answer per layer too: the checker sees to that, per item.)
         if (r.condition && r.condition->uses_layer) layer_dependent_ = true;
@@ -192,12 +203,14 @@ void ConstraintResolver::cache_nets(int count) {
     for (std::size_t i = 1; i < n; ++i) {
         const std::string name(world_.net_name(static_cast<int>(i)));
         clearance_[i] = rules_.class_clearance_for(name);
+        const std::optional<double> gap = rules_.class_diff_pair_gap_for(name);
+        if (!rules_.profiles.empty() && gap) profile_clearance_ = true;
         std::string other;
         if (!diff_pair_partner(name, other)) continue;
         auto it = ids.find(other);
         if (it == ids.end()) continue;
         partner_[i] = it->second;
-        pair_gap_[i] = rules_.class_diff_pair_gap_for(name);
+        pair_gap_[i] = gap;
     }
 }
 
@@ -205,6 +218,32 @@ double ConstraintResolver::class_clearance(const RuleItem& it) const {
     if (!it.connected || it.net == 0) return rules_.clearance;
     if (it.net > 0 && static_cast<std::size_t>(it.net) < clearance_.size()) return clearance_[static_cast<std::size_t>(it.net)];
     return rules_.class_clearance_for(std::string(world_.net_name(it.net)));
+}
+
+// DRC_ENGINE::loadImplicitRules adds the profile after the net classes.
+// A later valid entry on the same signal layer wins for each constraint.
+void ConstraintResolver::apply_profile(Resolved& res, Constraint c, const RuleItem& a, const RuleItem* b) const {
+    if (!a.connected || a.layer < 0) return;
+    if (c != Constraint::TrackWidth && c != Constraint::DiffPairGap && c != Constraint::Clearance) return;
+    if (c == Constraint::Clearance && !profile_clearance_) return;
+    const auto* p = rules_.profile_for(world_.net_classes(a.net));
+    if (!p || (!p->differential && c != Constraint::TrackWidth)) return;
+    if (p->differential && !tuning_pair(world_, a, b, c)) return;
+    const auto names = world_.layer_names(a.layer);
+    for (const auto& entry : p->layers) {
+        if (entry.width <= 0 || (p->differential && entry.gap <= 0)) continue;
+        if (std::find(names.begin(), names.end(), entry.signal) == names.end()) continue;
+        if (c == Constraint::Clearance) {
+            if (entry.gap >= class_clearance(a)) continue;
+            res.min = entry.gap;
+        } else {
+            const bool width = c == Constraint::TrackWidth;
+            res.max = width ? entry.width : entry.gap;
+            res.min = std::max(*res.max, width ? rules_.min_track_width : rules_.min_clearance);
+        }
+        res.profile = p;
+        res.severity = rules_.severity("tuning_profile_track_geometries");
+    }
 }
 
 Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const RuleItem* b, int layer) const {
@@ -237,6 +276,9 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
         case Constraint::HoleClearance: res.min = rules_.hole_clearance; break;
         case Constraint::EdgeClearance: res.min = rules_.edge_clearance; break;
         case Constraint::HoleToHole: res.min = rules_.hole_to_hole; break;
+        // A net class specifies the preferred routing gap. Only the board
+        // minimum limits the gap until a custom rule sets a different value.
+        case Constraint::DiffPairGap: res.min = rules_.min_clearance; break;
         case Constraint::TrackWidth: res.min = rules_.min_track_width; break;
         case Constraint::ViaDiameter:
             res.min = a.type == RuleItemType::Via && a.via_type == 3 ? rules_.min_microvia_diameter : rules_.min_via_diameter;
@@ -248,14 +290,29 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
         case Constraint::AnnularWidth: res.min = rules_.min_annular; break;
         default: break;
     }
+    if (!rules_.profiles.empty()) {
+        // KiCad adds Default first, then complete single netclasses, then
+        // composite netclasses (including ",Default" when defaults are added).
+        // Either member of the pair can match. The last matching rule wins.
+        const RuleItem* first = &a;
+        const RuleItem* last = b;
+        if (last && rules_.effective_netclass_order(world_.net_classes(first->net)) >
+                        rules_.effective_netclass_order(world_.net_classes(last->net)))
+            std::swap(first, last);
+        apply_profile(res, c, *first, last);
+        if (last) apply_profile(res, c, *last, first);
+    }
     // The custom rules, in file order: each match overrides.
     for (std::size_t i = 0; i < applied_.size(); ++i) {
         const DruRule& r = *applied_[i];
         for (const auto& k : r.constraints) {
             if (k.type != c) continue;
             if (!applies(r, c, a, b, layer)) break;
+            // The count provider reads both bounds from the chosen rule.
+            if (c == Constraint::ViaCount) res = {};
             if (k.min) res.min = k.min;
             if (k.max) res.max = k.max;
+            res.profile = nullptr;
             res.rule = static_cast<int>(applied_[i] - first_);
             res.severity = r.severity;
             break;
@@ -267,7 +324,12 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
         double v = res.min.value_or(0.0);
         v = std::max(v, a.local_clearance);
         if (b) v = std::max(v, b->local_clearance);
-        res.min = std::max(v, rules_.min_clearance);
+        const double required = std::max(v, rules_.min_clearance);
+        if (res.profile && required > res.min.value_or(0)) {
+            res.profile = nullptr;
+            res.severity.clear();
+        }
+        res.min = required;
     }
     return res;
 }

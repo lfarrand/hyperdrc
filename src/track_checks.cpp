@@ -156,6 +156,8 @@ PadHit custom_hit(const PadCopper& c, Vec p, double max_error) {
 
 }  // namespace
 
+bool inside_pad_polygon(const std::vector<P>& poly, P p) { return point_inside(poly, p); }
+
 std::optional<TrackJoint> track_joint(const Track& ta, const Track& tb) {
     const P a0 = to_p(ta.a), a1 = to_p(ta.b), b0 = to_p(tb.a), b1 = to_p(tb.b);
     const std::optional<P> at = kicad_int::intersection(a0, a1, b0, b1);

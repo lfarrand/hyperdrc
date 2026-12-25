@@ -25,6 +25,9 @@
 
 namespace hd::kicad_arc {
 
+// CIRCLE::Intersect(SEG), including the tolerance at a tangent.
+int circle_intersections(Vec c, double r, Vec a, Vec b, std::array<Vec, 2>& out);
+
 // A SHAPE_ARC: drawn from `start` through `mid` to `end`, or a whole circle when start == end.
 class ArcShape {
 public:
@@ -32,6 +35,9 @@ public:
 
     // KiCad uses two chords from a radius of 1.07 m, which is not ported: don't use the tests below.
     bool large() const;
+    Vec centre() const { return centre_; }
+    double radius() const { return radius_; }
+    double sweep_degrees() const { return central_; }
 
     // Is p within the angles of the arc (sliceContainsPoint)?
     bool in_slice(Vec p) const;
@@ -41,7 +47,11 @@ public:
     bool meets_segment(Vec a, Vec b, double r) const;  // of half width r; touching counts
     bool meets_rect(const BBox& r) const;              // with a width and a height
     // KiCad's answer can depend on the order: *this is the shape whose Collide it calls.
-    bool meets_arc(const ArcShape& o) const;
+    double squared_distance(const ArcShape& o) const;
+    bool meets_arc(const ArcShape& o) const { return squared_distance(o) == 0; }
+    double start_angle() const { return start_angle_; }
+    double end_angle() const { return end_angle_; }
+    double arc_length() const;
 
 private:
     // The points nearest each other, a on the arc's edge, and their squared distance: 0 when they

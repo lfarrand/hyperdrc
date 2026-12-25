@@ -31,12 +31,18 @@ inline constexpr const char* kDrill = "drill_out_of_range";
 inline constexpr const char* kMicroviaDrill = "microvia_drill_out_of_range";
 inline constexpr const char* kAnnular = "annular_width";
 inline constexpr const char* kCreepage = "creepage";
+inline constexpr const char* kLength = "length_out_of_range";
+inline constexpr const char* kMissingProfile = "missing_tuning_profile";
+inline constexpr const char* kSkew = "skew_out_of_range";
+inline constexpr const char* kDiffPairUncoupled = "diff_pair_uncoupled_length_too_long";
+inline constexpr const char* kDiffPairGap = "diff_pair_gap_out_of_range";
 inline constexpr const char* kTrackAngle = "track_angle";
 inline constexpr const char* kTrackSegmentLength = "track_segment_length";
 inline constexpr const char* kTrackDangling = "track_dangling";
 inline constexpr const char* kIsolated = "isolated_copper";
 inline constexpr const char* kStarved = "starved_thermal";
 inline constexpr const char* kUnconnected = "unconnected_items";
+inline constexpr const char* kViaCount = "too_many_vias";
 inline constexpr const char* kViaDangling = "via_dangling";
 }  // namespace vt
 
@@ -50,7 +56,7 @@ struct ItemRef {
 struct Violation {
     std::string type;
     double actual = 0;    // nm: a size, or a distance clamped at 0 as KiCad reports it (track_angle:
-                          // this, gap and required are degrees, starved_thermal uses spoke counts)
+                          // this, gap and required are degrees; starved_thermal and too_many_vias use whole counts)
     double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
     int layer = -1;       // copper layer index, or -1 when it applies to several
@@ -120,6 +126,9 @@ struct DrcResult {
     // does (it reports none in a pad): the track_angle rules are not fully checked.
     bool thermals_unchecked = false;
     std::size_t track_joints_unchecked = 0;
+    std::size_t net_lengths_unchecked = 0;  // Rule and net pairs with unsupported geometry.
+    std::size_t pair_lengths_unchecked = 0;  // Overflow or unread copper that can change the coupled length.
+    std::size_t pair_gaps_unchecked = 0;  // Coordinates outside the integer range or a custom pad boundary.
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
 };
 

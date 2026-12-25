@@ -35,12 +35,18 @@ const char* kUsage = R"(hyperdrc 0.1.0 - HyperDRC: high-performance design rule 
 Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
 
+Checks project tuning profiles for missing names, track width, pair gap and clearance.
 Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
 rule areas (keepouts), with KiCad's rules and semantics. Finds dangling tracks and vias
 and missing connections in each net. Checks for isolated copper and starved
-thermal reliefs in stored fills. Connectivity includes filled copper rectangles
-on the board. Other board graphics on copper layers make the check for missing
-connections incomplete. Copper graphics and text make a creepage check incomplete.
+thermal reliefs in stored fills, minimum and maximum via counts for each net
+selected by a via_count rule, and for differential pairs checks the gap between
+coupled tracks or arcs and the maximum uncoupled length. Connectivity includes
+filled copper rectangles on the board. Other board graphics on copper layers make
+the check for missing connections incomplete. Copper graphics and text can make
+creepage and differential pair checks incomplete. Length and skew rules check
+each selected net or path in distance units. HyperDRC lists time limits as rules
+it cannot apply.
 The report lists unfilled zones as skipped. It also marks a check incomplete
 for arcs in Edge.Cuts polygons, arcs with equal ends, large-radius arcs that KiCad
 measures as two chords, Edge.Cuts graphics that are not read (Bezier curves and
@@ -48,8 +54,9 @@ pre-KiCad-6 arcs), and parts of a file older than KiCad 6 that it does not read 
 arcs, zone fills and layer names, and the rules in the board file).
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
-custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
-notes and the report, and the exit code says so. Any option below overrides the project.
+custom rules from board.kicad_dru. Use fromTo() to select a path between pads. The
+notes and the report list custom rules that HyperDRC cannot apply. The exit code
+also indicates an incomplete check. Any option below overrides the project.
 Distances are in micrometres.
   --project FILE            read the rules from FILE instead
   --no-project              ignore the project: hyperdrc defaults plus the options below
@@ -263,6 +270,10 @@ bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::
                     r.not_applied.push_back("creepage is not checked (--no-creepage)");
                     break;
                 }
+    if (b.unread_connections)
+        for (auto& r : file->rules)
+            if (r.condition && !r.condition->path_calls.empty())
+                r.not_applied.push_back("fromTo() needs board graphics on copper layers that were not read");
     const std::string name = path.filename().string();
     bool incomplete = false;
     if (!file->errors.empty()) {
@@ -395,6 +406,24 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             (rules.severity(vt::kIsolated) != "ignore" || rules.severity(vt::kStarved) != "ignore")) {
             incomplete = true;
             b.notes.push_back("zone connections not fully checked: copper graphics can connect fills or add spokes");
+        }
+        if (r.net_lengths_unchecked) {
+            incomplete = true;
+            b.notes.push_back("length_out_of_range not fully checked: cannot measure " +
+                              std::to_string(r.net_lengths_unchecked) + " net length(s) with this geometry (also applies to skew_out_of_range)");
+        }
+        if (b.unread_copper > b.copper_rects.size() &&
+            std::any_of(r.violations.begin(), r.violations.end(), [](const Violation& v) { return v.type == vt::kDiffPairGap; })) {
+            incomplete = true;
+            b.notes.push_back("diff_pair_gap not fully checked: graphics or text on copper layers can block a gap");
+        }
+        if (r.pair_gaps_unchecked) {
+            incomplete = true;
+            b.notes.push_back("diff_pair_gap not fully checked: coordinate outside the integer range or a custom pad boundary");
+        }
+        if (r.pair_lengths_unchecked) {
+            incomplete = true;
+            b.notes.push_back("diff_pair_uncoupled not fully checked: integer range, uncertain gap or unread copper");
         }
         if (r.track_lengths_unchecked) {
             incomplete = true;

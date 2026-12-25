@@ -24,6 +24,7 @@ pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; b
 then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
 drawn from the grammar hyperdrc supports.
 The generator also tests track angles and segment lengths on about 40% of the boards.
+It adds a via count rule to one board in eight.
 On each board it joins copper of one net end to end through tracks, arcs, pads, vias and zones,
 or almost (what dangles).
 
@@ -124,6 +125,7 @@ class Case:
         self.classes = []
         self.patterns = []
         self.default_class = {}
+        self.profiles = []
         self.severities = {}          # the project's rule_severities (absent when empty)
         self.zones = False
         self.fixed = 0                # leading items (the board's outline) the shrinker keeps
@@ -171,8 +173,12 @@ class Case:
         settings = {"rules": self.rules}
         if self.severities:
             settings["rule_severities"] = self.severities
-        return {"board": {"design_settings": settings}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
-                "net_settings": ns}
+        project = {"board": {"design_settings": settings}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
+                   "net_settings": ns}
+        if self.profiles:
+            ns["meta"]["version"] = 5
+            project["tuning_profiles"] = {"meta": {"version": 0}, "tuning_profiles_impedance_geometric": self.profiles}
+        return project
 
     def dru_text(self, rules=None):
         rules = self.dru if rules is None else rules
@@ -635,6 +641,119 @@ class Gen:
         self.c.severities["isolated_copper"] = self.pick(["warning", "error", "ignore"])
         self.c.severities["starved_thermal"] = self.pick(["warning", "error", "ignore"])
 
+    def from_to(self):
+        """Add a separate net after the other motifs. Use both orders of the pad patterns."""
+        r = random.Random(self.c.seed * 2654435761 + 64)
+        if r.random() >= 0.35 or not self.cells:
+            return
+        x, y = self.cell()
+        back = r.choice([True, False])
+        for ref, at, side in [("FT1", (x - 2000000, y), "F"), ("FT2", (x + 2000000, y), "B" if back else "F"),
+                              ("FT3", (x, y + 2000000), "F")]:
+            body = self.pad_body("circle", (600000, 600000), side, "PATH")
+            self.footprint(ref, at, 0, side == "B", [("1", "smd", "circle", (0, 0), 0, body)])
+            self.track(at, (x, y), 200000, side + ".Cu", "PATH")
+        if back:
+            self.via((x, y), 600000, 300000, "PATH")
+        args = ["FT1-1", r.choice(["FT2", "ft2-?", "FT3-*", "FT?-1", "FT2*", "MISSING"])]
+        if r.choice([True, False]):
+            args.reverse()
+        condition = "A.fromTo('%s', '%s')" % tuple(args)
+        self.c.dru.append('(rule path (condition "%s") (constraint track_width (min 0.4mm)))' % condition)
+        if back:
+            self.c.dru.append('(rule path_via (condition "%s") (constraint via_diameter (min 0.8mm)))' % condition)
+
+    def length_rule(self):
+        """Select the split net, or only the path between two of its pads."""
+        r = random.Random(self.c.seed * 2654435761 + 73)
+        if r.random() >= 0.5:
+            return
+        path = r.choice([False, False, True])
+        cond = "A.fromTo('S0-*','S2-1')" if path else "A.NetName == 'SPLIT'"
+        target = 4000000 if path else r.choice([500000, 4500000])
+        limit = mm(target + r.choice([-1, 0, 1]))
+        bounds = r.choice(["(min %smm)", "(max %smm)", "(min %smm) (opt %smm) (max %smm)"])
+        body = bounds.replace("%s", limit)
+        self.c.dru.append('(rule length73 %s%s(condition "%s") (constraint length %s))' % (
+            r.choice(["", "", "(severity warning) "]), r.choice(["", "", "(layer outer) "]), cond, body))
+
+    def via_count(self):
+        """Select vias by rule. Count each net separately, even when it has several islands."""
+        if self.c.seed % 8:
+            return
+        r = random.Random(self.c.seed + 75)
+        lo = r.choice([0, 1, 2])
+        hi = lo + r.choice([0, 1])
+        severity = r.choice(["error", "warning"])
+        self.c.dru.append('''(rule count (condition "A.Type == 'Via'") (severity %s) '''
+                          '(constraint via_count (min %d) (max %d)))' % (severity, lo, hi))
+
+    def tuning(self):
+        """Test profile width and both gap limits on a separate pair."""
+        if self.c.seed % 8 != 3:
+            return
+        r = random.Random(self.c.seed + 78)
+        x, y = self.cell()
+        width = r.choice([180000, 200000, 220000])
+        gap = 200000 + r.choice([-20000, -501, -500, 0, 500, 501, 20000])
+        for name in ("TP_P", "TP_N"):
+            self.track((x - 2000000, y), (x + 2000000, y), width, "F.Cu", name)
+            y += gap + width
+        self.c.classes.append(dict(name="Pair", priority=2, tuning_profile="Z90", clearance=0.3, diff_pair_gap=0.25))
+        self.c.patterns.append(dict(pattern="TP_*", netclass="Pair"))
+        self.c.severities["tuning_profile_track_geometries"] = r.choice(["ignore", "warning", "error"])
+        layer = dict(signal_layer="F.Cu", top_reference_layer="F.Cu", bottom_reference_layer="B.Cu",
+                     width=200000, diff_pair_gap=200000, delay=6000000)
+        self.c.profiles.append(dict(profile_name="Z90", type=1, target_impedance=90, enable_time_domain_tuning=True,
+                                    layer_entries=[layer], via_prop_delay=7000000, via_overrides=[]))
+        if r.choice([True, False]):
+            self.c.classes.append(dict(name="Unused", priority=3, tuning_profile="Missing"))
+
+    def skew_rule(self):
+        """Select nets for group skew or differential-pair skew near a 1 nm boundary."""
+        r = random.Random(self.c.seed * 2654435761 + 74)
+        if r.random() >= 0.5:
+            return
+        dp = self.c.seed % 8 == 0 and r.choice([True, True, False])
+        if dp:
+            cond = "A.inDiffPair('DP*')"
+            target = 500000  # DP_P is 4 mm and DP_N is 3.5 mm
+            opt_dp = " (within_diff_pairs)"
+        else:
+            cond = "A.NetName == 'SPLIT' || A.NetName == 'SINGLE'"
+            target = r.choice([0, 500000, 4500000])
+            opt_dp = ""
+        limit = mm(target + r.choice([-1, 0, 1]))
+        bounds = r.choice(["(min %smm)", "(max %smm)", "(min %smm) (opt %smm) (max %smm)", "(opt %smm)"])
+        body = bounds.replace("%s", limit) + opt_dp
+        extra = " (constraint length (max 10mm))" if r.random() < 0.2 else ""
+        self.c.dru.append('(rule skew74 %s%s(condition "%s") (constraint skew %s)%s)' % (
+            r.choice(["", "", "(severity warning) "]), r.choice(["", "", "(layer outer) "]), cond, body, extra))
+        if r.random() < 0.25:
+            self.c.severities["skew_out_of_range"] = r.choice(["error", "warning", "ignore"])
+
+    def diff_pair(self):
+        """Add a pair in a free cell. Test both sides of the 500 nm tolerance."""
+        if self.c.seed % 8:
+            return
+        self.r = random.Random(self.c.seed * 2654435761 + 76)
+        x, y = self.cell()
+        layer = self.layer()
+        a, b = self.pick([("DP_P", "DP_N"), ("DP+", "DP-"), ("DPP_2", "DPN_2")])
+        limit = self.pick([350000, 650000])
+        gap = limit + self.pick([-501, -500, 0, 500, 501, 20000, -20000])
+        self.track((x - 2000000, y), (x + 2000000, y), 200000, layer, a)
+        y += gap + 200000
+        self.track((x + 2500000, y), (x - 1000000, y), 200000, layer, b)
+        # The longer side is 4 mm. The common part is 3 mm if the gap passes.
+        total = 1000000 if 350000 - EPS_NM <= gap <= 650000 + EPS_NM else 4000000
+        maximum = total + self.pick([-1, 0, 1, -500000])
+        self.c.dru.append("""(rule pair (condition "A.inDiffPair('DP*')")
+    (constraint diff_pair_gap (min 0.35mm) (max 0.65mm))
+    (constraint diff_pair_uncoupled (max %smm)))""" % mm(maximum))
+        self.c.severities[bench.UNCOUPLED] = self.pick(["error", "warning"])
+        self.c.severities["diff_pair_gap_out_of_range"] = self.pick(["error", "warning"])
+
     def dangling_rules(self):
         """Severities for dangling tracks and vias, in the project and by via_dangling rules."""
         r = self.r
@@ -1096,6 +1215,12 @@ class Gen:
         self.joined_copper()
         self.split_net()
         self.thermal_zone()
+        self.from_to()
+        self.length_rule()
+        self.via_count()
+        self.diff_pair()
+        self.tuning()
+        self.skew_rule()
         return self.c
 
 

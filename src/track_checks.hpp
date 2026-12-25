@@ -43,6 +43,9 @@ enum class PadHit { No, Yes, Unsure };
 // the shape is custom, or is one that KiCad cannot make in its pad editor.
 std::vector<kicad_int::P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_error);
 
+// SHAPE_LINE_CHAIN_BASE::PointInside with zero accuracy.
+bool inside_pad_polygon(const std::vector<kicad_int::P>& poly, kicad_int::P p);
+
 // PAD::HitTest: the point is in the pad's polygon on any layer, or in its hole. A pad with no hole
 // has a hole of size 0 in KiCad, so its position is always a hit.
 PadHit pad_hit(const Pad& pad, kicad_int::P p, double max_error);

@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <numeric>
 #include <tuple>
 
+#include "hd/dru.hpp"
 #include "item_shape.hpp"
 
 namespace hd {
@@ -895,6 +897,106 @@ RatsnestResult find_unconnected(const Board& b, const CopperGraph& g) {
         });
     }
     return out;
+}
+
+namespace {
+
+// KiCad 10.0.9, uniquePathBetweenNodes in from_to_cache.cpp. The queue holds paths.
+// A node is busy only while it is on the current path or a queued path. Keep the
+// shared prefixes as a tree so a long chain does not need a copy at each step.
+struct PathNode {
+    std::uint32_t parent = 0;
+    std::size_t children = 0;
+    bool busy = false;
+};
+
+std::vector<std::uint32_t> copper_path(const CopperGraph& g, std::uint32_t start, std::uint32_t end,
+                                       std::vector<PathNode>& tree) {
+    std::vector<std::uint32_t> path;
+    std::deque<std::uint32_t> queue{start};
+    tree[start] = {start, 0, true};
+    bool done = false;
+    while (!queue.empty()) {
+        auto u = queue.front();
+        queue.pop_front();
+        if (!done && u == end) {
+            // KiCad keeps the second path when it finds two, even though it marks
+            // that path as non-unique. Drain the queue to free the tree for reuse.
+            done = !path.empty();
+            path.clear();
+            for (auto v = u; v != start; v = tree[v].parent) path.push_back(v);
+            path.push_back(start);
+        }
+        if (!done) {
+            for (auto v : g.neighbours(u)) {
+                if (tree[v].busy) continue;
+                tree[v] = {u, 0, true};
+                ++tree[u].children;
+                queue.push_back(v);
+            }
+        }
+        while (!tree[u].children) {
+            tree[u].busy = false;
+            if (u == start) break;
+            u = tree[u].parent;
+            --tree[u].children;
+        }
+    }
+    return path;
+}
+
+}  // namespace
+
+std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::string_view from, std::string_view to) {
+    std::vector<bool> seen(g.nodes.size()), selected(g.nodes.size());
+    std::vector<PathNode> tree(g.nodes.size());
+    std::vector<std::uint32_t> component, starts, ends;
+    for (std::size_t i = 0; i < b.pads.size(); ++i) {
+        const auto root = g.pad(i);
+        const int net = g.nodes[root].net;
+        if (seen[root] || net <= 0) continue;
+        // GetConnectedItems(EXCLUDE_ZONES) selects candidates on the same net.
+        component.assign(1, root);
+        seen[root] = true;
+        starts.clear();
+        ends.clear();
+        for (std::size_t j = 0; j < component.size(); ++j) {
+            auto u = component[j];
+            for (auto v : g.neighbours(u)) {
+                if (seen[v] || g.nodes[v].net != net || g.nodes[v].kind == Kind::Island) continue;
+                seen[v] = true;
+                component.push_back(v);
+            }
+            if (g.nodes[u].kind != Kind::Pad) continue;
+            const auto& pad = b.pads[g.nodes[u].index];
+            if (pad.footprint < 0) continue;
+            const auto& ref = b.footprints[pad.footprint].reference;
+            const auto name = ref + "-" + pad.number;
+            if (kicad_matches(from, ref, false) || kicad_matches(from, name, false)) starts.push_back(u);
+            // KiCad counts both names if the pattern matches both.
+            if (kicad_matches(to, ref, false)) ends.push_back(u);
+            if (kicad_matches(to, name, false)) ends.push_back(u);
+        }
+        for (auto start : starts) {
+            // Omit the start pad itself. Exactly one other name must match.
+            auto end = start;
+            for (auto v : ends) {
+                if (v == start) continue;
+                if (end != start) {
+                    end = start;
+                    break;
+                }
+                end = v;
+            }
+            if (end == start) continue;
+            // The path search uses every connection, including zone islands.
+            for (auto v : copper_path(g, start, end, tree)) selected[v] = true;
+        }
+    }
+    std::vector<std::uint32_t> result;
+    for (std::uint32_t u = 0; u < selected.size(); ++u)
+        if (selected[u]) result.push_back(u);
+    return result;
 }
 
 Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links) { return Pass(b, propagate).run(track_links); }

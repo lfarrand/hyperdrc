@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <random>
 #include <set>
 #include <string>
@@ -405,4 +406,107 @@ TEST_CASE("bare or list fill on a copper rectangle is unread without error", "[c
     const auto c = compute_connectivity(b);
     const auto r = find_unconnected(b, c.graph);
     REQUIRE(r.edges.size() == 1);
+}
+
+TEST_CASE("fromTo follows a branch and changes layers through a via", "[connectivity]") {
+    Pcb p;
+    p.raw(footprint(R"((property "Reference" "U1")
+        (pad "A" smd circle (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))
+        (pad "B" smd circle (at 10 0) (size 1 1) (layers "B.Cu") (net 1 "GND"))
+        (pad "C" smd circle (at 5 5) (size 1 1) (layers "F.Cu") (net 1 "GND"))
+        (pad "B" smd circle (at 20 0) (size 1 1) (layers "B.Cu") (net 1 "GND")))"));
+    p.segment(0, 0, 5, 0, 0.2, "F.Cu", "GND").via(5, 0, 0.6, 0.3, "GND");
+    p.segment(5, 0, 10, 0, 0.2, "B.Cu", "GND").segment(5, 0, 5, 5, 0.2, "F.Cu", "GND");
+    Board b = read_board(p.str());
+    CopperGraph g = compute_connectivity(b).graph;
+    REQUIRE(g.pads == 4);
+    using Nodes = std::vector<std::uint32_t>;
+    const Nodes ab{0, 1, g.via(0), g.pad(0), g.pad(1)};
+    CHECK(from_to(b, g, "u1-a", "U1-B") == ab);
+    CHECK(from_to(b, g, "U?-B", "U*-A") == ab);  // the other B is disconnected
+    CHECK(from_to(b, g, "U1-A", "U1-C") == Nodes{0, 2, g.pad(0), g.pad(2)});
+    CHECK(from_to(b, g, "U1", "U1-A") == Nodes{0, 1, 2, g.via(0), g.pad(0), g.pad(1), g.pad(2)});
+    CHECK(from_to(b, g, "U1-*", "U1-A") == from_to(b, g, "U1", "U1-A"));
+    CHECK(from_to(b, g, "U1-A", "U1-A").empty());
+    CHECK(from_to(b, g, "U1-A", "U1").empty());  // two destinations
+    CHECK(from_to(b, g, "U1-A", "U1-?").empty());
+    CHECK(from_to(b, g, "missing", "*").empty());
+    CHECK(from_to(b, g, "*", "missing").empty());
+    b.footprints[0].reference = "J1";
+    b.pads[2].footprint = -1;
+    CHECK(from_to(b, g, "J1-A", "J1") == ab);  // omit the start pad and pads without a parent
+    CHECK(from_to(b, g, "J1-A", "J1*").empty());  // J1 and J1-B both match
+    g.nodes[g.via(0)].net = 2;
+    CHECK(from_to(b, g, "J1-A", "J1-B").empty());
+    for (auto& node : g.nodes) node.net = 0;
+    CHECK(from_to(b, g, "J1-A", "J1-B").empty());
+}
+
+TEST_CASE("fromTo needs a connection without zones before it can take a zone", "[connectivity]") {
+    Pcb p;
+    p.raw(footprint(R"((property "Reference" "U1")
+        (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))
+        (pad "2" smd circle (at 10 0) (size 1 1) (layers "F.Cu") (net 1 "GND")))"));
+    p.raw(zone(kGnd, "F.Cu", {{-1, -1, 11, 1}}));
+    auto b = read_board(p.str());
+    CHECK(from_to(b, compute_connectivity(b).graph, "U1-1", "U1-2").empty());
+    for (int x = 0; x < 10; x += 2) p.segment(x, 0, x + 2, 0, 0.2, "F.Cu", "GND");
+    b = read_board(p.str());
+    auto g = compute_connectivity(b).graph;
+    auto path = from_to(b, g, "U1-1", "U1-2");
+    CHECK(std::binary_search(path.begin(), path.end(), island(g, 0, 0)));
+}
+
+// A direct search with a queue of complete paths. Check the shared prefix tree
+// against this search on all 1,024 undirected graphs of two pads and three tracks.
+TEST_CASE("fromTo agrees with the path queue on every five-node graph", "[connectivity]") {
+    Board b;
+    b.footprints.resize(1);
+    b.footprints[0].reference = "U";
+    b.pads.resize(2);
+    b.pads[0].footprint = b.pads[1].footprint = 0;
+    b.pads[0].number = "1";
+    b.pads[1].number = "2";
+    using Path = std::vector<std::uint32_t>;
+    for (unsigned mask = 0; mask < 1024; ++mask) {
+        CAPTURE(mask);
+        CopperGraph g;
+        g.tracks = 3;
+        g.pads = 2;
+        g.nodes.resize(5);
+        for (auto& n : g.nodes) n.net = 1;
+        g.nodes[3].kind = g.nodes[4].kind = CopperKind::Pad;
+        g.nodes[4].index = 1;
+        std::array<Path, 5> edges;
+        unsigned bit = 1;
+        for (unsigned u = 0; u < 5; ++u) {
+            for (unsigned v = u + 1; v < 5; ++v, bit <<= 1) {
+                if (!(mask & bit)) continue;
+                edges[u].push_back(v);
+                edges[v].push_back(u);
+            }
+            g.start.push_back(g.links.size());
+            g.links.insert(g.links.end(), edges[u].begin(), edges[u].end());
+        }
+        g.start.push_back(g.links.size());
+        Path expected;
+        std::deque<Path> queue{{3}};
+        while (!queue.empty()) {
+            Path path = queue.front();
+            queue.pop_front();
+            if (path.back() == 4) {
+                bool second = !expected.empty();
+                expected = path;
+                if (second) break;
+            }
+            for (auto v : edges[path.back()]) {
+                auto contains = [v](const Path& p) { return std::find(p.begin(), p.end(), v) != p.end(); };
+                if (contains(path) || std::any_of(queue.begin(), queue.end(), contains)) continue;
+                queue.push_back(path);
+                queue.back().push_back(v);
+            }
+        }
+        std::sort(expected.begin(), expected.end());
+        CHECK(from_to(b, g, "U-1", "U-2") == expected);
+    }
 }

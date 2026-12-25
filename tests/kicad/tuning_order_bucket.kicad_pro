@@ -1,0 +1,138 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.05,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.1,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0
+      },
+      "rule_severities": {
+        "track_dangling": "ignore",
+        "via_dangling": "ignore",
+        "unconnected_items": "ignore",
+        "tuning_profile_track_geometries": "error"
+      }
+    }
+  },
+  "meta": {
+    "filename": "tuning_order_bucket.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      },
+      {
+        "name": "A",
+        "priority": 1,
+        "clearance": 0.5,
+        "tuning_profile": "PZZ"
+      },
+      {
+        "name": "B",
+        "priority": 2,
+        "clearance": 0.5
+      },
+      {
+        "name": "Z",
+        "priority": 3,
+        "clearance": 0.5,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "diff_pair_width": 0.2,
+        "diff_pair_gap": 0.12,
+        "wire_width": 6,
+        "bus_width": 12,
+        "tuning_profile": "PAA"
+      }
+    ],
+    "meta": {
+      "version": 5
+    },
+    "netclass_patterns": [
+      {
+        "pattern": "DP0+",
+        "netclass": "A"
+      },
+      {
+        "pattern": "DP0+",
+        "netclass": "B"
+      },
+      {
+        "pattern": "DP0-",
+        "netclass": "Z"
+      },
+      {
+        "pattern": "DP1+",
+        "netclass": "Z"
+      },
+      {
+        "pattern": "DP1-",
+        "netclass": "A"
+      },
+      {
+        "pattern": "DP1-",
+        "netclass": "B"
+      }
+    ]
+  },
+  "tuning_profiles": {
+    "meta": {
+      "version": 0
+    },
+    "tuning_profiles_impedance_geometric": [
+      {
+        "profile_name": "PAA",
+        "type": 1,
+        "target_impedance": 100,
+        "enable_time_domain_tuning": false,
+        "via_prop_delay": 0,
+        "via_overrides": [],
+        "layer_entries": [
+          {
+            "signal_layer": "F.Cu",
+            "top_reference_layer": "F.Cu",
+            "bottom_reference_layer": "B.Cu",
+            "width": 200000,
+            "diff_pair_gap": 120000,
+            "delay": 0
+          }
+        ]
+      },
+      {
+        "profile_name": "PZZ",
+        "type": 1,
+        "target_impedance": 100,
+        "enable_time_domain_tuning": false,
+        "via_prop_delay": 0,
+        "via_overrides": [],
+        "layer_entries": [
+          {
+            "signal_layer": "F.Cu",
+            "top_reference_layer": "F.Cu",
+            "bottom_reference_layer": "B.Cu",
+            "width": 200000,
+            "diff_pair_gap": 200000,
+            "delay": 0
+          }
+        ]
+      }
+    ]
+  }
+}

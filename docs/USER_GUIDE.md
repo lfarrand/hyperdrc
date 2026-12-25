@@ -71,6 +71,10 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
 - **Diff pair gaps**: within a differential pair (nets named like `USB_DP`/`USB_DN`,
   `CLK+`/`CLK-`, `TX_P_1`/`TX_N_1`), a class's diff pair gap replaces its clearance when it
   is smaller, as KiCad does.
+- **Tuning profiles**: KiCad 10 impedance and geometric tuning profiles assigned to net
+  classes. Missing profiles on named net classes report `missing_tuning_profile`. Assigned
+  profiles apply minimum and maximum track width, differential pair gap and clearance rules
+  using the `tuning_profile_track_geometries` severity.
 - **Violation severities** (Board Setup > Violation Severity): types set to *ignore* are not
   reported; *warning* findings are labelled as warnings.
 - **Pad and footprint overrides**: a pad's or footprint's own clearance beats every rule but
@@ -82,14 +86,16 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `A.Fabrication_Property`, `A.Net != B.Net`), layers (`(layer outer)`, `A.existsOnLayer()`),
   footprints (`A.memberOfFootprint('U1')`, `A.Reference`), groups (`A.memberOfGroup('Buck*')`),
   schematic sheets (`A.memberOfSheet('/power/')`, `A.memberOfSheetOrChildren('/power/')`),
-  diff pairs (`A.inDiffPair('*')`, `isCoupledDiffPair()`), and areas and courtyards (`A.intersectsArea('underBGA')`,
+  diff pairs (`A.inDiffPair('*')`, `isCoupledDiffPair()`), paths (`A.fromTo('U1-1', 'U2-1')`),
+  and areas and courtyards (`A.intersectsArea('underBGA')`,
   `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
   `track_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
-  `track_segment_length`, `via_dangling` (its severity only), `zone_connection`,
+  `track_segment_length`, `length`, `skew` (group and `within_diff_pairs`), `via_count`,
+  `diff_pair_gap`, `diff_pair_uncoupled`, `via_dangling` (its severity only), `zone_connection`,
   `min_resolved_spokes`, `thermal_relief_gap`, `disallow` and `creepage`
   (section 5a). A rule using
-  something HyperDRC can't evaluate yet (`fromTo()`, `getField()`, text variables, ...)
+  something HyperDRC can't evaluate yet (`getField()`, text variables, time-domain `length` or `skew` limits, ...)
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
   Use a nonempty string for a group or sheet name. An empty name, a missing name,
   a property such as `A.Reference` or a single number without units can invalidate the file.
@@ -155,6 +161,20 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   The JSON field `stats.track_lengths_unchecked` gives the number of lengths outside this range.
   The length of an arc is the one KiCad calculates. It is too short when the arc's mid point is more
   than half a turn from one of its ends.
+- `length`, `skew` and `via_count` select tracks, arcs, vias and pads by custom rule and
+  group items by rule and propagated net. `length_out_of_range` and `skew_out_of_range`
+  measure route length with KiCad's collinear track merging, pad/via clipping, stackup via
+  heights and pad-to-die lengths; time-domain limits (`ps`, `fs`) are marked not applied.
+  `too_many_vias` counts selected vias per net when `use_height_for_length_calcs` is enabled
+  (zero when disabled). `fromTo()` selects items on paths between matching pads; unread
+  copper graphics on the board mark `fromTo()` rules not applied.
+- `diff_pair_gap` and `diff_pair_uncoupled` check coupled parallel tracks and concentric arcs
+  of differential pairs (`diff_pair_gap_out_of_range`, `diff_pair_uncoupled_length_too_long`).
+  Intervening copper blocks coupling; unread copper graphics or out-of-range coordinates mark
+  the check incomplete (`stats.pair_gaps_unchecked`, `stats.pair_lengths_unchecked`).
+- Tuning profiles check named net classes for `missing_tuning_profile` (reported with no board
+  items) and apply layer width, differential pair gap and clearance rules with the
+  `tuning_profile_track_geometries` severity.
 - Vias and pads with "remove unused layers" have copper only where something of their net
   connects; elsewhere their bare hole is checked with the copper clearance.
 - A track with an end that touches no pad, via, pour or other track of its net is a
@@ -355,8 +375,10 @@ list (single-item checks, dangling items and keepouts run before the broad phase
 reports. Without `--timing` the report has no `timing` object.
 
 Distances and positions are in mm; for `track_angle`, `actual`, `gap` and `required` are in
-degrees. For `starved_thermal` these fields give spoke counts. If present,
-`ignored_spokes` gives the number that connect to an isolated island.
+degrees. For `starved_thermal` and `too_many_vias` these fields give whole counts. If present,
+`ignored_spokes` gives the number that connect to an isolated island. `missing_tuning_profile`
+has an empty `items` array. `stats` also includes `net_lengths_unchecked`,
+`pair_gaps_unchecked` and `pair_lengths_unchecked`.
 `actual` is more than `required` when a maximum is exceeded. `actual` is clamped at 0
 for overlapping items, as in KiCad's reports. `rule` names the custom rule (or keepout) behind a finding, when there is
 one. Item `kind` is `track`, `arc`, `via`, `pad`, `zone`, `footprint` or `edge`. `layer` is empty when the finding applies to several layers (two through
@@ -371,7 +393,7 @@ order is fixed: sorted by type and then by item, identical for any thread count.
   report when present, and creepage then says it is not fully checked), and custom
   `disallow text` / `disallow graphic` rules (reported as not applied).
 - Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
-- A few custom rule functions: `fromTo()`, `getField()`, component classes, and the
+- A few custom rule functions: `getField()`, component classes, and the
   `'A'`/`'B'` forms of the area functions. A rule using one is reported as not applied.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the

@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hd {
@@ -39,10 +40,15 @@ enum class Constraint : std::uint8_t {
     Creepage,
     TrackAngle,          // degrees
     TrackSegmentLength,
+    Length,
+    Skew,
     ViaDangling,
     ZoneConnection,
     ThermalGap,
     MinSpokes,
+    ViaCount,  // unitless
+    DiffPairGap,
+    DiffPairUncoupled,  // maximum length outside the coupled parts
     Other,
 };
 const char* constraint_name(Constraint c);
@@ -72,6 +78,8 @@ inline constexpr std::uint32_t kAnyVia = kThroughVias | kMicroVias | kBlindVias 
 // item: conditions see nothing else, so items with equal RuleItems get equal answers).
 enum class RuleItemType : std::uint8_t { Track, Arc, Via, Pad, Zone, Footprint, Graphic, Other };
 
+using FromTo = std::pair<std::string, std::string>;  // ordered pad patterns
+
 struct RuleItem {
     RuleItemType type = RuleItemType::Other;
     bool connected = false;  // tracks, vias, pads, copper zones (a net, possibly "no net")
@@ -92,6 +100,7 @@ struct RuleItem {
     double local_clearance = -1;  // zones: their own clearance (max'ed with the implicit rules), nm; -1 none
     int id = -1;             // the checker's own id for the item, passed back to RuleWorld
     int cache_index = -1;    // index in the immutable array passed to cache_items, else -1
+    std::vector<FromTo> paths;  // the fromTo calls that select this item
     int area_class = -1;     // the checker's answers to the area functions for this item (see RuleWorld::area)
 };
 
@@ -144,6 +153,7 @@ struct Condition {
     // NetName, NetClass, Net, inDiffPair, isCoupledDiffPair, hasNetclass and hasExactNetclass.
     // Otherwise every item of a net gets the same answer.
     bool per_item = false;
+    std::vector<FromTo> path_calls;
     // Every area or courtyard function call: (function, argument), each once.
     std::vector<std::pair<AreaFn, std::string>> area_calls;
 };
@@ -171,8 +181,9 @@ std::optional<double> evaluate_number(std::string_view text);
 struct RuleConstraint {
     Constraint type = Constraint::Other;
     std::string name;  // as written
-    std::optional<double> min, opt, max;  // nm
+    std::optional<double> min, opt, max;  // nm, degrees or whole counts
     std::uint32_t disallow = 0;
+    bool within_diff_pairs = false;  // skew: compare only differential pair partners
 };
 
 // Where a rule applies: (layer outer|inner|NAME), else everywhere.
@@ -192,7 +203,7 @@ struct DruRule {
     std::optional<Condition> condition;
     // Why the rule can't be applied (empty: it can, or it has nothing HyperDRC checks).
     std::vector<std::string> not_applied;
-    bool checked() const;             // has a constraint of a type HyperDRC checks
+    bool checked() const;             // has a constraint that affects a check
     bool applied() const { return checked() && not_applied.empty(); }
 };
 
@@ -201,6 +212,9 @@ struct RuleFile {
     std::vector<DruRule> rules;
     std::vector<std::string> errors;  // problems with the file itself (KiCad would reject it)
 };
+
+// Test the pair condition of a differential tuning profile.
+bool tuning_pair(const RuleWorld& world, const RuleItem& a, const RuleItem* b, Constraint c);
 
 // Parse rule file text. Copper layer names resolve (layer ...) items (index order); names
 // not in it are matched against KiCad's non-copper layers. Never throws: problems go to

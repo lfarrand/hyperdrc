@@ -118,8 +118,8 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(self.action.summary({"violations": [{"description": "x"}], "seconds": 1}), "1 violation in 1.000 s.\n  x")
 
     def test_unchecked_tracks(self):
-        stats = {"track_joints_unchecked": 2, "track_lengths_unchecked": 1}
-        self.assertIn("Not checked yet: 2 track joint(s), 1 track length(s).",
+        stats = {"track_joints_unchecked": 2, "track_lengths_unchecked": 1, "net_lengths_unchecked": 3}
+        self.assertIn("Not checked yet: 2 track joint(s), 1 track length(s), 3 net length(s).",
                       self.action.summary({"stats": stats}))
         self.assertNotIn("Not checked", self.action.summary({"stats": dict.fromkeys(stats, 0)}))
 

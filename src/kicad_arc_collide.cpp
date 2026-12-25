@@ -115,6 +115,10 @@ int intersect(Vec c, double r, Vec a, Vec b, std::array<Vec, 2>& out) {
 
 }  // namespace
 
+int circle_intersections(Vec c, double r, Vec a, Vec b, std::array<Vec, 2>& out) {
+    return intersect(c, r, a, b, out);
+}
+
 ArcShape::ArcShape(Vec start, Vec mid, Vec end, double width)
     : start_(start), end_(end), half_(std::trunc(width / 2)), centre_(kicad_arc_center(start, mid, end)) {
     radius_ = std::sqrt(norm2(start - centre_));
@@ -229,8 +233,12 @@ bool ArcShape::meets_rect(const BBox& r) const {
     return same(best.a, best.b);
 }
 
+double ArcShape::arc_length() const {
+    return std::abs(central_) * (std::numbers::pi / 180) * radius_;
+}
+
 // SHAPE_ARC::NearestPoints(SHAPE_ARC).
-bool ArcShape::meets_arc(const ArcShape& o) const {
+double ArcShape::squared_distance(const ArcShape& o) const {
     double d = kFar;
     Vec u, v;
     auto closer = [&](Vec p, Vec q) {
@@ -241,10 +249,10 @@ bool ArcShape::meets_arc(const ArcShape& o) const {
             v = q;
         }
     };
-    auto overlapping = [&] {  // adjustForArcWidths
+    auto adjusted = [&] {  // adjustForArcWidths
         u = u + resized(v - u, half_);
         v = v + resized(u - v, o.half_);
-        return d < (half_ + o.half_) * (half_ + o.half_) || same(u, v);
+        return d < (half_ + o.half_) * (half_ + o.half_) ? 0.0 : norm2(u - v);
     };
     const double apart2 = norm2(centre_ - o.centre_);
     const double epsilon = std::round(std::min(radius_, o.radius_) / 1000);
@@ -252,29 +260,29 @@ bool ArcShape::meets_arc(const ArcShape& o) const {
 
     for (Vec p : {start_, end_})
         for (Vec q : {o.start_, o.end_}) closer(p, q);
-    if (d == 0) return true;
+    if (d == 0) return 0;
     // An end within the other's angles replaces a nearer pair.
     for (Vec p : {start_, end_}) {
         if (!o.in_slice(p)) continue;
         u = p;
         v = on_circle(o.centre_, o.whole_, p);
         d = norm2(u - v);
-        if (colocated || d == 0) return d == 0 || overlapping();
+        if (colocated || d == 0) return d == 0 ? 0 : adjusted();
     }
     for (Vec p : {o.start_, o.end_}) {
         if (!in_slice(p)) continue;
         u = on_circle(centre_, whole_, p);
         v = p;
         d = norm2(u - v);
-        if (colocated || d == 0) return d == 0 || overlapping();
+        if (colocated || d == 0) return d == 0 ? 0 : adjusted();
     }
-    if (colocated) return false;  // the distance between two ends, without the widths
+    if (colocated) return d;  // the distance between two ends, without the widths
 
     std::array<Vec, 2> cross;
     const int n = intersect(centre_, whole_, o.centre_, o.whole_, cross);
     for (int i = 0; i < n; ++i) {
         const Vec p = cross[static_cast<std::size_t>(i)];
-        if (in_slice(p) && o.in_slice(p)) return true;
+        if (in_slice(p) && o.in_slice(p)) return 0;
     }
     // The closest points of the two whole circles.
     const bool contained = apart2 < (radius_ - o.radius_) * (radius_ - o.radius_);
@@ -283,13 +291,13 @@ bool ArcShape::meets_arc(const ArcShape& o) const {
     const bool p_in = in_slice(p), q_in = o.in_slice(q);
     if (p_in && q_in) {
         closer(p, q);
-        return overlapping();
+        return adjusted();
     }
     if (q_in)
         for (Vec e : {start_, end_}) closer(e, q);
     if (p_in)
         for (Vec e : {o.start_, o.end_}) closer(p, e);
-    return overlapping();
+    return adjusted();
 }
 
 }  // namespace hd::kicad_arc

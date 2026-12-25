@@ -38,10 +38,11 @@ std::string degrees(double x) {
     return s;
 }
 
-// Values are mm, degrees for angles, or whole spokes for thermal reliefs.
+// A violation's actual, gap and required in mm, degrees or whole counts.
 bool in_degrees(const Violation& v) { return v.type == vt::kTrackAngle; }
 std::string value(const Violation& v, double x, int decimals = 6) {
     if (v.type == vt::kStarved) return std::to_string(static_cast<std::int64_t>(x));
+    if (v.type == vt::kViaCount) return std::to_string(std::llround(x));
     if (!in_degrees(v)) return mm(x, decimals);
     return decimals == 6 ? degrees(x) : mm(x * 1e6, decimals);
 }
@@ -147,7 +148,9 @@ std::string custom_rules_json(const Rules& rules) {
         const DruRule& r = f.rules[i];
         const char* status = !r.checked() ? "not checked" : (r.applied() && f.errors.empty()) ? "applied" : "not applied";
         o << (i ? ", " : "") << "{\"name\": " << json_string(r.name) << ", \"line\": " << r.line << ", \"status\": \"" << status
-          << "\", \"why\": [";
+          << "\"";
+        if (r.condition && !r.condition->path_calls.empty()) o << ", \"from_to\": true";
+        o << ", \"why\": [";
         for (std::size_t k = 0; k < r.not_applied.size(); ++k) o << (k ? ", " : "") << json_string(r.not_applied[k]);
         o << "]}";
     }
@@ -186,6 +189,7 @@ std::map<std::string, std::size_t> count_by_type(const DrcResult& r) {
 std::string describe(const Board& b, const Violation& v) {
     std::ostringstream s;
     s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": ";
+    if (v.type == vt::kMissingProfile) return s.str() + v.rule_label;
     if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
     else if (v.type == vt::kIsolated) s << "zone fill has no path to a pad";
     else if (v.type == vt::kStarved) {
@@ -193,14 +197,21 @@ std::string describe(const Board& b, const Violation& v) {
         if (v.ignored_spokes) s << ", " << v.ignored_spokes << " connected to an isolated island";
     } else if (v.type == vt::kUnconnected) s << "missing connection between items";
     else if (v.type == vt::kTrackDangling) s << "an end is not connected";
+    else if (v.type == vt::kViaCount)
+        s << (v.actual > v.required ? "too many vias" : "too few vias") << " ("
+          << value(v, v.actual) << (v.actual > v.required ? " > " : " < ") << value(v, v.required) << ")";
     else if (v.type == vt::kViaDangling) s << "connected on fewer than two layers";
-    else {
+    else if (v.type == vt::kSkew) {
+        s << mm(v.actual, 6) << " mm (" << (std::abs(v.actual) > v.required ? "max " : "min ") << mm(v.required, 6) << " mm)";
+    } else {
         const char* unit = in_degrees(v) ? " deg" : " mm";
-        s << value(v, v.actual, 3) << unit << (v.actual > v.required ? " > " : " < ") << value(v, v.required, 3) << unit;
+        const int digits = v.type == vt::kLength ? 6 : 3;
+        s << value(v, v.actual, digits) << unit << (v.actual > v.required ? " > " : " < ") << value(v, v.required, digits) << unit;
     }
     if (std::string l = layer_name(b, v.layer); !l.empty()) s << " on " << l;
     s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm:";
     for (std::size_t k = 0; k < v.items.size(); ++k) {
+        if (v.type == vt::kViaCount && k > 0) break;
         ItemInfo i = info(b, v.items[k], k < v.nets.size() ? v.nets[k] : -1);
         s << (k ? " /" : "") << " " << (i.label.empty() ? i.kind : i.label);
         if (!i.net.empty()) s << " " << i.net;
@@ -246,6 +257,7 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << "  \"threads\": " << r.threads_used << ",\n";
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()
        << ", \"track_joints_unchecked\": " << r.track_joints_unchecked
+       << ", \"net_lengths_unchecked\": " << r.net_lengths_unchecked
        << ", \"track_lengths_unchecked\": " << r.track_lengths_unchecked
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()

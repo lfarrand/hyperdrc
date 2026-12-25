@@ -1,0 +1,6 @@
+(version 1)
+(rule custom_gap (condition "A.inDiffPair('CG*')") (constraint diff_pair_gap (max 0.6mm)))
+(rule diag_gap (condition "A.inDiffPair('DIAG*')") (constraint diff_pair_gap (max 0.6mm)))
+(rule diag_pass (condition "A.inDiffPair('DIAGP*')") (constraint diff_pair_uncoupled (max 1.999999mm)))
+(rule diag_fail (condition "A.inDiffPair('DIAGF*')") (constraint diff_pair_uncoupled (max 1.999998mm)))
+(rule uncoupled (condition "!A.inDiffPair('DIAG*')") (constraint diff_pair_uncoupled (max 1mm)))

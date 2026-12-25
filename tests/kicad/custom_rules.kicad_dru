@@ -12,5 +12,5 @@
 (rule dp (condition "AB.isCoupledDiffPair()") (constraint clearance (min 0.05mm)))
 # a property tracks don't have is undefined: != is false too, so this never applies to them
 (rule undefined (condition "A.Via_Type != 'Through'") (constraint clearance (min 1mm)))
-# a rule HyperDRC can't apply yet must not stop the rest
+# neither endpoint exists on this board
 (rule later (condition "A.fromTo('U1-1', 'U2-1')") (constraint clearance (min 3mm)))
