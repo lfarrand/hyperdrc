@@ -46,6 +46,8 @@ std::size_t zones_not_checked(const Board& b);
 
 // The custom rule behind a violation ("" if none).
 std::string rule_name(const Rules& rules, const Violation& v);
+// An unsupported mask constraint can change a bridge finding.
+bool mask_rules_unchecked(const Rules& rules);
 // Whether every custom rule HyperDRC should check was applied (true without custom rules).
 bool custom_rules_complete(const Rules& rules);
 // The "custom_rules" object of the JSON report ("null" without a rule file).

@@ -5,7 +5,7 @@ full DRC takes, so you can re-check after every change. It checks the copper of 
 vias, pads and zone fills against each other, the board outline and rule areas, with the
 board's net classes and custom rules (creepage included), and finds exactly what KiCad's DRC
 finds for those checks on every board it has been compared on. It is a fast first pass, not
-yet a replacement: connectivity, silkscreen, solder mask and courtyard overlap are left to
+yet a replacement: connectivity, silkscreen and courtyard overlap are left to
 KiCad (see [What it doesn't check yet](#what-it-doesnt-check-yet)).
 
 ## 1. Get it
@@ -159,6 +159,14 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   The JSON field `stats.track_lengths_unchecked` gives the number of lengths outside this range.
   The length of an arc is the one KiCad calculates. It is too short when the arc's mid point is more
   than half a turn from one of its ends.
+- `solder_mask_bridge` checks both faces. The board sets the minimum width of
+  mask between openings. A pad margin overrides the footprint margin. The
+  footprint margin overrides the board margin. The project sets the clearance
+  from an opening to other copper. Fill zones in KiCad before you run this check.
+  HyperDRC applies the board and footprint permissions for solder mask bridges.
+  It also checks which side of each via has a mask cover. A custom
+  `solder_mask_expansion`, `bridged_mask` or `solder_mask_sliver` constraint
+  makes the check incomplete. Other constraints in the same rule still apply.
 - On copper layers, HyperDRC checks the strokes of board and footprint text, visible
   fields and rectangular text boxes. It checks clearance to other copper, holes and board
   edges. Custom text bans on copper layers also apply to hidden fields.
@@ -332,16 +340,21 @@ reports. Without `--timing` the report has no `timing` object.
 Distances and positions are in mm; for `track_angle`, `actual`, `gap` and `required` are in
 degrees. `actual` is more than `required` when a maximum is exceeded. `actual` is clamped at 0
 for overlapping items, as in KiCad's reports. `rule` names the custom rule (or keepout) behind a finding, when there is
-one. Item `kind` is `track`, `arc`, `via`, `pad`, `zone`, `footprint`, `graphic` or `edge`. `layer` is empty when the finding applies to several layers (two through
+one. Item `kind` is `track`, `arc`, `via`, `pad`, `zone`, `footprint`, `graphic`, `text` or `edge`. `layer` is empty when the finding applies to several layers (two through
 vias, say). Item `uuid`s match KiCad's, so findings can be matched with a
 `kicad-cli pcb drc --format json` report (that is what `tools/bench.py` does). The violation
 order is fixed: sorted by type and then by item, identical for any thread count.
+
+A solder mask bridge normally names two items. An opening without copper or
+a free pad can expose two other items on different nets. In this case the
+report names the opening and both items. The three distance fields are zero
+for this case. KiCad 10.0.9 writes only the first two IDs in its JSON report.
 
 ## What it doesn't check yet
 
 - **Connectivity**: unconnected items, dangling tracks and vias, isolated copper, starved
   thermal reliefs.
-- **Unsupported text on copper.** This includes knockout and outline text, variables,
+- **Unsupported text on copper or solder mask.** This includes knockout and outline text, variables,
   complex markup and boxes at non-cardinal angles. See [ROADMAP.md](ROADMAP.md) for
   all limits. The report also lists tables, dimensions, targets and barcodes on copper.
 - **Creepage along copper graphics and text**: the report says that creepage is not fully
@@ -360,7 +373,7 @@ order is fixed: sorted by type and then by item, identical for any thread count.
 - **Items of an unknown kind.** A newer KiCad can write item kinds that HyperDRC does not
   know. Each one gives the note "unknown item kind" with its name, and the exit code is 3 when
   there is no violation.
-- Silkscreen overlap and clearance, solder mask bridges and courtyard overlap.
+- Silkscreen overlap and clearance, custom solder mask constraints and courtyard overlap.
 - A few custom rule functions: `fromTo()`, `getField()`, component classes, and the
   `'A'`/`'B'` forms of the area functions. A rule using one is reported as not applied.
 

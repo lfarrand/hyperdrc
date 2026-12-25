@@ -20,14 +20,18 @@ board's custom rules (`.kicad_dru`), area and courtyard conditions included, and
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
+HyperDRC checks solder mask bridges on both faces. It uses the mask openings,
+the minimum web width and the clearance to exposed copper. It applies the
+board and footprint exceptions and the tenting settings of each via.
+
 HyperDRC checks the copper strokes of board text, footprint labels and rectangular
 text boxes. It checks text height, stroke thickness and mirroring. Project limits apply to
 silkscreen text. Custom rules can specify limits on other layers. KiCad checks the
 thickness of outline fonts with the installed glyphs. HyperDRC marks this check
 incomplete when a positive minimum applies to an outline font.
 
-CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched 2,055
-findings on 13 KiCad demo boards and 77 test boards. There were no missed or extra
+CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched 2,175
+findings on 13 KiCad demo boards and 78 test boards. There were no missed or extra
 findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
 for some checks. This prevented comparison of 222 more findings. Two outline font
 thickness findings on `tinytapeout-demo` are outside the comparison.
@@ -52,7 +56,7 @@ HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson b
 Not checked yet: connectivity (unconnected and
 dangling items, isolated copper, starved thermals), knockout and outline text geometry,
 creepage along copper graphics and text, silkscreen clearance and overlap,
-solder mask bridges and courtyard overlap. Use it for fast iteration and KiCad's
+custom solder mask constraints and courtyard overlap. Use it for fast iteration and KiCad's
 DRC as the final sign-off; see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
 New here? Start with the [user guide](docs/USER_GUIDE.md).

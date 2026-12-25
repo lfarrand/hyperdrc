@@ -82,7 +82,9 @@ Items 1 to 20 (planned 2026-11-18):
 - **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
   top of it, and a measured answer on KiCad's IPC API.
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
-  solder mask bridges.
+  solder mask bridges (item 20, in progress). The bridge check uses the board
+  and project settings, local margins and via tenting. Item 81 adds the
+  custom mask constraints.
 
 See [the plan](PLAN.md) for the status of items 21 to 120.
 
@@ -133,7 +135,7 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 20 checked, 45 planned, 2 out of scope.
+KiCad 10.0.9 has 67 finding types: 21 checked, 44 planned, 2 out of scope.
 
 | KiCad type | Status |
 |---|---|
@@ -184,7 +186,7 @@ KiCad 10.0.9 has 67 finding types: 20 checked, 45 planned, 2 out of scope.
 | `generic_warning` | item 56 |
 | `generic_error` | item 56 |
 | `copper_sliver` | item 80 |
-| `solder_mask_bridge` | item 20 |
+| `solder_mask_bridge` | checked |
 | `silk_over_copper` | item 19 |
 | `silk_edge_clearance` | item 19 |
 | `silk_overlap` | item 19 |

@@ -75,9 +75,9 @@ Each kind has one status:
 
 | Status | On the board | In a footprint |
 |---|---|---|
-| Read | `gr_text`, `gr_text_box`, `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module` | `property`, `fp_text`, `fp_text_box`, `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `stackup`, `tstamp`, `transform` |
+| Read | `gr_text`, `gr_text_box`, `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `setup`, `group`, `generated`, `module` | `property`, `fp_text`, `fp_text_box`, `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `tags`, `zone`, `zone_connect`, `clearance`, `solder_mask_margin`, `net_tie_pad_groups`, `group`, `sheetname`, `stackup`, `tstamp`, `transform` |
 | Noted | `dimension`, `table`, `barcode`, `target` | `dimension`, `table`, `barcode` |
-| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `title_block`, `setup`, `property`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `descr`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `component_classes`, `embedded_files`, `solder_mask_margin`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `solder_paste_ratio`, `thermal_width`, `thermal_gap` |
+| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `title_block`, `property`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `descr`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `component_classes`, `embedded_files`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `solder_paste_ratio`, `thermal_width`, `thermal_gap` |
 
 <!-- item-kinds:end -->
 
@@ -147,6 +147,32 @@ fabrication layers. An outline font needs a different thickness check. KiCad shr
 the glyphs of the resolved font and tests the number of outlines and holes. It expands
 the result and tests the change in area. HyperDRC records an incomplete check for a
 positive minimum on these fonts. It still checks their height and mirroring.
+
+## Solder mask bridges
+
+KiCad 10.0.9 checks individual openings in `testMaskBridges`. The union of
+mask polygons is for the silk check. A union would lose the item IDs that
+identify a bridge. HyperDRC builds a grid of opening parts for each face.
+Mask graphics and mask text stay out of the copper grid. When negative
+solder-mask margins make the clearance negative, HyperDRC follows KiCad 10.0.9's
+negative-clearance collision rules (`PointInside` on vertex 0 for two
+`SHAPE_LINE_CHAIN_BASE` shapes, and shrunk opening bounding boxes for zone
+fills).
+
+The test between openings uses `solder_mask_min_width`. The test against
+covered copper or a zone fill uses the project value of
+`solder_mask_to_copper_clearance`. Both tests use the effective shape and
+the applicable margins. Neither subtracts the copper clearance tolerance.
+A track with an opening includes the margin in its width. A tented via
+adds no margin. The checker uses the net after propagation.
+
+An opening without copper or a free pad must expose two positive net codes
+that differ. The checker collects the exposed items for each opening on each
+face. It reports the opening and the two items. KiCad gives all three to
+`SetItems`, but `RC_ITEM::GetJsonViolation` writes only the first two.
+The second item can change with thread order. The comparison matches each
+KiCad occurrence to one finding with the same opening and one of its two
+exposed items. Each finding can match only once.
 
 ## Connectivity
 

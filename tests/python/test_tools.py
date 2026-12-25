@@ -66,6 +66,30 @@ class ScanTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bench.parse_sexpr("(a")
 
+    def test_mask_witnesses(self):
+        scope = bench.checked_uuids('(kicad_pcb (gr_line (layer F.Mask) (uuid g)) (via (uuid v))'
+                                    ' (segment (uuid t)) (gr_text "A" (layer B.Mask) (uuid m))'
+                                    ' (footprint "P" (fp_rect (layer B.Mask) (uuid f))))')
+        self.assertEqual(scope, set("gvtmf"))
+        for opening in ("g", "m", "f"):
+            self.assertFalse(bench.in_scope(scope, "clearance", [opening, "v"]))
+            self.assertFalse(bench.in_scope(scope, "items_not_allowed", [opening]))
+            self.assertTrue(bench.in_scope(scope, "solder_mask_bridge", [opening, "v"]))
+
+        def report(*rows):
+            return {"violations": [{"type": "solder_mask_bridge", "severity": "error",
+                                    "items": [{"uuid": u} for u in row]} for row in rows]}
+
+        ours = report("gvt", "gvf")
+        for pairs in (("gv", "gt"), ("gv", "gv"), ("gt", "gf")):
+            self.assertEqual(bench.compare_reports(report(*pairs), ours, scope)["both"], 2)
+        self.assertEqual(bench.compare_reports(report("gt"), ours, scope)["extra"], 1)
+        self.assertEqual(bench.compare_reports(report("gv", "gv", "gv", "gv"), ours, scope)["missed"], 2)
+        self.assertEqual(bench.compare_reports(report("gm"), ours, scope)["missed"], 1)
+        warning = report("gv", "gt")
+        warning["violations"][0]["severity"] = "warning"
+        self.assertEqual(bench.compare_reports(warning, ours, scope)["severity_diff"], 1)
+
     def test_checked_uuids(self):
         self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad", "fp", "old"})
         self.assertEqual(bench.checked_uuids('(kicad_pcb x (segment (start 0 0)) (gr_line (layer)))'), set())
@@ -1058,8 +1082,11 @@ class RunTests(unittest.TestCase):
         row = bench.bench_board(pcb, os.environ["HD_BIN"], self.out, bench.find_kicad_cli())
         c = row["compare"]
         self.assertEqual((c["both"], c["capped"], c["missed"], c["extra"], c["severity_diff"]),
-                         (199, 31, 0, 0, 0))
-        self.assertEqual(row["hyperdrc_counts"], {"shorting_items": 230})
+                         (398, 62, 0, 0, 0))
+        self.assertEqual(row["hyperdrc_counts"], {"shorting_items": 230, "solder_mask_bridge": 230})
+        for kind in ("shorting_items", "solder_mask_bridge"):
+            self.assertEqual(c["by_type"][kind]["both"], 199)
+            self.assertEqual(c["by_type"][kind]["capped"], 31)
         with open(os.path.join(self.out, board.name + ".kicad.json")) as f:
             report = json.load(f)
         clearances = [v for v in report["violations"] if v["type"] == "clearance"]
@@ -1106,6 +1133,14 @@ class RunTests(unittest.TestCase):
 
 
 class PrivateSummaryTests(unittest.TestCase):
+    def test_mask_item_count(self):
+        for kind, valid in (("solder_mask_bridge", (2, 3)), ("clearance", (2,))):
+            for n in range(5):
+                finding = {"type": kind, "severity": "error", "items": [{"uuid": str(i)} for i in range(n)]}
+                report = {"complete": True, "custom_rules": None, "stats": {"zones_not_checked": 0},
+                          "counts": {kind: 1}, "violations": [finding]}
+                self.assertEqual(private_summary.complete(report), n in valid)
+
     def test_only_numbers_leave_the_job(self):
         secret = "synthetic-rule-text"
         report = {"seconds": 0.015, "threads": 2, "complete": True,

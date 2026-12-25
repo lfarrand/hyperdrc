@@ -100,7 +100,7 @@ Item 11 skipped the copper strokes on `text_comb`.
 | interf_u | −4.6% | +1.4% | 8.979 | 9.012 | +0.4% |
 | CM5_MINIMA_3 | −2.7% | +2.0% | 42.164 | 43.143 | +2.3% |
 
-The 77 test boards in `tests/kicad` include the following cases.
+The 78 test boards in `tests/kicad` include the following cases.
 
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
@@ -108,6 +108,7 @@ The 77 test boards in `tests/kicad` include the following cases.
   layers and hole spacing at a limit
 - Text height, effective pen width, mirroring, layer conditions and custom limits
 - Copper text, alignment, overbars, multiline text, footprint fields, boxes and area rules
+- Solder mask openings, web width, local margins, mask clearance to copper and via tenting
 - Track angles in each direction, segment lengths, group membership and sheet membership
 - Copper graphics: each shape, net ties, groups and sheets; circles in custom pads; layer names with escapes
 - 35 creepage cases, including rotated slots and four project tolerances for curved walls
@@ -146,6 +147,32 @@ Notes:
 - **jetson-agx-thor-baseboard**: the 357 clearance findings are tracks and vias against its
   zone fills; its 34 footprint keepouts bar copper pours and footprints, and nothing breaks
   them.
+
+## Solder mask bridges on macOS
+
+On 2026-12-25, HyperDRC matched 1,214 findings on 78 fixtures and 961 on all
+13 demos. The matches included 48 mask bridges on the fixtures and 71 on the
+demos. There were no missed findings, extra findings or severity differences.
+KiCad stopped at its limits before it could confirm 222 more findings.
+The comparison used new KiCad 10.0.9 reports on the fixtures and saved
+10.0.9 reports on the demos. It did not include the private board.
+
+On the separate board with 230 pairs of overlapping pads, HyperDRC found
+230 shorts and 230 mask bridges. KiCad stopped at 199 for each type.
+This gave 398 matches and 62 findings above the limits.
+
+The timing test used one thread on an ARM64 Mac with Apple Clang 21.
+It used `bench.run_hyperdrc` and alternated the two Release builds.
+The base included items 79, 10, 86, 11 and 12 (tree `1e86a559`).
+Each series used the median process CPU time of four runs per build.
+Other builds ran at the same time. The variation on video was larger
+than the measured change.
+
+| Board | First change | Second change | Final base (ms) | Final with item 20 (ms) | Final change |
+|---|---:|---:|---:|---:|---:|
+| video | -10.1% | +9.0% | 70.292 | 73.860 | +5.1% |
+| vme-wren | +1.3% | -0.9% | 628.124 | 633.608 | +0.9% |
+| jetson-agx-thor-baseboard | +2.1% | +0.8% | 515.548 | 533.549 | +3.5% |
 
 ## Items 21 to 23 on macOS
 

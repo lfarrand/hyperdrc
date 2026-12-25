@@ -33,6 +33,7 @@
 #include <thread>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace hd {
 
@@ -44,6 +45,7 @@ const char* kind_name(ItemKind k) {
         case ItemKind::Pad: return "pad";
         case ItemKind::Zone: return "zone";
         case ItemKind::Footprint: return "footprint";
+        case ItemKind::MaskGraphic:
         case ItemKind::Graphic: return "graphic";
         case ItemKind::Text: return "text";
     }
@@ -119,7 +121,8 @@ auto ref_key(const ItemRef& r) { return std::make_tuple(static_cast<int>(r.kind)
 
 class Grid {
 public:
-    Grid(const std::vector<Shape>& shapes) {
+    template <class T>
+    Grid(const std::vector<T>& shapes) {
         BBox all = shapes.front().box;
         double extent = 0;
         for (const auto& s : shapes) {
@@ -772,7 +775,7 @@ struct Checker {
         }
         for (std::size_t i = 0; i < board.texts.size(); ++i) {
             const Text& t = board.texts[i];
-            if (t.strokes.empty()) continue;
+            if (t.strokes.empty() || t.layer >= nl) continue;
             Shape s;
             s.src = ItemKind::Text;
             s.src_index = s.item = static_cast<int>(i);
@@ -1276,6 +1279,7 @@ struct Checker {
             case ItemKind::Footprint: return board.footprints[i].uuid;
             case ItemKind::Text: return board.texts[i].uuid;
             case ItemKind::Graphic: return board.graphics[i].uuid;
+            case ItemKind::MaskGraphic: return board.mask_graphics[i].uuid;
             case ItemKind::Edge: break;
         }
         return board.edges[i].uuid;
@@ -1813,6 +1817,7 @@ struct Checker {
             case ItemKind::Footprint: return board.footprints[i].back ? layer_bit(nlayers() - 1) : layer_bit(0);
             case ItemKind::Graphic: return layer_bit(board.graphics[i].layer);
             case ItemKind::Text: return layer_bit(board.texts[i].layer);
+            case ItemKind::MaskGraphic:
             case ItemKind::Edge: return 0;
         }
         return 0;
@@ -1854,6 +1859,7 @@ struct Checker {
             case ItemKind::Text:
                 for (std::uint32_t s : text_shapes[i]) add(shapes[s].box);
                 break;
+            case ItemKind::MaskGraphic:
             case ItemKind::Edge: break;
         }
         return b;
@@ -2098,9 +2104,393 @@ struct Checker {
                 case ItemKind::Graphic: s.rkey = graphic_key[i]; break;
                 case ItemKind::Text: s.rkey = text_key[i]; break;
                 case ItemKind::Edge:
+                case ItemKind::MaskGraphic:
                 case ItemKind::Footprint: break;
             }
         }
+    }
+
+    // DRC_TEST_PROVIDER_SOLDER_MASK::testMaskBridges uses the effective shapes
+    // of individual items. The union of openings is only for the silk check.
+    struct MaskPart : Shape {
+        double expansion = 0;
+        int footprint = -1;
+        bool simple = false;  // An opening with no copper of its own, or a free pad.
+        ItemRef ref() const { return {src, src_index}; }
+    };
+
+    static bool bare_npth(const Pad& p) {
+        if (p.attr != PadAttr::NPTH) return false;
+        for (const auto& c : p.copper) {
+            if (c.kind != PadShapeKind::Circle && c.kind != PadShapeKind::Oval) return false;
+            if (c.size.x > p.drill.x || (c.kind == PadShapeKind::Oval && c.size.y > p.drill.y)) return false;
+        }
+        return true;
+    }
+
+    bool mask_allowed(int fp) const {
+        return fp >= 0 && board.footprints[static_cast<std::size_t>(fp)].has_attribute("allow_soldermask_bridges");
+    }
+
+    bool mask_tie(const MaskPart& a, const MaskPart& b) const {
+        if (a.footprint < 0) return false;
+        const auto& fp = board.footprints[static_cast<std::size_t>(a.footprint)];
+        if (!fp.is_net_tie()) return false;
+        if (b.unconnected || b.src == ItemKind::MaskGraphic) return true;
+        if (a.src == ItemKind::Graphic) return tied(a, b.net);
+        const Pad* pad = pad_of(a);
+        if (!pad) return false;
+        const int group = fp.net_tie_group(pad->number);
+        if (group < 0) return false;
+        for (int i = fp.first_pad; i < fp.first_pad + fp.pad_count; ++i) {
+            const auto& p = board.pads[static_cast<std::size_t>(i)];
+            if (p.net == b.net && fp.net_tie_group(p.number) == group) return true;
+        }
+        return false;
+    }
+
+    bool mask_exempt(const MaskPart& a, const MaskPart& b) const {
+        if (a.footprint >= 0 && a.footprint == b.footprint) {
+            if (board.allow_mask_bridges_in_footprints || mask_allowed(a.footprint)) return true;
+            const Pad* x = pad_of(a);
+            const Pad* y = pad_of(b);
+            if (x && y && same_logical_pad(*x, *y)) return true;
+        }
+        return mask_tie(a, b) || mask_tie(b, a);
+    }
+
+    // The aperture can expose several strokes of the same item. Keep one
+    // entry per item, separately on each face.
+    struct Exposed {
+        int net;
+        Vec pos;
+        bool in_opening_footprint;
+    };
+    using Exposures = std::map<std::pair<ItemKind, int>, std::map<std::pair<ItemKind, int>, Exposed>>;
+
+    void mask_triplets(const Exposures& exposed, int layer, int copper_layer, bool all_tracks, std::vector<Violation>& out) const {
+        for (const auto& [opening, items] : exposed) {
+            for (auto it = items.begin(); it != items.end(); ++it) {
+                bool track = false;
+                for (auto prev = items.begin(); prev != it; ++prev) {
+                    const auto& [a, x] = *prev;
+                    const auto& [b, y] = *it;
+                    if (x.net == y.net) continue;
+                    // KiCad reports a zone immediately against the first
+                    // exposed net. Only item tests generate pending collisions.
+                    if (b.first == ItemKind::Zone && prev != items.begin() &&
+                        (a.first == ItemKind::Zone || x.net == items.begin()->second.net)) continue;
+                    if (x.in_opening_footprint && y.in_opening_footprint && a.first == ItemKind::Pad && b.first == ItemKind::Pad) {
+                        const auto& p = board.pads[static_cast<std::size_t>(a.second)];
+                        const auto& q = board.pads[static_cast<std::size_t>(b.second)];
+                        const auto& fp = board.footprints[static_cast<std::size_t>(p.footprint)];
+                        const int group = fp.net_tie_group(p.number);
+                        if (same_logical_pad(p, q) || (group >= 0 && group == fp.net_tie_group(q.number))) continue;
+                    }
+                    if (a.first == ItemKind::Track && !all_tracks && std::exchange(track, true)) continue;
+                    Violation v;
+                    v.type = vt::kMaskBridge;
+                    v.layer = b.first == ItemKind::Zone && prev == items.begin() ? copper_layer : layer;
+                    v.pos = y.pos;
+                    v.items = {{opening.first, opening.second}, {a.first, a.second}, {b.first, b.second}};
+                    out.push_back(std::move(v));
+                }
+            }
+        }
+    }
+
+    // Shrunk bounding box for a negative solder-mask clearance, as KiCad's BOX2::Inflate(delta)
+    // computes it (libs/kimath/include/math/box2.h): each axis shrinks by |delta| on both sides,
+    // collapsing to its midpoint with size 0 when |2 * delta| exceeds its extent.
+    static BBox shrink_box(const BBox& b, double delta) {
+        const double w = b.maxx - b.minx, h = b.maxy - b.miny;
+        const double dx = w < -2 * delta ? w * 0.5 : -delta;
+        const double dy = h < -2 * delta ? h * 0.5 : -delta;
+        return {b.minx + dx, b.miny + dy, b.maxx - dx, b.maxy - dy};
+    }
+
+    static bool box_hits_polygon(const BBox& box, const Polygon& poly) {
+        if (!box.overlaps(poly.box())) return false;
+        if (box.minx == box.maxx || box.miny == box.maxy) {
+            return closest_segment_polygon({box.minx, box.miny}, {box.maxx, box.maxy}, poly, 1).dist <= kTouch;
+        }
+        const Polygon rect({{{box.minx, box.miny}, {box.maxx, box.miny}, {box.maxx, box.maxy}, {box.minx, box.maxy}}});
+        return closest_polygons(rect, poly, 1).dist <= kTouch;
+    }
+
+    // KiCad's SHAPE_LINE_CHAIN_BASE::PointInside (libs/kimath/src/geometry/shape_line_chain.cpp):
+    // ray in +x; on an upright rectangle the left and bottom edges are inside, top and right are
+    // outside. Coordinates are rounded to whole nanometres.
+    static bool kicad_point_inside(const Polygon& poly, Vec pt) {
+        if (!poly.box().overlaps({pt.x - 1, pt.y - 1, pt.x + 1, pt.y + 1})) return false;
+        const kicad_int::P p{std::llround(pt.x), std::llround(pt.y)};
+        std::vector<std::uint32_t> near;
+        poly.edges_near({pt.x - 1, pt.y - 1, poly.box().maxx + 1, pt.y + 1}, near);
+        bool inside = false;
+        for (std::uint32_t ei : near) {
+            const Vec ea = poly.edge_a(ei), eb = poly.edge_b(ei);
+            const kicad_int::P v0{std::llround(ea.x), std::llround(ea.y)};
+            const kicad_int::P v1{std::llround(eb.x), std::llround(eb.y)};
+            if ((v0.y >= p.y) == (v1.y >= p.y)) continue;
+            if (p.x - v0.x < kicad_int::rescale(v1.x - v0.x, p.y - v0.y, v1.y - v0.y)) inside = !inside;
+        }
+        return inside;
+    }
+
+    // Vertex 0 that KiCad tests in Collide(SHAPE_LINE_CHAIN_BASE, SHAPE_LINE_CHAIN_BASE):
+    // SHAPE_RECT::Outline() starts at its top-left corner (minx, miny); SHAPE_SIMPLE starts at
+    // rings()[0][0].
+    static std::optional<Vec> kicad_first_vertex(const CoreShape& s) {
+        if (!s.poly || s.poly->rings().empty() || s.poly->rings()[0].empty()) return std::nullopt;
+        if (s.rect) return Vec{s.poly->box().minx, s.poly->box().miny};
+        return s.poly->rings()[0][0];
+    }
+
+    // KiCad 10.0.9's SHAPE::Collide for a negative solder-mask clearance (limit < 0).
+    // Non-negative clearances use `collides` and stay untouched.
+    static bool mask_collides_negative(const MaskPart& a, const MaskPart& b, double limit, double gap, const Closest& c) {
+        // Straight cores (circles and segments, no polygons, no arcs): KiCad compares
+        // dist_sq == 0 || dist_sq < (limit + r_a + r_b)^2.
+        if (!a.poly && !b.poly && !a.curved && !b.curved) {
+            const double m = limit + a.r + b.r;
+            if (const auto d = tie(a, b, gap, std::abs(m) - a.r - b.r))
+                return kicad_int::collides(*d, std::llround(limit), kicad_half(a.r), kicad_half(b.r));
+            return c.dist <= kTouch || c.dist < std::abs(m);
+        }
+        // Plain polygons (r == 0 on both sides):
+        // - SHAPE_RECT vs SHAPE_LINE_CHAIN_BASE (a.rect != b.rect): Collide returns true iff
+        //   closest_dist == 0 (touching or overlapping).
+        // - SHAPE_RECT vs SHAPE_RECT or SHAPE_LINE_CHAIN_BASE vs SHAPE_LINE_CHAIN_BASE:
+        //   SEG::Collide returns false for negative clearance, so only PointInside(vertex 0) hits.
+        if (a.poly && b.poly && a.r == 0 && b.r == 0) {
+            if (a.rect != b.rect) return c.dist <= kTouch;
+            const auto va = kicad_first_vertex(a), vb = kicad_first_vertex(b);
+            if (va && kicad_point_inside(*b.poly, *va)) return true;
+            if (vb && kicad_point_inside(*a.poly, *vb)) return true;
+            // Zone fills are triangulated into SHAPE_POLY_SET_TRIANGLEs whose vertices are the
+            // fill's vertices; any fill vertex inside the other polygon hits tri.GetPoint(0).
+            if (a.src == ItemKind::Zone) {
+                std::vector<std::uint32_t> near;
+                a.poly->edges_near(b.poly->box(), near);
+                for (std::uint32_t ei : near)
+                    if (kicad_point_inside(*b.poly, a.poly->edge_a(ei))) return true;
+            }
+            return false;
+        }
+        // One plain polygon (r == 0) vs one circle or segment (no poly, no arc):
+        if ((a.poly && a.r == 0 && !b.poly && !b.curved) || (b.poly && b.r == 0 && !a.poly && !a.curved)) {
+            const MaskPart& p = a.poly ? a : b;
+            const MaskPart& q = a.poly ? b : a;
+            // Collide(SHAPE_CIRCLE, SHAPE_LINE_CHAIN_BASE) needs closest_dist == 0 (dist <= r)
+            // when clearance < 0, since closest_dist >= 0 is never < clearance.
+            if (!p.rect && q.circle && c.dist > q.r + kTouch) return false;
+            return c.dist <= kTouch || c.dist < std::abs(limit + q.r);
+        }
+        // Rounded polygon (poly && r > 0: inner rect/poly plus boundary SHAPE_SEGMENTs of half
+        // width r) against another non-arc shape:
+        if ((a.poly || b.poly) && !a.curved && !b.curved) {
+            if (c.dist <= kTouch) return true;
+            if (a.poly && b.poly) {
+                double thresh = 0;
+                if (a.r > 0 && b.r > 0)
+                    thresh = std::max({std::abs(limit + a.r + b.r), std::abs(limit + a.r), std::abs(limit + b.r)});
+                else
+                    thresh = std::abs(limit + (a.r > 0 ? a.r : b.r));
+                return c.dist < thresh;
+            }
+            const MaskPart& p = a.poly ? a : b;
+            const MaskPart& q = a.poly ? b : a;
+            const double seg_thresh = std::abs(limit + p.r + q.r);
+            const double inner_thresh = (!p.rect && q.circle && c.dist > q.r + kTouch) ? 0.0 : std::abs(limit + q.r);
+            return c.dist < std::max(seg_thresh, inner_thresh);
+        }
+        // Curved shapes (arcs) with negative clearance: KiCad's SHAPE_ARC::Collide returns true on
+        // touching or overlapping shapes (dist_sq == 0) and squares negative clearance against
+        // circles, upright rectangles and arcs.
+        const MaskPart& other = a.curved ? b : a;
+        if (gap <= kTouch) return true;
+        return (other.circle || other.rect || other.curved) && gap < std::abs(limit);
+    }
+
+    void mask_checks(bool back, bool all_tracks, std::vector<Violation>& out) const {
+        if (!nlayers() || rules.severity(vt::kMaskBridge) == "ignore") return;
+        const int layer = back ? nlayers() - 1 : 0;
+        const auto bit = layer_bit(layer);
+        const std::string_view name = back ? "B.Mask" : "F.Mask";
+        int mask_layer = -1;
+        for (std::size_t i = 0; i < board.other_layers.size(); ++i)
+            if (board.other_layers[i].first == name) mask_layer = static_cast<int>(board.copper_layers.size() + i);
+
+        std::vector<MaskPart> openings;
+        // Pads use their mask-side shape even on a layer with no flashed copper.
+        auto add = [&](MaskPart s, const PadCopper& c) {
+            for (const auto& part : c.parts) {
+                static_cast<CoreShape&>(s) = core_of(c, part);
+                openings.push_back(s);
+            }
+        };
+        auto set_pad = [&](MaskPart& s, const Pad& p) {
+            s.footprint = p.footprint;
+            s.expansion = p.mask_expansion(layer);
+            s.simple = !p.layers || (p.free && p.net > 0 &&
+                                     short_net_name(board.nets[static_cast<std::size_t>(p.net)]).starts_with("unconnected-("));
+        };
+        for (std::size_t i = 0; i < board.pads.size(); ++i) {
+            const Pad& p = board.pads[i];
+            if (!p.mask[back] || bare_npth(p)) continue;
+            MaskPart s;
+            s.src = ItemKind::Pad;
+            s.src_index = static_cast<int>(i);
+            s.net = p.net;
+            s.layers = p.layers;
+            set_pad(s, p);
+            add(s, p.copper_on(layer));
+        }
+        for (std::size_t i = 0; i < board.mask_graphics.size(); ++i) {
+            const auto& g = board.mask_graphics[i];
+            if (g.layer != mask_layer) continue;
+            MaskPart s;
+            s.src = ItemKind::MaskGraphic;
+            s.src_index = static_cast<int>(i);
+            s.simple = true;
+            s.expansion = g.mask_margin;
+            s.footprint = g.footprint;
+            add(s, g.copper);
+        }
+        for (std::size_t i = 0; i < board.texts.size(); ++i) {
+            const auto& t = board.texts[i];
+            if (t.layer != mask_layer) continue;
+            MaskPart s;
+            s.src = ItemKind::Text;
+            s.src_index = static_cast<int>(i);
+            s.simple = true;
+            s.unconnected = true;
+            s.footprint = t.footprint;
+            for (const auto& stroke : t.strokes) {
+                s.a = stroke.a;
+                s.b = stroke.b;
+                s.r = stroke.radius;
+                openings.push_back(s);
+            }
+        }
+
+        // A track grows its effective width. A via adds the margin to the
+        // clearance only on an open face. Graphics add it on either test.
+        auto open = [&](const Shape& s) {
+            const auto i = static_cast<std::size_t>(s.src_index);
+            if (s.src == ItemKind::Via) return !board.vias[i].tented[back];
+            if (s.src == ItemKind::Track) return board.tracks[i].mask;
+            if (s.src == ItemKind::Graphic) return board.graphics[i].mask;
+            return s.src == ItemKind::Pad && board.pads[i].mask[back] && !bare_npth(board.pads[i]);
+        };
+        auto copper = [&](const Shape& shape) {
+            MaskPart s;
+            static_cast<Shape&>(s) = shape;
+            const auto i = static_cast<std::size_t>(s.src_index);
+            if (s.src == ItemKind::Pad) set_pad(s, board.pads[i]);
+            if (s.src == ItemKind::Graphic) {
+                s.footprint = board.graphics[i].footprint;
+                s.expansion = board.graphics[i].mask_margin;
+            }
+            if (s.src == ItemKind::Text) s.footprint = board.texts[i].footprint;
+            return s;
+        };
+        for (const Shape& shape : shapes) {
+            if (shape.kind != SKind::Copper || !(shape.layers & bit) || shape.src == ItemKind::Pad || !open(shape)) continue;
+            MaskPart s = copper(shape);
+            const auto i = static_cast<std::size_t>(s.src_index);
+            if (s.src == ItemKind::Via) {
+                s.r = half_of(board.vias[i].size);
+                s.expansion = std::max(board.mask_margin, -s.r);
+            }
+            if (s.src == ItemKind::Track) s.r += board.tracks[i].mask_margin;
+            openings.push_back(s);
+        }
+        if (openings.empty()) return;
+        for (auto& s : openings) s.box = core_box(s, std::max(0.0, s.expansion) + kEps);
+        Grid grid(openings);
+        Exposures exposed;
+        auto query = [&](const MaskPart& a, bool aperture) {
+            const double width = aperture ? board.mask_min_width : rules.mask_to_copper;
+            const auto box = core_box(a, std::max(0.0, a.expansion + width) + kEps);
+            grid.each_cell(box, [&](std::size_t cell) {
+                for (auto i = grid.begin(cell); i != grid.end(cell); ++i) {
+                    const auto& b = openings[*i];
+                    if (!box.overlaps(b.box) || (a.net > 0 && a.net == b.net)) continue;
+                    if (aperture && ref_key(a.ref()) >= ref_key(b.ref())) continue;
+                    if (grid.cell_of(std::max(box.minx, b.box.minx), std::max(box.miny, b.box.miny)) != cell) continue;
+                    if (a.src != ItemKind::Zone && mask_exempt(a, b)) continue;
+                    const double limit = width + a.expansion + b.expansion;
+                    if (a.src == ItemKind::Zone && limit < 0 && !box_hits_polygon(shrink_box(core_box(b, 0), limit), *a.poly)) continue;
+                    const auto ring = kicad_ring_gap(a, b, limit);
+                    const double reach = (limit < 0 ? std::abs(limit) : limit) + a.r + b.r + 2;
+                    const auto c = ring ? ring->c : closest_cores(a, b, reach);
+                    const double gap = ring ? ring->gap : c.dist - a.r - b.r;
+                    // Only a tie at the limit needs integer arithmetic.
+                    // A large margin can exceed the range of a squared distance.
+                    if (limit < 0) {
+                        if (!mask_collides_negative(a, b, limit, gap, c)) continue;
+                    } else if (gap >= limit - 2 && !collides(gap, limit, a, b)) {
+                        continue;
+                    }
+                    const Vec pos = (c.pa + c.pb) * 0.5;
+                    if (a.simple || b.simple) {
+                        const auto& hole = a.simple ? a : b;
+                        const auto& item = a.simple ? b : a;
+                        if (item.net > 0 && (item.layers & bit) && !mask_allowed(hole.footprint)) {
+                            const bool own = hole.footprint >= 0 && hole.footprint == item.footprint;
+                            exposed[{hole.src, hole.src_index}].try_emplace({item.src, item.src_index}, Exposed{item.net, pos, own});
+                        }
+                        continue;
+                    }
+                    if (a.src != ItemKind::Zone && mask_allowed(b.footprint)) continue;
+                    Violation v;
+                    v.type = vt::kMaskBridge;
+                    v.pos = pos;
+                    v.layer = a.src == ItemKind::Zone ? layer : mask_layer;
+                    v.actual = std::max(0.0, gap);
+                    v.gap = gap;
+                    v.required = limit;
+                    v.items = {a.ref(), b.ref()};
+                    if (ref_key(v.items[1]) < ref_key(v.items[0])) std::swap(v.items[0], v.items[1]);
+                    out.push_back(std::move(v));
+                }
+            });
+        };
+        for (const auto& s : openings) query(s, true);
+        for (const Shape& s : shapes)
+            if (s.kind == SKind::Copper && (s.layers & bit) && !open(s)) query(copper(s), false);
+        // KiCad skips a bare NPTH as an aperture but still tests its pad
+        // shape against other apertures on the copper layers it names.
+        for (std::size_t i = 0; i < board.pads.size(); ++i) {
+            const auto& p = board.pads[i];
+            if (!(p.layers & bit) || (flash.pad[i] & bit) || !bare_npth(p)) continue;
+            MaskPart s;
+            s.src = ItemKind::Pad;
+            s.src_index = static_cast<int>(i);
+            s.layers = p.layers;
+            set_pad(s, p);
+            const auto& c = p.copper_on(layer);
+            for (const auto& part : c.parts) {
+                static_cast<CoreShape&>(s) = core_of(c, part);
+                query(s, false);
+            }
+        }
+        for (std::size_t i = 0; i < board.zones.size(); ++i) {
+            const auto& z = board.zones[i];
+            if (z.rule_area || !(z.layers & bit)) continue;
+            MaskPart s;
+            s.src = ItemKind::Zone;
+            s.src_index = static_cast<int>(i);
+            s.net = z.net;
+            s.layers = bit;
+            for (const auto& fill : z.fills) {
+                if (fill.layer != layer || fill.poly.empty()) continue;
+                s.poly = &fill.poly;
+                query(s, false);
+            }
+        }
+        mask_triplets(exposed, mask_layer, layer, all_tracks, out);
     }
 
     // ---- keepouts and disallow rules (DRC_TEST_PROVIDER_DISALLOW) ----
@@ -2124,6 +2514,7 @@ struct Checker {
             case ItemKind::Footprint: return board.footprints[i].at;
             case ItemKind::Text: return board.texts[i].at;
             case ItemKind::Graphic: return graphic_position(board.graphics[i].geom);
+            case ItemKind::MaskGraphic: return graphic_position(board.mask_graphics[i].geom);
             case ItemKind::Zone:
                 if (!board.zones[i].outline.empty() && !board.zones[i].outline[0].empty()) return board.zones[i].outline[0][0];
                 if (!board.zones[i].fills.empty()) return board.zones[i].fills[0].poly.rings()[0][0];
@@ -2807,6 +3198,7 @@ struct Checker {
                 case ItemKind::Footprint: return fp_key[i];
                 case ItemKind::Text: return text_key[i];
                 case ItemKind::Graphic: return graphic_key[i];
+                case ItemKind::MaskGraphic:
                 case ItemKind::Edge: break;
             }
             return edge_key[i];
@@ -3229,7 +3621,8 @@ auto violation_key(const Violation& v) {
     const ItemRef& b = v.items.size() < 2 ? none : v.items[1];
     // KiCad checks the two bounds independently, even if they conflict.
     const bool text_max = a.kind == ItemKind::Text && v.actual > v.required;
-    return std::make_tuple(type_group(v.type), ref_key(a), ref_key(b), text_max);
+    const ItemRef& c = v.items.size() < 3 ? none : v.items[2];
+    return std::make_tuple(type_group(v.type), ref_key(a), ref_key(b), ref_key(c), text_max);
 }
 
 }  // namespace
@@ -3248,6 +3641,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         StageTimer t(times, Stage::SingleItemChecks);
         ResolveCache cache;
         ck.text_checks(res);
+        for (bool back : {false, true}) ck.mask_checks(back, opt.all_track_errors, res.violations);
         ck.single_item_checks(res.violations, cache, res.track_lengths_unchecked);
         res.track_joints_unchecked = ck.track_angle_checks(res.violations, cache);
     }

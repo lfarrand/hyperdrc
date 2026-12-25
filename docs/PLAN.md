@@ -381,7 +381,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py` | 16, 1 | not started |
 | 18 | Connection width, intersecting zones | agent, CI | `src/drc.cpp`, `src/polygon.cpp` | none | not started |
 | 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
-| 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
+| 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | in progress |
 | 21 | Nightly parity: the creepage differences | agent, CI | `src/kicad_creep.cpp`, `src/creepage.cpp`, `src/creepage_board.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-24 |
 | 22 | Nightly parity: the extra `hole_to_hole` findings | agent, CI | `src/drc.cpp`, `src/kicad_int.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-23 |
 | 23 | Nightly parity: the five single seeds | agent, CI | `src/kicad_arc.cpp`, `src/board.cpp`, `src/pad.cpp`, `tools/parity_fuzz.py`, `tests/kicad` | none | done 2026-12-24 |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 7 done, 10 in progress, 36 ready, 67 waiting. In progress: 10, 11, 12, 15, 24, 52, 53, 65, 79, 86. Ready now: 4, 5, 7, 13, 18, 29, 37, 38, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 84, 85, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
+120 items: 7 done, 11 in progress, 36 ready, 66 waiting. In progress: 10, 11, 12, 15, 20, 24, 52, 53, 65, 79, 86. Ready now: 4, 5, 7, 13, 18, 29, 37, 38, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 84, 85, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
 
 ```mermaid
 flowchart LR
@@ -590,7 +590,7 @@ flowchart LR
   subgraph gH ["H: Neck width, silkscreen, solder mask"]
     i18["18 Connection width, intersecting zones"]:::ready
     i19["19 Silkscreen"]:::waiting
-    i20["20 Solder mask bridges"]:::waiting
+    i20["20 Solder mask bridges"]:::busy
   end
   subgraph gI ["I: Parity upkeep"]
     i21["21 Nightly parity: the creepage differences"]:::done
@@ -1684,7 +1684,7 @@ board. `zones_intersect` 14.
 
 **Done when:** 0 missed and 0 extra for the three types.
 
-#### 20. Solder mask bridges
+#### 20. Solder mask bridges (in progress)
 
 **Why:** 79 findings on 5 boards; errors on three of them (One-Air-Max and two fixtures).
 

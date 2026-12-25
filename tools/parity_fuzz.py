@@ -1203,6 +1203,42 @@ class Gen:
             x += r.choice([-850000, -400000, 0, 250000, 550000])
             self.track((x, y - 1800000), (x, y + 1800000), 150000, layer, self.netnames[0])
 
+    def mask(self):
+        # Keep all earlier motifs and their UUIDs. Use an empty cell on either face.
+        if self.creepage or not self.cells:
+            return
+        c = self.c
+        x, y = self.cell()
+        side = self.pick(["F", "B"])
+        a, b = self.nets2()
+        margin = self.pick([50000, 100000, 150000])
+        body = self.pad_body("circle", (1000000, 1000000), side, a, extra=f"(solder_mask_margin {mm(margin)})")
+        self.footprint("MASK", (x, y), 0, side == "B", [("1", "smd", "circle", (0, 0), 0, body)])
+        vx = x + 900000 + margin + self.pick([-1, 0, 1])
+        tent = self.pick(["yes", "no"])
+        c.add(f'\t(via (at {mm(vx)} {mm(y)}) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") '
+              f'(tenting (front {tent}) (back {tent})) (net {c.net(b)}) (uuid "{c.uuid()}"))')
+        c.add(f'\t(gr_line (start {mm(x)} {mm(y)}) (end {mm(vx)} {mm(y)}) '
+              f'(stroke (width 0.1) (type default)) (layer "{side}.Mask") (uuid "{c.uuid()}"))')
+        if not self.cells:
+            return
+        nx, ny = self.cell()
+        nside = self.pick(["F", "B"])
+        na, nb = self.nets2()
+        neg = self.pick([-200000, -150000, -100000])
+        shape = self.pick(["rect", "roundrect", "circle"])
+        rot = self.pick([0, 45]) if shape == "rect" else 0
+        extra = f"(solder_mask_margin {mm(neg)})"
+        if shape == "roundrect":
+            extra = "(roundrect_rratio 0.25) " + extra
+        dx, dy = self.pick([(1000000, 0), (100000, 0), (100000, 100000), (650000, 0)])
+        p1 = self.pad_body(shape, (1000000, 1000000), nside, na, extra=extra)
+        p2 = self.pad_body(shape, (1000000, 1000000), nside, nb, extra=extra)
+        self.footprint("MASKNEG", (nx, ny), 0, nside == "B", [
+            ("1", "smd", shape, (0, 0), rot, p1),
+            ("2", "smd", shape, (dx, dy), rot, p2),
+        ])
+
     def build(self):
         self.outline()
         n_areas = self.r.randint(0, 2)
@@ -1217,6 +1253,7 @@ class Gen:
         self.shape_rules()
         self.graphics()
         self.texts()
+        self.mask()
         return self.c
 
 

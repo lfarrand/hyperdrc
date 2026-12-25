@@ -5,6 +5,7 @@
 // outline, text, graphics on copper layers, and footprints with their pads and courtyards. Everything
 // else in the file is counted and reported as not checked.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -22,11 +23,16 @@
 
 namespace hd {
 
+// The two entries refer to the front and back faces, in that order.
+using MaskSides = std::array<bool, 2>;
+
 // One copper track: a straight segment a-b, or (arc == true) the exact arc `geom` from a to b.
 // An (arc ...) whose three points are collinear, or so near it that KiCad 10.0.9 reads it as a
 // straight track, is the straight segment a-b here too.
 struct Track {
     Vec a, b;
+    bool mask = false;
+    double mask_margin = 0;
     bool arc = false;     // an arc in KiCad (a PCB_ARC)
     bool curved = false;  // geom holds the arc (false: straight segment a-b)
     Arc geom;
@@ -49,6 +55,7 @@ struct Via {
     Vec at;
     double size = 0;      // copper diameter, nm
     double drill = 0;     // hole diameter, nm
+    MaskSides tented{true, true};
     ViaType type = ViaType::Through;
     // The copper layers it spans (indices, from <= to): every layer for a through via, as in
     // KiCad, whatever layer pair the file gives.
@@ -89,6 +96,8 @@ struct Pad {
     Vec at;                       // board position: the hole's centre
     double angle = 0;             // degrees, board frame (as in the file)
     std::uint64_t layers = 0;     // copper layers: bit i is Board::copper_layers[i]
+    MaskSides mask{};
+    double mask_margin = 0;     // pad, footprint or board value, before the size limit
     std::vector<PadCopper> copper;            // copper[0] unless layer_shape says otherwise
     std::vector<std::uint8_t> layer_shape;    // per copper layer, an index into copper (empty: 0)
     Vec drill;                    // drill size; (0, 0) when there is no hole
@@ -109,6 +118,7 @@ struct Pad {
     std::string uuid;
     int line = 0;
 
+    double mask_expansion(int layer) const;
     bool has_hole() const { return drill.x > 0 && drill.y > 0; }
     bool on_layer(int layer) const { return layer >= 0 && layer < 64 && ((layers >> layer) & 1u); }
     const PadCopper& copper_on(int layer) const {
@@ -136,6 +146,8 @@ struct FpGraphic {
 struct CopperGraphic {
     std::string kind;             // gr_line, gr_arc, ..., fp_curve
     GraphicGeom geom;
+    bool mask = false;
+    double mask_margin = 0;
     PadCopper copper;             // built from geom (build_graphic_copper)
     int layer = 0;                // index into Board::copper_layers
     int net = 0;
@@ -156,6 +168,7 @@ struct Footprint {
     bool back = false;            // placed on the back side (flipped)
     std::optional<double> clearance;  // footprint-level clearance override, nm
     int zone_connect = -1;
+    std::optional<double> mask_margin;
     // (attr ...): smd, through_hole, board_only, exclude_from_pos_files, exclude_from_bom,
     // allow_missing_courtyard, dnp, allow_soldermask_bridges
     std::vector<std::string> attributes;
@@ -215,7 +228,7 @@ struct TextStroke {
     double radius;
 };
 struct Text {
-    std::vector<TextStroke> strokes;  // on copper layers only
+    std::vector<TextStroke> strokes;  // copper and solder mask
     enum Kind { Plain, Box, Dimension, Leader, Cell } kind = Plain;
     int layer = -1;  // copper layers first, then Board::other_layers
     int footprint = -1, group = -1, line = 0;
@@ -236,6 +249,9 @@ struct Board {
     std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
     std::vector<std::string> nets;          // nets[0] == "" (no net)
     double thickness = 1600000;             // (general (thickness ...)), nm; KiCad's default 1.6 mm
+    double mask_margin = 0, mask_min_width = 0;
+    bool allow_mask_bridges_in_footprints = false;
+    std::vector<CopperGraphic> mask_graphics;  // graphics on mask alone
     std::vector<Track> tracks;
     std::vector<Via> vias;
     std::vector<EdgeSeg> edges;

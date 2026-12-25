@@ -46,6 +46,7 @@ struct Rules {
     double hole_to_hole = 250000;     // drill edge to drill edge, any nets; 0 = off unless a custom rule sets one
     double hole_clearance = 250000;   // drill edge to other-net copper; 0 = only holes cutting copper
     double edge_clearance = 500000;   // copper to board outline; 0 = only copper crossing it
+    double mask_to_copper = 0;   // solder mask opening to other copper, nm
     double epsilon = kKicadDrcEpsilonNm;
     double max_error = 5000;          // how far KiCad's polygons may be from a curve: see set_max_error (board.hpp)
     std::optional<double> default_diff_pair_gap;  // the Default class's diff pair gap

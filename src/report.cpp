@@ -113,8 +113,10 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
             i = {"text", "", t.uuid, layer_name(b, t.layer), t.line, ""};
             break;
         }
-        case ItemKind::Graphic: {
-            const CopperGraphic& g = b.graphics[static_cast<std::size_t>(r.index)];
+        case ItemKind::Graphic:
+        case ItemKind::MaskGraphic: {
+            const auto& graphics = r.kind == ItemKind::Graphic ? b.graphics : b.mask_graphics;
+            const CopperGraphic& g = graphics[static_cast<std::size_t>(r.index)];
             std::string label = "graphic";
             if (g.footprint >= 0) {
                 const std::string& ref = b.footprints[static_cast<std::size_t>(g.footprint)].reference;
@@ -141,9 +143,19 @@ std::string rule_name(const Rules& rules, const Violation& v) {
     return rules.custom->rules[static_cast<std::size_t>(v.rule)].name;
 }
 
+bool mask_rules_unchecked(const Rules& rules) {
+    if (!rules.custom) return false;
+    for (const auto& r : rules.custom->rules)
+        for (const auto& c : r.constraints)
+            if (c.type == Constraint::Other &&
+                (c.name == "solder_mask_expansion" || c.name == "bridged_mask" || c.name == "solder_mask_sliver"))
+                return true;
+    return false;
+}
+
 bool custom_rules_complete(const Rules& rules) {
     if (!rules.custom) return true;
-    if (!rules.custom->errors.empty()) return false;
+    if (!rules.custom->errors.empty() || mask_rules_unchecked(rules)) return false;
     for (const auto& r : rules.custom->rules)
         if (r.checked() && !r.applied()) return false;
     return true;
@@ -201,6 +213,7 @@ std::string describe(const Board& b, const Violation& v) {
     std::ostringstream s;
     s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": ";
     if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
+    else if (v.type == vt::kMaskBridge) s << "solder mask opening bridges items on different nets";
     else if (v.type == vt::kMirroredFront) s << "mirrored text";
     else if (v.type == vt::kNonmirroredBack) s << "text is not mirrored";
     else if (v.type == vt::kShorting && !v.rule_label.empty()) s << "joins pads that are not in one net-tie group";

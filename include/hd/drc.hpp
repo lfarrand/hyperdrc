@@ -17,6 +17,7 @@ namespace hd {
 
 // Violation types, named as in `kicad-cli pcb drc --format json` so reports can be compared.
 namespace vt {
+inline constexpr const char* kMaskBridge = "solder_mask_bridge";
 inline constexpr const char* kClearance = "clearance";
 inline constexpr const char* kShorting = "shorting_items";
 inline constexpr const char* kTracksCrossing = "tracks_crossing";
@@ -39,11 +40,11 @@ inline constexpr const char* kMirroredFront = "mirrored_text_on_front_layer";
 inline constexpr const char* kNonmirroredBack = "nonmirrored_text_on_back_layer";
 }  // namespace vt
 
-enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint, Graphic, Text };  // Graphic: on a copper layer
+enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint, Graphic, Text, MaskGraphic };
 
 struct ItemRef {
     ItemKind kind = ItemKind::Track;
-    int index = 0;  // into Board::tracks, vias, edges (first piece of the item), pads, zones, footprints, graphics or texts
+    int index = 0;  // into Board::tracks, vias, edges (first piece of the item), pads, zones, footprints, graphics, texts or mask_graphics
 };
 
 struct Violation {

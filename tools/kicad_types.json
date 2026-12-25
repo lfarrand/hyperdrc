@@ -48,7 +48,7 @@
     "generic_warning": {"status": "planned", "item": 56, "in_project": false},
     "generic_error": {"status": "planned", "item": 56, "in_project": false},
     "copper_sliver": {"status": "planned", "item": 80},
-    "solder_mask_bridge": {"status": "planned", "item": 20},
+    "solder_mask_bridge": {"status": "checked"},
     "silk_over_copper": {"status": "planned", "item": 19},
     "silk_edge_clearance": {"status": "planned", "item": 19},
     "silk_overlap": {"status": "planned", "item": 19},

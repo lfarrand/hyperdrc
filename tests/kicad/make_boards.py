@@ -34,6 +34,7 @@ class Board:
         self.dru = dru
         self.default_class = default_class or {}
         self.project_patterns = []
+        self.mask_setup = "(pad_to_mask_clearance 0)"
 
     def uuid(self, fixed=None):
         if fixed:
@@ -103,8 +104,8 @@ class Board:
         nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(self.nets))
         return ('(kicad_pcb\n\t(version 20241229)\n\t(generator "hyperdrc-tests")\n\t(generator_version "9.0")\n'
                 '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")\n'
-                '\t(layers\n%s\n\t)\n\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t)\n%s\n%s\n)\n') % (
-                    layers, nets, "\n".join(self.items))
+                '\t(layers\n%s\n\t)\n\t(setup\n\t\t%s\n\t)\n%s\n%s\n)\n') % (
+                    layers, self.mask_setup, nets, "\n".join(self.items))
 
     def project(self):
         ds = {"rules": self.rules}
@@ -2032,7 +2033,69 @@ CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_n
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
                    creep_no_net] + REVIEW_CREEPAGE_BOARDS
 
-BOARDS = [text_comb, text_copper, text_dims, text_properties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
+def mask():
+    b = Board("mask", rules={"solder_mask_to_copper_clearance": 0.05}, default_class={"clearance": 0})
+    b.mask_setup = "(pad_to_mask_clearance 0.05) (solder_mask_min_width 0.1) (tenting front back)"
+    b.outline(0, 0, 42, 42)
+
+    def pad(number, x, net, margin="", shape="circle", y=0, rot=0):
+        body = f'(size 1 1) (layers "$S.Cu" "$S.Mask") (net {b.net(net)} "{net}") {margin}'
+        return number, "smd", shape, (x, y), rot, body
+
+    # At the limit, 10 nm below it, same net, and local exemptions.
+    for i, gap in enumerate((1.2, 1.19999, 1.1, 1.1, 1.1)):
+        b.footprint(f"P{i}", 4 + 6*i, 5, 0, [pad("1", 0, "A"), pad("2", gap, "A" if i == 2 else "B")],
+                    extra=("", "", "", "(attr allow_soldermask_bridges)", '(net_tie_pad_groups "1,2")')[i])
+    b.footprint("P5", 4, 11, 0, [pad("1", 0, "A"), pad("2", 1.25, "B", "(solder_mask_margin 0)")],
+                back=True, extra="(solder_mask_margin 0.2)")
+    b.footprint("P6", 10, 11, 0, [pad("1", 0, "A")])
+    b.via(11, 11, 0.8, 0.4, "B", extra=" (tenting (front no) (back yes))")
+    b.footprint("P7", 16, 11, 0, [pad("1", 0, "A")])
+    b.via(17, 11, 0.8, 0.4, "B")
+    b.track(21, 10, 21, 12, 0.2, "F.Cu", "B")
+    b.footprint("P8", 21.69, 11, 0, [pad("1", 0, "A")])
+    # The opening exposes two nets on its own face. The opposite face has no effect.
+    for x, side in ((4, "F"), (12, "B")):
+        b.track(x, 17, x, 19, 0.2, side + ".Cu", "A")
+        b.track(x+2, 17, x+2, 19, 0.2, side + ".Cu", "B")
+        b.raw(f'\t(gr_rect (start {x-1} 17) (end {x+3} 19) (stroke (width 0) (type default)) '
+              f'(fill yes) (layer "F.Mask") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_text "I" (at 22 18) (layer "B.Mask") (uuid "{b.uuid()}") '
+          '(effects (font (size 3 3) (thickness 0.3)) (justify mirror)))')
+    for y, net in ((17, "A"), (19, "B")):
+        b.track(20, y, 24, y, 0.2, "B.Cu", net)
+
+    # Negative solder-mask margins (limit < 0): rect, rotated rect, roundrect and zones.
+    neg = "(solder_mask_margin -0.2)"
+    # Touching rects (lim -0.3 -> 0), mixed margins (+0.1/-0.25, lim -0.05 -> 0),
+    # X-aligned overlapping rects (0), vertex-0 inside overlapping rects (1).
+    b.footprint("N0", 4, 24, 0, [pad("1", 0, "A", neg, "rect"), pad("2", 1, "B", neg, "rect")])
+    b.footprint("N1", 10, 24, 0, [pad("1", 0, "A", "(solder_mask_margin 0.1)", "rect"),
+                                  pad("2", 1, "B", "(solder_mask_margin -0.25)", "rect")])
+    b.footprint("N2", 16, 24, 0, [pad("1", 0, "A", neg, "rect"), pad("2", 0.1, "B", neg, "rect")])
+    b.footprint("N3", 22, 24, 0, [pad("1", 0, "A", neg, "rect"), pad("2", 0.1, "B", neg, "rect", y=0.1)])
+    # 45-degree rotated rects: touching (0) and vertex-0 inside (1).
+    b.footprint("N4", 28, 24, 0, [pad("1", 0, "A", neg, "rect", rot=45),
+                                  pad("2", 1.414213, "B", neg, "rect", rot=45)])
+    b.footprint("N5", 35, 24, 0, [pad("1", 0, "A", neg, "rect", rot=45),
+                                  pad("2", 0, "B", neg, "rect", y=0.2, rot=45)])
+    # Roundrect pads (r = 0.25 mm): touching (0) and overlapping past |limit| (1).
+    rr = "(roundrect_rratio 0.25) " + neg
+    b.footprint("N6", 4, 32, 0, [pad("1", 0, "A", rr, "roundrect"), pad("2", 1, "B", rr, "roundrect")])
+    b.footprint("N7", 10, 32, 0, [pad("1", 0, "A", rr, "roundrect"), pad("2", 0.69, "B", rr, "roundrect")])
+    # Rect pad (margin -0.25, mask-to-copper 0.05 -> limit -0.2, shrunk box [x-0.3, x+0.3])
+    # overlapping a filled zone outside (0) and inside (1) the shrunk box.
+    for ref, px, dx in (("N8", 18, 0.45), ("N9", 28, 0.25)):
+        b.footprint(ref, px, 32, 0, [pad("1", 0, "A", "(solder_mask_margin -0.25)", "rect")])
+        x1, x2, y1, y2 = px + dx, px + 3.5, 31, 33
+        pts = f"(xy {x1} {y1}) (xy {x2} {y1}) (xy {x2} {y2}) (xy {x1} {y2})"
+        b.raw(f'\t(zone (net {b.net("B")}) (net_name "B") (layer "F.Cu") (uuid "{b.uuid()}") '
+              f'(connect_pads (clearance 0)) (min_thickness 0.1) (fill yes) '
+              f'(polygon (pts {pts})) (filled_polygon (layer "F.Cu") (pts {pts})))')
+    return b
+
+
+BOARDS = [mask, text_comb, text_copper, text_dims, text_properties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit,
           arc_centres, turned_pads, pad_circles, net_of_group, track_shape, track_directed, track_precision, track_half_turn, rule_members,

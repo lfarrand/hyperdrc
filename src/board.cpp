@@ -24,6 +24,12 @@
 
 namespace hd {
 
+double Pad::mask_expansion(int layer) const {
+    if (!layers) return 0;  // A mask-only pad already gives the size of the opening.
+    const Vec size = copper_on(layer).size;
+    return std::max(mask_margin, -half_of(std::min(size.x, size.y)));
+}
+
 bool Footprint::has_attribute(std::string_view a) const {
     return std::find(attributes.begin(), attributes.end(), a) != attributes.end();
 }
@@ -197,6 +203,12 @@ public:
             if (parse_number(b_.version, n)) version_ = static_cast<long>(std::clamp(n, 0.0, 1e9));
         }
         read_layers(root);
+        if (const auto* setup = root.find("setup")) {
+            if (const auto* m = setup->find("pad_to_mask_clearance")) b_.mask_margin = coord(*m, 1);
+            if (const auto* w = setup->find("solder_mask_min_width")) b_.mask_min_width = coord(*w, 1);
+            b_.allow_mask_bridges_in_footprints = flag(setup->find("allow_soldermask_bridges_in_footprints"));
+            if (const auto* t = setup->find("tenting")) tented_ = tenting(*t, {});
+        }
         if (const SNode* g = root.find("general"))
             if (const SNode* t = g->find("thickness"); t && t->size() >= 2) b_.thickness = coord(*t, 1);
         for (const SNode* n : root.find_all("net")) {
@@ -396,6 +408,41 @@ private:
         return l;
     }
 
+    MaskSides tented_{true, true};
+
+    static MaskSides tenting(const SNode& t, MaskSides defaults) {
+        MaskSides result = defaults;
+        for (const auto& v : t.items) {
+            if (!v.is_list) {
+                if (v.atom == "none") result = defaults;
+                if (v.atom == "front" || v.atom == "back") result[v.atom == "back"] = true;
+            } else if (v.head() == "front" || v.head() == "back") {
+                const bool back = v.head() == "back";
+                result[back] = v.atom_at(1) == "yes" || (v.atom_at(1) != "no" && defaults[back]);
+            }
+        }
+        return result;
+    }
+
+    static MaskSides mask_layers(const SNode* layers) {
+        MaskSides sides{};
+        if (layers) {
+            for (const auto& l : layers->items) {
+                if (l.atom == "*.Mask" || l.atom == "F.Mask") sides[0] = true;
+                if (l.atom == "*.Mask" || l.atom == "B.Mask") sides[1] = true;
+            }
+        }
+        return sides;
+    }
+
+    std::optional<double> mask_margin(const SNode& n, bool inherit_zero = false) const {
+        if (const auto* m = n.find("solder_mask_margin")) {
+            const double v = coord(*m, 1);
+            if (!inherit_zero || version_ > 20240201 || v != 0) return v;
+        }
+        return {};
+    }
+
     void read_segment(const SNode& n) {
         Track t;
         t.a = point(req(n, "start"));
@@ -427,7 +474,19 @@ private:
 
     void add_track(const SNode& n, Track& t, std::string_view what) {
         t.width = size_of(req(n, "width"));
-        t.layer = copper_layer(n, what);
+        if (const auto* layers = n.find("layers")) {
+            // parseLayersForCuItemWithSoldermask requires one copper layer.
+            const auto cu = layer_mask(layers);
+            if (!std::has_single_bit(cu)) throw ParseError("track needs one copper layer", n.line);
+            t.layer = std::countr_zero(cu);
+            const auto sides = mask_layers(layers);
+            if ((sides[0] && t.layer != 0) || (sides[1] && t.layer + 1 != static_cast<int>(b_.copper_layers.size())))
+                throw ParseError("track and mask must be on the same face", n.line);
+            t.mask = sides[0] || sides[1];
+            t.mask_margin = std::max(mask_margin(n).value_or(b_.mask_margin), -half_of(t.width));
+        } else {
+            t.layer = copper_layer(n, what);
+        }
         if (t.layer < 0) return;
         t.net = net_of(n);
         t.uuid = uuid_of(n);
@@ -443,6 +502,8 @@ private:
 
     void read_via(const SNode& n) {
         Via v;
+        const auto* tent = n.find("tenting");
+        v.tented = tent ? tenting(*tent, tented_) : tented_;
         v.at = point(req(n, "at"));
         v.size = size_of(req(n, "size"));
         v.drill = size_of(req(n, "drill"));
@@ -534,12 +595,22 @@ private:
         Vec operator()(Vec p) const { return rotate_board(p, angle) + at; }
     };
 
+    int other_layer(std::string_view name) {
+        auto& layers = b_.other_layers;
+        auto it = std::find_if(layers.begin(), layers.end(), [&](const auto& l) { return l.first == name; });
+        const int index = static_cast<int>(b_.copper_layers.size() + (it - layers.begin()));
+        if (it == layers.end()) layers.emplace_back(name, "");
+        return index;
+    }
+
     void read_graphic(const SNode& n) {
         const auto layer = graphic_layer(n);
         if (layer == "Edge.Cuts") {
             add_outline(n, Placement{});
         } else if (const int l = b_.copper_index(layer); l >= 0) {
             add_copper_graphic(n, l, -1, Placement{});
+        } else if (layer == "F.Mask" || layer == "B.Mask") {
+            add_copper_graphic(n, other_layer(layer), -1, Placement{});
         }
     }
 
@@ -649,7 +720,12 @@ private:
         if (footprint < 0) g.net = net_of(n);
         g.uuid = uuid_of(n);
         g.line = n.line;
-        b_.graphics.push_back(std::move(g));
+        const bool mask_only = static_cast<std::size_t>(layer) >= b_.copper_layers.size();
+        const auto sides = mask_layers(n.find("layers"));
+        g.mask = mask_only || sides[0] || sides[1];
+        g.mask_margin = mask_margin(n).value_or(b_.mask_margin);
+        if (!s.filled) g.mask_margin = std::max(g.mask_margin, -half_of(s.width));
+        (mask_only ? b_.mask_graphics : b_.graphics).push_back(std::move(g));
     }
 
     // Copper that no check reads: it is counted and noted, and the board is not proven clean.
@@ -724,8 +800,15 @@ private:
     // An item of an unchecked_kind. `hide` does not matter: in a barcode it hides only the text
     // below the symbol. KiCad puts a table without a layer on F.Cu, and the others not.
     void read_unchecked(const SNode& n, std::string_view owner) {
-        if (!on_copper(n) && !(n.head() == "table" && !n.find("layer"))) return;
-        unread(std::string(owner) + n.head() + "s", n.line);
+        if (on_copper(n) || (n.head() == "table" && !n.find("layer"))) {
+            unread(std::string(owner) + n.head() + "s", n.line);
+        } else {
+            const auto sides = mask_layers(n.find("layer"));
+            if (sides[0] || sides[1]) {
+                ++b_.items_not_checked;
+                notes_.add(std::string(owner) + n.head() + " on solder mask not checked", n.line);
+            }
+        }
     }
 
     // A dimension is a PCB_TEXT even if the file gives no text style.
@@ -771,12 +854,7 @@ private:
         }
         if (layer && layer->size() > 1 && !layer->items[1].is_list) name = layer->items[1].atom;
         t.layer = b_.copper_index(name);
-        if (t.layer < 0) {
-            auto& layers = b_.other_layers;
-            auto it = std::find_if(layers.begin(), layers.end(), [&](const auto& l) { return l.first == name; });
-            t.layer = static_cast<int>(b_.copper_layers.size() + (it - layers.begin()));
-            if (it == layers.end()) layers.emplace_back(name, "");
-        }
+        if (t.layer < 0) t.layer = other_layer(name);
         if (!at) at = n.find("start");
         if (!at)
             if (const auto* pts = n.find("pts")) at = pts->find("xy");
@@ -825,6 +903,12 @@ private:
                 const auto reason = read_strokes(n, t, place);
                 if (!reason.empty()) unread(reason, n.line);
                 else if (!t.strokes.empty()) ++b_.copper_texts;
+            } else if (name == "F.Mask" || name == "B.Mask") {
+                const auto reason = read_strokes(n, t, place);
+                if (!reason.empty()) {
+                    ++b_.items_not_checked;
+                    notes_.add(std::string(reason) + " on solder mask not checked", n.line);
+                }
             }
         }
         b_.texts.push_back(std::move(t));
@@ -1239,6 +1323,7 @@ private:
                 pad.drill = (pad.attr == PadAttr::SMD || pad.attr == PadAttr::Connector) ? Vec{} : d;
             } else if (h == "layers") {
                 pad.layers = layer_mask(&c);
+                pad.mask = mask_layers(&c);
             } else if (h == "net") {
                 pad.net = net_of(n);
             } else if (h == "clearance") {
@@ -1273,6 +1358,7 @@ private:
             }
         }
         if (pad.attr == PadAttr::NPTH) pad.number.clear();  // KiCad: a mechanical hole has no number
+        pad.mask_margin = mask_margin(n, true).value_or(fp.mask_margin.value_or(b_.mask_margin));
         pad.uuid = uuid_of(n);
         pad.line = n.line;
         if (!usable) return;
@@ -1486,6 +1572,7 @@ private:
     void read_footprint(const SNode& n) {
         Footprint fp;
         fp.line = n.line;
+        fp.mask_margin = mask_margin(n, true);
         if (n.size() > 1 && !n.items[1].is_list) fp.lib_id = n.items[1].atom;
         fp.uuid = uuid_of(n);
         bool usable = true;
@@ -1588,6 +1675,8 @@ private:
                     else ++copper_graphics;
                 } else if (!usable) {
                     continue;
+                } else if (layer == "F.Mask" || layer == "B.Mask") {
+                    add_copper_graphic(c, other_layer(layer), index, place);
                 } else if (layer == "Edge.Cuts") {
                     edge_footprint_ = index;
                     add_outline(c, place);
@@ -1662,8 +1751,9 @@ bool keep_nested(std::string_view parent, std::string_view kw, std::string_view 
 }  // namespace
 
 void set_max_error(Board& b, double max_error) {
-    for (CopperGraphic& g : b.graphics)
-        if (uses_max_error(g.geom)) g.copper = build_graphic_copper(g.geom, max_error);
+    for (auto* graphics : {&b.graphics, &b.mask_graphics})
+        for (CopperGraphic& g : *graphics)
+            if (uses_max_error(g.geom)) g.copper = build_graphic_copper(g.geom, max_error);
 }
 
 Board read_board(std::string_view text, StageTimes* times) {

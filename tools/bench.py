@@ -80,7 +80,7 @@ else:
 TEXT_TYPES = ["text_height", "text_thickness", "nonmirrored_text_on_back_layer", "mirrored_text_on_front_layer"]
 TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "holes_co_located",
          "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "microvia_drill_out_of_range",
-         "annular_width", "items_not_allowed", "creepage", "track_angle", "track_segment_length"] + TEXT_TYPES
+         "annular_width", "items_not_allowed", "creepage", "track_angle", "track_segment_length", "solder_mask_bridge"] + TEXT_TYPES
 
 # Creepage findings are matched by rule, net pair and distance, not by item: for equal paths
 # KiCad's witness items vary from run to run. Distances within this much (mm) are the same
@@ -183,6 +183,8 @@ class CheckedUUIDs(set):
         self.outline_fonts = set()
         self.no_copper_ban = set()
         self.no_geometry = set()
+        self.mask_text = set()
+        self.mask_graphics = set()
 
 
 def in_scope(scope, kind, uuids):
@@ -195,14 +197,17 @@ def in_scope(scope, kind, uuids):
     elif kind == "items_not_allowed":
         # Layer bans apply to copper labels even if the font is unavailable.
         excluded = getattr(scope, "no_copper_ban", ())
+    elif kind == "solder_mask_bridge" and isinstance(scope, CheckedUUIDs):
+        return all(u in scope and (u not in scope.no_geometry or u in scope.mask_text) for u in uuids)
     elif kind not in TEXT_TYPES:
         excluded = getattr(scope, "no_geometry", ())
-    return all(u in scope and u not in excluded for u in uuids)
+    mask_only = getattr(scope, "mask_graphics", ())
+    return all(u in scope and u not in excluded and u not in mask_only for u in uuids)
 
 
 def checked_uuids(board_text):
     """uuids of the items hyperdrc checks: top-level tracks, arcs, vias, zones and graphics on
-    Edge.Cuts and copper layers, footprints themselves (keepouts), and the pads, zones and such
+    Edge.Cuts, mask and copper layers, footprints themselves (keepouts), and the pads, zones and such
     graphics of footprints. Include text on all layers for the text checks."""
     out = CheckedUUIDs()
     heads = []      # head of each open list (None until read)
@@ -264,12 +269,17 @@ def finish_item(item, out):
                 out.outline_fonts.add(uid)
             layer = child(text, "layer") or ["layer", "" if head in ("fp_text", "property") else "F.Cu"]
             knockout = child(text, "knockout")
+            if (head not in ("dimension", "table_cell") and len(layer) > 1 and layer[1] in ("F.Mask", "B.Mask")
+                    and uid not in out.outline_fonts and "knockout" not in layer
+                    and (not knockout or knockout[1:] == ["no"])):
+                out.mask_text.add(uid)
             if head in ("dimension", "table_cell") or len(layer) < 2 or not str(layer[1]).endswith(".Cu"):
                 out.no_copper_ban.add(uid)
             if (uid in out.no_copper_ban or uid in out.outline_fonts or "knockout" in layer
                     or (knockout and knockout[1:] != ["no"])):
                 out.no_geometry.add(uid)
         return
+    mask_only = False
     if head.startswith("gr_") or head.startswith("fp_"):
         # parsePCB_SHAPE starts on F.Cu. A list without copper keeps the current layer.
         checked = True
@@ -277,15 +287,20 @@ def finish_item(item, out):
             if not isinstance(field, list) or not field:
                 continue
             if field[0] == "layer":
-                checked = len(field) > 1 and isinstance(field[1], str) and (
-                    field[1] == "Edge.Cuts" or field[1].endswith(".Cu"))
+                layer = field[1] if len(field) > 1 and isinstance(field[1], str) else ""
+                mask_only = layer in ("F.Mask", "B.Mask")
+                checked = mask_only or layer == "Edge.Cuts" or layer.endswith(".Cu")
             elif field[0] == "layers" and any(isinstance(n, str) and n.endswith(".Cu") for n in field[1:]):
                 checked = True
+                mask_only = False
         if not checked:
             return
     u = child(item, "uuid") or child(item, "tstamp")
     if u and len(u) > 1:
-        out.add(canonical_uuid(u[1]))
+        uid = canonical_uuid(u[1])
+        out.add(uid)
+        if mask_only:
+            out.mask_graphics.add(uid)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -294,7 +309,7 @@ def finish_item(item, out):
 # A missing item can put a finding outside checked_uuids and hide a miss.
 KICAD_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 PAIR_TYPES = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance",
-              "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle"}
+              "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle", "solder_mask_bridge"}
 
 
 def canonical_uuid(value):
@@ -367,7 +382,6 @@ FAMILIES = {
     "Silkscreen": ["silk_overlap", "silk_edge_clearance", "silk_over_copper"],
     "Connectivity": ["via_dangling", "unconnected_items", "track_dangling", "isolated_copper", "starved_thermal"],
     "Neck width": ["connection_width"],
-    "Solder mask": ["solder_mask_bridge"],
     "Length and pairs": ["length_out_of_range", "diff_pair_gap_out_of_range", "diff_pair_uncoupled_length_too_long",
                          "skew_out_of_range", "too_many_vias"],
     "Courtyards": ["courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard", "malformed_courtyard",
@@ -997,12 +1011,61 @@ def repeated_text_limits(report, findings, severity):
             severity[duplicate] = severity[key]
 
 
+def mask_witnesses(kicad, ours, findings, severity):
+    """KiCad 10.0.9 RC_ITEM::GetJsonViolation writes only the first two IDs.
+    A simple opening has three. Worker order decides which exposed item is
+    visible in JSON. Match each occurrence to one triple with that opening
+    and that witness. Keep unmatched occurrences and their severities."""
+    kind = "solder_mask_bridge"
+    choices = {}
+    for v in ours.get("violations", []):
+        if v["type"] == kind and len(v["items"]) == 3:
+            opening, a, b = (i["uuid"] for i in v["items"])
+            triple = (kind, tuple(sorted((opening, a, b))))
+            for item in (a, b):
+                choices.setdefault((opening, item), []).append(triple)
+    if not choices:
+        return
+    rows = []
+    for v in kicad.get("violations", []):
+        if v.get("type") != kind:
+            continue
+        ids = tuple(i["uuid"] for i in v["items"])
+        key = (kind, tuple(sorted(ids)))
+        if ids in choices and key in findings:
+            rows.append((key, v["severity"], choices[ids]))
+    # Reassign an earlier match if a later witness has only one choice.
+    matched = {}
+
+    def assign(index, seen):
+        for triple in rows[index][2]:
+            if triple in seen:
+                continue
+            seen.add(triple)
+            if triple not in matched or assign(matched[triple], seen):
+                matched[triple] = index
+                return True
+        return False
+
+    for i, (key, _, _) in enumerate(rows):
+        findings.discard(key)
+        assign(i, set())
+    keys = {i: triple for triple, i in matched.items()}
+    for i, (key, level, _) in enumerate(rows):
+        result = keys.get(i, key)
+        if result in findings:
+            result = (kind, result[1] + (str(i),))
+        findings.add(result)
+        severity[result] = level
+
+
 def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
     """compare() of a KiCad report and a hyperdrc report of the same board, whose checked items
     are `scope` (checked_uuids of the board's text). creepage=False: KiCad didn't check it, so
     hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra."""
     k, o = kicad_findings(kicad, scope), hyperdrc_findings(ours)
     ksev, osev = severities(kicad), severities(ours)
+    mask_witnesses(kicad, ours, k, ksev)
     repeated_text_limits(kicad, k, ksev)
     repeated_text_limits(ours, o, osev)
     ka, oa = angle_keys(kicad, ours, scope)

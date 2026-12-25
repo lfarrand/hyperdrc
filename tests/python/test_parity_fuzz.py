@@ -103,6 +103,22 @@ class FormatTests(unittest.TestCase):
 
 
 class GeneratorTests(Tmp):
+    def test_mask(self):
+        seen = set()
+        for seed in range(40):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "mask", lambda self: None):
+                plain = pf.generate(seed)
+            self.assertEqual(case.items[:len(plain.items)], plain.items)
+            extra = " ".join(case.items[len(plain.items):])
+            if extra:
+                self.assertIn("(solder_mask_margin ", extra)
+                self.assertIn("(via ", extra)
+                self.assertIn("(gr_line ", extra)
+                seen.update(word for word in ("F.Mask", "B.Mask", "(front yes)", "(front no)",
+                                              "(solder_mask_margin -") if word in extra)
+        self.assertEqual(len(seen), 5, seen)
+
     def test_deterministic_per_seed(self):
         for seed in (0, 1, 17, 123456):
             a, b = pf.generate(seed), pf.generate(seed)
@@ -191,6 +207,7 @@ class GeneratorTests(Tmp):
 
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "mask", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item: the rest of the board is as before.
@@ -225,6 +242,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "mask", lambda self: None)
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
             before = [pf.generate(s) for s in range(60)]
@@ -258,6 +276,7 @@ class GeneratorTests(Tmp):
         self.assertGreater(nested, 0)
         self.assertGreater(inside, 0)
 
+    @mock.patch.object(pf.Gen, "mask", lambda self: None)
     def test_texts(self):
         seen = set()
         for seed in range(40):
@@ -273,6 +292,7 @@ class GeneratorTests(Tmp):
         self.assertEqual(len(seen), 14, seen)
 
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "mask", lambda self: None)
     def test_graphics(self):
         """Copper graphics of every shape on the board and in footprints, filled and not, net ties
         and rules about graphics; none on a board with creepage rules; the rest of the board is

@@ -281,6 +281,16 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK_THAT(ok.err, ContainsSubstring("custom rules in dru_board.kicad_dru: 1 applied, 0 not applied, 1 only with constraints"));
     CHECK(run({"--input", in.string(), "--no-custom-rules"}).rc == kExitViolations);
 
+    // A mask constraint leaves the bridge check incomplete. Other constraints
+    // in the same rule still apply.
+    for (const std::string mask : {"bridged_mask", "solder_mask_expansion (opt 0.2mm)", "solder_mask_sliver (min 0.1mm)"}) {
+        rules("(version 1) (rule mixed (constraint clearance (min 0.1mm)) (constraint " + mask + "))");
+        Run partial = run({"--input", in.string(), "--report", "-"});
+        CHECK(partial.rc == kExitIncomplete);
+        CHECK_THAT(partial.out, ContainsSubstring("custom solder mask constraints not applied"));
+        CHECK_THAT(partial.out, !ContainsSubstring("\"complete\": true"));
+    }
+
     // a rule tightening it: the violation names the rule, with the rule's severity
     rules("(version 1)\n(rule tight (severity warning) (constraint clearance (min 0.3mm)))\n");
     Run tight = run({"--input", in.string(), "--report", "-"});

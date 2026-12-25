@@ -40,6 +40,7 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         mm_member(*r, "min_hole_to_hole", rules.hole_to_hole);
         mm_member(*r, "min_hole_clearance", rules.hole_clearance);
         mm_member(*r, "min_copper_edge_clearance", rules.edge_clearance);
+        if (mm_member(*r, "solder_mask_to_copper_clearance", value) && value <= 25000000) rules.mask_to_copper = value;
         double err = 0;
         if (mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
     }

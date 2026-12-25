@@ -36,10 +36,11 @@ Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
 
 Checks tracks, arcs, vias, pads, copper graphics, stroke text and zone fills against
-the board outline and each other as in KiCad. Checks keepouts, text height, stroke
-thickness and mirroring. The report marks the check incomplete for unsupported text
-layouts, knockout or outline text on copper, outline fonts that need a thickness
-check, and zones that KiCad has not filled. Creepage checks omit
+the board outline and each other as in KiCad. Checks solder mask bridges, keepouts,
+text height, stroke thickness and mirroring. The report marks the check incomplete
+for custom solder mask constraints, unsupported text layouts, knockout or outline
+text on copper or mask, outline fonts that need a thickness check, and zones that
+KiCad has not filled. Creepage checks omit
 graphics and text on copper layers and mark the check incomplete.
 Unknown items and scaled footprints also prevent a complete check.
 The report marks a check incomplete
@@ -284,6 +285,10 @@ bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::
         }
     }
     rules.custom = std::move(file);
+    if (mask_rules_unchecked(rules)) {
+        notes.push_back("solder mask bridges not fully checked: custom solder mask constraints not applied");
+        incomplete = true;
+    }
     return incomplete;
 }
 

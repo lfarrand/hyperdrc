@@ -47,7 +47,8 @@
         "clearance/error": 8,
         "copper_edge_clearance/error": 2,
         "hole_clearance/error": 2,
-        "shorting_items/error": 4
+        "shorting_items/error": 4,
+        "solder_mask_bridge/error": 4
       }
     },
     "pad_holes": {
@@ -57,7 +58,8 @@
         "drill_out_of_range/error": 3,
         "hole_to_hole/error": 3,
         "holes_co_located/error": 1,
-        "shorting_items/error": 10
+        "shorting_items/error": 10,
+        "solder_mask_bridge/error": 4
       }
     },
     "zones": {
@@ -123,7 +125,8 @@
         "copper_edge_clearance/error": 1,
         "clearance/error": 1,
         "shorting_items/error": 1,
-        "annular_width/error": 1
+        "annular_width/error": 1,
+        "solder_mask_bridge/error": 1
       }
     },
     "no_hole_to_hole": {
@@ -257,7 +260,8 @@
       "kicad": {
         "creepage/error": 6,
         "clearance/error": 2,
-        "shorting_items/error": 3
+        "shorting_items/error": 3,
+        "solder_mask_bridge/error": 3
       }
     },
     "group_number": {
@@ -324,7 +328,8 @@
       "kicad": {
         "creepage/error": 11,
         "shorting_items/error": 13,
-        "clearance/error": 4
+        "clearance/error": 4,
+        "solder_mask_bridge/error": 13
       }
     },
     "creep_round_walls": {
@@ -332,7 +337,8 @@
       "kicad": {
         "creepage/error": 2,
         "hole_clearance/error": 4,
-        "copper_edge_clearance/error": 6
+        "copper_edge_clearance/error": 6,
+        "solder_mask_bridge/error": 2
       }
     },
     "creep_fine_walls": {
@@ -340,7 +346,8 @@
       "kicad": {
         "creepage/error": 4,
         "hole_clearance/error": 4,
-        "copper_edge_clearance/error": 6
+        "copper_edge_clearance/error": 6,
+        "solder_mask_bridge/error": 2
       }
     },
     "creep_coarse_slot": {
@@ -355,7 +362,8 @@
       "kicad": {
         "creepage/error": 3,
         "hole_clearance/error": 6,
-        "copper_edge_clearance/error": 4
+        "copper_edge_clearance/error": 4,
+        "solder_mask_bridge/error": 1
       }
     },
     "creep_slot_sides": {
@@ -379,7 +387,8 @@
         "creepage/error": 4,
         "shorting_items/error": 6,
         "copper_edge_clearance/error": 2,
-        "nonmirrored_text_on_back_layer/warning": 1
+        "nonmirrored_text_on_back_layer/warning": 1,
+        "solder_mask_bridge/error": 5
       }
     },
     "creep_zero_tracks": {
@@ -387,7 +396,8 @@
       "kicad": {
         "creepage/error": 2,
         "hole_clearance/error": 1,
-        "copper_edge_clearance/error": 1
+        "copper_edge_clearance/error": 1,
+        "solder_mask_bridge/error": 1
       }
     },
     "hole_spacing_limit": {
@@ -400,7 +410,8 @@
       "why": "With a clearance warning rule, a short between two pads and a short between a track and a pad are errors. A small gap gives a warning (seed 148).",
       "kicad": {
         "shorting_items/error": 2,
-        "clearance/warning": 1
+        "clearance/warning": 1,
+        "solder_mask_bridge/error": 2
       }
     },
     "layer_severity": {
@@ -423,7 +434,8 @@
     "short_ignored": {
       "why": "With shorts disabled, KiCad applies the clearance warning rule to both overlaps and to the small gap on the short_severity board.",
       "kicad": {
-        "clearance/warning": 3
+        "clearance/warning": 3,
+        "solder_mask_bridge/error": 2
       }
     },
     "arc_centres": {
@@ -504,7 +516,8 @@
         "shorting_items/error": 45,
         "hole_clearance/error": 3,
         "copper_edge_clearance/error": 3,
-        "items_not_allowed/error": 9
+        "items_not_allowed/error": 9,
+        "solder_mask_bridge/error": 4
       }
     },
     "text_dims": {
@@ -541,6 +554,13 @@
         "hole_clearance/error": 2,
         "copper_edge_clearance/error": 1,
         "items_not_allowed/error": 3
+      }
+    },
+    "mask": {
+      "why": "The mask web passes at the minimum and fails 10 nm below it. KiCad uses a footprint margin, a zero pad override, via tenting and the project clearance to copper. It skips an allowed pair, a net tie and a same-net pair. Only the two tracks on the face of a graphic or text opening can form a bridge through it. Negative solder-mask margins produce a negative clearance: rect, rotated-rect and roundrect pairs follow KiCad's negative-clearance collision rules, and zone fills test against the shrunk opening bounding box.",
+      "kicad": {
+        "solder_mask_bridge/error": 10,
+        "nonmirrored_text_on_back_layer/warning": 1
       }
     }
   }
