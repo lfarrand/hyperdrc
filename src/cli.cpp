@@ -17,6 +17,7 @@
 #include "hd/board.hpp"
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
+#include "hd/input.hpp"
 #include "hd/json.hpp"
 #include "hd/project.hpp"
 #include "hd/report.hpp"
@@ -34,6 +35,7 @@ const char* kUsage = R"(hyperdrc 0.1.0 - HyperDRC: high-performance design rule 
 
 Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
+  hyperdrc --input - (--project FILE | --no-project) [--rules FILE] [options] < board
 
 Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
 rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
@@ -48,8 +50,12 @@ Rules come from the project file next to the board (board.kicad_pro), like KiCad
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
 notes and the report, and the exit code says so. Any option below overrides the project.
 Distances are in micrometres.
+  --input FILE              the board; "-" reads it from standard input. Then no file is found
+                            by name: --project or --no-project is necessary, and custom rules
+                            are read only from --rules
   --project FILE            read the rules from FILE instead
   --no-project              ignore the project: hyperdrc defaults plus the options below
+  --rules FILE              read the custom rules from FILE, not from board.kicad_dru
   --no-custom-rules         ignore board.kicad_dru
   --clearance-um N          Default net class clearance (default 200)
   --min-clearance-um N      board-wide minimum clearance floor (default 0)
@@ -116,7 +122,7 @@ bool split_eq(const std::string& s, std::string& k, std::string& v) {
 }
 
 struct Options {
-    std::string input, report, project;
+    std::string input, report, project, custom_rules;
     bool no_project = false;
     bool no_custom_rules = false;
     // Rule overrides, applied after the project: option name -> nm.
@@ -130,6 +136,7 @@ struct Options {
     long max_print = 20;
     bool quiet = false, verbose = false;
     bool timing = false;
+    bool from_stdin() const { return input == "-"; }
 };
 
 double* rule_field(Rules& r, const std::string& opt) {
@@ -188,9 +195,12 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
         } else if (a == "--report") {
             if (!value(o.report)) return usage_error("--report needs a file");
         } else if (a == "--project") {
-            if (!value(o.project)) return usage_error("--project needs a file");
+            if (!value(o.project) || o.project.empty()) return usage_error("--project needs a file");
         } else if (a == "--no-project") {
             o.no_project = true;
+        } else if (a == "--rules") {
+            // An empty name (an unset shell variable) must not mean "no custom rules".
+            if (!value(o.custom_rules) || o.custom_rules.empty()) return usage_error("--rules needs a file");
         } else if (a == "--no-custom-rules") {
             o.no_custom_rules = true;
         } else if (a == "--all-track-errors") {
@@ -236,6 +246,9 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
     }
     if (o.input.empty()) return usage_error("--input is required");
     if (o.no_project && !o.project.empty()) return usage_error("--project and --no-project are exclusive");
+    if (o.no_custom_rules && !o.custom_rules.empty()) return usage_error("--rules and --no-custom-rules are exclusive");
+    if (o.from_stdin() && o.project.empty() && !o.no_project)
+        return usage_error("--input - needs --project FILE or --no-project (no file is found by name)");
     return std::nullopt;
 }
 
@@ -300,6 +313,9 @@ std::string verbose_timing(const ReportTiming& t) {
     return o.str();
 }
 
+// The custom rules next to a board: same name, .kicad_dru extension.
+fs::path rules_for(const fs::path& board) { return fs::path(board).replace_extension(".kicad_dru"); }
+
 bool same_file(const std::string& a, const std::string& b) {
     std::error_code ec;
     if (fs::exists(a, ec) && fs::exists(b, ec)) return fs::equivalent(a, b, ec);
@@ -309,19 +325,31 @@ bool same_file(const std::string& a, const std::string& b) {
 }  // namespace
 
 int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err) {
+    return run_cli(args, stdin, out, err);
+}
+
+int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& out, std::ostream& err) {
     Options o;
     if (auto rc = parse(args, o, out, err)) return *rc;
     if (!o.report.empty() && o.report != "-") {
-        const std::string proj = o.project.empty() ? project_for(o.input).string() : o.project;
-        if (same_file(o.report, o.input) || same_file(o.report, proj)) {
-            err << "hyperdrc: --report must not name the input file or its project\n";
-            return kExitUsage;
-        }
+        // The files this run reads, or finds next to the board (a board on standard input has none).
+        std::vector<std::string> inputs;
+        if (!o.from_stdin()) inputs.push_back(o.input);
+        if (!o.project.empty()) inputs.push_back(o.project);
+        else if (!o.from_stdin()) inputs.push_back(project_for(o.input).string());
+        if (!o.custom_rules.empty()) inputs.push_back(o.custom_rules);
+        else if (!o.from_stdin()) inputs.push_back(rules_for(o.input).string());
+        for (const auto& f : inputs)
+            if (same_file(o.report, f)) {
+                err << "hyperdrc: --report must not name the input file, its project or its custom rules\n";
+                return kExitUsage;
+            }
     }
     try {
         const auto t_start = std::chrono::steady_clock::now();
         ReportTiming timing;
-        Board b = load_board(o.input, &timing.stages, static_cast<unsigned>(o.threads));
+        Board b = o.from_stdin() ? load_board(in, &timing.stages, static_cast<unsigned>(o.threads))
+                                 : load_board(o.input, &timing.stages, static_cast<unsigned>(o.threads));
         StageTimer read_rules(&timing.stages, Stage::ReadRules);
         Rules rules;
         std::vector<std::string> rule_notes;
@@ -337,10 +365,10 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         }
         apply_overrides(o, rules);
         bool incomplete = false;
-        if (!o.no_custom_rules) {
-            fs::path dru = fs::path(o.input).replace_extension(".kicad_dru");
+        if (!o.no_custom_rules && (!o.custom_rules.empty() || !o.from_stdin())) {
+            const fs::path dru = o.custom_rules.empty() ? rules_for(o.input) : fs::path(o.custom_rules);
             std::error_code ec;
-            if (fs::exists(dru, ec)) {
+            if (!o.custom_rules.empty() || fs::exists(dru, ec)) {
                 incomplete = load_custom_rules(dru, b, rules, rule_notes, !o.no_creepage);
                 rules.custom_source = dru.filename().string();
             }
@@ -453,7 +481,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         if (!r.violations.empty()) return kExitViolations;
         return incomplete ? kExitIncomplete : kExitClean;
     } catch (const ParseError& e) {
-        err << "hyperdrc: " << o.input << ": " << e.what() << "\n";
+        err << "hyperdrc: " << (o.from_stdin() ? "standard input" : o.input) << ": " << e.what() << "\n";
     } catch (const JsonError& e) {
         err << "hyperdrc: " << e.what() << "\n";
     } catch (const std::exception& e) {

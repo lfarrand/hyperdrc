@@ -57,6 +57,18 @@ hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
 approximately) and the time of each stage on stderr. `--timing` puts the same stage times in
 the JSON report (section 6).
 
+A program that has the board as text can send it to standard input, with no temporary file:
+
+```bash
+hyperdrc --input - --project my_board.kicad_pro --rules my_board.kicad_dru --report - < my_board.kicad_pcb
+```
+
+HyperDRC then finds no file by name. Give the project with `--project`, or use `--no-project`.
+Without one of these options the exit code is 64. Give the custom rules with `--rules`. Without
+`--rules`, no custom rule is applied, and `custom_rules` in the report is `null`. Empty input
+and input that is cut off are errors (exit code 1). With the same project
+and rules, the report is the same as the report for the file, but `source` is `-`.
+
 ## 4. Rules
 
 HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad uses:
@@ -67,7 +79,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
 - **Net classes**: each class's clearance and diff pair gap, nets assigned explicitly, and
   pattern assignments (wildcards and regular expressions, matched case-sensitively against
   the whole net name). With KiCad 9's multiple classes per net, the highest-priority class
-  that sets a clearance wins; otherwise Default.
+  that sets a clearance wins; otherwise Default. Of two classes with the same priority, the
+  first by name wins. The diff pair gap is found in the same way.
 - **Diff pair gaps**: within a differential pair (nets named like `USB_DP`/`USB_DN`,
   `CLK+`/`CLK-`, `TX_P_1`/`TX_N_1`), a class's diff pair gap replaces its clearance when it
   is smaller, as KiCad does.
@@ -77,7 +90,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   the board minimum, as in KiCad; a zone's own clearance raises the clearance around it.
 - **Custom rules** in `my_board.kicad_dru` (Board Setup > Custom Rules): applied to every item
   HyperDRC checks, in file order, each match overriding the ones before it. Conditions can use
-  net names and classes (`A.NetName == 'USB_*'`, `A.NetClass == 'HV'`, `hasNetclass()`), item
+  net names and classes (`A.NetName == 'USB_*'`, `A.NetClass == 'HV'`, `hasNetclass()`,
+  `hasExactNetclass()`), item
   types and properties (`A.Type == 'Via'`, `A.Pad_Type`, `A.Via_Type`, `A.Width`,
   `A.Fabrication_Property`, `A.Net != B.Net`), layers (`(layer outer)`, `A.existsOnLayer()`),
   footprints (`A.memberOfFootprint('U1')`, `A.Reference`), groups (`A.memberOfGroup('Buck*')`),
@@ -91,7 +105,7 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
   Use a nonempty string for a group or sheet name. An empty name, a missing name,
   a property such as `A.Reference` or a single number without units can invalidate the file.
-  `--no-custom-rules` ignores the file.
+  `--rules FILE` reads a different file, and `--no-custom-rules` ignores the file.
 - **Rule areas** (keepouts): tracks, vias, pads, copper pours and footprints they bar.
 
 Any rule can be overridden on the command line (`--clearance-um 150`, `--netclass HV=2000`,
@@ -291,7 +305,7 @@ wall time in seconds (`total`), and the seconds spent in each stage, in this ord
 
 | Key | Stage |
 |---|---|
-| `map_file` | reading the file into memory, and releasing it |
+| `map_file` | reading the file into memory, and releasing it (with `--input -`, this includes the wait for the program that writes the board) |
 | `scan` | the scan for top-level items, on files of 4 MiB and more read on several threads (0 otherwise: there it is part of `parse`) |
 | `parse` | building the S-expression tree, and freeing it once the board is built |
 | `build_board` | turning the tree into tracks, vias, pads, footprints and zones, fills excepted |

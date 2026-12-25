@@ -1027,10 +1027,11 @@ Value call(const Ctx& c, const Operand& e) {
         }
         case Fn::HasNetclass: {
             if (!it || !it->connected) return number(0);
+            // Each class by its own name, with wildcards (NETCLASS::ContainsNetclassWithName).
             const auto& cls = c.w.net_classes(it->net);
-            if (cls.empty()) return number(e.str == "Default");
-            if (effective_class(c.w, it->net) == e.str) return number(1);
-            return number(std::find(cls.begin(), cls.end(), e.str) != cls.end());
+            if (e.str.empty()) return number(0);
+            if (cls.empty()) return number(kicad_matches(e.str, "Default"));
+            return number(std::any_of(cls.begin(), cls.end(), [&](const std::string& n) { return kicad_matches(e.str, n); }));
         }
         case Fn::HasExactNetclass:
             return number(it && it->connected && effective_class(c.w, it->net) == e.str);

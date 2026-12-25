@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #pragma once
+#include <cstdio>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -14,6 +15,9 @@ constexpr int kExitViolations = 2;  // checked, violations found
 constexpr int kExitIncomplete = 3;  // no violations found, but some custom rules couldn't be applied
 constexpr int kExitUsage = 64;      // bad command line
 
+// `in` is what "--input -" reads; it is not touched otherwise.
+int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& out, std::ostream& err);
+// As above, with the process's standard input.
 int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err);
 
 }  // namespace hd

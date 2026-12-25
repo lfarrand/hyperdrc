@@ -20,8 +20,8 @@ board's custom rules (`.kicad_dru`), area and courtyard conditions included, and
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
-CI uses KiCad 10.0.9. In a local comparison on 2026-12-24, HyperDRC matched 1,284
-findings on 13 KiCad demo boards and 58 test boards. There were no missed or extra
+CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched 1,506
+findings on 13 KiCad demo boards and 72 test boards. There were no missed or extra
 findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
 for some checks. This prevented comparison of 222 more findings.
 
@@ -68,6 +68,7 @@ The binary is `build/hyperdrc` (`build\Release\hyperdrc.exe` with Visual Studio)
 ```bash
 hyperdrc --input board.kicad_pcb                       # summary on stdout
 hyperdrc --input board.kicad_pcb --report drc.json     # plus the JSON report
+hyperdrc --input - --project board.kicad_pro --rules board.kicad_dru < board.kicad_pcb   # from standard input
 ```
 
 The rules come from `board.kicad_pro` next to the board, as in KiCad: the board-wide
@@ -76,12 +77,21 @@ KiCad 9's multiple classes per net and priorities), diff pair gaps, and rule sev
 (`ignore` drops a type, `warning` labels it); and the custom rules in `board.kicad_dru`.
 Any option overrides the project.
 
+With `--input -`, HyperDRC reads the board from standard input. It then finds no file by name:
+
+- `--project FILE` or `--no-project` is necessary. Without one of them, the exit code is 64.
+- Custom rules come only from `--rules FILE`. Without it, no custom rule is applied, and
+  `custom_rules` in the report is `null`.
+- `source` in the report is `-`. With the same project and rules, the other contents are the same
+  as for the board in a file.
+
 | Option | Default | Meaning |
 |---|---|---|
-| `--input FILE` | | The board (`.kicad_pcb`). Never modified. |
-| `--report FILE` | | JSON report (`-` = stdout). Written to a temporary file and renamed into place; may not name the board or its project. |
+| `--input FILE` | | The board (`.kicad_pcb`). Never modified. `-` = standard input (for a file with the name `-`, use `./-`). |
+| `--report FILE` | | JSON report (`-` = stdout). Written to a temporary file and renamed into place; may not name the board, its project or its custom rules. |
 | `--project FILE` | `<board>.kicad_pro` | Read the rules from FILE. |
 | `--no-project` | | Ignore the project: built-in defaults plus the options below. |
+| `--rules FILE` | `<board>.kicad_dru` | Read the custom rules from FILE. |
 | `--no-custom-rules` | | Ignore `<board>.kicad_dru`. |
 | `--clearance-um N` | 200 | Default net class clearance. |
 | `--min-clearance-um N` | 0 | Board-wide floor under every clearance. |
@@ -170,6 +180,10 @@ in CI writes the reports of the boards in `tests/kicad` and of 200 generated boa
 `platform-reports` job compares them byte for byte for Linux x86-64, Windows x86-64 and macOS
 arm64, without the fields `seconds` and `threads`. This needs no KiCad.
 
+`tools/metamorphic.py` needs no KiCad. It moves, turns and mirrors those generated boards, changes
+the sequence of their items and cuts a track into two, and fails when the findings change.
+`ctest` runs it on 200 seeds.
+
 Every KiCad finding outside that scope goes into a ledger, printed as the table "What KiCad
 finds that HyperDRC doesn't check" and kept per board in the JSON with hyperdrc's stage times.
 `tools/kicad_io_timing.py --demos` times KiCad's own load and save of each board with its
@@ -188,7 +202,7 @@ that the map does not have.
 | `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tests of the tools, the plugin, the `tests/kicad` scripts (without KiCad) and the plan's consistency |
 | `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
 | `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests; the creepage engine; the ports of KiCad's integer, arc and pad geometry; the scan and the parallel reader of large files (`-DHD_FUZZ=ON`, Clang). `sexpr_mutator.hpp`: the board reader's mutator, which changes full S-expressions. Seed corpora, including a board for each kind of item and inputs that once failed, in `fuzz/corpus*` |
-| `tools/` | `bench.py`: speed, peak memory and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `bench_history.py`: the benchmark record of each commit, and the instruction budget that CI holds it to (`perf_budget.json`; `perf_slowdown.c` is the slowdown put in on purpose that tests the gate); `stage_compare.py`: the stage times and the reports of two builds; `compare_builds.py`: compares two builds on speed and findings; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `kicad_types.py`: the scope map and its comparison with KiCad; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue, boards for the reader's fuzz corpus; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `old_formats.py`: boards in the formats of KiCad 6 to 9 against their upgraded copies; `platform_reports.py`: writes the reports of one platform and compares those of all platforms; `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
+| `tools/` | `bench.py`: speed, peak memory and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `bench_history.py`: the benchmark record of each commit, and the instruction budget that CI holds it to (`perf_budget.json`; `perf_slowdown.c` is the slowdown put in on purpose that tests the gate); `stage_compare.py`: the stage times and the reports of two builds; `compare_builds.py`: compares two builds on speed and findings; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `kicad_types.py`: the scope map and its comparison with KiCad; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue, boards for the reader's fuzz corpus; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `metamorphic.py`: tests by transformation (the same findings on a board that is moved, turned, mirrored or written in a different sequence); `compared_coverage.py`: the lines of `src` that no board compared with KiCad runs, and the gate on their number (`compared_coverage.json`); `old_formats.py`: boards in the formats of KiCad 6 to 9 against their upgraded copies; `platform_reports.py`: writes the reports of one platform and compares those of all platforms; `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |
 | `docs/research/` | Reference material, not built: the DRC and creepage work from the MPS Switching Cell project |

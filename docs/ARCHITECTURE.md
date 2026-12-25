@@ -17,6 +17,7 @@ nanometre, and every value read from a file is rounded to one).
 | `file_text.hpp/.cpp` (internal) | A private copy of the board file, made with checks for a change to the file meanwhile. |
 | `parallel.hpp` (internal) | Runs a few pieces of work on a thread each; the error of the lowest-numbered piece is thrown. |
 | `board.hpp/.cpp` | The board model: copper stack, nets (KiCad ≤ 9 net table or KiCad 10 names), tracks, exact arcs, vias, Edge.Cuts graphics, footprints (placement, attributes, net ties, overrides, courtyard graphics), pads (shape, padstack layers, holes and slots, overrides) and zones (outline, fills, rule-area flags). |
+| `input.hpp/.cpp` | The text of a board from a stream (`--input -`), given to the same `read_board` as the text of a file. |
 | `pad.hpp/.cpp` | Pad copper and holes as exact shapes in board coordinates: circles and ovals as segments with a radius, rectangles, round-rects, chamfered rects, trapezoids and custom pads as polygons (with a radius where rounded). |
 | `polygon.hpp/.cpp` | Polygons with holes (even-odd), with a grid index of edges and a banded point-in-polygon test for large ones; exact distances from points, segments, arcs and other polygons. |
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
@@ -211,7 +212,12 @@ copper clearance or shorts. The output is identical for any thread count.
 `Rules::classes_of(net)` is a net's set of classes: explicit assignments plus every matching
 pattern (whole-name wildcard or anchored regular expression, case-sensitive). The clearance is
 that of the highest-priority class that sets one, else Default's, never below the board
-minimum. A diff pair's class gap replaces the clearance between partners.
+minimum. The diff pair gap comes from the highest-priority class that sets one, else Default's.
+When it is smaller than the clearance, it replaces the clearance between partners. Of two
+classes with the same priority, the first by name comes first. `Rules::values_for` finds the
+two values with one search for the classes. Rule
+conditions see the classes in KiCad's order (`Rules::classes_by_priority`): by priority, then
+name, and Default last when the others leave one of KiCad's parameters unset.
 
 **Custom rules.** The reader compiles each condition once. It checks the full expression
 before it folds constant operations. The program has a flat array of instructions, with a
@@ -432,6 +438,12 @@ gives a note, and the board is not fully checked (exit 3):
 - `parity_fuzz.py` lets KiCad fill the zones and save the board, and then compares the two
   checkers on the saved file. KiCad's report from the run that saves is not used: it is for the
   board in memory, where a pad of a turned footprint can be 1 nm from its place in the file.
+- Tests by transformation: `tools/metamorphic.py` moves, turns and mirrors the generated boards,
+  changes the sequence of their items and cuts a track into two. The findings must stay the same,
+  at the place that moved with the board. `ctest` runs 200 seeds, without KiCad. The head of the
+  tool lists which findings stay in each transformation. The exceptions are counted and printed:
+  equal nearest points, small changes for arcs (KiCad rounds the centre of an arc in board
+  coordinates), and the length, angle and second finding of a track that was cut.
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
   kernel and area tests, the creepage engine (determinism, the limit, continuous paths whose

@@ -3,12 +3,18 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cstdio>
 #include <filesystem>
+#include <memory>
+#include <random>
+#include <regex>
 #include <sstream>
+#include <stdexcept>
 #include <tuple>
 
 #include "fixtures.hpp"
 #include "hd/cli.hpp"
+#include "hd/input.hpp"
 
 using namespace hd;
 using hd::test::Pcb;
@@ -23,6 +29,22 @@ struct Run {
 Run run(std::vector<std::string> args) {
     std::ostringstream o, e;
     int rc = run_cli(args, o, e);
+    return {rc, o.str(), e.str()};
+}
+struct CloseFile {
+    void operator()(std::FILE* f) const { std::fclose(f); }
+};
+// As run(), with `text` on standard input.
+Run run_stdin(std::vector<std::string> args, const std::string& text) {
+    // A name of its own per process: ctest -j runs these cases at the same time.
+    static const std::string name = "cli_stdin_" + std::to_string(std::random_device{}()) + ".bin";
+    auto path = hd::test::write_tmp(name, text);
+    std::unique_ptr<std::FILE, CloseFile> in(std::fopen(path.string().c_str(), "rb"));
+    if (!in) throw std::runtime_error("cannot open " + path.string());
+    std::ostringstream o, e;
+    int rc = run_cli(args, in.get(), o, e);
+    in.reset();
+    fs::remove(path);
     return {rc, o.str(), e.str()};
 }
 std::string bad_board() {
@@ -64,6 +86,10 @@ TEST_CASE("cli help, version and usage errors", "[cli]") {
     usage({"--input", "x", "--netclass-pattern", "*"}, "--netclass-pattern needs PATTERN=CLASS");
     usage({"--input", "x", "--project"}, "--project needs a file");
     usage({"--input", "x", "--project", "p", "--no-project"}, "exclusive");
+    usage({"--input", "x", "--rules"}, "--rules needs a file");
+    usage({"--input", "x", "--rules", ""}, "--rules needs a file");
+    usage({"--input", "x", "--project", ""}, "--project needs a file");
+    usage({"--input", "x", "--rules", "r", "--no-custom-rules"}, "exclusive");
     usage({"--input", "x", "--epsilon-um", "-1"}, "--epsilon-um needs");
     usage({"--input", "x", "--threads", "0"}, "--threads needs");
     usage({"--input", "x", "--threads", "1.5"}, "--threads needs");
@@ -433,3 +459,153 @@ TEST_CASE("cli: creepage is not fully checked while copper graphics or text are 
     CHECK(run({"--input", clean.string(), "--no-project"}).rc == kExitClean);
 }
 
+TEST_CASE("cli --rules names the custom rules file", "[cli]") {
+    auto in = hd::test::write_tmp("rules_opt.kicad_pcb", bad_board());  // gap 0.15 < 0.2
+    const auto beside = hd::test::write_tmp("rules_opt.kicad_dru", "(version 1)\n(rule ban (constraint disallow track))\n");
+    auto other = hd::test::write_tmp("rules_other.kicad_dru", "(version 1)\n(rule relax (constraint clearance (min 0.1mm)))\n");
+    // The named file replaces the one next to the board.
+    Run r = run({"--input", in.string(), "--no-project", "--rules", other.string(), "-v"});
+    CHECK(r.rc == kExitClean);
+    CHECK_THAT(r.err, ContainsSubstring("custom rules in rules_other.kicad_dru: 1 applied"));
+    CHECK_THAT(r.err, !ContainsSubstring("rules_opt.kicad_dru"));
+    // A named file that is missing is an error, not a run without custom rules.
+    Run gone = run({"--input", in.string(), "--no-project", "--rules", (hd::test::tmp_dir() / "gone.kicad_dru").string()});
+    CHECK(gone.rc == kExitError);
+    CHECK_THAT(gone.err, ContainsSubstring("cannot read"));
+    // The report may not overwrite a rule file: the named one, or the one next to the board.
+    for (const auto& [rep, extra] : {std::pair<fs::path, std::vector<std::string>>{other, {"--rules", other.string()}}, {beside, {}}}) {
+        const std::string before = hd::test::read_file(rep);
+        std::vector<std::string> args{"--input", in.string(), "--no-project", "--report", rep.string()};
+        args.insert(args.end(), extra.begin(), extra.end());
+        Run same = run(args);
+        CHECK(same.rc == kExitUsage);
+        CHECK_THAT(same.err, ContainsSubstring("must not name"));
+        CHECK(hd::test::read_file(rep) == before);
+    }
+    fs::remove(beside);
+}
+
+TEST_CASE("cli --input - gives the report of the same board in a file", "[cli][stdin]") {
+    // Everything but the input's own name and the fields about the run ("seconds").
+    auto same_fields = [](const std::string& s) {
+        return std::regex_replace(std::regex_replace(s, std::regex("\n  \"source\": [^\n]*"), ""), std::regex("\n  \"seconds\": [^\n]*"), "");
+    };
+    auto pro = hd::test::write_tmp("stdin_rules.kicad_pro", R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.3}]}})");
+    auto dru = hd::test::write_tmp("stdin_rules.kicad_dru", "(version 1)\n(rule w (constraint track_width (min 0.3mm)))\n");
+    std::string crlf = bad_board();
+    for (std::size_t at = 0; (at = crlf.find('\n', at)) != std::string::npos; at += 2) crlf.replace(at, 1, "\r\n");
+    // Larger than the parallel reader's threshold (4 MB) and than one read, with a line number,
+    // a control-Z (the end of a Windows text stream) and UTF-8 in a string on the way.
+    Pcb big;
+    big.raw("(gr_text \"\x1a \xc2\xb5\" (at 0 0) (layer \"F.SilkS\"))");
+    big.raw("(gr_text \"" + std::string(std::size_t{5} << 20, 'x') + "\" (at 0 0) (layer \"F.SilkS\"))");
+    big.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND", "a").segment(0, 0.4, 10, 0.4, 0.25, "F.Cu", "+5V", "b");
+    int n = 0;
+    for (const std::string& text : {bad_board(), crlf, big.str()}) {
+        INFO("board " << n);
+        auto in = hd::test::write_tmp("stdin_same" + std::to_string(n++) + ".kicad_pcb", text);
+        for (const std::vector<std::string>& opts :
+             {std::vector<std::string>{"--project", pro.string(), "--rules", dru.string()}, {"--no-project"}, {"--project", pro.string()}}) {
+            std::vector<std::string> args{"--threads", "2", "--report", "-", "--input"};
+            args.insert(args.end(), opts.begin(), opts.end());
+            args.insert(args.begin() + 5, in.string());
+            Run file = run(args);
+            args[5] = "-";
+            Run piped = run_stdin(args, text);
+            CHECK(file.rc == kExitViolations);
+            CHECK(piped.rc == file.rc);
+            CHECK(piped.err == file.err);
+            CHECK(same_fields(piped.out) == same_fields(file.out));
+            CHECK_THAT(piped.out, ContainsSubstring("\n  \"source\": \"-\","));
+        }
+    }
+}
+
+TEST_CASE("cli --input - finds no file by name", "[cli][stdin]") {
+    // Usage: the caller must say which project, or none; --rules alone does not.
+    for (const std::vector<std::string>& more : {std::vector<std::string>{}, {"--rules", "r.kicad_dru"}, {"--no-custom-rules"}}) {
+        std::vector<std::string> args{"--input", "-"};
+        args.insert(args.end(), more.begin(), more.end());
+        Run r = run_stdin(args, bad_board());
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring("--input - needs --project FILE or --no-project"));
+    }
+    CHECK(run_stdin({"--input", "-", "--project", "p", "--no-project"}, bad_board()).rc == kExitUsage);
+    // A rule file beside the project is not picked up: only --rules names one.
+    auto pro = hd::test::write_tmp("stdin_beside.kicad_pro", "{}");
+    auto dru = hd::test::write_tmp("stdin_beside.kicad_dru", "(version 1)\n(rule ban (constraint disallow track))\n");
+    Run r = run_stdin({"--input", "-", "--project", pro.string(), "--report", "-"}, bad_board());
+    CHECK_THAT(r.out, ContainsSubstring("\"custom_rules\": null"));
+    CHECK_THAT(r.out, !ContainsSubstring("items_not_allowed"));
+    // Nor is a file that the name "-" would lead to ("-.kicad_dru" in the current folder).
+    const fs::path trap = "-.kicad_dru";
+    REQUIRE_FALSE(fs::exists(trap));
+    std::ofstream(trap) << "(version 1)\n(rule ban (constraint disallow track))\n";
+    Run t = run_stdin({"--input", "-", "--no-project", "--report", "-"}, bad_board());
+    fs::remove(trap);
+    CHECK_THAT(t.out, ContainsSubstring("\"custom_rules\": null"));
+    // The report still may not overwrite the files that are named.
+    for (const auto& f : {pro, dru}) {
+        Run same = run_stdin({"--input", "-", "--project", pro.string(), "--rules", dru.string(), "--report", f.string()}, bad_board());
+        CHECK(same.rc == kExitUsage);
+        CHECK_THAT(same.err, ContainsSubstring("must not name"));
+    }
+    CHECK(hd::test::read_file(pro) == "{}");
+    // A file whose name is "-" can still be checked, by its path.
+    const fs::path dash = "-";
+    REQUIRE_FALSE(fs::exists(dash));
+    std::ofstream(dash, std::ios::binary) << bad_board();
+    Run d = run({"--input", "./-", "--no-project"});
+    fs::remove(dash);
+    CHECK(d.rc == kExitViolations);
+}
+
+TEST_CASE("cli --input - fails on empty, cut and unreadable input", "[cli][stdin]") {
+    const std::vector<std::string> args{"--input", "-", "--no-project", "--report", "-"};
+    Run empty = run_stdin(args, "");
+    CHECK(empty.rc == kExitError);
+    CHECK_THAT(empty.err, ContainsSubstring("standard input: no board: the input is empty"));
+    CHECK(empty.out.empty());
+    Run blank = run_stdin(args, " \n");
+    CHECK(blank.rc == kExitError);
+    CHECK_THAT(blank.err, ContainsSubstring("standard input: line 2: "));
+    // A board cut at any byte before its last ')' is an error, never a clean report.
+    std::string text = bad_board();
+    const std::size_t end = text.rfind(')');
+    for (std::size_t len = 1; len <= end; ++len) {
+        Run cut = run_stdin(args, text.substr(0, len));
+        if (cut.rc != kExitError || !cut.out.empty()) FAIL_CHECK("cut at byte " << len << " gives exit code " << cut.rc);
+    }
+    CHECK_THAT(run_stdin(args, text.substr(0, end)).err, ContainsSubstring("standard input: line "));
+    // Two boards one after the other are an error too.
+    CHECK(run_stdin(args, text + text).rc == kExitError);
+    // A stream that can't be read (open only for writing).
+    std::unique_ptr<std::FILE, CloseFile> bad(std::fopen((hd::test::tmp_dir() / "write_only").string().c_str(), "wb"));
+    REQUIRE(bad);
+    std::ostringstream o, e;
+    CHECK(run_cli(args, bad.get(), o, e) == kExitError);
+    CHECK_THAT(e.str(), ContainsSubstring("cannot read standard input"));
+    CHECK(o.str().empty());
+}
+
+TEST_CASE("read_stream returns every byte at the sizes round its parts", "[cli][stdin]") {
+    constexpr std::size_t kPart = std::size_t{1} << 20;
+    const fs::path path = hd::test::tmp_dir() / "stream.bin";
+    for (std::size_t size : {std::size_t{0}, std::size_t{1}, kPart - 1, kPart, kPart + 1, 2 * kPart, 3 * kPart + 7}) {
+        std::string text(size, '\0');
+        for (std::size_t i = 0; i < size; ++i) text[i] = static_cast<char>((i * 31 + (i >> 11)) & 0xff);
+        std::ofstream(path, std::ios::binary) << text;
+        std::unique_ptr<std::FILE, CloseFile> in(std::fopen(path.string().c_str(), "rb"));
+        REQUIRE(in);
+        INFO("size " << size);
+        CHECK((read_stream(in.get()) == text));  // the extra brackets: do not print megabytes
+    }
+}
+
+TEST_CASE("cli --timing and -v cover the read of standard input", "[cli][stdin]") {
+    Run r = run_stdin({"--input", "-", "--no-project", "--report", "-", "--timing", "-v"}, bad_board());
+    CHECK(r.rc == kExitViolations);
+    CHECK_THAT(r.out, ContainsSubstring("\"map_file\": "));
+    CHECK_THAT(r.out, !ContainsSubstring("\"map_file\": 0.000000000,"));
+    CHECK_THAT(r.err, ContainsSubstring("map_file"));
+}

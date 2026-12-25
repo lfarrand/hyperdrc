@@ -105,7 +105,8 @@ class RuleWorld {
 public:
     virtual ~RuleWorld() = default;
     virtual std::string_view net_name(int net) const = 0;
-    // The net's classes, highest priority first; empty for a net in no class (Default).
+    // The net's classes, highest priority first, with Default last where KiCad adds it
+    // (Rules::classes_by_priority); empty for a net in no class (Default).
     virtual const std::vector<std::string>& net_classes(int net) const = 0;
     virtual bool net_exists(std::string_view name) const = 0;
     virtual int copper_layers() const = 0;

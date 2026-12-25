@@ -60,6 +60,15 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME python_bench_history COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bench_history.py)
   add_test(NAME python_platform_reports COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_platform_reports.py)
   set_tests_properties(python_platform_reports PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_metamorphic COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_metamorphic.py)
+  set_tests_properties(python_metamorphic PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  # The 200 seeds of the tests by transformation, in four parts that can run at the same time.
+  foreach(seeds 0:50 50:100 100:150 150:200)
+    string(REPLACE ":" "_" part ${seeds})
+    add_test(NAME python_metamorphic_seeds_${part} COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/metamorphic.py run
+             --hyperdrc $<TARGET_FILE:hyperdrc> --seeds ${seeds} --out ${CMAKE_CURRENT_BINARY_DIR}/metamorphic-out)
+  endforeach()
+  add_test(NAME python_compared_coverage COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_compared_coverage.py)
   add_test(NAME python_docs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_docs.py)
   add_test(NAME python_plan_graph COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_plan_graph.py)
   # The scripts of tests/kicad. These tests do not run KiCad.

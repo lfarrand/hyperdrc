@@ -295,6 +295,116 @@ def custom_rules():
     return b
 
 
+def rule_operators():
+    """Item 113: each operator of a rule's condition (CodeGen::gen and eval in src/dru.cpp). For
+    each one, a net with three tracks, 0.2, 0.3 and 0.4 mm wide: below, at and above the value
+    in the condition. A rule asks 1 mm of the tracks for which its condition is true, so KiCad's
+    findings are the operator's answers. L.Layer has a fourth track, on B.Cu."""
+    conditions = [
+        ("LT", "A.Width < 0.3mm"), ("LE", "A.Width <= 0.3mm"),             # 0.2; 0.2 and 0.3
+        ("GT", "A.Width > 0.3mm"), ("GE", "A.Width >= 0.3mm"),             # 0.4; 0.3 and 0.4
+        ("ADD", "A.Width + 0.1mm > 0.4mm"), ("SUB", "A.Width - 0.1mm < 0.2mm"),   # 0.4; 0.2
+        ("MUL", "A.Width * 2 > 0.6mm"), ("DIV", "A.Width / 2 < 0.15mm"),   # 0.4; 0.2
+        ("NOT", "!(A.Width < 0.3mm)"),                                      # 0.3 and 0.4
+        ("NEG", "-A.Width < -0.3mm"),                                       # 0.4
+        ("NULL", "null == null"),                                           # all three
+        ("NONULL", "A.Width == null"),                                      # none
+        ("LAYER", "L.Layer == 'B.Cu'"),                                     # only the one on B.Cu
+    ]
+    dru = "(version 1)\n" + "".join(
+        '(rule %s (condition "A.NetName == \'%s\' && %s") (constraint track_width (min 1mm)))\n' % (net.lower(), net, c)
+        for net, c in conditions)
+    b = Board("rule_operators", dru=dru)
+    b.outline(-5, -5, 135, 15)
+    for i, (net, _) in enumerate(conditions):
+        for j, width in enumerate((0.2, 0.3, 0.4)):
+            b.track(10 * i, 4 * j, 10 * i + 5, 4 * j, width, "F.Cu", net)
+    b.track(120, 12, 125, 12, 0.2, "B.Cu", "LAYER")
+    return b
+
+
+def rule_functions():
+    """Item 113: the functions of a rule's condition that take no area (call in src/dru.cpp).
+    Vias: for each function a net with a through, a blind, a buried and a micro via; the rule
+    asks a diameter of 2 mm where the function is true. Net classes: 'Fast' sets each parameter
+    and 'Wide' only its priority, so KiCad adds Default to the classes of a net in 'Wide' alone;
+    for each function a net in 'Fast', in both, in 'Wide' and in none, and a rule on the track
+    width. Pads: a track 0.3 mm from a plated and from an unplated pad and from the pads of two
+    footprints, and a clearance rule of 0.5 mm."""
+    vias = [("MICRO", "isMicroVia()"), ("BLIND", "isBlindVia()"), ("BURIED", "isBuriedVia()"),
+            ("BB", "isBlindBuriedVia()"), ("PLATED", "isPlated()"), ("ON", "existsOnLayer('In2.Cu')")]
+    classes = [("HAS", "hasNetclass('F*t')"),                    # Fast, both: each class, with wildcards
+               ("JOINED", "hasNetclass('Fast,Wide')"),           # none: not the joined name
+               ("EXACT", "hasExactNetclass('Fast')"),            # Fast
+               ("BOTH", "hasExactNetclass('Fast,Wide')"),        # both
+               ("PLUS", "hasExactNetclass('Wide,Default')"),     # Wide
+               ("DEF", "hasNetclass('Default')"),                # Wide, none
+               ("IS", "NetClass == 'Default'")]                  # Wide, none
+    dru = "(version 1)\n" + "".join(
+        '(rule via_%s (condition "A.NetName == \'%s\' && A.%s") (constraint via_diameter (min 2mm)))\n' % (n.lower(), n, f)
+        for n, f in vias)
+    dru += "".join(
+        '(rule class_%s (condition "A.NetName == \'%s_*\' && A.%s") (constraint track_width (min 1mm)))\n' % (n.lower(), n, f)
+        for n, f in classes)
+    dru += '(rule layer (condition "A.NetName == \'TL\' && A.existsOnLayer(\'B.Cu\')") (constraint track_width (min 1mm)))\n'
+    dru += '(rule plated (condition "A.Type == \'Pad\' && A.NetName == \'P?\' && A.isPlated()") (constraint clearance (min 0.5mm)))\n'
+    dru += '(rule member (condition "A.memberOfFootprint(\'U1\')") (constraint clearance (min 0.5mm)))\n'
+    b = Board("rule_functions", inner=4, dru=dru,
+              classes=[{"name": "Fast", "priority": 0, "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6,
+                        "via_drill": 0.3, "microvia_diameter": 0.3, "microvia_drill": 0.1, "diff_pair_width": 0.2,
+                        "diff_pair_gap": 0.25, "wire_width": 6, "bus_width": 12},
+                       {"name": "Wide", "priority": 1}])
+    b.project_patterns = [{"netclass": "Fast", "pattern": "*_FAST*"}, {"netclass": "Wide", "pattern": "*WIDE"}]
+    b.outline(-5, -5, 75, 45)
+    for i, (net, _) in enumerate(vias):
+        b.via(10 * i, 0, 0.6, 0.3, net)
+        b.via(10 * i, 4, 0.6, 0.3, net, ("F.Cu", "In1.Cu"), extra=" blind")
+        b.via(10 * i, 8, 0.6, 0.3, net, ("In1.Cu", "In3.Cu"), extra=" buried")
+        b.via(10 * i, 12, 0.6, 0.3, net, ("F.Cu", "In1.Cu"), extra=" micro")
+    for i, (net, _) in enumerate(classes):
+        for j, end in enumerate(("FAST", "FASTWIDE", "WIDE", "NONE")):
+            b.track(10 * i, 18 + 2 * j, 10 * i + 5, 18 + 2 * j, 0.2, "F.Cu", "%s_%s" % (net, end))
+    b.track(60, 0, 65, 0, 0.2, "F.Cu", "TL").track(60, 4, 65, 4, 0.2, "B.Cu", "TL")
+    through = '(size 1.2 1.2) (drill 0.8) (layers "*.Cu" "*.Mask")'
+    for i, (ref, kind, net) in enumerate((("J1", "thru_hole", "P1"), ("J2", "smd", "P2"))):
+        body = through if kind == "thru_hole" else '(size 1.2 1.2) (layers "F.Cu" "F.Mask")'
+        b.footprint(ref, 5 + 15 * i, 35, 0, [("1", kind, "circle", (0, 0), 0, '%s (net %d "%s")' % (body, b.net(net), net))])
+        b.track(3 + 15 * i, 36, 7 + 15 * i, 36, 0.2, "F.Cu", "T%d" % (i + 1))
+    for i, ref in enumerate(("U1", "U2")):
+        b.footprint(ref, 35 + 15 * i, 35, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1.2 1.2) (layers "F.Cu" "F.Mask") '
+                                              '(net %d "M%d")' % (b.net("M%d" % (i + 1)), i + 1))])
+        b.track(33 + 15 * i, 36, 37 + 15 * i, 36, 0.2, "F.Cu", "T%d" % (i + 3))
+    return b
+
+
+def class_pairs():
+    """Item 113: the diff pair gap of a net with an incomplete class or with two classes. KiCad
+    takes the gap and the clearance each from the highest-priority class that sets it, and from
+    Default when none does. A gap smaller than the clearance applies between the two nets of a
+    pair. Of two classes with the same priority, the first by name comes first: TieA, although
+    the pattern of TieB is first."""
+    b = Board("class_pairs", classes=[{"name": "GapOnly", "priority": 0, "diff_pair_gap": 0.1},
+                                      {"name": "Both", "priority": 1, "clearance": 0.3, "diff_pair_gap": 0.1},
+                                      {"name": "ClearOnly", "priority": 2, "clearance": 0.3},
+                                      {"name": "Empty", "priority": 3},
+                                      {"name": "TieB", "priority": 4, "clearance": 0.15, "diff_pair_gap": 0.2},
+                                      {"name": "TieA", "priority": 4, "clearance": 0.3, "diff_pair_gap": 0.1}])
+    b.project_patterns = [{"netclass": "GapOnly", "pattern": "G?_*"}, {"netclass": "Both", "pattern": "B?_*"},
+                          {"netclass": "Empty", "pattern": "BE_*"}, {"netclass": "ClearOnly", "pattern": "C?_*"},
+                          {"netclass": "TieB", "pattern": "T?_*"}, {"netclass": "TieA", "pattern": "T?_*"}]
+    b.outline(-5, -5, 65, 10)
+    pairs = [("G1", 0.15), ("G2", 0.05),    # its own gap 0.1, Default's clearance 0.2: fine; too close
+             ("B1", 0.15), ("BE", 0.15),    # gap 0.1 of Both, also with Empty: fine
+             ("C1", 0.27), ("C2", 0.22),    # clearance 0.3, Default's gap 0.25: fine; too close
+             ("D1", 0.15),                  # Default: the gap 0.25 is not smaller than 0.2: too close
+             ("T1", 0.12)]                  # TieA's gap 0.1: fine (TieB's clearance is 0.15)
+    for i, (net, gap) in enumerate(pairs):
+        b.track(8 * i, 0, 8 * i + 5, 0, 0.2, "F.Cu", net + "_P")
+        b.track(8 * i, 0.2 + gap, 8 * i + 5, 0.2 + gap, 0.2, "F.Cu", net + "_N")
+    b.track(0, 5, 5, 5, 0.2, "F.Cu", "T2_A").track(0, 5.4, 5, 5.4, 0.2, "F.Cu", "T3_A")  # not a pair: TieA's 0.3: too close
+    return b
+
+
 def pad_shapes():
     """Item 4: every pad shape KiCad has, in footprints turned by 0, 90, 180, 270 and 33 degrees,
     on the front and the back, with offsets, slots, padstacks and custom shapes. Nothing is
@@ -1784,7 +1894,8 @@ BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_sh
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit,
           arc_centres, turned_pads, net_of_group, track_shape, track_directed, track_precision, track_half_turn,
-          rule_members, group_number, group_property, group_literal] + CREEPAGE_BOARDS
+          rule_members, group_number, group_property, group_literal, rule_operators, rule_functions,
+          class_pairs] + CREEPAGE_BOARDS
 
 
 def stable_uuids(text, given, name):

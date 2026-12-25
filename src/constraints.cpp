@@ -191,20 +191,21 @@ void ConstraintResolver::cache_nets(int count) {
     for (std::size_t i = 1; i < n; ++i) ids.emplace(std::string(world_.net_name(static_cast<int>(i))), static_cast<int>(i));
     for (std::size_t i = 1; i < n; ++i) {
         const std::string name(world_.net_name(static_cast<int>(i)));
-        clearance_[i] = rules_.class_clearance_for(name);
+        const ClassValues values = rules_.class_values_for(name);
+        clearance_[i] = values.clearance;
         std::string other;
         if (!diff_pair_partner(name, other)) continue;
         auto it = ids.find(other);
         if (it == ids.end()) continue;
         partner_[i] = it->second;
-        pair_gap_[i] = rules_.class_diff_pair_gap_for(name);
+        pair_gap_[i] = values.diff_pair_gap;
     }
 }
 
 double ConstraintResolver::class_clearance(const RuleItem& it) const {
     if (!it.connected || it.net == 0) return rules_.clearance;
     if (it.net > 0 && static_cast<std::size_t>(it.net) < clearance_.size()) return clearance_[static_cast<std::size_t>(it.net)];
-    return rules_.class_clearance_for(std::string(world_.net_name(it.net)));
+    return rules_.class_values_for(std::string(world_.net_name(it.net))).clearance;
 }
 
 Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const RuleItem* b, int layer) const {
@@ -226,9 +227,9 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
                 std::string pa, pb;
                 const std::string na(world_.net_name(a.net)), nb(world_.net_name(b->net));
                 std::optional<double> g;
-                if (diff_pair_partner(na, pa) && pa == nb) g = rules_.class_diff_pair_gap_for(na);
+                if (diff_pair_partner(na, pa) && pa == nb) g = rules_.class_values_for(na).diff_pair_gap;
                 if (diff_pair_partner(nb, pb) && pb == na)
-                    if (auto gb = rules_.class_diff_pair_gap_for(nb)) g = std::max(g.value_or(0.0), *gb);
+                    if (auto gb = rules_.class_values_for(nb).diff_pair_gap) g = std::max(g.value_or(0.0), *gb);
                 if (g) v = *g;
             }
             res.min = v;

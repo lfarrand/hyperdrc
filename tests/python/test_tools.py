@@ -1110,6 +1110,33 @@ class RunTests(unittest.TestCase):
                     self.assertAlmostEqual(finding["actual"], gap)
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_board_on_standard_input_with_real_hyperdrc(self):
+        # Through a real pipe: the binary's own standard input. CR LF and a control-Z must
+        # arrive unchanged on Windows too, and the text is larger than a pipe's buffer.
+        with open(self.board, "rb") as f:
+            text = f.read().replace(b"\r\n", b"\n").rstrip()
+        self.assertTrue(text.endswith(b")"))
+        text = text[:-1] + b'(gr_text "\x1a' + b"x" * 300000 + b'" (at 0 0) (layer "F.SilkS")))\n'
+        text = text.replace(b"\n", b"\r\n")
+        board = os.path.join(self.tmp, "piped.kicad_pcb")
+        with open(board, "wb") as f:
+            f.write(text)
+        reports = []
+        for name, data in ((board, None), ("-", text)):
+            report = os.path.join(self.tmp, "piped%d.json" % len(reports))
+            p = subprocess.run([os.environ["HD_BIN"], "--input", name, "--no-project", "--report", report, "-q"],
+                               input=data, capture_output=True, timeout=120)
+            self.assertEqual((p.returncode, p.stderr), (2, b""))
+            with open(report, "rb") as f:
+                reports.append([line for line in f.read().split(b"\n")
+                                if not line.startswith((b'  "source": ', b'  "seconds": '))])
+        self.assertEqual(reports[0], reports[1])
+        for data in (b"", text[:-5]):
+            p = subprocess.run([os.environ["HD_BIN"], "--input", "-", "--no-project"], input=data, capture_output=True, timeout=120)
+            self.assertEqual((p.returncode, p.stdout), (1, b""))
+            self.assertIn(b"standard input: ", p.stderr)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_end_to_end_with_real_hyperdrc(self):
         row = bench.bench_board(self.board, os.environ["HD_BIN"], self.out, None)
         self.assertEqual(row["hyperdrc_counts"].get("clearance"), 1)
