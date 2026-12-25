@@ -88,6 +88,7 @@ TEST_CASE("a file that changes while it is read is an error", "[file]") {
     struct Change {
         const char* name;
         void (*make)(const fs::path&);
+        bool needs_mtime = false;
     };
     const Change changes[] = {
         {"cut to nothing", [](const fs::path& p) { fs::resize_file(p, 0); }},
@@ -95,16 +96,32 @@ TEST_CASE("a file that changes while it is read is an error", "[file]") {
         {"cut further on", [](const fs::path& p) { fs::resize_file(p, 2 * kBlock + 100); }},
         {"made longer", [](const fs::path& p) { std::ofstream(p, std::ios::binary | std::ios::app) << ' '; }},
         {"written over where it was read", [](const fs::path& p) { overwrite(p, 10, "changed"); }},
-        {"written over where it is not read yet", [](const fs::path& p) { overwrite(p, 2 * kBlock, "changed"); }},
+        {"written over where it is not read yet", [](const fs::path& p) { overwrite(p, 2 * kBlock, "changed"); }, true},
     };
-    // Exercise old and recent timestamps.
+    std::string after_ahead = text;
+    after_ahead.replace(2 * kBlock, 7, "changed");
+    // Exercise old and recent timestamps. A same-size overwrite ahead of the read cursor within
+    // one filesystem timestamp tick (such as Windows NTFS) leaves both passes with the post-write
+    // bytes and the same timestamp: it either throws if the clock ticked, or returns the whole
+    // post-write file.
     for (bool old : {true, false}) {
         for (const Change& change : changes) {
             INFO(change.name << (old ? ", an old file" : ", a new file"));
             const auto path = hd::test::write_tmp("file_text_changed", text);
             if (old) age(path);
-            CHECK_THROWS_WITH(FileText(path, FileText::Mode::Read, [&](std::size_t n) { if (n == kBlock) change.make(path); }),
-                              ContainsSubstring("changed while it was read"));
+            auto on_block = [&](std::size_t n) {
+                if (n == kBlock) change.make(path);
+            };
+            if (old || !change.needs_mtime) {
+                CHECK_THROWS_WITH(FileText(path, FileText::Mode::Read, on_block), ContainsSubstring("changed while it was read"));
+            } else {
+                try {
+                    const FileText file(path, FileText::Mode::Read, on_block);
+                    CHECK((file.view() == after_ahead));
+                } catch (const std::runtime_error& e) {
+                    CHECK_THAT(e.what(), ContainsSubstring("changed while it was read"));
+                }
+            }
         }
     }
 }
