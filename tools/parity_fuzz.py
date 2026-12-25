@@ -19,9 +19,11 @@ aside). Geometry is placed near thresholds on purpose: gaps at a rule plus or mi
 
 A board is 2, 4 or 6 copper layers with a rectangular or round-cornered outline and a round
 cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, footprints
-with every pad shape at any rotation on either side (custom pads with arcs among them), copper
+with every pad shape at any rotation on either side (custom pads with arcs among them), graphics
+of every shape on copper layers (on the board and in footprints, net ties among them), copper
 pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; both checkers
-then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
+then read the saved board), rule areas, groups, sheets, net classes and board minimums in the
+project, and custom rules
 drawn from the grammar hyperdrc supports.
 The generator also tests track angles and segment lengths on about 40% of the boards.
 
@@ -925,6 +927,279 @@ class Gen:
         self.c.add('\t(gr_circle (center %s %s) (end %s %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
             mm(cx), mm(cy), mm(cx + self.hole[2]), mm(cy), stroke, self.c.uuid()))
 
+    # -- graphics on copper layers (docs/PLAN.md, item 10) --
+    GRAPHIC_SHAPES = ["line", "arc", "circle", "rect", "poly", "curve"]
+
+    def graphic_shape(self, turned):
+        """A graphic about the origin: (shape, points in nm, stroke width, fill, corner radius,
+        how far its copper reaches along +y at x = 0, whether that side is straight). turned: it
+        will not stay on the axes, so its fill is left to polygons."""
+        r = self.r
+        shape = self.pick(self.GRAPHIC_SHAPES)
+        w = self.width()
+        fill, radius = "no", 0
+        if shape == "line":
+            L = r.randint(500000, 2000000)
+            return shape, [(-L, 0), (L, 0)], w, fill, radius, w / 2, True
+        if shape == "arc":
+            R, half = r.randint(600000, 2000000), r.uniform(0.3, 2.4)
+            pts = [(R * math.sin(t), R * math.cos(t)) for t in (-half, 0, half)]
+            return shape, pts if r.random() < 0.5 else pts[::-1], w, fill, radius, R + w / 2, False
+        if shape == "curve":
+            L, h = r.randint(500000, 2000000), r.randint(200000, 1500000)
+            pts = [(-L, 0), (-L / 2, h), (L / 2, h), (L, 0)]
+            return shape, pts, w, fill, radius, 0.75 * h + w / 2, False
+        fill = self.pick(["no", "yes", "yes", "hatch"])
+        if fill != "no" and r.random() < 0.4:
+            w = 0
+        if shape == "circle":
+            R = r.randint(300000, 1500000)
+            return shape, [(0, 0), (R, 0)], w, fill, radius, R + w / 2, False
+        hx, hy = r.randint(400000, 1500000), r.randint(400000, 1500000)
+        if shape == "rect":
+            if r.random() < 0.4:
+                radius = self.pick([100000, min(hx, hy) // 2, min(hx, hy)])
+            return shape, [(-hx, -hy), (hx, hy)], w, fill, radius, hy + w / 2, radius == 0 and not turned
+        pts = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+        if r.random() < 0.3:                          # an arched side opposite the one tested
+            pts = [(hx, hy), (-hx, hy), ("arc", (-hx, -hy), (0, -hy - 300000), (hx, -hy))]
+        elif r.random() < 0.3:                        # a notch in it
+            pts = [(-hx, -hy), (0, 0), (hx, -hy), (hx, hy), (-hx, hy)]
+        return shape, pts, w, fill, radius, hy + w / 2, not turned
+
+    def graphic_text(self, prefix, spec, layer, net="", place=lambda p: p):
+        """The s-expression of a graphic from graphic_shape(), its points placed."""
+        shape, pts, w, fill, radius = spec[:5]
+        xy = lambda key, p: "(%s %s %s)" % ((key,) + tuple(mm(v) for v in place(p)))
+        if shape == "line":
+            body = xy("start", pts[0]) + " " + xy("end", pts[1])
+        elif shape == "arc":
+            body = " ".join(xy(k, p) for k, p in zip(("start", "mid", "end"), pts))
+        elif shape == "circle":
+            body = xy("center", pts[0]) + " " + xy("end", pts[1])
+        elif shape == "rect":
+            body = xy("start", pts[0]) + " " + xy("end", pts[1])
+            if radius:
+                body += " (radius %s)" % mm(radius)
+        else:
+            out = []
+            for p in pts:
+                if p[0] == "arc":
+                    out.append("(arc %s)" % " ".join(xy(k, q) for k, q in zip(("start", "mid", "end"), p[1:])))
+                else:
+                    out.append(xy("xy", p))
+            body = "(pts %s)" % " ".join(out)
+        layers = '(layer "%s")' % layer
+        if layer in ("F.Cu", "B.Cu") and self.r.random() < 0.2:
+            layers = '(layers "%s" "%s.Mask")' % (layer, layer[0])
+        return '(%s_%s %s (stroke (width %s) (type solid))%s %s%s (uuid "%s"))' % (
+            prefix, shape, body, mm(w), "" if shape in ("line", "arc", "curve") else " (fill %s)" % fill, layers,
+            " (net %d)" % self.c.net(net) if net and prefix == "gr" else "", self.c.uuid())
+
+    def g_beside(self):
+        """A graphic, on the board or in a footprint, with something a threshold away from it."""
+        cx, cy = self.cell()
+        on_board = self.r.random() < 0.55
+        deg = self.pick([0, 0, 90, 180, 270, 45, round(self.r.uniform(0, 360), 1)])
+        turned = deg % 90 != 0
+        spec = self.graphic_shape(turned)
+        while on_board and turned and spec[0] == "rect":     # a board's rectangles are on the axes
+            spec = self.graphic_shape(turned)
+        a = math.radians(-deg)
+        place = lambda p: tuple(o + v for o, v in zip((cx, cy), rot(p[0], p[1], a)))
+        reach, exact = spec[5], spec[6]
+        n1, n2 = self.nets2()
+        lay = self.layer()
+        w = self.width()
+        what = self.pick(["track", "track", "via", "graphic", "footprint graphic", "pad"])
+        if what == "via":
+            kind = self.via_kind()
+            size, drill = self.via_dims(kind)
+            hole = self.r.random() < 0.4
+            far = (drill if hole else size) / 2
+        else:
+            hole, far = False, w / 2
+        d = reach + far + self.gap("hole_clearance" if hole else "clearance", exact=exact)
+        half = self.r.randint(100000, 400000)
+        p, q = place((-half, d)), place((half, d))
+        own = []                                              # what goes in the graphic's footprint
+        if what == "track":
+            self.track(p, q, w, lay, n2)
+        elif what == "via":
+            self.via(place((0, d)), size, drill, n2, kind)
+        elif what == "graphic":
+            self.c.add("\t" + self.graphic_text("gr", ("line", [p, q], w, "no", 0), lay, n2))
+        elif what == "footprint graphic":
+            line = self.graphic_text("fp", ("line", [(-half, 0), (half, 0)], w, "no", 0), lay)
+            self.footprint("L%d" % len(self.c.items), place((0, d)), deg, False, [], line)
+        else:
+            shape = self.pick(["oval", "circle", "rect"] if exact else ["oval", "circle"])
+            size = (2 * half + w, w) if shape != "circle" else (w, w)
+            lay = self.pick(["F.Cu", "B.Cu"])
+            pad = ("1", "smd", shape, 0, self.pad_body(shape, size, lay[0], n2))
+            if not on_board and self.r.random() < 0.5:
+                own = [pad[:3] + ((0, d),) + pad[3:]]
+            else:
+                self.footprint("G%d" % len(self.c.items), place((0, d)), deg, lay == "B.Cu", [pad[:3] + ((0, 0),) + pad[3:]])
+        if on_board:
+            self.c.add("\t" + self.graphic_text("gr", spec, lay, n1, place))
+        else:
+            self.footprint("F%d" % len(self.c.items), (cx, cy), deg, lay == "B.Cu", own, self.graphic_text("fp", spec, lay))
+
+    def g_touching(self):
+        """Graphics joining tracks and pads: they take the pads' net as tracks do."""
+        cx, cy = self.cell()
+        lay = self.pick(["F.Cu", "B.Cu"])
+        n1, n2 = self.nets2()
+        net = self.pick([n for n in self.netnames if n])
+        self.footprint("T%d" % len(self.c.items), (cx - 1000000, cy), 0, lay == "B.Cu",
+                       [("1", "smd", "rect", (0, 0), 0, self.pad_body("rect", (800000, 800000), lay[0], net))])
+        spec = ("line", [(-1000000, 0), (1000000, 0)], 200000, "no", 0)
+        if self.r.random() < 0.5:
+            spec = ("rect", [(-1000000, -300000), (1000000, 300000)], self.pick([0, 100000]), "yes", 0)
+        place = lambda p: (cx + p[0], cy + p[1])
+        self.c.add("\t" + self.graphic_text("gr", spec, lay, n1, place))
+        self.track((cx + 900000, cy), (cx + 2000000, cy), 200000, lay, n2)
+        y = cy + 300000 + 50000 + 100000 + self.gap()
+        self.track((cx - 200000, y), (cx + 2000000, y), 200000, lay, self.pick([net, n1, n2]))
+
+    def g_net_tie(self):
+        """A net-tie footprint whose graphic joins its two pads, with tracks on it and beside it."""
+        cx, cy = self.cell()
+        lay = self.pick(["F.Cu", "B.Cu"])
+        n1, n2 = self.pick(self.netnames), self.pick(self.netnames)
+        pad = lambda num, x, n: (num, "smd", "rect", (x, 0), 0, self.pad_body("rect", (600000, 600000), lay[0], n))
+        bar = ("poly", [(-1000000, -150000), (1000000, -150000), (1000000, 150000), (-1000000, 150000)], 0, "yes", 0)
+        deg = self.pick([0, 90, 30])
+        group = '(net_tie_pad_groups "%s")' % self.pick(["1, 2", "1, 2", "1,2,3", "1"])
+        self.footprint("NT%d" % len(self.c.items), (cx, cy), deg, lay == "B.Cu",
+                       [pad("1", -1000000, n1), pad("2", 1000000, n2)], group + "\n\t\t" + self.graphic_text("fp", bar, lay))
+        a = math.radians(-deg)
+        place = lambda x, y: tuple(o + v for o, v in zip((cx, cy), rot(x, y, a)))
+        w = self.width()
+        other = self.pick(self.netnames)
+        self.track(place(-1000000, 0), place(self.pick([-2500000, 0, 300000]), self.pick([0, 1200000])), w, lay, n1)
+        y = 150000 + w / 2 + self.gap(exact=deg != 30)
+        self.track(place(-300000, y), place(300000, y), w, lay, other)
+        if self.r.random() < 0.4:
+            size, drill = self.via_dims(None)
+            self.via(place(self.pick([-1000000, 0, 500000]), 0), size, drill, self.pick([n1, n2, other]))
+
+    def g_edge(self):
+        """A graphic near a straight side of the outline, or across it."""
+        x = self.r.randint(10000000, self.W - 10000000)
+        spec = self.graphic_shape(False)
+        y = spec[5] + (self.gap("edge_clearance", exact=spec[6]) if self.r.random() < 0.8 else -300000)
+        place = lambda p: (x - p[0], y - p[1])              # its tested side towards the edge
+        if self.r.random() < 0.5:
+            self.c.add("\t" + self.graphic_text("gr", spec, self.layer(), self.pick(self.netnames), place))
+        else:
+            self.footprint("E%d" % len(self.c.items), (x, y), 180, False, [], self.graphic_text("fp", spec, self.layer()))
+
+    def g_zone(self):
+        """A graphic inside a pour, which the fill avoids unless they share a net."""
+        cx, cy = self.cell()
+        lay = self.layer()
+        net = self.pick(self.netnames)
+        h = 4000000
+        self.c.add(self.zone_text(net, lay, [(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)],
+                                  0, self.pick([0.2, 0.3, 0.5])))
+        self.c.zones = True
+        spec = self.graphic_shape(False)
+        if self.r.random() < 0.6:
+            self.c.add("\t" + self.graphic_text("gr", spec, lay, self.pick([net, self.pick(self.netnames)]),
+                                                lambda p: (cx + p[0], cy + p[1])))
+        else:
+            self.footprint("Z%d" % len(self.c.items), (cx, cy), self.pick([0, 90, 30]), False, [], self.graphic_text("fp", spec, lay))
+
+    def graphic_rule(self):
+        """A custom rule about graphics."""
+        v = self.pick([0.05, 0.12, 0.25, 0.35, 0.5])
+        kind = self.pick(["clearance", "clearance", "hole_clearance", "edge_clearance", "disallow"])
+        n = len(self.c.dru) + 1
+        if kind == "disallow":
+            self.c.dru.append('(rule g%d (layer "%s") %s(constraint disallow graphic))' % (
+                n, self.layer(), self.pick(["", "(condition \"A.NetName == 'N*'\") ", "(condition \"A.Width > 0.5mm\") "])))
+            return
+        cond = self.pick(["A.Type == 'Graphic'", "A.Type == 'Graphic' && B.Type == 'Graphic'", "A.Type == 'Graphic' && B.NetClass == 'HV'",
+                          "A.Type == 'Graphic' && A.Net == B.Net", "A.Type == 'Graphic' && B.Type == 'Track'"])
+        self.c.dru.append('(rule g%d (condition "%s") (constraint %s (min %gmm)))' % (n, cond, kind, v))
+        self.targets[kind].append(int(round(v * 1e6)))
+
+    GRAPHIC_MOTIFS = ["g_beside", "g_beside", "g_beside", "g_beside", "g_touching", "g_net_tie", "g_edge", "g_zone"]
+
+    def graphics(self):
+        """Copper graphics on about half of the boards. Not on those with creepage rules: HyperDRC
+        leaves graphics out of the creepage search and says so (docs/PLAN.md, item 102). Drawn
+        from a generator of their own, after everything else, so the other boards, and the other
+        items on these, are what they were before graphics were generated."""
+        r = random.Random(self.c.seed * 2654435761 + 10)
+        if self.creepage or r.random() < 0.5:
+            return
+        self.r = r
+        for _ in range(r.choice([0, 0, 1, 2])):
+            self.graphic_rule()
+        first = len(self.c.items)
+        for _ in range(r.randint(3, 10)):
+            getattr(self, self.pick(self.GRAPHIC_MOTIFS))()
+        if r.random() < 0.4:
+            self.graphic_group(self.c.items[first:])
+
+    def graphic_group(self, items):
+        """Half of the graphics' motifs in a group, with a rule for its members."""
+        ids = [re.search(r'\(uuid "([^"]+)"\)', item).group(1) for item in items]
+        members = self.r.sample(ids, max(1, len(ids) // 2))
+        self.c.add('\t(group "drawn" (uuid "%s") (members %s))' % (self.c.uuid(), " ".join('"%s"' % m for m in members)))
+        kind = self.pick(["clearance", "clearance", "disallow"])
+        body = "disallow graphic" if kind == "disallow" else "clearance (min %smm)" % mm(self.pick(self.targets["clearance"]))
+        self.c.dru.append('(rule g%d %s(condition "%s") (constraint %s))' % (
+            len(self.c.dru) + 1, '(layer "%s") ' % self.layer() if kind == "disallow" else "",
+            self.pick(["A.memberOfGroup('drawn')", "A.Type == 'Graphic' && A.memberOfGroup('dr*')",
+                       "A.Type == 'Graphic' && !A.memberOfGroup('drawn')"]), body))
+
+    def texts(self):
+        """Add text last. Keep the copper and its UUIDs the same for old seeds."""
+        c = self.c
+        r = random.Random(c.seed * 2654435761 + 11)
+        if r.random() < 0.5:
+            return
+        c.rules.update(min_text_height=0.8, min_text_thickness=0.1)
+
+        def style(layer):
+            height = mm(800000 + r.choice([-1, 0, 1]))
+            width = r.choice(["0.32", "0.5", "0.8", "1"])
+            pen = r.choice(["", "(thickness 0.099999)", "(thickness 0.1)", "(thickness 0.100001)", "(thickness 0.3)"])
+            bold = r.choice(["", "(bold yes)"])
+            mirror = r.choice(["", "(justify mirror)"])
+            return (f'(layer "{layer}") (uuid "{c.uuid()}") '
+                    f'(effects (font (size {height} {width}) {pen} {bold}) {mirror})')
+
+        c.add(f'\t(gr_text "A" (at 4 4) {style("B.SilkS")})')
+        c.add(f'\t(gr_text_box "B" (start 10 4) (end 15 8) {style("F.SilkS")})')
+        hide = r.choice(["", "(hide yes)"])
+        c.add(f'\t(footprint "test:Text" (layer "F.Cu") (uuid "{c.uuid()}") (at 20 4 90)\n'
+              f'\t\t(property "Reference" "TXT1" (at 0 0) {hide} {style("B.Fab")})\n'
+              f'\t\t(fp_text user "C" (at 0 4) {style("F.SilkS")})\n'
+              f'\t\t(fp_text_box "D" (start 0 8) (end 5 12) {style("B.SilkS")}))')
+        if r.choice([False, True]):
+            c.dru.append('(rule text (layer "B.Fab") (severity error) (constraint text_height (min 0.8mm)) '
+                         '(constraint text_thickness (max 0.1mm)))')
+
+    def property_rules(self):
+        """Vary a property without changing the old stream of board geometry."""
+        r = random.Random(self.c.seed * 2654435761 + 69)
+        if r.random() < 0.5:
+            condition, constraint = r.choice([
+                ("A.Start_X < A.End_X", "track_width (min 0.21mm)"),
+                ("A.Origin_Y >= 20mm && !A.Locked", "track_width (min 0.18mm)"),
+                ("A.Layer_Top == 'F.Cu' && A.Automatically_Update_Net", "via_diameter (min 0.65mm)"),
+                ("A.Size_X > A.Size_Y && A.Clearance_Override == null", "disallow pad"),
+                ("A.Hole_Size_X > 0.3mm && A.Hole_Shape == 'Round'", "disallow pad"),
+                ("A.Library_Link == '*' && A.Footprint_Type == 'Unspecified'", "disallow footprint"),
+                ("A.Position_X > 30mm && A.Layer_Bottom == 'B.Cu'", "via_diameter (min 0.7mm)"),
+            ])
+            self.c.dru.append('(rule property (condition "%s") (constraint %s))' % (condition, constraint))
+
     def build(self):
         self.outline()
         n_areas = self.r.randint(0, 2)
@@ -937,6 +1212,9 @@ class Gen:
             getattr(self, self.pick(self.MOTIFS))()
         self.membership()
         self.shape_rules()
+        self.graphics()
+        self.texts()
+        self.property_rules()
         return self.c
 
 

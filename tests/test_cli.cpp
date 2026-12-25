@@ -221,6 +221,23 @@ TEST_CASE("cli errors on unreadable or malformed boards", "[cli]") {
     Run b = run({"--input", broken.string()});
     CHECK(b.rc == kExitError);
     CHECK_THAT(b.err, ContainsSubstring("broken.kicad_pcb: line 1: unterminated list"));
+    auto escaped = hd::test::write_tmp("escaped.kicad_pcb", R"((kicad_pcb (net 1 "\xff")))");
+    Run invalid = run({"--input", escaped.string(), "--report", "-"});
+    CHECK(invalid.rc == kExitError);
+    CHECK(invalid.out.empty());
+    CHECK_THAT(invalid.err, ContainsSubstring("line 1: invalid UTF-8"));
+    // The same byte without an escape, in the board and in its project.
+    auto raw = hd::test::write_tmp("raw_byte.kicad_pcb", "(kicad_pcb (net 1 \"\xff\"))");
+    Run r = run({"--input", raw.string(), "--report", "-"});
+    CHECK(r.rc == kExitError);
+    CHECK(r.out.empty());
+    CHECK_THAT(r.err, ContainsSubstring("line 1: invalid UTF-8"));
+    auto good = hd::test::write_tmp("byte_project.kicad_pcb", "(kicad_pcb)");
+    hd::test::write_tmp("byte_project.kicad_pro", "{\"net_settings\": {\"classes\": [{\"name\": \"\xff\"}]}}");
+    Run p = run({"--input", good.string(), "--report", "-"});
+    CHECK(p.rc == kExitError);
+    CHECK(p.out.empty());
+    CHECK_THAT(p.err, ContainsSubstring("invalid UTF-8"));
 }
 
 TEST_CASE("cli reads the project next to the board, or the one given", "[cli]") {
@@ -296,11 +313,11 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK(ban.rc == kExitViolations);
     CHECK_THAT(ban.out, ContainsSubstring("2 violations (items_not_allowed: 2)"));
     CHECK_THAT(ban.out, ContainsSubstring("items_not_allowed: barred by rule 'ban'"));
-    // ... but texts and graphics aren't read, so a rule barring them isn't applied
+    // ... but texts aren't read, so a rule barring them isn't applied
     rules("(version 1)\n(rule ban (constraint disallow text))\n");
     Run txt = run({"--input", in.string(), "--clearance-um", "100", "-v"});
     CHECK(txt.rc == kExitIncomplete);
-    CHECK_THAT(txt.err, ContainsSubstring("custom rule 'ban' (line 2) not applied: disallow text or graphic"));
+    CHECK_THAT(txt.err, ContainsSubstring("custom rule 'ban' (line 2) not applied: disallow text"));
 
     // A rejected membership condition also disables the independent width rule.
     for (const std::string arg : {"1", "A.Reference", "''", ""}) {
@@ -388,9 +405,29 @@ TEST_CASE("cli: KiCad's creepage model is not fully checked where an arc meets a
     CHECK_THAT(plain.err, !ContainsSubstring("arc(s) within reach"));
 }
 
-TEST_CASE("cli: creepage is not fully checked while copper graphics or text are unread", "[cli][review]") {
+TEST_CASE("cli: a net tie whose pad groups are not decided is not called clean", "[cli]") {
+    // A pad inside a box that four lines of a net-tie footprint make together.
+    auto board = [](const char* groups) {
+        std::string f = std::string("(footprint \"L:NT\" (layer \"F.Cu\") (uuid \"fp\") (at 10 10) (net_tie_pad_groups ") + groups + ")";
+        for (const char* x : {"0", "8"})
+            f += std::string(" (pad \"") + (*x == '0' ? "1" : "2") + "\" smd rect (at " + x + " 0) (size 0.5 0.5) (layers \"F.Cu\") (net \"A\"))";
+        for (const char* l : {"(start -2 -2) (end 2 -2)", "(start 2 -2) (end 2 2)", "(start 2 2) (end -2 2)", "(start -2 2) (end -2 -2)"})
+            f += std::string(" (fp_line ") + l + " (stroke (width 0.2)) (layer \"F.Cu\"))";
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw(f + ")");
+        return p.str();
+    };
+    auto in = hd::test::write_tmp("net_tie_box.kicad_pcb", board("\"1\""));
+    Run r = run({"--input", in.string(), "--no-project", "-v"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.err, ContainsSubstring("net-tie pad groups not fully checked: 1 net-tie footprint(s)"));
+    in = hd::test::write_tmp("net_tie_box.kicad_pcb", board("\"\""));  // no net tie
+    CHECK(run({"--input", in.string(), "--no-project", "-v"}).rc == 0);
+}
+
+TEST_CASE("cli: creepage is not fully checked while it leaves out copper graphics or text", "[cli][review]") {
     // Two pads 9 mm apart with a floating copper line between them, drawn in a footprint: that
-    // line isn't read, so the 6 mm creepage rule finds nothing, and the run must not say clean.
+    // line isn't in the creepage search, so the 6 mm rule finds nothing, and the run must not say clean.
     auto board = [](bool graphic) {
         Pcb p(false);
         p.edge_rect(0, 0, 40, 30);
@@ -412,22 +449,27 @@ TEST_CASE("cli: creepage is not fully checked while copper graphics or text are 
         INFO(model);
         Run r = run({"--input", in.string(), "--no-project", "-v", model});
         CHECK(r.rc == kExitIncomplete);
-        CHECK_THAT(r.err, ContainsSubstring("creepage not fully checked: 1 graphics or text item(s) on copper layers are not read"));
+        CHECK_THAT(r.err, ContainsSubstring("creepage not fully checked: 1 graphics or text item(s) on copper layers are not in the creepage search"));
     }
-    // Not when creepage isn't asked for: no creepage rule, one that asks nothing, or one that
-    // isn't applied.
+    // No creepage note when creepage isn't asked for: no creepage rule, one that asks nothing, or
+    // one that is not applied. The clearance check includes this graphic.
     hd::test::write_tmp("creep_unread.kicad_dru", "(version 1)\n(rule c (constraint clearance (min 0.1mm)))\n");
     Run none = run({"--input", in.string(), "--no-project", "-v"});
     CHECK(none.rc == kExitClean);
+    CHECK_THAT(none.err, !ContainsSubstring("footprint graphics on copper layers not checked yet"));
     CHECK_THAT(none.err, !ContainsSubstring("creepage not fully checked"));
     hd::test::write_tmp("creep_unread.kicad_dru", "(version 1)\n(rule z (constraint creepage (min 0mm)))\n(rule m (constraint creepage (max 9mm)))\n");
-    CHECK(run({"--input", in.string(), "--no-project"}).rc == kExitClean);
+    Run nothing = run({"--input", in.string(), "--no-project", "-v"});
+    CHECK(nothing.rc == kExitClean);
+    CHECK_THAT(nothing.err, !ContainsSubstring("creepage not fully checked"));
     hd::test::write_tmp("creep_unread.kicad_dru", hv);
     Run off = run({"--input", in.string(), "--no-project", "-v", "--no-creepage"});
     CHECK(off.rc == kExitIncomplete);  // the rule is not applied: said on its own
     CHECK_THAT(off.err, !ContainsSubstring("creepage not fully checked"));
-    CHECK(run({"--input", in.string(), "--no-project", "--no-custom-rules"}).rc == kExitClean);
-    // Nor on a board whose copper is all read.
+    Run no_rules = run({"--input", in.string(), "--no-project", "--no-custom-rules", "-v"});
+    CHECK(no_rules.rc == kExitClean);
+    CHECK_THAT(no_rules.err, !ContainsSubstring("creepage not fully checked"));
+    // Clean on a board whose copper is all read.
     auto clean = hd::test::write_tmp("creep_read.kicad_pcb", board(false));
     hd::test::write_tmp("creep_read.kicad_dru", hv);
     CHECK(run({"--input", clean.string(), "--no-project"}).rc == kExitClean);

@@ -419,3 +419,44 @@ TEST_CASE("pad annular rings", "[drc][pads][holes]") {
     std::sort(flagged.begin(), flagged.end());
     CHECK(flagged == std::vector<std::string>{"A1-1", "A1-2", "A1-4", "A1-6", "A1-7", "A2-1", "A2-1", "A2-3"});
 }
+
+TEST_CASE("a filled circle's stroke is part of the annular ring", "[drc][pads][holes]") {
+    // A custom pad's filled circle with a stroke is a disc and a ring. KiCad 10.0.9 measures the
+    // ring's outer edge: 0.6966 mm for a 0.2 mm stroke on a 1 mm circle with a 0.8 mm hole.
+    auto pad = [](const std::string& number, double x, const std::string& circle) {
+        return "(pad \"" + number + "\" thru_hole custom (at " + std::to_string(x) + " 0) (size 0.9 0.9) (drill 0.8) (layers \"*.Cu\")"
+               " (net \"GND\") (options (anchor circle)) (primitives (gr_circle " + circle + ")))";
+    };
+    Pcb p;
+    p.raw(fp("A1", 0, 0, pad("1", 0, "(center 0 0) (end 1 0) (width 0.2) (fill yes)") +
+                             pad("2", 5, "(center 0 0) (end 1 0) (width 0.08) (fill yes)") +
+                             pad("3", 10, "(center 0 0) (end 1 0) (width 0) (fill yes)") +
+                             pad("4", 15, "(center 0.2 0) (end 1.2 0) (width 0.2) (fill yes)")));
+    const Board b = read_board(p.str());
+    REQUIRE(b.pads.size() == 4);
+
+    Rules r = rules0();
+    r.min_annular = 800000;
+    std::vector<double> width(4, -1);
+    for (const auto& v : check(b, r).violations)
+        if (v.type == std::string(vt::kAnnular)) width.at(static_cast<std::size_t>(v.items[0].index)) = v.actual;
+    CHECK(width[0] == Approx(700000).margin(1000));
+    CHECK(width[1] == Approx(640000).margin(1000));
+    CHECK(width[2] == Approx(600000).margin(1000));
+    CHECK(width[3] == Approx(500000).margin(1000));
+
+    // Only a ring about the disc's own centre that touches the disc makes the disc larger.
+    PadCopper c = b.pads[0].copper_on(0);
+    const auto disc = std::find_if(c.parts.begin(), c.parts.end(), [](const PadPart& q) { return !q.curved && q.radius == 1000000; });
+    const auto ring = std::find_if(c.parts.begin(), c.parts.end(), [](const PadPart& q) { return q.curved; });
+    REQUIRE(disc != c.parts.end());
+    REQUIRE(ring != c.parts.end());
+    const PadPart d = *disc;
+    CHECK(solid_radius(c, d) == 1100000);
+    CHECK(solid_radius(c, *ring) == ring->radius);
+    ring->geom.c.x += 1000;
+    CHECK(solid_radius(c, d) == 1000000);
+    ring->geom.c.x -= 1000;
+    ring->geom.r += 200001;
+    CHECK(solid_radius(c, d) == 1000000);
+}

@@ -8,8 +8,8 @@ without waiting for a full DRC each time. The binary is `hyperdrc`. It reads the
 semantics, and reports violations with KiCad's names in a JSON report. A KiCad action plugin
 runs it on the open board in one click.
 
-**Status: in development (after v0.1).** It checks the copper of tracks, arcs, vias, pads
-and zone fills against each other, the board outline and rule areas: copper clearance (net
+**Status: in development (after v0.1).** It checks the copper of tracks, arcs, vias, pads,
+graphics and zone fills against each other, the board outline and rule areas: copper clearance (net
 classes, diff pair gaps, pad and footprint overrides, net ties), shorts, crossing tracks, hole
 clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, drill
 size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), the
@@ -20,10 +20,16 @@ board's custom rules (`.kicad_dru`), area and courtyard conditions included, and
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
-CI uses KiCad 10.0.9. In a local comparison on 2026-12-24, HyperDRC matched 1,284
-findings on 13 KiCad demo boards and 58 test boards. There were no missed or extra
+HyperDRC checks text height, stroke thickness and mirroring. Project limits apply to
+silkscreen text. Custom rules can specify limits on other layers. KiCad checks the
+thickness of outline fonts with the installed glyphs. HyperDRC marks this check
+incomplete when a positive minimum applies to an outline font.
+
+CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched 1,874
+findings on 13 KiCad demo boards and 77 test boards. There were no missed or extra
 findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
-for some checks. This prevented comparison of 222 more findings.
+for some checks. This prevented comparison of 222 more findings. Two outline font
+thickness findings on `tinytapeout-demo` are outside the comparison.
 
 HyperDRC marks the check incomplete for arcs in Edge.Cuts polygons and for
 large-radius arcs that KiCad measures with two chords. This also applies to a
@@ -43,9 +49,9 @@ HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson b
 0.66 s in HyperDRC and 48 s in KiCad. The 70 MB vme-wren board took 0.80 s and 114 s.
 
 Not checked yet: connectivity (unconnected and
-dangling items, isolated copper, starved thermals), copper graphics and text (on the board or
-in footprints: a board that has any is not called clean by the creepage check), silkscreen,
-solder mask and courtyard overlap. Use it for fast iteration and KiCad's
+dangling items, isolated copper, starved thermals), the copper geometry of text,
+creepage along copper graphics, silkscreen clearance and overlap,
+solder mask bridges and courtyard overlap. Use it for fast iteration and KiCad's
 DRC as the final sign-off; see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
 New here? Start with the [user guide](docs/USER_GUIDE.md).
@@ -74,6 +80,8 @@ The rules come from `board.kicad_pro` next to the board, as in KiCad: the board-
 constraints, net classes (explicit assignments and patterns, KiCad 6 to 10 formats, with
 KiCad 9's multiple classes per net and priorities), diff pair gaps, and rule severities
 (`ignore` drops a type, `warning` labels it); and the custom rules in `board.kicad_dru`.
+Conditions can use item properties such as `A.Pin_Type`, `A.Layer_Top` and `A.Start_X`.
+The [property list](tools/kicad_properties.json) gives the status for each class and name.
 Any option overrides the project.
 
 | Option | Default | Meaning |
@@ -104,7 +112,10 @@ Any option overrides the project.
 | `--timing` | | Add the time of each stage to the report (`timing`, in seconds). It describes the run, so it differs from run to run. |
 
 Exit codes: `0` no violations, `2` violations found, `3` no violations but the board isn't
-proven clean (a custom rule HyperDRC can't apply or can't fully check, or a zone KiCad hasn't filled), `1` error
+proven clean (a custom rule HyperDRC can't apply or can't fully check, a zone KiCad has not filled,
+an outline font with a positive minimum thickness, text, a barcode, a table, a dimension or a target
+on a copper layer, a scaled footprint, or an item of an
+unknown kind), `1` error
 (nothing written), `64` bad command line.
 
 ### In KiCad: the action plugin
@@ -149,7 +160,8 @@ of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exac
 
 `tools/parity_fuzz.py` adds randomised parity: it generates small boards from a seed (2 to 6
 layers, tracks, arcs both ways, every via type, every pad shape at any rotation, filled pours,
-rule areas, net classes and custom rules), with geometry placed at the rules' thresholds, and
+board and footprint text, rule areas, net classes and custom rules), with geometry placed at
+the rules' thresholds, and
 compares both checkers' findings the same way. KiCad fills the pours and saves the board first;
 then the two checkers read the saved file. `kicad-compare` runs 200 fixed seeds and then the seeds in
 `tools/parity_seeds.json`. It fails if a check is incomplete or a finding or its severity differs. If KiCad gives different

@@ -35,6 +35,8 @@ struct NetClassPattern {
 struct Rules {
     double clearance = 200000;        // the Default net class's clearance
     double min_clearance = 0;         // board-wide floor under every class clearance
+    double min_text_height = 800000;   // silkscreen only
+    double min_text_thickness = 80000;
     double min_track_width = 0;       // 0 = not checked
     double min_via_diameter = 0;      // 0 = not checked
     double min_drill = 0;             // via hole; 0 = not checked
@@ -45,7 +47,7 @@ struct Rules {
     double hole_clearance = 250000;   // drill edge to other-net copper; 0 = only holes cutting copper
     double edge_clearance = 500000;   // copper to board outline; 0 = only copper crossing it
     double epsilon = kKicadDrcEpsilonNm;
-    double max_error = 5000;          // chord error of the polygons KiCad makes of round shapes
+    double max_error = 5000;          // how far KiCad's polygons may be from a curve: see set_max_error (board.hpp)
     std::optional<double> default_diff_pair_gap;  // the Default class's diff pair gap
 
     // Violation type -> "error", "warning" or "ignore" (KiCad's rule_severities). A type not

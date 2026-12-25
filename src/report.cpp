@@ -46,7 +46,11 @@ std::string value(const Violation& v, double x, int decimals = 6) {
 }
 
 std::string layer_name(const Board& b, int layer) {
-    if (layer < 0 || static_cast<std::size_t>(layer) >= b.copper_layers.size()) return "";
+    if (layer < 0) return "";
+    if (static_cast<std::size_t>(layer) >= b.copper_layers.size()) {
+        const auto i = static_cast<std::size_t>(layer) - b.copper_layers.size();
+        return i < b.other_layers.size() ? b.other_layers[i].first : "";
+    }
     return b.copper_layers[static_cast<std::size_t>(layer)];
 }
 
@@ -101,6 +105,21 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
             const Footprint& f = b.footprints[static_cast<std::size_t>(r.index)];
             const std::string side = f.back ? (b.copper_layers.empty() ? "" : b.copper_layers.back()) : layer_name(b, 0);
             i = {"footprint", "", f.uuid, side, f.line, f.reference.empty() ? "footprint" : "footprint " + f.reference};
+            break;
+        }
+        case ItemKind::Text: {
+            const Text& t = b.texts[static_cast<std::size_t>(r.index)];
+            i = {"text", "", t.uuid, layer_name(b, t.layer), t.line, ""};
+            break;
+        }
+        case ItemKind::Graphic: {
+            const CopperGraphic& g = b.graphics[static_cast<std::size_t>(r.index)];
+            std::string label = "graphic";
+            if (g.footprint >= 0) {
+                const std::string& ref = b.footprints[static_cast<std::size_t>(g.footprint)].reference;
+                label = (ref.empty() ? std::string("?") : ref) + " graphic";
+            }
+            i = {"graphic", net(g.net), g.uuid, layer_name(b, g.layer), g.line, label};
             break;
         }
     }
@@ -181,9 +200,14 @@ std::string describe(const Board& b, const Violation& v) {
     std::ostringstream s;
     s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": ";
     if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
+    else if (v.type == vt::kMirroredFront) s << "mirrored text";
+    else if (v.type == vt::kNonmirroredBack) s << "text is not mirrored";
+    else if (v.type == vt::kShorting && !v.rule_label.empty()) s << "joins pads that are not in one net-tie group";
     else {
         const char* unit = in_degrees(v) ? " deg" : " mm";
-        s << value(v, v.actual, 3) << unit << (v.actual > v.required ? " > " : " < ") << value(v, v.required, 3) << unit;
+        const int decimals = v.type == vt::kTextHeight || v.type == vt::kTextThickness ? 6 : 3;
+        s << value(v, v.actual, decimals) << unit << (v.actual > v.required ? " > " : " < ")
+          << value(v, v.required, decimals) << unit;
     }
     if (std::string l = layer_name(b, v.layer); !l.empty()) s << " on " << l;
     s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm:";
@@ -233,12 +257,15 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << "  \"threads\": " << r.threads_used << ",\n";
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()
        << ", \"track_joints_unchecked\": " << r.track_joints_unchecked
+       << ", \"texts\": " << b.texts.size() << ", \"text_thickness_unchecked\": " << r.text_thickness_unchecked
        << ", \"track_lengths_unchecked\": " << r.track_lengths_unchecked
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
-       << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
+       << ", \"graphics\": " << b.graphics.size() << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
+       << ", \"items_not_checked\": " << b.items_not_checked
        << ", \"creepage_pairs\": " << r.creepage_pairs << ", \"creepage_searches\": " << r.creepage_searches << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
+       << ", \"min_text_height\": " << mm(rules.min_text_height) << ", \"min_text_thickness\": " << mm(rules.min_text_thickness)
        << ", \"min_track_width\": " << mm(rules.min_track_width) << ", \"min_via_diameter\": " << mm(rules.min_via_diameter)
        << ", \"min_drill\": " << mm(rules.min_drill) << ", \"min_annular\": " << mm(rules.min_annular)
        << ", \"hole_to_hole\": " << mm(rules.hole_to_hole) << ", \"hole_clearance\": " << mm(rules.hole_clearance)

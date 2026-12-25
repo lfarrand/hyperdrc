@@ -333,5 +333,30 @@
     "seed": 104059576,
     "date": "2026-12-24",
     "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104060953,
+    "date": "2026-12-25",
+    "cause": "SHAPE_ARC::Collide(SEG) overwrites actual with the last colliding candidate."
+  },
+  {
+    "seed": 104063047,
+    "date": "2026-12-25",
+    "cause": "DRC_RTREE::QueryColliding drops small unfilled circles at m_DRCMaxClearance."
+  },
+  {
+    "seed": 104063240,
+    "date": "2026-12-25",
+    "cause": "Collide(SHAPE_RECT, SHAPE_CIRCLE) reports edge distance for an interior circle."
+  },
+  {
+    "seed": 104063701,
+    "date": "2026-12-25",
+    "cause": "Board gr_* without explicit net stays on ORPHANED_ITEM and conflicts with no-net pads."
+  },
+  {
+    "seed": 104064827,
+    "date": "2026-12-25",
+    "cause": "SHAPE_ARC::Collide(SEG) overwrites actual on an fp_arc overlapping an oval pad."
   }
 ]

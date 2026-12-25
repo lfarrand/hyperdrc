@@ -56,6 +56,7 @@ TEST_CASE("json rejects malformed input", "[json]") {
     bad("\"\\u12zz\"", "bad \\u escape");
     bad("\"\\u12", "short \\u escape");
     bad("\"\\ud83d\\u0041\"", "bad surrogate pair");
+    for (const auto* s : {"\"\xff\"", "\"A\xc3\"", "\"\xed\xa0\x80\"", "\"\\ud83d\"", "\"\\udc00\""}) bad(s, "invalid UTF-8");
     bad(std::string(300, '[') + std::string(300, ']'), "nesting too deep");
     CHECK_NOTHROW(parse_json(std::string(100, '[') + std::string(100, ']')));
 }

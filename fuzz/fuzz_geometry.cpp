@@ -5,7 +5,8 @@
 // Distances must be non-negative, their witness points must measure the distance, a limited
 // search must agree with a full one below the limit, and the area tests must agree with each
 // other (a shape wholly inside an area overlaps it; one that overlaps it deeply overlaps it
-// shallowly too).
+// shallowly too). The same bytes also become a graphic of each shape: its copper must have a
+// finite box that holds its points.
 //   build-fuzz/fuzz/fuzz_geometry
 #include <cmath>
 #include <cstddef>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "areas.hpp"
+#include "hd/graphic.hpp"
 #include "hd/polygon.hpp"
 #include "kicad_arc.hpp"
 
@@ -94,5 +96,34 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     }
     hd::Courtyard c = hd::build_courtyard(g, 1 + b.small(100), b.small(100));
     if (c.malformed && !c.empty()) std::abort();
+
+    // Graphics.
+    for (hd::GraphicShape shape : {hd::GraphicShape::Line, hd::GraphicShape::Arc, hd::GraphicShape::Circle, hd::GraphicShape::Rect,
+                                   hd::GraphicShape::Poly, hd::GraphicShape::Curve}) {
+        hd::GraphicGeom gg;
+        gg.shape = shape;
+        const hd::Vec d{b.coord(), b.coord()};
+        switch (shape) {
+            case hd::GraphicShape::Arc: gg.pts = {a, m, e}; break;
+            case hd::GraphicShape::Curve: gg.pts = {a, m, d, e}; break;
+            case hd::GraphicShape::Poly:
+                for (hd::Vec v : rings[0]) hd::append_outline_point(gg.pts, v);
+                hd::append_outline_arc(gg.pts, a, m, e, 1 + b.small(200));
+                break;
+            default: gg.pts = {a, e}; break;
+        }
+        gg.width = std::abs(b.coord());
+        gg.corner_radius = std::abs(b.coord());
+        gg.filled = b.small(2) == 1;
+        hd::place_graphic(gg, d, b.small(8) * 45.0 + b.small(2) * 0.3);
+        const hd::PadCopper copper = hd::build_graphic_copper(gg, 1 + b.small(200));
+        if (copper.parts.empty()) continue;
+        if (!(copper.box.minx <= copper.box.maxx && copper.box.miny <= copper.box.maxy) || !std::isfinite(copper.box.maxx - copper.box.minx) ||
+            !std::isfinite(copper.box.maxy - copper.box.miny))
+            std::abort();
+        if (shape != hd::GraphicShape::Line && shape != hd::GraphicShape::Curve) continue;
+        for (hd::Vec v : {gg.pts.front(), gg.pts.back()})
+            if (v.x < copper.box.minx - 1 || v.x > copper.box.maxx + 1 || v.y < copper.box.miny - 1 || v.y > copper.box.maxy + 1) std::abort();
+    }
     return 0;
 }

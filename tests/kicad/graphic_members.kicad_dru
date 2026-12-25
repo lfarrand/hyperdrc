@@ -1,0 +1,8 @@
+(version 1)
+(rule art (condition "A.memberOfGroup('art')") (constraint clearance (min 0.5mm)))
+(rule parts (condition "A.memberOfGroup('parts')") (constraint clearance (min 0.5mm)))
+(rule sheet (condition "A.memberOfSheet('/io/')") (constraint clearance (min 0.5mm)))
+(rule below (layer outer) (condition "A.memberOfSheetOrChildren('/power')") (constraint disallow graphic))
+(rule owner (condition "A.memberOfFootprint('G7')") (constraint clearance (min 0.5mm)))
+(rule pins (layer outer) (condition "A.memberOfGroup('pins')") (constraint disallow graphic))
+(rule meander (condition "A.memberOfGroup('Tuning Pattern')") (constraint clearance (min 0.5mm)))

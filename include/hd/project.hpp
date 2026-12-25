@@ -14,6 +14,11 @@
 
 namespace hd {
 
+struct Board;
+
+// Compile custom rules for the layers and item kinds in this board.
+RuleFile parse_board_rules(std::string_view text, const Board& board);
+
 // Apply a parsed project to `rules`; anything read approximately goes to `notes`.
 void apply_project(const Json& project, Rules& rules, std::vector<std::string>& notes);
 

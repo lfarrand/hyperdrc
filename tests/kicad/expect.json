@@ -36,8 +36,10 @@
       }
     },
     "pad_shapes": {
-      "why": "every pad shape, front and back, at five angles, nothing close to anything: KiCad finds nothing HyperDRC checks (its own padstack and library warnings aside); check_pads.py compares the pads themselves",
-      "kicad": {}
+      "why": "every pad shape, front and back, at five angles, nothing close to anything. KiCad reports five back references without mirroring; check_pads.py compares the pads themselves",
+      "kicad": {
+        "nonmirrored_text_on_back_layer/warning": 5
+      }
     },
     "pad_rules": {
       "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net; a free pad takes a net only from copper overlapping it, so another track of that net touching it (gap 0) or 0.6 nm off is a short",
@@ -69,7 +71,8 @@
     "keepouts": {
       "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it)",
       "kicad": {
-        "items_not_allowed/error": 6
+        "items_not_allowed/error": 6,
+        "nonmirrored_text_on_back_layer/warning": 1
       }
     },
     "area_rules": {
@@ -94,7 +97,8 @@
       "why": "pull request #3's review threads: a front footprint's B.CrtYd inside a B.Cu footprint keepout is not reported, the same footprint on the back is; a normal padstack's annular ring is checked on F.Cu only, so a B.Cu-only rule finds nothing and the same rule on F.Cu one",
       "kicad": {
         "items_not_allowed/error": 1,
-        "annular_width/error": 1
+        "annular_width/error": 1,
+        "nonmirrored_text_on_back_layer/warning": 1
       }
     },
     "cw_arcs": {
@@ -237,7 +241,8 @@
     "creep_back_rule": {
       "why": "a rule for B.Cu only: 4 mm < 6 mm on the back, though the nets are 1 mm apart on the front where nothing is asked (review of #16)",
       "kicad": {
-        "creepage/error": 1
+        "creepage/error": 1,
+        "nonmirrored_text_on_back_layer/warning": 2
       }
     },
     "creep_hole_track": {
@@ -282,7 +287,8 @@
     "creep_renet": {
       "why": "The N1 pad sets the net of the blind HV2 via. KiCad reports 1.475 mm of creepage between D_N and N1. The minimum is 3 mm (nightly seed 103885465, issue #20).",
       "kicad": {
-        "creepage/error": 1
+        "creepage/error": 1,
+        "nonmirrored_text_on_back_layer/warning": 1
       }
     },
     "creep_target": {
@@ -372,7 +378,8 @@
       "kicad": {
         "creepage/error": 4,
         "shorting_items/error": 6,
-        "copper_edge_clearance/error": 2
+        "copper_edge_clearance/error": 2,
+        "nonmirrored_text_on_back_layer/warning": 1
       }
     },
     "creep_zero_tracks": {
@@ -433,6 +440,14 @@
         "clearance/error": 1
       }
     },
+    "pad_circles": {
+      "why": "filled circles with a stroke in custom pads (item 10): KiCad makes a disc and a ring of each, and measures straight copper and drilled holes from the ring's centre line, so a track 0.05 mm from the copper is found at 0.15 mm, one 0.15 mm from it is not found, and a hole 0.2 mm from it is not too near for 0.25 mm; a via and an upright rectangle are measured from the stroke. The same pads without a stroke give all these findings. KiCad gives the hole finding once for each copper layer. The ring counts for the annular width: for a 0.65 mm minimum a plated pad with a 0.2 mm stroke passes (0.7 mm) and one with a 0.08 mm stroke does not (0.64 mm); the two vias have 0.15 mm",
+      "kicad": {
+        "clearance/error": 7,
+        "hole_clearance/error": 2,
+        "annular_width/error": 3
+      }
+    },
     "net_of_group": {
       "why": "touching items of two nets take the net of the one pad in their group, and with it that net's rules: a microvia and a blind via (both drills), two vias (both diameters), two tracks (both widths); none where the pad's net has no rule. Without a pad KiCad's answer changes from run to run (nightly seeds 103913726, 103941488 and 103946669, issue #22)",
       "kicad": {
@@ -467,6 +482,71 @@
         "track_angle/warning": 2,
         "track_segment_length/error": 7,
         "hole_clearance/error": 2
+      }
+    },
+    "graphic_members": {
+      "why": "copper graphics (item 10) in groups, sheets and footprints (item 65), each 0.3 mm from a track where only the rule asks for 0.5 mm: a group, a group in a group, a tuning pattern, the footprint's group, the graphic's own group in place of that, the footprint's sheet and its reference",
+      "kicad": {
+        "clearance/error": 6,
+        "items_not_allowed/error": 3
+      }
+    },
+    "escaped_layers": {
+      "why": "KiCad decodes escapes before it looks up a layer: tracks, graphics, footprint graphics, pads and zone fills on B.Cu in five spellings (6 x 5), and a zone fill with no layer (KiCad 5), each 0.1 mm from a track",
+      "kicad": {
+        "clearance/error": 31
+      }
+    },
+    "copper_graphics": {
+      "why": "graphics on copper layers (item 10): each shape, stroked and filled, on the board and in a footprint, 0.1 mm from a track of another net; a graphic takes the net of the pads it touches, a footprint's graphic has no net (its short with a track is a short or a clearance finding by the order of the two uuids); holes, the outline, a rule on A.Type == 'Graphic' and disallow graphic; rings as SHAPE_ARC::Collide measures them (y = 20); pads of different net-tie groups that a footprint's graphics join (y = 26, FOOTPRINT::CheckNetTies), where KiCad gives the same pair more than once. A board line and a footprint line without a layer each give a clearance of 0.1000 mm on F.Cu (y = 36). At y = 40 the second layer field puts O2 on F.Cu with the same gap. Both wildcard lists select the disabled In30.Cu and give no clearance findings. At y = 44 the old name Inner14.Cu selects In1.Cu. Only the inner track gives a clearance finding. The round ends of the two lines in T11 just touch. KiCad names both pads in the net-tie short. T12 to T14 repeat the check with rotation, pad offset and overlap. T15 names the graphic on B.Cu that crosses the footprint zone boundary on F.Cu. The corrected end caps join pads in T16 and stay apart in T17. For equally close edges KiCad selects the negative-y marker for the two strokes in T18 and the positive-y marker for the rectangular zone in T19. A 0.020 mm round pad meets the corrected stroke in T20 and misses it in T21. KiCad selects the left marker in T22. An enclosed stroke in T23 leaves the short between pads unchanged. T24 checks the net-tie exclusion at a rectangular pad. The corrected line end reaches the rectangle in T25 and misses it in T26. A circle in T27 and a rectangle in T28 stay inside the stroke and do not change the reported pads. Repeated group declarations separate pads in T29 and join them in T30. Strings containing only spaces or a comma activate the check without assigning pads in T31 and T32. Hexadecimal and octal escapes reassign pad 2 in T33 and T34.",
+      "kicad": {
+        "clearance/error": 58,
+        "shorting_items/error": 45,
+        "hole_clearance/error": 3,
+        "copper_edge_clearance/error": 3,
+        "items_not_allowed/error": 9
+      }
+    },
+    "text_dims": {
+      "why": "KiCad checks empty visible text, hidden board text, knockout text, boxes and dimensions. It skips hidden fields. A later hide no makes the Value field visible. The board sets silkscreen minima. Custom rules set limits on boxes, fabrication and mask layers. The pen uses width for automatic bold and normal strokes and clips large pens. Check both mirror directions and a 1 nm difference.",
+      "kicad": {
+        "text_thickness/error": 3,
+        "text_height/error": 3,
+        "nonmirrored_text_on_back_layer/error": 5,
+        "text_thickness/warning": 5,
+        "text_height/warning": 5,
+        "mirrored_text_on_front_layer/warning": 1
+      }
+    },
+    "text_properties": {
+      "why": "A custom rule checks size, automatic bold pen, knockout and mirroring. The layer test selects B.SilkS. KiCad reports both conflicting limits on F.Fab. The rule that names only the disabled User.1 layer does not apply. A center dimension without a text record has an automatic pen and no mirror. A user field without effects on B.SilkS is mirrored and uses a 0.1 mm pen. The Value field keeps the original 1.27 mm height.",
+      "kicad": {
+        "text_thickness/warning": 2,
+        "text_height/warning": 5,
+        "nonmirrored_text_on_back_layer/warning": 2
+      }
+    },
+    "rule_properties": {
+      "why": "Each rule selects a different item. The rules test the property values, null overrides, parent footprint lookup, pin type names, layer patterns, absent via protection in a KiCad 9 file and the default keepout flags of a copper pour.",
+      "kicad": {
+        "items_not_allowed/error": 75,
+        "track_width/error": 14,
+        "via_diameter/error": 16,
+        "text_height/warning": 12
+      }
+    },
+    "rule_edge_properties": {
+      "why": "KiCad tests the sides of an unfilled rectangular outline as segments. The rule sees Edge.Cuts, zero line width and the endpoints of each side.",
+      "kicad": {
+        "copper_edge_clearance/error": 9
+      }
+    },
+    "copper_graphics_parity": {
+      "why": "Pins four KiCad 10.0.9 behaviours found by parity-nightly: an arc overlapping a segment reports clearance when the last colliding candidate exceeds the sum of half widths and shorting_items when the segment crosses the arc; a circle strictly inside an upright unrounded rectangle reports clearance while a turned rectangle reports shorting_items; a small unfilled circle is dropped by the R-tree query at m_DRCMaxClearance when all segment ends lie within its inverted radius, while a filled circle or a longer segment is reported; a board graphic without an explicit net conflicts with a no-net pad or an explicit net-0 graphic, but not with another omitted-net graphic or a no-net track.",
+      "kicad": {
+        "clearance/error": 8,
+        "hole_clearance/error": 4,
+        "shorting_items/error": 3
       }
     }
   }

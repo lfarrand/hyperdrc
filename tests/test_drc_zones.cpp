@@ -180,10 +180,23 @@ TEST_CASE("zones: a bad fill coordinate is an error, a fill without points is dr
     huge.raw(zone("GND", "F.Cu", "(pts (xy 0 1e30) (xy 1 0) (xy 1 1))"));
     CHECK_THROWS_AS(read_board(huge.str()), ParseError);
     Pcb empty;
-    empty.raw("(zone (net 1) (layer \"F.Cu\") (fill yes) (filled_polygon (layer \"F.Cu\")) (filled_polygon (layer \"F.Mask\") (pts (xy 0 0) (xy 1 0) (xy 1 1))))");
+    empty.raw("(zone (net 1) (layer \"F.Cu\") (fill yes) (filled_polygon (layer \"F.Cu\")) (filled_polygon (layer \"F.Mask\") (pts (xy 0 0) (xy 1 0) (xy 1 1))) (filled_polygon (pts)))");
     Board b = read_board(empty.str());
     REQUIRE(b.zones.size() == 1);
     CHECK(b.zones[0].fills.empty());  // no points; not on copper
+    // In a fill that needs a full parse (no layer, or escapes in its name), the error has the line in the file.
+    for (const char* layer : {"", "(layer \"F\\x2eCu\")"}) {
+        Pcb p;
+        p.raw("\n\n(zone (net 1) (layer \"F.Cu\") (fill yes) (filled_polygon " + std::string(layer) + " (pts (xy 0 nope) (xy 1 0) (xy 1 1))))");
+        const std::string text = p.str();
+        const auto line = 1 + std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(text.find("nope")), '\n');
+        try {
+            read_board(text);
+            FAIL("no error");
+        } catch (const ParseError& e) {
+            CHECK(std::string(e.what()).find("line " + std::to_string(line)) != std::string::npos);
+        }
+    }
 }
 
 TEST_CASE("zones in footprints: outline in board coordinates before KiCad 11, placed after", "[board][zone]") {

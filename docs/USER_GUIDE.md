@@ -46,7 +46,9 @@ Each line gives the type (KiCad's name for it), the actual distance or size agai
 rule (or, for a barred item, the keepout or rule that bars it), the layer, where to look, and
 the items with their nets and their line in the board file. The exit code is 0 when clean, 2
 when there are violations, and 3 when there are none but the board isn't proven clean (a
-custom rule HyperDRC can't apply or can't fully check, a zone KiCad hasn't filled, or a part of a
+custom rule HyperDRC can't apply or can't fully check, a zone KiCad has not filled,
+an outline font with a positive minimum thickness, text, a barcode, a table, a dimension or a target
+on a copper layer, a scaled footprint, an item of an unknown kind, or a part of a
 KiCad 5 file that it doesn't read), so it drops into scripts and pre-commit hooks:
 
 ```bash
@@ -63,7 +65,7 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
 
 - **Board-wide constraints** (Board Setup > Design Rules > Constraints): minimum clearance,
   track width, via diameter, through-hole (via drill), annular width, hole to hole, hole
-  clearance and copper to edge clearance.
+  clearance, copper to edge clearance, silkscreen text height and stroke thickness.
 - **Net classes**: each class's clearance and diff pair gap, nets assigned explicitly, and
   pattern assignments (wildcards and regular expressions, matched case-sensitively against
   the whole net name). With KiCad 9's multiple classes per net, the highest-priority class
@@ -86,7 +88,19 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
   `track_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
-  `track_segment_length`, `disallow` and `creepage` (section 5a). A rule using
+  `track_segment_length`, `text_height`, `text_thickness`, `disallow` and `creepage` (section 5a).
+  Use underscores for spaces in property names. For example, `A.Pin_Type == 'Power input'`
+  matches a pad with pin type `power_in`. `A.Layer_Top == 'F.Cu'` tests a via.
+  `A.Clearance_Override == null` tests for an absent override. An explicit zero is a
+  value in KiCad 9 and 10. A pad can use a property of its footprint, such as
+  `A.Library_Link`. If the pad has its own property, that property takes precedence.
+  See the [property list](../tools/kicad_properties.json) for each class, name, type
+  and status. The list gives the cause for each property that is not answered.
+  On a board with dimensions, HyperDRC leaves text rules that use `Text` or
+  `Orientation` unapplied. These properties need the dimension settings.
+  Text rules can use `A.Width`, `A.Height`, `A.Thickness`, `A.Auto_Thickness`,
+  `A.Bold`, `A.Italic`, `A.Mirrored` and `A.Knockout`. Area conditions on text
+  need the character shapes and make the check incomplete. A rule using
   something HyperDRC can't evaluate yet (`fromTo()`, `getField()`, text variables, ...)
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
   Use a nonempty string for a group or sheet name. An empty name, a missing name,
@@ -94,10 +108,11 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `--no-custom-rules` ignores the file.
 - **Rule areas** (keepouts): tracks, vias, pads, copper pours and footprints they bar.
 
-Any rule can be overridden on the command line (`--clearance-um 150`, `--netclass HV=2000`,
-...; see `hyperdrc --help`), or the project ignored with `--no-project`. Without a project
+You can override some rules on the command line (`--clearance-um 150`, `--netclass HV=2000`,
+...). Use `--no-project` to ignore the project. Without a project
 the defaults are 0.2 mm clearance, 0.25 mm hole to hole, 0.25 mm hole clearance and 0.5 mm
-edge clearance, and the size checks are off.
+edge clearance. The silkscreen text limits are 0.8 mm for height and 0.08 mm for thickness.
+The track and via size checks are off.
 
 ## 5. How it decides, compared with KiCad
 
@@ -153,6 +168,14 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   The JSON field `stats.track_lengths_unchecked` gives the number of lengths outside this range.
   The length of an arc is the one KiCad calculates. It is too short when the arc's mid point is more
   than half a turn from one of its ends.
+- `text_height` and `text_thickness` check visible text. The default silkscreen
+  limits are 0.8 mm and 0.08 mm. Set `min_text_height` and `min_text_thickness`
+  in the project or use custom minimum and maximum rules. A minimum of zero is valid.
+  HyperDRC checks the effective pen width of the stroke font. The report gives the
+  number of visible items in `stats.texts`. The field `stats.text_thickness_unchecked`
+  counts text items with an outline font and a positive minimum. Use KiCad to check these glyphs.
+- `mirrored_text_on_front_layer` and `nonmirrored_text_on_back_layer` check
+  the enabled outer copper, silkscreen, mask and fabrication layers.
 - Vias and pads with "remove unused layers" have copper only where something of their net
   connects; elsewhere their bare hole is checked with the copper clearance.
 - Zone fills are checked as they are in the file: refill your zones in KiCad before checking
@@ -215,9 +238,9 @@ path to each creepage finding (`path`: its points, mm) and the counts `creepage_
 not applied and the exit code is 3.
 
 Creepage depends on all the copper being there, because other copper bridges a path.
-Graphics and text on copper layers are not read yet, so on a board that has any (on the board
-or in a footprint; hidden text doesn't count) a run with a creepage rule adds the note
-"creepage not fully checked" and exits 3 when it finds nothing, not 0.
+The creepage search does not use graphics and text on copper layers yet. If a board has any
+(on the board or in a footprint; hidden text doesn't count), a run with a creepage rule adds
+the note "creepage not fully checked" and exits 3 when it finds nothing, not 0.
 
 Known differences from KiCad, by design or KiCad's:
 
@@ -261,7 +284,7 @@ Known differences from KiCad, by design or KiCad's:
   "threads": 2,
   "stats": {"track_items": 22151, "vias": 3235, "track_joints_unchecked": 0,
             "track_lengths_unchecked": 0, "outline_items": 6, "shapes": 34039,
-            "pairs_tested": 220935, "footprints": 1125, "pads": 4862, "zones": 131, "zones_not_checked": 0},
+            "pairs_tested": 220935, "footprints": 1125, "pads": 4862, "zones": 131, "zones_not_checked": 0, "items_not_checked": 0},
   "rules": {"clearance": 0.1, "min_clearance": 0.1, "...": 0},
   "custom_rules": {"file": "board.kicad_dru", "complete": true, "errors": [],
                    "rules": [{"name": "85_ohm_inner", "line": 4, "status": "applied", "why": []}]},
@@ -318,7 +341,7 @@ reports. Without `--timing` the report has no `timing` object.
 Distances and positions are in mm; for `track_angle`, `actual`, `gap` and `required` are in
 degrees. `actual` is more than `required` when a maximum is exceeded. `actual` is clamped at 0
 for overlapping items, as in KiCad's reports. `rule` names the custom rule (or keepout) behind a finding, when there is
-one. Item `kind` is `track`, `arc`, `via`, `pad`, `zone`, `footprint` or `edge`. `layer` is empty when the finding applies to several layers (two through
+one. Item `kind` is `track`, `arc`, `via`, `pad`, `zone`, `footprint`, `graphic` or `edge`. `layer` is empty when the finding applies to several layers (two through
 vias, say). Item `uuid`s match KiCad's, so findings can be matched with a
 `kicad-cli pcb drc --format json` report (that is what `tools/bench.py` does). The violation
 order is fixed: sorted by type and then by item, identical for any thread count.
@@ -327,12 +350,30 @@ order is fixed: sorted by type and then by item, identical for any thread count.
 
 - **Connectivity**: unconnected items, dangling tracks and vias, isolated copper, starved
   thermal reliefs.
-- **Graphics and text on copper layers**, on the board or inside footprints (noted in the
-  report when present, and creepage then says it is not fully checked), and custom
-  `disallow text` / `disallow graphic` rules (reported as not applied).
-- Silkscreen, solder mask, courtyard overlap, text and every other non-copper check.
+- **Copper geometry of text**, on the board or inside footprints. This includes text boxes,
+  tables, dimensions, targets and barcodes. The report lists these items.
+- **Creepage along copper graphics and text**: the report says that creepage is not fully
+  checked.
+- Custom `disallow text` rules, and `disallow graphic` rules that are not limited to copper
+  layers (`(layer "F.Cu")`, for example). The report lists them as not applied.
+- **Net-tie footprints.** The checker can use one zone fill on a layer if the fill has the
+  same boundary as the zone and there are no other copper graphics on that layer of the
+  footprint. For older fills that KiCad expands, other unsupported fills, or a pad inside
+  a loop of several graphics, the report says
+  "net-tie pad groups not fully checked".
+- **A track near a ring** (the stroke of a circle on a copper layer): HyperDRC gives KiCad's
+  answer, and KiCad does not subtract half of the ring's line width from the distance. Make the
+  ring from two arcs if you must have the exact clearance.
+- **Scaled footprints.** A note says so, and the exit code is 3 when there is no violation.
+- **Items of an unknown kind.** A newer KiCad can write item kinds that HyperDRC does not
+  know. Each one gives the note "unknown item kind" with its name, and the exit code is 3 when
+  there is no violation.
+- Silkscreen overlap and clearance, solder mask bridges and courtyard overlap.
 - A few custom rule functions: `fromTo()`, `getField()`, component classes, and the
   `'A'`/`'B'` forms of the area functions. A rule using one is reported as not applied.
+
+`items_not_checked` in the report's `stats` counts unread items on copper layers, the scaled
+footprints and the items of an unknown kind.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the
 order these are coming in.

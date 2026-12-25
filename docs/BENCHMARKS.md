@@ -31,14 +31,14 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 
 *Zones* counts copper pours and rule areas, the footprints' own included.
 
-## Findings: exact match
+## Findings before the text checks
 
 *Both*, *missed* and *extra* count findings of the types hyperdrc checks (`clearance`,
 `shorting_items`, `tracks_crossing`, `hole_clearance`, `hole_to_hole`, `holes_co_located`,
 `copper_edge_clearance`, `track_width`, `via_diameter`, `drill_out_of_range`,
 `microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`, and since
 2026-12-24 `track_angle` and `track_segment_length`) whose items are all
-items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
+items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline and copper graphics), matched
 by type and item UUIDs (`tools/bench.py`). Uppercase and lowercase letters in a UUID
 identify the same item. For track angles the comparison keeps both directions and the
 number of occurrences. It checks the angle at the precision that KiCad prints.
@@ -50,16 +50,69 @@ number of occurrences. It checks the angle at the precision that KiCad prints.
 | CM5_MINIMA_3 | 4 | 0 | 0 | 0 |
 | tinytapeout-demo | 12 | 0 | 0 | 0 |
 | RoyalBlue54L-Feather | 227 | 0 | 0 | 0 |
-| One-Air-Max | 211 | 0 | 0 | 211 |
+| One-Air-Max | 213 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
 
-The 69 test boards in `tests/kicad` include the following cases.
+## Item 11 on macOS
 
+On 2026-12-25, the Release build matched 858 findings on 75 fixtures and 890 on
+13 demo boards. KiCad 10.0.9 produced the reference reports on the same Mac.
+The checks in scope had no missed findings, extra findings or severity differences.
+The counts include 118 text findings. KiCad stopped before it could confirm 222
+other findings. The test did not include the private board.
+
+The text comparison includes height and mirroring for all text UUIDs. It compares
+thickness for the stroke font. It lists outline font thickness and text geometry
+findings in the ledger. KiCad 10.0.9 reported two such thickness findings on
+`tinytapeout-demo` on macOS. If both limits fail for one text item, the
+comparison counts both findings.
+
+The timing test used `bench.run_hyperdrc` with one thread and alternated the two Release builds.
+The table gives the median CPU time of the child process in six runs per build.
+Other tests ran on the same Mac. Wall times varied too much for a speed comparison.
+
+The first series preceded the fixes for default field styles and visibility.
+The second series includes those fixes. The base for both was `a3b8c67`.
+
+| Board | First change | Second base, ms | Second with item 11, ms | Second change |
+|---|---:|---:|---:|---:|
+| text_dims | −2.3% | 3.316 | 3.462 | +4.4% |
+| CM5_MINIMA_3 | +3.4% | 41.663 | 42.745 | +2.6% |
+| tinytapeout-demo | +12.0% | 44.589 | 51.481 | +15.5% |
+
+## Item 69 on macOS
+
+On 2026-12-25, the Release build matched 984 findings on 77 test boards and 890
+on 13 demos. KiCad 10.0.9 supplied the reference reports on the same Mac.
+There were no missed findings, extra findings or severity differences in scope.
+KiCad stopped before it could confirm 222 more findings.
+
+The table compares the build after items 10, 86 and 11 (`b6024c7`) with item 69.
+The test alternated the two Release builds with one thread. Each time is the
+median CPU time of the child process in six runs. Other tests ran on the Mac.
+
+| Board | Base, ms | With item 69, ms | Change |
+|---|---:|---:|---:|
+| text_dims | 3.198 | 3.109 | −2.8% |
+| CM5_MINIMA_3 | 42.896 | 44.126 | +2.9% |
+| tinytapeout-demo | 54.283 | 55.525 | +2.3% |
+
+## Test boards
+
+The 77 test boards in `tests/kicad` include the following cases.
+
+- `rule_properties` has one rule for each answered property name. It tests
+  117 findings, including a pad with no clearance override on a footprint that
+  has one. The zones have no fill. The rules test the zone settings.
+- `rule_edge_properties` tests nine findings on a rectangular board outline.
+  The rules use the layer, endpoints, line width and shape of each side.
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
 - Arc centres, turned pads, net assignment, severity of shorts, severity of a pair on several
   layers and hole spacing at a limit
+- Text height, effective pen width, mirroring, layer conditions and custom limits
 - Track angles in each direction, segment lengths, group membership and sheet membership
+- Copper graphics: each shape, net ties, groups and sheets; circles in custom pads; layer names with escapes
 - 35 creepage cases, including rotated slots and four project tolerances for curved walls
 
 On 2026-12-24, the combined build for items 52, 53 and 65 matched 650 findings on the 69 test
@@ -90,8 +143,8 @@ Notes:
   0.508 mm minimum through hole; KiCad stops after 199 findings of a type (499 for
   clearances), so 211 are *beyond KiCad's limit*, not extra.
 - **vme-wren** and **MPS_Switching_Cell**: their custom rules relax clearances in areas (under
-  the FPGA and DDR on vme-wren) and between named nets; with the rules applied neither has a
-  finding in scope. Before custom rules and area functions were applied, hyperdrc reported
+  the FPGA and DDR on vme-wren) and between named nets; with the rules applied neither had a
+  finding in the earlier comparison. The text checks add ten findings on vme-wren. Before custom rules and area functions were applied, hyperdrc reported
   1,280 and 360 findings there that KiCad waives.
 - **jetson-agx-thor-baseboard**: the 357 clearance findings are tracks and vias against its
   zone fills; its 34 footprint keepouts bar copper pours and footprints, and nothing breaks
@@ -172,7 +225,8 @@ board at the limit is a floor, marked ≥.
 
 It agrees with the count made by hand for [PLAN.md](PLAN.md) section 1.1 and adds two
 `clearance` findings on One-Air-Max that the hand count missed: F2's pads against a copper
-segment drawn inside that footprint on B.Cu, a footprint graphic on a copper layer (item 10).
+segment drawn inside that footprint on B.Cu, a footprint graphic on a copper layer. HyperDRC
+finds these two since item 10 (2026-12-24).
 
 ## Stage times
 

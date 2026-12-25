@@ -149,7 +149,8 @@ const std::string& Rules::severity(const std::string& type) const {
     auto it = severities.find(type);
     if (it != severities.end()) return it->second;
     // KiCad's defaults (BOARD_DESIGN_SETTINGS) for a type the project doesn't list.
-    if (type == "hole_to_hole" || type == "holes_co_located") return kWarning;
+    if (type == "hole_to_hole" || type == "holes_co_located" || type == "text_height" || type == "text_thickness" ||
+        type == "mirrored_text_on_front_layer" || type == "nonmirrored_text_on_back_layer") return kWarning;
     return kError;
 }
 
