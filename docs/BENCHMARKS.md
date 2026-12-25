@@ -63,11 +63,18 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 `shorting_items`, `tracks_crossing`, `hole_clearance`, `hole_to_hole`, `holes_co_located`,
 `copper_edge_clearance`, `track_width`, `via_diameter`, `drill_out_of_range`,
 `microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`, and since
-2026-12-24 `track_angle` and `track_segment_length`) whose items are all
+2026-12-24 `track_angle`, `track_segment_length` and `zones_intersect`) whose items are all
 items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
 by type and item UUIDs (`tools/bench.py`). Uppercase and lowercase letters in a UUID
 identify the same item. For track angles the comparison keeps both directions and the
 number of occurrences. It checks the angle at the precision that KiCad prints.
+
+For zone intersections, the comparison counts each occurrence for a pair. KiCad can
+omit the layer. Each HyperDRC layer must be enabled, common to both zones and
+unique for the pair. KiCad can omit the identifier of each footprint zone. Match
+full pairs first. A finding with one identifier must match that board zone and a
+footprint zone. A finding without identifiers requires two footprint zones.
+This checks the count. It cannot confirm an identifier or layer that KiCad omits.
 
 | Board | Both | Missed | Extra | Beyond KiCad's limit |
 |---|---:|---:|---:|---:|
@@ -235,13 +242,47 @@ variation between runs. Other builds ran at the same time.
 ## Polygon sets (item 79)
 
 The [polygon union report](research/polygon-union/README.md) gives the processor times
-and the point and area comparisons with KiCad 10.0.9. No DRC check uses the module yet.
+and the point and area comparisons with KiCad 10.0.9. The connection width and copper sliver checks use this module.
 
 On 2026-12-25 we ran `tools/bench.py --no-kicad` on vme-wren on a busy M5 Max.
 For three runs of each Apple Clang 21 Release build, median wall time was 14.614 s
 at `1771e2a0` and 11.337 s with the module. The two CLI executables were byte-identical.
 The spread from 9.915 s to 17.043 s shows the variation under load. These measurements
 give no evidence of a change in checker speed.
+
+## Copper slivers (item 80)
+
+On 2026-12-25 we used `tools/bench.py` to compare the Apple Clang 21 Release builds
+before and after the sliver check on the 13 KiCad 10.0.9 demos. The table gives
+processor time for the whole command with one thread. We ran each build once per
+board, first item 79 at `55c2ad83`, then item 80, on the same busy M5 Max.
+
+| Boards | Item 79 | Item 80 | Increase |
+|---|---:|---:|---:|
+| Jetson | 0.469 s | 1.893 s | 1.424 s |
+| All 13 | 1.286 s | 3.019 s | 1.733 s |
+
+The layer unions cost most on Jetson. Four projects have copper text on layers
+that the sliver check skips and marks incomplete. Two projects ignore the check.
+The total wall times were 36.4 and 109.0 s. The load average exceeded 300 on
+18 cores. Repeat the test on the benchmark machine before using these times
+to estimate latency.
+
+## Copper connection width (item 18)
+
+On 2026-12-25, the comparison with KiCad 10.0.9 matched 1,698 findings on 13 demo
+boards and 74 test boards. The two tools agreed on severity. There were no missed
+or extra findings in the shared checks. KiCad stopped at its limits before we could
+compare 222 more findings. On vme-wren we matched all 193 narrow copper connections
+and all 12 zone intersections.
+
+We ran the Release CLI on vme-wren with one thread on a busy M5 Max. The base
+included item 79 and the zone intersection check. Processor time increased from
+0.527 s to 4.509 s (+3.98 s) when we added the connection width check. Wall time
+increased from 16.49 s to 214.74 s. Other builds ran on this Mac during the test.
+These are single runs. The checker joins the copper and searches for necks only
+when a minimum exceeds the allowance. The reports with one and eight threads
+were identical after we removed timing and thread counts.
 
 ## What KiCad finds that HyperDRC doesn't check
 
@@ -251,7 +292,8 @@ in its JSON, by type and severity) and summed by family in a table under the com
 the `kicad-compare` job's summary and artifact carry it on every run. From run 44312242400 on
 `6d4ceb6` (KiCad 10.0.8, 13 demo boards and 11 fixture boards). KiCad stops at 199 findings
 per type per board (499 for `clearance` and `unconnected_items`), so a count that includes a
-board at the limit is a floor, marked ≥.
+board at the limit is a floor, marked ≥. Item 18 adds checks for `zones_intersect` and
+`connection_width`. The rows "Zone outlines" and "Neck width" below refer to the earlier run.
 
 | Family | KiCad types (count) | Total | Boards |
 |---|---|---:|---:|

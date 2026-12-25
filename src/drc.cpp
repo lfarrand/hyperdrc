@@ -3,14 +3,17 @@
 #include "hd/drc.hpp"
 
 #include "areas.hpp"
+#include "connection_width.hpp"
 #include "core_shape.hpp"
 #include "creepage_board.hpp"
 #include "kicad_creep.hpp"
 #include "kicad_arc.hpp"
 #include "margins.hpp"
 #include "resolve_cache.hpp"
+#include "sliver.hpp"
 #include "track_checks.hpp"
 #include "pad_outlines.hpp"
+#include "zone_outline.hpp"
 #include "hd/creepage.hpp"
 #include "hd/connectivity.hpp"
 #include "hd/constraints.hpp"
@@ -33,6 +36,7 @@
 #include <optional>
 #include <queue>
 #include <set>
+#include <stdexcept>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -2590,7 +2594,7 @@ struct Checker {
                         if (!a.teardrop && a.net != 0 && b.net == a.net) continue;
                         if (!b.teardrop && b.net != 0 && a.net == b.net) continue;
                     } else if (a.net == b.net) {
-                        continue;  // the same net: they may overlap (KiCad's "zones intersect" is its own test)
+                        continue;  // the same net: they may overlap (zones_intersect is its own test)
                     }
                     const Shape sa = zone_shape(za), sb = zone_shape(zb);
                     Requirement req = requirement(Constraint::Clearance, sa, &sb, on, cache, [&] {
@@ -2670,6 +2674,204 @@ struct Checker {
         return undecided;
     }
 
+    // SHAPE_LINE_CHAIN_BASE::PointInside with positive accuracy also
+    // accepts edges at a squared distance of (accuracy + 1 nm)^2.
+    static bool near_fill(const Polygon& poly, Vec p, double minimum) {
+        if (poly.contains(p)) return true;
+        const double threshold = minimum + 1;
+        std::vector<std::uint32_t> edges;
+        poly.edges_near(segment_box(p, p, threshold), edges);
+        for (auto i : edges)
+            if (point_distance2(poly.edge_a(i), poly.edge_b(i), p) <= threshold * threshold) return true;
+        return false;
+    }
+
+    static double point_distance2(Vec a, Vec b, Vec p) {
+        const auto coord = [](Vec q) { return kicad_int::P{std::llround(q.x), std::llround(q.y)}; };
+        for (Vec d : {b - a, p - a, p - b})
+            if (std::abs(d.x) > INT32_MAX || std::abs(d.y) > INT32_MAX)
+                throw std::overflow_error("connection width outside the KiCad coordinate range");
+        return static_cast<double>(kicad_int::squared_distance(coord(a), coord(b), coord(p)));
+    }
+
+    // KiCad hit-tests all nets at the centre of a neck. The radius here is
+    // the full rule minimum. A via can be a witness even on an unflashed layer.
+    void connection_hit(Neck span, int layer, double minimum, DrcResult& result, ResolveCache& cache) const {
+        Violation v;
+        v.type = vt::kConnectionWidth;
+        v.layer = layer;
+        v.required = minimum;
+        v.actual = v.gap = std::round(kicad_norm(span.a - span.b));
+        const Vec mid = (span.a + span.b) * 0.5;
+        const Vec p{std::trunc(mid.x), std::trunc(mid.y)};
+        v.pos = p;
+        v.path = {span.a, span.b};
+        std::vector<int> keys;
+        auto add = [&](ItemKind kind, std::size_t i, int key) {
+            keys.push_back(key);
+            v.items.push_back({kind, static_cast<int>(i)});
+        };
+        const auto mask = std::uint64_t{1} << layer;
+        const auto box = segment_box(p, p, minimum + 1);
+        for (std::size_t i = 0; i < board.tracks.size(); ++i) {
+            const Track& t = board.tracks[i];
+            if (t.layer != layer) continue;
+            const double reach = minimum + half_of(t.width);
+            if (t.curved) {
+                const double limit = minimum + t.width / 2;
+                if (kicad_norm(p - t.a) > limit && kicad_norm(p - t.b) > limit &&
+                    (!angle_in(t.geom, p) || std::abs(std::round(kicad_norm(p - t.geom.c)) - t.geom.r) > limit))
+                    continue;
+            } else {
+                if (!segment_box(t.a, t.b, reach).overlaps(segment_box(p, p, 0))) continue;
+                if (point_distance2(t.a, t.b, p) >= (reach + 1) * (reach + 1)) continue;
+            }
+            add(ItemKind::Track, i, track_key[i]);
+        }
+        for (std::size_t i = 0; i < board.vias.size(); ++i) {
+            const Via& via = board.vias[i];
+            if (layer < via.layer_from || layer > via.layer_to) continue;
+            const double reach = minimum + half_of(via.size);
+            if (dot(p - via.at, p - via.at) <= reach * reach) add(ItemKind::Via, i, via_key[i]);
+        }
+        for (std::size_t i = 0; i < board.pads.size(); ++i) {
+            const Pad& pad = board.pads[i];
+            if (!(pad.layers & mask) && !pad.has_hole()) continue;
+            const double hole = minimum + pad.hole.radius;
+            bool hit = pad.has_hole() ? segment_box(pad.hole.a, pad.hole.b, hole).overlaps(segment_box(p, p, 0)) &&
+                                            point_distance2(pad.hole.a, pad.hole.b, p) < hole * hole
+                                      : dot(p - pad.at, p - pad.at) < minimum * minimum;
+            for (const auto& c : pad.copper) {
+                if (hit || !c.box.overlaps(box)) continue;
+                if (c.custom) {
+                    for (const auto& outline : custom_outlines(c, pad.at, pad.angle, rules.max_error, false)) {
+                        std::vector<Vec> ring;
+                        for (auto q : outline) ring.push_back({static_cast<double>(q.x), static_cast<double>(q.y)});
+                        if (near_fill(Polygon({std::move(ring)}), p, minimum)) hit = true;
+                    }
+                } else {
+                    std::vector<Vec> ring;
+                    for (auto q : pad_polygon(c, pad.at, pad.angle, rules.max_error))
+                        ring.push_back({static_cast<double>(q.x), static_cast<double>(q.y)});
+                    hit = near_fill(Polygon({std::move(ring)}), p, minimum);
+                }
+            }
+            if (hit) add(ItemKind::Pad, i, pad_key[i]);
+        }
+        const auto nonzones = keys.size();
+        for (std::size_t i = 0; i < board.zones.size(); ++i) {
+            const Zone& z = board.zones[i];
+            if (z.rule_area || !(z.layers & mask)) continue;
+            for (const auto& fill : z.fills) {
+                if (fill.layer == layer && fill.poly.box().overlaps(box) &&
+                    near_fill(fill.poly, p, minimum)) {
+                    add(ItemKind::Zone, i, zone_key[i]);
+                    break;
+                }
+            }
+        }
+        if (keys.empty()) return;
+        const auto& rule = resolved(Constraint::ConnectionWidth, keys.front(), keys.size() > 1 ? keys[1] : -1, layer, cache);
+        // KiCad visits an unordered set of items, then an unordered set of
+        // zones. Do not claim a result if the choice changes the rule.
+        if (keys.size() > 2 && resolver.has_conditional(Constraint::ConnectionWidth)) {
+            const auto end = nonzones >= 2 ? nonzones : keys.size();
+            for (std::size_t i = 0; i < (nonzones == 1 ? 1 : end); ++i)
+                for (std::size_t j = i + 1; j < end; ++j) {
+                    const auto& other = resolved(Constraint::ConnectionWidth, keys[i], keys[j], layer, cache);
+                    if (other.min != rule.min || other.rule != rule.rule) {
+                        result.connection_width_unchecked = true;
+                        return;
+                    }
+                }
+        }
+        if (rule.min != minimum || rule.severity == "ignore") return;
+        v.rule = rule.rule;
+        v.rule_severity = rule.severity;
+        if (rule.rule < 0) v.rule_label = "board setup constraints";
+        result.violations.push_back(std::move(v));
+    }
+
+    void connection_width(DrcResult& result, ResolveCache& cache) const {
+        if (rules.severity(vt::kConnectionWidth) == "ignore") return;
+        const double allowance = 2 * (rules.epsilon + rules.max_error + 500);
+        std::set<double> widths;
+        if (rules.min_connection > allowance) widths.insert(rules.min_connection);
+        if (rules.custom && rules.custom->errors.empty())
+            for (const auto& r : rules.custom->rules)
+                if (r.applied())
+                    for (const auto& c : r.constraints)
+                        if (c.type == Constraint::ConnectionWidth && c.min && *c.min > allowance) widths.insert(*c.min);
+        if (widths.empty()) return;
+        for (int layer = 0; layer < 64 && layer < static_cast<int>(board.copper_layers.size()); ++layer) {
+            const auto mask = std::uint64_t{1} << layer;
+            std::map<int, PolySet> copper;
+            try {
+                for (const auto& z : board.zones) {
+                    if (z.rule_area || !(z.layers & mask)) continue;
+                    for (const auto& f : z.fills)
+                        if (f.layer == layer)
+                            for (const auto& ring : f.poly.rings()) copper[z.net].push_back({copper_ring(ring), {}});
+                }
+                for (std::size_t i = 0; i < board.tracks.size(); ++i) {
+                    const Track& t = board.tracks[i];
+                    if (t.layer == layer) copper[flash.track_net[i]].push_back({track_outline(t), {}});
+                }
+                for (std::size_t i = 0; i < board.vias.size(); ++i)
+                    if (flash.via[i] & mask) copper[flash.via_net[i]].push_back({via_outline(board.vias[i]), {}});
+                for (std::size_t i = 0; i < board.pads.size(); ++i) {
+                    const Pad& pad = board.pads[i];
+                    if (flash.pad[i] & mask)
+                        for (auto& r : pad_outlines(pad, layer, rules.max_error)) copper[pad.net].push_back({std::move(r), {}});
+                }
+                for (auto& [net, shapes_on_net] : copper)
+                    for (const auto& ring : polyset::fracture(std::move(shapes_on_net)))
+                        for (double minimum : widths)
+                            for (auto span : copper_necks(ring, minimum - allowance))
+                                connection_hit(span, layer, minimum, result, cache);
+            } catch (const std::runtime_error&) {
+                result.connection_width_unchecked = true;
+            }
+        }
+    }
+
+    // Copper zones of one net and one priority whose outlines overlap or touch on a layer both are
+    // on (testZonesToZones): KiCad can't tell which of them to fill first. No net is a net here,
+    // and the outlines count, so zones that are not filled are tested too. A teardrop is not a
+    // zone here. Check each shared copper layer enabled on the board.
+    void zones_intersect(DrcResult& result) const {
+        if (rules.severity(vt::kZonesIntersect) == "ignore") return;
+        std::map<std::pair<int, int>, std::vector<std::size_t>> groups;  // by net and priority
+        for (std::size_t i = 0; i < board.zones.size(); ++i) {
+            const Zone& z = board.zones[i];
+            if (!z.rule_area && !z.teardrop && z.layers && !z.outline.empty()) groups[{z.net, z.priority}].push_back(i);
+        }
+        for (const auto& [key, group] : groups) {
+            if (group.size() < 2) continue;
+            std::vector<ZoneOutline> zone_outlines;
+            zone_outlines.reserve(group.size());
+            for (std::size_t i : group) {
+                const Zone& z = board.zones[i];
+                zone_outlines.emplace_back(z.kicad_outline.empty() ? z.outline : z.kicad_outline);
+            }
+            for (std::size_t i = 0; i < group.size(); ++i)
+                for (std::size_t j = i + 1; j < group.size(); ++j) {
+                    const std::uint64_t shared = board.zones[group[i]].layers & board.zones[group[j]].layers & all_layers();
+                    if (!shared || !zone_outlines[i].box().overlaps(zone_outlines[j].box())) continue;
+                    const std::optional<Vec> at = outlines_meet(zone_outlines[i], zone_outlines[j]);
+                    if (!same_in_kicad(zone_outlines[i], zone_outlines[j], at.has_value())) {
+                        ++result.zone_pairs_unchecked;
+                        continue;
+                    }
+                    if (!at) continue;
+                    for (auto layers = shared; layers; layers &= layers - 1)
+                        zone_violation(vt::kZonesIntersect, 0, Requirement{}, std::countr_zero(layers), {0, *at, *at},
+                                       {ItemKind::Zone, static_cast<int>(group[i])}, {ItemKind::Zone, static_cast<int>(group[j])},
+                                       result.violations);
+                }
+        }
+    }
+
     // Track width, via diameter, via drill and annular ring, as KiCad checks them: against the
     // min and the max of the constraint that applies, with no epsilon (sizes are whole nm). And the
     // length of each track and arc, when a custom rule asks for it.
@@ -2736,6 +2938,52 @@ struct Checker {
     }
 };
 
+// Slivers belong to the layer, with no item IDs. Keep every tip, including
+// two tips on the same layer. Collect layers in stack order after the workers finish.
+std::vector<Violation> copper_slivers(const Board& board, const Rules& rules, DrcResult& res) {
+    if (rules.severity(vt::kCopperSliver) == "ignore") return {};
+    const auto count = board.copper_layers.size();
+    std::vector<std::optional<std::vector<polyset::Sliver>>> layers(count);
+    std::vector<std::exception_ptr> errors(count);
+    std::atomic<std::size_t> next{0};
+    const auto check = [&] {
+        for (auto i = next.fetch_add(1); i < count; i = next.fetch_add(1)) {
+            try {
+                if (auto copper = layer_copper(board, static_cast<int>(i), rules.max_error))
+                    layers[i] = polyset::slivers(*copper);
+            } catch (const std::overflow_error&) {
+                // A union can span more than the range even when each input fits.
+            } catch (...) {
+                errors[i] = std::current_exception();
+            }
+        }
+    };
+    {
+        std::vector<std::thread> pool;
+        for (int i = 1; i < res.threads_used && static_cast<std::size_t>(i) < count; ++i) pool.emplace_back(check);
+        check();
+        for (auto& t : pool) t.join();
+    }
+    std::vector<Violation> out;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (errors[i]) std::rethrow_exception(errors[i]);
+        if (!layers[i]) {
+            ++res.sliver_layers_unchecked;
+            continue;
+        }
+        for (const auto& tip : *layers[i]) {
+            Violation v;
+            v.type = vt::kCopperSliver;
+            v.actual = v.gap = tip.angle;
+            v.required = polyset::sliver_angle;
+            v.pos = {static_cast<double>(tip.tip.x), static_cast<double>(tip.tip.y)};
+            v.layer = static_cast<int>(i);
+            out.push_back(std::move(v));
+        }
+    }
+    return out;
+}
+
 // Clearance, short and crossing are one finding per item pair: group them so only the worst
 // survives (an outline is several pieces, which may land in different ones).
 std::string_view type_group(const std::string& t) {
@@ -2747,7 +2995,7 @@ auto violation_key(const Violation& v) {
     ItemRef none{ItemKind::Track, -1};
     const ItemRef& a = v.items.empty() ? none : v.items[0];
     const ItemRef& b = v.items.size() < 2 ? none : v.items[1];
-    return std::make_tuple(type_group(v.type), ref_key(a), ref_key(b));
+    return std::make_tuple(type_group(v.type), ref_key(a), ref_key(b), v.type == vt::kZonesIntersect ? v.layer : -1);
 }
 
 }  // namespace
@@ -2894,10 +3142,14 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         for (auto& f : zfound)
             for (auto& v : f) res.violations.push_back(std::move(v));
     }
+    std::vector<Violation> slivers;
     {
         StageTimer t(times, Stage::Zones);
         ResolveCache cache = ck.make_cache();
         ck.zone_pairs(res.violations, cache);
+        slivers = copper_slivers(board, rules, res);
+        ck.zones_intersect(res);
+        ck.connection_width(res, cache);
     }
     StageTimer sort_timer(times, Stage::Sort);
 
@@ -2911,19 +3163,25 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         if (x.actual != y.actual) return x.actual < y.actual;
         // Two that overlap both have 0 there (the hole of each via in the copper of the other).
         if (x.gap != y.gap) return x.gap < y.gap;
-        return std::tie(x.pos.x, x.pos.y, x.layer, x.required, x.type, x.rule) <
-               std::tie(y.pos.x, y.pos.y, y.layer, y.required, y.type, y.rule);
+        auto tie_of = [](const Violation& v) {
+            const Vec a = !v.path.empty() ? v.path[0] : Vec{};
+            const Vec b = v.path.size() > 1 ? v.path[1] : Vec{};
+            return std::make_tuple(v.pos.x, v.pos.y, v.layer, v.required, v.type, v.rule, a.x, a.y, b.x, b.y);
+        };
+        return tie_of(x) < tie_of(y);
     });
     auto rank = [&](const Violation& v) { return severity_rank(v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity); };
     std::size_t kept = 0;
     for (std::size_t i = 0, end = 0; i < res.violations.size(); i = end) {
         std::size_t best = i;
-        for (end = i + 1; end < res.violations.size() && violation_key(res.violations[end]) == violation_key(res.violations[i]); ++end)
+        for (end = i + 1; res.violations[i].type != vt::kConnectionWidth && end < res.violations.size() &&
+                            violation_key(res.violations[end]) == violation_key(res.violations[i]); ++end)
             if (res.violations[end].type == res.violations[i].type && rank(res.violations[end]) > rank(res.violations[best])) best = end;
         if (kept != best) res.violations[kept] = std::move(res.violations[best]);
         ++kept;
     }
     res.violations.resize(kept);
+    for (auto& v : slivers) res.violations.push_back(std::move(v));
     std::stable_sort(res.violations.begin(), res.violations.end(),
                      [](const Violation& x, const Violation& y) { return x.type < y.type; });
 

@@ -47,6 +47,9 @@ enum class UnusedLayers { KeepAll, RemoveAll, RemoveExceptStartEnd, StartEndOnly
 struct Via {
     Vec at;
     double size = 0;      // copper diameter, nm
+    // Layer union only. Keep vias in the same order as tracks in the file.
+    std::size_t tracks_before = 0;
+    std::vector<double> layer_sizes;  // empty for a uniform diameter
     double drill = 0;     // hole diameter, nm
     ViaType type = ViaType::Through;
     // The copper layers it spans (indices, from <= to): every layer for a through via, as in
@@ -180,6 +183,9 @@ struct Zone {
     // Rule areas: what they keep out.
     bool no_tracks = false, no_vias = false, no_pads = false, no_pours = false, no_footprints = false;
     std::vector<std::vector<Vec>> outline;  // the zone's outline rings, board coordinates
+    // The same rings with each arc as the chain of points KiCad makes of it (up to 0.5 um from the
+    // arc, where `outline` is within 10 nm). Empty when the outline has no arc.
+    std::vector<std::vector<Vec>> kicad_outline;
     std::vector<ZoneFill> fills;
     int footprint = -1;           // a footprint's own zone
     int group = -1;               // index into Board::groups, -1 = in no group
@@ -202,7 +208,16 @@ struct Backdrill {
     double diameter;
 };
 
+// A board or footprint drawing used only in the copper sliver check.
+struct CopperGraphic {
+    int layer;
+    int footprint;  // -1 for a board drawing
+    PadPrimitive shape;
+};
+
 struct Board {
+    std::vector<CopperGraphic> copper_graphics;
+    std::uint64_t sliver_unread = 0;  // copper layers with missing shapes
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
     std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
@@ -223,6 +238,7 @@ struct Board {
     // Graphics and visible text on copper layers, on the board or in footprints, that are not
     // read yet (docs/PLAN.md, items 10 to 12). They are copper all the same: a check that
     // depends on all the copper being there (creepage) is not complete while any exist.
+    // The sliver check has its own, smaller set of unsupported shapes (`sliver_unread`).
     std::size_t unread_copper = 0;
 
     int copper_index(std::string_view name) const;  // -1 if not a copper layer of this board

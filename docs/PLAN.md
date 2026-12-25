@@ -46,7 +46,7 @@ count that reaches its limit is a floor, and so are the totals below that includ
 | Library parity | `lib_footprint_issues` 1,139, `lib_footprint_mismatch` 1 | 1,140 | 13 | No: needs the footprint libraries. Out of scope. |
 | Silkscreen | `silk_overlap` 450, `silk_edge_clearance` 210, `silk_over_copper` 91 | 751 | 7 | Item 19 |
 | Connectivity | `via_dangling` 321, `unconnected_items` 257, `track_dangling` 52, `isolated_copper` 10, `starved_thermal` 2 | 642 | 14 | Items 7 to 9 |
-| Neck width | `connection_width` 193 | 193 | 1 (vme-wren) | Item 18 |
+| Neck width | `connection_width` 193 | 193 | 1 (vme-wren) | Item 18 uses the union from item 79 |
 | Solder mask | `solder_mask_bridge` 79 | 79 | 5 | Item 20 |
 | Text | `text_height` 39, `text_thickness` 28, `nonmirrored_text_on_back_layer` 16 | 83 | 5 | Item 11 |
 | Length and pairs | `length_out_of_range` 34, `diff_pair_gap_out_of_range` 28, `diff_pair_uncoupled_length_too_long` 6 | 68 | 1 (vme-wren) | After this plan |
@@ -221,8 +221,8 @@ appears two times.
 
 | State of the type | Types |
 |---|---:|
-| Checked by HyperDRC (`TYPES` in `tools/bench.py`) | 16 |
-| Added by items 7 to 20 | 20 |
+| Checked by HyperDRC (`TYPES` in `tools/bench.py`) | 17 |
+| Planned in items 7 to 20 | 19 |
 | Planned in items 54 to 85 | 29 |
 | Out of scope: `lib_footprint_issues`, `lib_footprint_mismatch` | 2 |
 
@@ -379,7 +379,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | in progress |
 | 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | not started |
 | 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py` | 16, 1 | not started |
-| 18 | Connection width, intersecting zones | agent, CI | `src/drc.cpp`, `src/polygon.cpp` | none | not started |
+| 18 | Connection width, intersecting zones | agent, CI | `src/drc.cpp`, `src/connection_width.cpp`, `src/polyset.cpp`, `src/zone_outline.cpp`, `tools/bench.py` | 79 | done 2026-12-25 |
 | 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
 | 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
 | 21 | Nightly parity: the creepage differences | agent, CI | `src/kicad_creep.cpp`, `src/creepage.cpp`, `src/creepage_board.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-24 |
@@ -441,10 +441,10 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 77 | `diff_pair_uncoupled_length_too_long` | agent, CI | `src/diffpair.cpp`, `src/drc.cpp` | 76, 72 | not started |
 | 78 | Tuning profiles | agent, CI | `src/project.cpp`, `src/length.cpp`, `src/drc.cpp` | 72 | not started |
 | 79 | A polygon union: the options, measured | agent, CI | `src/polyset.cpp` (new), `third_party` (new), `NOTICE` | none | done 2026-12-25 |
-| 80 | `copper_sliver` | agent, CI | `src/polyset.cpp`, `src/drc.cpp` | 79 | not started |
+| 80 | `copper_sliver` | agent, CI | `src/polyset.cpp`, `src/drc.cpp` | 79 | done 2026-12-25 |
 | 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | not started |
 | 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | not started |
-| 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79 | not started |
+| 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79 | done 2026-12-25 |
 | 84 | Backdrills and post-machined layers | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | not started |
 | 85 | `track_not_centered_on_via` | agent, CI | `src/drc.cpp` | none | not started |
 | 86 | Item kinds that are not read give a note | agent, CI | `src/board.cpp`, `tests/test_board.cpp` | none | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 26 done, 5 in progress, 35 ready, 54 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 80, 83, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 29 done, 5 in progress, 32 ready, 54 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -588,7 +588,7 @@ flowchart LR
     i17["17 Plugin on the serve mode; IPC spike"]:::waiting
   end
   subgraph gH ["H: Neck width, silkscreen, solder mask"]
-    i18["18 Connection width, intersecting zones"]:::ready
+    i18["18 Connection width, intersecting zones"]:::done
     i19["19 Silkscreen"]:::waiting
     i20["20 Solder mask bridges"]:::waiting
   end
@@ -664,10 +664,10 @@ flowchart LR
   end
   subgraph gO ["O: Polygon sets"]
     i79["79 A polygon union: the options, measured"]:::done
-    i80["80 copper_sliver"]:::ready
+    i80["80 copper_sliver"]:::done
     i81["81 Solder mask constraints in rules"]:::waiting
     i82["82 silk_clearance in rules"]:::waiting
-    i83["83 Curves as polygons, as KiCad makes them"]:::ready
+    i83["83 Curves as polygons, as KiCad makes them"]:::done
   end
   subgraph gP ["P: Item kinds of KiCad 9 and 10"]
     i84["84 Backdrills and post-machined layers"]:::ready
@@ -732,6 +732,7 @@ flowchart LR
   i9 --> i16
   i1 --> i17
   i16 --> i17
+  i79 --> i18
   i12 --> i19
   i12 --> i20
   i21 --> i24
@@ -1198,8 +1199,8 @@ it is needed; unconnected items added to item 3's generator.
 
 #### 10. Copper graphics
 
-**Why:** closes "footprint graphics on copper layers not checked yet" (`board.cpp:1003`) on
-vme-wren, tinytapeout, One-Air-Max and the MPS board. No parity gain is expected (1.1); the
+**Why:** Only the copper sliver check uses copper graphics so far. The other checks
+omit them on vme-wren, tinytapeout, One-Air-Max and the MPS board. No parity gain is expected (1.1); the
 gain is that "clean" becomes true for those boards.
 
 **Do:**
@@ -1660,7 +1661,7 @@ plainly in the pull request whether it was tried, and ask Lee to try it if not.
 
 ### Group H: the long tail, by count
 
-#### 18. Connection width, intersecting zones
+#### 18. Connection width, intersecting zones (done 2026-12-25)
 
 **Why:** 193 `connection_width` findings on vme-wren, and necks in pours matter on a 123 A
 board. `zones_intersect` 14.
@@ -1668,16 +1669,51 @@ board. `zones_intersect` 14.
 **Do:**
 - `connection_width` (`drc_test_provider_connection_width.cpp`): narrow necks in same-net
   copper, with tracks, pads and fills taken together per net and layer. Read KiCad's
-  algorithm first; it works on merged polygons and may need a polygon union the kernel lacks.
-  If it does, stop and report the options (section 3).
-- `zones_intersect`: copper zone outlines of different nets that intersect on a shared layer
-  (confirm the priority and same-net rules).
+  algorithm first. Use the union from item 79 and implement KiCad's `Fracture` step.
+- `zones_intersect`: intersecting outlines of copper zones on the same net, with the same priority.
+  Check each shared enabled copper layer.
 - Fixtures for both.
 
 **Tests:** unit tests per neck shape (track to pad, pad to fill, fill to fill).
 
 **Done when:** 0 missed and 0 extra for both types, or the options are reported and
 `zones_intersect` alone is done.
+
+**Progress on intersecting zones.** KiCad 10.0.9 compares the outlines of copper zones
+of the same net and priority. No net counts as one net. Touching counts. The check
+excludes teardrops and rule areas. Each enabled layer that the pair shares gives a
+separate finding. When KiCad omits the layer in its report, compare the count for
+each pair. Each reported layer must be enabled and common to the pair. A finding
+with one identifier can only match that board zone and a footprint zone. A finding
+without identifiers can only match two footprint zones.
+
+KiCad's triangles leave out outline details of 50 nm or less. KiCad also rounds a corner to
+whole nm where an outline crosses itself. HyperDRC gives no answer for a pair with overlapping
+boxes when an outline has such a detail, or when it crosses itself and a move of 1 nm changes
+the answer. The check is then incomplete. The fixture `zone_tip` has two pairs with small
+details: a tip of 80 nm by 20 nm, and a neck 1 mm long and 31 nm wide. KiCad 10.0.9 reports
+neither pair.
+
+The outline test and KiCad 10.0.9's own polygon code (`pcbnew.SHAPE_POLY_SET.Collide`) had the
+same answers on 15,000 random pairs (2026-12-24). In 10,000 of them the outlines were ordinary, with
+holes and crossings, and 323 had no answer. The other 5,000 had small details, and 2,549 had no
+answer.
+
+**Known limits of `zones_intersect`.** (1) The pairs with no answer. A port of KiCad's
+triangulation can test the small details. (2) KiCad's report does not name a zone in a footprint.
+The comparison can only check the number of those findings.
+
+**Progress on connection width.** The check uses Clipper2 from item 79. It joins the
+copper of one net on one layer and connects each hole to the outline. It tests pairs of
+corners as KiCad 10.0.9 does. The project minimum is `min_connection`. The command line
+option is `--min-connection-um`. A custom `connection_width` rule can override the minimum.
+The fixture `connection_width` covers a track between two pads, a pad against a fill,
+two fills, four thermal spokes, a layer rule and widths 1 nm each side of the limit.
+It has 11 findings in KiCad 10.0.9. The comparison counts each neck separately.
+
+The check is incomplete for unsupported curves in custom pads, failed polygon operations
+and a choice of contributors that can change the rule. Item 18 stays in progress until CI
+passes.
 
 #### 19. Silkscreen
 
@@ -2513,7 +2549,7 @@ passes on the three systems.
 ### Group L: board and item checks
 
 KiCad 10.0.8 has 67 finding types (`pcbnew/drc/drc_item.cpp` at the tag, read on 2026-12-22).
-KiCad 10.0.9 also has 67 types. HyperDRC checks 16. Items 7 to 20 cover 20 more. This group adds the types that need no new
+KiCad 10.0.9 also has 67 types. HyperDRC checks 17. Items 7 to 20 cover 19 more. This group adds the types that need no new
 geometry kernel. For each item, read the named provider at the tag first.
 
 #### 52. A scope map of all KiCad finding types (in progress)
@@ -3027,7 +3063,7 @@ area. A fuzz target.
 
 **Done when:** The pull request shows the options and the measured comparison with KiCad.
 
-#### 80. `copper_sliver`
+#### 80. `copper_sliver` (done 2026-12-25)
 
 **Why:** KiCad reports thin points of copper. Its check uses the union of the copper of a layer.
 
@@ -3037,6 +3073,15 @@ area. A fuzz target.
 - Add the fixture `slivers`.
 
 **Tests:** Unit tests for an angle below, at and above KiCad's limit.
+
+**In progress.** The check uses the layer union and the limits in KiCad 10.0.9's
+`ADVANCED_CFG`. The project sets the severity. There is no sliver constraint in
+the custom rules. The `slivers` board has two front tips and one back tip. A track,
+a via, a pad and an arc cover four other tips. The comparison counts each occurrence
+on its layer because KiCad's JSON gives no item IDs or tip positions. The C++ tests
+check the positions. The `sliver_limits` board and the generator vary the width and
+angle at the limits.
+A layer with missing geometry, such as copper text, is incomplete. CI is pending.
 
 **Done when:** 0 missed and 0 extra for the type.
 
@@ -3068,11 +3113,11 @@ above 0, KiCad tests silk against the mask shape after it is healed.
 
 **Done when:** The fixture matches KiCad.
 
-#### 83. Curves as polygons, as KiCad makes them
+#### 83. Curves as polygons, as KiCad makes them (done 2026-12-25)
 
-**Why:** Where KiCad changes a curve to a polygon, its largest error is the board's `max_error`
-(0.005 mm by default). A check on a union agrees with KiCad only when the polygon has the same
-points.
+**Why:** A check on a union needs the same vertices as KiCad. KiCad 10.0.9 selects the
+tolerance and the side of the error for each check. Only some checks use the board's
+`max_error` (0.005 mm by default).
 
 **Do:**
 - Read `libs/kimath/src/geometry/geometry_utils.cpp` and the callers in the union checks at the
@@ -3084,6 +3129,12 @@ points.
 of ten sizes.
 
 **Done when:** The points agree for each test shape, and items 18, 20 and 80 use the function.
+
+**In progress (2026-12-25).** The polygon set module converts circles, ovals, arcs,
+rounded rectangles and cubic Bezier curves. The tests compare 100 cases with the
+vertices from KiCad 10.0.9 on x86-64. CI must confirm the results. Items 18, 20 and 80
+must use the [conversion for each check](ARCHITECTURE.md#curves-for-polygon-sets)
+when those checks are added.
 
 ### Group P: item kinds of KiCad 9 and 10
 

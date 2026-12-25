@@ -6,6 +6,8 @@ add_executable(hd_tests
   test_geometry.cpp
   test_polygon.cpp
   test_polyset.cpp
+  test_curves.cpp
+  test_sliver.cpp
   ../tools/polyset/compare.cpp
   test_pad.cpp
   test_board.cpp
@@ -24,8 +26,10 @@ add_executable(hd_tests
   test_drc_areas.cpp
   test_drc_creepage.cpp
   test_kicad_creep.cpp
+  test_zone_outline.cpp
   test_kicad_ties.cpp
   test_track_checks.cpp
+  test_connection_width.cpp
   test_creepage.cpp
   test_report.cpp
   test_cli.cpp
@@ -43,6 +47,7 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME python_polyset_compare COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/polyset/test_compare_cli.py $<TARGET_FILE:polyset_compare>)
   add_test(NAME python_kicad_union COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_kicad_union.py)
+  add_test(NAME python_curve_points COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_curve_points.py)
   add_test(NAME python_tools COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_tools.py)
   set_tests_properties(python_tools PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
   add_test(NAME python_plugin COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_plugin.py)

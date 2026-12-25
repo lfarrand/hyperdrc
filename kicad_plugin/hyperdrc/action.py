@@ -78,6 +78,8 @@ def summary(report, limit=MAX_LISTED):
         unchecked.append("%d track joint(s)" % stats["track_joints_unchecked"])
     if stats.get("track_lengths_unchecked"):
         unchecked.append("%d track length(s)" % stats["track_lengths_unchecked"])
+    if stats.get("zone_pairs_unchecked"):
+        unchecked.append("%d zone pair(s)" % stats["zone_pairs_unchecked"])
     if unchecked:
         lines.append("")
         lines.append("Not checked yet: %s. Run KiCad's DRC for those." % ", ".join(unchecked))

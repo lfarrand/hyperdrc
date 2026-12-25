@@ -21,6 +21,7 @@ const char* constraint_name(Constraint c) {
         case Constraint::HoleClearance: return "hole_clearance";
         case Constraint::EdgeClearance: return "edge_clearance";
         case Constraint::HoleToHole: return "hole_to_hole";
+        case Constraint::ConnectionWidth: return "connection_width";
         case Constraint::TrackWidth: return "track_width";
         case Constraint::ViaDiameter: return "via_diameter";
         case Constraint::HoleSize: return "hole_size";
@@ -1587,6 +1588,7 @@ Constraint constraint_of(const std::string& name) {
         {"hole_clearance", Constraint::HoleClearance},
         {"edge_clearance", Constraint::EdgeClearance},
         {"hole_to_hole", Constraint::HoleToHole},
+        {"connection_width", Constraint::ConnectionWidth},
         {"track_width", Constraint::TrackWidth},
         {"via_diameter", Constraint::ViaDiameter},
         {"hole_size", Constraint::HoleSize},

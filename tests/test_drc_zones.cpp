@@ -331,6 +331,80 @@ TEST_CASE("rule areas and unfilled zones add no clearance findings", "[drc][zone
     CHECK(zones_not_checked(b) == 1);
 }
 
+TEST_CASE("zones of one net and one priority whose outlines meet", "[drc][zone]") {
+    // Two squares that overlap by 1 mm; `a` and `b` go into each zone, `lb` is the second's layers.
+    auto two = [](const std::string& na, const std::string& nb, const std::string& a = "", const std::string& b = "",
+                  const std::string& lb = "(layer \"F.Cu\")", const std::string& second = square(4, 4, 9, 9)) {
+        auto z = [](const std::string& net, const std::string& layers, const std::string& more, const std::string& p, const char* uuid) {
+            return "(zone (net \"" + net + "\") (net_name \"" + net + "\") " + layers + " (uuid \"" + uuid + "\") " + more + " (polygon " + p + "))";
+        };
+        Pcb p(false, 2);
+        p.raw(z(na, "(layers \"F.Cu\" \"In1.Cu\")", a, square(0, 0, 5, 5), "z1"));
+        p.raw(z(nb, lb, b, second, "z2"));
+        return read_board(p.str());
+    };
+    const Rules r = rules0();
+    const DrcResult hit = check(two("GND", "GND"), r);
+    REQUIRE(count(hit, "zones_intersect") == 1);
+    const Violation& v = hit.violations[0];
+    CHECK(v.severity == "error");  // KiCad's default
+    CHECK(v.layer == 0);
+    REQUIRE(v.items.size() == 2);
+    CHECK((v.items[0].kind == ItemKind::Zone && v.items[0].index == 0));
+    CHECK((v.items[1].kind == ItemKind::Zone && v.items[1].index == 1));
+    CHECK((v.pos.x >= 4e6 && v.pos.x <= 5e6 && v.pos.y >= 4e6 && v.pos.y <= 5e6));
+    CHECK_THAT(describe(two("GND", "GND"), v), ContainsSubstring("same priority overlap or touch on F.Cu"));
+
+    // No net counts as a net here; another net does not count, nor another priority.
+    CHECK(count(check(two("", ""), r), "zones_intersect") == 1);
+    CHECK(count(check(two("GND", "+5V"), r), "zones_intersect") == 0);
+    CHECK(count(check(two("GND", ""), r), "zones_intersect") == 0);
+    CHECK(count(check(two("GND", "GND", "(priority 1)"), r), "zones_intersect") == 0);
+    CHECK(count(check(two("GND", "GND", "(priority 2)", "(priority 2)"), r), "zones_intersect") == 1);
+    // Teardrops and rule areas may overlap anything.
+    CHECK(count(check(two("GND", "GND", "", "(attr (teardrop (type padvia)))"), r), "zones_intersect") == 0);
+    CHECK(count(check(two("", "", "", "(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))"), r),
+                "zones_intersect") == 0);
+    // One finding per shared enabled layer.
+    const DrcResult inner = check(two("GND", "GND", "", "", "(layers \"In1.Cu\" \"B.Cu\")"), r);
+    REQUIRE(count(inner, "zones_intersect") == 1);
+    CHECK(inner.violations[0].layer == 1);
+    Board multi = two("GND", "GND", "", "", "(layers \"*.Cu\")");
+    multi.zones[0].layers |= std::uint64_t{1} << 31;
+    multi.zones[1].layers |= std::uint64_t{1} << 31;
+    const DrcResult both = check(multi, r);
+    REQUIRE(count(both, "zones_intersect") == 2);
+    CHECK(both.violations.at(0).layer == 0);
+    CHECK(both.violations.at(1).layer == 1);
+    multi.zones[0].outline = {{{0, 0}, {5e6, 0}, {5e6, 2e6}, {5000080, 2000010}, {5e6, 2000020}, {5e6, 5e6}, {0, 5e6}}};
+    multi.zones[1].outline = {{{5000060, 1e6}, {9e6, 1e6}, {9e6, 4e6}, {5000060, 4e6}}};
+    const DrcResult tip = check(multi, r);
+    CHECK(count(tip, "zones_intersect") == 0);
+    CHECK(tip.zone_pairs_unchecked == 1);
+    Rules off = r;
+    off.severities["zones_intersect"] = "ignore";
+    CHECK(check(multi, off).zone_pairs_unchecked == 0);  // not asked for: the check is complete
+    CHECK(count(check(two("GND", "GND", "", "", "(layer \"B.Cu\")"), r), "zones_intersect") == 0);
+    // Apart; and an outline with an arc, whose chain KiCad draws up to 0.5 um outside the arc.
+    CHECK(count(check(two("GND", "GND", "", "", "(layer \"F.Cu\")", square(5.000001, 0, 9, 5)), r), "zones_intersect") == 0);
+    const std::string bulge = "(pts (arc (start 10.0003 0) (mid 5.0003 5) (end 10.0003 10)))";
+    const Board arc = two("GND", "GND", "", "", "(layer \"F.Cu\")", bulge);
+    CHECK(arc.zones[0].kicad_outline.empty());
+    REQUIRE(arc.zones[1].kicad_outline.size() == 1);
+    CHECK(arc.zones[1].kicad_outline[0].size() < arc.zones[1].outline[0].size());
+    CHECK(count(check(arc, r), "zones_intersect") == 1);
+
+    // The severity is the project's; the clearances do not matter.
+    Rules quiet = r;
+    quiet.clearance = 0;
+    quiet.severities["clearance"] = "ignore";
+    CHECK(count(check(two("GND", "GND"), quiet), "zones_intersect") == 1);
+    quiet.severities["zones_intersect"] = "warning";
+    CHECK(check(two("GND", "GND"), quiet).violations.at(0).severity == "warning");
+    quiet.severities["zones_intersect"] = "ignore";
+    CHECK(count(check(two("GND", "GND"), quiet), "zones_intersect") == 0);
+}
+
 TEST_CASE("zone findings don't depend on the thread count", "[drc][zone]") {
     Pcb p(false);
     for (int i = 0; i < 6; ++i) {

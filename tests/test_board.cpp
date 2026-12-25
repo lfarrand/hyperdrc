@@ -329,7 +329,7 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     REQUIRE(b.pads[1].clearance);
     CHECK(*b.pads[1].clearance == 150000);
     CHECK(b.pads[1].zone_connect == 0);
-    CHECK(has_note(b, "footprint graphics on copper layers not checked yet"));
+    CHECK(has_note(b, "footprint graphics on copper layers omitted from checks other than copper_sliver"));
     CHECK(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(has_note(b, "footprint arc in the pre-KiCad-6 format"));
     CHECK(has_note(b, "footprint graphic 'fp_curve' skipped"));
@@ -488,6 +488,7 @@ TEST_CASE("footprint transforms, newer files and malformed pads", "[board][footp
     CHECK(b.pads[0].at.y == Approx(6e6));
     CHECK(b.footprints.size() == 2);
     CHECK(b.edges.empty());
+    CHECK(b.sliver_unread == UINT64_MAX);
     CHECK(has_note(b, "scaled footprint not read"));
     CHECK(has_note(b, "footprints in a board file newer than KiCad 10 read as KiCad 10 writes them"));
 
@@ -543,9 +544,9 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
     Board b = read_board(p.str());
     // Board: 3 graphics, 3 texts, 1 text box, 1 dimension. Footprint: 2 visible texts, 1 line.
     CHECK(b.unread_copper == 11);
-    CHECK(has_note(b, "graphics on copper layers not checked yet (3 times"));
+    CHECK(has_note(b, "graphics on copper layers omitted from checks other than copper_sliver (3 times"));
     CHECK(has_note(b, "text on copper layers not checked yet (5 times"));
-    CHECK(has_note(b, "footprint graphics on copper layers not checked yet"));
+    CHECK(has_note(b, "footprint graphics on copper layers omitted from checks other than copper_sliver"));
     CHECK(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(b.edges.empty());
     // None: nothing to say.

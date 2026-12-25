@@ -28,6 +28,8 @@
 #include "parallel.hpp"
 #include "scan.hpp"
 #include "sexpr_parallel.hpp"
+#include "sliver.hpp"
+#include "zone_outline.hpp"
 
 namespace hd {
 
@@ -660,7 +662,19 @@ private:
         v.at = point(req(n, "at"));
         v.size = size_of(req(n, "size"));
         v.drill = size_of(req(n, "drill"));
-        if (n.find("padstack")) notes_.add("via padstack per-layer sizes ignored; the main size is used", n.line);
+        v.tracks_before = b_.tracks.size();
+        if (const SNode* stack = n.find("padstack")) {
+            v.layer_sizes.assign(b_.copper_layers.size(), v.size);
+            for (const auto* row : stack->find_all("layer")) {
+                const SNode* size = row->find("size");
+                if (!size || row->size() < 2) continue;
+                const auto& name = row->atom_at(1);
+                for (std::size_t i = 0; i < v.layer_sizes.size(); ++i)
+                    if (name == b_.copper_layers[i] || (name == "Inner" && i > 0 && i + 1 < v.layer_sizes.size()))
+                        v.layer_sizes[i] = size_of(*size);
+            }
+            notes_.add("only copper_sliver uses per-layer via padstack sizes", n.line);
+        }
         for (const auto& a : n.items) {
             if (a.is_list) {
                 if (a.head() == "backdrill" || a.head() == "tertiary_drill" ||
@@ -735,8 +749,9 @@ private:
         if (layer->atom_at(1) == "Edge.Cuts") {
             add_outline(n, Placement{});
         } else if (b_.copper_index(layer->atom_at(1)) >= 0) {
+            add_copper_graphic(n, Placement{}, b_.copper_index(layer->atom_at(1)));
             ++b_.unread_copper;
-            notes_.add("graphics on copper layers not checked yet", n.line);
+            notes_.add("graphics on copper layers omitted from checks other than copper_sliver", n.line);
         }
     }
 
@@ -756,6 +771,7 @@ private:
     void read_text(const SNode& n) {
         const SNode* layer = n.find("layer");
         if (!layer || layer->size() < 2 || b_.copper_index(layer->atom_at(1)) < 0 || hidden(n)) return;
+        skip_slivers(b_.copper_index(layer->atom_at(1)));
         ++b_.unread_copper;
         notes_.add("text on copper layers not checked yet", n.line);
     }
@@ -876,8 +892,49 @@ private:
         return shape == "poly" && !edge_cuts;
     }
 
-    // A graphic in board coordinates (courtyards).
-    FpGraphic fp_graphic(const SNode& n, const Placement& place) {
+    void skip_slivers(int layer) {
+        if (layer >= 0 && layer < 64) b_.sliver_unread |= std::uint64_t{1} << layer;
+    }
+
+    static bool unsupported_drawing(const SNode& n) {
+        const SNode* fill = n.find("fill");
+        const SNode* radius = n.find("radius");
+        return (radius && size_of(*radius) > 0) ||
+               (fill && fill->size() > 1 && (fill->items[1].is_list || fill->atom_at(1).find("hatch") != std::string::npos));
+    }
+
+    void add_copper_graphic(const SNode& n, const Placement& place, int layer, int footprint = -1) {
+        if (unsupported_drawing(n)) {
+            skip_slivers(layer);
+            return;
+        }
+        FpGraphic g = fp_graphic(n, place, true);
+        if (g.kind.empty()) {
+            skip_slivers(layer);
+            return;
+        }
+        PadPrimitive p;
+        p.width = g.width;
+        p.filled = g.filled;
+        p.a = g.a;
+        p.b = g.b;
+        const std::string kind = g.kind.substr(3);
+        if (kind == "arc") {
+            p.kind = PadPrimitive::Kind::Arc;
+            p.mid = place(point(req(n, "mid")));
+        } else if (kind == "circle") {
+            p.kind = PadPrimitive::Kind::Circle;
+            p.a = g.geom.c;
+            p.b = place(point(req(n, "end")));
+        } else if (kind == "rect" || kind == "poly") {
+            p.kind = kind == "rect" ? PadPrimitive::Kind::Rect : PadPrimitive::Kind::Poly;
+            p.pts = std::move(g.pts);
+        }
+        b_.copper_graphics.push_back({layer, footprint, std::move(p)});
+    }
+
+    // A graphic in board coordinates (courtyards and copper).
+    FpGraphic fp_graphic(const SNode& n, const Placement& place, bool copper = false) {
         FpGraphic g;
         g.kind = n.head();
         g.uuid = uuid_of(n);
@@ -917,8 +974,15 @@ private:
                     g.pts.push_back(place(point(p)));
                 } else if (p.head() == "arc") {
                     Vec st = place(point(req(p, "start"))), m = place(point(req(p, "mid"))), e = place(point(req(p, "end")));
-                    append_arc_points(g.pts, st, m, e);
-                    notes_.add("arc in a footprint polygon read as short chords", p.line);
+                    if (copper) {
+                        std::vector<Vec> points;
+                        if (!append_polygon_arc(points, point(req(p, "start")), point(req(p, "mid")), point(req(p, "end"))))
+                            g.kind.clear();
+                        for (Vec v : points) g.pts.push_back(place(v));
+                    } else {
+                        append_arc_points(g.pts, st, m, e);
+                        notes_.add("arc in a footprint polygon read as short chords", p.line);
+                    }
                 }
             }
         } else {
@@ -993,12 +1057,22 @@ private:
         return std::clamp(v, 0.0, 0.5);
     }
 
-    void read_primitives(const SNode& prims, PadGeom& g) {
+    // For polygon arcs the layer union needs KiCad's stored points. The
+    // distance checks still use their finer chords. Keep both until placement.
+    struct ReadPadGeom : PadGeom {
+        std::map<std::size_t, std::vector<Vec>> sliver_polygons;
+        bool incomplete = false;
+    };
+
+    void read_primitives(const SNode& prims, ReadPadGeom& g) {
         g.primitives.clear();
+        g.sliver_polygons.clear();
+        g.incomplete = false;
         for (const auto& c : prims.items) {
             if (!c.is_list) continue;
             const std::string& h = c.head();
             if (h == "gr_bbox" || h == "gr_vector") continue;  // proxies: not copper
+            if (unsupported_drawing(c) || h == "gr_curve") g.incomplete = true;
             PadPrimitive p;
             p.width = stroke_width(c);
             const std::string shape = h.size() > 3 ? h.substr(3) : h;
@@ -1010,6 +1084,7 @@ private:
             } else if (h == "gr_arc") {
                 if (!c.find("mid")) {
                     b_.incomplete_geometry = true;
+                    g.incomplete = true;
                     notes_.add("custom pad arc in the pre-KiCad-6 format skipped", c.line);
                     continue;
                 }
@@ -1025,18 +1100,25 @@ private:
                 p.kind = PadPrimitive::Kind::Rect;
                 p.a = point(req(c, "start"));
                 p.b = point(req(c, "end"));
-                if (const SNode* r = c.find("radius"); r && r->size() > 1 && size_of(*r) > 0)
+                if (const SNode* r = c.find("radius"); r && r->size() > 1 && size_of(*r) > 0) {
+                    p.approximate = true;
                     notes_.add("custom pad rectangle with rounded corners read with square corners", c.line);
+                }
             } else if (h == "gr_poly" || h == "gr_curve") {
                 p.kind = PadPrimitive::Kind::Poly;
-                const auto& pts = req(c, "pts").items;
-                p.pts.reserve(pts.size());
-                for (const auto& q : pts) {
+                const SNode& pts = req(c, "pts");
+                p.pts.reserve(pts.items.size());
+                auto* outline = pts.find("arc") ? &g.sliver_polygons[g.primitives.size()] : nullptr;
+                for (const auto& q : pts.items) {
                     if (!q.is_list) continue;
                     if (q.head() == "xy") {
                         p.pts.push_back(point(q));
+                        if (outline) outline->push_back(p.pts.back());
                     } else if (q.head() == "arc") {
-                        append_arc_points(p.pts, point(req(q, "start")), point(req(q, "mid")), point(req(q, "end")));
+                        p.approximate = true;
+                        const Vec a = point(req(q, "start")), m = point(req(q, "mid")), b = point(req(q, "end"));
+                        append_arc_points(p.pts, a, m, b);
+                        if (!append_polygon_arc(*outline, a, m, b)) g.incomplete = true;
                         notes_.add("arc in a custom pad polygon read as short chords", q.line);
                     }
                 }
@@ -1047,6 +1129,7 @@ private:
                     PadPrimitive chain = p;
                     for (std::size_t i = 0; i + 1 < chain.pts.size(); ++i) {
                         PadPrimitive l;
+                        l.approximate = true;
                         l.kind = PadPrimitive::Kind::Line;
                         l.a = chain.pts[i];
                         l.b = chain.pts[i + 1];
@@ -1056,6 +1139,7 @@ private:
                     continue;
                 }
             } else {
+                g.incomplete = true;
                 notes_.add("custom pad primitive '" + h + "' skipped", c.line);
                 continue;
             }
@@ -1086,7 +1170,7 @@ private:
     }
 
     // Shape fields shared by a pad and its padstack layers.
-    void read_shape_field(const SNode& c, PadGeom& g, Pad* pad) {
+    void read_shape_field(const SNode& c, ReadPadGeom& g, Pad* pad) {
         const std::string& h = c.head();
         if (h == "size") g.size = {size_of(c), c.size() > 2 ? coord(c, 2) : size_of(c)};
         else if (h == "rect_delta") g.delta = point(c);
@@ -1126,7 +1210,7 @@ private:
         pad.uuid = fields.value;
         pad.line = n.line;
         if (!usable) return;
-        PadGeom g;
+        ReadPadGeom g;
         g.shape = shape_kind(std::string(fields.shape), n.line);
         g.size = fields.size;
         g.rratio = std::clamp(fields.ratio, 0.0, 0.5);
@@ -1149,7 +1233,7 @@ private:
         } else {
             throw ParseError("unknown pad type '" + attr + "'", n.line);
         }
-        PadGeom g;
+        ReadPadGeom g;
         g.shape = shape_kind(n.atom_at(3), n.line);
         if (const SNode* at = n.find("at")) {  // KiCad: no (at) puts the pad on the footprint's anchor
             pad.at = place(point(*at));
@@ -1227,15 +1311,21 @@ private:
         finish_pad(n, fp, pad, g);
     }
 
-    void finish_pad(const SNode& n, Footprint& fp, Pad& pad, const PadGeom& g) {
+    void finish_pad(const SNode& n, Footprint& fp, Pad& pad, const ReadPadGeom& g) {
         // Copper: the main shape on every layer, or a padstack's per-layer shapes.
-        if (const SNode* ps = n.find("padstack")) {
-            std::vector<PadGeom> geoms{g};
-            read_padstack(*ps, g, geoms, pad);
-            pad.copper.reserve(geoms.size());
-            for (const auto& pg : geoms) pad.copper.push_back(build_pad_copper(pg, pad.at, pad.angle));
-        } else {
-            pad.copper.push_back(build_pad_copper(g, pad.at, pad.angle));
+        std::vector<ReadPadGeom> geoms{g};
+        if (const SNode* ps = n.find("padstack")) read_padstack(*ps, g, geoms, pad);
+        pad.copper.reserve(geoms.size());
+        for (auto& pg : geoms) {
+            pad.copper.push_back(build_pad_copper(pg, pad.at, pad.angle));
+            if (pg.shape == PadShapeKind::Custom) {
+                if (pg.incomplete) {
+                    b_.sliver_unread |= pad.has_hole() ? UINT64_MAX : pad.layers;
+                } else {
+                    for (auto& [i, points] : pg.sliver_polygons)
+                        pad.copper.back().primitives.at(i).pts = std::move(points);
+                }
+            }
         }
         if (pad.has_hole()) pad.hole = build_pad_hole(pad.drill, pad.oblong, pad.at, pad.angle);
         if (pad.layers == 0 && pad.attr != PadAttr::NPTH)
@@ -1253,7 +1343,7 @@ private:
     // (padstack (mode front_inner_back|custom) (layer "Inner"|name ...)...): per-layer shapes,
     // each starting from the pad's own shape with no offset and no trapezoid delta, as KiCad
     // reads them. Layers the padstack doesn't name use the pad's own shape.
-    void read_padstack(const SNode& ps, const PadGeom& base, std::vector<PadGeom>& geoms, Pad& pad) {
+    void read_padstack(const SNode& ps, const ReadPadGeom& base, std::vector<ReadPadGeom>& geoms, Pad& pad) {
         const SNode* mode = ps.find("mode");
         const bool fib = mode && mode->size() > 1 && mode->atom_at(1) == "front_inner_back";
         const int n = static_cast<int>(b_.copper_layers.size());
@@ -1262,7 +1352,7 @@ private:
         for (const SNode* l : ps.find_all("layer")) {
             if (l->size() < 2) continue;
             const std::string& name = l->atom_at(1);
-            PadGeom g = base;
+            ReadPadGeom g = base;
             g.offset = {};
             g.delta = {};
             for (const auto& c : l->items) {
@@ -1451,25 +1541,34 @@ private:
         const SNode* thickness = n.find("filled_areas_thickness");
         const SNode* min_width = n.find("min_thickness");
         z.thick_outline = version_ < 20250210 && !z.rule_area && !(thickness && !flag(thickness)) && !(min_width && size_of(*min_width) == 0);
+        bool arcs = false;
         for (const auto& poly : n.items) {
             if (!poly.is_list || poly.head() != "polygon") continue;
-            std::vector<Vec> ring;
+            std::vector<Vec> ring, kicad_ring;
             if (const SNode* pts = poly.find("pts")) {
                 ring.reserve(pts->size());
+                kicad_ring.reserve(pts->size());
                 for (const auto& p : pts->items) {
                     if (!p.is_list) continue;
                     if (p.head() == "xy") {
                         ring.push_back(place(point(p)));
+                        kicad_ring.push_back(ring.back());
                     } else if (p.head() == "arc") {  // an outline with arcs (KiCad 7+): as chords
                         const SNode* st = p.find("start");
                         const SNode* m = p.find("mid");
                         const SNode* e = p.find("end");
-                        if (st && m && e) append_arc_points(ring, place(point(*st)), place(point(*m)), place(point(*e)));
+                        if (st && m && e) {
+                            append_arc_points(ring, place(point(*st)), place(point(*m)), place(point(*e)));
+                            append_kicad_arc(kicad_ring, place(point(*st)), place(point(*m)), place(point(*e)));
+                            arcs = true;
+                        }
                     }
                 }
             }
             if (!ring.empty()) z.outline.push_back(std::move(ring));
+            if (!kicad_ring.empty()) z.kicad_outline.push_back(std::move(kicad_ring));
         }
+        if (!arcs) z.kicad_outline.clear();
         StageTimer fill_timer(times_, Stage::ReadFills);
         // Fills: built nodes (footprint zones), or skipped ones read from the raw text. A
         // footprint's zone fill is in board coordinates already, like its outline in files
@@ -1493,6 +1592,7 @@ private:
         if (n.find("fill_segments")) {
             b_.incomplete_geometry = true;
             notes_.add("zone filled with segments (pre-KiCad-6) not checked", n.line);
+            if (!z.rule_area) b_.sliver_unread |= z.layers;
         }
         if (z.thick_outline && !z.fills.empty()) {
             b_.incomplete_geometry = true;
@@ -1524,6 +1624,7 @@ private:
             if (const SNode* sc = tr->find("scale"); sc && sc->size() > 2 && (sc->number_at(1) != 1 || sc->number_at(2) != 1)) {
                 notes_.add("scaled footprint not read (its pads and graphics are not checked)", n.line);
                 usable = false;
+                b_.sliver_unread = UINT64_MAX;
             }
         }
         if (version_ >= 20260616) notes_.add("footprints in a board file newer than KiCad 10 read as KiCad 10 writes them", n.line);
@@ -1584,7 +1685,10 @@ private:
                     fp.sheet = c.items[2].atom;
                 if (const SNode* l = c.find("layer"); l && l->size() > 1 && b_.copper_index(l->atom_at(1)) >= 0) {
                     ++copper_text;
-                    if (!hidden(c)) ++b_.unread_copper;
+                    if (!hidden(c)) {
+                        ++b_.unread_copper;
+                        skip_slivers(b_.copper_index(l->atom_at(1)));
+                    }
                 }
             } else if (h == "sheetname") {
                 if (c.size() > 1 && !c.items[1].is_list) fp.sheet = c.items[1].atom;
@@ -1606,6 +1710,7 @@ private:
                     FpGraphic g = fp_graphic(c, place);
                     if (!g.kind.empty()) fp.courtyard[layer == "B.CrtYd" ? 1 : 0].push_back(std::move(g));
                 } else if (b_.copper_index(layer) >= 0) {
+                    add_copper_graphic(c, place, b_.copper_index(layer), index);
                     ++copper_graphics;
                 }
             }
@@ -1618,7 +1723,7 @@ private:
                 if (!group.empty()) fp.net_tie_groups.push_back(std::move(group));
             }
         b_.unread_copper += static_cast<std::size_t>(copper_graphics);
-        if (copper_graphics) notes_.add("footprint graphics on copper layers not checked yet", n.line);
+        if (copper_graphics) notes_.add("footprint graphics on copper layers omitted from checks other than copper_sliver", n.line);
         if (copper_text) notes_.add("footprint text on copper layers not checked yet", n.line);
         b_.footprints.push_back(std::move(fp));
     }

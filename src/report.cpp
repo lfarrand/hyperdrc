@@ -39,7 +39,7 @@ std::string degrees(double x) {
 }
 
 // A violation's actual, gap and required: mm, or degrees for an angle.
-bool in_degrees(const Violation& v) { return v.type == vt::kTrackAngle; }
+bool in_degrees(const Violation& v) { return v.type == vt::kTrackAngle || v.type == vt::kCopperSliver; }
 std::string value(const Violation& v, double x, int decimals = 6) {
     if (!in_degrees(v)) return mm(x, decimals);
     return decimals == 6 ? degrees(x) : mm(x * 1e6, decimals);
@@ -181,12 +181,16 @@ std::string describe(const Board& b, const Violation& v) {
     std::ostringstream s;
     s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": ";
     if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
+    else if (v.type == vt::kZonesIntersect) s << "zones of one net with the same priority overlap or touch";
     else {
         const char* unit = in_degrees(v) ? " deg" : " mm";
-        s << value(v, v.actual, 3) << unit << (v.actual > v.required ? " > " : " < ") << value(v, v.required, 3) << unit;
+        // A tip one nm past the limit can round to 20.000 degrees.
+        const int precision = v.type == vt::kCopperSliver && v.required - v.actual < 0.0005 ? 6 : 3;
+        s << value(v, v.actual, precision) << unit << (v.actual > v.required ? " > " : " < ") << value(v, v.required, 3) << unit;
     }
     if (std::string l = layer_name(b, v.layer); !l.empty()) s << " on " << l;
-    s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm:";
+    s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm";
+    if (v.type != vt::kCopperSliver) s << ":";
     for (std::size_t k = 0; k < v.items.size(); ++k) {
         ItemInfo i = info(b, v.items[k], k < v.nets.size() ? v.nets[k] : -1);
         s << (k ? " /" : "") << " " << (i.label.empty() ? i.kind : i.label);
@@ -232,13 +236,17 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << "  \"seconds\": " << r.seconds << ",\n";
     os << "  \"threads\": " << r.threads_used << ",\n";
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()
+       << ", \"sliver_layers_unchecked\": " << r.sliver_layers_unchecked
        << ", \"track_joints_unchecked\": " << r.track_joints_unchecked
        << ", \"track_lengths_unchecked\": " << r.track_lengths_unchecked
+       << ", \"connection_width_unchecked\": " << (r.connection_width_unchecked ? 1 : 0)
+       << ", \"zone_pairs_unchecked\": " << r.zone_pairs_unchecked
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
        << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
        << ", \"creepage_pairs\": " << r.creepage_pairs << ", \"creepage_searches\": " << r.creepage_searches << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
+       << ", \"min_connection\": " << mm(rules.min_connection)
        << ", \"min_track_width\": " << mm(rules.min_track_width) << ", \"min_via_diameter\": " << mm(rules.min_via_diameter)
        << ", \"min_drill\": " << mm(rules.min_drill) << ", \"min_annular\": " << mm(rules.min_annular)
        << ", \"hole_to_hole\": " << mm(rules.hole_to_hole) << ", \"hole_clearance\": " << mm(rules.hole_clearance)

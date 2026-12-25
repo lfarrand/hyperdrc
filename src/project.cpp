@@ -28,6 +28,8 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
     const Json* ds = board ? board->get("design_settings") : nullptr;
     if (const Json* r = ds ? ds->get("rules") : nullptr) {
         mm_member(*r, "min_clearance", rules.min_clearance);
+        double connection = 0;
+        if (mm_member(*r, "min_connection", connection) && connection <= 1e8) rules.min_connection = connection;
         mm_member(*r, "min_track_width", rules.min_track_width);
         mm_member(*r, "min_via_diameter", rules.min_via_diameter);
         mm_member(*r, "min_through_hole_diameter", rules.min_drill);

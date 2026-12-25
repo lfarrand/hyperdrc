@@ -20,6 +20,8 @@ nanometre, and every value read from a file is rounded to one).
 | `pad.hpp/.cpp` | Pad copper and holes as exact shapes in board coordinates: circles and ovals as segments with a radius, rectangles, round-rects, chamfered rects, trapezoids and custom pads as polygons (with a radius where rounded). |
 | `polygon.hpp/.cpp` | Polygons with holes (even-odd), with a grid index of edges and a banded point-in-polygon test for large ones; exact distances from points, segments, arcs and other polygons. |
 | `polyset.hpp/.cpp` | `hd::PolySet` stores outlines and holes as signed 32-bit points in nm. The functions in `hd::polyset` use KiCad 10.0.9's Clipper2 for union, difference, intersection, offset and simplification. |
+| `curve_utils.hpp` (internal) | Shared segment counts, radius correction and rounding for curve conversion in `polygon.cpp` and `polyset.cpp`. |
+| `sliver.hpp/.cpp` (internal) | Make the copper polygons of each layer in KiCad order. Include stored zone fills and the per-layer diameter of a via. |
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
 | `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.9's integer distances between segments, circles, polygons and arcs. An arc against a segment tests candidate points. Against a circle or another arc, it compares the squared distance after it adjusts the nearest points for the arc widths. |
 | `kicad_arc.hpp/.cpp` (internal) | KiCad's `CalcArcCenter` rounds the centre. The radius comes from the start point. The reader keeps all three points for large arcs and builds the chords of outline polygons. The checker divides Bezier edges into segments with the project tolerance. |
@@ -36,6 +38,7 @@ nanometre, and every value read from a file is rounded to one).
 | `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a tangent visibility graph and Dijkstra; a `Network` of many conductors for many searches. |
 | `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops and unplated holes as the body, copper as pieces, curves chorded on the side that shortens a path. |
 | `kicad_creep.hpp/.cpp` (internal) | KiCad 10.0.9's candidate connections between copper shapes (segments, circles, arcs), board-edge points and round holes, ported step for step for `--creepage-kicad`, quirks included. |
+| `zone_outline.hpp/.cpp` (internal) | Zone outlines that intersect: the area that an outline's rings make, whether two of them meet, and KiCad's chain of points for an outline's arc. |
 | `report.hpp/.cpp` | Text lines and the JSON report (with `--timing`, its `timing` object). |
 | `timing.hpp` | The stages of a run and a scoped timer. The reader, `run_drc` and the report each add their own stages; the CLI merges them for `--timing` and `-v`. |
 | `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, atomic report writing, exit codes. |
@@ -47,8 +50,42 @@ point to the first. The wrapper sets the direction of each ring and uses the non
 fill rule. It keeps the input order and puts islands before the outline around them.
 `simplify` first splits an outline where two edges overlap and both sides are outside
 the copper. `offset` sends each region to Clipper2 as a group. The wrapper throws an
-exception if a result point is outside the coordinate range. The checker does not yet
-call these operations. See the [comparison with KiCad](research/polygon-union/README.md).
+exception if a result point is outside the coordinate range. The copper sliver check
+uses the union of all nets on each layer. See the [comparison with KiCad](research/polygon-union/README.md).
+
+### Curves for polygon sets
+
+The functions in `hd::polyset` return vertices in KiCad 10.0.9 order, in whole nm.
+Keep the exact arcs for pair checks. For a union, use the settings of the KiCad
+provider that builds it.
+
+| Check | Error (nm) | Side | Argument |
+|---|---:|---|---|
+| Connection width (18) | 5,000 | Outside | `connection_width` |
+| Solder mask (20) | Board `max_error` | Outside | `CurveOptions{max_error, ErrorSide::Outside}` |
+| Copper slivers (80) | 20,000 | Inside | `copper_sliver` |
+
+- `circle` and `oval` round the segment count up to a multiple of eight. The first
+  chord starts half a step from the axis. Pass 16 as the minimum for a pad. A circle
+  repeats its first point at the end. An oval uses a polygon intersection to trim
+  its width before rotation.
+- `round_rect` rounds the half-size before the clearance adjustment. The outside
+  chords intersect the straight edges. Each corner ends at the reflection of its
+  first point about the diagonal.
+- `arc_chain` gives the open path for `SHAPE_LINE_CHAIN::Append`. It uses the rounded
+  arc centre and splits the error between the two sides. `stroke_arc` uses the height
+  above the chord. It draws two end caps and reverses the side of the error for the
+  inner arc. If an edge point exceeds the coordinate limit, KiCad clears the path
+  and appends the two ends of the chord.
+- `bezier` splits a cubic curve at its inflection points. It keeps double precision
+  until the last step. `stroke_bezier` returns an oval for each segment.
+
+The x86-64 comparison job runs `tests/kicad/curve_points.py` to check the 100
+reference cases. The C++ tests read the same vertices without KiCad. In a separate
+local comparison of 2,000 cases the x86-64 and ARM builds of KiCad 10.0.9 differed
+on 19 cubic curves. A second split can change the number of points. The last two
+cases in the file record x86-64 answers to such curves. Keep floating-point
+contraction off on all platforms.
 
 ## Reading a board fast
 
@@ -187,12 +224,68 @@ holes of other nets (and no-net items against a no-net pour) are clearance and h
 findings, never shorts; the outline gets one finding per zone and layer. Pours of two nets are
 compared only when their fills' boxes meet, by their edges; a teardrop is tested like a track.
 
+**Copper connection width** (`connection_width`). For each net and layer, the checker joins
+the saved fills, tracks, flashed pads and flashed vias. It uses the polygons that KiCad
+10.0.9 draws with the error on the outside. The maximum error for these polygons is
+5 µm. The project error setting also applies to custom pad primitives.
+`polyset::fracture` simplifies the copper and joins each hole to the nearest edge on
+the left. It tests the edges in insertion order, including the edges of earlier holes.
+
+`src/connection_width.cpp` tests the corners in outline order. It searches in Morton order
+for the nearest eligible corner. Both parts of the cut must extend far enough in x and y.
+The checker excludes the two corners and their neighbours from later matches. It repeats
+the search for each distinct minimum after it subtracts twice the sum of the DRC epsilon,
+the project error and the 0.5 µm fill margin. It tests the midpoint against items of all
+nets with the full minimum as the search radius. The applicable rule must have that minimum.
+KiCad writes only the first two contributors to JSON. The comparison checks those identifiers,
+the layer, the rule and the two widths at the precision of the KiCad report.
+
+**Zones that intersect** (`zones_intersect`, the same-net branch of KiCad's `testZonesToZones`).
+Two copper zones of one net and one priority, on a layer that both are on, must not overlap or
+touch: KiCad cannot know which one to fill first. No net is one net here. The test uses the
+outlines, not the fills, so it includes zones that are not filled. It does not use the clearance
+rules. A teardrop is not a zone here. KiCad makes the union of the rings of each outline, cuts it
+into triangles, and compares the triangles. `zone_outline.cpp` tests the rings directly.
+- The outlines meet where an edge of one is at KiCad's integer distance 0 from an edge of the
+  other, or where one is inside the other.
+- A point is copper where its winding number is not 0. Ring 0 turns one way and the holes turn the
+  other way. Thus a hole that goes outside ring 0 adds copper there, as in KiCad.
+- An edge with no copper on either side does not count. Examples are a hole's edge along the
+  outline, and a spike.
+- An arc is KiCad's chain of points (at most 0.5 µm from the arc), not the exact arc.
+
+Each shared enabled layer gives one finding, as in KiCad. KiCad's triangles are not always the
+whole area: they leave out a corner up to 50 nm from the corner before it, and a triangle with a
+side of less than 32 nm. Thus a neck of 31 nm between two large areas is not there for KiCad.
+`ZoneOutline::detail` finds these outlines: two corners, or a corner and an edge, 50 nm apart or
+less. It includes the corners that the union adds (where edges cross, and where a hole is joined to
+the outline). The union also moves a corner at a crossing to whole nm. `same_in_kicad` then tests
+if a move of 1 nm changes the answer. When the boxes of a pair overlap and KiCad's answer is not
+sure, HyperDRC gives no answer for the pair. It counts the pair (`zone_pairs_unchecked`) and marks
+the check incomplete.
+
 **Single items.** Track width, via diameter, drill size (vias, and pad holes against the
 minimum through hole: the narrow side against the minimum, the long side against the
 maximum), annular ring (vias by formula; pads by formula for simple shapes, by KiCad's integer
 polygon and nearest-point arithmetic for other single pads, and by sampling for custom and
 overlapping same-number pads), and the length of each track and arc when a
 `track_segment_length` rule asks for it.
+
+**Copper slivers.** KiCad 10.0.9 uses a 20 µm chord error with the error inside the
+copper. For custom pads, it first joins the primitives and anchor in the pad frame
+with the project chord error. For an arc in a copper polygon, the reader uses the
+1 µm error of KiCad's `SHAPE_LINE_CHAIN::Append`. The first and last points stay
+on the arc. A hole through a pad makes the pad a candidate on
+each layer. The check uses the saved fills of zones and skips rule areas.
+Each worker makes a layer union and checks only its outer contours. The check omits
+contours of five or fewer vertices. At each tip it skips steps under 800 nm on both
+axes, tests whether the chord enters the polygon and compares the angle and chord
+length with the limits. A tip must have an angle under 20 degrees and a chord longer
+than 80 µm. KiCad also rejects angles too close to zero. These are the defaults in
+`ADVANCED_CFG`. The project can change the severity or ignore the check.
+The checker collects all tips in layer order after the item pair sort. It reports
+the number of layers it could not check in `sliver_layers_unchecked`. The zones
+timer includes this work.
 
 **Track angles** (`DRC_TEST_PROVIDER_TRACK_ANGLE`, `Checker::track_angle_checks`). The
 connectivity pass lists the pairs of tracks whose copper meets, only when a `track_angle` rule
@@ -399,7 +492,7 @@ rectangles and trapezoids. Other shapes and post-machining still need item 84.
 All boards with machining get an incomplete report.
 
 Creepage needs all the copper: the reader counts the graphics and visible text on copper
-layers that it doesn't read (`Board::unread_copper`), and the command line reports creepage
+layers that the creepage check omits (`Board::unread_copper`), and the command line reports creepage
 as not fully checked (exit 3) when a creepage rule is applied to a board that has any.
 
 ## Older file formats

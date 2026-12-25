@@ -5,7 +5,8 @@
 // Distances must be non-negative, their witness points must measure the distance, a limited
 // search must agree with a full one below the limit, and the area tests must agree with each
 // other (a shape wholly inside an area overlaps it; one that overlaps it deeply overlaps it
-// shallowly too).
+// shallowly too). Zone outlines (zone_outline.hpp) join them: the point two of them share must
+// lie on both.
 //   build-fuzz/fuzz/fuzz_geometry
 #include <cmath>
 #include <cstddef>
@@ -16,6 +17,7 @@
 #include "areas.hpp"
 #include "hd/polygon.hpp"
 #include "kicad_arc.hpp"
+#include "zone_outline.hpp"
 
 namespace {
 struct Bytes {
@@ -88,6 +90,18 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     hd::penetrates(other, poly, eps);
     hd::enclosed(other, poly);
     hd::enclosed(o, poly);
+    // Zone outlines that intersect: the shared point lies on or in both, and an outline with any
+    // copper meets itself.
+    std::vector<hd::Vec> chain;
+    hd::append_kicad_arc(chain, a, m, e);
+    for (hd::Vec v : chain)
+        if (!std::isfinite(v.x) || !std::isfinite(v.y)) std::abort();
+    const hd::ZoneOutline za(rings), zb({chain, {a, e, b.small(2) ? m : a}});
+    if (const auto at = hd::outlines_meet(za, zb))
+        for (const hd::ZoneOutline* z : {&za, &zb})
+            if (!z->covers(*at) && !(hd::closest_point_polygon(*at, z->polygon()).dist <= 1)) std::abort();
+    hd::same_in_kicad(za, zb, false);
+    if (!rings[0].empty() && za.covers(rings[0][0]) && !hd::outlines_meet(za, za)) std::abort();
     std::vector<hd::FpGraphic> g(rings.size());
     for (std::size_t k = 0; k < rings.size(); ++k) {
         g[k].kind = k % 2 ? "fp_poly" : "fp_line";

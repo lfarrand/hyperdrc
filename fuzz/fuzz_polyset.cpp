@@ -6,8 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <stdexcept>
 
 #include "polyset_oracle.hpp"
+#include "../src/connection_width.hpp"
 
 namespace {
 using namespace hd::polyset;
@@ -49,6 +51,28 @@ struct Bytes {
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     Bytes b{data, size};
+    // Feed the same bytes to the curve conversions. Keep the dimensions
+    // small so the fuzzer spends time on different shapes.
+    Bytes curves = b;
+    auto point = [&] { return Point{curves.coord(), curves.coord()}; };
+    const Point a = point(), m = point(), c = point(), d = point();
+    const int width = curves.next() * 50;
+    const CurveOptions opt{100 + 20 * curves.next(), curves.next() & 1 ? ErrorSide::Outside : ErrorSide::Inside};
+    const Ring disc = circle(a, width, opt);
+    if (disc.empty() || disc.front() != disc.back()) std::abort();
+    try {
+        const Ring path = arc_chain(a, m, c, width, opt.max_error);
+        if (path.empty() || path.front() != a || path.back() != c) std::abort();
+    } catch (const std::overflow_error&) {
+        // Even small collinear inputs can put the outer radius or the
+        // segment count for a full turn outside the KiCad integer range.
+    }
+    if (stroke_arc(a, m, c, width, opt) != stroke_arc(a, m, c, width, opt)) std::abort();
+    if (round_rect(a, {25499, 30000}, width, curves.next(), opt).empty()) std::abort();
+    const Ring cubic = bezier(a, m, c, d, opt.max_error);
+    if (cubic.empty() || cubic.front() != a) std::abort();
+    if (curves.next() & 1) stroke_bezier(a, m, c, d, width, opt);
+
     const PolySet s = b.set(), t = b.set();
     // Arbitrary (possibly malformed) inputs with uncontained holes must never crash and must stay
     // deterministic. Clipper2 2.0.1's Difference with NonZero fill (and KiCad 10.0.9's
@@ -87,6 +111,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     const auto delta = static_cast<std::int32_t>(b.next() - 128);
     const auto join = static_cast<Join>(b.next() % 4);
     if (offset(u, delta, join) != offset(u, delta, join)) std::abort();
+    if (slivers(u) != slivers(u)) std::abort();
+    for (const auto& ring : fracture(s)) {
+        const auto hits = hd::copper_necks(ring, 50000);
+        for (auto hit : hits)
+            if (!(hd::length(hit.a - hit.b) > 0 && hd::length(hit.a - hit.b) < 50000)) std::abort();
+    }
     if (simplify(s) != simplify(s)) std::abort();
     return 0;
 }

@@ -441,3 +441,45 @@ TEST_CASE("inscribed hole touching outline at every vertex stays a hole", "[poly
         CHECK(area(rs) == Catch::Approx(45965760037.0).margin(1.0));
     }
 }
+
+namespace {
+Ring pointed(int reach, int width) {
+    return {{-1000000, -width}, {0, -width}, {0, -width / 2}, {reach, 0},
+            {0, width - width / 2}, {0, width}, {-1000000, width}};
+}
+}  // namespace
+
+TEST_CASE("sliver limits are strict on angle and width", "[sliver][polyset]") {
+    // This integer approximation of tan(10 degrees) gives the same double
+    // as the cosine limit in KiCad's calculation. Move the tip by one nm.
+    const int reach = 266386578, width = 93942282;
+    const auto tips = [](int x, int w) { return slivers({{pointed(x, w), {}}}); };
+    CHECK(tips(reach - 1, width).empty());
+    CHECK(tips(reach, width).empty());
+    CHECK(tips(reach + 1, width).size() == 1);
+    CHECK(tips(500000, 79999).empty());
+    CHECK(tips(500000, 80000).empty());
+    const auto found = tips(500000, 80001);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].tip == Point{500000, 0});
+    CHECK(found[0].angle == Catch::Approx(9.14795638).margin(0.001));
+    CHECK(tips(1000000000, 80001).empty());  // too close to zero degrees
+}
+
+TEST_CASE("slivers use outer contours and skip very short edges", "[sliver][polyset]") {
+    const Ring r = pointed(500000, 90000);
+    CHECK(slivers({{box(-2000000, -2000000, 2000000, 2000000), {reversed(r)}}}).empty());
+    CHECK(slivers({{{r[0], r[2], r[3], r[4], r[6]}, {}}}).empty());
+    CHECK(slivers({{{{0, 0}, {2, 0}, {3, 1}, {2, 2}, {1, 2}, {0, 1}}, {}}}).empty());
+    Ring short_edge = r;
+    short_edge.insert(short_edge.begin() + 4, {499999, 1});
+    const auto tips = slivers({{short_edge, {}}});
+    REQUIRE(tips.size() == 1);
+    CHECK(tips.front().tip == r[3]);
+    Ring notch = r;
+    notch[3].x = -500000;
+    CHECK(slivers({{notch, {}}}).empty());
+    Ring wide = r;
+    wide[3].x = INT32_MIN;
+    CHECK_THROWS_AS(slivers({{wide, {}}}), std::overflow_error);
+}
