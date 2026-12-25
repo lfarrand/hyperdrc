@@ -468,6 +468,50 @@
         "track_segment_length/error": 7,
         "hole_clearance/error": 2
       }
+    },
+    "edge_npth_and_multi": {
+      "why": "corpus root cause #5 (sensor-watch, inkplate-6): copperless NPTH pads (circle+round, oval+round, circle+oblong with size <= drill on F&B.Cu) get no copper_edge_clearance (PAD::IsOnCopperLayer is false regardless of drill shape), NPTH pad with an annular ring gets one, PTH pad near a multi-segment Edge.Cuts corner gets one (KiCad stops at the first R-tree hit), and a track near two Edge.Cuts segments gets both under --all-track-errors",
+      "kicad": {
+        "copper_edge_clearance/error": 4
+      }
+    },
+    "no_project_defaults": {
+      "why": "corpus root cause #6 (ulx3s): a board without a sibling .kicad_pro uses KiCad's BOARD_DESIGN_SETTINGS defaults (0.2 mm track width, 0.5 mm via diameter, 0.3 mm via drill, 0.1 mm annular width, 0.1 mm microvia drill, 0.2 mm clearance, 0.25 mm hole to hole, 0.5 mm edge clearance)",
+      "kicad": {
+        "annular_width/error": 2,
+        "clearance/error": 1,
+        "copper_edge_clearance/error": 1,
+        "drill_out_of_range/error": 1,
+        "hole_to_hole/warning": 1,
+        "microvia_drill_out_of_range/error": 1,
+        "track_width/error": 1,
+        "via_diameter/error": 2
+      }
+    },
+    "noncopper_keepout": {
+      "why": "corpus root cause #7 (openesc-20x20): filled non-copper zones on B.SilkS, B.Mask and F.SilkS (via *.SilkS wildcard) inside keepouts that disallow zone fills report items_not_allowed; unfilled zones, zones on another layer and zones merely touching the outline do not",
+      "kicad": {
+        "items_not_allowed/error": 3
+      }
+    },
+    "circle_in_rect": {
+      "why": "KiCad 10.0.9 Collide(SHAPE_RECT, SHAPE_CIRCLE) returns actual = dist_to_nearest_side - r_circle instead of 0 when the circle centre lies inside an axis-aligned SHAPE_RECT: a bare-hole or flashed via, round pad, or square oval strictly inside an axis-aligned rect pad (0 or 90 degrees), a delta-zero trapezoid, a custom pad's rect anchor, or the inner rect of an axis-aligned round-rect pad reports clearance (even when actual exceeds the required clearance, and including border-segment tangency when clearance <= epsilon so lim == 0) rather than shorting_items; touching the edge, rotated pads (30 degrees), non-zero-delta trapezoids, elongated ovals, custom pads with overlapping filled rect primitives, and unflashed PTH bare holes (SHAPE_SEGMENT) report shorting_items; a mixed-layer via overlapping a through-hole rect pad on outer layers while its bare hole is strictly inside on inner layers reports both",
+      "kicad": {
+        "clearance/error": 15,
+        "clearance/warning": 1,
+        "hole_clearance/error": 21,
+        "shorting_items/error": 10
+      }
+    },
+    "corpus_parity_1": {
+      "why": "open-hardware corpus parity fixes: single-sided PTH pad expands onto B.Cu against a zone (bus-pirate-5-plank); net-tie exemption uses KiCad UUID order and SHAPE::Collide location (moteus-x1 R16/NT6 and NT5/R15); copper pad clearance override is ignored against a non-copper NPTH hole while the NPTH pad's own override applies (olimex-rp2350-pico2-xxl); non-copper NPTH pad on F&B.Cu skips copper_edge_clearance while an NPTH pad with an annular ring is checked (crkbd-corne-chocolate, inkplate-10); zero-length straight track inside a diagonal track's bounding box crosses only when its UUID is lower and it lies within m_DRCMaxClearance (zynq-som)",
+      "kicad": {
+        "clearance/error": 3,
+        "shorting_items/error": 1,
+        "hole_clearance/error": 1,
+        "copper_edge_clearance/error": 1,
+        "tracks_crossing/error": 1
+      }
     }
   }
 }

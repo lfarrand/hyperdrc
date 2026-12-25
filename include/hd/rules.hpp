@@ -93,6 +93,10 @@ struct Rules {
     // Custom rules from the board's .kicad_dru (null: none), and the file's name.
     std::shared_ptr<const RuleFile> custom;
     std::string custom_source;
+
+    // KiCad 10.0.9 BOARD_DESIGN_SETTINGS defaults (used when no .kicad_pro exists, and as the
+    // starting point for any key a project file omits).
+    static Rules kicad_defaults();
 };
 
 // KiCad-style wildcard over the whole text: '*' any run, '?' one character, case-sensitive.

@@ -34,14 +34,14 @@ public:
     // Pad-frame point to board coordinates.
     Vec place(Vec p) const { return rotate_board(p, angle_) + centre_; }
 
-    void point(Vec p, double r) { add({p, p, false, {}, -1, r}); }
-    void segment(Vec a, Vec b, double r) { add({a, b, false, {}, -1, r}); }
+    void point(Vec p, double r) { add({p, p, false, {}, -1, r, true, false}); }
+    void segment(Vec a, Vec b, double r) { add({a, b, false, {}, -1, r, false, false}); }
     // An arc given in the pad's frame, which KiCad turns into a SHAPE_ARC there and then places.
     void arc(Vec s, Vec m, Vec e, double r) {
         const ArcPoints q = shape_arc_points(drawn_arc(s, m, e));
         const Vec a = place(q.start), b = place(q.end);
         Arc g;
-        if (make_arc(s, m, e, g) && make_kicad_arc(a, place(q.mid), b, g, &out_.large_arc)) add({a, b, true, g, -1, r});
+        if (make_arc(s, m, e, g) && make_kicad_arc(a, place(q.mid), b, g, &out_.large_arc)) add({a, b, true, g, -1, r, false, false});
         else segment(place(s), place(e), r);
     }
     void note_circle(double r) { out_.large_arc = out_.large_arc || kicad_large_circle(r); }
@@ -52,14 +52,15 @@ public:
         note_circle(g.r);
         g.a0 = std::atan2(start.y - c.y, start.x - c.x);
         g.s = g.e = start;
-        add({g.s, g.e, true, g, -1, r});
+        add({g.s, g.e, true, g, -1, r, false, false});
     }
-    void polygon(std::vector<Vec> pts, double r) {
+    void polygon(std::vector<Vec> pts, double r, bool axis_rect = false) {
         out_.polys.emplace_back(std::vector<std::vector<Vec>>{std::move(pts)});
         PadPart p;
         p.a = p.b = out_.polys.back().rings()[0].empty() ? Vec{} : out_.polys.back().rings()[0][0];
         p.poly = static_cast<int>(out_.polys.size()) - 1;
         p.radius = r;
+        p.axis_rect = axis_rect;
         add(p);
     }
 
@@ -172,7 +173,12 @@ void basic_shape(Builder& out, PadShapeKind shape, const PadGeom& g) {
             }
             std::vector<Vec> pts = rect_corners(hx, hy, td);
             for (auto& p : pts) p = out.place(p);
-            out.polygon(std::move(pts), r);
+            // PAD::buildEffectiveShape: when the four turned corners form an axis-aligned
+            // rectangle, KiCad builds a SHAPE_RECT instead of a SHAPE_SIMPLE polygon.
+            const bool axis_rect =
+                (pts[0].y == pts[1].y && pts[1].x == pts[2].x && pts[2].y == pts[3].y && pts[3].x == pts[0].x) ||
+                (pts[0].x == pts[1].x && pts[1].y == pts[2].y && pts[2].x == pts[3].x && pts[3].y == pts[0].y);
+            out.polygon(std::move(pts), r, axis_rect);
             return;
         }
         case PadShapeKind::ChamferedRect:

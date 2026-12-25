@@ -1,0 +1,301 @@
+{
+  "about": "Open-hardware KiCad boards for weekly parity checks against KiCad (docs/PLAN.md, item 116). tools/corpus.py fetches each board at its pinned commit; the boards are not committed to this repository.",
+  "boards": [
+    {
+      "name": "hackrf-one",
+      "repo": "https://github.com/greatscottgadgets/hackrf",
+      "commit": "6166455ade2685559d2472e8ec8e178f5279bd14",
+      "path": "hardware/hackrf-one/hackrf-one.kicad_pcb",
+      "license": "GPL-2.0",
+      "format": 20211014
+    },
+    {
+      "name": "bus-pirate-5-plank",
+      "repo": "https://github.com/DangerousPrototypes/BusPirate5-hardware",
+      "commit": "acb9cd667ce608e7eb560a663938787343b424c4",
+      "path": "adapter-blank-plank-1REV0B/blank-plank-rev0b.kicad_pcb",
+      "license": "MIT",
+      "format": 20240108
+    },
+    {
+      "name": "thunderscope-interposer",
+      "repo": "https://github.com/EEVengers/ThunderScope",
+      "commit": "cbcece0018b1c86109eba6a193d4ebe7c6f52e0a",
+      "path": "Hardware/Interposer_Board_IOCrest/Interposer_Board_IOCrest.kicad_pcb",
+      "license": "MIT",
+      "format": 20241229
+    },
+    {
+      "name": "libresolar-bms-c1",
+      "repo": "https://github.com/LibreSolar/bms-c1",
+      "commit": "7c2dcc1c4f266ce2a977c386ddaa4319f1ed1095",
+      "path": "kicad/bms-c1.kicad_pcb",
+      "license": "CERN-OHL-W-2.0",
+      "format": 20241229
+    },
+    {
+      "name": "moteus-x1",
+      "repo": "https://github.com/mjbots/moteus",
+      "commit": "5d9c6693123a68a71894b2b1acdaa12868313307",
+      "path": "hw/x1/moteus_x1.kicad_pcb",
+      "license": "Apache-2.0",
+      "format": 20240108
+    },
+    {
+      "name": "olimex-esp32-poe2",
+      "repo": "https://github.com/OLIMEX/ESP32-POE2",
+      "commit": "2298e609769a2bdc516b0e3894ee2901db9fcbaa",
+      "path": "HARDWARE/ESP32-PoE2_Rev_B/ESP32-PoE2_Rev_B.kicad_pcb",
+      "license": "GPL-3.0",
+      "format": 20221018
+    },
+    {
+      "name": "olimex-rp2350-pico2-xxl",
+      "repo": "https://github.com/OLIMEX/RP2350-PICO2-XXL",
+      "commit": "a73c9253e8142eadf8e10bc8a2f13d502ec3fa4a",
+      "path": "HARDWARE/RP2350-PICO2-XXL-Rev.C/RP2350-PICO2-XXL_Rev_C.kicad_pcb",
+      "license": "GPL-3.0",
+      "format": 20221018
+    },
+    {
+      "name": "system76-launch-lite",
+      "repo": "https://github.com/system76/launch",
+      "commit": "04dc963adad49b6c8c81e77382fb644e48d4f98b",
+      "path": "pcb-lite/launch-lite.kicad_pcb",
+      "license": "GPL-3.0",
+      "format": 20211014
+    },
+    {
+      "name": "machdyne-mozart",
+      "repo": "https://github.com/machdyne/mozart",
+      "commit": "a3416897567dca7224e12f78de55b2adbf614f6e",
+      "path": "pcb/mozart.kicad_pcb",
+      "license": "CERN-OHL-P-2.0",
+      "format": 20211014
+    },
+    {
+      "name": "machdyne-vivaldi",
+      "repo": "https://github.com/machdyne/vivaldi",
+      "commit": "7a8420885886ba1c7e19b240f63f22280df591d0",
+      "path": "pcb/vivaldi_v0/vivaldi.kicad_pcb",
+      "license": "CERN-OHL-P-2.0",
+      "format": 20240108
+    },
+    {
+      "name": "crkbd-corne-chocolate",
+      "repo": "https://github.com/foostan/crkbd",
+      "commit": "1747b2623b018a7b5acc6d1f7e316debad96a727",
+      "path": "pcbs/corne-chocolate/hotswap/corne-chocolate.kicad_pcb",
+      "license": "CC-BY-4.0",
+      "format": 20221018
+    },
+    {
+      "name": "voron-v0-display",
+      "repo": "https://github.com/VoronDesign/Voron-Hardware",
+      "commit": "5e5fca5761380576a8bb77f7301cdee90afa0e6e",
+      "path": "V0_Display_RP2040/KiCad/V0_Display_RP2040.kicad_pcb",
+      "license": "GPL-3.0",
+      "format": 20221018
+    },
+    {
+      "name": "sensor-watch",
+      "repo": "https://github.com/joeycastillo/Sensor-Watch",
+      "commit": "a7b35c89e1a55b9727e991211b936609221c8907",
+      "path": "PCB/Main Boards/OSO-SWAT-C1/OSO-SWAT-C1-rounded.kicad_pcb",
+      "license": "CC-BY-SA-4.0",
+      "format": 20240108
+    },
+    {
+      "name": "free-dap-m484",
+      "repo": "https://github.com/flipperdevices/flipperzero-good-faps",
+      "commit": "6b838dc6ac03a6675048957063a35a7ed4f41f20",
+      "path": "dap_link/lib/free-dap/hardware/m484-dap/m484-dap.kicad_pcb",
+      "license": "GPL-3.0",
+      "format": 20211014
+    },
+    {
+      "name": "smartknob-view-base",
+      "repo": "https://github.com/scottbez1/smartknob",
+      "commit": "4eb988399c3fda6ffd3006772856093dfe9adb86",
+      "path": "electronics/view_base/view_base.kicad_pcb",
+      "license": "Apache-2.0",
+      "format": 20211014
+    },
+    {
+      "name": "nrfmicro",
+      "repo": "https://github.com/joric/nrfmicro",
+      "commit": "5ac390d9d133e781a46a9c9fe43880f4826422e0",
+      "path": "hardware/nrfmicro.kicad_pcb",
+      "license": "Unlicense",
+      "format": 20211014
+    },
+    {
+      "name": "winterbloom-castor-pollux",
+      "repo": "https://github.com/wntrblm/Castor_and_Pollux",
+      "commit": "652b28c950ed04ca41f0d8aa98d9b1be2f310f76",
+      "path": "hardware/mainboard/mainboard.kicad_pcb",
+      "license": "CERN-OHL-P-2.0",
+      "format": 20241229
+    },
+    {
+      "name": "winterbloom-helium",
+      "repo": "https://github.com/wntrblm/Helium",
+      "commit": "1cecf97abaad73fea063ec5f1eea36465b804c06",
+      "path": "hardware/board/board.kicad_pcb",
+      "license": "CERN-OHL-P-2.0",
+      "format": 20221018
+    },
+    {
+      "name": "huntercat-nfc",
+      "repo": "https://github.com/electroniccats/HunterCatNFC",
+      "commit": "b1ac81f326e1fd372ee18d467b212df7d3ace633",
+      "path": "Hardware/HunterCat-NFC/HunterCat-NFC.kicad_pcb",
+      "license": "GPL-3.0",
+      "format": 20211014
+    },
+    {
+      "name": "catsniffer",
+      "repo": "https://github.com/electroniccats/CatSniffer",
+      "commit": "f7af615e3b0ca536b1702b3f2f26acada651d687",
+      "path": "hardware/CatSniffer.kicad_pcb",
+      "license": "CERN-OHL-1.2",
+      "format": 20240108
+    },
+    {
+      "name": "rp2350-stamp",
+      "repo": "https://github.com/solderparty/rp2350_stamp_hw",
+      "commit": "17239cf9fc7c65369b3edf41e6350ccd0d693be2",
+      "path": "rp2350_stamp.kicad_pcb",
+      "license": "CERN-OHL-1.2",
+      "format": 20240108
+    },
+    {
+      "name": "rp2350-stamp-xl",
+      "repo": "https://github.com/solderparty/rp2350_stamp_xl_hw",
+      "commit": "accf40cda26e730370860a890736015bae096956",
+      "path": "rp2350_stamp_xl.kicad_pcb",
+      "license": "CERN-OHL-1.2",
+      "format": 20240108
+    },
+    {
+      "name": "inkplate-6",
+      "repo": "https://github.com/SolderedElectronics/Soldered-Inkplate-6-Hardware-Design",
+      "commit": "a625a70d838844642a29069370976321c9db925c",
+      "path": "CAD/V1.2.0/PANEL/Inkplate 6 SS_panel.kicad_pcb",
+      "license": "TAPR-OHL-1.0",
+      "format": 20211014
+    },
+    {
+      "name": "inkplate-10",
+      "repo": "https://github.com/SolderedElectronics/Soldered-Inkplate-10-Hardware-Design",
+      "commit": "a9a3db124eecc481912ae6605b84e202aca019b0",
+      "path": "CAD/V1.3.1/Soldered Inkplate 10.kicad_pcb",
+      "license": "TAPR-OHL-1.0",
+      "format": 20211014
+    },
+    {
+      "name": "ulx3s",
+      "repo": "https://github.com/emard/ulx3s",
+      "commit": "6a92cec6b177191c5b0f80e260013a1f8ec147dd",
+      "path": "ulx3s.kicad_pcb",
+      "license": "MIT",
+      "format": 20221018
+    },
+    {
+      "name": "silkscreen-pcb",
+      "repo": "https://github.com/iandchasse/silkscreen-pcb",
+      "commit": "f111ee719efa5462f153375f9c36fe331b275ad7",
+      "path": "silkscreen_pcb.kicad_pcb",
+      "license": "CERN-OHL-S-2.0",
+      "format": 20241229
+    },
+    {
+      "name": "openesc-20x20",
+      "repo": "https://github.com/OpenDrone-hw/OpenESC-20x20",
+      "commit": "ea8af2a5e0485c6bcf6e4eff4cc2c31f297b024b",
+      "path": "hardware/4in1-mini.kicad_pcb",
+      "license": "CERN-OHL-S-2.0",
+      "format": 20260206
+    },
+    {
+      "name": "openfc-lite",
+      "repo": "https://github.com/OpenDrone-hw/OpenFC-Lite",
+      "commit": "850836c9d11ca2af58926d10bd812fe5e53746c5",
+      "path": "hardware/OpenFC.kicad_pcb",
+      "license": "CERN-OHL-S-2.0",
+      "format": 20260206
+    },
+    {
+      "name": "ram-tester",
+      "repo": "https://github.com/tops4u/Ram-Tester",
+      "commit": "8ccfc4822b2ef3dc1761231192a93a0e9cadcb5c",
+      "path": "Schematic/TH/Ram_Tester.kicad_pcb",
+      "license": "CERN-OHL-S-2.0",
+      "format": 20240108
+    },
+    {
+      "name": "takto-one-palm",
+      "repo": "https://github.com/molanocortes/takto-one",
+      "commit": "39d178c45ff73601c3f249f42838e4a784db4b77",
+      "path": "electronics/palm_carrier/kicad/Zero_Palm_V1.kicad_pcb",
+      "license": "CERN-OHL-S-2.0",
+      "format": 20260206
+    },
+    {
+      "name": "azukar-fpga",
+      "repo": "https://github.com/maxisimonazzi/Azukar-FPGA",
+      "commit": "60110805bd7180758b90a35a2b55d690f7e2295a",
+      "path": "project/azukar-fpga.kicad_pcb",
+      "license": "CERN-OHL-P-2.0",
+      "format": 20260206
+    },
+    {
+      "name": "koppar-lte-modem",
+      "repo": "https://github.com/Koppar-AI/koppar-lte-modem",
+      "commit": "515ee61d0ab5f663308151d88e4319d301c14943",
+      "path": "board/koppar-lte-modem.kicad_pcb",
+      "license": "CERN-OHL-P-2.0",
+      "format": 20260206
+    },
+    {
+      "name": "open-linear-scale",
+      "repo": "https://github.com/nichlock/open-linear-scale",
+      "commit": "75f1d898985c8eaf2b26b704354cd299482d7caa",
+      "path": "hardware/sensor-pcb/sensor-pcb.kicad_pcb",
+      "license": "CERN-OHL-P-2.0",
+      "format": 20241229
+    },
+    {
+      "name": "zynq-som",
+      "repo": "https://github.com/pinguz97/Zynq-SoM",
+      "commit": "ad96951a225fbf9f263b555ef070a536b09ff710",
+      "path": "Zynq_SoM.kicad_pcb",
+      "license": "CERN-OHL-S-2.0",
+      "format": 20241229
+    },
+    {
+      "name": "alu-add-sub",
+      "repo": "https://github.com/tmarhguy/alu",
+      "commit": "5545c67f7027008068e7385954e8dc7d158062fc",
+      "path": "schematics/kicad/boards/add_sub/add_sub.kicad_pcb",
+      "license": "MIT",
+      "format": 20241229
+    },
+    {
+      "name": "misistemita-a06",
+      "repo": "https://github.com/galopago/misistemita",
+      "commit": "4ff8ffb8ad80d6836cf9cbfcf74dfce9c9a24ba3",
+      "path": "a-backplates/a06/a06.kicad_pcb",
+      "license": "MIT",
+      "format": 20211014
+    },
+    {
+      "name": "bad-thing-keyboard",
+      "repo": "https://github.com/Pakequis/Bad-Thing-of-the-Edge-keyboard",
+      "commit": "5a42c4187b1d3c44519e12d27f5240f13096447a",
+      "path": "Hardware/Main-board/Bad Thing of the Edge Keyboard.kicad_pcb",
+      "license": "MIT",
+      "format": 20221018
+    }
+  ]
+}

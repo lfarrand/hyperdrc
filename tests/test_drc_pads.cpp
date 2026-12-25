@@ -419,3 +419,329 @@ TEST_CASE("pad annular rings", "[drc][pads][holes]") {
     std::sort(flagged.begin(), flagged.end());
     CHECK(flagged == std::vector<std::string>{"A1-1", "A1-2", "A1-4", "A1-6", "A1-7", "A2-1", "A2-1", "A2-3"});
 }
+
+TEST_CASE("copperless NPTH pads do not report copper_edge_clearance", "[drc][pads][edge]") {
+    Rules r = rules0();
+    r.edge_clearance = 600000;
+    Pcb p(false);
+    p.edge_rect(0, 0, 20, 20);
+    // Copperless NPTH pads (PAD::IsOnCopperLayer is false regardless of drill shape):
+    // circle + round drill, oval + round drill, circle + oblong drill.
+    p.raw(fp("H1", 0.7, 4, "(pad \"\" np_thru_hole circle (at 0 0) (size 0.9 0.9) (drill 0.9) (layers \"F&B.Cu\" \"*.Mask\"))"));
+    p.raw(fp("OV1", 0.7, 7, "(pad \"\" np_thru_hole oval (at 0 0) (size 1.0 1.0) (drill 1.0) (layers \"F&B.Cu\" \"*.Mask\"))"));
+    p.raw(fp("CI1", 0.7, 10, "(pad \"\" np_thru_hole circle (at 0 0) (size 1.0 1.0) (drill oval 1.2 1.2) (layers \"F&B.Cu\" \"*.Mask\"))"));
+    // NPTH pads with annular rings (size > drill): still checked against Edge.Cuts.
+    p.raw(fp("H2", 1.0, 13, "(pad \"\" np_thru_hole circle (at 0 0) (size 1.5 1.5) (drill 0.9) (layers \"F&B.Cu\" \"*.Mask\"))"));
+    p.raw(fp("OV2", 1.0, 16, "(pad \"\" np_thru_hole oval (at 0 0) (size 1.0 1.5) (drill 1.0) (layers \"F&B.Cu\" \"*.Mask\"))"));
+    const Board b = read_board(p.str());
+    const DrcResult res = check(b, r);
+    std::vector<std::string> refs;
+    for (const auto& v : res.violations)
+        if (v.type == vt::kEdgeClearance) {
+            const ItemRef ref = v.items[0].kind == ItemKind::Pad ? v.items[0] : v.items[1];
+            const Pad& pad = b.pads[static_cast<std::size_t>(ref.index)];
+            refs.push_back(b.footprints[static_cast<std::size_t>(pad.footprint)].reference);
+        }
+    std::sort(refs.begin(), refs.end());
+    CHECK(refs == std::vector<std::string>{"H2", "OV2"});
+}
+
+TEST_CASE("circle inside axis-aligned rect pad matches KiCad SHAPE_RECT vs SHAPE_CIRCLE", "[drc][pads]") {
+    auto make_via_board = [](const std::string& pad_sexpr, double vx, double vy, bool rm = true, double drill = 0.4,
+                             double size = 0.8, double fp_angle = 0) {
+        Pcb p(true, 2);
+        p.raw("(footprint \"L:U1\" (layer \"F.Cu\") (at 20 20 " + std::to_string(fp_angle) +
+              ") (property \"Reference\" \"U1\") " + pad_sexpr + ")");
+        p.raw(fp("ANCHOR_B", 40, 20, "(pad \"1\" smd circle (at 0 0) (size 1 1) (layers \"B.Cu\") (net \"+5V\"))"));
+        p.segment(vx, vy, 40, 20, 0.2, "B.Cu", "+5V", "seg-b");
+        p.raw("(via (at " + std::to_string(vx) + " " + std::to_string(vy) + ") (size " + std::to_string(size) +
+              ") (drill " + std::to_string(drill) + ") (layers \"F.Cu\" \"B.Cu\") " +
+              (rm ? "(remove_unused_layers yes) " : "") + "(net 2) (uuid \"v-b\"))");
+        return read_board(p.str());
+    };
+    const std::string rect_in1 = "(pad \"1\" smd rect (at 0 0) (size 4 4) (layers \"In1.Cu\") (net \"GND\"))";
+
+    // Unflashed via strictly inside axis-aligned rect pad -> clearance (actual = 2.0 - 0.2 = 1.8 mm).
+    {
+        Board b = make_via_board(rect_in1, 20, 20);
+        DrcResult res = check(b, rules0(), true);
+        CHECK(count(res, vt::kClearance) == 1);
+        CHECK(count(res, vt::kShorting) == 0);
+        for (const auto& v : res.violations)
+            if (v.type == vt::kClearance) CHECK(v.actual == Approx(1800000).margin(1));
+        // Smaller clearance rule (0.05 mm warning) still fires clearance with actual = 1.8 mm.
+        Rules rw = rules0();
+        rw.clearance = 0;
+        rw.custom = std::make_shared<RuleFile>(
+            parse_rule_file("(version 1) (rule r1 (severity warning) (constraint clearance (min 0.05mm)))", names(b)));
+        DrcResult res_w = check(b, rw, true);
+        CHECK(count(res_w, vt::kClearance) == 1);
+        CHECK(count(res_w, vt::kShorting) == 0);
+        for (const auto& v : res_w.violations)
+            if (v.type == vt::kClearance) {
+                CHECK(v.severity == "warning");
+                CHECK(v.actual == Approx(1800000).margin(1));
+            }
+        // Clearance ignored -> neither clearance nor shorting_items.
+        Rules r_ign = rules0();
+        r_ign.severities[vt::kClearance] = "ignore";
+        DrcResult res_i = check(b, r_ign, true);
+        CHECK(count(res_i, vt::kClearance) == 0);
+        CHECK(count(res_i, vt::kShorting) == 0);
+    }
+
+    // 1 nm strictly inside edge -> clearance (1 nm); touching edge -> shorting_items.
+    {
+        DrcResult inside_1nm = check(make_via_board(rect_in1, 21.799999, 20), rules0(), true);
+        CHECK(count(inside_1nm, vt::kClearance) == 1);
+        CHECK(count(inside_1nm, vt::kShorting) == 0);
+        for (const auto& v : inside_1nm.violations)
+            if (v.type == vt::kClearance) CHECK(v.actual == Approx(1.0).margin(0.5));
+
+        DrcResult touch = check(make_via_board(rect_in1, 21.8, 20), rules0(), true);
+        CHECK(count(touch, vt::kClearance) == 0);
+        CHECK(count(touch, vt::kShorting) == 1);
+    }
+
+    // 90-degree rect pad -> clearance (1.3 mm); 30-degree rect pad -> shorting_items.
+    {
+        DrcResult r90 = check(make_via_board("(pad \"1\" smd rect (at 0 0 90) (size 4 3) (layers \"In1.Cu\") (net \"A\"))",
+                                             20, 20, true, 0.4, 0.8, 90),
+                              rules0(), true);
+        CHECK(count(r90, vt::kClearance) == 1);
+        CHECK(count(r90, vt::kShorting) == 0);
+        for (const auto& v : r90.violations)
+            if (v.type == vt::kClearance) CHECK(v.actual == Approx(1300000).margin(1));
+
+        DrcResult r30 = check(make_via_board("(pad \"1\" smd rect (at 0 0 30) (size 4 4) (layers \"In1.Cu\") (net \"A\"))",
+                                             20, 20, true, 0.4, 0.8, 30),
+                              rules0(), true);
+        CHECK(count(r30, vt::kClearance) == 0);
+        CHECK(count(r30, vt::kShorting) == 1);
+    }
+
+    // Flashed via on F.Cu strictly inside axis-aligned rect pad -> clearance (1.6 mm).
+    {
+        DrcResult fl = check(make_via_board("(pad \"1\" smd rect (at 0 0) (size 4 4) (layers \"F.Cu\") (net \"A\"))",
+                                            20, 20, false),
+                             rules0(), true);
+        CHECK(count(fl, vt::kClearance) == 1);
+        CHECK(count(fl, vt::kShorting) == 0);
+        for (const auto& v : fl.violations)
+            if (v.type == vt::kClearance) CHECK(v.actual == Approx(1600000).margin(1));
+    }
+
+    // Mixed-layer via (flashed overlaps edge on F.Cu/B.Cu; bare hole strictly inside on In1.Cu/In2.Cu)
+    // against thru_hole rect pad -> BOTH shorting_items and clearance survive (disjoint layers).
+    {
+        DrcResult mix = check(
+            make_via_board("(pad \"1\" thru_hole rect (at 0 0) (size 4 4) (drill 0.4) (layers \"*.Cu\") (net \"A\"))",
+                           21.7, 20, true),
+            rules0(), true);
+        // Mixed-layer via (flashed overlaps edge on F.Cu/B.Cu; bare hole strictly inside on In1.Cu/In2.Cu)
+        // against thru_hole rect pad -> BOTH shorting_items and clearance survive for the (via, pad) pair.
+        int via_pad_shorts = 0, via_pad_clr = 0;
+        for (const auto& v : mix.violations) {
+            const bool is_vp = v.items.size() == 2 &&
+                ((v.items[0].kind == ItemKind::Via && v.items[1].kind == ItemKind::Pad) ||
+                 (v.items[0].kind == ItemKind::Pad && v.items[1].kind == ItemKind::Via));
+            if (!is_vp) continue;
+            if (v.type == vt::kShorting) ++via_pad_shorts;
+            if (v.type == vt::kClearance) {
+                ++via_pad_clr;
+                CHECK(v.actual == Approx(100000).margin(1));
+            }
+        }
+        CHECK(via_pad_shorts == 1);
+        CHECK(via_pad_clr == 1);
+    }
+
+    // Axis-aligned roundrect (4x4, r=0.4, inner rect 3.2x3.2):
+    // - center with clearance 0.2 mm -> inner rect actual = 1.4 mm (clearance)
+    // - center with clearance 1.2 mm -> border segment actual = 1.0 mm (clearance)
+    // - touching border segment (x=21.0) -> shorting_items
+    // - 1 nm inside border segment (x=20.999999) -> clearance (1 nm)
+    {
+        const std::string rr = "(pad \"1\" smd roundrect (at 0 0) (size 4 4) (roundrect_rratio 0.1) (layers \"In1.Cu\") (net \"A\"))";
+        DrcResult rr_c = check(make_via_board(rr, 20, 20), rules0(), true);
+        CHECK(count(rr_c, vt::kClearance) == 1);
+        for (const auto& v : rr_c.violations)
+            if (v.type == vt::kClearance) CHECK(v.actual == Approx(1400000).margin(1));
+
+        Rules rbig = rules0();
+        rbig.clearance = 1200000;
+        DrcResult rr_big = check(make_via_board(rr, 20, 20), rbig, true);
+        CHECK(count(rr_big, vt::kClearance) == 1);
+        for (const auto& v : rr_big.violations)
+            if (v.type == vt::kClearance) CHECK(v.actual == Approx(1000000).margin(1));
+
+        DrcResult rr_touch = check(make_via_board(rr, 21.0, 20), rules0(), true);
+        CHECK(count(rr_touch, vt::kShorting) == 1);
+        CHECK(count(rr_touch, vt::kClearance) == 0);
+
+        DrcResult rr_1nm = check(make_via_board(rr, 20.999999, 20), rules0(), true);
+        CHECK(count(rr_1nm, vt::kClearance) == 1);
+        CHECK(count(rr_1nm, vt::kShorting) == 0);
+        for (const auto& v : rr_1nm.violations)
+            if (v.type == vt::kClearance) CHECK(v.actual == Approx(1.0).margin(0.5));
+    }
+
+    // Custom pad with rect anchor + overlapping filled gr_rect on same layer -> shorting_items supersedes clearance.
+    // Custom pad with rect anchor + distant primitive -> clearance.
+    {
+        DrcResult c_over = check(
+            make_via_board("(pad \"1\" smd custom (at 0 0) (size 4 4) (layers \"In1.Cu\") (net \"A\") "
+                           "(options (clearance outline) (anchor rect)) "
+                           "(primitives (gr_rect (start -2 -2) (end 2 2) (fill yes))))",
+                           20, 20),
+            rules0(), true);
+        CHECK(count(c_over, vt::kShorting) == 1);
+        CHECK(count(c_over, vt::kClearance) == 0);
+
+        DrcResult c_dist = check(
+            make_via_board("(pad \"1\" smd custom (at 0 0) (size 4 4) (layers \"In1.Cu\") (net \"A\") "
+                           "(options (clearance outline) (anchor rect)) "
+                           "(primitives (gr_line (start 3 0) (end 4 0) (width 0.2))))",
+                           20, 20),
+            rules0(), true);
+        CHECK(count(c_dist, vt::kClearance) == 1);
+        CHECK(count(c_dist, vt::kShorting) == 0);
+    }
+
+    // Pad-to-pad (both orders) and unflashed PTH bare hole (SHAPE_SEGMENT -> shorting_items).
+    {
+        Pcb p(true, 2);
+        p.raw(fp("R1", 10, 10, "(pad \"1\" smd rect (at 0 0) (size 4 4) (layers \"F.Cu\") (net \"A\"))"));
+        p.raw(fp("C1", 10, 10, "(pad \"1\" smd circle (at 0 0) (size 0.8 0.8) (layers \"F.Cu\") (net \"B\"))"));
+        p.raw(fp("C2", 30, 10, "(pad \"1\" smd circle (at 0 0) (size 0.8 0.8) (layers \"F.Cu\") (net \"B\"))"));
+        p.raw(fp("R2", 30, 10, "(pad \"1\" smd rect (at 0 0) (size 4 4) (layers \"F.Cu\") (net \"A\"))"));
+        p.raw(fp("R3", 50, 10, "(pad \"1\" smd rect (at 0 0) (size 4 4) (layers \"In1.Cu\") (net \"A\"))"));
+        p.raw(fp("P3", 50, 10, "(pad \"1\" thru_hole circle (at 0 0) (size 0.8 0.8) (drill 0.4) (layers \"*.Cu\") (remove_unused_layers yes) (net \"B\"))"));
+        DrcResult res = check(read_board(p.str()), rules0(), true);
+        CHECK(count(res, vt::kClearance) == 2);  // R1+C1 and C2+R2 (both orders)
+        CHECK(count(res, vt::kShorting) == 1);   // R3+P3 (unflashed PTH bare hole is SHAPE_SEGMENT)
+    }
+
+    // Circle tangent to an axis-aligned round-rect pad's border segment (d_edge == r_pad + r_circ)
+    // when lim == 0 (required <= epsilon = 500 nm): KiCad Collide(SHAPE_SEGMENT, SHAPE_CIRCLE, 0)
+    // is false, so only the inner SHAPE_RECT collides -> clearance (actual = r_pad), not shorting.
+    {
+        const std::string rr6 =
+            "(pad \"1\" smd roundrect (at 0 0) (size 6 6) (roundrect_rratio 0.1) (layers \"F.Cu\") (net \"GND\"))";
+        Rules r_lim0 = rules0();
+        r_lim0.clearance = 500;  // == epsilon -> lim == 0
+        DrcResult tan0 = check(make_via_board(rr6, 21.5, 20, false, 0.3, 0.6), r_lim0, true);
+        CHECK(count(tan0, vt::kClearance) == 1);
+        CHECK(count(tan0, vt::kShorting) == 0);
+        for (const auto& v : tan0.violations)
+            if (v.type == vt::kClearance) CHECK(v.actual == Approx(600000).margin(1));
+
+        // With lim > 0, border segment collides -> shorting_items.
+        Rules r_lim1 = rules0();
+        r_lim1.clearance = 600;  // lim = 100 nm > 0
+        DrcResult tan1 = check(make_via_board(rr6, 21.5, 20, false, 0.3, 0.6), r_lim1, true);
+        CHECK(count(tan1, vt::kShorting) == 1);
+        CHECK(count(tan1, vt::kClearance) == 0);
+
+        // Strictly overlapping border segment (1 nm closer) with lim == 0 -> shorting_items.
+        DrcResult ov0 = check(make_via_board(rr6, 21.500001, 20, false, 0.3, 0.6), r_lim0, true);
+        CHECK(count(ov0, vt::kShorting) == 1);
+        CHECK(count(ov0, vt::kClearance) == 0);
+    }
+}
+
+TEST_CASE("net-tie exemption follows KiCad UUID order and SHAPE::Collide location", "[drc][pads]") {
+    Rules r = rules0();
+    // Case 1: roundrect pad (lower UUID) vs circle net-tie pad where the gap midpoint lies inside
+    // the companion tie pad, but KiCad's SHAPE::Collide point on the roundrect core lies outside.
+    Pcb p1(false);
+    p1.raw("(footprint \"T:R16\" (layer \"F.Cu\") (at 126.55 92 180) (property \"Reference\" \"R16\" (at 0 0) (layer \"F.SilkS\")) "
+           "(pad \"1\" smd roundrect (at -2.9625 0 180) (size 1.225 3.35) (layers \"F.Cu\") (roundrect_rratio 0.204082)"
+           " (net \"SPX_Q\") (uuid \"00000000-0000-4000-8000-000000000101\")))");
+    p1.raw(fp("NT6", 128.8875, 92.425,
+              "(pad \"1\" smd circle (at -0.127 0) (size 0.254 0.254) (layers \"F.Cu\") (net \"SXX_P\") (uuid \"00000000-0000-4000-8000-000000000102\"))"
+              "(pad \"2\" smd circle (at 0.127 0) (size 0.254 0.254) (layers \"F.Cu\") (net \"SPX_Q\") (uuid \"00000000-0000-4000-8000-000000000103\"))",
+              "(net_tie_pad_groups \"1, 2\")"));
+    DrcResult r1 = check(read_board(p1.str()), r);
+    REQUIRE(r1.violations.size() == 1);
+    CHECK(r1.violations[0].type == vt::kClearance);
+
+    // Case 2: net-tie pad has lower UUID than an unrelated touching pad: testPadAgainstItem only
+    // checks IsNetTieExclusion against the higher-UUID pad (not a net tie), so the short stands.
+    Pcb p2(false);
+    p2.raw(fp("NT5", 157.55, 92.3,
+              "(pad \"1\" smd circle (at -0.127 0) (size 0.254 0.254) (layers \"F.Cu\") (net \"SXX_N\") (uuid \"00000000-0000-4000-8000-000000000201\"))"
+              "(pad \"2\" smd circle (at 0.127 0) (size 0.254 0.254) (layers \"F.Cu\") (net \"GNDPWR\") (uuid \"00000000-0000-4000-8000-000000000202\"))",
+              "(net_tie_pad_groups \"1, 2\")"));
+    p2.raw(fp("R15", 155.2, 92,
+              "(pad \"2\" smd roundrect (at 2.9625 0) (size 1.225 3.35) (layers \"F.Cu\") (roundrect_rratio 0.204082)"
+              " (net \"GNDPWR\") (uuid \"00000000-0000-4000-8000-000000000203\"))"));
+    DrcResult r2 = check(read_board(p2.str()), r);
+    REQUIRE(r2.violations.size() == 1);
+    CHECK(r2.violations[0].type == vt::kShorting);
+
+    // Case 3: circle pad vs circle net-tie pad uses the midpoint of centres; circle pad (lower
+    // UUID) against a rect net-tie pad uses the nearest point on the rect.
+    Pcb p3(false);
+    p3.raw(fp("C1", 0, 0,
+              "(pad \"1\" smd circle (at 0 0) (size 0.4 0.4) (layers \"F.Cu\") (net \"B\") (uuid \"00000000-0000-4000-8000-000000000301\"))"));
+    p3.raw(fp("NT3", 0.45, 0,
+              "(pad \"1\" smd circle (at 0 0) (size 0.4 0.4) (layers \"F.Cu\") (net \"A\") (uuid \"00000000-0000-4000-8000-000000000302\"))"
+              "(pad \"2\" smd circle (at -0.225 0) (size 0.2 0.2) (layers \"F.Cu\") (net \"B\") (uuid \"00000000-0000-4000-8000-000000000303\"))",
+              "(net_tie_pad_groups \"1, 2\")"));
+    CHECK(check(read_board(p3.str()), r).violations.empty());
+
+    // Case 4: pad-vs-pad hole clearance is not exempted by a net tie (testPadAgainstItem),
+    // whereas track-vs-pad hole clearance still uses IsNetTieExclusion.
+    Rules rh = rules0();
+    rh.clearance = 100000;
+    rh.hole_clearance = 400000;
+    Pcb p4(false);
+    p4.raw(fp("NT4", 0, 0,
+              "(pad \"1\" smd rect (at 0 0) (size 0.4 0.4) (layers \"F.Cu\") (net \"A\") (uuid \"00000000-0000-4000-8000-000000000401\"))"
+              "(pad \"2\" smd rect (at 0.5 0) (size 0.6 0.6) (layers \"F.Cu\") (net \"B\") (uuid \"00000000-0000-4000-8000-000000000402\"))",
+              "(net_tie_pad_groups \"1, 2\")"));
+    p4.raw(fp("P4", 0.5, 0,
+              "(pad \"1\" thru_hole circle (at 0 0) (size 0.35 0.35) (drill 0.3) (layers \"*.Cu\") (net \"B\") (uuid \"00000000-0000-4000-8000-000000000403\"))"));
+    CHECK(count(check(read_board(p4.str()), rh), vt::kHoleClearance) == 1);
+
+    // Case 5: straight track (lower UUID) approaching a rect net-tie pad: SHAPE::Collide swaps
+    // (segment, rect) to (rect, segment) and uses the nearest point on the rect outline.
+    Pcb p5(false);
+    p5.raw(fp("NT5", 0, 0,
+              "(pad \"1\" smd rect (at 0 0) (size 0.6 0.6) (layers \"F.Cu\") (net \"A\") (uuid \"00000000-0000-4000-8000-000000000502\"))"
+              "(pad \"2\" smd rect (at 0.5 0) (size 0.6 0.6) (layers \"F.Cu\") (net \"B\") (uuid \"00000000-0000-4000-8000-000000000503\"))",
+              "(net_tie_pad_groups \"1, 2\")"));
+    p5.segment(-1, 0, 0.25, 0, 0.2, "F.Cu", "A", "00000000-0000-4000-8000-000000000501");
+    CHECK(check(read_board(p5.str()), r).violations.empty());
+}
+
+TEST_CASE("non-copper NPTH pads skip edge clearance and ignore other pads' clearance overrides", "[drc][pads]") {
+    Rules r = rules0();
+    r.hole_clearance = 250000;
+    r.edge_clearance = 500000;
+    Pcb p(false);
+    p.edge_rect(0, 0, 40, 30);
+    // NPTH with no annular ring (circle and oval) on F&B.Cu near Edge.Cuts: no copper_edge_clearance.
+    p.raw(fp("H1", 5, 0.3, "(pad \"\" np_thru_hole circle (at 0 0) (size 0.5 0.5) (drill 0.5) (layers \"F&B.Cu\" \"*.Mask\"))"));
+    p.raw(fp("H2", 10, 0.3, "(pad \"\" np_thru_hole oval (at 0 0) (size 0.8 0.5) (drill oval 0.8 0.5) (layers \"F&B.Cu\" \"*.Mask\"))"));
+    // NPTH with an annular ring, an offset, or a rect shape IS on copper: edge clearance applies.
+    p.raw(fp("H3", 15, 0.6, "(pad \"\" np_thru_hole circle (at 0 0) (size 0.9 0.9) (drill 0.5) (layers \"F&B.Cu\" \"*.Mask\"))"));
+    p.raw(fp("H4", 20, 0.6, "(pad \"\" np_thru_hole circle (at 0 0) (size 0.5 0.5) (drill 0.5 (offset 0.1 0)) (layers \"F&B.Cu\" \"*.Mask\"))"));
+    p.raw(fp("H5", 25, 0.6, "(pad \"\" np_thru_hole rect (at 0 0) (size 0.5 0.5) (drill 0.5) (layers \"F&B.Cu\" \"*.Mask\"))"));
+    DrcResult re = check(read_board(p.str()), r);
+    CHECK(count(re, vt::kEdgeClearance) == 3);
+
+    // Pad local clearance override against an NPTH without copper: the copper pad's override is
+    // ignored (b_is_non_copper), while the NPTH pad's own override still applies.
+    Pcb q(false);
+    q.raw(fp("MH1", 10, 10, "(pad \"\" np_thru_hole circle (at 0 0) (size 2.1 2.1) (drill 2.1) (layers \"*.Cu\") (clearance 0.95))"));
+    q.raw(fp("FID1", 12.52, 10, "(pad \"1\" connect circle (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"A\") (clearance 1.016))"));  // gap 0.97 >= 0.95
+    q.raw(fp("FID2", 10, 7.9, "(pad \"1\" connect circle (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"B\") (clearance 1.016))"));    // gap 0.55 < 0.95
+    // Against an NPTH with no override of its own, board hole_clearance (0.25) applies, not 1.016.
+    q.raw(fp("MH2", 25, 10, "(pad \"\" np_thru_hole circle (at 0 0) (size 2.1 2.1) (drill 2.1) (layers \"*.Cu\"))"));
+    q.raw(fp("FID3", 27.0, 10, "(pad \"1\" connect circle (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"C\") (clearance 1.016))"));   // gap 0.45 >= 0.25
+    DrcResult rq = check(read_board(q.str()), r);
+    REQUIRE(count(rq, vt::kHoleClearance) == 1);
+    CHECK(rq.violations[0].required == Approx(950000));
+}

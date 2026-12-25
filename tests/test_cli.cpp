@@ -248,10 +248,21 @@ TEST_CASE("cli reads the project next to the board, or the one given", "[cli]") 
     Run bad = run({"--input", in.string(), "--project", broken.string()});
     CHECK(bad.rc == kExitError);
     CHECK_THAT(bad.err, ContainsSubstring("broken.kicad_pro: JSON offset"));
-    // a board with no project says so
+    // a board with no project says so and uses KiCad's default size rules
     auto lone = hd::test::write_tmp("lone.kicad_pcb", p.str());
     Run l = run({"--input", lone.string(), "-v"});
     CHECK_THAT(l.err, ContainsSubstring("no project file"));
+    CHECK_THAT(l.err, ContainsSubstring("KiCad's default rules"));
+    Pcb small_items;
+    small_items.segment(0, 0, 10, 0, 0.15, "F.Cu", "GND").via(5, 5, 0.45, 0.25, "GND");
+    auto no_pro = hd::test::write_tmp("no_pro_sizes.kicad_pcb", small_items.str());
+    Run np = run({"--input", no_pro.string(), "-v"});
+    CHECK(np.rc == kExitViolations);
+    CHECK_THAT(np.out, ContainsSubstring("track_width: 1"));
+    CHECK_THAT(np.out, ContainsSubstring("via_diameter: 1"));
+    CHECK_THAT(np.out, ContainsSubstring("drill_out_of_range: 1"));
+    // --no-project keeps HyperDRC defaults (size checks off)
+    CHECK(run({"--input", no_pro.string(), "--no-project"}).rc == kExitClean);
     fs::remove(pro);
 }
 

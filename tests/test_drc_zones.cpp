@@ -384,3 +384,21 @@ TEST_CASE("a finding that several layers share is on the first of them, for any 
         CHECK(std::all_of(res.violations.begin(), res.violations.end(), [](const Violation& v) { return v.layer == 0; }));
     }
 }
+
+TEST_CASE("single-sided PTH pad expands onto opposite-side zones via FixUpPadsForBoard", "[drc][zone]") {
+    Pcb p(false);
+    p.raw("(footprint \"H1\" (layer \"F.Cu\") (at 10 10) "
+          "(pad \"1\" thru_hole circle (at 0 0) (size 1.4 1.4) (drill 0.8) (layers \"F.Cu\" \"F.Mask\") (remove_unused_layers no) (net \"A\")))");
+    p.raw(zone("GND", "B.Cu", square(10.75, 8, 13, 12), "(connect_pads (clearance 0.2))", "z1"));
+    DrcResult r = check(read_board(p.str()), rules0());
+    REQUIRE(count(r, vt::kClearance) == 1);
+    CHECK(r.violations[0].layer == 1);
+    CHECK(r.violations[0].actual == Approx(50000));
+
+    // A footprint with a custom (stackup ...) does not expand the pad onto B.Cu.
+    Pcb q(false);
+    q.raw("(footprint \"H2\" (layer \"F.Cu\") (at 10 10) (stackup (layer \"F.Cu\") (layer \"B.Cu\")) "
+          "(pad \"1\" thru_hole circle (at 0 0) (size 1.4 1.4) (drill 0.8) (layers \"F.Cu\" \"F.Mask\") (remove_unused_layers no) (net \"A\")))");
+    q.raw(zone("GND", "B.Cu", square(10.75, 8, 13, 12), "(connect_pads (clearance 0.2))", "z2"));
+    CHECK(check(read_board(q.str()), rules0()).violations.empty());
+}

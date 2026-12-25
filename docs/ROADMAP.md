@@ -117,8 +117,9 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   SARIF, a baseline of known findings, `kicad-cli`'s options and exit codes, a C interface,
   a `pre-commit` hook, release v0.2.0.
 - **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
-  the same report on each platform, older file formats, a second corpus of open-hardware
-  boards, reader fuzzing, MSVC warnings as errors.
+  the same report on each platform, older file formats, a second corpus of 37 open-hardware
+  boards (`tools/corpus.json`, `tools/corpus.py`, `corpus-weekly.yml`), reader fuzzing, MSVC
+  warnings as errors, and a shrinker for real boards (`tools/shrink_board.py`).
 
 ## KiCad's finding types
 

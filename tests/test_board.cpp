@@ -402,15 +402,15 @@ TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
     CHECK_FALSE(pth.on_layer(64));
     CHECK_FALSE(pth.on_layer(-1));
     const Pad& slot = pad_numbered(b, "2");
-    CHECK(slot.layers == 0b0110u);
+    CHECK(slot.layers == 0b1111u);  // FOOTPRINT::FixUpPadsForBoard expands PTH pads onto all copper layers
     CHECK(slot.oblong);
     CHECK(slot.drill.x == 1200000);
     CHECK(slot.drill.y == 600000);
     CHECK(slot.hole.a.x == Approx(4.7e6));  // the hole stays at the pad; the offset moves the copper
     CHECK(slot.copper[0].parts[0].a.x == Approx(4.6e6));
     const Pad& nodrill = pad_numbered(b, "3");
-    CHECK(nodrill.layers == 0b1001u);
-    CHECK(nodrill.drill.x == 1);  // KiCad gives a through-hole pad without a drill a 1 nm one
+    CHECK(nodrill.layers == 0b1111u);  // expanded onto all copper layers without a footprint (stackup ...)
+    CHECK(nodrill.drill.x == 1);       // KiCad gives a through-hole pad without a drill a 1 nm one
     const Pad& smd = pad_numbered(b, "4");
     CHECK_FALSE(smd.has_hole());  // SMD pads have no hole, whatever the file says
     CHECK(smd.layers == 1u);      // In7.Cu isn't on this board
@@ -439,6 +439,18 @@ TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
     CHECK(has_note(b, "custom pad primitive 'gr_text' skipped"));
     CHECK(has_note(b, "pad backdrill ignored"));
     CHECK(has_note(b, "pad on no copper layer of this board"));
+
+    // A footprint with a custom (stackup ...) keeps each PTH pad's declared copper layers.
+    Pcb custom_stack(true, 2);
+    custom_stack.raw(R"X((footprint "Y" (layer "F.Cu") (at 0 0)
+        (stackup (layer "F.Cu") (layer "B.Cu"))
+        (pad "1" thru_hole oval (at 0 0) (size 2 1) (drill oval 1.2 0.6) (layers "*In.Cu"))
+        (pad "2" thru_hole circle (at 5 0) (size 1 1) (drill 0.5) (layers "F&B.Cu"))
+    ))X");
+    Board cb = read_board(custom_stack.str());
+    REQUIRE(cb.pads.size() == 2);
+    CHECK(cb.pads[0].layers == 0b0110u);
+    CHECK(cb.pads[1].layers == 0b1001u);
 }
 
 TEST_CASE("padstacks: per-layer shapes", "[board][footprint]") {
@@ -955,5 +967,54 @@ TEST_CASE("zone indexes use the right points after the reader releases the file"
             CHECK(fills[1].layer == 1);
             CHECK(fills[1].poly.edge_count() == 3);
         }
+    }
+}
+
+TEST_CASE("non-copper zone layers, wildcards and fills", "[board][zone]") {
+    CHECK(non_copper_layer_index("B.SilkS") == 4);
+    CHECK(non_copper_layer_index("B.Silkscreen") == 4);
+    CHECK(non_copper_layer_index("F.SilkS") == 5);
+    CHECK(non_copper_layer_index("F.Silkscreen") == 5);
+    CHECK(non_copper_layer_index("B.Mask") == 6);
+    CHECK(non_copper_layer_index("F.Mask") == 7);
+    CHECK(non_copper_layer_index("Dwgs.User") == 8);
+    CHECK(non_copper_layer_index("User.Drawings") == 8);
+    CHECK(non_copper_layer_index("User.1") == 18);
+    CHECK(non_copper_layer_index("User.45") == 62);
+    CHECK(non_copper_layer_index("User.0") == -1);
+    CHECK(non_copper_layer_index("User.46") == -1);
+    CHECK(non_copper_layer_index("User.x") == -1);
+    CHECK(non_copper_layer_index("User.123") == -1);
+    CHECK(non_copper_layer_index("F.Cu") == -1);
+    CHECK(non_copper_layer_index("Unknown.Layer") == -1);
+
+    const std::string text =
+        "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (36 \"B.SilkS\" user))\n"
+        "  (zone (layers \"*.Adhes\" \"*.Paste\" \"*.SilkS\" \"*.Mask\" \"*.CrtYd\" \"*.Fab\" \"F&B.Silkscreen\" \"*.Unknown\")"
+        "    (keepout (copperpour not_allowed)) (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))))\n"
+        "  (zone (layer \"B.SilkS\") (fill yes) (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9)))"
+        "    (filled_polygon (layer \"B.SilkS\") (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8)))"
+        "    (filled_polygon (pts (xy 3 3) (xy 7 3) (xy 7 7) (xy 3 7))))\n"
+        "  (zone (layer \"B.Mask\") (fill yes) (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9)))"
+        "    (filled_polygon (layer B.Mask) (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8))))\n"
+        ")\n";
+    for (unsigned threads : {1u, 4u}) {
+        const Board b = read_board(text, nullptr, threads);
+        REQUIRE(b.zones.size() == 3);
+        const std::uint64_t want_wild = (std::uint64_t{1} << 0) | (std::uint64_t{1} << 1) |
+                                        (std::uint64_t{1} << 2) | (std::uint64_t{1} << 3) |
+                                        (std::uint64_t{1} << 4) | (std::uint64_t{1} << 5) |
+                                        (std::uint64_t{1} << 6) | (std::uint64_t{1} << 7) |
+                                        (std::uint64_t{1} << 14) | (std::uint64_t{1} << 15) |
+                                        (std::uint64_t{1} << 16) | (std::uint64_t{1} << 17);
+        CHECK(b.zones[0].other_layers == want_wild);
+        CHECK(b.zones[0].layers == 0);
+        CHECK(b.zones[1].other_layers == (std::uint64_t{1} << 4));
+        REQUIRE(b.zones[1].other_fills.size() == 2);
+        CHECK(b.zones[1].other_fills[0].layer == 4);
+        CHECK(b.zones[1].other_fills[1].layer == 4);
+        CHECK(b.zones[1].fills.empty());
+        REQUIRE(b.zones[2].other_fills.size() == 1);
+        CHECK(b.zones[2].other_fills[0].layer == 6);
     }
 }

@@ -73,6 +73,48 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(bench.checked_uuids(broken), {"p1", "v"})
         self.assertEqual(bench.parse_sexpr('(a (b)"filter_ratio" (c)max_width 1))'), ["a", ["b"], "filter_ratio", ["c"], ["max_width", "1"]])
 
+    def test_edge_clearance_roles_and_non_track_matching(self):
+        board = (
+            '(kicad_pcb '
+            '(segment (uuid "t1")) '
+            '(arc (uuid "a1")) '
+            '(via (uuid "v1")) '
+            '(gr_line (layer "Edge.Cuts") (uuid "e1")) '
+            '(gr_line (layer "Edge.Cuts") (uuid "e2")) '
+            '(gr_line (layer "F.SilkS") (uuid "s1")) '
+            '(footprint "F" (uuid "fp1") '
+            '  (pad "1" thru_hole circle (drill 0.6) (uuid "p1")) '
+            '  (pad "" np_thru_hole oval (drill oval 1.0 2.0) (uuid "slot1")) '
+            '  (pad "" np_thru_hole circle (drill 1.0) (uuid "round1")) '
+            '  (pad "" np_thru_hole oval (drill oval bad 2.0) (uuid "bad1")) '
+            '  (pad "" np_thru_hole oval (uuid "nodrill")) '
+            '  (fp_line (layer "Edge.Cuts") (uuid "fe1"))) '
+            '(zone (uuid "z1")))'
+        )
+        tracks, edges = bench.edge_clearance_roles(board)
+        self.assertEqual(tracks, {"t1", "a1"})
+        self.assertEqual(edges, {"e1", "e2", "fe1", "slot1"})
+        scope = bench.checked_uuids(board)
+
+        # Pad matched by copper item UUID even when KiCad and HyperDRC pick different Edge.Cuts segments.
+        # Track still requires exact (edge, track) pair match.
+        kicad = {"violations": [
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "e1"}, {"uuid": "p1"}]},
+            {"type": "copper_edge_clearance", "severity": "warning", "items": [{"uuid": "e1"}, {"uuid": "z1"}]},
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "e1"}, {"uuid": "t1"}]},
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "slot1"}, {"uuid": "slot1"}]},
+        ]}
+        ours = {"violations": [
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "e2", "kind": "edge"}, {"uuid": "p1", "kind": "pad"}]},
+            {"type": "copper_edge_clearance", "severity": "warning", "items": [{"uuid": "e2", "kind": "edge"}, {"uuid": "z1", "kind": "zone"}]},
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "e2", "kind": "edge"}, {"uuid": "t1", "kind": "track"}]},
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "slot1", "kind": "edge"}, {"uuid": "slot1", "kind": "pad"}]},
+        ]}
+        cmp = bench.compare_reports(kicad, ours, scope, creepage=False, board_text=board)
+        self.assertEqual((cmp["both"], cmp["missed"], cmp["extra"], cmp["severity_diff"]), (3, 1, 1, 0))
+        self.assertEqual(cmp["missed_items"], [("copper_edge_clearance", ("e1", "t1"))])
+        self.assertEqual(cmp["extra_items"], [("copper_edge_clearance", ("e2", "t1"))])
+
 
 DRU = """(version 1)
 # keep this comment

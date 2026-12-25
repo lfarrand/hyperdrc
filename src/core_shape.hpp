@@ -23,6 +23,7 @@ struct CoreShape {
     const Polygon* poly = nullptr;   // when set, the core is this polygon (a, b unused)
     double r = 0;
     bool circle = false;             // KiCad holds it as a SHAPE_CIRCLE (a via, a round pad)
+    bool axis_rect = false;          // KiCad holds this polygon (or round-rect inner rect) as a SHAPE_RECT
 };
 
 inline CoreShape core_of(const PadCopper& c, const PadPart& p) {
@@ -33,7 +34,8 @@ inline CoreShape core_of(const PadCopper& c, const PadPart& p) {
     s.arc = p.geom;
     if (p.poly >= 0) s.poly = &c.polys[static_cast<std::size_t>(p.poly)];
     s.r = p.radius;
-    s.circle = p.poly < 0 && !p.curved && p.a.x == p.b.x && p.a.y == p.b.y;  // a round pad, a disc
+    s.circle = p.circle;
+    s.axis_rect = p.axis_rect;
     return s;
 }
 

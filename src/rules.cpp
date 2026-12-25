@@ -176,4 +176,17 @@ bool Rules::hole_to_hole_tested() const {
     return false;
 }
 
+Rules Rules::kicad_defaults() {
+    // KiCad 10.0.9 BOARD_DESIGN_SETTINGS constructor defaults (include/board_design_settings.h,
+    // pcbnew/board_design_settings.cpp).
+    Rules r;
+    r.min_track_width = 200000;        // DEFAULT_TRACKMINWIDTH (0.2 mm)
+    r.min_via_diameter = 500000;       // DEFAULT_VIASMINSIZE (0.5 mm)
+    r.min_drill = 300000;              // DEFAULT_MINTHROUGHDRILL (0.3 mm)
+    r.min_annular = 100000;            // (DEFAULT_VIASMINSIZE - DEFAULT_MINTHROUGHDRILL) / 2 (0.1 mm)
+    r.min_microvia_diameter = 200000;  // DEFAULT_MICROVIASMINSIZE (0.2 mm)
+    r.min_microvia_drill = 100000;     // DEFAULT_MICROVIASMINDRILL (0.1 mm)
+    return r;
+}
+
 }  // namespace hd

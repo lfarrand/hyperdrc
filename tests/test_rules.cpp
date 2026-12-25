@@ -126,3 +126,18 @@ TEST_CASE("diff pair gap override", "[rules]") {
     r.assignments["USB_DP"] = {"USB", "Other"};  // composite class: not "exactly" USB
     CHECK_FALSE(r.diff_pair_gap_for("USB_DP").has_value());
 }
+
+TEST_CASE("KiCad default board design settings", "[rules]") {
+    const Rules d = Rules::kicad_defaults();
+    CHECK(d.clearance == 200000);
+    CHECK(d.min_clearance == 0);
+    CHECK(d.min_track_width == 200000);
+    CHECK(d.min_via_diameter == 500000);
+    CHECK(d.min_drill == 300000);
+    CHECK(d.min_annular == 100000);
+    CHECK(d.min_microvia_diameter == 200000);
+    CHECK(d.min_microvia_drill == 100000);
+    CHECK(d.hole_to_hole == 250000);
+    CHECK(d.hole_clearance == 250000);
+    CHECK(d.edge_clearance == 500000);
+}

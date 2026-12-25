@@ -95,9 +95,13 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
 - **Rule areas** (keepouts): tracks, vias, pads, copper pours and footprints they bar.
 
 Any rule can be overridden on the command line (`--clearance-um 150`, `--netclass HV=2000`,
-...; see `hyperdrc --help`), or the project ignored with `--no-project`. Without a project
+...; see `hyperdrc --help`), or the project ignored with `--no-project`. If no `.kicad_pro`
+file exists next to the board (and `--no-project` is not given), HyperDRC uses KiCad's
+default board setup rules (0.2 mm clearance, 0.2 mm track width, 0.5 mm via diameter,
+0.3 mm via drill, 0.1 mm annular width, 0.2 mm microvia diameter, 0.1 mm microvia drill,
+0.25 mm hole to hole, 0.25 mm hole clearance and 0.5 mm edge clearance). With `--no-project`,
 the defaults are 0.2 mm clearance, 0.25 mm hole to hole, 0.25 mm hole clearance and 0.5 mm
-edge clearance, and the size checks are off.
+edge clearance, and the size checks are off unless set on the command line.
 
 ## 5. How it decides, compared with KiCad
 
@@ -108,10 +112,15 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - Items on the same net never conflict, and that includes two items that have no net.
 - Touching or overlapping copper of different nets is a `shorting_items` finding (whichever
   side has no net; two pads only when both have one), or `tracks_crossing` when two straight
-  tracks' centre lines meet, rather than a clearance one. As in KiCad, a gap under 1 nm counts
-  as touching. If you set shorts to *ignore*, a copper contact can still cause a
-  `clearance` finding. If you ignore both copper and hole clearance, the track check does
-  not run. The crossing test also requires copper clearance or shorts.
+  tracks' centre lines meet, rather than a clearance one. As in KiCad 10.0.9, a gap under 1 nm
+  counts as touching. One KiCad exception applies: when a circular copper shape (a flashed or
+  bare-hole via, a round pad, or a square oval pad) lies strictly inside an axis-aligned
+  rectangular pad (or inside the inner rectangle of an axis-aligned round-rect pad without
+  touching its rounded border), KiCad reports a `clearance` finding instead of
+  `shorting_items`, even if the distance to the rectangle edge exceeds the required clearance.
+  If you set shorts to *ignore*, a copper contact can still cause a `clearance` finding. If you
+  ignore both copper and hole clearance, the track check does not run. The crossing test also
+  requires copper clearance or shorts.
 - At a required distance of 0 (an edge or hole clearance of 0), copper exactly touching the
   outline or a hole is a finding only where KiCad's geometry says so: a rectangular or
   polygonal pad or an arc touching the outline is; a track, via or round pad touching it, or
@@ -335,4 +344,23 @@ order is fixed: sorted by type and then by item, identical for any thread count.
   `'A'`/`'B'` forms of the area functions. A rule using one is reported as not applied.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the
-order these are coming in.
+order these are coming in. Beyond KiCad's bundled demos, `tools/corpus.py` also checks a weekly
+corpus of 37 open-hardware boards (`tools/corpus.json`) against KiCad 10.0.9 to catch real-world
+format and rule edge cases.
+
+## 7. Shrinking a board to isolate a bug
+
+If HyperDRC disagrees with KiCad or crashes on a real board, `tools/shrink_board.py` reduces
+the board to a small reproducing case:
+
+```bash
+python3 tools/shrink_board.py --hyperdrc build/hyperdrc --out shrunk board.kicad_pcb
+python3 tools/shrink_board.py --mode crash --hyperdrc build/hyperdrc --out shrunk board.kicad_pcb
+```
+
+The tool removes top-level board items, `Edge.Cuts` pieces, children inside remaining
+footprints, custom rules in the sidecar `.kicad_dru` file, and unused net declarations while
+the difference or crash remains. Use `--finding-type TYPE` to isolate one finding type in
+parity mode, or `--refill-zones` if the input board has unfilled zones. A shrunk copy of a
+private board is still private: the tool writes a warning to stderr for every board that is
+not listed in `tools/corpus.json`.

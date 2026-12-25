@@ -171,11 +171,8 @@ CHECKED = {"segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect",
 FOOTPRINT_CHECKED = {"pad", "zone", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly"}
 
 
-def checked_uuids(board_text):
-    """uuids of the items hyperdrc checks: top-level tracks, arcs, vias, zones and Edge.Cuts
-    graphics, footprints themselves (keepouts), and the pads, zones and Edge.Cuts graphics of
-    footprints. Everything else (footprint silkscreen and text) is skipped unbuilt."""
-    out = set()
+def _scan_checked_items(board_text):
+    """Scan board_text once and yield each checked top-level/footprint item node and footprint UUID."""
     heads = []      # head of each open list (None until read)
     stack = None    # lists being built, inside a wanted item
     want = 0        # depth of the wanted item
@@ -191,7 +188,7 @@ def checked_uuids(board_text):
             if stack is not None:
                 node = stack.pop()
                 if len(heads) == want:
-                    finish_item(node, out)
+                    yield ("item", node)
                     stack = None
                 else:
                     stack[-1].append(node)
@@ -200,7 +197,7 @@ def checked_uuids(board_text):
         value = t[1] if isinstance(t, tuple) else t
         if (stack is None and len(heads) == 3 and heads[1] in ("footprint", "module")
                 and heads[2] in ("uuid", "tstamp")):
-            out.add(item_id((heads[2], value)))  # the footprint's own uuid
+            yield ("uuid", item_id((heads[2], value)))  # the footprint's own uuid
             continue
         if heads and heads[-1] is None:
             heads[-1] = value if isinstance(t, str) else ""
@@ -212,7 +209,88 @@ def checked_uuids(board_text):
                 continue
         if stack is not None:
             stack[-1].append(value)
+
+
+def checked_uuids(board_text):
+    """uuids of the items hyperdrc checks: top-level tracks, arcs, vias, zones and Edge.Cuts
+    graphics, footprints themselves (keepouts), and the pads, zones and Edge.Cuts graphics of
+    footprints. Everything else (footprint silkscreen and text) is skipped unbuilt."""
+    out = set()
+    for kind, val in _scan_checked_items(board_text):
+        if kind == "uuid":
+            out.add(val)
+        else:
+            finish_item(val, out)
     return out
+
+
+def _is_npth_slot(pad):
+    """True when a pad node is a milled NPTH slot (drill x != drill y), which KiCad puts in
+    m_edgesTree as a board outline piece (drc_test_provider_edge_clearance.cpp:391)."""
+    if len(pad) < 3 or pad[2] != "np_thru_hole":
+        return False
+    drill = child(pad, "drill")
+    if not drill:
+        return False
+    nums = []
+    for a in drill[1:]:
+        if isinstance(a, str) and a != "oval":
+            try:
+                nums.append(float(a))
+            except ValueError:
+                pass
+    return len(nums) >= 2 and nums[0] != nums[1]
+
+
+def edge_clearance_roles(board_text):
+    """(track_uuids, edge_uuids) for matching copper_edge_clearance findings.
+
+    In KiCad 10.0.9 (pcbnew/drc/drc_test_provider_edge_clearance.cpp:226-229, 475-481),
+    testAgainstEdge() returns GetReportAllTrackErrors() for tracks and arcs (so every
+    violating edge segment is reported under --all-track-errors), but always returns false
+    for pads, vias and zones ("don't report violations with multiple edges; one is enough").
+    Because m_edgesTree.QueryColliding() traverses KiCad's internal R-tree (drc_rtree.h:318),
+    KiCad stops at the first colliding Edge.Cuts segment in R-tree order — neither closest
+    distance nor file order. Non-track copper_edge_clearance findings are therefore matched
+    by the copper item UUID, while track and arc findings keep exact (edge, track) pair keys."""
+    tracks, edges = set(), set()
+    for kind, val in _scan_checked_items(board_text):
+        if kind != "item":
+            continue
+        head = val[0]
+        u = child(val, "uuid") or child(val, "tstamp")
+        if not u or len(u) < 2:
+            continue
+        uid = item_id(u)
+        if head in ("segment", "arc"):
+            tracks.add(uid)
+        elif head.startswith("gr_") or head.startswith("fp_"):
+            layer = child(val, "layer")
+            if layer and len(layer) >= 2 and layer[1] == "Edge.Cuts":
+                edges.add(uid)
+        elif head == "pad" and _is_npth_slot(val):
+            edges.add(uid)
+    return tracks, edges
+
+
+def _finding_key(v, edge_roles=None, is_kicad=False):
+    """Canonical (type, ids) key for a finding. Non-track copper_edge_clearance findings key
+    on the copper item UUID when edge_roles is provided (see edge_clearance_roles)."""
+    t = v.get("type")
+    items = v.get("items", [])
+    raw = [i.get("uuid", "") for i in items]
+    if t == "copper_edge_clearance" and edge_roles is not None and len(raw) == 2:
+        tracks, edges = edge_roles
+        if raw[0] not in tracks and raw[1] not in tracks:
+            non_edges = [u for u in raw if u not in edges]
+            if len(non_edges) == 1:
+                return (t, (non_edges[0],))
+            if is_kicad:
+                return (t, (raw[1],))  # drc_test_provider_edge_clearance.cpp:219 SetItems(edge, item)
+            non_edge_items = [i.get("uuid", "") for i in items if i.get("kind") != "edge"]
+            if len(non_edge_items) == 1:
+                return (t, (non_edge_items[0],))
+    return (t, tuple(sorted(raw)))
 
 
 def finish_item(item, out):
@@ -293,7 +371,7 @@ def read_report(path, *, kicad_board=None):
     return report
 
 
-def kicad_findings(report, scope):
+def kicad_findings(report, scope, edge_roles=None):
     """Set of (type, uuids) from a kicad-cli JSON report, limited to hyperdrc's types and to
     violations whose items are all in `scope`. Creepage and track angles have separate keys."""
     found = set()
@@ -303,7 +381,7 @@ def kicad_findings(report, scope):
             continue
         uu = tuple(sorted(i.get("uuid", "") for i in v.get("items", [])))
         if t in TYPES and uu and all(u in scope for u in uu):
-            found.add((t, uu))
+            found.add(_finding_key(v, edge_roles=edge_roles, is_kicad=True))
     return found
 
 
@@ -378,8 +456,8 @@ def ledger_table(rows):
     return "\n".join(lines)
 
 
-def hyperdrc_findings(report):
-    return {(v["type"], tuple(sorted(i.get("uuid", "") for i in v["items"]))) for v in report.get("violations", [])
+def hyperdrc_findings(report, edge_roles=None):
+    return {_finding_key(v, edge_roles=edge_roles, is_kicad=False) for v in report.get("violations", [])
             if v["type"] not in ("creepage", "track_angle")}
 
 
@@ -532,13 +610,13 @@ def angle_keys(kicad, ours, scope):
 SEVERITY_RANK = {"error": 2, "warning": 1}
 
 
-def severities(report):
+def severities(report, edge_roles=None, is_kicad=False):
     """{(type, uuids): severity} for every violation in a report (KiCad's or hyperdrc's). KiCad
     reports a pair one time for each layer, and a rule can make one layer a warning and a
     different layer an error. The highest severity is used, whatever the order of the findings."""
     out = {}
     for v in report.get("violations", []):
-        key = (v.get("type"), tuple(sorted(i.get("uuid", "") for i in v.get("items", []))))
+        key = _finding_key(v, edge_roles=edge_roles, is_kicad=is_kicad)
         severity = v.get("severity")
         if key not in out or SEVERITY_RANK.get(severity, 0) > SEVERITY_RANK.get(out[key], 0):
             out[key] = severity
@@ -955,8 +1033,10 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
     """compare() of a KiCad report and a hyperdrc report of the same board, whose checked items
     are `scope` (checked_uuids of the board's text). creepage=False: KiCad didn't check it, so
     hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra."""
-    k, o = kicad_findings(kicad, scope), hyperdrc_findings(ours)
-    ksev, osev = severities(kicad), severities(ours)
+    edge_roles = edge_clearance_roles(board_text) if board_text is not None else None
+    k, o = kicad_findings(kicad, scope, edge_roles=edge_roles), hyperdrc_findings(ours, edge_roles=edge_roles)
+    ksev = severities(kicad, edge_roles=edge_roles, is_kicad=True)
+    osev = severities(ours, edge_roles=edge_roles, is_kicad=False)
     ka, oa = angle_keys(kicad, ours, scope)
     k.update(ka)
     o.update(oa)

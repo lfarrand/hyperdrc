@@ -584,3 +584,46 @@ TEST_CASE("net propagation: touching copper takes the pads' net, or one net", "[
     CHECK(compute_connectivity(fb).via_net[0] == fb.vias[0].net);
     CHECK(fb.vias[0].free);
 }
+
+TEST_CASE("tracks_crossing follows KiCad SEG::intersects in UUID order", "[drc]") {
+    Rules rules = quiet_rules();
+    // A zero-length track inside a diagonal track's bounding box intersects in SEG::intersects
+    // only when the zero-length track has the lower UUID (even when the copper gap exceeds clearance).
+    Pcb hit(false);
+    hit.segment(10, 10, 10, 10, 0.11, "F.Cu", "A", "00000000-0000-4000-8000-000000000001")
+        .segment(10.8, 10, 10, 9.2, 0.3, "F.Cu", "B", "00000000-0000-4000-8000-000000000002");
+    DrcResult rh = check(hit.str(), rules);
+    REQUIRE(rh.violations.size() == 1);
+    CHECK(rh.violations[0].type == vt::kTracksCrossing);
+
+    Pcb miss(false);
+    miss.segment(10, 10, 10, 10, 0.11, "F.Cu", "A", "00000000-0000-4000-8000-000000000002")
+        .segment(10.8, 10, 10, 9.2, 0.3, "F.Cu", "B", "00000000-0000-4000-8000-000000000001");
+    CHECK(check(miss.str(), rules).violations.empty());
+
+    // A zero-length track inside a diagonal track's bounding box beyond m_DRCMaxClearance
+    // is never visited by QueryColliding, so KiCad reports no crossing even with lower UUID.
+    Pcb distant(false);
+    distant.segment(10, 20, 10, 20, 0.25, "F.Cu", "A", "00000000-0000-4000-8000-000000000001")
+        .segment(10, 10, 20, 20, 0.25, "F.Cu", "B", "00000000-0000-4000-8000-000000000002");
+    CHECK(check(distant.str(), rules).violations.empty());
+
+    // Raising m_DRCMaxClearance (e.g. via a zone clearance) brings a 2.5 mm gap into QueryColliding.
+    Pcb mid(false);
+    mid.segment(10, 10, 10, 10, 0.2, "F.Cu", "A", "00000000-0000-4000-8000-000000000001")
+        .segment(13.8184, 10, 10, 6.1816, 0.2, "F.Cu", "B", "00000000-0000-4000-8000-000000000002");
+    CHECK(check(mid.str(), rules).violations.empty());
+    mid.raw("(zone (net \"A\") (layer \"B.Cu\") (uuid \"z1\") (connect_pads (clearance 3.0)) (fill yes) "
+            "(polygon (pts (xy 0 0) (xy 2 0) (xy 2 2) (xy 0 2))))");
+    DrcResult rm = check(mid.str(), rules);
+    REQUIRE(rm.violations.size() == 1);
+    CHECK(rm.violations[0].type == vt::kTracksCrossing);
+
+    // Tracks outside the 1 m integer range fall back to floating-point centre-line distance.
+    Pcb far(false);
+    far.segment(2000, 0, 2010, 10, 0.2, "F.Cu", "A", "00000000-0000-4000-8000-000000000011")
+        .segment(2000, 10, 2010, 0, 0.2, "F.Cu", "B", "00000000-0000-4000-8000-000000000012");
+    DrcResult rf = check(far.str(), rules);
+    REQUIRE(rf.violations.size() == 1);
+    CHECK(rf.violations[0].type == vt::kTracksCrossing);
+}

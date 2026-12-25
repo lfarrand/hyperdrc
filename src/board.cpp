@@ -84,6 +84,35 @@ bool copper_order_key(std::string_view name, int& key) {
     return false;
 }
 
+int non_copper_layer_index(std::string_view name) {
+    struct Alias {
+        std::string_view a, b;
+    };
+    static constexpr Alias kLayers[18] = {
+        {"B.Adhes", "B.Adhesive"}, {"F.Adhes", "F.Adhesive"},   {"B.Paste", ""},
+        {"F.Paste", ""},           {"B.SilkS", "B.Silkscreen"}, {"F.SilkS", "F.Silkscreen"},
+        {"B.Mask", ""},            {"F.Mask", ""},              {"Dwgs.User", "User.Drawings"},
+        {"Cmts.User", "User.Comments"}, {"Eco1.User", "User.Eco1"}, {"Eco2.User", "User.Eco2"},
+        {"Edge.Cuts", ""},         {"Margin", ""},              {"B.CrtYd", "B.Courtyard"},
+        {"F.CrtYd", "F.Courtyard"}, {"B.Fab", ""},              {"F.Fab", ""},
+    };
+    for (int i = 0; i < 18; ++i)
+        if (name == kLayers[i].a || (!kLayers[i].b.empty() && name == kLayers[i].b)) return i;
+    if (name.size() > 5 && name.substr(0, 5) == "User.") {
+        std::string_view digits = name.substr(5);
+        if (digits.size() <= 2) {
+            int n = 0;
+            bool ok = !digits.empty();
+            for (char c : digits) {
+                if (!std::isdigit(static_cast<unsigned char>(c))) ok = false;
+                else n = n * 10 + (c - '0');
+            }
+            if (ok && n >= 1 && n <= 45) return 17 + n;
+        }
+    }
+    return -1;
+}
+
 CoordStatus parse_coord(std::string_view text, double& nm) {
     // Reject coordinates outside the board reader's limit of 1 km before rounding.
     constexpr std::uint64_t kMaxMm = 1000000;
@@ -350,6 +379,7 @@ struct SimpleFields {
 struct PolygonJob {
     std::size_t zone, fill;
     std::vector<Vec> points;
+    bool other = false;
 };
 
 template <class Work>
@@ -962,6 +992,35 @@ private:
         return m;
     }
 
+    // The non-copper layers a (layer ...) or (layers ...) list names, as a bit mask over
+    // non_copper_layer_index().
+    static std::uint64_t other_layer_mask(const SNode* layers) {
+        std::uint64_t m = 0;
+        if (!layers) return m;
+        for (std::size_t i = 1; i < layers->size(); ++i) {
+            if (layers->items[i].is_list) continue;
+            const std::string_view name = layers->items[i].atom;
+            auto pair_bits = [&](std::string_view s) -> std::uint64_t {
+                if (s == "Adhes" || s == "Adhesive") return (std::uint64_t{1} << 0) | (std::uint64_t{1} << 1);
+                if (s == "Paste") return (std::uint64_t{1} << 2) | (std::uint64_t{1} << 3);
+                if (s == "SilkS" || s == "Silkscreen") return (std::uint64_t{1} << 4) | (std::uint64_t{1} << 5);
+                if (s == "Mask") return (std::uint64_t{1} << 6) | (std::uint64_t{1} << 7);
+                if (s == "CrtYd" || s == "Courtyard") return (std::uint64_t{1} << 14) | (std::uint64_t{1} << 15);
+                if (s == "Fab") return (std::uint64_t{1} << 16) | (std::uint64_t{1} << 17);
+                return 0;
+            };
+            if (name.size() > 2 && name.substr(0, 2) == "*.") {
+                m |= pair_bits(name.substr(2));
+            } else if (name.size() > 4 && name.substr(0, 4) == "F&B.") {
+                m |= pair_bits(name.substr(4));
+            } else {
+                int l = non_copper_layer_index(name);
+                if (l >= 0 && l < 64) m |= std::uint64_t{1} << l;
+            }
+        }
+        return m;
+    }
+
     static PadShapeKind shape_kind(const std::string& s, int line) {
         if (s == "circle") return PadShapeKind::Circle;
         if (s == "rect") return PadShapeKind::Rect;
@@ -1121,10 +1180,10 @@ private:
         g.shape = shape_kind(std::string(fields.shape), n.line);
         g.size = fields.size;
         g.rratio = std::clamp(fields.ratio, 0.0, 0.5);
-        finish_pad(n, fp, pad, g);
+        finish_pad(n, fp, pad, g, false);
     }
 
-    void read_pad(const SNode& n, Footprint& fp, const Placement& place, int fp_index, bool usable) {
+    void read_pad(const SNode& n, Footprint& fp, const Placement& place, int fp_index, bool usable, bool expand_pth) {
         if (n.skipped) return read_simple_pad(n, fp, place, fp_index, usable);
         Pad pad;
         pad.footprint = fp_index;
@@ -1211,10 +1270,10 @@ private:
         pad.line = n.line;
         if (!usable) return;
 
-        finish_pad(n, fp, pad, g);
+        finish_pad(n, fp, pad, g, expand_pth);
     }
 
-    void finish_pad(const SNode& n, Footprint& fp, Pad& pad, const PadGeom& g) {
+    void finish_pad(const SNode& n, Footprint& fp, Pad& pad, const PadGeom& g, bool expand_pth) {
         // Copper: the main shape on every layer, or a padstack's per-layer shapes.
         auto add_copper = [&](const PadGeom& pg) {
             pad.copper.push_back(build_pad_copper(pg, pad.at, pad.angle));
@@ -1229,6 +1288,12 @@ private:
             add_copper(g);
         }
         if (pad.has_hole()) pad.hole = build_pad_hole(pad.drill, pad.oblong, pad.at, pad.angle);
+        // KiCad's FOOTPRINT::FixUpPadsForBoard: unless the footprint declares a custom (stackup ...),
+        // every plated through-hole pad expands onto every copper layer of the board.
+        if (expand_pth && pad.attr == PadAttr::PTH) {
+            const std::size_t nl = std::min<std::size_t>(b_.copper_layers.size(), 64);
+            for (std::size_t l = 0; l < nl; ++l) pad.layers |= std::uint64_t{1} << l;
+        }
         if (pad.layers == 0 && pad.attr != PadAttr::NPTH)
             notes_.add("pad on no copper layer of this board", n.line);
         ++fp.pad_count;
@@ -1320,20 +1385,20 @@ private:
         }
     }
 
-    // The layer of a filled_polygon in the raw text, or -1.
-    int raw_layer(std::string_view raw) const {
+    // The layer name of a filled_polygon in the raw text, or empty.
+    static std::string_view raw_layer_name(std::string_view raw) {
         std::size_t at = raw.find("(layer");
-        if (at == std::string_view::npos) return -1;
+        if (at == std::string_view::npos) return {};
         std::size_t q = raw.find('"', at);
         std::size_t close = raw.find(')', at);
         if (q == std::string_view::npos || q > close) {  // unquoted
             std::size_t b = at + 6;
             while (b < raw.size() && raw[b] == ' ') ++b;
-            return b_.copper_index(raw.substr(b, close - b));
+            return close == std::string_view::npos ? std::string_view{} : raw.substr(b, close - b);
         }
         std::size_t e = raw.find('"', q + 1);
-        if (e == std::string_view::npos) return -1;
-        return b_.copper_index(raw.substr(q + 1, e - q - 1));
+        if (e == std::string_view::npos) return {};
+        return raw.substr(q + 1, e - q - 1);
     }
 
     // True if a filled_polygon names its layer, known or not.
@@ -1344,31 +1409,44 @@ private:
 
     struct FillPoints {
         int layer = -1;
+        bool other = false;
         std::vector<Vec> ring;
     };
 
-    FillPoints read_fill(const SNode& c, int default_layer = -1) const {
+    FillPoints read_fill(const SNode& c, int default_layer = -1, bool default_other = false) const {
         FillPoints points;
-        auto& [layer, ring] = points;
+        auto& [layer, other, ring] = points;
+        std::string_view lname;
         if (c.skipped) {
             const auto raw = text_.substr(c.raw_begin, c.raw_end - c.raw_begin);
-            layer = raw_layer(raw);
+            lname = raw_layer_name(raw);
             raw_points(raw, c.line, ring);
         } else {
-            if (const SNode* l = c.find("layer"); l && l->size() > 1) layer = b_.copper_index(l->atom_at(1));
+            if (const SNode* l = c.find("layer"); l && l->size() > 1) lname = l->atom_at(1);
             if (const SNode* pts = c.find("pts")) {
                 ring.reserve(pts->size());
                 for (const auto& p : pts->items)
                     if (p.is_list && p.head() == "xy") ring.push_back(point(p));
             }
         }
-        if (layer < 0 && default_layer >= 0 && !has_layer(c)) layer = default_layer;  // KiCad 5: the zone's layer
+        if (!lname.empty()) {
+            layer = b_.copper_index(lname);
+            if (layer < 0) {
+                layer = non_copper_layer_index(lname);
+                if (layer >= 0) other = true;
+            }
+        }
+        if (layer < 0 && default_layer >= 0 && !has_layer(c)) {  // KiCad 5: the zone's layer
+            layer = default_layer;
+            other = default_other;
+        }
         return points;
     }
 
     struct PendingFill {
         const SNode* node;
         int default_layer = -1;
+        bool default_other = false;
         FillPoints fill;
         std::exception_ptr error;
     };
@@ -1383,12 +1461,20 @@ private:
         StageTimer timer(times_, Stage::ReadFills);
         for (const auto& zone : root.items) {
             if (!zone.is_list || zone.head() != "zone") continue;
-            std::uint64_t zl = 0;
-            if (const SNode* l = zone.find("layer")) zl = layer_mask(l);
-            if (const SNode* l = zone.find("layers")) zl |= layer_mask(l);
-            const int fallback = zl ? static_cast<int>(std::countr_zero(zl)) : -1;
+            std::uint64_t zl = 0, ol = 0;
+            if (const SNode* l = zone.find("layer")) {
+                zl = layer_mask(l);
+                ol = other_layer_mask(l);
+            }
+            if (const SNode* l = zone.find("layers")) {
+                zl |= layer_mask(l);
+                ol |= other_layer_mask(l);
+            }
+            const bool fallback_other = !zl && ol != 0;
+            const int fallback = zl ? static_cast<int>(std::countr_zero(zl))
+                                    : (ol ? static_cast<int>(std::countr_zero(ol)) : -1);
             for (const auto& c : zone.items)
-                if (c.skipped && c.head() == "filled_polygon") fills_.push_back({&c, fallback, {}, {}});
+                if (c.skipped && c.head() == "filled_polygon") fills_.push_back({&c, fallback, fallback_other, {}, {}});
         }
         if (fills_.size() < 2) {
             fills_.clear();
@@ -1397,7 +1483,7 @@ private:
         for_fills(fills_.size(), threads, [&](std::size_t i) {
             auto& job = fills_[i];
             try {
-                job.fill = read_fill(*job.node, job.default_layer);
+                job.fill = read_fill(*job.node, job.default_layer, job.default_other);
             } catch (const ParseError&) {
                 job.error = std::current_exception();
             }
@@ -1415,8 +1501,14 @@ private:
         // Thus a zone on "~A~" has a net of its own, and not "~{A}". Do not use new_overbar.
         if (const SNode* nn = n.find("net_name"); nn && nn->size() > 1 && !nn->items[1].is_list && !nn->items[1].atom.empty())
             z.net = b_.net_id(nn->items[1].atom);
-        if (const SNode* l = n.find("layer")) z.layers = layer_mask(l);
-        if (const SNode* l = n.find("layers")) z.layers |= layer_mask(l);
+        if (const SNode* l = n.find("layer")) {
+            z.layers = layer_mask(l);
+            z.other_layers = other_layer_mask(l);
+        }
+        if (const SNode* l = n.find("layers")) {
+            z.layers |= layer_mask(l);
+            z.other_layers |= other_layer_mask(l);
+        }
         if (const SNode* nm = n.find("name"); nm && nm->size() > 1 && !nm->items[1].is_list) z.name = nm->items[1].atom;
         if (const SNode* pr = n.find("priority"); pr && pr->size() > 1) z.priority = static_cast<int>(std::clamp(pr->number_at(1), -1e9, 1e9));
         if (const SNode* cp = n.find("connect_pads"))
@@ -1473,12 +1565,15 @@ private:
                 if (job.error) std::rethrow_exception(job.error);
                 points = std::move(job.fill);
             } else {
-                const int fallback = z.layers ? static_cast<int>(std::countr_zero(z.layers)) : -1;
-                points = read_fill(c, fallback);
+                const bool fallback_other = !z.layers && z.other_layers != 0;
+                const int fallback = z.layers ? static_cast<int>(std::countr_zero(z.layers))
+                                              : (z.other_layers ? static_cast<int>(std::countr_zero(z.other_layers)) : -1);
+                points = read_fill(c, fallback, fallback_other);
             }
             if (points.layer < 0 || points.ring.size() < 3) continue;
-            polygons_.push_back({b_.zones.size(), z.fills.size(), std::move(points.ring)});
-            z.fills.push_back({points.layer, {}});
+            auto& dst = points.other ? z.other_fills : z.fills;
+            polygons_.push_back({b_.zones.size(), dst.size(), std::move(points.ring), points.other});
+            dst.push_back({points.layer, {}});
         }
         fill_timer.stop();
         if (n.find("fill_segments")) {
@@ -1559,6 +1654,7 @@ private:
             }
         }
         Placement place{fp.at, fp.angle};
+        const bool expand_pth = !n.find("stackup");
         const int index = static_cast<int>(b_.footprints.size());
         fp.first_pad = static_cast<int>(b_.pads.size());
         int copper_graphics = 0, copper_text = 0;
@@ -1582,7 +1678,7 @@ private:
             } else if (h == "group") {
                 read_group(c, index);
             } else if (h == "pad") {
-                read_pad(c, fp, place, index, usable);
+                read_pad(c, fp, place, index, usable, expand_pth);
             } else if (h == "zone") {
                 // Files before KiCad 11 keep a footprint's zone in board coordinates.
                 if (usable) read_zone(c, index, version_ < 20260616 ? Placement{} : place);
@@ -1636,7 +1732,7 @@ bool contains(std::string_view raw, std::string_view what) { return raw.find(wha
 // a layer that matters (courtyard, outline, copper), text when it is the reference or on copper.
 bool keep_in_footprint(std::string_view kw, std::string_view raw) {
     static constexpr std::string_view kKeep[] = {"at",    "transform",  "layer", "uuid", "tstamp", "attr", "pad",
-                                                 "clearance", "zone_connect", "net_tie_pad_groups", "tags", "zone", "group", "sheetname"};
+                                                 "clearance", "zone_connect", "net_tie_pad_groups", "tags", "zone", "group", "sheetname", "stackup"};
     for (auto k : kKeep)
         if (kw == k) return true;
     if (kw.substr(0, 3) == "fp_" && kw != "fp_text") {
@@ -1739,7 +1835,8 @@ Board read_impl(std::string_view text, StageTimes* times, unsigned threads, std:
         auto& job = polygons[i];
         std::vector<std::vector<Vec>> rings;
         rings.push_back(std::move(job.points));
-        b.zones[job.zone].fills[job.fill].poly = Polygon(std::move(rings));
+        auto& dst = job.other ? b.zones[job.zone].other_fills : b.zones[job.zone].fills;
+        dst[job.fill].poly = Polygon(std::move(rings));
     });
     return b;
 }
