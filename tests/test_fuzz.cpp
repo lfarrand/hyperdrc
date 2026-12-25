@@ -24,6 +24,8 @@ std::string seed_board() {
         .arc(5, 5, 6, 6, 7, 5, 0.2, "B.Cu", "SIG")
         .via(10, 10, 0.6, 0.3, "GND")
         .via(10.5, 10, 0.6, 0.3, "+5V", "F.Cu", "In1.Cu");
+    p.raw("(footprint \"L:R\" (layer \"F.Cu\") (at 22 22 90) (property \"Reference\" \"R1\") (component_classes (class \"two\") (class \"one\"))"
+          " (fp_line (start 0 2) (end 1 2) (layer \"Edge.Cuts\")) (pad \"1\" smd rect (at 0 0 90) (size 1 1) (layers \"F.Cu\") (net 1)))");
     p.raw("(gr_circle (center 15 15) (end 16 15) (layer \"Edge.Cuts\"))");
     p.segment(1, 3, 20, 3, 0.25, "F.Cu", "SIG", "1").raw("(group \"g\" (uuid \"a1\") (members \"1\" \"a2\"))");
     p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 25 25) (uuid \"f1\") (sheetname \"/a/b/\") (pad \"1\" smd rect (at 0 0) (size 1 1)"
@@ -75,6 +77,8 @@ TEST_CASE("mutated rule files never crash the reader or the checker", "[fuzz]") 
         "(rule b (layer inner) (condition \"AB.isCoupledDiffPair() || A.Width < 0.15mm || A.Via_Type == 'Micro'\")\n"
         " (constraint track_width (min 4mil) (max 0.01in)) (constraint annular_width (min 0.1mm)))\n"
         "(rule c (condition \"A.memberOfGroup('g*') || A.memberOfSheet('/a/?/') || B.memberOfSheetOrChildren('/a')\")\n"
+        " (constraint clearance (min 0.3mm)))\n"
+        "(rule d (condition \"A.hasComponentClass('one') || A.ComponentClass != B.ComponentClass || A.memberOfFootprint('${Class:one}')\")\n"
         " (constraint clearance (min 0.3mm)))\n";
     const Board b = read_board(seed_board());
     std::mt19937 rng(17112026);

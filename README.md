@@ -14,7 +14,8 @@ classes, diff pair gaps, pad and footprint overrides, net ties), shorts, crossin
 clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, drill
 size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), the
 angle between connected tracks and the length of each track (when a custom rule asks), and the
-board's custom rules (`.kicad_dru`), area and courtyard conditions included, and creepage
+board's custom rules (`.kicad_dru`), area, courtyard, footprint field (`getField()`) and
+component class conditions included, and creepage
 (exact shortest paths over the board's surface: the physical one by default, KiCad's with
 `--creepage-kicad`). Like KiCad, it
 first gives tracks and vias the net of the pads they touch and works out where vias and pads

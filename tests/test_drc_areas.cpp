@@ -223,6 +223,35 @@ TEST_CASE("custom disallow rules: kinds, layers, severities, holes", "[drc][dru]
     CHECK_THAT(describe(b, v[0]), ContainsSubstring("barred by rule 'b'"));
 }
 
+TEST_CASE("a rule on the fields of a footprint", "[drc][dru]") {
+    Pcb p(false);
+    auto part = [&](const std::string& ref, int x, const std::string& voltage) {
+        p.raw("(footprint \"L:X\" (layer \"F.Cu\") (at " + std::to_string(x) + " 10) (property \"Reference\" \"" + ref + "\")" + voltage +
+              " (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"N\")))");
+    };
+    part("R1", 10, "(property \"Voltage\" \"230V\")");
+    part("R2", 20, "(property \"Voltage\" \"12V\")");
+    part("R3", 30, "");
+    part("R4", 40, "(property \"Voltage\" \"230V\")");
+    Board b = read_board(p.str());
+    auto found = [&](const std::string& condition, const std::string& what) {
+        Rules r = with_rules(b, "(version 1)\n(rule x (condition \"" + condition + "\") (constraint disallow " + what + "))\n");
+        std::vector<int> out;
+        for (int threads : {1, 4}) {
+            DrcResult res = check(b, r, threads);
+            std::vector<int> now;
+            for (const Violation& v : barred(res)) now.push_back(v.items[0].index);
+            if (threads == 1) out = now;
+            else CHECK(now == out);
+        }
+        return out;
+    };
+    CHECK(found("A.getField('Voltage') == '230V'", "footprint") == std::vector<int>{0, 3});
+    CHECK(found("A.getField('Voltage') != '230V'", "footprint") == std::vector<int>{1, 2});
+    CHECK(found("A.getField('Voltage') == '230V'", "pad").empty());        // a pad has no fields
+    CHECK(found("A.getField('Voltage') == ''", "pad").size() == 4);
+}
+
 TEST_CASE("area functions in rule conditions", "[drc][dru][area]") {
     Pcb p(false);
     p.raw(area("fast", "\"F.Cu\" \"B.Cu\"", 5, 5, 25, 25, "", "0000aaaa-0000-4000-8000-000000000001"));
@@ -376,6 +405,99 @@ TEST_CASE("NPTH slots as outline: one finding per pad, whatever the pad order", 
                                      [](const Violation& v) { return v.type == "copper_edge_clearance"; });
         INFO("slot first: " << slot_first);
         CHECK(n == 2);
+    }
+}
+
+TEST_CASE("custom rules see the component classes of footprints", "[drc][classes]") {
+    auto cls = [](const std::string& names) { return "(component_classes " + names + ")"; };
+    Pcb p(false);
+    p.raw(fp("N1", 10, 10, -2, -2, 2, 2));
+    p.raw(fp("C1", 20, 10, -2, -2, 2, 2, false, cls("(class \"one\")")));
+    p.raw(fp("C2", 30, 10, -2, -2, 2, 2, false, cls("(class \"two\") (class \"one\")")));
+    p.raw(fp("B1", 40, 10, -2, -2, 2, 2, true, cls("(class) (class (x)) (other \"one\")")));
+    p.via(21.5, 10, 0.6, 0.3, "V").via(11.5, 10, 0.6, 0.3, "V");
+    Board b = read_board(p.str());
+    REQUIRE(b.footprints.size() == 4);
+    CHECK(b.footprints[0].component_classes.empty());
+    CHECK(b.footprints[1].component_classes == std::vector<std::string>{"one"});
+    CHECK(b.footprints[2].component_classes == std::vector<std::string>{"two", "one"});
+    CHECK(b.footprints[3].component_classes.empty());
+
+    auto found = [&](const std::string& condition, const std::string& what, std::shared_ptr<const ClassAssignments> a = nullptr) {
+        Rules r = with_rules(b, "(version 1) (rule x (condition \"" + condition + "\") (constraint disallow " + what + "))");
+        r.class_assignments = std::move(a);
+        const std::size_t n = barred(check(b, r)).size();
+        CHECK(barred(check(b, r, 4)).size() == n);
+        return n;
+    };
+    CHECK(found("A.hasComponentClass('one')", "pad") == 2);
+    CHECK(found("A.ComponentClass == 'one,two'", "pad") == 1);
+    CHECK(found("A.ComponentClass == ''", "pad") == 2);
+    CHECK(found("A.hasComponentClass('two')", "footprint") == 1);
+    CHECK(found("A.memberOfFootprint('C1')", "footprint") == 0);  // KiCad: a footprint isn't in itself
+    CHECK(found("A.intersectsCourtyard('${Class:one}')", "via") == 1);
+    CHECK(found("A.intersectsCourtyard('${Class:two}')", "via") == 0);
+
+    auto a = std::make_shared<ClassAssignments>();
+    a->list.push_back({"back", compile_condition("A.Layer == 'B.Cu'", ConditionFor::Assignment)});
+    a->list.push_back({"two", compile_condition("A.Reference == '*1' && A.Orientation == 0 deg", ConditionFor::Assignment)});
+    CHECK(found("A.hasComponentClass('back')", "pad", a) == 1);
+    CHECK(found("A.hasComponentClass('two')", "pad", a) == 4);
+    CHECK(found("A.ComponentClass == 'back,two'", "pad", a) == 1);
+}
+
+TEST_CASE("KiCad's footprint angles run from -180 to 180", "[drc][classes]") {
+    for (const auto& [at, angle] : {std::pair{"0", "0"}, {"90", "90"}, {"180", "180"}, {"-180", "180"}, {"270", "-90"}, {"-270", "90"}, {"450", "90"}}) {
+        Pcb p(false);
+        p.raw(std::string("(footprint \"L:R\" (layer \"F.Cu\") (at 0 0 ") + at +
+              ") (property \"Reference\" \"R1\") (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\")))");
+        Board b = read_board(p.str());
+        Rules r = with_rules(b, "(version 1) (rule x (condition \"A.hasComponentClass('t')\") (constraint disallow pad))");
+        auto a = std::make_shared<ClassAssignments>();
+        a->list.push_back({"t", compile_condition(std::string("A.Orientation == ") + angle + " deg", ConditionFor::Assignment)});
+        r.class_assignments = a;
+        INFO(at);
+        CHECK(barred(check(b, r)).size() == 1);
+    }
+}
+
+TEST_CASE("the outline graphics and slots of a footprint know its component classes", "[drc][classes]") {
+    Pcb p(false);
+    auto cutout = [](const std::string& ref, double x, const std::string& extra) {
+        std::ostringstream o;
+        o << "(footprint \"L:" << ref << "\" (layer \"F.Cu\") (at " << x << " 0) (property \"Reference\" \"" << ref << "\") " << extra
+          << " (fp_circle (center 0 0) (end 1 0) (layer \"Edge.Cuts\") (uuid \"c" << ref << "\"))"
+          << " (pad \"\" np_thru_hole oval (at 5 0) (size 1 2) (drill oval 1 2) (layers \"*.Cu\") (uuid \"s" << ref << "\")))";
+        return o.str();
+    };
+    p.raw(cutout("E1", 0, "(component_classes (class \"cutout\"))"));
+    p.raw(cutout("E2", 20, ""));
+    for (double x : {0.0, 5.0, 20.0, 25.0}) p.segment(x - 0.5, 1.7, x + 0.5, 1.7, 0.2, "F.Cu", "T");  // 0.6 away
+    p.edge_rect(-10, -10, 40, 10);
+    Board b = read_board(p.str());
+    const auto of = [&](int f) { return std::count_if(b.edges.begin(), b.edges.end(), [&](const EdgeSeg& e) { return e.footprint == f; }); };
+    CHECK(of(0) > 0);
+    CHECK(of(1) == of(0));
+    CHECK(of(-1) == 4);
+    Rules r = with_rules(b, "(version 1) (rule c (condition \"A.hasComponentClass('cutout')\") (constraint edge_clearance (min 1mm)))");
+    for (int threads : {1, 4}) {
+        const DrcResult res = check(b, r, threads);
+        REQUIRE(res.violations.size() == 2);
+        for (const auto& v : res.violations) {
+            CHECK(v.type == "copper_edge_clearance");
+            CHECK(v.actual == Approx(600000).margin(30000));
+            CHECK(v.pos.x < to_nm(12));
+        }
+    }
+    // To a rule, a milled slot is its pad, not a graphic (checked with KiCad 10.0.9).
+    for (const auto& [type, n] : {std::pair{"Pad", 2}, {"Graphic", 2}}) {
+        INFO(type);
+        const DrcResult res = check(b, with_rules(b, std::string("(version 1) (rule t (condition \"A.Type == '") + type + "'\") (constraint edge_clearance (min 1mm)))"));
+        CHECK(res.violations.size() == static_cast<std::size_t>(n));
+        for (const auto& v : res.violations) {
+            REQUIRE(v.outline >= 0);
+            CHECK((v.items[static_cast<std::size_t>(v.outline)].kind == ItemKind::Pad) == (std::string(type) == "Pad"));
+        }
     }
 }
 

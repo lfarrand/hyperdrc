@@ -44,7 +44,69 @@ namespace {
 
 char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
 
+bool ascii(std::string_view s) {
+    return std::all_of(s.begin(), s.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+}
+
+// The case of letters outside ASCII that values of parts can have: Latin-1, Greek and Cyrillic,
+// and the ohm sign. KiCad compares with towlower and matches patterns with towupper, which differ:
+// the micro sign has the capital of the Greek mu, but is not the lower case of it.
+unsigned change_case(unsigned c, bool upper) {
+    if (c < 0x80) return static_cast<unsigned char>(upper ? std::toupper(static_cast<int>(c)) : std::tolower(static_cast<int>(c)));
+    auto in = [&](unsigned from, unsigned to) { return c >= from && c <= to; };
+    if (upper) {
+        if (c == 0xB5) return 0x39C;
+        if (c == 0xFF) return 0x178;
+        if (c == 0x3C2) return 0x3A3;
+        if ((in(0xE0, 0xFE) && c != 0xF7) || in(0x3B1, 0x3C9) || in(0x430, 0x44F)) return c - 0x20;
+        if (in(0x450, 0x45F)) return c - 0x50;
+    } else {
+        if (c == 0x178) return 0xFF;
+        if (c == 0x2126) return 0x3C9;
+        if ((in(0xC0, 0xDE) && c != 0xD7) || (in(0x391, 0x3A9) && c != 0x3A2) || in(0x410, 0x42F)) return c + 0x20;
+        if (in(0x400, 0x40F)) return c + 0x50;
+    }
+    return c;
+}
+
+// UTF-8 text in one case. Characters of three bytes other than the ohm sign, and of four, have no
+// case here and are copied, as is text that is not UTF-8.
+std::string in_case(std::string_view s, bool upper) {
+    std::string out;
+    out.reserve(s.size());
+    auto cont = [&](std::size_t i) { return i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0u) == 0x80u; };
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const unsigned b = static_cast<unsigned char>(s[i]);
+        unsigned c = b;
+        if (b >= 0xC2 && b <= 0xDF && cont(i + 1)) {
+            c = (b & 0x1Fu) << 6 | (static_cast<unsigned char>(s[++i]) & 0x3Fu);
+        } else if (s.substr(i, 3) == "\xE2\x84\xA6") {  // the ohm sign
+            if (upper) {
+                out += s.substr(i, 3);
+                i += 2;
+                continue;
+            }
+            c = 0x2126;
+            i += 2;
+        } else if (b >= 0x80) {
+            out += s[i];
+            continue;
+        }
+        c = change_case(c, upper);
+        if (c < 0x80) {
+            out += static_cast<char>(c);
+        } else {
+            out += static_cast<char>(0xC0u | c >> 6);
+            out += static_cast<char>(0x80u | (c & 0x3Fu));
+        }
+    }
+    return out;
+}
+
+// Equal in any case, as wxString::IsSameAs(..., false).
 bool iequals(std::string_view a, std::string_view b) {
+    if (a == b) return true;
+    if (!ascii(a) || !ascii(b)) return in_case(a, false) == in_case(b, false);
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i)
         if (lower(a[i]) != lower(b[i])) return false;
@@ -92,10 +154,24 @@ bool wx_matches(std::string_view mask, std::string_view text) {
 
 bool kicad_matches(std::string_view p, std::string_view t, bool case_sensitive) {
     if (case_sensitive) return wx_matches(p, t);
+    std::string upper_p, upper_t;
+    if (!ascii(p) || !ascii(t)) {
+        p = upper_p = in_case(p, true);
+        t = upper_t = in_case(t, true);
+    }
     auto eq = [](char x, char y) { return lower(x) == lower(y); };
+    // Past the character at i: all of its bytes in UTF-8, as '?' is one character to KiCad.
+    auto next = [&](std::size_t i) {
+        do ++i;
+        while (i < t.size() && (static_cast<unsigned char>(t[i]) & 0xC0u) == 0x80u);
+        return i;
+    };
     std::size_t pi = 0, ti = 0, star = std::string_view::npos, mark = 0;
     while (ti < t.size()) {
-        if (pi < p.size() && (p[pi] == '?' || (p[pi] != '*' && eq(p[pi], t[ti])))) {
+        if (pi < p.size() && p[pi] == '?') {
+            ++pi;
+            ti = next(ti);
+        } else if (pi < p.size() && p[pi] != '*' && eq(p[pi], t[ti])) {
             ++pi;
             ++ti;
         } else if (pi < p.size() && p[pi] == '*') {
@@ -103,7 +179,7 @@ bool kicad_matches(std::string_view p, std::string_view t, bool case_sensitive) 
             mark = ti;
         } else if (star != std::string_view::npos) {
             pi = star + 1;
-            ti = ++mark;
+            ti = mark = next(mark);
         } else {
             return false;
         }
@@ -158,13 +234,13 @@ enum class Op : std::uint8_t {
 
 enum class Prop : std::uint8_t {
     NetName, NetClass, Type, Layer, ViaType, Width, Diameter, Hole, PadType, PadShape, PadNumber, Reference, Net,
-    FabProperty,
+    FabProperty, ComponentClass, LibraryLink, Orientation,
 };
 
 enum class Fn : std::uint8_t {
     InDiffPair, IsCoupledDiffPair, HasNetclass, HasExactNetclass, IsPlated, IsMicroVia, IsBlindVia, IsBuriedVia,
     IsBlindBuriedVia, ExistsOnLayer, MemberOfFootprint, MemberOfGroup, MemberOfSheet,
-    MemberOfSheetOrChildren, Area,
+    MemberOfSheetOrChildren, GetField, HasComponentClass, Area,
 };
 
 struct Operand {
@@ -551,12 +627,14 @@ const char* const kNonCopper[] = {"F.Adhes", "B.Adhes", "F.Paste", "B.Paste", "F
 struct PropInfo {
     const char* name;  // KiCad's property name, '_' for ' '
     Prop prop;
+    bool assignment_only = false;  // known only in a component class assignment
 };
 const PropInfo kProps[] = {
     {"NetName", Prop::NetName}, {"NetClass", Prop::NetClass}, {"Type", Prop::Type}, {"Layer", Prop::Layer},
     {"Via_Type", Prop::ViaType}, {"Width", Prop::Width}, {"Diameter", Prop::Diameter}, {"Hole", Prop::Hole},
     {"Pad_Type", Prop::PadType}, {"Pad_Shape", Prop::PadShape}, {"Pad_Number", Prop::PadNumber}, {"Reference", Prop::Reference},
-    {"Net", Prop::Net}, {"Fabrication_Property", Prop::FabProperty},
+    {"Net", Prop::Net}, {"Fabrication_Property", Prop::FabProperty}, {"ComponentClass", Prop::ComponentClass},
+    {"Library_Link", Prop::LibraryLink, true}, {"Orientation", Prop::Orientation, true},
 };
 
 bool same_property(std::string_view field, std::string_view name) {
@@ -589,6 +667,8 @@ const FnInfo kFns[] = {
     {"memberofgroup", Fn::MemberOfGroup, AreaFn::IntersectsArea, 1},
     {"memberofsheet", Fn::MemberOfSheet, AreaFn::IntersectsArea, 1},
     {"memberofsheetorchildren", Fn::MemberOfSheetOrChildren, AreaFn::IntersectsArea, 1},
+    {"getfield", Fn::GetField, AreaFn::IntersectsArea, 1},
+    {"hascomponentclass", Fn::HasComponentClass, AreaFn::IntersectsArea, 1},
     {"intersectsarea", Fn::Area, AreaFn::IntersectsArea, 1},
     {"enclosedbyarea", Fn::Area, AreaFn::EnclosedByArea, 1},
     {"intersectskeepout", Fn::Area, AreaFn::IntersectsKeepout, 1},
@@ -602,12 +682,29 @@ const FnInfo kFns[] = {
 };
 // Functions KiCad has that HyperDRC doesn't evaluate yet.
 const char* const kKnownFns[] = {"fromto", "memberof",
-                                  "getfield", "innetchain", "hasnetchain", "innetchainclass", "hascomponentclass",
+                                  "innetchain", "hasnetchain", "innetchainclass",
                                   "customproperty", "hascustomproperty", "isstackedvia"};
+
+// The class that a footprint selector '${Class:name}' names; nullopt for another selector.
+std::optional<std::string_view> class_selector(std::string_view s) {
+    constexpr std::string_view kStart = "${class:";
+    if (s.size() <= kStart.size() || s.back() != '}' || !iequals(s.substr(0, kStart.size()), kStart)) return std::nullopt;
+    return s.substr(kStart.size(), s.size() - kStart.size() - 1);
+}
+
+// Whether the text has a text variable: '${...}', but not a class selector (KiCad's
+// checkUnresolvedTextVariable).
+bool has_text_variable(std::string_view s) {
+    for (std::size_t at = s.find("${"); at != std::string_view::npos; at = s.find("${", at + 2)) {
+        const std::size_t end = s.find('}', at + 2);
+        if (end == std::string_view::npos || !iequals(s.substr(at + 2, 6), "class:")) return true;
+    }
+    return false;
+}
 
 class CodeGen {
 public:
-    explicit CodeGen(Condition& c) : c_(c) {}
+    CodeGen(Condition& c, ConditionFor use) : c_(c), assignment_(use == ConditionFor::Assignment) {}
 
     std::shared_ptr<Expr> gen(const Node& n) {
         auto e = std::make_shared<Expr>();
@@ -660,6 +757,9 @@ public:
                 }
                 e->kids.push_back(gen(*n.kids[0]));
                 e->kids.push_back(gen(*n.kids[1]));
+                // KiCad reports a type mismatch.
+                if (assignment_ && ((is_text(*e->kids[0]) && is_number(*e->kids[1])) || (is_number(*e->kids[0]) && is_text(*e->kids[1]))))
+                    return unsupported("a text together with a number");
                 return e;
             case Node::Ref: return ref(n);
         }
@@ -668,6 +768,18 @@ public:
 
 private:
     Condition& c_;
+    bool assignment_;
+
+    // The type of an expression in an assignment; neither for null and what isn't supported.
+    static bool is_number(const Expr& e) {
+        if (e.op == Op::Prop)
+            return e.prop == Prop::Width || e.prop == Prop::Diameter || e.prop == Prop::Hole || e.prop == Prop::Orientation;
+        if (e.op == Op::Call && e.fn == Fn::GetField) return false;
+        return e.op != Op::String && e.op != Op::Null && e.op != Op::Unsupported;
+    }
+    static bool is_text(const Expr& e) {
+        return e.op == Op::String || (e.op == Op::Prop && !is_number(e)) || (e.op == Op::Call && e.fn == Fn::GetField);
+    }
 
     std::shared_ptr<Expr> unsupported(const std::string& what) {
         if (std::find(c_.unsupported.begin(), c_.unsupported.end(), what) == c_.unsupported.end()) c_.unsupported.push_back(what);
@@ -692,6 +804,7 @@ private:
         if (field.kind == Node::Ident) {
             if (item == 3) {
                 if (!iequals(field.text, "Layer")) throw SyntaxError{"L has only a Layer"};
+                if (assignment_) return unsupported("L.Layer in a component class assignment");
                 e->op = Op::LayerL;
                 c_.uses_layer = true;
                 c_.uses_test_layer = true;
@@ -699,7 +812,13 @@ private:
             }
             if (item == 2) throw SyntaxError{"AB has no properties"};
             for (const auto& p : kProps) {
-                if (same_property(field.text, p.name)) {
+                if ((assignment_ || !p.assignment_only) && same_property(field.text, p.name)) {
+                    if (p.prop == Prop::ComponentClass) {
+                        // KiCad would ask for the classes while it computes them.
+                        if (assignment_) return unsupported("ComponentClass in a component class assignment");
+                        c_.uses_component_class = true;
+                        c_.uses_footprint = true;
+                    }
                     e->op = Op::Prop;
                     e->prop = p.prop;
                     e->item = item;
@@ -719,7 +838,7 @@ private:
         for (const auto& arg : field.kids) {
             if (arg->kind == Node::Str || arg->kind == Node::Num) continue;
             Condition nested;
-            CodeGen(nested).gen(*arg);
+            CodeGen(nested, assignment_ ? ConditionFor::Assignment : ConditionFor::Rule).gen(*arg);
         }
         if (item == 3) return unsupported("L." + field.text + "()");
         std::string name;
@@ -736,6 +855,18 @@ private:
                 if (k->kind != Node::Str) return unsupported(field.text + "() with an argument that isn't a string");
                 e->str = k->text;
             }
+            if (assignment_ && (f.fn == Fn::Area || f.fn == Fn::ExistsOnLayer || f.fn == Fn::HasComponentClass))
+                return unsupported(field.text + "() in a component class assignment");
+            if (f.fn == Fn::HasComponentClass) {
+                c_.uses_component_class = true;
+                c_.uses_footprint = true;
+            }
+            // memberOfFootprint() and the courtyard functions take a footprint selector.
+            if ((f.fn == Fn::MemberOfFootprint || (f.fn == Fn::Area && f.area >= AreaFn::IntersectsCourtyard)) && e->str.size() > 1 &&
+                e->str[0] == '$') {
+                if (assignment_ || !class_selector(e->str)) return unsupported(field.text + "('" + e->str + "')");
+                c_.uses_component_class = true;
+            }
             if (f.fn == Fn::Area) c_.geometry = true;
             if (f.fn == Fn::ExistsOnLayer) c_.uses_layer = true;
             if (f.fn != Fn::InDiffPair && f.fn != Fn::IsCoupledDiffPair && f.fn != Fn::HasNetclass && f.fn != Fn::HasExactNetclass)
@@ -743,14 +874,8 @@ private:
             if (f.fn == Fn::ExistsOnLayer)
                 for (const char* nc : kNonCopper)
                     if (kicad_matches(e->str, nc)) return unsupported("existsOnLayer('" + e->str + "') (a non-copper layer)");
-            if (f.fn == Fn::MemberOfFootprint) {
-                c_.uses_footprint = true;
-                if (e->str.size() > 1 && e->str[0] == '$') return unsupported("memberOfFootprint('" + e->str + "')");
-            }
-            if (sheet) c_.uses_footprint = true;
+            if (f.fn == Fn::GetField || f.fn == Fn::MemberOfFootprint || sheet) c_.uses_footprint = true;
             if (group) c_.uses_group = true;
-            if (f.fn == Fn::Area && f.area >= AreaFn::IntersectsCourtyard && e->str.size() > 1 && e->str[0] == '$')
-                return unsupported(field.text + "('" + e->str + "')");
             if (f.fn == Fn::Area) {
                 // 'A' and 'B' name the other item of the pair, not an area or footprint.
                 if (e->str == "A" || e->str == "B") return unsupported(field.text + "('" + e->str + "')");
@@ -767,14 +892,14 @@ private:
 
 // --- evaluation ---
 
-enum class VK : std::uint8_t { Undefined, Null, Num, Str, NetClass, Net, Layer };
+enum class VK : std::uint8_t { Undefined, Null, Num, Str, NetClass, ComponentClass, Net, Layer };
 
 struct Value {
     VK k = VK::Undefined;
     double num = 0;
     std::string_view str;            // Str: a literal of the condition, or a name the board keeps
     bool wildcard = false;
-    const RuleItem* item = nullptr;  // NetClass / Net
+    const RuleItem* item = nullptr;  // NetClass / ComponentClass / Net
     int layer = -1;                  // Layer
 };
 
@@ -816,21 +941,37 @@ const char* pad_shape_name(int t) {
     return t >= 0 && t < 7 ? kNames[t] : "";
 }
 
+std::string joined_classes(const std::vector<std::string>& cls) {
+    std::string s;
+    for (std::size_t i = 0; i < cls.size(); ++i) s += (i ? "," : "") + cls[i];
+    return s;
+}
+
 // The effective net class name: the class, or the classes joined with ',' (KiCad 9 composite
 // classes), or Default.
 std::string effective_class(const RuleWorld& w, int net) {
     const auto& cls = w.net_classes(net);
-    if (cls.empty()) return "Default";
-    std::string s;
-    for (std::size_t i = 0; i < cls.size(); ++i) s += (i ? "," : "") + cls[i];
-    return s;
+    return cls.empty() ? "Default" : joined_classes(cls);
+}
+
+// A NetClass or ComponentClass value: its classes, and the name of them all together (no
+// component class: an empty name).
+bool is_class(VK k) { return k == VK::NetClass || k == VK::ComponentClass; }
+
+const std::vector<std::string>& classes_of(const Ctx& c, const Value& v) {
+    return v.k == VK::NetClass ? c.w.net_classes(v.item->net) : c.w.footprint_classes(v.item->footprint);
+}
+
+std::string class_name_of(const Ctx& c, const Value& v) {
+    return v.k == VK::NetClass ? effective_class(c.w, v.item->net) : joined_classes(classes_of(c, v));
 }
 
 // The value as a string, without copying where it can (`buf` holds a composite class name).
 std::string_view as_string(const Ctx& c, const Value& v, std::string& buf) {
     switch (v.k) {
         case VK::Str: return v.str;
-        case VK::NetClass: return buf = effective_class(c.w, v.item->net);
+        case VK::NetClass:
+        case VK::ComponentClass: return buf = class_name_of(c, v);
         case VK::Net: return c.w.net_name(v.item->net);
         case VK::Layer: {
             auto names = c.w.layer_names(v.layer);
@@ -842,7 +983,7 @@ std::string_view as_string(const Ctx& c, const Value& v, std::string& buf) {
 
 double as_double(const Value& v) { return v.k == VK::Num ? v.num : 0.0; }
 
-bool is_stringish(VK k) { return k == VK::Str || k == VK::NetClass || k == VK::Net || k == VK::Layer; }
+bool is_stringish(VK k) { return k == VK::Str || is_class(k) || k == VK::Net || k == VK::Layer; }
 
 // LIBEVAL::VALUE::EqualTo
 bool base_equal(const Ctx& c, const Value& a, const Value& b) {
@@ -866,17 +1007,19 @@ bool layer_matches(const Ctx& c, int layer, std::string_view pattern) {
 }
 
 bool equal(const Ctx& c, const Value& a, const Value& b) {
-    if (a.k == VK::NetClass) {
-        if (b.k == VK::NetClass) {
-            const auto x = static_cast<std::size_t>(a.item->net), y = static_cast<std::size_t>(b.item->net);
-            if (c.bindings && x < c.bindings->classes.size() && y < c.bindings->classes.size())
-                return c.bindings->classes[x] == c.bindings->classes[y];
-            return effective_class(c.w, a.item->net) == effective_class(c.w, b.item->net);
+    if (is_class(a.k)) {
+        if (b.k == a.k) {
+            if (a.k == VK::NetClass) {
+                const auto x = static_cast<std::size_t>(a.item->net), y = static_cast<std::size_t>(b.item->net);
+                if (c.bindings && x < c.bindings->classes.size() && y < c.bindings->classes.size())
+                    return c.bindings->classes[x] == c.bindings->classes[y];
+            }
+            return class_name_of(c, a) == class_name_of(c, b);
         }
         if (is_stringish(b.k)) {
             std::string buf;
             std::string_view bs = as_string(c, b, buf);
-            for (const auto& n : c.w.net_classes(a.item->net))
+            for (const auto& n : classes_of(c, a))
                 if (b.wildcard ? kicad_matches(bs, n, false) : iequals(n, bs)) return true;
         }
         return base_equal(c, a, b);
@@ -893,10 +1036,10 @@ bool equal(const Ctx& c, const Value& a, const Value& b) {
 }
 
 bool not_equal(const Ctx& c, const Value& a, const Value& b) {
-    if (a.k == VK::NetClass && b.k != VK::NetClass && is_stringish(b.k)) {
+    if (is_class(a.k) && b.k != a.k && is_stringish(b.k)) {
         std::string buf;
         std::string_view bs = as_string(c, b, buf);
-        for (const auto& n : c.w.net_classes(a.item->net))
+        for (const auto& n : classes_of(c, a))
             if (b.wildcard ? kicad_matches(bs, n, false) : iequals(n, bs)) return false;
         return !base_equal(c, a, b);
     }
@@ -948,6 +1091,13 @@ Value property(const Ctx& c, const Operand& e) {
         case Prop::PadNumber: return it->type == RuleItemType::Pad ? string_value(it->pad_number) : v;
         case Prop::Reference:
             return it->footprint >= 0 ? string_value(c.w.footprint_reference(it->footprint)) : v;
+        case Prop::ComponentClass:
+            if (it->footprint < 0) return v;
+            v.k = VK::ComponentClass;
+            v.item = it;
+            return v;
+        case Prop::LibraryLink: return it->footprint >= 0 ? string_value(c.w.footprint_lib_id(it->footprint)) : v;
+        case Prop::Orientation: return it->footprint >= 0 ? number(c.w.footprint_angle(it->footprint)) : v;
         case Prop::Net:  // the net's number: compare it with another item's (equal nets, equal numbers)
             return it->connected ? number(it->net) : v;
         case Prop::FabProperty: {
@@ -969,10 +1119,9 @@ bool in_diff_pair(const Ctx& c, const RuleItem* it, const std::string& arg) {
     return !base.empty() && base.back() == '_' && kicad_matches(arg, base.substr(0, base.size() - 1));
 }
 
-bool fp_selector(const Ctx& c, int fp, const std::string& sel) {
-    if (fp < 0 || sel.empty()) return false;
-    if (kicad_matches(sel, c.w.footprint_reference(fp))) return true;
-    return sel.find(':') != std::string::npos && kicad_matches(sel, c.w.footprint_lib_id(fp));
+bool has_class(const RuleWorld& w, int fp, std::string_view name) {
+    const auto& cls = w.footprint_classes(fp);
+    return std::find(cls.begin(), cls.end(), name) != cls.end();
 }
 
 bool in_group(const Ctx& c, int group, const std::string& pattern) {
@@ -1045,11 +1194,18 @@ Value call(const Ctx& c, const Operand& e) {
                 if ((it->layers >> l & 1u) && layer_matches(c, l, e.str)) return number(1);
             return number(0);
         }
-        // A footprint is not a member of itself (KiCad asks for the item's parent footprint only).
-        case Fn::MemberOfFootprint: return number(it && it->type != RuleItemType::Footprint && fp_selector(c, it->footprint, e.str));
+        // A footprint is not a member of itself (KiCad asks for the item's parent footprint only), but
+        // it has its own component classes.
+        case Fn::MemberOfFootprint:
+            return number(it && it->type != RuleItemType::Footprint && footprint_selected(c.w, it->footprint, e.str));
         case Fn::MemberOfGroup: return number(it && in_group(c, it->group, e.str));
         case Fn::MemberOfSheet: return number(it && in_sheet(c, it->footprint, e.str, false));
         case Fn::MemberOfSheetOrChildren: return number(it && in_sheet(c, it->footprint, e.str, true));
+        // Only a footprint has fields. For all else, an item in a footprint too, KiCad gives an
+        // empty string (not an undefined value, so != is true).
+        case Fn::GetField:
+            return string_value(it && it->type == RuleItemType::Footprint ? c.w.footprint_field(it->footprint, e.str) : std::string_view());
+        case Fn::HasComponentClass: return number(it && it->footprint >= 0 && has_class(c.w, it->footprint, e.str));
         case Fn::Area: {
             if (!it) return number(0);
             std::optional<bool> r = c.w.area(e.area, e.str, *it, c.layer);
@@ -1072,6 +1228,9 @@ public:
     std::string_view footprint_sheet(int) const override { return {}; }
     std::string_view group_name(int) const override { return {}; }
     int group_parent(int) const override { return -1; }
+    std::string_view footprint_field(int, std::string_view) const override { return {}; }
+    const std::vector<std::string>& footprint_classes(int) const override { return none_; }
+    double footprint_angle(int) const override { return 0; }
     std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
 
 private:
@@ -1334,7 +1493,7 @@ Tri partial(const Ctx& c, const Program& p, std::size_t last, unsigned unknown) 
 bool reference_condition(std::string_view text, const RuleWorld& w, const RuleItem& a, const RuleItem* b,
                          int layer, Constraint constraint, int known_side) {
     Condition cond;
-    const auto tree = CodeGen(cond).gen(*Parser(text).parse(false));
+    const auto tree = CodeGen(cond, ConditionFor::Rule).gen(*Parser(text).parse(false));
     Ctx c{w, {&a, b}, layer, constraint};
     if (known_side >= 0) {
         c.items[known_side] = &a;
@@ -1346,7 +1505,26 @@ bool reference_condition(std::string_view text, const RuleWorld& w, const RuleIt
 }
 #endif
 
-static Condition compile_expression(std::string_view text, bool rule_condition) {
+bool footprint_selected(const RuleWorld& w, int fp, std::string_view selector) {
+    if (fp < 0 || selector.empty()) return false;
+    if (const auto name = class_selector(selector)) return has_class(w, fp, *name);
+    if (kicad_matches(selector, w.footprint_reference(fp))) return true;
+    return selector.find(':') != std::string_view::npos && kicad_matches(selector, w.footprint_lib_id(fp));
+}
+
+std::vector<std::string> component_classes_of(const std::vector<std::string>& own, const ClassAssignments* assignments,
+                                              const RuleWorld& w, const RuleItem& item) {
+    std::vector<std::string> out = own;
+    if (assignments && assignments->unknown.empty())
+        for (const auto& a : assignments->list)
+            if (!a.condition || evaluate(*a.condition, w, item, nullptr, -1)) out.push_back(a.component_class);
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+// `rule_condition`: check the units of the numbers, as KiCad does for the condition of a rule.
+static Condition compile_expression(std::string_view text, bool rule_condition, ConditionFor use) {
     Condition c;
     c.text = std::string(text);
     try {
@@ -1354,7 +1532,7 @@ static Condition compile_expression(std::string_view text, bool rule_condition) 
         NodeP tree = p.parse(rule_condition);
         auto program = std::make_shared<Program>();
         EmptyWorld empty;
-        emit(*program, *CodeGen(c).gen(*tree), 1, {empty, {nullptr, nullptr}, -1, Constraint::Other});
+        emit(*program, *CodeGen(c, use).gen(*tree), 1, {empty, {nullptr, nullptr}, -1, Constraint::Other});
         c.root = std::move(program);
     } catch (const SyntaxError& e) {
         c.error = e.what;
@@ -1362,7 +1540,9 @@ static Condition compile_expression(std::string_view text, bool rule_condition) 
     return c;
 }
 
-Condition compile_condition(std::string_view text) { return compile_expression(text, false); }
+Condition compile_condition(std::string_view text, ConditionFor use) {
+    return compile_expression(text, use == ConditionFor::Assignment, use);
+}
 
 namespace {
 // Each area class has one answer per layer. Class IDs are dense in the
@@ -1450,7 +1630,7 @@ std::shared_ptr<RuleBindings> bind_rules(const RuleWorld& w, const std::vector<c
         }
         for (std::size_t i = p.code.size(); i > 0;) {
             const auto& ins = p.code[--i];
-            if (ins.op == Op::Prop || ins.op == Op::LayerL) continue;
+            if (ins.op == Op::Prop || ins.op == Op::LayerL || (ins.op == Op::Call && ins.fn == Fn::GetField)) continue;
             const bool area = ins.op == Op::Call && ins.fn == Fn::Area;
             if (!area && ins.inputs != kA && ins.inputs != kB && ins.inputs != kLayer) continue;
             const std::size_t count = ins.inputs == kLayer ? static_cast<std::size_t>(std::clamp(w.copper_layers(), 0, 64)) + 1
@@ -1635,7 +1815,8 @@ std::uint32_t disallow_flag(const std::string& w) {
 
 class RuleReader {
 public:
-    RuleReader(RuleFile& f, const std::vector<std::vector<std::string>>& layers) : f_(f), layers_(layers) {}
+    RuleReader(RuleFile& f, const std::vector<std::vector<std::string>>& layers, const ClassAssignments* assignments)
+        : f_(f), layers_(layers), assignments_(assignments) {}
 
     void read(const SNode& root) {
         bool have_version = false;
@@ -1666,6 +1847,7 @@ public:
 private:
     RuleFile& f_;
     const std::vector<std::vector<std::string>>& layers_;
+    const ClassAssignments* assignments_;
 
     void error(int line, const std::string& what) { f_.errors.push_back("line " + std::to_string(line) + ": " + what); }
 
@@ -1700,7 +1882,7 @@ private:
                     error(c.line, "rule '" + r.name + "': missing condition expression");
                     continue;
                 }
-                Condition cond = compile_expression(c.items[1].atom, true);
+                Condition cond = compile_expression(c.items[1].atom, true, ConditionFor::Rule);
                 if (!cond.error.empty()) error(c.line, "rule '" + r.name + "': could not parse expression '" + cond.text + "': " + cond.error);
                 r.condition = std::move(cond);
             } else if (h == "layer") {
@@ -1721,10 +1903,12 @@ private:
                 r.not_applied.push_back("disallow text or graphic: HyperDRC doesn't check texts and graphics");
                 break;
             }
-        if (r.condition && r.condition->text.find("${") != std::string::npos)
+        if (r.condition && has_text_variable(r.condition->text))
             r.not_applied.push_back("condition uses text variables, which HyperDRC doesn't expand");
         if (r.condition) {
             for (const auto& u : r.condition->unsupported) r.not_applied.push_back("condition uses " + u + ", which HyperDRC doesn't evaluate yet");
+            if (r.condition->uses_component_class && assignments_ && !assignments_->unknown.empty())
+                r.not_applied.push_back("condition uses component classes, and " + assignments_->unknown);
         }
         f_.rules.push_back(std::move(r));
     }
@@ -1826,7 +2010,8 @@ private:
 
 }  // namespace
 
-RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names) {
+RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names,
+                         const ClassAssignments* assignments) {
     RuleFile f;
     std::string body = "(kicad_dru " + strip_comments(text) + "\n)";
     SNode root;
@@ -1836,7 +2021,7 @@ RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<st
         f.errors.push_back(e.what());
         return f;
     }
-    RuleReader(f, copper_layer_names).read(root);
+    RuleReader(f, copper_layer_names, assignments).read(root);
     return f;
 }
 

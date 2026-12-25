@@ -312,6 +312,20 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
         CHECK_THAT(rejected.out, ContainsSubstring("\"complete\": false"));
     }
 
+    // component classes: applied, unless the project's assignments can't be settled
+    rules("(version 1)\n(rule cls (condition \"A.hasComponentClass('x')\") (constraint clearance (min 1mm)))\n");
+    CHECK(run({"--input", in.string(), "--clearance-um", "100"}).rc == kExitClean);
+    auto cls_pro = hd::test::write_tmp("dru_board.kicad_pro", R"({"component_class_settings": {"assignments": [
+        {"component_class": "x", "conditions_operator": "ALL", "conditions": {"FOOTPRINT_FIELD": {"primary": "f", "secondary": "v"}}}]}})");
+    CHECK(run({"--input", in.string(), "--clearance-um", "100"}).rc == kExitClean);
+    hd::test::write_tmp("dru_board.kicad_pro", R"j({"component_class_settings": {"assignments": [
+        {"component_class": "x", "conditions_operator": "ALL", "conditions": {"CUSTOM": {"primary": "A.fromTo('R1', 'R2')"}}}]}})j");
+    Run cls = run({"--input", in.string(), "--clearance-um", "100", "-v"});
+    CHECK(cls.rc == kExitIncomplete);
+    CHECK_THAT(cls.err, ContainsSubstring("custom rule 'cls' (line 2) not applied: condition uses component classes, and the project's "
+                                          "assignment of component class 'x' uses fromTo()"));
+    std::filesystem::remove(cls_pro);
+
     // a rule file KiCad would reject: no custom rule is applied
     rules("(version 1)\n(rule relax (constraint clearance (min 0.1)))\n(rule other (frob))\n");
     Run bad = run({"--input", in.string(), "-v", "--report", "-"});

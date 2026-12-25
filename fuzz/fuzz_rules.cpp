@@ -31,7 +31,9 @@ const char* kBoard = R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal "
  (zone (net 1) (layer "B.Cu") (uuid "z") (name "pour") (fill yes) (polygon (pts (xy 0 6) (xy 4 6) (xy 4 9) (xy 0 9)))
   (filled_polygon (layer "B.Cu") (pts (xy 0 6) (xy 4 6) (xy 4 9) (xy 0 9))))
  (group "buck" (uuid "a1") (members "a2" "f1")) (group "" (uuid "a2") (members "1"))
- (footprint "L:R" (layer "F.Cu") (at 7 7) (uuid "f1") (sheetname "/power/buck/") (property "Reference" "R1") (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))
+ (footprint "L:R" (layer "F.Cu") (at 7 7) (uuid "f1") (sheetname "/power/buck/") (property "Reference" "R1")
+  (property "Voltage" "230V") (property "" "10uF") (fp_text user "h" (layer "F.Fab") hide)
+  (component_classes (class "two") (class "one")) (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))
   (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") (net 1))))
 )";
 }  // namespace
@@ -53,6 +55,14 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                     }))
         __builtin_trap();
     hd::compile_condition(text);
+    // The same text as the condition of a component class assignment.
+    auto assignments = std::make_shared<hd::ClassAssignments>();
+    assignments->list.push_back({"three", hd::compile_condition(text, hd::ConditionFor::Assignment)});
+    r.class_assignments = assignments;
+    static const auto uses_classes = std::make_shared<hd::RuleFile>(hd::parse_rule_file(
+        "(version 1) (rule c (condition \"A.ComponentClass == 'three'\") (constraint clearance (min 0.3mm)))", {{"F.Cu", "top"}, {"In1.Cu"}, {"B.Cu"}}));
+    r.custom = uses_classes;
+    hd::run_drc(board, r, o);
     hd::evaluate_number(text);
     return 0;
 }

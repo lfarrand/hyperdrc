@@ -957,3 +957,82 @@ TEST_CASE("zone indexes use the right points after the reader releases the file"
         }
     }
 }
+
+namespace {
+// The one footprint of a board of this version, with this content.
+Footprint footprint_with(const std::string& body, const std::string& version = "20241229") {
+    Pcb p;
+    p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 1 1)\n" + body + ")");
+    Board b = read_board(with_version(p.str(), version));
+    REQUIRE(b.footprints.size() == 1);
+    return b.footprints[0];
+}
+std::vector<std::string> field_names(const Footprint& f) {
+    std::vector<std::string> out;
+    for (const auto& x : f.fields) out.push_back(x.name);
+    return out;
+}
+using Names = std::vector<std::string>;
+}  // namespace
+
+TEST_CASE("footprint fields", "[board][footprint]") {
+    Footprint f = footprint_with(R"X(
+        (property "Reference" "U3" (at 0 0) (layer "F.SilkS"))
+        (property "Value" "10µF \"x\" (a)" (at 0 0) (layer "F.Fab") (hide yes))
+        (property "Voltage" "230V" (at 0 0) (layer "F.Fab") (hide yes) (effects (font (size 1 1))))
+        (property "Empty" "")
+        (property "On copper" "c" (at 0 0) (layer "F.Cu"))
+        (property "Voltage" "400V")
+        (property "voltage" "12V")
+        (property "ki_fp_filters" "C_*") (property "Footprint" "L:F")
+        (property "Sheetname" "kept") (property "No text")
+        (property Bare text))X");
+    CHECK(f.reference == "U3");
+    CHECK(field_names(f) == Names{"Reference", "Value", "Datasheet", "Description", "Voltage", "Empty", "On copper", "voltage", "Sheetname", "Bare"});
+    CHECK(f.field("Reference") == "U3");
+    CHECK(f.field("Value") == "10µF \"x\" (a)");
+    CHECK(f.field("Voltage") == "400V");  // the last one of that name
+    CHECK(f.field("voltage") == "12V");
+    CHECK(f.field("On copper") == "c");
+    CHECK(f.field("Bare") == "text");
+    CHECK(f.field("Empty").empty());
+    CHECK(f.field("Datasheet").empty());
+    CHECK(f.field("VOLTAGE").empty());
+    CHECK(f.field("Footprint").empty());
+    CHECK(f.field("").empty());
+    CHECK(field_names(footprint_with("")) == Names{"Reference", "Value", "Datasheet", "Description"});
+}
+
+TEST_CASE("footprint fields without a name are numbered from 42", "[board][footprint]") {
+    Footprint f = footprint_with(R"X((property "A" "a") (property "" "b") (property "" "c") (property "Field43" "d"))X");
+    CHECK(field_names(f) == Names{"Reference", "Value", "Datasheet", "Description", "A", "Field43", "Field44"});
+    CHECK(f.field("Field43") == "d");
+    CHECK(f.field("Field44") == "c");
+}
+
+TEST_CASE("footprint fields of older files", "[board][footprint]") {
+    const std::string body = R"X(
+        (property "Sheetfile" "a.kicad_sch") (property "Sheet file" "a") (property "Sheetname" "n") (property "Sheet name" "n")
+        (property "ki_keywords" "k") (property "ki_locked" "") (property "ki_description" "A part") (property "Tol" "1%")
+        (fp_text reference "R1" (at 0 0) (layer "F.SilkS"))
+        (fp_text value locked "%R 4k7 %V%V" (at 0 0) (layer "F.Fab"))
+        (fp_text user "shown, does not hide" (at 0 0) (layer "F.Fab"))
+        (fp_text user "h1" (at 0 0) (layer "F.Fab") hide)
+        (fp_text user locked "h2" (at 0 0) (layer "F.Cu") (hide yes))
+        (fp_text user "h3" (at 0 0) (layer "F.Fab") (effects (font (size 1 1)) hide))
+        (fp_text user "h4" (at 0 0) (layer "F.Fab") (hide no)))X";
+    Footprint f = footprint_with(body, "20221018");
+    CHECK(f.reference == "R1");
+    CHECK(f.field("Value") == "${REFERENCE} 4k7 ${VALUE}${VALUE}");
+    CHECK(f.field("Description") == "A part");
+    CHECK(field_names(f) == Names{"Reference", "Value", "Datasheet", "Description", "Tol", "Field5", "Field6", "Field7"});
+    CHECK(f.field("Field5") == "h1");
+    CHECK(f.field("Field6") == "h2");
+    CHECK(f.field("Field7") == "h3");
+    // from KiCad 8 on, those properties are fields
+    f = footprint_with(body, "20240108");
+    CHECK(f.field("ki_description") == "A part");
+    CHECK(f.field("Sheet file") == "a");
+    CHECK(f.field("Description").empty());
+    CHECK(f.fields.size() == 4 + 8 + 3);
+}

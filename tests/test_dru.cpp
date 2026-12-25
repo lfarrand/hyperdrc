@@ -41,8 +41,22 @@ public:
     std::string_view footprint_lib_id(int fp) const override { return fp == 0 ? "Package_QFP:LQFP-48" : "Resistor_SMD:R_0603"; }
     std::string_view footprint_sheet(int fp) const override { return sheets[static_cast<std::size_t>(fp)]; }
     std::string_view group_name(int g) const override { return g == 0 ? "Buck A" : g == 1 ? "" : "boost"; }
+    std::string_view footprint_field(int fp, std::string_view name) const override {
+        if (fp != 0) return {};
+        if (name == "Voltage") return "230V";
+        if (name == "Value") return "10\xC2\xB5" "F";
+        if (name == "Stars") return "a*c";
+        if (name == "Number") return "5";
+        return {};
+    }
     int group_parent(int g) const override { return g == 1 ? 0 : -1; }  // the group with no name is in 'Buck A'
     std::vector<std::string> sheets = {"/power/buck/", "", "/", "/a\\/b/c/"};
+    std::map<int, std::vector<std::string>> fp_classes = {{0, {"analog", "power"}}, {1, {"one"}}};
+    const std::vector<std::string>& footprint_classes(int fp) const override {
+        auto it = fp_classes.find(fp);
+        return it == fp_classes.end() ? none_ : it->second;
+    }
+    double footprint_angle(int fp) const override { return fp == 0 ? -90 : 0; }
     std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int) const override {
         if (arg == "unknown") return std::nullopt;
         if (fn == AreaFn::IntersectsCourtyard) return arg == "U1" && item.footprint == 0;
@@ -107,6 +121,11 @@ TEST_CASE("kicad wildcard and diff pair suffix", "[dru]") {
     CHECK(kicad_matches("In?.Cu", "In1.Cu"));
     CHECK_FALSE(kicad_matches("In?.Cu", "In12.Cu"));
     CHECK(kicad_matches("a*b*c", "aXbYc"));
+    // '?' is one character, not one byte
+    CHECK(kicad_matches("10?F", "10\xC2\xB5" "F"));
+    CHECK(kicad_matches("*?F", "10\xC2\xB5" "F", false));
+    CHECK_FALSE(kicad_matches("10??F", "10\xC2\xB5" "F"));
+    CHECK_FALSE(kicad_matches("*b??d", "ab\xC2\xB5" "d"));
     CHECK_FALSE(kicad_matches("a*b", "aXc"));
     // wxString::Matches is not a usual wildcard match: '?' after '*' matches nothing too, ...
     CHECK(kicad_matches("a*?", "a"));
@@ -322,6 +341,151 @@ TEST_CASE("Net and Fabrication_Property, and && / || stop early", "[dru]") {
     CHECK_FALSE(evaluate(compile_condition("A.NetName == 'GND' && A.NetName == 'nope'"), w, a, nullptr, 0));
 }
 
+TEST_CASE("component classes in conditions", "[dru]") {
+    RuleItem two = pad(1, 0), one = pad(1, 1), none = pad(1, 2), t = track(1, 0);
+    // hasComponentClass(): the exact name of one class, no wildcards
+    CHECK(eval("A.hasComponentClass('power')", two));
+    CHECK(eval("A.hasComponentClass('analog')", two));
+    CHECK_FALSE(eval("A.hasComponentClass('Power')", two));
+    CHECK_FALSE(eval("A.hasComponentClass('pow*')", two));
+    CHECK_FALSE(eval("A.hasComponentClass('analog,power')", two));
+    CHECK(eval("A.hasComponentClass('one')", one));
+    CHECK_FALSE(eval("A.hasComponentClass('one')", none));
+    CHECK_FALSE(eval("A.hasComponentClass('one')", t));  // no footprint
+    CHECK_FALSE(eval("B.hasComponentClass('one')", one));  // no B
+    // ComponentClass: one of the classes, or all of them joined in name order
+    CHECK(eval("A.ComponentClass == 'power'", two));
+    CHECK(eval("A.componentclass == 'POWER'", two));
+    CHECK(eval("A.ComponentClass == 'analog,power'", two));
+    CHECK_FALSE(eval("A.ComponentClass == 'power,analog'", two));
+    CHECK(eval("A.ComponentClass == 'analog,p*'", two));
+    CHECK_FALSE(eval("A.ComponentClass != 'power'", two));
+    CHECK_FALSE(eval("A.ComponentClass != 'analog,power'", two));
+    CHECK(eval("A.ComponentClass != 'power'", one));
+    CHECK(eval("A.ComponentClass == ''", none));
+    CHECK_FALSE(eval("A.ComponentClass == ''", one));
+    CHECK(eval("A.ComponentClass != 'one'", none));
+    CHECK_FALSE(eval("A.ComponentClass == 'one'", t));
+    CHECK_FALSE(eval("A.ComponentClass != 'one'", t));  // undefined: != is false too
+    CHECK(eval("A.ComponentClass == B.ComponentClass", two, &two));
+    CHECK_FALSE(eval("A.ComponentClass == B.ComponentClass", two, &one));
+    CHECK(eval("A.ComponentClass != B.ComponentClass", two, &one));
+    CHECK(eval("A.ComponentClass == B.ComponentClass", none, &none));
+    // a class as a footprint selector: its exact name, the word 'class' in any case
+    CHECK(eval("A.memberOfFootprint('${Class:power}')", two));
+    CHECK(eval("A.memberOfFootprint('${CLASS:one}')", one));
+    CHECK_FALSE(eval("A.memberOfFootprint('${Class:ONE}')", one));
+    // a footprint isn't a member of itself, but has its own classes
+    RuleItem self;
+    self.type = RuleItemType::Footprint;
+    self.footprint = 0;
+    CHECK_FALSE(eval("A.memberOfFootprint('U1')", self));
+    CHECK(eval("A.hasComponentClass('power')", self));
+
+    for (const char* text : {"A.ComponentClass == 'x'", "A.hasComponentClass('x')", "A.memberOfFootprint('${Class:x}')",
+                             "A.intersectsCourtyard('${Class:x}')"}) {
+        INFO(text);
+        Condition c = compile_condition(text);
+        CHECK(c.uses_component_class);
+        CHECK(c.per_item);
+        CHECK(c.unsupported.empty());
+    }
+    CHECK(compile_condition("A.hasComponentClass('x')").uses_footprint);
+    CHECK(compile_condition("A.ComponentClass == 'x'").uses_footprint);
+    CHECK_FALSE(compile_condition("A.Reference == 'x'").uses_component_class);
+    CHECK_THAT(compile_condition("A.hasComponentClass('')").error, ContainsSubstring("missing component class name"));
+    CHECK_THAT(compile_condition("A.hasComponentClass()").error, ContainsSubstring("missing component class name"));
+    // the property with KiCad's display name is another one
+    CHECK(compile_condition("A.Component_Class == 'x'").unsupported.size() == 1);
+}
+
+TEST_CASE("component class assignments", "[dru]") {
+    World w;
+    auto assignment = [](const char* text) { return compile_condition(text, ConditionFor::Assignment); };
+    // properties of the footprint that only an assignment knows
+    RuleItem f;
+    f.type = RuleItemType::Footprint;
+    f.footprint = 0;
+    f.layer = 3;
+    CHECK(evaluate(assignment("A.Library_Link == 'Package_QFP:*'"), w, f, nullptr, -1));
+    CHECK(evaluate(assignment("A.Orientation == -90 deg"), w, f, nullptr, -1));
+    CHECK_FALSE(evaluate(assignment("A.Orientation == 270 deg"), w, f, nullptr, -1));
+    CHECK(evaluate(assignment("A.Layer == 'B.Cu'"), w, f, nullptr, -1));
+    CHECK(evaluate(assignment("A.getField('Voltage') == '230V'"), w, f, nullptr, -1));
+    CHECK_FALSE(evaluate(assignment("A.getField('Voltage') == '5V'"), w, f, nullptr, -1));
+    CHECK(evaluate(assignment("A.Orientation < 0 && A.Orientation > -91 deg && (A.Type == 'Footprint' || A.NetName == null)"), w, f, nullptr, -1));
+    RuleItem t = track(1, 0);
+    CHECK_FALSE(evaluate(assignment("A.Library_Link == '*'"), w, t, nullptr, -1));
+    CHECK_FALSE(evaluate(assignment("A.Orientation == 0 deg"), w, t, nullptr, -1));
+    CHECK(compile_condition("A.Library_Link == 'x'").unsupported.size() == 1);
+    CHECK(compile_condition("A.Orientation == 0 deg").unsupported.size() == 1);
+    // what an assignment can't ask
+    for (const char* text : {"A.ComponentClass == 'x'", "A.hasComponentClass('x')", "A.memberOfFootprint('${Class:x}')",
+                             "A.intersectsArea('x')", "A.intersectsCourtyard('U1')", "A.existsOnLayer('F.Cu')", "L.Layer == 'F.Cu'",
+                             "A.getField('x') == 1 mm", "A.fromTo('U1', 'R12')", "A.Net == 0 mm", "90 deg != A.Reference",
+                             "A.Orientation == '90'", "A.Type && A.Orientation == 0 deg"}) {
+        INFO(text);
+        CHECK(assignment(text).error.empty());
+        CHECK_FALSE(assignment(text).unsupported.empty());
+    }
+
+    // KiCad rejects a condition whose only number has no unit
+    for (const char* text : {"A.Orientation == 90", "A.Net == 0"})
+        CHECK_THAT(assignment(text).error, ContainsSubstring("missing units"));
+    CHECK(assignment("A.Orientation == -90").error.empty());  // two numbers to KiCad: 0 - 90
+    CHECK(compile_condition("A.Width == 90").error.empty());
+    // the sheet and the group of the footprint
+    f.group = 1;
+    CHECK(evaluate(assignment("A.memberOfSheet('/power/buck') && A.memberOfSheetOrChildren('/power')"), w, f, nullptr, -1));
+    CHECK_FALSE(evaluate(assignment("A.memberOfSheet('/power')"), w, f, nullptr, -1));
+    CHECK(evaluate(assignment("A.memberOfGroup('Buck*')"), w, f, nullptr, -1));
+
+    ClassAssignments a;
+    a.list.push_back({"zeta", std::nullopt});
+    a.list.push_back({"mid", assignment("A.Reference == 'U*'")});
+    a.list.push_back({"never", assignment("A.Reference == 'R*'")});
+    a.list.push_back({"mid", std::nullopt});
+    using Names = std::vector<std::string>;
+    CHECK(component_classes_of({"own", "mid", "own"}, &a, w, f) == Names{"mid", "own", "zeta"});
+    CHECK(component_classes_of({}, &a, w, f) == Names{"mid", "zeta"});
+    CHECK(component_classes_of({"b", "a"}, nullptr, w, f) == Names{"a", "b"});
+    CHECK(component_classes_of({}, nullptr, w, f).empty());
+    a.unknown = "x";
+    CHECK(component_classes_of({"own"}, &a, w, f) == Names{"own"});
+
+    CHECK(footprint_selected(w, 0, "U1"));
+    CHECK(footprint_selected(w, 0, "${Class:power}"));
+    CHECK_FALSE(footprint_selected(w, 0, ""));
+    CHECK_FALSE(footprint_selected(w, -1, "*"));
+}
+
+TEST_CASE("rules that use component classes the project doesn't settle aren't applied", "[dru]") {
+    const std::string text =
+        "(version 1) (rule a (condition \"A.hasComponentClass('x')\") (constraint clearance (min 1mm)))"
+        " (rule b (condition \"A.intersectsCourtyard('${Class:x}')\") (constraint disallow via))"
+        " (rule c (condition \"A.NetName == '${VAR}'\") (constraint clearance (min 1mm)))"
+        " (rule d (condition \"A.NetName == '${Class:x}' && A.NetName == '${VAR}'\") (constraint clearance (min 1mm)))"
+        " (rule e (condition \"A.NetName == 'N'\") (constraint clearance (min 1mm)))";
+    ClassAssignments a;
+    for (const ClassAssignments* known : {static_cast<const ClassAssignments*>(nullptr), static_cast<const ClassAssignments*>(&a)}) {
+        RuleFile f = parse_rule_file(text, {{"F.Cu"}, {"B.Cu"}}, known);
+        REQUIRE(f.errors.empty());
+        REQUIRE(f.rules.size() == 5);
+        CHECK(f.rules[0].not_applied.empty());
+        CHECK(f.rules[1].not_applied.empty());
+        CHECK(f.rules[2].not_applied.size() == 1);  // a text variable, not a class
+        CHECK(f.rules[3].not_applied.size() == 1);
+        CHECK(f.rules[4].not_applied.empty());
+    }
+    a.unknown = "the reason";
+    RuleFile f = parse_rule_file(text, {{"F.Cu"}, {"B.Cu"}}, &a);
+    REQUIRE(f.rules.size() == 5);
+    REQUIRE(f.rules[0].not_applied.size() == 1);
+    CHECK_THAT(f.rules[0].not_applied[0], ContainsSubstring("component classes, and the reason"));
+    CHECK(f.rules[1].not_applied.size() == 1);
+    CHECK(f.rules[4].not_applied.empty());
+}
+
 TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
     World w;
     RuleItem a = track(1, 0);
@@ -336,8 +500,9 @@ TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
     CHECK_FALSE(evaluate(compile_condition("A.enclosedByArea('unknown')"), w, a, nullptr, 0));  // can't answer: false
     RuleItem p = pad(1, 0);
     CHECK(evaluate(compile_condition("A.intersectsCourtyard('U1')"), w, p, nullptr, 0));
-    CHECK(compile_condition("A.intersectsCourtyard('${CLASS:x}')").unsupported.size() == 1);
-    CHECK(compile_condition("A.memberOfFootprint('${CLASS:x}')").unsupported.size() == 1);
+    CHECK(compile_condition("A.intersectsCourtyard('${CLASS}')").unsupported.size() == 1);
+    CHECK(compile_condition("A.memberOfFootprint('${CLASS:x')").unsupported.size() == 1);
+    CHECK_FALSE(eval("A.memberOfFootprint('${CLASS:}')", pad(1, 0)));  // KiCad: a class without a name
     CHECK(compile_condition("A.memberOfFootprint('U1')").uses_footprint);
     CHECK(compile_condition("A.Reference == 'U1'").uses_footprint);
     CHECK(compile_condition("B.NetName == 'x'").uses_b);
@@ -681,7 +846,9 @@ TEST_CASE("flat and board-bound conditions agree with the tree evaluator", "[dru
         "A.intersectsArea('zoneA')", "B.enclosedByArea('zoneA')", "A.intersectsKeepout('zoneA')",
         "A.insideArea('unknown')", "A.intersectsCourtyard('U1')", "B.intersectsFrontCourtyard('U1')",
         "B.intersectsBackCourtyard('U1')", "A.insideCourtyard('U1')", "A.insideFrontCourtyard('U1')",
-        "B.insideBackCourtyard('U1')", "null == null", "'A' != 'a'", "0 / 0", "!0", "1 + 2 * 3 == 7",
+        "B.insideBackCourtyard('U1')", "A.getField('Voltage') == B.getField('Voltage')", "A.getField('Voltage') == '230V'",
+        "A.ComponentClass == B.ComponentClass", "A.ComponentClass == 'power'", "A.hasComponentClass('analog')",
+        "B.memberOfFootprint('${Class:one}')", "null == null", "'A' != 'a'", "0 / 0", "!0", "1 + 2 * 3 == 7",
         "A.NetName == B.NetName && A.Net != 0", "B.isCoupledDiffPair()", "A.Width != null", "B.Net",
         "A.Net + (B.Net + (A.Net + (B.Net + (A.Net + (B.Net + (A.Net + (B.Net + A.Net)))))))"};
     const std::vector<std::string> ops{"+", "-", "*", "/", "<", "<=", ">", ">=", "==", "!=", "&&", "||"};
@@ -738,7 +905,7 @@ TEST_CASE("short circuit skips calls but never hides invalid code", "[dru]") {
         CHECK_FALSE(evaluate(c, w, a, nullptr, -1));
         CHECK_FALSE(may_hold(c, w, a, 1, -1));
     }
-    CHECK_FALSE(compile_condition("1 || A.getField('x')").unsupported.empty());
+    CHECK_FALSE(compile_condition("1 || A.fromTo('R1', 'R2')").unsupported.empty());
     CHECK_FALSE(evaluate_number("0 / 0"));
 }
 
@@ -809,4 +976,80 @@ TEST_CASE("bound conditions use the board and the complete set of inputs", "[dru
     CHECK(check(0, 1));
     CHECK_FALSE(check(0, 3));
     CHECK(w.names == 0);
+}
+
+TEST_CASE("text that is not ASCII is compared in any case", "[dru]") {
+    // As KiCad 10.0.9 compares these (checked with kicad-cli): '==' in lower case, a pattern in
+    // upper case.
+    const std::string kOhm = "\xE2\x84\xA6", kMicro = "\xC2\xB5", kMu = "\xCE\xBC";
+    auto same = [](const std::string& text, const std::string& rule) { return evaluate_number("'" + text + "' == '" + rule + "'") == 1.0; };
+    CHECK(same("Ω é", "ω É"));
+    CHECK(same("4K7Ω", "4k7ω"));
+    CHECK(same("4K7Ω", "?k?ω*"));
+    CHECK(same("ДЁ", "дё"));
+    CHECK(same("дё", "ДЁ*"));
+    CHECK(same("ÿ", "Ÿ"));
+    CHECK(same("Ÿ", "ÿ*"));
+    CHECK(same("ς", "Σ*"));
+    CHECK_FALSE(same("ς", "Σ"));
+    CHECK_FALSE(same("×", "÷"));
+    CHECK_FALSE(same("×", "÷*"));
+    CHECK(same("10" + kMicro + "F", "10" + kMicro + "f"));
+    CHECK_FALSE(same("10" + kMicro + "F", "10" + kMu + "F"));
+    CHECK(same("10" + kMicro + "F", "10" + kMu + "*"));
+    CHECK(same(kOhm, "Ω"));
+    CHECK_FALSE(same(kOhm, "Ω*"));
+    CHECK(same("1" + kOhm, "?" + kOhm));
+    CHECK(same("漢x", "漢X"));
+    CHECK(same("漢x", "?X"));
+    CHECK_FALSE(same("漢", "字"));
+    CHECK(same("\xFFx", "\xFFX"));  // not UTF-8
+    CHECK_FALSE(same("\xC3", "\xC3\xA9"));
+}
+
+TEST_CASE("getField gives the text of a footprint's field", "[dru]") {
+    RuleItem u1;
+    u1.type = RuleItemType::Footprint;
+    u1.footprint = 0;
+    RuleItem r12 = u1;
+    r12.footprint = 1;
+    CHECK(eval("A.getField('Voltage') == '230V'", u1));
+    CHECK(eval("A.GETFIELD('Voltage') == '230v'", u1));       // function and text in any case,
+    CHECK_FALSE(eval("A.getField('voltage') == '230V'", u1));  // but the field's name exactly
+    CHECK_FALSE(eval("A.getField('Volt*') == '230V'", u1));
+    CHECK(eval("A.getField('Voltage') == '2*V'", u1));
+    CHECK(eval("A.getField('Value') == '10?F'", u1));
+    CHECK_FALSE(eval("A.getField('Value') == '10??F'", u1));
+    // a field that holds '*' is not a pattern; the text of the rule is
+    CHECK_FALSE(eval("'abc' == A.getField('Stars')", u1));
+    CHECK(eval("A.getField('Stars') == 'a*c'", u1));
+    CHECK_FALSE(eval("A.getField('Voltage') == '230V'", r12));
+    // no such field: empty, which is a value (so != is true)
+    CHECK(eval("A.getField('None') == ''", u1));
+    CHECK(eval("A.getField('None') != 'x'", u1));
+    CHECK_FALSE(eval("A.getField('None') != ''", u1));
+    // text is no number, and is not true
+    CHECK_FALSE(eval("A.getField('Number') == 5mm", u1));
+    CHECK_FALSE(eval("A.getField('Number') > 4mm", u1));
+    CHECK_FALSE(eval("A.getField('Number')", u1));
+
+    // only the footprint has fields: its pads, tracks and an absent B give empty text
+    RuleItem p = pad(1, 0), t = track(1, 0);
+    for (const RuleItem* it : {&p, &t}) {
+        CHECK(eval("A.getField('Voltage') == ''", *it));
+        CHECK_FALSE(eval("A.getField('Voltage') == '230V'", *it));
+    }
+    CHECK(eval("B.getField('Voltage') == ''", u1));
+    CHECK(eval("A.getField('Voltage') == '230V' && B.getField('Voltage') == ''", p, &u1));  // the other way round
+    CHECK(eval("AB.getField('Voltage') == '230V'", u1, &r12));                               // AB is A
+
+    Condition c = compile_condition("A.getField('Voltage') == 'x'");
+    CHECK(c.uses_footprint);
+    CHECK(c.per_item);
+    CHECK_FALSE(c.uses_b);
+    CHECK_THAT(compile_condition("A.getField() == 'x'").error, ContainsSubstring("missing field name"));  // as KiCad: no rule of the file is used
+    CHECK(eval("A.getField('') == ''", u1));
+    CHECK(compile_condition("A.getField(5mm) == 'x'").unsupported.size() == 1);
+    CHECK(compile_condition("A.getField(A.Reference) == 'x'").unsupported.size() == 1);
+    CHECK_FALSE(evaluate_number("A.getField('x')"));
 }

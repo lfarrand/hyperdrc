@@ -21,7 +21,8 @@ A board is 2, 4 or 6 copper layers with a rectangular or round-cornered outline 
 cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, footprints
 with every pad shape at any rotation on either side (custom pads with arcs among them), copper
 pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; both checkers
-then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
+then read the saved board), rule areas, groups, sheets, fields of footprints, net classes and board
+minimums in the project, and custom rules
 drawn from the grammar hyperdrc supports.
 The generator also tests track angles and segment lengths on about 40% of the boards.
 
@@ -122,6 +123,7 @@ class Case:
         self.classes = []
         self.patterns = []
         self.default_class = {}
+        self.class_assignments = []   # the project's component class assignments
         self.zones = False
         self.fixed = 0                # leading items (the board's outline) the shrinker keeps
 
@@ -165,9 +167,13 @@ class Case:
         ns = {"classes": [default] + self.classes, "meta": {"version": 4}}
         if self.patterns:
             ns["netclass_patterns"] = self.patterns
-        return {"board": {"design_settings": {"rules": self.rules}}, "meta": {"filename": self.name + ".kicad_pro",
-                                                                               "version": 3},
-                "net_settings": ns}
+        out = {"board": {"design_settings": {"rules": self.rules}}, "meta": {"filename": self.name + ".kicad_pro",
+                                                                              "version": 3},
+               "net_settings": ns}
+        if self.class_assignments:
+            out["component_class_settings"] = {"assignments": self.class_assignments, "meta": {"version": 0},
+                                               "sheet_component_classes": {"enabled": False}}
+        return out
 
     def dru_text(self, rules=None):
         rules = self.dru if rules is None else rules
@@ -209,6 +215,7 @@ class Gen:
         self.areas = []           # names of rule areas, for intersectsArea()
         self.creepage = False     # the board has creepage rules (creepage_rules())
         self.shape = None         # a generator of its own when the board has track shape rules (shape_rules())
+        self.class_r = None       # draws the footprints' component classes, on boards that have them
         self.cells = [(x, y) for x in range(self.W // self.CELL) for y in range(self.H // self.CELL)]
         self.r.shuffle(self.cells)
 
@@ -327,6 +334,10 @@ class Gen:
             ref, side, self.c.uuid(), mm(p[0]), mm(p[1]), fmt_angle(angle_deg)),
                '\t\t(property "Reference" "%s" (at 0 -3 0) (layer "%s.SilkS") (uuid "%s") (effects (font (size 1 1))))'
                % (ref, side, self.c.uuid())]
+        if self.class_r:
+            names = self.class_r.sample(self.CLASS_NAMES, self.class_r.choice([0, 1, 1, 2]))
+            if names:
+                extra += "(component_classes %s)" % " ".join('(class "%s")' % x for x in names)
         if extra:
             out.append("\t\t" + extra)
         for number, kind, shape, (px, py), local, body in pads:
@@ -367,7 +378,39 @@ class Gen:
         self.targets["annular_width"].append(nm(rules["min_via_annular_width"]))
         for _ in range(r.randint(0, 5)):
             self.custom_rule()
+        self.component_class_rules()
         self.creepage_rules()
+
+    CLASS_NAMES = ["alpha", "beta", "Gamma"]
+
+    def component_class_rules(self):
+        """Component classes on about a third of the boards: classes in the footprints, classes that
+        the project assigns, and rules that use them. The rules ask distances that the board's
+        gaps are placed around already. Like the creepage rules, they have a generator of their
+        own, so the items of each board are what they were before."""
+        r = random.Random(self.c.seed * 2654435761 + 67)
+        if r.random() >= 0.35:
+            return
+        self.class_r = r
+        for _ in range(r.randint(0, 3)):
+            pool = {"REFERENCE": ["P*", "P1*,Q*", "q*", "P2, P3"], "FOOTPRINT": ["fuzz:P*", "fuzz:q*"], "SIDE": ["Front", "Back", "Any"],
+                    "ROTATION": ["0", "90", "180", "-90", "270", "45", "Any"],
+                    "SHEET_NAME": ["/power", "/power/*", "/"],
+                    "CUSTOM": ["A.Reference != 'P*'", "A.Orientation > 0 deg", "A.Layer == 'B.Cu' || A.Type == 'Pad'",
+                               "A.memberOfGroup('*')", "A.memberOfSheetOrChildren('/power')"]}
+            kinds = r.sample(sorted(pool), r.choice([0, 1, 1, 2]))
+            self.c.class_assignments.append({"component_class": r.choice(self.CLASS_NAMES + ["delta"]), "conditions_operator": r.choice(["ALL", "ANY"]),
+                                             "conditions": {k: {"primary": r.choice(pool[k])} for k in sorted(kinds)} or None})
+        near = sorted({t for t in self.targets["clearance"] if t > 0})
+        for _ in range(r.randint(1, 3)):
+            n = len(self.c.dru) + 1
+            c = r.choice(self.CLASS_NAMES + ["delta"])
+            cond = r.choice(["A.hasComponentClass('%s')" % c, "A.ComponentClass == '%s'" % c, "A.ComponentClass != '%s'" % c,
+                             "A.ComponentClass == '*a,*'", "A.ComponentClass == ''", "A.ComponentClass == B.ComponentClass",
+                             "A.ComponentClass != B.ComponentClass", "A.memberOfFootprint('${Class:%s}')" % c,
+                             "A.hasComponentClass('%s') && B.Type == 'Track'" % c])
+            kind = r.choice(["clearance", "clearance", "hole_clearance"])
+            self.c.dru.append('(rule k%d (condition "%s") (constraint %s (min %smm)))' % (n, cond, kind, mm(r.choice(near))))
 
     def creepage_rules(self):
         """Creepage rules on about a third of the boards, each asking a distance that the board's
@@ -577,6 +620,44 @@ class Gen:
                 near = sorted({t for t in self.targets["clearance" if kind == "creepage" else kind] if t > 0})
                 body = "(min %smm)" % mm(r.choice(near or [200000]))
             self.c.dru.append('(rule m%d (condition "%s") (constraint %s %s))' % (len(self.c.dru) + 1, cond, kind, body))
+
+    FIELDS = ["Voltage", "voltage", "Value", "Datasheet", "Tolerance", "Footprint", "ki_fp_filters", ""]
+    TEXTS = ["230V", "12V", "10\u00b5F", "", "1%", "a*c"]
+    FIELD_NAMES = ["Voltage", "Voltage", "voltage", "Value", "Datasheet", "Tolerance", "Reference", "Footprint",
+                   "Field5", "Field42", "None"]
+    TEXT_PATTERNS = ["230V", "230v", "2*", "*V", "10?F", "", "", "?*", "1%", "a*c", "abc"]
+
+    def fields(self):
+        """Fields of footprints and rules with getField(), on about a third of the boards. Drawn from
+        a generator of their own once the rest of the board is made, so the other boards are what
+        they were before. The rules use distances that the board's gaps are placed around already."""
+        r = random.Random(self.c.seed * 2654435761 + 66)
+        if r.random() >= 0.35:
+            return
+        for i, item in enumerate(self.c.items):
+            if not item.startswith("\t(footprint "):
+                continue
+            extra = ""
+            for _ in range(r.randint(0, 4)):
+                extra += '\t\t(property "%s" "%s" (at 0 2 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))\n' % (
+                    r.choice(self.FIELDS), r.choice(self.TEXTS), self.c.uuid())
+            if r.random() < 0.3:            # text of an older file: a field if it is hidden
+                extra += '\t\t(fp_text user "%s" (at 0 3 0) (layer "F.Fab")%s (uuid "%s") (effects (font (size 1 1))))\n' % (
+                    r.choice(self.TEXTS), r.choice([" hide", " (hide yes)", ""]), self.c.uuid())
+            self.c.items[i] = item[:-len("\t)")] + extra + "\t)"
+        for _ in range(r.randint(1, 3)):
+            call = lambda item: "%s.getField('%s') %s '%s'" % (
+                item, r.choice(self.FIELD_NAMES), r.choice(["==", "==", "!="]), r.choice(self.TEXT_PATTERNS))
+            kind = r.choice(["disallow", "disallow", "disallow", "clearance", "edge_clearance", "track_width"])
+            cond = call("A")
+            if r.random() < 0.4:
+                cond += r.choice([" && ", " || "]) + call(r.choice(["A", "B", "AB"]))
+            if kind == "disallow":
+                body = r.choice(["footprint", "footprint", "footprint", "pad footprint", "track"])
+            else:
+                near = sorted({t for t in self.targets[kind] if t > 0})
+                body = "(min %smm)" % mm(r.choice(near or [200000]))
+            self.c.dru.append('(rule f%d (condition "%s") (constraint %s %s))' % (len(self.c.dru) + 1, cond, kind, body))
 
     def custom_rule(self):
         r = self.r
@@ -937,6 +1018,7 @@ class Gen:
             getattr(self, self.pick(self.MOTIFS))()
         self.membership()
         self.shape_rules()
+        self.fields()
         return self.c
 
 

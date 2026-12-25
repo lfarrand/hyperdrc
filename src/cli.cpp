@@ -252,7 +252,7 @@ bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::
         names.push_back({b.copper_layers[l]});
         if (l < b.copper_user_names.size() && !b.copper_user_names[l].empty()) names.back().push_back(b.copper_user_names[l]);
     }
-    auto file = std::make_shared<RuleFile>(parse_rule_file(text.str(), names));
+    auto file = std::make_shared<RuleFile>(parse_rule_file(text.str(), names, rules.class_assignments.get()));
     if (!creepage)
         for (auto& r : file->rules)
             for (const auto& k : r.constraints)

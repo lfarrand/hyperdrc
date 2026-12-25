@@ -254,6 +254,7 @@ public:
             if (classes_[n].size() == 1 && classes_[n][0] == "Default") classes_[n].clear();
             names_.emplace(b.nets[n], static_cast<int>(n));
         }
+        set_footprint_classes(r);
     }
     std::string_view net_name(int n) const override {
         return n >= 0 && static_cast<std::size_t>(n) < b_.nets.size() ? std::string_view(b_.nets[static_cast<std::size_t>(n)]) : std::string_view();
@@ -290,6 +291,21 @@ public:
     int group_parent(int g) const override {
         return g >= 0 && static_cast<std::size_t>(g) < b_.groups.size() ? b_.groups[static_cast<std::size_t>(g)].parent : -1;
     }
+    std::string_view footprint_field(int fp, std::string_view name) const override {
+        return fp >= 0 && static_cast<std::size_t>(fp) < b_.footprints.size() ? b_.footprints[static_cast<std::size_t>(fp)].field(name)
+                                                                             : std::string_view();
+    }
+    const std::vector<std::string>& footprint_classes(int fp) const override {
+        return fp >= 0 && static_cast<std::size_t>(fp) < footprint_classes_.size() ? footprint_classes_[static_cast<std::size_t>(fp)] : none_;
+    }
+    // KiCad's EDA_ANGLE::Normalize180.
+    double footprint_angle(int fp) const override {
+        if (fp < 0 || static_cast<std::size_t>(fp) >= b_.footprints.size()) return 0;
+        double a = std::fmod(b_.footprints[static_cast<std::size_t>(fp)].angle, 360.0);
+        if (a <= -180.0) a += 360.0;
+        if (a > 180.0) a -= 360.0;
+        return a;
+    }
     std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int layer) const override {
         if (!areas_) return std::nullopt;
         const int c = areas_->call(fn, arg);
@@ -305,7 +321,25 @@ private:
     const Board& b_;
     const AreaTable* areas_ = nullptr;
     std::vector<std::vector<std::string>> classes_;
+    std::vector<std::vector<std::string>> footprint_classes_;  // empty when no rule asks
+    const std::vector<std::string> none_;
     std::map<std::string, int> names_;
+
+    void set_footprint_classes(const Rules& r) {
+        if (!r.custom || std::none_of(r.custom->rules.begin(), r.custom->rules.end(),
+                                      [](const DruRule& d) { return d.condition && d.condition->uses_component_class; }))
+            return;
+        footprint_classes_.reserve(b_.footprints.size());
+        const int back = b_.copper_index("B.Cu");
+        for (std::size_t f = 0; f < b_.footprints.size(); ++f) {
+            RuleItem it;
+            it.type = RuleItemType::Footprint;
+            it.footprint = static_cast<int>(f);
+            it.layer = b_.footprints[f].back ? back : 0;
+            it.group = b_.footprints[f].group;
+            footprint_classes_.push_back(component_classes_of(b_.footprints[f].component_classes, r.class_assignments.get(), *this, it));
+        }
+    }
 };
 
 // The value a distance rule requires between two shapes, and the custom rule behind it.
@@ -1466,11 +1500,8 @@ struct Checker {
             const auto& [fn, arg] = areas.calls[c];
             auto& out = call_targets[c];
             if (fn >= AreaFn::IntersectsCourtyard) {
-                for (std::size_t f = 0; f < board.footprints.size(); ++f) {
-                    const Footprint& fp = board.footprints[f];
-                    if (kicad_matches(arg, fp.reference) || (arg.find(':') != std::string::npos && kicad_matches(arg, fp.lib_id)))
-                        out.push_back(static_cast<int>(f));
-                }
+                for (std::size_t f = 0; f < board.footprints.size(); ++f)
+                    if (footprint_selected(world, static_cast<int>(f), arg)) out.push_back(static_cast<int>(f));
             } else if (looks_like_uuid(arg)) {
                 for (int z : zone_order)
                     if (board.zones[static_cast<std::size_t>(z)].uuid == arg) {

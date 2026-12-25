@@ -34,6 +34,8 @@ class Board:
         self.dru = dru
         self.default_class = default_class or {}
         self.project_patterns = []
+        self.version = 20241229
+        self.class_assignments = []
 
     def uuid(self, fixed=None):
         if fixed:
@@ -101,10 +103,10 @@ class Board:
                    '\n\t\t(31 "F.CrtYd" user "F.Courtyard")\n\t\t(29 "B.CrtYd" user "B.Courtyard")'
                    '\n\t\t(35 "F.Fab" user)\n\t\t(33 "B.Fab" user)')
         nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(self.nets))
-        return ('(kicad_pcb\n\t(version 20241229)\n\t(generator "hyperdrc-tests")\n\t(generator_version "9.0")\n'
+        return ('(kicad_pcb\n\t(version %d)\n\t(generator "hyperdrc-tests")\n\t(generator_version "9.0")\n'
                 '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")\n'
                 '\t(layers\n%s\n\t)\n\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t)\n%s\n%s\n)\n') % (
-                    layers, nets, "\n".join(self.items))
+                    self.version, layers, nets, "\n".join(self.items))
 
     def project(self):
         ds = {"rules": self.rules}
@@ -117,8 +119,12 @@ class Board:
         ns = {"classes": classes, "meta": {"version": 4}}
         if self.project_patterns:
             ns["netclass_patterns"] = self.project_patterns
-        return {"board": {"design_settings": ds}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
-                "net_settings": ns}
+        out = {"board": {"design_settings": ds}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
+               "net_settings": ns}
+        if self.class_assignments:
+            out["component_class_settings"] = {"assignments": self.class_assignments, "meta": {"version": 0},
+                                               "sheet_component_classes": {"enabled": False}}
+        return out
 
     def write(self, folder=HERE):
         with open(os.path.join(folder, self.name + ".kicad_pcb"), "w", encoding="utf-8", newline="\n") as f:
@@ -1990,6 +1996,181 @@ def area_rules():
     return b
 
 
+def rule_fields(name="rule_fields"):
+    """Item 66: getField(). One footprint for each case, with a rule for it that disallows it if
+    KiCad gives the field that text. Only a footprint has fields: a pad, a track and an absent B
+    give an empty text, which is a value ('!=' is true for it)."""
+    prop = lambda n, v: '(property "%s" "%s" (at 0 2 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))' % (n, v, b.uuid())
+    bare = lambda n, v: '(property "%s" "%s")' % (n, v)
+    text = lambda kind, v, end="": '(fp_text %s "%s" (at 0 3 0) (layer "F.Fab")%s (uuid "%s") (effects (font (size 1 1))))' % (kind, v, end, b.uuid())
+    b = Board(name)
+    # The content of the footprint, and the condition on it. X: KiCad finds the condition true.
+    volt = lambda: prop("Voltage", "230V")
+    cases = [
+        (volt, "A.getField('Voltage') == '230V'"),                                      # X
+        (volt, "A.getField('Voltage') != '230V'"),
+        (volt, "A.getField('Voltage') == '230v'"),                                      # X: the text in any case
+        (volt, "A.getField('voltage') == '230V'"),                                      # the name exactly
+        (volt, "A.getField('Volt*') == '230V'"),                                        # the name is no pattern
+        (volt, "A.getField('Voltage') == '2?0*'"),                                      # X: the text of the rule is
+        (volt, "A.getField('None') == ''"),                                             # X: no such field
+        (volt, "A.getField('None') != 'x'"),                                            # X
+        (volt, "A.getField('Voltage')"),                                                # text is not true
+        (volt, "A.getField('Voltage') > 1mm"),                                          # nor a number
+        (volt, "AB.getField('Voltage') == '230V'"),                                     # X: AB is A
+        (volt, "B.getField('Voltage') == ''"),                                          # X: there is no B
+        (lambda: prop("Empty", ""), "A.getField('Empty') == ''"),                       # X
+        (lambda: prop("Empty", ""), "A.getField('Empty') == '?*'"),
+        (lambda: prop("Star", "a*c"), "'abc' == A.getField('Star')"),                   # the text of a field is no pattern
+        (lambda: prop("Star", "a*c"), "A.getField('Star') == 'a*c'"),                   # X
+        (lambda: prop("Value", "10\u00b5F"), "A.getField('Value') == '10?F'"),          # X: '?' is a character, not a byte
+        (lambda: prop("Value", "10\u00b5F"), "A.getField('Value') == '10??F'"),
+        (lambda: prop("Value", "10\u00b5F"), "A.getField('Value') == '10\u00b5f'"),     # X
+        (lambda: prop("Note", '5 \\"in\\" (x)'), "A.getField('Note') == '5 ?in? (x)'"),  # X
+        (lambda: "", "A.getField('Reference') == 'F*' && A.getField('Datasheet') == ''"),  # X: always there
+        (lambda: prop("Datasheet", "~"), "A.getField('Datasheet') == '~'"),             # X
+        (lambda: prop("Value", "${REFERENCE}"), "A.getField('Value') == 'F*'"),         # not expanded
+        (lambda: prop("Value", "${REFERENCE}"), "A.getField('Value') == '?{*}'"),       # X
+        (lambda: volt() + prop("Voltage", "12V"), "A.getField('Voltage') == '12V'"),    # X: the last one
+        (lambda: prop("Footprint", "a:b"), "A.getField('Footprint') == 'a:b'"),         # never a field
+        (lambda: prop("ki_fp_filters", "R_*"), "A.getField('ki_fp_filters') != ''"),    # nor this
+        # Before file version 20230620 these are not fields, or are the description:
+        (lambda: bare("Sheetname", "top"), "A.getField('Sheetname') == 'top'"),
+        (lambda: bare("Sheet file", "top"), "A.getField('Sheet file') == 'top'"),
+        (lambda: bare("ki_keywords", "k"), "A.getField('ki_keywords') == 'k'"),
+        (lambda: bare("ki_description", "d"), "A.getField('Description') == 'd'"),
+        (lambda: prop("", "a") + prop("", "b"), "A.getField('Field43') == 'b'"),        # X: numbered from 42
+        (lambda: text("user", "h", " (hide yes)"), "A.getField('Field4') == 'h'"),      # X: hidden text is a field
+        (lambda: volt() + text("user", "h", " hide"), "A.getField('Field5') == 'h'"),   # X
+        (lambda: text("user", "h"), "A.getField('Field4') == 'h'"),                     # text that shows is not
+        (lambda: text("value", "4k7 %R"), "A.getField('Value') == '4k7 ?{REF*}'"),  # X
+        (lambda: text("value locked", "4k7"), "A.getField('Value') == '4k7'"),          # X
+    ]
+    smd = '(size 1 1) (layers "F.Cu" "F.Mask")'
+    dru = ["(version 1)"]
+    for i, (content, cond) in enumerate(cases):
+        ref = "F%d" % (i + 1)
+        b.footprint(ref, 5 * (i % 10), 10 * (i // 10), 0, [("1", "smd", "rect", (0, 0), 0, smd)], extra=content())
+        dru.append("(rule %s (condition \"A.Reference == '%s' && %s\") (constraint disallow footprint))" % (ref, ref, cond.replace('"', '\\"')))
+    # Items that are not footprints: X for the pad of F1, the track W and the pair C, D.
+    b.track(0, 40, 5, 40, 0.2, "F.Cu", "W").track(10, 40, 15, 40, 0.2, "F.Cu", "V")
+    b.track(20, 40, 25, 40, 0.2, "F.Cu", "C").track(20, 40.5, 25, 40.5, 0.2, "F.Cu", "D")
+    b.track(30, 40, 35, 40, 0.2, "F.Cu", "E").track(30, 40.5, 35, 40.5, 0.2, "F.Cu", "G")
+    dru += [
+        "(rule pad_none (condition \"A.memberOfFootprint('F1') && A.getField('Voltage') == ''\") (constraint disallow pad))",
+        "(rule pad_volt (condition \"A.memberOfFootprint('F2') && A.getField('Voltage') == '230V'\") (constraint disallow pad))",
+        "(rule w (condition \"A.NetName == 'W' && A.getField('Voltage') != 'x' && B.getField('Voltage') == ''\") (constraint track_width (min 0.3mm)))",
+        "(rule v (condition \"A.NetName == 'V' && A.getField('Voltage') == 'x'\") (constraint track_width (min 0.3mm)))",
+        "(rule c (condition \"A.NetName == 'C' && B.getField('Voltage') == ''\") (constraint clearance (min 0.4mm)))",
+        "(rule e (condition \"A.NetName == 'E' && B.getField('Voltage') == 'G'\") (constraint clearance (min 0.4mm)))"]
+    b.dru = "\n".join(dru) + "\n"
+    b.outline(-5, -5, 55, 45)
+    return b
+
+
+def rule_fields_old():
+    """The same board as a file of KiCad 7, where some properties are not fields."""
+    b = rule_fields("rule_fields_old")
+    b.version = 20221018
+    return b
+
+
+def assign(name, conditions, op="ALL"):
+    """A component class assignment of the project: conditions are {type: primary value}."""
+    return {"component_class": name, "conditions_operator": op,
+            "conditions": {k: {"primary": v} for k, v in conditions.items()} or None}
+
+
+def component_classes():
+    """Item 67: component classes, from the board file and from the project's assignments. Row 1:
+    each footprint has the same row of pads, and pad n is not allowed when condition n is true, so
+    the findings are a table of KiCad's answers (footprint by condition). N1 has no class, C1 has
+    one, C2 has two (not in name order in the file), C3 has one from the file and more from the
+    project; R1 to R5 only have classes from the project (by sheet and by group too). Row 2: classes of A and B compared (two
+    pairs of pads 0.3 mm apart, 0.5 mm when the classes are equal), a class as the selector of a
+    courtyard (a via in it is not allowed), and the footprint as the item itself. Row 3: the
+    outline graphic and the milled slot of a footprint with a class, 0.6 mm from a track (1 mm for
+    that class), and those of a footprint without a class (allowed)."""
+    conditions = [
+        "A.hasComponentClass('one')",
+        "A.hasComponentClass('ONE')",                # never: the name is case-sensitive
+        "A.hasComponentClass('o*')",                 # never: no wildcards
+        "A.ComponentClass == 'analog'",              # one of its classes
+        "A.ComponentClass == 'analog,power'",        # all of them, in name order
+        "A.ComponentClass == 'power,analog'",        # never
+        "A.componentclass == 'ANALOG'",              # not case-sensitive here
+        "A.ComponentClass == 'pow*'",
+        "A.ComponentClass == 'analog,p*'",
+        "A.ComponentClass != 'power'",
+        "A.ComponentClass == ''",                    # no class
+        "A.hasComponentClass('byref')",
+        "A.hasComponentClass('byfp')",
+        "A.hasComponentClass('back')",
+        "A.hasComponentClass('turned')",
+        "A.hasComponentClass('rot270')",             # never: KiCad's angles end at 180
+        "A.hasComponentClass('rotm90')",
+        "A.hasComponentClass('custom')",
+        "A.hasComponentClass('either')",
+        "A.memberOfFootprint('${class:one}')",
+        "A.memberOfFootprint('${Class:ONE}')",       # never
+        "A.hasComponentClass('sheet')",
+        "A.hasComponentClass('group')",
+    ]
+    rules = "".join('(rule c%d (condition "A.Pad_Number == \'%d\' && %s") (constraint disallow pad))\n' % (i, i, c)
+                    for i, c in enumerate(conditions, 1))
+    dru = "(version 1)\n" + rules + """(rule same (condition "A.NetName == 'M*' && B.NetName == 'M*' && A.ComponentClass == B.ComponentClass") (constraint clearance (min 0.5mm)))
+(rule yard (condition "A.intersectsCourtyard('${Class:yard}')") (constraint disallow via))
+(rule itself (condition "A.hasComponentClass('yard')") (constraint disallow footprint))
+(rule not_in_itself (condition "A.memberOfFootprint('N1')") (constraint disallow footprint))
+(rule cutout (condition "A.hasComponentClass('cutout')") (constraint edge_clearance (min 1mm)))
+"""
+    b = Board("component_classes", dru=dru)
+    b.class_assignments = [
+        assign("byref", {"REFERENCE": " R1, R2,R3 "}),       # not R2: the name is ' R2'
+        assign("byfp", {"FOOTPRINT": "hyperdrc:R2"}),
+        assign("back", {"SIDE": "Back"}),
+        assign("turned", {"SIDE": "Front", "ROTATION": "90"}),
+        assign("rot270", {"ROTATION": "270"}),
+        assign("rotm90", {"ROTATION": "-90"}),
+        assign("custom", {"CUSTOM": "A.Reference == '*4' && A.Type == 'Footprint'"}),
+        assign("either", {"REFERENCE": "R1", "ROTATION": "Any", "SIDE": "Back"}, "ANY"),
+        assign("one", {"REFERENCE": "C3,R3"}),
+        assign("sheet", {"SHEET_NAME": "/power/"}),         # not the sheet /power/buck/
+        assign("group", {"CUSTOM": "A.memberOfGroup('G*')"}),
+    ]
+    b.outline(-5, -5, 115, 65)
+    grouped = "67676767-0000-4000-8000-000000000001"
+    classes = lambda *names: "(component_classes %s)" % " ".join('(class "%s")' % n for n in names)
+    pads = [(str(i), "smd", "rect", (0, 1.0 * i), 0, '(size 0.5 0.5) (layers "$S.Cu" "$S.Mask")') for i in range(1, len(conditions) + 1)]
+    for i, (ref, angle, back, extra) in enumerate((
+            ("N1", 0, False, ""), ("C1", 0, False, classes("one")), ("C2", 0, False, classes("power", "analog")),
+            ("C3", 0, False, '(sheetname "/power/") ' + classes("power")), ("R1", 0, False, '(sheetname "/power/buck/")'),
+            ("R2", 0, True, '(sheetname "/power/")'))):
+        b.footprint(ref, 10 * i, 0, angle, pads, back=back, extra=extra, uid=grouped if ref == "R2" else None)
+    group(b, "G1", [grouped])
+    b.footprint("R3", 60, 0, 90, pads)
+    b.footprint("R4", 85, 10, 270, pads)
+    b.footprint("R5", 85, 20, 90, pads, back=True)
+    # Row 2.
+    def one_pad(net):
+        return [("1", "smd", "rect", (0, 0), 0, SMD + ' (net %d "%s")' % (b.net(net), net))]
+    for i, (ca, cb) in enumerate(((classes("x", "y"), classes("y", "x")), (classes("x"), classes("x", "y")), ("", ""))):
+        b.footprint("M%da" % i, 10 * i, 35, 0, one_pad("M%dA" % i), extra=ca)
+        b.footprint("M%db" % i, 10 * i + 1.3, 35, 0, one_pad("M%dB" % i), extra=cb)
+    b.footprint("Y1", 40, 35, 0, one_pad("Y"), extra=courtyard(b, -1, -1, 4, 1) + " " + classes("yard"))
+    b.footprint("Y2", 50, 35, 0, one_pad("Y"), extra=courtyard(b, -1, -1, 4, 1))
+    b.via(42.5, 35, 0.6, 0.3, "V").via(52.5, 35, 0.6, 0.3, "V")
+    # Row 3.
+    slot = [("", "np_thru_hole", "oval", (5, 0), 0, '(size 1 2) (drill oval 1 2) (layers "*.Cu" "*.Mask")')]
+    for ref, x, extra in (("E1", 5, classes("cutout")), ("E2", 25, "")):
+        hole = ('(fp_circle (center 0 0) (end 1 0) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))'
+                % b.uuid())
+        b.footprint(ref, x, 50, 0, slot, extra=(hole + " " + extra).strip())
+        b.track(x - 1.5, 51.7, x + 1.5, 51.7, 0.2, "F.Cu", "T")          # 0.6 from the circle
+        b.track(x + 4.5, 51.7, x + 6.5, 51.7, 0.2, "F.Cu", "T")          # 0.6 from the slot
+    return b
+
+
 def creep_zones_board(folder=HERE):
     """Creepage from zone fills (KiCad fills the pours first, as in zones_board): an HV pour on
     F.Cu against an LV track, and an LV pour on B.Cu against an HV track."""
@@ -2014,6 +2195,9 @@ def creep_zones_board(folder=HERE):
     b.write(folder)
     with open(os.path.join(folder, "creep_zones.kicad_pcb"), "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
+
+
+BOARDS += [rule_fields, rule_fields_old, component_classes]
 
 
 def main():
