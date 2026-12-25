@@ -345,8 +345,33 @@
     "cause": "A pair on several layers has an error on one layer and a warning on a different one."
   },
   {
+    "seed": 104060059,
+    "date": "2026-12-25",
+    "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
+  },
+  {
+    "seed": 104061006,
+    "date": "2026-12-25",
+    "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
+  },
+  {
     "seed": 104061373,
     "date": "2026-12-25",
     "cause": "A rotated trapezoid pad puts its annular width at a 1 nm integer-polygon tie."
+  },
+  {
+    "seed": 104063396,
+    "date": "2026-12-25",
+    "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
+  },
+  {
+    "seed": 104063752,
+    "date": "2026-12-25",
+    "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
+  },
+  {
+    "seed": 104064375,
+    "date": "2026-12-25",
+    "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
   }
 ]

@@ -94,7 +94,7 @@ private:
     void index() {
         for (std::size_t i = 0; i < b_.tracks.size(); ++i) {
             const Track& t = b_.tracks[i];
-            add(Kind::Track, static_cast<int>(i), t.curved ? arc_box(t.geom, t.width / 2) : segment_box(t.a, t.b, t.width / 2),
+            add(Kind::Track, static_cast<int>(i), t.curved ? arc_box(t.geom, t.width / 2 + 2) : segment_box(t.a, t.b, t.width / 2),
                 bit(t.layer), t.net);
         }
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
@@ -231,8 +231,19 @@ private:
     static bool overlap(const CoreShape& p, const CoreShape& q) {
         const double d = closest_cores(p, q, p.r + q.r + 1).dist;
         // At a tie within a nanometre, KiCad's integer arithmetic decides (kicad_int.hpp).
-        if (p.curved || q.curved || p.poly || q.poly)
-            if (auto hit = kicad_int::collision(p, q, d - p.r - q.r, 0)) return hit->hit;
+        if (p.curved || q.curved || p.poly || q.poly) {
+            const double gap = d - p.r - q.r;
+            const auto a = kicad_int::collision(p, q, gap, 0);
+            if (a && a->hit) return true;
+            // SHAPE_ARC::NearestPoints(SHAPE_ARC) is asymmetric: for concentric arcs it stops at
+            // the first endpoint of the receiver inside the other arc, and adjusts the receiver
+            // before the argument. In KiCad's connectivity pass (CN_VISITOR::operator()),
+            // CN_ITEM::BBox() clears m_dirty before each query, so both directions run and either
+            // hit connects the two arcs.
+            if (p.curved && q.curved && !p.arc.line && !q.arc.line)
+                if (const auto b = kicad_int::collision(q, p, gap, 0); b && b->hit) return true;
+            if (a) return false;
+        }
         if (const auto t = kicad_tie(p, q, d - p.r - q.r)) return kicad_int::collides(*t, 0, kicad_half(p.r), kicad_half(q.r));
         return d == 0 || d - p.r - q.r < 0;
     }
