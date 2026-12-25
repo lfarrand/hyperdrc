@@ -24,6 +24,8 @@ pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; b
 then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
 drawn from the grammar hyperdrc supports.
 The generator also tests track angles and segment lengths on about 40% of the boards.
+About a third have rules on the pour or footprint of the pair itself ('A' and 'B' as the
+argument of an area function), with pours whose fill does not follow the outline.
 
 `run` fails (exit 1) on a missed or extra finding, a severity difference, a checker failure,
 or an incomplete check. HyperDRC must report a complete check even with findings and exit 2.
@@ -208,6 +210,7 @@ class Gen:
                         "track_width": [], "via_diameter": [], "hole_size": [], "annular_width": []}
         self.areas = []           # names of rule areas, for intersectsArea()
         self.creepage = False     # the board has creepage rules (creepage_rules())
+        self.pair = None          # the clearance (nm) that its rules on pairs ask for (pair_rules())
         self.shape = None         # a generator of its own when the board has track shape rules (shape_rules())
         self.cells = [(x, y) for x in range(self.W // self.CELL) for y in range(self.H // self.CELL)]
         self.r.shuffle(self.cells)
@@ -576,7 +579,78 @@ class Gen:
             else:
                 near = sorted({t for t in self.targets["clearance" if kind == "creepage" else kind] if t > 0})
                 body = "(min %smm)" % mm(r.choice(near or [200000]))
+            if (self.c.seed + len(self.c.dru)) % 3 == 0:
+                cond = cond.replace("memberOfGroup(", "memberOf(")   # KiCad's old name
             self.c.dru.append('(rule m%d (condition "%s") (constraint %s %s))' % (len(self.c.dru) + 1, cond, kind, body))
+
+    AREA_FNS = ["intersectsArea", "enclosedByArea", "intersectsKeepout", "insideArea"]
+    COURTYARD_FNS = [a + b + "Courtyard" for a in ("intersects", "inside") for b in ("", "Front", "Back")]
+
+    def pair_rules(self):
+        """On about a third of the boards, rules with the 'A' and 'B' forms of the area and
+        courtyard functions, and with KiCad's old names for these; pair_items() then places
+        the items they are about. From a generator of their own once the rest of the board is
+        made, as membership()."""
+        r = self.pair_r = random.Random(self.c.seed * 2654435761 + 68)
+        if r.random() >= 0.35:
+            return
+        self.pair = r.choice([300000, 400000, 500000])
+        fn, self.pair_tight = r.choice(self.AREA_FNS), True
+        cond = r.choice(["A.%s('B')", "A.%s('B')", "B.%s('A')", "A.%s('B') && B.NetName == 'N*'", "A.%s('B') || A.%s('A')"])
+        cond = cond.replace("%s", fn)
+        if fn == "enclosedByArea":
+            self.pair_tight = False   # KiCad measures a round end on a polygon outside it
+        elif fn != "intersectsArea":
+            # KiCad keeps one answer per pour and area for both functions, though they look at
+            # its outline and its fill: which one it keeps depends on the order it asks in.
+            cond = "%s.Type != 'Zone' && (%s)" % (cond[0], cond)
+        sev = r.choice(["", "", "", "(severity warning) "])
+        self.c.dru.append('(rule p1 %s(condition "%s") (constraint clearance (min %smm)))' % (sev, cond, mm(self.pair)))
+        fn = r.choice(self.COURTYARD_FNS)
+        self.c.dru.append('(rule p2 (condition "A.%s(\'%s\')") (constraint disallow footprint))' % (fn, r.choice("AAAB")))
+
+    def pour(self, net, layer, outline, fill, priority=0):
+        """A pour with its fill given, not made by KiCad, so that it need not follow the outline."""
+        pts = lambda ring: " ".join("(xy %s %s)" % (mm(x), mm(y)) for x, y in ring)
+        self.c.add('\t(zone (net %d) (net_name "%s") (layer "%s") (uuid "%s") (hatch edge 0.5) (priority %d)'
+                   ' (connect_pads (clearance 0.1)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes)'
+                   ' (polygon (pts %s)) (filled_polygon (layer "%s") (pts %s)))' % (
+                       self.c.net(net), net, layer, self.c.uuid(), priority, pts(outline), layer, pts(fill)))
+
+    def pair_items(self):
+        """The items of pair_rules(): a track or a via beside a pour's fill, inside, across or
+        outside its outline; two pours; and footprints with a courtyard."""
+        r = self.pair_r
+        box = lambda x0, y0, x1, y1: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        for _ in range(r.randint(2, 4)):
+            cx, cy = self.cell()
+            net, lay = r.choice(["N1", "N2", "LV1"]), r.choice(self.c.copper())
+            g, w = self.pair + r.choice(INEXACT_DELTAS_NM), r.choice([150000, 200000, 250000])
+            left = [cx, cx - g - w // 2, cx - 2500000]            # outside, across, inside
+            if self.pair_tight:
+                left += [cx - g - d for d in (400, 600)]          # the DRC epsilon is 500 nm
+            fill = box(cx, cy - 1500000, cx + 3000000, cy + 1500000)
+            self.pour(net, lay, box(r.choice(left), cy - 2000000, cx + 3000000, cy + 2000000), fill)
+            if r.random() < 0.6:
+                self.track((cx - g - w // 2, cy - 1000000), (cx - g - w // 2, cy + 1000000), w, lay, "N3")
+            else:
+                other = r.choice(self.c.copper())
+                if other != lay:                                  # the same fill, on another layer
+                    self.pour(net, other, box(r.choice(left), cy - 2000000, cx + 3000000, cy + 2000000), fill)
+                self.via((cx - g - 300000, cy), 600000, 300000, "N3")
+        cx, cy = self.cell()
+        g, e = self.pair + r.choice(INEXACT_DELTAS_NM), 1000000
+        ell = [(cx, cy), (cx + 4 * e, cy), (cx + 4 * e, cy + e), (cx + e, cy + e), (cx + e, cy + 4 * e), (cx, cy + 4 * e)]
+        lay = r.choice(self.c.copper())
+        self.pour("N1", lay, r.choice([ell, box(cx, cy, cx + 4 * e, cy + 4 * e)]), ell)
+        self.pour("N4", lay, box(cx + 2 * e, cy + 2 * e, cx + r.choice([3, 5]) * e, cy + 3 * e),
+                  box(cx + e + g, cy + e + g, cx + 3 * e, cy + 3 * e), 1)
+        for i in range(r.randint(1, 3)):
+            back, side = r.random() < 0.4, r.choice(["F", "B", None])
+            pads = [("1", "smd", "rect", (0, 0), 0, self.pad_body("rect", (800000, 500000), "B" if back else "F", "N1"))]
+            extra = ('(fp_rect (start -1.5 -1.5) (end 1.5 1.5) (stroke (width 0.05) (type default)) (fill no) (layer "%s.CrtYd")'
+                     ' (uuid "%s"))' % (side, self.c.uuid())) if side else ""
+            self.footprint("C%d" % i, self.cell(), r.choice([0, 90, 180]), back, pads if r.random() < 0.7 else [], extra)
 
     def custom_rule(self):
         r = self.r
@@ -911,14 +985,23 @@ class Gen:
             lines = [((R, 0), (W - R, 0)), ((W, R), (W, H - R)), ((W - R, H), (R, H)), ((0, H - R), (0, R))]
             arcs = [((W - R, 0), (W - k, k), (W, R)), ((W, H - R), (W - k, H - k), (W - R, H)),
                     ((R, H), (k, H - k), (0, H - R)), ((0, R), (k, k), (R, 0))]
+            pieces = []
             for (p, q) in lines:
-                self.c.add('\t(gr_line (start %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
+                pieces.append('\t(gr_line (start %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
                     mm(p[0]), mm(p[1]), mm(q[0]), mm(q[1]), stroke, self.c.uuid()))
             for (s, m, e) in arcs:
                 if self.r.random() < 0.5:      # either direction
                     s, e = e, s
-                self.c.add('\t(gr_arc (start %s %s) (mid %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
+                pieces.append('\t(gr_arc (start %s %s) (mid %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
                     mm(s[0]), mm(s[1]), mm(m[0]), mm(m[1]), mm(e[0]), mm(e[1]), stroke, self.c.uuid()))
+            # Half of them as one rectangle with a corner radius: the same outline. Drawn from a
+            # generator of its own, so the other items of each board stay what they were (the
+            # numbers of the footprints change).
+            if random.Random(self.c.seed * 2654435761 + 101).random() < 0.5:
+                pieces = ['\t(gr_rect (start 0 0) (end %s %s) (radius %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+                    mm(W), mm(H), mm(R), stroke, uuid.uuid5(NAMESPACE, "%d/outline" % self.c.seed))]
+            for piece in pieces:
+                self.c.add(piece)
         self.c.fixed = len(self.c.items)
         cx, cy = self.cell()
         self.hole = (cx, cy, self.pick([1000000, 1500000]))
@@ -935,6 +1018,9 @@ class Gen:
         # 10.0.8's creepage from them (src/kicad_creep.cpp; docs/PLAN.md section 3).
         for _ in range(self.r.randint(6, 16)):
             getattr(self, self.pick(self.MOTIFS))()
+        self.pair_rules()
+        if self.pair:
+            self.pair_items()
         self.membership()
         self.shape_rules()
         return self.c

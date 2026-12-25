@@ -40,6 +40,9 @@ bool penetrates(const CoreShape& s, const Polygon& area, double eps);
 // The same for a filled polygon.
 bool penetrates(const Polygon& p, const Polygon& area, double eps);
 
+// The same for a footprint graphic as drawn: its line, and its inside when it is filled.
+bool penetrates(const FpGraphic& g, const Polygon& area, double eps);
+
 // Whether the shape lies entirely inside `area` (on its outline counts as inside).
 bool enclosed(const CoreShape& s, const Polygon& area);
 bool enclosed(const Polygon& p, const Polygon& area);

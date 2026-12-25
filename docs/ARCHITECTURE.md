@@ -16,12 +16,12 @@ nanometre, and every value read from a file is rounded to one).
 | `scan.hpp/.cpp` (internal) | The scan: finds parentheses, quotes and newlines 64 bytes at a time (SSE2, NEON, or 8-byte words), and from them the extent and line of each top-level item, on one or more threads. |
 | `file_text.hpp/.cpp` (internal) | A private copy of the board file, made with checks for a change to the file meanwhile. |
 | `parallel.hpp` (internal) | Runs a few pieces of work on a thread each; the error of the lowest-numbered piece is thrown. |
-| `board.hpp/.cpp` | The board model: copper stack, nets (KiCad ≤ 9 net table or KiCad 10 names), tracks, exact arcs, vias, Edge.Cuts graphics, footprints (placement, attributes, net ties, overrides, courtyard graphics), pads (shape, padstack layers, holes and slots, overrides) and zones (outline, fills, rule-area flags). |
+| `board.hpp/.cpp` | The board model: copper stack, nets (KiCad ≤ 9 net table or KiCad 10 names), tracks, exact arcs, vias, Edge.Cuts graphics (a rectangle with a corner radius as KiCad divides it: sides and arcs), footprints (placement, attributes, net ties, overrides, courtyard graphics), pads (shape, padstack layers, holes and slots, overrides) and zones (outline, fills, rule-area flags). |
 | `pad.hpp/.cpp` | Pad copper and holes as exact shapes in board coordinates: circles and ovals as segments with a radius, rectangles, round-rects, chamfered rects, trapezoids and custom pads as polygons (with a radius where rounded). |
 | `polygon.hpp/.cpp` | Polygons with holes (even-odd), with a grid index of edges and a banded point-in-polygon test for large ones; exact distances from points, segments, arcs and other polygons. |
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
 | `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.8's integer distances between straight shapes (`SEG::NearestPoint`, `SquaredDistance`, `Intersects`, the circle and segment `Collide`, an exact `rescale`), for ties within a nanometre. |
-| `kicad_arc.hpp/.cpp` (internal) | KiCad 10.0.9 uses `CalcArcCenter` to round the centre and measures the radius from the start point. The reader uses this geometry for tracks, custom pads and outline arcs. It sets `Board::incomplete_geometry` for the two-chord fallback (arcs and circles), arcs in Edge.Cuts polygons and three-point arcs with equal ends and a different midpoint. The reader also sets it for an Edge.Cuts graphic that it skips (a Bezier curve or an arc in the format before KiCad 6). |
+| `kicad_arc.hpp/.cpp` (internal) | KiCad 10.0.9 uses `CalcArcCenter` to round the centre and measures the radius from the start point. The reader uses this geometry for tracks, custom pads and outline arcs. It sets `Board::incomplete_geometry` for the two-chord fallback (arcs and circles), arcs in Edge.Cuts polygons (a rounded rectangle is one when it is filled, or in a footprint turned by other than a multiple of 90 degrees) and three-point arcs with equal ends and a different midpoint. The reader also sets it for an Edge.Cuts graphic that it skips (a Bezier curve or an arc in the format before KiCad 6). |
 | `track_checks.hpp/.cpp` (internal) | What KiCad 10.0.9 measures for `track_angle` and `track_segment_length`: the joint of two tracks and its angle, a track's length, the polygon KiCad draws for a pad, and whether a point is in a pad. |
 | `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). |
 | `areas.hpp/.cpp` (internal) | Courtyards from their graphics, and the area tests: overlap deeper than the DRC epsilon, enclosure, track keepouts. |
@@ -43,10 +43,10 @@ nanometre, and every value read from a file is rounded to one).
 
 On large boards the file, not the check, is the cost: 77% of the 85 MB Jetson demo is
 footprints and 16% zone fills. The reader builds only what it uses: top-level `segment`,
-`arc`, `via`, `gr_*`, `footprint` and `zone` items, and inside footprints only pads, zones,
-Edge.Cuts and courtyard graphics and copper-layer items (others are skipped by counting
-parentheses, respecting quoted strings and counting lines). A scan uses a bit mask for each
-64 bytes to find parentheses, quotes and newlines.
+`arc`, `via`, `gr_*`, `footprint`, `zone` and `group` items, and inside footprints only pads,
+zones, groups, Edge.Cuts and courtyard graphics and copper-layer items (others are skipped by
+counting parentheses, respecting quoted strings and counting lines). A scan uses a bit mask for
+each 64 bytes to find parentheses, quotes and newlines.
 
 For a footprint, the reader checks the full text of each simple placement, layer, UUID and
 surface-mount pad. If the field has the expected form, the reader keeps its position in
@@ -254,19 +254,19 @@ clean (exit 3).
 
 **Groups and sheets.** The reader puts each item in its group once it has read the whole board,
 as KiCad does: a group names its members by id, and they can come after it in the file. An item
-is in one group at most, and a group can be in a group. The reader appends each
-`members` list. The last `id` or `uuid` identifies a plain group. For a generated
-group the first field gives the identifier. `memberOfGroup()` looks at the item's own
-group, or at its footprint's group if it has none, and then at each group around that one. A pad
-that is in a group inside its footprint is thus not in the footprint's group. `memberOfSheet()`
-and `memberOfSheetOrChildren()` compare the sheet path of the item's footprint; an item that is
-not in a footprint is in no sheet. The group is part of the interned `RuleItem` only if a rule
-asks for it. KiCad refuses the whole rule file if one of these functions has no name to look for,
-and HyperDRC does the same. Names are compared with a port of `wxString::Matches`, which is not a
-usual wildcard match (`a*?` matches `a`).
+is in one group at most, and a group can be in a group. The reader appends each `members` list.
+The last `id` or `uuid` identifies a plain group. For a generated group the first field gives
+the identifier. `memberOfGroup()` (or its old name `memberOf()`) looks at the item's own group,
+or at its footprint's group if it has none, and then at each group around that one. A pad that
+is in a group inside its footprint is thus not in the footprint's group. `memberOfSheet()` and
+`memberOfSheetOrChildren()` compare the sheet path of the item's footprint; an item that is not
+in a footprint is in no sheet. The group is part of the interned `RuleItem` only if a rule asks
+for it. KiCad refuses the whole rule file if one of these functions has no name to look for,
+and HyperDRC does the same. Names are compared with a port of `wxString::Matches`, which is not
+a usual wildcard match (`a*?` matches `a`).
 
-**Area and courtyard functions** (`intersectsArea`, `enclosedByArea`, `intersectsKeepout` and
-the deprecated `insideArea`, `intersectsCourtyard` and its front and back forms) depend on
+**Area and courtyard functions** (`intersectsArea`, `enclosedByArea`, `intersectsKeepout`,
+`intersectsCourtyard` and its front and back forms, and their deprecated `inside...` names) depend on
 geometry, not on what an item is. They are answered once, before checking: for each call in
 the rule file and each item, a layer mask of where it holds (bit 63: with no particular
 layer). Items with equal masks share an *area class*, which is part of their interned
@@ -276,7 +276,14 @@ area's outline is shrunk by the DRC epsilon before items are tested against it (
 along a keepout doesn't count), a zone is tested by its outline (by its fill for
 `intersectsKeepout`), a footprint by its courtyard, and a courtyard is the closed outline its
 graphics make (lines and arcs chained within 20 µm; an open chain is malformed and matches
-nothing), shrunk by 5 µm.
+nothing), shrunk by 5 µm. The front courtyard is the footprint's own front: `B.CrtYd` for a
+footprint on the back.
+
+With `'A'` or `'B'` as the argument, the area is the zone of the pair (any zone, not only a rule
+area) and the courtyard is that of the footprint under test; an item of another kind gives
+false. These answers are also found before checking, against each zone whose box meets the
+item's, and the ones that hold are kept in the area class with the zone they are for. The zone
+is then part of its own `RuleItem`.
 
 ## Creepage
 

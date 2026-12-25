@@ -48,6 +48,12 @@ public:
         if (fn == AreaFn::IntersectsCourtyard) return arg == "U1" && item.footprint == 0;
         return arg == "zoneA" && item.id == 1;
     }
+    // An item is in every zone with a number above its own, and in its own footprint's courtyard.
+    std::optional<bool> area_of(AreaFn fn, const RuleItem& target, const RuleItem& item, int layer) const override {
+        if (layer == 3) return std::nullopt;
+        if (fn >= AreaFn::IntersectsCourtyard) return target.footprint == item.footprint;
+        return target.zone > item.zone;
+    }
 
 private:
     std::vector<std::string> none_;
@@ -322,6 +328,108 @@ TEST_CASE("Net and Fabrication_Property, and && / || stop early", "[dru]") {
     CHECK_FALSE(evaluate(compile_condition("A.NetName == 'GND' && A.NetName == 'nope'"), w, a, nullptr, 0));
 }
 
+TEST_CASE("'A' and 'B' as the argument of an area function are the items of the pair", "[dru][area]") {
+    World w;
+    RuleItem t = track(1, 0), z1 = track(2, 0), z2 = track(3, 0), f = track(0, 0), p = pad(1, 4);
+    z1.type = z2.type = RuleItemType::Zone;
+    z1.zone = 1;
+    z2.zone = 2;
+    f.type = RuleItemType::Footprint;
+    f.footprint = 4;
+    auto holds = [&](const std::string& cond, const RuleItem& a, const RuleItem* b, int layer = 0) {
+        const Condition c = compile_condition(cond);
+        REQUIRE(c.error.empty());
+        REQUIRE(c.unsupported.empty());
+        return evaluate(c, w, a, b, layer);
+    };
+    for (const char* fn : {"intersectsArea", "enclosedByArea", "intersectsKeepout", "insideArea"}) {
+        INFO(fn);
+        const std::string call = std::string(".") + fn;
+        CHECK(holds("A" + call + "('B')", t, &z1));
+        CHECK(holds("A" + call + "('B')", z1, &t));   // tried both ways round
+        CHECK(holds("B" + call + "('A')", t, &z1));
+        CHECK(holds("A" + call + "('B')", z1, &z2));
+        CHECK_FALSE(holds("A" + call + "('B') && A.NetName == 'DM'", z1, &z2));  // which one is which counts
+        CHECK_FALSE(holds("A" + call + "('A')", z1, &t));                        // the other item, or itself
+        CHECK_FALSE(holds("A" + call + "('B')", t, &p));                         // not a zone
+        CHECK_FALSE(holds("A" + call + "('B')", t, nullptr));                    // no other item
+        CHECK_FALSE(holds("A" + call + "('B')", t, &z1, 3));                     // the world can't answer
+    }
+    for (const char* fn : {"intersectsCourtyard", "intersectsFrontCourtyard", "intersectsBackCourtyard", "insideCourtyard",
+                           "insideFrontCourtyard", "insideBackCourtyard"}) {
+        INFO(fn);
+        const std::string call = std::string("A.") + fn;
+        CHECK(holds(call + "('A')", f, nullptr));
+        CHECK_FALSE(holds(call + "('B')", f, nullptr));
+        CHECK_FALSE(holds(call + "('A')", p, nullptr));  // a pad isn't its footprint
+        CHECK_FALSE(holds(call + "('B')", p, &t));
+        CHECK_FALSE(holds(call + "('A')", z1, nullptr));
+    }
+    const Condition c = compile_condition("A.intersectsArea('A') || B.intersectsArea('B') || A.intersectsArea('a')");
+    CHECK(c.area_item_calls == std::vector<AreaFn>{AreaFn::IntersectsArea});
+    REQUIRE(c.area_calls.size() == 1);  // the lower case one is a name
+    CHECK(c.area_calls[0].second == "a");
+    CHECK(c.per_item);
+}
+
+TEST_CASE("the old names of the rule functions", "[dru][area]") {
+    const std::pair<const char*, AreaFn> kOld[] = {{"insideArea", AreaFn::IntersectsKeepout},
+                                                   {"insideCourtyard", AreaFn::IntersectsCourtyard},
+                                                   {"insideFrontCourtyard", AreaFn::IntersectsFrontCourtyard},
+                                                   {"insideBackCourtyard", AreaFn::IntersectsBackCourtyard}};
+    for (const auto& [name, fn] : kOld) {
+        INFO(name);
+        const Condition c = compile_condition(std::string("A.") + name + "('x')");
+        CHECK(c.unsupported.empty());
+        REQUIRE(c.area_calls.size() == 1);
+        CHECK(c.area_calls[0].first == fn);
+    }
+    World w;
+    RuleItem a = track(1, 0), b = track(1, 0);
+    a.group = 1;  // a group with no name, in 'Buck A'
+    const Condition m = compile_condition("A.memberOf('Buck*')");
+    CHECK(m.unsupported.empty());
+    CHECK(m.uses_group);
+    CHECK(m.per_item);
+    CHECK(evaluate(m, w, a, nullptr, 0));
+    CHECK_FALSE(evaluate(m, w, b, nullptr, 0));
+    CHECK_FALSE(evaluate(compile_condition("A.memberOf('BUCK*')"), w, a, nullptr, 0));
+    CHECK_FALSE(evaluate(compile_condition("B.memberOf('Buck*')"), w, a, nullptr, 0));
+    // No name to look for: KiCad rejects the file (kicad-cli 10.0.9). It takes the last argument,
+    // and a property has no text while the rule compiles.
+    for (const auto& [bad, what] : {std::pair{"A.memberOf('')", "missing group name"}, {"A.memberOf()", "missing group name"},
+                                    {"A.intersectsArea('')", "missing area name"}, {"A.enclosedByArea()", "missing area name"},
+                                    {"A.insideArea()", "missing area name"}, {"A.intersectsKeepout('x','')", "missing area name"},
+                                    {"A.intersectsArea(A.Reference)", "missing area name"}, {"A.insideCourtyard('')", "missing footprint name"},
+                                    {"A.intersectsBackCourtyard(A.Reference)", "missing footprint name"},
+                                    {"A.memberOfFootprint('')", "missing footprint name"}, {"A.memberOfFootprint()", "missing footprint name"},
+                                    {"A.memberOfFootprint(A.Reference)", "missing footprint name"},
+                                    {"A.memberOfFootprint('x','')", "missing footprint name"},
+                                    {"A.fromTo(A.memberOfFootprint(''),'x')", "missing footprint name"},
+                                    {"A.memberOfFootprint(foo)", "unrecognized item"},
+                                    {"A.fromTo(A.intersectsArea(''),'x')", "missing area name"}, {"A.intersectsArea(foo)", "unrecognized item"}}) {
+        INFO(bad);
+        CHECK(compile_condition(bad).error.find(what) == 0);
+    }
+    // The six courtyard functions, and no other name of that form.
+    for (const char* fn : {"intersectsCourtyard", "intersectsFrontCourtyard", "intersectsBackCourtyard", "insideCourtyard",
+                           "insideFrontCourtyard", "insideBackCourtyard"}) {
+        INFO(fn);
+        CHECK(compile_condition(std::string("A.") + fn + "('')").error.find("missing footprint name") == 0);
+        CHECK(compile_condition(std::string("A.") + fn + "('U1')").error.empty());
+    }
+    for (const char* bad : {"A.intersectsFooCourtyard('')", "A.intersectsFooCourtyard('U1')", "A.insideFooCourtyard()"}) {
+        INFO(bad);
+        CHECK(compile_condition(bad).error.find("unrecognized function") == 0);
+    }
+    for (const char* fine : {"A.intersectsArea('x','y')", "A.intersectsKeepout('','x')", "A.memberOfFootprint('','x')"}) {
+        INFO(fine);
+        const Condition c = compile_condition(fine);
+        CHECK(c.error.empty());
+        CHECK(c.unsupported.size() == 1);
+    }
+}
+
 TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
     World w;
     RuleItem a = track(1, 0);
@@ -343,13 +451,15 @@ TEST_CASE("geometry, unsupported and malformed conditions", "[dru]") {
     CHECK(compile_condition("B.NetName == 'x'").uses_b);
     CHECK(compile_condition("AB.isCoupledDiffPair()").uses_b);
     CHECK_FALSE(compile_condition("A.NetName == 'x'").uses_b);
+    CHECK(compile_condition("A.intersectsArea('B')").uses_b);
+    CHECK_FALSE(compile_condition("A.intersectsArea('A')").uses_b);
     // layer use is found in the compiled condition, whatever the spelling
     CHECK(compile_condition("L.layer == 'B.Cu'").uses_layer);
     CHECK(compile_condition("A.LAYER == 'B.Cu'").uses_layer);
     CHECK(compile_condition("A.existsOnLayer('In1.Cu')").uses_layer);
     CHECK_FALSE(compile_condition("A.NetName == 'Layer'").uses_layer);
 
-    Condition u = compile_condition("A.fromTo('U1-*', 'U2-*') && A.Pin_Name == 'x' && A.memberOf('g')");
+    Condition u = compile_condition("A.fromTo('U1-*', 'U2-*') && A.Pin_Name == 'x' && A.getField('g') == 'y'");
     CHECK(u.error.empty());
     REQUIRE(u.unsupported.size() == 3);
     CHECK_THAT(u.unsupported[0], ContainsSubstring("fromTo()"));
@@ -667,6 +777,7 @@ TEST_CASE("flat and board-bound conditions agree with the tree evaluator", "[dru
         it.cache_index = i++;
     }
     items.back().type = RuleItemType::Footprint;
+    items[items.size() - 2].type = RuleItemType::Zone;
     items[2].layer = 9;  // disabled layer
     std::vector<std::string> terms{
         "A.NetClass == B.NetClass", "A.NetClass != 'HS,*'", "B.NetClass == 'Fast'", "A.Net == B.Net",
@@ -681,7 +792,9 @@ TEST_CASE("flat and board-bound conditions agree with the tree evaluator", "[dru
         "A.intersectsArea('zoneA')", "B.enclosedByArea('zoneA')", "A.intersectsKeepout('zoneA')",
         "A.insideArea('unknown')", "A.intersectsCourtyard('U1')", "B.intersectsFrontCourtyard('U1')",
         "B.intersectsBackCourtyard('U1')", "A.insideCourtyard('U1')", "A.insideFrontCourtyard('U1')",
-        "B.insideBackCourtyard('U1')", "null == null", "'A' != 'a'", "0 / 0", "!0", "1 + 2 * 3 == 7",
+        "B.insideBackCourtyard('U1')", "A.intersectsArea('B')", "B.enclosedByArea('A')",
+        "A.intersectsArea('A')", "A.intersectsCourtyard('B')", "B.insideFrontCourtyard('A')",
+        "A.memberOf('Buck A*?')", "null == null", "'A' != 'a'", "0 / 0", "!0", "1 + 2 * 3 == 7",
         "A.NetName == B.NetName && A.Net != 0", "B.isCoupledDiffPair()", "A.Width != null", "B.Net",
         "A.Net + (B.Net + (A.Net + (B.Net + (A.Net + (B.Net + (A.Net + (B.Net + A.Net)))))))"};
     const std::vector<std::string> ops{"+", "-", "*", "/", "<", "<=", ">", ">=", "==", "!=", "&&", "||"};

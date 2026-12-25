@@ -212,3 +212,34 @@ TEST_CASE("penetrates: outlines on top of each other overlap", "[areas]") {
     // Overlapping along an edge by less than the depth.
     CHECK_FALSE(penetrates(square(0, 0, 1e6, 400), sq, 500));
 }
+
+TEST_CASE("penetrates: a footprint graphic as drawn", "[areas]") {
+    const Polygon area({{{0, 0}, {10000, 0}, {10000, 10000}, {0, 10000}}});
+    const double eps = 500;
+    FpGraphic line;
+    line.kind = "fp_line";
+    line.a = {0, 0};
+    line.b = {10000, 0};
+    CHECK_FALSE(penetrates(line, area, eps));  // a hairline on the outline
+    line.width = 1200;
+    CHECK(penetrates(line, area, eps));
+    FpGraphic rect;                            // round the area, clear of it
+    rect.kind = "fp_rect";
+    rect.pts = {{-5000, -5000}, {15000, -5000}, {15000, 15000}, {-5000, 15000}};
+    rect.width = 100;
+    CHECK_FALSE(penetrates(rect, area, eps));
+    rect.filled = true;
+    CHECK(penetrates(rect, area, eps));
+    FpGraphic circle;
+    circle.kind = "fp_circle";
+    circle.geom = full_circle({5000, 5000}, 9000);
+    circle.curved = true;
+    circle.a = circle.geom.s;
+    circle.b = circle.geom.e;
+    CHECK_FALSE(penetrates(circle, area, eps));
+    circle.filled = true;
+    CHECK(penetrates(circle, area, eps));
+    circle.filled = false;
+    circle.geom = full_circle({5000, 5000}, 3000);
+    CHECK(penetrates(circle, area, eps));
+}

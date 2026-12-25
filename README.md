@@ -30,7 +30,8 @@ large-radius arcs that KiCad measures with two chords. This also applies to a
 three-point arc with equal ends and a different midpoint, and to Edge.Cuts graphics
 that it does not read: Bezier curves and arcs in the format before KiCad 6. Use KiCad to check
 these boards. A circle specified with a centre and an end point is supported if its
-radius is less than about 1.074 m.
+radius is less than about 1.074 m. So is a rectangle with rounded corners, except one that is
+filled or in a footprint turned by an angle that is not a multiple of 90 degrees.
 
 CI checks the demo boards, the test boards, 200 fixed seeds and all previous failed seeds in
 [the regression list](tools/parity_seeds.json). A missed or extra

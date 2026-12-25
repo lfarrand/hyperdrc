@@ -774,6 +774,71 @@ private:
         Vec operator()(Vec p) const { return rotate_board(p, angle) + at; }
     };
 
+    // An arc of the outline as KiCad places it: the centre is found in the footprint's own frame,
+    // then turned.
+    void add_drawn_arc(const SNode& n, int item, Vec s, Vec m, Vec e, const Placement& place) {
+        const DrawnArc d = drawn_arc(s, m, e);
+        const ArcPoints q = shape_arc_points({place(d.centre), place(d.start), place(d.end)});
+        Arc a;
+        bool large = false;
+        if (make_arc(s, m, e, a) && make_kicad_arc(q.start, q.mid, q.end, a, &large)) add_edge(n, item, place(s), place(e), &a);
+        else add_edge(n, item, place(s), place(e));
+        if (large) note_large_arc(n);
+    }
+
+    // EDA_SHAPE::SetCornerRadius: at most half of the shorter side, in whole nm.
+    static double corner_radius(double r, Vec a, Vec b) {
+        return std::clamp(r, 0.0, std::floor(std::min(std::abs(b.x - a.x), std::abs(b.y - a.y)) / 2));
+    }
+
+    // A rectangle with rounded corners (r > 0), as KiCad divides it (ROUNDRECT::TransformToPolygon):
+    // sides and quarter circles, or two half circles when a side has no straight part. The pieces
+    // go round in one direction, each from the end of the one before.
+    void add_round_rect(const SNode& n, int item, Vec a, Vec b, double r, const Placement& place) {
+        // KiCad turns the two corners by a multiple of 90 degrees and divides the result. At
+        // other angles it makes a polygon first, and then turns that. A filled rectangle is
+        // measured as a polygon too.
+        const bool square = std::fmod(place.angle, 90.0) == 0;
+        const bool polygon = !square || fill_of(n, "rect", stroke_width(n), true);
+        if (square) {
+            a = place(a);
+            b = place(b);
+        }
+        const Placement last = square ? Placement{} : place;
+        const Vec lo{std::min(a.x, b.x), std::min(a.y, b.y)}, hi{std::max(a.x, b.x), std::max(a.y, b.y)};
+        auto side = [&](Vec from, Vec to) {
+            if (from.x == to.x && from.y == to.y) return;  // a circle has no sides
+            add_edge(n, item, last(from), last(to));
+        };
+        auto arc = [&](Vec c, Vec from, Vec to, Vec out) {  // `out`: the direction of its middle
+            const Vec mid{std::round(c.x + out.x * r), std::round(c.y + out.y * r)};
+            if (polygon) add_edge_arc(n, item, last(from), last(mid), last(to));  // notes the polygon's chords
+            else add_drawn_arc(n, item, from, mid, to, last);
+        };
+        constexpr double h = 0.70710678118654752440;  // M_SQRT1_2
+        const double x0 = lo.x + r, x1 = hi.x - r, y0 = lo.y + r, y1 = hi.y - r;  // the arcs' centres
+        if (y0 == y1) {
+            side({x0, lo.y}, {x1, lo.y});
+            arc({x1, y0}, {x1, lo.y}, {x1, hi.y}, {1, 0});
+            side({x1, hi.y}, {x0, hi.y});
+            arc({x0, y0}, {x0, hi.y}, {x0, lo.y}, {-1, 0});
+        } else if (x0 == x1) {
+            arc({x0, y0}, {lo.x, y0}, {hi.x, y0}, {0, -1});
+            side({hi.x, y0}, {hi.x, y1});
+            arc({x0, y1}, {hi.x, y1}, {lo.x, y1}, {0, 1});
+            side({lo.x, y1}, {lo.x, y0});
+        } else {
+            side({x0, lo.y}, {x1, lo.y});
+            arc({x1, y0}, {x1, lo.y}, {hi.x, y0}, {h, -h});
+            side({hi.x, y0}, {hi.x, y1});
+            arc({x1, y1}, {hi.x, y1}, {x1, hi.y}, {h, h});
+            side({x1, hi.y}, {x0, hi.y});
+            arc({x0, y1}, {x0, hi.y}, {lo.x, y1}, {-h, h});
+            side({lo.x, y1}, {lo.x, y0});
+            arc({x0, y0}, {lo.x, y0}, {x0, lo.y}, {-h, -h});
+        }
+    }
+
     // An outline graphic (gr_* or fp_* on Edge.Cuts), placed.
     void add_outline(const SNode& n, const Placement& place) {
         const std::string h = n.head().substr(3);  // gr_ or fp_
@@ -786,16 +851,9 @@ private:
                 notes_.add("outline arc in the pre-KiCad-6 format (no mid point) skipped: checks against the board outline are not complete", n.line);
                 return;
             }
-            // As KiCad places it: the centre is found in the footprint's own frame, then turned.
             const Vec s = point(req(n, "start")), m = point(req(n, "mid")), e = point(req(n, "end"));
             check_arc_ends(n, s, m, e);
-            const DrawnArc d = drawn_arc(s, m, e);
-            const ArcPoints q = shape_arc_points({place(d.centre), place(d.start), place(d.end)});
-            Arc a;
-            bool large = false;
-            if (make_arc(s, m, e, a) && make_kicad_arc(q.start, q.mid, q.end, a, &large)) add_edge(n, item, place(s), place(e), &a);
-            else add_edge(n, item, place(s), place(e));
-            if (large) note_large_arc(n);
+            add_drawn_arc(n, item, s, m, e, place);
         } else if (h == "circle") {
             Vec c = place(point(req(n, "center")));
             Arc a = full_circle(c, length(place(point(req(n, "end"))) - c));
@@ -803,8 +861,14 @@ private:
             if (kicad_large_circle(a.r)) note_large_arc(n);
         } else if (h == "rect") {
             Vec a = point(req(n, "start")), b = point(req(n, "end"));
-            Vec pts[] = {place(a), place({b.x, a.y}), place(b), place({a.x, b.y}), place(a)};
-            for (int i = 0; i < 4; ++i) add_edge(n, item, pts[i], pts[i + 1]);
+            const SNode* radius = n.find("radius");
+            const double r = radius ? corner_radius(coord(*radius, 1), a, b) : 0;
+            if (r > 0) {
+                add_round_rect(n, item, a, b, r, place);
+            } else {
+                Vec pts[] = {place(a), place({b.x, a.y}), place(b), place({a.x, b.y}), place(a)};
+                for (int i = 0; i < 4; ++i) add_edge(n, item, pts[i], pts[i + 1]);
+            }
         } else if (h == "poly") {  // straight runs between points, arcs where given; closed
             Vec first{}, last{};
             bool any = false;

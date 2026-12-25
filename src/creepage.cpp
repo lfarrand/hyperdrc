@@ -122,17 +122,17 @@ bool segments_meet(Vec u, Vec v, Vec p, Vec q) {
 // kTol: 1e-4 to 1e-2 lose paths that touch a corner (49 to 50 of 2,690 fuzz inputs differ).
 constexpr double kArgTol = 1e-6;
 template <class F>
-double golden_min(F&& f, double lo, double hi, double& arg) {
+double golden_min(F&& f, double lo, double hi, double& arg, double tol = kArgTol) {
     double best = f(lo);
     arg = lo;
-    if (!(hi - lo > kArgTol)) return best;
+    if (!(hi - lo > tol)) return best;
     if (const double v = f(hi); v < best) {
         best = v;
         arg = hi;
     }
     constexpr double g = 0.6180339887498949;
     double a = lo, b = hi, c = b - g * (b - a), d = a + g * (b - a), fc = f(c), fd = f(d);
-    for (int it = 0; it < 200 && b - a > kArgTol; ++it) {
+    for (int it = 0; it < 200 && b - a > tol; ++it) {
         if (fc <= fd) {
             b = d;
             d = c;
@@ -155,42 +155,19 @@ double golden_min(F&& f, double lo, double hi, double& arg) {
     return best;
 }
 
-// The minimum of f(s1, s2) over a box: a coarse grid finds the basin, nested golden-section
-// searches refine it (exact for a jointly convex f). Without `refine`, the least on the grid:
-// an upper bound of the minimum.
+// The minimum of f(s1, s2) over a box, for a jointly convex f, by nested golden-section searches
+// over the whole box. (A search from the best point of a coarse grid is not enough: across a
+// thin board the valley where the two points are opposite each other falls between grid points.)
 template <class F>
-double box_min(F&& f, double lo1, double hi1, double lo2, double hi2, double& s1, double& s2, bool refine = true) {
-    constexpr int N = 12;
-    const double st1 = (hi1 - lo1) / N, st2 = (hi2 - lo2) / N;
-    double best = kInf;
-    s1 = lo1;
-    s2 = lo2;
-    for (int i = 0; i <= N; ++i)
-        for (int j = 0; j <= N; ++j) {
-            const double a = i == N ? hi1 : lo1 + st1 * i, b = j == N ? hi2 : lo2 + st2 * j;
-            if (const double v = f(a, b); v < best) {
-                best = v;
-                s1 = a;
-                s2 = b;
-            }
-        }
-    if (!refine) return best;
-    const double a0 = std::max(lo1, s1 - st1), a1 = std::min(hi1, s1 + st1);
-    const double b0 = std::max(lo2, s2 - st2), b1 = std::min(hi2, s2 + st2);
-    double r1 = s1, r2 = s2;
-    const double v = golden_min(
+double convex_min(F&& f, double lo1, double hi1, double lo2, double hi2, double& s1, double& s2, double tol = kArgTol) {
+    golden_min(
         [&](double a) {
             double arg;
-            return golden_min([&](double b) { return f(a, b); }, b0, b1, arg);
+            return golden_min([&](double b) { return f(a, b); }, lo2, hi2, arg, tol);
         },
-        a0, a1, r1);
-    golden_min([&](double b) { return f(r1, b); }, b0, b1, r2);
-    if (v < best) {
-        best = f(r1, r2);
-        s1 = r1;
-        s2 = r2;
-    }
-    return best;
+        lo1, hi1, s1, tol);
+    golden_min([&](double b) { return f(s1, b); }, lo2, hi2, s2, tol);
+    return f(s1, s2);
 }
 
 // A conductor on its faces as capsules: (a, b, r) cores, plus its filled polygons.
@@ -255,6 +232,7 @@ struct WallPiece {
     Arc circle;        // arc: centre, radius, start angle, sweep
     double len = 0;    // arclength
     double start = 0;  // arclength of its start along the loop
+    Vec board{};       // straight: the unit normal to the board's side, zero if not known
     Vec at(double s) const {
         return arc ? circle.c + dir(circle.a0 + s / circle.r) * circle.r : a + e * s;
     }
@@ -310,9 +288,24 @@ void add_arc(Loop& l, Vec c, double r, double a0, double sweep) {
     }
 }
 
-Loop polygon_loop(const std::vector<Vec>& poly) {
+// `hole`: the board is outside the polygon, not inside. The board's side of an edge is looked up
+// near its ends and its middle, and left unknown where these differ (edges that cross).
+Loop polygon_loop(const std::vector<Vec>& poly, bool hole) {
     Loop l;
-    for (std::size_t i = 0; i < poly.size(); ++i) add_straight(l, poly[i], poly[(i + 1) % poly.size()]);
+    const PolyIndex index(poly);
+    for (std::size_t i = 0; i < poly.size(); ++i) {
+        add_straight(l, poly[i], poly[(i + 1) % poly.size()]);
+        WallPiece& w = l.pieces.back();
+        const Vec n{-w.e.y, w.e.x};
+        const double off = std::min(10.0, w.len / 100);
+        int left = 0, right = 0;
+        for (double t : {0.05, 0.5, 0.95}) {
+            left += index.inside(w.at(w.len * t) + n * off) != hole;
+            right += index.inside(w.at(w.len * t) - n * off) != hole;
+        }
+        if (left == 3 && right == 0) w.board = n;
+        if (left == 0 && right == 3) w.board = n * -1;
+    }
     return l;
 }
 
@@ -325,8 +318,10 @@ Loop capsule_loop(const Obstacle& o) {
     // Counter-clockwise: one side, round b's end, the other side, round a's end.
     const Vec u = unit(o.b - o.a), n{-u.y, u.x};
     add_straight(l, o.a - n * o.r, o.b - n * o.r);
+    l.pieces.back().board = n * -1;
     add_arc(l, o.b, o.r, angle_of(n * -1), std::numbers::pi);
     add_straight(l, o.b + n * o.r, o.a + n * o.r);
+    l.pieces.back().board = n;
     add_arc(l, o.a, o.r, angle_of(n), std::numbers::pi);
     return l;
 }
@@ -661,12 +656,12 @@ private:
     void build_loops() {
         if (surface_.outline.size() >= 3) {
             outline_loop_ = static_cast<int>(loops_.size());
-            loops_.push_back(polygon_loop(surface_.outline));
+            loops_.push_back(polygon_loop(surface_.outline, false));
         }
         for (const Obstacle& o : surface_.obstacles) {
             if (o.poly.size() >= 3) {
                 obstacle_loop_.push_back(static_cast<int>(loops_.size()));
-                loops_.push_back(polygon_loop(o.poly));
+                loops_.push_back(polygon_loop(o.poly, true));
             } else if (o.poly.empty() && o.r > 0) {
                 obstacle_loop_.push_back(static_cast<int>(loops_.size()));
                 loops_.push_back(capsule_loop(o));
@@ -1314,17 +1309,37 @@ private:
         return out;
     }
 
-    // A group's copper on one face that can be nearest to some point of a wall piece within the
-    // limit: the cores whose distance to the piece is at most both the limit and the most any
-    // core is from all of it, and the polygons whose box meets the piece's. group_reach over
-    // it equals group_reach over the whole group wherever that is within the limit.
-    // (Known limit: a piece that is never the nearest is left out even where every nearer one
-    // is cut off from the wall by something in the way. On a board whose copper is all on the
-    // board that needs a slot or cutout between the wall and all of the nearer copper along a
-    // whole wall piece; copper lying wholly inside a hole does it too.)
+    // One convex part of an end's length to a point of a wall piece, over the arclength range
+    // [lo, hi]: one core of a conductor, a stretch of the piece inside one of its polygons
+    // (length 0 there), or an end that is convex as a whole (a point, a circle).
+    //   lb: the least the length can be anywhere on the piece.
+    //   [i0, i1]: the arclengths where it can be as little as lb. Outside, it grows by at
+    //   least as much as the point moves away, which is as much as the wall step can save: a
+    //   core's ends projected onto a straight piece, widened by lb + r (the distance to a point
+    //   s along the wall from that projection is at least s - r). Everywhere, for an arc.
+    //   [c0, c1]: from the first to the last place in the range whose straight way to the
+    //   copper was tested and is clear (none where c0 > c1); set by reachable() only.
+    struct WallCand {
+        enum Kind { kWhole, kCore, kInside } kind = kWhole;
+        Core core;
+        double lo = 0, hi = 0, lb = 0, i0 = -kInf, i1 = kInf;
+        double c0 = kInf, c1 = -kInf;
+    };
+
+    // A group's copper on one face near a wall piece.
+    //   cores: those that can be nearest to some point of the piece within the limit: their
+    //   distance to the piece is at most both the limit and the most any core is from all of it.
+    //   polys: the polygons whose box meets the piece's.
+    //   least, omitted: the least distance of any core to the piece, and of any core that is
+    //   within the limit and not in `cores`.
+    //   all: every core within the limit and polygon as reachable() leaves them, made when first
+    //   needed. The nearest copper is not enough where something in the way cuts it off from
+    //   the wall: then copper further away gives the crossing.
     struct Local {
         std::vector<Core> cores;
         std::vector<const std::vector<Vec>*> polys;
+        double least = kInf, omitted = kInf;
+        std::unique_ptr<std::vector<WallCand>> all;
     };
     mutable std::map<const std::vector<Vec>*, Box> poly_box_;
     const Box& poly_box(const std::vector<Vec>* poly) const {
@@ -1347,8 +1362,15 @@ private:
             lb[k] = w.distance(c.a, c.b) - c.r;
             cap = std::min(cap, closest_point_segment(w0, c.a, c.b).dist - c.r + w.len);
         }
-        for (std::size_t k = 0; k < g.cores[f].size(); ++k)
-            if (lb[k] <= cap + kTol) out.cores.push_back(g.cores[f][k]);
+        for (std::size_t k = 0; k < g.cores[f].size(); ++k) {
+            out.least = std::min(out.least, std::max(0.0, lb[k]));
+            if (lb[k] <= cap + kTol) {
+                out.cores.push_back(g.cores[f][k]);
+            } else if (lb[k] <= limit_ + kTol) {
+                out.omitted = std::min(out.omitted, std::max(0.0, lb[k]));
+            }
+        }
+        if (!out.polys.empty()) out.least = 0;
         return out;
     }
 
@@ -1446,6 +1468,15 @@ private:
         }
     }
 
+    // No crossing between these ends is of use unless it is shorter than this: the limit, or the
+    // crossing kept between their nodes (a circle's node is only known once crossed).
+    double wall_cutoff(const End& ea, const End& eb) const {
+        if (ea.kind == End::kCircle || eb.kind == End::kCircle) return limit_ + kTol;
+        const auto lo = static_cast<std::uint64_t>(std::min(ea.id, eb.id)), hi = static_cast<std::uint64_t>(std::max(ea.id, eb.id));
+        const auto it = wall_at_.find(lo << 32 | hi);
+        return it == wall_at_.end() ? limit_ + kTol : std::min(limit_ + kTol, wall_kept_[it->second].cost);
+    }
+
     void wall_edges() {
         wall_edges_found();
         for (const WallEdge& e : wall_kept_) add_edge(e.a, e.b, e.cost, e.steps);
@@ -1509,7 +1540,7 @@ private:
             // Each group end's copper near each piece, made when first needed.
             std::vector<std::unique_ptr<Local>> near[2] = {std::vector<std::unique_ptr<Local>>(ends[0].size() * np),
                                                            std::vector<std::unique_ptr<Local>>(ends[1].size() * np)};
-            auto local = [&](int f, std::size_t e, std::size_t p) -> const Local* {
+            auto local = [&](int f, std::size_t e, std::size_t p) -> Local* {
                 const End& end = ends[f][e];
                 if (end.kind != End::kGroup) return nullptr;
                 auto& slot = near[f][e * np + p];
@@ -1534,13 +1565,7 @@ private:
                                 if (ba + across + bound[1][b * np + j] > limit_ + kTol) continue;
                                 const End &ea = ends[0][a], &eb = ends[1][b];
                                 if (ea.kind == End::kGroup && eb.kind == End::kGroup && ea.id == eb.id) continue;
-                                // No shorter than a crossing already kept between the same two
-                                // nodes (a circle's node is only known once crossed).
-                                if (ea.kind != End::kCircle && eb.kind != End::kCircle) {
-                                    const auto lo = static_cast<std::uint64_t>(std::min(ea.id, eb.id)), hi = static_cast<std::uint64_t>(std::max(ea.id, eb.id));
-                                    const auto it = wall_at_.find(lo << 32 | hi);
-                                    if (it != wall_at_.end() && ba + across + bound[1][b * np + j] >= wall_kept_[it->second].cost) continue;
-                                }
+                                if (ba + across + bound[1][b * np + j] >= wall_cutoff(ea, eb)) continue;
                                 for (int fa = 0; fa < 2; ++fa)
                                     for (int fb = 0; fb < 2; ++fb) {
                                         double lo1, hi1, lo2, hi2;
@@ -1553,39 +1578,176 @@ private:
         }
     }
 
-    // One convex part of an end's length to a point of a wall piece, over the arclength range
-    // [lo, hi]: one core of a conductor, a stretch of the piece inside one of its polygons
-    // (length 0 there), or an end that is convex as a whole (a point, a circle).
-    //   lb: the least the length can be anywhere on the piece.
-    //   [i0, i1]: the arclengths where it can be as little as lb. Outside, it grows by at
-    //   least as much as the point moves away, which is as much as the wall step can save: a
-    //   core's ends projected onto a straight piece, widened by lb + r (the distance to a point
-    //   s along the wall from that projection is at least s - r). Everywhere, for an arc.
-    struct WallCand {
-        enum Kind { kWhole, kCore, kInside } kind = kWhole;
-        Core core;
-        double lo = 0, hi = 0, lb = 0, i0 = -kInf, i1 = kInf;
-    };
-    void wall_cands(const End& e, int f, const WallPiece& W, double lo, double hi, const Local* local, std::vector<WallCand>& out) const {
-        if (e.kind != End::kGroup || !local) {
-            out.push_back({WallCand::kWhole, {}, lo, hi, end_bound(e, f, W), -kInf, kInf});
-            return;
+    // The arclengths in [lo, hi] of wall piece W from which the straight way to the capsule
+    // (a, b, r) does not go into the void behind W, as ranges on each of which the distance to
+    // the capsule is convex, each given to `fn(lo, hi)`. False if they are not all of [lo, hi].
+    //   A straight piece: the distance is convex on all of it. Copper that is partly behind it
+    //   is reached from where the piece runs over the copper, and from the side where the
+    //   nearest copper is in front; copper fully behind it only from the first.
+    //   An arc (always round a void): the distance is convex just where the nearest point is in
+    //   front of the arc's tangent. That changes only where the tangent goes through an end of
+    //   the core or is square to it, and at the ends of the arc's runs over the copper.
+    template <class F>
+    static bool wall_ranges(const WallPiece& W, Vec a, Vec b, double r, double lo, double hi, F&& fn) {
+        const Vec d = b - a;
+        const double L = length(d);
+        const Vec e = L > 0 ? d * (1 / L) : Vec{};
+        if (!(hi > lo)) {
+            fn(lo, hi);
+            return true;
         }
-        for (const Core& c : local->cores) {
-            WallCand k{WallCand::kCore, c, lo, hi, std::max(0.0, W.distance(c.a, c.b) - c.r), -kInf, kInf};
+        if (!W.arc) {
+            const double da = dot(a - W.a, W.board), db = dot(b - W.a, W.board);  // 0 if the side is not known
+            if (da >= -kTol && db >= -kTol) {
+                fn(lo, hi);
+                return true;
+            }
+            // Where W runs over the capsule: over a disc at an end, or over its straight part.
+            double q0 = kInf, q1 = -kInf;
+            auto over = [&](double s0, double s1) {
+                q0 = std::min(q0, s0);
+                q1 = std::max(q1, s1);
+            };
+            for (Vec p : {a, b}) {
+                const double h = cross(W.e, p - W.a), s = dot(p - W.a, W.e);
+                if (std::abs(h) <= r) over(s - std::sqrt(r * r - h * h), s + std::sqrt(r * r - h * h));
+            }
+            const double turn = cross(e, W.e), along = dot(e, W.e), h0 = cross(e, W.a - a), at0 = dot(e, W.a - a);
+            if (std::abs(turn) > 1e-12) {
+                double s0 = (-r - h0) / turn, s1 = (r - h0) / turn;
+                if (s0 > s1) std::swap(s0, s1);
+                if (std::abs(along) > 1e-12) {
+                    const double f0 = -at0 / along, f1 = (L - at0) / along;
+                    s0 = std::max(s0, std::min(f0, f1));
+                    s1 = std::min(s1, std::max(f0, f1));
+                }
+                if (s0 <= s1) over(s0, s1);
+            }
+            if (std::max(da, db) > 0) {
+                // One end is in front: the nearest copper is, on that end's side of the crossing.
+                const double front = da > db ? -along : along;
+                (front >= 0 ? q1 : q0) = front >= 0 ? kInf : -kInf;
+            }
+            q0 = std::max(q0, lo);
+            q1 = std::min(q1, hi);
+            if (q0 <= q1) fn(q0, q1);
+            return false;
+        }
+        const Vec c = W.circle.c;
+        const double R = W.circle.r;
+        std::vector<double> ts{lo, hi};
+        auto add = [&](double angle) {
+            double turn = angle - W.circle.a0;
+            turn -= kTwoPi * std::floor(turn / kTwoPi);
+            if (turn * R > lo && turn * R < hi) ts.push_back(turn * R);
+        };
+        auto sides = [&](double middle, double cosine) {
+            if (!(std::abs(cosine) <= 1)) return;
+            add(middle - std::acos(cosine));
+            add(middle + std::acos(cosine));
+        };
+        for (Vec p : {a, b}) {
+            const double m = length(p - c);
+            if (!(m > 0)) continue;
+            sides(angle_of(p - c), (R - kTol) / m);
+            if (r > 0) sides(angle_of(p - c), (m * m + R * R - r * r) / (2 * m * R));
+            if (L == 0) break;
+        }
+        if (L > 0) {
+            add(angle_of(e));
+            add(angle_of(e * -1));
+            const Vec n{-e.y, e.x};
+            const double h = dot(a - c, n);
+            for (double side : {h - r, h + r})
+                if (std::abs(side) <= R) sides(angle_of(n), side / R);
+        }
+        std::sort(ts.begin(), ts.end());
+        double from = kInf;
+        bool whole = true;
+        for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
+            const Vec x = W.at((ts[i] + ts[i + 1]) / 2);
+            const Closest k = closest_point_segment(x, a, b);
+            if (k.dist <= r + kTol || dot(k.pb - c, x - c) >= (R - kTol) * R) {
+                from = std::min(from, ts[i]);
+                continue;
+            }
+            whole = false;
+            if (from < kInf) fn(from, ts[i]);
+            from = kInf;
+        }
+        if (from < kInf) fn(from, hi);
+        return whole;
+    }
+
+    // The same for the tangents to circle C, whose length has one minimum on each range given
+    // (it is convex, or grows by more than the wall step can save).
+    template <class F>
+    static void wall_ranges(const WallPiece& W, const Circle& C, double lo, double hi, F&& fn) {
+        std::vector<double> ts{lo, hi};
+        auto add = [&](double s) {
+            if (s > lo && s < hi) ts.push_back(s);
+        };
+        double front = -kInf;  // arc: the least cosine from C's direction in front of a tangent
+        const Vec to = W.arc ? C.c - W.circle.c : Vec{};
+        const double m = length(to);
+        if (!W.arc) {
+            const double h = cross(W.e, C.c - W.a), s = dot(C.c - W.a, W.e);
+            if (std::abs(h) < C.r) {
+                add(s - std::sqrt(C.r * C.r - h * h));
+                add(s + std::sqrt(C.r * C.r - h * h));
+            }
+        } else if (m > 0) {
+            const double R = W.circle.r;
+            front = (R - C.r - kTol) / m;
+            for (double cosine : {front, (m * m + R * R - C.r * C.r) / (2 * m * R)}) {
+                if (!(std::abs(cosine) <= 1)) continue;
+                for (double side : {-1.0, 1.0}) {
+                    double turn = angle_of(to) + side * std::acos(cosine) - W.circle.a0;
+                    turn -= kTwoPi * std::floor(turn / kTwoPi);
+                    add(turn * R);
+                }
+            }
+        }
+        std::sort(ts.begin(), ts.end());
+        for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
+            const Vec x = W.at((ts[i] + ts[i + 1]) / 2);
+            if (length(x - C.c) < C.r - kTol) continue;
+            if (W.arc && dot(x - W.circle.c, to) < front * m * W.circle.r) continue;
+            fn(ts[i], ts[i + 1]);
+        }
+    }
+
+    // The convex parts of an end's length to piece W on [lo, hi]. For a conductor: of the
+    // `cores` and `polys` given. False if a core is behind some of W (see wall_ranges).
+    bool wall_cands(const End& e, int f, const WallPiece& W, double lo, double hi, const std::vector<Core>* cores,
+                    const std::vector<const std::vector<Vec>*>* polys, std::vector<WallCand>& out) const {
+        if (e.kind != End::kGroup || !cores || !polys) {
+            auto put = [&](double q0, double q1) { out.push_back({WallCand::kWhole, {}, q0, q1, end_bound(e, f, W)}); };
+            if (e.kind == End::kCircle) wall_ranges(W, circles_[static_cast<std::size_t>(e.id)], lo, hi, put);
+            else wall_ranges(W, e.p, e.p, 0, lo, hi, put);
+            return true;
+        }
+        bool whole = true;
+        for (const Core& c : *cores) {
+            WallCand k{WallCand::kCore, c, lo, hi, std::max(0.0, W.distance(c.a, c.b) - c.r)};
             if (k.lb > limit_ + kTol) continue;
             if (!W.arc) {
                 const double pa = dot(c.a - W.a, W.e), pb = dot(c.b - W.a, W.e), free = k.lb + c.r;
                 k.i0 = std::min(pa, pb) - free;
                 k.i1 = std::max(pa, pb) + free;
             }
-            out.push_back(k);
+            const bool all = wall_ranges(W, c.a, c.b, c.r, lo, hi, [&](double q0, double q1) {
+                k.lo = q0;
+                k.hi = q1;
+                out.push_back(k);
+            });
+            whole = whole && all;
         }
-        if (!(hi > lo)) return;
+        if (!(hi > lo)) return whole;
         // Where the piece runs inside the conductor's polygons: between the places it meets
         // their edges (as fractions of [lo, hi]).
         const Vec u = W.at(lo), v = W.at(hi);
-        for (const auto* poly : local->polys) {
+        for (const auto* poly : *polys) {
             std::vector<double> ts{0, 1};
             for (std::size_t i = 0, j = poly->size() - 1; i < poly->size(); j = i++) {
                 const Vec p = (*poly)[j], q = (*poly)[i];
@@ -1615,34 +1777,135 @@ private:
                 out.push_back({WallCand::kInside, {}, z0, z1, 0, W.arc ? -kInf : z0, W.arc ? kInf : z1});
             }
         }
+        return whole;
     }
-    double wall_cand_length(const WallCand& k, const End& e, int f, Vec x, const Local* local) const {
+    double wall_cand_length(const WallCand& k, const End& e, int f, Vec x) const {
         switch (k.kind) {
         case WallCand::kCore: return std::max(0.0, closest_point_segment(x, k.core.a, k.core.b).dist - k.core.r);
         case WallCand::kInside: return 0;
         case WallCand::kWhole: break;
         }
-        return end_length(e, f, x, local);
+        return end_length(e, f, x);
+    }
+
+    // What keeps the straight way from x on a wall to `to` from being clear, as (item, the
+    // deepest or crossing point): holes, and edges of the board or a cutout.
+    struct Blocker {
+        int kind;
+        std::uint32_t a, b;
+        Vec at;
+    };
+    void blockers(Vec x, Vec to, std::vector<Blocker>& out) const {
+        out.clear();
+        const Vec d = to - x;
+        const double len = length(d);
+        body_.near(x, to, [&](const BodyIndex::Item& it) {
+            if (it.kind == BodyIndex::kRound) {
+                const Obstacle& o = surface_.obstacles[it.a];
+                if (!o.kicad_poly.empty()) return;
+                const Closest k = closest_segments(x, to, o.a, o.b);
+                if (k.dist < o.r - kTol) out.push_back({it.kind, it.a, 0, k.pa});
+                return;
+            }
+            if (it.kind != BodyIndex::kOutlineEdge && it.kind != BodyIndex::kObstacleEdge) return;
+            const auto& poly = it.kind == BodyIndex::kOutlineEdge ? surface_.outline : surface_.obstacles[it.a].poly;
+            const Vec p = poly[it.b == 0 ? poly.size() - 1 : it.b - 1], q = poly[it.b] - p;
+            const double den = cross(d, q);
+            if (den == 0) return;
+            const double t = cross(p - x, q) / den, s = cross(p - x, d) / den;
+            if (t * len > 1 && (1 - t) * len > 1 && s >= 0 && s <= 1) out.push_back({it.kind, it.a, it.b, x + d * t});
+        });
+    }
+
+    // The parts of a point's or a core's range from which its straight way over the board may
+    // be clear. A part is left out only on proof: at both its ends the same hole or edge is in
+    // the way. The straight ways from between them lie between those two and don't cross them,
+    // so they cross the line that joins the two places blocked, and that line is all within the
+    // hole (which is convex) or the edge. Other parts are halved, down to 1/1024 of the range.
+    // A path that only just gets past the thing in the way touches its corner or its side, and
+    // is found from there too.
+    void reachable(const End& e, const WallPiece& W, const WallCand& k, std::vector<WallCand>& out) const {
+        if (k.kind == WallCand::kInside || (k.kind == WallCand::kWhole && e.kind != End::kPoint)) {
+            out.push_back(k);
+            return;
+        }
+        const Vec a = k.kind == WallCand::kCore ? k.core.a : e.p, b = k.kind == WallCand::kCore ? k.core.b : e.p;
+        const double r = k.kind == WallCand::kCore ? k.core.r : 0;
+        struct Probe {
+            double s;
+            Vec x, foot;
+            bool open;
+            std::vector<Blocker> by;
+        };
+        auto probe = [&](double s) {
+            Probe p{s, W.at(s), {}, true, {}};
+            const Closest n = closest_point_segment(p.x, a, b);
+            p.foot = n.pb;
+            if (n.dist <= r) return p;
+            const Vec to = n.pb + unit(p.x - n.pb) * r;
+            p.open = clear(to, p.x);
+            if (!p.open) blockers(p.x, to, p.by);
+            return p;
+        };
+        auto shut = [&](const Probe& p, const Probe& q) {
+            const double sp = cross(b - a, p.x - a), sq = cross(b - a, q.x - a);
+            if (length(p.foot - q.foot) > kTol && !((sp > 0 && sq > 0) || (sp < 0 && sq < 0))) return false;
+            for (const Blocker& m : p.by)
+                for (const Blocker& n : q.by) {
+                    if (m.kind != n.kind || m.a != n.a || m.b != n.b) continue;
+                    if (!W.arc || closest_point_segment(W.circle.c, m.at, n.at).dist >= W.circle.r) return true;
+                }
+            return false;
+        };
+        WallCand part = k;
+        bool any = false;
+        auto keep = [&](const Probe& p, const Probe& q) {
+            if (!any) {
+                any = true;
+                part = k;
+                part.lo = p.s;
+            }
+            part.hi = q.s;
+            for (const Probe* z : {&p, &q}) {
+                if (!z->open) continue;
+                part.c0 = std::min(part.c0, z->s);
+                part.c1 = std::max(part.c1, z->s);
+            }
+        };
+        auto walk = [&](auto&& self, const Probe& p, const Probe& q, int depth) -> void {
+            if ((p.open && q.open) || depth == 0) return keep(p, q);
+            if (!p.open && !q.open && shut(p, q)) {
+                if (any) out.push_back(part);
+                any = false;
+                return;
+            }
+            const Probe m = probe((p.s + q.s) / 2);
+            self(self, p, m, depth - 1);
+            self(self, m, q, depth - 1);
+        };
+        walk(walk, probe(k.lo), probe(k.hi), 10);
+        if (any) out.push_back(part);
     }
 
     void cross_wall(const End& ea, const End& eb, const WallPiece& A, const WallPiece& B, double base, double lo1,
-                    double hi1, double lo2, double hi2, const Local* na, const Local* nb) {
+                    double hi1, double lo2, double hi2, Local* na, Local* nb) {
         const double T = surface_.thickness;
         // The crossing from A.at(s1) to B.at(s2) as graph edges, with each end's straight legs
-        // that are clear; `ka` and `kb` are the pieces of a conductor the crossing was found
-        // for, if any. Returns the least total length added (infinite: none was clear).
-        auto emit = [&](double s1, double s2, const WallCand* ka, const WallCand* kb) {
+        // that are clear; `ka` and `kb` are the parts of the ends it was found for. Returns the
+        // least total length added (infinite: none was clear). `only`: a conductor is reached
+        // at the core found, not also at its copper nearest to that point.
+        auto emit = [&](double s1, double s2, const WallCand& ka, const WallCand& kb, bool only) {
             const Vec x1 = A.at(s1), x2 = B.at(s2);
             const double ds = base + s2 - s1, across = std::sqrt(ds * ds + T * T);
             std::vector<Leg> la, lb;
-            end_legs(ea, 0, x1, la);
-            end_legs(eb, 1, x2, lb);
-            // Also straight to the piece the minimum was found for: the conductor's nearest
-            // copper at that point may be another piece, reached across something in the way.
-            for (const auto& [k, e, x, legs] : {std::tuple<const WallCand*, const End&, Vec, std::vector<Leg>&>{ka, ea, x1, la}, {kb, eb, x2, lb}}) {
-                if (!k || k->kind != WallCand::kCore) continue;
-                const Closest c = closest_point_segment(x, k->core.a, k->core.b);
-                if (c.dist > k->core.r) legs.push_back({e.id, c.pb + unit(x - c.pb) * k->core.r, c.dist - k->core.r});
+            for (const auto& [k, e, f, x, legs] : {std::tuple<const WallCand&, const End&, int, Vec, std::vector<Leg>&>{ka, ea, 0, x1, la}, {kb, eb, 1, x2, lb}}) {
+                if (!only || k.kind != WallCand::kCore) end_legs(e, f, x, legs);
+                // Also straight to the piece the minimum was found for: the conductor's nearest
+                // copper at that point may be another piece, across something in the way.
+                if (k.kind != WallCand::kCore) continue;
+                const Closest c = closest_point_segment(x, k.core.a, k.core.b);
+                if (c.dist > k.core.r) legs.push_back({e.id, c.pb + unit(x - c.pb) * k.core.r, c.dist - k.core.r});
+                else if (only) legs.push_back({e.id, x, 0});
             }
             double least = kInf;
             for (const Leg& p : la) {
@@ -1661,65 +1924,101 @@ private:
             }
             return least;
         };
-        if (!((ea.kind == End::kGroup && na) || (eb.kind == End::kGroup && nb))) {
-            // Points and circles: convex along the wall, one search.
-            auto cost = [&](double s1, double s2) {
-                const double ds = base + s2 - s1;
-                return end_length(ea, 0, A.at(s1), na) + std::sqrt(ds * ds + T * T) + end_length(eb, 1, B.at(s2), nb);
+        // A conductor's distance is the least over its pieces, which is not convex along the
+        // wall. Part by part it is convex, so the answer is the least over the pairs of parts,
+        // taken in the order of a lower bound of each and stopped when no pair left can beat the
+        // best crossing found whose legs are clear. Of a pair whose shortest crossing is blocked
+        // only paths that turn at the thing in the way are left, and those are found from there.
+        // `lost` is the least length of a crossing that was blocked.
+        double best = wall_cutoff(ea, eb), lost = kInf;
+        auto search = [&](const std::vector<WallCand>& ca, const std::vector<WallCand>& cb, bool only, int give_up) {
+            struct Pair {
+                double bound;
+                std::uint32_t a, b;
             };
-            double s1, s2;
-            if (box_min(cost, lo1, hi1, lo2, hi2, s1, s2) <= limit_ + kTol) emit(s1, s2, nullptr, nullptr);
+            std::vector<Pair> pairs;
+            for (std::uint32_t i = 0; i < ca.size(); ++i)
+                for (std::uint32_t j = 0; j < cb.size(); ++j) {
+                    const WallCand &x = ca[i], &y = cb[j];
+                    if (x.lb + y.lb + T > best) continue;
+                    // The least |ds| their ranges allow, and the least their copper allows without
+                    // paying more than it saves (see WallCand).
+                    const double dlo = base + y.lo - x.hi, dhi = base + y.hi - x.lo;
+                    const double range = dlo <= 0 && dhi >= 0 ? 0 : std::min(std::abs(dlo), std::abs(dhi));
+                    const double apart = std::max({0.0, base + y.i0 - x.i1, x.i0 - (base + y.i1)});
+                    const double d = std::max(range, apart);
+                    const double bound = x.lb + y.lb + std::sqrt(d * d + T * T);
+                    if (bound <= best) pairs.push_back({bound, i, j});
+                }
+            std::stable_sort(pairs.begin(), pairs.end(), [](const Pair& p, const Pair& q) { return p.bound < q.bound; });
+            for (const Pair& pr : pairs) {
+                if (pr.bound > best) break;
+                if (give_up == 0) {
+                    lost = 0;  // not known
+                    break;
+                }
+                const WallCand &x = ca[pr.a], &y = cb[pr.b];
+                auto one = [&](double t1, double t2) {
+                    const double ds = base + t2 - t1;
+                    return wall_cand_length(x, ea, 0, A.at(t1)) + std::sqrt(ds * ds + T * T) + wall_cand_length(y, eb, 1, B.at(t2));
+                };
+                double t1, t2;
+                // Most pairs lose by far, and a coarse search is enough to see that. To kCoarse in
+                // each argument it is off by at most 2 * kCoarse for the inner search (the length
+                // changes by at most 2 per argument), and by 1.6 times that for each step of the
+                // outer one misled by it: under 80 * kCoarse for the 25 steps a 20 mm piece takes.
+                // (Not for tangents, whose length can change faster.)
+                constexpr double kCoarse = 100;
+                if (ea.kind != End::kCircle && eb.kind != End::kCircle &&
+                    convex_min(one, x.lo, x.hi, y.lo, y.hi, t1, t2, kCoarse) > best + 200 * kCoarse)
+                    continue;
+                const double v = convex_min(one, x.lo, x.hi, y.lo, y.hi, t1, t2);
+                if (!(v <= best)) continue;
+                if (const double got = emit(t1, t2, x, y, only); got <= best) {
+                    best = got;
+                    continue;
+                }
+                lost = std::min(lost, v);
+                --give_up;
+                // Between the places known to be clear: a crossing, if a little longer than one
+                // that turns, so that the pairs left are held against a good length.
+                if (!only || !(x.c0 <= x.c1) || !(y.c0 <= y.c1)) continue;
+                if (convex_min(one, x.c0, x.c1, y.c0, y.c1, t1, t2) <= best) best = std::min(best, emit(t1, t2, x, y, only));
+            }
+        };
+        std::vector<WallCand> ca, cb;
+        const bool wa = wall_cands(ea, 0, A, lo1, hi1, na ? &na->cores : nullptr, na ? &na->polys : nullptr, ca);
+        const bool wb = wall_cands(eb, 1, B, lo2, hi2, nb ? &nb->cores : nullptr, nb ? &nb->polys : nullptr, cb);
+        if (!na && !nb) {
+            for (const WallCand& x : ca)
+                for (const WallCand& y : cb) {
+                    best = wall_cutoff(ea, eb);
+                    search({x}, {y}, false, 1);
+                }
             return;
         }
-        // A conductor's distance is the least over its pieces, which is not convex along the
-        // wall: one search from a coarse grid can settle in the wrong basin and come out too
-        // long. Piece by piece it is convex, so the answer is the least over the pairs of
-        // pieces, taken in the order of a lower bound of each and stopped when no pair left can
-        // beat the best crossing found whose legs are clear.
-        std::vector<WallCand> ca, cb;
-        wall_cands(ea, 0, A, lo1, hi1, na, ca);
-        wall_cands(eb, 1, B, lo2, hi2, nb, cb);
-        struct Pair {
-            double bound;
-            std::uint32_t a, b;
+        // First with the copper that can be nearest. That is all there is to do when nothing was
+        // in the way: the shortest crossing to any copper goes to the nearest copper. So it is if
+        // no copper left out can be nearer than the crossing found.
+        search(ca, cb, false, 8);
+        const double least_a = na ? na->least : end_bound(ea, 0, A), least_b = nb ? nb->least : end_bound(eb, 1, B);
+        const double rest = std::min((na ? na->omitted : kInf) + least_b, least_a + (nb ? nb->omitted : kInf)) + T;
+        if (lost >= best - kTol && ((wa && wb) || rest >= best)) return;
+        // Then with all copper within the limit that can be reached.
+        auto all = [&](const End& e, int f, const WallPiece& W, double lo, double hi, Local* n, std::vector<WallCand>& own) -> const std::vector<WallCand>& {
+            if (n && n->all) return *n->all;
+            std::vector<WallCand> found;
+            wall_cands(e, f, W, lo, hi, n ? &groups_[static_cast<std::size_t>(e.id)].cores[f] : nullptr, n ? &n->polys : nullptr, found);
+            for (const WallCand& k : found) reachable(e, W, k, own);
+            if (!n) return own;
+            n->all = std::make_unique<std::vector<WallCand>>(std::move(own));
+            return *n->all;
         };
-        std::vector<Pair> pairs;
-        for (std::uint32_t i = 0; i < ca.size(); ++i)
-            for (std::uint32_t j = 0; j < cb.size(); ++j) {
-                const WallCand &x = ca[i], &y = cb[j];
-                // The least |ds| their ranges allow, and the least their copper allows without
-                // paying more than it saves (see WallCand).
-                const double dlo = base + y.lo - x.hi, dhi = base + y.hi - x.lo;
-                const double range = dlo <= 0 && dhi >= 0 ? 0 : std::min(std::abs(dlo), std::abs(dhi));
-                const double apart = std::max({0.0, base + y.i0 - x.i1, x.i0 - (base + y.i1)});
-                const double d = std::max(range, apart);
-                const double bound = x.lb + y.lb + std::sqrt(d * d + T * T);
-                if (bound <= limit_ + kTol) pairs.push_back({bound, i, j});
-            }
-        std::stable_sort(pairs.begin(), pairs.end(), [](const Pair& p, const Pair& q) { return p.bound < q.bound; });
-        // A crossing whose legs are blocked (the copper is across a slot from this side of its
-        // wall, say) doesn't count, and the next is tried; after kBlocked of those in a row the
-        // pieces here are taken to be out of reach.
-        constexpr int kBlocked = 32;
-        double best = limit_ + kTol;
-        int blocked = 0;
-        for (const Pair& pr : pairs) {
-            if (pr.bound > best || blocked >= kBlocked) break;
-            const WallCand &x = ca[pr.a], &y = cb[pr.b];
-            auto one = [&](double t1, double t2) {
-                const double ds = base + t2 - t1;
-                return wall_cand_length(x, ea, 0, A.at(t1), na) + std::sqrt(ds * ds + T * T) + wall_cand_length(y, eb, 1, B.at(t2), nb);
-            };
-            double t1, t2;
-            const double v = box_min(one, x.lo, x.hi, y.lo, y.hi, t1, t2);
-            if (!(v <= best)) continue;
-            if (const double got = emit(t1, t2, &x, &y); got <= best) {
-                best = got;
-                blocked = 0;
-            } else {
-                ++blocked;
-            }
-        }
+        std::vector<WallCand> oa, ob;
+        const std::vector<WallCand>& ra = all(ea, 0, A, lo1, hi1, na, oa);
+        if (ra.empty()) return;
+        const std::vector<WallCand>& rb = all(eb, 1, B, lo2, hi2, nb, ob);
+        search(ra, rb, true, std::numeric_limits<int>::max());
     }
 
     void build_edges() {
@@ -1866,18 +2165,19 @@ static double piece_distance(const Piece& p, Vec x) {
 // `face` when it is 0 or 1 and any are: where a net has copper at one place on both faces, the
 // path's end is on the face it runs on.
 static int nearest_piece(const std::vector<Piece>& ps, Vec x, int face) {
+    const bool known = face == 0 || face == 1;
     for (int pass = 0; pass < 2; ++pass) {
         int best = -1;
         double d = kInf;
         for (std::size_t i = 0; i < ps.size(); ++i) {
-            if (pass == 0 && ps[i].face != face) continue;
+            if (pass == 0 && known && ps[i].face != face) continue;
             const double e = piece_distance(ps[i], x);
             if (e < d - kTol) {
                 d = e;
                 best = static_cast<int>(i);
             }
         }
-        if (best >= 0 || (face != 0 && face != 1)) return best;
+        if (best >= 0 || !known) return best;
     }
     return -1;
 }
@@ -1897,6 +2197,24 @@ static int end_face(const std::vector<Step>& path, bool front) {
 // The pieces of `source` and `target` that path `r` starts and ends on.
 static void witnesses(Result& r, const std::vector<Piece>& source, const std::vector<Piece>& target) {
     if (!r.found || r.path.empty()) return;
+    if (r.path.size() == 1 && r.path[0].face == kWall) {
+        // Straight over a wall from copper at the rim to copper at the rim: on opposite faces,
+        // and the path does not say which. The faces whose copper is nearer to the two ends.
+        double least = kInf;
+        for (int f = 0; f < 2; ++f) {
+            const int a = nearest_piece(source, r.path[0].from, f), b = nearest_piece(target, r.path[0].to, 1 - f);
+            if (a < 0 || b < 0) continue;
+            const auto A = static_cast<std::size_t>(a), B = static_cast<std::size_t>(b);
+            const double off = piece_distance(source[A], r.path[0].from) + piece_distance(target[B], r.path[0].to) +
+                               (source[A].face == f && target[B].face == 1 - f ? 0 : 1);
+            if (off < least - kTol) {
+                least = off;
+                r.source_piece = a;
+                r.target_piece = b;
+            }
+        }
+        return;
+    }
     r.source_piece = nearest_piece(source, r.path.front().from, end_face(r.path, true));
     r.target_piece = nearest_piece(target, r.path.back().to, end_face(r.path, false));
 }

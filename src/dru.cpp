@@ -176,6 +176,7 @@ struct Operand {
     Prop prop = Prop::NetName;
     Fn fn = Fn::InDiffPair;
     AreaFn area = AreaFn::IntersectsArea;
+    int area_target = -1;   // area functions: the item 'A' (0) or 'B' (1) names, -1 for a name
 };
 
 struct Expr : Operand {
@@ -518,14 +519,20 @@ private:
         const bool group_name = name == "memberofgroup" || name == "memberof";
         const bool sheet_name = name == "memberofsheet" || name == "memberofsheetorchildren";
         const bool component_name = name == "hascomponentclass";
-        if (group_name || sheet_name || component_name || name == "getfield") {
+        const bool courtyard_name = name == "intersectscourtyard" || name == "intersectsfrontcourtyard" ||
+                                    name == "intersectsbackcourtyard" || name == "insidecourtyard" ||
+                                    name == "insidefrontcourtyard" || name == "insidebackcourtyard";
+        const bool footprint_name = courtyard_name || name == "memberoffootprint";
+        const bool area_name = name == "intersectsarea" || name == "enclosedbyarea" || name == "intersectskeepout" || name == "insidearea";
+        if (group_name || sheet_name || component_name || footprint_name || area_name || name == "getfield") {
             for (const auto& k : field.kids)
                 if (k->kind == Node::Ident && !iequals(k->text, "null") && k->text != "A" && k->text != "B" &&
                     k->text != "AB" && k->text != "L")
                     throw SyntaxError{"unrecognized item '" + k->text + "'"};
             const Node* arg = field.kids.empty() ? nullptr : field.kids.back().get();
             if (!arg || (name != "getfield" && arg->text.empty())) {
-                const char* what = group_name ? "group" : sheet_name ? "sheet" : component_name ? "component class" : "field";
+                const char* what = group_name ? "group" : sheet_name ? "sheet" : component_name ? "component class"
+                                   : footprint_name ? "footprint" : area_name ? "area" : "field";
                 throw SyntaxError{std::string("missing ") + what + " name argument to " + field.text + "()"};
             }
         }
@@ -587,6 +594,7 @@ const FnInfo kFns[] = {
     {"existsonlayer", Fn::ExistsOnLayer, AreaFn::IntersectsArea, 1},
     {"memberoffootprint", Fn::MemberOfFootprint, AreaFn::IntersectsArea, 1},
     {"memberofgroup", Fn::MemberOfGroup, AreaFn::IntersectsArea, 1},
+    {"memberof", Fn::MemberOfGroup, AreaFn::IntersectsArea, 1},  // KiCad's old name for it
     {"memberofsheet", Fn::MemberOfSheet, AreaFn::IntersectsArea, 1},
     {"memberofsheetorchildren", Fn::MemberOfSheetOrChildren, AreaFn::IntersectsArea, 1},
     {"intersectsarea", Fn::Area, AreaFn::IntersectsArea, 1},
@@ -601,8 +609,7 @@ const FnInfo kFns[] = {
     {"insidebackcourtyard", Fn::Area, AreaFn::IntersectsBackCourtyard, 1},
 };
 // Functions KiCad has that HyperDRC doesn't evaluate yet.
-const char* const kKnownFns[] = {"fromto", "memberof",
-                                  "getfield", "innetchain", "hasnetchain", "innetchainclass", "hascomponentclass",
+const char* const kKnownFns[] = {"fromto", "getfield", "innetchain", "hasnetchain", "innetchainclass", "hascomponentclass",
                                   "customproperty", "hascustomproperty", "isstackedvia"};
 
 class CodeGen {
@@ -752,8 +759,15 @@ private:
             if (f.fn == Fn::Area && f.area >= AreaFn::IntersectsCourtyard && e->str.size() > 1 && e->str[0] == '$')
                 return unsupported(field.text + "('" + e->str + "')");
             if (f.fn == Fn::Area) {
-                // 'A' and 'B' name the other item of the pair, not an area or footprint.
-                if (e->str == "A" || e->str == "B") return unsupported(field.text + "('" + e->str + "')");
+                // 'A' and 'B' (as written: KiCad compares the case) are the items of the pair,
+                // whatever areas or footprints have those names.
+                if (e->str == "A" || e->str == "B") {
+                    e->area_target = e->str == "B" ? 1 : 0;
+                    if (e->area_target == 1) c_.uses_b = true;
+                    if (std::find(c_.area_item_calls.begin(), c_.area_item_calls.end(), f.area) == c_.area_item_calls.end())
+                        c_.area_item_calls.push_back(f.area);
+                    return e;
+                }
                 std::pair<AreaFn, std::string> call{f.area, e->str};
                 if (std::find(c_.area_calls.begin(), c_.area_calls.end(), call) == c_.area_calls.end()) c_.area_calls.push_back(call);
             }
@@ -1052,6 +1066,14 @@ Value call(const Ctx& c, const Operand& e) {
         case Fn::MemberOfSheetOrChildren: return number(it && in_sheet(c, it->footprint, e.str, true));
         case Fn::Area: {
             if (!it) return number(0);
+            if (e.area_target >= 0) {
+                // Only a zone is an area, and only a footprint has a courtyard (a pad's parent
+                // doesn't count): KiCad's dynamic_cast of the item.
+                const RuleItem* target = c.items[e.area_target];
+                const RuleItemType wanted = e.area >= AreaFn::IntersectsCourtyard ? RuleItemType::Footprint : RuleItemType::Zone;
+                if (!target || target->type != wanted) return number(0);
+                return number(c.w.area_of(e.area, *target, *it, c.layer).value_or(false));
+            }
             std::optional<bool> r = c.w.area(e.area, e.str, *it, c.layer);
             return number(r.value_or(false));
         }
@@ -1073,6 +1095,7 @@ public:
     std::string_view group_name(int) const override { return {}; }
     int group_parent(int) const override { return -1; }
     std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
+    std::optional<bool> area_of(AreaFn, const RuleItem&, const RuleItem&, int) const override { return std::nullopt; }
 
 private:
     std::vector<std::string> none_;
@@ -1132,7 +1155,9 @@ Value eval(const Ctx& c, const Expr& e) {
 // isCoupledDiffPair() looks at both.
 bool looks_at(const Expr& e, int side) {
     if (e.op == Op::Prop) return e.item == side;
-    if (e.op == Op::Call) return e.fn == Fn::IsCoupledDiffPair || (e.item == 2 ? 0 : e.item) == side;
+    if (e.op == Op::Call)
+        return e.fn == Fn::IsCoupledDiffPair || (e.item == 2 ? 0 : e.item) == side ||
+               (e.fn == Fn::Area && e.area_target == side);
     for (const auto& k : e.kids)
         if (looks_at(*k, side)) return true;
     return false;
@@ -1230,7 +1255,10 @@ void emit(Program& p, const Expr& e, std::size_t depth, const Ctx& constants) {
     if (e.op == Op::Prop || e.op == Op::Call) {
         ins.inputs = e.item == 1 ? kB : kA;
         if (e.op == Op::Call && e.fn == Fn::IsCoupledDiffPair) ins.inputs = kA | kB;
-        if (e.op == Op::Call && e.fn == Fn::Area) ins.inputs |= kLayer;
+        if (e.op == Op::Call && e.fn == Fn::Area) {
+            ins.inputs |= kLayer;
+            if (e.area_target >= 0) ins.inputs |= e.area_target == 1 ? kB : kA;
+        }
     }
     if (!e.kids.empty()) {
         emit(p, *e.kids[0], depth, constants);
@@ -1451,7 +1479,7 @@ std::shared_ptr<RuleBindings> bind_rules(const RuleWorld& w, const std::vector<c
         for (std::size_t i = p.code.size(); i > 0;) {
             const auto& ins = p.code[--i];
             if (ins.op == Op::Prop || ins.op == Op::LayerL) continue;
-            const bool area = ins.op == Op::Call && ins.fn == Fn::Area;
+            const bool area = ins.op == Op::Call && ins.fn == Fn::Area && ins.area_target < 0;
             if (!area && ins.inputs != kA && ins.inputs != kB && ins.inputs != kLayer) continue;
             const std::size_t count = ins.inputs == kLayer ? static_cast<std::size_t>(std::clamp(w.copper_layers(), 0, 64)) + 1
                                                           : ins.nets_only ? nets : items.size();

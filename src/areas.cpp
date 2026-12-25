@@ -278,6 +278,34 @@ bool penetrates(const Polygon& p, const Polygon& area, double eps) {
     return deep_overlap(p, area, eps);
 }
 
+bool penetrates(const FpGraphic& g, const Polygon& area, double eps) {
+    CoreShape s;
+    s.r = g.width / 2;
+    if (!g.pts.empty()) {  // a rectangle or a polygon
+        if (g.filled) {
+            const Polygon inside({g.pts});
+            s.poly = &inside;
+            return penetrates(s, area, eps);
+        }
+        for (std::size_t i = 0; i < g.pts.size(); ++i) {
+            s.a = g.pts[i];
+            s.b = g.pts[(i + 1) % g.pts.size()];
+            if (penetrates(s, area, eps)) return true;
+        }
+        return false;
+    }
+    if (g.kind == "fp_circle" && g.filled) {
+        s.a = s.b = g.geom.c;
+        s.r += g.geom.r;
+    } else {
+        s.a = g.a;
+        s.b = g.b;
+        s.curved = g.curved;
+        s.arc = g.geom;
+    }
+    return penetrates(s, area, eps);
+}
+
 bool enclosed(const CoreShape& s, const Polygon& area) {
     if (area.empty()) return false;
     if (s.poly) {
