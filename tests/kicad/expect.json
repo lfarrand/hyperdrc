@@ -468,6 +468,12 @@
         "track_segment_length/error": 7,
         "hole_clearance/error": 2
       }
+    },
+    "creep_groove": {
+      "why": "a minimum groove width of 0.2 mm with EnableCreepageSlot: a path crosses a cutout of 36 um and the gap of a panel, goes round one of 37 um and two that overlap, and skips the last 0.2 mm of a round wall; an unplated slot whose pad has no copper is a conductor",
+      "kicad": {
+        "creepage/error": 12
+      }
     }
   }
 }

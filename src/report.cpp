@@ -278,4 +278,40 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << (r.violations.empty() ? "" : "\n  ") << "]\n}\n";
 }
 
+namespace {
+std::string csv_field(const std::string& s) {
+    bool quote = false;
+    for (char c : s)
+        if (c == ',' || c == '"' || c == '\n' || c == '\r') {
+            quote = true;
+            break;
+        }
+    if (!quote) return s;
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"') out += "\"\"";
+        else out += c;
+    }
+    return out + "\"";
+}
+}  // namespace
+
+void write_creepage_table(std::ostream& os, const Board& b, const DrcResult& r) {
+    auto net = [&](int n) -> const std::string& {
+        static const std::string empty;
+        return n >= 0 && static_cast<std::size_t>(n) < b.nets.size() ? b.nets[static_cast<std::size_t>(n)] : empty;
+    };
+    os << "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n";
+    for (const CreepageRow& row : r.creepage_table) {
+        os << csv_field(row.rule_name) << ',' << csv_field(net(row.net_a)) << ',' << csv_field(net(row.net_b)) << ','
+           << mm(row.required) << ',';
+        if (row.found) {
+            os << mm(row.distance) << ',' << mm(row.distance - row.required) << ',';
+        } else {
+            os << "more than " << mm(row.limit) << ",more than " << mm(row.limit - row.required) << ',';
+        }
+        os << csv_field(layer_name(b, row.layer)) << '\n';
+    }
+}
+
 }  // namespace hd

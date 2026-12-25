@@ -35,6 +35,7 @@ add_library(hd_core STATIC
   src/margins.cpp
   src/creepage_board.cpp
   src/kicad_creep.cpp
+  src/kicad_groove.cpp
   src/drc.cpp
   src/creepage.cpp
   src/report.cpp

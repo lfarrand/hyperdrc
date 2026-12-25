@@ -221,3 +221,11 @@ TEST_CASE("kicad arc: the board reader uses it for tracks, outlines and pads", "
         }
     CHECK(arcs == 1);
 }
+
+TEST_CASE("kicad arc: a point turned about a centre", "[kicad_arc][groove]") {
+    CHECK(same(kicad_turn({10, 0}, {0, 0}, 90), {0, 10}));
+    CHECK(same(kicad_turn({10, 0}, {0, 0}, -90), {0, -10}));
+    CHECK(same(kicad_turn({15, 5}, {5, 5}, 180), {-5, 5}));
+    CHECK(same(kicad_turn({15, 5}, {5, 5}, 0), {15, 5}));
+    CHECK(same(kicad_turn({1000, 0}, {0, 0}, 30), {866, 500}));
+}

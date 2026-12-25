@@ -96,6 +96,9 @@ struct Surface {
     // circles and arc tracks), so overlapping or crossing copper is measured as KiCad measures
     // it, not as 0.
     bool kicad = false;
+    // Physical model only, in nm. Cross narrower slots on a face. Retain
+    // the actual walls for changes of face. Zero disables this rule.
+    double min_groove_width = 0;
 };
 
 constexpr int kWall = -1;       // Step::face of a step across a wall
@@ -122,6 +125,7 @@ struct Result {
     // The pieces of the source and of the target the path starts and ends on (indices into
     // Surface::source and Surface::target; the lowest index when several are equally close).
     int source_piece = -1, target_piece = -1;
+    bool grooves_unchecked = false;  // see Network::grooves_unchecked
 };
 
 // The shortest path from the source to the target no longer than `limit` (paths longer than
@@ -156,6 +160,8 @@ public:
     // KiCad joins such an arc to that wall by connections HyperDRC doesn't reproduce (they
     // test the arc against its own end caps), so a path round the wall is not fully checked.
     std::size_t kicad_unreached() const;
+    // At least one groove has a profile the physical model cannot evaluate.
+    bool grooves_unchecked() const;
 
 private:
     struct Impl;

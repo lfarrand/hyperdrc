@@ -107,6 +107,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     for (int k = b.small(3); k > 0; --k) s.bridges.push_back({piece(b)});
     for (int k = b.small(3) == 2 ? 1 + b.small(2) : 0; k > 0; --k) s.barriers.emplace_back(pt(b), pt(b));
     const double limit = b.small(200) * 500000.0;
+    s.min_groove_width = b.size();
 
     const hd::creep::Result r = hd::creep::shortest(s, limit);
     const hd::creep::Result again = hd::creep::shortest(s, limit);

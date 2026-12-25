@@ -4,6 +4,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <filesystem>
+#include <iomanip>
 #include <sstream>
 #include <tuple>
 
@@ -388,6 +389,96 @@ TEST_CASE("cli: KiCad's creepage model is not fully checked where an arc meets a
     CHECK_THAT(plain.err, !ContainsSubstring("arc(s) within reach"));
 }
 
+TEST_CASE("cli: a minimum groove width in the project", "[cli][groove]") {
+    // A 30 um cutout between two tracks 2.4 mm apart: 2.2 mm straight across it, 2.94 round its end.
+    auto write = [](const char* mm, const char* outline = "") {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw("(gr_rect (start 10.985 10) (end 11.015 14) (layer \"Edge.Cuts\"))").raw(outline);
+        p.segment(10, 11, 10, 13, 0.2, "F.Cu", "A").segment(12.4, 11, 12.4, 13, 0.2, "F.Cu", "B");
+        hd::test::write_tmp("narrow.kicad_pro", std::string(R"({"board": {"design_settings": {"rules": {"min_groove_width": )") + mm + "}}}}");
+        return hd::test::write_tmp("narrow.kicad_pcb", p.str());
+    };
+    auto rule = [](const char* mm) { hd::test::write_tmp("narrow.kicad_dru", std::string("(version 1)\n(rule c (constraint creepage (min ") + mm + "mm)))\n"); };
+    rule("2.5");
+    auto in = write("0.1");
+    // The flag chooses KiCad's model and uses the width.
+    Run r = run({"--input", in.string(), "-v", "--creepage-kicad-groove"});
+    CHECK(r.rc == kExitViolations);
+    CHECK_THAT(r.out, ContainsSubstring("creepage: 2.200 mm < 2.500 mm"));
+    CHECK_THAT(r.err, !ContainsSubstring("groove"));
+    // KiCad's model without it: as KiCad is delivered, which does not use the width.
+    r = run({"--input", in.string(), "-v", "--creepage-kicad"});
+    CHECK(r.rc == kExitClean);
+    CHECK_THAT(r.err, ContainsSubstring("the project's minimum groove width is not used"));
+    // The physical model uses the project width, including an explicit zero override.
+    r = run({"--input", in.string(), "-v", "--report", "-"});
+    CHECK(r.rc == kExitViolations);
+    CHECK_THAT(r.err, !ContainsSubstring("creepage not fully checked"));
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": true"));
+    CHECK(run({"--input", in.string(), "--creepage-groove-um", "0"}).rc == kExitClean);
+    CHECK(run({"--input", in.string(), "--creepage-groove-um", "30"}).rc == kExitClean);
+    CHECK(run({"--input", in.string(), "--creepage-groove-um", "30.001"}).rc == kExitViolations);
+    // A width for which KiCad's programs do not agree: the shorter distance, and a note.
+    in = write("0.05");
+    r = run({"--input", in.string(), "-v", "--creepage-kicad-groove", "--report", "-"});
+    CHECK(r.rc == kExitViolations);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.err, ContainsSubstring("creepage not fully checked: for 1 pair(s) of nets KiCad's Linux and macOS programs"));
+    // An outline for which the width is not used.
+    rule("1.5");
+    in = write("0.1", "(gr_line (start 50 0) (end 60 0) (layer \"Edge.Cuts\"))");
+    r = run({"--input", in.string(), "-v", "--creepage-kicad-groove"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.err, ContainsSubstring("creepage not fully checked: the board outline is not closed"));
+    CHECK(run({"--input", in.string()}).rc == kExitIncomplete);
+    // No note without a width, without a creepage rule, or with creepage off.
+    in = write("0");
+    CHECK(run({"--input", in.string(), "--creepage-kicad-groove"}).rc == kExitClean);
+    CHECK_THAT(run({"--input", in.string(), "-v"}).err, !ContainsSubstring("groove"));
+    in = write("0.1");
+    hd::test::write_tmp("narrow.kicad_dru", "(version 1)\n(rule c (constraint clearance (min 0.1mm)))\n");
+    CHECK_THAT(run({"--input", in.string(), "-v"}).err, !ContainsSubstring("groove"));
+    CHECK_THAT(run({"--help"}).out, ContainsSubstring("--creepage-kicad-groove"));
+}
+
+TEST_CASE("cli: IEC 60664-1 pollution degrees set the exact threshold", "[cli][groove]") {
+    hd::test::write_tmp("degree.kicad_dru", "(version 1)\n(rule c (constraint creepage (min 4.5mm)))\n");
+    for (const auto& [degree, width] : {std::pair{"1", 250000}, {"2", 1000000}, {"3", 1500000}}) {
+        for (int delta : {-1, 0, 1}) {
+            CAPTURE(degree, delta);
+            Pcb p(false);
+            p.edge_rect(0, 0, 30, 30);
+            std::ostringstream slot;
+            slot << "(gr_rect (start 10 5) (end " << std::fixed << std::setprecision(6)
+                 << 10 + (width + delta) / 1e6 << " 19) (layer \"Edge.Cuts\"))";
+            p.raw(slot.str());
+            p.segment(8, 11, 8, 13, 0.2, "F.Cu", "A").segment(12.5, 11, 12.5, 13, 0.2, "F.Cu", "B");
+            const auto in = hd::test::write_tmp("degree.kicad_pcb", p.str());
+            const Run r = run({"--input", in.string(), "--no-project", "--pollution-degree", degree});
+            CHECK(r.rc == (delta < 0 ? kExitViolations : kExitClean));
+            if (delta < 0) CHECK_THAT(r.out, ContainsSubstring("creepage: 4.300 mm < 4.500 mm"));
+        }
+    }
+}
+
+TEST_CASE("cli: reject ambiguous or invalid physical groove settings", "[cli][groove]") {
+    const std::string width = "--creepage-groove-um", degree = "--pollution-degree";
+    for (const auto& flag : {width, degree}) {
+        CHECK_THAT(run({"--help"}).out, ContainsSubstring(flag));
+        CHECK(run({"--input", "x", flag}).rc == kExitUsage);
+        for (const char* bad : {"-1", "nan", "inf", "1mm", "1000001", ""})
+            CHECK(run({"--input", "x", flag, bad}).rc == kExitUsage);
+        for (const auto& other : {width, degree})
+            CHECK(run({"--input", "x", flag, "1", other, "2"}).rc == kExitUsage);
+        for (const char* mode : {"--no-creepage", "--creepage-kicad", "--creepage-kicad-groove"}) {
+            CHECK(run({"--input", "x", mode, flag, "1"}).rc == kExitUsage);
+            CHECK(run({"--input", "x", flag, "1", mode}).rc == kExitUsage);
+        }
+    }
+    for (const char* bad : {"0", "4", "2.0", "1.5", "01"})
+        CHECK(run({"--input", "x", degree, bad}).rc == kExitUsage);
+}
+
 TEST_CASE("cli: creepage is not fully checked while copper graphics or text are unread", "[cli][review]") {
     // Two pads 9 mm apart with a floating copper line between them, drawn in a footprint: that
     // line isn't read, so the 6 mm creepage rule finds nothing, and the run must not say clean.
@@ -431,5 +522,117 @@ TEST_CASE("cli: creepage is not fully checked while copper graphics or text are 
     auto clean = hd::test::write_tmp("creep_read.kicad_pcb", board(false));
     hd::test::write_tmp("creep_read.kicad_dru", hv);
     CHECK(run({"--input", clean.string(), "--no-project"}).rc == kExitClean);
+}
+
+TEST_CASE("cli: --creepage-table writes deterministic CSV matching findings and handles errors", "[cli][creepage]") {
+    CHECK_THAT(run({"--help"}).out, ContainsSubstring("--creepage-table"));
+
+    // Usage errors.
+    auto usage = [](std::vector<std::string> a, const std::string& msg) {
+        Run r = run(a);
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring(msg));
+    };
+    usage({"--input", "x", "--creepage-table"}, "--creepage-table needs a file");
+    usage({"--input", "x", "--report", "-", "--creepage-table", "-"}, "cannot both write to stdout");
+
+    Pcb p(false);
+    p.edge_rect(0, 0, 60, 30);
+    p.segment(5, 5, 15, 5, 0.2, "F.Cu", "HV").segment(5, 10, 15, 10, 0.2, "F.Cu", "LV");  // 4.8 < 6 (fail)
+    p.segment(25, 5, 35, 5, 0.2, "F.Cu", "A").segment(25, 10, 35, 10, 0.2, "F.Cu", "B");  // 4.8 >= 2 (pass)
+    p.raw("(footprint \"L:S1\" (layer \"F.Cu\") (at 45 15) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"S1\")))");
+    p.raw("(footprint \"L:S2\" (layer \"F.Cu\") (at 50 15) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"S2\")))");
+    p.raw("(gr_rect (start 47 5) (end 48 25) (layer \"Edge.Cuts\") (uuid \"slot\"))");
+    auto in = hd::test::write_tmp("cli_ctable.kicad_pcb", p.str());
+    auto dru = hd::test::write_tmp(
+        "cli_ctable.kicad_dru",
+        "(version 1)\n"
+        "(rule base (constraint creepage (min 2mm)))\n"
+        "(rule hv (condition \"A.NetName == 'HV' || B.NetName == 'HV'\") (constraint creepage (min 6mm)))\n"
+        "(rule pads (condition \"A.Type == 'Pad' && (A.NetName == 'A' || A.NetName == 'S1')\") (constraint creepage (min 6mm)))\n");
+    auto rep = hd::test::tmp_dir() / "cli_ctable.json";
+    auto tbl = hd::test::tmp_dir() / "cli_ctable.csv";
+    fs::remove(rep);
+    fs::remove(tbl);
+
+    // Overwrite guards: input, project, dru, and report.
+    usage({"--input", in.string(), "--creepage-table", in.string()}, "must not name the input");
+    usage({"--input", in.string(), "--creepage-table", hd::test::project_path(in).string()}, "must not name the input");
+    usage({"--input", in.string(), "--creepage-table", dru.string()}, "must not name the input");
+    usage({"--input", in.string(), "--report", rep.string(), "--creepage-table", rep.string()}, "same file as --report");
+
+    // Unwritable target: missing directory and directory in the way.
+    auto bad = hd::test::tmp_dir() / "no-such-ctable-dir" / "t.csv";
+    Run w = run({"--input", in.string(), "--no-project", "--creepage-table", bad.string()});
+    CHECK(w.rc == kExitError);
+    CHECK_THAT(w.err, ContainsSubstring("cannot write"));
+    auto dir = hd::test::tmp_dir() / "ctable-is-a-dir";
+    fs::create_directories(dir / "child");
+    Run d = run({"--input", in.string(), "--no-project", "--creepage-table", dir.string()});
+    CHECK(d.rc == kExitError);
+    CHECK_FALSE(fs::exists(dir.string() + ".hyperdrc-tmp"));
+
+    // Run with both --report and --creepage-table in physical and KiCad models.
+    for (const bool kicad : {false, true}) {
+        INFO(kicad);
+        std::vector<std::string> base_args{"--input", in.string(), "--no-project", "--report", rep.string(), "-q"};
+        if (kicad) base_args.push_back("--creepage-kicad");
+        Run without = run(base_args);
+        CHECK(without.rc == kExitViolations);
+        const std::string json_without = hd::test::read_file(rep);
+
+        std::vector<std::string> with_args = base_args;
+        with_args.push_back("--creepage-table");
+        with_args.push_back(tbl.string());
+        Run with = run(with_args);
+        CHECK(with.rc == kExitViolations);
+        CHECK_FALSE(fs::exists(tbl.string() + ".hyperdrc-tmp"));
+        const std::string csv = hd::test::read_file(tbl);
+        CHECK_THAT(csv, ContainsSubstring("rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n"));
+        CHECK_THAT(csv, ContainsSubstring("base,A,B,2.000000,4.800000,2.800000,F.Cu\n"));
+        CHECK_THAT(csv, ContainsSubstring("hv,HV,LV,6.000000,4.800000,-1.200000,F.Cu\n"));
+        CHECK_THAT(csv, ContainsSubstring("pads,S1,S2,6.000000,more than 6.000000,more than 0.000000,F.Cu\n"));
+        // Verify fixed row sequence: base comes before hv, which comes before pads.
+        CHECK(csv.find("base,A,B,") < csv.find("hv,HV,LV,"));
+        CHECK(csv.find("hv,HV,LV,") < csv.find("pads,S1,S2,"));
+        // Findings in JSON report are unchanged.
+        const std::string json_with = hd::test::read_file(rep);
+        CHECK(json_with.find("\"violations\": [") != std::string::npos);
+        CHECK(json_with.substr(json_with.find("\"violations\": [")) ==
+              json_without.substr(json_without.find("\"violations\": [")));
+    }
+
+    // Stdout mode ("-") writes only the CSV table and no summary.
+    Run to_stdout = run({"--input", in.string(), "--no-project", "--creepage-table", "-"});
+    CHECK(to_stdout.rc == kExitViolations);
+    CHECK(to_stdout.out == hd::test::read_file(tbl));
+    CHECK_THAT(to_stdout.out, !ContainsSubstring("violation"));
+
+    // Board with no creepage rules (or --no-creepage): writes header only and keeps normal exit codes.
+    Run no_cr = run({"--input", in.string(), "--no-project", "--no-creepage", "--creepage-table", tbl.string(), "-q"});
+    CHECK(no_cr.rc == kExitIncomplete);
+    CHECK(hd::test::read_file(tbl) == "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n");
+    Run no_dru = run({"--input", in.string(), "--no-project", "--no-custom-rules", "--creepage-table", tbl.string(), "-q"});
+    CHECK(no_dru.rc == kExitClean);
+    CHECK(hd::test::read_file(tbl) == "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n");
+
+    // 1 vs 8 threads byte-identical table output on a real fixture board, in both models.
+    const fs::path fixture = fs::path(__FILE__).parent_path() / "kicad" / "creep_layers.kicad_pcb";
+    auto t1 = hd::test::tmp_dir() / "fixture_ctable_1.csv";
+    auto t8 = hd::test::tmp_dir() / "fixture_ctable_8.csv";
+    for (const bool kicad : {false, true}) {
+        INFO(kicad);
+        std::vector<std::string> a1{"--input", fixture.string(), "--threads", "1", "--creepage-table", t1.string(), "-q"};
+        std::vector<std::string> a8{"--input", fixture.string(), "--threads", "8", "--creepage-table", t8.string(), "-q"};
+        if (kicad) {
+            a1.push_back("--creepage-kicad");
+            a8.push_back("--creepage-kicad");
+        }
+        CHECK(run(a1).rc == run(a8).rc);
+        const std::string c1 = hd::test::read_file(t1);
+        const std::string c8 = hd::test::read_file(t8);
+        CHECK(c1 == c8);
+        CHECK(c1.size() > std::string("rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n").size());
+    }
 }
 

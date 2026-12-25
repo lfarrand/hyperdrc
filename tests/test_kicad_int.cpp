@@ -123,3 +123,25 @@ TEST_CASE("kicad_int: ties are decided by KiCad's integers only within KiCad's c
     q.poly = &square;                                   // polygons aren't ported
     CHECK_FALSE(hd::kicad_tie(p, q, 0.5).has_value());
 }
+
+TEST_CASE("kicad_int: where two segments meet", "[kicad_int][groove]") {
+    P at{};
+    REQUIRE(intersection({0, 0}, {10, 10}, {0, 10}, {10, 0}, at));
+    CHECK(at == P{5, 5});
+    CHECK_FALSE(intersection({0, 0}, {10, 10}, {20, 10}, {30, 0}, at));
+    CHECK_FALSE(intersection({0, 0}, {10, 0}, {0, 1}, {10, 1}, at));  // parallel
+    // On one line: the middle of the overlap 4 to 10.
+    REQUIRE(intersection({0, 0}, {10, 0}, {4, 0}, {20, 0}, at));
+    CHECK(at == P{7, 0});
+    REQUIRE(intersection({0, 0}, {0, 10}, {0, 4}, {0, 20}, at));
+    CHECK(at == P{0, 7});
+    REQUIRE(intersection({0, 0}, {10, 5}, {4, 2}, {20, 10}, at));
+    CHECK(at == P{7, 4});  // y = 3.5
+}
+
+TEST_CASE("kicad_int: a point projected on a line", "[kicad_int][groove]") {
+    CHECK(line_project({0, 0}, {10, 0}, {3, 5}) == P{3, 0});
+    CHECK(line_project({0, 0}, {10, 0}, {-30, 5}) == P{-30, 0});  // the line, not the segment
+    CHECK(line_project({0, 0}, {3, 1}, {5, 5}) == P{6, 2});       // 20 / 10 of (3, 1)
+    CHECK(line_project({4, 4}, {4, 4}, {9, 9}) == P{4, 4});
+}

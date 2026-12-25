@@ -43,6 +43,9 @@ struct DrawnArc {
 };
 DrawnArc drawn_arc(Vec start, Vec mid, Vec end);
 
+// p turned by `deg` (increasing angle) about the centre, in whole nm (RotatePoint, KiROUND).
+Vec kicad_turn(Vec p, Vec centre, double deg);
+
 // The three points of the SHAPE_ARC that KiCad makes from a graphic arc to measure it
 // (EDA_SHAPE::makeEffectiveShapes): the middle and the end are the start turned about the centre.
 struct ArcPoints {

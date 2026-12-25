@@ -3,6 +3,7 @@
 #include "hd/creepage.hpp"
 
 #include "kicad_creep.hpp"
+#include "poly_index.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <queue>
 #include <stdexcept>
 #include <tuple>
@@ -33,62 +35,6 @@ Vec dir(double a) { return {std::cos(a), std::sin(a)}; }
 double angle_of(Vec v) {
     double a = std::atan2(v.y, v.x);
     return a < 0 ? a + kTwoPi : a;
-}
-
-bool inside_polygon(const std::vector<Vec>& poly, Vec p) {
-    bool in = false;
-    for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
-        const Vec a = poly[i], b = poly[j];
-        if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) in = !in;
-    }
-    return in;
-}
-
-// Point in polygon for big rings (zone fills, chorded outlines): the ring's edges by horizontal
-// band, so a test looks only at the edges crossing the point's band.
-class PolyIndex {
-public:
-    explicit PolyIndex(const std::vector<Vec>& poly) : poly_(poly) {
-        y0_ = kInf;
-        double y1 = -kInf;
-        for (Vec v : poly) {
-            y0_ = std::min(y0_, v.y);
-            y1 = std::max(y1, v.y);
-        }
-        n_ = std::max<std::size_t>(1, static_cast<std::size_t>(std::sqrt(static_cast<double>(poly.size()))));
-        h_ = std::max((y1 - y0_) / static_cast<double>(n_), 1e-9);
-        bands_.assign(n_, {});
-        for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
-            const double lo = std::min(poly[i].y, poly[j].y), hi = std::max(poly[i].y, poly[j].y);
-            for (std::size_t b = band(lo); b <= band(hi); ++b) bands_[b].push_back(static_cast<std::uint32_t>(i));
-        }
-    }
-    bool inside(Vec p) const {
-        if (p.y < y0_ || p.y > y0_ + h_ * static_cast<double>(n_)) return false;
-        bool in = false;
-        const std::size_t m = poly_.size();
-        for (std::uint32_t i : bands_[band(p.y)]) {
-            const Vec a = poly_[i], b = poly_[(i + m - 1) % m];
-            if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) in = !in;
-        }
-        return in;
-    }
-
-private:
-    const std::vector<Vec>& poly_;
-    double y0_ = 0, h_ = 1;
-    std::size_t n_ = 1;
-    std::vector<std::vector<std::uint32_t>> bands_;
-    std::size_t band(double y) const {
-        return std::min(n_ - 1, static_cast<std::size_t>(std::max(0.0, (y - y0_) / h_)));
-    }
-};
-
-double polygon_boundary_distance(const std::vector<Vec>& poly, Vec p) {
-    double d = kInf;
-    for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
-        d = std::min(d, closest_point_segment(p, poly[j], poly[i]).dist);
-    return d;
 }
 
 // Parameters t in (0, 1) where segment u-v meets segment a-b (touching included).
@@ -477,6 +423,197 @@ private:
     mutable std::uint32_t epoch_ = 0;
 };
 
+// Change the region available on each face only. Keep the original loops for
+// travel between faces. A link is insulating, so every step still costs its
+// full length. In particular, a link is neither copper nor a new vertical wall.
+struct Grooves {
+    Surface face;
+    std::vector<Vec> bends;
+    bool unchecked = false;
+
+    static bool parallel(Vec a, Vec b) {
+        const double l = length(a) * length(b);
+        return l > 0 && std::abs(cross(a, b)) <= 1e-9 * l;
+    }
+
+    static bool perpendicular(Vec a, Vec b) {
+        const double l = length(a) * length(b);
+        return l > 0 && std::abs(dot(a, b)) <= 1e-9 * l;
+    }
+
+    // IEC 60664-1 bridges a V-groove only when the included angle is less than 80 degrees.
+    static bool is_vee(Vec u, Vec v) {
+        static const double kCos80 = std::cos(80.0 * std::numbers::pi / 180.0);
+        return dot(u, v) > kCos80 + 1e-12;
+    }
+
+    // The link across a V removes as much of its contour as possible. For
+    // distances a and b along the sides and included angle t, its square is
+    // (a+b)^2 sin^2(t/2) + (a-b)^2 cos^2(t/2). Thus a = b unless the shorter
+    // side ends first. In that case intersect the other side with a circle
+    // of radius X about that end.
+    void vee(std::vector<Vec>& out, Vec left, Vec tip, Vec right, double x) {
+        const double l = length(left - tip), r = length(right - tip);
+        const Vec u = unit(left - tip), v = unit(right - tip);
+        if (l > 0 && r > 0 && !is_vee(u, v)) {
+            out.push_back(tip);
+            return;
+        }
+        const double span = length(u - v);
+        if (span == 0 || l == 0 || r == 0) {
+            unchecked = true;
+            out.push_back(tip);
+            return;
+        }
+        if (length(right - left) <= x) return;
+        double a = x / span, b = a;
+        const double s = std::min(l, r);
+        if (a > s) {
+            const double h = cross(u, v) * s;
+            const double far = s * dot(u, v) + std::sqrt(std::max(0.0, x * x - h * h));
+            a = l < r ? l : far;
+            b = r < l ? r : far;
+        }
+        auto end = [&](Vec p) {
+            out.push_back(p);
+            bends.push_back(p);
+        };
+        if (a < l) end(tip + u * a);
+        if (b < r) end(tip + v * b);
+    }
+
+    // Splitting a straight side into several drawing items must not turn a
+    // slot into two Vs. Keep the original vertices on the actual walls.
+    static void join_straights(std::vector<Vec>& p) {
+        if (p.size() < 3) return;
+        auto same = [](Vec a, Vec b) { return a.x == b.x && a.y == b.y; };
+        p.erase(std::unique(p.begin(), p.end(), same), p.end());
+        if (same(p.front(), p.back())) p.pop_back();
+        std::vector<Vec> out;
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            const Vec a = p[i] - p[(i + p.size() - 1) % p.size()], b = p[(i + 1) % p.size()] - p[i];
+            if (cross(a, b) != 0 || dot(a, b) < 0) out.push_back(p[i]);
+        }
+        if (out.size() >= 3) p = std::move(out);
+    }
+
+    // A groove in an outline starts and ends at the two lips. The turns
+    // between the lips go into the material, independent of winding.
+    void outline(std::vector<Vec>& p, double x) {
+        const auto n = p.size();
+        if (n < 3) return;
+        double area = 0;
+        for (std::size_t i = 1; i + 1 < n; ++i) area += cross(p[i] - p[0], p[i + 1] - p[0]);
+        auto at = [&](std::size_t i) { return p[i % n]; };
+        auto inward = [&](std::size_t i) {
+            return cross(at(i) - at(i + n - 1), at(i + 1) - at(i)) * area < 0;
+        };
+        std::size_t start = 0;
+        while (start < n && inward(start)) ++start;
+        std::vector<Vec> out;
+        for (std::size_t i = start; i < start + n;) {
+            out.push_back(at(i));
+            std::size_t j = i + 1;
+            while (j < start + n && inward(j)) ++j;
+            if (j == i + 2) {
+                vee(out, at(i), at(i + 1), at(j), x);
+            } else if (j > i + 2) {
+                const Vec a = at(i + 1) - at(i), b = at(j - 1) - at(j);
+                const Vec mouth = at(j) - at(i), bottom = at(j - 1) - at(i + 1);
+                const bool slot = j == i + 3 && parallel(a, b) && dot(a, b) > 0 &&
+                                  perpendicular(a, mouth) && perpendicular(a, bottom);
+                if (!slot) unchecked = true;
+                if (!slot || std::abs(cross(a, mouth)) >= x * length(a))
+                    for (auto k = i + 1; k < j; ++k) out.push_back(at(k));
+            }
+            i = j;
+        }
+        if (out.size() >= 3) p = std::move(out);
+        else unchecked = true;
+    }
+
+    void cutout(std::vector<Vec>& p, double x) {
+        if (p.size() < 3) return;
+        // Test the perpendicular width first for all cutouts, including
+        // triangles. Equality leaves the slot in the visibility graph.
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            const Vec d = p[(i + 1) % p.size()] - p[i];
+            double lo = 0, hi = 0;
+            const double limit = x * length(d);
+            for (Vec q : p) {
+                const double t = cross(d, q - p[i]);
+                lo = std::min(lo, t);
+                hi = std::max(hi, t);
+                if (hi - lo >= limit) break;
+            }
+            if (hi - lo < limit) {
+                p.clear();
+                return;
+            }
+        }
+        if (p.size() == 3) {
+            // All three altitudes are at least x > 0, so the triangle is non-degenerate.
+            // Bridge every corner with an included angle less than 80 degrees independently
+            // of vertex order. Fail closed when two corner links overlap on an edge.
+            double cut[3] = {0, 0, 0};
+            Vec u[3], v[3];
+            for (std::size_t k = 0; k < 3; ++k) {
+                const Vec prev = p[(k + 2) % 3], tip = p[k], next = p[(k + 1) % 3];
+                u[k] = unit(prev - tip);
+                v[k] = unit(next - tip);
+                if (is_vee(u[k], v[k])) cut[k] = x / length(u[k] - v[k]);
+            }
+            for (std::size_t k = 0; k < 3; ++k) {
+                const double side = length(p[(k + 1) % 3] - p[k]);
+                if (cut[k] + cut[(k + 1) % 3] > side + 1e-6) {
+                    unchecked = true;
+                    return;
+                }
+            }
+            std::vector<Vec> out;
+            auto push = [&](Vec q, bool bend) {
+                if (!out.empty() && length(q - out.back()) <= 1e-6) return;
+                out.push_back(q);
+                if (bend) bends.push_back(q);
+            };
+            for (std::size_t k = 0; k < 3; ++k) {
+                if (cut[k] == 0) {
+                    push(p[k], false);
+                } else {
+                    push(p[k] + u[k] * cut[k], true);
+                    push(p[k] + v[k] * cut[k], true);
+                }
+            }
+            if (out.size() > 1 && length(out.front() - out.back()) <= 1e-6) out.pop_back();
+            p = std::move(out);
+            return;
+        }
+        const bool rect = p.size() == 4 &&
+                          parallel(p[1] - p[0], p[3] - p[2]) && dot(p[1] - p[0], p[3] - p[2]) < 0 &&
+                          parallel(p[2] - p[1], p[0] - p[3]) && dot(p[2] - p[1], p[0] - p[3]) < 0 &&
+                          perpendicular(p[1] - p[0], p[2] - p[1]);
+        if (!rect) unchecked = true;
+    }
+
+    explicit Grooves(const Surface& s) {
+        const double x = s.min_groove_width;
+        face.outline = s.outline;
+        face.barriers = s.barriers;
+        join_straights(face.outline);
+        outline(face.outline, x);
+        face.obstacles.reserve(s.obstacles.size());
+        for (const auto& o : s.obstacles) {
+            // A polygon has no radius, even if the caller set the capsule
+            // fields. Removing it must not uncover a second obstacle.
+            const double r = o.poly.empty() && 2 * o.r >= x ? o.r : 0;
+            face.obstacles.push_back({o.a, o.b, r, o.poly});
+            auto& p = face.obstacles.back().poly;
+            join_straights(p);
+            cutout(p, x);
+        }
+    }
+};
+
 class Graph {
 public:
     // Between the surface's source and target, or (`network` given) between any two of the
@@ -530,6 +667,7 @@ public:
     }
     void build() { build_edges(); }
     std::size_t unreached() const { return unreached_; }
+    bool grooves_unchecked() const { return grooves_ && grooves_->unchecked; }
 
 private:
     struct Circle {
@@ -550,7 +688,10 @@ private:
     const Surface& surface_;
     double limit_;
     std::vector<std::vector<int>> partners_;  // when not empty: the only groups each links straight to
-    BodyIndex body_{surface_, limit_};
+    std::optional<Grooves> grooves_ = !surface_.kicad && surface_.min_groove_width > 0
+        ? std::optional<Grooves>(std::in_place, surface_) : std::nullopt;
+    const Surface& face_ = grooves_ ? grooves_->face : surface_;
+    BodyIndex body_{face_, limit_};
     bool network_ = false;  // any two conductors, not a source and a target
     bool active_[2] = {false, false};  // faces with copper on them
     std::vector<Group> groups_;
@@ -683,6 +824,8 @@ private:
     }
 
     void collect_atoms(int f) {
+        if (grooves_)
+            for (Vec p : grooves_->bends) add_point(p, f, -1, -1);
         for (std::size_t i = 0; i < surface_.outline.size() && outline_loop_ >= 0; ++i)
             add_point(surface_.outline[i], f, outline_loop_, static_cast<int>(i));
         for (std::size_t k = 0; k < surface_.obstacles.size(); ++k) {
@@ -690,7 +833,7 @@ private:
             const int loop = obstacle_loop_[k];
             if (o.poly.size() >= 3) {
                 for (std::size_t i = 0; i < o.poly.size(); ++i) add_point(o.poly[i], f, loop, static_cast<int>(i));
-            } else if (loop >= 0) {
+            } else if (loop >= 0 && face_.obstacles[k].r > 0) {
                 // A round hole is one circle; a slot's straight sides are the common tangents of
                 // its two end circles.
                 const bool round = o.a.x == o.b.x && o.a.y == o.b.y;
@@ -751,13 +894,13 @@ private:
                 break;
             }
             case BodyIndex::kOutlineEdge:
-                if (!point) edge(surface_.outline, it.b);
+                if (!point) edge(face_.outline, it.b);
                 break;
             case BodyIndex::kObstacleEdge:
-                if (!point) edge(surface_.obstacles[it.a].poly, it.b);
+                if (!point) edge(face_.obstacles[it.a].poly, it.b);
                 break;
             case BodyIndex::kRound: {
-                const Obstacle& o = surface_.obstacles[it.a];
+                const Obstacle& o = face_.obstacles[it.a];
                 if (surface_.kicad && o.kicad_error > 0) {
                     // PATH_CONNECTION::isValid: no crossing of the wall, and the middle not in
                     // the hole's polygon by more than 100 nm.
@@ -778,11 +921,11 @@ private:
         for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
             if (ts[i + 1] - ts[i] < 1e-12) continue;
             const Vec m = u + (v - u) * ((ts[i] + ts[i + 1]) / 2);
-            if (surface_.outline.size() >= 3 && !inside(surface_.outline, m) &&
-                polygon_boundary_distance(surface_.outline, m) > kTol)
+            if (face_.outline.size() >= 3 && !inside(face_.outline, m) &&
+                polygon_boundary_distance(face_.outline, m) > kTol)
                 return false;
             for (std::uint32_t o : polys) {
-                const auto& poly = surface_.obstacles[o].poly;
+                const auto& poly = face_.obstacles[o].poly;
                 if (inside(poly, m) && polygon_boundary_distance(poly, m) > kTol) return false;
             }
         }
@@ -1911,6 +2054,7 @@ Result shortest(const Surface& surface, double limit) {
     }
     Graph g(surface, limit);
     Result r = g.solve();
+    r.grooves_unchecked = g.grooves_unchecked();
     witnesses(r, surface.source, surface.target);
     return r;
 }
@@ -1937,6 +2081,7 @@ Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors
     impl_->body.thickness = body.thickness;
     impl_->body.barriers = body.barriers;
     impl_->body.kicad = body.kicad;
+    impl_->body.min_groove_width = body.min_groove_width;
     impl_->conductors = std::move(conductors);
     impl_->limit = std::max(0.0, limit);
     if (!(limit >= 0)) {
@@ -1948,6 +2093,8 @@ Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors
 }
 
 Network::~Network() = default;
+
+bool Network::grooves_unchecked() const { return impl_->graph->grooves_unchecked(); }
 
 std::size_t Network::kicad_unreached() const { return impl_->graph->unreached(); }
 
@@ -1979,6 +2126,7 @@ std::vector<Result> Network::shortest(std::size_t a, const std::vector<std::pair
     for (std::size_t k = 0; k < rs.size(); ++k) {
         Result& r = rs[k];
         witnesses(r, cs[a], cs[static_cast<std::size_t>(dsts[k].first)]);
+        r.grooves_unchecked = grooves_unchecked();
         out[which[k]] = std::move(r);
     }
     return out;

@@ -22,6 +22,7 @@ add_executable(hd_tests
   test_drc_areas.cpp
   test_drc_creepage.cpp
   test_kicad_creep.cpp
+  test_kicad_groove.cpp
   test_kicad_ties.cpp
   test_track_checks.cpp
   test_creepage.cpp

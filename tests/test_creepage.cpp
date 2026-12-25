@@ -915,3 +915,262 @@ TEST_CASE("creepage: over a wall into copper that reaches the rim", "[creepage][
     CHECK(q.target_piece == 1);
 }
 
+
+TEST_CASE("physical grooves: the full gap counts and the threshold is strict", "[creepage][groove]") {
+    Surface s;
+    s.source = {disc(0, 0, 0.5)};
+    s.target = {disc(10, 0, 0.5)};
+    const double around = around_circle({0, 0}, {10 * MM, 0}, {5 * MM, 3 * MM}, 0.5 * MM) - MM;
+    for (bool oval : {true, false}) {
+        s.obstacles = {oval ? slot(5, -3, 5, 3, 0.5) : cutout({{4.5, -3}, {5.5, -3}, {5.5, 3}, {4.5, 3}})};
+        for (double x : {0., MM - 1, MM, MM + 1}) {
+            CAPTURE(oval, x);
+            s.min_groove_width = x;
+            const double want = x > MM ? 9 * MM : oval ? around : 2 * std::hypot(4.5, 3.) * MM;
+            const Result r = shortest(s, 20 * MM);
+            REQUIRE(r.found);
+            CHECK_FALSE(r.grooves_unchecked);
+            CHECK(std::abs(r.distance - want) < kExact);
+            CHECK(std::abs(total(r) - want) < kExact);
+            CHECK_FALSE(shortest(s, want - 1).found);
+            Network net(s, {s.source, s.target}, 20 * MM);
+            CHECK_FALSE(net.grooves_unchecked());
+            CHECK(std::abs(net.shortest(0, 1, want).distance - want) < kExact);
+        }
+    }
+    // The bridge applies to the width normal to the slot. This path is oblique.
+    s.target = {disc(10, 4, 0.5)};
+    s.obstacles = {slot(3, -4, 3, 4, 0.5), hole(7, 2.8, 0.5)};
+    CHECK(std::abs(shortest(s, 20 * MM).distance - (std::hypot(10., 4.) - 1) * MM) < kExact);
+    s.obstacles.push_back(slot(5, -4, 5, 4, 1));
+    CHECK_FALSE(shortest(s, 10 * MM).found);
+}
+
+TEST_CASE("physical grooves: a V has an insulating link at the tip", "[creepage][groove]") {
+    Surface s;
+    // A 6 mm mouth at y=0, tip at y=4. A 1.5 mm link cuts off the
+    // last 1 mm of depth. From each lip the remaining side is 3.75 mm.
+    s.source = {disc(-3, 0, 0)};
+    s.target = {disc(3, 0, 0)};
+    for (bool open : {true, false}) {
+        if (open)
+            s.outline = cutout({{-6, 0}, {-3, 0}, {0, 4}, {3, 0}, {6, 0}, {6, 8}, {-6, 8}}).poly;
+        else {
+            s.outline.clear();
+            // Put the conductors just below the mouth. Otherwise a path
+            // can follow the base of the closed triangle.
+            s.obstacles = {cutout({{0, 4}, {-3, -4}, {3, -4}})};
+            s.source = {disc(-3, 1, 0)};
+            s.target = {disc(3, 1, 0)};
+        }
+        for (int reverse = 0; reverse < 2; ++reverse) {
+            auto& p = open ? s.outline : s.obstacles[0].poly;
+            std::reverse(p.begin(), p.end());
+            s.min_groove_width = 1.5 * MM;
+            const double want = (open ? 9 : 2 * std::hypot(2.25, 1.) + 1.5) * MM;
+            const Result r = shortest(s, 12 * MM);
+            REQUIRE(r.found);
+            CHECK_FALSE(r.grooves_unchecked);
+            CHECK(std::abs(r.distance - want) < kExact);
+            REQUIRE(r.path.size() == 3);
+            CHECK(std::abs(r.path[1].length - 1.5 * MM) < kExact);
+            CHECK(std::abs(r.path[1].from.y - (open ? 3 : 2) * MM) < kExact);
+            s.min_groove_width = 7 * MM;
+            CHECK(std::abs(shortest(s, 7 * MM).distance - 6 * MM) < kExact);
+        }
+    }
+}
+
+TEST_CASE("physical grooves: retain the original wall between faces", "[creepage][groove]") {
+    Surface s;
+    s.source = {disc(-2, 0, 0)};
+    s.target = s.source;
+    s.target[0].face = 1;
+    s.thickness = 1.6 * MM;
+    s.min_groove_width = 1.5 * MM;
+    s.obstacles = {slot(0, -3, 0, 3, 0.5)};
+    // 1.5 mm to the wall, 1.6 mm down it, 1.5 mm back.
+    CHECK(std::abs(shortest(s, 5 * MM).distance - 4.6 * MM) < kExact);
+}
+
+TEST_CASE("physical grooves: an open slot can straddle the start of the outline", "[creepage][groove]") {
+    Surface s;
+    s.source = {disc(-2, 1, 0)};
+    s.target = {disc(2, 1, 0)};
+    s.outline = cutout({{0.5, 3}, {0.5, 0}, {4, 0}, {4, 5}, {-4, 5}, {-4, 0}, {-0.5, 0}, {-0.5, 3}}).poly;
+    s.min_groove_width = MM;
+    CHECK(std::abs(shortest(s, 8 * MM).distance - 6 * MM) < kExact);
+    s.min_groove_width += 1;
+    CHECK(std::abs(shortest(s, 8 * MM).distance - 4 * MM) < kExact);
+    s.kicad = true;
+    CHECK(std::abs(shortest(s, 8 * MM).distance - 6 * MM) < kExact);
+}
+
+TEST_CASE("physical grooves: an asymmetric V can use a lip as one end of the link", "[creepage][groove]") {
+    Surface s;
+    // Arms of lengths 1 and 4 at arccos(0.6) = 53.13 degrees (< 80 deg):
+    // tip at (0, 4), left at (0, 3), right at (3.2, 1.6).
+    // With X = 1 mm, a = 1 / sqrt(0.8) > 1, so the link starts at the short
+    // lip (0, 3) and meets the long arm at distance 0.6 + 0.6 = 1.2 from the tip.
+    // Remaining long arm is 2.8 mm, total path 1.0 + 2.8 = 3.8 mm.
+    s.outline = cutout({{-2, 3}, {0, 3}, {0, 4}, {3.2, 1.6}, {6, 1.6}, {6, 7}, {-2, 7}}).poly;
+    s.source = {disc(0, 3, 0)};
+    s.target = {disc(3.2, 1.6, 0)};
+    s.min_groove_width = MM;
+    for (int order = 0; order < 2; ++order) {
+        const Result r = shortest(s, 6 * MM);
+        REQUIRE(r.found);
+        CHECK_FALSE(r.grooves_unchecked);
+        CHECK(std::abs(r.distance - 3.8 * MM) < kExact);
+        std::reverse(s.outline.begin(), s.outline.end());
+    }
+}
+
+TEST_CASE("physical grooves: IEC 60664-1 bridges V-grooves only below 80 degrees", "[creepage][groove]") {
+    auto corner = [](double deg, double arm, double x) {
+        const double rad = deg * std::numbers::pi / 180.0;
+        const Vec left{0, 0};
+        const Vec tip{0, arm};
+        const Vec right{arm * std::sin(rad), arm - arm * std::cos(rad)};
+        Surface s;
+        s.outline = cutout({{-4, 0}, {left.x, left.y}, {tip.x, tip.y}, {right.x, right.y},
+                            {right.x + 4, right.y}, {right.x + 4, arm + 5}, {-4, arm + 5}}).poly;
+        s.source = {disc(left.x, left.y, 0)};
+        s.target = {disc(right.x, right.y, 0)};
+        s.min_groove_width = x;
+        return shortest(s, (2 * arm + 1) * MM);
+    };
+    // 79 degrees (< 80 deg): bridged by link of length X = 1.5 mm.
+    const double rad79 = 79.0 * std::numbers::pi / 180.0;
+    const double cut79 = 1.5 / (2 * std::sin(rad79 / 2));
+    const double want79 = (2 * (4.0 - cut79) + 1.5) * MM;
+    const Result r79 = corner(79.0, 4.0, 1.5 * MM);
+    REQUIRE(r79.found);
+    CHECK_FALSE(r79.grooves_unchecked);
+    CHECK(std::abs(r79.distance - want79) < kExact);
+    // 80 degrees: not bridged (full contour 8 mm).
+    const Result r80 = corner(80.0, 4.0, 1.5 * MM);
+    REQUIRE(r80.found);
+    CHECK_FALSE(r80.grooves_unchecked);
+    CHECK(std::abs(r80.distance - 8.0 * MM) < kExact);
+    // 90 degrees L-board corner: not bridged even when mouth <= X.
+    const Result r90 = corner(90.0, 1.0, 2.0 * MM);
+    REQUIRE(r90.found);
+    CHECK_FALSE(r90.grooves_unchecked);
+    CHECK(std::abs(r90.distance - 2.0 * MM) < kExact);
+}
+
+TEST_CASE("physical grooves: triangular cutouts are order-independent and check width first", "[creepage][groove]") {
+    // Narrow triangle: altitude 0.6 mm < X = 1.0 mm, even though shortest side is > 5 mm.
+    {
+        Surface s;
+        s.source = {disc(0, -1, 0)};
+        s.target = {disc(0, 1, 0)};
+        s.min_groove_width = MM;
+        std::vector<Vec> tri = cutout({{-5, -0.3}, {5, -0.3}, {0, 0.3}}).poly;
+        for (int rot = 0; rot < 3; ++rot) {
+            s.obstacles = {{Vec{}, Vec{}, 0, tri}};
+            const Result r = shortest(s, 10 * MM);
+            REQUIRE(r.found);
+            CHECK_FALSE(r.grooves_unchecked);
+            CHECK(std::abs(r.distance - 2.0 * MM) < kExact);
+            std::rotate(tri.begin(), tri.begin() + 1, tri.end());
+        }
+    }
+    // Wider triangle: all 3 cyclic rotations and reversals bridge every < 80 deg corner identically.
+    {
+        Surface s;
+        s.source = {disc(-3, 1, 0)};
+        s.target = {disc(3, 1, 0)};
+        s.min_groove_width = 1.5 * MM;
+        const double want = (2 * std::hypot(2.25, 1.) + 1.5) * MM;
+        std::vector<Vec> tri = cutout({{0, 4}, {-3, -4}, {3, -4}}).poly;
+        for (int rev = 0; rev < 2; ++rev) {
+            for (int rot = 0; rot < 3; ++rot) {
+                s.obstacles = {{Vec{}, Vec{}, 0, tri}};
+                const Result r = shortest(s, 12 * MM);
+                REQUIRE(r.found);
+                CHECK_FALSE(r.grooves_unchecked);
+                CHECK(std::abs(r.distance - want) < kExact);
+                std::rotate(tri.begin(), tri.begin() + 1, tri.end());
+            }
+            std::reverse(tri.begin(), tri.end());
+        }
+    }
+    // Right triangle (90-45-45): 90 deg corner stays unbridged while both 45 deg corners bridge.
+    {
+        Surface s;
+        // Legs of length 6 mm: altitudes 6, 6, 3*sqrt(2)=4.243 >= X=1 mm.
+        // At 45 deg corners, cut = 1 / (2*sin(22.5 deg)) = 1.30656 mm; 2*cut < 6 mm.
+        // Path from (2, -1) to (-1, 2) must go around the unbridged 90 deg corner at (0, 0):
+        // (2, -1) -> (0, 0) -> (-1, 2), distance = 2*sqrt(5).
+        s.source = {disc(2, -1, 0)};
+        s.target = {disc(-1, 2, 0)};
+        s.min_groove_width = MM;
+        std::vector<Vec> tri = cutout({{0, 0}, {6, 0}, {0, 6}}).poly;
+        for (int rot = 0; rot < 3; ++rot) {
+            s.obstacles = {{Vec{}, Vec{}, 0, tri}};
+            const Result r = shortest(s, 10 * MM);
+            REQUIRE(r.found);
+            CHECK_FALSE(r.grooves_unchecked);
+            CHECK(std::abs(r.distance - 2 * std::hypot(2., 1.) * MM) < kExact);
+            std::rotate(tri.begin(), tri.begin() + 1, tri.end());
+        }
+    }
+    // Wider triangle where adjacent < 80 deg corner cuts overlap: fail closed for all 3 rotations.
+    {
+        Surface s;
+        s.source = {disc(-2, 0, 0)};
+        s.target = {disc(2, 0, 0)};
+        s.min_groove_width = MM;
+        // Equilateral triangle of side 1.5 mm: altitude = 1.299 mm >= 1.0 mm, cut = 1.0 mm, 1+1 > 1.5.
+        const double h = 1.5 * std::sqrt(3.0) / 2.0;
+        std::vector<Vec> tri = cutout({{-0.75, -h / 3}, {0.75, -h / 3}, {0, 2 * h / 3}}).poly;
+        for (int rot = 0; rot < 3; ++rot) {
+            s.obstacles = {{Vec{}, Vec{}, 0, tri}};
+            CHECK(shortest(s, 10 * MM).grooves_unchecked);
+            std::rotate(tri.begin(), tri.begin() + 1, tri.end());
+        }
+    }
+}
+
+TEST_CASE("physical grooves: report profiles that cannot be measured", "[creepage][groove]") {
+    Surface s;
+    s.source = {disc(-5, 0, 0)};
+    s.target = {disc(5, 0, 0)};
+    s.min_groove_width = 0.5 * MM;
+    // 5-vertex cutout: unchecked.
+    s.obstacles = {cutout({{-1, -2}, {1, -2}, {2, 0}, {1, 2}, {-1, 2}})};
+    CHECK(shortest(s, 20 * MM).grooves_unchecked);
+    Network net(s, {s.source, s.target}, 20 * MM);
+    CHECK(net.grooves_unchecked());
+    CHECK(net.shortest(0, 1, 20 * MM).grooves_unchecked);
+    // Skewed parallelogram 4-vertex cutout: opposite edges parallel but not perpendicular -> unchecked.
+    s.obstacles = {cutout({{-1, -2}, {1, -2}, {2, 2}, {0, 2}})};
+    CHECK(shortest(s, 20 * MM).grooves_unchecked);
+    // Complex notch in outline: unchecked.
+    s.obstacles.clear();
+    s.outline = cutout({{-6, -4}, {-2, -4}, {-1, 1}, {1, 1}, {2, -4}, {6, -4}, {6, 4}, {-6, 4}}).poly;
+    CHECK(shortest(s, 20 * MM).grooves_unchecked);
+    // Open U-slot with non-perpendicular mouth (staggered lips): unchecked.
+    s.outline = cutout({{-4, 0}, {-0.5, 0}, {-0.5, 3}, {0.5, 3}, {0.5, 1}, {4, 1}, {4, 5}, {-4, 5}}).poly;
+    CHECK(shortest(s, 20 * MM).grooves_unchecked);
+    // Open U-slot with non-perpendicular bottom (slanted bottom): unchecked.
+    s.outline = cutout({{-4, 0}, {-0.5, 0}, {-0.5, 3}, {0.5, 2}, {0.5, 0}, {4, 0}, {4, 5}, {-4, 5}}).poly;
+    CHECK(shortest(s, 20 * MM).grooves_unchecked);
+}
+
+TEST_CASE("physical grooves: a split side does not change the width", "[creepage][groove]") {
+    Surface s;
+    s.source = {disc(-3, 0, 0)};
+    s.target = {disc(3, 0, 0)};
+    // Each wall consists of two pieces. A repeated corner closes the polygon.
+    s.obstacles = {cutout({{-0.5, -2}, {-0.5, 0}, {-0.5, 2}, {0.5, 2}, {0.5, 0}, {0.5, -2}, {-0.5, -2}})};
+    s.obstacles[0].r = 4 * MM;  // ignored for a polygon
+    s.min_groove_width = MM;
+    auto r = shortest(s, 10 * MM);
+    CHECK_FALSE(r.grooves_unchecked);
+    CHECK(std::abs(r.distance - (2 * std::hypot(2.5, 2.) + 1) * MM) < kExact);
+    s.min_groove_width += 1;
+    CHECK(std::abs(shortest(s, 10 * MM).distance - 6 * MM) < kExact);
+}

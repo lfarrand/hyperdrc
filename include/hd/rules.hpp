@@ -44,6 +44,9 @@ struct Rules {
     double hole_to_hole = 250000;     // drill edge to drill edge, any nets; 0 = off unless a custom rule sets one
     double hole_clearance = 250000;   // drill edge to other-net copper; 0 = only holes cutting copper
     double edge_clearance = 500000;   // copper to board outline; 0 = only copper crossing it
+    // In nm. The physical model and creepage_kicad_groove use this value.
+    // At zero the path must go around every groove.
+    double min_groove_width = 0;
     double epsilon = kKicadDrcEpsilonNm;
     double max_error = 5000;          // chord error of the polygons KiCad makes of round shapes
     std::optional<double> default_diff_pair_gap;  // the Default class's diff pair gap

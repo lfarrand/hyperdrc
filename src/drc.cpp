@@ -811,7 +811,7 @@ struct Checker {
                 Shape s = base;
                 s.kind = SKind::Edge;
                 s.layers = all_layers;
-                hole_core(s);
+                hole_core(s);  // a custom rule sees the pad (its key stays the pad's)
                 shapes.push_back(s);
             }
         }
@@ -1014,6 +1014,8 @@ struct Checker {
             });
         } else if ((a->kind == SKind::Copper && a->edge_test) || a->kind == SKind::Probe) {
             if (b->kind != SKind::Edge) return;
+            // PAD::IsOnCopperLayer: an unplated pad whose hole takes all of its copper is not tested.
+            if (a->kind == SKind::Probe && pa && pa->attr == PadAttr::NPTH) return;
             // KiCad evaluates edge clearance rules on no particular layer (UNDEFINED_LAYER), so
             // a rule's (layer ...) clause doesn't limit it (DRC_ENGINE::EvalRules).
             req = requirement(Constraint::EdgeClearance, *a, b, 0, cache, [&] { return rules.edge_clearance; });
@@ -1654,6 +1656,7 @@ struct Checker {
         creep::Piece piece;
         ItemRef ref;
         int rkey = 0;
+        bool no_ring = false;  // KiCad's model: an unplated pad whose hole takes all of its copper
     };
     struct CreepSheet {
         std::vector<int> layers;  // by face: [front] or [front, back]
@@ -1670,6 +1673,8 @@ struct Checker {
         std::size_t pairs = 0;     // net pairs within the largest creepage of each other
         std::size_t searches = 0;  // engine runs
         std::size_t arcs_unreached = 0;  // KiCad's model: arcs near a curved wall (Network::kicad_unreached)
+        std::size_t groove_unsettled = 0;  // DrcResult::creepage_groove_unsettled
+        std::string groove_unchecked;      // DrcResult::creepage_groove_unchecked
     };
 
     static double box_gap(const BBox& a, const BBox& b) {
@@ -1770,7 +1775,7 @@ struct Checker {
             for (int l = 1; l < nl - 1; ++l) single(l, false);
         }
         for (auto& s : sheets) s.nets.resize(std::max<std::size_t>(board.nets.size(), 1));
-        auto put = [&](int layer, const CoreShape& core, ItemRef ref, int net, int rkey) {
+        auto put = [&](int layer, const CoreShape& core, ItemRef ref, int net, int rkey, bool no_ring = false) {
             for (const auto& [si, face] : where[static_cast<std::size_t>(layer)]) {
                 auto& list = sheets[static_cast<std::size_t>(si)].nets[static_cast<std::size_t>(net)];
                 std::vector<creep::Piece> ps;
@@ -1790,12 +1795,16 @@ struct Checker {
                 const bool strokes = kicad_mode && (ref.kind == ItemKind::Track || (core.poly && core.r > 0));
                 for (auto& p : ps) {
                     p.stroke = strokes;
-                    list.push_back({std::move(p), ref, rkey});
+                    list.push_back({std::move(p), ref, rkey, no_ring});
                 }
             }
         };
         for (const Shape& s : shapes) {
-            if (s.kind != SKind::Copper) continue;
+            // KiCad's model: an unplated pad counts with the shape of its pad also where the hole takes
+            // all of the copper away (AddNetElements asks only PAD::HasCopperRemoved, and
+            // PAD::GetEffectiveShape gives the hole only for a plated pad).
+            const bool no_ring = kicad_mode && s.kind == SKind::Probe && pad_of(s) && pad_of(s)->attr == PadAttr::NPTH;
+            if (s.kind != SKind::Copper && !no_ring) continue;
             // KiCad's model: copper arcs (arc tracks, a custom pad's stroked arcs: SHAPE_ARC) are
             // held as KiCad holds them, and reached only the ways KiCad reaches one
             // (kicad_creep.hpp).
@@ -1834,7 +1843,7 @@ struct Checker {
             }
             for (std::uint64_t m = s.layers; m; m &= m - 1) {
                 const int l = std::countr_zero(m);
-                if (l < nl) put(l, s, ref_of(s, first_edge), s.net, s.rkey);
+                if (l < nl) put(l, s, ref_of(s, first_edge), s.net, s.rkey, no_ring);
             }
         }
         for (std::size_t zi = 0; zi < board.zones.size(); ++zi) {
@@ -1899,16 +1908,28 @@ struct Checker {
         return resolver.resolve(Constraint::Creepage, a, &b, layer);
     }
 
-    CreepStats creepage_checks(std::vector<Violation>& out, bool kicad_mode) const {
+    CreepStats creepage_checks(std::vector<Violation>& out, bool kicad_mode, bool kicad_groove,
+                               std::vector<CreepageRow>* table = nullptr) const {
         CreepStats stats;
         if (!custom[static_cast<int>(Constraint::Creepage)]) return stats;
         const double worst = resolver.worst(Constraint::Creepage);
         if (worst <= 0) return stats;
+        if (table && rules.severity(vt::kCreepage) == "ignore") table = nullptr;
         const bool conditional = resolver.has_conditional(Constraint::Creepage);
         // The rules can ask different amounts on the two outer faces when one names layers or
         // looks at the items; then each face is also searched by itself.
         const bool by_face = !kicad_mode && (conditional || resolver.has_layered(Constraint::Creepage));
-        const CreepBody body = creep_body(board, rules.max_error);
+        // KiCad's model with a minimum groove width: another graph (kicad_groove.hpp).
+        bool groove = kicad_mode && kicad_groove && rules.min_groove_width > 0;
+        const double physical_width = kicad_mode ? 0 : rules.min_groove_width;
+        CreepBody body = creep_body(board, rules.max_error, groove, physical_width > 0);
+        if (physical_width > 0) stats.groove_unchecked = body.groove_unchecked;
+        if (groove && (body.outlines.empty() || body.open_pieces > 0)) {
+            groove = false;
+            stats.groove_unchecked = "the board outline is not closed, and the minimum groove width is not used";
+        }
+        if ((groove || physical_width > 0) && std::any_of(board.edges.begin(), board.edges.end(), [](const EdgeSeg& e) { return e.corner_radius > 0; }))
+            stats.groove_unchecked = "a rectangle on Edge.Cuts has round corners, which are read as square corners";
         const std::vector<CreepSheet> sheets = creep_sheets(kicad_mode, by_face);
         const std::size_t nn = std::max<std::size_t>(board.nets.size(), 1);
         // Each net's box over every sheet (KiCad: NETINFO_ITEM::GetBoundingBox).
@@ -1917,9 +1938,12 @@ struct Checker {
         for (const auto& s : sheets)
             for (std::size_t n = 0; n < nn; ++n)
                 for (const auto& c : s.nets[n]) {
-                    grow(net_box[n], c.piece);
+                    if (!c.no_ring) grow(net_box[n], c.piece);  // KiCad's connectivity does not have such a pad
                     has[n] = true;
                 }
+        // KiCad's box of a net with no items is a point at the origin.
+        for (std::size_t n = 0; n < nn; ++n)
+            if (has[n] && net_box[n].minx > net_box[n].maxx) net_box[n] = {0, 0, 0, 0};
         // The physical model: floating items (no net) are conductors of their own, numbered
         // after the nets, the same item the same number on every sheet.
         std::map<std::tuple<int, int>, std::size_t> float_id;
@@ -1968,7 +1992,7 @@ struct Checker {
             return o ? static_cast<std::size_t>(o - body.outlines.data()) : no;
         };
         // On a panel: per sheet and net, the outline of each piece, and those the net is in.
-        const bool panel = no > 1;
+        const bool panel = no > 1 && !groove;  // the groove graph has all the outlines in it, as KiCad's
         std::vector<std::vector<std::vector<std::uint32_t>>> piece_outline(panel ? sheets.size() : 0);
         std::vector<std::vector<std::vector<std::uint32_t>>> net_outlines(panel ? sheets.size() : 0);
         if (panel)
@@ -2065,6 +2089,7 @@ struct Checker {
         // physical one crosses other copper for free, so every conductor chained to those.
         struct Net {
             std::unique_ptr<creep::Network> engine;
+            std::unique_ptr<creep::kicad::GrooveNetwork> grooves;  // in place of `engine`
             std::vector<std::vector<const CreepCopper*>> members;  // per conductor, its pieces as given
         };
         std::vector<std::vector<std::size_t>> wanted(net_limit.size());
@@ -2079,9 +2104,12 @@ struct Checker {
             w.erase(std::unique(w.begin(), w.end()), w.end());
         }
         std::vector<Net> networks(net_limit.size());
+        std::shared_ptr<const creep::kicad::GrooveEdge> groove_edge;
+        if (groove && !jobs.empty())
+            groove_edge = std::make_shared<creep::kicad::GrooveEdge>(groove_board(board, body, rules.max_error, rules.min_groove_width, worst));
         auto network = [&](std::size_t ni) -> const Net& {
             Net& net = networks[ni];
-            if (!net.engine) {
+            if (!net.engine && !net.grooves) {
                 const std::size_t si = ni / per_sheet, oi = ni % per_sheet;
                 const CreepSheet& sheet = sheets[si];
                 creep::Surface b;
@@ -2090,6 +2118,7 @@ struct Checker {
                 b.thickness = thickness;
                 b.barriers = sheet.barriers;
                 b.kicad = kicad_mode;
+                b.min_groove_width = physical_width;
                 std::vector<char> keep(nn, 0);
                 for (std::size_t n : wanted[ni]) keep[n] = 1;
                 std::set<std::size_t> groups;
@@ -2112,8 +2141,15 @@ struct Checker {
                 std::vector<std::vector<creep::Piece>> conductors(net.members.size());
                 for (std::size_t c = 0; c < conductors.size(); ++c)
                     for (const CreepCopper* m : net.members[c]) conductors[c].push_back(m->piece);
+                if (groove) {
+                    net.grooves = std::make_unique<creep::kicad::GrooveNetwork>(groove_edge, sheet.barriers, std::move(conductors), net_limit[ni], conditional);
+                    stats.arcs_unreached += net.grooves->unreached();
+                    return net;
+                }
                 net.engine = std::make_unique<creep::Network>(b, std::move(conductors), net_limit[ni], std::move(pairs[ni]));
                 stats.arcs_unreached += net.engine->kicad_unreached();
+                if (net.engine->grooves_unchecked() && stats.groove_unchecked.empty())
+                    stats.groove_unchecked = "the minimum groove width cannot be checked on a complex cutout or notch";
             }
             return net;
         };
@@ -2143,7 +2179,14 @@ struct Checker {
                         which.push_back(k);
                     }
                 if (!targets.empty()) {
-                    std::vector<creep::Result> rs = net.engine->shortest(key.second, targets, !kicad_mode);
+                    std::vector<creep::Result> rs;
+                    if (net.grooves) {
+                        const std::size_t before = net.grooves->unsettled();
+                        for (const auto& [to, limit] : targets) rs.push_back(net.grooves->shortest(key.second, to, limit));
+                        stats.groove_unsettled += net.grooves->unsettled() - before;
+                    } else {
+                        rs = net.engine->shortest(key.second, targets, !kicad_mode);
+                    }
                     for (std::size_t i = 0; i < which.size(); ++i) {
                         Found& f = results[which[i]];
                         f.a = witness(net, key.second, rs[i].source_piece);
@@ -2177,12 +2220,85 @@ struct Checker {
         }
         std::set<std::pair<std::tuple<int, int>, std::tuple<int, int>>> reported;
         std::set<std::tuple<std::size_t, std::size_t, int>> on_layer;  // pairs with a finding from the joined faces, by layer
+        std::map<std::tuple<int, int, int>, CreepageRow> rows;         // (rule, net_a, net_b) -> tightest searched result
+        auto net_name_of = [&](int n) -> const std::string& {
+            static const std::string empty;
+            return n >= 0 && static_cast<std::size_t>(n) < board.nets.size() ? board.nets[static_cast<std::size_t>(n)] : empty;
+        };
+        auto layer_name_of = [&](int l) -> const std::string& {
+            static const std::string empty;
+            return l >= 0 && static_cast<std::size_t>(l) < board.copper_layers.size()
+                       ? board.copper_layers[static_cast<std::size_t>(l)]
+                       : empty;
+        };
+        auto record_row = [&](int rule_idx, std::size_t na, std::size_t nb, double required, bool found, double distance, double limit,
+                              int layer) {
+            if (!table || rule_idx < 0 || !rules.custom || static_cast<std::size_t>(rule_idx) >= rules.custom->rules.size() ||
+                required <= 0)
+                return;
+            int a = static_cast<int>(na), b = static_cast<int>(nb);
+            const std::string &sa = net_name_of(a), &sb = net_name_of(b);
+            if (sa > sb || (sa == sb && a > b)) std::swap(a, b);
+            CreepageRow cand;
+            cand.rule = rule_idx;
+            cand.rule_name = rules.custom->rules[static_cast<std::size_t>(rule_idx)].name;
+            cand.net_a = a;
+            cand.net_b = b;
+            cand.required = required;
+            cand.found = found;
+            cand.distance = distance;
+            cand.limit = limit;
+            cand.layer = layer;
+            const auto key = std::make_tuple(rule_idx, a, b);
+            auto [it, fresh] = rows.emplace(key, cand);
+            if (fresh) return;
+            const CreepageRow& cur = it->second;
+            bool better = false;
+            if (cand.found != cur.found) {
+                better = cand.found;
+            } else if (cand.found) {
+                better = std::make_tuple(cand.distance - cand.required, cand.distance, cand.layer) <
+                         std::make_tuple(cur.distance - cur.required, cur.distance, cur.layer);
+            } else {
+                better = std::make_tuple(cand.limit - cand.required, cand.limit, cand.layer) <
+                         std::make_tuple(cur.limit - cur.required, cur.limit, cur.layer);
+            }
+            if (better) it->second = std::move(cand);
+        };
         for (std::size_t k = 0; k < jobs.size(); ++k) {
             const Job& job = jobs[k];
             const CreepSheet& sheet = sheets[job.sheet];
             ++stats.searches;
             const creep::Result& r = results[k].r;
-            if (!r.found || !results[k].a || !results[k].b) continue;
+            if (!r.found || !results[k].a || !results[k].b) {
+                if (table) {
+                    const int faces = static_cast<int>(sheet.layers.size());
+                    std::uint32_t face_mask = 0;
+                    if (faces > 1) {
+                        for (std::size_t n : {job.na, job.nb})
+                            for (const auto& c : sheet.nets[n]) face_mask |= 1u << std::clamp(c.piece.face, 0, faces - 1);
+                    }
+                    Resolved res;
+                    int layer = -1;
+                    double value = 0;
+                    for (int f = 0; f < faces; ++f) {
+                        if (faces > 1 && face_mask && !(face_mask & (1u << f))) continue;
+                        const int l = sheet.layers[static_cast<std::size_t>(f)];
+                        const Resolved q = conditional
+                                               ? resolver.bound_resolved(Constraint::Creepage, static_cast<int>(job.na),
+                                                                         static_cast<int>(job.nb), l)
+                                               : creep_placeholder(static_cast<int>(job.na), static_cast<int>(job.nb), l);
+                        if (q.severity == "ignore") continue;
+                        if (const double v = q.min.value_or(0.0); v > value) {
+                            value = v;
+                            res = q;
+                            layer = l;
+                        }
+                    }
+                    if (value > 0) record_row(res.rule, job.na, job.nb, value, false, 0.0, job.target, layer);
+                }
+                continue;
+            }
             const CreepCopper& wa = *results[k].a;
             const CreepCopper& wb = *results[k].b;
             // The layer whose rules are asked: the one the path starts and ends on. A path from
@@ -2204,6 +2320,7 @@ struct Checker {
                     layer = l;
                 }
             }
+            if (table && value > 0) record_row(res.rule, job.na, job.nb, value, true, r.distance, job.target, layer);
             if (value <= 0 || r.distance >= value) continue;
             if (sheet.alone && on_layer.count({job.na, job.nb, layer})) continue;  // already told, from the joined faces
             if (!reported.insert({ref_key(wa.ref), ref_key(wb.ref)}).second) continue;
@@ -2224,6 +2341,17 @@ struct Checker {
                 v.path.push_back(st.to);
             }
             out.push_back(std::move(v));
+        }
+        if (table) {
+            table->clear();
+            table->reserve(rows.size());
+            for (auto& [k, row] : rows) table->push_back(std::move(row));
+            std::sort(table->begin(), table->end(), [&](const CreepageRow& x, const CreepageRow& y) {
+                return std::make_tuple(x.rule_name, net_name_of(x.net_a), net_name_of(x.net_b), layer_name_of(x.layer), x.required,
+                                       x.found, x.distance, x.limit, x.rule) <
+                       std::make_tuple(y.rule_name, net_name_of(y.net_a), net_name_of(y.net_b), layer_name_of(y.layer), y.required,
+                                       y.found, y.distance, y.limit, y.rule);
+            });
         }
         return stats;
     }
@@ -2684,10 +2812,13 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     }
     if (opt.creepage) {
         StageTimer t(times, Stage::Creepage);
-        const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad);
+        const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad, opt.creepage_kicad_groove,
+                                           opt.creepage_table ? &res.creepage_table : nullptr);
         res.creepage_pairs = st.pairs;
         res.creepage_searches = st.searches;
         res.creepage_arcs_unchecked = st.arcs_unreached;
+        res.creepage_groove_unsettled = st.groove_unsettled;
+        res.creepage_groove_unchecked = st.groove_unchecked;
     }
     res.shapes = ck.shapes.size();
 

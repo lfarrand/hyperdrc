@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
-// KiCad 10.0.9's creepage connections, reproduced for --creepage-kicad (src/kicad_creep.cpp):
-// each case is worked by hand from the KiCad function it follows, its quirks included.
+// KiCad 10.0.9's creepage connections, reproduced for --creepage-kicad (src/kicad_creep.cpp), and
+// the parts of its minimum groove width (--creepage-kicad-groove): each case is worked by hand from the KiCad function it follows, its quirks included.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -470,4 +470,348 @@ TEST_CASE("a slot end has its own rounded arc centre", "[creepage]") {
     CHECK(arc.p0.x == 110616025);
     CHECK(arc.p1.x == 111116025);
     CHECK(arc.r == 499988);
+}
+
+TEST_CASE("kicad creepage: the closest points of two tracks are cut to whole nanometres", "[creepage][kicad]") {
+    // Fuzz seed 92 (KiCad 10.0.9: creepage 0.0000 mm between two tracks 0.25 nm apart). The end
+    // C = (56269040, 3588494) projects on A-B, past A by 1e-7 of its length. The points on the two
+    // edges are then one point, which is on neither centre line.
+    const Segment s{{56356290, 3678007}, {53643710, 6321993}, 100000}, t{{56269040, 3588494}, {53630037, 6160764}, 150000};
+    const auto r = segment_segment(s, t, 1 * MM);
+    REQUIRE(r.size() == 1);
+    CHECK(r[0].weight == 0);
+    CHECK(r[0].a1.x == 56321389);
+    CHECK(r[0].a1.y == 3642202);
+    // (0, 0)-(10, 3), P = (4, 9): t = 67 / 109, thus (6.147, 1.844): cut to (6, 1), 8.246 away.
+    const auto cut = segment_segment({{0, 0}, {10, 3}, 0}, {{4, 9}, {4, 90}, 0}, 100);
+    REQUIRE(cut.size() == 1);
+    CHECK(std::abs(cut[0].weight - std::sqrt(68.0)) < 1e-9);
+}
+
+TEST_CASE("kicad creepage: fractions of a nanometre between a track and a circle", "[creepage][kicad]") {
+    // Fuzz seed 326 (KiCad 10.0.9: creepage 4.791e-07 mm). The point on the track is whole, the
+    // point on the circle is not.
+    const auto r = segment_circle({{25467770, 45732494}, {25725892, 45477951}, 200000}, {{25000000, 45000000}, 750000}, 1 * MM);
+    REQUIRE(r.size() == 1);
+    CHECK(std::abs(r[0].weight - 0.4791) < 1e-4);
+    CHECK(r[0].a1.x == std::round(r[0].a1.x));
+    CHECK(r[0].a2.x != std::round(r[0].a2.x));
+    // On a diagonal: from (2, 2) mm to a circle of 1 mm, sqrt(8) - 1.
+    const auto d = segment_circle({{1 * MM, 3 * MM}, {3 * MM, 1 * MM}, 0}, {{0, 0}, 1000000}, 10 * MM);
+    REQUIRE(d.size() == 1);
+    CHECK(std::abs(d[0].weight - (std::sqrt(8.0) - 1) * MM) < 2);
+}
+
+TEST_CASE("kicad creepage: the projection of a point is a quotient of two floats", "[creepage][kicad]") {
+    // From (0, 34.5) up 1 mm, the end at 34.7: t = 0.2, as a float 0.200000003, thus 200000.003 nm on.
+    // From (0, 35.5) down: 0.8 is 0.800000012 as a float, thus 800000.012 nm: cut to 34699999.
+    const Segment slot{{1475000, 34700000}, {1475000, 35300000}, 0};
+    const auto up = segment_segment({{0, 34500000}, {0, 35500000}, 0}, slot, 2 * MM);
+    const auto down = segment_segment({{0, 35500000}, {0, 34500000}, 0}, slot, 2 * MM);
+    REQUIRE((up.size() == 1 && down.size() == 1));
+    CHECK(up[0].a1.y == 34700000);
+    CHECK(down[0].a1.y == 34699999);
+}
+
+TEST_CASE("kicad creepage: distances between centres are whole nanometres", "[creepage][kicad]") {
+    // hypot(10, 11) = 14.866, for KiCad 15.
+    const auto r = circle_circle({{0, 0}, 7}, {{10, 11}, 8}, 100);
+    REQUIRE(r.size() == 1);
+    CHECK(r[0].weight == 0);  // 14.866 - 15 is less than 0, and gives no path
+    CHECK(circle_circle({{0, 0}, 8}, {{10, 11}, 8}, 100).empty());
+    CHECK(circle_point({{0, 0}, 7}, {10, 11}, 100)[0].weight == 8);
+}
+
+// ---- the minimum groove width: each function of docs/PLAN.md, item 98 ----
+
+TEST_CASE("groove: the square of the width in 32 bits", "[creepage][kicad][groove]") {
+    CHECK(groove_square(0).linux_build == 0);
+    CHECK(groove_square(-5).macos_build == 0);
+    CHECK(groove_square(20000.9).linux_build == 400000000);
+    // 46340^2 is the largest square below 2^31.
+    CHECK(groove_square(46340).linux_build == 2147395600);
+    CHECK(groove_square(46340).macos_build == 2147395600);
+    // 46341^2 = 2147488281 = 2^32 - 2147479015.
+    CHECK(groove_square(46341).linux_build == -2147479015);
+    CHECK(groove_square(46341).macos_build == 2147488281);
+    // 10^10 - 2 * 2^32.
+    CHECK(groove_square(100000).linux_build == 1410065408);
+    CHECK(groove_square(100000).macos_build == 1410065408);
+}
+
+TEST_CASE("groove: which crossings a step can have", "[creepage][kicad][groove]") {
+    CHECK(groove_allows({}, 0));
+    CHECK_FALSE(groove_allows({{0, 0}}, 1000000));                  // one: the step ends in the groove
+    CHECK_FALSE(groove_allows({{0, 0}, {1, 0}, {2, 0}}, 1000000));  // three
+    CHECK(groove_allows({{0, 0}, {30, 0}}, 900));
+    CHECK_FALSE(groove_allows({{0, 0}, {30, 0}}, 899));
+    CHECK_FALSE(groove_allows({{0, 0}, {30, 0}}, -900));            // the Linux build above 46340 nm
+    CHECK(groove_allows({{5, 5}, {5, 5}}, 0));
+    // Sorted by y, largest first: 100 and 90, then 10 and 0.
+    CHECK(groove_allows({{0, 100}, {0, 10}, {0, 0}, {0, 90}}, 100));
+    CHECK_FALSE(groove_allows({{0, 100}, {0, 10}, {0, 0}, {0, 90}}, 99));
+    // KiCad does not sort by x, so the order of the edges decides for a horizontal step.
+    CHECK(groove_allows({{0, 0}, {10, 0}, {100, 0}, {110, 0}}, 100));
+    CHECK_FALSE(groove_allows({{0, 0}, {100, 0}, {10, 0}, {110, 0}}, 100));
+}
+
+TEST_CASE("groove: where a step crosses a straight edge", "[creepage][kicad][groove]") {
+    const auto x = edge_crossing({0, 0}, {100, 0}, {50, 50}, {50, -50});
+    REQUIRE(x);
+    CHECK((x->x == 50 && x->y == 0));
+    CHECK_FALSE(edge_crossing({0, 0}, {100, 0}, {150, 50}, {150, -50}));
+    CHECK_FALSE(edge_crossing({0, 0}, {100, 0}, {100, 0}, {50, -50}));  // a common end
+    CHECK_FALSE(edge_crossing({0, 0}, {100, 0}, {0, 0}, {50, -50}));
+    // y = x / 3 at x = 1: 0.33, for KiCad 0.
+    const auto low = edge_crossing({0, 0}, {3, 1}, {1, -5}, {1, 5});
+    REQUIRE(low);
+    CHECK((low->x == 1 && low->y == 0));
+}
+
+TEST_CASE("groove: an arc of the edge, made again from its angles", "[creepage][kicad][groove]") {
+    // 1000 (cos 30, sin 30) = (866.03, 500): cut to whole nm.
+    const WallArc w = wall_arc({0, 0}, 1000, 30, 120);
+    CHECK(std::abs(w.start - 30) < 0.1);
+    CHECK(std::abs(w.sweep - 90) < 0.2);
+    CHECK(std::abs(w.r - 1000) < 2);
+    CHECK(wall_arc({0, 0}, 1000, 0, 360).sweep == 360);
+    const WallArc below = wall_arc({5 * MM, 0}, 1 * MM, -90, 90);
+    CHECK(std::abs(below.start - 270) < 1e-3);
+    CHECK(std::abs(below.sweep - 180) < 1e-3);
+    CHECK(near(below.c, {5 * MM, 0}));
+    CHECK(std::abs(wall_arc({0, 0}, 1 * MM, 0, 300).sweep - 300) < 1e-3);
+}
+
+TEST_CASE("groove: where a step crosses a round edge", "[creepage][kicad][groove]") {
+    auto on_circle = [](Vec u, Vec v) {
+        std::vector<Vec> out;
+        circle_crossings(u, v, {{0, 0}, 1000}, out);
+        return out;
+    };
+    auto p = on_circle({-2000, 0}, {2000, 0});
+    REQUIRE(p.size() == 2);
+    CHECK((p[0].x == 1000 && p[0].y == 0));
+    CHECK((p[1].x == -1000 && p[1].y == 0));
+    CHECK(on_circle({-2000, 0}, {0, 0}).size() == 1);     // it ends in the circle
+    CHECK(on_circle({-2000, 0}, {1050, 0}).size() == 1);  // 50 nm past the circle: a touch
+    CHECK(on_circle({-2000, 0}, {1051, 0}).size() == 2);
+    CHECK(on_circle({-500, 0}, {500, 0}).empty());
+    // Up to 4 nm outside the circle is a tangent: one point.
+    p = on_circle({-2000, 1003}, {2000, 1003});
+    REQUIRE(p.size() == 1);
+    CHECK((p[0].x == 0 && p[0].y == 1003));
+    CHECK(on_circle({-2000, 1005}, {2000, 1005}).empty());
+
+    auto on_arc = [](Vec u, Vec v, double from, double to) {
+        std::vector<Vec> out;
+        arc_crossings(u, v, wall_arc({0, 0}, 1 * MM, from, to), out);
+        return out;
+    };
+    // y = 0.5 mm meets the circle at 30 and at 150 degrees.
+    p = on_arc({-2 * MM, 0.5 * MM}, {2 * MM, 0.5 * MM}, 0, 90);
+    REQUIRE(p.size() == 1);
+    CHECK(std::abs(p[0].x - std::sqrt(0.75) * MM) < 5);
+    CHECK(on_arc({-2 * MM, 0.5 * MM}, {2 * MM, 0.5 * MM}, 0, 180).size() == 2);
+    CHECK(on_arc({-2 * MM, 0.5 * MM}, {2 * MM, 0.5 * MM}, 180, 360).empty());
+    CHECK(on_arc({-2 * MM, 0.5 * MM}, {2 * MM, 0.5 * MM}, -270, -180).size() == 1);
+    CHECK(on_arc({0.9 * MM, 0}, {0.9 * MM, 0}, 0, 180).empty());  // a step of no length
+    // A clockwise arc is the same edge: 90 to 0 has the crossing at 30, not the one at 150.
+    std::vector<Vec> cw;
+    arc_crossings({-2 * MM, 0.5 * MM}, {2 * MM, 0.5 * MM}, WallArc{{0, 0}, 1 * MM, 90, -90}, cw);
+    REQUIRE(cw.size() == 1);
+    CHECK(cw[0].x > 0);
+    // KiCad does not test an arc of so large a radius.
+    cw.clear();
+    arc_crossings({-2 * MM, 0}, {2 * MM, 0}, WallArc{{-1.2e9, 0}, 1.2e9, 0, 360}, cw);
+    CHECK(cw.empty());
+}
+
+TEST_CASE("groove: an arc and an unplated slot of the edge", "[creepage][kicad][groove]") {
+    KicadArc a = edge_arc({0, 0}, {0, -10 * MM}, {10 * MM, 0});
+    CHECK((a.start == -90 && a.end == 0 && a.r == 10 * MM));
+    a = edge_arc({0, 0}, {10 * MM, 0}, {10 * MM, 0});  // a full turn
+    CHECK((a.start == 0 && a.end == 360));
+    a = edge_arc({0, 0}, {0, 10 * MM}, {0, -10 * MM});  // 90 to -90: over 180
+    CHECK((a.start == 90 && a.end == 270));
+    const SlotWall w = slot_wall({0, 0}, {4 * MM, 0}, 1 * MM);
+    CHECK((near(w.side1.first, {0, 1 * MM}) && near(w.side1.second, {4 * MM, 1 * MM})));
+    CHECK((near(w.side2.first, {0, -1 * MM}) && near(w.side2.second, {4 * MM, -1 * MM})));
+    CHECK((w.end_a.start == 90 && w.end_a.end == 270));
+    CHECK((w.end_b.start == -90 && w.end_b.end == 90));
+    CHECK((w.end_a.r == 1 * MM && w.end_b.c.x == 4 * MM));
+}
+
+TEST_CASE("groove: from a point of the edge", "[creepage][kicad][groove]") {
+    auto r = edge_point_point({0, 0}, {3 * MM, 4 * MM}, 5 * MM);
+    REQUIRE(r.size() == 1);
+    CHECK(r[0].weight == 5 * MM);
+    CHECK(edge_point_point({0, 0}, {3 * MM, 4 * MM}, 4.9 * MM).empty());
+    // Circle of 3 mm, point at 5 mm: tangents of 4 mm, touching at 9/5 and 12/5.
+    const Circle c{{0, 0}, 3 * MM};
+    r = edge_point_circle({5 * MM, 0}, c, 10 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK(std::abs(r[0].weight - 4 * MM) < 1);
+    CHECK(std::abs(r[1].weight - 4 * MM) < 1);
+    CHECK((near(r[0].a2, {1.8 * MM, 2.4 * MM}) && near(r[1].a2, {1.8 * MM, -2.4 * MM})));
+    CHECK(edge_point_circle({5 * MM, 0}, c, 3.9 * MM).empty());
+    CHECK(edge_point_circle({1 * MM, 0}, c, 10 * MM).empty());  // in the circle
+    CHECK(edge_point_circle({5 * MM, 0}, {{0, 0}, 0}, 10 * MM).empty());
+    // On a diagonal: from (3, 3) to a circle of 3, the tangents touch at (3, 0) and (0, 3).
+    r = edge_point_circle({3 * MM, 3 * MM}, c, 10 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK((near(r[0].a2, {0, 3 * MM}) && near(r[1].a2, {3 * MM, 0})));
+}
+
+TEST_CASE("groove: from a point to an arc of the edge", "[creepage][kicad][groove]") {
+    using TT = std::pair<bool, bool>;
+    const KicadArc a = arc(10 * MM, 0, 90, 0);
+    // From (20, 0) the tangents touch at 60 and -60 degrees.
+    CHECK(arc_tangents(a, {20 * MM, 0}) == TT{false, true});
+    CHECK(arc_tangents(a, {0, 20 * MM}) == TT{true, false});
+    CHECK(arc_tangents(a, {20 * MM, 20 * MM}) == TT{false, false});    // at 45 +- 69
+    CHECK(arc_tangents(a, {-20 * MM, -20 * MM}) == TT{false, false});  // its far side
+    CHECK(arc_tangents(a, {5 * MM, 5 * MM}) == TT{false, false});      // in the circle
+    CHECK(arc_tangents(arc(10 * MM, -135, 135, 0), {20 * MM, 0}) == TT{true, true});
+    auto r = edge_point_arc({20 * MM, 0}, a, 50 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK(near(r[0].a2, {10 * MM, 0}));
+    CHECK(std::abs(r[0].weight - 10 * MM) < 1);
+    CHECK(near(r[1].a2, {5 * MM, std::sqrt(75.0) * MM}));
+    CHECK(std::abs(r[1].weight - std::sqrt(300.0) * MM) < 1);
+    r = edge_point_arc({20 * MM, 0}, arc(10 * MM, -135, 135, 0), 50 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK((near(r[0].a2, {5 * MM, std::sqrt(75.0) * MM}) && near(r[1].a2, {5 * MM, -std::sqrt(75.0) * MM})));
+    r = edge_point_arc({20 * MM, 20 * MM}, a, 50 * MM);
+    REQUIRE(r.size() == 2);
+    CHECK(std::abs(r[0].weight - std::hypot(10, 20) * MM) < 1);
+    CHECK(edge_point_arc({20 * MM, 0}, a, 12 * MM).size() == 1);
+}
+
+TEST_CASE("groove: between two circles of the edge", "[creepage][kicad][groove]") {
+    const Circle p{{0, 0}, 1 * MM}, q{{4 * MM, 0}, 1 * MM};
+    const auto r = edge_circle_circle(p, q, 10 * MM);
+    REQUIRE(r.size() == 4);
+    CHECK(std::abs(r[0].weight - 4 * MM) < 1);
+    CHECK((near(r[0].a1, {0, 1 * MM}) && near(r[0].a2, {4 * MM, 1 * MM})));
+    CHECK((near(r[1].a1, {0, -1 * MM}) && near(r[1].a2, {4 * MM, -1 * MM})));
+    // The crossed ones: sqrt(16 - 4), at 60 degrees.
+    CHECK(std::abs(r[2].weight - std::sqrt(12.0) * MM) < 1);
+    const double h = std::sqrt(0.75) * MM;
+    CHECK((near(r[2].a1, {0.5 * MM, h}) && near(r[2].a2, {3.5 * MM, -h})));
+    CHECK((near(r[3].a1, {0.5 * MM, -h}) && near(r[3].a2, {3.5 * MM, h})));
+    CHECK(edge_circle_circle(p, q, 3.5 * MM).size() == 2);
+    CHECK(edge_circle_circle({{0, 0}, 5 * MM}, {{1 * MM, 0}, 1 * MM}, 10 * MM).empty());
+}
+
+TEST_CASE("groove: between a circle and an arc, and between two arcs, of the edge", "[creepage][kicad][groove]") {
+    const Circle c{{0, 0}, 1 * MM};
+    auto at4 = [](double from, double to) {
+        KicadArc a = arc(1 * MM, from, to, 0);
+        for (Vec* v : {&a.c, &a.p0, &a.p1}) v->x += 4 * MM;
+        return a;
+    };
+    // The half that faces the circle has all four tangent points.
+    CHECK(edge_circle_arc(c, at4(90, 270), 10 * MM).size() == 4);
+    // The other half has two of them, and the way from the circle to its two ends (4, +-1).
+    const auto away = edge_circle_arc(c, at4(-90, 90), 10 * MM);
+    REQUIRE(away.size() == 6);
+    for (const Connection& pc : away) {
+        CHECK(std::abs(pc.weight - 4 * MM) < 1);
+        CHECK(std::abs(std::abs(pc.a2.y) - 1 * MM) <= kNm);
+    }
+    CHECK(edge_circle_arc({{4 * MM, 0}, 3 * MM}, at4(0, 90), 10 * MM).empty());  // the arc is in the circle
+    // Two arcs that face each other: the four lines of two circles, found from each arc.
+    const KicadArc left = arc(1 * MM, -90, 90, 0);
+    const auto two = edge_arc_arc(left, at4(90, 270), 10 * MM);
+    REQUIRE(two.size() == 8);
+    for (const Connection& pc : two) {
+        CHECK((pc.a1.x < 1.1 * MM && pc.a2.x > 2.9 * MM));
+        CHECK((std::abs(pc.weight - 4 * MM) < 1 || std::abs(pc.weight - std::sqrt(12.0) * MM) < 1));
+    }
+    CHECK(edge_arc_arc(arc(5 * MM, 0, 90, 0), arc(1 * MM, 0, 90, 0), 10 * MM).empty());  // one in the other
+}
+
+TEST_CASE("groove: from copper to an arc of the edge", "[creepage][kicad][groove]") {
+    auto at4 = [](double from, double to) {
+        KicadArc a = arc(1 * MM, from, to, 0);
+        for (Vec* v : {&a.c, &a.p0, &a.p1}) v->x += 4 * MM;
+        return a;
+    };
+    // A circle of 0.5: tangents of sqrt(16 - 1) - 0.5.
+    const Circle c{{0, 0}, 0.5 * MM};
+    auto r = circle_rim(c, at4(90, 270), 10 * MM);
+    REQUIRE(r.size() == 2);
+    for (const Connection& pc : r) CHECK(std::abs(pc.weight - (std::sqrt(15.0) - 0.5) * MM) < 2);
+    // The arc faces away: to its ends, hypot(4, 1) - 0.5.
+    r = circle_rim(c, at4(-90, 90), 10 * MM);
+    REQUIRE(r.size() == 2);
+    for (const Connection& pc : r) CHECK(std::abs(pc.weight - (std::sqrt(17.0) - 0.5) * MM) < 2);
+    // A track of 0.2 from (0, -0.1) to (0, 0.1), and an arc that faces away: to its ends, from the
+    // nearer end of the track, hypot(4, 0.9) - 0.1.
+    const Segment s{{0, -0.1 * MM}, {0, 0.1 * MM}, 0.2 * MM};
+    r = segment_rim(s, at4(-90, 90), 10 * MM);
+    REQUIRE(r.size() == 2);
+    for (const Connection& pc : r) CHECK(std::abs(pc.weight - (std::hypot(4, 0.9) - 0.1) * MM) < 2);
+    // The arc faces the track. A track longer than the hole: straight across, 4 - 0.1, to (4, 1)
+    // and (4, -1). The second is at the arc's end angle, which is not less than it, so KiCad drops
+    // it and adds the lines to the arc's two ends: the same two points. The short track: KiCad has
+    // no line to the circle, and the lines to the ends cross the arc.
+    r = segment_rim({{0, -3 * MM}, {0, 3 * MM}, 0.2 * MM}, at4(90, 270), 10 * MM);
+    REQUIRE(r.size() == 3);
+    for (const Connection& pc : r) CHECK(std::abs(pc.weight - 3.9 * MM) < 2);
+    CHECK(segment_rim(s, at4(90, 270), 10 * MM).empty());
+}
+
+TEST_CASE("groove: along a round wall", "[creepage][kicad][groove]") {
+    const Vec x{10 * MM, 0}, y{0, 10 * MM};
+    CHECK(std::abs(circle_travel(10 * MM, x, y) - 5 * std::numbers::pi * MM) < 1);
+    CHECK(std::abs(circle_travel(10 * MM, y, x) - 5 * std::numbers::pi * MM) < 1);
+    CHECK(std::isnan(circle_travel(10 * MM, {-10.1 * MM, 0}, {10.1 * MM, 0})));
+    // On an arc of 270 degrees the way stays on the arc.
+    const KicadArc a = arc(10 * MM, 0, 270, 0);
+    CHECK(std::abs(arc_travel(a, x, {0, -10 * MM}) - 15 * std::numbers::pi * MM) < 1);
+    CHECK(std::abs(arc_travel(a, y, x) - 5 * std::numbers::pi * MM) < 1);
+}
+
+TEST_CASE("groove: the last part of a round wall", "[creepage][kicad][groove]") {
+    // Radius 10, width 10: a chord of 60 degrees. From 90 degrees back to 30.
+    const Vec x{10 * MM, 0}, y{0, 10 * MM}, at30{std::sqrt(75.0) * MM, 5 * MM};
+    GrooveSkip s = groove_skip({0, 0}, 10 * MM, x, y, 10 * MM);
+    CHECK(near(s.leave, at30));
+    CHECK(s.to_b);
+    s = groove_skip({0, 0}, 10 * MM, y, x, 10 * MM);
+    CHECK(near(s.leave, at30));
+    CHECK_FALSE(s.to_b);
+    // Angles are 0 to 360: -90 is 270, larger than 90. 270 - 60 = 210.
+    s = groove_skip({0, 0}, 10 * MM, {0, -10 * MM}, y, 10 * MM);
+    CHECK(near(s.leave, {-at30.x, -at30.y}));
+    CHECK_FALSE(s.to_b);
+    CHECK(std::isnan(groove_skip({0, 0}, 10 * MM, x, y, 21 * MM).leave.x));  // wider than the diameter
+    // As wide as the diameter: 90 degrees as a float is not 90, and the point is 1 nm off the level
+    // of the centre. On which side depends on the C library: the float below or above pi / 2.
+    s = groove_skip({0, 14300000}, 10 * MM, {-10 * MM, 14300000}, {10 * MM, 14300000}, 20 * MM);
+    CHECK(std::abs(s.leave.x - 10 * MM) <= 1);
+    CHECK(std::abs(s.leave.y - 14300000) == 1);
+    CHECK_FALSE(s.to_b);
+}
+
+TEST_CASE("groove: an outline arc as KiCad's polygon has it", "[creepage][kicad][groove]") {
+    // Radius 1 mm, an error of 5 um: acos(1 - 0.005) * 2 = 11.46 degrees, thus 8 parts for 90, on a
+    // circle that is half of round(R / cos(pi / 32) - R) = 4839 larger.
+    std::vector<Vec> out;
+    arc_polyline({0, 0}, 1 * MM, 0, std::numbers::pi / 2, {0, 1 * MM}, 5000, out);
+    REQUIRE(out.size() == 9);
+    CHECK(near(out[0], {997592, 98254}));  // at 90 / 16 degrees
+    for (std::size_t i = 0; i + 1 < out.size(); ++i) CHECK(std::abs(std::hypot(out[i].x, out[i].y) - 1002419) < 2);
+    CHECK((out.back().x == 0 && out.back().y == 1 * MM));
+    // Backwards.
+    std::vector<Vec> back;
+    arc_polyline({0, 0}, 1 * MM, std::numbers::pi / 2, -std::numbers::pi / 2, {1 * MM, 0}, 5000, back);
+    REQUIRE(back.size() == 9);
+    CHECK(near(back[0], {98254, 997592}));
+    // An arc flatter than half the error is one line.
+    out.clear();
+    arc_polyline({0, 0}, 1 * MM, 0, 0.1, {995004, 99833}, 5000, out);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].x == 995004);
 }

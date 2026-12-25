@@ -15,10 +15,16 @@ clearance, hole to hole, co-located holes, copper to edge, track width, via diam
 size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), the
 angle between connected tracks and the length of each track (when a custom rule asks), and the
 board's custom rules (`.kicad_dru`), area and courtyard conditions included, and creepage
-(exact shortest paths over the board's surface: the physical one by default, KiCad's with
-`--creepage-kicad`). Like KiCad, it
+(the physical model by default, or KiCad's model with `--creepage-kicad` or
+`--creepage-kicad-groove`). Like KiCad, it
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
+
+The physical model uses the project's minimum groove width, or zero if none is set.
+A path crosses a narrower slot and includes the full crossing distance. Use
+`--creepage-groove-um N` to set the width in micrometres or `--pollution-degree 1|2|3`
+to select 0.25, 1.0 or 1.5 mm. See the [user guide](docs/USER_GUIDE.md#5a-creepage)
+for the IEC 60664-1 rule for a V-groove and the limits of the check.
 
 CI uses KiCad 10.0.9. In a local comparison on 2026-12-24, HyperDRC matched 1,284
 findings on 13 KiCad demo boards and 58 test boards. There were no missed or extra
@@ -98,6 +104,12 @@ Any option overrides the project.
 | `--epsilon-um N` | 0.5 | Distance rules are relaxed by this much (KiCad's `DRCEpsilon`). |
 | `--all-track-errors` | | A pair with a copper finding also gets its hole clearance finding (as `kicad-cli pcb drc --all-track-errors`). |
 | `--keep-nets` | | Keep every track's and via's net as in the file (KiCad gives them the net of the pads they touch first). |
+| `--creepage-table FILE` | | Write a CSV creepage table for design review to FILE (`-` = stdout), with one row per searched rule and net pair (`rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer`). |
+| `--creepage-kicad` | | Measure creepage with KiCad's model instead of the default physical surface model. |
+| `--creepage-kicad-groove` | | As `--creepage-kicad`, plus the project's minimum groove width (`EnableCreepageSlot`). |
+| `--creepage-groove-um N` | project or 0 | Minimum groove width X in micrometres for the physical creepage model. |
+| `--pollution-degree 1\|2\|3` | | Set X to 250, 1000 or 1500 micrometres (IEC 60664-1) for the physical creepage model. |
+| `--no-creepage` | | Skip creepage checks (creepage custom rules are then not applied). |
 | `--threads N` | all cores | Threads for reading and checking (reading uses 8 at most by default, and one for a file below 4 MiB). The output is identical for any N. |
 | `--max-print N` | 20 | Violations listed on stdout (0 = none). |
 | `-q`, `-v` | | Quiet (no summary); verbose (notes, and the time of each stage, on stderr). |
@@ -135,7 +147,7 @@ Use `--max-peak-rss-mb N` to fail the comparison if a peak exceeds N million byt
 if a measurement is unavailable.
 
 Creepage is compared in KiCad's model
-(`--creepage-kicad`) and matched by rule, net pair and distance, because KiCad's witness items
+(`--creepage-kicad`, or `--creepage-kicad-groove` for a project with a minimum groove width) and matched by rule, net pair and distance, because KiCad's witness items
 for equal paths vary between runs (and by rule and net pair alone where the two nets' copper
 touches: hyperdrc says 0 there, KiCad some small number). `--no-creepage` runs both checkers on
 a copy of the board whose custom rules have their creepage constraints taken out, for boards
@@ -149,7 +161,7 @@ of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exac
 
 `tools/parity_fuzz.py` adds randomised parity: it generates small boards from a seed (2 to 6
 layers, tracks, arcs both ways, every via type, every pad shape at any rotation, filled pours,
-rule areas, net classes and custom rules), with geometry placed at the rules' thresholds, and
+rule areas, net classes, custom rules and, on about one board in four, a minimum groove width), with geometry placed at the rules' thresholds, and
 compares both checkers' findings the same way. KiCad fills the pours and saves the board first;
 then the two checkers read the saved file. `kicad-compare` runs 200 fixed seeds and then the seeds in
 `tools/parity_seeds.json`. It fails if a check is incomplete or a finding or its severity differs. If KiCad gives different

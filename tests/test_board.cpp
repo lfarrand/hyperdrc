@@ -183,6 +183,28 @@ TEST_CASE("reads every kind of board outline", "[board]") {
     CHECK(it->item == 1);
 }
 
+TEST_CASE("outline items keep what KiCad's creepage model needs", "[board][groove]") {
+    Pcb p;
+    // A half circle about (10, 10) in the two directions: the ends are by increasing angle.
+    p.raw("(gr_arc (start 11 10) (mid 10 11) (end 9 10) (stroke (width 0.1) (type default)) (layer \"Edge.Cuts\"))");
+    p.raw("(gr_arc (start 9 10) (mid 10 11) (end 11 10) (stroke (width 0.1) (type default)) (layer \"Edge.Cuts\"))");
+    p.raw("(gr_circle (center 20 20) (end 21 20) (stroke (width 0.2) (type default)) (layer \"Edge.Cuts\"))");
+    p.raw("(gr_rect (start 30 30) (end 32 34) (radius 0.5) (stroke (width 0) (type default)) (layer \"Edge.Cuts\"))");
+    const Board b = read_board(p.str());
+    REQUIRE(b.edges.size() == 7);
+    auto at = [](Vec v, double x, double y) { return v.x == x * 1e6 && v.y == y * 1e6; };
+    for (std::size_t i : {0u, 1u}) {
+        CHECK(at(b.edges[i].drawn_centre, 10, 10));
+        CHECK(at(b.edges[i].drawn_start, 11, 10));
+        CHECK(at(b.edges[i].drawn_end, 9, 10));
+        CHECK(b.edges[i].width == 100000);
+    }
+    CHECK((at(b.edges[2].drawn_centre, 20, 20) && at(b.edges[2].drawn_start, 21, 20)));
+    CHECK(b.edges[2].width == 200000);
+    for (std::size_t i = 3; i < 7; ++i) CHECK(b.edges[i].corner_radius == 500000);
+    CHECK(b.edges[2].corner_radius == 0);
+}
+
 TEST_CASE("board-level errors", "[board]") {
     CHECK_THROWS_WITH(read_board("(kicad_sch)"), ContainsSubstring("not a KiCad board"));
     CHECK_THROWS_WITH(read_board("(kicad_pcb (segment (end 1 0) (width 0.2) (layer \"F.Cu\")))"),

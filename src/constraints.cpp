@@ -136,6 +136,44 @@ std::vector<ConstraintResolver::Reach> ConstraintResolver::reaches(Constraint c,
     return out;
 }
 
+Resolved ConstraintResolver::bound_resolved(Constraint c, int na, int nb, int layer) const {
+    RuleItem a, b;
+    a.type = b.type = RuleItemType::Track;
+    a.connected = b.connected = true;
+    a.net = na;
+    b.net = nb;
+    a.layer = b.layer = layer;
+    if (layer >= 0 && layer < 64) a.layers = b.layers = std::uint64_t{1} << layer;
+    Resolved best;
+    double m = 0;
+    bool any_per_item = false;
+    for (std::size_t i = applied_.size(); i-- > 0;) {
+        const DruRule& r = *applied_[i];
+        for (const auto& k : r.constraints) {
+            if (k.type != c) continue;
+            bool sure = false;
+            if (r.condition && r.condition->per_item) {
+                if (!on_layer(r, layer)) break;
+                any_per_item = true;
+            } else {
+                if (!applies(r, c, a, &b, layer)) break;
+                sure = true;
+            }
+            if (k.min) {
+                if (r.severity != "ignore" && *k.min > m) {
+                    m = *k.min;
+                    best.min = m;
+                    best.rule = static_cast<int>(applied_[i] - first_);
+                    best.severity = r.severity;
+                }
+                if (sure) return any_per_item ? best : resolve(c, a, &b, layer);
+            }
+            break;
+        }
+    }
+    return any_per_item ? best : resolve(c, a, &b, layer);
+}
+
 // KiCad: a rule whose layers don't include the layer under test is skipped, and so is one
 // naming no enabled layer at all.
 bool ConstraintResolver::on_layer(const DruRule& r, int layer) {

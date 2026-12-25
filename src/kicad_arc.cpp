@@ -188,12 +188,14 @@ static double arc_angle_deg(const DrawnArc& a) {
     return to - from;
 }
 
-// The start turned by `deg` about the centre: RotatePoint(point, centre, -angle), then KiROUND.
-static Vec turned_start(const DrawnArc& a, double deg) {
+// RotatePoint(point, centre, -angle), then KiROUND.
+Vec kicad_turn(Vec p, Vec centre, double deg) {
     const double s = kicad_sin(-deg), c = kicad_cos(-deg);
-    const Vec v = a.start - a.centre;
-    return {std::round(v.y * s + v.x * c + a.centre.x), std::round(v.y * c - v.x * s + a.centre.y)};
+    const Vec v = p - centre;
+    return {std::round(v.y * s + v.x * c + centre.x), std::round(v.y * c - v.x * s + centre.y)};
 }
+
+static Vec turned_start(const DrawnArc& a, double deg) { return kicad_turn(a.start, a.centre, deg); }
 
 DrawnArc drawn_arc(Vec start, Vec mid, Vec end) {
     DrawnArc a{kicad_arc_center(start, mid, end), start, end};

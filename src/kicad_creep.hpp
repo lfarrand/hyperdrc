@@ -9,6 +9,9 @@
 // nanometre where KiCad keeps integer coordinates.
 #pragma once
 
+#include <cstdint>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "hd/creepage.hpp"
@@ -83,6 +86,90 @@ bool crosses_track(Vec u, Vec v, Vec p, Vec q);
 // Does the step u-v cross the wall of a round hole (a == b) or slot, other than at the step's own
 // ends (SegmentIntersectsBoard)? A step may touch the wall, and may end up to 50 nm past it.
 bool crosses_wall(Vec u, Vec v, Vec a, Vec b, double r);
+
+// ---- the minimum groove width (docs/PLAN.md, item 98) ----
+//
+// With m_MinGrooveWidth more than 0, KiCad lets a path go straight across a groove that is no
+// wider than that value. It then keeps every point where a step meets the board's edge, and tests
+// the distances between them. The functions below are the parts of that code, step for step.
+
+// The square of the groove width that KiCad compares with (int GVSquared = g * g). It does not fit
+// in 32 bits for a width above 46340 nm. The bits that stay are then read as a negative number by
+// the Linux build and as a positive number by the macOS build (measured, KiCad 10.0.9).
+struct GrooveSquare {
+    std::int64_t linux_build = 0, macos_build = 0;
+};
+GrooveSquare groove_square(double width);
+
+// SegmentIntersectsBoard, its last part: may a step cross the board's edge at these points? The
+// points are sorted by y (KiCad's test for the x axis can never be true), then taken two by two:
+// the squared distance of each two must be no more than `square`. An odd number: no.
+bool groove_allows(std::vector<Vec> points, std::int64_t square);
+
+// segments_intersect: the point where the step u-v meets the straight edge a-b, if they meet and
+// share no end.
+std::optional<Vec> edge_crossing(Vec u, Vec v, Vec a, Vec b);
+
+// An arc of the board's edge as segmentIntersectsArc makes it again from its centre, radius and
+// angles (SHAPE_ARC(centre, start, angle)): the start is cut to whole nm, thus the circle can be a
+// nanometre from the drawn one. Angles in degrees; sweep is negative for a clockwise arc.
+struct WallArc {
+    Vec c;
+    double r = 0, start = 0, sweep = 0;
+};
+WallArc wall_arc(Vec centre, double radius, double start, double end);
+
+// segmentIntersectsCircle and segmentIntersectsArc: the points where the step u-v crosses the
+// wall, but not those within 50 nm of its ends, are added to `out`.
+void circle_crossings(Vec u, Vec v, const Circle& wall, std::vector<Vec>& out);
+void arc_crossings(Vec u, Vec v, const WallArc& wall, std::vector<Vec>& out);
+
+// An arc of the board's edge as KiCad's BE_SHAPE_ARC: p0 at angle `start`, p1 at angle `end`.
+KicadArc edge_arc(Vec centre, Vec start, Vec end);
+
+// CollectBoardEdges: the wall of an unplated slot (hole centre line a-b, radius r) as KiCad makes
+// it: two straight sides and two half circles.
+struct SlotWall {
+    std::pair<Vec, Vec> side1, side2;
+    KicadArc end_a, end_b;
+};
+SlotWall slot_wall(Vec a, Vec b, double r);
+
+// BE_SHAPE_*::Paths: from one shape of the board's edge to another. The points are whole nm but
+// for two circles, where KiCad keeps fractions. A candidate can have a weight that is not a number
+// (a point on the rim, where KiCad subtracts squares in single precision).
+std::vector<Connection> edge_point_point(Vec p, Vec q, double max_weight);
+std::vector<Connection> edge_point_circle(Vec p, const Circle& c, double max_weight);
+std::vector<Connection> edge_point_arc(Vec p, const KicadArc& a, double max_weight);
+std::vector<Connection> edge_circle_circle(const Circle& c1, const Circle& c2, double max_weight);
+std::vector<Connection> edge_circle_arc(const Circle& c, const KicadArc& a, double max_weight);
+std::vector<Connection> edge_arc_arc(const KicadArc& a, const KicadArc& b, double max_weight);
+// BE_SHAPE_ARC::IsThereATangentPassingThroughPoint: does the tangent from p touch the arc on its
+// start side (first) and on its end side (second)?
+std::pair<bool, bool> arc_tangents(const KicadArc& a, Vec p);
+
+// CU_SHAPE_CIRCLE and CU_SHAPE_SEGMENT ::Paths( BE_SHAPE_ARC ). a1 and a2 are KiCad's points.
+std::vector<Connection> circle_rim(const Circle& c, const KicadArc& rim, double max_weight);
+std::vector<Connection> segment_rim(const Segment& s, const KicadArc& rim, double max_weight);
+
+// ConnectChildren: the length along a round wall between two points of it. On a circle the shorter
+// way (from the chord; not a number when that is longer than the diameter), on an arc the way that
+// stays on the arc.
+double circle_travel(double radius, Vec a, Vec b);
+double arc_travel(const KicadArc& arc, Vec a, Vec b);
+
+// ShortenChildDueToGV: KiCad does not let a path follow the last `width` of a round wall to its
+// point of largest angle. The path leaves the wall at `leave` and goes straight. `to_b` tells
+// which of the two points that is. `leave` is not a number for a width above the diameter.
+struct GrooveSkip {
+    Vec leave;
+    bool to_b = true;
+};
+GrooveSkip groove_skip(Vec centre, double radius, Vec a, Vec b, double width);
+
+// SHAPE_ARC::ConvertToPolyline for an arc of the board's outline: the points after `start`, up to
+// and with `end`. `from` and `turn` in radians.
+void arc_polyline(Vec centre, double radius, double from, double turn, Vec end, double max_error, std::vector<Vec>& out);
 
 // The same with the arc first (a1 on the arc): KiCad's reversal of the above.
 std::vector<Connection> arc_segment(const KicadArc& a, const Segment& s, double max_weight);
