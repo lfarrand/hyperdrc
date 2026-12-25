@@ -22,8 +22,11 @@ nanometre, and every value read from a file is rounded to one).
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
 | `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.8's integer distances between straight shapes (`SEG::NearestPoint`, `SquaredDistance`, `Intersects`, the circle and segment `Collide`, an exact `rescale`), for ties within a nanometre. |
 | `kicad_arc.hpp/.cpp` (internal) | KiCad 10.0.9 uses `CalcArcCenter` to round the centre and measures the radius from the start point. The reader uses this geometry for tracks, custom pads and outline arcs. It sets `Board::incomplete_geometry` for the two-chord fallback (arcs and circles), arcs in Edge.Cuts polygons and three-point arcs with equal ends and a different midpoint. The reader also sets it for an Edge.Cuts graphic that it skips (a Bezier curve or an arc in the format before KiCad 6). |
+| `kicad_arc_collide.hpp/.cpp` (internal) | KiCad 10.0.9's test of an arc against a circle, a segment, a rectangle on the axes and another arc, ported step for step. It is not the exact distance: KiCad connects an arc to a rectangle only where the arc's centre line crosses its outline, and its angle test loses the far end of some arcs. An arc that is a line to the nanometre is a segment there, as in KiCad. |
 | `track_checks.hpp/.cpp` (internal) | What KiCad 10.0.9 measures for `track_angle` and `track_segment_length`: the joint of two tracks and its angle, a track's length, the polygon KiCad draws for a pad, and whether a point is in a pad. |
-| `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). |
+| `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). Also the graph of what touches what (`CopperGraph`), with each island of each zone fill as a node. |
+| `thermal.hpp/.cpp` (internal) | Pad outlines at half the thermal gap, fill crossings and manual spokes. |
+| `dangling.hpp/.cpp` | Track ends and vias that connect to nothing (`TestTrackEndpointDangling`), from the graph. |
 | `areas.hpp/.cpp` (internal) | Courtyards from their graphics, and the area tests: overlap deeper than the DRC epsilon, enclosure, track keepouts. |
 | `dru.hpp/.cpp` | Custom rules: the `.kicad_dru` reader, a flat program for each condition, and its evaluation with KiCad's semantics. |
 | `rule_program.hpp` (internal) | The interface between the program and the board data in the constraint resolver. |
@@ -112,13 +115,66 @@ copper overlaps (strictly; cores meeting at a distance of 0 count) are connected
 items whose nets differ and that can't change net (pads, free vias). In each connected cluster
 (zones excluded), if the pads agree on a net, tracks and vias take it; with no pad, the net of
 the cluster's first item with one, in the order KiCad builds its items (tracks and vias in
-file order, then pads: `CN_CLUSTER::Add`), not the most common net. KiCad really takes the
+file order, then pads and board graphics, see `CN_CLUSTER::Add`), not the most common net. KiCad really takes the
 item it holds first in a `std::set` of pointers, by heap address, so for such a cluster its
 answer can change between runs; `Connectivity::ambiguous` counts them and the report notes
 them. This is why KiCad never reports two touching tracks of different nets
 when a pad settles them, and `--keep-nets` turns it off. It also decides flashing: a via or
 pad with `remove_unused_layers` has copper only on layers where something of its net
 connects (or a zone layer connection forces it), else its bare hole is its copper there.
+
+`Connectivity::graph` holds the result as a graph for the connectivity checks. Its nodes are
+the tracks, vias, pads, solid copper rectangles on the board and each island of each
+board zone fill on each layer. Other board copper graphics make the check for missing
+connections incomplete. A rectangle includes the stroke. It can take a net from a pad.
+It cannot make a via or pad keep its copper on an unused layer. The graph excludes
+footprint zones, as KiCad does. It gives the neighbours, layers and cluster of
+each node. One net can have several clusters. The rules for zones are KiCad's:
+
+- An island connects to an item when their copper overlaps on the island's layer. A touch at a
+  distance of 0 is not sufficient.
+- The nets must be the same, except for items that can change net (tracks, board
+  rectangles and vias that are not free).
+- Two islands of one zone never connect directly to each other. Islands of two zones connect
+  when they have the same net and layer, and a corner of one is in the other.
+- Zones do not take part in net propagation. But a via that connects only to zones takes the
+  net of one of them, unless one of them has the via's own net.
+- An SMD pad is known only on its first copper layer. A plated pad is known from front to back.
+
+**Dangling items.** `find_dangling` reads the graph. A track end is connected when a zone, pad,
+via, board rectangle or another track is within half the track's width of it. When one
+other track is near both ends, it counts for one end only. A via is connected when its
+neighbours start on two different layers. `src/dangling.cpp` gives the details, with the names
+of KiCad's functions.
+
+**Missing connections.** `find_unconnected` uses the graph after net propagation.
+A track or arc has an anchor at each end. A via or rectangle has one at its centre. A pad uses its
+copper centre for each padstack shape, including the rotated offset. KiCad 10.0.9
+builds the board with `CN_LIST::Add(CN_ZONE_LAYER*)`. This adds no anchors to the
+island. A fill can connect other anchors. A cluster of islands alone adds no edge.
+A free pad keeps its own net for this check.
+
+KiCad uses Kruskal's algorithm on a triangulation. HyperDRC starts with each copper
+cluster connected. It uses a k-d tree and Boruvka's algorithm to select a minimum
+spanning tree. The weight is the distance in whole nanometres, rounded to the nearest
+integer. Coincident points in different clusters have weight one. HyperDRC uses a
+fixed order for ties. As in `OptimizeRNEdges`, a nearby fill can supply the witness
+after the tree is complete. HyperDRC keeps witnesses on the original net and uses the
+closest polygon points for a zone pair. KiCad can show a different point or even a
+zone of another net that touches an endpoint. These changes do not join clusters.
+
+**Zone connections.** Each stored board fill needs a path to a non-free pad on
+the same net. A track or via alone does not prevent an isolated island. The checker
+uses the cluster after net propagation. It keeps each island as a separate finding.
+
+For a thermal relief, the checker makes an outer polygon at half the gap. It
+counts distinct integer intersections with each fill and divides by two before
+it adds the counts. Spokes to a fill with just one connection count separately.
+For ordinary pads, KiCad also checks connected track, arc and via ends. If only
+the separate spokes remain, they count again. A custom pad with spoke vectors
+uses their number and skips both steps. The gap rule sets the finding's severity.
+The checker can offset a convex custom pad when one polygon contains the other
+parts. It reports other custom outlines as incomplete.
 
 ## The checker
 

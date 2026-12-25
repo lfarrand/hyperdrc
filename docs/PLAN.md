@@ -368,9 +368,9 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 4 | Per-item broad-phase margin, flat constraint cache | agent | `src/drc.cpp`, `src/constraints.cpp`, `src/margins.cpp` | 1 | done 2026-12-25 |
 | 5 | Reader: one pass, wide scanning | agent | `src/sexpr.cpp`, `src/board.cpp`, `src/cli.cpp` | 1 | done 2026-12-25 |
 | 6 | Reader: build less | agent | `src/board.cpp`, `src/sexpr.cpp`, `src/polygon.cpp` | 5 | done 2026-12-25 |
-| 7 | Zone islands in connectivity; dangling tracks and vias | agent, CI | `src/connectivity.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
-| 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | not started |
-| 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | not started |
+| 7 | Zone islands in connectivity; dangling tracks and vias | agent, CI | `src/connectivity.cpp`, `src/drc.cpp`, `tests/kicad` | none | in progress |
+| 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | in progress |
+| 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | in progress |
 | 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/rules.cpp` | none | not started |
 | 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | not started |
 | 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 5 in progress, 34 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 21 done, 8 in progress, 33 ready, 58 waiting. In progress: 7, 8, 9, 15, 24, 52, 53, 65. Ready now: 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -567,9 +567,9 @@ flowchart LR
     i6["6 Reader: build less"]:::done
   end
   subgraph gC ["C: Connectivity"]
-    i7["7 Zone islands in connectivity; dangling tracks..."]:::ready
-    i8["8 Unconnected items"]:::waiting
-    i9["9 Isolated copper, starved thermals"]:::waiting
+    i7["7 Zone islands in connectivity; dangling tracks..."]:::busy
+    i8["8 Unconnected items"]:::busy
+    i9["9 Isolated copper, starved thermals"]:::busy
   end
   subgraph gD ["D: Copper graphics and text"]
     i10["10 Copper graphics"]:::ready
@@ -1152,7 +1152,52 @@ overlap check; thread-count invariance.
 Jetson and vme-wren recorded. KiCad's 199 limit goes to the existing "beyond KiCad's limit"
 count.
 
-#### 8. Unconnected items
+**In progress (2026-12-24).** The work is built and tested against KiCad 10.0.9. One part of the
+proof is open: the comparison on the MPS board, which only the `mps-board` job in CI can do.
+The item is done when that job and `kicad-compare` give 0 missed and 0 extra.
+
+*Built:*
+- `compute_connectivity` has each island of each fill of the board's own zones as a node, and
+  gives the graph (`CopperGraph`: the neighbours, the layers and the cluster of each node).
+- `find_dangling` (`src/dangling.cpp`) finds both types from the graph. The project gives the
+  severities. A `via_dangling` custom rule can change the severity of a via or ignore it.
+- Fixture `tests/kicad/dangling` (40 `track_dangling`, 18 `via_dangling`), and unit tests for
+  each end case, for the graph against a brute-force check, and for one thread against many.
+- `tools/parity_fuzz.py` makes joined copper and dangling severities on each board.
+
+*What KiCad's source and `kicad-cli` showed:*
+- A via that touches zones only takes the net of one of them: the first in the board's net list.
+- Two islands of one zone never connect directly. A footprint's own zones are not in the graph.
+- KiCad knows an SMD pad only on its first copper layer, and a plated pad from front to back. So
+  a via with only a plated pad and a front track dangles.
+- KiCad's test of an arc against a circle can lose the far end of the arc.
+  It can also connect a circle that is up to about 0.3 um past the end of an arc of large
+  radius. An arc that is a line to the nanometre is a segment there.
+- KiCad connects an arc to a rectangle on the axes only where the centre line of the arc crosses
+  the outline. An arc fully in a square pad, or with only its edge on it, is not connected.
+  A turned pad is a polygon and does not have this rule. Seed 70 showed it.
+- Two arcs about one centre whose end caps overlap are not connected. For about one random pair
+  of arc tracks in 20 the answer depends on which arc KiCad asks. It asks the one with the higher
+  heap address, which can change between runs. HyperDRC asks the later one in the file. In 13,260
+  random pairs of an arc and another item, 74 depend on the order, and HyperDRC agrees with KiCad
+  in 42 of these. It agrees in all the other pairs, two of which needed a check by hand: their
+  arcs touch the next pair, and KiCad's choice of net there also depends on the heap.
+- `src/kicad_arc_collide.cpp` is a port of these tests. The connectivity pass uses it. The
+  clearance checks use the exact distance, so they can give a finding there that KiCad does not
+  give: this goes to item 26.
+
+*Results on 2026-12-24:* 0 missed, 0 extra and no difference of severity on the 13 demo boards
+(912 findings both, 100 of them dangling) and on the 65 fixture boards (1,365 both, 753 of them
+dangling). `tools/parity_fuzz.py`: 198 of seeds 0 to 199 and all 53 seeds of
+`tools/parity_seeds.json` agree. Seeds 125 (`via_diameter`) and 160 (`via_dangling`,
+`track_segment_length`) are `kicad_varies`: KiCad's own answer changes between runs.
+[BENCHMARKS.md](BENCHMARKS.md) has the times.
+
+*Not covered:* A track or via that ends on a board copper graphic can give an extra
+finding. The report gives a warning. Item 8 adds solid board rectangles to the graph.
+Other graphics are part of item 10.
+
+#### 8. Unconnected items (in progress)
 
 **Why:** 257 findings on 9 boards; a board cannot be called routed without this check.
 
@@ -1173,26 +1218,40 @@ it is needed; unconnected items added to item 3's generator.
 
 **Done when:** partitions and counts are identical to KiCad's on all boards.
 
-#### 9. Isolated copper, starved thermals
+**Local implementation.** The checker builds a minimum spanning tree on each split
+net. It reports one edge per missing connection. The graph, report and fixture include
+zone islands. The comparison uses the cluster test above. Equal weights can give
+different witnesses on the generated boards. KiCad also adjusts zone witnesses after
+it selects the edges. The KiCad Python module checks the net and all member UUIDs
+of each reported cluster. The graph includes solid copper rectangles on the board
+because two such rectangles connect pads on One-Air-Max. See
+[ARCHITECTURE.md](ARCHITECTURE.md). CI is pending.
+
+#### 9. Isolated copper, starved thermals (in progress)
 
 **Why:** 12 findings; few, but both are real manufacturing faults on a power board.
 
 **Do:**
-- `isolated_copper`: a fill island with no pad or via of its net connected (KiCad's
+- `isolated_copper`: a fill island without a path to a non-free pad of its net (KiCad's
   `FillIsolatedIslandsMap`). The stored fill decides; islands KiCad removed are not there to
   report.
 - `starved_thermal` (`drc_test_provider_zone_connections.cpp`): for each pad connected to a
   zone by thermal relief, count the spokes that reach the fill against `min_resolved_spokes`
   (parsed in `dru.cpp`, resolved per pad, zone and layer). Needs the pad's connection type,
-  thermal gap and spoke width as KiCad resolves them through pad, footprint, zone and rule.
-  `Pad::zone_connect` and `Footprint::zone_connect` are read already; the thermal fields are
-  not.
+  thermal gap and minimum spoke count. KiCad 10.0.9 uses the spoke width when it fills
+  zones. Its DRC uses the stored fill. A via alone does not prevent an isolated island.
 - Fixtures: `isolated` (islands with and without a via, on outer and inner layers) and
   `thermals` (2, 3 and 4 spokes surviving; a pad set solid; a rule raising the minimum).
 
 **Tests:** unit tests of spoke counting and of the thermal-field resolution order.
 
 **Done when:** 0 missed and 0 extra for both types.
+
+**Local result.** KiCad 10.0.9 and HyperDRC agreed on 59 isolated fills and
+9 starved thermals on 73 fixtures and 13 demos. The two new fixtures check
+a via with and without a path to a pad, one to four spokes, manual spokes,
+overrides and rule severity. Custom pads that need a polygon union keep the
+check incomplete. CI is pending.
 
 ### Group D: copper graphics and text
 

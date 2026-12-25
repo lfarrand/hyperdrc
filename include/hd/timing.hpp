@@ -17,13 +17,14 @@ enum class Stage : std::size_t {
     BuildBoard,        // turning the tree into the board, fills excepted
     ReadFills,         // zone fills: coordinates and polygons
     ReadRules,         // the project file and the custom rules
-    Connectivity,      // net propagation and where vias and pads have copper
+    Connectivity,      // what touches what, zones included; net propagation; where vias and pads have copper
     AreaClasses,       // custom-rule area and courtyard functions answered per item
     BuildShapes,       // rule items, interned keys, shapes and their boxes
     BroadPhase,        // the grid
     NarrowPhase,       // pair tests
     Zones,             // zone fills against shapes, and zone against zone
     SingleItemChecks,  // widths, diameters, drills, annular rings, hole sizes
+    Dangling,          // tracks and vias that end in nothing
     Keepouts,          // rule areas and disallow rules
     Creepage,          // creepage: building the surfaces and the shortest paths
     Sort,              // ordering, de-duplication and severities
@@ -38,7 +39,7 @@ constexpr std::size_t kStageCount = static_cast<std::size_t>(Stage::Count);
 constexpr std::array<const char*, kStageCount> kStageNames = {
     "map_file",     "scan",          "parse",        "build_board", "read_fills",         "read_rules",
     "connectivity", "area_classes",  "build_shapes", "broad_phase", "narrow_phase",       "zones",
-    "single_item_checks", "keepouts", "creepage",    "sort",        "write"};
+    "single_item_checks", "dangling", "keepouts", "creepage",    "sort",        "write"};
 
 // The stages run_drc covers: their sum is about the report's "seconds".
 constexpr bool is_check_stage(Stage s) { return s >= Stage::Connectivity && s <= Stage::Sort; }

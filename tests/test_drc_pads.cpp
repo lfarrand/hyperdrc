@@ -28,7 +28,7 @@ Rules rules0() {
     r.hole_to_hole = 0;
     r.hole_clearance = 0;
     r.edge_clearance = 0;
-    return r;
+    return hd::test::ignore_dangling(r);
 }
 
 std::vector<std::vector<std::string>> names(const Board& b) {

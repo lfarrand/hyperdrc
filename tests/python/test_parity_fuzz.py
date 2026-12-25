@@ -159,6 +159,7 @@ class GeneratorTests(Tmp):
                    '(layer "B.Cu") (uuid', "(drill oval", "zones", "rules", "6 layers", "2 layers"} - seen
         self.assertEqual(missing, set())
 
+    @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
     def test_creepage_rules(self):
         # About a third of the boards have creepage rules, with and without conditions, layers
         # and severities; arc tracks are on boards with them and without them (KiCad's creepage
@@ -166,7 +167,7 @@ class GeneratorTests(Tmp):
         with_rules, arcs_without, arcs_with, words = 0, 0, 0, set()
         for seed in range(150):
             case = pf.generate(seed)
-            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s"))]
+            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s", "(rule d"))]
             rules = [r for r in dru if "constraint creepage" in r]
             if not rules:
                 arcs_without += "\n\t(arc (start" in case.pcb()
@@ -190,6 +191,9 @@ class GeneratorTests(Tmp):
         # the same rules every time
         self.assertEqual(pf.generate(7).dru, pf.generate(7).dru)
 
+    @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "split_net", lambda self: None)
+    @mock.patch.object(pf.Gen, "joined_copper", lambda self: None)     # it comes after the shape rules
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item: the rest of the board is as before.
@@ -221,6 +225,9 @@ class GeneratorTests(Tmp):
                                  "(severity ignore)", "(max ", "(min ", "(segment ", "(arc ", " smd ", " thru_hole ",
                                  "(drill (offset", "(chamfer ", "(rect_delta ", "(roundrect_rratio "})
 
+    @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "split_net", lambda self: None)
+    @mock.patch.object(pf.Gen, "joined_copper", lambda self: None)
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
@@ -254,6 +261,69 @@ class GeneratorTests(Tmp):
         self.assertEqual(sheets, set(pf.Gen.SHEETS))
         self.assertGreater(nested, 0)
         self.assertGreater(inside, 0)
+
+    def test_dangling_severities_and_rules(self):
+        severities, actions = set(), set()
+        for seed in range(80):
+            c = pf.generate(seed)
+            settings = c.project()["board"]["design_settings"]
+            self.assertEqual("rule_severities" in settings, bool(c.severities))   # absent when empty
+            self.assertLessEqual(set(c.severities), {"track_dangling", "via_dangling", "unconnected_items",
+                                                      "isolated_copper", "starved_thermal"})
+            severities.update(c.severities.values())
+            for rule in c.dru:
+                if "via_dangling" in rule:
+                    actions.update(a for a in ("ignore", "error") if "(severity %s)" % a in rule)
+                    if "(severity" not in rule:
+                        actions.add("none")
+        self.assertEqual(severities, {"error", "warning", "ignore"})
+        self.assertEqual(actions, {"ignore", "error", "none"})
+
+    def test_thermal_zones(self):
+        seen = set()
+        for seed in range(20):
+            g = pf.Gen(seed)
+            g.thermal_zone()
+            self.assertTrue(g.c.zones)
+            self.assertIn("FLOAT", g.c.pcb())
+            self.assertIn("island_removal_mode 1", g.c.pcb())
+            seen.add(g.c.rules["min_resolved_spokes"])
+        self.assertEqual(seen, {2, 3, 4})
+
+    def test_split_nets(self):
+        seen = set()
+        for seed in range(30):
+            gen = pf.Gen(seed)
+            gen.split_net()
+            self.assertEqual(gen.c.nets, ["", "SPLIT", "SINGLE"])
+            self.assertEqual(gen.c.pcb().count(" smd circle "), 5)
+            seen.add((gen.c.zones, gen.c.pcb().count("(segment ")))
+        self.assertEqual(seen, {(True, 1), (True, 2), (False, 1), (False, 2)})
+
+    @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "split_net", lambda self: None)
+    def test_joined_copper_comes_last(self):
+        # The motif for dangling items has its own random numbers and runs after the others, so
+        # it adds to a seed's board and changes nothing else on it.
+        with mock.patch.object(pf.Gen, "joined_copper"):
+            before = [pf.generate(seed) for seed in range(12)]
+        for seed, old in enumerate(before):
+            new = pf.generate(seed)
+            self.assertGreater(len(new.items), len(old.items))
+            self.assertEqual(new.items[:len(old.items)], old.items)
+            self.assertEqual(new.dru[:len(old.dru)], old.dru)
+
+    def test_arcs_start_at_pads_of_every_shape(self):
+        # KiCad connects an arc to a rectangle on the axes by a rule of its own.
+        met = set()
+        for seed in range(60):
+            g = pf.Gen(seed)
+            g.c.net("N")
+            g.netnames = ["N"]
+            with mock.patch.object(g, "pad_body", side_effect=lambda shape, *a, **k: met.add(shape) or ""):
+                g.m_arc_pad()
+            self.assertEqual(sum(item.startswith("\t(arc") for item in g.c.items), 1)
+        self.assertEqual(met, {"rect", "roundrect", "trapezoid", "oval", "circle"})
 
     def test_arcs_run_both_ways(self):
         cw = ccw = 0

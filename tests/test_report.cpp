@@ -132,6 +132,7 @@ TEST_CASE("report names each item's net as checked: after propagation, or as wri
     p.segment(0, 0, 5, 0, 0.3, "F.Cu", "GND", "trk-a").segment(5, 0, 10, 0, 0.1, "F.Cu", "+5V", "trk-b");
     Board b = read_board(p.str());
     Rules rules;
+    hd::test::ignore_dangling(rules);
     rules.min_track_width = 200000;  // the second track only
 
     DrcResult r = run_drc(b, rules);

@@ -1,0 +1,4 @@
+(version 1)
+(rule stitch (severity ignore) (condition "A.NetName == 'STITCH'") (constraint via_dangling))
+(rule power (severity error) (condition "A.NetName == 'POWER'") (constraint via_dangling))
+(rule back (layer "B.Cu") (severity error) (constraint via_dangling))

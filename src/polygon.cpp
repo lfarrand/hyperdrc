@@ -161,6 +161,8 @@ bool Polygon::contains(Vec p) const {
         return cross(e.b - e.a, p - e.a) == 0;
     };
     auto test = [&](const Edge& e) {
+        // Most edges are fully above or below p: p isn't on them and its ray doesn't cross them.
+        if ((e.a.y > p.y && e.b.y > p.y) || (e.a.y < p.y && e.b.y < p.y)) return false;
         if (on_edge(e)) return true;
         if ((e.a.y > p.y) != (e.b.y > p.y)) {
             double x = e.a.x + (p.y - e.a.y) * (e.b.x - e.a.x) / (e.b.y - e.a.y);
@@ -209,7 +211,7 @@ Closest closest_point_polygon(Vec p, const Polygon& poly, double limit) {
 Closest closest_segment_polygon(Vec a, Vec b, const Polygon& poly, double limit) {
     if (poly.contains(a)) return overlap_at(a);
     Closest best = none();
-    std::vector<std::uint32_t> near;
+    thread_local std::vector<std::uint32_t> near;  // kept between calls: there are many
     poly.edges_near(search_box(segment_box(a, b, 0), poly, limit), near);
     for (std::uint32_t e : near) {
         keep_min(best, closest_segments(a, b, poly.edge_a(e), poly.edge_b(e)));

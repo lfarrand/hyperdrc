@@ -40,6 +40,7 @@ Rules with_rules(const Board& b, const std::string& text) {
     Rules r;
     r.hole_to_hole = r.hole_clearance = r.edge_clearance = 0;
     r.clearance = 0;
+    hd::test::ignore_dangling(r);
     r.custom = std::make_shared<RuleFile>(parse_rule_file(text, names(b)));
     REQUIRE(r.custom->errors.empty());
     for (const auto& rule : r.custom->rules) {

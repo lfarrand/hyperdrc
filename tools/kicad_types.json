@@ -1,7 +1,7 @@
 {
   "kicad_version": "10.0.9",
   "types": {
-    "unconnected_items": {"status": "planned", "item": 8},
+    "unconnected_items": {"status": "checked"},
     "shorting_items": {"status": "checked"},
     "items_not_allowed": {"status": "checked"},
     "text_on_edge_cuts": {"status": "planned", "item": 54},
@@ -10,10 +10,10 @@
     "tracks_crossing": {"status": "checked"},
     "copper_edge_clearance": {"status": "checked"},
     "zones_intersect": {"status": "planned", "item": 18},
-    "isolated_copper": {"status": "planned", "item": 9},
-    "starved_thermal": {"status": "planned", "item": 9},
-    "via_dangling": {"status": "planned", "item": 7},
-    "track_dangling": {"status": "planned", "item": 7},
+    "isolated_copper": {"status": "checked"},
+    "starved_thermal": {"status": "checked"},
+    "via_dangling": {"status": "checked"},
+    "track_dangling": {"status": "checked"},
     "hole_clearance": {"status": "checked"},
     "hole_to_hole": {"status": "checked"},
     "holes_co_located": {"status": "checked"},

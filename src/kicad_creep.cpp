@@ -78,6 +78,8 @@ double projection(const Segment& s, Vec p) {
 
 }  // namespace
 
+Vec resized(Vec v, double length) { return resize(v, length); }
+
 double angle_of_deg(Vec v) { return kicad_angle_deg(v); }
 
 double angle_in_arc(const KicadArc& a, Vec p) {

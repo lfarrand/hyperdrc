@@ -13,10 +13,13 @@ add_executable(hd_tests
   test_dru.cpp
   test_constraints.cpp
   test_margins.cpp
+  test_connectivity.cpp
+  test_dangling.cpp
   test_drc.cpp
   test_drc_pads.cpp
-  test_kicad_int.cpp
   test_kicad_arc.cpp
+  test_kicad_arc_collide.cpp
+  test_kicad_int.cpp
   test_drc_zones.cpp
   test_areas.cpp
   test_drc_areas.cpp

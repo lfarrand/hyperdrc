@@ -48,6 +48,7 @@ struct PadGeom {
     double chamfer_ratio = 0;
     unsigned chamfers = 0;    // bit 0 top left, 1 top right, 2 bottom left, 3 bottom right
     PadShapeKind anchor = PadShapeKind::Circle;  // custom pads: Circle or Rect
+    int custom_spokes = 0;    // gr_vector proxies
     std::vector<PadPrimitive> primitives;        // custom pads
 };
 
@@ -57,10 +58,13 @@ struct PadPart {
     Arc geom;
     int poly = -1;            // >= 0: the core is PadCopper::polys[poly]
     double radius = 0;
+    Vec mid{};                // an arc: the point KiCad draws it through
+    bool rect = false;        // KiCad holds the polygon as a rectangle on the axes (SHAPE_RECT)
 };
 
 struct PadCopper {
     PadShapeKind kind = PadShapeKind::Circle;
+    int custom_spokes = 0;
     bool large_arc = false;   // KiCad uses two chords for this arc
     Vec size;                 // as given
     Vec offset;               // as given (pad frame)

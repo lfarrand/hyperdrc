@@ -171,6 +171,14 @@ edit. This file holds the standing rules. What to build next is in
   the start point, so a gap can change by about 40 nm (seed 103902843). Use `make_kicad_arc`
   (`src/kicad_arc.hpp`) for copper and outline arcs, not `make_arc`. The generator's arcs have
   almost round centres and rarely show this: `tests/kicad/arc_centres` does.
+- KiCad's test of an arc against another shape is not the exact distance. It connects an arc to a
+  rectangle on the axes (most pads) only where the arc's centre line crosses the outline: an arc
+  fully in the pad is not connected (seed 70). Against a circle (a via, a round pad) it loses, by
+  rounding, the far end of about one arc in six. It can also connect a circle a fraction of a
+  micrometre past the end of an arc of large radius. `src/kicad_arc_collide.cpp` is a port, and
+  the connectivity pass uses it. The clearance checks still use the exact distance (item 26).
+- For two arcs, KiCad's answer can depend on which of them it asks. It asks the one with the
+  higher heap address, so the answer can change from run to run (`kicad_varies`).
 - KiCad names items in its findings by their net after propagation, and creepage findings are
   compared by those names. The report therefore names each item's net as checked
   (`Violation::nets`), not as in the file: a via re-netted by propagation once showed as a

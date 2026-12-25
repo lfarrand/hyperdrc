@@ -5,24 +5,34 @@
       "why": "KiCad stops at 199 findings of a type (210 vias here); with --all-track-errors both tracks at the joint are reported",
       "kicad": {
         "drill_out_of_range/error": 199,
-        "clearance/error": 2
+        "clearance/error": 2,
+        "track_dangling/warning": 3,
+        "via_dangling/warning": 199,
+        "unconnected_items/error": 209
       }
     },
     "via_over_via": {
       "why": "a via pair short of the clearance is reported once per shared copper layer (4); unmarked vias are through vias whatever their layer pair; overlapping vias are not reported",
       "kicad": {
-        "clearance/error": 8
+        "clearance/error": 8,
+        "via_dangling/warning": 6,
+        "unconnected_items/error": 3
       }
     },
     "arc_touch": {
-      "why": "KiCad 10.0.8 reports no overlap between tracks or arcs of different nets (crossing, end on track, T junction)",
-      "kicad": {}
+      "why": "At a crossing, an end on a track and a T junction, KiCad gives both items the net of the pad. The three groups need two connections.",
+      "kicad": {
+        "track_dangling/warning": 6,
+        "unconnected_items/error": 2
+      }
     },
     "colocated": {
       "why": "holes at one place are holes_co_located; with no severity in the project both hole types are warnings",
       "kicad": {
         "holes_co_located/warning": 2,
-        "hole_to_hole/warning": 1
+        "hole_to_hole/warning": 1,
+        "via_dangling/warning": 6,
+        "unconnected_items/error": 2
       }
     },
     "custom_rules": {
@@ -32,7 +42,10 @@
         "track_width/error": 1,
         "drill_out_of_range/error": 1,
         "clearance/error": 2,
-        "clearance/warning": 1
+        "clearance/warning": 1,
+        "track_dangling/warning": 18,
+        "via_dangling/warning": 1,
+        "unconnected_items/error": 1
       }
     },
     "pad_shapes": {
@@ -40,12 +53,15 @@
       "kicad": {}
     },
     "pad_rules": {
-      "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net; a free pad takes a net only from copper overlapping it, so another track of that net touching it (gap 0) or 0.6 nm off is a short",
+      "why": "pads: no-net pads are checked against each other, one logical pad on two real nets is a short, both net-tie pad groups touch freely, pad and footprint clearance overrides, connector and castellated pads may reach the edge, a non-plated slot is outline, a pad and a via without their pad on an unconnected inner layer are checked as their bare hole, and tracks touching a pad (or a free pad) take its net; a free pad takes a net only from copper overlapping it, so another track of that net touching it (gap 0) or 0.6 nm off is a short. A front pad fixes the net of the via on the inner track and connects its second layer.",
       "kicad": {
         "clearance/error": 8,
         "copper_edge_clearance/error": 2,
         "hole_clearance/error": 2,
-        "shorting_items/error": 4
+        "shorting_items/error": 4,
+        "track_dangling/warning": 16,
+        "via_dangling/warning": 1,
+        "unconnected_items/error": 30
       }
     },
     "pad_holes": {
@@ -55,7 +71,9 @@
         "drill_out_of_range/error": 3,
         "hole_to_hole/error": 3,
         "holes_co_located/error": 1,
-        "shorting_items/error": 10
+        "shorting_items/error": 10,
+        "via_dangling/warning": 3,
+        "unconnected_items/error": 13
       }
     },
     "zones": {
@@ -63,13 +81,19 @@
       "kicad": {
         "clearance/error": 5,
         "copper_edge_clearance/error": 2,
-        "hole_clearance/error": 2
+        "hole_clearance/error": 2,
+        "track_dangling/warning": 1,
+        "unconnected_items/error": 1,
+        "isolated_copper/warning": 6
       }
     },
     "keepouts": {
       "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it)",
       "kicad": {
-        "items_not_allowed/error": 6
+        "items_not_allowed/error": 6,
+        "track_dangling/warning": 3,
+        "via_dangling/warning": 3,
+        "isolated_copper/warning": 3
       }
     },
     "area_rules": {
@@ -77,7 +101,9 @@
       "kicad": {
         "clearance/error": 2,
         "items_not_allowed/error": 3,
-        "track_width/error": 2
+        "track_width/error": 2,
+        "track_dangling/warning": 7,
+        "via_dangling/warning": 3
       }
     },
     "via_types": {
@@ -87,7 +113,9 @@
         "annular_width/error": 2,
         "drill_out_of_range/error": 1,
         "microvia_drill_out_of_range/error": 1,
-        "hole_to_hole/warning": 4
+        "hole_to_hole/warning": 4,
+        "via_dangling/warning": 21,
+        "unconnected_items/error": 3
       }
     },
     "codex_pins": {
@@ -101,7 +129,9 @@
       "why": "arcs in a custom pad, a rule area, a courtyard and a footprint's rule area, both directions: tracks in the hollows are not flagged (an arc read backwards adds its chord across them); one track per kind is",
       "kicad": {
         "clearance/error": 1,
-        "items_not_allowed/error": 3
+        "items_not_allowed/error": 3,
+        "track_dangling/warning": 12,
+        "unconnected_items/error": 12
       }
     },
     "touching": {
@@ -110,7 +140,10 @@
         "copper_edge_clearance/error": 10,
         "hole_clearance/error": 1,
         "shorting_items/error": 8,
-        "clearance/error": 1
+        "clearance/error": 1,
+        "track_dangling/warning": 29,
+        "via_dangling/warning": 6,
+        "unconnected_items/error": 25
       }
     },
     "fuzz_found": {
@@ -119,17 +152,24 @@
         "copper_edge_clearance/error": 1,
         "clearance/error": 1,
         "shorting_items/error": 1,
-        "annular_width/error": 1
+        "annular_width/error": 1,
+        "track_dangling/warning": 2,
+        "via_dangling/warning": 4,
+        "unconnected_items/error": 2
       }
     },
     "no_hole_to_hole": {
       "why": "KiCad 10.0.8 skips its hole to hole test, co-located holes included, when no hole to hole rule is above 0 (found by tools/parity_fuzz.py)",
-      "kicad": {}
+      "kicad": {
+        "via_dangling/warning": 4,
+        "unconnected_items/error": 1
+      }
     },
     "creep_arc_tracks": {
       "why": "arc tracks as conductors: an arc bulging towards a track (1.3 mm), two arcs towards each other (1.8 mm)",
       "kicad": {
-        "creepage/error": 2
+        "creepage/error": 2,
+        "track_dangling/warning": 4
       }
     },
     "creep_arcs": {
@@ -141,31 +181,36 @@
     "creep_block": {
       "why": "a track of a third net blocks KiCad's paths (it can't cross a track's centre line, and bends only at edges and the two nets' copper): HV to LV unreported; HV to the track 4.4 mm",
       "kicad": {
-        "creepage/error": 1
+        "creepage/error": 1,
+        "track_dangling/warning": 1
       }
     },
     "creep_conditional": {
       "why": "the last matching rule decides: 4.8 mm < 6 mm (hv), 0.8 mm < 1 mm (base), 1.8 mm passes",
       "kicad": {
-        "creepage/error": 2
+        "creepage/error": 2,
+        "track_dangling/warning": 6
       }
     },
     "creep_gap": {
       "why": "a rule with no condition: KiCad resolves each net pair with placeholder tracks; 4.8 mm < 5 mm reported, 7.8 mm not",
       "kicad": {
-        "creepage/error": 1
+        "creepage/error": 1,
+        "track_dangling/warning": 4
       }
     },
     "creep_layers": {
       "why": "every copper layer on its own (back, inner), a rule for outer layers only, and plated pads on every layer reported once",
       "kicad": {
-        "creepage/error": 5
+        "creepage/error": 5,
+        "track_dangling/warning": 8
       }
     },
     "creep_no_net": {
       "why": "copper with no net is a net of its own (KiCad checks every pair of net codes, 0 included): 3.4 mm",
       "kicad": {
-        "creepage/error": 1
+        "creepage/error": 1,
+        "track_dangling/warning": 1
       }
     },
     "creep_notch": {
@@ -195,7 +240,8 @@
     "creep_severity": {
       "why": "a rule's severity labels its finding (warning); a rule with severity ignore asks nothing",
       "kicad": {
-        "creepage/warning": 1
+        "creepage/warning": 1,
+        "track_dangling/warning": 4
       }
     },
     "creep_slot": {
@@ -207,19 +253,24 @@
     "creep_vias": {
       "why": "a via as a conductor: 3.5 mm < 6 mm",
       "kicad": {
-        "creepage/error": 1
+        "creepage/error": 1,
+        "track_dangling/warning": 1,
+        "via_dangling/warning": 1
       }
     },
     "creep_zones": {
       "why": "zone fills are conductors (filled by KiCad first): 3.9 mm and 2.9 mm",
       "kicad": {
-        "creepage/error": 2
+        "creepage/error": 2,
+        "track_dangling/warning": 2,
+        "isolated_copper/warning": 2
       }
     },
     "creep_panel": {
       "why": "two boards in one file, the same two nets on both: each board is searched, and the nearer pair (4 mm < 6 mm) is on the second (review of #16)",
       "kicad": {
-        "creepage/error": 1
+        "creepage/error": 1,
+        "unconnected_items/error": 2
       }
     },
     "creep_round": {
@@ -231,20 +282,23 @@
     "creep_max_only": {
       "why": "a later matching rule with only a maximum leaves the earlier minimum standing: 4.8 mm < 6 mm, reported under the later rule's name (review of #16)",
       "kicad": {
-        "creepage/error": 1
+        "creepage/error": 1,
+        "track_dangling/warning": 2
       }
     },
     "creep_back_rule": {
       "why": "a rule for B.Cu only: 4 mm < 6 mm on the back, though the nets are 1 mm apart on the front where nothing is asked (review of #16)",
       "kicad": {
-        "creepage/error": 1
+        "creepage/error": 1,
+        "unconnected_items/error": 2
       }
     },
     "creep_hole_track": {
       "why": "a third net's track through an unplated hole between two pads: KiCad's path still goes round the hole (5.3365 mm < 6 mm), crossing the track's centre line along the rim; the track in the hole is a hole clearance finding (review of #16)",
       "kicad": {
         "hole_clearance/error": 1,
-        "creepage/error": 1
+        "creepage/error": 1,
+        "track_dangling/warning": 1
       }
     },
     "creep_kicad_arcs": {
@@ -252,21 +306,28 @@
       "kicad": {
         "creepage/error": 6,
         "clearance/error": 2,
-        "shorting_items/error": 3
+        "shorting_items/error": 3,
+        "track_dangling/warning": 8,
+        "via_dangling/warning": 1
       }
     },
     "group_number": {
       "why": "A condition with a single number without a unit invalidates the rule file. KiCad skips both width rules.",
-      "kicad": {}
+      "kicad": {
+        "track_dangling/warning": 2
+      }
     },
     "group_property": {
       "why": "A.Reference gives the group function no name at compile time. KiCad skips both width rules.",
-      "kicad": {}
+      "kicad": {
+        "track_dangling/warning": 2
+      }
     },
     "group_literal": {
       "why": "The group name is valid. The group is absent. The independent width rule finds both tracks.",
       "kicad": {
-        "track_width/error": 2
+        "track_width/error": 2,
+        "track_dangling/warning": 2
       }
     },
     "rule_members": {
@@ -276,26 +337,44 @@
         "copper_edge_clearance/error": 8,
         "items_not_allowed/error": 35,
         "track_width/error": 28,
-        "via_diameter/error": 1
+        "via_diameter/error": 1,
+        "track_dangling/warning": 68,
+        "via_dangling/warning": 6,
+        "unconnected_items/error": 61,
+        "isolated_copper/warning": 2
       }
     },
     "creep_renet": {
       "why": "The N1 pad sets the net of the blind HV2 via. KiCad reports 1.475 mm of creepage between D_N and N1. The minimum is 3 mm (nightly seed 103885465, issue #20).",
       "kicad": {
-        "creepage/error": 1
+        "creepage/error": 1,
+        "via_dangling/warning": 1
+      }
+    },
+    "dangling": {
+      "why": "dangling tracks and vias: a track end in a pad, on a via, on a track end or middle and in a pour is connected, one in air, over a pour of another layer or 1 nm outside is not; arcs, zero-length tracks, both ends on one item, pads without copper on a layer; an arc fully in a square pad, one with only its end cap on the pad, and two arcs about one centre whose end caps overlap are not connected in KiCad (seed 70), but an arc in a turned pad is; a via is connected when it reaches items that start on two different layers (blind and buried ones by their span, a pour on an inner layer counts, a plated pad is an item of the front layer); a via_dangling rule changes the severity or ignores the finding",
+      "kicad": {
+        "clearance/error": 5,
+        "track_dangling/warning": 40,
+        "via_dangling/error": 1,
+        "via_dangling/warning": 17,
+        "unconnected_items/error": 64,
+        "isolated_copper/warning": 24
       }
     },
     "creep_target": {
       "why": "KiCad looks for connections up to the largest creepage of all the rules (3 mm, for nets that aren't on the board), and leaves an arc's half width out when it sifts shapes by that limit: a track 0.0635 mm from an arc is found under a 0.1 mm rule (nightly seed 103919167 and 18 more, issue #22)",
       "kicad": {
         "creepage/error": 1,
-        "clearance/error": 1
+        "clearance/error": 1,
+        "track_dangling/warning": 2
       }
     },
     "creep_target_alone": {
       "why": "creep_target without its 3 mm rule: the limit is 0.1 mm, KiCad's sift loses the arc and the track, and only the clearance finding is left",
       "kicad": {
-        "clearance/error": 1
+        "clearance/error": 1,
+        "track_dangling/warning": 2
       }
     },
     "creep_edge_copper": {
@@ -303,14 +382,17 @@
       "kicad": {
         "creepage/error": 3,
         "hole_clearance/error": 1,
-        "copper_edge_clearance/error": 3
+        "copper_edge_clearance/error": 3,
+        "track_dangling/warning": 3,
+        "via_dangling/warning": 3
       }
     },
     "creep_edge_track": {
       "why": "KiCad tests the steps from one point of the board's edge to another against no track: the path goes along a slot's side under a third net's track (3.9180 mm); the second finding is from that track itself (1.8 mm)",
       "kicad": {
         "creepage/error": 2,
-        "copper_edge_clearance/error": 1
+        "copper_edge_clearance/error": 1,
+        "track_dangling/warning": 3
       }
     },
     "creep_round_rects": {
@@ -326,7 +408,9 @@
       "kicad": {
         "creepage/error": 2,
         "hole_clearance/error": 4,
-        "copper_edge_clearance/error": 6
+        "copper_edge_clearance/error": 6,
+        "track_dangling/warning": 4,
+        "via_dangling/warning": 4
       }
     },
     "creep_fine_walls": {
@@ -334,14 +418,17 @@
       "kicad": {
         "creepage/error": 4,
         "hole_clearance/error": 4,
-        "copper_edge_clearance/error": 6
+        "copper_edge_clearance/error": 6,
+        "track_dangling/warning": 4,
+        "via_dangling/warning": 4
       }
     },
     "creep_coarse_slot": {
       "why": "The 0.6 mm slot still blocks the creepage path when max_error is 0.600001 mm. The slot polygon keeps both end arcs.",
       "kicad": {
         "hole_clearance/error": 2,
-        "copper_edge_clearance/error": 2
+        "copper_edge_clearance/error": 2,
+        "track_dangling/warning": 2
       }
     },
     "creep_slot_limits": {
@@ -349,7 +436,9 @@
       "kicad": {
         "creepage/error": 3,
         "hole_clearance/error": 6,
-        "copper_edge_clearance/error": 4
+        "copper_edge_clearance/error": 4,
+        "track_dangling/warning": 1,
+        "via_dangling/warning": 4
       }
     },
     "creep_slot_sides": {
@@ -357,14 +446,18 @@
       "kicad": {
         "creepage/error": 2,
         "hole_clearance/error": 2,
-        "copper_edge_clearance/error": 1
+        "copper_edge_clearance/error": 1,
+        "via_dangling/warning": 3,
+        "track_dangling/warning": 1
       }
     },
     "creep_small_cutouts": {
       "why": "A round cutout of radius 0.3 mm has no polygon in KiCad when max_error is 1 mm. KiCad then tests only the crossings of its wall: 0.5249 and 0.2553 mm are findings, and 0.8965 mm is not. An exact wall test misses the two findings and adds one of 0.7192 mm.",
       "kicad": {
         "creepage/error": 2,
-        "copper_edge_clearance/error": 4
+        "copper_edge_clearance/error": 4,
+        "track_dangling/warning": 2,
+        "via_dangling/warning": 3
       }
     },
     "creep_track_ends": {
@@ -372,7 +465,9 @@
       "kicad": {
         "creepage/error": 4,
         "shorting_items/error": 6,
-        "copper_edge_clearance/error": 2
+        "copper_edge_clearance/error": 2,
+        "track_dangling/warning": 4,
+        "via_dangling/warning": 1
       }
     },
     "creep_zero_tracks": {
@@ -380,20 +475,26 @@
       "kicad": {
         "creepage/error": 2,
         "hole_clearance/error": 1,
-        "copper_edge_clearance/error": 1
+        "copper_edge_clearance/error": 1,
+        "track_dangling/warning": 5,
+        "via_dangling/warning": 2
       }
     },
     "hole_spacing_limit": {
       "why": "holes at the hole to hole limit (the rule less KiCad's 500 nm epsilon), for via and via, buried via and via, pad and via, and pad and pad: at the limit on the axis is allowed and 1 nm nearer is a finding; at an angle, 6 nm nearer is a finding and 6 nm farther is not. KiCad reports a pad and a via two times, once from each. Nearer to a turned limit KiCad's rounding of the centre distance decides (PLAN items 22 and 28; the 13 nightly seeds of issue #22)",
       "kicad": {
-        "hole_to_hole/warning": 10
+        "hole_to_hole/warning": 10,
+        "via_dangling/warning": 20,
+        "unconnected_items/error": 31
       }
     },
     "short_severity": {
       "why": "With a clearance warning rule, a short between two pads and a short between a track and a pad are errors. A small gap gives a warning (seed 148).",
       "kicad": {
         "shorting_items/error": 2,
-        "clearance/warning": 1
+        "clearance/warning": 1,
+        "track_dangling/warning": 2,
+        "unconnected_items/error": 4
       }
     },
     "layer_severity": {
@@ -402,28 +503,40 @@
         "clearance/error": 4,
         "clearance/warning": 8,
         "hole_clearance/error": 2,
-        "hole_clearance/warning": 2
+        "hole_clearance/warning": 2,
+        "via_dangling/warning": 12,
+        "unconnected_items/error": 10,
+        "isolated_copper/warning": 12
       }
     },
     "crossing_no_shorts": {
       "why": "With clearance and shorts disabled, KiCad does not test the crossing or the overlap of tracks on different nets.",
-      "kicad": {}
+      "kicad": {
+        "track_dangling/warning": 2,
+        "unconnected_items/error": 2
+      }
     },
     "crossing_no_holes": {
       "why": "With copper and hole clearance disabled, KiCad skips the track check even if shorts are enabled.",
-      "kicad": {}
+      "kicad": {
+        "track_dangling/warning": 2,
+        "unconnected_items/error": 2
+      }
     },
     "short_ignored": {
       "why": "With shorts disabled, KiCad applies the clearance warning rule to both overlaps and to the small gap on the short_severity board.",
       "kicad": {
-        "clearance/warning": 3
+        "clearance/warning": 3,
+        "track_dangling/warning": 2,
+        "unconnected_items/error": 4
       }
     },
     "arc_centres": {
       "why": "KiCad moves an arc's centre to a round number inside its rounding error (CalcArcCenter): for an arc track, a turned custom pad's arc, an outline arc and a turned footprint's outline arc, one track is inside the limit on that circle only (found), and one on the exact circle only (not found); an arc whose mid point is far from its middle is the rest of its circle (SetArcGeometry): for an outline arc and a pad, the track there is found and the track at the drawn arc is not (nightly seed 103902843, issue #22)",
       "kicad": {
         "clearance/error": 3,
-        "copper_edge_clearance/error": 3
+        "copper_edge_clearance/error": 3,
+        "track_dangling/warning": 14
       }
     },
     "turned_pads": {
@@ -439,25 +552,31 @@
         "microvia_drill_out_of_range/error": 1,
         "drill_out_of_range/error": 1,
         "via_diameter/error": 2,
-        "track_width/error": 2
+        "track_width/error": 2,
+        "track_dangling/warning": 2,
+        "via_dangling/warning": 6
       }
     },
     "track_precision": {
       "why": "Two angles round incorrectly if the report first rounds to six decimal places. KiCad prints one small angle in exponent form and two angles near 45 degrees to four places. It reports each angle twice.",
       "kicad": {
-        "track_angle/error": 10
+        "track_angle/error": 10,
+        "track_dangling/warning": 10
       }
     },
     "track_half_turn": {
       "why": "24 arcs with the mid opposite an end. KiCad adds two turns of at most half a circle, and the last bit of the two directions decides if half a turn is 180 or -179.99999999999997 degrees: the length is one quarter or three quarters of the circle, or 0 or all of it when the start is also the end. 11 are more than 8 mm.",
       "kicad": {
-        "track_segment_length/error": 11
+        "track_segment_length/error": 11,
+        "track_dangling/warning": 24,
+        "unconnected_items/error": 23
       }
     },
     "track_directed": {
       "why": "A joint 1 nm from an end gives 26.565 degrees in one direction and 63.435 in the other. The four rules fail in both directions, only the first, only the second and neither.",
       "kicad": {
-        "track_angle/error": 4
+        "track_angle/error": 4,
+        "track_dangling/warning": 8
       }
     },
     "track_shape": {
@@ -466,7 +585,34 @@
         "track_angle/error": 42,
         "track_angle/warning": 2,
         "track_segment_length/error": 7,
-        "hole_clearance/error": 2
+        "hole_clearance/error": 2,
+        "track_dangling/warning": 103,
+        "via_dangling/warning": 1,
+        "unconnected_items/error": 5
+      }
+    },
+    "unconnected": {
+      "why": "The split plane and the unflashed via each need one connection. A fill joins two tracks and two inner vias. The empty island and single pad add none. Test ties, stacked pads and the original net of a free pad. A solid copper rectangle joins two pads. A second rectangle is a separate cluster.",
+      "kicad": {
+        "track_dangling/warning": 3,
+        "via_dangling/warning": 3,
+        "unconnected_items/warning": 8,
+        "isolated_copper/warning": 2
+      }
+    },
+    "isolated": {
+      "why": "KiCad reports each fill without a path to a pad. A via alone does not connect an outer or inner fill.",
+      "kicad": {
+        "isolated_copper/error": 7,
+        "via_dangling/warning": 2,
+        "unconnected_items/error": 4
+      }
+    },
+    "thermals": {
+      "why": "KiCad counts one to four spokes, ignores solid pads, applies the higher rule minimum and uses the gap rule severity. A track can supply a manual spoke. Custom spoke vectors override the minimum.",
+      "kicad": {
+        "starved_thermal/error": 6,
+        "starved_thermal/warning": 1
       }
     }
   }

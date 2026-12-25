@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#include "hd/dangling.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "item_shape.hpp"
+
+namespace hd {
+
+namespace {
+
+// KiCad's VECTOR2I::Distance: whole nanometres.
+double whole_distance(Vec p, Vec q) { return std::round(length(p - q)); }
+
+struct Ends {
+    bool start = false, end = false;
+};
+
+class Finder {
+public:
+    Finder(const Board& b, const Connectivity& c) : b_(b), c_(c) {}
+
+    bool track_dangles(std::size_t i, Vec& pos) {
+        const Track& t = b_.tracks[i];
+        // KiCad rounds half the width to whole nanometres, half up.
+        const double reach = std::floor(t.width / 2 + 0.5);
+        bool start = false, end = false;
+        for (std::uint32_t k : c_.graph.neighbours(c_.graph.track(i))) {
+            const CopperNode& n = c_.graph.nodes[k];
+            const Ends hit = ends_on(t, reach, n);
+            if (hit.start && hit.end) {
+                if (n.kind != CopperKind::Track) return false;
+                const Track& o = b_.tracks[static_cast<std::size_t>(n.index)];
+                auto nearest = [&](Vec p) { return std::min(whole_distance(o.a, p), whole_distance(o.b, p)); };
+                (nearest(t.a) < nearest(t.b) ? start : end) = true;
+            } else {
+                start = start || hit.start;
+                end = end || hit.end;
+            }
+            if (start && end) return false;
+        }
+        pos = start ? t.b : t.a;
+        return true;
+    }
+
+    bool via_dangles(std::size_t i) const {
+        const std::uint32_t node = c_.graph.via(i);
+        const auto near = c_.graph.neighbours(node);
+        if (near.empty()) return c_.graph.nodes[node].net > 0;
+        const int first = c_.graph.nodes[near[0]].first_layer;
+        return std::all_of(near.begin(), near.end(), [&](std::uint32_t k) { return c_.graph.nodes[k].first_layer == first; });
+    }
+
+private:
+    const Board& b_;
+    const Connectivity& c_;
+    std::vector<CoreShape> shapes_;
+
+    static CoreShape disc(Vec at, double r) {
+        CoreShape s;
+        s.a = s.b = at;
+        s.r = r;
+        return s;
+    }
+
+    // Which ends of t have the node's copper within `reach`, on the track's layer?
+    Ends ends_on(const Track& t, double reach, const CopperNode& n) {
+        const auto i = static_cast<std::size_t>(n.index);
+        const CoreShape start = disc(t.a, reach), end = disc(t.b, reach);
+        shapes_.clear();
+        switch (n.kind) {
+            case CopperKind::Graphic: shapes_.push_back(rect_shape(b_.copper_rects[i])); break;
+            case CopperKind::Island: {
+                // Every island of the zone on the layer counts, not only the connected one.
+                Ends hit;
+                for (const ZoneFill& f : b_.zones[i].fills) {
+                    if (f.layer != t.layer || f.poly.empty()) continue;
+                    CoreShape fill;
+                    fill.poly = &f.poly;
+                    hit.start = hit.start || overlap(start, fill);
+                    hit.end = hit.end || overlap(end, fill);
+                }
+                return hit;
+            }
+            case CopperKind::Track: {
+                const Track& o = b_.tracks[i];
+                if (o.curved) {
+                    // SHAPE_ARC::Collide: a distance in whole nanometres, touching included.
+                    const double r = reach + std::floor(o.width / 2);
+                    return {std::round(closest_point_arc(t.a, o.geom).dist) <= r, std::round(closest_point_arc(t.b, o.geom).dist) <= r};
+                }
+                shapes_.push_back(track_shape(o));
+                shapes_[0].r = std::floor((o.width + 1) / 2);  // SHAPE_SEGMENT::Collide
+                break;
+            }
+            // A via or a plated pad without its pad on this layer is its bare hole.
+            case CopperKind::Via: shapes_.push_back(via_shape(b_.vias[i], !(c_.via[i] >> t.layer & 1u))); break;
+            case CopperKind::Pad: {
+                const Pad& p = b_.pads[i];
+                const auto l = static_cast<std::size_t>(t.layer);
+                const bool bare = p.attr == PadAttr::PTH && !(c_.pad[i] >> t.layer & 1u);
+                pad_shapes(p, bare ? -1 : l < p.layer_shape.size() ? p.layer_shape[l] : 0, shapes_);
+                break;
+            }
+        }
+        auto on = [&](const CoreShape& e) {
+            return std::any_of(shapes_.begin(), shapes_.end(), [&](const CoreShape& s) { return overlap(s, e); });
+        };
+        return {on(start), on(end)};
+    }
+};
+
+}  // namespace
+
+std::vector<Dangling> find_dangling(const Board& b, const Connectivity& c) {
+    std::vector<Dangling> out;
+    Finder f(b, c);
+    Vec pos;
+    for (std::size_t i = 0; i < b.tracks.size(); ++i)
+        if (f.track_dangles(i, pos)) out.push_back({false, static_cast<int>(i), pos});
+    for (std::size_t i = 0; i < b.vias.size(); ++i)
+        if (f.via_dangles(i)) out.push_back({true, static_cast<int>(i), b.vias[i].at});
+    return out;
+}
+
+}  // namespace hd

@@ -36,6 +36,7 @@ struct Rules {
     double clearance = 200000;        // the Default net class's clearance
     double min_clearance = 0;         // board-wide floor under every class clearance
     double min_track_width = 0;       // 0 = not checked
+    int min_resolved_spokes = 2;
     double min_via_diameter = 0;      // 0 = not checked
     double min_drill = 0;             // via hole; 0 = not checked
     double min_annular = 0;           // via (size - drill) / 2; 0 = not checked

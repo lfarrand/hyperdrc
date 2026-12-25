@@ -471,7 +471,7 @@ class CheckKicadTests(unittest.TestCase):
         try:
             with open(os.path.join(tmp, "a.kicad.json"), "w") as f:
                 json.dump({"violations": [{"type": "clearance", "severity": "error"},
-                                          {"type": "via_dangling", "severity": "warning"}]}, f)
+                                          {"type": "connection_width", "severity": "warning"}]}, f)
             self.assertEqual(check_kicad.counts({"violations": [{"type": "clearance", "severity": "error"}]}),
                              {"clearance/error": 1})
             ok = {"a": {"why": "w", "kicad": {"clearance/error": 1}}}
@@ -510,6 +510,35 @@ class CheckKicadTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def test_cluster_check(self):
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        import check_kicad
+        pcb = mock.Mock()
+        board = pcb.LoadBoard.return_value
+        graph = board.GetConnectivity.return_value
+        a, b, z = mock.Mock(), mock.Mock(), mock.Mock()
+        for item, uid in zip((a, b, z), "abz"):
+            item.m_Uuid.AsString.return_value = uid
+            item.GetNetname.return_value = "N"
+        board.GetTracks.return_value = [a]
+        board.GetPads.return_value = [b]
+        board.GetDrawings.return_value = []
+        graph.GetConnectedItems.side_effect = lambda item: [z, item]
+        graph.GetUnconnectedCount.return_value = 1
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, {"pcbnew": pcb}):
+            summary = os.path.join(tmp, "bench.json")
+            with open(summary, "w") as f:
+                json.dump({"rows": [{"board": n, "path": n} for n in ("single", "split")]}, f)
+            with open(os.path.join(tmp, "single.hyperdrc.json"), "w") as f:
+                json.dump({}, f)
+            with open(os.path.join(tmp, "split.hyperdrc.json"), "w") as f:
+                json.dump({"split_clusters": [{"net": "N", "items": [i, "z"]} for i in "ab"]}, f)
+            with mock.patch.object(check_kicad, "check", return_value=[]):
+                self.assertEqual(check_kicad.main(["--no-version-check", "--clusters", summary, tmp]), 0)
+            graph.GetUnconnectedCount.return_value = 2
+            graph.GetConnectedItems.side_effect = lambda item: [a, b]
+            self.assertEqual(len(check_kicad.check_clusters(tmp, summary)), 3)
+
     def test_stable_uuids(self):
         sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
         import make_boards
@@ -541,6 +570,96 @@ class CheckKicadTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(ROOT, "tools", "expected_extras.json")))
 
 
+class RatsnestTests(unittest.TestCase):
+    @staticmethod
+    def edge(a, b, severity="error"):
+        return {"type": "unconnected_items", "severity": severity, "items": [{"uuid": a}, {"uuid": b}]}
+
+    def test_rectangles_only_count_for_connectivity(self):
+        text = '(kicad_pcb (via (uuid "v")) (gr_rect (layer "F.Cu") (fill yes) (uuid "r"))' \
+               ' (gr_rect (layer "F.Cu") (fill no) (uuid "n")) (gr_rect (layer "B.Cu") (fill yes) (radius 1) (uuid "c")))'
+        scope = bench.checked_uuids(text)
+        self.assertEqual(scope, {"v"})
+        self.assertEqual(scope.rectangles, {"r"})
+        k = {"unconnected_items": [self.edge("r", "v")], "violations": [dict(self.edge("r", "v"), type="clearance")]}
+        hd = {"split_clusters": [{"net": "N", "items": [i]} for i in "rv"], "violations": [self.edge("r", "v")]}
+        self.assertEqual(bench.compare_reports(k, hd, scope)["both"], 1)
+        self.assertEqual(bench.ledger(k, scope)["by_type"], {"clearance": {"error": 1}})
+
+    def test_ties_counts_and_severity(self):
+        # The first cluster has two possible witnesses. A different tree is valid.
+        clusters = [{"net": net, "items": list(ids)} for net, ids in
+                    [("A", "ab"), ("A", "c"), ("A", "d"), ("B", "e"), ("B", "f")]]
+        hd = {"split_clusters": clusters, "violations": [self.edge("a", "c"), self.edge("c", "d"), self.edge("e", "f")]}
+        scope = set("abcdef")
+        def compare(*edges):
+            return bench.compare_reports({"unconnected_items": list(edges)}, hd, scope)
+        result = compare(self.edge("b", "d"), self.edge("b", "c"), self.edge("e", "f", "warning"), self.edge("g", "d"))
+        self.assertEqual((result["both"], result["severity_diff"], result["extra"]), (3, 1, 0))
+        self.assertEqual(compare(self.edge("c", "d"), self.edge("e", "f"))["extra"], 1)
+        for bad in [self.edge("a", "b"), self.edge("e", "c"), self.edge("b", "c")]:
+            self.assertGreater(compare(self.edge("a", "c"), bad, self.edge("e", "f"))["missed"], 0)
+        hd["violations"].pop()
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            compare()
+        hd["violations"].append(self.edge("b", "a"))
+        with self.assertRaisesRegex(ValueError, "invalid"):
+            compare()
+
+    def test_zone_islands_and_display_witnesses(self):
+        clusters = [{"net": "A", "items": list(ids), "zone_links": list(links)}
+                    for ids, links in [("az", "zx"), ("bz", "z"), ("cy", "y")]]
+        hd = {"split_clusters": clusters, "violations": [self.edge("a", "b"), self.edge("b", "c")]}
+        # z on the first edge must refer to the second island, since x stands for a.
+        k = {"unconnected_items": [self.edge("z", "c"), self.edge("x", "y")]}
+        self.assertEqual(bench.compare_reports(k, hd, set("abcxyz"))["both"], 2)
+        k["unconnected_items"] = [self.edge("z", "z"), self.edge("y", "z")]
+        self.assertEqual(bench.compare_reports(k, hd, set("abcxyz"))["both"], 2)
+
+    def test_zone_choice_can_require_backtracking(self):
+        groups = [{"net": "A", "items": list(ids)} for ids in ("axz", "byz", "cx", "d")]
+        hd = {"split_clusters": groups, "violations": [self.edge("a", "b"), self.edge("b", "c"), self.edge("c", "d")]}
+        # The last two edges join a, b and d. The first edge must use c, the second island of x.
+        k = {"unconnected_items": [self.edge("x", "b"), self.edge("z", "d"), self.edge("z", "d")]}
+        self.assertEqual(bench.compare_reports(k, hd, set("abcdxyz"))["both"], 3)
+
+    def test_repeated_zone_witness_at_limit(self):
+        groups = [{"net": "N", "items": [str(i), "z"], "zone_links": ["z"]} for i in range(501)]
+        pairs = [self.edge("z", "z")] * 500
+        hd = {"split_clusters": groups, "violations": pairs}
+        result = bench.compare_reports({"unconnected_items": pairs[:499]}, hd, {"z"})
+        self.assertEqual((result["both"], result["extra"], result["capped"]), (499, 0, 1))
+        with self.assertRaisesRegex(ValueError, "invalid"):
+            bench.compare_reports({}, dict(hd, violations=pairs + pairs[:1]), {"z"})
+
+    def test_limit_is_499(self):
+        ids = [str(i) for i in range(501)]
+        edges = [self.edge(a, b) for a, b in zip(ids, ids[1:])]
+        hd = {"split_clusters": [{"net": "A", "items": [u]} for u in ids], "violations": edges}
+        for n, capped, extra in [(498, 0, 2), (499, 1, 0)]:
+            result = bench.compare_reports({"unconnected_items": edges[:n]}, hd, set(ids))
+            self.assertEqual((result["both"], result["capped"], result["extra"]), (n, capped, extra))
+
+    def test_uppercase_uuids_canonicalized(self):
+        u1 = "00000000-0000-0000-0000-00000000000A"
+        u2 = "00000000-0000-0000-0000-00000000000B"
+        u3 = "00000000-0000-0000-0000-00000000000C"
+        z1 = "00000000-0000-0000-0000-00000000000D"
+        text = ('(kicad_pcb (via (uuid "%s")) (via (uuid "%s")) (via (uuid "%s"))'
+                ' (zone (uuid "%s")))') % (u1, u2, u3, z1)
+        scope = bench.checked_uuids(text)
+        clusters = [
+            {"net": "A", "items": [u1], "zone_links": [z1]},
+            {"net": "A", "items": [u2], "zone_links": [z1]},
+            {"net": "A", "items": [u3]},
+        ]
+        hd = {"split_clusters": clusters, "violations": [self.edge(u1, u2), self.edge(u2, u3)]}
+        # KiCad writes lowercase UUIDs while HyperDRC preserves the board's uppercase UUIDs.
+        k = {"unconnected_items": [self.edge(z1.lower(), z1.lower()), self.edge(u2.upper(), u3.lower())]}
+        result = bench.compare_reports(k, hd, scope)
+        self.assertEqual((result["both"], result["missed"], result["extra"], result["severity_diff"]), (2, 0, 0, 0))
+
+
 class LedgerTests(unittest.TestCase):
     SCOPE = {"t1", "t2", "v1", "pad"}
 
@@ -554,8 +673,8 @@ class LedgerTests(unittest.TestCase):
                 # a checked type with no items
                 {"type": "hole_clearance", "severity": "warning", "items": []},
                 # types hyperdrc doesn't check
-                {"type": "via_dangling", "severity": "warning", "items": [{"uuid": "v1"}]},
-                {"type": "via_dangling", "severity": "error", "items": [{"uuid": "v1"}]},
+                {"type": "connection_width", "severity": "warning", "items": [{"uuid": "v1"}]},
+                {"type": "connection_width", "severity": "error", "items": [{"uuid": "v1"}]},
                 {"type": "silk_overlap", "severity": "warning", "items": [{"uuid": "s1"}, {"uuid": "s2"}]},
                 {"type": "made_up_type", "items": [{"uuid": "x"}]},     # no severity
                 {"severity": "error", "items": []},                    # no type
@@ -567,50 +686,68 @@ class LedgerTests(unittest.TestCase):
             "schematic_parity": None,
         }
 
+    def test_zone_keys_keep_multiplicity_and_counts(self):
+        island = {"type": "isolated_copper", "severity": "warning", "items": [{"uuid": "v1"}]}
+        scope = bench.checked_uuids('(kicad_pcb (layers (0 "F.Cu" signal "Top")) (zone (uuid "v1"))'
+                                    ' (footprint "U" (pad "1" smd circle (uuid "pad"))))')
+        thermal = {"type": "starved_thermal", "severity": "error", "layer": "F.Cu", "items": [{"uuid": "v1"}, {"uuid": "pad"}]}
+        k = {"violations": [island, island, dict(thermal, description="(layer Top; zone min spoke count 3; actual 1)"),
+                            dict(thermal, description="(layer B.Cu; 2 spokes connected to isolated island)")]}
+        ours = {"violations": [island, dict(thermal, actual=1, required=3), dict(thermal, layer="B.Cu", ignored_spokes=2)]}
+        a, b = bench.zone_keys(k, ours, scope)
+        with self.assertRaises(ValueError):
+            bench.zone_keys({}, {"violations": [dict(thermal, required=2, actual=1.5)]}, scope)
+        self.assertEqual(len(a), 4)
+        self.assertEqual(len(b), 3)
+        self.assertEqual(len(a.keys() - b.keys()), 1)
+        self.assertEqual(bench.zone_keys(k, {}, set()), ({}, {}))
+        with self.assertRaises(ValueError):
+            bench.zone_keys({"violations": [dict(thermal, description="unknown")]}, {}, self.SCOPE)
+
     def test_ledger_is_the_complement_of_the_comparison(self):
         k = self.kicad()
         led = bench.ledger(k, self.SCOPE)
         self.assertEqual(led["by_type"], {
             "clearance": {"error": 1}, "hole_clearance": {"warning": 1}, "made_up_type": {"unknown": 1},
-            "silk_overlap": {"warning": 1}, "unconnected_items": {"error": 2}, "unknown": {"error": 1},
-            "via_dangling": {"warning": 1, "error": 1}})
+            "silk_overlap": {"warning": 1}, "unconnected_items": {"error": 1}, "unknown": {"error": 1},
+            "connection_width": {"warning": 1, "error": 1}})
         self.assertEqual(list(led["by_type"]), sorted(led["by_type"]))   # stable order
-        self.assertEqual(led["total"], 9)
+        self.assertEqual(led["total"], 8)
         self.assertEqual(led["floor_types"], [])
-        compared = len(bench.kicad_findings(k, self.SCOPE))
+        compared = len(bench.kicad_findings(k, self.SCOPE)) + 1  # the in-scope ratsnest edge
         self.assertEqual(compared + led["total"], len(k["violations"]) + len(k["unconnected_items"]))
         self.assertEqual(bench.ledger({}, set()), {"total": 0, "by_type": {}, "floor_types": []})
 
     def test_ledger_marks_counts_at_kicads_limit(self):
-        dangling = [{"type": "via_dangling", "severity": "warning", "items": [{"uuid": "v%d" % i}]}
+        isolated = [{"type": "connection_width", "severity": "warning", "items": [{"uuid": "v%d" % i}]}
                     for i in range(bench.KICAD_LIMIT)]
         # 498 unconnected items is under the extended limit; clearance counts every finding,
         # in scope or not, toward its limit of 499.
         unconnected = [{"type": "unconnected_items", "severity": "error", "items": []}] * 498
         clearance = [{"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "t2"}]}] * 498
         clearance.append({"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "out"}]})
-        led = bench.ledger({"violations": dangling + clearance, "unconnected_items": unconnected}, self.SCOPE)
-        self.assertEqual(led["floor_types"], ["clearance", "via_dangling"])
+        led = bench.ledger({"violations": isolated + clearance, "unconnected_items": unconnected}, self.SCOPE)
+        self.assertEqual(led["floor_types"], ["clearance", "connection_width"])
         self.assertEqual(led["by_type"]["clearance"], {"error": 1})
         self.assertEqual(led["by_type"]["unconnected_items"], {"error": 498})
-        led = bench.ledger({"violations": dangling[:-1]}, self.SCOPE)
+        led = bench.ledger({"violations": isolated[:-1]}, self.SCOPE)
         self.assertEqual(led["floor_types"], [])
 
     def test_ledger_table(self):
         rows = [
             {"board": "a", "ledger": bench.ledger(self.kicad(), self.SCOPE)},
             {"board": "b", "ledger": {"total": 1300, "by_type": {"lib_footprint_issues": {"warning": 1100},
-                                                                   "via_dangling": {"warning": 200}},
-                                      "floor_types": ["via_dangling"]}},
+                                                                   "connection_width": {"warning": 200}},
+                                      "floor_types": ["connection_width"]}},
             {"board": "c"},                                 # hyperdrc only: no ledger
             {"board": "d", "error": "failed"},
         ]
         t = bench.ledger_table(rows).splitlines()
         self.assertEqual(t[0], "| Family | KiCad types (count) | Total | Boards |")
         self.assertEqual(t[2], "| Library parity | `lib_footprint_issues` 1,100 | 1,100 | 1 |")
-        self.assertEqual(t[3], "| Connectivity | `via_dangling` ≥202, `unconnected_items` 2 | ≥204 | 2 |")
+        self.assertEqual(t[3], "| Neck width | `connection_width` ≥202 | ≥202 | 2 |")
         # families of equal total in name order; unknown types under Other
-        self.assertEqual(t[4], "| Other | `clearance` 1, `hole_clearance` 1, `made_up_type` 1, `unknown` 1 | 4 | 1 |")
+        self.assertEqual(t[4], "| Other | `clearance` 1, `hole_clearance` 1, `made_up_type` 1, `unconnected_items` 1, `unknown` 1 | 5 | 1 |")
         self.assertEqual(t[5], "| Silkscreen | `silk_overlap` 1 | 1 | 1 |")
         self.assertEqual(len(t), 6)
         self.assertEqual(bench.ledger_table([{"board": "x"}]).splitlines()[-1], "| (none) | | 0 | 0 |")
@@ -726,7 +863,7 @@ class RunTests(unittest.TestCase):
         kicad = {"violations": [{"type": "clearance", "severity": "error", "items": self.items("t1", "t2")},
                                 {"type": "hole_clearance", "severity": "error", "items": self.items("v1", "t1")},
                                 {"type": "silk_overlap", "severity": "warning", "items": self.items("silk")}],
-                 "unconnected_items": [{"type": "unconnected_items", "severity": "error", "items": []}]}
+                 "unconnected_items": [{"type": "unconnected_items", "severity": "error", "items": self.items("silk", "t1")}]}
         row = bench.bench_board(self.board, "hd", self.out, "kicad-cli", ["-v"], self.fake_runner(ours, kicad))
         self.assertEqual(row["board"], "b")
         self.assertEqual(row["hyperdrc_counts"], {"clearance": 1})
@@ -1028,6 +1165,30 @@ class RunTests(unittest.TestCase):
                             self.assertEqual(comparison[key], 0, key)
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_zone_connections_fail_closed(self):
+        with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
+            import make_boards as m
+        for graphic in (False, True):
+            b = m.Board("unchecked_zone")
+            b.outline(-5, -5, 8, 5)
+            if graphic:
+                m.smd_pad(b, "P", 0, 0, 1, 1, "GND")
+                b.raw('(gr_line (start 1 0) (end 3 0) (stroke (width 0.2) (type solid)) (layer "F.Cu"))')
+            else:
+                m.smd_pad(b, "P", 0, 0, 1, 1, "GND", shape="custom",
+                          extra=" (options (clearance outline) (anchor circle))"
+                                " (primitives (gr_line (start 0 0) (end 1 0) (width 0.2)))")
+            b.raw(m.filled_zone(b, "GND", "F.Cu", [(-2, -2, 2, 2)]).replace("connect_pads yes", "connect_pads"))
+            b.write(self.tmp)
+            result = subprocess.run([os.environ["HD_BIN"], "--input", os.path.join(self.tmp, b.name + ".kicad_pcb"),
+                                     "--report", "-", "-q"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertFalse(report["complete"])
+            check = "zone connections" if graphic else "starved_thermal"
+            self.assertIn(check + " not fully checked", " ".join(report["notes"]))
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_incomplete_arcs(self):
         with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
             import make_boards
@@ -1041,6 +1202,7 @@ class RunTests(unittest.TestCase):
             cases.append((make_boards.full_circle_arc(kind), [finding] * (2 if kind == "polygon" else 1),
                           "full-circle arc"))
         for b, expected, note in cases:
+            b.severities = dict(b.severities or {}, track_dangling="ignore")    # not the subject here
             b.write(self.tmp)
             pcb = os.path.join(self.tmp, b.name + ".kicad_pcb")
             cli = bench.find_kicad_cli()
@@ -1061,6 +1223,7 @@ class RunTests(unittest.TestCase):
                 self.assertTrue(any(note in n for n in data["notes"]))
         # A gr_circle is supported even when a three-point full circle is not.
         circle = make_boards.full_circle_arc("circle")
+        circle.severities = dict(circle.severities or {}, track_dangling="ignore")
         circle.write(self.tmp)
         row = bench.bench_board(os.path.join(self.tmp, circle.name + ".kicad_pcb"), os.environ["HD_BIN"], self.out)
         self.assertEqual(row["hyperdrc_counts"], {"copper_edge_clearance": 1})
@@ -1077,8 +1240,8 @@ class RunTests(unittest.TestCase):
         row = bench.bench_board(pcb, os.environ["HD_BIN"], self.out, bench.find_kicad_cli())
         c = row["compare"]
         self.assertEqual((c["both"], c["capped"], c["missed"], c["extra"], c["severity_diff"]),
-                         (199, 31, 0, 0, 0))
-        self.assertEqual(row["hyperdrc_counts"], {"shorting_items": 230})
+                         (199 + 458, 31, 0, 0, 0))
+        self.assertEqual(row["hyperdrc_counts"], {"shorting_items": 230, "unconnected_items": 458})
         with open(os.path.join(self.out, board.name + ".kicad.json")) as f:
             report = json.load(f)
         clearances = [v for v in report["violations"] if v["type"] == "clearance"]
@@ -1120,7 +1283,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(set(row["hyperdrc_timing"]), {"total", "map_file", "scan", "parse", "build_board",
                                                        "read_fills", "read_rules", "connectivity", "area_classes",
                                                        "build_shapes", "broad_phase", "narrow_phase", "zones",
-                                                       "single_item_checks", "keepouts", "creepage", "sort", "write"})
+                                                       "single_item_checks", "dangling", "keepouts", "creepage", "sort", "write"})
 
 
 

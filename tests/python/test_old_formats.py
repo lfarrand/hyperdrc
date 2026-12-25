@@ -280,9 +280,9 @@ class FormatTests(Base):
                 rows = json.load(f)
             self.assertEqual([r["version"] for r in rows], sorted(FORMATS.values())[:-1])
             for r in rows:
-                # The rules of the project: the two tracks, and the via with one of them (its copper
-                # and its hole). The strict rules: more, on all items.
-                self.assertEqual((r["own"], r["complete"]), (3, True), r)
+                # The rules of the project: the two tracks, the via with one of them (its copper
+                # and its hole), plus the dangling tracks/via and isolated zone fill.
+                self.assertEqual((r["own"], r["complete"]), (7, True), r)
                 self.assertGreater(r["strict"], 5, r)
             with open(files[1], encoding="utf-8") as f:
                 self.assertEqual(f.read(), out)
@@ -302,7 +302,7 @@ class FormatTests(Base):
         self.write("kicad-6/b.kicad_dru", "(version 1)\n(rule wide (constraint track_width (min 0.4mm)))\n")
         with redirect_stdout(io.StringIO()):
             row = of.check_board(path, HD_BIN, "kicad-cli", FakeKicad(board(10)))
-        self.assertEqual((row["own"], row["differences"]), (5, []))  # the two tracks are too narrow
+        self.assertEqual((row["own"], row["differences"]), (9, []))  # the two tracks are too narrow
 
     @unittest.skipUnless(bench.find_kicad_cli(), "kicad-cli not found")
     def test_with_kicad(self):

@@ -55,7 +55,9 @@ struct Via {
     int drill_start = 0;  // the layer pair as given (where "keep end layers" keeps the pad)
     int drill_end = 0;
     UnusedLayers unused = UnusedLayers::KeepAll;
-    std::uint64_t zone_layers = 0;  // layers listed in zone_layer_connections: always flashed
+    // (zone_layer_connections ...), when the file has it: the layers it lists always have the
+    // pad, and on the others a zone doesn't connect where the pad may be removed.
+    std::optional<std::uint64_t> zone_connections;
     int net = 0;
     bool free = false;    // (free yes): keeps its net whatever it touches
     bool micro = false;   // microvia: the via size and drill rules don't apply to it
@@ -94,9 +96,10 @@ struct Pad {
     HoleShape hole;               // valid when has_hole()
     int net = 0;
     std::optional<double> clearance;  // the pad's own clearance override, nm
+    double thermal_gap = 0;       // nm, 0 inherits
     int zone_connect = -1;        // -1 inherit, else KiCad's ZONE_CONNECTION value
     UnusedLayers unused = UnusedLayers::KeepAll;
-    std::uint64_t zone_layers = 0;
+    std::optional<std::uint64_t> zone_connections;  // as Via::zone_connections
     bool convex_hull_clearance = false;  // custom pad: zones keep clear of its convex hull
     bool castellated = false;     // (property pad_prop_castellated): may sit on the board edge
     // (property pad_prop_...): 0 none, 1 BGA, 2 global fiducial, 3 local fiducial, 4 test
@@ -171,6 +174,8 @@ struct Zone {
     std::string uuid;
     int priority = 0;
     std::optional<double> clearance;  // (connect_pads (clearance x)), nm
+    int zone_connect = 1;        // 0 none, 1 thermal, 2 solid, 3 thermal for PTH only
+    double thermal_gap = 500000;  // nm
     bool rule_area = false;       // (keepout ...)
     bool teardrop = false;        // a teardrop: checked like a track against other zones
     bool filled = false;          // (fill yes): KiCad filled it
@@ -190,6 +195,20 @@ struct Group {
     std::string name;
     int parent = -1;              // the group that it is in, -1 = none; never makes a loop
     int footprint = -1;           // a group inside a footprint: index into Board::footprints
+};
+
+// Board copper used for connectivity only. Other checks on graphics are item 10.
+struct CopperRect {
+    Polygon poly;
+    double width;
+    int layer, net, line;
+    std::string uuid;
+
+    Vec center() const {
+        const auto& box = poly.box();
+        // BOX2I::Centre adds half the positive size to the minimum coordinate.
+        return {std::floor((box.minx + box.maxx) / 2), std::floor((box.miny + box.maxy) / 2)};
+    }
 };
 
 struct Board {
@@ -213,6 +232,8 @@ struct Board {
     // read yet (docs/PLAN.md, items 10 to 12). They are copper all the same: a check that
     // depends on all the copper being there (creepage) is not complete while any exist.
     std::size_t unread_copper = 0;
+    bool unread_connections = false;  // board graphics absent from the connectivity graph
+    std::vector<CopperRect> copper_rects;
 
     int copper_index(std::string_view name) const;  // -1 if not a copper layer of this board
     int net_id(const std::string& name);             // interns; "" -> 0

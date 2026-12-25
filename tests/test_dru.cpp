@@ -584,7 +584,7 @@ TEST_CASE("rule files: errors are reported, never thrown", "[dru]") {
     CHECK_THAT(errors("(version 1) (rule a (constraint disallow frob))")[0], ContainsSubstring("unrecognized disallow"));
     CHECK_THAT(errors("(version 1) (rule a (constraint clearance (min 1mm))")[0], ContainsSubstring("unterminated"));
     // other constraint types are kept, unparsed
-    RuleFile f = parse_rule_file("(version 1) (rule a (constraint zone_connection solid) (constraint hole (min 0.3mm)))", kLayers);
+    RuleFile f = parse_rule_file("(version 1) (rule a (constraint thermal_spoke_width (min 0.1mm)) (constraint hole (min 0.3mm)))", kLayers);
     CHECK(f.errors.empty());
     CHECK(f.rules[0].constraints[0].type == Constraint::Other);
     CHECK(f.rules[0].constraints[1].type == Constraint::HoleSize);

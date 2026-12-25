@@ -25,6 +25,12 @@ Run run(std::vector<std::string> args) {
     int rc = run_cli(args, o, e);
     return {rc, o.str(), e.str()};
 }
+// Writes the board and a project next to it that ignores the dangling types.
+fs::path write_board(const std::string& name, const std::string& text) {
+    fs::path in = hd::test::write_tmp(name, text);
+    hd::test::write_tmp(hd::test::project_path(in).filename().string(), hd::test::kIgnoreDanglingProject);
+    return in;
+}
 std::string bad_board() {
     Pcb p;
     p.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").segment(0, 0.4, 10, 0.4, 0.25, "F.Cu", "+5V");
@@ -73,7 +79,7 @@ TEST_CASE("cli help, version and usage errors", "[cli]") {
 }
 
 TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cli]") {
-    auto in = hd::test::write_tmp("cli_bad.kicad_pcb", bad_board());
+    auto in = write_board("cli_bad.kicad_pcb", bad_board());
     Run r = run({"--input", in.string(), "--threads", "2", "-v"});
     CHECK(r.rc == kExitViolations);
     CHECK_THAT(r.out, ContainsSubstring("1 violation (clearance: 1)"));
@@ -102,13 +108,13 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
     Pcb curve;
     curve.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND");
     curve.raw("(gr_curve (pts (xy 0 0.15) (xy 3 0.15) (xy 6 0.15) (xy 10 0.15)) (layer \"Edge.Cuts\") (uuid \"c1\"))");
-    auto in4 = hd::test::write_tmp("cli_outline_curve.kicad_pcb", curve.str());
+    auto in4 = write_board("cli_outline_curve.kicad_pcb", curve.str());
     Run oc = run({"--input", in4.string(), "-v", "--report", "-"});
     CHECK(oc.rc == kExitIncomplete);
     CHECK_THAT(oc.out, ContainsSubstring("\"complete\": false"));
     CHECK_THAT(oc.err, ContainsSubstring("outline graphic 'gr_curve' skipped"));
     curve.segment(0, 0.3, 10, 0.3, 0.2, "F.Cu", "+5V");
-    auto in5 = hd::test::write_tmp("cli_outline_curve_short.kicad_pcb", curve.str());
+    auto in5 = write_board("cli_outline_curve_short.kicad_pcb", curve.str());
     Run ocv = run({"--input", in5.string(), "--report", "-"});
     CHECK(ocv.rc == kExitViolations);
     CHECK_THAT(ocv.out, ContainsSubstring("\"complete\": false"));
@@ -123,7 +129,7 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
     // --max-print limits the listing.
     Pcb many;
     for (int i = 0; i < 5; ++i) many.segment(0, i * 0.3, 10, i * 0.3, 0.2, "F.Cu", i % 2 ? "GND" : "+5V");
-    auto in2 = hd::test::write_tmp("cli_many.kicad_pcb", many.str());
+    auto in2 = write_board("cli_many.kicad_pcb", many.str());
     Run lim = run({"--input", in2.string(), "--max-print", "2"});
     CHECK_THAT(lim.out, ContainsSubstring("4 violations"));
     CHECK_THAT(lim.out, ContainsSubstring("... and 2 more"));
@@ -135,7 +141,7 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
 TEST_CASE("cli net class options feed the rules", "[cli]") {
     Pcb p;
     p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").segment(0, 1.0, 10, 1.0, 0.2, "F.Cu", "+5V");  // 0.8 mm gap
-    auto in = hd::test::write_tmp("cli_class.kicad_pcb", p.str());
+    auto in = write_board("cli_class.kicad_pcb", p.str());
     CHECK(run({"--input", in.string()}).rc == kExitClean);
     CHECK(run({"--input", in.string(), "--netclass", "HV=1000", "--net-class", "+5V=HV"}).rc == kExitViolations);
     CHECK(run({"--input", in.string(), "--netclass", "HV=1000", "--netclass-pattern", "+5*=HV"}).rc == kExitViolations);
@@ -152,13 +158,13 @@ TEST_CASE("cli net class options feed the rules", "[cli]") {
 TEST_CASE("cli --all-track-errors keeps a pair's hole clearance finding", "[cli]") {
     Pcb p;
     p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").via(5, 0, 0.6, 0.3, "+5V");
-    auto in = hd::test::write_tmp("cli_alltrack.kicad_pcb", p.str());
-    Run one = run({"--input", in.string(), "--no-project", "--keep-nets"});
+    auto in = write_board("cli_alltrack.kicad_pcb", p.str());
+    Run one = run({"--input", in.string(), "--keep-nets"});
     CHECK_THAT(one.out, ContainsSubstring("1 violation (shorting_items: 1)"));
-    Run all = run({"--input", in.string(), "--no-project", "--all-track-errors", "--keep-nets"});
+    Run all = run({"--input", in.string(), "--all-track-errors", "--keep-nets"});
     CHECK_THAT(all.out, ContainsSubstring("2 violations (hole_clearance: 1, shorting_items: 1)"));
     // As KiCad: the via takes the track's net (or the track the via's), so nothing to report.
-    Run kicad = run({"--input", in.string(), "--no-project"});
+    Run kicad = run({"--input", in.string()});
     CHECK_THAT(kicad.out, ContainsSubstring("0 violations"));
 }
 
@@ -185,7 +191,7 @@ TEST_CASE("cli writes the JSON report to a file or stdout", "[cli]") {
 
     Run s = run({"--input", in.string(), "--report", "-"});
     CHECK_THAT(s.out, ContainsSubstring("\"violations\": ["));
-    CHECK_THAT(s.out, !ContainsSubstring("1 violation ("));  // stdout carries only the JSON
+    CHECK_THAT(s.out, !ContainsSubstring("violations ("));  // stdout carries only the JSON
 
     // The report may not overwrite the input, under any spelling of its path.
     Run same = run({"--input", in.string(), "--report", (in.parent_path() / "." / in.filename()).string()});
@@ -224,8 +230,14 @@ TEST_CASE("cli errors on unreadable or malformed boards", "[cli]") {
 }
 
 TEST_CASE("cli reads the project next to the board, or the one given", "[cli]") {
+    // Two closed loops 0.8 mm apart: no end dangles, so the board is clean without a project too.
     Pcb p;
-    p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").segment(0, 1.0, 10, 1.0, 0.2, "F.Cu", "+5V");  // 0.8 mm gap
+    auto loop = [&p](double y0, double y1, const char* net) {
+        p.segment(0, y0, 10, y0, 0.2, "F.Cu", net).segment(10, y0, 10, y1, 0.2, "F.Cu", net);
+        p.segment(10, y1, 0, y1, 0.2, "F.Cu", net).segment(0, y1, 0, y0, 0.2, "F.Cu", net);
+    };
+    loop(-3, 0, "GND");
+    loop(1, 4, "+5V");
     auto in = hd::test::write_tmp("proj_board.kicad_pcb", p.str());
     auto pro = hd::test::write_tmp("proj_board.kicad_pro",
                                    R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}, {"name": "HV", "clearance": 1.0}],
@@ -258,7 +270,7 @@ TEST_CASE("cli reads the project next to the board, or the one given", "[cli]") 
 TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     Pcb p;
     p.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").segment(0, 0.4, 10, 0.4, 0.25, "F.Cu", "+5V");  // gap 0.15 < 0.2
-    auto in = hd::test::write_tmp("dru_board.kicad_pcb", p.str());
+    auto in = write_board("dru_board.kicad_pcb", p.str());
     auto dru = hd::test::tmp_dir() / "dru_board.kicad_dru";
     auto rules = [&](const std::string& text) { hd::test::write_tmp("dru_board.kicad_dru", text); };
     CHECK(run({"--input", in.string()}).rc == kExitViolations);
@@ -366,23 +378,22 @@ TEST_CASE("cli: KiCad's creepage model is not fully checked where an arc meets a
         p.segment(22.5, 14.2, 22.5, 15.8, 0.25, "F.Cu", "B");
         return p.str();
     };
-    auto in = hd::test::write_tmp("creep_arc_hole.kicad_pcb", board(true));
+    auto in = write_board("creep_arc_hole.kicad_pcb", board(true));
     hd::test::write_tmp("creep_arc_hole.kicad_dru", "(version 1)\n(rule all (constraint creepage (min 6mm)))\n");
-    Run kicad = run({"--input", in.string(), "--no-project", "-v", "--creepage-kicad"});
+    Run kicad = run({"--input", in.string(), "-v", "--creepage-kicad"});
     CHECK(kicad.rc == kExitIncomplete);
     CHECK_THAT(kicad.err, ContainsSubstring("creepage not fully checked: 1 arc(s) within reach of a curved board edge or hole"));
     // An independent width violation takes precedence in the exit code.
-    Run both = run({"--input", in.string(), "--no-project", "--creepage-kicad", "--min-track-width-um", "300",
-                    "--report", "-", "--timing"});
+    Run both = run({"--input", in.string(), "--creepage-kicad", "--min-track-width-um", "300", "--report", "-", "--timing"});
     CHECK(both.rc == kExitViolations);
     CHECK_THAT(both.out, ContainsSubstring("\"units\": \"mm\",\n  \"complete\": false"));
-    Run physical = run({"--input", in.string(), "--no-project", "-v"});
+    Run physical = run({"--input", in.string(), "-v"});
     CHECK(physical.rc == kExitViolations);
     CHECK_THAT(physical.err, !ContainsSubstring("arc(s) within reach"));
     // Without the hole there is no curved wall: no note.
-    auto open = hd::test::write_tmp("creep_arc_open.kicad_pcb", board(false));
+    auto open = write_board("creep_arc_open.kicad_pcb", board(false));
     hd::test::write_tmp("creep_arc_open.kicad_dru", "(version 1)\n(rule all (constraint creepage (min 6mm)))\n");
-    Run plain = run({"--input", open.string(), "--no-project", "-v", "--creepage-kicad", "--report", "-"});
+    Run plain = run({"--input", open.string(), "-v", "--creepage-kicad", "--report", "-"});
     CHECK(plain.rc == kExitViolations);
     CHECK_THAT(plain.out, ContainsSubstring("\"units\": \"mm\",\n  \"complete\": true"));
     CHECK_THAT(plain.err, !ContainsSubstring("arc(s) within reach"));
@@ -433,3 +444,31 @@ TEST_CASE("cli: creepage is not fully checked while copper graphics or text are 
     CHECK(run({"--input", clean.string(), "--no-project"}).rc == kExitClean);
 }
 
+
+TEST_CASE("cli notes that a dangling item can end on a copper graphic", "[cli]") {
+    auto board = [](bool graphic, bool loose) {
+        Pcb p;
+        p.edge_rect(0, 0, 40, 30);
+        if (loose) p.segment(10, 10, 20, 10, 0.25, "F.Cu", "GND");
+        if (graphic) p.raw("(gr_line (start 20 10) (end 25 10) (stroke (width 0.2) (type solid)) (layer \"F.Cu\") (uuid \"g\"))");
+        return p.str();
+    };
+    auto note = [&](bool graphic, bool loose) {
+        auto in = hd::test::write_tmp("dangling_note.kicad_pcb", board(graphic, loose));
+        Run r = run({"--input", in.string(), "--no-project", "-v"});
+        CHECK(r.rc == (loose ? kExitViolations : graphic ? kExitIncomplete : kExitClean));
+        CHECK((r.err.find("unconnected_items not fully checked") != std::string::npos) == graphic);
+        return r.err.find("dangling items: 1 graphics or text item(s) on copper layers are not read") != std::string::npos;
+    };
+    CHECK(note(true, true));
+    CHECK_FALSE(note(false, true));  // all copper is read
+    CHECK_FALSE(note(true, false));  // nothing is dangling
+    Pcb rect;
+    rect.segment(0, 0, 1, 0, 0.2, "F.Cu", "GND");
+    rect.raw(R"((gr_rect (start 1 -1) (end 3 1) (stroke (width 0.2) (type solid)) (fill yes) (layer "F.Cu") (net 1)))");
+    auto in = hd::test::write_tmp("dangling_rect.kicad_pcb", rect.str());
+    Run r = run({"--input", in.string(), "--no-project", "-v"});
+    CHECK(r.rc == kExitViolations);
+    CHECK_THAT(r.err, !ContainsSubstring("dangling items:"));
+    CHECK_THAT(r.err, !ContainsSubstring("unconnected_items not fully checked"));
+}

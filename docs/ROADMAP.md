@@ -69,8 +69,8 @@ Items 1 to 20 (planned 2026-11-18):
   reader (item 5); a reader that builds less (item 6). Targets, not measurements: the MPS board's
   check at 150 ms or less (557 ms before item 4), the Jetson board at 0.5 s or less end to end
   (0.66 s before item 5).
-- **C. Connectivity** (7 to 9): dangling tracks and vias, unconnected items, isolated copper,
-  starved thermals.
+- **C. Connectivity** (7 to 9): dangling tracks and vias, missing connections,
+  isolated copper and starved thermals. Items 7 to 9 await CI.
 - **D. Copper graphics and text** (10 to 12): graphics, text sizes and mirroring, text
   geometry with KiCad's stroke font (its glyph data, GPL-3.0-or-later, with attribution in
   `NOTICE`).
@@ -131,11 +131,11 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
+KiCad 10.0.9 has 67 finding types: 21 checked, 44 planned, 2 out of scope.
 
 | KiCad type | Status |
 |---|---|
-| `unconnected_items` | item 8 |
+| `unconnected_items` | checked |
 | `shorting_items` | checked |
 | `items_not_allowed` | checked |
 | `text_on_edge_cuts` | item 54 |
@@ -144,10 +144,10 @@ KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
 | `tracks_crossing` | checked |
 | `copper_edge_clearance` | checked |
 | `zones_intersect` | item 18 |
-| `isolated_copper` | item 9 |
-| `starved_thermal` | item 9 |
-| `via_dangling` | item 7 |
-| `track_dangling` | item 7 |
+| `isolated_copper` | checked |
+| `starved_thermal` | checked |
+| `via_dangling` | checked |
+| `track_dangling` | checked |
 | `hole_clearance` | checked |
 | `hole_to_hole` | checked |
 | `holes_co_located` | checked |

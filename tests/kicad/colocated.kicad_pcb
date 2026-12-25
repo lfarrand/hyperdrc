@@ -33,4 +33,8 @@
 	(via (at 10.0002 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2) (uuid "9d5772b9-423f-54f6-a08a-495975a04d96"))
 	(via (at 0 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "b5ed274c-cf20-5067-b1ef-a3d1edecc225"))
 	(via (at 0.5 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "14dc6513-1a2a-5ffe-9ace-33aacf35eee2"))
+	(footprint "hyperdrc:P1" (layer "F.Cu") (uuid "624e5d31-e83b-5f16-91bd-72c5cbb628cb") (at 10 0 0)
+		(property "Reference" "P1" (at 0 -3 0) (layer "F.SilkS") (uuid "d5fe687e-9f38-5ebc-9040-de554e751121") (effects (font (size 1 1))))
+		(pad "1" smd circle (at 0 0 0) (size 0.1 0.1) (layers "F.Cu" "F.Mask") (net 1 "A") (uuid "bc5a4030-5bba-5aeb-99a0-74430bec9b78"))
+	)
 )
