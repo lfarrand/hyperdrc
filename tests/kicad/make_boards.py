@@ -19,7 +19,8 @@ NAMESPACE = uuid.UUID("6f0c6d3e-1c39-4a3c-9a49-6d1f0c2a7e11")
 
 
 class Board:
-    def __init__(self, name, inner=0, rules=None, severities=None, classes=None, dru=None, default_class=None):
+    def __init__(self, name, inner=0, rules=None, severities=None, classes=None, dru=None, default_class=None,
+                 write_project=True):
         self.name = name
         self.inner = inner
         self.nets = [""]
@@ -34,6 +35,7 @@ class Board:
         self.dru = dru
         self.default_class = default_class or {}
         self.project_patterns = []
+        self.write_project = write_project
 
     def uuid(self, fixed=None):
         if fixed:
@@ -123,9 +125,13 @@ class Board:
     def write(self, folder=HERE):
         with open(os.path.join(folder, self.name + ".kicad_pcb"), "w", encoding="utf-8", newline="\n") as f:
             f.write(self.pcb())
-        with open(os.path.join(folder, self.name + ".kicad_pro"), "w", encoding="utf-8", newline="\n") as f:
-            json.dump(self.project(), f, indent=2)
-            f.write("\n")
+        pro = os.path.join(folder, self.name + ".kicad_pro")
+        if self.write_project:
+            with open(pro, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(self.project(), f, indent=2)
+                f.write("\n")
+        elif os.path.exists(pro):
+            os.remove(pro)
         dru = os.path.join(folder, self.name + ".kicad_dru")
         if self.dru:
             with open(dru, "w", encoding="utf-8", newline="\n") as f:
@@ -1771,6 +1777,90 @@ def track_shape():
     return b
 
 
+def corpus_parity_1():
+    """Real-world open-hardware corpus parity fixes (batch 1):
+    - Single-sided PTH pad (F.Cu only) expands onto B.Cu via FixUpPadsForBoard and breaks a
+      B.Cu zone's clearance (bus-pirate-5-plank).
+    - Net-tie pad vs unrelated footprint pad: lower-UUID roundrect pad whose SHAPE::Collide point
+      lies outside the companion tie pad (moteus-x1 R16/NT6, shrunk), and lower-UUID net-tie pad
+      touching an unrelated pad (moteus-x1 NT5/R15).
+    - Copper pad local clearance override vs non-copper NPTH hole is ignored while the NPTH pad's
+      own override applies; against an NPTH pad with an annular ring the copper override applies
+      (olimex-rp2350-pico2-xxl).
+    - NPTH pad listing F&B.Cu with no annular ring is skipped for copper_edge_clearance, while an
+      NPTH pad with an annular ring is checked (crkbd-corne-chocolate, inkplate-10).
+    - Zero-length straight track inside a diagonal track's bounding box reports tracks_crossing
+      only when the zero-length track has the lower UUID (zynq-som)."""
+    b = Board("corpus_parity_1", rules={"min_copper_edge_clearance": 0.5, "min_hole_clearance": 0.25})
+    b.outline(0, 0, 60, 40)
+    # 1. Single-sided PTH pad vs opposite-side B.Cu zone fill (0.05 mm < 0.2 mm).
+    b.footprint("P1", 10, 10, 0, [
+        ("1", "thru_hole", "circle", (0, 0), 0,
+         '(size 1.4 1.4) (drill 0.8) (layers "F.Cu" "F.Mask") (remove_unused_layers no) (net %d "A")' % b.net("A")),
+    ])
+    b.raw('\t(zone (net %d) (net_name "GND") (layer "B.Cu") (uuid "%s") (hatch edge 0.5)'
+          ' (connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes)'
+          ' (polygon (pts (xy 10.75 8) (xy 13 8) (xy 13 12) (xy 10.75 12)))'
+          ' (filled_polygon (layer "B.Cu") (pts (xy 10.75 8) (xy 13 8) (xy 13 12) (xy 10.75 12))))'
+          % (b.net("GND"), b.uuid()))
+    # 2a. Shrunk moteus-x1 R16/NT6: roundrect pad (lower UUID) vs net-tie circle pad -> clearance.
+    b.raw('\t(footprint "T:R16" (layer "F.Cu") (at 25 10 180) (uuid "%s") (property "Reference" "R16" (at 0 0) (layer "F.SilkS"))'
+          ' (pad "1" smd roundrect (at -2.9625 0 180) (size 1.225 3.35) (layers "F.Cu" "F.Mask") (roundrect_rratio 0.204082)'
+          ' (net %d "SPX_Q") (uuid "00000000-0000-4000-8000-000000000101")))' % (b.uuid(), b.net("SPX_Q")))
+    b.raw('\t(footprint "T:NT6" (layer "F.Cu") (at 27.3375 10.425) (uuid "%s") (property "Reference" "NT6" (at 0 0) (layer "F.SilkS"))'
+          ' (net_tie_pad_groups "1, 2")'
+          ' (pad "1" smd circle (at -0.127 0) (size 0.254 0.254) (layers "F.Cu") (net %d "SXX_P") (uuid "00000000-0000-4000-8000-000000000102"))'
+          ' (pad "2" smd circle (at 0.127 0) (size 0.254 0.254) (layers "F.Cu") (net %d "SPX_Q") (uuid "00000000-0000-4000-8000-000000000103")))'
+          % (b.uuid(), b.net("SXX_P"), b.net("SPX_Q")))
+    # 2b. Shrunk moteus-x1 NT5/R15: net-tie circle pad (lower UUID) touching unrelated roundrect -> short.
+    b.raw('\t(footprint "T:NT5" (layer "F.Cu") (at 42.35 10.3) (uuid "%s") (property "Reference" "NT5" (at 0 0) (layer "F.SilkS"))'
+          ' (net_tie_pad_groups "1, 2")'
+          ' (pad "1" smd circle (at -0.127 0) (size 0.254 0.254) (layers "F.Cu") (net %d "SXX_N") (uuid "00000000-0000-4000-8000-000000000201"))'
+          ' (pad "2" smd circle (at 0.127 0) (size 0.254 0.254) (layers "F.Cu") (net %d "GNDPWR") (uuid "00000000-0000-4000-8000-000000000202")))'
+          % (b.uuid(), b.net("SXX_N"), b.net("GNDPWR")))
+    b.raw('\t(footprint "T:R15" (layer "F.Cu") (at 40 10) (uuid "%s") (property "Reference" "R15" (at 0 0) (layer "F.SilkS"))'
+          ' (pad "2" smd roundrect (at 2.9625 0) (size 1.225 3.35) (layers "F.Cu" "F.Mask") (roundrect_rratio 0.204082)'
+          ' (net %d "GNDPWR") (uuid "00000000-0000-4000-8000-000000000203")))' % (b.uuid(), b.net("GNDPWR")))
+    # 3. Pad clearance override vs NPTH hole_clearance.
+    b.footprint("MH1", 15, 25, 0, [
+        ("", "np_thru_hole", "circle", (0, 0), 0, '(size 2.1 2.1) (drill 2.1) (layers "*.Cu" "*.Mask") (clearance 0.95)'),
+    ])
+    b.footprint("FID1", 17.52, 25, 0, [
+        ("1", "connect", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (clearance 1.016) (net %d "F1")' % b.net("F1")),
+    ])  # gap 0.97 >= 0.95: ok
+    b.footprint("FID2", 15, 22.9, 0, [
+        ("1", "connect", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (clearance 1.016) (net %d "F2")' % b.net("F2")),
+    ])  # gap 0.55 < 0.95: hole_clearance
+    b.footprint("MH2", 28, 25, 0, [
+        ("", "np_thru_hole", "circle", (0, 0), 0, '(size 2.6 2.6) (drill 2.1) (layers "*.Cu" "*.Mask")'),
+    ])  # has annular ring -> copper
+    b.footprint("FID3", 30.52, 25, 0, [
+        ("1", "connect", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (clearance 1.016) (net %d "F3")' % b.net("F3")),
+    ])  # copper gap 0.72 < 1.016: clearance
+    # 4. NPTH pad on F&B.Cu near Edge.Cuts: no annular ring skipped, with annular ring checked.
+    b.footprint("NP1", 5, 0.3, 0, [
+        ("", "np_thru_hole", "circle", (0, 0), 0, '(size 0.5 0.5) (drill 0.5) (layers "F&B.Cu" "*.Mask")'),
+    ])
+    b.footprint("NP2", 12, 0.6, 0, [
+        ("", "np_thru_hole", "circle", (0, 0), 0, '(size 0.9 0.9) (drill 0.5) (layers "F&B.Cu" "*.Mask")'),
+    ])
+    # 5. Zero-length straight track inside a diagonal track's bounding box in both UUID orders,
+    #    plus a distant zero-length track beyond m_DRCMaxClearance (no crossing even with lower UUID).
+    b.raw('\t(segment (start 45 25) (end 45 25) (width 0.11) (layer "F.Cu") (net %d) (uuid "00000000-0000-4000-8000-000000000301"))'
+          % b.net("Z1"))
+    b.raw('\t(segment (start 45.8 25) (end 45 24.2) (width 0.3) (layer "F.Cu") (net %d) (uuid "00000000-0000-4000-8000-000000000302"))'
+          % b.net("Z2"))
+    b.raw('\t(segment (start 52 25) (end 52 25) (width 0.11) (layer "F.Cu") (net %d) (uuid "00000000-0000-4000-8000-000000000402"))'
+          % b.net("Z3"))
+    b.raw('\t(segment (start 52.8 25) (end 52 24.2) (width 0.3) (layer "F.Cu") (net %d) (uuid "00000000-0000-4000-8000-000000000401"))'
+          % b.net("Z4"))
+    b.raw('\t(segment (start 45 38) (end 45 38) (width 0.25) (layer "F.Cu") (net %d) (uuid "00000000-0000-4000-8000-000000000501"))'
+          % b.net("Z5"))
+    b.raw('\t(segment (start 45 28) (end 55 38) (width 0.25) (layer "F.Cu") (net %d) (uuid "00000000-0000-4000-8000-000000000502"))'
+          % b.net("Z6"))
+    return b
+
+
 REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
@@ -1780,11 +1870,193 @@ CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_n
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
                    creep_no_net] + REVIEW_CREEPAGE_BOARDS
 
+def edge_npth_and_multi():
+    """Corpus root cause #5 (sensor-watch, inkplate-6): copperless NPTH pads (size <= drill on
+    F&B.Cu) are not on copper in KiCad (PAD::IsOnCopperLayer) and get no copper_edge_clearance,
+    while an NPTH pad with an annular ring does; a PTH pad near a multi-segment Edge.Cuts corner
+    gets one finding (KiCad stops at the first R-tree hit); a track near two Edge.Cuts segments
+    gets both under --all-track-errors."""
+    b = Board("edge_npth_and_multi", rules={"min_copper_edge_clearance": 0.6})
+    segs = [(0, 2, 0, 20), (0, 20, 20, 20), (20, 20, 20, 0), (20, 0, 2, 0),
+            (2, 0, 1, 0.4), (1, 0.4, 0.4, 1), (0.4, 1, 0, 2)]
+    for x0, y0, x1, y1 in segs:
+        b.raw('\t(gr_line (start %g %g) (end %g %g) (stroke (width 0.1) (type default)) '
+              '(layer "Edge.Cuts") (uuid "%s"))' % (x0, y0, x1, y1, b.uuid()))
+    # PTH pad near the multi-segment corner: violates multiple Edge.Cuts segments.
+    b.footprint("H1", 1.2, 1.2, 0, [
+        ("1", "thru_hole", "circle", (0, 0), 0, '(size 1.2 1.2) (drill 0.6) (layers "*.Cu" "*.Mask")')])
+    # Copperless NPTH pads near edge (PAD::IsOnCopperLayer is false regardless of drill shape):
+    # circle + round drill, oval + round drill, circle + oblong drill -> no copper_edge_clearance.
+    b.footprint("H2", 0.7, 6, 0, [
+        ("", "np_thru_hole", "circle", (0, 0), 0, '(size 0.9 0.9) (drill 0.9) (layers "F&B.Cu" "*.Mask")')])
+    b.footprint("OV1", 0.7, 9, 0, [
+        ("", "np_thru_hole", "oval", (0, 0), 0, '(size 1.0 1.0) (drill 1.0) (layers "F&B.Cu" "*.Mask")')])
+    b.footprint("CI1", 0.7, 12, 0, [
+        ("", "np_thru_hole", "circle", (0, 0), 0, '(size 1.0 1.0) (drill oval 1.2 1.2) (layers "F&B.Cu" "*.Mask")')])
+    # NPTH pad WITH annular ring near edge: gets copper_edge_clearance.
+    b.footprint("H3", 1.0, 16, 0, [
+        ("", "np_thru_hole", "circle", (0, 0), 0, '(size 1.5 1.5) (drill 0.9) (layers "F&B.Cu" "*.Mask")')])
+    # Track near two Edge.Cuts segments (bottom and right): gets both edge findings.
+    b.track(19.0, 19.7, 19.7, 19.7, 0.2, "F.Cu", "A")
+    return b
+
+
+def no_project_defaults():
+    """Corpus root cause #6 (ulx3s): a board with no sibling .kicad_pro file uses KiCad's
+    BOARD_DESIGN_SETTINGS defaults (0.2 mm track width, 0.5 mm via diameter, 0.3 mm via drill,
+    0.1 mm annular width, 0.1 mm microvia drill, 0.2 mm microvia diameter, 0.2 mm clearance,
+    0.25 mm hole to hole, 0.5 mm edge clearance)."""
+    b = Board("no_project_defaults", inner=2, write_project=False)
+    b.outline(0, 0, 40, 40)
+    b.track(5, 5, 10, 5, 0.19, "F.Cu", "A")                         # track_width (< 0.2)
+    b.track(5, 7, 10, 7, 0.20, "F.Cu", "A")                         # ok
+    b.via(15, 5, 0.49, 0.29, "A")                                   # via_diameter (< 0.5) + drill (< 0.3)
+    b.via(18, 5, 0.50, 0.30, "A")                                   # ok
+    b.via(21, 5, 0.50, 0.32, "A")                                   # annular_width (0.09 < 0.1)
+    b.via(24, 5, 0.19, 0.09, "A", ("F.Cu", "In1.Cu"), " micro")     # microvia drill + diameter + annular
+    b.via(27, 5, 0.40, 0.10, "A", ("F.Cu", "In1.Cu"), " micro")     # ok
+    b.via(15, 10, 0.50, 0.30, "A").via(15.54, 10, 0.50, 0.30, "A")  # hole_to_hole (0.24 < 0.25)
+    b.track(5, 15, 10, 15, 0.20, "F.Cu", "A").track(5, 15.39, 10, 15.39, 0.20, "F.Cu", "B")  # clearance (0.19 < 0.2)
+    b.track(0.4, 25, 4, 25, 0.20, "F.Cu", "A")                      # copper_edge_clearance (0.3 < 0.5)
+    return b
+
+
+def noncopper_keepout():
+    """Corpus root cause #7 (openesc-20x20): filled non-copper zones (B.SilkS, B.Mask, F.SilkS)
+    inside rule areas that disallow zone fills (copperpour not_allowed) report items_not_allowed;
+    unfilled zones, zones on a different layer, and zones merely touching the deflated outline
+    do not."""
+    b = Board("noncopper_keepout")
+    b.outline(0, 0, 50, 40)
+
+    def ko(name, layer_expr, pts):
+        poly = " ".join("(xy %g %g)" % p for p in pts)
+        b.raw('\t(zone (net 0) (net_name "") %s (uuid "%s") (name "%s") (hatch edge 0.5) '
+              '(connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no) '
+              '(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed)) '
+              '(fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts %s)))' % (
+                  layer_expr, b.uuid(), name, poly))
+
+    def noncu_zone(layer, pts, fill_pts=None):
+        poly = " ".join("(xy %g %g)" % p for p in pts)
+        fill = "(fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))" if fill_pts else "(fill (thermal_gap 0.5) (thermal_bridge_width 0.5))"
+        fp = ""
+        if fill_pts:
+            fpoly = " ".join("(xy %g %g)" % p for p in fill_pts)
+            fp = ' (filled_polygon (layer "%s") (pts %s))' % (layer, fpoly)
+        b.raw('\t(zone (net 0) (net_name "") (layer "%s") (uuid "%s") (hatch edge 0.5) '
+              '(connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no) '
+              '%s (polygon (pts %s))%s)' % (layer, b.uuid(), fill, poly, fp))
+
+    ko("ko_bsilk", '(layer "B.SilkS")', [(5, 5), (15, 5), (15, 15), (5, 15)])
+    noncu_zone("B.SilkS", [(6, 6), (14, 6), (14, 14), (6, 14)], [(7, 7), (13, 7), (13, 13), (7, 13)])     # hit
+    noncu_zone("B.SilkS", [(6, 6), (14, 6), (14, 14), (6, 14)], None)                                     # unfilled: ok
+    noncu_zone("F.SilkS", [(6, 6), (14, 6), (14, 14), (6, 14)], [(7, 7), (13, 7), (13, 13), (7, 13)])     # other layer: ok
+    noncu_zone("B.SilkS", [(15, 5), (20, 5), (20, 15), (15, 15)], [(15, 5), (20, 5), (20, 15), (15, 15)]) # touching only: ok
+
+    ko("ko_bmask", '(layer "B.Mask")', [(25, 5), (35, 5), (35, 15), (25, 15)])
+    noncu_zone("B.Mask", [(26, 6), (34, 6), (34, 14), (26, 14)], [(27, 7), (33, 7), (33, 13), (27, 13)])  # hit
+
+    ko("ko_wild", '(layers "*.SilkS")', [(5, 22), (15, 22), (15, 32), (5, 32)])
+    noncu_zone("F.SilkS", [(6, 23), (14, 23), (14, 31), (6, 31)], [(7, 24), (13, 24), (13, 30), (7, 30)]) # wildcard hit
+    return b
+
+
+def circle_in_rect():
+    """KiCad 10.0.9 SHAPE_RECT vs SHAPE_CIRCLE collision parity: a circle (flashed or bare-hole
+    via, round pad, square oval, near-circle roundrect) strictly inside an axis-aligned SHAPE_RECT
+    pad reports clearance (with actual = dist_to_nearest_side - r_circle) instead of
+    shorting_items, even when actual exceeds the required clearance. Rotated rect pads,
+    non-zero-delta trapezoids, chamfered rects, elongated ovals, and unflashed PTH bare holes
+    (SHAPE_SEGMENT) report shorting_items. A mixed-layer via that overlaps a through-hole rect
+    pad edge on outer layers while its bare hole is strictly inside on inner layers reports both
+    shorting_items and clearance."""
+    dru = """(version 1)
+(rule small_warn (severity warning) (condition "A.Reference == 'R_WARN' || B.Reference == 'R_WARN'") (constraint clearance (min 0.05mm)))
+(rule rr_big (condition "A.Reference == 'RR_BIG' || B.Reference == 'RR_BIG'") (constraint clearance (min 1.2mm)))
+(rule rr_tan0 (condition "A.Reference == 'RR_TAN0' || B.Reference == 'RR_TAN0'") (constraint clearance (min 0.0005mm)))
+"""
+    b = Board("circle_in_rect", inner=2, dru=dru)
+    b.outline(-10, -10, 130, 80)
+
+    def via_at(idx, vx, vy, rm=True, size=0.8, drill=0.4):
+        net = "VB%d" % idx
+        b.footprint("AB%d" % idx, vx, vy + 8, 0, [
+            ("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "B.Cu") (net %d "%s")' % (b.net(net), net))])
+        b.track(vx, vy, vx, vy + 8, 0.2, "B.Cu", net)
+        rm_s = " (remove_unused_layers yes)" if rm else ""
+        b.raw('\t(via (at %.6f %.6f) (size %.6f) (drill %.6f) (layers "F.Cu" "B.Cu")%s (net %d) (uuid "%s"))' % (
+            vx, vy, size, drill, rm_s, b.net(net), b.uuid()))
+
+    def pad_fp(ref, x, y, shape, spec, ang=0, attr="smd", net="A"):
+        ns = ' (net %d "%s")' % (b.net(net), net) if net else ""
+        b.footprint(ref, x, y, ang, [("1", attr, shape, (0, 0), ang, spec + ns)])
+
+    # Row 1 (y=10): unflashed via against rect pads (strictly inside, 1 nm inside, touching, 90 deg, 30 deg, small warning rule, no-net pad).
+    pad_fp("R0", 10, 10, "rect", '(size 4 4) (layers "In1.Cu")', net="A1")
+    via_at(0, 10, 10)
+    pad_fp("R1NM", 25, 10, "rect", '(size 4 4) (layers "In1.Cu")', net="A2")
+    via_at(1, 26.799999, 10)
+    pad_fp("RTOUCH", 40, 10, "rect", '(size 4 4) (layers "In1.Cu")', net="A3")
+    via_at(2, 41.8, 10)
+    pad_fp("R90", 55, 10, "rect", '(size 4 3) (layers "In1.Cu")', ang=90, net="A4")
+    via_at(3, 55, 10)
+    pad_fp("R30", 70, 10, "rect", '(size 4 4) (layers "In1.Cu")', ang=30, net="A5")
+    via_at(4, 70, 10)
+    pad_fp("R_WARN", 85, 10, "rect", '(size 4 4) (layers "In1.Cu")', net="A6")
+    via_at(5, 85, 10)
+    pad_fp("RNONET", 100, 10, "rect", '(size 4 4) (layers "In1.Cu")', net=None)
+    via_at(6, 100, 10)
+
+    # Row 2 (y=30): flashed via, mixed-layer via+PTH rect, roundrect (center, big clearance, touching border, 30 deg), trapezoid (delta!=0, delta==0).
+    pad_fp("RFLASH", 10, 30, "rect", '(size 4 4) (layers "F.Cu")', net="A7")
+    via_at(7, 10, 30, rm=False)
+    pad_fp("RMIX", 25, 30, "rect", '(size 4 4) (drill 0.4) (layers "*.Cu")', attr="thru_hole", net="A8")
+    via_at(8, 26.7, 30, rm=True)
+    pad_fp("RR0", 40, 30, "roundrect", '(size 4 4) (roundrect_rratio 0.1) (layers "In1.Cu")', net="A9")
+    via_at(9, 40, 30)
+    pad_fp("RR_BIG", 55, 30, "roundrect", '(size 4 4) (roundrect_rratio 0.1) (layers "In1.Cu")', net="A10")
+    via_at(10, 55, 30)
+    pad_fp("RR_SEG", 70, 30, "roundrect", '(size 4 4) (roundrect_rratio 0.1) (layers "In1.Cu")', net="A11")
+    via_at(11, 71.0, 30)
+    pad_fp("RR30", 85, 30, "roundrect", '(size 4 4) (roundrect_rratio 0.1) (layers "In1.Cu")', ang=30, net="A12")
+    via_at(12, 85, 30)
+    pad_fp("TRAP1", 100, 30, "trapezoid", '(size 4 4) (rect_delta 0 0.4) (layers "In1.Cu")', net="A13")
+    via_at(13, 100, 30)
+    pad_fp("TRAP0", 115, 30, "trapezoid", '(size 4 4) (rect_delta 0 0) (layers "In1.Cu")', net="A14")
+    via_at(14, 115, 30)
+
+    # Row 3 (y=50): custom pads (anchor rect + distant line -> clearance; anchor rect + filled gr_rect -> short),
+    # pad-to-pad (round pad, square oval, elongated oval, unflashed PTH bare hole inside axis-aligned rect pad).
+    pad_fp("CDIST", 10, 50, "custom",
+           '(size 4 4) (layers "In1.Cu") (options (clearance outline) (anchor rect)) '
+           '(primitives (gr_line (start 3 0) (end 4 0) (width 0.2)))', net="A15")
+    via_at(15, 10, 50)
+    pad_fp("COVER", 25, 50, "custom",
+           '(size 4 4) (layers "In1.Cu") (options (clearance outline) (anchor rect)) '
+           '(primitives (gr_rect (start -2 -2) (end 2 2) (fill yes)))', net="A16")
+    via_at(16, 25, 50)
+
+    pad_fp("PR1", 40, 50, "rect", '(size 4 4) (layers "F.Cu")', net="P1")
+    pad_fp("PC1", 40, 50, "circle", '(size 0.8 0.8) (layers "F.Cu")', net="P2")
+    pad_fp("PR2", 55, 50, "rect", '(size 4 4) (layers "F.Cu")', net="P3")
+    pad_fp("PO_SQ", 55, 50, "oval", '(size 0.8 0.8) (layers "F.Cu")', net="P4")
+    pad_fp("PR3", 70, 50, "rect", '(size 4 4) (layers "F.Cu")', net="P5")
+    pad_fp("PO_EL", 70, 50, "oval", '(size 1.2 0.8) (layers "F.Cu")', net="P6")
+    pad_fp("PR4", 85, 50, "rect", '(size 4 4) (layers "In1.Cu")', net="P7")
+    pad_fp("PPTH", 85, 50, "circle", '(size 0.8 0.8) (drill 0.4) (layers "*.Cu") (remove_unused_layers yes)',
+           attr="thru_hole", net="P8")
+    pad_fp("RR_TAN0", 105, 50, "roundrect", '(size 6 6) (roundrect_rratio 0.1) (layers "F.Cu")', net="A17")
+    via_at(17, 106.5, 50, rm=False, size=0.6, drill=0.3)
+    return b
+
+
 BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
-          fuzz_found, no_hole_to_hole, hole_spacing_limit,
+          fuzz_found, no_hole_to_hole, hole_spacing_limit, circle_in_rect,
           arc_centres, turned_pads, net_of_group, track_shape, track_directed, track_precision, track_half_turn,
-          rule_members, group_number, group_property, group_literal] + CREEPAGE_BOARDS
+          rule_members, group_number, group_property, group_literal,
+          edge_npth_and_multi, no_project_defaults, noncopper_keepout, corpus_parity_1] + CREEPAGE_BOARDS
 
 
 def stable_uuids(text, given, name):

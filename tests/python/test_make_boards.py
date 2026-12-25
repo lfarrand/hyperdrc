@@ -216,6 +216,12 @@ class BoardTests(Folder):
         self.assertEqual(sorted(os.listdir(self.tmp)), ["x.kicad_pcb", "x.kicad_pro"])
         b.write(self.tmp)  # and there is nothing to remove
         self.assertEqual(sorted(os.listdir(self.tmp)), ["x.kicad_pcb", "x.kicad_pro"])
+        # write_project=False removes an old project file and omits it on subsequent writes.
+        b.write_project = False
+        b.write(self.tmp)
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["x.kicad_pcb"])
+        b.write(self.tmp)
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["x.kicad_pcb"])
 
 
 class HelperTests(unittest.TestCase):

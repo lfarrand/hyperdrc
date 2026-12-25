@@ -45,11 +45,14 @@ pre-KiCad-6 arcs), and parts of a file older than KiCad 6 that it does not read 
 arcs, zone fills and layer names, and the rules in the board file).
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
-custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
-notes and the report, and the exit code says so. Any option below overrides the project.
-Distances are in micrometres.
+custom rules from board.kicad_dru. If no project file exists, KiCad's default board setup
+rules apply (0.2 mm track width, 0.5 mm via diameter, 0.3 mm via drill, 0.1 mm annular
+width, 0.2 mm microvia diameter, 0.1 mm microvia drill, 0.2 mm clearance, 0.25 mm hole to
+hole and hole clearance, 0.5 mm edge clearance). A custom rule HyperDRC can't apply yet is
+listed in the notes and the report, and the exit code says so. Any option below overrides
+the project. Distances are in micrometres.
   --project FILE            read the rules from FILE instead
-  --no-project              ignore the project: hyperdrc defaults plus the options below
+  --no-project              ignore the project: hyperdrc defaults (size checks off) plus the options below
   --no-custom-rules         ignore board.kicad_dru
   --clearance-um N          Default net class clearance (default 200)
   --min-clearance-um N      board-wide minimum clearance floor (default 0)
@@ -326,13 +329,14 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         Rules rules;
         std::vector<std::string> rule_notes;
         if (!o.no_project) {
+            rules = Rules::kicad_defaults();
             fs::path proj = o.project.empty() ? project_for(o.input) : fs::path(o.project);
             std::error_code ec;
             if (!o.project.empty() || fs::exists(proj, ec)) {
                 load_project(proj, rules, rule_notes);
                 rule_notes.insert(rule_notes.begin(), "rules from " + proj.string());
             } else {
-                rule_notes.push_back("no project file " + proj.string() + "; using hyperdrc's default rules");
+                rule_notes.push_back("no project file " + proj.string() + "; using KiCad's default rules");
             }
         }
         apply_overrides(o, rules);

@@ -476,3 +476,40 @@ TEST_CASE("outline graphics and slots as items of a group and of a footprint", "
     CHECK(near("A.memberOfFootprint('U1')") == std::vector<double>{20, 30});
     CHECK(near("A.Type == 'Pad'") == std::vector<double>{30});  // to a rule the slot is a pad
 }
+
+TEST_CASE("non-copper filled zones in keepouts report items_not_allowed", "[drc][keepout][zone]") {
+    Pcb p(false);
+    // Keepouts on B.SilkS and *.Mask disallowing zone fills.
+    p.raw("(zone (net 0) (layer \"B.SilkS\") (uuid \"ko1\") (name \"bsilk\") "
+          "(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed)) "
+          "(polygon " + pts(5, 5, 15, 15) + "))");
+    p.raw("(zone (net 0) (layers \"*.Mask\") (uuid \"ko2\") (name \"masks\") "
+          "(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed)) "
+          "(polygon " + pts(25, 5, 35, 15) + "))");
+    // Filled B.SilkS zone inside ko1: hit.
+    p.raw("(zone (net 0) (layer \"B.SilkS\") (uuid \"z_hit_silk\") (fill yes) (filled_areas_thickness no) "
+          "(polygon " + pts(6, 6, 14, 14) + ") (filled_polygon (layer \"B.SilkS\") " + pts(7, 7, 13, 13) + "))");
+    // Unfilled B.SilkS zone inside ko1: no hit.
+    p.raw("(zone (net 0) (layer \"B.SilkS\") (uuid \"z_unfilled\") (filled_areas_thickness no) "
+          "(polygon " + pts(6, 6, 14, 14) + "))");
+    // Filled F.SilkS zone at same location: wrong layer, no hit.
+    p.raw("(zone (net 0) (layer \"F.SilkS\") (uuid \"z_wrong_layer\") (fill yes) (filled_areas_thickness no) "
+          "(polygon " + pts(6, 6, 14, 14) + ") (filled_polygon (layer \"F.SilkS\") " + pts(7, 7, 13, 13) + "))");
+    // Filled B.SilkS zone merely touching ko1 at x=15: no hit (deflated by epsilon).
+    p.raw("(zone (net 0) (layer \"B.SilkS\") (uuid \"z_touch\") (fill yes) (filled_areas_thickness no) "
+          "(polygon " + pts(15, 5, 20, 15) + ") (filled_polygon (layer \"B.SilkS\") " + pts(15, 5, 20, 15) + "))");
+    // Filled F.Mask zone inside *.Mask ko2: hit.
+    p.raw("(zone (net 0) (layer \"F.Mask\") (uuid \"z_hit_mask\") (fill yes) (filled_areas_thickness no) "
+          "(polygon " + pts(26, 6, 34, 14) + ") (filled_polygon (layer \"F.Mask\") " + pts(27, 7, 33, 13) + "))");
+    const Board b = read_board(p.str());
+    const DrcResult res = check(b, Rules{});
+    std::vector<std::string> hit_uuids;
+    for (const Violation& v : barred(res)) {
+        REQUIRE(v.items.size() == 1);
+        REQUIRE(v.items[0].kind == ItemKind::Zone);
+        CHECK(v.layer == -1);
+        hit_uuids.push_back(b.zones[static_cast<std::size_t>(v.items[0].index)].uuid);
+    }
+    std::sort(hit_uuids.begin(), hit_uuids.end());
+    CHECK(hit_uuids == std::vector<std::string>{"z_hit_mask", "z_hit_silk"});
+}

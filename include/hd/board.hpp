@@ -166,7 +166,8 @@ struct ZoneFill {
 // rule area (keepout).
 struct Zone {
     int net = 0;
-    std::uint64_t layers = 0;     // copper layers
+    std::uint64_t layers = 0;        // copper layers
+    std::uint64_t other_layers = 0;  // non-copper layers (indexed by non_copper_layer_index)
     std::string name;
     std::string uuid;
     int priority = 0;
@@ -179,6 +180,7 @@ struct Zone {
     bool no_tracks = false, no_vias = false, no_pads = false, no_pours = false, no_footprints = false;
     std::vector<std::vector<Vec>> outline;  // the zone's outline rings, board coordinates
     std::vector<ZoneFill> fills;
+    std::vector<ZoneFill> other_fills;  // filled polygons on non-copper layers (keepouts)
     int footprint = -1;           // a footprint's own zone
     int group = -1;               // index into Board::groups, -1 = in no group
     int line = 0;
@@ -232,5 +234,9 @@ Board load_board(const std::filesystem::path& path, StageTimes* times = nullptr,
 // Stack order of KiCad copper layer names: F.Cu first, In1.Cu.. by number, B.Cu last.
 // Returns false for names that aren't copper layers.
 bool copper_order_key(std::string_view name, int& key);
+
+// Canonical index (0..62) of a KiCad non-copper layer name (e.g. B.SilkS, B.Silkscreen,
+// F.Mask, User.1..User.45), or -1 if not a known non-copper layer.
+int non_copper_layer_index(std::string_view name);
 
 }  // namespace hd

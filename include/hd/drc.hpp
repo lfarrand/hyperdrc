@@ -49,6 +49,7 @@ struct Violation {
     double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
     int layer = -1;       // copper layer index, or -1 when it applies to several
+    std::uint64_t layer_mask = 0;  // internal: copper layers where this finding applies
     Vec pos;              // where to look, nm
     std::vector<ItemRef> items;
     int outline = -1;     // copper_edge_clearance: which of `items` is the outline piece (an
