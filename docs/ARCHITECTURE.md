@@ -212,7 +212,10 @@ copper clearance or shorts. The output is identical for any thread count.
 `Rules::classes_of(net)` is a net's set of classes: explicit assignments plus every matching
 pattern (whole-name wildcard or anchored regular expression, case-sensitive). The clearance is
 that of the highest-priority class that sets one, else Default's, never below the board
-minimum. A diff pair's class gap replaces the clearance between partners.
+minimum. The diff pair gap comes from the highest-priority class that sets one, else Default's.
+When it is smaller than the clearance, it replaces the clearance between partners. Rule
+conditions see the classes in KiCad's order (`Rules::classes_by_priority`): by priority, then
+name, and Default last when the others leave one of KiCad's parameters unset.
 
 **Custom rules.** The reader compiles each condition once. It checks the full expression
 before it folds constant operations. The program has a flat array of instructions, with a

@@ -99,6 +99,36 @@ TEST_CASE("diff pair partners follow KiCad's naming", "[rules]") {
     CHECK_FALSE(diff_pair_partner("", p));
 }
 
+TEST_CASE("Default joins a net's classes when they leave a parameter unset", "[rules]") {
+    using Names = std::vector<std::string>;
+    constexpr unsigned all = kTuningProfileBit - 1;
+    Rules r;
+    r.classes["Full"].parameters = all;
+    r.classes["Full"].priority = 2;
+    r.classes["Half"].parameters = 0x1f;
+    r.classes["Half"].priority = 1;
+    r.classes["Rest"].parameters = all & ~0x1fu;
+    r.classes["Rest"].priority = 3;
+    CHECK(r.classes_by_priority("N").empty());
+    r.assignments["N"] = {"Full"};
+    CHECK(r.classes_by_priority("N") == Names{"Full"});
+    r.assignments["N"] = {"Half"};
+    CHECK(r.classes_by_priority("N") == Names{"Half", "Default"});
+    r.assignments["N"] = {"Rest", "Half"};  // each sets what the other leaves
+    CHECK(r.classes_by_priority("N") == Names{"Half", "Rest"});
+    r.assignments["N"] = {"Default", "Zeta", "Half"};  // Zeta isn't defined: before Default, after the rest
+    CHECK(r.classes_by_priority("N") == Names{"Half", "Zeta", "Default"});
+    r.assignments["N"] = {"Zeta"};
+    CHECK(r.classes_by_priority("N") == Names{"Zeta", "Default"});
+    r.set_class_clearance("Cli", 300000);
+    CHECK(r.classes["Cli"].parameters == 1u);
+    r.assignments["N"] = {"Full"};
+    r.default_tuning_profile = true;  // then a class without a profile isn't complete
+    CHECK(r.classes_by_priority("N") == Names{"Full", "Default"});
+    r.classes["Full"].parameters |= kTuningProfileBit;
+    CHECK(r.classes_by_priority("N") == Names{"Full"});
+}
+
 TEST_CASE("diff pair gap override", "[rules]") {
     Rules r;
     r.clearance = 200000;
@@ -119,10 +149,17 @@ TEST_CASE("diff pair gap override", "[rules]") {
     r.min_clearance = 130000;
     CHECK(r.diff_pair_gap_for("USB_DP") == 130000);  // floor
     r.min_clearance = 0;
-    r.classes["USB"].clearance.reset();  // no clearance of its own: no override (KiCad needs both)
+    r.classes["USB"].clearance.reset();  // the clearance is then Default's (tests/kicad/class_pairs)
+    CHECK(r.diff_pair_gap_for("USB_DP") == 120000);
+    r.assignments["USB_DP"] = {"Nowhere"};  // Default's gap, 0.25 mm, is not below its clearance
     CHECK_FALSE(r.diff_pair_gap_for("USB_DP").has_value());
-    r.assignments["USB_DP"] = {"Nowhere"};
-    CHECK_FALSE(r.diff_pair_gap_for("USB_DP").has_value());
-    r.assignments["USB_DP"] = {"USB", "Other"};  // composite class: not "exactly" USB
-    CHECK_FALSE(r.diff_pair_gap_for("USB_DP").has_value());
+    r.default_diff_pair_gap = 150000;
+    CHECK(r.diff_pair_gap_for("USB_DP") == 150000);
+    r.assignments["USB_DP"] = {"Other", "USB"};  // the class with the higher priority that sets a gap
+    r.classes["Other"].priority = 1;
+    CHECK(r.diff_pair_gap_for("USB_DP") == 120000);
+    r.classes["Other"].diff_pair_gap = 170000;
+    CHECK(r.diff_pair_gap_for("USB_DP") == 120000);
+    r.classes["Other"].priority = -1;
+    CHECK(r.diff_pair_gap_for("USB_DP") == 170000);
 }

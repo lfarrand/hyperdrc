@@ -48,6 +48,7 @@ void Rules::set_class_clearance(const std::string& name, double c) {
         it = classes.emplace(name, nc).first;
     }
     it->second.clearance = c;
+    it->second.parameters |= 1u;  // kNetClassParameters[0]
 }
 
 void Rules::add_pattern(const std::string& pattern, const std::string& netclass) {
@@ -95,14 +96,22 @@ double Rules::class_clearance_for(const std::string& net) const {
 double Rules::clearance_for(const std::string& net) const { return std::max(class_clearance_for(net), min_clearance); }
 
 std::vector<std::string> Rules::classes_by_priority(const std::string& net) const {
+    constexpr int kLast = std::numeric_limits<int>::max();
     std::vector<std::string> cls = classes_of(net);
     auto prio = [&](const std::string& n) {
+        if (n == "Default") return kLast;
         auto it = classes.find(n);
-        return it == classes.end() ? std::numeric_limits<int>::max() : it->second.priority;
+        return it == classes.end() ? kLast - 1 : it->second.priority;  // not defined: just before Default
     };
     std::stable_sort(cls.begin(), cls.end(), [&](const std::string& x, const std::string& y) {
         return std::make_pair(prio(x), x) < std::make_pair(prio(y), y);
     });
+    if (cls.empty() || std::find(cls.begin(), cls.end(), "Default") != cls.end()) return cls;
+    unsigned missing = kTuningProfileBit - 1;
+    if (default_tuning_profile) missing |= kTuningProfileBit;
+    for (const std::string& n : cls)
+        if (auto it = classes.find(n); it != classes.end()) missing &= ~it->second.parameters;
+    if (missing) cls.emplace_back("Default");
     return cls;
 }
 
@@ -113,18 +122,15 @@ std::optional<double> Rules::diff_pair_gap_for(const std::string& net) const {
 }
 
 std::optional<double> Rules::class_diff_pair_gap_for(const std::string& net) const {
-    std::vector<std::string> cls = classes_of(net);
-    std::optional<double> gap, clr;
-    if (cls.empty() || (cls.size() == 1 && cls[0] == "Default")) {
-        gap = default_diff_pair_gap;
-        clr = clearance;
-    } else if (cls.size() == 1) {
-        auto it = classes.find(cls[0]);
-        if (it == classes.end()) return std::nullopt;
-        gap = it->second.diff_pair_gap;
-        clr = it->second.clearance;
+    std::optional<double> gap = default_diff_pair_gap;
+    const NetClass* best = nullptr;
+    for (const auto& name : classes_of(net)) {
+        auto it = classes.find(name);
+        if (it == classes.end() || !it->second.diff_pair_gap) continue;
+        if (!best || it->second.priority < best->priority) best = &it->second;
     }
-    if (gap && clr && *gap < *clr) return *gap;
+    if (best) gap = best->diff_pair_gap;
+    if (gap && *gap < class_clearance_for(net)) return gap;
     return std::nullopt;
 }
 

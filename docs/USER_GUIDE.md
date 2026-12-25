@@ -79,7 +79,7 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
 - **Net classes**: each class's clearance and diff pair gap, nets assigned explicitly, and
   pattern assignments (wildcards and regular expressions, matched case-sensitively against
   the whole net name). With KiCad 9's multiple classes per net, the highest-priority class
-  that sets a clearance wins; otherwise Default.
+  that sets a clearance wins; otherwise Default. The diff pair gap is found in the same way.
 - **Diff pair gaps**: within a differential pair (nets named like `USB_DP`/`USB_DN`,
   `CLK+`/`CLK-`, `TX_P_1`/`TX_N_1`), a class's diff pair gap replaces its clearance when it
   is smaller, as KiCad does.
@@ -89,7 +89,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   the board minimum, as in KiCad; a zone's own clearance raises the clearance around it.
 - **Custom rules** in `my_board.kicad_dru` (Board Setup > Custom Rules): applied to every item
   HyperDRC checks, in file order, each match overriding the ones before it. Conditions can use
-  net names and classes (`A.NetName == 'USB_*'`, `A.NetClass == 'HV'`, `hasNetclass()`), item
+  net names and classes (`A.NetName == 'USB_*'`, `A.NetClass == 'HV'`, `hasNetclass()`,
+  `hasExactNetclass()`), item
   types and properties (`A.Type == 'Via'`, `A.Pad_Type`, `A.Via_Type`, `A.Width`,
   `A.Fabrication_Property`, `A.Net != B.Net`), layers (`(layer outer)`, `A.existsOnLayer()`),
   footprints (`A.memberOfFootprint('U1')`, `A.Reference`), groups (`A.memberOfGroup('Buck*')`),

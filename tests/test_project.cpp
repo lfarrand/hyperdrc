@@ -74,6 +74,21 @@ TEST_CASE("project rules and KiCad 9 net classes", "[project]") {
     CHECK(has(notes, "net class Phantom is assigned but not defined"));
 }
 
+TEST_CASE("which parameters a net class sets", "[project]") {
+    Rules r;
+    std::vector<std::string> notes;
+    apply_project(parse_json(R"({"net_settings": {"classes": [
+        {"name": "Default", "clearance": 0.2, "tuning_profile": ""},
+        {"name": "Full", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3, "microvia_diameter": 0.3,
+         "microvia_drill": 0.1, "diff_pair_width": 0.2, "diff_pair_gap": 0.25, "wire_width": 6, "bus_width": 12},
+        {"name": "Some", "clearance": 0.3, "track_width": "0.2", "tuning_profile": "P"}]}})"), r, notes);
+    CHECK_FALSE(r.default_tuning_profile);
+    CHECK(r.classes["Full"].parameters == kTuningProfileBit - 1);
+    CHECK(r.classes["Some"].parameters == (1u | kTuningProfileBit));  // a string is not a width
+    apply_project(parse_json(R"({"net_settings": {"classes": [{"name": "Default", "tuning_profile": "P"}]}})"), r, notes);
+    CHECK(r.default_tuning_profile);
+}
+
 TEST_CASE("KiCad 6/7 projects list members inside each class", "[project]") {
     const char* kicad6 = R"({"net_settings": {"classes": [
         {"name": "Default", "clearance": 0.2, "nets": ["GND"]},

@@ -468,6 +468,26 @@
         "track_segment_length/error": 7,
         "hole_clearance/error": 2
       }
+    },
+    "rule_operators": {
+      "why": "each operator of a rule's condition on tracks of 0.2, 0.3 and 0.4 mm: <, <=, >, >=, +, -, *, /, ! and a minus sign, null, which equals null and not a width, and L.Layer",
+      "kicad": {
+        "track_width/error": 17
+      }
+    },
+    "rule_functions": {
+      "why": "the functions of a rule's condition: the via types, isPlated() (each via and a plated pad), existsOnLayer(), memberOfFootprint(), hasNetclass() (each class by itself, with wildcards, never the joined name) and hasExactNetclass() (the joined name, with Default when the classes leave a parameter unset)",
+      "kicad": {
+        "clearance/error": 2,
+        "track_width/error": 10,
+        "via_diameter/error": 11
+      }
+    },
+    "class_pairs": {
+      "why": "the diff pair gap and the clearance of a net come each from the highest-priority class that sets it, or from Default: also for a class that sets only one of them and for a net in two classes",
+      "kicad": {
+        "clearance/error": 3
+      }
     }
   }
 }

@@ -62,13 +62,19 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
             double clr = 0, dpg = 0;
             bool has_clr = mm_member(c, "clearance", clr);
             bool has_dpg = mm_member(c, "diff_pair_gap", dpg);
+            const Json* tuning = c.get("tuning_profile");
+            const bool has_tuning = tuning && tuning->is_string() && !tuning->string.empty();
             if (name->string == "Default") {
                 if (has_clr) rules.clearance = clr;
                 if (has_dpg) rules.default_diff_pair_gap = dpg;
+                rules.default_tuning_profile = has_tuning;
             } else {
                 NetClass nc;
                 if (has_clr) nc.clearance = clr;
                 if (has_dpg) nc.diff_pair_gap = dpg;
+                for (std::size_t i = 0; i < std::size(kNetClassParameters); ++i)
+                    if (const Json* v = c.get(kNetClassParameters[i]); v && v->is_number()) nc.parameters |= 1u << i;
+                if (has_tuning) nc.parameters |= kTuningProfileBit;
                 const Json* prio = c.get("priority");
                 nc.priority = (prio && prio->is_number() && prio->number >= 0 && prio->number < kDefaultPriority) ? static_cast<int>(prio->number) : index;
                 rules.classes[name->string] = nc;
