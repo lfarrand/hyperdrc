@@ -158,6 +158,23 @@ TEST_CASE("chamfered rectangles cut the chosen corners and round the rest", "[pa
     CHECK_FALSE(inside(sq, 0.99, -0.49));
 }
 
+TEST_CASE("custom pads: an arc whose middle point is not between its ends", "[pad]") {
+    // KiCad measures distances from the arc that the ends and the centre give: here 6 degrees of
+    // a circle of 14 mm, and not the other 354 (tools/parity_fuzz.py seed 166).
+    PadGeom g = geom(PadShapeKind::Custom, 0.4, 0.4);
+    PadPrimitive arc;
+    arc.kind = PadPrimitive::Kind::Arc;
+    arc.a = {-100000, 203175};
+    arc.mid = {360000, 1150000};
+    arc.b = {-600000, -1099476};
+    arc.width = 100000;
+    g.primitives = {arc};
+    const PadCopper c = build_pad_copper(g, {}, 0);
+    CHECK(c.box.minx == Approx(-650000).margin(3000));
+    CHECK(c.box.maxx < 250000);
+    CHECK(c.box.maxy < 270000);
+}
+
 TEST_CASE("custom pads: anchor plus primitives in the pad's frame", "[pad]") {
     PadGeom g = geom(PadShapeKind::Custom, 0.4, 0.4);
     g.anchor = PadShapeKind::Rect;

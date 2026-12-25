@@ -50,6 +50,8 @@ TEST_CASE("cli help, version and usage errors", "[cli]") {
     usage({"--input"}, "--input needs a file");
     usage({"--input", "x", "--report"}, "--report needs a file");
     usage({"--input", "x", "--bogus"}, "unknown option --bogus");
+    usage({"--input", "x", "--netlist"}, "--netlist needs a file");
+    usage({"--input", "x", "--netlist", ""}, "--netlist needs a file");
     usage({"--input", "x", "--clearance-um"}, "--clearance-um needs");
     usage({"--input", "x", "--clearance-um", "abc"}, "--clearance-um needs");
     usage({"--input", "x", "--clearance-um", "-1"}, "--clearance-um needs");
@@ -99,15 +101,16 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
 
     // A Bezier curve in the outline is not read. The board is not proven clean, and a finding
     // elsewhere gives its own exit code.
-    Pcb curve;
-    curve.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND");
-    curve.raw("(gr_curve (pts (xy 0 0.15) (xy 3 0.15) (xy 6 0.15) (xy 10 0.15)) (layer \"Edge.Cuts\") (uuid \"c1\"))");
+    Pcb curve(false);
+    curve.segment(5, 5, 15, 5, 0.2, "F.Cu", "GND");
+    curve.raw("(gr_curve (pts (xy 0 0) (xy 0 20) (xy 20 20) (xy 20 0)) (layer \"Edge.Cuts\") (uuid \"c1\"))");
+    curve.raw("(gr_line (start 20 0) (end 0 0) (layer \"Edge.Cuts\") (uuid \"c2\"))");
     auto in4 = hd::test::write_tmp("cli_outline_curve.kicad_pcb", curve.str());
     Run oc = run({"--input", in4.string(), "-v", "--report", "-"});
     CHECK(oc.rc == kExitIncomplete);
     CHECK_THAT(oc.out, ContainsSubstring("\"complete\": false"));
     CHECK_THAT(oc.err, ContainsSubstring("outline graphic 'gr_curve' skipped"));
-    curve.segment(0, 0.3, 10, 0.3, 0.2, "F.Cu", "+5V");
+    curve.segment(5, 5.3, 15, 5.3, 0.2, "F.Cu", "+5V");
     auto in5 = hd::test::write_tmp("cli_outline_curve_short.kicad_pcb", curve.str());
     Run ocv = run({"--input", in5.string(), "--report", "-"});
     CHECK(ocv.rc == kExitViolations);
@@ -115,10 +118,24 @@ TEST_CASE("cli checks a board, prints a summary and exits 2 on violations", "[cl
 
     // Rules that KiCad 5 kept in the board file, which are not read: the same.
     auto in6 = hd::test::write_tmp("cli_kicad5.kicad_pcb", "(kicad_pcb (version 20171130) (layers (0 F.Cu signal) (31 B.Cu signal))"
+                                                           " (gr_rect (start 0 0) (end 10 10) (layer Edge.Cuts))"
                                                            " (net_class Default \"\" (clearance 0.2)))");
     Run v5 = run({"--input", in6.string(), "-v"});
     CHECK(v5.rc == kExitIncomplete);
     CHECK_THAT(v5.err, ContainsSubstring("rules in the board file (KiCad 5) not read"));
+
+    // A scaled footprint is not read: not proven clean (exit 3), and said so. Scale 1 is read.
+    for (const char* scale : {"(scale 1 1)", "(scale 2 2)", "(scale 1)", "(scale 1 1 2)"}) {
+        INFO(scale);
+        const bool scaled = std::string(scale) != "(scale 1 1)";
+        Pcb s;
+        s.raw(std::string("(footprint \"S\" (layer \"F.Cu\") (transform (translate 5 6) (rotate 0) ") + scale +
+              ") (pad \"1\" smd rect (at 1 0) (size 1 1) (layers \"F.Cu\")))");
+        Run sr = run({"--input", hd::test::write_tmp("cli_scaled.kicad_pcb", s.str()).string(), "-v"});
+        CHECK(sr.rc == (scaled ? kExitIncomplete : kExitClean));
+        CHECK((sr.out.find("not checked yet: 1 scaled footprint(s)") != std::string::npos) == scaled);
+        CHECK((sr.err.find("note: scaled footprint not read") != std::string::npos) == scaled);
+    }
 
     // --max-print limits the listing.
     Pcb many;
@@ -388,6 +405,31 @@ TEST_CASE("cli: KiCad's creepage model is not fully checked where an arc meets a
     CHECK_THAT(plain.err, !ContainsSubstring("arc(s) within reach"));
 }
 
+TEST_CASE("cli: assertions, and an assertion that isn't fully checked", "[cli]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 40, 30).segment(5, 5, 9, 5, 0.2, "F.Cu", "A", "t");
+    auto in = hd::test::write_tmp("assert_board.kicad_pcb", p.str());
+    auto rules = [&](const std::string& condition, const std::string& test) {
+        hd::test::write_tmp("assert_board.kicad_dru", "(version 1)\n(rule wide " + condition + " (constraint assertion \"" + test + "\"))\n");
+        return run({"--input", in.string(), "--no-project", "-v", "--report", (hd::test::tmp_dir() / "assert_board.json").string()});
+    };
+    auto report = [] { return hd::test::read_file(hd::test::tmp_dir() / "assert_board.json"); };
+    const std::string tracks = "(condition \"A.Type == 'Track'\")";
+    CHECK(rules(tracks, "A.Width >= 0.2mm").rc == kExitClean);
+    CHECK_THAT(report(), ContainsSubstring("\"complete\": true") && ContainsSubstring("\"status\": \"applied\""));
+    Run bad = rules(tracks, "A.Width >= 0.3mm");
+    CHECK(bad.rc == kExitViolations);
+    CHECK_THAT(bad.out, ContainsSubstring("assertion_failure: rule 'wide' asserts A.Width >= 0.3mm on F.Cu at (5.000, 5.000) mm: track A"));
+    CHECK_THAT(report(), ContainsSubstring("\"rule\": \"wide\""));
+    // Without a condition the rule is also about text, which isn't read: not clean.
+    Run part = rules("", "A.Width >= 0.2mm");
+    CHECK(part.rc == kExitIncomplete);
+    CHECK_THAT(part.err, ContainsSubstring("custom rule 'wide' (line 2) not fully checked: the assertion can fail on items"));
+    CHECK_THAT(report(), ContainsSubstring("\"complete\": false") && ContainsSubstring("\"status\": \"partly applied\", \"why\": [\"the assertion"));
+    CHECK(rules(tracks, "A.Bogus == 1").rc == kExitIncomplete);
+    CHECK_THAT(report(), ContainsSubstring("\"status\": \"not applied\""));
+}
+
 TEST_CASE("cli: creepage is not fully checked while copper graphics or text are unread", "[cli][review]") {
     // Two pads 9 mm apart with a floating copper line between them, drawn in a footprint: that
     // line isn't read, so the 6 mm creepage rule finds nothing, and the run must not say clean.
@@ -433,3 +475,76 @@ TEST_CASE("cli: creepage is not fully checked while copper graphics or text are 
     CHECK(run({"--input", clean.string(), "--no-project"}).rc == kExitClean);
 }
 
+TEST_CASE("cli --netlist runs the schematic parity checks", "[cli]") {
+    const std::string head = "(kicad_pcb (version 20260206) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal))\n";
+    const std::string fp = "(footprint \"L:R\" (layer \"F.Cu\") (at 5 5)%s (property \"Reference\" \"R1\") (property \"Value\" \"10k\")"
+                           " (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"/A\")))";
+    auto board_with = [&](const std::string& more) {
+        return head + std::string(fp).replace(fp.find("%s"), 2, more) + " (gr_rect (start 0 0) (end 20 20) (fill no) (layer \"Edge.Cuts\")))";
+    };
+    auto net_of = [](const std::string& ref) {
+        return "(export (components (comp (ref \"" + ref + "\") (value \"10k\") (footprint \"L:R\")))"
+               " (nets (net (code \"1\") (name \"/A\") (node (ref \"" + ref + "\") (pin \"1\")))))";
+    };
+    const std::string board = hd::test::write_tmp("parity.kicad_pcb", board_with("")).string();
+    const std::string same = hd::test::write_tmp("same.net", net_of("R1")).string();
+    const std::string other = hd::test::write_tmp("other.net", net_of("R2")).string();
+
+    Run r = run({"--input", board, "--netlist", same, "-v"});
+    CHECK(r.rc == kExitClean);
+    CHECK_THAT(r.err, ContainsSubstring("note: schematic parity checked against same.net: 1 symbols"));
+
+    r = run({"--input", board, "--netlist", other});
+    CHECK(r.rc == kExitViolations);
+    CHECK_THAT(r.out, ContainsSubstring("2 violations (extra_footprint: 1, missing_footprint: 1)"));
+    CHECK_THAT(r.out, ContainsSubstring("missing_footprint (warning): Missing footprint R2 (10k)\n"));
+    CHECK(run({"--input", board}).rc == kExitClean);  // not asked for
+
+    // The error names the file that is wrong.
+    const std::string bad = hd::test::write_tmp("bad.net", "(export (components))").string();
+    r = run({"--input", board, "--netlist", bad});
+    CHECK(r.rc == kExitError);
+    CHECK_THAT(r.err, ContainsSubstring("bad.net: line 1: the netlist has no (nets)"));
+    CHECK(run({"--input", board, "--netlist", bad + "-missing"}).rc == kExitError);
+    r = run({"--input", bad, "--netlist", same});
+    CHECK_THAT(r.err, ContainsSubstring("bad.net: line 1: not a KiCad board"));
+
+    r = run({"--input", board, "--netlist", same, "--report", same});
+    CHECK(r.rc == kExitUsage);
+    CHECK_THAT(r.err, ContainsSubstring("--report must not name the netlist"));
+    CHECK(hd::test::read_file(same) == net_of("R1"));
+
+    // A footprint whose pads are not read can't be compared: not clean.
+    const std::string scaled = hd::test::write_tmp("scaled.kicad_pcb", board_with(" (transform (translate 5 5) (scale 2 2))")).string();
+    r = run({"--input", scaled, "--netlist", same, "-v"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.err, ContainsSubstring("schematic parity not fully checked: the pads of 1 scaled footprint(s)"));
+}
+
+TEST_CASE("cli: a pad or a net tie that can't be fully checked keeps the exit code from 0", "[cli][padstack]") {
+    auto check = [](const std::string& body, std::vector<std::string> more = {}) {
+        Pcb p(false);
+        p.raw("(footprint \"T\" (layer \"F.Cu\") (at 10 10) " + body + ")");
+        auto in = hd::test::write_tmp("pads_unread.kicad_pcb", p.str());
+        more.insert(more.begin(), {"--input", in.string(), "--no-project", "-v"});
+        return run(more);
+    };
+    const std::string pads = "(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\")) (pad \"2\" smd rect (at 3 0) (size 1 1) (layers \"F.Cu\")) "
+                             "(net_tie_pad_groups \"1,2\")";
+    const Run clean = check(pads);
+    CHECK(clean.rc == kExitClean);
+    CHECK_THAT(clean.err, !ContainsSubstring("not fully checked"));
+    const Run text = check(pads + " (fp_text user \"X\" (at 0 0) (layer \"F.Cu\"))");
+    CHECK(text.rc == kExitIncomplete);
+    CHECK_THAT(text.err, ContainsSubstring("net ties not fully checked: 1 net-tie footprint(s)"));
+    const std::string curve = "(pad \"1\" smd custom (at 0 0) (size 1 1) (layers \"F.Cu\") (options (anchor circle)) "
+                              "(primitives (gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 2 0)) (width 0.1))))";
+    const Run pad = check(curve);
+    CHECK(pad.rc == kExitIncomplete);
+    CHECK_THAT(pad.err, ContainsSubstring("padstacks not fully checked: 1 pad(s)"));
+    // With a finding the exit code is 2, and the note is still there.
+    const Run both = check(curve + " (pad \"2\" thru_hole circle (at 5 0) (size 1 1) (drill 0) (layers \"*.Cu\"))");
+    CHECK(both.rc == kExitViolations);
+    CHECK_THAT(both.out, ContainsSubstring("through_hole_pad_without_hole: 1"));
+    CHECK_THAT(both.err, ContainsSubstring("padstacks not fully checked"));
+}

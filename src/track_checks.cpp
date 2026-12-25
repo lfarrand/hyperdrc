@@ -212,7 +212,7 @@ std::vector<P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_
             const double shorter = std::min(c.size.x, c.size.y);
             const std::int64_t radius = std::llround(shorter * c.rratio);
             const unsigned chamfers = c.kind == PadShapeKind::ChamferedRect ? c.chamfers : 0;
-            const std::int64_t chamfer = std::max<std::int64_t>(0, std::llround(c.chamfer_ratio * shorter));
+            const std::int64_t chamfer = std::llround(std::clamp(c.chamfer_ratio * shorter, 0.0, 1e9));
             // Clockwise from the top left: the corner, its flag (PadGeom::chamfers) and the way the
             // edge before it and the edge after it run.
             const struct {

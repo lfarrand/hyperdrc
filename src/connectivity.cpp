@@ -97,7 +97,7 @@ private:
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
             const Via& v = b_.vias[i];
             via_id_.push_back(add(Kind::Via, static_cast<int>(i), segment_box(v.at, v.at, std::max(v.size, v.drill) / 2),
-                                  span(v.layer_from, v.layer_to), v.net));
+                                  v.layers & v.span, v.net));
         }
         for (std::size_t i = 0; i < b_.pads.size(); ++i) {
             const Pad& p = b_.pads[i];
@@ -160,8 +160,8 @@ private:
         if (it.kind == Kind::Via) {
             const Via& v = b_.vias[static_cast<std::size_t>(it.index)];
             u = v.unused;
-            start = v.drill_start;
-            end = v.drill_end;
+            start = v.layer_from;
+            end = v.layer_to;
         } else {
             u = b_.pads[static_cast<std::size_t>(it.index)].unused;
         }
@@ -425,7 +425,7 @@ private:
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
             const Via& v = b_.vias[i];
             const std::uint64_t on = items_[via_id_[i]].layers;
-            const std::uint64_t ends = bit(v.drill_start) | bit(v.drill_end);
+            const std::uint64_t ends = bit(v.layer_from) | bit(v.layer_to);
             std::uint64_t keep = on;
             switch (v.unused) {
                 case UnusedLayers::KeepAll: break;

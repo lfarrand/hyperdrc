@@ -21,14 +21,17 @@ A board is 2, 4 or 6 copper layers with a rectangular or round-cornered outline 
 cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, footprints
 with every pad shape at any rotation on either side (custom pads with arcs among them), copper
 pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; both checkers
-then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
-drawn from the grammar hyperdrc supports.
-The generator also tests track angles and segment lengths on about 40% of the boards.
+then read the saved board), outlines that are open, cross themselves or nearly don't, text on
+Edge.Cuts, rule areas, groups, sheets, net classes and board minimums in the project, and custom
+rules drawn from the grammar hyperdrc supports. About a third of the boards include a schematic.
+The generator also tests track angles and segment lengths on about 40% of the boards,
+assertions on about 40%, items on disabled copper layers on about one board in seven, and
+faulty padstacks, footprint types and net ties on most boards without pours.
 
 `run` fails (exit 1) on a missed or extra finding, a severity difference, a checker failure,
 or an incomplete check. HyperDRC must report a complete check even with findings and exit 2.
 Each failing seed is shrunk: items, then
-custom rules, are deleted while the same mismatch persists, and the original and the minimal
+custom rules, then schematic symbols, are deleted while the same mismatch persists, and the original and the minimal
 board go to <out>/seed-<N>/ with what was found. A mismatch listed in
 tools/parity_fuzz_ignore.json (a documented KiCad nondeterminism, with its reason) is reported
 and does not fail the run: for "kicad_varies", KiCad checks the same file again from folders of
@@ -63,6 +66,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench  # noqa: E402
+import schematic  # noqa: E402
 
 NAMESPACE = uuid.UUID("2b7d8a52-55f1-4d0c-9c1e-5a3f8f0d4e61")
 EPS_NM = 500                                   # KiCad's DRCEpsilon
@@ -85,6 +89,7 @@ HOLE_OFF_TIE_NM = 6
 HERE = os.path.dirname(os.path.abspath(__file__))
 IGNORE_FILE = os.path.join(HERE, "parity_fuzz_ignore.json")
 ISSUE_LABEL = "parity-fuzz"
+ALL = object()                                 # Case.write: all the symbols of the case
 
 
 def mm(nm):
@@ -94,6 +99,11 @@ def mm(nm):
     nm = abs(nm)
     whole, frac = divmod(nm, 1000000)
     return "%s%d" % (s, whole) if frac == 0 else ("%s%d.%06d" % (s, whole, frac)).rstrip("0")
+
+
+def nm(v):
+    """Millimetres (float) as whole nm."""
+    return int(round(v * 1e6))
 
 
 def rot(x, y, a):
@@ -119,11 +129,15 @@ class Case:
         self.dru = []                 # custom rules, one string each
         self.n = 0
         self.rules = {}
+        self.severities = {}
         self.classes = []
         self.patterns = []
         self.default_class = {}
         self.zones = False
         self.fixed = 0                # leading items (the board's outline) the shrinker keeps
+        self.symbols = None           # the schematic's (tools/schematic.py), or None without one
+        self.severities = {}
+        self.paste = False            # list the paste layers
 
     def uuid(self):
         self.n += 1
@@ -151,6 +165,8 @@ class Case:
                    '\n\t\t(1 "F.Mask" user)\n\t\t(3 "B.Mask" user)\n\t\t(25 "Edge.Cuts" user)'
                    '\n\t\t(31 "F.CrtYd" user "F.Courtyard")\n\t\t(29 "B.CrtYd" user "B.Courtyard")'
                    '\n\t\t(35 "F.Fab" user)\n\t\t(33 "B.Fab" user)')
+        if self.paste:
+            layers += '\n\t\t(13 "F.Paste" user)\n\t\t(15 "B.Paste" user)'
         nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(self.nets))
         return ('(kicad_pcb\n\t(version 20241229)\n\t(generator "hyperdrc-parity-fuzz")\n\t(generator_version "9.0")\n'
                 '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")\n'
@@ -162,20 +178,29 @@ class Case:
                    "microvia_diameter": 0.3, "microvia_drill": 0.1, "diff_pair_gap": 0.25, "diff_pair_width": 0.2,
                    "priority": 2147483647}
         default.update(self.default_class)
+        default = {k: v for k, v in default.items() if v is not None}      # None: the class doesn't set it
         ns = {"classes": [default] + self.classes, "meta": {"version": 4}}
         if self.patterns:
             ns["netclass_patterns"] = self.patterns
-        return {"board": {"design_settings": {"rules": self.rules}}, "meta": {"filename": self.name + ".kicad_pro",
-                                                                               "version": 3},
+        settings = {"rules": self.rules}
+        if self.severities:
+            settings["rule_severities"] = self.severities
+        return {"board": {"design_settings": settings}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
                 "net_settings": ns}
 
     def dru_text(self, rules=None):
         rules = self.dru if rules is None else rules
         return "(version 1)\n" + "".join(r + "\n" for r in rules) if rules else ""
 
-    def write(self, folder, items=None, rules=None):
-        """Writes <name>.kicad_pcb, .kicad_pro and (if there are custom rules) .kicad_dru into
-        folder; returns the board's path."""
+    def schematic_text(self, symbols):
+        """The schematic's text. Its uuids are counted apart, so every write gives the same ones."""
+        ids = iter(range(1, 1 << 30))
+        return schematic.schematic(self.name, symbols, lambda: str(uuid.uuid5(NAMESPACE, "%d/schematic/%d" % (
+            self.seed, next(ids)))))
+
+    def write(self, folder, items=None, rules=None, symbols=ALL):
+        """Writes <name>.kicad_pcb, .kicad_pro and (if there are custom rules) .kicad_dru and (if
+        there are symbols, even an empty list) .kicad_sch into folder; returns the board's path."""
         os.makedirs(folder, exist_ok=True)
         base = os.path.join(folder, self.name)
         with open(base + ".kicad_pcb", "w", encoding="utf-8", newline="\n") as f:
@@ -189,6 +214,12 @@ class Case:
                 f.write(dru)
         elif os.path.exists(base + ".kicad_dru"):
             os.remove(base + ".kicad_dru")
+        symbols = self.symbols if symbols is ALL else symbols
+        if symbols is not None:
+            with open(base + ".kicad_sch", "w", encoding="utf-8", newline="\n") as f:
+                f.write(self.schematic_text(symbols))
+        elif os.path.exists(base + ".kicad_sch"):
+            os.remove(base + ".kicad_sch")
         return base + ".kicad_pcb"
 
 
@@ -209,6 +240,8 @@ class Gen:
         self.areas = []           # names of rule areas, for intersectsArea()
         self.creepage = False     # the board has creepage rules (creepage_rules())
         self.shape = None         # a generator of its own when the board has track shape rules (shape_rules())
+        self.parts = []           # (index of the item, reference, [(pad number, net)]) of each footprint
+        self.off = []             # copper layers the board does not use, during disabled_layers()
         self.cells = [(x, y) for x in range(self.W // self.CELL) for y in range(self.H // self.CELL)]
         self.r.shuffle(self.cells)
 
@@ -217,6 +250,8 @@ class Gen:
         return self.r.choice(seq)
 
     def layer(self):
+        if self.off:
+            return self.pick(self.off + self.off + self.c.copper())
         return self.pick(self.c.copper())
 
     def nets2(self):
@@ -283,7 +318,9 @@ class Gen:
     def via(self, p, size, drill, net, kind=None):
         """kind: None (through), 'blind', 'buried' or 'micro', with layers to suit."""
         cu = self.c.copper()
-        if kind is None or self.c.inner == 0:
+        if self.off:
+            layers, word = self.off_pair(kind), " " + kind if kind else ""
+        elif kind is None or self.c.inner == 0:
             layers, word = (cu[0], cu[-1]), ""
         elif kind == "micro":
             layers, word = self.pick([(cu[0], cu[1]), (cu[-2], cu[-1])]), " micro"
@@ -296,7 +333,17 @@ class Gen:
         self.c.add('\t(via%s (at %s %s) (size %s) (drill %s) (layers "%s" "%s") (net %d) (uuid "%s"))' % (
             word, mm(p[0]), mm(p[1]), mm(size), mm(drill), layers[0], layers[1], self.c.net(net), self.c.uuid()))
 
+    def off_pair(self, kind):
+        """The two layers of a via with at least one end on a layer the board does not use, in
+        either order. KiCad takes F.Cu and B.Cu for a through via (None) whatever the file says."""
+        cu, off = self.c.copper(), self.pick(self.off)
+        pair = [off, self.pick([cu[0], cu[-1]] if kind in (None, "micro") else cu + [x for x in self.off if x != off])]
+        self.r.shuffle(pair)
+        return tuple(pair)
+
     def via_kind(self):
+        if self.off:
+            return self.pick([None, "blind", "blind", "buried", "buried", "micro"])
         return self.pick([None, None, None, "blind", "buried", "micro"])
 
     def via_dims(self, kind):
@@ -333,6 +380,8 @@ class Gen:
             out.append('\t\t(pad "%s" %s %s (at %s %s %s) %s (uuid "%s"))' % (
                 number, kind, shape, mm(px), mm(py), fmt_angle((angle_deg + local) % 360), body, self.c.uuid()))
         out.append("\t)")
+        self.parts.append((len(self.c.items), ref, [(number, "".join(re.findall(r'\(net \d+ "([^"]*)"\)', body)))
+                                                    for number, _, _, _, _, body in pads]))
         self.c.add("\n".join(out))
 
     # -- project and rules --
@@ -355,7 +404,6 @@ class Gen:
         self.c.classes = [{"name": "HV", "clearance": self.pick([0.3, 0.45, 0.6]), "priority": 0},
                           {"name": "LV", "clearance": self.pick([0.08, 0.12]), "priority": 1}]
         self.c.patterns = [{"netclass": "HV", "pattern": "HV*"}, {"netclass": "LV", "pattern": "LV*"}]
-        nm = lambda v: int(round(v * 1e6))
         self.targets["clearance"] += [nm(dflt), nm(rules["min_clearance"]), nm(self.c.classes[0]["clearance"]),
                                       nm(self.c.classes[1]["clearance"]), nm(self.c.default_class["diff_pair_gap"])]
         self.targets["hole_clearance"].append(nm(rules["min_hole_clearance"]))
@@ -577,6 +625,87 @@ class Gen:
                 near = sorted({t for t in self.targets["clearance" if kind == "creepage" else kind] if t > 0})
                 body = "(min %smm)" % mm(r.choice(near or [200000]))
             self.c.dru.append('(rule m%d (condition "%s") (constraint %s %s))' % (len(self.c.dru) + 1, cond, kind, body))
+
+    def microvia_classes(self):
+        """On three in five of the boards with inner layers: net classes with microvia sizes of their
+        own (UA, UB), one without (UC), at times another diameter or none in Default, and
+        microvias of each at those diameters and at the drills plus or minus the deltas. Drawn
+        from a generator of their own, after everything else, so the other items of every seed
+        are what they were before (seeds that failed earlier still show their difference)."""
+        r = random.Random(self.c.seed * 2654435761 + 62)
+        if self.c.inner == 0 or r.random() >= 0.6:
+            return
+        board = self.c.rules
+        if r.random() < 0.5:
+            self.c.default_class["microvia_diameter"] = r.choice([0.18, 0.28, 0.35, None])
+        prio = r.sample([2, 3, 4], 3)
+        ua, ub = r.sample([0.15, 0.22, 0.3, 0.4], 2)
+        self.c.classes += [
+            {"name": "UA", "priority": prio[0], "microvia_diameter": ua, "microvia_drill": r.choice([0.08, 0.15])},
+            {"name": "UB", "priority": prio[1], "microvia_diameter": ub},
+            {"name": "UC", "priority": prio[2], "clearance": 0.1}]
+        self.c.patterns += [{"netclass": "UA", "pattern": "UA*"}, {"netclass": "UB", "pattern": "U*B1"},
+                            {"netclass": "UC", "pattern": "U*C1"}]
+        sizes = [ua, ub, board["min_microvia_diameter"], self.c.default_class["microvia_diameter"] or 0.3]
+        drills = [board["min_microvia_drill"], self.c.classes[-3]["microvia_drill"]]
+        for _ in range(2):
+            cx, cy = self.cell()
+            # U1 is in no class; UAB1 and UAC1 are in two.
+            for i, net in enumerate(["UA1", "UB1", "UC1", "UAB1", "UAC1", "U1", ""]):
+                size = nm(r.choice(sizes)) + r.choice(DELTAS_NM)
+                drill = min(nm(r.choice(drills)) + r.choice(DELTAS_NM), size - 20000)
+                self.via((cx - 3000000 + i * 1000000, cy), size, drill, net, "micro")
+
+    def assertion_rules(self):
+        """Assertion rules on about two boards in five, each about one type of item (or the items
+        of a net or class), with sizes at the board's thresholds. Every condition leaves out what
+        hyperdrc doesn't read (the footprints' Reference fields are text): a rule that can fail
+        for one of those is not fully checked, which check_board() calls incomplete. Drawn from a
+        generator of their own, after everything else, so the rest of the board is what it was
+        before."""
+        r = random.Random(self.c.seed * 2654435761 + 57)
+        if r.random() >= 0.4:
+            return
+
+        def size(kind, other):
+            return "%s %smm" % (r.choice([">", ">=", "<", "<=", "==", "!="]),
+                                mm(max(1000, r.choice(sorted(set(self.targets[kind])) + other) + r.choice([0, 0] + DELTAS_NM))))
+        net = r.choice([n for n in self.netnames if n])
+        layer = r.choice(self.c.copper() + ["In*.Cu"])
+        copper = ["A.NetName == '%s'" % net, "A.NetName != 'N*'", "A.NetClass != 'HV'", "A.Net == 0", "A.hasNetclass('LV')",
+                  "A.inDiffPair('*')", "A.existsOnLayer('%s')" % layer, "L.Layer == '%s'" % layer]
+        members = ["A.memberOfGroup('%s')" % r.choice(self.GROUP_PATTERNS), "A.memberOfSheet('%s')" % r.choice(self.SHEET_PATTERNS),
+                   "A.memberOfSheetOrChildren('%s')" % r.choice(self.SHEET_PATTERNS)]
+        areas = ["%sA.%s('%s')" % (r.choice(["", "!"]), r.choice(["intersectsArea", "enclosedByArea"]), a)
+                 for a in self.areas + (["area*"] if self.areas else [])]
+        kinds = {
+            "Track": copper + areas + members[:1] + [
+                "A.Width " + size("track_width", [200000, 250000]), "A.Layer == '%s'" % layer, "A.Width != null"],
+            "Via": copper + areas + members[:1] + [
+                "A.Diameter " + size("via_diameter", [500000, 600000]), "A.Hole " + size("hole_size", [200000]),
+                "A.Via_Type == 'Through'", "A.Via_Type != 'Micro'", "A.Layer != 'F.Cu'"],
+            "Pad": copper + areas + members + [
+                "A.Pad_Type == 'SMD'", "A.Pad_Shape != 'Custom'", "A.Pad_Number == '1'", "A.Layer == 'F.Cu'",
+                "A.memberOfFootprint('P*')", "A.Hole " + size("hole_size", [300000])],
+            "Zone": copper + areas + members[:1] + ["A.Layer == '%s'" % layer, "A.Layer != '%s'" % layer],
+            "Footprint": ["A.Layer == 'F.Cu'", "A.Reference == 'P*'", "A.memberOfFootprint('P*')", "A.NetName == ''"]
+            + members + [a for a in areas if "intersects" in a],
+            "Graphic": areas + members[:1] + ["A.Net == 0", "A.NetClass == 'Default'", "A.NetName != ''", "A.Layer == 'Edge*'"]}
+        for _ in range(r.randint(1, 3)):
+            kind = r.choice(sorted(kinds) + [""])
+            if kind:
+                cond = "A.Type == '%s'" % kind + (" && A.Layer == 'Edge.Cuts'" if kind == "Graphic" else "")
+                tests = kinds[kind]
+                if kind in ("Track", "Via", "Pad") and r.random() < 0.3:
+                    cond += " && " + r.choice(copper[:3])
+            else:
+                cond, tests = r.choice(["A.NetClass == 'HV'", "A.NetName == '%s'" % net]), copper + areas + ["A.Type == 'Track'"]
+            test = r.choice(tests)
+            if r.random() < 0.3:
+                test = "%s %s %s" % (test, r.choice(["&&", "||"]), r.choice(tests))
+            self.c.dru.append('(rule a%d %s%s(condition "%s") (constraint assertion "%s"))' % (
+                len(self.c.dru) + 1, r.choice(["", "", "", "(severity warning) ", "(severity exclusion) "]),
+                r.choice(["", "", "", '(layer "F.Cu") ', "(layer inner) "]), cond, test))
 
     def custom_rule(self):
         r = self.r
@@ -876,7 +1005,10 @@ class Gen:
         name = "area%d" % len(self.areas)
         self.areas.append(name)
         bar = {k: keepout and self.r.random() < 0.6 for k in ("tracks", "vias", "pads", "copperpour", "footprints")}
-        layers = self.pick([["F.Cu"], ["B.Cu"], self.c.copper(), [self.layer()]])
+        # An area on disabled layers alone gets one: KiCad's --save-board keeps only the first of
+        # them, and HyperDRC reads the saved board (the fixture disabled_layer has two).
+        layers = self.pick([["F.Cu"], ["B.Cu"], self.c.copper(), [self.layer()]]
+                           + ([["F.Cu"] + self.off, self.off[:1]] if self.off else []))
         flag = lambda b: "not_allowed" if b else "allowed"
         body = " ".join("(xy %s %s)" % (mm(x), mm(y)) for x, y in
                         [(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)])
@@ -893,6 +1025,310 @@ class Gen:
         kind = self.via_kind()
         s, d = self.via_dims(kind)
         self.via((cx - h - s / 2 - self.pick([-600, 0, 600, 200000]), cy + 500000), s, d, net, kind)
+
+    # -- the schematic --
+    VALUES = ["1k", "100nF", "2k2 1%", 'a "b" \\c', "~{V}", "x, (y)"]
+    FILTERS = ["", "", "P*", "q?* r*", "FUZZ:*", "fuzz*", "*:?1*", "R*", "x* *2", "other:* C_*"]
+
+    def with_schematic(self):
+        """A schematic for about a third of the boards. Each footprint gets a value, fields and
+        attributes, and a symbol that agrees or differs in some of them; some footprints more are
+        placed in free cells, doubled references and board-only ones among them, and some symbols
+        have no footprint. Drawn from a generator of its own after everything else, so the other
+        boards are what they were before schematics were generated, and the copper of these."""
+        r = random.Random(self.c.seed * 2654435761 + 60)
+        if r.random() >= 0.35:
+            return
+        c = self.c
+        c.symbols = []
+        c.severities.update({"footprint_filters_mismatch": r.choice(["warning", "warning", "error", "ignore"])})
+        if r.random() < 0.3:
+            c.severities[r.choice(bench.PARITY_TYPES)] = r.choice(["error", "warning", "ignore"])
+        nets = [n for n in self.netnames if n]
+        for k in range(r.randint(2, 6)):
+            if not self.cells:
+                break
+            cx, cy = self.cell()
+            refs = [ref for _, ref, _ in self.parts]
+            ref = r.choice(refs) if refs and r.random() < 0.2 else "R%d" % (k + 1)
+            pads = [(str(n), r.choice(nets + [""])) for n in range(1, r.randint(2, 5))]
+            if r.random() < 0.3:                    # pads of an unconnected pin, as KiCad names their nets
+                pads[0] = ("1", "unconnected-(%s-Pad1)" % ref)
+                pads.append(("1", pads[0][1] + r.choice(["", "_1", "x"])))
+            if r.random() < 0.2:
+                pads.append(("", r.choice(nets)))
+            self.parts.append((len(c.items), ref, pads))
+            out = ['\t(footprint "fuzz:%s" (layer "F.Cu") (uuid "%s") (at %s %s 0)' % (
+                ref, c.uuid(), mm(cx - 3000000), mm(cy)),
+                '\t\t(property "Reference" "%s" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))' % (
+                    ref if r.random() < 0.9 else ref.lower(), c.uuid())]
+            for i, (number, net) in enumerate(pads):
+                out.append('\t\t(pad "%s" smd rect (at %s 0 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask")%s (uuid "%s"))' % (
+                    number, mm(1500000 * i), ' (net %d "%s")' % (c.net(net), net) if net else "", c.uuid()))
+            c.add("\n".join(out + ["\t)"]))
+        done = set()
+        for index, ref, pads in self.parts:
+            symbol = self.symbol_for(r, index, ref, pads, nets)
+            if r.random() < 0.88 and ref not in done:
+                c.symbols.append(symbol)
+                done.add(ref)
+        for k in range(r.randint(0, 2)):
+            c.symbols.append({"reference": "X%d" % (k + 1), "value": r.choice(self.VALUES),
+                              "footprint": r.choice(["", "fuzz:X"]), "pins": [("1", r.choice(nets))]})
+
+    def symbol_for(self, r, index, ref, pads, nets):
+        """Gives the footprint at c.items[index] a value, fields and attributes, and returns a
+        symbol that agrees with it but for some differences."""
+        c = self.c
+        differ = lambda p=0.15: r.random() < p
+        value = r.choice(self.VALUES)
+        fields = {}
+        if differ(0.5):
+            fields["MPN"] = r.choice(["LM317", 'q"uote', "a b"])
+        if differ(0.3):
+            fields["Datasheet"] = r.choice(["~", "", "https://example.com/a?b=c"])
+        if differ(0.2):
+            fields["Tolerance"] = "1%"
+        flags = [f for f in ("dnp", "exclude_from_bom", "exclude_from_pos_files") if differ(0.25)]
+        lines = ['\t\t(property %s %s (at 0 0 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))' % (
+            schematic.quote(k), schematic.quote(v), c.uuid()) for k, v in [("Value", value)] + sorted(fields.items())]
+        if flags or differ(0.1):
+            lines.append("\t\t(attr %s)" % " ".join(["smd"] + flags + (["board_only"] if differ(0.15) else [])))
+        head, reference, rest = c.items[index].split("\n", 2)
+        c.items[index] = "\n".join([head, reference] + lines + [rest])
+
+        pins = {}
+        for number, net in pads:
+            if number:
+                pins.setdefault(number, net if not net.startswith("unconnected-") else schematic.NO_CONNECT)
+        for number in list(pins):
+            if differ(0.12):
+                pins[number] = r.choice(nets + [None, schematic.NO_CONNECT])
+            elif differ(0.08):
+                del pins[number]
+        if differ():
+            pins[str(len(pads) + 1)] = r.choice(nets + [None])
+        if differ(0.1):
+            pins = {"[1-%d]" % r.randint(2, 4): r.choice(nets)}
+        symbol_fields = {k: v if not differ() else v + "x" for k, v in fields.items() if not differ(0.1)}
+        if differ():
+            symbol_fields["Extra"] = r.choice(["", "e"])
+        lib_id = re.match(r'\t\(footprint "([^"]*)"', head).group(1)
+        if differ():
+            lib_id = r.choice(["", lib_id.upper(), "other:" + ref, "fuzz:other"])
+        return {"reference": ref, "value": r.choice(self.VALUES) if differ() else value, "footprint": lib_id,
+                "fields": symbol_fields, "filters": r.choice(self.FILTERS), "pins": list(pins.items()),
+                "dnp": ("dnp" in flags) != differ(0.1), "in_bom": ("exclude_from_bom" in flags) == differ(0.1),
+                "on_board": not differ(0.05)}
+
+    # -- layers the board does not use --
+    FONT = "(effects (font (size 1 1) (thickness 0.15)))"
+
+    def drawing(self, kind, layer, x=0, y=0):
+        """A graphic, text or text box on `layer` with its corner at (x, y) nm; kind without its
+        gr_ or fp_ prefix, which the caller puts in the %s."""
+        at = lambda dx, dy: "%s %s" % (mm(x + dx * 1000000), mm(y + dy * 1000000))
+        body = {"line": "(start %s) (end %s)" % (at(0, 0), at(1, 1)),
+                "arc": "(start %s) (mid %s) (end %s)" % (at(0, 1), at(1, 0), at(2, 1)),
+                "circle": "(center %s) (end %s)" % (at(1, 1), at(2, 1)),
+                "rect": "(start %s) (end %s)" % (at(0, 0), at(2, 1)),
+                "poly": "(pts (xy %s) (xy %s) (xy %s))" % (at(0, 0), at(2, 0), at(1, 2)),
+                "curve": "(pts (xy %s) (xy %s) (xy %s) (xy %s))" % (at(0, 0), at(1, 2), at(2, 0), at(3, 1)),
+                "text": '"T" (at %s %s)' % (at(1, 1), self.pick(["0", "90"])),
+                "text_box": '"T" (start %s) (end %s)' % (at(0, 0), at(4, 2))}[kind]
+        tail = ' (layer "%s") (uuid "%s")' % (layer, self.c.uuid())
+        if kind == "text":
+            return "(%s_text " + body + tail + " " + self.FONT + ")"
+        if kind == "text_box":
+            return "(%s_text_box " + body + tail + " " + self.FONT + " (border yes) (stroke (width 0.1) (type solid)))"
+        fill = "" if kind in ("line", "arc", "curve") else " (fill %s)" % self.pick(["yes", "no"])
+        return "(%s_" + kind + " " + body + " (stroke (width 0.2) (type default))" + fill + tail + ")"
+
+    DRAWINGS = ["line", "arc", "circle", "rect", "poly", "curve", "text", "text_box"]
+
+    def m_off_drawing(self):
+        cx, cy = self.cell()
+        self.c.add("\t" + self.drawing(self.pick(self.DRAWINGS), self.pick(self.off), cx, cy) % "gr")
+
+    def m_off_footprint(self):
+        """A footprint with drawings and fields on such a layer (findings), and pads on it or on
+        every copper layer (none), beside a track."""
+        cx, cy = self.cell()
+        off, extra = self.pick(self.off), []
+        for kind in self.r.sample(self.DRAWINGS, self.r.randint(0, 3)):
+            text = self.drawing(kind, off, 1000000, 1000000) % "fp"
+            extra.append(text.replace("(fp_text ", "(fp_text user ", 1))
+        for name in self.r.sample(["Value", "Datasheet", "Maker", "ki_fp_filters"], self.r.randint(0, 2)):
+            extra.append('(property "%s" "%s" (at 0 3 0) (layer "%s")%s (uuid "%s") %s)' % (
+                name, self.pick(["", "x"]), off, self.pick(["", " (hide yes)"]), self.c.uuid(), self.FONT))
+        net = self.pick(self.netnames)
+        pads = [("1", "thru_hole", "circle", (0, 0), 0, self.pad_body("circle", (1000000, 1000000), "F", net, "thru_hole", "0.5"))]
+        if self.r.random() < 0.5:
+            pads.append(("2", "smd", "rect", (2000000, 0), 0, '(size 1 1) (layers "%s")' % off))
+        self.footprint("D%d" % len(self.c.items), (cx, cy), self.pick([0, 90, 45]), self.r.random() < 0.3, pads,
+                       "\n\t\t".join(extra))
+        self.track((cx - 2000000, cy + 700000), (cx + 2000000, cy + 700000), self.width(), self.layer(), self.pick(self.netnames))
+
+    OFF_MOTIFS = ["m_parallel", "m_cross", "m_arc_track", "m_via_track", "m_via_track", "m_via_via", "m_via_via", "m_sizes",
+                  "m_edge", "m_edge", "m_zone", "m_area", "m_area", "m_off_drawing", "m_off_drawing", "m_off_footprint"]
+
+    def disabled_layers(self):
+        """Items on copper layers the board does not use, on about one board in seven (item 55).
+        Last, and drawn from a generator of its own, so the other boards are what they were."""
+        r = random.Random(self.c.seed * 2246822519 + 55)
+        if r.random() >= 0.15:
+            return
+        self.r = r
+        self.off = ["In%d.Cu" % i for i in r.sample(range(self.c.inner + 1, 31), 2)]
+        for _ in range(r.randint(4, 10)):
+            getattr(self, self.pick(self.OFF_MOTIFS))()
+        off, net = self.pick(self.off), self.pick([x for x in self.netnames if x])
+        for _ in range(r.randint(0, 3)):
+            layer = self.pick(["", "", '(layer inner) ', '(layer "In*.Cu") ', '(layer "%s") ' % off, '(layer "*.Cu") '])
+            conds = ["A.Layer == '%s'" % off, "A.existsOnLayer('%s')" % off, "A.NetName == '%s'" % net, "A.Type == 'Via'"]
+            if self.areas:
+                conds.append("A.intersectsArea('%s')" % self.pick(self.areas))
+            self.c.dru.append('(rule d%d %s(condition "%s") (constraint %s))' % (
+                len(self.c.dru) + 1, layer, self.pick(conds),
+                self.pick(["track_width (min 0.22mm)", "disallow track", "disallow via", "disallow buried_via micro_via",
+                           "clearance (min 0.35mm)", "edge_clearance (min 0.6mm)", "hole_to_hole (min 0.35mm)"])))
+        self.off = []
+
+    # -- pads with a fault in their own definition, and net ties (item 58) --
+    PAD_PROPERTIES = ["bga", "fiducial_glob", "fiducial_loc", "testpoint", "heatsink", "castellated", "mechanical", "pressfit"]
+    ODD_LAYERS = ['"*.Cu" "*.Mask"', '"F.Cu" "F.Mask" "F.Paste"', '"F.Cu" "F.Mask" "F.Paste"', '"B.Cu" "B.Mask"', '"F.Cu" "B.Mask"',
+                  '"In1.Cu"', '"F&B.Cu" "*.Mask"', '"B.Cu" "F.Paste"', '"*In.Cu"', '"F.Mask"']
+
+    @staticmethod
+    def odd(r, lo, hi):
+        """A length between lo and hi (nm), often a round one, so sizes meet exactly."""
+        step = r.choice([1, 10000, 50000, 100000, 100000])
+        return round(r.uniform(lo, hi) / step) * step
+
+    def odd_graphic(self, r, prefix="gr", tail="", kinds=("line", "line", "arc", "circle", "rect", "poly", "poly"), reach=1500000):
+        """A pad primitive, or (prefix 'fp', with the layer in `tail`) a footprint's graphic."""
+        k, w = r.choice(kinds), r.choice([0, 50000, 100000, 200000, self.odd(r, 0, 400000)])
+        p = lambda: "%s %s" % (mm(self.odd(r, -reach, reach)), mm(self.odd(r, -reach, reach)))
+        stroke = "(width %s)" % mm(w) if prefix == "gr" else "(stroke (width %s) (type solid))" % mm(w)
+        fill = " (fill %s)" % r.choice(["yes", "no"]) if k in ("circle", "rect", "poly") else ""
+        if self.creepage and k == "circle":  # a ring is an arc: see below
+            fill = " (fill yes)"
+        end = " %s%s%s)" % (stroke, fill, tail)
+        head = "(%s_%s " % (prefix, k)
+        if k == "line":
+            return head + "(start %s) (end %s)" % (p(), p()) + end
+        if k == "arc":
+            start, mid, stop = p(), p(), p()
+            if self.creepage:  # creepage from an arc near a curved edge is not fully checked (a note says so)
+                return "(%s_line (start %s) (end %s)" % (prefix, start, stop) + end
+            return head + "(start %s) (mid %s) (end %s)" % (start, mid, stop) + end
+        if k == "rect":
+            return head + "(start %s) (end %s)" % (p(), p()) + end
+        if k == "circle":
+            x, y = self.odd(r, -reach, reach), self.odd(r, -reach, reach)
+            return head + "(center %s %s) (end %s %s)" % (mm(x), mm(y), mm(x + self.odd(r, 50000, 800000)), mm(y)) + end
+        return head + "(pts %s)" % " ".join("(xy %s)" % p() for _ in range(r.choice([3, 4, 4, 5, 7]))) + end
+
+    def odd_shape(self, r):
+        """(shape word, (size x, y), the rest of its definition) for a pad or a padstack layer."""
+        s = r.choice(["circle", "rect", "oval", "trapezoid", "roundrect", "chamfer", "custom", "custom", "custom"])
+        size, more = (self.odd(r, 50000, 1600000), self.odd(r, 50000, 1600000)), ""
+        if s == "trapezoid":
+            d = self.odd(r, -1000000, 1000000)
+            more = "(rect_delta %s %s)" % r.choice([(mm(d), "0"), ("0", mm(d))])
+        elif s in ("roundrect", "chamfer"):
+            more = "(roundrect_rratio %.4f)" % r.uniform(0, 0.5)
+            if s == "chamfer":
+                corners = r.sample(["top_left", "top_right", "bottom_left", "bottom_right"], r.randint(1, 4))
+                more += " (chamfer_ratio %.4f) (chamfer %s)" % (r.uniform(-0.05, 0.6), " ".join(corners))
+                s = "roundrect"
+        elif s == "custom":
+            more = "(options (clearance outline) (anchor %s)) (primitives %s)" % (
+                r.choice(["circle", "rect"]), " ".join(self.odd_graphic(r) for _ in range(r.choice([1, 1, 2, 3]))))
+        return s, size, more
+
+    def odd_pad(self, r):
+        """A pad for KiCad's padstack checks: any kind on any layers, with a hole, margins, a
+        property and layers of its own that can be wrong. The last value is whether a side of the
+        hole is equal to a side of the pad."""
+        shape, size, more = self.odd_shape(r)
+        equal = False
+        kind = r.choice(["smd", "thru_hole", "thru_hole", "np_thru_hole", "np_thru_hole", "connect"])
+        body = ["(size %s %s)" % (mm(size[0]), mm(size[1]))]
+        if "thru" in kind and r.random() < 0.95:
+            a, b = size if r.random() < 0.2 else (self.odd(r, 0, 1400000), self.odd(r, 0, 1400000))
+            equal = a in size or b in size
+            off = " (offset %s %s)" % (mm(self.odd(r, -600000, 600000)), mm(self.odd(r, -600000, 600000))) if r.random() < 0.3 else ""
+            body.append("(drill %s%s)" % (r.choice([mm(a), "oval %s %s" % (mm(a), mm(b))]), off))
+        body.append("(layers %s)" % r.choice(self.ODD_LAYERS))
+        for word, chance, lo, hi in (("clearance", 0.2, -200000, 300000), ("solder_mask_margin", 0.25, -1500000, 300000),
+                                     ("solder_paste_margin", 0.25, -1500000, 300000)):
+            if r.random() < chance:
+                body.append("(%s %s)" % (word, mm(self.odd(r, lo, hi))))
+        if r.random() < 0.15:
+            body.append("(solder_paste_margin_ratio %.4f)" % r.uniform(-1.2, 0.3))
+        if r.random() < 0.3:
+            body.append("(property pad_prop_%s)" % r.choice(self.PAD_PROPERTIES))
+        body.append(more)
+        if r.random() < 0.25:
+            mode, names = r.choice([("front_inner_back", ["Inner", "B.Cu", "F.Cu"]), ("custom", ["In1.Cu", "B.Cu", "F.Cu", "In2.Cu", "In7.Cu"])])
+            layers = []
+            for n in r.sample(names, r.randint(1, 3)):
+                s, z, m = self.odd_shape(r)
+                layers.append('(layer "%s" (shape %s) (size %s %s) %s)' % (n, s, mm(z[0]), mm(z[1]), m))
+            body.append("(padstack (mode %s) %s)" % (mode, " ".join(layers)))
+        return kind, shape, " ".join(body), equal
+
+    def m_odd_pads(self, r):
+        for _ in range(r.randint(2, 6)):
+            if not self.cells:
+                return
+            kind, shape, body, equal = self.odd_pad(r)
+            angle = r.choice([0, 0, 90, 45, round(r.uniform(0, 360), 1)])
+            if equal:  # turned, the rounded corners are less than 1 nm apart: HyperDRC doesn't decide those
+                angle = round(angle / 90) % 4 * 90
+            attr = "smd" if kind == "thru_hole" else "through_hole"
+            self.footprint("D%d" % len(self.c.items), self.cell(), angle, r.random() < 0.3,
+                           [("" if kind == "np_thru_hole" else "1", kind, shape, (0, 0), 0, body)], "(attr %s)" % attr)
+
+    def m_net_tie(self, r):
+        """A net-tie footprint: two or three pads, and copper drawn over some of them. Nothing in
+        it is symmetrical: where two graphics are equally near, KiCad's choice is its own."""
+        if not self.cells:
+            return
+        numbers = r.choice([("1", "2"), ("1", "2"), ("1", "3"), ("1", "2", "3"), ("3", "3")])
+        groups = r.choice(['"1,2"', '"1" "2"', '"1" "2,3"', '"1, 2"'])
+        layers = [r.choice(["F.Cu", "F.Cu", "F.Cu", "B.Cu"] + self.c.copper()) for _ in range(r.randint(1, 3))]
+        graphics = [self.odd_graphic(r, "fp", ' (layer "%s") (uuid "%s")' % (layer, self.c.uuid()), reach=1900000) for layer in layers]
+        pads = []
+        for i, n in enumerate(numbers):
+            shape = r.choice(["rect", "oval", "circle", "roundrect"])
+            size = (r.randrange(500000, 1100000), r.randrange(500000, 1100000))
+            kind = r.choice(["smd", "smd", "thru_hole"])
+            body = self.pad_body(shape, size, "F", r.choice(["", "N1", "N2"]), kind, mm(250001) if kind == "thru_hole" else None)
+            pads.append((n, kind, shape, (1700000 * (i - 1) + r.randrange(200000), r.randrange(-400000, 400000)), 0, body))
+        self.footprint("T%d" % len(self.c.items), self.cell(), r.choice([0, 90, 30, round(r.uniform(0, 360), 1)]), r.random() < 0.3,
+                       pads, '(attr smd board_only exclude_from_bom) (net_tie_pad_groups %s "X,X") %s'
+                       % (groups, " ".join(graphics)))
+
+    def pad_checks(self):
+        """Faulty pads and net ties on most boards without zones, drawn from a generator of their own
+        after everything else, so the other items are what they were before these came. With
+        zones, hyperdrc reads the board that KiCad saved, and KiCad's writer changes such pads (a
+        slot 0 wide loses that 0, a padstack gets the layers that it did not have), so the two
+        would check different pads. No net ties with creepage rules: a path can run through
+        drawn copper, which isn't read yet."""
+        r = random.Random(self.c.seed * 2654435761 + 58)
+        if self.c.zones or r.random() < 0.2:
+            return
+        self.c.paste = True
+        self.c.severities.update({"footprint_type_mismatch": "warning" if self.c.seed % 2 else "error",
+                                  "footprint": "error" if self.c.seed % 2 else "warning"})
+        self.m_odd_pads(r)
+        untyped_assertion = any("constraint assertion" in d and '(condition "A.Type ==' not in d for d in self.c.dru)
+        if not self.creepage and not untyped_assertion:
+            for _ in range(r.randint(1, 2)):
+                self.m_net_tie(r)
 
     MOTIFS = ["m_parallel", "m_parallel", "m_end_to_end", "m_cross", "m_arc_track", "m_arc_track", "m_arc_arc",
               "m_via_track", "m_via_via", "m_via_via", "m_sizes", "m_pad_track", "m_pad_track", "m_pad_pad",
@@ -911,11 +1347,16 @@ class Gen:
             lines = [((R, 0), (W - R, 0)), ((W, R), (W, H - R)), ((W - R, H), (R, H)), ((0, H - R), (0, R))]
             arcs = [((W - R, 0), (W - k, k), (W, R)), ((W, H - R), (W - k, H - k), (W - R, H)),
                     ((R, H), (k, H - k), (0, H - R)), ((0, R), (k, k), (R, 0))]
+            turned = [self.r.random() < 0.5 for _ in arcs]      # arcs drawn in either direction
+            if random.Random(self.c.seed * 2654435761 + 55).random() < 0.5:      # the same as one rectangle
+                self.c.add('\t(gr_rect (start 0 0) (end %s %s) (radius %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+                    mm(W), mm(H), mm(R), stroke, self.c.uuid()))
+                lines = arcs = []
             for (p, q) in lines:
                 self.c.add('\t(gr_line (start %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
                     mm(p[0]), mm(p[1]), mm(q[0]), mm(q[1]), stroke, self.c.uuid()))
-            for (s, m, e) in arcs:
-                if self.r.random() < 0.5:      # either direction
+            for (s, m, e), turn in zip(arcs, turned):
+                if turn:
                     s, e = e, s
                 self.c.add('\t(gr_arc (start %s %s) (mid %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
                     mm(s[0]), mm(s[1]), mm(m[0]), mm(m[1]), mm(e[0]), mm(e[1]), stroke, self.c.uuid()))
@@ -931,13 +1372,246 @@ class Gen:
         for _ in range(n_areas):
             self.m_area()
         self.project()
+        if not self.creepage:        # creepage follows the outline: not over a broken one
+            OutlineFaults(self).add()
         # Arc tracks on boards with creepage rules too: --creepage-kicad reproduces KiCad
         # 10.0.8's creepage from them (src/kicad_creep.cpp; docs/PLAN.md section 3).
         for _ in range(self.r.randint(6, 16)):
             getattr(self, self.pick(self.MOTIFS))()
         self.membership()
         self.shape_rules()
+        self.microvia_classes()
+        self.with_schematic()
+        self.assertion_rules()
+        self.disabled_layers()
+        self.pad_checks()
         return self.c
+
+
+class OutlineFaults:
+    """Outlines KiCad finds a fault in, near misses, and text on Edge.Cuts, on two boards in five
+    (of those without creepage rules). Drawn from a generator of their own, so the other boards
+    are what they were before these were generated. Each stands in a cell of its own, away from
+    copper: which of several outline graphics near it KiCad names isn't what is tested here."""
+
+    # Gaps at the joint of two graphics: KiCad joins ends up to 10 um apart.
+    GAPS = [0, 0, 1, 5000, 9999, 10000, 10001, 20000, 1000000]
+    # Sizes of small graphics: up to 1 um is a fault.
+    SMALL = [0, 300, 999, 1000, 1001, 1500]
+
+    def __init__(self, gen):
+        self.gen, self.c = gen, gen.c
+        self.r = random.Random(gen.c.seed * 2654435761 + 54)
+
+    def add(self):
+        r = self.r
+        if r.random() >= 0.4:
+            return
+        if r.random() < 0.3:
+            self.base()
+        for _ in range(r.randint(1, 3)):
+            r.choice([self.loose, self.loose, self.loose, self.footprint, self.footprint, self.texts, self.texts])()
+
+    # -- graphics: each returns its text. k: "gr" or "fp" --
+    def graphic(self, k, shape, body, fill=None):
+        width = self.r.choice([50000, 50000, 100000, 1, 0])
+        return '(%s_%s %s (stroke (width %s) (type default))%s (layer "Edge.Cuts") (uuid "%s"))' % (
+            k, shape, body, mm(width), " (fill %s)" % fill if fill else "", self.c.uuid())
+
+    def fill(self):
+        return self.r.choice(["no", "no", "no", "yes"])
+
+    def line(self, k, p, q):
+        return self.graphic(k, "line", "(start %s) (end %s)" % (xy(p), xy(q)))
+
+    def side(self, k, p, q):
+        """A line, arc or curve from p to q, or the other way round."""
+        r = self.r
+        if r.random() < 0.5:
+            p, q = q, p
+        kind = r.random()
+        dx, dy = q[0] - p[0], q[1] - p[1]
+
+        def off(t, h):                         # a point beside the line p-q
+            return (round(p[0] + dx * t - dy * h), round(p[1] + dy * t + dx * h))
+        if kind < 0.6 or (dx == 0 and dy == 0):
+            return self.line(k, p, q)
+        h = r.choice([-0.4, -0.1, 0.1, 0.3, 0.5])
+        if kind < 0.85:
+            return self.graphic(k, "arc", "(start %s) (mid %s) (end %s)" % (xy(p), xy(off(0.5, h)), xy(q)))
+        return self.graphic(k, "curve", "(pts %s)" % " ".join("(xy %s)" % xy(v) for v in (p, off(0.3, h), off(0.7, h), q)))
+
+    def corners(self, n, size, at=(0, 0)):
+        turn = self.r.uniform(0, 2 * math.pi)
+        return [(round(at[0] + size * math.cos(turn + 2 * math.pi * i / n)),
+                 round(at[1] + size * math.sin(turn + 2 * math.pi * i / n))) for i in range(n)]
+
+    def ring(self, k, at, size, simple=False):
+        """A loop of graphics joined end to end: whole, with a gap at a joint, with a graphic
+        missing, or crossing itself (not with simple=True)."""
+        r = self.r
+        pts = self.corners(r.randint(3, 6), size, at)
+        if not simple and r.random() < 0.3:
+            r.shuffle(pts)
+        first = pts[0]
+        if r.random() < 0.6:
+            a = r.uniform(0, 2 * math.pi)
+            g = r.choice(self.GAPS)
+            first = (round(first[0] + g * math.cos(a)), round(first[1] + g * math.sin(a)))
+        sides = [self.side(k, p, q) for p, q in zip(pts, pts[1:] + [first])]
+        if not simple and r.random() < 0.15:
+            sides.pop(r.randrange(len(sides)))
+        if r.random() < 0.5:
+            r.shuffle(sides)
+        return sides
+
+    def closed(self, k, at, size):
+        """One graphic that is closed by itself."""
+        r = self.r
+        # KiCad's --save-board turns a rotated rounded fp_rect into an fp_poly with arcs,
+        # which HyperDRC marks incomplete (polygon chords). Keep rounded rects on the board.
+        kind = r.choice(["rect", "circle", "poly", "poly"] if k == "fp" else ["rect", "round", "circle", "poly", "poly"])
+        w, h = r.randint(size // 2, size), r.randint(size // 2, size)
+        a, b = (at[0] - w, at[1] - h), (at[0] + w, at[1] + h)
+        if kind == "circle":
+            t = r.uniform(0, 2 * math.pi)
+            e = (round(at[0] + w * math.cos(t)), round(at[1] + w * math.sin(t)))
+            return self.graphic(k, "circle", "(center %s) (end %s)" % (xy(at), xy(e)), self.fill())
+        if kind != "poly":
+            extra = " (radius %s)" % mm(r.choice([100000, 400000, 5000000])) if kind == "round" else ""
+            return self.graphic(k, "rect", "(start %s) (end %s)%s" % (xy(a), xy(b), extra), self.fill())
+        pts = self.corners(r.randint(3, 7), size, at)
+        if r.random() < 0.3:
+            r.shuffle(pts)
+        return self.graphic(k, "poly", "(pts %s)" % " ".join("(xy %s)" % xy(p) for p in pts), self.fill())
+
+    def small(self, k, at):
+        """A graphic about as small as KiCad accepts."""
+        s = self.r.choice(self.SMALL)
+        q = (at[0] + s, at[1])
+        kind = self.r.choice(["line", "rect", "circle", "arc"])
+        if kind == "line":
+            return self.line(k, at, q)
+        if kind == "rect":
+            return self.graphic(k, "rect", "(start %s) (end %s)" % (xy(at), xy((q[0], at[1] + s))), "no")
+        if kind == "circle":
+            return self.graphic(k, "circle", "(center %s) (end %s)" % (xy(at), xy(q)), "no")
+        return self.graphic(k, "arc", "(start %s) (mid %s) (end %s)" % (xy(at), xy((at[0] + s // 2, at[1] + s // 2)), xy(q)))
+
+    # -- what goes on the board --
+    def loose(self):
+        """A loop, closed graphic or tiny graphic in its own cell inside the board. Two
+        overlapping closed cutouts in one cell hit outline.cpp's documented not-checked path."""
+        r = self.r
+        at, size = self.gen.cell(), r.randint(300000, 2500000)
+        kind = r.random()
+        if kind < 0.5:
+            items = self.ring("gr", at, size)
+        elif kind < 0.85:
+            items = [self.closed("gr", at, size)]
+        else:
+            items = [self.small("gr", at)]
+        for t in items:
+            self.c.add("\t" + t)
+        if kind < 0.5 and items and r.random() < 0.1:  # the same edge graphic twice
+            self.c.add("\t" + re.sub(r'\(uuid "[^"]*"\)', '(uuid "%s")' % self.c.uuid(), items[0]))
+
+    def place(self, body):
+        """A footprint with these children, in a cell of its own."""
+        at = self.gen.cell()
+        angle = self.r.choice([0, 90, 180, 270, 30, round(self.r.uniform(0, 360), 3)])
+        n = len(self.c.items)
+        ref = '(property "Reference" "O%d" (at 0 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))' % (n, self.c.uuid())
+        self.c.add('\t(footprint "fuzz:o%d" (layer "%s") (uuid "%s") (at %s %s) (attr board_only exclude_from_bom)\n\t\t%s\n%s\n\t)' % (
+            n, self.r.choice(["F.Cu", "F.Cu", "B.Cu"]), self.c.uuid(), xy(at), fmt_angle(angle), ref,
+            "\n".join("\t\t" + t for t in body)))
+
+    def footprint(self):
+        """A footprint's own outline: with a pad outside it KiCad takes it as a cutout, apart from
+        the board's outline."""
+        r = self.r
+        size = r.randint(2000000, 2800000)
+        if r.random() < 0.6:
+            body = self.ring("fp", (0, 0), size, simple=True)
+        else:
+            body = [self.closed("fp", (0, 0), size)]
+        pads = r.choice([[], [], [(0, 0)], [(4600000, 0)], [(0, 0), (4600000, 0)]])
+        side = r.choice(["F.Cu", "B.Cu"])
+        for i, p in enumerate(pads):
+            body.append('(pad "%d" smd %s (at %s) (size 0.4 0.4) (layers "%s") (uuid "%s"))' % (
+                i + 1, r.choice(["rect", "circle"]), xy(p), side, self.c.uuid()))
+        self.place(body)
+
+    def base(self):
+        """The board's own outline: gone, or four lines with a gap or without the last."""
+        r, W, H = self.r, self.gen.W, self.gen.H
+        kind = r.random()
+        if kind < 0.2:                          # nothing on Edge.Cuts but what is added after
+            base = []
+            self.c.items = [t for t in self.c.items if '"Edge.Cuts"' not in t]
+        else:
+            g = r.choice(self.GAPS)
+            pts = [(W, H), (0, H), (0, 0), (W, 0), (W, H - g)]
+            base = ["\t" + self.line("gr", p, q) for p, q in zip(pts, pts[1:])]
+            if kind < 0.4:
+                base.pop()
+            self.c.items = self.c.items[self.c.fixed:]
+        self.gen.corner = 0                      # (m_edge)
+        self.c.items = base + self.c.items
+        self.c.fixed = len(base)
+
+    EFFECTS = "(effects (font (size 1 1) (thickness 0.15))%s)"
+
+    def texts(self):
+        """Text of every kind on Edge.Cuts, hidden or not, on the board or in a footprint."""
+        r = self.r
+        tail = '(layer "Edge.Cuts") (uuid "%s")'
+        turn = r.choice([0, 90, 180, 270, 45])
+
+        def effects():
+            return self.EFFECTS % r.choice(["", " (hide yes)"])
+
+        def box(k, x, y):
+            w, h = r.randint(1000000, 3000000), r.randint(1000000, 3000000)
+            if turn == 45:
+                where = "(pts %s)" % " ".join("(xy %s)" % xy((x + dx, y + dy)) for dx, dy in ((0, 0), (w, -w), (w + h, h - w), (h, h)))
+            else:
+                where = "(start %s) (end %s)" % (xy((x, y)), xy((x + w, y + h)))
+            return ('(%s_text_box "b" %s (margins 0.1 0.1 0.1 0.1) (angle %d) ' % (k, where, turn) + tail % self.c.uuid() + " " +
+                    self.EFFECTS % "" + ' (border no) (stroke (width 0.1) (type solid)))')
+        if r.random() < 0.7:
+            x, y = self.gen.cell()
+            u = self.c.uuid
+            cells = "".join('(table_cell "c" (start %s) (end %s) (margins 0.1 0.1 0.1 0.1) (span 1 1) (layer "Edge.Cuts") (uuid "%s") %s)' % (
+                xy((x + i * 2000000, y)), xy((x + (i + 1) * 2000000, y + 1000000)), u(), self.EFFECTS % "") for i in range(2))
+            line = "(stroke (width 0.1) (type solid))"
+            what = r.choice([
+                '(gr_text "t" (at %s %d) ' % (xy((x, y)), turn) + tail % u() + " " + effects() + ")",
+                box("gr", x, y),
+                '(dimension (type aligned) ' + tail % u() + ' (pts (xy %s) (xy %s)) (height 1) (format (prefix "") (suffix "") (units 3)'
+                ' (units_format 1) (precision 4)) (style (thickness 0.1) (arrow_length 1) (text_position_mode 0)'
+                ' (extension_height 0.5) (extension_offset 0.5) (keep_text_aligned yes)) (gr_text "d" (at %s 0) ' % (
+                    xy((x, y)), xy((x + 3000000, y)), xy((x, y - 1000000))) + tail % u() + " " + self.EFFECTS % "" + "))",
+                '(table (column_count 2) ' + tail % u() + ' (border (external yes) (header yes) %s) (separators (rows yes) (cols yes) %s)'
+                ' (column_widths 2 2) (row_heights 1) (cells %s))' % (line, line, cells),
+                '(barcode (at %s 0) (layer "Edge.Cuts") (size 3 3) (text "b") (text_height 1) (type qr) (ecc_level L) (hide no) (knockout no)'
+                ' (margins 0 0) (uuid "%s"))' % (xy((x, y)), u())])
+            self.c.add("\t" + what)
+            return
+        body = []
+        for _ in range(r.randint(1, 3)):
+            p = (r.randint(-2000000, 2000000), r.randint(-2000000, 2000000))
+            hide = r.choice(["", " (hide yes)"])
+            at = '(at %s %d) ' % (xy(p), turn) + tail % self.c.uuid() + hide + " " + self.EFFECTS % ""
+            body.append(r.choice([lambda: '(fp_text user "u" %s)' % at, lambda: box("fp", *p),
+                                  lambda: '(property "%s%d" "v" %s)' % (r.choice(["Extra", "Other"]), len(body), at),
+                                  lambda: '(property "Reference" "R%d" %s)' % (len(self.c.items), at) if not any('"Reference"' in b for b in body)
+                                  else '(fp_text user "w" %s)' % at])())
+        self.place(body)
+
+
+def xy(p):
+    return "%s %s" % (mm(p[0]), mm(p[1]))
 
 
 def fmt_angle(a):
@@ -1074,16 +1748,21 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
     {"status": "ok"|"mismatch"|"error"|"incomplete", ...}."""
     folder = os.path.dirname(board)
     krep, hrep = os.path.join(folder, "kicad.json"), os.path.join(folder, "hyperdrc.json")
+    netlist, sheet = [], bench.schematic_of(board)
     try:
         if refill:
             bench.run_kicad(cli, board, krep, runner, ("--refill-zones", "--save-board"))
-        bench.run_kicad(cli, board, krep, runner)
-        kicad = bench.read_report(krep, kicad_board=board)
+        if sheet:
+            original = bench.sheet_tree(board)
+            # On the saved board, as hyperdrc: KiCad saves the footprints in another order, and
+            # compares the first of those with one reference with the symbol.
+            netlist = ["--netlist", os.path.join(folder, "schematic.net")]
+            bench.export_netlist(cli, sheet, netlist[1], runner)
     except (OSError, RuntimeError, ValueError) as e:
         return {"status": "error", "error": "kicad: %s" % e, "signature": [["error", "kicad"]]}
     bench.fresh(hrep)
     # Creepage in KiCad's model, as bench.py compares it.
-    p = runner([hyperdrc, "--input", board, "--report", hrep, "-q", "--all-track-errors", "--creepage-kicad", "--threads", "1"],
+    p = runner([hyperdrc, "--input", board, "--report", hrep, "-q", "--all-track-errors", "--creepage-kicad", "--threads", "1"] + netlist,
                capture_output=True, text=True)
     if p.returncode not in (0, 2, 3) or not os.path.exists(hrep):
         return {"status": "error", "error": "hyperdrc exit %s: %s" % (p.returncode, (p.stderr or "").strip()[-2000:]),
@@ -1092,19 +1771,64 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
         ours = bench.read_report(hrep)
     except (OSError, ValueError) as e:
         return {"status": "error", "error": "hyperdrc: %s" % e, "signature": [["error", "hyperdrc"]]}
+    # Pass outline findings as exclusions so KiCad marks those at the same place (bench.exclude).
+    project = os.path.splitext(board)[0] + ".kicad_pro"
+    as_written = None
+    if os.path.exists(project):
+        with open(project, "rb") as f:
+            as_written = f.read()
+    given = ours if bench.exclude(project, ours) else None
+    try:
+        bench.run_kicad(cli, board, krep, runner, ("--schematic-parity",) if sheet else ())
+        kicad = bench.read_report(krep, kicad_board=board)
+        if sheet and original != bench.sheet_tree(board):
+            raise RuntimeError("schematic changed after netlist export")
+    except (OSError, RuntimeError, ValueError) as e:
+        return {"status": "error", "error": "kicad: %s" % e, "signature": [["error", "kicad"]]}
+    finally:
+        if given:
+            if as_written is not None:
+                with open(project, "wb") as f:
+                    f.write(as_written)
+            elif os.path.exists(project):
+                os.remove(project)
     with open(board, encoding="utf-8") as f:
         board_text = f.read()
     scope = bench.checked_uuids(board_text)
-    cmp = bench.compare_reports(kicad, ours, scope, board_text=board_text)
+    cmp = bench.compare_reports(kicad, ours, scope, board_text=board_text, given=given)
     out = {"compare": cmp, "signature": [list(s) for s in signature(cmp)], "exit": p.returncode}
     # Not fully checked: exit 3 says so only when nothing was found (with findings hyperdrc exits
-    # 2), so the report's own fields decide too.
+    # 2), so the report's own fields decide too. OutlineFaults intentionally puts Bezier curves
+    # (gr_curve / fp_curve) on Edge.Cuts away from copper to test invalid_outline: excuse
+    # incompleteness caused solely by those skipped outline curves.
     stats = ours.get("stats") or {}
-    if (p.returncode == 3 or ours.get("complete") is not True
-            or any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked",
-                                                 "track_joints_unchecked", "track_lengths_unchecked"))
-            or (ours.get("custom_rules") or {}).get("complete") is False):
-        out.update(status="incomplete", notes=ours.get("notes", []))
+    unchecked = any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked",
+                                                  "track_joints_unchecked", "track_lengths_unchecked",
+                                                  "pads_not_checked", "net_ties_not_checked"))
+    notes = ours.get("notes") or []
+    rules_list = (ours.get("custom_rules") or {}).get("rules") or []
+    curve_skipped = any(re.match(r"outline graphic '(?:gr|fp)_curve' skipped:", n) for n in notes)
+    only_curve_incomplete = (
+        not unchecked
+        and curve_skipped
+        and all(
+            (r.get("status") == "applied")
+            or (r.get("status") == "partly applied" and r.get("why") == ["some items of the board were skipped (see the notes)"])
+            for r in rules_list
+        )
+        and not any(
+            (re.search(r"not fully checked|not read|skipped|not filled|not applied|large-radius|full-circle|polygon chords", n)
+             and not re.match(r"outline graphic '(?:gr|fp)_curve' skipped:", n)
+             and not re.search(r"not fully checked: some items of the board were skipped \(see the notes\)$", n)
+             and not re.match(r"custom rules in .+: \d+ applied, 0 not applied, 0 only with constraints", n))
+            for n in notes
+        )
+    )
+    if (unchecked
+            or ((p.returncode == 3 or ours.get("complete") is not True
+                 or (ours.get("custom_rules") or {}).get("complete") is False)
+                and not only_curve_incomplete)):
+        out.update(status="incomplete", notes=notes)
         out["signature"].append(["incomplete", "hyperdrc"])
     else:
         out["status"] = "mismatch" if out["signature"] else "ok"
@@ -1145,7 +1869,7 @@ def shrink(items, rules, failing, keep=0):
     return items, rules, checks[0]
 
 
-def kicad_variant(board, ours, cli, runner=subprocess.run):
+def kicad_variant(board, ours, cli, runner=subprocess.run, *, schematic=False):
     """The first of VARIANTS with which KiCad's report on a copy of `board`, its project and its
     rules agrees in full with `ours`, hyperdrc's report on `board` itself, or None. The files are
     copied as they are, not filled or saved again, and only KiCad runs again: a hyperdrc whose own
@@ -1162,13 +1886,19 @@ def kicad_variant(board, ours, cli, runner=subprocess.run):
         try:
             folder = os.path.join(top, "v" * n)
             os.mkdir(folder)
+            if schematic:
+                try:
+                    folder = bench.copy_sheets(board, folder)
+                except (OSError, ValueError):
+                    return None  # An incomplete copy cannot establish agreement.
             for ext in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
                 if os.path.exists(stem + ext):
                     shutil.copyfile(stem + ext, os.path.join(folder, os.path.basename(stem) + ext))
             krep = os.path.join(folder, "kicad.json")
             try:
-                bench.run_kicad(cli, os.path.join(folder, os.path.basename(board)), krep,
-                                functools.partial(runner, env=env))
+                copy = os.path.join(folder, os.path.basename(board))
+                bench.run_kicad(cli, copy, krep, functools.partial(runner, env=env),
+                                ("--schematic-parity",) if schematic else ())
                 kicad = bench.read_report(krep, kicad_board=board)
             except (OSError, RuntimeError, ValueError):
                 continue        # no answer from KiCad is not one that agrees
@@ -1196,7 +1926,7 @@ def run_seed(seed, hyperdrc, cli, out, ignore, do_shrink=True, runner=subprocess
             want = set(unexplained)     # shrink towards what isn't explained
         if res["status"] == "mismatch" and any(e.get("kind") == "kicad_varies" for e in ignore):
             ours = bench.read_report(os.path.join(tmp, "hyperdrc.json"))
-            matched = kicad_variant(board, ours, cli, runner)
+            matched = kicad_variant(board, ours, cli, runner, schematic=case.symbols is not None)
             if matched is not None:
                 res["status"] = "kicad_varies"
                 res["kicad_varies"] = matched
@@ -1207,15 +1937,22 @@ def run_seed(seed, hyperdrc, cli, out, ignore, do_shrink=True, runner=subprocess
         if do_shrink:
             tries = iter(range(1, 1 << 30))
 
-            def failing(it, ru):
+            def failing(it, ru, sy):
                 d = os.path.join(tmp, "s%d" % next(tries))
-                r = check_board(case.write(d, it, ru), hyperdrc, cli, case.zones, runner)
+                r = check_board(case.write(d, it, ru, sy), hyperdrc, cli, case.zones, runner)
                 shutil.rmtree(d, ignore_errors=True)
                 return bool(want & {tuple(s) for s in r.get("signature", [])})
-            items, rules, n = shrink(case.items, case.dru, failing, case.fixed)
-            minimal = case.write(os.path.join(dest, "minimal"), items, rules)
+            symbols = case.symbols
+            if symbols is not None and failing(case.items, case.dru, None):
+                symbols = None          # nothing to do with the schematic
+            items, rules, n = shrink(case.items, case.dru, lambda it, ru: failing(it, ru, symbols), case.fixed)
+            if symbols is not None:
+                symbols = ddmin(symbols, lambda sy: failing(items, rules, sy))
+            minimal = case.write(os.path.join(dest, "minimal"), items, rules, symbols)
             res["shrunk"] = {"items": len(items), "from_items": len(case.items), "rules": len(rules),
                              "from_rules": len(case.dru), "checks": n}
+            if case.symbols is not None:
+                res["shrunk"].update(symbols=len(symbols or []), from_symbols=len(case.symbols))
             final = check_board(minimal, hyperdrc, cli, case.zones, runner)
             res["minimal"] = {k: final.get(k) for k in ("status", "signature", "compare", "error", "notes") if k in final}
         with open(os.path.join(dest, "result.json"), "w", encoding="utf-8") as f:

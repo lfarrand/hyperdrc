@@ -1,0 +1,16 @@
+(export (version "E")
+  (components
+    (comp (ref "R1") (value "10k") (footprint "L:R_0805")
+      (fields (field (name "Datasheet") "~") (field (name "MPN") "B"))
+      (libsource (lib "Device") (part "R") (description "Resistor"))
+      (property (name "dnp")) (property (name "Sheetname") (value "Root")))
+    (comp (ref "U1") (value "Y") (footprint "L:SOIC-8") (libsource (lib "Device") (part "Old"))
+      (property (name "exclude_from_bom")))
+    (comp (ref "C1") (value "1u") (footprint "")))
+  (libparts
+    (libpart (lib "Device") (part "R") (footprints (fp "R_*") (fp)) (pins (pin (num "1") (name "") (type "passive"))))
+    (libpart (lib "Device") (part "New") (aliases (alias "Old")) (footprints (fp "L:*SO?C*") (fp "a b"))))
+  (nets
+    (net (code "1") (name "/A") (class "Default") (node (ref "R1") (pin "1") (pintype "passive")) (node (ref "U1") (pin "[1,A3-A5]")))
+    (net (code "2") (name "/B") (node (ref "R1") (pin "2")))
+    (net (code "3") (name "unconnected-(U1-A3)") (node (ref "U1") (pin "A3")))))

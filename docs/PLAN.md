@@ -415,16 +415,16 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | not started |
 | 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | in progress |
 | 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | in progress |
-| 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
-| 55 | `item_on_disabled_layer` | agent, CI | `src/board.cpp`, `src/drc.cpp` | none | not started |
+| 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-25 |
+| 55 | `item_on_disabled_layer` | agent, CI | `src/board.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 56 | `unresolved_variable`, `generic_warning` and `generic_error` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 11 | not started |
-| 57 | `assertion_failure` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | none | not started |
-| 58 | `padstack`, `padstack_invalid` and `through_hole_pad_without_hole` | agent, CI | `src/pad.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
-| 59 | `footprint` and `footprint_type_mismatch` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 58 | not started |
-| 60 | Schematic parity from a netlist | agent, CI | `src/netlist.cpp` (new), `src/cli.cpp`, `tools/bench.py` | none | not started |
+| 57 | `assertion_failure` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
+| 58 | `padstack`, `padstack_invalid` and `through_hole_pad_without_hole` | agent, CI | `src/pad.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-25 |
+| 59 | `footprint` and `footprint_type_mismatch` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 58 | done 2026-12-25 |
+| 60 | Schematic parity from a netlist | agent, CI | `src/netlist.cpp` (new), `src/cli.cpp`, `tools/bench.py` | none | done 2026-12-25 |
 | 61 | `physical_clearance` and `physical_hole_clearance` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10 | not started |
-| 62 | The microvia sizes of a net class | agent, CI | `src/project.cpp`, `src/constraints.cpp` | none | not started |
-| 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | none | not started |
+| 62 | The microvia sizes of a net class | agent, CI | `src/project.cpp`, `src/constraints.cpp` | none | done 2026-12-25 |
+| 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | none | done 2026-12-25 |
 | 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | not started |
 | 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | in progress |
 | 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 5 in progress, 34 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 29 done, 5 in progress, 27 ready, 59 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -632,16 +632,16 @@ flowchart LR
   subgraph gL ["L: Board and item checks"]
     i52["52 A scope map of all KiCad finding types"]:::busy
     i53["53 track_angle and track_segment_length"]:::busy
-    i54["54 invalid_outline and text_on_edge_cuts"]:::ready
-    i55["55 item_on_disabled_layer"]:::ready
+    i54["54 invalid_outline and text_on_edge_cuts"]:::done
+    i55["55 item_on_disabled_layer"]:::done
     i56["56 unresolved_variable, generic_warning and..."]:::waiting
-    i57["57 assertion_failure"]:::ready
-    i58["58 padstack, padstack_invalid and..."]:::ready
-    i59["59 footprint and footprint_type_mismatch"]:::waiting
-    i60["60 Schematic parity from a netlist"]:::ready
+    i57["57 assertion_failure"]:::done
+    i58["58 padstack, padstack_invalid and..."]:::done
+    i59["59 footprint and footprint_type_mismatch"]:::done
+    i60["60 Schematic parity from a netlist"]:::done
     i61["61 physical_clearance and physical_hole_clearance"]:::waiting
-    i62["62 The microvia sizes of a net class"]:::ready
-    i63["63 Scaled footprints"]:::ready
+    i62["62 The microvia sizes of a net class"]:::done
+    i63["63 Scaled footprints"]:::done
   end
   subgraph gM ["M: The rule language"]
     i64["64 fromTo()"]:::waiting
@@ -2580,7 +2580,7 @@ had before. Each fact below was read in the source at the tag and confirmed with
   large (0.5), the circle goes past the chamfer. HyperDRC then has copper there that KiCad does
   not have. This is in the clearance checks. The angle check uses KiCad's polygon.
 
-#### 54. `invalid_outline` and `text_on_edge_cuts`
+#### 54. `invalid_outline` and `text_on_edge_cuts` (done 2026-12-25)
 
 **Why:** HyperDRC writes a note when it skips an outline graphic. KiCad gives a finding when the
 outline is not closed. All edge checks are in doubt on such a board.
@@ -2598,7 +2598,7 @@ self-crossing outline.
 
 **Done when:** 0 missed and 0 extra for the two types.
 
-#### 55. `item_on_disabled_layer`
+#### 55. `item_on_disabled_layer` (done 2026-12-25)
 
 **Why:** An item on a layer that the board does not use is a fault of the board file. KiCad
 reports it.
@@ -2627,7 +2627,7 @@ from it. Text that holds a variable with no value is also a finding.
 
 **Done when:** 0 missed and 0 extra for the three types.
 
-#### 57. `assertion_failure`
+#### 57. `assertion_failure` (done 2026-12-25)
 
 **Why:** The `assertion` constraint is parsed and not checked.
 
@@ -2641,7 +2641,7 @@ property.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 58. `padstack`, `padstack_invalid` and `through_hole_pad_without_hole`
+#### 58. `padstack`, `padstack_invalid` and `through_hole_pad_without_hole` (done 2026-12-25)
 
 **Why:** 37 findings (section 1.1). The pads are read already.
 
@@ -2655,7 +2655,7 @@ property.
 
 **Done when:** 0 missed and 0 extra for the three types.
 
-#### 59. `footprint` and `footprint_type_mismatch`
+#### 59. `footprint` and `footprint_type_mismatch` (done 2026-12-25)
 
 **Why:** A footprint with the attribute "SMD" and through-hole pads is a fault for assembly.
 KiCad reports it.
@@ -2668,7 +2668,7 @@ KiCad reports it.
 
 **Done when:** 0 missed and 0 extra for the two types.
 
-#### 60. Schematic parity from a netlist
+#### 60. Schematic parity from a netlist (done 2026-12-25)
 
 **Why:** Lee's fast CI tier runs KiCad's DRC with schematic parity. Seven finding types come
 from it. A schematic reader is not necessary: `kicad-cli sch export netlist` writes a netlist.
@@ -2702,7 +2702,7 @@ items on all layers, and to items that are not copper.
 
 **Done when:** 0 missed and 0 extra for the findings that the two constraints make.
 
-#### 62. The microvia sizes of a net class
+#### 62. The microvia sizes of a net class (done 2026-12-25)
 
 **Why:** A net class's microvia diameter replaces the board minimum for the microvias of that
 class (`drc_engine.cpp`; found in item 2 and not modelled). The fixture `via_types` sets the two
@@ -2717,7 +2717,13 @@ equal.
 
 **Done when:** The new `via_types` board has 0 missed and 0 extra.
 
-#### 63. Scaled footprints
+#### 63. Scaled footprints (done 2026-12-25)
+
+**KiCad 10.0.9 baseline note:** KiCad 10.0.9 does not support scaled footprints and does not
+load a footprint `(transform ...)` or `(scale ...)`. HyperDRC accepts one `(scale 1 1)` inside
+one `(transform ...)` and fails closed (exit 3, `complete: false`, pads and graphics skipped)
+on any non-identity, repeated, or misplaced footprint scale. Full scaled-footprint geometry
+follows the KiCad 11 baseline (items 87 and 88).
 
 **Why:** A scaled footprint is not read: its pads and graphics are not checked, and the report
 says so.

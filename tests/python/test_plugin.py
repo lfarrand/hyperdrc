@@ -23,7 +23,8 @@ BOARD = """(kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" sig
  (segment (start 0 0) (end 10 0) (width 0.25) (layer "F.Cu") (net 1) (uuid "t1"))
  (segment (start 0 0.4) (end 10 0.4) (width 0.25) (layer "F.Cu") (net 2) (uuid "t2"))
  (footprint "R" (layer "F.Cu") (at 50 50) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))
- (zone (net 1) (layer "B.Cu") (uuid "z1") (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5)))))
+ (zone (net 1) (layer "B.Cu") (uuid "z1") (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5))))
+ (gr_rect (start -10 -10) (end 60 60) (fill no) (layer "Edge.Cuts")))
 """
 
 
@@ -100,7 +101,8 @@ class HelperTests(unittest.TestCase):
         report = {"seconds": 0.0123, "counts": {"clearance": 2, "track_width": 1},
                   "violations": [{"description": "clearance: one"}, {"type": "clearance"}, {"description": "w"}],
                   "stats": {"footprints_not_checked": 3, "zones_not_checked": 1},
-                  "notes": ["custom rules in b.kicad_dru are not applied yet", "irrelevant"]}
+                  "notes": ["custom rules in b.kicad_dru are not applied yet", "irrelevant",
+                            "custom rule 'r' (line 2) not fully checked: why"]}
         s = self.action.summary(report, limit=2)
         self.assertIn("3 violations (clearance: 2, track_width: 1) in 0.012 s.", s)
         self.assertIn("  clearance: one", s)
@@ -108,6 +110,7 @@ class HelperTests(unittest.TestCase):
         self.assertIn("... and 1 more", s)
         self.assertIn("Not checked yet: 3 footprints (pads), 1 zones (not filled).", s)
         self.assertIn("custom rules", s)
+        self.assertIn("custom rule 'r' (line 2) not fully checked: why", s)
         self.assertNotIn("irrelevant", s)
         s = self.action.summary({"violations": [], "seconds": 0, "stats": {"pads_not_checked": 7, "zones_not_checked": 0}})
         self.assertIn("Not checked yet: 7 pads. Run", s)
@@ -229,6 +232,7 @@ class PluginTests(unittest.TestCase):
             with self.subTest(rules=rules):
                 with open(self.board, "w") as f:
                     f.write('(kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (net 1 "N")')
+                    f.write('(gr_rect (start 50 0) (end 60 10) (fill no) (layer "Edge.Cuts"))')
                     for track in tracks:
                         f.write('(segment (start %g %g) (end %g %g) (width %g) (layer "F.Cu") (net 1))' % track)
                     f.write(")")

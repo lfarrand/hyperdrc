@@ -24,6 +24,7 @@ struct NetClass {
     std::optional<double> clearance;      // unset: inherited from Default
     int priority = 0;                     // lower number = higher priority (KiCad 9)
     std::optional<double> diff_pair_gap;  // a smaller gap overrides clearance within a pair
+    std::optional<double> microvia_diameter;  // replaces the board's microvia minimum; unset: Default's
 };
 
 struct NetClassPattern {
@@ -45,12 +46,14 @@ struct Rules {
     double hole_clearance = 250000;   // drill edge to other-net copper; 0 = only holes cutting copper
     double edge_clearance = 500000;   // copper to board outline; 0 = only copper crossing it
     double epsilon = kKicadDrcEpsilonNm;
-    double max_error = 5000;          // chord error of the polygons KiCad makes of round shapes
+    double max_error = 5000;          // chord error of the polygons KiCad makes of round shapes and outline arcs
     std::optional<double> default_diff_pair_gap;  // the Default class's diff pair gap
+    std::optional<double> default_microvia_diameter;  // the Default class's; unset: the board minimum
 
     // Violation type -> "error", "warning" or "ignore" (KiCad's rule_severities). A type not
-    // listed gets KiCad's default: a warning for hole_to_hole and holes_co_located, otherwise
-    // an error. Ignored types are not reported.
+    // listed gets KiCad's default: a warning for hole_to_hole, holes_co_located, padstack and the
+    // schematic parity types, except footprint_filters_mismatch, which is ignored; otherwise an
+    // error. Ignored types are not reported.
     std::map<std::string, std::string> severities;
 
     std::map<std::string, NetClass> classes;                      // excluding Default
@@ -80,6 +83,13 @@ struct Rules {
     std::optional<double> class_diff_pair_gap_for(const std::string& net) const;
     // The classes of a net in KiCad's order for a composite class: by priority, then name.
     std::vector<std::string> classes_by_priority(const std::string& net) const;
+    // The minimum microvia diameter of a net in `names` (classes_by_priority of the net; empty: in
+    // no class). KiCad's net class rule replaces the board's minimum, also with a smaller value:
+    // the first class that sets a microvia diameter, otherwise Default's. When Default sets none
+    // either, a net without a class keeps the board's minimum, and a net with a class has no
+    // minimum (0). A class's microvia drill is only KiCad's preferred size: the board's drill
+    // minimum stays.
+    double min_microvia_diameter_in(const std::vector<std::string>& names) const;
     // The severity of a violation type.
     const std::string& severity(const std::string& type) const;
     // The largest distance any rule can require (sizes the spatial grid), custom rules

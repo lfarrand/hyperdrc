@@ -112,14 +112,15 @@ jobs:
         run: ctest --test-dir build --output-on-failure ${{ matrix.tests }} -E python
   fuzz:
     # Short libFuzzer runs over the board reader, checker and project reader, and over the
-    # custom rule reader, condition language and their application, over the polygon kernel,
-    # over the creepage engine, over the ports of KiCad's integer, arc and pad geometry,
-    # and over the scan and the parallel reader of large files.
+    # custom rule reader, condition language and their application, over the netlist reader and
+    # the schematic parity checks, over the polygon kernel, over the creepage engine, over the
+    # outline check, over the ports of KiCad's integer, arc and pad geometry, and over the scan
+    # and the parallel reader of large files.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks fuzz_scan
+      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_netlist fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks fuzz_outline fuzz_kicad_poly fuzz_scan
       - name: Get the reader corpus of an earlier run
         # Each run starts from what the runs before it found: on its branch, else on main. A cache
         # does not change once it is saved, so each run saves its own and takes the newest.
@@ -150,12 +151,17 @@ jobs:
           mkdir -p corpus_rules && cp fuzz/corpus_rules/* corpus_rules/
           build/fuzz/fuzz_rules -max_total_time=120 -max_len=4096 -rss_limit_mb=2048 corpus_rules
       - run: |
+          mkdir -p corpus_netlist && cp fuzz/corpus_netlist/* corpus_netlist/
+          build/fuzz/fuzz_netlist -max_total_time=90 -max_len=4096 -rss_limit_mb=2048 corpus_netlist
+      - run: |
           mkdir -p corpus_geometry && cp fuzz/corpus_geometry/* corpus_geometry/
           build/fuzz/fuzz_geometry -max_total_time=90 -max_len=2048 -rss_limit_mb=2048 corpus_geometry
       - run: build/fuzz/fuzz_creepage -max_total_time=90 -max_len=512 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=64 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_track_checks -max_total_time=60 -max_len=64 -rss_limit_mb=2048
+      - run: build/fuzz/fuzz_outline -max_total_time=60 -max_len=400 -rss_limit_mb=2048
+      - run: build/fuzz/fuzz_kicad_poly -max_total_time=90 -max_len=512 -rss_limit_mb=2048
       - run: |
           mkdir -p corpus_scan && cp fuzz/corpus/*.kicad_pcb corpus_scan/
           build/fuzz/fuzz_scan -max_total_time=60 -max_len=8192 -rss_limit_mb=2048 corpus_scan

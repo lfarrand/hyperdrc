@@ -81,7 +81,7 @@ def summary(report, limit=MAX_LISTED):
     if unchecked:
         lines.append("")
         lines.append("Not checked yet: %s. Run KiCad's DRC for those." % ", ".join(unchecked))
-    notes = [n for n in report.get("notes", []) if "custom rules" in n or "no project" in n]
+    notes = [n for n in report.get("notes", []) if "custom rules" in n or "no project" in n or "not fully checked" in n]
     if notes:
         lines.append("")
         lines.extend(notes)

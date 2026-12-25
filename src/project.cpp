@@ -21,6 +21,10 @@ bool mm_member(const Json& obj, const std::string& key, double& out) {
 
 constexpr int kDefaultPriority = std::numeric_limits<int>::max();
 
+// KiCad's DEFAULT_UVIA_DIAMETER (netclass.cpp): the Default class of a project that doesn't
+// define the class itself.
+constexpr double kDefaultMicroviaDiameterNm = 300000;
+
 }  // namespace
 
 void apply_project(const Json& project, Rules& rules, std::vector<std::string>& notes) {
@@ -37,8 +41,8 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         mm_member(*r, "min_hole_to_hole", rules.hole_to_hole);
         mm_member(*r, "min_hole_clearance", rules.hole_clearance);
         mm_member(*r, "min_copper_edge_clearance", rules.edge_clearance);
-        double err = 0;
-        if (mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
+        // KiCad keeps its default for a value outside 0.1 um to 1 mm.
+        if (double err = 0; mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
     }
     if (const Json* sv = ds ? ds->get("rule_severities") : nullptr; sv && sv->is_object()) {
         for (const auto& [type, v] : sv->object)
@@ -50,6 +54,7 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
             rules.severities["hole_to_hole"] = legacy->string;
     }
 
+    rules.default_microvia_diameter = kDefaultMicroviaDiameterNm;
     const Json* ns = project.get("net_settings");
     if (!ns) return;
     std::set<std::string> defined;
@@ -59,16 +64,20 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
             const Json* name = c.get("name");
             if (!name || !name->is_string() || name->string.empty()) continue;
             defined.insert(name->string);
-            double clr = 0, dpg = 0;
+            double clr = 0, dpg = 0, uvia = 0;
             bool has_clr = mm_member(c, "clearance", clr);
             bool has_dpg = mm_member(c, "diff_pair_gap", dpg);
+            // (microvia_drill isn't read: KiCad's rule for it keeps the board's minimum.)
+            bool has_uvia = mm_member(c, "microvia_diameter", uvia);
             if (name->string == "Default") {
                 if (has_clr) rules.clearance = clr;
                 if (has_dpg) rules.default_diff_pair_gap = dpg;
+                rules.default_microvia_diameter = has_uvia ? std::optional<double>(uvia) : std::nullopt;
             } else {
                 NetClass nc;
                 if (has_clr) nc.clearance = clr;
                 if (has_dpg) nc.diff_pair_gap = dpg;
+                if (has_uvia) nc.microvia_diameter = uvia;
                 const Json* prio = c.get("priority");
                 nc.priority = (prio && prio->is_number() && prio->number >= 0 && prio->number < kDefaultPriority) ? static_cast<int>(prio->number) : index;
                 rules.classes[name->string] = nc;

@@ -12,18 +12,24 @@ runs it on the open board in one click.
 and zone fills against each other, the board outline and rule areas: copper clearance (net
 classes, diff pair gaps, pad and footprint overrides, net ties), shorts, crossing tracks, hole
 clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, drill
-size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), the
-angle between connected tracks and the length of each track (when a custom rule asks), and the
-board's custom rules (`.kicad_dru`), area and courtyard conditions included, and creepage
+size (vias and pads), annular ring (vias and pads), pad definitions and net-tie copper
+(`padstack`, `padstack_invalid`, `through_hole_pad_without_hole`), footprint definitions
+(`footprint`, `footprint_type_mismatch`), board outline validity (`invalid_outline`), text on
+Edge.Cuts (`text_on_edge_cuts`), keepouts (`items_not_allowed`), the angle between connected
+tracks and the length of each track (when a custom rule asks), schematic parity from a netlist
+(`--netlist`, all seven KiCad types), the board's custom rules (`.kicad_dru`), area and
+courtyard conditions and assertions (`assertion_failure`) included, and creepage
 (exact shortest paths over the board's surface: the physical one by default, KiCad's with
-`--creepage-kicad`). Like KiCad, it
+`--creepage-kicad`). It also reports each item on a copper layer that the board does not use
+(`item_on_disabled_layer`), text and graphics included. Like KiCad, it
 first gives tracks and vias the net of the pads they touch and works out where vias and pads
 have copper.
 
-CI uses KiCad 10.0.9. In a local comparison on 2026-12-24, HyperDRC matched 1,284
-findings on 13 KiCad demo boards and 58 test boards. There were no missed or extra
-findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
-for some checks. This prevented comparison of 222 more findings.
+CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched 2,135
+findings on 13 KiCad demo boards (1,001, schematic parity included) and 82 test boards (1,134).
+There were no missed or extra findings in the checks that the two tools share. All severities
+agreed. KiCad stopped at its reporting limits for some checks. This prevented comparison of
+222 more findings.
 
 HyperDRC marks the check incomplete for arcs in Edge.Cuts polygons and for
 large-radius arcs that KiCad measures with two chords. This also applies to a
@@ -68,6 +74,10 @@ The binary is `build/hyperdrc` (`build\Release\hyperdrc.exe` with Visual Studio)
 ```bash
 hyperdrc --input board.kicad_pcb                       # summary on stdout
 hyperdrc --input board.kicad_pcb --report drc.json     # plus the JSON report
+
+# with schematic parity checks
+kicad-cli sch export netlist -o board.net board.kicad_sch
+hyperdrc --input board.kicad_pcb --netlist board.net
 ```
 
 The rules come from `board.kicad_pro` next to the board, as in KiCad: the board-wide
@@ -79,7 +89,8 @@ Any option overrides the project.
 | Option | Default | Meaning |
 |---|---|---|
 | `--input FILE` | | The board (`.kicad_pcb`). Never modified. |
-| `--report FILE` | | JSON report (`-` = stdout). Written to a temporary file and renamed into place; may not name the board or its project. |
+| `--report FILE` | | JSON report (`-` = stdout). Written to a temporary file and renamed into place; may not name the board, its project or the netlist. |
+| `--netlist FILE` | | Schematic netlist from `kicad-cli sch export netlist`. Checks footprints, fields and pad nets against it. Never modified. |
 | `--project FILE` | `<board>.kicad_pro` | Read the rules from FILE. |
 | `--no-project` | | Ignore the project: built-in defaults plus the options below. |
 | `--no-custom-rules` | | Ignore `<board>.kicad_dru`. |
@@ -104,8 +115,10 @@ Any option overrides the project.
 | `--timing` | | Add the time of each stage to the report (`timing`, in seconds). It describes the run, so it differs from run to run. |
 
 Exit codes: `0` no violations, `2` violations found, `3` no violations but the board isn't
-proven clean (a custom rule HyperDRC can't apply or can't fully check, or a zone KiCad hasn't filled), `1` error
-(nothing written), `64` bad command line.
+proven clean (a custom rule HyperDRC can't apply or can't fully check, a zone KiCad hasn't
+filled, an outline, pad or net tie it can't check fully, a scaled footprint whose pads are not
+read, or a footprint whose nets can't be compared with the netlist), `1` error (nothing written),
+`64` bad command line.
 
 ### In KiCad: the action plugin
 
@@ -140,7 +153,10 @@ for equal paths vary between runs (and by rule and net pair alone where the two 
 touches: hyperdrc says 0 there, KiCad some small number). `--no-creepage` runs both checkers on
 a copy of the board whose custom rules have their creepage constraints taken out, for boards
 where KiCad's creepage check runs out of memory; any creepage findings of hyperdrc's are then
-counted apart, not compared. Reports are deleted
+counted apart, not compared. Outline findings (`invalid_outline`, `text_on_edge_cuts`) are
+compared with their positions through KiCad exclusions in a copy of the project. For a board
+with a schematic, `bench.py` exports the netlist, passes `--schematic-parity` to KiCad and
+`--netlist` to hyperdrc, and compares those findings by type, items and message. Reports are deleted
 before each run, so a failed checker can never leave an old report standing in. The same job
 fails when the installed KiCad is not the release `tests/kicad/expect.json` holds the answers
 of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exactly what
@@ -187,7 +203,7 @@ that the map does not have.
 | `include/hd/`, `src/` | Checker library and CLI ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)) |
 | `tests/` | Catch2 unit tests (synthetic boards, brute-force cross-checks, mutation fuzzing; about 95% line coverage) and Python tests of the tools, the plugin, the `tests/kicad` scripts (without KiCad) and the plan's consistency |
 | `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
-| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the polygon kernel and area tests; the creepage engine; the ports of KiCad's integer, arc and pad geometry; the scan and the parallel reader of large files (`-DHD_FUZZ=ON`, Clang). `sexpr_mutator.hpp`: the board reader's mutator, which changes full S-expressions. Seed corpora, including a board for each kind of item and inputs that once failed, in `fuzz/corpus*` |
+| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the netlist reader and schematic parity checks; the outline check (`fuzz_outline`); the polygon kernel, area tests and KiCad polygons (`fuzz_kicad_poly`); the creepage engine; the ports of KiCad's integer, arc and pad geometry; the scan and the parallel reader of large files (`-DHD_FUZZ=ON`, Clang). `sexpr_mutator.hpp`: the board reader's mutator, which changes full S-expressions. Seed corpora, including a board for each kind of item and inputs that once failed, in `fuzz/corpus*` |
 | `tools/` | `bench.py`: speed, peak memory and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `bench_history.py`: the benchmark record of each commit, and the instruction budget that CI holds it to (`perf_budget.json`; `perf_slowdown.c` is the slowdown put in on purpose that tests the gate); `stage_compare.py`: the stage times and the reports of two builds; `compare_builds.py`: compares two builds on speed and findings; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `kicad_types.py`: the scope map and its comparison with KiCad; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue, boards for the reader's fuzz corpus; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `old_formats.py`: boards in the formats of KiCad 6 to 9 against their upgraded copies; `platform_reports.py`: writes the reports of one platform and compares those of all platforms; `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |

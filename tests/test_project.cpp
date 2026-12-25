@@ -74,6 +74,59 @@ TEST_CASE("project rules and KiCad 9 net classes", "[project]") {
     CHECK(has(notes, "net class Phantom is assigned but not defined"));
 }
 
+TEST_CASE("the microvia diameter of a net's classes replaces the board minimum", "[project]") {
+    auto project = [](const std::string& default_class) {
+        return R"({"board": {"design_settings": {"rules": {"min_microvia_diameter": 0.2, "min_microvia_drill": 0.1}}},
+          "net_settings": {"classes": [)" + default_class + R"(
+            {"name": "Large", "microvia_diameter": 0.35, "microvia_drill": 0.15, "priority": 0},
+            {"name": "Small", "microvia_diameter": 0.15, "microvia_drill": 0.05, "priority": 1},
+            {"name": "Plain", "clearance": 0.1, "priority": 2}],
+          "netclass_assignments": {"BOTH": ["Small", "Large"], "PLAIN_SMALL": ["Plain", "Small"], "GHOST": ["Ghost"],
+                                   "PLAIN": ["Plain"], "DEF": ["Default"], "DEF_SMALL": ["Default", "Small"]},
+          "netclass_patterns": [{"netclass": "Large", "pattern": "L*"}, {"netclass": "Small", "pattern": "S*"}]}})";
+    };
+    auto minimum = [](const Rules& r, const char* net) { return r.min_microvia_diameter_in(r.classes_by_priority(net)); };
+    auto load = [&](const std::string& default_class) {
+        Rules r;
+        std::vector<std::string> notes;
+        apply_project(parse_json(project(default_class)), r, notes);
+        // The classes that set a value are the same whatever Default says.
+        CHECK(minimum(r, "L1") == 350000);
+        CHECK(minimum(r, "S1") == 150000);  // below the board minimum
+        CHECK(minimum(r, "BOTH") == 350000);  // the higher priority, not the larger or the first
+        CHECK(minimum(r, "PLAIN_SMALL") == 150000);
+        CHECK(minimum(r, "DEF_SMALL") == 150000);
+        CHECK(r.min_microvia_diameter == 200000);
+        CHECK(r.min_microvia_drill == 100000);  // a class's drill is only a preferred size
+        return r;
+    };
+    SECTION("Default's value, for nets without a class and classes without a value") {
+        Rules r = load(R"({"name": "Default", "microvia_diameter": 0.25},)");
+        for (const char* net : {"", "X", "PLAIN", "GHOST", "DEF"}) CHECK(minimum(r, net) == 250000);
+    }
+    SECTION("a Default of 0 is a value") {
+        Rules r = load(R"({"name": "Default", "microvia_diameter": 0},)");
+        for (const char* net : {"", "X", "PLAIN", "GHOST", "DEF"}) CHECK(minimum(r, net) == 0);
+    }
+    SECTION("Default without a value: the board minimum without a class, none with one") {
+        Rules r = load(R"({"name": "Default", "clearance": 0.2},)");
+        for (const char* net : {"", "X"}) CHECK(minimum(r, net) == 200000);
+        for (const char* net : {"PLAIN", "GHOST", "DEF"}) CHECK(minimum(r, net) == 0);
+    }
+    SECTION("no Default class in the file: KiCad's own, 0.3 mm") {
+        Rules r = load("");
+        for (const char* net : {"", "X", "PLAIN", "GHOST", "DEF"}) CHECK(minimum(r, net) == 300000);
+    }
+    SECTION("no net settings: KiCad's own Default class; no project: the board minimum") {
+        Rules r;
+        r.min_microvia_diameter = 120000;
+        CHECK(minimum(r, "X") == 120000);
+        std::vector<std::string> notes;
+        apply_project(parse_json("{}"), r, notes);
+        CHECK(minimum(r, "X") == 300000);
+    }
+}
+
 TEST_CASE("KiCad 6/7 projects list members inside each class", "[project]") {
     const char* kicad6 = R"({"net_settings": {"classes": [
         {"name": "Default", "clearance": 0.2, "nets": ["GND"]},

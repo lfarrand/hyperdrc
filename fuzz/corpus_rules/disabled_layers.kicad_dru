@@ -1,0 +1,5 @@
+(version 1)
+(rule a (layer inner) (condition "A.Layer == 'In5.Cu'") (constraint track_width (min 0.5mm)))
+(rule b (layer "In*.Cu") (constraint disallow track via))
+(rule c (layer "In5.Cu") (constraint disallow track))
+(rule d (condition "A.existsOnLayer('In5.Cu') || A.existsOnLayer('In*.Cu')") (constraint edge_clearance (min 1mm)))

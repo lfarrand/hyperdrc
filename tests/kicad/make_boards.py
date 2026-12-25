@@ -12,9 +12,14 @@ are identical every time they are written.
 """
 import json
 import os
+import sys
 import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
+import schematic  # noqa: E402
+from schematic import NO_CONNECT, quote  # noqa: E402
+
 NAMESPACE = uuid.UUID("6f0c6d3e-1c39-4a3c-9a49-6d1f0c2a7e11")
 
 
@@ -34,6 +39,10 @@ class Board:
         self.dru = dru
         self.default_class = default_class or {}
         self.project_patterns = []
+        self.net_settings = True      # False: a project file without net_settings
+        self.symbols = None   # tools/schematic.py: a schematic beside the board
+        self.text = None      # the whole board file, instead of the items
+        self.paste = False     # list the paste layers (KiCad then reads the pads' paste layers)
 
     def uuid(self, fixed=None):
         if fixed:
@@ -93,6 +102,8 @@ class Board:
         return self
 
     def pcb(self):
+        if self.text is not None:
+            return self.text
         cu = self.copper()
         ids = [0] + [4 + 2 * (i - 1) for i in range(1, self.inner + 1)] + [2]
         layers = "\n".join('\t\t(%d "%s" signal)' % (i, n) for i, n in zip(ids, cu))
@@ -100,6 +111,8 @@ class Board:
                    '\n\t\t(1 "F.Mask" user)\n\t\t(3 "B.Mask" user)\n\t\t(25 "Edge.Cuts" user)'
                    '\n\t\t(31 "F.CrtYd" user "F.Courtyard")\n\t\t(29 "B.CrtYd" user "B.Courtyard")'
                    '\n\t\t(35 "F.Fab" user)\n\t\t(33 "B.Fab" user)')
+        if self.paste:
+            layers += '\n\t\t(13 "F.Paste" user)\n\t\t(15 "B.Paste" user)'
         nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(self.nets))
         return ('(kicad_pcb\n\t(version 20241229)\n\t(generator "hyperdrc-tests")\n\t(generator_version "9.0")\n'
                 '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")\n'
@@ -117,8 +130,10 @@ class Board:
         ns = {"classes": classes, "meta": {"version": 4}}
         if self.project_patterns:
             ns["netclass_patterns"] = self.project_patterns
-        return {"board": {"design_settings": ds}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
-                "net_settings": ns}
+        project = {"board": {"design_settings": ds}, "meta": {"filename": self.name + ".kicad_pro", "version": 3}}
+        if self.net_settings:
+            project["net_settings"] = ns
+        return project
 
     def write(self, folder=HERE):
         with open(os.path.join(folder, self.name + ".kicad_pcb"), "w", encoding="utf-8", newline="\n") as f:
@@ -132,6 +147,9 @@ class Board:
                 f.write(self.dru)
         elif os.path.exists(dru):
             os.remove(dru)
+        if self.symbols is not None:
+            with open(os.path.join(folder, self.name + ".kicad_sch"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(schematic.schematic(self.name, self.symbols, self.uuid))
 
 
 def kicad_limits():
@@ -344,6 +362,128 @@ def pad_shapes():
     return b
 
 
+def padstacks():
+    """Item 58: one pad for each message of KiCad's pad checks (padstack, padstack_invalid and
+    through_hole_pad_without_hole) that a file can give, some pads near a limit with no finding,
+    padstacks with the fault on some of their layers, and net ties whose drawn copper joins
+    pads (shorting_items). Every pad is alone in its footprint, and nothing is near it."""
+    b = Board("padstacks", inner=2)
+    b.paste = True
+    b.outline(0, 0, 100, 80)
+    front, both = '(layers "F.Cu" "F.Mask" "F.Paste")', '(layers "*.Cu" "*.Mask")'
+    prop = "(property pad_prop_%s)"
+    custom = '(options (clearance outline) (anchor circle)) (primitives %s)'
+    rect = "(gr_rect (start %s) (end %s) (width 0) (fill yes))"
+
+    def smd(shape="rect", body="", layers=front, size="1 1", kind="smd"):
+        return "1", kind, shape, "(size %s) %s %s" % (size, layers, body)
+
+    def hole(kind, shape, drill, body="", layers=both):
+        return "1" if kind == "thru_hole" else "", kind, shape, "(size 1 1) %s %s %s" % (drill, layers, body)
+
+    def pth(*a, **k):
+        return hole("thru_hole", *a, **k)
+
+    def npth(*a, **k):
+        return hole("np_thru_hole", *a, **k)
+
+    def on(*names):
+        return smd(layers="(layers %s)" % " ".join('"%s"' % n for n in names))
+    own_layers = '(stackup (layer "F.Cu") (layer "In1.Cu") (layer "In2.Cu") (layer "B.Cu"))'
+    small = " ".join('(layer "%s" (shape circle) (size 0.8 0.8))' % n for n in ("In1.Cu", "B.Cu"))
+    cases = [
+        ("nodrill", pth("circle", "")), ("drill0", pth("circle", "(drill 0)")), ("npth0", npth("circle", "(drill 0)")),
+        ("npthnodrill", npth("rect", "")), ("slot0", pth("oval", "(drill oval 0.5 0)")),
+        ("drill4nm", pth("circle", "(drill 0.000004)")), ("drill5nm", pth("circle", "(drill 0.000005)")),
+        ("allhole", pth("circle", "(drill 1)")), ("ring", pth("circle", "(drill 0.9)")),
+        ("corners", pth("rect", "(drill 1)")), ("slotover", pth("rect", "(drill oval 2 1.2)")),
+        ("holeoutside", npth("rect", "(drill 0.5 (offset 2 0))")), ("holeonedge", npth("rect", "(drill 0.5 (offset 0.5 0))")),
+        ("clearance", smd(body="(clearance -0.1)")), ("mask", smd(body="(solder_mask_margin -1.1)")),
+        ("maskequal", smd(body="(solder_mask_margin -1)")), ("paste", smd(body="(solder_paste_margin -1)")),
+        ("pasteboth", smd(body="(solder_paste_margin -0.5) (solder_paste_margin_ratio -0.5)")),
+        ("pasteless", smd(body="(solder_paste_margin -0.999999)")),
+        ("chamferlow", smd("roundrect", "(chamfer_ratio -0.1) (chamfer top_left)")),
+        ("chamferhigh", smd("roundrect", "(chamfer_ratio 50.1) (chamfer top_left)", size="0.02 0.02")),
+        ("delta", smd("trapezoid", "(rect_delta 1.000001 0)")), ("deltaequal", smd("trapezoid", "(rect_delta 0 1)")),
+        ("islands", smd("custom", custom % (rect % ("1 0", "2 1")), size="0.4 0.4")),
+        ("corner", smd("custom", custom % (rect % ("0 0", "1 1") + rect % ("1 1", "2 2")), size="0.4 0.4")),
+        ("side", smd("custom", custom % (rect % ("0 0", "1 1") + rect % ("1 0", "2 1")), size="0.4 0.4")),
+        # KiCad moves the arc's middle point and draws the short part of this circle.
+        ("arcother", smd("custom", custom % "(gr_arc (start 1.2 -1.33124) (mid 1.08879 0.5) (end 1 -0.69332) (width 0.1))",
+                         size="0.4 0.4")),
+        # The loop that turns the other way goes away when KiCad grows the polygon by its line.
+        ("crossed", smd("custom", custom % ("(gr_poly (pts (xy 0 -1) (xy 2 1) (xy 2 -0.6) (xy 0 0.6)) (width 0.1) (fill yes))"),
+                        size="0.4 0.4")),
+        ("maskparts", smd("custom", (custom % "(gr_line (start 0 0) (end 1 0) (width 0.2))") + " (solder_mask_margin -0.3)",
+                          size="0.4 0.4")),
+        ("fiducial", npth("rect", "(drill 0.5)", prop % "fiducial_glob")), ("local", npth("rect", "(drill 0.5)", prop % "fiducial_loc")),
+        ("testpoint", npth("rect", "(drill 0.5)", prop % "testpoint")), ("heatsink", npth("rect", "(drill 0.5)", prop % "heatsink")),
+        ("castellated", smd(body=prop % "castellated")), ("mechanical", smd(body=prop % "mechanical")),
+        ("bga", pth("rect", "(drill 0.5)", prop % "bga")), ("pressfit", pth("rect", "(drill oval 0.6 0.4)", prop % "pressfit")),
+        ("connector", smd(kind="connect")), ("bothsides", on("F.Cu", "B.Cu")), ("maskside", on("F.Cu", "B.Mask")),
+        ("pasteside", on("F.Cu", "B.Paste")), ("inner", on("In1.Cu")), ("pasteonly", on("F.Paste")),
+        ("innerhole", pth("circle", "(drill 0.5)", layers='(layers "In1.Cu")')),
+        ("ownlayers", pth("circle", "(drill 0.5)", layers='(layers "In1.Cu")'), own_layers),
+        ("three", smd(body="(clearance -0.1) (padstack (mode front_inner_back))")),
+        ("size0", smd(body='(padstack (mode custom) (layer "B.Cu" (shape rect)))')),
+        ("twolayers", pth("circle", "(drill 0.9)", "(padstack (mode custom) %s)" % small)),
+    ]
+    place = iter([(5 + 7 * i, 5 + 7 * j) for j in range(11) for i in range(13)])
+    for ref, (number, kind, shape, body), *extra in cases:
+        x, y = next(place)
+        b.footprint(ref, x, y, 0, [(number, kind, shape, (0, 0), 0, body)], extra=extra[0] if extra else "")
+
+    def line(layer="F.Cu", x0=0, x1=2, w=0.2):
+        return ('(fp_line (start %g 0.05) (end %g 0) (stroke (width %g) (type solid)) (layer "%s") (uuid "%s"))'
+                % (x0, x1, w, layer, b.uuid()))
+
+    def tie(ref, extra, numbers=("1", "2"), angle=0):
+        x, y = next(place)
+        b.footprint(ref, x, y, angle, [(n, "smd", "rect", (1.9 * i, 0.1 * i), 0, '(size 1 1) (layers "F.Cu" "F.Mask")')
+                                       for i, n in enumerate(numbers)], extra=extra)
+    together, apart = '(net_tie_pad_groups "1,2") ', '(net_tie_pad_groups "1" "2") '
+    tie("tieok", together + line())
+    tie("tie", apart + line())
+    tie("tienogroup", together + line(), ("1", "3"))
+    tie("tieinner", apart + line("In1.Cu") + line("In2.Cu"))
+    tie("tietwice", apart + line() + line("B.Cu"))
+    tie("tieshort", apart + line(x1=0.9))
+    tie("tieturned", apart + '(fp_poly (pts (xy 0 -0.2) (xy 2 -0.3) (xy 2.1 0.2) (xy 0.1 0.3)) (stroke (width 0) (type solid))'
+        ' (fill yes) (layer "F.Cu") (uuid "%s"))' % b.uuid(), angle=33)
+    # An unplated pad has its shape on each layer, also where it has no copper.
+    x, y = next(place)
+    b.footprint("tieunplated", x, y, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask")'),
+                                         ("", "np_thru_hole", "circle", (2, 0), 0, '(size 1 1) (drill 0.4) (layers "*.Mask")')],
+                extra=together + line(x1=1.5))
+    return b
+
+
+def footprint_faults():
+    """KiCad 10.0.9 checks the type and each distinct unknown pad number on the footprint."""
+    b = Board("footprint_faults", severities={"footprint_type_mismatch": "warning"})
+    b.outline(0, 0, 90, 40)
+    b.paste = True
+    smd = ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "$S.Cu" "$S.Mask")')
+    pth = ("2", "thru_hole", "circle", (3, 0), 0, '(size 1 1) (drill 0.5) (layers "*.Cu" "*.Mask")')
+    hole = ("3", "np_thru_hole", "circle", (6, 0), 0, '(size 1 1) (drill 1) (layers "*.Cu" "*.Mask")')
+    aperture = ("4", "smd", "rect", (9, 0), 0, '(size 1 1) (layers "$S.Paste")')
+    connector = ("5", "connect", "rect", (12, 0), 0, smd[-1])
+    b.footprint("MIX", 5, 8, 0, [smd, pth], extra='(attr smd board_only exclude_from_bom)')
+    b.footprint("OK", 25, 8, 0, [pth, smd], extra='(attr through_hole)')
+    b.footprint("BACK", 45, 8, 90, [smd], back=True, extra='(attr through_hole dnp)')
+    b.footprint("BOTH", 65, 8, 0, [smd], extra='(attr smd through_hole)')
+    b.footprint("NONE", 5, 18, 0, [smd, pth], extra='(attr board_only)')
+    b.footprint("SKIP", 25, 18, 0, [hole, aperture, connector], extra='(attr through_hole) (net_tie_pad_groups "3,4,5")')
+    b.footprint("MECH", 45, 18, 0, [smd, pth[:-1] + (pth[-1] + " (property pad_prop_mechanical)",)], extra='(attr smd)')
+    b.footprint("EMPTY", 65, 18, 0, [], extra='(attr smd) (net_tie_pad_groups "A")')
+    b.footprint("TIE", 5, 28, 0, [smd, pth], back=True,
+                extra='(attr smd) (net_tie_pad_groups " 1, 2, X, ,X " "1, Y, X")')
+    b.footprint("DEFAULT", 45, 28, 0, [("1", "smd", "rect", (0, 0), 0, "(size 1 1)")],
+                extra='(attr through_hole) (net_tie_pad_groups "1")')
+    b.footprint("ESC", 25, 28, 0, [("A,B",) + smd[1:]], extra=r'(net_tie_pad_groups "A\\,B" "A\\,B")')
+    return b
+
+
 def pad_rules():
     """Item 5: pads against tracks, vias, pads and the outline, and KiCad's pad exemptions: pads
     without a net, one logical pad on two nets, net ties, clearance overrides, free pads,
@@ -458,23 +598,33 @@ def pad_holes():
     return b
 
 
+UVIA_CLASSES = [{"name": "ULARGE", "priority": 0, "microvia_diameter": 0.35, "microvia_drill": 0.15},
+                {"name": "USMALL", "priority": 1, "microvia_diameter": 0.15, "microvia_drill": 0.05},
+                {"name": "PLAIN", "priority": 2, "clearance": 0.2}]
+UVIA_PATTERNS = [{"netclass": "ULARGE", "pattern": "UL*"}, {"netclass": "USMALL", "pattern": "U*S*"},
+                 {"netclass": "PLAIN", "pattern": "PL*"}]
+
+
 def via_types():
     """Item 2 (plan): micro, blind and buried vias, which KiCad checks against their own
     minimums. KiCad 10.0.8 applies min_microvia_diameter and min_microvia_drill to microvias
     (an implicit rule "A.Via_Type == 'Micro'") and the through-via minimums to blind and buried
-    vias; the old "allow microvias / blind and buried vias" settings are read and ignored. The
-    Default class's microvia sizes equal the board's, so its netclass rule for microvias (whose
-    minimum is the class's microvia diameter) gives the same answer. Hole to hole: two vias are
+    vias; the old "allow microvias / blind and buried vias" settings are read and ignored.
+    Item 62: a net class's microvia diameter replaces the board's minimum for the microvias of
+    that class, a smaller one too. Its microvia drill is only a preferred size, so the board's
+    drill minimum stays. A class without the value, and a via without a class or a net, get
+    Default's; of two classes the one with the higher priority decides. Hole to hole: two vias are
     tested only when they share a copper layer (blind and buried holes are drilled before
     lamination), and two microvias never. Every pair is on one net, so only holes are tested."""
     b = Board("via_types", inner=4,
               rules={"min_via_diameter": 0.5, "min_through_hole_diameter": 0.3, "min_microvia_diameter": 0.2,
                      "min_microvia_drill": 0.1, "min_via_annular_width": 0.1, "min_hole_to_hole": 0.25},
-              default_class={"microvia_diameter": 0.2, "microvia_drill": 0.1})
+              default_class={"microvia_diameter": 0.25, "microvia_drill": 0.1}, classes=UVIA_CLASSES)
+    b.project_patterns = UVIA_PATTERNS
     b.outline(-5, -5, 55, 25)
     micro = ("F.Cu", "In1.Cu")
     # Sizes, one via each.
-    b.via(0, 0, 0.15, 0.1, "M1", micro, extra=" micro")      # diameter < 0.2; ring 0.025 < 0.1
+    b.via(0, 0, 0.15, 0.1, "M1", micro, extra=" micro")      # diameter < 0.25; ring 0.025 < 0.1
     b.via(5, 0, 0.3, 0.08, "M2", micro, extra=" micro")      # drill < 0.1: microvia_drill_out_of_range
     b.via(10, 0, 0.3, 0.1, "M3", micro, extra=" micro")      # fine as a microvia (too small for a through via)
     b.via(15, 0, 0.45, 0.25, "B1", ("F.Cu", "In2.Cu"), extra=" blind")    # diameter < 0.5, drill < 0.3
@@ -499,6 +649,42 @@ def via_types():
                                    '(size 1.2 1.2) (drill 0.8) (layers "*.Cu" "*.Mask") (net %d "H7")' % b.net("H7"))])
     b.via(35.7, 10, 0.3, 0.1, "H7", micro, extra=" micro")                 # holes 0.25 apart: fine
     b.via(34.35, 10, 0.3, 0.1, "H7", micro, extra=" micro")                # holes 0.2 apart: hole_to_hole
+    # Microvias of net classes. The rings under 0.1 are annular_width findings as well.
+    b.via(0, 20, 0.3, 0.1, "UL1", micro, extra=" micro")      # over the board's 0.2, under the class's 0.35
+    b.via(5, 20, 0.35, 0.12, "UL2", micro, extra=" micro")    # fine: the class's drill, 0.15, is no minimum
+    b.via(10, 20, 0.17, 0.1, "US1", micro, extra=" micro")    # under the board's 0.2, over the class's 0.15: no diameter finding
+    b.via(15, 20, 0.14, 0.1, "US2", micro, extra=" micro")    # under the class's 0.15
+    b.via(20, 20, 0.32, 0.08, "US3", micro, extra=" micro")   # the class's drill, 0.05, doesn't relax the board's 0.1
+    b.via(25, 20, 0.3, 0.1, "ULS1", micro, extra=" micro")    # in both classes: ULARGE has the higher priority
+    b.via(30, 20, 0.22, 0.1, "PL1", micro, extra=" micro")    # a class without the value: Default's 0.25
+    b.via(35, 20, 0.22, 0.1, "D1", micro, extra=" micro")     # no class: Default's
+    b.via(40, 20, 0.22, 0.1, "", micro, extra=" micro")       # no net: Default's
+    return b
+
+
+def uvia_default_unset():
+    """Item 62: the Default class has no microvia diameter. A via without a class then keeps the
+    board's minimum. A class without the value has no minimum at all: KiCad copies Default's
+    missing value into the net's class as -1 (NET_SETTINGS::addMissingDefaults). A net assigned
+    to Default by a pattern has a class in this sense."""
+    b = Board("uvia_default_unset", inner=2, rules={"min_microvia_diameter": 0.2, "min_microvia_drill": 0.1},
+              classes=UVIA_CLASSES)
+    b.project_patterns = UVIA_PATTERNS + [{"netclass": "Default", "pattern": "DEF*"}]
+    b.outline(-5, -5, 25, 5)
+    # PL1 and DEF1 are not reported.
+    for i, (net, size) in enumerate([("D1", 0.18), ("PL1", 0.18), ("UL1", 0.3), ("", 0.18), ("DEF1", 0.18)]):
+        b.via(5 * i, 0, size, 0.1, net, ("F.Cu", "In1.Cu"), extra=" micro")
+    return b
+
+
+def uvia_no_classes():
+    """Item 62: a project without net_settings. KiCad's own Default class is then used, with a
+    microvia diameter of 0.3 mm, whatever the board's minimum is."""
+    b = Board("uvia_no_classes", inner=2, rules={"min_microvia_diameter": 0.2, "min_microvia_drill": 0.1})
+    b.net_settings = False
+    b.outline(-5, -5, 25, 5)
+    for i, (net, size) in enumerate([("D1", 0.29), ("D1", 0.3), ("", 0.29)]):                   # 0.3 is fine
+        b.via(5 * i, 0, size, 0.1, net, ("F.Cu", "In1.Cu"), extra=" micro")
     return b
 
 
@@ -1119,6 +1305,18 @@ def creep_slot():
     smd_pad(b, "P1", 6, 15, 2, 2, "HV")
     smd_pad(b, "P2", 18, 15, 2, 2, "LV")
     b.raw('\t(gr_rect (start 11.5 10) (end 12.5 20) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    return b
+
+
+def creep_round_slot():
+    """creep_slot with rounded cutouts: a slot whose ends are half circles, and a wider one with a
+    corner radius. The path goes round both."""
+    b = creep_board("creep_round_slot", HV_RULE.replace("6mm", "25mm"))
+    smd_pad(b, "P1", 6, 15, 2, 2, "HV")
+    smd_pad(b, "P2", 23, 15, 2, 2, "LV")
+    for x0, x1, r in ((10.5, 11.5, 0.5), (15, 18, 1)):
+        b.raw('\t(gr_rect (start %g 10) (end %g 20) (radius %g) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+            x0, x1, r, b.uuid()))
     return b
 
 
@@ -1771,20 +1969,259 @@ def track_shape():
     return b
 
 
+def parity_footprint(b, ref, x, y, pads, value="1k", lib_id="hyperdrc:R", fields=None, attr=""):
+    """A footprint with a value and fields. pads: (number, net), 3 mm apart, or a whole pad after
+    its (at ...) as a third element: (number, "kind shape", body)."""
+    out = ['\t(footprint %s (layer "F.Cu") (uuid "%s") (at %g %g 0)' % (quote(lib_id), b.uuid(), x, y)]
+    texts = {"Reference": ref, "Value": value, "Datasheet": "", "Description": ""}
+    texts.update(fields or {})
+    out += ['\t\t(property %s %s (at 0 -3 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))' % (
+        quote(k), quote(v), b.uuid()) for k, v in texts.items()]
+    if attr:
+        out.append("\t\t(attr %s)" % attr)
+    for i, (number, net, *more) in enumerate(pads):
+        shape, body = (net, more[0]) if more else ("smd rect", '(size 1 1) (layers "F.Cu" "F.Mask")%s' % (
+            ' (net %d %s)' % (b.net(net), quote(net)) if net else ""))
+        out.append('\t\t(pad %s %s (at %g 0 0) %s (uuid "%s"))' % (quote(number), shape, 3 * i, body, b.uuid()))
+    b.items.append("\n".join(out + ["\t)"]))
+
+
+def schematic_parity():
+    """The board against its schematic (item 60): every finding of KiCad's schematic parity test,
+    and next to each a case that must not be one."""
+    b = Board("schematic_parity", severities={"footprint_filters_mismatch": "warning", "missing_footprint": "error"})
+    b.outline(0, 0, 80, 80)
+    ab = [("1", "A"), ("2", "B")]
+
+    def part(ref, x, y, pads=ab, symbol=None, **kw):
+        parity_footprint(b, ref, x, y, pads, **kw)
+        if symbol is not None:
+            sym = {"reference": ref, "value": "1k", "footprint": "hyperdrc:R", "pins": ab}
+            sym.update(symbol)
+            b.symbols.append(sym)
+    b.symbols = []
+    # Agrees: the same fields, and a datasheet "~", which KiCad takes for an empty one.
+    part("R1", 5, 5, fields={"MPN": 'a "b" \\c', "Datasheet": "~"}, symbol={"fields": {"MPN": 'a "b" \\c'}})
+    # One reference three times, in upper and lower case; a board-only one is no duplicate.
+    part("R2", 5, 10, symbol={})
+    part("R2", 15, 10)
+    part("r2", 25, 10)
+    part("R2", 35, 10, attr="board_only")
+    # A symbol without a footprint; footprints without a symbol; a symbol that is not for the board.
+    b.symbols.append({"reference": "R3", "value": "3k3", "footprint": "hyperdrc:R", "pins": ab})
+    b.symbols.append({"reference": "R4", "value": "no footprint", "pins": ab})
+    part("H1", 5, 15)
+    part("H2", 15, 15, attr="exclude_from_bom board_only")
+    part("H3", 25, 15, symbol={"on_board": False})
+    # Value, footprint and both attributes; then attributes that agree.
+    part("R5", 5, 20, value="2k2", lib_id="other:R", attr="smd dnp", symbol={"in_bom": False})
+    part("R6", 15, 20, attr="exclude_from_bom dnp", symbol={"in_bom": False, "dnp": True})
+    # A library name in other upper and lower case is another one.
+    part("R7", 25, 20, lib_id="Hyperdrc:R", symbol={})
+    # Footprint filters: none fits; one fits in other case; the library's name counts only for a
+    # filter with a colon.
+    part("R8", 5, 25, symbol={"filters": "C_* hyperdrc?R other:*"})
+    part("R9", 15, 25, symbol={"filters": "C_* r"})
+    part("R10", 25, 25, symbol={"filters": "HYPER*:?"})
+    part("R11", 35, 25, symbol={"filters": "hyperdrc*"})
+    # Fields: one missing; two that differ (KiCad reports the first); one only on the board.
+    part("R12", 5, 30, symbol={"fields": {"MPN": "x"}})
+    part("R13", 15, 30, fields={"MPN": "x", "Rating": "1 W"}, symbol={"fields": {"MPN": "y (z)", "Rating": "2 W"}})
+    part("R14", 25, 30, fields={"Note": "board"}, symbol={})
+    part("R15", 35, 30, fields={"Description": "x"}, symbol={"fields": {"Datasheet": "http://x"}})
+    # Texts with variables: the netlist has them replaced, the board's own texts do not.
+    part("R16", 45, 30, value="${REFERENCE} 1", fields={"MPN": "${VALUE}"},
+         symbol={"value": "${REFERENCE} 1", "fields": {"MPN": "${VALUE}"}})
+    # Nets: another net, no net, no such pin, no such pad (with a net, and without one).
+    part("U1", 5, 40, [("1", "B"), ("2", ""), ("9", "A"), ("", "A"), ("8", "")],
+         symbol={"pins": [("1", "A"), ("2", "B"), ("3", "C"), ("4", None)]})
+    # Two pads of an unconnected pin; a pad of a no-connect pin with a net of its own name.
+    part("U2", 25, 40, [("1", "unconnected-(U2-Pad1)"), ("1", "unconnected-(U2-Pad1)_1"), ("2", "unconnected-(U2-Pad2)")],
+         symbol={"pins": [("1", NO_CONNECT), ("2", None)]})
+    nc = '(size 1 1) (layers "F.Cu" "F.Mask") (net %d %s) (pintype "passive+no_connect")'
+    part("U3", 45, 40, [("1", "smd rect", nc % (b.net("D_1"), quote("D_1"))), ("2", "D_1")],
+         symbol={"pins": [("1", "D"), ("2", "D")]})
+    # Stacked pins: each number has the pin's net, and the pin itself has no pad.
+    part("U4", 5, 50, [("1", "A"), ("2", "A"), ("3", "B"), ("7", "C"), ("4", "C")],
+         symbol={"pins": [("[1-3]", "A"), ("[5,7]", "C")]})
+    # An unplated hole and a pad without copper have no number.
+    hole = '(size 1 1) (drill 1) (layers "*.Cu" "*.Mask")'
+    part("U5", 25, 50, [("1", "A"), ("2", "np_thru_hole circle", hole), ("3", "smd rect", '(size 1 1) (layers "F.Paste")')],
+         symbol={"pins": [("1", "A"), ("3", "C")]})
+    # Net names with an overbar and with a slash.
+    part("U6", 45, 50, [("1", "~{RST}"), ("2", "A{slash}B")], symbol={"pins": [("1", "~{RST}"), ("2", "A{slash}B")]})
+    return b
+
+
+def schematic_parity_old():
+    """A board file from before KiCad 6 (its last format that has every item's uuid): texts
+    instead of fields, %R for the reference, overbars as ~RST~, "virtual" for a footprint that is
+    not in the bill of materials. R1 agrees, R2 differs in that attribute only, and R3 has its
+    nets the other way round."""
+    b = Board("schematic_parity_old")
+
+    def footprint(ref, x, value, attr, pads):
+        lines = ['  (footprint "hyperdrc:R" (layer "F.Cu") (tedit 0) (tstamp "%s") (at %g 10)' % (b.uuid(), x)]
+        lines += ['    (fp_text %s "%s" (at 0 %g) (layer "F.Fab") (effects (font (size 1 1))) (tstamp "%s"))' % (
+            kind, text, y, b.uuid()) for kind, text, y in (("reference", ref, -3), ("value", value, 3), ("user", "%R", 5))]
+        if attr:
+            lines.append("    (attr %s)" % attr)
+        lines += ['    (pad "%d" smd rect (at %g 0) (size 1 1) (layers "F.Cu" "F.Mask") (net %d "%s") (tstamp "%s"))' % (
+            i + 1, 3 * i, b.net(net), net, b.uuid()) for i, net in enumerate(pads)]
+        return "\n".join(lines + ["  )\n"])
+    footprints = (footprint("R1", 5, "1k", "", ["~RST~", "GND"]) + footprint("R2", 15, "~V~1", "virtual", ["~RST~A", "GND"]) +
+                  footprint("R3", 25, "%R x", "", ["GND", "~RST~"]))
+    nets = "".join('  (net %d "%s")\n' % (i, n) for i, n in enumerate(b.nets))
+    b.text = ('(kicad_pcb (version 20210108) (generator pcbnew)\n  (general (thickness 1.6))\n  (paper "A4")\n'
+              '  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (39 "F.Mask" user) (44 "Edge.Cuts" user) (49 "F.Fab" user))\n'
+              '  (setup (pad_to_mask_clearance 0))\n%s%s'
+              '  (gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts") (width 0.05) (fill none) (tstamp "%s"))\n)\n') % (
+                  nets, footprints, b.uuid())
+    sym = {"value": "1k", "footprint": "hyperdrc:R"}
+    b.symbols = [dict(sym, reference="R1", pins=[("1", "~{RST}"), ("2", "GND")]),
+                 dict(sym, reference="R2", value="~{V}1", pins=[("1", "~{RST}A"), ("2", "GND")]),
+                 dict(sym, reference="R3", value="${REFERENCE} x", pins=[("1", "~{RST}"), ("2", "GND")])]
+    return b
+
+
 REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
                           creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks]
 
-CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_npth, creep_npth_slot, creep_notch, creep_arcs,
+CREEPAGE_BOARDS = [creep_gap, creep_conditional, creep_slot, creep_round_slot, creep_npth, creep_npth_slot, creep_notch, creep_arcs,
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
                    creep_no_net] + REVIEW_CREEPAGE_BOARDS
 
-BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
+def edge(b, shape, body, kind="gr"):
+    """A graphic on Edge.Cuts; with kind "fp", returned for a footprint's `extra`."""
+    text = '(%s_%s %s (stroke (width 0.05) (type solid)) (layer "Edge.Cuts") (uuid "%s"))' % (kind, shape, body, b.uuid())
+    return text if kind == "fp" else b.raw("\t" + text)
+
+
+def loop(b, pts, close=True):
+    """Lines on Edge.Cuts through the points."""
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:] + (pts[:1] if close else [])):
+        edge(b, "line", "(start %.6f %.6f) (end %.6f %.6f)" % (x0, y0, x1, y1))
+
+
+def edge_texts(b):
+    """Every kind of text KiCad looks for on Edge.Cuts, at x 65 to 95: on the board, and in a
+    footprint turned by 30 degrees."""
+    on = '(layer "Edge.Cuts") (uuid "%s")'
+    font = "(effects (font (size 1 1) (thickness 0.15)))"
+    b.raw('\t(gr_text "t" (at 65 5 45) %s %s)' % (on % b.uuid(), font))
+    b.raw('\t(gr_text_box "b" (start 70 5) (end 76 9) (margins 1 1 1 1) %s %s (border yes) (stroke (width 0.1) (type solid)))' % (
+        on % b.uuid(), font))
+    b.raw('\t(dimension (type aligned) %s (pts (xy 65 15) (xy 75 15)) (height 2)'
+          ' (gr_text "10" (at 70 16) (layer "Edge.Cuts") (uuid "%s") %s)'
+          ' (format (prefix "") (suffix "") (units 3) (units_format 1) (precision 4))'
+          ' (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (extension_height 0.58) (extension_offset 0.5)))' % (
+              on % b.uuid(), b.uuid(), font))
+    line = "(stroke (width 0.1) (type solid))"
+    cells = " ".join('(table_cell "c" (start %g 20) (end %g 23) (margins 1 1 1 1) (span 1 1) (layer "Edge.Cuts") (uuid "%s") %s)' % (
+        x, x + 5, b.uuid(), font) for x in (65, 70))
+    b.raw('\t(table (column_count 2) %s (border (external yes) (header yes) %s) (separators (rows yes) (cols yes) %s)'
+          ' (column_widths 5 5) (row_heights 3) (cells %s))' % (on % b.uuid(), line, line, cells))
+    b.raw('\t(barcode (at 88 8 0) (layer "Edge.Cuts") (size 3 3) (text "b") (text_height 1) (type qr) (ecc_level L)'
+          ' (hide no) (knockout no) (margins 0 0) (uuid "%s"))' % b.uuid())
+    fields = " ".join('(property "%s" "v" (at %g %g 0) (layer "Edge.Cuts")%s (uuid "%s") %s)' % (
+        name, x, y, hide, b.uuid(), font) for name, x, y, hide in (("Value", 1, 3, ""), ("Mine", 1, 4, " (hide yes)")))
+    b.footprint("T1", 80, 30, 30, [], extra=" ".join([
+        fields,
+        '(fp_text user "u" (at 0 5 0) %s %s)' % (on % b.uuid(), font),
+        '(fp_text_box "b" (start 1 6) (end 6 9) (margins 1 1 1 1) %s %s (border no) (stroke (width 0.1) (type solid)))' % (
+            on % b.uuid(), font)]))
+
+
+def outline_faults():
+    """Item 54: a closed outline whose corner has a 5 um gap (joined, no finding), and in it loops
+    with one fault each: open by 1 mm and by 11 um, crossing themselves, doubled, too small; two
+    rectangles and a rectangle and a circle that cross; a footprint's own open outline and one
+    that is closed; a lone arc. And text on Edge.Cuts."""
+    b = Board("outline_faults")
+    loop(b, [(0, 0), (100, 0), (100, 60), (0, 60), (0, 0.005)], close=False)
+    loop(b, [(5, 5), (15, 5), (15, 12), (5, 12), (5, 6)], close=False)
+    loop(b, [(20, 5), (30, 5), (30, 12), (20, 12), (20, 5.011)], close=False)
+    loop(b, [(35, 5), (45, 12), (45, 5), (35, 12)])
+    loop(b, [(50, 5), (60, 5), (60, 12), (50, 12)])
+    edge(b, "line", "(start 50 5) (end 60 5)")
+    edge(b, "rect", "(start 5 20) (end 15 30) (fill no)")
+    edge(b, "rect", "(start 10 25) (end 20 35) (fill no)")
+    edge(b, "rect", "(start 25 20) (end 35 30) (fill no) (radius 2)")
+    edge(b, "circle", "(center 35 25) (end 37 25) (fill no)")
+    edge(b, "circle", "(center 45 25) (end 45.0005 25) (fill no)")
+    edge(b, "arc", "(start 50 25) (mid 55 20) (end 60 25)")
+    edge(b, "poly", "(pts (xy 5 40) (xy 15 50) (xy 15 40) (xy 5 50)) (fill no)")
+    edge(b, "curve", "(pts (xy 22 40) (xy 22 50) (xy 32 50) (xy 32 40))")
+    edge(b, "line", "(start 32 40) (end 22 40)")
+    b.footprint("J1", 42, 45, 30, [], extra=" ".join(
+        edge(b, "line", "(start %g %g) (end %g %g)" % line, "fp") for line in ((0, 0, 5, 0), (5, 0, 5, 5))))
+    b.footprint("J2", 56, 45, 45, [], extra=edge(b, "rect", "(start -2 -1) (end 2 1) (fill no)", "fp"))
+    edge_texts(b)
+    return b
+
+
+def outline_cross():
+    """Item 54: contours that cross themselves, on a board where every loop is closed: KiCad looks
+    for this only then. A loop of lines, a polygon, and a curve closed by a line in a footprint;
+    and beside them a ring in a slot in the board, which is no fault."""
+    b = Board("outline_cross")
+    b.outline(0, 0, 60, 40)
+    loop(b, [(5, 5), (15, 12), (15, 5), (5, 12)])
+    edge(b, "poly", "(pts (xy 20 5) (xy 30 12) (xy 30 5) (xy 20 12)) (fill no)")
+    edge(b, "rect", "(start 35 5) (end 55 15) (fill no) (radius 3)")
+    edge(b, "circle", "(center 45 10) (end 48 10) (fill no)")
+    b.footprint("J1", 20, 30, 45, [], extra=" ".join([
+        edge(b, "curve", "(pts (xy 0 0) (xy 12 8) (xy -6 8) (xy 6 0))", "fp"), edge(b, "line", "(start 0 0) (end 6 0)", "fp")]))
+    return b
+
+
+def edge_areas():
+    """Copper well inside graphics on Edge.Cuts: KiCad measures the edge clearance to a solid one's
+    whole area (a polygon, circle or rectangle, with a pad, track, via and zone fill in them, and
+    a footprint's own), and to the lines of one that is hatched or not filled. And a rectangle's
+    rounded corner."""
+    b = Board("edge_areas")
+    b.outline(0, 0, 60, 40)
+    edge(b, "poly", "(pts (xy 5 5) (xy 15 5) (xy 15 15) (xy 5 15)) (fill yes)")
+    smd_pad(b, "U1", 10, 10, 1, 1, "A")
+    edge(b, "poly", "(pts (xy 20 5) (xy 30 5) (xy 30 15) (xy 20 15)) (fill no)")
+    b.via(25, 10, 0.8, 0.4, "A")
+    edge(b, "circle", "(center 40 10) (end 45 10) (fill yes)")
+    b.track(38, 10, 42, 10, 0.25, "F.Cu", "A")
+    edge(b, "rect", "(start 5 20) (end 15 30) (fill yes)")
+    b.via(10, 25, 0.8, 0.4, "A")
+    edge(b, "rect", "(start 20 20) (end 30 30) (fill hatch)")
+    b.track(24, 25, 26, 25, 0.25, "F.Cu", "A")
+    edge(b, "circle", "(center 40 25) (end 45 25) (fill yes)")
+    pts = "(pts (xy 38 23) (xy 42 23) (xy 42 27) (xy 38 27))"
+    b.raw('\t(zone (net %d) (net_name "A") (layer "B.Cu") (uuid "%s") (hatch edge 0.5) (connect_pads (clearance 0.2))'
+          ' (min_thickness 0.25) (filled_areas_thickness no) (fill yes) (polygon %s) (filled_polygon (layer "B.Cu") %s))' % (
+              b.net("A"), b.uuid(), pts, pts))
+    edge(b, "rect", "(start 45 28) (end 57 38) (fill no) (radius 4)")
+    b.via(46.3, 29.3, 0.8, 0.4, "A")          # on a corner's arc, 0.9 mm from the sides
+    b.footprint("J1", 53, 20, 30, [("1", "smd", "rect", (0, 0), 0, '(size 0.4 0.4) (layers "F.Cu") (net %d "A")' % b.net("A"))],
+                extra=edge(b, "poly", "(pts (xy -3 -2) (xy 3 -2) (xy 0 4)) (fill yes)", "fp"))
+    return b
+
+
+def outline_none():
+    """Item 54: a board without an outline is one finding about the board; text on the layer is
+    not an outline."""
+    b = Board("outline_none")
+    b.track(10, 10, 30, 10, 0.25, "F.Cu", "A")
+    b.raw('\t(gr_text "t" (at 20 20) (layer "Edge.Cuts") (uuid "%s") (effects (font (size 1 1) (thickness 0.15))))' % b.uuid())
+    return b
+
+
+BOARDS = [kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, padstacks, footprint_faults,
+          pad_rules, pad_holes, via_types, uvia_default_unset, uvia_no_classes,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit,
           arc_centres, turned_pads, net_of_group, track_shape, track_directed, track_precision, track_half_turn,
-          rule_members, group_number, group_property, group_literal] + CREEPAGE_BOARDS
+          rule_members, group_number, group_property, group_literal, schematic_parity, schematic_parity_old,
+          outline_faults, outline_cross, outline_none, edge_areas] + CREEPAGE_BOARDS
 
 
 def stable_uuids(text, given, name):
@@ -1806,13 +2243,15 @@ def stable_uuids(text, given, name):
     return re.sub(r'\(uuid "([^"]+)"\)', stable, text)
 
 
-def zone(b, net, layer, pts, priority=0, clearance=0.2, name=None):
-    """A copper pour (unfilled: zones_board has KiCad fill it)."""
+def zone(b, net, layer, pts, priority=0, clearance=0.2, name=None, teardrop=False):
+    """A copper pour (unfilled: zones_board has KiCad fill it), on one layer or a list of them."""
+    on = '(layer "%s")' % layer if isinstance(layer, str) else "(layers %s)" % " ".join('"%s"' % l for l in layer)
+    extra = (' (name "%s")' % name if name else "") + (" (attr (teardrop (type padvia)))" if teardrop else "")
     body = " ".join("(xy %g %g)" % p for p in pts)
-    b.items.append('\t(zone (net %d) (net_name "%s") (layer "%s") (uuid "%s")%s (hatch edge 0.5) (priority %d)'
+    b.items.append('\t(zone (net %d) (net_name "%s") %s (uuid "%s")%s (hatch edge 0.5) (priority %d)'
                    ' (connect_pads (clearance %g)) (min_thickness 0.25) (filled_areas_thickness no)'
                    ' (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts %s)))' % (
-                       b.net(net), net, layer, b.uuid(), ' (name "%s")' % name if name else "", priority, clearance, body))
+                       b.net(net), net, on, b.uuid(), extra, priority, clearance, body))
 
 
 def zones_board():
@@ -1988,6 +2427,238 @@ def area_rules():
     rule_area(b, "nohole", ["F.Cu", "B.Cu"], [(65, 30), (75, 30), (75, 40), (65, 40)], keepout=False)
     b.via(70, 35, 0.6, 0.3, "C3")
     return b
+
+
+EDGE = "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts'"
+# The assertions board's rules: (name, condition, expression, the rest of the rule). A condition
+# keeps each rule to items HyperDRC reads (the footprints' Reference fields are text).
+ASSERTIONS = [
+    ("holds", "A.Type == 'Via'", "A.Hole >= 0.3mm", ""),
+    ("via_size", "A.Type == 'Via'", "A.Diameter >= 0.6mm", ""),
+    ("via_width", "A.Type == 'Via'", "A.Width > 0mm", ""),                        # a via has no Width
+    ("blank", "A.Type == 'Via'", "", ""),                                         # holds
+    ("width", "A.Type == 'Track'", "A.Width >= 0.25mm", ""),
+    ("any_width", "A.Type == 'Track'", "A.Width != null", ""),
+    ("layer_ignored", "A.Type == 'Track'", "A.NetName == 'N1'", '(layer "In2.Cu") '),  # (layer) limits nothing
+    ("warn", "A.Type == 'Track'", "A.NetClass == 'HV'", "(severity warning) "),
+    ("excluded", "A.Type == 'Via' && A.Via_Type == 'Micro'", "A.NetName == 'X'", "(severity exclusion) "),
+    ("ignored", "A.Type == 'Via'", "1 == 2", "(severity ignore) "),
+    ("no_type", "A.NetClass == 'HV'", "A.Type == 'Track'", ""),                   # items of any type
+    ("pad_layer", "A.Type == 'Pad'", "A.Layer == 'F.Cu'", ""),                    # the footprint's side
+    ("pad_own_layer", "A.Type == 'Pad'", "L.Layer == 'F.Cu'", ""),                # F.Cu for every pad
+    ("pad_number", "A.Type == 'Pad'", "A.Pad_Number == '1'", ""),
+    ("pad_type", "A.Type == 'Pad'", "A.Pad_Type == 'SMD' || A.Pad_Shape == 'Circle'", ""),
+    ("via_own_layer", "A.Type == 'Via'", "L.Layer == 'In*.Cu'", ""),              # its first layer
+    ("via_layer", "A.Type == 'Via'", "A.Layer != 'F.Cu'", ""),                    # a via has no Layer
+    ("on_layer", "A.Type == 'Via'", "A.existsOnLayer('B.Cu')", ""),
+    ("absent_layer", "A.Type == 'Pad' || A.Type == 'Zone'", "A.existsOnLayer('In7.Cu')", ""),  # a pad on "*.Cu" is
+    ("zone_layer", "A.Type == 'Zone'", "A.Layer == 'F.Cu'", ""),
+    ("zone_not_layer", "A.Type == 'Zone'", "A.Layer != 'F.Cu'", ""),
+    ("zone_silk", "A.Type == 'Zone' && A.Layer == 'F.Silkscreen'", "A.NetName == 'N1'", ""),
+    ("zone_own_layer", "A.Type == 'Zone'", "L.Layer != 'F.Cu'", ""),
+    ("zone_net", "A.Type == 'Zone'", "A.NetName == 'N1'", ""),
+    ("edge_net", EDGE, "A.NetName == '' && A.Net == 0", ""),
+    ("edge_class", EDGE, "A.NetClass != 'Default'", ""),
+    ("edge_area", EDGE, "A.intersectsArea('af')", ""),
+    ("edge_parent", EDGE, "A.memberOfFootprint('RF')", ""),
+    ("fp_side", "A.Type == 'Footprint'", "A.Layer == 'F.Cu'", ""),
+    ("fp_reference", "A.Type == 'Footprint'", "A.Reference == 'RF'", ""),
+    ("fp_member", "A.Type == 'Footprint'", "A.memberOfFootprint('RF')", ""),      # not of itself
+    ("fp_net", "A.Type == 'Footprint'", "A.NetName == ''", ""),                   # a footprint has no net
+    ("fp_area", "A.Type == 'Footprint'", "A.intersectsArea('af')", ""),
+    ("pad_member", "A.Type == 'Pad'", "A.memberOfFootprint('R*')", ""),
+    ("pad_front", "A.Type == 'Pad'", "A.intersectsArea('af')", ""),
+    ("pad_back", "A.Type == 'Pad'", "A.intersectsArea('ab')", ""),                # asked on F.Cu
+    ("pad_both", "A.Type == 'Pad'", "A.intersectsArea('afb')", ""),
+    ("pad_inside", "A.Type == 'Pad'", "A.enclosedByArea('ab')", ""),
+    ("via_area", "A.Type == 'Via'", "A.intersectsArea('af')", ""),
+    ("via_inside", "A.Type == 'Via'", "A.enclosedByArea('afb')", ""),
+    ("track_area", "A.Type == 'Track'", "A.intersectsArea('af')", ""),
+    ("track_inside", "A.Type == 'Track'", "A.enclosedByArea('af')", ""),
+    ("courtyard", "A.Type == 'Pad'", "A.intersectsCourtyard('RB')", ""),
+    ("front_courtyard", "A.Type == 'Pad'", "A.intersectsFrontCourtyard('RB')", ""),   # on RB's own side
+    ("back_courtyard", "A.Type == 'Pad'", "A.intersectsBackCourtyard('RB')", ""),
+    ("track_courtyard", "A.Type == 'Track'", "!A.intersectsCourtyard('R*')", ""),
+    ("item_b", "A.Type == 'Via'", "B.Type != 'Via'", ""),                         # there is no item B
+    ("pair", "A.Type == 'Track'", "A.inDiffPair('*')", ""),
+    ("undefined", "A.Type == 'Track'", "A.Via_Type != 'Through'", ""),
+    ("precedence", "A.Type == 'Via'", "A.NetName == 'X' && A.NetName == 'Y' || A.NetName == 'N1'", ""),
+    ("string", "A.Type == 'Via' && A.Via_Type == 'Buried'", "'x'", ""),
+    ("number", "A.Type == 'Via'", "-1", ""),
+    ("same", "A.Type == 'Via'", "A.Via_Type != 'Buried'", ""),                   # two rules of one name
+    ("same", "A.Type == 'Via'", "A.Diameter > 0.55mm", ""),
+]
+
+
+def assertions():
+    """Item 57: assertion rules, each asked of every item that its condition selects: tracks, an
+    arc, vias of each type, pads, footprints on both sides, zones on one layer, on two and on
+    silkscreen, a teardrop, rule areas and board outline graphics."""
+    dru = "(version 1)\n" + "".join('(rule %s %s(condition "%s") (constraint assertion "%s"))\n' % (n, rest, cond, test)
+                                   for n, cond, test, rest in ASSERTIONS)
+    b = Board("assertions", inner=2, dru=dru, classes=[{"name": "HV", "clearance": 0.3, "priority": 0}])
+    b.project_patterns = [{"netclass": "HV", "pattern": "HV*"}]
+    b.outline(0, 0, 70, 45)
+    b.raw('\t(gr_circle (center 60 38) (end 62 38) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))'
+          % b.uuid())
+    b.track(20, 20, 25, 20, 0.2, "F.Cu", "N1").track(20, 22, 25, 22, 0.3, "B.Cu", "HV1").track(20, 24, 25, 24, 0.2, "In1.Cu", "")
+    b.track(28, 26, 34, 26, 0.25, "F.Cu", "D_P").track(28, 27, 34, 27, 0.25, "F.Cu", "D_N")      # half in the areas
+    b.track(10, 12.5, 14, 12.5, 0.2, "F.Cu", "N1")                                                # in RF's courtyard
+    b.arc((36, 10), (37, 9), (38, 10), 0.2, "F.Cu", "HV1")
+    b.via(20, 5, 0.6, 0.3, "N1").via(24, 5, 0.5, 0.3, "HV1", ("In1.Cu", "In2.Cu"), " buried")
+    b.via(28, 5, 0.6, 0.3, "N1", ("B.Cu", "In2.Cu"), " micro").via(32, 5, 0.6, 0.3, "N1", ("F.Cu", "In1.Cu"), " blind")
+    pads = [("1", "smd", "rect", (0, 0), 0, SMD),
+            ("2", "thru_hole", "circle", (3, 0), 0, '(size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask") (net %d "N1")' % b.net("N1"))]
+    cutout = ' (fp_rect (start 0 4) (end 1 5) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % b.uuid()
+    b.footprint("RF", 10, 11, 0, pads, extra=courtyard(b, -2, -2, 5, 2) + cutout)
+    b.footprint("RB", 10, 22, 0, pads, back=True, extra=courtyard(b, -2, -2, 5, 2, side="B"))
+    back = ("3", "smd", "rect", (0, 3), 0, SMD.replace("$S", "B"))                                 # not on X1's side
+    b.footprint("X1", 45, 35, 30, pads + [back])                                                  # outside, no courtyard
+    square = lambda x, y, h=3: [(x, y), (x + h, y), (x + h, y + h), (x, y + h)]
+    zone(b, "N1", "F.Cu", square(42, 5))
+    zone(b, "N1", ["F.Cu", "In1.Cu"], square(48, 5))
+    zone(b, "N1", "F.SilkS", square(54, 5))
+    zone(b, "HV2", "B.Cu", square(60, 5))
+    zone(b, "N1", "F.Cu", square(60, 12, 1), teardrop=True)
+    for name, layers in (("af", ["F.Cu"]), ("ab", ["B.Cu"]), ("afb", ["F.Cu", "B.Cu"])):
+        rule_area(b, name, layers, [(1, 1), (31, 1), (31, 31), (1, 31)], keepout=False)
+    rule_area(b, "all", ["*.Cu"], square(48, 12, 2), keepout=False)
+    return b
+
+
+def disabled_layer():
+    """Item 55: every kind of item on In5.Cu, which this four-layer board does not use, and what
+    such tracks, vias, zones and rule areas do in the other checks. KiCad gives no finding for a
+    pad, a zone, a through via, or a footprint's table or barcode there."""
+    off = "In5.Cu"
+    font = "(effects (font (size 1 1) (thickness 0.15)))"
+    line = "(stroke (width 0.2) (type default))"
+    dru = """(version 1)
+# (layer inner) and a pattern take In5.Cu with them; a rule for In5.Cu alone names no enabled layer
+(rule inner (layer inner) (condition "A.NetName == 'RI'") (constraint track_width (min 0.5mm)))
+(rule pattern (layer "In*.Cu") (condition "A.NetName == 'RP'") (constraint disallow track via))
+(rule alone (layer "In5.Cu") (condition "A.NetName == 'RA'") (constraint disallow track via))
+(rule by_layer (condition "A.Layer == 'In5.Cu' && A.NetName == 'RL'") (constraint track_width (min 0.5mm)))
+(rule exists (condition "A.existsOnLayer('In5.Cu') && A.NetName == 'RE'") (constraint disallow track via pad))
+(rule area (condition "A.intersectsArea('named') && A.NetName == 'RN'") (constraint disallow track via))
+(rule creep (condition "A.NetName == 'CV*' && B.NetName == 'CT*'") (constraint creepage (min 0.8mm)))
+"""
+    b = Board("disabled_layer", inner=2, dru=dru,
+              rules={"min_track_width": 0.15, "min_hole_to_hole": 0.25, "min_hole_clearance": 0.25,
+                     "min_copper_edge_clearance": 0.5})
+    b.outline(0, 0, 110, 90)
+    # Tracks: too thin, one across the other (no finding between them), and near the edge.
+    b.track(5, 5, 10, 5, 0.1, off, "A").track(7, 4, 7, 6, 0.2, off, "B").track(5, 0.2, 10, 0.2, 0.2, off, "A")
+    b.arc((15, 5), (17, 7), (19, 5), 0.2, off, "A")
+    b.raw('\t(segment (start 22 5) (end 25 5) (width 0.2) (layers "%s") (net %d) (uuid "%s"))' % (off, b.net("A"), b.uuid()))
+    # Vias with one end or both there, and a through via, which goes through every layer. Beside
+    # each, a track of another net on every layer, near its pad and farther from its hole.
+    pairs = [("F.Cu", off, " blind"), (off, "B.Cu", " blind"), (off, "In7.Cu", " buried"), ("In2.Cu", off, " buried"),
+             ("F.Cu", off, " micro"), ("F.Cu", off, "")]
+    for i, (top, bottom, kind) in enumerate(pairs):
+        for j, layer in enumerate(b.copper()):
+            x, y = 5 + 5 * i, 10 + 3 * j
+            b.via(x, y, 0.6, 0.3, "A", (top, bottom), kind)
+            b.track(x - 1, y + 0.45, x + 1, y + 0.45, 0.2, layer, "B")
+    # Holes 0.2 mm apart: KiCad tests two vias whose layer sets meet, on a disabled layer too.
+    for i, (p, q) in enumerate([(("F.Cu", off), (off, "B.Cu")), ((off, "B.Cu"), (off, "B.Cu")),
+                                ((off, "In7.Cu"), (off, "B.Cu")), ((off, "In7.Cu"), ("F.Cu", "B.Cu"))]):
+        b.via(40 + 4 * i, 10, 0.4, 0.3, "A", p, " blind")
+        b.via(40.5 + 4 * i, 10, 0.4, 0.3, "A", q, "" if q == ("F.Cu", "B.Cu") else " blind")
+    # Connections: such a via joins its layers between the ends, and not B.Cu.
+    for i, layer in enumerate(b.copper()):
+        b.via(60 + 5 * i, 10, 0.6, 0.3, "", ("F.Cu", off), " blind")
+        b.footprint("J%d" % i, 60 + 5 * i, 15, 0, [("1", "thru_hole", "circle", (0, 0), 0,
+                                                  '(size 1 1) (drill 0.5) (layers "*.Cu") (net %d "C")' % b.net("C"))])
+        b.track(60 + 5 * i, 10, 60 + 5 * i, 15, 0.2, layer, "")
+    # Rule layers.
+    for i, net in enumerate(["RI", "RP", "RA", "RL", "RE"]):
+        b.track(5 + 8 * i, 25, 8 + 8 * i, 25, 0.2, off, net)
+        b.via(10 + 8 * i, 25, 0.6, 0.3, net, ("F.Cu", off), " blind")
+    # Rule areas: on every copper layer (for a board's own area, only those in use), on two
+    # disabled layers alone, and a named one.
+    square = lambda x: [(x, 30), (x + 8, 30), (x + 8, 38), (x, 38)]
+    for x, layers, name in ((5, ["*.Cu"], "all"), (17, [off, "In7.Cu"], "off"), (29, [off], "named")):
+        rule_area(b, name, layers, square(x), keepout=name != "named")
+        b.track(x + 1, 32, x + 4, 32, 0.2, off, "RN").via(x + 3, 35, 0.6, 0.3, "RN", (off, "B.Cu"), " blind")
+    b.track(19, 37, 22, 37, 0.2, "In7.Cu", "RN")
+    # Creepage: a via counts on the layers between its ends, with its pad also where that is removed
+    # as unused.
+    for i, (top, bottom, kind, more) in enumerate([("F.Cu", off, " blind", ""), (off, "B.Cu", " blind", ""),
+                                                   ("F.Cu", "B.Cu", "", " (remove_unused_layers yes)")]):
+        for j, layer in enumerate(("F.Cu", "B.Cu")):
+            n, x, y = 2 * i + j, 45 + 8 * i, 30 + 6 * j
+            b.raw('\t(via%s (at %g %g) (size 0.6) (drill 0.3) (layers "%s" "%s")%s (net %d) (uuid "%s"))' % (
+                kind, x, y, top, bottom, more, b.net("CV%d" % n), b.uuid()))
+            b.track(x - 1, y + 0.9, x + 1, y + 0.9, 0.2, layer, "CT%d" % n)
+    # Copper zones there: on the disabled layer alone, near the edge.
+    fill = ('\t(zone (net %d) (net_name "A") (layer "%s") (uuid "%s") (hatch edge 0.5) (connect_pads (clearance 0.2))'
+            ' (min_thickness 0.25) (filled_areas_thickness no) (fill yes) (polygon (pts %s)) (filled_polygon (layer "%s") (pts %s)))')
+    pts = "(xy 30 0.2) (xy 35 0.2) (xy 35 5) (xy 30 5)"
+    b.raw(fill % (b.net("A"), off, b.uuid(), pts, off, pts))
+    b.via(32.5, 3, 0.6, 0.3, "B", (off, "B.Cu"), " blind")      # in its fill: no finding between them
+    # Graphics and text of the board.
+    for i, (head, body) in enumerate([
+            ("gr_line", "(start 5 45) (end 8 45) %s"), ("gr_arc", "(start 10 45) (mid 11 46) (end 12 45) %s"),
+            ("gr_circle", "(center 15 45) (end 16 45) %s (fill no)"), ("gr_rect", "(start 18 45) (end 20 47) %s (fill no)"),
+            ("gr_poly", "(pts (xy 22 45) (xy 24 45) (xy 23 47)) %s (fill yes)"),
+            ("gr_curve", "(pts (xy 26 45) (xy 27 47) (xy 28 43) (xy 29 45)) %s")]):
+        b.raw('\t(%s %s (layer "%s") (uuid "%s"))' % (head, body % line, off, b.uuid()))
+    b.raw('\t(gr_line (start 32 45) (end 35 45) %s (layers "%s" "F.Mask") (uuid "%s"))' % (line, off, b.uuid()))
+    b.raw('\t(gr_text "T" (at 5 52 0) (layer "%s") (uuid "%s") %s)' % (off, b.uuid(), font))
+    b.raw('\t(gr_text "K" (at 8 52 0) (layer "%s" knockout) (uuid "%s") (effects (font (size 1 1) (thickness 0.15)) (hide yes)))' % (
+        off, b.uuid()))
+    b.raw('\t(gr_text_box "TB" (start 11 51) (end 15 54) (layer "%s") (uuid "%s") %s (border yes) (stroke (width 0.1) (type solid)))' % (
+        off, b.uuid(), font))
+    dimension = ('(dimension (type aligned) (layer "%s") (uuid "%s") (pts (xy %g 52) (xy %g 52)) (height 2)%s'
+                 ' (format (prefix "") (suffix "") (units 3) (units_format 1) (precision 4))'
+                 ' (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (extension_height 0.58)'
+                 ' (extension_offset 0.5) keep_text_aligned))')
+    for x, own, text in ((20, off, off), (30, "F.Fab", off), (40, off, "F.Fab")):   # the text's layer decides
+        uid = b.uuid()
+        b.raw("\t" + dimension % (own, uid, x, x + 5, ' (gr_text "5" (at %g 53 0) (layer "%s") (uuid "%s") %s)' % (
+            x + 2, text, b.uuid(), font)))
+    b.raw('\t(target plus (at 50 52) (size 3) (width 0.1) (layer "%s") (uuid "%s"))' % (off, b.uuid()))
+    b.raw('\t(barcode (at 60 52 0) (layer "%s") (size 5 5) (text "abc") (text_height 1) (type qr) (ecc_level L) (uuid "%s"))' % (
+        off, b.uuid()))
+    table = ('(table (column_count 2) (uuid "%s") (layer "%s") (border (external yes) (header yes) (stroke (width 0.1) (type solid)))'
+             ' (separators (rows yes) (cols yes) (stroke (width 0.1) (type solid))) (column_widths 4 4) (row_heights 3) (cells %s))')
+
+    def cells(x, layer):
+        return " ".join('(table_cell "c" (start %g 60) (end %g 63) (margins 0.1 0.1 0.1 0.1) (span 1 1) (layer "%s") (uuid "%s") %s)' % (
+            x + 4 * k, x + 4 * k + 4, layer, b.uuid(), font) for k in range(2))
+    b.raw("\t" + table % (b.uuid(), off, cells(5, off)))
+    b.raw("\t" + table % (b.uuid(), "F.Fab", cells(20, off)))      # KiCad: the cells are on the table's layer
+    # A footprint: fields, text and graphics, and pads, a keepout, a table and a barcode.
+    u = b.uuid
+    parts = ['(property "Value" "V" (at 0 3 0) (layer "%s") (uuid "%s") %s)' % (off, u(), font),
+             '(property "Datasheet" "" (at 0 4 0) (layer "%s") (hide yes) (uuid "%s") %s)' % (off, u(), font),
+             '(property "ki_fp_filters" "R_*" (at 0 4 0) (layer "%s") (hide yes) (uuid "%s") %s)' % (off, u(), font),
+             '(fp_text user "FT" (at 3 3 0) (layer "%s") (uuid "%s") %s)' % (off, u(), font),
+             '(fp_text user "FH" (at 3 4 0) (layer "%s") (hide yes) (uuid "%s") %s)' % (off, u(), font),
+             '(fp_text_box "FB" (start 5 0) (end 8 3) (layer "%s") (uuid "%s") %s (border yes) (stroke (width 0.1) (type solid)))' % (
+                 off, u(), font)]
+    for head, body in (("fp_line", "(start -3 -2) (end -2 -2) %s"), ("fp_arc", "(start -3 -3) (mid -2 -4) (end -1 -3) %s"),
+                       ("fp_circle", "(center -3 2) (end -2.5 2) %s (fill no)"), ("fp_rect", "(start -3 4) (end -2 5) %s (fill no)"),
+                       ("fp_poly", "(pts (xy -5 4) (xy -4 5) (xy -5 5)) %s (fill yes)"),
+                       ("fp_curve", "(pts (xy -5 6) (xy -4 7) (xy -3 5) (xy -2 6)) %s")):
+        parts.append('(%s %s (layer "%s") (uuid "%s"))' % (head, body % line, off, u()))
+    parts.append(dimension % (off, u(), 80, 85, ""))
+    parts.append('(barcode (at 3 8 0) (layer "%s") (size 3 3) (text "abc") (text_height 1) (type qr) (ecc_level L) (uuid "%s"))' % (off, u()))
+    parts.append(table % (u(), off, cells(0, off)))
+    parts.append('(zone (net 0) (net_name "") (layers "*.Cu") (uuid "%s") (name "fp") (hatch edge 0.5) (connect_pads (clearance 0))'
+                 ' (min_thickness 0.25) (filled_areas_thickness no) (keepout (tracks not_allowed) (vias not_allowed) (pads allowed)'
+                 ' (copperpour allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+                 ' (polygon (pts (xy 85 60) (xy 95 60) (xy 95 80) (xy 85 80))))' % u())
+    b.footprint("U1", 75, 70, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "%s")' % off),
+                                  ("2", "thru_hole", "circle", (3, 0), 0, '(size 1 1) (drill 0.5) (layers "*.Cu") (net %d "RE")' % b.net("RE")),
+                                  ("3", "np_thru_hole", "circle", (6, 0), 0, '(size 1 1) (drill 1) (layers "%s")' % off)],
+                extra="\n\t\t".join(parts))
+    b.track(87, 65, 90, 65, 0.2, off, "A")      # a footprint's keepout keeps the disabled layers
+    return b
+
+
+BOARDS += [assertions, disabled_layer]
 
 
 def creep_zones_board(folder=HERE):

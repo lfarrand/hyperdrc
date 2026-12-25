@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <utility>
 
 #include "hd/dru.hpp"
@@ -106,6 +107,15 @@ std::vector<std::string> Rules::classes_by_priority(const std::string& net) cons
     return cls;
 }
 
+double Rules::min_microvia_diameter_in(const std::vector<std::string>& names) const {
+    if (names.empty()) return default_microvia_diameter.value_or(min_microvia_diameter);
+    for (const auto& name : names)
+        if (auto it = classes.find(name); it != classes.end() && it->second.microvia_diameter) return *it->second.microvia_diameter;
+    // KiCad completes the net's class from Default (NET_SETTINGS::addMissingDefaults). A value
+    // that Default doesn't have is copied as -1 there, which no via is smaller than.
+    return default_microvia_diameter.value_or(0.0);
+}
+
 std::optional<double> Rules::diff_pair_gap_for(const std::string& net) const {
     std::optional<double> g = class_diff_pair_gap_for(net);
     if (g) return std::max(*g, min_clearance);
@@ -145,11 +155,16 @@ bool diff_pair_partner(std::string_view net, std::string& partner) {
 }
 
 const std::string& Rules::severity(const std::string& type) const {
-    static const std::string kError = "error", kWarning = "warning";
+    static const std::string kError = "error", kWarning = "warning", kIgnore = "ignore";
     auto it = severities.find(type);
     if (it != severities.end()) return it->second;
     // KiCad's defaults (BOARD_DESIGN_SETTINGS) for a type the project doesn't list.
-    if (type == "hole_to_hole" || type == "holes_co_located") return kWarning;
+    static const std::set<std::string, std::less<>> kWarnings = {
+        "hole_to_hole", "holes_co_located", "padstack",
+        "duplicate_footprints", "missing_footprint", "extra_footprint", "net_conflict",
+        "footprint_symbol_mismatch", "footprint_symbol_field_mismatch"};
+    if (kWarnings.count(type)) return kWarning;
+    if (type == "footprint_filters_mismatch" || type == "footprint_type_mismatch") return kIgnore;
     return kError;
 }
 

@@ -40,6 +40,24 @@ DrcResult check(const std::string& board, const Rules& r) {
     return run_drc(b, r, {1});
 }
 
+// Nets and their classes only, for resolving a constraint without a board.
+struct Nets : RuleWorld {
+    std::vector<std::string> names;                 // per net; [0]: no net
+    std::vector<std::vector<std::string>> classes;  // per net, without a lone Default
+    Nets(std::vector<std::string> n, std::vector<std::vector<std::string>> c) : names(std::move(n)), classes(std::move(c)) {}
+    std::string_view net_name(int net) const override { return names[static_cast<std::size_t>(net)]; }
+    const std::vector<std::string>& net_classes(int net) const override { return classes[static_cast<std::size_t>(net)]; }
+    bool net_exists(std::string_view) const override { return false; }
+    int copper_layers() const override { return 2; }
+    std::vector<std::string_view> layer_names(int) const override { return {}; }
+    std::string_view footprint_reference(int) const override { return {}; }
+    std::string_view footprint_lib_id(int) const override { return {}; }
+    std::string_view footprint_sheet(int) const override { return {}; }
+    std::string_view group_name(int) const override { return {}; }
+    int group_parent(int) const override { return -1; }
+    std::optional<bool> area(AreaFn, std::string_view, const RuleItem&, int) const override { return std::nullopt; }
+};
+
 std::size_t count(const DrcResult& r, const std::string& type) {
     return static_cast<std::size_t>(
         std::count_if(r.violations.begin(), r.violations.end(), [&](const Violation& v) { return v.type == type; }));
@@ -236,6 +254,69 @@ TEST_CASE("size rules: min and max, net and type conditions", "[constraints]") {
     DrcResult rmv = check(m.str(), rm);
     REQUIRE(rmv.violations.size() == 1);
     CHECK(rmv.violations[0].type == vt::kMicroviaDrill);
+}
+
+TEST_CASE("a microvia gets its net class's diameter and the board's drill", "[constraints]") {
+    Rules r = base_rules();
+    r.min_via_diameter = 500000;
+    r.min_microvia_diameter = 200000;
+    r.min_microvia_drill = 100000;
+    r.default_microvia_diameter = 250000;
+    r.classes["Large"].microvia_diameter = 350000;
+    r.classes["Small"].microvia_diameter = 150000;
+    r.classes["Small"].priority = 1;
+    r.classes["Plain"].priority = 2;
+    r.assignments = {{"GND", {"Large"}}, {"+5V", {"Small"}}, {"SIG", {"Plain"}}};
+
+    const Nets world({"", "GND", "+5V", "SIG", "NC"}, {{}, {"Large"}, {"Small"}, {"Plain"}, {"Plain", "Small"}});
+    const std::vector<double> want = {250000, 350000, 150000, 250000, 150000};
+    const ConstraintResolver resolver(r, nullptr, world);
+    for (int net = 0; net <= 4; ++net) {
+        RuleItem via;
+        via.type = RuleItemType::Via;
+        via.via_type = static_cast<int>(ViaType::Micro);
+        via.connected = true;
+        via.net = net;
+        CHECK(resolver.resolve(Constraint::ViaDiameter, via, nullptr, 0).min == want[static_cast<std::size_t>(net)]);
+        CHECK(resolver.resolve(Constraint::HoleSize, via, nullptr, -1).min == 100000);
+        for (ViaType t : {ViaType::Through, ViaType::Blind, ViaType::Buried}) {
+            via.via_type = static_cast<int>(t);
+            CHECK(resolver.resolve(Constraint::ViaDiameter, via, nullptr, 0).min == 500000);
+        }
+    }
+
+    // Through the checker, alone and under custom rules.
+    auto vias = [](double size) {
+        Pcb m;
+        for (int net = 0; net <= 2; ++net)
+            m.raw("(via micro (at " + std::to_string(net * 5) + " 0) (size " + std::to_string(size) +
+                  ") (drill 0.1) (layers \"F.Cu\" \"B.Cu\") (net " + std::to_string(net) + "))");
+        return m.str();
+    };
+    CHECK(count(check(vias(0.349999), r), vt::kViaDiameter) == 1);
+    CHECK(count(check(vias(0.35), r), vt::kViaDiameter) == 0);
+    CHECK(count(check(vias(0.249999), r), vt::kViaDiameter) == 2);
+    CHECK(count(check(vias(0.149999), r), vt::kViaDiameter) == 3);
+    // Default without a value: the board minimum for no net and +5V, none for GND, which is
+    // assigned to Default.
+    {
+        Rules d = r;
+        d.default_microvia_diameter.reset();
+        d.assignments = {{"GND", {"Default"}}};
+        const DrcResult found = check(vias(0.15), d);
+        CHECK(count(found, vt::kViaDiameter) == 2);
+        for (const Violation& v : found.violations) {
+            if (v.type != vt::kViaDiameter) continue;
+            CHECK(v.required == 200000);
+            CHECK(v.pos.x != 5e6);
+        }
+    }
+    // A maximum leaves the class's minimum standing; a minimum replaces it.
+    r.custom = rules_file("(version 1) (rule m (condition \"A.Via_Type == 'Micro'\") (constraint via_diameter (max 0.4mm)))");
+    CHECK(count(check(vias(0.3), r), vt::kViaDiameter) == 1);
+    CHECK(count(check(vias(0.41), r), vt::kViaDiameter) == 3);
+    r.custom = rules_file("(version 1) (rule m (condition \"A.Via_Type == 'Micro'\") (constraint via_diameter (min 0.12mm)))");
+    CHECK(count(check(vias(0.13), r), vt::kViaDiameter) == 0);
 }
 
 TEST_CASE("custom rules the checker can't apply are ignored, and so is a rejected file", "[constraints]") {

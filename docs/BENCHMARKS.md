@@ -33,15 +33,21 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 
 ## Findings: exact match
 
-*Both*, *missed* and *extra* count findings of the types hyperdrc checks (`clearance`,
+*Both*, *missed* and *extra* count findings of the 32 types hyperdrc checks (`clearance`,
 `shorting_items`, `tracks_crossing`, `hole_clearance`, `hole_to_hole`, `holes_co_located`,
 `copper_edge_clearance`, `track_width`, `via_diameter`, `drill_out_of_range`,
-`microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`, and since
-2026-12-24 `track_angle` and `track_segment_length`) whose items are all
-items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
+`microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`,
+`track_angle`, `track_segment_length`, `invalid_outline`, `text_on_edge_cuts`,
+`item_on_disabled_layer`, `assertion_failure`, `padstack`, `padstack_invalid`,
+`through_hole_pad_without_hole`, `footprint`, `footprint_type_mismatch`, and the seven
+schematic parity types) whose items are all
+items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics, and
+text on Edge.Cuts), matched
 by type and item UUIDs (`tools/bench.py`). Uppercase and lowercase letters in a UUID
 identify the same item. For track angles the comparison keeps both directions and the
-number of occurrences. It checks the angle at the precision that KiCad prints.
+number of occurrences. It checks the angle at the precision that KiCad prints. Outline
+findings are matched by type, items and position; definition and schematic parity findings
+are matched by type, items and message.
 
 | Board | Both | Missed | Extra | Beyond KiCad's limit |
 |---|---:|---:|---:|---:|
@@ -62,13 +68,14 @@ The 69 test boards in `tests/kicad` include the following cases.
 - Track angles in each direction, segment lengths, group membership and sheet membership
 - 35 creepage cases, including rotated slots and four project tolerances for curved walls
 
-On 2026-12-24, the combined build for items 52, 53 and 65 matched 650 findings on the 69 test
-boards and 812 on the 13 public demos. The 650 matches include all eight findings on
-`hole_spacing_limit`. There were no missed findings, extra findings or severity differences
-on these boards. KiCad's limits prevented comparison of 222 further findings. This
-macOS test used fresh KiCad 10.0.9 reports on the test boards and saved 10.0.9 reports on
-the demos. It did not include the private board. The `custom_rules` test deliberately
-uses an unsupported `fromTo` rule. HyperDRC reported that check as incomplete.
+On 2026-12-25, the Group L build (items 54, 55, 57, 58, 59, 60, 62 and 63) matched 1,134
+findings on all 82 test boards in `tests/kicad` and 1,001 findings on all 13 public demos
+(schematic parity included), for 2,135 matched findings in total. There were 0 missed
+findings, 0 extra findings and 0 severity differences on these boards. KiCad's limits
+prevented comparison of 222 further findings (11 on `kicad_limits`, 211 on `One-Air-Max`).
+This macOS test ran live `kicad-cli` 10.0.9 on every test board and every demo board. It
+did not include the private MPS board. The `custom_rules` test deliberately uses an
+unsupported `fromTo` rule, so HyperDRC reports that check as incomplete.
 
 In a separate test, 230 pairs of pads on different nets overlapped. HyperDRC reported
 230 shorts. In five runs, KiCad 10.0.9 reported 199 shorts and 29 to 31 clearances with
@@ -146,6 +153,38 @@ include the effect of the other work on the Mac.
 | creep_round_walls | 0.745 | 0.793 | +6.4% |
 | creep_slot_limits | 0.955 | 1.010 | +5.8% |
 
+## Schematic parity
+
+The seven schematic parity types on the 13 demo boards, all of which have a schematic. Compared
+on 2026-12-24 with KiCad 10.0.9 (`kicad-cli pcb drc --schematic-parity`, macOS, arm64) by type,
+items and full message:
+
+| Board | Both | Missed | Extra | Types |
+|---|---:|---:|---:|---|
+| jetson-agx-thor-baseboard | 113 | 0 | 0 | `footprint_symbol_field_mismatch` 113 |
+| interf_u | 22 | 0 | 0 | `footprint_symbol_mismatch` 22 |
+| vme-wren | 21 | 0 | 0 | `net_conflict` 19, `extra_footprint` 1, `footprint_symbol_field_mismatch` 1 |
+| ecc83-pp | 6 | 0 | 0 | `footprint_symbol_mismatch` 6 |
+| CM5_MINIMA_3 | 5 | 0 | 0 | `net_conflict` 4, `extra_footprint` 1 |
+| One-Air-Max | 4 | 0 | 0 | `footprint_symbol_mismatch` 2, `net_conflict` 1, `footprint_symbol_field_mismatch` 1 |
+| tinytapeout-demo | 1 | 0 | 0 | `footprint_symbol_field_mismatch` 1 |
+| pic_programmer, StickHub, complex_hierarchy, kit-dev-coldfire-xilinx_5213, video, RoyalBlue54L-Feather | 0 | 0 | 0 | |
+
+Some projects set types to *ignore*; neither checker reports those. The fixture
+`schematic_parity` has findings of all seven types (30), and `schematic_parity_old` is a board
+file from before KiCad 6 (4). Both match exactly.
+
+The cost, as the processor time of a whole run with one thread (macOS, arm64, smallest of 3 runs on
+vme-wren and of 5 on jetson). Other work was running on the computer, so these are not wall times:
+
+| Board | Netlist | Before item 60 | Without `--netlist` | With `--netlist` |
+|---|---:|---:|---:|---:|
+| vme-wren | 9.8 MB | 0.53 s | 0.54 s | 0.76 s |
+| jetson-agx-thor-baseboard | 3.1 MB | 0.48 s | 0.48 s | 0.53 s |
+
+Almost all of the added time is the reading of the netlist and of the footprints' fields. The time that
+`kicad-cli` needs to write the netlist is not included.
+
 ## What KiCad finds that HyperDRC doesn't check
 
 Every KiCad finding outside the comparison's scope (a type hyperdrc doesn't check, an item it
@@ -173,6 +212,10 @@ board at the limit is a floor, marked ≥.
 It agrees with the count made by hand for [PLAN.md](PLAN.md) section 1.1 and adds two
 `clearance` findings on One-Air-Max that the hand count missed: F2's pads against a copper
 segment drawn inside that footprint on B.Cu, a footprint graphic on a copper layer (item 10).
+
+This table is from before item 58 (2026-12-24). HyperDRC now checks `padstack`,
+`padstack_invalid` and `through_hole_pad_without_hole`, so new tables do not count them, and the
+family is `Footprint`.
 
 ## Stage times
 

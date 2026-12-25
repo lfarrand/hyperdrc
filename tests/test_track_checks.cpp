@@ -73,6 +73,7 @@ Rules with_rules(const Board& b, const std::string& text) {
     std::vector<std::vector<std::string>> names;
     for (const auto& l : b.copper_layers) names.push_back({l});
     Rules r;
+    r.severities[vt::kInvalidOutline] = "ignore";
     r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1)\n" + text, names));
     REQUIRE(r.custom->errors.empty());
     return r;
@@ -488,7 +489,7 @@ TEST_CASE("track_angle keeps the angle and track order of each direction", "[tra
 TEST_CASE("track_segment_length outside the range of a KiCad int", "[track_checks][drc]") {
     Pcb p(false);
     p.segment(-800, -800, 800, 800, 0.2, "F.Cu", "SIG");
-    const Board b = read_board(p.str());
+    const Board b = read_board(p.bare());
     const Rules rule = with_rules(b, "(rule a (constraint track_segment_length (max 1000mm)))");
     const DrcResult r = run_drc(b, rule);
     CHECK(r.track_lengths_unchecked == 1);

@@ -5,9 +5,10 @@ namespace `hd`; units are nanometres held as `double` (KiCad's internal unit is 
 nanometre, and every value read from a file is rounded to one).
 
 ```
- board.kicad_pcb ─► sexpr ─► board ─┐
- board.kicad_dru ─► dru (rules) ────┼─► connectivity ─► drc ─► report (text / JSON)
- board.kicad_pro ─► json ─► project ┘ (rules)
+ board.kicad_pcb ─► sexpr ─► board ──┐
+ board.kicad_dru ─► dru (rules) ─────┼─► connectivity ─► drc ─► report (text / JSON)
+ board.kicad_pro ─► json ─► project ─┤ (rules)
+ board.net ───────► sexpr ─► netlist ┘ (only with --netlist)
 ```
 
 | File | Role |
@@ -18,6 +19,13 @@ nanometre, and every value read from a file is rounded to one).
 | `parallel.hpp` (internal) | Runs a few pieces of work on a thread each; the error of the lowest-numbered piece is thrown. |
 | `board.hpp/.cpp` | The board model: copper stack, nets (KiCad ≤ 9 net table or KiCad 10 names), tracks, exact arcs, vias, Edge.Cuts graphics, footprints (placement, attributes, net ties, overrides, courtyard graphics), pads (shape, padstack layers, holes and slots, overrides) and zones (outline, fills, rule-area flags). |
 | `pad.hpp/.cpp` | Pad copper and holes as exact shapes in board coordinates: circles and ovals as segments with a radius, rectangles, round-rects, chamfered rects, trapezoids and custom pads as polygons (with a radius where rounded). |
+| `kicad_poly.hpp/.cpp` (internal) | Polygons that KiCad 10.0.9 builds from pads and graphics, with their approximation error, and their union (hole-filling sweep over whole-nm corners). |
+| `padstack.hpp/.cpp` (internal) | KiCad's pad definition checks (`PAD::CheckPad`) and net-tie drawn-copper checks (`FOOTPRINT::CheckNetTies`) on those polygons. |
+| `outline.hpp/.cpp` (internal) | `invalid_outline`: KiCad 10.0.9's outline test (`testOutline`) and outline builder (`convert_shape_list_to_polygon.cpp`). |
+| `kicad_shapes.hpp/.cpp` (internal) | Integer point, arc, curve and line-chain shape arithmetic used by `outline.cpp`. |
+| `netlist.hpp/.cpp` | KiCad S-expression schematic netlist reader (`KICAD_NETLIST_PARSER`): symbols, fields, attributes, footprint filters and pins. |
+| `schematic_parity.hpp/.cpp` (internal) | The seven schematic parity checks (`drc_test_provider_schematic_parity.cpp`) with KiCad's messages. |
+| `kicad_text.hpp/.cpp` (internal) | KiCad name comparison helpers: Unicode case folding, `wxString::Matches` filters, library IDs, stacked pin numbers and old overbars. |
 | `polygon.hpp/.cpp` | Polygons with holes (even-odd), with a grid index of edges and a banded point-in-polygon test for large ones; exact distances from points, segments, arcs and other polygons. |
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
 | `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.8's integer distances between straight shapes (`SEG::NearestPoint`, `SquaredDistance`, `Intersects`, the circle and segment `Collide`, an exact `rescale`), for ties within a nanometre. |
@@ -189,12 +197,51 @@ and bottom edges inside. `track_checks.cpp` makes the same polygons. For a custo
 joins several polygons. HyperDRC decides such a pad by its exact shape, and counts a joint too
 near its edge as not checked (`DrcResult::track_joints_unchecked`, exit 3).
 
+**Disabled layers** (`testDisabledLayers` in `drc_test_provider_misc.cpp`). A file can hold
+items on inner copper layers that the board does not use. The reader gives such a layer an index
+after those of the enabled layers (`Board::disabled_layers`). KiCad gives one
+`item_on_disabled_layer` finding for each track, for each via that is not a through via and has
+such an end, and for each graphic, text, field, dimension, target, table, table cell and board
+barcode (`Board::disabled_items`). It gives none for a pad, a zone, or the tables and barcodes of
+a footprint. In the other checks:
+- Copper there meets no other copper. A track is still tested against the outline, the size rules
+  and the rule areas, and so is a zone that is on no enabled layer.
+- A via with such an end has pads on the layers between its ends only. Its layer set
+  (`Via::layers`) can be larger, because KiCad counts layers from the first end. Hole tests and
+  rules use that set.
+- A board zone loses its disabled layers if it has an enabled one. A footprint zone keeps them.
+- `(layer inner)` and name patterns include these layers. A rule that names no enabled layer does
+  nothing. A keepout that names none bars the tracks on its layers and nothing else.
+
 **Rule areas and custom disallow rules** (`DRC_TEST_PROVIDER_DISALLOW`). A track crossing a
 keepout that bars tracks is a finding for every such keepout. Every other item (vias by kind,
 pads, copper pours, teardrops as tracks, footprints by their courtyard) is barred by the last
 keepout that bars its kind, shares a layer with it and overlaps it by at least the DRC
 epsilon (a footprint's own keepout never bars that footprint), unless a custom `disallow`
-rule matching it comes later. KiCad's `vias` are through vias only.
+rule matching it comes later. The `vias` of a keepout are through vias only; `via` in a `disallow`
+rule is every kind of via (KiCad 10.0.9).
+
+**The outline** (`outline.cpp`). The reader keeps every `Edge.Cuts` graphic (`Board::outline`,
+separate from the clearance edges) and every text item on that layer (`Board::edge_texts`).
+`check_outline` chains graphics whose ends are at most 10 µm apart in KiCad's order and
+reports missing, open, too-small, or self-crossing outlines (`invalid_outline`). An outline
+that needs KiCad's polygon engine or has coordinates over 0.5 m is noted as not fully checked
+(exit 3). Each text item on `Edge.Cuts` gives `text_on_edge_cuts`.
+
+**Pad definitions, net ties and footprints** (`padstack.cpp`, `drc.cpp`). Each pad is checked
+layer by layer against KiCad's `PAD::CheckPad` rules (`padstack`, `padstack_invalid`,
+`through_hole_pad_without_hole`), using KiCad's polygons (`kicad_poly.cpp`) for hole-in-copper
+and custom-pad single-polygon checks. Net-tie footprint copper graphics are unioned to detect
+shorts across ungrouped pads. Footprint checks verify net-tie pad numbers (`footprint`) and
+declared SMD/through-hole attributes (`footprint_type_mismatch`, off by default). Two pads of
+one logical pad on different nets are checked up to the board's largest clearance (at least
+1 mm, `Checker::logical_pads`). Any shape over 1 m, unread net-tie copper, or sub-nanometre
+pad copper margin is counted as not checked (exit 3).
+
+**Schematic parity** (`netlist.cpp`, `schematic_parity.cpp`). The board reader loads footprint
+values and fields only when `--netlist` is given (`ReadFields::Yes`). Parity checks compare
+the board's footprints, fields, attributes, filters and file-level pad nets against the netlist
+and emit KiCad's exact messages in `Violation::message`.
 
 **Post-processing.** Violations are sorted and duplicates of an item pair dropped, keeping the
 worst. KiCad reports a pair on each layer, with the severity of the rule for that layer. For such

@@ -96,6 +96,7 @@ private:
     static bool on_layer(const DruRule& r, int layer);
     bool applies(const DruRule& r, Constraint c, const RuleItem& a, const RuleItem* b, int layer) const;
     double class_clearance(const RuleItem& it) const;
+    double class_microvia_diameter(const RuleItem& it) const;
 };
 
 }  // namespace hd
