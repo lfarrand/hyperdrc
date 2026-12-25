@@ -27,11 +27,11 @@
     "padstack": {"status": "planned", "item": 58},
     "padstack_invalid": {"status": "planned", "item": 58, "in_project": false},
     "microvia_drill_out_of_range": {"status": "checked"},
-    "courtyards_overlap": {"status": "planned", "item": 13},
-    "missing_courtyard": {"status": "planned", "item": 13},
-    "malformed_courtyard": {"status": "planned", "item": 13},
-    "pth_inside_courtyard": {"status": "planned", "item": 13},
-    "npth_inside_courtyard": {"status": "planned", "item": 13},
+    "courtyards_overlap": {"status": "checked"},
+    "missing_courtyard": {"status": "checked"},
+    "malformed_courtyard": {"status": "checked"},
+    "pth_inside_courtyard": {"status": "checked"},
+    "npth_inside_courtyard": {"status": "checked"},
     "item_on_disabled_layer": {"status": "planned", "item": 55},
     "invalid_outline": {"status": "planned", "item": 54},
     "duplicate_footprints": {"status": "planned", "item": 60},
@@ -66,7 +66,7 @@
     "nonmirrored_text_on_back_layer": {"status": "planned", "item": 11},
     "missing_tuning_profile": {"status": "planned", "item": 78},
     "tuning_profile_track_geometries": {"status": "planned", "item": 78, "note": "KiCad gives no finding of this type: it is the severity of the rules that a tuning profile makes"},
-    "track_on_post_machined_layer": {"status": "planned", "item": 84},
-    "track_not_centered_on_via": {"status": "planned", "item": 85}
+    "track_on_post_machined_layer": {"status": "checked"},
+    "track_not_centered_on_via": {"status": "checked"}
   }
 }

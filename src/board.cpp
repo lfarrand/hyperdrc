@@ -13,6 +13,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -21,6 +22,7 @@
 #include <utility>
 
 #include "board_number.hpp"
+#include "courtyard.hpp"
 #include "file_text.hpp"
 #include "hd/rules.hpp"
 #include "hd/sexpr.hpp"
@@ -122,6 +124,23 @@ CoordStatus parse_coord(std::string_view text, double& nm) {
 }
 
 namespace {
+
+// The name in the last (or first) (layer NAME) of an item's text, with any white space KiCad's
+// reader allows; empty when there is none. The name is as written: escapes are not resolved.
+std::string_view layer_field(std::string_view raw, bool last) {
+    constexpr std::string_view kSpace = " \t\r\n", kWord = "layer";
+    constexpr std::size_t npos = std::string_view::npos;
+    for (std::size_t at = last ? raw.rfind(kWord) : raw.find(kWord); at != npos;
+         at = !last ? raw.find(kWord, at + 1) : at == 0 ? npos : raw.rfind(kWord, at - 1)) {
+        const std::size_t open = at == 0 ? npos : raw.find_last_not_of(kSpace, at - 1);
+        const std::size_t name = raw.find_first_not_of(kSpace, at + kWord.size());
+        if (open == npos || raw[open] != '(' || name == npos) continue;
+        if (raw[name] == '"') return raw.substr(name + 1, raw.find('"', name + 1) - name - 1);
+        if (name == at + kWord.size()) continue;  // a longer word, for example "layers"
+        return raw.substr(name, raw.find_first_of(" \t\r\n()\"", name) - name);
+    }
+    return {};
+}
 
 // Collects repeated notes as one line each with a count.
 class Notes {
@@ -383,6 +402,7 @@ public:
         find_legacy_rules(root);
         if (const SNode* g = root.find("general"))
             if (const SNode* t = g->find("thickness"); t && t->size() >= 2) b_.thickness = coord(*t, 1);
+        read_stackup(root);
         // Count the large arrays while reading the net table. Growing a vector
         // during loading would keep its old and new storage alive together.
         std::size_t tracks = 0, vias = 0;
@@ -426,6 +446,8 @@ private:
     StageTimes* times_ = nullptr;  // fills are timed on their own
     Notes notes_;
     std::map<std::string, std::string> net_table_;
+    std::set<std::string> layer_names_;  // every layer the board has, copper or not
+    Stackup stackup_;                    // for the depth of counterbores and countersinks
     int next_edge_item_ = 0;
     long version_ = 0;
 
@@ -535,6 +557,7 @@ private:
             for (const auto& l : layers->items) {
                 if (!l.is_list || l.size() < 2) continue;
                 const std::string& name = l.atom_at(1);
+                layer_names_.insert(name);
                 int key = 0;
                 std::string user = l.size() > 3 && !l.items[3].is_list ? l.items[3].atom : std::string();
                 if (copper_order_key(name, key)) {
@@ -578,6 +601,97 @@ private:
         if (!found) return;
         b_.unread_rules = true;
         notes_.add("rules in the board file (KiCad 5) not read, KiCad uses them: upgrade the board in KiCad", found->line);
+    }
+
+    static std::int64_t whole(double nm) { return std::llround(nm); }
+
+    // (setup (stackup (layer "F.Cu" (type "copper") (thickness 0.035)) ...)), read as KiCad's
+    // parseBoardStackup does: a name that is no layer of the board is a dielectric, and once a
+    // layer of the board comes again the rest is a duplicate and is left out.
+    void read_stackup(const SNode& root) {
+        const int nl = static_cast<int>(b_.copper_layers.size());
+        const SNode* setup = root.find("setup");
+        const SNode* stack = setup ? setup->find("stackup") : nullptr;
+        if (!stack) {
+            const int masks = static_cast<int>(layer_names_.count("F.Mask") + layer_names_.count("B.Mask"));
+            stackup_ = Stackup::standard(nl, masks, whole(b_.thickness));
+            return;
+        }
+        constexpr std::size_t kMaxItems = 128;  // KiCad keeps no more, whatever their kind
+        std::set<std::string> seen;
+        std::size_t kept = 0;
+        for (const SNode* l : stack->find_all("layer")) {
+            const std::string& name = l->atom_at(1);
+            const bool on_board = layer_names_.count(name) > 0;
+            if ((on_board && !seen.insert(name).second) || kept == kMaxItems) break;
+            ++kept;
+            Stackup::Item item;
+            item.copper = b_.copper_index(name);
+            if (on_board && item.copper < 0) continue;  // silkscreen, solder mask or paste
+            item.sublayers.push_back(item.copper >= 0 ? 35000 : 0);
+            for (std::size_t i = 2; i < l->size(); ++i) {
+                const SNode& c = l->items[i];
+                if (!c.is_list && c.atom == "addsublayer") item.sublayers.push_back(0);
+                else if (c.is_list && c.head() == "thickness") item.sublayers.back() = whole(coord(c, 1));
+            }
+            stackup_.items.push_back(std::move(item));
+        }
+    }
+
+    // The end of a second drill: a copper layer of this board, or -1.
+    int drill_layer(const SNode& layers, std::size_t i) {
+        const std::string& name = layers.atom_at(i);
+        const int l = b_.copper_index(name);
+        if (int key = 0; l < 0 && !copper_order_key(name, key)) {
+            b_.incomplete_geometry = true;
+            notes_.add("backdrill not fully checked: it starts or ends on a layer that is not copper (" + name + ")", layers.line);
+        }
+        return l;
+    }
+
+    SecondDrill second_drill(const SNode& n) {
+        SecondDrill d;
+        if (const SNode* s = n.find("size")) d.size = whole(coord(*s, 1));
+        if (const SNode* l = n.find("layers")) {
+            d.given = true;
+            d.start = drill_layer(*l, 1);
+            d.end = drill_layer(*l, 2);
+        }
+        return d;
+    }
+
+    static SurfaceBore surface_bore(const SNode& n) {
+        SurfaceBore s;
+        const std::string& mode = n.atom_at(1);
+        if (mode == "counterbore") s.mode = SurfaceBore::Mode::Counterbore;
+        else if (mode == "countersink") s.mode = SurfaceBore::Mode::Countersink;
+        else throw ParseError("'" + n.head() + "' should be a counterbore or a countersink, not '" + mode + "'", n.line);
+        if (const SNode* v = n.find("size")) s.size = whole(coord(*v, 1));
+        if (const SNode* v = n.find("depth")) s.depth = whole(coord(*v, 1));
+        if (const SNode* v = n.find("angle")) {
+            constexpr double kMaxMm = 1e6;
+            const double a = v->number_at(1);
+            if (!(std::abs(a) <= kMaxMm)) throw ParseError("'angle' value out of range", v->line);
+            s.angle = std::llround(a * 10.0);
+        }
+        return s;
+    }
+
+    // The backdrills, counterbores and countersinks of a via or pad.
+    Bores read_bores(const SNode& n) {
+        Machining m;
+        bool any = false;
+        for (const auto& c : n.items) {
+            if (!c.is_list) continue;
+            const std::string& h = c.head();
+            if (h == "backdrill") m.secondary = second_drill(c);
+            else if (h == "tertiary_drill") m.tertiary = second_drill(c);
+            else if (h == "front_post_machining") m.front = surface_bore(c);
+            else if (h == "back_post_machining") m.back = surface_bore(c);
+            else continue;
+            any = true;
+        }
+        return any ? bores_of(m, stackup_, static_cast<int>(b_.copper_layers.size())) : Bores{};
     }
 
     int net_of(const SNode& n) {
@@ -692,6 +806,7 @@ private:
                 if (l >= 0 && l < 64) v.zone_layers |= std::uint64_t{1} << l;
             }
         }
+        v.bores = read_bores(n);
         v.net = net_of(n);
         v.free = flag(n.find("free"));
         v.uuid = uuid_of(n);
@@ -888,16 +1003,23 @@ private:
             }
             g.a = place(point(req(n, "start")));
             g.b = place(point(req(n, "end")));
-            g.curved = make_arc(g.a, place(point(req(n, "mid"))), g.b, g.geom);
+            g.mid = place(point(req(n, "mid")));
+            g.curved = make_arc(g.a, *g.mid, g.b, g.geom);
         } else if (h == "circle") {
             Vec c = place(point(req(n, "center")));
-            g.geom = full_circle(c, length(place(point(req(n, "end"))) - c));
+            g.mid = place(point(req(n, "end")));
+            g.geom = full_circle(c, length(*g.mid - c));
             g.curved = true;
             g.a = g.geom.s;
             g.b = g.geom.e;
         } else if (h == "rect") {
             Vec a = point(req(n, "start")), b = point(req(n, "end"));
             g.pts = {place(a), place({b.x, a.y}), place(b), place({a.x, b.y})};
+            // KiCad makes a polygon of a rectangle that is turned by other than a quarter turn,
+            // and does not move its two corners with it (EDA_SHAPE::rotate).
+            const bool upright = std::fmod(place.angle, 90) == 0;
+            g.a = upright ? place(a) : a;
+            g.b = upright ? place(b) : b;
         } else if (h == "poly") {
             const auto& pts = req(n, "pts").items;
             g.pts.reserve(pts.size());
@@ -906,9 +1028,17 @@ private:
                 if (p.head() == "xy") {
                     g.pts.push_back(place(point(p)));
                 } else if (p.head() == "arc") {
-                    Vec st = place(point(req(p, "start"))), m = place(point(req(p, "mid"))), e = place(point(req(p, "end")));
-                    append_arc_points(g.pts, st, m, e);
-                    notes_.add("arc in a footprint polygon read as short chords", p.line);
+                    // KiCad makes the arc's points as it reads the file, before it places the
+                    // footprint, with a fifth of its usual error (parseOutlinePoints).
+                    std::vector<kicad_int::P> arc;
+                    bool far = false;
+                    for (const char* name : {"start", "mid", "end"}) {
+                        const Vec v = point(req(p, name));
+                        far |= std::abs(v.x) > kMaxCoordinate || std::abs(v.y) > kMaxCoordinate;
+                        arc.push_back({std::llround(v.x), std::llround(v.y)});
+                    }
+                    if (!far) arc = arc_polyline(arc[0], arc[1], arc[2], kCourtyardShrink / 5);
+                    for (const kicad_int::P& v : arc) g.pts.push_back(place({static_cast<double>(v.x), static_cast<double>(v.y)}));
                 }
             }
         } else {
@@ -1200,12 +1330,11 @@ private:
                 }
             } else if (h == "pintype") {
                 pad.free = c.size() > 1 && !c.items[1].is_list && c.items[1].atom == "free";
-            } else if (h == "backdrill" || h == "tertiary_drill" || h == "front_post_machining" || h == "back_post_machining") {
-                notes_.add("pad " + h + " ignored", c.line);
             } else {
                 read_shape_field(c, g, &pad);
             }
         }
+        pad.bores = read_bores(n);
         if (pad.attr == PadAttr::NPTH) pad.number.clear();  // KiCad: a mechanical hole has no number
         pad.uuid = uuid_of(n);
         pad.line = n.line;
@@ -1322,18 +1451,8 @@ private:
 
     // The layer of a filled_polygon in the raw text, or -1.
     int raw_layer(std::string_view raw) const {
-        std::size_t at = raw.find("(layer");
-        if (at == std::string_view::npos) return -1;
-        std::size_t q = raw.find('"', at);
-        std::size_t close = raw.find(')', at);
-        if (q == std::string_view::npos || q > close) {  // unquoted
-            std::size_t b = at + 6;
-            while (b < raw.size() && raw[b] == ' ') ++b;
-            return b_.copper_index(raw.substr(b, close - b));
-        }
-        std::size_t e = raw.find('"', q + 1);
-        if (e == std::string_view::npos) return -1;
-        return b_.copper_index(raw.substr(q + 1, e - q - 1));
+        const std::string_view name = layer_field(raw, false);
+        return name.empty() ? -1 : b_.copper_index(name);
     }
 
     // True if a filled_polygon names its layer, known or not.
@@ -1514,6 +1633,7 @@ private:
             if (const SNode* r = tr->find("rotate")) fp.angle = r->number_at(1);
             if (const SNode* sc = tr->find("scale"); sc && sc->size() > 2 && (sc->number_at(1) != 1 || sc->number_at(2) != 1)) {
                 notes_.add("scaled footprint not read (its pads and graphics are not checked)", n.line);
+                fp.courtyard_unread[0] = fp.courtyard_unread[1] = true;
                 usable = false;
             }
         }
@@ -1594,8 +1714,15 @@ private:
                     add_outline(c, place);
                     edge_footprint_ = -1;
                 } else if (layer == "F.CrtYd" || layer == "B.CrtYd") {
+                    const int side = layer == "B.CrtYd" ? 1 : 0;
                     FpGraphic g = fp_graphic(c, place);
-                    if (!g.kind.empty()) fp.courtyard[layer == "B.CrtYd" ? 1 : 0].push_back(std::move(g));
+                    // Text on the layer is no part of the courtyard; what else is skipped is.
+                    if (g.kind.empty()) fp.courtyard_unread[side] |= h.rfind("fp_text", 0) != 0;
+                    else fp.courtyard[side].push_back(std::move(g));
+                    if (const SNode* r = c.find("radius"); h == "fp_rect" && r && r->number_at(1) > 0) {
+                        fp.courtyard_unread[side] = true;
+                        notes_.add("rounded corners of a courtyard rectangle read as square corners", c.line);
+                    }
                 } else if (b_.copper_index(layer) >= 0) {
                     ++copper_graphics;
                 }
@@ -1621,7 +1748,7 @@ namespace {
 // Top-level items the loader reads (text, dimensions and curves only to know of those on
 // copper layers); everything else is only scanned past.
 bool keep_item(std::string_view kw) {
-    static constexpr std::string_view kKeep[] = {"version", "general", "layers",  "net",     "segment",   "arc",    "via",
+    static constexpr std::string_view kKeep[] = {"version", "general", "setup",  "layers",  "net",     "segment",   "arc",    "via",
                                                  "gr_line", "gr_arc",  "gr_circle", "gr_rect", "gr_poly", "footprint", "module", "zone",
                                                  "gr_curve", "gr_text", "gr_text_box", "dimension", "group", "generated", "setup"};
     for (auto k : kKeep)
@@ -1641,11 +1768,8 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw) {
         if (kw == k) return true;
     if (kw.substr(0, 3) == "fp_" && kw != "fp_text") {
         // The graphic's own (layer "name"): the last one, as the points come first.
-        std::size_t at = raw.rfind("(layer ");
-        if (at == std::string_view::npos) return true;  // unusual: let the loader decide
-        std::string_view rest = raw.substr(at + 7);
-        if (!rest.empty() && rest[0] == '"') rest.remove_prefix(1);
-        std::string_view name = rest.substr(0, rest.find_first_of("\") "));
+        const std::string_view name = layer_field(raw, true);
+        if (name.empty() || name.find('\\') != std::string_view::npos) return true;  // unusual: let the loader decide
         auto ends = [&](std::string_view e) { return name.size() >= e.size() && name.substr(name.size() - e.size()) == e; };
         return ends("CrtYd") || name == "Edge.Cuts" || ends(".Cu");
     }

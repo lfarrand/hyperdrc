@@ -46,8 +46,9 @@ Each line gives the type (KiCad's name for it), the actual distance or size agai
 rule (or, for a barred item, the keepout or rule that bars it), the layer, where to look, and
 the items with their nets and their line in the board file. The exit code is 0 when clean, 2
 when there are violations, and 3 when there are none but the board isn't proven clean (a
-custom rule HyperDRC can't apply or can't fully check, a zone KiCad hasn't filled, or a part of a
-KiCad 5 file that it doesn't read), so it drops into scripts and pre-commit hooks:
+custom rule HyperDRC can't apply or can't fully check, a zone KiCad hasn't filled, a courtyard
+that HyperDRC cannot make as KiCad does, copper too near a bore where KiCad does not look, or a
+part of a KiCad 5 file that it doesn't read), so it drops into scripts and pre-commit hooks:
 
 ```bash
 hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
@@ -72,7 +73,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `CLK+`/`CLK-`, `TX_P_1`/`TX_N_1`), a class's diff pair gap replaces its clearance when it
   is smaller, as KiCad does.
 - **Violation severities** (Board Setup > Violation Severity): types set to *ignore* are not
-  reported; *warning* findings are labelled as warnings.
+  reported; *warning* findings are labelled as warnings. A type not listed in the project uses
+  KiCad's default (`missing_courtyard` and `track_not_centered_on_via` are ignored by default).
 - **Pad and footprint overrides**: a pad's or footprint's own clearance beats every rule but
   the board minimum, as in KiCad; a zone's own clearance raises the clearance around it.
 - **Custom rules** in `my_board.kicad_dru` (Board Setup > Custom Rules): applied to every item
@@ -86,7 +88,7 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `A.enclosedByArea(...)`, `A.insideArea(...)`, `A.intersectsCourtyard('U1')`). The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
   `track_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
-  `track_segment_length`, `disallow` and `creepage` (section 5a). A rule using
+  `track_segment_length`, `courtyard_clearance`, `disallow` and `creepage` (section 5a). A rule using
   something HyperDRC can't evaluate yet (`fromTo()`, `getField()`, text variables, ...)
   is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
   Use a nonempty string for a group or sheet name. An empty name, a missing name,
@@ -155,6 +157,23 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   than half a turn from one of its ends.
 - Vias and pads with "remove unused layers" have copper only where something of their net
   connects; elsewhere their bare hole is checked with the copper clearance.
+- **Courtyards** (`courtyards_overlap`, `pth_inside_courtyard`, `npth_inside_courtyard`,
+  `malformed_courtyard`, `missing_courtyard`): HyperDRC chains footprint courtyard graphics as
+  KiCad 10.0.9 does, reports each open gap or self-intersection, shrinks closed courtyards by
+  5 µm, checks front against front and back against back (applying custom `courtyard_clearance`
+  rules), and checks plated and unplated pad holes against other footprints' courtyards. A
+  footprint with `allow_missing_courtyard` is exempt from `missing_courtyard`. Footprints with
+  courtyards HyperDRC cannot build identically to KiCad are counted in
+  `stats.courtyards_not_checked` and mark the check incomplete.
+- **Backdrills, counterbores and countersinks** (`track_on_post_machined_layer`): tracks or
+  arcs connected to a via or pad on a bored layer produce one finding per track. On bored
+  layers, the bore circle replaces copper for clearances, edge clearance, zones, keepouts and
+  creepage, with depths computed from the board stackup. Copper left around a narrower bore or
+  outside KiCad's search box for a wide bore is flagged as incomplete when too close to other
+  copper or a rule area.
+- **`track_not_centered_on_via`** (ignored by default): reports a track or arc with an end in a
+  connected via but not at its centre (0 nm tolerance; cleared if another track ends at the
+  centre on that layer; at most one finding per track).
 - Zone fills are checked as they are in the file: refill your zones in KiCad before checking
   (HyperDRC can't tell a stale fill from a current one). A zone with no fill at all is
   reported as not checked.
@@ -303,8 +322,9 @@ wall time in seconds (`total`), and the seconds spent in each stage, in this ord
 | `broad_phase` | the grid |
 | `narrow_phase` | the pair tests |
 | `zones` | zone fills against the shapes, and zone against zone |
-| `single_item_checks` | track widths, via diameters, drills, annular rings, hole sizes, track angles and lengths |
+| `single_item_checks` | track widths, via diameters, drills, annular rings, hole sizes, track angles and lengths, bored track ends, off-centre via ends |
 | `keepouts` | rule areas and `disallow` rules |
+| `courtyards` | footprint courtyard building, overlaps, and holes inside courtyards |
 | `creepage` | creepage: the board as a surface, and the shortest paths between nets |
 | `sort` | ordering, de-duplication and severities |
 | `write` | formatting the report (writing it to disk comes after, and isn't in it) |

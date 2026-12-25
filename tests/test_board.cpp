@@ -335,7 +335,6 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     CHECK(has_note(b, "footprint graphic 'fp_curve' skipped"));
     CHECK(has_note(b, "outline graphic 'fp_curve' skipped"));
     CHECK(b.incomplete_geometry);
-    CHECK(has_note(b, "arc in a footprint polygon read as short chords"));
 }
 
 TEST_CASE("footprints on the back, old reference text, legacy net ties and clearances", "[board][footprint]") {
@@ -437,7 +436,7 @@ TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
     CHECK(has_note(b, "arc in a custom pad polygon read as short chords"));
     CHECK(has_note(b, "custom pad Bezier curve read as its control points"));
     CHECK(has_note(b, "custom pad primitive 'gr_text' skipped"));
-    CHECK(has_note(b, "pad backdrill ignored"));
+    CHECK(rr.bores.layers == 0);  // a backdrill with no layers cuts nothing
     CHECK(has_note(b, "pad on no copper layer of this board"));
 }
 
@@ -513,6 +512,23 @@ TEST_CASE("footprint filter keeps what matters and skips the rest", "[board][foo
     REQUIRE(b.footprints.size() == 1);
     CHECK(b.footprints[0].reference == "U1");
     CHECK(b.footprints[0].courtyard[0].empty());
+}
+
+TEST_CASE("a graphic's layer field with any white space", "[board][footprint][courtyard]") {
+    for (const char* layer : {"(layer \"F.CrtYd\")", "(layer  \"F.CrtYd\")", "(layer\n\t\"F.CrtYd\" )", "( layer \"F.CrtYd\")", "(layer F.CrtYd)", "(layer\tF.CrtYd\n)"}) {
+        Pcb p(false);
+        p.raw(std::string("(footprint \"L:P\" (layer \"F.Cu\") (uuid \"u\") (at 0 0) (fp_line (start 0 0) (end 1 0) (uuid \"layer\") ") + layer + ") (fp_line (start 0 0) (end 1 0) (layer  \"F.SilkS\")))");
+        INFO(layer);
+        CHECK(read_board(p.str()).footprints[0].courtyard[0].size() == 1);
+    }
+    // A zone's fill, which is read from the text.
+    for (const char* layer : {"(layer \"F.Cu\")", "(layer   \"F.Cu\")", "(layer\n\t\tF.Cu\n)", "( layer \"F.Cu\")"}) {
+        Pcb p(false);
+        p.raw(std::string("(zone (net 0) (net_name \"\") (layer \"F.Cu\") (uuid \"z\") (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9))) (filled_polygon ") + layer +
+              " (pts (xy 0 0) (xy 9 0) (xy 9 9))))");
+        INFO(layer);
+        CHECK(read_board(p.str()).zones[0].fills.size() == 1);
+    }
 }
 
 TEST_CASE("copper graphics and text that are not read are counted", "[board][review]") {

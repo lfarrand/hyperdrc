@@ -67,9 +67,10 @@
       }
     },
     "keepouts": {
-      "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it)",
+      "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it); two of those courtyards overlap",
       "kicad": {
-        "items_not_allowed/error": 6
+        "items_not_allowed/error": 6,
+        "courtyards_overlap/error": 1
       }
     },
     "area_rules": {
@@ -467,6 +468,44 @@
         "track_angle/warning": 2,
         "track_segment_length/error": 7,
         "hole_clearance/error": 2
+      }
+    },
+    "courtyards": {
+      "why": "courtyards are shrunk by 5 um and then overlap when they touch (10 um into each other as drawn, not 1 nm less); front ones meet front ones only, and a pair that overlaps on both sides is two findings; one inside the hole of a ring is apart from it; an open one gives a finding for each gap (two when a side is not there, and two for three lines apart) and takes no part in the other tests; one that crosses itself is not shrunk, gives a finding for each crossing (five for a star), and its middle counts against a courtyard but not against a hole; ends up to 20 um apart are joined; one that the shrink leaves nothing of is missing; allow_missing_courtyard exempts a footprint; a pad's hole in another footprint's courtyard on either side is one finding (none for a heat sink pad or a via); courtyard_clearance rules ask for more, and one below 0 or ignored turns off overlaps and holes; a malformed footprint is in no area; KiCad misses some crossings, and a bow tie with equal halves then keeps one of them, by the order of its lines; the overlap test uses triangles, so a courtyard that the shrink leaves 20 nm wide overlaps nothing, and one of 40 nm only if it is wide and not tall (by the order of its corners)",
+      "kicad": {
+        "clearance/error": 13,
+        "courtyards_overlap/error": 16,
+        "courtyards_overlap/warning": 1,
+        "malformed_courtyard/error": 15,
+        "missing_courtyard/warning": 2,
+        "npth_inside_courtyard/error": 1,
+        "pth_inside_courtyard/error": 6
+      }
+    },
+    "backdrill": {
+      "why": "vias and pads drilled out from the back (item 84): a track that ends on a bored layer is a finding, one per track; on those layers the bore's circle stands for the copper, narrower than the pad or wider, and where the pad is unused the item tested second counts as its bare hole; KiCad looks only from the pad's box, so a pour 0.01 mm from a wide bore and an edge near a very wide one are not reported; a pair that is a short on the bored layers and too near on the others gets both findings; for creepage a pad narrower than its bore is gone (a 0.6 mm round pad at a 0.606 mm bore, a 0.6 mm square one at 0.85 mm), a pad left counts as the bore's circle and a via as its full width; an unplated pad that is all hole counts too, where the box round the other copper of its net is near; a rule area that meets a bore counts only where it meets the pad's box too; a net tie's track may enter the other pad where the bore of its own pad covers the place",
+      "kicad": {
+        "creepage/error": 15,
+        "track_on_post_machined_layer/error": 15,
+        "clearance/error": 13,
+        "shorting_items/error": 8,
+        "copper_edge_clearance/error": 2,
+        "items_not_allowed/error": 2
+      }
+    },
+    "post_machining": {
+      "why": "counterbores and countersinks (item 84): the layers they reach follow the stackup's own thicknesses (all of an outer copper layer, half of an inner one), a countersink with no depth ends where its taper closes, a counterbore with no depth cuts nothing; the clearance uses the width at the surface on every layer reached; tracks at an unplated pad are found on its first copper layer only, and not at all where the pad is all hole",
+      "kicad": {
+        "track_on_post_machined_layer/error": 23,
+        "hole_clearance/error": 12,
+        "shorting_items/error": 8,
+        "clearance/error": 2
+      }
+    },
+    "via_centre": {
+      "why": "A track or arc with an end in a via, but not at its centre: 1 nm is enough, and on the edge of the via counts. No finding when a different track is at the centre on that layer. One finding at most for each track. Only a connected via counts (item 85).",
+      "kicad": {
+        "track_not_centered_on_via/error": 12
       }
     }
   }

@@ -333,5 +333,50 @@
     "seed": 104059576,
     "date": "2026-12-24",
     "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104060097,
+    "date": "2026-12-25",
+    "cause": "A thin rotated courtyard shrinks to a two-vertex zero-area sliver."
+  },
+  {
+    "seed": 104060387,
+    "date": "2026-12-25",
+    "cause": "KiCad's arc-to-circle connectivity drops a clockwise arc's end on the via edge."
+  },
+  {
+    "seed": 104060488,
+    "date": "2026-12-25",
+    "cause": "A grazing courtyard offset notch needs a smaller normal step in boundary_of."
+  },
+  {
+    "seed": 104060702,
+    "date": "2026-12-25",
+    "cause": "A copper clearance on one layer does not hide a hole clearance on another layer."
+  },
+  {
+    "seed": 104062042,
+    "date": "2026-12-25",
+    "cause": "A concave polygon courtyard offset notch needs a smaller normal step in boundary_of."
+  },
+  {
+    "seed": 104062284,
+    "date": "2026-12-25",
+    "cause": "KiCad's arc-to-circle connectivity drops a clockwise arc's end near the via edge."
+  },
+  {
+    "seed": 104062562,
+    "date": "2026-12-25",
+    "cause": "KiCad tests an unflashed NPTH pad's bore against a via's hole."
+  },
+  {
+    "seed": 104063226,
+    "date": "2026-12-25",
+    "cause": "A layer-specific copper clearance rule does not hide a hole clearance on another layer."
+  },
+  {
+    "seed": 104064735,
+    "date": "2026-12-25",
+    "cause": "KiCad measures an arc to a circle's circumference, not its interior."
   }
 ]

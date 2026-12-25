@@ -374,7 +374,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/rules.cpp` | none | not started |
 | 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | not started |
 | 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
-| 13 | Courtyard checks | agent, CI | `src/areas.cpp`, `src/drc.cpp` | none | not started |
+| 13 | Courtyard checks | agent, CI | `src/courtyard.cpp`, `src/areas.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | in progress |
 | 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | not started |
@@ -445,8 +445,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | not started |
 | 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | not started |
 | 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79 | not started |
-| 84 | Backdrills and post-machined layers | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | not started |
-| 85 | `track_not_centered_on_via` | agent, CI | `src/drc.cpp` | none | not started |
+| 84 | Backdrills and post-machined layers | agent, CI | `src/machining.cpp`, `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | done 2026-12-25 |
+| 85 | `track_not_centered_on_via` | agent, CI | `src/via_centre.cpp`, `src/connectivity.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 86 | Item kinds that are not read give a note | agent, CI | `src/board.cpp`, `tests/test_board.cpp` | none | not started |
 | 87 | Read the boards that KiCad 11 writes | agent, CI | `src/board.cpp`, `tests/kicad` | 86 | not started |
 | 88 | A second baseline in CI: KiCad 11 | CI, needs Lee | `.github/workflows/ci.yml`, `tests/kicad`, `tools/bench.py` | 87, 25 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 5 in progress, 34 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 24 done, 5 in progress, 31 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -577,7 +577,7 @@ flowchart LR
     i12["12 Copper text geometry"]:::waiting
   end
   subgraph gE ["E: Courtyards"]
-    i13["13 Courtyard checks"]:::ready
+    i13["13 Courtyard checks"]:::done
   end
   subgraph gF ["F: Creepage"]
     i14["14 Creepage engine"]:::done
@@ -670,8 +670,8 @@ flowchart LR
     i83["83 Curves as polygons, as KiCad makes them"]:::waiting
   end
   subgraph gP ["P: Item kinds of KiCad 9 and 10"]
-    i84["84 Backdrills and post-machined layers"]:::ready
-    i85["85 track_not_centered_on_via"]:::ready
+    i84["84 Backdrills and post-machined layers"]:::done
+    i85["85 track_not_centered_on_via"]:::done
     i86["86 Item kinds that are not read give a note"]:::ready
   end
   subgraph gQ ["Q: KiCad 11"]
@@ -1262,7 +1262,7 @@ named in `ROADMAP.md`.
 
 ### Group E: courtyards
 
-#### 13. Courtyard checks
+#### 13. Courtyard checks (done 2026-12-25)
 
 **Why:** 51 findings on 6 boards, and `areas.cpp` already builds courtyards from their
 graphics.
@@ -3076,7 +3076,7 @@ of ten sizes.
 KiCad 9 and KiCad 10 added item kinds that HyperDRC does not read. An item kind that is not read
 must give a note.
 
-#### 84. Backdrills and post-machined layers
+#### 84. Backdrills and post-machined layers (done 2026-12-25)
 
 **Why:** KiCad 10 has backdrills and post-machining. A bore removes copper from layers. KiCad
 gives `track_on_post_machined_layer`, and KiCad 10.0.9 leaves backdrilled copper out of the
@@ -3094,7 +3094,7 @@ creepage graph.
 
 **Done when:** 0 missed and 0 extra for the type, and the fixture matches KiCad in creepage.
 
-#### 85. `track_not_centered_on_via`
+#### 85. `track_not_centered_on_via` (done 2026-12-25)
 
 **Why:** This finding type is new in KiCad 10.
 

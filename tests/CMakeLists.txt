@@ -6,6 +6,7 @@ add_executable(hd_tests
   test_geometry.cpp
   test_polygon.cpp
   test_pad.cpp
+  test_machining.cpp
   test_board.cpp
   test_rules.cpp
   test_json.cpp
@@ -15,11 +16,14 @@ add_executable(hd_tests
   test_margins.cpp
   test_drc.cpp
   test_drc_pads.cpp
+  test_via_centre.cpp
   test_kicad_int.cpp
   test_kicad_arc.cpp
   test_drc_zones.cpp
   test_areas.cpp
+  test_courtyard.cpp
   test_drc_areas.cpp
+  test_drc_courtyards.cpp
   test_drc_creepage.cpp
   test_kicad_creep.cpp
   test_kicad_ties.cpp

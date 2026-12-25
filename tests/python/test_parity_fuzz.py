@@ -159,6 +159,29 @@ class GeneratorTests(Tmp):
                    '(layer "B.Cu") (uuid', "(drill oval", "zones", "rules", "6 layers", "2 layers"} - seen
         self.assertEqual(missing, set())
 
+    def test_tracks_near_the_centre_of_a_via(self):
+        # Track and arc ends at, 1 nm from and at the edge of the centre of a via. The check is on.
+        seen = set()
+        for seed in range(80):
+            case = pf.generate(seed)
+            self.assertEqual(case.project()["board"]["design_settings"]["rule_severities"]["track_not_centered_on_via"],
+                             "error")
+            root = bench.parse_sexpr(case.pcb())
+            nm = lambda node, key: tuple(round(float(v) * 1e6) for v in bench.child(node, key)[1:3])
+            vias = [(nm(c, "at"), round(float(bench.child(c, "size")[1]) * 1e6)) for c in root[1:]
+                    if isinstance(c, list) and c and c[0] == "via"]
+            for c in root[1:]:
+                if not isinstance(c, list) or not c or c[0] not in ("segment", "arc"):
+                    continue
+                for end in (nm(c, "start"), nm(c, "end")):
+                    for at, size in vias:
+                        d = math.hypot(end[0] - at[0], end[1] - at[1])
+                        seen.update((c[0], what) for what, hit in (
+                            ("centre", d == 0), ("1 nm", d == 1), ("edge", d == size // 2), ("outside", d == size // 2 + 1)) if hit)
+            seen.update(w for w in ("(remove_unused_layers yes)",) if w in case.pcb())
+        self.assertEqual(seen, {(k, w) for k in ("segment", "arc") for w in ("centre", "1 nm", "edge", "outside")}
+                         | {"(remove_unused_layers yes)"})
+
     def test_creepage_rules(self):
         # About a third of the boards have creepage rules, with and without conditions, layers
         # and severities; arc tracks are on boards with them and without them (KiCad's creepage
@@ -190,6 +213,9 @@ class GeneratorTests(Tmp):
         # the same rules every time
         self.assertEqual(pf.generate(7).dru, pf.generate(7).dru)
 
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item: the rest of the board is as before.
@@ -199,7 +225,7 @@ class GeneratorTests(Tmp):
             rules = [r for r in case.dru if r.startswith("(rule s")]
             with mock.patch.object(pf.Gen, "shape_rules", lambda self: None):
                 before = pf.generate(seed)
-            self.assertEqual(case.dru[:len(case.dru) - len(rules)], before.dru)
+            self.assertEqual([r for r in case.dru if not r.startswith("(rule s")], before.dru)
             self.assertEqual(case.items[:len(before.items)], before.items)
             if not rules:
                 self.assertEqual(case.pcb(), before.pcb())
@@ -221,6 +247,9 @@ class GeneratorTests(Tmp):
                                  "(severity ignore)", "(max ", "(min ", "(segment ", "(arc ", " smd ", " thru_hole ",
                                  "(drill (offset", "(chamfer ", "(rect_delta ", "(roundrect_rratio "})
 
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
@@ -254,6 +283,74 @@ class GeneratorTests(Tmp):
         self.assertEqual(sheets, set(pf.Gen.SHEETS))
         self.assertGreater(nested, 0)
         self.assertGreater(inside, 0)
+
+    def test_courtyards(self):
+        # About half of the boards have groups of footprints with courtyards, all below the board,
+        # with every kind of shape; rules and severities are with and without.
+        boards, with_rules, off, words, shapes = 0, 0, 0, set(), set()
+        real = pf.Gen.courtyard
+
+        def spy(gen, r, shape, *rest):
+            shapes.add(shape)
+            return real(gen, r, shape, *rest)
+        with mock.patch.object(pf.Gen, "courtyard", spy):
+            for seed in range(120):
+                case = pf.generate(seed)
+                groups = [i for i in case.items if 'Reference" "C' in i]
+                rules = [r for r in case.dru if "courtyard_clearance" in r]
+                if not groups:
+                    self.assertEqual((rules, case.severities), ([], {}))
+                    self.assertEqual(case.project()["board"]["design_settings"]["rule_severities"],
+                                     {"track_not_centered_on_via": "error"})
+                    continue
+                boards += 1
+                with_rules += bool(rules)
+                self.assertEqual(case.dru[:len(rules)], rules)
+                self.assertEqual(case.items[-len(groups):], groups)       # after everything else
+                for g in groups:
+                    y = float(bench.child(bench.parse_sexpr(g), "at")[2])
+                    self.assertGreater(y, pf.Gen.H / 1e6 + 5)
+                text = "\n".join(groups + rules)
+                for w in ("fp_rect", "fp_line", "fp_circle", "fp_poly", "fp_arc", "(arc ", '"F.CrtYd"', '"B.CrtYd"', "allow_missing_courtyard",
+                          "pad_prop_heatsink", " np_thru_hole ", "(drill oval", "(severity ignore)", "(min -0.1mm)", "(min 0.400001mm)"):
+                    if w in text:
+                        words.add(w)
+                off += "ignore" in case.severities.values()
+        self.assertGreater(boards, 40)
+        self.assertLess(boards, 80)
+        self.assertGreater(with_rules, 20)
+        self.assertGreater(off, 5)
+        self.assertEqual(shapes, set(pf.Gen.COURTYARDS))
+        self.assertEqual(len(words), 15, words)
+
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    def test_bores(self):
+        # About a third of the boards have backdrilled or post-machined vias and pads. The other
+        # items of those boards come first and are not changed by them.
+        words = ("(backdrill ", "(tertiary_drill ", "(front_post_machining counterbore", "(back_post_machining counterbore",
+                 "(front_post_machining countersink", "(back_post_machining countersink", "(depth ", "(angle ")
+        unplated = 0
+        bored, seen, in_via, in_pad = 0, set(), 0, 0
+        for seed in range(150):
+            case = pf.generate(seed)
+            has = [any(w in item for w in words[:6]) for item in case.items]
+            seen.update(w for w in words for item in case.items if w in item)
+            in_via += any(h and item.startswith("\t(via") for h, item in zip(has, case.items))
+            in_pad += any(h and item.startswith("\t(footprint") for h, item in zip(has, case.items))
+            if True not in has:
+                continue
+            bored += 1
+            unplated += any(h and " np_thru_hole " in item for h, item in zip(has, case.items))
+            with mock.patch.object(pf.Gen, "m_bored", lambda self: None):
+                plain = pf.generate(seed)
+            self.assertEqual(case.items[:has.index(True)], plain.items)
+            self.assertEqual(case.dru, plain.dru)
+        self.assertGreater(bored, 30)
+        self.assertLess(bored, 75)
+        self.assertGreater(in_via, 10)
+        self.assertGreater(in_pad, 10)
+        self.assertGreater(unplated, 3)
+        self.assertEqual(seen, set(words))
 
     def test_arcs_run_both_ways(self):
         cw = ccw = 0
@@ -577,7 +674,8 @@ class CheckBoardTests(Tmp):
     def test_incomplete_with_findings(self):
         # hyperdrc exits 2 when it found something, even if it couldn't check everything: the
         # report's fields count too.
-        for report in ({"stats": {"zones_not_checked": 1}}, {"custom_rules": {"complete": False}},
+        for report in ({"stats": {"zones_not_checked": 1}}, {"stats": {"courtyards_not_checked": 1}},
+                       {"custom_rules": {"complete": False}},
                        {"stats": {"items_not_checked": 1}}, {"stats": {"parity_unchecked": 1}},
                        {"stats": {"track_joints_unchecked": 1}}, {"stats": {"track_lengths_unchecked": 1}},
                        {"complete": False}, {"complete": None}, {"complete": "false"}):

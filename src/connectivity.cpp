@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "core_shape.hpp"
+#include "kicad_arc.hpp"
 
 namespace hd {
 
@@ -34,6 +35,7 @@ struct Item {
     int index;
     BBox box;
     std::uint64_t layers;
+    std::uint64_t found_on;  // KiCad finds and counts it on these: StartLayer to EndLayer
 };
 
 // KiCad's FlashLayer for an NPTH pad: no copper where the hole takes all of the pad.
@@ -50,7 +52,7 @@ class Pass {
 public:
     Pass(const Board& b, bool propagate) : b_(b), propagate_(propagate) {}
 
-    Connectivity run(bool track_links) {
+    Connectivity run(bool track_links, bool track_vias) {
         Connectivity out;
         const int nl = static_cast<int>(b_.copper_layers.size());
         board_ = span(0, nl - 1);
@@ -61,6 +63,8 @@ public:
         propagate(out);
         flash(out);
         free_pads(out);
+        bored_ends(out);
+        if (track_vias) list_track_vias(out);
         return out;
     }
 
@@ -81,9 +85,17 @@ private:
         return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y);
     }
 
-    std::uint32_t add(Kind k, int i, const BBox& box, std::uint64_t layers, int net) {
+    // `box` is the item's copper and hole. KiCad looks for touching items by such boxes too, a
+    // track's or via's one unit larger to the right and below (GetBoundingBox), and a bore isn't
+    // in them: what touches a bore only outside its pad's box isn't connected to it.
+    std::uint32_t add(Kind k, int i, BBox box, std::uint64_t layers, int net) {
+        if (k != Kind::Pad) {
+            box.maxx += 1;
+            box.maxy += 1;
+        }
         auto id = static_cast<std::uint32_t>(items_.size());
-        items_.push_back({k, i, box, layers & board_});
+        layers &= board_;
+        items_.push_back({k, i, box, layers, layers ? span(std::countr_zero(layers), 63 - std::countl_zero(layers)) : 0});
         net_.push_back(net);
         return id;
     }
@@ -91,7 +103,8 @@ private:
     void index() {
         for (std::size_t i = 0; i < b_.tracks.size(); ++i) {
             const Track& t = b_.tracks[i];
-            add(Kind::Track, static_cast<int>(i), t.curved ? arc_box(t.geom, t.width / 2) : segment_box(t.a, t.b, t.width / 2),
+            // KiCad adds an arc's half width twice, and one unit.
+            add(Kind::Track, static_cast<int>(i), t.curved ? arc_box(t.geom, t.width + 1) : segment_box(t.a, t.b, t.width / 2),
                 bit(t.layer), t.net);
         }
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
@@ -117,6 +130,9 @@ private:
                     if (!npth_has_copper(p, p.copper_on(l))) layers &= ~bit(l);
                 }
             pad_id_.push_back(add(Kind::Pad, static_cast<int>(i), box, layers, p.net));
+            // KiCad looks for what touches a pad that isn't plated through on its first copper
+            // layer only (CN_LIST::Add).
+            if (p.attr != PadAttr::PTH && layers) items_.back().found_on = bit(std::countr_zero(p.layers & board_));
         }
         adj_.resize(items_.size());
     }
@@ -172,9 +188,17 @@ private:
         }
     }
 
-    // Which of an item's shapes is on layer l: -1 its bare hole, else its copper (for pads, the
-    // index of the shape).
+    static constexpr int kBore = -2;
+
+    const Bores* bores(const Item& it) const {
+        if (it.kind == Kind::Track) return nullptr;
+        return it.kind == Kind::Via ? &b_.vias[static_cast<std::size_t>(it.index)].bores : &b_.pads[static_cast<std::size_t>(it.index)].bores;
+    }
+
+    // Which of an item's shapes is on layer l: kBore the bore through it, -1 its bare hole, else
+    // its copper (for pads, the index of the shape).
     int variant(const Item& it, int l, bool hole) const {
+        if (const Bores* bored = bores(it); bored && bored->on(l)) return kBore;
         if (it.kind == Kind::Pad) {
             const Pad& p = b_.pads[static_cast<std::size_t>(it.index)];
             if (hole && p.attr == PadAttr::PTH) return -1;
@@ -196,6 +220,10 @@ private:
             out.push_back(s);
         } else if (it.kind == Kind::Via) {
             const Via& via = b_.vias[static_cast<std::size_t>(it.index)];
+            if (v == kBore) {
+                out.push_back(bore_core(via));
+                return;
+            }
             CoreShape s;
             s.a = s.b = via.at;
             s.r = (v < 0 ? via.drill : via.size) / 2;
@@ -203,6 +231,10 @@ private:
             out.push_back(s);
         } else {
             const Pad& p = b_.pads[static_cast<std::size_t>(it.index)];
+            if (v == kBore) {
+                out.push_back(bore_core(p));
+                return;
+            }
             if (v < 0) {
                 CoreShape s;
                 s.a = p.hole.a;
@@ -224,10 +256,24 @@ private:
         return d == 0 || d - p.r - q.r < 0;
     }
 
-    static bool touch(const std::vector<CoreShape>& x, const std::vector<CoreShape>& y) {
+    bool touch(const Item& ix, const std::vector<CoreShape>& x, const Item& iy, const std::vector<CoreShape>& y) const {
+        const Track* arc_x = ix.kind == Kind::Track && b_.tracks[static_cast<std::size_t>(ix.index)].curved
+                                 ? &b_.tracks[static_cast<std::size_t>(ix.index)]
+                                 : nullptr;
+        const Track* arc_y = iy.kind == Kind::Track && b_.tracks[static_cast<std::size_t>(iy.index)].curved
+                                 ? &b_.tracks[static_cast<std::size_t>(iy.index)]
+                                 : nullptr;
         for (const auto& p : x)
-            for (const auto& q : y)
+            for (const auto& q : y) {
+                if (const CoreShape* circ = arc_x && q.circle ? &q : (arc_y && p.circle ? &p : nullptr)) {
+                    const Track* arc = arc_x ? arc_x : arc_y;
+                    if (const auto hit = kicad_arc_circle_collides(arc->a, arc->mid, arc->b, arc->width, circ->a, circ->r)) {
+                        if (*hit) return true;
+                        continue;
+                    }
+                }
                 if (overlap(p, q)) return true;
+            }
         return false;
     }
 
@@ -248,7 +294,7 @@ private:
             tried.emplace_back(vx, vy);
             shapes(ix, vx, sx);
             shapes(iy, vy, sy);
-            if (touch(sx, sy)) return true;
+            if (touch(ix, sx, iy, sy)) return true;
         }
         return false;
     }
@@ -306,7 +352,7 @@ private:
             const Item& iy = items_[y];
             if (!can_change_net(ix) && !can_change_net(iy) && net_[x] != net_[y]) return;
             const std::uint64_t common = ix.layers & iy.layers;
-            if (!common) return;
+            if (!common || !(ix.found_on & iy.found_on)) return;
             if (ix.kind == Kind::Track && iy.kind == Kind::Track) {  // the common case, quickly
                 const Track& a = b_.tracks[static_cast<std::size_t>(ix.index)];
                 const Track& b = b_.tracks[static_cast<std::size_t>(iy.index)];
@@ -328,6 +374,13 @@ private:
             for (std::uint32_t y : adj_[x])
                 if (y > x && y < b_.tracks.size()) out.track_links.emplace_back(static_cast<int>(x), static_cast<int>(y));
         std::sort(out.track_links.begin(), out.track_links.end());
+    }
+
+    void list_track_vias(Connectivity& out) const {
+        for (std::size_t i = 0; i < b_.vias.size(); ++i)
+            for (std::uint32_t y : adj_[via_id_[i]])
+                if (items_[y].kind == Kind::Track) out.track_vias.emplace_back(items_[y].index, static_cast<int>(i));
+        std::sort(out.track_vias.begin(), out.track_vias.end());
     }
 
     int line_of(const Item& it) const {
@@ -415,7 +468,7 @@ private:
                 if (q.footprint == pad->footprint) continue;
                 if (removes_unused(pad->unused) && removes_unused(q.unused)) continue;
             }
-            if (iy.layers) m |= span(std::countr_zero(iy.layers), 63 - std::countl_zero(iy.layers));
+            m |= iy.found_on;
         }
         return m;
     }
@@ -456,6 +509,17 @@ private:
         }
     }
 
+    // Each track's connections to bored copper.
+    void bored_ends(Connectivity& out) const {
+        for (std::size_t t = 0; t < b_.tracks.size(); ++t) {
+            std::vector<std::uint32_t> ends;
+            for (std::uint32_t y : adj_[t])  // tracks are the first items
+                if (const Bores* bored = bores(items_[y]); bored && bored->on(b_.tracks[t].layer)) ends.push_back(y);
+            std::sort(ends.begin(), ends.end());
+            for (std::uint32_t y : ends) out.bored_ends.push_back({static_cast<int>(t), items_[y].kind == Kind::Pad, items_[y].index});
+        }
+    }
+
     // A free pad takes the net of the tracks and vias touching it: that net if there is one.
     void free_pads(Connectivity& out) {
         out.free_pad_net.assign(b_.pads.size(), -1);
@@ -486,6 +550,8 @@ private:
 
 }  // namespace
 
-Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links) { return Pass(b, propagate).run(track_links); }
+Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links, bool track_vias) {
+    return Pass(b, propagate).run(track_links, track_vias);
+}
 
 }  // namespace hd

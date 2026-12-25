@@ -31,6 +31,7 @@ const char* constraint_name(Constraint c) {
         case Constraint::Creepage: return "creepage";
         case Constraint::TrackAngle: return "track_angle";
         case Constraint::TrackSegmentLength: return "track_segment_length";
+        case Constraint::CourtyardClearance: return "courtyard_clearance";
         case Constraint::Other: break;
     }
     return "other";
@@ -1598,6 +1599,7 @@ Constraint constraint_of(const std::string& name) {
         {"creepage", Constraint::Creepage},
         {"track_angle", Constraint::TrackAngle},
         {"track_segment_length", Constraint::TrackSegmentLength},
+        {"courtyard_clearance", Constraint::CourtyardClearance},
     };
     auto it = kTypes.find(name);
     return it == kTypes.end() ? Constraint::Other : it->second;

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "hd/board.hpp"
 #include "hd/geometry.hpp"
 #include "hd/pad.hpp"
 #include "hd/polygon.hpp"
@@ -34,6 +35,30 @@ inline CoreShape core_of(const PadCopper& c, const PadPart& p) {
     if (p.poly >= 0) s.poly = &c.polys[static_cast<std::size_t>(p.poly)];
     s.r = p.radius;
     s.circle = p.poly < 0 && !p.curved && p.a.x == p.b.x && p.a.y == p.b.y;  // a round pad, a disc
+    return s;
+}
+
+// What KiCad's DRC and connectivity take for a via or pad on every layer a bore reaches: a circle
+// of the bore's size, or its hole when only a tertiary drill cuts it.
+inline CoreShape bore_core(Vec at, const Bores& b) {
+    CoreShape s;
+    s.a = s.b = at;
+    s.r = static_cast<double>(b.size / 2);
+    s.circle = true;
+    return s;
+}
+inline CoreShape bore_core(const Via& v) {
+    CoreShape s = bore_core(v.at, v.bores);
+    if (v.bores.size <= 0) s.r = half_of(v.drill);
+    return s;
+}
+inline CoreShape bore_core(const Pad& p) {
+    CoreShape s = bore_core(p.at, p.bores);
+    if (p.bores.size > 0) return s;
+    s.a = p.hole.a;
+    s.b = p.hole.b;
+    s.r = p.hole.radius;
+    s.circle = false;  // GetEffectiveHoleShape: a SHAPE_SEGMENT
     return s;
 }
 

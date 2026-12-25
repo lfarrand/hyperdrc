@@ -36,39 +36,49 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 *Both*, *missed* and *extra* count findings of the types hyperdrc checks (`clearance`,
 `shorting_items`, `tracks_crossing`, `hole_clearance`, `hole_to_hole`, `holes_co_located`,
 `copper_edge_clearance`, `track_width`, `via_diameter`, `drill_out_of_range`,
-`microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`, and since
-2026-12-24 `track_angle` and `track_segment_length`) whose items are all
+`microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`,
+`track_angle`, `track_segment_length`, `courtyards_overlap`, `pth_inside_courtyard`,
+`npth_inside_courtyard`, `malformed_courtyard`, `missing_courtyard`,
+`track_on_post_machined_layer`, and `track_not_centered_on_via`) whose items are all
 items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
 by type and item UUIDs (`tools/bench.py`). Uppercase and lowercase letters in a UUID
 identify the same item. For track angles the comparison keeps both directions and the
-number of occurrences. It checks the angle at the precision that KiCad prints.
+number of occurrences. It checks the angle at the precision that KiCad prints. For
+`track_not_centered_on_via`, KiCad names an arbitrary touching via by heap order, so the
+comparison matches by the track and counts different via names under `other_via`.
 
 | Board | Both | Missed | Extra | Beyond KiCad's limit |
 |---|---:|---:|---:|---:|
-| ecc83-pp, pic_programmer, StickHub, complex_hierarchy, kit-dev-coldfire-xilinx_5213, video, vme-wren, MPS_Switching_Cell | 0 | 0 | 0 | 0 |
+| ecc83-pp, pic_programmer, StickHub, complex_hierarchy, kit-dev-coldfire-xilinx_5213, video, MPS_Switching_Cell | 0 | 0 | 0 | 0 |
 | interf_u | 1 | 0 | 0 | 0 |
-| CM5_MINIMA_3 | 4 | 0 | 0 | 0 |
-| tinytapeout-demo | 12 | 0 | 0 | 0 |
-| RoyalBlue54L-Feather | 227 | 0 | 0 | 0 |
+| CM5_MINIMA_3 | 6 | 0 | 0 | 0 |
+| tinytapeout-demo | 20 | 0 | 0 | 0 |
+| vme-wren | 22 | 0 | 0 | 0 |
 | One-Air-Max | 211 | 0 | 0 | 211 |
-| jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
+| RoyalBlue54L-Feather | 238 | 0 | 0 | 0 |
+| jetson-agx-thor-baseboard | 364 | 0 | 0 | 0 |
 
-The 69 test boards in `tests/kicad` include the following cases.
+The 73 test boards in `tests/kicad` include the following cases.
 
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
 - Arc centres, turned pads, net assignment, severity of shorts, severity of a pair on several
   layers and hole spacing at a limit
 - Track angles in each direction, segment lengths, group membership and sheet membership
+- Courtyards (overlaps, PTH/NPTH holes inside courtyards, malformed and missing courtyards,
+  and custom `courtyard_clearance` rules), backdrills and post-machined layers
+  (`track_on_post_machined_layer`), and tracks not centred on a via (`track_not_centered_on_via`)
 - 35 creepage cases, including rotated slots and four project tolerances for curved walls
 
-On 2026-12-24, the combined build for items 52, 53 and 65 matched 650 findings on the 69 test
-boards and 812 on the 13 public demos. The 650 matches include all eight findings on
-`hole_spacing_limit`. There were no missed findings, extra findings or severity differences
-on these boards. KiCad's limits prevented comparison of 222 further findings. This
-macOS test used fresh KiCad 10.0.9 reports on the test boards and saved 10.0.9 reports on
-the demos. It did not include the private board. The `custom_rules` test deliberately
-uses an unsupported `fromTo` rule. HyperDRC reported that check as incomplete.
+On 2026-12-25, the combined build for items 13, 84 and 85 matched 813 findings on the 73 test
+boards and 862 on the 13 public demos (1,675 total). There were no missed findings, extra
+findings or severity differences on these boards. KiCad's limits prevented comparison of 222
+further findings (11 on `kicad_limits` and 211 on `One-Air-Max`). This macOS test used fresh
+KiCad 10.0.9 reports on all 73 test boards and all 13 public demos, plus 200 fixed parity
+seeds (`0:200`, 198 ok and 2 `kicad_varies`) and all 67 regression seeds (64 ok and 3
+`kicad_varies`). It did not include the private MPS Switching Cell board. The `custom_rules`
+test deliberately uses an unsupported `fromTo` rule, and HyperDRC reported that check as
+incomplete.
 
 In a separate test, 230 pairs of pads on different nets overlapped. HyperDRC reported
 230 shorts. In five runs, KiCad 10.0.9 reported 199 shorts and 29 to 31 clearances with
@@ -91,11 +101,12 @@ Notes:
   clearances), so 211 are *beyond KiCad's limit*, not extra.
 - **vme-wren** and **MPS_Switching_Cell**: their custom rules relax clearances in areas (under
   the FPGA and DDR on vme-wren) and between named nets; with the rules applied neither has a
-  finding in scope. Before custom rules and area functions were applied, hyperdrc reported
-  1,280 and 360 findings there that KiCad waives.
-- **jetson-agx-thor-baseboard**: the 357 clearance findings are tracks and vias against its
-  zone fills; its 34 footprint keepouts bar copper pours and footprints, and nothing breaks
-  them.
+  copper clearance finding in scope (the 22 findings on `vme-wren` are courtyard findings).
+  Before custom rules and area functions were applied, hyperdrc reported 1,280 and 360 findings
+  there that KiCad waives.
+- **jetson-agx-thor-baseboard**: 357 of the 364 findings are clearance findings for tracks and
+  vias against its zone fills, and 7 are courtyard findings; its 34 footprint keepouts bar
+  copper pours and footprints, and nothing breaks them.
 
 ## Items 21 to 23 on macOS
 

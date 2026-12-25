@@ -39,6 +39,7 @@ enum class Constraint : std::uint8_t {
     Creepage,
     TrackAngle,          // degrees
     TrackSegmentLength,
+    CourtyardClearance,
     Other,
 };
 const char* constraint_name(Constraint c);
