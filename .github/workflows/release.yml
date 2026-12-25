@@ -2,14 +2,23 @@ name: release
 # Push a tag like v0.2.0 to build every platform and publish a GitHub release with:
 #   hyperdrc-<tag>-<os>.zip               the command-line checker
 #   hyperdrc-kicad-plugin-<tag>-<os>.zip  the KiCad action plugin with the checker inside
-# Only from a commit the ci workflow passed: the gate waits for ci on the tagged commit (the
-# tag's push starts a run) and stops the release unless one completes with success.
+#   hyperdrc-pcm-<tag>.zip (+ .sha256)    the multi-platform KiCad PCM package (all 4 binaries)
+# Only from a commit the ci workflow passed: the gate waits for ci on the commit (a tag push
+# starts one) and stops the release unless one completes with success.
+# Run workflow_dispatch to build and verify a release candidate with no publication.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Candidate label for archive names (no release is published)"
+        required: false
+        default: "v0.2.0-rc"
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   gate:
@@ -35,12 +44,23 @@ jobs:
           - os: ubuntu-latest
             name: linux-x86_64
             exe: hyperdrc
+            cmake_args: ""
+            run_tests: true
           - os: windows-latest
             name: windows-x86_64
             exe: hyperdrc.exe
+            cmake_args: ""
+            run_tests: true
           - os: macos-latest
             name: macos-arm64
             exe: hyperdrc
+            cmake_args: ""
+            run_tests: true
+          - os: macos-latest
+            name: macos-x86_64
+            exe: hyperdrc
+            cmake_args: "-DCMAKE_OSX_ARCHITECTURES=x86_64 -DHD_BUILD_TESTS=OFF"
+            run_tests: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -50,38 +70,189 @@ jobs:
       - name: Build and test
         shell: bash
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
           cmake --build build --config Release --parallel 4
-          ctest --test-dir build -C Release --output-on-failure
+          if [ "${{ matrix.run_tests }}" = "true" ]; then
+            ctest --test-dir build -C Release --output-on-failure
+          fi
       - name: Package
         shell: bash
+        env:
+          CANDIDATE_TAG: ${{ inputs.tag }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${CANDIDATE_TAG:-v0.2.0-rc}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          case "$TAG" in
+            ""|*[!A-Za-z0-9._-]*|*..*)
+              echo "Invalid release tag: $TAG" >&2
+              exit 1
+              ;;
+          esac
           BIN=build/${{ matrix.exe }}
           [ -f "$BIN" ] || BIN=build/Release/${{ matrix.exe }}
-          mkdir -p dist/cli dist/plugin/hyperdrc/bin
+          mkdir -p dist/cli dist/plugin/hyperdrc/bin dist/bin/${{ matrix.name }}
+          cp "$BIN" dist/bin/${{ matrix.name }}/${{ matrix.exe }}
           # Both archives carry the licence text and the project notice (copyright and the
           # "or any later version" grant), which cover the checker executable inside them.
           cp "$BIN" README.md LICENSE NOTICE dist/cli/
           cp LICENSE NOTICE dist/plugin/
           cp kicad_plugin/hyperdrc/*.py dist/plugin/hyperdrc/
           cp "$BIN" dist/plugin/hyperdrc/bin/
+          export TAG
           cd dist
-          python -c "import shutil; shutil.make_archive('hyperdrc-$TAG-${{ matrix.name }}', 'zip', 'cli'); shutil.make_archive('hyperdrc-kicad-plugin-$TAG-${{ matrix.name }}', 'zip', 'plugin')"
+          python -c "import os, shutil; tag = os.environ['TAG']; shutil.make_archive(f'hyperdrc-{tag}-${{ matrix.name }}', 'zip', 'cli'); shutil.make_archive(f'hyperdrc-kicad-plugin-{tag}-${{ matrix.name }}', 'zip', 'plugin')"
+      - name: Verify release ZIPs
+        shell: bash
+        run: |
+          if [ "${{ matrix.run_tests }}" = "true" ]; then
+            python tools/check_release_zip.py \
+              --board tests/kicad/pad_rules.kicad_pcb \
+              --expect-exit 2 \
+              --min-violations 1 \
+              dist/*.zip
+          else
+            python tools/check_release_zip.py --inspect-only dist/*.zip
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
           path: dist/*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.name }}
+          path: dist/bin/${{ matrix.name }}/${{ matrix.exe }}
 
-  publish:
+  pcm:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: bins
+      - name: Package multi-platform PCM archive
+        shell: bash
+        env:
+          CANDIDATE_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${CANDIDATE_TAG:-v0.2.0-rc}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          case "$TAG" in
+            ""|*[!A-Za-z0-9._-]*|*..*)
+              echo "Invalid release tag: $TAG" >&2
+              exit 1
+              ;;
+          esac
+          mkdir -p dist
+          python3 tools/check_pcm.py \
+            --build "dist/hyperdrc-pcm-${TAG}.zip" \
+            --version "${TAG}" \
+            --bin windows-x86_64=bins/bin-windows-x86_64/hyperdrc.exe \
+            --bin linux-x86_64=bins/bin-linux-x86_64/hyperdrc \
+            --bin macos-arm64=bins/bin-macos-arm64/hyperdrc \
+            --bin macos-x86_64=bins/bin-macos-x86_64/hyperdrc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pcm
+          path: |
+            dist/hyperdrc-pcm-*.zip
+            dist/hyperdrc-pcm-*.zip.sha256
+
+  verify-pcm:
+    needs: pcm
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: pcm
+          path: dist
+      - name: Verify PCM archive on ${{ matrix.os }}
+        shell: bash
+        env:
+          CANDIDATE_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${CANDIDATE_TAG:-v0.2.0-rc}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          case "$TAG" in
+            ""|*[!A-Za-z0-9._-]*|*..*)
+              echo "Invalid release tag: $TAG" >&2
+              exit 1
+              ;;
+          esac
+          python tools/check_pcm.py \
+            --sha256 "dist/hyperdrc-pcm-${TAG}.zip.sha256" \
+            --board tests/kicad/pad_rules.kicad_pcb \
+            --expect-exit 2 \
+            --min-violations 1 \
+            "dist/hyperdrc-pcm-${TAG}.zip"
+
+  publish:
+    needs: [build, pcm, verify-pcm]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          merge-multiple: true
+      - name: Inspect all release archives
+        run: |
+          cli_plugin_zips=(
+            dist/linux-x86_64/*.zip
+            dist/windows-x86_64/*.zip
+            dist/macos-arm64/*.zip
+            dist/macos-x86_64/*.zip
+          )
+          if [ "${#cli_plugin_zips[@]}" -ne 8 ]; then
+            echo "Expected 8 CLI and plugin ZIPs, found ${#cli_plugin_zips[@]}" >&2
+            exit 1
+          fi
+          python3 tools/check_release_zip.py --inspect-only "${cli_plugin_zips[@]}"
+          pcm_zip="dist/pcm/hyperdrc-pcm-${GITHUB_REF_NAME}.zip"
+          pcm_sha="dist/pcm/hyperdrc-pcm-${GITHUB_REF_NAME}.zip.sha256"
+          if [ ! -f "$pcm_zip" ] || [ ! -f "$pcm_sha" ]; then
+            echo "Missing PCM archive or checksum: $pcm_zip" >&2
+            exit 1
+          fi
+          python3 tools/check_pcm.py --inspect-only --sha256 "$pcm_sha" "$pcm_zip"
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          assets=(
+            dist/linux-x86_64/*.zip
+            dist/windows-x86_64/*.zip
+            dist/macos-arm64/*.zip
+            dist/macos-x86_64/*.zip
+            dist/pcm/hyperdrc-pcm-*.zip
+            dist/pcm/hyperdrc-pcm-*.zip.sha256
+          )
+          NOTES_FILE="docs/RELEASE_NOTES_${GITHUB_REF_NAME}.md"
+          if [ -f "$NOTES_FILE" ]; then
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          fi

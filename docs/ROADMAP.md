@@ -95,7 +95,7 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
 - **K. The edit loop, second round** (40 to 51): a board from standard input, a written serve
   protocol, incremental connectivity and creepage, the live board through KiCad's IPC API,
   the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
-  and Content Manager.
+  and Content Manager (item 50, done: multi-platform PCM package with `tools/check_pcm.py`).
 - **L. Board and item checks** (52 to 63): a map of all 67 KiCad finding types (see below), then track
   angle and segment length (in progress), outline validity, disabled layers, unresolved variables,
   assertions, padstacks, footprint types, schematic parity from a netlist, physical
@@ -115,7 +115,8 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   walls, creepage with copper graphics and text, a creepage table for a design review.
 - **S. Reports and integration** (104 to 111): KiCad's DRC exclusions, KiCad's report formats,
   SARIF, a baseline of known findings, `kicad-cli`'s options and exit codes, a C interface,
-  a `pre-commit` hook, release v0.2.0.
+  a `pre-commit` hook, release v0.2.0 (item 111, done: `tools/check_release_zip.py`, candidate
+  workflow builds, and draft release notes in `docs/RELEASE_NOTES_v0.2.0.md`; Lee pushes `v0.2.0`).
 - **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
   the same report on each platform, older file formats, a second corpus of open-hardware
   boards, reader fuzzing, MSVC warnings as errors.

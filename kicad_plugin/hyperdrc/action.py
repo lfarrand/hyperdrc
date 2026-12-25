@@ -9,8 +9,10 @@ functions so it can be tested without it.
 """
 import json
 import os
+import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))  # realpath: works when the plugin folder is a symlink
@@ -18,16 +20,39 @@ EXE = "hyperdrc.exe" if os.name == "nt" else "hyperdrc"
 MAX_LISTED = 40
 
 
-def find_checker(env=None, here=HERE, which=shutil.which):
-    """The hyperdrc binary: $HYPERDRC, then bin/ next to this plugin, then a build/ folder in a
-    source checkout, then the PATH. None if it can't be found."""
+def host_platform_dir(sys_platform=None, machine=None):
+    """Return the PCM bin subdirectory for the host OS and CPU architecture, or None."""
+    plat = (sys.platform if sys_platform is None else sys_platform).lower()
+    arch = (platform.machine() if machine is None else machine).lower()
+    if plat in ("win32", "cygwin", "msys"):
+        return "windows-x86_64" if arch in ("amd64", "x86_64", "x64") else None
+    if plat.startswith("linux"):
+        return "linux-x86_64" if arch in ("x86_64", "amd64") else None
+    if plat == "darwin":
+        if arch in ("arm64", "aarch64"):
+            return "macos-arm64"
+        if arch in ("x86_64", "amd64"):
+            return "macos-x86_64"
+    return None
+
+
+def find_checker(env=None, here=HERE, which=shutil.which, sys_platform=None, machine=None):
+    """Find the hyperdrc binary: $HYPERDRC, then PCM bin/<platform-arch>/, then bin/,
+    then a build/ folder in a source checkout, then PATH. None if not found."""
     env = os.environ if env is None else env
-    cands = [env.get("HYPERDRC", ""),
-             os.path.join(here, "bin", EXE),
-             os.path.join(here, "..", "..", "build", EXE),
-             os.path.join(here, "..", "..", "build", "Release", EXE)]
+    plat = (sys.platform if sys_platform is None else sys_platform).lower()
+    exe = "hyperdrc.exe" if plat in ("win32", "cygwin", "msys") else "hyperdrc"
+    plat_dir = host_platform_dir(sys_platform=sys_platform, machine=machine)
+    cands = [env.get("HYPERDRC", "")]
+    if plat_dir:
+        cands.append(os.path.join(here, "bin", plat_dir, exe))
+    cands.extend([
+        os.path.join(here, "bin", exe),
+        os.path.join(here, "..", "..", "build", exe),
+        os.path.join(here, "..", "..", "build", "Release", exe),
+    ])
     for c in cands:
-        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+        if c and os.path.isfile(c) and (plat in ("win32", "cygwin", "msys") or os.access(c, os.X_OK)):
             return os.path.abspath(c)
     return which("hyperdrc")
 

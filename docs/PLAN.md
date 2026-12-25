@@ -411,7 +411,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/hyperdrc`, `README.md` | 46 | not started |
 | 48 | Findings as markers in the editor | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47 | not started |
 | 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47, 16 | not started |
-| 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` (new) | 47 | not started |
+| 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` (new) | 47 | done 2026-12-25 |
 | 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | not started |
 | 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | in progress |
 | 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | in progress |
@@ -472,7 +472,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 108 | The options and exit codes of `kicad-cli` | agent | `src/cli.cpp`, `README.md` | none | not started |
 | 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | not started |
 | 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | not started |
-| 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
+| 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | done 2026-12-25 |
 | 112 | Tests by transformation | agent | `tools/metamorphic.py` (new), `tests/python` | none | not started |
 | 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new) | none | not started |
 | 114 | The same report on each platform | CI | `.github/workflows/ci.yml`, `tools/platform_reports.py` (new) | none | done 2026-12-25 |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 21 done, 5 in progress, 34 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 23 done, 5 in progress, 34 ready, 58 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -626,7 +626,7 @@ flowchart LR
     i47["47 The plugin as an IPC plugin"]:::waiting
     i48["48 Findings as markers in the editor"]:::waiting
     i49["49 Checks in the background"]:::waiting
-    i50["50 A PCM package with the binaries"]:::waiting
+    i50["50 A PCM package with the binaries"]:::done
     i51["51 A benchmark of the edit loop"]:::waiting
   end
   subgraph gL ["L: Board and item checks"]
@@ -703,7 +703,7 @@ flowchart LR
     i108["108 The options and exit codes of kicad-cli"]:::ready
     i109["109 A C interface for callers in one process"]:::waiting
     i110["110 A pre-commit hook and a CI recipe"]:::waiting
-    i111["111 Release v0.2.0"]:::waiting
+    i111["111 Release v0.2.0"]:::done
   end
   subgraph gT ["T: Test depth"]
     i112["112 Tests by transformation"]:::ready
@@ -2470,7 +2470,13 @@ an old result discarded.
 **Done when:** With the option on, an edit in KiCad's editor updates the list with no action
 from the user.
 
-#### 50. A PCM package with the binaries
+#### 50. A PCM package with the binaries (done 2026-12-25)
+
+**State (2026-12-25):** Added `kicad_plugin/pcm/metadata.json` (KiCad 10.0.9 `pcm.v2.schema.json`),
+`kicad_plugin/pcm/resources/icon.png` (64x64 PNG), multi-platform `plugins/bin/<platform-arch>/`
+binary lookup in `kicad_plugin/hyperdrc/action.py`, `tools/check_pcm.py` (schema validator,
+archive verifier, and multi-platform PCM builder), `tests/python/test_check_pcm.py`, and
+`macos-x86_64` + `pcm` + `verify-pcm` jobs in `.github/workflows/release.yml`.
 
 **Why:** The user copies the plugin and the binary by hand now. KiCad's Plugin and Content
 Manager (PCM) installs a ZIP file with `metadata.json`, `plugins/` and `resources/icon.png`.
@@ -3505,7 +3511,12 @@ mode of item 16 keeps a board in memory, but a caller in the same process needs 
 
 **Done when:** The documents test of `tests/python/test_docs.py` covers `docs/CI.md`.
 
-#### 111. Release v0.2.0
+#### 111. Release v0.2.0 (done 2026-12-25)
+
+**State (2026-12-25):** Added `tools/check_release_zip.py`, `tests/python/test_check_release_zip.py`,
+draft release notes in `docs/RELEASE_NOTES_v0.2.0.md`, and `workflow_dispatch` candidate builds
+with ZIP and PCM verification in `.github/workflows/release.yml`. Lee creates and pushes the
+`v0.2.0` tag from a green commit when the release candidate is ready.
 
 **Why:** The last release is v0.1. Lee pushes the release tags.
 

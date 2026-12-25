@@ -1,0 +1,39 @@
+{
+    "$schema": "https://go.kicad.org/pcm/schemas/v2",
+    "name": "HyperDRC",
+    "description": "Fast design rule checker for KiCad boards with KiCad DRC parity.",
+    "description_full": "HyperDRC checks KiCad boards against their design rules, net classes, custom rules, and surface creepage constraints in a fraction of the time KiCad's full DRC takes. This package bundles the HyperDRC binaries for Windows, Linux, and macOS (arm64 and x86-64).",
+    "identifier": "com.github.lfarrand.hyperdrc",
+    "type": "plugin",
+    "category": "drc",
+    "author": {
+        "name": "Lee Farrand",
+        "contact": {
+            "github": "https://github.com/lfarrand"
+        }
+    },
+    "license": "AGPL-3.0-or-later",
+    "resources": {
+        "homepage": "https://github.com/lfarrand/hyperdrc",
+        "repository": "https://github.com/lfarrand/hyperdrc"
+    },
+    "tags": [
+        "drc",
+        "pcb",
+        "rules",
+        "creepage"
+    ],
+    "versions": [
+        {
+            "version": "0.1.0",
+            "status": "testing",
+            "kicad_version": "9.0",
+            "runtime": "swig",
+            "platforms": [
+                "windows",
+                "macos",
+                "linux"
+            ]
+        }
+    ]
+}

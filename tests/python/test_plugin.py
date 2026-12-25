@@ -88,6 +88,32 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(self.action.find_checker({}, here="/nowhere", which=lambda n: "/usr/bin/" + n), "/usr/bin/hyperdrc")
         self.assertIsNone(self.action.find_checker({}, here="/nowhere", which=lambda n: None))
 
+    def test_find_checker_pcm_multiplatform(self):
+        cases = [
+            ("win32", "AMD64", "windows-x86_64", "hyperdrc.exe"),
+            ("linux", "x86_64", "linux-x86_64", "hyperdrc"),
+            ("darwin", "arm64", "macos-arm64", "hyperdrc"),
+            ("darwin", "x86_64", "macos-x86_64", "hyperdrc"),
+        ]
+        for plat, arch, subdir, exe_name in cases:
+            path = os.path.join(self.tmp, "pcm", "bin", subdir, exe_name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(path, 0o755)
+        for plat, arch, subdir, exe_name in cases:
+            self.assertEqual(self.action.host_platform_dir(plat, arch), subdir)
+            want = os.path.abspath(os.path.join(self.tmp, "pcm", "bin", subdir, exe_name))
+            got = self.action.find_checker(
+                {}, here=os.path.join(self.tmp, "pcm"), which=lambda _: None,
+                sys_platform=plat, machine=arch,
+            )
+            self.assertEqual(got, want, (plat, arch))
+        self.assertIsNone(self.action.host_platform_dir("freebsd", "x86_64"))
+        self.assertIsNone(self.action.host_platform_dir("darwin", "ppc64"))
+        self.assertIsNone(self.action.host_platform_dir("linux", "aarch64"))
+        self.assertIsNone(self.action.host_platform_dir("win32", "arm64"))
+
     def test_command(self):
         pro = os.path.join(self.tmp, "b.kicad_pro")
         self.assertEqual(self.action.command("hd", "b.kicad_pcb", pro, "r.json"),
