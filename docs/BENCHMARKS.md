@@ -537,6 +537,54 @@ for both builds on 69 fixtures and 13 demos after removal of the run fields. A s
 comparison with `strtod` checked 7,146,980 numeric atoms in these boards and the four
 board files in `fuzz/corpus`. All conversions agreed.
 
+## Memory of large reports
+
+A creepage rule on each pair of nets of a dense board gives the largest reports. Measured on
+2026-12-23 and 2026-12-24 with the KiCad 10.0.9 demo files, 2 threads, one run each, on an
+18-core Apple computer with 128 GB of memory. The values are the peak memory footprint of the
+process (`/usr/bin/time -l`). Other work ran on the computer at the same time (load average 230
+to 380). Thus the table gives no wall times. The processor time of the user mode is in brackets.
+
+| Board and rules | Options | Findings | Before item 37 | After | After, `--max-per-type 199` |
+|---|---|---:|---:|---:|---:|
+| Jetson, 0.5 mm on each pair and 2 mm on `SYS_VIN_HV` | none | 900,103 | 2,198 MB (10.0 s) | 1,191 MB (8.9 s) | 703 MB (4.3 s) |
+| | `--timing` | 900,103 | 3,278 MB (9.5 s) | 1,083 MB (13.2 s) | not measured |
+| `video`, 1 mm on each pair | none | 250,671 | 399 MB (2.0 s) | 251 MB (1.8 s) | 123 MB (0.5 s) |
+| | `--timing` | 250,671 | 985 MB (1.8 s) | 255 MB (2.8 s) | not measured |
+
+- The same Jetson run with `--no-creepage` uses 310 MB.
+- Before item 37, the checker kept the path of each search until the last search, and `--timing`
+  kept two copies of the report text (687 MB each on Jetson).
+- With `--timing` or `-v`, HyperDRC now formats the report two times. This is slower for a very
+  large report. For a usual run it is not important: with `--timing`, the Jetson demo with its
+  own rules executes 5,890.5 million instructions against 5,879.0 million before (+0.2%), and
+  vme-wren 6,585.8 million against 6,593.5 million (median of three runs, one thread).
+- The reports before and after are byte-identical without `seconds`, `threads` and `timing`.
+
+## One check alone
+
+`--only` lets the reader and the checker skip work (item 38 of [PLAN.md](PLAN.md)). Measured on
+2026-12-24 on jetson-agx-thor-baseboard (the KiCad 10.0.9 demo file, 84.8 MB). *Before* is
+`415a7b9`, the commit before item 38 and before item 10. The three commands ran in turn, 16 times
+each, with `--threads 2 -q`, on an Apple M5 Max (18 cores, macOS 27.3, Apple clang 21, Release).
+
+| Run | Instructions, least (millions) | CPU time, least (ms) | CPU time, median (ms) | Peak memory (MB) |
+|---|---:|---:|---:|---:|
+| Before, all checks | 5,817 | 465 | 481 | 305 |
+| Item 38, all checks | 5,941 | 468 | 479 | 305 |
+| Item 38, `--only clearance` | 5,564 | 423 | 444 | 301 |
+
+- A run with `--only clearance` is not slower than the run before item 10: it executes 4% fewer
+  instructions and uses 8% less CPU time (median).
+- A run with all checks executes 2.1% more instructions than before. A part of this is the test in
+  the scan that a quote is at the start of a token. The difference in CPU time is in the noise
+  (0.6% more for the least time, 0.4% less for the median).
+- Other work used the machine at the same time (load average about 210). Thus the wall times (medians
+  1.6 s to 1.8 s) are not a measure of speed. Do not compare them with the other tables.
+- The saving is small because `clearance` needs almost all the items that are read today. It will
+  increase when the reader reads silkscreen, text and other items that `clearance` does not use.
+  Measure again when item 10 is merged.
+
 ## KiCad's own load and save
 
 The action plugin saves the board before every check, so a check from KiCad's editor costs a
@@ -657,6 +705,319 @@ The saved KiCad 10.0.9 reports gave 650 matches on fixtures and 812 on demos, wi
 no missed findings, extra findings or severity differences. KiCad's limits prevented
 comparison of 222 more findings.
 
+## Thread scaling on an 18-core Apple M5 Max (item 34)
+
+Item 34 of [PLAN.md](PLAN.md) adds `tools/thread_sweep.py`. It runs `hyperdrc --timing`
+across a list of thread counts, verifies byte-identical reports at every thread count,
+computes median time, speedup against one thread and stage share percentage, and flags
+stages that do not scale at 8 threads.
+
+Measured on 2026-12-25 on an Apple M5 Max (18 cores, Apple Clang 21, Release) at commit
+`6771b35` with `--threads 1,2,4,8,12,16,18 --repeats 3 --all-track-errors` on the KiCad
+10.0.9 demo files. **The host was busy during the sweep: the load average was 141.29,
+113.87, 129.56 before the run and 101.53, 107.20, 125.68 after.** Wall times and stage
+medians include scheduler contention and should be re-measured on an idle host after
+item 6 merges.
+
+### jetson-agx-thor-baseboard (84.8 MB)
+
+| Threads | Total median (ms) | Wall median (ms) | Speedup (vs T=1) | Reading (ms) | Checking (ms) |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 2774.0 | 2933.1 | 1.00x | 1779.4 | 1119.3 |
+| 2 | 2020.9 | 2074.2 | 1.37x | 1289.2 | 474.1 |
+| 4 | 1963.9 | 2045.8 | 1.41x | 1055.3 | 694.7 |
+| 8 | 1445.1 | 1509.2 | 1.92x | 1197.6 | 154.2 |
+| 12 | 1043.9 | 1060.1 | 2.66x | 583.9 | 382.4 |
+| 16 | 932.4 | 1140.6 | 2.98x | 495.4 | 180.4 |
+| 18 | 970.0 | 986.7 | 2.86x | 293.3 | 310.3 |
+
+| Stage | T=1 ms (%) | T=2 ms (%) | T=4 ms (%) | T=8 ms (%) | T=12 ms (%) | T=16 ms (%) | T=18 ms (%) | Speedup (T=8) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `map_file` | 42.2 (1.5%) | 18.0 (0.9%) | 67.3 (3.4%) | 27.0 (1.9%) | 19.2 (1.8%) | 18.7 (2.0%) | 19.3 (2.0%) | 1.56x |
+| `scan` | 0.0 (0.0%) | 19.6 (1.0%) | 45.0 (2.3%) | 15.2 (1.1%) | 6.6 (0.6%) | 5.3 (0.6%) | 4.5 (0.5%) | - |
+| `parse` | 1115.7 (40.2%) | 623.6 (30.9%) | 355.1 (18.1%) | 144.0 (10.0%) | 79.6 (7.6%) | 189.2 (20.3%) | 88.3 (9.1%) | 7.75x |
+| `build_board` | 104.1 (3.8%) | 136.7 (6.8%) | 105.6 (5.4%) | 403.6 (27.9%) | 93.0 (8.9%) | 161.7 (17.3%) | 60.8 (6.3%) | 0.26x |
+| `read_fills` | 516.6 (18.6%) | 490.5 (24.3%) | 481.6 (24.5%) | 607.1 (42.0%) | 384.8 (36.9%) | 119.9 (12.9%) | 119.7 (12.3%) | 0.85x |
+| `connectivity` | 121.8 (4.4%) | 347.3 (17.2%) | 215.0 (10.9%) | 87.4 (6.0%) | 294.6 (28.2%) | 82.1 (8.8%) | 234.7 (24.2%) | 1.39x |
+| `build_shapes` | 42.9 (1.5%) | 7.2 (0.4%) | 99.6 (5.1%) | 8.0 (0.6%) | 25.6 (2.4%) | 11.7 (1.3%) | 18.8 (1.9%) | 5.35x |
+| `broad_phase` | 2.6 (0.1%) | 2.0 (0.1%) | 45.5 (2.3%) | 2.1 (0.1%) | 2.1 (0.2%) | 1.9 (0.2%) | 2.0 (0.2%) | 1.27x |
+| `narrow_phase` | 342.1 (12.3%) | 18.4 (0.9%) | 39.7 (2.0%) | 22.4 (1.5%) | 6.5 (0.6%) | 13.5 (1.4%) | 7.1 (0.7%) | 15.29x |
+| `zones` | 516.2 (18.6%) | 82.5 (4.1%) | 280.1 (14.3%) | 23.4 (1.6%) | 41.6 (4.0%) | 40.5 (4.3%) | 35.3 (3.6%) | 22.03x |
+| `single_item_checks` | 89.6 (3.2%) | 4.5 (0.2%) | 8.5 (0.4%) | 6.5 (0.5%) | 4.5 (0.4%) | 25.0 (2.7%) | 8.4 (0.9%) | 13.74x |
+| `keepouts` | 3.9 (0.1%) | 12.0 (0.6%) | 6.2 (0.3%) | 4.3 (0.3%) | 7.5 (0.7%) | 5.5 (0.6%) | 3.9 (0.4%) | 0.92x |
+
+### vme-wren (69.6 MB)
+
+| Threads | Total median (ms) | Wall median (ms) | Speedup (vs T=1) | Reading (ms) | Checking (ms) |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 2669.4 | 2691.4 | 1.00x | 1444.3 | 1291.7 |
+| 2 | 1665.1 | 1678.7 | 1.60x | 898.4 | 495.2 |
+| 4 | 1389.2 | 1412.1 | 1.92x | 1094.6 | 308.6 |
+| 8 | 1696.6 | 1712.3 | 1.57x | 887.4 | 797.2 |
+| 12 | 1957.4 | 1973.2 | 1.36x | 1297.5 | 494.1 |
+| 16 | 1647.2 | 1661.6 | 1.62x | 889.9 | 637.4 |
+| 18 | 1586.3 | 1600.7 | 1.68x | 1058.2 | 325.5 |
+
+| Stage | T=1 ms (%) | T=2 ms (%) | T=4 ms (%) | T=8 ms (%) | T=12 ms (%) | T=16 ms (%) | T=18 ms (%) | Speedup (T=8) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `map_file` | 15.3 (0.6%) | 16.1 (1.0%) | 24.8 (1.8%) | 15.3 (0.9%) | 16.3 (0.8%) | 15.2 (0.9%) | 15.2 (1.0%) | 1.00x |
+| `scan` | 0.0 (0.0%) | 12.8 (0.8%) | 9.5 (0.7%) | 4.0 (0.2%) | 5.1 (0.3%) | 5.4 (0.3%) | 3.8 (0.2%) | - |
+| `parse` | 426.9 (16.0%) | 342.8 (20.6%) | 265.2 (19.1%) | 130.4 (7.7%) | 319.2 (16.3%) | 58.2 (3.5%) | 49.2 (3.1%) | 3.27x |
+| `build_board` | 570.7 (21.4%) | 29.8 (1.8%) | 62.1 (4.5%) | 87.4 (5.2%) | 430.8 (22.0%) | 147.7 (9.0%) | 95.0 (6.0%) | 6.53x |
+| `read_fills` | 429.8 (16.1%) | 495.3 (29.7%) | 731.4 (52.7%) | 648.7 (38.2%) | 524.5 (26.8%) | 661.6 (40.2%) | 893.2 (56.3%) | 0.66x |
+| `connectivity` | 286.6 (10.7%) | 297.0 (17.8%) | 211.8 (15.2%) | 381.6 (22.5%) | 265.1 (13.5%) | 158.3 (9.6%) | 182.9 (11.5%) | 0.75x |
+| `area_classes` | 7.5 (0.3%) | 7.4 (0.4%) | 7.5 (0.5%) | 33.3 (2.0%) | 23.4 (1.2%) | 87.5 (5.3%) | 7.5 (0.5%) | 0.23x |
+| `build_shapes` | 107.5 (4.0%) | 74.2 (4.5%) | 24.1 (1.7%) | 193.6 (11.4%) | 120.9 (6.2%) | 267.0 (16.2%) | 99.2 (6.3%) | 0.56x |
+| `broad_phase` | 2.9 (0.1%) | 3.4 (0.2%) | 2.9 (0.2%) | 72.9 (4.3%) | 7.9 (0.4%) | 47.2 (2.9%) | 3.0 (0.2%) | 0.04x |
+| `narrow_phase` | 53.0 (2.0%) | 14.1 (0.8%) | 16.0 (1.2%) | 39.0 (2.3%) | 12.3 (0.6%) | 29.1 (1.8%) | 3.3 (0.2%) | 1.36x |
+| `zones` | 830.7 (31.1%) | 94.1 (5.6%) | 42.8 (3.1%) | 71.3 (4.2%) | 61.2 (3.1%) | 31.1 (1.9%) | 26.1 (1.6%) | 11.65x |
+| `single_item_checks` | 1.6 (0.1%) | 3.3 (0.2%) | 1.6 (0.1%) | 1.6 (0.1%) | 1.6 (0.1%) | 1.6 (0.1%) | 1.6 (0.1%) | 0.98x |
+| `keepouts` | 1.8 (0.1%) | 1.7 (0.1%) | 1.9 (0.1%) | 3.8 (0.2%) | 1.8 (0.1%) | 15.5 (0.9%) | 1.8 (0.1%) | 0.46x |
+
+### Causes of stages that do not scale at `6771b35`
+
+The parallel stages (`parse` in `src/sexpr.cpp` / `src/sexpr_parallel.hpp`, `narrow_phase`
+in `src/drc.cpp:run_drc` and `zones` in `src/drc.cpp:run_drc`) scale strongly across
+threads. The remaining stages do not scale on `6771b35` for the following reasons:
+
+- `read_fills` (42.0% on Jetson, 38.2% on vme-wren at 8 threads): `Loader::read_zone` in
+  `src/board.cpp` parses `(filled_polygon ...)` coordinate streams and builds `Polygon`
+  edge grids serially on one thread. Item 6 (PR #32) already parallelizes this stage.
+- `build_board` (27.9% on Jetson, 5.2% on vme-wren at 8 threads): `Loader::load` in
+  `src/board.cpp` walks top-level `SNode` children serially on one thread to build tracks,
+  vias, footprints, pads and zones. Item 6 (PR #32) already parallelizes board construction.
+- `connectivity` (6.0% on Jetson, 22.5% on vme-wren at 8 threads): `compute_connectivity`
+  in `src/connectivity.cpp` (called via `Checker::timed_connectivity` in `src/drc.cpp`)
+  runs contact grid construction, union-find propagation and copper flashing on one thread.
+  The 22.5% share on vme-wren was inflated by host load (uncontended CPU time is ~20–26 ms
+  on this processor), and item 43 makes connectivity incremental in `--serve`. Re-measure
+  on an idle host after item 6 merges to see if full-run `connectivity` exceeds 15%.
+- `build_shapes` (0.6% on Jetson, 11.4% on vme-wren), `area_classes` (2.0% on vme-wren)
+  and `broad_phase` (0.1% on Jetson, 4.3% on vme-wren): `Checker::build_shapes`,
+  `Checker::Checker` area evaluation and `Grid::Grid` in `src/drc.cpp` run on one thread.
+- `map_file` (`FileText` in `src/file_text.cpp` and `load_board` in `src/board.cpp`),
+  `read_rules` (`src/cli.cpp`), `single_item_checks`, `keepouts`, `sort` (`src/drc.cpp`)
+  and `write` (`src/report.cpp`): single-threaded I/O, rule setup and post-processing stages,
+  each at or below 2% of total runtime at 8 threads.
+- `scan` (`src/scan.cpp`): skipped at `T=1` (0 ms) and runs in parallel at `T >= 2`
+  (scaling from 19.6 ms at `T=2` to 4.5 ms at `T=18` on Jetson).
+
+## Link-time and profile-guided optimisation (item 36)
+
+Measured on 2026-12-25 on an Apple M5 Max (18 logical CPUs, Apple clang 21.0.0, commit
+`6771b35`, KiCad 10.0.9 demo files). Each run used `--timing -q` under `/usr/bin/time -l`
+and rotated the order of the five builds in each round after one warmup round.
+
+- **base:** default Release (`-O3 -DNDEBUG -ffp-contract=off -Werror`).
+- **lto-thin:** Release with `-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON` (`-flto=thin`).
+- **lto-full:** Release with full LTO (`-flto`).
+- **pgo:** Release with Clang instrumentation PGO (`-fprofile-instr-use`).
+- **lto-pgo:** Release with `-flto=thin` and Clang instrumentation PGO.
+
+**PGO training corpus:** strictly the 69 fixture boards in `tests/kicad/` and 200 generated
+boards (`seeds 0:200` from `tools/parity_fuzz.py`), each run in default mode (`--threads 1`)
+and KiCad mode (`--threads 4 --all-track-errors --creepage-kicad`), for 538 runs total, merged
+with `xcrun llvm-profdata merge`. No demo board and no private board was used for training.
+
+### Decision
+
+Keep LTO and PGO **off by default** in Release builds (`-DHD_LTO=OFF`). Plan item 36 keeps an
+optimisation in the default release build only if it is at least 5% faster on
+`jetson-agx-thor-baseboard`. None of the four optimised builds reached 5% in CPU time,
+hardware cycles, or retired instructions on Jetson (best was 3.2% to 4.1% faster at 1 thread
+and 2.0% to 3.8% in CPU/cycles at 8 threads). In addition, PGO trained on small boards
+(< 4 MiB) increased retired instructions on 8-thread Jetson (+0.78% to +1.51%) because the
+4 MiB parallel reader path did not run during training.
+
+`CMakeLists.txt` exposes `-DHD_LTO=ON` as an opt-in CMake option (failing closed when IPO/LTO
+is unsupported). Because MSVC 19.52 miscompiled `closest_polygons` (`src/polygon.cpp`) at
+`/O2`, any release optimisation requires a byte-identical report proof. The `lto-reports` job
+in `.github/workflows/ci.yml` builds Release and `-DHD_LTO=ON` and verifies byte-identical
+reports across all fixture boards and 200 generated boards.
+
+### 20-round rotated confirmation on `jetson-agx-thor-baseboard`
+
+CPU times come from `os.wait4` (`ru_utime + ru_stime`, microsecond resolution); wall times
+come from `timing.total`; instructions and cycles come from `/usr/bin/time -l`. Host 1-minute
+load average was 22.9 to 17.5 during the 1-thread block and 17.5 to 20.4 during the 8-thread
+block.
+
+| Threads | Build | CPU med (s) | CPU min (s) | dCPU | Wall med (s) | Wall min (s) | dWall | Insn (M) | dInsn | Cycles (M) | dCycles |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | base | 0.2368 | 0.2268 | 0.00% | 0.2307 | 0.2228 | 0.00% | 4,048.6 | 0.00% | 981.8 | 0.00% |
+| 1 | lto-thin | 0.2328 | 0.2265 | -1.68% | 0.2278 | 0.2206 | -1.27% | 4,041.5 | -0.18% | 969.6 | -1.25% |
+| 1 | lto-full | 0.2341 | 0.2239 | -1.17% | 0.2284 | 0.2205 | -1.00% | 4,019.3 | -0.72% | 973.1 | -0.89% |
+| 1 | pgo | 0.2280 | 0.2183 | -3.73% | 0.2217 | 0.2145 | -3.91% | 3,904.2 | -3.57% | 946.0 | -3.65% |
+| 1 | lto-pgo | 0.2292 | 0.2190 | -3.24% | 0.2224 | 0.2152 | -3.59% | 3,868.6 | -4.45% | 941.5 | -4.11% |
+| 8 | base | 0.3419 | 0.3173 | 0.00% | 0.1963 | 0.1549 | 0.00% | 4,597.0 | 0.00% | 1,416.3 | 0.00% |
+| 8 | lto-thin | 0.3351 | 0.3079 | -1.99% | 0.2052 | 0.1477 | +4.53% | 4,585.0 | -0.26% | 1,380.4 | -2.53% |
+| 8 | lto-full | 0.3311 | 0.3193 | -3.17% | 0.1754 | 0.1554 | -10.64% | 4,537.1 | -1.30% | 1,361.9 | -3.84% |
+| 8 | pgo | 0.3397 | 0.3089 | -0.64% | 0.1962 | 0.1490 | -0.09% | 4,666.4 | +1.51% | 1,380.1 | -2.55% |
+| 8 | lto-pgo | 0.3334 | 0.3091 | -2.51% | 0.1830 | 0.1458 | -6.79% | 4,632.9 | +0.78% | 1,374.9 | -2.92% |
+
+Note: the 8-thread wall medians reflect scheduler contention under host load 17.5 to 20.4
+(compare the 8-thread best wall times: 0.1549 s base vs 0.1554 s lto-full, +0.3%, and
+0.1458 s lto-pgo, -5.9%, while CPU time changed by -3.17% and -2.51%).
+
+### 10-round rotated series on three demo boards
+
+Measured before the 20-round Jetson confirmation while host 1-minute load average fell from
+46.3 to 25.0. CPU times here come from `/usr/bin/time -l` (`user + sys`, 10 ms granularity);
+instructions and cycles are exact hardware counter medians.
+
+| Board | Threads | Load (1m) | Build | CPU med (s) | Wall med (s) | Insn (M) | dInsn | Cycles (M) | dCycles |
+|---|---:|---|---|---:|---:|---:|---:|---:|---:|
+| jetson-agx-thor-baseboard | 1 | 46.3 -> 39.4 | base | 0.280 | 0.319 | 4,053.8 | 0.00% | 1,114.0 | 0.00% |
+| jetson-agx-thor-baseboard | 1 | 46.3 -> 39.4 | lto-thin | 0.275 | 0.314 | 4,047.7 | -0.15% | 1,110.7 | -0.29% |
+| jetson-agx-thor-baseboard | 1 | 46.3 -> 39.4 | lto-full | 0.260 | 0.267 | 4,021.6 | -0.79% | 1,056.7 | -5.14% |
+| jetson-agx-thor-baseboard | 1 | 46.3 -> 39.4 | pgo | 0.265 | 0.310 | 3,910.6 | -3.53% | 1,079.1 | -3.13% |
+| jetson-agx-thor-baseboard | 1 | 46.3 -> 39.4 | lto-pgo | 0.260 | 0.279 | 3,873.9 | -4.44% | 1,084.9 | -2.61% |
+| jetson-agx-thor-baseboard | 8 | 39.4 -> 35.0 | base | 0.330 | 0.168 | 4,594.3 | 0.00% | 1,356.7 | 0.00% |
+| jetson-agx-thor-baseboard | 8 | 39.4 -> 35.0 | lto-thin | 0.320 | 0.166 | 4,586.0 | -0.18% | 1,354.3 | -0.18% |
+| jetson-agx-thor-baseboard | 8 | 39.4 -> 35.0 | lto-full | 0.330 | 0.168 | 4,537.2 | -1.24% | 1,346.6 | -0.75% |
+| jetson-agx-thor-baseboard | 8 | 39.4 -> 35.0 | pgo | 0.320 | 0.166 | 4,673.5 | +1.72% | 1,341.0 | -1.15% |
+| jetson-agx-thor-baseboard | 8 | 39.4 -> 35.0 | lto-pgo | 0.320 | 0.165 | 4,635.5 | +0.90% | 1,350.0 | -0.50% |
+| vme-wren | 1 | 35.0 -> 27.4 | base | 0.310 | 0.315 | 5,208.2 | 0.00% | 1,273.5 | 0.00% |
+| vme-wren | 1 | 35.0 -> 27.4 | lto-thin | 0.300 | 0.308 | 5,141.8 | -1.27% | 1,253.5 | -1.58% |
+| vme-wren | 1 | 35.0 -> 27.4 | lto-full | 0.310 | 0.312 | 5,133.1 | -1.44% | 1,257.5 | -1.26% |
+| vme-wren | 1 | 35.0 -> 27.4 | pgo | 0.300 | 0.299 | 4,974.9 | -4.48% | 1,211.0 | -4.91% |
+| vme-wren | 1 | 35.0 -> 27.4 | lto-pgo | 0.295 | 0.300 | 4,928.0 | -5.38% | 1,212.3 | -4.81% |
+| vme-wren | 8 | 27.4 -> 24.1 | base | 0.360 | 0.206 | 5,489.7 | 0.00% | 1,490.1 | 0.00% |
+| vme-wren | 8 | 27.4 -> 24.1 | lto-thin | 0.340 | 0.200 | 5,419.3 | -1.28% | 1,467.3 | -1.53% |
+| vme-wren | 8 | 27.4 -> 24.1 | lto-full | 0.335 | 0.199 | 5,400.9 | -1.62% | 1,453.6 | -2.45% |
+| vme-wren | 8 | 27.4 -> 24.1 | pgo | 0.330 | 0.195 | 5,384.2 | -1.92% | 1,436.5 | -3.60% |
+| vme-wren | 8 | 27.4 -> 24.1 | lto-pgo | 0.345 | 0.199 | 5,335.7 | -2.80% | 1,454.3 | -2.40% |
+| video | 1 | 24.1 -> 24.6 | base | 0.035 | 0.045 | 673.3 | 0.00% | 178.8 | 0.00% |
+| video | 1 | 24.1 -> 24.6 | lto-thin | 0.030 | 0.042 | 671.6 | -0.26% | 173.1 | -3.17% |
+| video | 1 | 24.1 -> 24.6 | lto-full | 0.030 | 0.043 | 666.8 | -0.96% | 176.3 | -1.41% |
+| video | 1 | 24.1 -> 24.6 | pgo | 0.030 | 0.041 | 648.0 | -3.76% | 170.8 | -4.45% |
+| video | 1 | 24.1 -> 24.6 | lto-pgo | 0.030 | 0.041 | 641.8 | -4.68% | 167.6 | -6.24% |
+| video | 8 | 24.6 -> 25.0 | base | 0.050 | 0.036 | 716.5 | 0.00% | 241.6 | 0.00% |
+| video | 8 | 24.6 -> 25.0 | lto-thin | 0.050 | 0.038 | 713.5 | -0.42% | 239.0 | -1.05% |
+| video | 8 | 24.6 -> 25.0 | lto-full | 0.050 | 0.037 | 708.5 | -1.12% | 237.3 | -1.77% |
+| video | 8 | 24.6 -> 25.0 | pgo | 0.045 | 0.035 | 705.7 | -1.51% | 233.6 | -3.29% |
+| video | 8 | 24.6 -> 25.0 | lto-pgo | 0.045 | 0.036 | 697.5 | -2.66% | 234.2 | -3.06% |
+
+### Byte-identical report proof
+
+Every optimised build (`lto-thin`, `lto-full`, `pgo`, and `lto-pgo`) matched `base` with **0
+byte differences** (after removing `seconds` and `threads`) across:
+
+- All 69 fixture boards in `tests/kicad/` and 200 generated boards (`seeds 0:200`), in both
+  `default` and `kicad` modes and with both `--threads 1` and `--threads 8` (539 bundle files
+  per build via `tools/platform_reports.py`).
+- All 13 KiCad 10.0.9 demo boards in both `default` and `kicad` modes and with both
+  `--threads 1` and `--threads 8` (260 runs across the 5 builds).
+
+## GPU broad phase: go or no-go (item 39)
+
+Item 39 of [PLAN.md](PLAN.md) asks whether a GPU broad phase is worth a prototype. The plan
+sets two gates:
+
+1. Start only if the pair search is the largest stage after items 4 and 33.
+2. Build a prototype only if the end-to-end estimate for `vme-wren` is at least 2 times faster.
+
+**Decision: no-go.** Neither gate is met. We keep the CPU uniform-grid broad phase and do not
+build a GPU prototype. Production code does not change.
+
+### CPU pair-search throughput and stage shares
+
+Measured on 2026-12-25 on an Apple M5 Max (18 logical CPUs: 6 performance and 12 efficiency
+cores, 128 GB unified memory) with Apple Clang 21.0.0 (`-O3`, Release) on KiCad 10.0.9 demo
+boards (`--all-track-errors --creepage-kicad --timing`).
+
+Because other work ran on the host (1-minute load average 54.8 to 86.0 on 18 logical CPUs), we
+measured both load-independent 1-thread process CPU time and wall-clock time at 1 and 8
+threads.
+
+**1-thread process CPU time (`6771b35`, median of 5 runs with `CLOCK_PROCESS_CPUTIME_ID`; host
+load average 54.84 to 62.78):**
+
+| Board | Shapes | Candidate pairs | `broad_phase` (ms) | `narrow_phase` (ms) | `zones` (ms) | `connectivity` (ms) | Check (ms) | Read (ms) | Total (ms) | `broad_phase` share (check / total) | `broad + narrow` share (check / total) | `broad_phase` throughput | `broad + narrow` throughput |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| video | 12,600 | 44,752 | 0.451 | 2.910 | 9.181 | 5.051 | 19.70 | 33.61 | 53.33 | 2.29% / 0.85% | 17.06% / 6.30% | 99.2 M pairs/s | 13.3 M pairs/s |
+| vme-wren | 47,164 | 316,314 | 3.093 | 25.652 | 105.706 | 28.430 | 197.63 | 757.16 | 954.82 | 1.57% / 0.32% | 14.55% / 3.01% | 102.3 M pairs/s | 11.0 M pairs/s |
+| jetson-agx-thor-baseboard | 34,039 | 220,935 | 2.183 | 19.646 | 74.026 | 22.496 | 134.84 | 374.95 | 511.00 | 1.62% / 0.43% | 16.19% / 4.27% | 101.2 M pairs/s | 10.1 M pairs/s |
+
+The pair search is not the largest stage on any tested board:
+
+- End to end, file reading is 63.0% to 79.3% of total 1-thread CPU time (`757.2 ms` of
+  `954.8 ms` on `vme-wren`; `375.0 ms` of `511.0 ms` on `jetson-agx-thor-baseboard`).
+- Inside checking (`run_drc`), `zones` is the largest stage (46.6% to 54.9% of check CPU
+  time), followed by `connectivity` (14.4% to 25.6%).
+- `broad_phase` is 1.57% to 2.29% of check time and 0.32% to 0.85% of total time. Even
+  `broad_phase + narrow_phase` together is 14.55% to 17.06% of check time and 3.01% to 6.30%
+  of total time.
+- With the item 33 narrow-phase batch experiment enabled (`-DHD_BATCH_PAIRS=ON`, measured on
+  the same Mac), 1-thread `narrow_phase` CPU time decreased further from `24.1 ms` to `17.8 ms`
+  on `vme-wren` (9.8% of check time) and from `18.0 ms` to `13.7 ms` on
+  `jetson-agx-thor-baseboard` (11.2% of check time), which reduces the pair-search share
+  further.
+
+**Wall-clock runs at 1 and 8 threads (`6771b35` and the item 33 `-DHD_BATCH_PAIRS=ON` build on
+item 4 `5ef4ce6`, median / best of 7 runs; host load average 85.98 at start and 71.09 at end
+on 18 logical CPUs):**
+
+| Build | Board | Threads | `broad_phase` med / best (ms) | `narrow_phase` med / best (ms) | Check med / best (ms) | Total med / best (ms) | `broad + narrow` best throughput |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `main` (`6771b35`) | video | 1 | 0.53 / 0.45 | 3.03 / 2.84 | 37.80 / 19.01 | 78.76 / 52.46 | 13.6 M pairs/s |
+| `main` (`6771b35`) | video | 8 | 0.52 / 0.45 | 3.66 / 0.62 | 50.34 / 13.64 | 136.98 / 46.46 | 42.0 M pairs/s |
+| `main` (`6771b35`) | vme-wren | 1 | 3.78 / 2.24 | 364.52 / 52.43 | 2,172.83 / 1,244.50 | 2,949.32 / 2,244.04 | 5.8 M pairs/s |
+| `main` (`6771b35`) | vme-wren | 8 | 11.05 / 2.74 | 15.47 / 4.47 | 472.46 / 191.06 | 1,328.84 / 1,120.89 | 43.9 M pairs/s |
+| `main` (`6771b35`) | jetson-agx-thor-baseboard | 1 | 2.06 / 1.82 | 83.29 / 27.66 | 855.36 / 587.57 | 1,844.94 / 1,240.82 | 7.5 M pairs/s |
+| `main` (`6771b35`) | jetson-agx-thor-baseboard | 8 | 2.41 / 1.70 | 13.54 / 6.58 | 310.16 / 81.90 | 1,000.61 / 335.67 | 26.7 M pairs/s |
+| item 33 (`-DHD_BATCH_PAIRS=ON`) | video | 1 | 0.49 / 0.44 | 2.07 / 1.93 | 20.05 / 19.11 | 74.39 / 53.42 | 18.9 M pairs/s |
+| item 33 (`-DHD_BATCH_PAIRS=ON`) | video | 8 | 0.47 / 0.44 | 1.86 / 0.60 | 18.11 / 14.04 | 81.92 / 50.02 | 43.1 M pairs/s |
+| item 33 (`-DHD_BATCH_PAIRS=ON`) | vme-wren | 1 | 2.90 / 2.74 | 36.67 / 19.67 | 862.40 / 455.62 | 1,659.25 / 988.42 | 14.1 M pairs/s |
+| item 33 (`-DHD_BATCH_PAIRS=ON`) | vme-wren | 8 | 3.09 / 2.96 | 12.87 / 2.79 | 564.87 / 198.53 | 1,910.17 / 1,080.82 | 54.9 M pairs/s |
+| item 33 (`-DHD_BATCH_PAIRS=ON`) | jetson-agx-thor-baseboard | 1 | 2.62 / 1.72 | 33.20 / 13.28 | 775.26 / 495.20 | 1,698.49 / 1,592.75 | 14.7 M pairs/s |
+| item 33 (`-DHD_BATCH_PAIRS=ON`) | jetson-agx-thor-baseboard | 8 | 2.91 / 2.23 | 28.63 / 5.37 | 432.07 / 363.27 | 1,638.00 / 908.84 | 29.1 M pairs/s |
+
+The median wall-clock times include waits for CPU time on the loaded host. Even so, `broad_phase`
+is 0.2% to 2.6% of check wall-clock time across all 12 rows.
+
+### End-to-end GPU broad-phase estimate for `vme-wren`
+
+These figures are analytical estimates, not measurements from a GPU implementation.
+
+To run the broad phase on a GPU and feed the CPU narrow phase, HyperDRC must pack each shape
+(64-bit box `32 B`, layer mask `8 B`, net `4 B`, kind/flags `4 B`: `48 B` per shape, or `32 B`
+with outward-rounded 32-bit boxes), execute the grid or sweep kernels plus a deterministic
+pair sort, and return the candidate pairs (`8 B` per pair of 32-bit indices). The CPU grid
+does not materialize a pair buffer; it streams candidates directly from cache into the narrow
+phase.
+
+- `vme-wren` (`47,164` shapes, `316,314` pairs): `2.26 MB` input (`1.51 MB` with 32-bit boxes)
+  and `2.53 MB` candidate-pair output.
+- `jetson-agx-thor-baseboard` (`34,039` shapes, `220,935` pairs): `1.63 MB` input (`1.09 MB`
+  with 32-bit boxes) and `1.77 MB` candidate-pair output.
+
+| Step (estimate for `vme-wren`) | Discrete PCIe Gen4 x16 GPU (~20 GB/s) | Unified-memory Apple Silicon GPU (Metal) |
+|---|---:|---:|
+| Cold GPU context and pipeline init (one-shot CLI only) | 20 to 200 ms | 10 to 50 ms |
+| Pack shape buffer on CPU (`2.26 MB`) | 0.2 to 0.4 ms | 0.2 to 0.4 ms |
+| Host-to-device upload (`2.26 MB` + transfer overhead) | 0.16 to 0.20 ms | 0 ms (shared memory) |
+| GPU grid/sweep kernels + deterministic pair sort + sync | 0.3 to 0.6 ms | 0.3 to 0.8 ms |
+| Device-to-host candidate readback (`2.53 MB` + sync) | 0.18 to 0.25 ms | 0 ms (shared memory) |
+| **Warm GPU broad-phase subtotal (`--serve` daemon)** | **0.84 to 1.45 ms** | **0.5 to 1.2 ms** |
+| **Cold GPU broad-phase total (one-shot CLI)** | **21 to 201 ms** | **10.5 to 51.2 ms** |
+| Measured CPU `broad_phase` (`6771b35`, 1 thread / 8 threads best) | 3.09 ms / 2.74 ms | 3.09 ms / 2.74 ms |
+
+**Amdahl's law upper bound (zero-time ideal GPU, from the 1-thread CPU profile):**
+
+| Board | Ideal GPU replaces `broad_phase` only (check / end-to-end) | Ideal GPU replaces `broad_phase + narrow_phase` (check / end-to-end) |
+|---|---:|---:|
+| `vme-wren` | 1.016x / 1.003x (max 3.09 ms saved) | 1.170x / 1.031x (max 28.75 ms saved) |
+| `jetson-agx-thor-baseboard` | 1.016x / 1.004x (max 2.18 ms saved) | 1.193x / 1.045x (max 21.83 ms saved) |
+
+Even an infinitely fast GPU broad phase gives at most **1.003x** end-to-end speedup on
+`vme-wren` (and **1.004x** on `jetson-agx-thor-baseboard`), far below the 2.0x threshold. In a
+warm daemon, a GPU broad phase saves only 1.6 to 2.6 ms; in a one-shot CLI run, cold GPU
+context initialization (10 to 200 ms) makes the run slower than the CPU path. By contrast,
+PDRC (DAC 2024) reported a large GPU speedup on 1,097,664 segments (23 times more shapes than
+`vme-wren`) with spacing checks only and no file reading, zone fills, connectivity or custom
+rules, against an R-tree baseline of 12,821 ms.
+
 ## How to reproduce
 
 ```bash
@@ -665,6 +1026,7 @@ python3 tools/bench.py --hyperdrc build/hyperdrc --demos tests/kicad/*.kicad_pcb
 python3 tools/bench.py --hyperdrc build/hyperdrc --no-kicad path/to/*.kicad_pcb                       # hyperdrc only
 python3 tools/bench.py --hyperdrc build/hyperdrc --no-creepage board.kicad_pcb                         # KiCad without its creepage rules
 python3 tools/compare_builds.py --base old/hyperdrc --new build/hyperdrc --high-voltage --runs 15 board.kicad_pcb   # two builds
+python3 tools/thread_sweep.py --hyperdrc build/hyperdrc --demos --threads 1,2,4,8,12,16,18 --repeats 3 --all-track-errors --json sweep.json
 python3 tools/old_formats.py --hyperdrc build/hyperdrc --fetch demos-old                              # boards of KiCad 6 to 9, with kicad-cli
 build/hyperdrc --input board.kicad_pcb -q -v                                                           # stage times on stderr
 python3 tools/kicad_io_timing.py --demos --json kicad-io.json                                          # KiCad's load and save (pcbnew)

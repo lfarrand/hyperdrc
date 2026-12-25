@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(HD_BUILD_TESTS "Build unit tests (fetches Catch2 if not installed)" ON)
 option(HD_COVERAGE "Instrument for coverage (GCC/Clang)" OFF)
 option(HD_WERROR "Treat warnings as errors" OFF)
+option(HD_LTO "Enable link-time optimisation (LTO)" OFF)
 option(HD_FUZZ "Build the libFuzzer harness (Clang only)" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -33,6 +34,7 @@ add_library(hd_core STATIC
   src/dru.cpp
   src/constraints.cpp
   src/margins.cpp
+  src/checks.cpp
   src/creepage_board.cpp
   src/kicad_creep.cpp
   src/drc.cpp
@@ -73,6 +75,15 @@ install(TARGETS hyperdrc RUNTIME DESTINATION bin)
 # Developer tool, not installed: dumps the pads as read (tests/kicad/check_pads.py).
 add_executable(hd_dump_pads tools/dump_pads.cpp)
 target_link_libraries(hd_dump_pads PRIVATE hd_core)
+
+if(HD_LTO)
+  include(CheckIPOSupported)
+  check_ipo_supported(RESULT HD_IPO_SUPPORTED OUTPUT HD_IPO_OUTPUT)
+  if(NOT HD_IPO_SUPPORTED)
+    message(FATAL_ERROR "HD_LTO=ON requires IPO/LTO support: ${HD_IPO_OUTPUT}")
+  endif()
+  set_property(TARGET hd_core hyperdrc hd_dump_pads PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+endif()
 
 if(HD_BUILD_TESTS)
   target_compile_definitions(hd_core PRIVATE HD_RULE_REFERENCE)

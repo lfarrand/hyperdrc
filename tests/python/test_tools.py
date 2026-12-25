@@ -7,6 +7,7 @@ import io
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -211,6 +212,17 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(c["severity_diff"], 1)
         self.assertEqual(c["severity_diff_items"], [["clearance", ["t1", "t2"], "warning", "error"]])
         self.assertEqual(bench.compare(k, ours, frozenset(), ksev, ksev)["severity_diff"], 0)
+
+    def test_types_are_the_table_of_checks(self):
+        # docs/ARCHITECTURE.md, "Add a check": a type that HyperDRC reports is compared with KiCad.
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        with open(os.path.join(root, "include", "hd", "drc.hpp"), encoding="utf-8") as f:
+            names = dict(re.findall(r'constexpr const char\* (k\w+) = "(\w+)";', f.read()))
+        with open(os.path.join(root, "src", "checks.cpp"), encoding="utf-8") as f:
+            rows = re.findall(r"^ *\{vt::(k\w+),", f.read(), re.M)
+        self.assertGreater(len(rows), 1)
+        self.assertEqual(sorted(names[r] for r in rows), sorted(bench.TYPES))
+        self.assertEqual(sorted(names), sorted(rows))  # each type has its row
 
     def test_overlaps_kicad_does_not_report(self):
         rep = {"violations": [

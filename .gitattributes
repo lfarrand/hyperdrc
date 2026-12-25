@@ -2,3 +2,4 @@
 *.png binary
 *.zip binary
 fuzz/corpus_geometry/* binary
+fuzz/corpus/quote-in-skipped-atom binary

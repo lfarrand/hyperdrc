@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "hd/checks.hpp"
 #include "hd/geometry.hpp"
 #include "hd/pad.hpp"
 #include "hd/timing.hpp"
@@ -213,6 +214,8 @@ struct Board {
     // read yet (docs/PLAN.md, items 10 to 12). They are copper all the same: a check that
     // depends on all the copper being there (creepage) is not complete while any exist.
     std::size_t unread_copper = 0;
+    // The item kinds that were read. The others are empty here, whatever the file has.
+    Reads read = reads::kAll;
 
     int copper_index(std::string_view name) const;  // -1 if not a copper layer of this board
     int net_id(const std::string& name);             // interns; "" -> 0
@@ -223,11 +226,12 @@ private:
 
 // Parse the text of a .kicad_pcb file. Throws ParseError on malformed input. With `times`,
 // adds the time of each reading stage to it. Large files are read on up to `threads` threads
-// (0: as parse_sexpr chooses); the board is the same for any number.
-Board read_board(std::string_view text, StageTimes* times = nullptr, unsigned threads = 0);
+// (0: as parse_sexpr chooses); the board is the same for any number. Item kinds that are not in
+// `what` are skipped: they are not built, and an error inside one is not found.
+Board read_board(std::string_view text, StageTimes* times = nullptr, unsigned threads = 0, Reads what = reads::kAll);
 // Read and parse a file. Throws std::runtime_error if it can't be read, or if it is written to
 // while it is being read.
-Board load_board(const std::filesystem::path& path, StageTimes* times = nullptr, unsigned threads = 0);
+Board load_board(const std::filesystem::path& path, StageTimes* times = nullptr, unsigned threads = 0, Reads what = reads::kAll);
 
 // Stack order of KiCad copper layer names: F.Cu first, In1.Cu.. by number, B.Cu last.
 // Returns false for names that aren't copper layers.
