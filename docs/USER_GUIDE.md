@@ -11,8 +11,13 @@ KiCad (see [What it doesn't check yet](#what-it-doesnt-check-yet)).
 ## 1. Get it
 
 Download a release zip for your platform, or build it (see the [README](../README.md#build)).
-The release has two zips: `hyperdrc-<version>-<os>.zip` with the command-line binary, and
-`hyperdrc-kicad-plugin-<version>-<os>.zip` with the KiCad plugin and the binary inside it.
+The release provides `hyperdrc-<version>-<os>.zip` (command-line binary),
+`hyperdrc-kicad-plugin-<version>-<os>.zip` (single-platform KiCad plugin), and
+`hyperdrc-pcm-<version>.zip` (multi-platform KiCad Plugin and Content Manager package with
+Windows, Linux, and macOS arm64/x86-64 binaries; install in KiCad via **Plugin and Content
+Manager > Install from File...**).
+To verify a release zip from a source checkout, run `python3 tools/check_release_zip.py <zip>`
+(or `python3 tools/check_pcm.py <pcm-zip>` for the PCM package).
 
 ## 2. Check a board from the PCB editor
 
