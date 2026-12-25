@@ -401,7 +401,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 37 | Large reports in limited memory | agent | `src/report.cpp`, `src/cli.cpp`, `README.md` | none | not started |
 | 38 | Select the checks; read only what they use | agent | `src/cli.cpp`, `src/board.cpp`, `src/drc.cpp` | none | not started |
 | 39 | GPU broad phase: go or no-go | agent | `docs/BENCHMARKS.md`, `docs/ROADMAP.md` | 4, 33 | not started |
-| 40 | Read a board from standard input | agent | `src/cli.cpp`, `src/input.cpp` (new), `README.md` | none | in progress |
+| 40 | Read a board from standard input | agent | `src/cli.cpp`, `src/input.cpp` (new), `README.md` | none | done 2026-12-25 |
 | 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | not started |
 | 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | not started |
 | 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | not started |
@@ -474,7 +474,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | not started |
 | 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
 | 112 | Tests by transformation | agent | `tools/metamorphic.py`, `tests/python`, `tests/CMakeLists.txt`, `src/drc.cpp` | none | done 2026-12-25 |
-| 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new), `src/dru.cpp`, `src/rules.cpp`, `src/project.cpp`, `tests/kicad` | none | in progress |
+| 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new), `src/dru.cpp`, `src/rules.cpp`, `src/project.cpp`, `tests/kicad` | none | done 2026-12-25 |
 | 114 | The same report on each platform | CI | `.github/workflows/ci.yml`, `tools/platform_reports.py` (new) | none | done 2026-12-25 |
 | 115 | Boards in the formats of KiCad 6 to 9 | agent, CI | `tools/old_formats.py` (new), `.github/workflows` | none | done 2026-12-25 |
 | 116 | A second corpus: open-hardware boards | agent, CI | `tools/corpus.json` (new), `.github/workflows` | 24 | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 22 done, 7 in progress, 31 ready, 60 waiting. In progress: 15, 24, 40, 52, 53, 65, 113. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108.
+120 items: 24 done, 5 in progress, 31 ready, 60 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 79, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108.
 
 ```mermaid
 flowchart LR
@@ -616,7 +616,7 @@ flowchart LR
     i39["39 GPU broad phase: go or no-go"]:::ready
   end
   subgraph gK ["K: The edit loop, second round"]
-    i40["40 Read a board from standard input"]:::busy
+    i40["40 Read a board from standard input"]:::done
     i41["41 The serve protocol: a specification and..."]:::waiting
     i42["42 Each check declares its reach"]:::waiting
     i43["43 Incremental connectivity"]:::waiting
@@ -707,7 +707,7 @@ flowchart LR
   end
   subgraph gT ["T: Test depth"]
     i112["112 Tests by transformation"]:::done
-    i113["113 Code that no compared board runs"]:::busy
+    i113["113 Code that no compared board runs"]:::done
     i114["114 The same report on each platform"]:::done
     i115["115 Boards in the formats of KiCad 6 to 9"]:::done
     i116["116 A second corpus: open-hardware boards"]:::waiting
@@ -2306,7 +2306,7 @@ is built.
 Group G (items 16 and 17) stays first. These items make the serve mode complete and put the
 checker into KiCad's editor without the SWIG module.
 
-#### 40. Read a board from standard input
+#### 40. Read a board from standard input (done 2026-12-25)
 
 **Why:** KiCad's IPC API can give the board of the editor as text. The plugin writes a temporary
 file now.
@@ -3533,7 +3533,7 @@ mode of item 16 keeps a board in memory, but a caller in the same process needs 
 Lee did not select robustness as a priority on 2026-12-22. These items are thus last in the
 order of work. Items 112 and 113 are cheap and can go earlier.
 
-#### 112. Tests by transformation (done 2026-12-24)
+#### 112. Tests by transformation (done 2026-12-25)
 
 **Why:** A board that is moved, turned by 90 degrees or mirrored must give the same findings,
 moved in the same way. This test needs no KiCad.
@@ -3579,7 +3579,7 @@ seeds 0 to 199 in four parts (`python_metamorphic_seeds_*`).
   reported `gap` depended on the sequence of the file (33 of the 200 seeds). `run_drc` now
   compares all the values of a finding before it keeps one.
 
-#### 113. Code that no compared board runs (in progress)
+#### 113. Code that no compared board runs (done 2026-12-25)
 
 The tool, the baseline, the job step and the fixtures are complete and pass locally. The
 item is done when the `coverage` job on GitHub shows the number in its summary and passes.
