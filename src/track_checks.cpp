@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Lee Farrand
 // KiCad 10.0.9's track angle and track length, step for step. See track_checks.hpp.
 #include "track_checks.hpp"
+#include "connection_width.hpp"
+#include <stdexcept>
+#include <utility>
 
 #include <algorithm>
 #include <cmath>
@@ -41,42 +44,69 @@ Vec unit(P v) {
     return {d.x < 0 ? -x : x, d.y < 0 ? -y : y};
 }
 
-// GetArcToSegmentCount for a whole circle.
-int circle_segments(double radius, double max_error) {
+}  // namespace
+
+int arc_segments(double radius, double max_error, double degrees) {
     const double r = std::max(1.0, radius), err = std::max(1.0, max_error);
     const double increment = std::min(360.0 / 8, 180 / std::numbers::pi * std::acos(1.0 - err / r) * 2);
-    return std::max(static_cast<int>(std::round(360.0 / increment)), 2);
+    return std::max(static_cast<int>(std::round(degrees / increment)), 2);
 }
 
-// The segments of a round pad's circle: 16 at least, and a multiple of 8.
-int pad_circle_segments(double radius, double max_error) { return (std::max(16, circle_segments(radius, max_error)) + 7) / 8 * 8; }
+// Round up to a multiple of eight. A pad needs at least 16 segments.
+static int circle_segments(double radius, double error, int minimum) {
+    return (std::max(minimum, arc_segments(radius, error, 360)) + 7) / 8 * 8;
+}
+
+static double correction(double radius, double segments) {
+    return std::round(std::abs(radius * (1 - 1 / std::cos(std::numbers::pi / std::max(3.0, segments)))));
+}
 
 // TransformCircleToPolygon, about the origin.
-std::vector<P> circle_polygon(std::int64_t radius, double max_error, bool outside = false) {
+std::vector<P> circle_polygon(std::int64_t radius, double max_error, int minimum, bool outside) {
     std::vector<P> out;
-    const int count = pad_circle_segments(static_cast<double>(radius), max_error);
+    const int count = circle_segments(static_cast<double>(radius), max_error, minimum);
     const double delta = 360.0 / count;
-    if (outside) radius += std::llround(std::abs(static_cast<double>(radius) * (1 - 1 / std::cos(std::numbers::pi / count))));
+    if (outside) radius += std::llround(correction(static_cast<double>(radius), count));
     for (double angle = delta / 2; angle < 360; angle += delta) out.push_back(rotate({radius, 0}, angle));
     return out;
 }
 
 // TransformOvalToPolygon: built along x from the origin, then turned and moved into place.
-std::vector<P> oval_polygon(P start, P end, std::int64_t radius, double max_error) {
+std::vector<P> oval_polygon(P start, P end, std::int64_t radius, double max_error, int minimum, bool outside) {
     if ((end - start).x < 0) std::swap(start, end);
+    const auto halfwidth = radius;
     const Vec along = to_vec(end - start);
     const double turn = -kicad_angle_deg(along);
     const std::int64_t len = std::llround(kicad_norm(along));
-    const double delta = 360.0 / pad_circle_segments(static_cast<double>(radius), max_error);
+    const int count = circle_segments(static_cast<double>(radius), max_error, minimum);
+    const double delta = 360.0 / count;
+    if (outside) radius += std::llround(correction(static_cast<double>(radius), count));
     std::vector<P> out{{len, radius}};
     for (double angle = delta / 2; angle < 180; angle += delta) out.push_back(rotate({0, radius}, angle) + P{len, 0});
     out.push_back({len, -radius});
     out.push_back({0, -radius});
     for (double angle = delta / 2; angle < 180; angle += delta) out.push_back(rotate({0, -radius}, angle));
     out.push_back({0, radius});
+    if (outside) {
+        // Cut the expanded ends at the true width before turning the oval.
+        if (radius > INT32_MAX - 2) throw std::overflow_error("oval too wide for KiCad");
+        const auto h = static_cast<std::int32_t>(halfwidth);
+        const auto left = static_cast<std::int32_t>(-radius - 2);
+        if (len + radius + 2 > INT32_MAX) throw std::overflow_error("track too long for KiCad");
+        const auto right = static_cast<std::int32_t>(len + radius + 2);
+        polyset::Ring ring;
+        for (P p : out) ring.push_back({static_cast<std::int32_t>(p.x), static_cast<std::int32_t>(p.y)});
+        const polyset::Ring box{{left, h}, {left, -h}, {right, -h}, {right, h}};
+        const auto cut = polyset::combine(polyset::Op::Intersection, {{ring, {}}}, {{box, {}}});
+        out.clear();
+        if (!cut.empty())
+            for (auto p : cut.front().outline) out.push_back({p.x, p.y});
+    }
     for (P& p : out) p = rotate(p, turn) + start;
     return out;
 }
+
+namespace {
 
 struct Corner {
     P at;
@@ -85,7 +115,7 @@ struct Corner {
 
 // CornerListToPolygon, for corners in clockwise order whose round ones are square: all that a round
 // or chamfered rectangle has. False when a round corner is not.
-bool corner_polygon(const std::vector<Corner>& corners, double max_error, std::vector<P>& out) {
+bool corner_polygon(const std::vector<Corner>& corners, double max_error, std::vector<P>& out, bool outside) {
     auto sign = [](std::int64_t v) { return static_cast<std::int64_t>((v > 0) - (v < 0)); };
     const std::size_t n = corners.size();
     for (std::size_t i = 0; i < n; ++i) {
@@ -105,14 +135,41 @@ bool corner_polygon(const std::vector<Corner>& corners, double max_error, std::v
         // radius here. The reader also accepts sizes beyond KiCad's range.
         const P d = centre - at;
         const P foot{at.x + kicad_int::rescale(1, d.x, 2), at.y + kicad_int::rescale(1, d.y, 2)};
-        const P end{2 * foot.x - start.x, 2 * foot.y - start.y};
+        P end{2 * foot.x - start.x, 2 * foot.y - start.y};
 
-        const double step = 360.0 / std::max(16, circle_segments(static_cast<double>(radius), max_error));
+        const double step = 360.0 / std::max(16, arc_segments(static_cast<double>(radius), max_error, 360));
         double last = 90;
         while (last > step) last -= step;
-        out.push_back(start);
-        for (double angle = last == 0 ? step : (step + last) / 2; angle < 90; angle += step)
-            out.push_back(rotate(start - centre, -angle) + centre);
+        double angle = last == 0 ? step : (step + last) / 2, stop = 90;
+        P origin = start - centre;
+        if (outside) {
+            // Clip the first chord at the incoming edge, then reflect the cut
+            // in the corner bisector. Do not let the chord extend past the pad.
+            const auto extra = std::llround(correction(static_cast<double>(radius), 360 / step));
+            origin = origin + P{dir.y * extra, -dir.x * extra};
+            P prev = origin + centre;
+            end = at;
+            while (angle < stop) {
+                const P p = rotate(origin, -angle) + centre;
+                angle += step;
+                if (dir.x * (p.y - at.y) > dir.y * (p.x - at.x)) {
+                    const P edge = p - prev;
+                    const P cut = dir.x ? P{prev.x + kicad_int::rescale(edge.x, at.y - prev.y, edge.y), at.y}
+                                        : P{at.x, prev.y + kicad_int::rescale(edge.y, at.x - prev.x, edge.x)};
+                    out.push_back(cut);
+                    out.push_back(p);
+                    const auto proj = sign(d.x) * (cut.x - at.x) + sign(d.y) * (cut.y - at.y);
+                    end = {2 * (at.x + kicad_int::rescale(proj, d.x, 2 * radius)) - cut.x,
+                           2 * (at.y + kicad_int::rescale(proj, d.y, 2 * radius)) - cut.y};
+                    break;
+                }
+                stop -= step;
+                prev = p;
+            }
+        } else {
+            out.push_back(start);
+        }
+        for (; angle < stop; angle += step) out.push_back(rotate(origin, -angle) + centre);
         out.push_back(end);
     }
     return true;
@@ -190,7 +247,7 @@ double track_length(const Track& t) {
     return std::trunc(t.arc ? kicad_arc_length(t.a, t.mid, t.b) : kicad_norm(t.b - t.a));
 }
 
-std::vector<P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_error) {
+std::vector<P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_error, bool outside) {
     const std::int64_t hx = to_p({half_of(c.size.x), 0}).x, hy = to_p({half_of(c.size.y), 0}).x;
     const P centre = to_p(at) + rotate(to_p(c.offset), angle);  // PAD::ShapePos
     std::vector<P> out;
@@ -198,13 +255,13 @@ std::vector<P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_
         case PadShapeKind::Circle:
         case PadShapeKind::Oval: {
             if (hx == hy || c.kind == PadShapeKind::Circle) {
-                out = circle_polygon(hx, max_error);
+                out = circle_polygon(hx, max_error, 16, outside);
                 for (P& p : out) p = p + centre;
                 return out;
             }
             const std::int64_t r = std::min(hx, hy);
             const P half = rotate({hx - r, hy - r}, angle);
-            return oval_polygon(centre - half, centre + half, r, max_error);
+            return oval_polygon(centre - half, centre + half, r, max_error, 16, outside);
         }
         case PadShapeKind::Rect:
         case PadShapeKind::Trapezoid: {
@@ -240,7 +297,7 @@ std::vector<P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_
                     corners.push_back({{s.at.x + s.next.x * chamfer, s.at.y + s.next.y * chamfer}, 0});
                 }
             }
-            if (!corner_polygon(corners, max_error, out)) return {};
+            if (!corner_polygon(corners, max_error, out, outside)) return {};
             break;
         }
         case PadShapeKind::Custom: return {};
@@ -255,7 +312,7 @@ std::optional<double> pad_bounding_diameter(const Pad& pad, double max_error) {
     for (const PadCopper& c : pad.copper) {
         if (c.kind == PadShapeKind::Circle) {
             const P offset = rotate(to_p(c.offset), pad.angle);
-            for (P v : circle_polygon(to_p({half_of(c.size.x), 0}).x, max_error, true))
+            for (P v : circle_polygon(to_p({half_of(c.size.x), 0}).x, max_error, 16, true))
                 reach = std::max(reach, std::round(kicad_norm(to_vec(v + offset))));
         } else if (c.kind == PadShapeKind::Rect || c.kind == PadShapeKind::Trapezoid) {
             for (P v : pad_polygon(c, pad.at, pad.angle, max_error))
@@ -332,6 +389,164 @@ std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error) {
         }
     }
     return std::round(kicad_norm(to_vec(best_a - best_b)));
+}
+
+namespace {
+
+constexpr double high_def = 5000;  // ARC_HIGH_DEF, independent of the project setting
+
+polyset::Point checked(P p) {
+    if (!std::in_range<std::int32_t>(p.x) || !std::in_range<std::int32_t>(p.y))
+        throw std::overflow_error("copper outside the KiCad coordinate range");
+    return {static_cast<std::int32_t>(p.x), static_cast<std::int32_t>(p.y)};
+}
+
+polyset::Ring ring_of(const std::vector<P>& points, P offset = {}) {
+    polyset::Ring ring;
+    for (P p : points) {
+        const auto q = checked(p + offset);
+        if (ring.empty() || q != ring.back()) ring.push_back(q);
+    }
+    return ring;
+}
+
+// TransformArcToPolygon and ConvertArcToPolyline. The centre comes from the
+// chord and sagitta here. It need not be the centre used in a clearance test.
+polyset::Ring arc_polygon(Vec a, Vec mid, Vec b, double width) {
+    if (cross(mid - a, b - a) < 0) std::swap(a, b);
+    const double chord = length(b - a);
+    const double rise = chord ? cross(mid - a, b - a) / chord : 0;
+    const double distance = std::round(closest_segments(mid, mid, a, b).dist);
+    if (distance <= 1 || rise <= 0)
+        return ring_of(oval_polygon(to_p(a), to_p(b), std::llround(half_of(width + (distance <= 1 ? distance : 0))),
+                                    high_def, 0, true));
+    const Vec u{(b.x - a.x) / chord, (b.y - a.y) / chord}, normal{-u.y, u.x};
+    const double half = chord / 2, radius = (half * half + rise * rise) / (2 * rise);
+    const double offset = radius - rise, r = half_of(width);
+    const double base = 2 * std::asin(std::min(half / radius, 1.0));
+    const double angle = rise > radius ? 2 * std::numbers::pi - base : base;
+    const double degrees = angle / kDegree;
+    std::vector<P> points;
+    auto append = [&](Vec p) {
+        if (!(std::abs(p.x) <= INT32_MAX && std::abs(p.y) <= INT32_MAX))
+            throw std::overflow_error("arc outside the KiCad coordinate range");
+        points.push_back(to_p(p));
+    };
+    auto cap = [&](Vec at, double start) {
+        const int n = r >= high_def ? arc_segments(r, high_def, 180) + 1 : 2;
+        const double delta = 180.0 / n, outer = r + correction(r, n * 2);
+        auto put = [&](double t, double size) { append(at + Vec{kicad_cos(t), kicad_sin(t)} * size); };
+        put(start, r);
+        double t = start + delta / 2;
+        for (int i = 0; i < n; ++i, t += delta) put(t, outer);
+        put(start + 180, r);
+    };
+    auto side = [&](bool outside) {
+        const double size = outside ? radius + r : radius - r;
+        const double rounded = std::round(std::min(size, static_cast<double>(INT32_MAX)));
+        const int n = rounded >= high_def ? arc_segments(rounded, high_def, degrees) + 1 : 2;
+        const double delta = angle / n;
+        auto put = [&](double t, double effective) {
+            const double along = effective * std::sin(t) * (outside ? 1 : -1);
+            append((a + b) * 0.5 + u * along + normal * (offset - effective * std::cos(t)));
+        };
+        if (outside) {
+            const double outer = size + correction(rounded, std::round(n * 360.0 / degrees));
+            put(-angle / 2, size);
+            for (int i = 0; i < n; ++i) put(-angle / 2 + delta * (i + 0.5), outer);
+            put(angle / 2, size);
+        } else {
+            for (int i = 0; i <= n; ++i) put(-angle / 2 + delta * i, size);
+        }
+    };
+    cap(a, kicad_angle_deg(u * (-half / radius) - normal * (offset / radius)) - 180);
+    side(true);
+    cap(b, kicad_angle_deg(u * (half / radius) - normal * (offset / radius)));
+    if (radius > r) side(false);
+    return ring_of(points);
+}
+
+}  // namespace
+
+polyset::Ring copper_ring(const std::vector<Vec>& points) {
+    polyset::Ring ring;
+    for (Vec p : points) ring.push_back(checked(to_p(p)));
+    return ring;
+}
+
+polyset::Ring track_outline(const Track& t) {
+    if (t.arc) return arc_polygon(t.a, t.mid, t.b, t.width);
+    return ring_of(oval_polygon(to_p(t.a), to_p(t.b), std::llround(half_of(t.width)), high_def, 0, true));
+}
+
+polyset::Ring via_outline(const Via& v) {
+    return ring_of(circle_polygon(std::llround(half_of(v.size)), high_def, 0, true), to_p(v.at));
+}
+
+// PAD::MergePrimitivesAsPolygon. Join the primitives in the pad frame.
+// Rotate only after the union, then inflate for ERROR_OUTSIDE.
+std::vector<polyset::Ring> custom_outlines(const PadCopper& c, Vec at, double angle, double error, bool outside) {
+    const auto& g = *c.custom;
+    const auto hx = half_of(g.size.x), hy = half_of(g.size.y);
+    PolySet anchor, parts;
+    auto circle = [&](Vec centre, double radius, bool outer) {
+        return ring_of(circle_polygon(std::llround(radius), error, 0, outer), to_p(centre));
+    };
+    if (g.anchor == PadShapeKind::Rect) {
+        const auto x = g.size.x - hx, y = g.size.y - hy;
+        anchor.push_back({copper_ring({{-hx, -hy}, {x, -hy}, {x, y}, {-hx, y}}), {}});
+    } else {
+        anchor.push_back({circle({}, hx, outside), {}});
+    }
+    auto stroke = [&](Vec a, Vec b, double w) {
+        parts.push_back({ring_of(oval_polygon(to_p(a), to_p(b), std::llround(half_of(w)), error, 0, outside)), {}});
+    };
+    for (const auto& p : g.primitives) {
+        using Kind = PadPrimitive::Kind;
+        if (p.kind == Kind::Arc || p.approximate) throw std::runtime_error("unsupported custom pad curve");
+        if (p.kind == Kind::Line) {
+            stroke(p.a, p.b, p.width);
+        } else if (p.kind == Kind::Circle) {
+            const auto radius = std::round(kicad_norm(p.b - p.a)), half = half_of(p.width);
+            const bool hole = !p.filled && radius > half;
+            polyset::Region region{circle(p.a, radius + (hole ? p.width - half : half), outside), {}};
+            if (hole) region.holes.push_back(circle(p.a, radius - half, !outside));
+            for (auto& ring : polyset::fracture({std::move(region)})) parts.push_back({std::move(ring), {}});
+        } else {
+            const bool rect = p.kind == Kind::Rect;
+            const auto points = rect ? std::vector<Vec>{p.a, {p.b.x, p.a.y}, p.b, {p.a.x, p.b.y}} : p.pts;
+            if (p.filled) {
+                PolySet shape{{copper_ring(points), {}}};
+                if (!rect && p.width > 0) {
+                    const double dist = half_of(p.width) + (outside ? error : 0);
+                    if (!(dist >= 0 && dist <= INT32_MAX && error >= 0 && error <= INT32_MAX))
+                        throw std::overflow_error("custom pad stroke outside the KiCad coordinate range");
+                    shape = polyset::offset(shape, static_cast<std::int32_t>(dist),
+                                            polyset::Join::Round, static_cast<std::int32_t>(error));
+                }
+                for (auto& part : shape) parts.push_back(std::move(part));
+            }
+            if (!p.filled || (rect && p.width > 0))
+                for (std::size_t i = 0; i < points.size(); ++i) stroke(points[i], points[(i + 1) % points.size()], p.width);
+        }
+    }
+    const auto local = polyset::combine(polyset::Op::Union, anchor, polyset::simplify(std::move(parts)));
+    const auto centre = to_p(at) + rotate(to_p(c.offset), angle);
+    PolySet placed;
+    for (auto& ring : polyset::fracture(local)) {
+        for (auto& p : ring) p = checked(rotate({p.x, p.y}, angle) + centre);
+        placed.push_back({std::move(ring), {}});
+    }
+    if (outside) placed = polyset::offset(placed, 5000);
+    return polyset::fracture(std::move(placed));
+}
+
+std::vector<polyset::Ring> pad_outlines(const Pad& pad, int layer, double error) {
+    const auto& c = pad.copper_on(layer);
+    if (c.custom) return custom_outlines(c, pad.at, pad.angle, error, true);
+    auto r = ring_of(pad_polygon(c, pad.at, pad.angle, high_def, true));
+    if (r.empty()) throw std::runtime_error("invalid pad outline");
+    return {std::move(r)};
 }
 
 PadHit pad_hit(const Pad& pad, P p, double max_error) {

@@ -39,6 +39,8 @@ add_library(hd_core STATIC
   src/project.cpp
   src/polygon.cpp
   src/polyset.cpp
+  src/sliver.cpp
+  src/connection_width.cpp
   src/pad.cpp
   src/areas.cpp
   src/connectivity.cpp
@@ -50,6 +52,7 @@ add_library(hd_core STATIC
   src/margins.cpp
   src/creepage_board.cpp
   src/kicad_creep.cpp
+  src/zone_outline.cpp
   src/drc.cpp
   src/creepage.cpp
   src/report.cpp

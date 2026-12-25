@@ -21,8 +21,9 @@ A board is 2, 4 or 6 copper layers with a rectangular or round-cornered outline 
 cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, footprints
 with every pad shape at any rotation on either side (custom pads with arcs among them), copper
 pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; both checkers
-then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
-drawn from the grammar hyperdrc supports.
+then read the saved board), pairs of pours whose outlines overlap, touch or just miss, rule areas,
+groups, sheets, net classes and board minimums in the project, and custom rules drawn from the
+grammar hyperdrc supports.
 The generator also tests track angles and segment lengths on about 40% of the boards.
 
 `run` fails (exit 1) on a missed or extra finding, a severity difference, a checker failure,
@@ -873,6 +874,77 @@ class Gen:
             s, d = self.via_dims(kind)
             self.via((cx, cy), s, d, other, kind)
 
+    def connection_width(self):
+        """Add a narrow track between pads after all earlier random choices.
+        The two sides of a neck have a total allowance of 12 um."""
+        r = random.Random(self.c.seed * 2654435761 + 180)
+        # Custom pads here have stroked arcs. Their copper polygon is not yet supported.
+        if r.random() >= 0.3 or any(" smd custom " in item for item in self.c.items):
+            return
+        x, y = self.cell()
+        width = r.choice([100000, 150000, 200000])
+        self.c.rules["min_connection"] = (width + 12000 + r.choice([-1, 0, 1, 10000])) / 1e6
+        side = r.choice(["F", "B"])
+        body = self.pad_body("rect", (1600000, 1600000), side, "NECK")
+        self.footprint("JNECK", (x, y), 0, side == "B",
+                       [(str(i), "smd", "rect", (dx, 0), 0, body)
+                        for i, dx in enumerate([-2000000, 2000000], 1)])
+        self.track((x-2000000, y), (x+2000000, y), width, side + ".Cu", "NECK")
+
+    def zone_pairs(self):
+        """Pairs of copper zones whose outlines overlap, touch or just miss each other, on about a
+        third of the boards (zones_intersect). Mostly one net and one priority, which is what KiCad
+        reports. Drawn from a generator of their own and added last, so the rest of the board is
+        what it was before they were generated."""
+        r = random.Random(self.c.seed * 2654435761 + 18)
+        if r.random() >= 0.35:
+            return
+        self.c.zones = True
+        for _ in range(r.randint(1, 3)):
+            cx, cy = r.randint(8000000, self.W - 8000000), r.randint(8000000, self.H - 8000000)
+            turn = r.choice([0.0, 0.0, math.pi / 2, r.uniform(-math.pi, math.pi)])
+            h = r.randint(1500000, 3000000)
+            # The first zone, with its right-hand side at x = h: straight, or an arc's middle.
+            side = r.choice(["flat", "flat", "arc"])
+            rings = [[(-h, -h), (h, -h), (h, h), (-h, h)]]
+            if side == "arc":
+                bulge = r.randint(h // 10, h - 1000)
+                rings = [[(-h, -h), ((h - bulge, -h), (h, 0), (h - bulge, h)), (-h, h)]]
+            q = r.randint(200000, h // 3)
+            where = r.choice(["beside", "beside", "beside", "inside", "hole"])
+            gap = r.choice([0, 0, -1, 1, -600, 600, -1200, 1200, r.randint(-300000, 300000)])
+            if where == "beside":
+                x = h + gap
+            elif where == "inside":
+                x = -h // 2
+            else:                                       # in a hole, off its left-hand side by gap
+                k = h // 2
+                rings.append([(-k, -k), (-k, k), (k // 2, k), (k // 2, -k)])
+                x = -k + gap
+            other = [(x, -q), (x + 2 * q, -q), (x + 2 * q, q), (x, q)]
+            if r.random() < 0.4:                        # a corner towards the first zone
+                other = [(x, 0), (x + q, -q), (x + 2 * q, 0), (x + q, q)]
+            net = r.choice(self.netnames)
+            prio = r.randint(0, 3)
+            net2 = net if r.random() < 0.85 else r.choice(self.netnames)
+            prio2 = prio if r.random() < 0.85 else r.randint(0, 3)
+            layers = r.sample(self.c.copper(), r.randint(1, 2))
+            layers2 = r.choice([layers, layers, layers[:1], [r.choice(self.c.copper())]])
+            for n, p, ls, rs in ((net, prio, layers, rings), (net2, prio2, layers2, [other])):
+                body = ""
+                for ring in rs:
+                    pts = []
+                    for v in ring:
+                        arc = isinstance(v[0], tuple)
+                        at = [(cx + a, cy + b) for a, b in (rot(t[0], t[1], turn) for t in (v if arc else (v,)))]
+                        xy = ["%s %s" % (mm(a), mm(b)) for a, b in at]
+                        pts.append("(arc (start %s) (mid %s) (end %s))" % tuple(xy) if arc else "(xy %s)" % xy[0])
+                    body += " (polygon (pts %s))" % " ".join(pts)
+                self.c.add('\t(zone (net %d) (net_name "%s") (layers %s) (uuid "%s") (hatch edge 0.5) (priority %d)'
+                           ' (connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no)'
+                           ' (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))%s)' % (
+                               self.c.net(n), n, " ".join('"%s"' % l for l in ls), self.c.uuid(), p, body))
+
     def m_area(self):
         """A rule area: a keepout barring some kinds of item, or a named area for custom rules,
         with an item crossing it or ending at its outline."""
@@ -931,6 +1003,18 @@ class Gen:
         self.c.add('\t(gr_circle (center %s %s) (end %s %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
             mm(cx), mm(cy), mm(cx + self.hole[2]), mm(cy), stroke, self.c.uuid()))
 
+    def m_sliver(self):
+        # A filled graphic in a free cell. Vary the base across 80 um or the angle across
+        # 20 degrees. Use whole nm on both sides of each strict limit.
+        x, y = self.cell()
+        width = self.pick([79999, 80000, 80001, 400000])
+        lo, hi = -(width // 2), width - width // 2
+        reach = self.pick([1134255, 1134256, 1134257]) if width == 400000 else 500000
+        points = [(-1000000, -500000), (0, -500000), (0, lo), (reach, 0), (0, hi), (0, 500000), (-1000000, 500000)]
+        pts = " ".join("(xy %s %s)" % (mm(x + dx), mm(y + dy)) for dx, dy in points)
+        self.c.add(f'\t(gr_poly (pts {pts}) (stroke (width 0) (type default)) (fill yes) '
+                   f'(layer "{self.layer()}") (uuid "{self.c.uuid()}"))')
+
     def build(self):
         self.outline()
         n_areas = self.r.randint(0, 2)
@@ -943,6 +1027,11 @@ class Gen:
             getattr(self, self.pick(self.MOTIFS))()
         self.membership()
         self.shape_rules()
+        # Keep earlier geometry stable. Creepage cannot use copper graphics yet.
+        if not self.creepage and self.cells and self.r.random() < 0.5:
+            self.m_sliver()
+        self.zone_pairs()
+        self.connection_width()
         return self.c
 
 
@@ -1108,7 +1197,8 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
     stats = ours.get("stats") or {}
     if (p.returncode == 3 or ours.get("complete") is not True
             or any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked",
-                                                 "track_joints_unchecked", "track_lengths_unchecked"))
+                                                 "track_joints_unchecked", "track_lengths_unchecked",
+                                                 "connection_width_unchecked", "zone_pairs_unchecked"))
             or (ours.get("custom_rules") or {}).get("complete") is False):
         out.update(status="incomplete", notes=ours.get("notes", []))
         out["signature"].append(["incomplete", "hyperdrc"])

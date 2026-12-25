@@ -80,6 +80,26 @@
         "copper_edge_clearance/error": 1
       }
     },
+    "slivers": {
+      "why": "A front drawing, a front custom pad and a back zone fill each have a tip under 20 degrees. A track, a via, a pad and an arc cover four other tips. The last tip is too wide. The project sets the severity to error. The pad and the drawing overlap on separate unnamed nets.",
+      "kicad": {
+        "copper_sliver/error": 3,
+        "shorting_items/error": 1
+      }
+    },
+    "sliver_limits": {
+      "why": "At 79999, 80000 and 80001 nm, only the last chord is long enough. Moving a tip by 1 nm across 20 degrees gives one more warning. KiCad skips a triangle until a rectangle joins it and gives the outline more than five vertices.",
+      "kicad": {
+        "copper_sliver/warning": 3
+      }
+    },
+    "connection_width": {
+      "why": "Check the 12 um allowance on both sides of the limit, a layer rule, a track between pads, a pad against a fill, two fills and four thermal spokes.",
+      "kicad": {
+        "connection_width/warning": 8,
+        "connection_width/error": 3
+      }
+    },
     "kicad_limits": {
       "why": "KiCad stops at 199 findings of a type (210 vias here); with --all-track-errors both tracks at the joint are reported",
       "kicad": {
@@ -147,9 +167,10 @@
       }
     },
     "keepouts": {
-      "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it)",
+      "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it); two GND pours of one priority overlap on In2.Cu",
       "kicad": {
-        "items_not_allowed/error": 6
+        "items_not_allowed/error": 6,
+        "zones_intersect/error": 1
       }
     },
     "area_rules": {
@@ -609,6 +630,28 @@
         "track_angle/warning": 2,
         "track_segment_length/error": 7,
         "hole_clearance/error": 2
+      }
+    },
+    "zones_intersect": {
+      "why": "copper zones of one net (no net is one too) and one priority whose outlines overlap or touch, filled or not: 14 pairs, one finding for each shared layer (one pair shares two). An edge that touches, a corner, one zone inside another and 1 nm of overlap count; 1 nm apart, a zone in the other's hole, and an outline edge with no copper on either side (a hole's edge along the outline, a spike) do not. A hole ring outside its outline is copper, but only in the box of the outline's first ring. An arc is KiCad's chain of points, 0.5 um outside the arc: 0.3 um off the arc touches, 0.8 um does not. Another net, another priority, no shared layer and a teardrop are not reported",
+      "kicad": {
+        "zones_intersect/error": 15
+      }
+    },
+    "zone_footprints": {
+      "why": "KiCad names the board pair. It omits both identifiers for the pair in the footprint.",
+      "kicad": {
+        "zones_intersect/error": 2
+      }
+    },
+    "zone_tip": {
+      "why": "KiCad drops outline details of 50 nm or less before it compares two zones: an 80 nm by 20 nm tip that reaches into the next zone, and a neck 1 mm long and 31 nm wide that another zone crosses. It reports nothing. HyperDRC does not test these two pairs, and its check is incomplete",
+      "kicad": {}
+    },
+    "zone_mixed": {
+      "why": "Only the board zone has an identifier in the KiCad report for this mixed pair.",
+      "kicad": {
+        "zones_intersect/error": 1
       }
     }
   }

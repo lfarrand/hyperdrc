@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>  // clipper.core.h uses std::back_inserter
+#include <limits>
 #include <numbers>
 #include <numeric>
 #include <stdexcept>
@@ -12,6 +13,8 @@
 
 #include "clipper2/clipper.engine.h"
 #include "clipper2/clipper.offset.h"
+#include "curve_utils.hpp"
+#include "kicad_arc.hpp"
 #include "kicad_int.hpp"
 
 namespace hd::polyset {
@@ -353,6 +356,147 @@ PolySet simplify(PolySet input) {
     return unite(input);
 }
 
+// DRC_TEST_PROVIDER_SLIVER_CHECKER::Run, KiCad 10.0.9. Test only the outer
+// contours of the layer union. These limits come from ADVANCED_CFG.
+std::vector<Sliver> slivers(const PolySet& copper) {
+    std::vector<Sliver> found;
+    const double limit = 2 * std::cos(sliver_angle * (std::numbers::pi / 180));
+    const auto near = [](P v) { return std::abs(v.x) < 800 && std::abs(v.y) < 800; };
+    const auto edge = [](Point a, Point b) {
+        const P v = delta(a, b);
+        if (std::abs(v.x) > INT32_MAX || std::abs(v.y) > INT32_MAX)
+            throw std::overflow_error("sliver edge outside the KiCad range");
+        return v;
+    };
+    const auto turn = [&](Point a, Point b, Point c) {
+        const P u = edge(a, b), v = edge(b, c);
+        return u.y * v.x - u.x * v.y;
+    };
+    for (const Region& region : copper) {
+        const Ring& r = region.outline;
+        const auto n = r.size();
+        if (n <= 5) continue;
+        // The chord must go into the polygon at its first end.
+        const auto inside = [&](std::size_t i, Point b) {
+            const Point p = r[(i + n - 1) % n], a = r[i], q = r[(i + 1) % n];
+            if (turn(p, a, q) < 0) return turn(a, b, q) >= 0 && turn(a, p, b) >= 0;
+            return turn(a, b, p) < 0 || turn(a, q, b) < 0;
+        };
+        for (std::size_t i = 0, step = 1; i < n; i += step) {
+            const auto prior = (i + n - 1) % n;
+            Point tip = r[i];
+            step = 1;
+            while (near(edge(tip, r[prior])) && step < n) tip = r[(i + step++) % n];
+            if (step >= n) break;
+            // Both searches start at i, even if the first one moved the tip.
+            Point after = r[(i + 1) % n];
+            for (std::size_t j = 1; near(edge(tip, after)) && j < n; ++j) after = r[(i + j) % n];
+            const P u = edge(tip, r[prior]), v = edge(tip, after);
+            if (u.x * v.x + u.y * v.y <= 0 || !inside(prior, after)) continue;
+            const double a = static_cast<double>(squared(u)), b = static_cast<double>(squared(v));
+            const double width2 = static_cast<double>(squared(edge(r[prior], after)));
+            const double twice_cos = std::abs((width2 - a - b) / (std::sqrt(a) * std::sqrt(b)));
+            if (twice_cos > limit && 2 - twice_cos > std::numeric_limits<float>::epsilon() && width2 > 80000.0 * 80000)
+                found.push_back({tip, std::acos(twice_cos / 2) * (180 / std::numbers::pi)});
+        }
+    }
+    return found;
+}
+
+// KiCad 10.0.9 fractureSingleCacheFriendly. Bridge holes from left to right.
+// Search in insertion order. At a tie the first edge determines the new contour.
+std::vector<Ring> fracture(PolySet input) {
+    struct Edge {
+        Point a, b;
+        std::size_t next;
+    };
+    struct Hole {
+        const Ring* ring;
+        std::size_t start;
+        Point low;
+    };
+    std::vector<Ring> result;
+    for (Region& region : simplify(std::move(input))) {
+        if (region.holes.empty()) {
+            result.push_back(std::move(region.outline));
+            continue;
+        }
+        std::vector<Hole> holes;
+        for (const Ring& h : region.holes) {
+            Hole info{&h, 0, h.front()};
+            for (std::size_t j = 1; j < h.size(); ++j) {
+                if (h[j].x < info.low.x) {
+                    info.start = j;
+                    info.low.x = h[j].x;
+                }
+                info.low.y = std::min(info.low.y, h[j].y);
+            }
+            holes.push_back(info);
+        }
+        std::sort(holes.begin(), holes.end(), [](const Hole& a, const Hole& b) { return a.low < b.low; });
+        std::vector<Edge> edges;
+        auto append = [&](const Ring& r) {
+            const auto base = edges.size();
+            for (std::size_t i = 0; i < r.size(); ++i) {
+                const auto next = (i + 1) % r.size();
+                edges.push_back({r[i], r[next], base + next});
+            }
+        };
+        append(region.outline);
+        // Index edges by height. Splitting an edge can only shorten it,
+        // so its old buckets remain a superset. Preserve insertion order.
+        std::int32_t low = region.outline.front().y, high = low;
+        for (auto p : region.outline) {
+            low = std::min(low, p.y);
+            high = std::max(high, p.y);
+        }
+        const auto count = std::min<std::size_t>(holes.size(), 512);
+        std::vector<std::vector<std::size_t>> bins(count);
+        auto bin = [&](std::int32_t y) {
+            const auto dy = std::int64_t{std::clamp(y, low, high)} - low;
+            return static_cast<std::size_t>(dy * static_cast<std::int64_t>(count) / (std::int64_t{high} - low + 1));
+        };
+        std::size_t indexed = 0;
+        for (const Hole& h : holes) {
+            for (; indexed < edges.size(); ++indexed) {
+                const Edge& e = edges[indexed];
+                const auto last = bin(std::max(e.a.y, e.b.y));
+                for (auto k = bin(std::min(e.a.y, e.b.y)); k <= last; ++k) bins[k].push_back(indexed);
+            }
+            const Point p = (*h.ring)[h.start];
+            std::size_t hit = edges.size();
+            Point split_at{INT32_MIN, p.y};
+            for (std::size_t i : bins[bin(p.y)]) {
+                const auto& [a, b, next] = edges[i];
+                if (p.y < std::min(a.y, b.y) || p.y > std::max(a.y, b.y)) continue;
+                const P d = delta(a, b);
+                const auto x = d.y ? a.x + rescale(d.x, std::int64_t{p.y} - a.y, d.y) : std::max(a.x, b.x);
+                if (x <= p.x && (hit == edges.size() || x > split_at.x)) {
+                    hit = i;
+                    split_at.x = static_cast<std::int32_t>(x);
+                }
+            }
+            if (hit == edges.size()) throw std::runtime_error("cannot join a hole to the copper outline");
+            const auto first = edges.size() + h.start;
+            append(*h.ring);
+            const auto bridge = edges.size();
+            edges[h.start ? first - 1 : bridge - 1].next = bridge + 1;
+            edges.push_back({split_at, p, first});
+            edges.push_back({p, split_at, bridge + 2});
+            edges.push_back({split_at, edges[hit].b, edges[hit].next});
+            edges[hit].b = split_at;
+            edges[hit].next = bridge;
+        }
+        Ring& out = result.emplace_back();
+        std::size_t i = 0;
+        do {
+            if (out.empty() || out.back() != edges[i].a) out.push_back(edges[i].a);
+            i = edges[i].next;
+        } while (i);
+    }
+    return result;
+}
+
 PolySet offset(const PolySet& input, std::int32_t distance, Join join, std::int32_t max_error) {
     using namespace Clipper2Lib;
     // KiCad takes abs(int) and Clipper2 converts the magnitude to int for a single point.
@@ -370,14 +514,256 @@ PolySet offset(const PolySet& input, std::int32_t distance, Join join, std::int3
 
     // GetArcToSegmentCount for a full circle. Use at least eight segments.
     const double radius = std::abs(static_cast<double>(distance));
-    const double error = std::max(1, max_error);
-    const double step = std::min(45.0, 180 / std::numbers::pi * std::acos(std::max(0.0, 1 - error / std::max(1.0, radius))) * 2);
-    const double segments = std::round(360 / step);
+    const int segments = curve::segments(static_cast<int>(radius), max_error);
     engine.ArcTolerance(radius * (1 - std::cos(std::numbers::pi / segments)));
     PolyTree64 tree;
     engine.Execute(distance, tree);
     if (engine.ErrorCode()) throw std::runtime_error("Clipper2 could not offset the polygons");
     return from_tree(tree);
+}
+
+namespace {
+// TransformCircleToPolygon and TransformOvalToPolygon put the first
+// vertex half a step from the axis. Align the steps at each eighth turn.
+struct Ends {
+    int radius;
+    double step;
+
+    Ends(int r, CurveOptions opt, int minimum) {
+        if (r < 0 || minimum < 0 || minimum > INT32_MAX - 7)
+            throw std::invalid_argument("invalid circle radius or segment count");
+        const int n = (std::max(minimum, curve::segments(r, opt.max_error)) + 7) / 8 * 8;
+        step = 360.0 / n;
+        radius = opt.side == ErrorSide::Inside ? r : curve::integer(double(r) + curve::correction(r, n));
+    }
+};
+
+void place(Ring& path, Point centre, double degrees) {
+    for (Point& p : path) p = curve::point(kicad_rotate(curve::vec(p), degrees) + curve::vec(centre));
+}
+
+// CornerListToPolygon for the four square corners of a rounded rectangle.
+// Use local axes along and normal to the incoming edge. The outside
+// approximation starts where its first chord crosses that edge.
+void corner(Ring& out, Vec at, Vec along, int radius, CurveOptions opt) {
+    using namespace curve;
+    if (!radius) return append(out, point(at));
+    const Vec normal{-along.y, along.x};
+    const Vec start = at - along * radius, centre = start + normal * radius;
+    const int count = std::max(16, segments(radius, opt.max_error));
+    const double step = 360.0 / count;
+    double limit = 90, last = limit;
+    while (last > step) last -= step;
+    double angle = last == 0 ? step : (step + last) / 2;
+    Vec origin = start - centre;
+    Vec end = at;
+    // SEG::ReflectPoint rounds the projection onto the diagonal before
+    // reflection. For an odd coordinate the result can differ by 1 nm.
+    auto reflect = [&](Vec p) {
+        const Vec d = normal - along;
+        const double t = std::round(dot(p - at, d) / 2);
+        return (at + d * t) * 2 - p;
+    };
+    if (opt.side == ErrorSide::Inside) {
+        append(out, point(start));
+        end = reflect(start);
+    } else {
+        origin = origin - normal * correction(radius, count);
+        Vec prev = origin + centre;
+        while (angle < limit) {
+            const Vec p = kicad_rotate(origin, -angle) + centre;
+            angle += step;
+            if (dot(p - at, normal) > 0) {
+                const auto num = static_cast<std::int64_t>(dot(at - prev, normal));
+                const auto den = static_cast<std::int64_t>(dot(p - prev, normal));
+                const auto run = static_cast<std::int64_t>(dot(p - prev, along));
+                const Vec hit = prev + normal * double(num) + along * double(kicad_int::rescale(num, run, den));
+                append(out, point(hit));
+                append(out, point(p));
+                end = reflect(hit);
+                break;
+            }
+            limit -= step;
+            prev = p;
+        }
+    }
+    for (; angle < limit; angle += step) append(out, point(kicad_rotate(origin, -angle) + centre));
+    append(out, point(end));
+}
+
+// ARC_CHORD_PARAMS::Compute. KiCad uses the distance of the middle
+// point to the chord, even when its projection misses the chord midpoint.
+struct Chord {
+    Vec middle, u, normal;
+    double half, radius, offset, turn;
+
+    Chord(Point a, Point m, Point b) {
+        const Vec d = curve::vec(b) - curve::vec(a);
+        const double len = length(d), det = cross(curve::vec(m) - curve::vec(a), d);
+        const double height = std::abs(det) / len;
+        half = len / 2;
+        radius = (half * half + height * height) / (2 * height);
+        offset = radius - height;
+        middle = (curve::vec(a) + curve::vec(b)) * 0.5;
+        u = {d.x / len, d.y / len};
+        normal = det < 0 ? Vec{u.y, -u.x} : Vec{-u.y, u.x};
+        turn = 2 * std::asin(std::clamp(half / radius, 0.0, 1.0));
+        if (height > radius) turn = 2 * std::numbers::pi - turn;
+    }
+
+    double angle(int sign) const {
+        return kicad_angle_deg(u * (sign * half / radius) - normal * (offset / radius));
+    }
+};
+
+// Both overloads of ConvertArcToPolyline add one segment when the
+// radius reaches the error. Outside chords have a half step at each end.
+int arc_steps(int radius, int error, double degrees) {
+    return radius < error ? 2 : curve::segments(radius, error, degrees) + 1;
+}
+
+void cap(Ring& path, Point centre, int radius, double start, CurveOptions opt) {
+    using namespace curve;
+    const int n = arc_steps(radius, opt.max_error, 180);
+    const double step = 180.0 / n;
+    const Vec c = vec(centre);
+    if (opt.side == ErrorSide::Inside) {
+        for (int i = 0; i <= n; ++i, start += step) append(path, polar(c, radius, start));
+    } else {
+        const double r = double(radius) + correction(radius, 2 * n);
+        append(path, polar(c, radius, start));
+        double angle = start + step / 2;
+        for (int i = 0; i < n; ++i, angle += step) append(path, polar(c, r, angle));
+        append(path, polar(c, radius, start + 180));
+    }
+}
+
+void edge(Ring& path, Point a, Point b, const Chord& arc, int offset, CurveOptions opt) {
+    using namespace curve;
+    const double r = arc.radius + offset;
+    const int radius = integer(std::min(std::abs(r), double(INT32_MAX)));
+    const double degrees = arc.turn / (std::numbers::pi / 180);
+    const int n = arc_steps(radius, opt.max_error, degrees);
+    const double step = arc.turn / n, half = arc.turn / 2;
+    auto add = [&](double angle, double draw) {
+        const Vec p = arc.middle + arc.u * (draw * std::sin(angle)) +
+                      arc.normal * (arc.offset - draw * std::cos(angle));
+        // KiCad clears the complete chain on overflow, including an
+        // earlier cap, then writes the two unshifted ends.
+        if (std::abs(p.x) > INT32_MAX || std::abs(p.y) > INT32_MAX) {
+            path = {a, b};
+            return false;
+        }
+        append(path, point(p));
+        return true;
+    };
+    if (opt.side == ErrorSide::Inside) {
+        for (int i = 0; i <= n; ++i)
+            if (!add(-half + step * i, r)) return;
+    } else {
+        // KiROUND clamps this count for a nearly straight arc. The
+        // segment count for the arc itself can still be as small as 3.
+        const int full = integer(std::min(double(INT32_MAX), n * 360.0 / degrees));
+        const double draw = r + correction(radius, full);
+        if (!add(-half, r)) return;
+        for (int i = 0; i < n; ++i)
+            if (!add(-half + step * (i + 0.5), draw)) return;
+        add(half, r);
+    }
+}
+}  // namespace
+
+Ring circle(Point centre, int radius, CurveOptions options, int min_segments) {
+    const Ends ends(radius, options, min_segments);
+    Ring path;
+    for (double angle = ends.step / 2; angle < 360; angle += ends.step)
+        curve::append(path, curve::point(kicad_rotate({double(ends.radius), 0}, angle) + curve::vec(centre)));
+    curve::append(path, path.front());
+    return path;
+}
+
+PolySet oval(Point a, Point b, int width, CurveOptions options, int min_segments) {
+    using namespace curve;
+    if (width < 0) throw std::invalid_argument("negative oval width");
+    if (a.x > b.x) std::swap(a, b);
+    const Vec axis = vec(b) - vec(a);
+    const double len = std::round(kicad_norm(axis));
+    const int half = width / 2;
+    const Ends ends(half, options, min_segments);
+    const double radius = ends.radius;
+    Ring path;
+    for (int sign : {1, -1}) {
+        const Vec c{sign == 1 ? len : 0, 0}, v{0, sign * radius};
+        append(path, point(c + v));
+        for (double angle = ends.step / 2; angle < 180; angle += ends.step)
+            append(path, point(c + kicad_rotate(v, angle)));
+        append(path, point(c - v));
+    }
+    // KiCad clips even the inside polygon. This also sets the point order.
+    const int left = integer(-radius - 2), right = integer(len + radius + 2);
+    Ring box{{left, half}, {left, -half}, {right, -half}, {right, half}};
+    auto result = combine(Op::Intersection, {{std::move(path), {}}}, {{std::move(box), {}}});
+    for (auto& region : result) place(region.outline, a, -kicad_angle_deg(axis));
+    return result;
+}
+
+Ring round_rect(Point centre, Point size, int radius, double degrees, CurveOptions options, int inflate) {
+    using namespace curve;
+    if (size.x < 0 || size.y < 0 || radius < 0 || radius > std::round(std::min(size.x, size.y) / 2.0) || !std::isfinite(degrees))
+        throw std::invalid_argument("invalid rounded rectangle");
+    auto extent = [inflate](int size_nm) {
+        // VECTOR2I division rounds a half up before any shrink.
+        const int half = integer(std::round(size_nm / 2.0) + inflate);
+        return double(inflate < 0 ? std::max(1, half) : half);
+    };
+    const double x = extent(size.x), y = extent(size.y);
+    const int r = std::max(0, integer(double(radius) + inflate));
+    Ring path;
+    corner(path, {-x, -y}, {0, -1}, r, options);
+    corner(path, {x, -y}, {1, 0}, r, options);
+    corner(path, {x, y}, {0, 1}, r, options);
+    corner(path, {-x, y}, {-1, 0}, r, options);
+    place(path, centre, degrees);
+    return path;
+}
+
+PolySet stroke_arc(Point start, Point mid, Point end, int width, CurveOptions options) {
+    using namespace curve;
+    if (width < 0) throw std::invalid_argument("negative arc width");
+    const int height = curve::distance(start, mid, end);
+    if (height <= 1) return oval(start, end, integer(double(width) + height), options);
+    const P v = delta(start, mid), d = delta(start, end);
+    if (v.x * d.y < v.y * d.x) std::swap(start, end);
+    if (cross(vec(mid) - vec(start), vec(end) - vec(start)) == 0) return oval(start, end, width, options);
+    const Chord arc(start, mid, end);
+    const int r = width / 2;
+    Ring path;
+    cap(path, start, r, arc.angle(-1) - 180, options);
+    edge(path, start, end, arc, r, options);
+    cap(path, end, r, arc.angle(1), options);
+    if (arc.radius > r) {
+        options.side = options.side == ErrorSide::Inside ? ErrorSide::Outside : ErrorSide::Inside;
+        // Recompute the chord in reverse. With large coordinates a
+        // determinant can round to zero in only one direction.
+        if (cross(vec(mid) - vec(end), vec(start) - vec(end)) == 0) {
+            append(path, end);
+            append(path, start);
+        } else {
+            edge(path, end, start, Chord(end, mid, start), -r, options);
+        }
+    }
+    return {{std::move(path), {}}};
+}
+
+PolySet stroke_bezier(Point start, Point c1, Point c2, Point end, int width, CurveOptions options) {
+    if (width < 0) throw std::invalid_argument("negative Bezier width");
+    const auto path = bezier(start, c1, c2, end, options.max_error);
+    PolySet out;
+    for (std::size_t i = 1; i < path.size(); ++i) {
+        auto segment = oval(path[i - 1], path[i], width, options);
+        for (auto& g : segment) out.push_back(std::move(g));
+    }
+    return out;
 }
 
 double signed_area(const Ring& r) {

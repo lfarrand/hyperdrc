@@ -206,6 +206,10 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
           cmake --build build --parallel 4
+      - name: Compare curve vertices with KiCad
+        run: |
+          python3 tests/kicad/curve_points.py > curve_points.txt
+          diff -u tests/kicad/curve_points.txt curve_points.txt
       - name: Compare polygon unions with KiCad
         run: |
           set -o pipefail

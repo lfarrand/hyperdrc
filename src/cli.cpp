@@ -36,13 +36,19 @@ Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
 
 Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
-rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
-are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
-filled (the report says how many were skipped). The report marks a check incomplete
-for an outline arc in the format before KiCad 6, for a backdrill, tertiary drill or
-post-machining on a pad or via, and for parts of a file older than KiCad 6 that it does not
-read (some arcs, zone fills and layer names, and the rules in the board file). Edge.Cuts
-polygons and Bezier curves use KiCad's chords. The project sets the tolerance for Bezier curves.
+rule areas (keepouts), with KiCad's rules and semantics. The copper sliver check uses the union
+of each layer, including supported copper graphics. Other checks omit copper graphics, and
+copper text and unsupported graphics make the sliver check incomplete (a creepage check also
+says it is not complete when copper graphics or text exist). Zones KiCad hasn't filled have no
+copper to check (the report says how many). Zone intersections use the outlines on each shared
+enabled layer. Connection width uses saved fills, tracks, vias and pads of the same net and
+layer; unsupported custom pad curves or a choice of items that changes the rule make this check
+incomplete. The report marks a check incomplete for an outline arc in the format before KiCad 6,
+for a backdrill, tertiary drill or post-machining on a pad or via, for two zones with
+overlapping boxes when an outline has a detail of 50 nm or less or crosses itself within 1 nm
+of a different answer, and for parts of a file older than KiCad 6 that it does not read (some
+arcs, zone fills and layer names, and the rules in the board file). Edge.Cuts polygons and
+Bezier curves use KiCad's chords. The project sets the tolerance for Bezier curves.
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
@@ -57,6 +63,7 @@ Distances are in micrometres.
   --net-class NET=NAME      assign net NET to class NAME (repeatable)
   --netclass-pattern PAT=NAME  nets matching PAT (a whole-name wildcard with * and ?, or a
                             regular expression; case-sensitive) are in class NAME (repeatable)
+  --min-connection-um N     minimum copper connection width (default 0 = off)
   --min-track-width-um N    minimum track width (default 0 = not checked)
   --min-via-diameter-um N   minimum via diameter (default 0 = not checked)
   --min-drill-um N          minimum via drill (default 0 = not checked)
@@ -134,6 +141,7 @@ struct Options {
 double* rule_field(Rules& r, const std::string& opt) {
     static const std::map<std::string, double Rules::*> fields = {
         {"--clearance-um", &Rules::clearance},          {"--min-clearance-um", &Rules::min_clearance},
+        {"--min-connection-um", &Rules::min_connection},
         {"--min-track-width-um", &Rules::min_track_width}, {"--min-via-diameter-um", &Rules::min_via_diameter},
         {"--min-drill-um", &Rules::min_drill},          {"--min-annular-um", &Rules::min_annular},
         {"--hole-to-hole-um", &Rules::hole_to_hole},    {"--hole-clearance-um", &Rules::hole_clearance},
@@ -373,6 +381,16 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             b.notes.push_back(std::to_string(r.ambiguous_nets) +
                               " group(s) of touching copper of different nets with no pad: KiCad gives each the net of an "
                               "item it picks by memory layout (it can differ between runs); HyperDRC uses the first in the file");
+        if (r.connection_width_unchecked) {
+            incomplete = true;
+            b.notes.push_back("connection_width not fully checked: unsupported copper geometry or ambiguous rule at a neck");
+        }
+        if (r.zone_pairs_unchecked) {
+            incomplete = true;
+            b.notes.push_back("zones_intersect not fully checked: " + std::to_string(r.zone_pairs_unchecked) +
+                              " zone pair(s) with an outline detail (an edge, a tip, a neck or a gap) of 50 nm or less, or with an outline "
+                              "that crosses itself and is within 1 nm of a different answer");
+        }
         if (r.creepage_arcs_unchecked) {
             incomplete = true;
             b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_arcs_unchecked) +
@@ -383,6 +401,11 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             incomplete = true;
             b.notes.push_back("track_segment_length not fully checked: " + std::to_string(r.track_lengths_unchecked) +
                               " length(s) outside the signed 32-bit range in KiCad");
+        }
+        if (r.sliver_layers_unchecked) {
+            incomplete = true;
+            b.notes.push_back("copper_sliver not fully checked: missing copper geometry on " +
+                              std::to_string(r.sliver_layers_unchecked) + " layer(s)");
         }
         if (r.track_joints_unchecked) {
             incomplete = true;

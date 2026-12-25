@@ -24,6 +24,7 @@ inline constexpr const char* kHoleClearance = "hole_clearance";
 inline constexpr const char* kHoleToHole = "hole_to_hole";
 inline constexpr const char* kHolesColocated = "holes_co_located";
 inline constexpr const char* kEdgeClearance = "copper_edge_clearance";
+inline constexpr const char* kConnectionWidth = "connection_width";
 inline constexpr const char* kTrackWidth = "track_width";
 inline constexpr const char* kNotAllowed = "items_not_allowed";
 inline constexpr const char* kViaDiameter = "via_diameter";
@@ -31,8 +32,10 @@ inline constexpr const char* kDrill = "drill_out_of_range";
 inline constexpr const char* kMicroviaDrill = "microvia_drill_out_of_range";
 inline constexpr const char* kAnnular = "annular_width";
 inline constexpr const char* kCreepage = "creepage";
+inline constexpr const char* kCopperSliver = "copper_sliver";
 inline constexpr const char* kTrackAngle = "track_angle";
 inline constexpr const char* kTrackSegmentLength = "track_segment_length";
+inline constexpr const char* kZonesIntersect = "zones_intersect";
 }  // namespace vt
 
 enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint };
@@ -44,7 +47,7 @@ struct ItemRef {
 
 struct Violation {
     std::string type;
-    double actual = 0;    // nm: a size, or a distance clamped at 0 as KiCad reports it (track_angle:
+    double actual = 0;    // nm: a size, or a distance clamped at 0 as KiCad reports it (track_angle and copper_sliver:
                           // this, gap and required are degrees)
     double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
@@ -57,7 +60,7 @@ struct Violation {
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
     std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")
     std::string rule_severity;       // that rule's severity, if it sets one
-    std::vector<Vec> path;           // creepage: the path found, as the points it runs through
+    std::vector<Vec> path;           // creepage path or the two ends of a copper neck
     // Per item: the net it was checked with where that can differ from the file's (a track's or
     // via's net after propagation), else -1. The report names these; empty: the file's nets.
     std::vector<int> nets;
@@ -101,10 +104,15 @@ struct DrcResult {
     // KiCad's model: arc tracks (and custom pads' arcs) within reach of a curved board edge or
     // hole, which KiCad joins in a way HyperDRC doesn't reproduce: creepage not fully checked.
     std::size_t creepage_arcs_unchecked = 0;
+    std::size_t sliver_layers_unchecked = 0;  // Layers with missing copper geometry.
     // Track joints at a wrong angle that HyperDRC can't tell to be in a pad or out of it, as KiCad
     // does (it reports none in a pad): the track_angle rules are not fully checked.
     std::size_t track_joints_unchecked = 0;
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
+    bool connection_width_unchecked = false;  // unsupported geometry or ambiguous rule
+    // Zone pairs with no answer for zones_intersect: an outline has details of 50 nm or less, which
+    // KiCad can drop, or crosses itself within 1 nm of the other (same_in_kicad, zone_outline.hpp).
+    std::size_t zone_pairs_unchecked = 0;
 };
 
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});

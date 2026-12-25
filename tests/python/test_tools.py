@@ -145,6 +145,68 @@ class CreepageStripTests(unittest.TestCase):
 
 
 class CompareTests(unittest.TestCase):
+    def test_slivers(self):
+        scope = bench.checked_uuids('(kicad_pcb (layers (0 "F.Cu" signal "Top (RF)") (2 "B.Cu" signal))'
+                                    ' (gr_poly (layer "F.Cu") (uuid "drawing")))')
+        self.assertNotIn("drawing", scope)  # other checks still omit drawings
+        k = {"type": "copper_sliver", "severity": "warning", "description": "Copper sliver (Top (RF))", "items": []}
+        o = {"type": "copper_sliver", "severity": "warning", "layer": "F.Cu", "items": []}
+
+        def compare(left, right):
+            return bench.compare_reports({"violations": left}, {"violations": right}, scope)
+
+        self.assertEqual(bench.ledger({"violations": [k]}, scope)["total"], 0)
+        self.assertEqual(compare([k, k], [o])["missed"], 1)
+        self.assertEqual(compare([k], [o, o])["extra"], 1)
+        self.assertEqual(compare([k], [dict(o, severity="error")])["severity_diff"], 1)
+        self.assertEqual(compare([k, k], [o, o])["both"], 2)
+        self.assertEqual(compare([k] * 199, [o] * 200)["capped"], 1)
+        wrong = compare([k], [dict(o, layer="B.Cu")])
+        self.assertEqual((wrong["missed"], wrong["extra"]), (1, 1))
+        for left, right in (([dict(k, description="Copper sliver")], []), ([], [dict(o, layer=None)]),
+                            ([], [dict(o, items=[{"uuid": "a"}])])):
+            with self.assertRaises(ValueError):
+                compare(left, right)
+
+    def test_necks(self):
+        board = '(kicad_pcb (layers (0 "F.Cu" signal "Top")) (via (uuid a)) (zone (uuid b)) (segment (uuid c)))'
+        scope = bench.checked_uuids(board)
+        self.assertEqual(scope, {"a", "b", "c"})
+        k = {"type": "connection_width", "severity": "warning", "items": [{"uuid": "b"}, {"uuid": "a"}],
+             "description": "Copper connection too narrow (rule 'r' minimum connection width 0.2000 mm; actual 0.1235 mm) (Top)"}
+        h = dict(k, layer="F.Cu", rule="r", required=0.2, actual=0.123456, items=k["items"] + [{"uuid": "c"}])
+
+        def compare(expected, actual):
+            return bench.compare_reports({"violations": expected}, {"violations": actual}, scope, board_text=board)
+
+        self.assertEqual(compare([k, k], [h, h])["both"], 2)
+        self.assertEqual(compare([k, k], [h])["missed"], 1)
+        self.assertEqual(compare([k], [h, h])["extra"], 1)
+        self.assertEqual(compare([k], [dict(h, severity="error")])["severity_diff"], 1)
+        for change in (dict(required=0.25), dict(actual=0.12344), dict(layer="B.Cu"), dict(rule="other"),
+                       dict(items=[{"uuid": "c"}, {"uuid": "a"}])):
+            self.assertEqual(compare([k], [dict(h, **change)])["both"], 0)
+        with self.assertRaises(ValueError):
+            compare([dict(k, description="bad")], [h])
+        with self.assertRaises(ValueError):
+            compare([k], [dict(h, items=[])])
+        # Both have a and b, but only the first one has c as well.
+        ac = dict(k, items=[{"uuid": "a"}, {"uuid": "c"}])
+        ab = dict(h, items=k["items"])
+        self.assertEqual(compare([k, ac], [h, ab])["both"], 2)
+        self.assertEqual(compare([ac, k], [h, ab])["both"], 2)
+        single = dict(k, items=[{"uuid": "a"}])
+        self.assertEqual(compare([single], [dict(h, items=single["items"])])["both"], 1)
+        # KiCad report validation allows 1 or 2 items for connection_width.
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "k.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(dict(kicad_report("b.kicad_pcb"), violations=[
+                    dict(k, items=[{"uuid": "11111111-1111-1111-1111-111111111111"},
+                                   {"uuid": "22222222-2222-2222-2222-222222222222"}])
+                ]), f)
+            self.assertEqual(len(bench.read_report(p, kicad_board="b.kicad_pcb")["violations"]), 1)
+
     def test_directed_angles(self):
         def angle(a, b, value, severity="error"):
             return {"type": "track_angle", "items": [{"uuid": a}, {"uuid": b}], "severity": severity,
@@ -824,6 +886,80 @@ class RunTests(unittest.TestCase):
                         [{"type": "clearance", "severity": "error", "items": [{}]}]):
                 with self.subTest(key=key, bad=bad), self.assertRaisesRegex(ValueError, key):
                     read(dict(valid, **{key: bad}))
+
+    def test_zone_report_item_count(self):
+        path = os.path.join(self.out, "b.kicad.json")
+        zone = dict(type="zones_intersect", severity="error", items=[])
+        for count in range(4):
+            zone["items"] = [{"uuid": self.ids["t1"]}] * count
+            with open(path, "w") as f:
+                json.dump(dict(kicad_report(self.board), violations=[zone]), f)
+            if count in (0, 1, 2):
+                bench.read_report(path, kicad_board=self.board)
+            else:
+                with self.assertRaisesRegex(ValueError, "wrong item count"):
+                    bench.read_report(path, kicad_board=self.board)
+
+    def test_zone_counts_and_missing_identifiers(self):
+        board = """(kicad_pcb (layers (0 F.Cu signal) (4 In1.Cu signal) (2 B.Cu signal))
+                    (zone (uuid a) (layers *.Cu)) (zone (uuid b) (layers F&B.Cu))
+                    (footprint X (zone (uuid x) (layers F&B.Cu)) (zone (uuid y) (layers *.Cu))))"""
+        scope = bench.checked_uuids(board)
+
+        def zone(ids, severity="error"):
+            return dict(type="zones_intersect", items=[dict(uuid=i) for i in ids], severity=severity, layer="F.Cu")
+
+        def check(k, h, both, missed=0, extra=0, severity=0, capped=0):
+            result = bench.compare_reports(dict(violations=k), dict(violations=h), scope, board_text=board)
+            for key, count in (("both", both), ("missed", missed), ("extra", extra),
+                               ("severity_diff", severity), ("capped", capped)):
+                self.assertEqual(result[key], count, key)
+
+        a, b, blank, warn = zone("ab"), zone("yx"), zone(""), zone("xy", "warning")
+        check([a, blank], [b, a], 2)
+        check([a, b], [b, a], 2)
+        check([a], [a, b], 1, extra=1)
+        check([a, blank], [a], 1, missed=1)
+        check([blank], [a], 0, missed=1, extra=1)
+        check([blank], [zone("ax")], 0, missed=1, extra=1)
+        check([blank, b], [b], 1, missed=1)
+        back = dict(warn, layer="B.Cu")
+        check([blank, b], [back, b], 2, severity=1)
+        check([b, warn], [back, b], 2)
+        check([a, a], [a], 1, missed=1)
+        check([a], [a, dict(a, layer="B.Cu")], 1, extra=1)
+        with mock.patch.dict(bench.KICAD_LIMITS, zones_intersect=1):
+            check([a], [a, dict(a, layer="B.Cu")], 1, capped=1)
+        check([zone("a")], [zone("ax")], 1)
+        check([zone("a")], [zone("bx")], 0, missed=1, extra=1)
+        check([zone("a")], [b], 0, missed=1, extra=1)
+        check([zone("a")], [a], 0, missed=1, extra=1)
+        check([a, zone("a"), blank], [a, b, zone("ax")], 3)
+        with self.assertRaisesRegex(ValueError, "duplicate zone intersection"):
+            check([a, a], [a, zone("ba")], 0)
+        for layer in ("In1.Cu", "In2.Cu", ""):
+            with self.subTest(layer=layer), self.assertRaisesRegex(ValueError, "shared enabled"):
+                check([a], [dict(a, layer=layer)], 0)
+        with self.assertRaisesRegex(ValueError, "duplicate zone identifier"):
+            bench.zone_layers("(kicad_pcb (zone (uuid a)) (zone (uuid a)))")
+        self.assertEqual(bench.zone_layers("(kicad_pcb (zone) (zone (tstamp t) (layer F.Cu)))")[0],
+                         {"t": {"F.Cu"}})
+        check([b], [warn], 1, severity=1)
+        with self.assertRaisesRegex(ValueError, "invalid zone"):
+            check([], [blank], 0)
+        self.assertEqual(bench.ledger(dict(violations=[blank, a, b]), scope)["total"], 0)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_zone_details_are_incomplete(self):
+        path = os.path.join(ROOT, "tests", "kicad", "zone_tip.kicad_pcb")
+        result = subprocess.run([os.environ["HD_BIN"], "--input", path, "--report", "-", "-q"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["violations"], [])
+        self.assertTrue(any(n.startswith("zones_intersect not fully checked: 2 zone pair(s)") for n in report["notes"]))
+        self.assertEqual(report["stats"]["zone_pairs_unchecked"], 2)
 
     def test_uuid_case_in_board_and_reports(self):
         a, b = self.ids["t1"], self.ids["t2"]

@@ -237,6 +237,7 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
         case Constraint::HoleClearance: res.min = rules_.hole_clearance; break;
         case Constraint::EdgeClearance: res.min = rules_.edge_clearance; break;
         case Constraint::HoleToHole: res.min = rules_.hole_to_hole; break;
+        case Constraint::ConnectionWidth: res.min = rules_.min_connection; break;
         case Constraint::TrackWidth: res.min = rules_.min_track_width; break;
         case Constraint::ViaDiameter:
             res.min = a.type == RuleItemType::Via && a.via_type == 3 ? rules_.min_microvia_diameter : rules_.min_via_diameter;

@@ -104,6 +104,19 @@ class FormatTests(unittest.TestCase):
 
 
 class GeneratorTests(Tmp):
+    def test_slivers(self):
+        drawings = []
+        for seed in range(100):
+            gen = pf.Gen(seed)
+            for item in gen.build().items:
+                if item.startswith("\t(gr_poly "):
+                    self.assertFalse(gen.creepage)
+                    self.assertIn("(fill yes)", item)
+                    drawings.append(item)
+        self.assertGreater(len(drawings), 10)
+        self.assertTrue(any('layer "F.Cu"' in item for item in drawings))
+        self.assertTrue(any('layer "B.Cu"' in item for item in drawings))
+
     def test_deterministic_per_seed(self):
         for seed in (0, 1, 17, 123456):
             a, b = pf.generate(seed), pf.generate(seed)
@@ -159,6 +172,50 @@ class GeneratorTests(Tmp):
                    '(layer "B.Cu") (uuid', "(drill oval", "zones", "rules", "6 layers", "2 layers"} - seen
         self.assertEqual(missing, set())
 
+    def test_connection_width(self):
+        deltas = set()
+        for seed in range(150):
+            case = pf.generate(seed)
+            if "min_connection" not in case.rules:
+                continue
+            self.assertIn("JNECK", case.items[-2])
+            track = bench.parse_sexpr(case.items[-1])
+            self.assertEqual(track[0], "segment")
+            width = float(bench.child(track, "width")[1])
+            deltas.add(round((case.rules["min_connection"] - width) * 1e6) - 12000)
+        self.assertEqual(deltas, {-1, 0, 1, 10000})
+
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    def test_zone_pairs(self):
+        # About a third of the boards have pairs of zones whose outlines overlap, touch or just
+        # miss: the last items, so the rest of the board does not depend on them.
+        with_pairs, seen = 0, set()
+        for seed in range(150):
+            gen = pf.Gen(seed)
+            gen.zone_pairs = lambda: None
+            plain = gen.build()
+            case = pf.generate(seed)
+            self.assertEqual(case.items[:len(plain.items)], plain.items)
+            self.assertEqual((case.dru, case.rules), (plain.dru, plain.rules))
+            pairs = case.items[len(plain.items):]
+            self.assertEqual(len(pairs) % 2, 0)
+            self.assertLessEqual(len(pairs), 6)
+            if not pairs:
+                continue
+            with_pairs += 1
+            self.assertTrue(case.zones)
+            for a, b in zip(pairs[::2], pairs[1::2]):
+                za, zb = bench.parse_sexpr(a), bench.parse_sexpr(b)
+                same = [bench.child(za, k) == bench.child(zb, k) for k in ("net", "priority", "layers")]
+                seen.add(("net", same[0]))
+                seen.add(("priority", same[1]))
+                seen.add(("layers", same[2]))
+                seen.add(("arc", "(arc " in a))
+                seen.add(("hole", a.count("(polygon ") > 1))
+        self.assertGreater(with_pairs, 30)
+        self.assertLess(with_pairs, 75)
+        self.assertEqual(len(seen), 10)          # each of the five both ways
+
     def test_creepage_rules(self):
         # About a third of the boards have creepage rules, with and without conditions, layers
         # and severities; arc tracks are on boards with them and without them (KiCad's creepage
@@ -190,9 +247,13 @@ class GeneratorTests(Tmp):
         # the same rules every time
         self.assertEqual(pf.generate(7).dru, pf.generate(7).dru)
 
+    @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
-        # rule, with motifs drawn after every other item: the rest of the board is as before.
+        # rule, with motifs drawn after every other item: the rest of the board is as before. The
+        # pairs of zones come after them, and test_zone_pairs has those.
         with_rules, words = 0, set()
         for seed in range(150):
             case = pf.generate(seed)
@@ -221,7 +282,10 @@ class GeneratorTests(Tmp):
                                  "(severity ignore)", "(max ", "(min ", "(segment ", "(arc ", " smd ", " thru_hole ",
                                  "(drill (offset", "(chamfer ", "(rect_delta ", "(roundrect_rratio "})
 
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
             before = [pf.generate(s) for s in range(60)]
@@ -624,6 +688,7 @@ class CheckBoardTests(Tmp):
         for report in ({"stats": {"zones_not_checked": 1}}, {"custom_rules": {"complete": False}},
                        {"stats": {"items_not_checked": 1}}, {"stats": {"parity_unchecked": 1}},
                        {"stats": {"track_joints_unchecked": 1}}, {"stats": {"track_lengths_unchecked": 1}},
+                       {"stats": {"zone_pairs_unchecked": 1}},
                        {"complete": False}, {"complete": None}, {"complete": "false"}):
             tools = FakeTools(hd_rc=2)
             orig = tools.__call__

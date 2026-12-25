@@ -15,6 +15,7 @@
 // (5 µm by default) smaller than KiCad's on those corners.
 
 #include <cmath>
+#include <memory>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -35,6 +36,7 @@ struct PadPrimitive {
     std::vector<Vec> pts;     // Poly
     double width = 0;         // stroke width
     bool filled = false;      // Circle, Rect, Poly
+    bool approximate = false;  // a curve that the reader replaced with chords
 };
 
 // Everything that shapes a pad's copper on one layer, in the pad's own frame (as in the
@@ -61,6 +63,9 @@ struct PadPart {
 
 struct PadCopper {
     PadShapeKind kind = PadShapeKind::Circle;
+    // Keep the original custom shapes. KiCad joins them before it turns the pad.
+    PadShapeKind anchor = PadShapeKind::Circle;
+    std::vector<PadPrimitive> primitives;
     Vec size;                 // as given
     Vec offset;               // as given (pad frame)
     double chamfer_ratio = 0; // as given
@@ -70,6 +75,7 @@ struct PadCopper {
     std::vector<PadPart> parts;
     std::vector<Polygon> polys;
     BBox box;                 // of all parts, radii included
+    std::shared_ptr<const PadGeom> custom;  // before placement, for the connection width union
 };
 
 // KiCad's half of an integer size (C++ integer division, so odd sizes round toward zero).

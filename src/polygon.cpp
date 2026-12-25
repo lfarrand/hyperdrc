@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #include "hd/polygon.hpp"
+#include "curve_utils.hpp"
+#include "kicad_arc.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -343,3 +345,148 @@ Polygon trapezoid_polygon(Vec centre, double w, double h, Vec delta, double rot)
 }
 
 }  // namespace hd
+
+namespace hd::polyset {
+
+// SHAPE_ARC::ConvertToPolyline. This uses CalcArcCenter. The outline
+// of a stroked arc uses the chord and sagitta instead (polyset.cpp).
+std::vector<Point> arc_chain(Point start, Point mid, Point end, int width, int max_error) {
+    using namespace curve;
+    if (width < 0) throw std::invalid_argument("negative arc width");
+    const int height = curve::distance(start, mid, end);
+    const Vec a = vec(start), b = vec(end), m = vec(mid);
+    Ring path{start};
+    const double half = std::max(1.0, max_error / 2.0);
+    if (height >= half) {
+        const Vec c = kicad_arc_center(a, m, b);
+        const double r = length(a - c), outer = r + width / 2.0;
+        if (outer >= half) {
+            const double angle = kicad_angle_deg(a - c);
+            double turn = start == end ? 360 : kicad_angle_deg(b - c) - angle;
+            if (start != end) {
+                const auto x = std::int64_t{end.x} - mid.x, y = std::int64_t{end.y} - mid.y;
+                const bool ccw = x * (std::int64_t{start.y} - mid.y) > y * (std::int64_t{start.x} - mid.x);
+                if (ccw && turn < 0) turn += 360;
+                if (!ccw && turn > 0) turn -= 360;
+            }
+            const int radius = integer(std::trunc(outer));
+            const int n = segments(radius, max_error, turn);
+            const int full = integer(std::trunc(n * 360.0 / std::abs(turn)));
+            const double draw = r + correction(radius, full) / 2.0;
+            const double first = angle < 0 ? angle + 360 : angle;
+            for (int i = 1; i < 2 * n; i += 2)
+                append(path, polar(c, draw, first + turn * i / (2 * n)));
+        }
+    }
+    append(path, end);
+    return path;
+}
+
+namespace {
+// BEZIER_POLY. Board curves have four control points. Keep the intermediate
+// points as doubles through all subdivisions. Only GetPoly rounds them.
+struct Cubic {
+    Vec a, b, c, d;
+
+    bool flat(double error) const {
+        const Vec chord = d - a;
+        const double x = cross(chord, b - a), y = cross(chord, c - a);
+        if (chord.x == 0 && chord.y == 0) return false;
+        const double inv = 1 / dot(chord, chord);
+        const double scale = x * y > 0 ? 0.75 : 4.0 / 9;
+        const double f = scale * scale;
+        return x * x * inv * f <= error * error && y * y * inv * f <= error * error;
+    }
+
+    std::pair<Cubic, Cubic> split(double t) const {
+        const Vec l = a + (b - a) * t, m = b + (c - b) * t, r = c + (d - c) * t;
+        const Vec p = l + (m - l) * t, q = m + (r - m) * t;
+        const Vec z = p + (q - p) * t;
+        return {{a, l, p, z}, {z, q, r, d}};
+    }
+
+    bool can_inflect() const {
+        const Vec x = b - a, y = c - b, z = d - c;
+        if (cross(x, y) * cross(y, z) < 0) return true;
+        if (cross(x, y) * cross(x, z) > 0) return false;
+        return (dot(x, y) > 0) == (dot(y, z) > 0);
+    }
+
+    // Return the first interior root and the number of distinct roots.
+    std::pair<double, int> inflections() const {
+        const Vec x = a * -1 + b * 3 - c * 3 + d, y = a * 3 - b * 6 + c * 3, z = a * -3 + b * 3;
+        const double u = 3 * cross(x, y), v = 3 * cross(x, z), w = cross(y, z);
+        const double det = v * v - 4 * u * w;
+        if (det < 0 || u == 0) return {};
+        const double root = std::sqrt(det);
+        double t = (-v + root) / (2 * u), s = (-v - root) / (2 * u);
+        if (t > s) std::swap(t, s);
+        if (t > 0 && t < 1) return {t, s < 1 && s - t > 0.00001 ? 2 : 1};
+        return s > 0 && s < 1 ? std::pair{s, 1} : std::pair<double, int>{};
+    }
+
+    double deviation() const {
+        const Vec delta = b - a;
+        const double sq = dot(delta, delta);
+        if (sq < 1e-6) return 0;
+        const double len = std::sqrt(sq);
+        return std::abs(delta.y / len * c.x + (-delta.x / len) * c.y + (b.x * a.y - a.x * b.y) / len);
+    }
+
+    void bisect(Ring& path, double error) const {
+        if (a.x == d.x && a.y == d.y) return;
+        if (flat(error)) {
+            path.push_back(curve::point(d));
+            return;
+        }
+        const auto [l, r] = split(0.5);
+        l.bisect(path, error);
+        r.bisect(path, error);
+    }
+
+    // Hain's parabolic approximation, with bisection for a non-flat
+    // leading part or a split past the end of the curve.
+    void approximate(Ring& path, double error) const {
+        Cubic current = *this;
+        while (!current.flat(error)) {
+            const double dev = current.deviation();
+            if (dev == 0) return current.bisect(path, error);
+            const double t = 2 * std::sqrt(error / (3 * dev));
+            if (t > 1) return current.bisect(path, error);
+            auto [left, right] = current.split(t);
+            left.bisect(path, error);
+            current = right;
+        }
+        path.push_back(curve::point(current.d));
+    }
+};
+}  // namespace
+
+std::vector<Point> bezier(Point start, Point c1, Point c2, Point end, int max_error) {
+    const double error = max_error > 0 ? max_error : 10;
+    const Cubic cubic{curve::vec(start), curve::vec(c1), curve::vec(c2), curve::vec(end)};
+    Ring path{start};
+    const auto [t, count] = cubic.can_inflect() ? cubic.inflections() : std::pair<double, int>{};
+    if (!count) {
+        cubic.approximate(path, error);
+    } else {
+        const auto [first, rest] = cubic.split(t);
+        first.approximate(path, error);
+        if (count == 1) {
+            rest.approximate(path, error);
+        } else {
+            // Recalculate the second root on the remaining piece.
+            const auto [next, found] = rest.inflections();
+            if (!found) {
+                path.push_back(end);
+            } else {
+                const auto [middle, last] = rest.split(next);
+                middle.bisect(path, error);
+                last.approximate(path, error);
+            }
+        }
+    }
+    return path;
+}
+
+}  // namespace hd::polyset

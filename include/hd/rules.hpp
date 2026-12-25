@@ -35,6 +35,7 @@ struct NetClassPattern {
 struct Rules {
     double clearance = 200000;        // the Default net class's clearance
     double min_clearance = 0;         // board-wide floor under every class clearance
+    double min_connection = 0;        // minimum width of a copper neck
     double min_track_width = 0;       // 0 = not checked
     double min_via_diameter = 0;      // 0 = not checked
     double min_drill = 0;             // via hole; 0 = not checked
@@ -49,7 +50,7 @@ struct Rules {
     std::optional<double> default_diff_pair_gap;  // the Default class's diff pair gap
 
     // Violation type -> "error", "warning" or "ignore" (KiCad's rule_severities). A type not
-    // listed gets KiCad's default: a warning for hole_to_hole and holes_co_located, otherwise
+    // listed gets KiCad's default: a warning for connection_width, hole_to_hole and holes_co_located, otherwise
     // an error. Ignored types are not reported.
     std::map<std::string, std::string> severities;
 

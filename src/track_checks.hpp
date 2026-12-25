@@ -40,10 +40,16 @@ double track_length(const Track& t);
 // Unsure: the point is so near the edge of a custom pad that KiCad's polygon operations decide.
 enum class PadHit { No, Yes, Unsure };
 
+// GetArcToSegmentCount, TransformCircleToPolygon and TransformOvalToPolygon (error inside).
+int arc_segments(double radius, double max_error, double degrees = 360);
+std::vector<kicad_int::P> circle_polygon(std::int64_t radius, double max_error, int minimum = 16, bool outside = false);
+std::vector<kicad_int::P> oval_polygon(kicad_int::P start, kicad_int::P end, std::int64_t radius,
+                                      double max_error, int minimum = 16, bool outside = false);
+
 // The polygon KiCad draws for a pad's copper that is not a custom shape
 // (PAD::TransformShapeToPolygon, error inside), for a board with this max error in nm. Empty when
 // the shape is custom, or is one that KiCad cannot make in its pad editor.
-std::vector<kicad_int::P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_error);
+std::vector<kicad_int::P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_error, bool outside = false);
 
 // Diameter of the circle that contains the pad's outer polygon and drill.
 // No value for shapes whose outer polygon we do not construct.
