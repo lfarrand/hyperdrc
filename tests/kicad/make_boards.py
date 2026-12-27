@@ -6833,8 +6833,10 @@ def thin_courtyards_multi():
 (rule h1_pad (condition "A.memberOfFootprint('HX') && A.intersectsBackCourtyard('H1')") (constraint disallow pad))
 (rule h1_inv (condition "A.memberOfFootprint('HX') && !A.intersectsBackCourtyard('H1')") (constraint disallow pad))
 (rule f1_pad (condition "A.memberOfFootprint('FX') && A.intersectsBackCourtyard('F1')") (constraint disallow pad))
+(rule st_pad (condition "A.memberOfFootprint('STX') && A.intersectsBackCourtyard('ST1')") (constraint disallow pad))
+(rule dm_inv (condition "A.memberOfFootprint('DMX') && !A.intersectsBackCourtyard('DM1')") (constraint disallow pad))
 """)
-    b.outline(-5, -5, 85, 20)
+    b.outline(-5, -5, 115, 20)
     b.raw('\t(footprint "hyperdrc:S1" (layer "F.Cu") (uuid "%s") (at 10 5 0)\n'
           '\t\t(property "Reference" "S1" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
           '\t\t(attr allow_missing_courtyard)\n'
@@ -6894,6 +6896,32 @@ def thin_courtyards_multi():
           '\t\t(property "Reference" "FX" (at 0 3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
           '\t\t(attr allow_missing_courtyard)\n'
           '\t\t(pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid()))
+    # ST1: staggered two-hole courtyard (10 nm left wall dropped by KiCad's horizontal bridge).
+    b.raw('\t(footprint "hyperdrc:ST1" (layer "F.Cu") (uuid "%s") (at 88 5 0)\n'
+          '\t\t(property "Reference" "ST1" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t\t(fp_rect (start -1.989990 -1.989990) (end -0.005005 1) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t\t(fp_rect (start 0.005005 -1) (end 1.989990 1.989990) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    b.raw('\t(footprint "hyperdrc:STX" (layer "F.Cu") (uuid "%s") (at 88 5 0)\n'
+          '\t\t(property "Reference" "STX" (at 0 3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(pad "1" smd rect (at -1.995 0) (size 0.12 0.12) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
+          '\t\t(pad "2" smd rect (at 1.995 0) (size 0.12 0.12) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    # DM1: 45-degree diamond 10 nm frame around a hole (exercises slanted-edge rescale_int).
+    b.raw('\t(footprint "hyperdrc:DM1" (layer "F.Cu") (uuid "%s") (at 104 5 0)\n'
+          '\t\t(property "Reference" "DM1" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(fp_poly (pts (xy -2 0) (xy 0 -2) (xy 2 0) (xy 0 2)) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t\t(fp_poly (pts (xy -1.985844 0) (xy 0 -1.985844) (xy 1.985844 0) (xy 0 1.985844)) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    b.raw('\t(footprint "hyperdrc:DMX" (layer "F.Cu") (uuid "%s") (at 104 5 0)\n'
+          '\t\t(property "Reference" "DMX" (at 0 3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(pad "1" smd rect (at 1 1) (size 0.12 0.12) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
           '\t)' % (b.uuid(), b.uuid(), b.uuid()))
     return b
 

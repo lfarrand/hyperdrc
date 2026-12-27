@@ -622,6 +622,92 @@ TEST_CASE("hole in one courtyard outline does not restore a separate thin outlin
           std::vector<std::string>{"pad-thin-frame"});
 }
 
+TEST_CASE("courtyard hole bridging matches KiCad horizontal leftward fracture", "[drc][areas]") {
+    // Reproducers: invsinglecorner10, singlecorner10, corner10, nwcorner10, asym10, stagger10,
+    // plus diamond10 (slanted edges), swcorner10, and singlecorner25 controls.
+    Board b = read_board(R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+        (net 0 "")
+        (gr_rect (start -5 -5) (end 120 20) (layer "Edge.Cuts"))
+        (footprint "L:NW10" (layer "F.Cu") (at 10 5) (uuid "fp-nw10") (property "Reference" "NW10") (attr allow_missing_courtyard)
+            (fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_rect (start -1.989990 -1.989990) (end 1 1) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:XNW10" (layer "F.Cu") (at 10 5) (uuid "fp-xnw10") (property "Reference" "XNW10") (attr allow_missing_courtyard)
+            (pad "1" smd rect (at -1.995 0) (size 0.12 0.12) (layers "F.Cu") (uuid "nw10-left"))
+            (pad "2" smd rect (at 1.995 0) (size 0.12 0.12) (layers "F.Cu") (uuid "nw10-right"))
+            (pad "3" smd rect (at 0 -1.995) (size 0.12 0.12) (layers "F.Cu") (uuid "nw10-top"))
+            (pad "4" smd rect (at 0 1.995) (size 0.12 0.12) (layers "F.Cu") (uuid "nw10-bot"))
+            (pad "5" smd rect (at 0 0) (size 0.12 0.12) (layers "F.Cu") (uuid "nw10-hole")))
+        (footprint "L:NW25" (layer "F.Cu") (at 25 5) (uuid "fp-nw25") (property "Reference" "NW25") (attr allow_missing_courtyard)
+            (fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_rect (start -1.989975 -1.989975) (end 1 1) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:XNW25" (layer "F.Cu") (at 25 5) (uuid "fp-xnw25") (property "Reference" "XNW25") (attr allow_missing_courtyard)
+            (pad "1" smd rect (at -1.995 0) (size 0.12 0.12) (layers "F.Cu") (uuid "nw25-left")))
+        (footprint "L:SW10" (layer "F.Cu") (at 40 5) (uuid "fp-sw10") (property "Reference" "SW10") (attr allow_missing_courtyard)
+            (fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_rect (start -1.989990 -1) (end 1 1.989990) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:XSW10" (layer "F.Cu") (at 40 5) (uuid "fp-xsw10") (property "Reference" "XSW10") (attr allow_missing_courtyard)
+            (pad "1" smd rect (at -1.995 0) (size 0.12 0.12) (layers "F.Cu") (uuid "sw10-left"))
+            (pad "2" smd rect (at 1.995 0) (size 0.12 0.12) (layers "F.Cu") (uuid "sw10-right"))
+            (pad "3" smd rect (at 0 -1.995) (size 0.12 0.12) (layers "F.Cu") (uuid "sw10-top"))
+            (pad "4" smd rect (at 0 1.995) (size 0.12 0.12) (layers "F.Cu") (uuid "sw10-bot")))
+        (footprint "L:ASYM10" (layer "F.Cu") (at 55 5) (uuid "fp-asym10") (property "Reference" "ASYM10") (attr allow_missing_courtyard)
+            (fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_poly (pts (xy -1.989990 -1.989990) (xy 0.9 -1.989990) (xy 1 0.1) (xy -0.1 1) (xy -1.989990 1))
+                (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:XASYM10" (layer "F.Cu") (at 55 5) (uuid "fp-xasym10") (property "Reference" "XASYM10") (attr allow_missing_courtyard)
+            (pad "1" smd rect (at -1.995 0) (size 0.12 0.12) (layers "F.Cu") (uuid "asym10-left"))
+            (pad "2" smd rect (at 1.995 0) (size 0.12 0.12) (layers "F.Cu") (uuid "asym10-right"))
+            (pad "3" smd rect (at 0 -1.995) (size 0.12 0.12) (layers "F.Cu") (uuid "asym10-top"))
+            (pad "4" smd rect (at 0 1.995) (size 0.12 0.12) (layers "F.Cu") (uuid "asym10-bot")))
+        (footprint "L:STAG10" (layer "F.Cu") (at 70 5) (uuid "fp-stag10") (property "Reference" "STAG10") (attr allow_missing_courtyard)
+            (fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_rect (start -1.989990 -1.989990) (end -0.005005 1) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_rect (start 0.005005 -1) (end 1.989990 1.989990) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:XSTAG10" (layer "F.Cu") (at 70 5) (uuid "fp-xstag10") (property "Reference" "XSTAG10") (attr allow_missing_courtyard)
+            (pad "1" smd rect (at -1.995 0) (size 0.12 0.12) (layers "F.Cu") (uuid "stag10-left"))
+            (pad "2" smd rect (at 1.995 0) (size 0.12 0.12) (layers "F.Cu") (uuid "stag10-right"))
+            (pad "3" smd rect (at 0 -1.995) (size 0.12 0.12) (layers "F.Cu") (uuid "stag10-top"))
+            (pad "4" smd rect (at 0 1.995) (size 0.12 0.12) (layers "F.Cu") (uuid "stag10-bot"))
+            (pad "5" smd rect (at 0 0) (size 0.12 0.12) (layers "F.Cu") (uuid "stag10-mid"))
+            (pad "6" smd rect (at 0 0.7) (size 0.12 0.12) (layers "F.Cu") (uuid "stag10-up"))
+            (pad "7" smd rect (at 0 -0.7) (size 0.12 0.12) (layers "F.Cu") (uuid "stag10-dn")))
+        (footprint "L:DIA10" (layer "F.Cu") (at 85 5) (uuid "fp-dia10") (property "Reference" "DIA10") (attr allow_missing_courtyard)
+            (fp_poly (pts (xy -2 0) (xy 0 -2) (xy 2 0) (xy 0 2)) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_poly (pts (xy -1.985844 0) (xy 0 -1.985844) (xy 1.985844 0) (xy 0 1.985844)) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:XDIA10" (layer "F.Cu") (at 85 5) (uuid "fp-xdia10") (property "Reference" "XDIA10") (attr allow_missing_courtyard)
+            (pad "1" smd rect (at 1 1) (size 0.12 0.12) (layers "F.Cu") (uuid "dia10-se"))
+            (pad "2" smd rect (at -1 1) (size 0.12 0.12) (layers "F.Cu") (uuid "dia10-sw")))
+    ))");
+    auto hits = [&](const std::string& cond) {
+        Rules r;
+        r.custom = std::make_shared<RuleFile>(parse_rule_file(
+            "(version 1) (rule p (condition \"" + cond + "\") (constraint disallow pad))", {{"F.Cu"}, {"B.Cu"}}));
+        std::vector<std::string> uuids;
+        for (const Violation& v : run_drc(b, r).violations)
+            if (v.type == vt::kNotAllowed) uuids.push_back(b.pads[static_cast<std::size_t>(v.items.front().index)].uuid);
+        return uuids;
+    };
+    // singlecorner10 / invsinglecorner10 / corner10 / nwcorner10: 10 nm left wall drops when bridged left.
+    CHECK(hits("A.memberOfFootprint('XNW10') && A.intersectsBackCourtyard('NW10')") ==
+          std::vector<std::string>{"nw10-right", "nw10-top", "nw10-bot"});
+    CHECK(hits("A.memberOfFootprint('XNW10') && !A.intersectsBackCourtyard('NW10')") ==
+          std::vector<std::string>{"nw10-left", "nw10-hole"});
+    // singlecorner25 control: 25 nm left wall survives.
+    CHECK(hits("A.memberOfFootprint('XNW25') && A.intersectsBackCourtyard('NW25')") ==
+          std::vector<std::string>{"nw25-left"});
+    // swcorner10 control: hole bridges from bottom-left (min y, min x last), keeping all 4 walls.
+    CHECK(hits("A.memberOfFootprint('XSW10') && A.intersectsBackCourtyard('SW10')") ==
+          std::vector<std::string>{"sw10-left", "sw10-right", "sw10-top", "sw10-bot"});
+    // asym10: left wall drops, other three walls survive.
+    CHECK(hits("A.memberOfFootprint('XASYM10') && A.intersectsBackCourtyard('ASYM10')") ==
+          std::vector<std::string>{"asym10-right", "asym10-top", "asym10-bot"});
+    // stagger10: two holes sorted left-to-right; left 10 nm wall drops, 6 pads hit.
+    CHECK(hits("A.memberOfFootprint('XSTAG10') && A.intersectsBackCourtyard('STAG10')") ==
+          std::vector<std::string>{"stag10-right", "stag10-top", "stag10-bot", "stag10-mid", "stag10-up", "stag10-dn"});
+    // diamond10: slanted edges bridged via rescale_int drop all thin-frame triangles.
+    CHECK(hits("A.memberOfFootprint('XDIA10') && A.intersectsBackCourtyard('DIA10')").empty());
+}
+
 TEST_CASE("area conditions are evaluated on every layer of a pair", "[drc][dru][area]") {
     // Two through vias inside an area on B.Cu only: the rule holds on B.Cu, not F.Cu.
     Pcb p(false);

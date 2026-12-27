@@ -7,3 +7,5 @@
 (rule h1_pad (condition "A.memberOfFootprint('HX') && A.intersectsBackCourtyard('H1')") (constraint disallow pad))
 (rule h1_inv (condition "A.memberOfFootprint('HX') && !A.intersectsBackCourtyard('H1')") (constraint disallow pad))
 (rule f1_pad (condition "A.memberOfFootprint('FX') && A.intersectsBackCourtyard('F1')") (constraint disallow pad))
+(rule st_pad (condition "A.memberOfFootprint('STX') && A.intersectsBackCourtyard('ST1')") (constraint disallow pad))
+(rule dm_inv (condition "A.memberOfFootprint('DMX') && !A.intersectsBackCourtyard('DM1')") (constraint disallow pad))
