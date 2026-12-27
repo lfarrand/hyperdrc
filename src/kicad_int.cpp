@@ -246,17 +246,22 @@ struct Ring {
         return (t > start ? t - 360 : t) >= start + turn;
     }
 
+    bool disc(I clearance) const { return turn > 180 && norm2(sub(s, e)) < sq(clearance); }
+
     // SHAPE_ARC::Collide(point) uses the double form of CIRCLE::NearestPoint.
-    I distance(P p) const {
-        const Vec v = vec(sub(p, c));
-        const double l2 = dot(v, v);
+    Vec nearest(Vec v, double l2) const {
         auto component = [&](double x) {
             const double size = std::abs(v.x) == std::abs(v.y) ? static_cast<double>(r) * 0.70710678118654752440
                                                               : std::sqrt(static_cast<double>(sq(r)) * (x * x) / l2);
             return x < 0 ? -size : size;
         };
-        const Vec nearest = l2 ? Vec{component(v.x), component(v.y)} : Vec{double(r), 0};
-        I dist = std::llround(kicad_norm(nearest + vec(c) - vec(p)));
+        return (l2 ? Vec{component(v.x), component(v.y)} : Vec{double(r), 0}) + vec(c);
+    }
+
+    I distance(P p) const {
+        const Vec v = vec(sub(p, c));
+        const double l2 = dot(v, v);
+        I dist = std::llround(kicad_norm(nearest(v, l2) - vec(p)));
         if (!dist) dist = std::llround(kicad_norm(vec(sub(s, c))) - std::sqrt(l2));
         if (s != e) {
             const double t = normal(normal(kicad_angle_deg(v)) - start);
@@ -301,7 +306,7 @@ Hit segment_hit(const Ring& a, P mid, P p, P q, I half, I limit) {
         }
         return hit;
     }
-    if (a.turn > 180 && norm2(sub(a.s, a.e)) < sq(clearance)) {
+    if (a.disc(clearance)) {
         const I inner = sq(static_cast<I>(radius - static_cast<double>(clearance)));
         if (norm2(sub(p, a.c)) < inner && norm2(sub(q, a.c)) < inner) return {};
         const I d = norm2(sub(nearest_point(p, q, a.c), a.c));
@@ -374,6 +379,44 @@ I arc_distance(const Ring& a, const Ring& b, double ar, double br) {
 }
 
 }  // namespace
+
+std::optional<P> arc_segment_marker(const CoreShape& arc, const CoreShape& segment, I limit, double actual) {
+    if (!arc.curved || arc.arc.line || segment.curved || !(arc.arc.r > 0 && arc.arc.r <= 1e9) ||
+        !(limit > 0 && arc.r >= 1 && segment.r >= 1 && static_cast<double>(limit) + arc.r + segment.r <= 1e9))
+        return std::nullopt;
+    for (Vec v : {arc.arc.c, arc.arc.s, arc.arc.e, arc.arc.mid, segment.a, segment.b})
+        if (!(std::abs(v.x) <= 1e9 && std::abs(v.y) <= 1e9)) return std::nullopt;
+
+    const Ring a(arc);
+    if (a.r != static_cast<I>(kicad_norm(vec(sub(a.s, a.c))))) return std::nullopt;
+    const I half = kicad_half(segment.r), clearance = limit + half;
+    P p = ip(segment.a), q = ip(segment.b);
+    if (norm2(sub(q, a.c)) < norm2(sub(p, a.c))) std::swap(p, q);
+    // The segment runs away from the circle. It cannot cross the arc.
+    const I d = norm2(sub(p, a.c));
+    if (dot(sub(q, p), sub(p, a.c)) <= 0 || d <= sq(a.r + half + a.width)) return std::nullopt;
+    if (a.disc(clearance)) {
+        // SHAPE_CIRCLE puts the marker on the segment, without the arc width.
+        if (a.r < clearance || !collides(d, clearance, a.r, 0) || static_cast<double>(isqrt(d) - a.r - half) != actual)
+            return std::nullopt;
+        return p;
+    }
+
+    // All three projections must give the same endpoint. The far end must
+    // miss, so the last hit is the same in either order of the segment.
+    const I reach = clearance + a.width;
+    if (norm2(sub(q, a.c)) <= sq(a.r + reach + 1) || !a.contains(p)) return std::nullopt;
+    // Stay clear of both end caps. Outside the sweep KiCad can use the
+    // nearer end of the arc instead of the projection onto the circle.
+    for (P end : {a.s, a.e})
+        if (dot(sub(q, p), sub(p, end)) < 0 || norm2(sub(p, end)) <= sq(reach + 1)) return std::nullopt;
+    const I gap = a.distance(p) - a.width - half;
+    if (gap <= 0 || gap > limit || static_cast<double>(gap) != actual) return std::nullopt;
+    const Vec v = vec(sub(p, a.c));
+    const Vec pos = a.nearest(v, dot(v, v));
+    // VECTOR2I truncates the absolute coordinates after the translation.
+    return P{static_cast<I>(pos.x), static_cast<I>(pos.y)};
+}
 
 std::optional<Hit> arc_collision(const CoreShape& a, const CoreShape& b, double gap, double clearance) {
     if ((!a.curved && !b.curved) || a.poly || b.poly) return std::nullopt;

@@ -5,8 +5,11 @@
 // face, sometimes barriers) and a limit. A network of the same conductors answers the same. A path found is no longer than the limit, its steps add up to its distance and
 // join end to end, it is never shorter than the straight gap between the conductors in plan,
 // the same input gives the same answer, a larger limit finds the same distance, and with
-// nothing in the way on one face the distance is the straight gap.
+// nothing in the way on one face the distance is the straight gap. A conductor of several pieces
+// is as near as the nearest pair of single pieces (item 100): copper that is cut off from a wall
+// hides no other copper.
 //   build-fuzz/fuzz/fuzz_creepage
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -161,6 +164,21 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                     if (hd::length(one.path[i].from - m.path[i].from) != 0 || hd::length(one.path[i].to - m.path[i].to) != 0) std::abort();
             }
         }
+    }
+    // Without bridges, a path between two conductors is a path between one piece of each. (A
+    // barrier's end is no corner to turn at, so with barriers the least is not defined by pieces.)
+    if (s.bridges.empty() && s.barriers.empty() && s.source.size() + s.target.size() > 2) {
+        double best = std::numeric_limits<double>::infinity();
+        for (const auto& x : s.source)
+            for (const auto& y : s.target) {
+                hd::creep::Surface one = s;
+                one.source = {x};
+                one.target = {y};
+                if (const hd::creep::Result q = hd::creep::shortest(one, limit); q.found) best = std::min(best, q.distance);
+            }
+        const double mine = r.found ? r.distance : std::numeric_limits<double>::infinity();
+        // At the limit itself one search may just miss what the other finds.
+        if (std::min(mine, best) < limit - 2 && !(std::abs(mine - best) <= 2)) std::abort();
     }
     if (!r.found) return 0;
     if (r.source_piece < 0 || r.target_piece < 0) std::abort();

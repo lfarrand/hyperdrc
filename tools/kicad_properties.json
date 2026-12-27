@@ -109,7 +109,7 @@
     {"class": "PAD", "name": "Top Post-machining", "type": "PAD_DRILL_POST_MACHINING_MODE", "status": "not answered", "cause": "The rule lexer cannot read this name as one identifier."},
     {"class": "PAD", "name": "Top Post-machining Size", "type": "int", "status": "not answered", "cause": "The rule lexer cannot read this name as one identifier."},
     {"class": "PAD", "name": "Zone Connection Style", "type": "ZONE_CONNECTION", "status": "answered"},
-    {"class": "PCBEXPR_UCODE", "name": "ComponentClass", "type": "wxString", "status": "not answered", "cause": "The reader does not resolve component classes (plan item 67)."},
+    {"class": "PCBEXPR_UCODE", "name": "ComponentClass", "type": "wxString", "status": "answered"},
     {"class": "PCBEXPR_UCODE", "name": "Origin X", "type": "int", "status": "answered"},
     {"class": "PCBEXPR_UCODE", "name": "Origin Y", "type": "int", "status": "answered"},
     {"class": "PCB_BARCODE", "name": "Barcode Type", "type": "BARCODE_T", "status": "not answered", "cause": "The checker does not evaluate this class as a rule item."},

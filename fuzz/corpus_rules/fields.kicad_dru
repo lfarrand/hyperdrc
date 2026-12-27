@@ -1,0 +1,3 @@
+(version 1)
+(rule a (condition "A.getField('Voltage') == '2?0*' && A.getField('Field42') != '10µf'") (constraint disallow footprint))
+(rule b (condition "B.getField('Value') == '' || AB.getField('Reference') == 'Ω*'") (constraint clearance (min 0.3mm)))

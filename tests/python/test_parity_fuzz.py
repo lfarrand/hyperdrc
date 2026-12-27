@@ -219,6 +219,38 @@ class GeneratorTests(Tmp):
             for item in case.items[:case.fixed]:
                 self.assertIn('(layer "Edge.Cuts")', item)
 
+    def test_rounded_outlines_in_both_forms(self):
+        # A rounded outline is four lines and four arcs, or one rectangle with a corner radius.
+        # The other items of the board do not depend on the form, except for footprint numbers.
+        forms = {}
+        for seed in range(80):
+            case = pf.generate(seed)
+            outline = case.items[:case.fixed]
+            corners = [i for i in outline if "(radius " in i]
+            arcs = [i for i in outline if i.startswith("\t(gr_arc ")]
+            if corners:
+                self.assertEqual((len(corners), len(outline)), (1, 1), seed)
+                self.assertIn("(start 0 0)", corners[0])
+            elif arcs:
+                self.assertEqual((len(arcs), len(outline)), (4, 8), seed)
+            forms["radius" if corners else "arcs" if arcs else "square"] = seed
+        self.assertEqual(set(forms), {"radius", "arcs", "square"})
+        seed, real = forms["radius"], pf.random.Random
+
+        def lines_and_arcs(value):
+            r = real(value)
+            if value == seed * 2654435761 + 101:
+                r.random = lambda: 1.0
+            return r
+        case = pf.generate(seed)
+        with mock.patch.object(pf.random, "Random", side_effect=lines_and_arcs):
+            other = pf.generate(seed)
+        self.assertEqual(other.fixed, 8)
+
+        def rest(c):        # a footprint's number counts the items before it
+            return [re.sub(r"\b([PQ])(\d+)\b", lambda m: "%s%d" % (m[1], int(m[2]) - c.fixed), i) for i in c.items[c.fixed:] + c.dru]
+        self.assertEqual(rest(case), rest(other))
+
     def test_covers_every_kind_of_item(self):
         seen = set()
         for seed in range(80):
@@ -277,7 +309,7 @@ class GeneratorTests(Tmp):
         with_rules, arcs_without, arcs_with, words = 0, 0, 0, set()
         for seed in range(150):
             case = pf.generate(seed)
-            dru = [r for r in case.dru if not r.startswith(("(rule text", "(rule m", "(rule s", "(rule d", "(rule path", "(rule length73", "(rule skew74", "(rule count ", "(rule pair "))]
+            dru = [r for r in case.dru if not r.startswith(("(rule text", "(rule m", "(rule s", "(rule d", "(rule p", "(rule f", "(rule length73", "(rule skew74", "(rule count ", "(rule pair "))]
             rules = [r for r in dru if "constraint creepage" in r]
             if not rules:
                 arcs_without += "\n\t(arc (start" in case.pcb()
@@ -316,6 +348,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
     @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
+    @mock.patch.object(pf.Gen, "fields", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item: the rest of the board is as before.
@@ -361,6 +394,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
     @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
+    @mock.patch.object(pf.Gen, "fields", lambda self: None)
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     def test_membership(self):
@@ -381,7 +415,7 @@ class GeneratorTests(Tmp):
             self.assertEqual(len(case.items) - len(groups), len(old.items))
             for a, b in zip(case.items, old.items):
                 self.assertEqual(re.sub(r'\t\t\((?:sheetname|group) .*\n', "", a), b)
-            functions |= set(re.findall(r"memberOf\w+", " ".join(rules)))
+            functions |= set(re.findall(r"memberOf\w*", " ".join(rules)))
             sheets |= set(re.findall(r'\(sheetname "([^"]+)"\)', case.pcb()))
             inside += case.pcb().count("\t\t(group ")
             ids = set(re.findall(r'\(uuid "([^"]+)"\)', case.pcb()))
@@ -391,7 +425,7 @@ class GeneratorTests(Tmp):
             self.assertEqual(len(named), len(set(named)))
             nested += len(own & set(named))
         self.assertTrue(10 <= used <= 32, used)
-        self.assertEqual(functions, {"memberOfGroup", "memberOfSheet", "memberOfSheetOrChildren"})
+        self.assertEqual(functions, {"memberOf", "memberOfGroup", "memberOfSheet", "memberOfSheetOrChildren"})
         self.assertEqual(sheets, set(pf.Gen.SHEETS))
         self.assertGreater(nested, 0)
         self.assertGreater(inside, 0)
@@ -620,7 +654,7 @@ class GeneratorTests(Tmp):
         with mock.patch.object(pf.Gen, "courtyard", spy):
             for seed in range(120):
                 case = pf.generate(seed)
-                groups = [i for i in case.items if 'Reference" "C' in i]
+                groups = [i for i in case.items if re.search(r'Reference" "C[A-Z]\d+"', i)]
                 rules = [r for r in case.dru if "courtyard_clearance" in r]
                 with mock.patch.object(pf.Gen, "courtyards", lambda self: None):
                     plain = pf.generate(seed)
@@ -677,6 +711,132 @@ class GeneratorTests(Tmp):
         self.assertGreater(in_pad, 10)
         self.assertGreater(unplated, 3)
         self.assertEqual(seen, set(words))
+
+    @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "from_to", lambda self: None)
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "length_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "via_count", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
+    @mock.patch.object(pf.Gen, "split_net", lambda self: None)
+    @mock.patch.object(pf.Gen, "joined_copper", lambda self: None)
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
+    @mock.patch.object(pf.Gen, "fields", lambda self: None)
+    @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "membership", lambda self: None)
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    def test_pair_rules(self):
+        # About a third of the boards have rules with the 'A' and 'B' forms and the old function
+        # names, and the pours and courtyards they are about, after everything else.
+        with mock.patch.object(pf.Gen, "pair_rules", lambda self: None):
+            before = [pf.generate(s) for s in range(200)]
+        used, words = 0, set()
+        fns = [f + "('%s')" % a for f in pf.Gen.AREA_FNS for a in "AB"] + [f + "('A')" for f in pf.Gen.COURTYARD_FNS]
+        for old in before:
+            case = pf.generate(old.seed)
+            rules, items = case.dru[len(old.dru):], case.items[len(old.items):]
+            self.assertEqual(case.dru[:len(old.dru)], old.dru)
+            self.assertEqual(case.items[:len(old.items)], old.items)
+            self.assertEqual(bool(rules), bool(items))
+            if not rules:                     # the other boards are what they were
+                self.assertEqual(case.pcb(), old.pcb())
+                continue
+            used += 1
+            self.assertEqual([r[:9] for r in rules], ["(rule p1 ", "(rule p2 "])
+            words |= {w for w in fns + ["B.", "disallow footprint"] if w in " ".join(rules)}
+            words |= {w for w in ("(filled_polygon ", "F.CrtYd", "B.CrtYd") if w in " ".join(items)}
+            for r in rules:                   # KiCad's answer would depend on its order
+                if "Keepout('" in r or "insideArea" in r:
+                    self.assertRegex(r, r"[AB]\.Type != 'Zone' && ")
+        self.assertTrue(45 <= used <= 95, used)
+        self.assertEqual(words, set(fns) | {"B.", "disallow footprint", "(filled_polygon ", "F.CrtYd", "B.CrtYd"})
+
+    def test_project_with_pair_rules_fields_classes_and_exclusions(self):
+        case = pf.generate(1)
+        self.assertTrue(any(rule.startswith("(rule p1 ") for rule in case.dru))
+        self.assertTrue(any(rule.startswith("(rule f") for rule in case.dru))
+        project = case.project()
+        self.assertTrue(case.class_assignments)
+        self.assertEqual(project["component_class_settings"]["assignments"], case.class_assignments)
+        self.assertTrue(case.exclusions())
+        self.assertEqual(project["board"]["design_settings"]["drc_exclusions"], case.exclusions())
+
+    @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "from_to", lambda self: None)
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "length_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "via_count", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
+    @mock.patch.object(pf.Gen, "split_net", lambda self: None)
+    @mock.patch.object(pf.Gen, "joined_copper", lambda self: None)
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    def test_fields(self):
+        with mock.patch.object(pf.Gen, "fields", lambda self: None):
+            before = [pf.generate(s) for s in range(100)]
+        used, names, asked, hidden, kinds = 0, set(), set(), 0, set()
+        for old in before:
+            case = pf.generate(old.seed)
+            rules = case.dru[len(old.dru):]
+            self.assertEqual(case.dru[:len(old.dru)], old.dru)
+            if not rules:                     # the other boards are what they were
+                self.assertEqual(case.pcb(), old.pcb())
+                continue
+            used += 1
+            # nothing of the board goes away, and nothing moves
+            self.assertEqual(len(case.items), len(old.items))
+            added = "".join(case.items)
+            for a, b in zip(case.items, old.items):
+                self.assertEqual(re.sub(r'\t\t\((?:property "(?!Reference")|fp_text user ).*\n', "", a), b)
+            names |= set(re.findall(r'\(property "([^"]*)"', added)) - {"Reference"}
+            hidden += len(re.findall(r'\(fp_text user .*hide', added))
+            for r in rules:
+                self.assertRegex(r, r"^\(rule f\d+ \(condition \"A\.getField\('")
+                asked |= set(re.findall(r"getField\('(\w+)'\)", r))
+                kinds.add(re.search(r"\(constraint (\w+)", r).group(1))
+        self.assertTrue(20 <= used <= 50, used)
+        self.assertEqual(names, set(pf.Gen.FIELDS))
+        self.assertEqual(asked, set(pf.Gen.FIELD_NAMES))
+        self.assertEqual(kinds, {"disallow", "clearance", "edge_clearance", "track_width"})
+        self.assertGreater(hidden, 0)
+
+    def test_component_classes(self):
+        # About a third of the boards have component classes: in the footprints, from the project,
+        # and in one to three rules. The other boards have none.
+        with_rules, in_board, in_project, words = 0, 0, 0, set()
+        for seed in range(150):
+            case = pf.generate(seed)
+            rules = [r for r in case.dru if r.startswith("(rule k")]
+            static, assigned = "(component_classes (class " in case.pcb(), "component_class_settings" in case.project()
+            if not rules:
+                self.assertFalse(static or assigned)
+                continue
+            with_rules += 1
+            in_board += static
+            in_project += assigned
+            self.assertLessEqual(len(rules), 3)
+            for r in rules:
+                self.assertRegex(r, r'^\(rule k\d+ \(condition "[^"]+"\) \(constraint (hole_)?clearance \(min [0-9.]+mm\)\)\)$')
+                words |= {w for w in ("hasComponentClass(", "A.ComponentClass ==", "A.ComponentClass !=", "== B.ComponentClass", "${Class:") if w in r}
+            for a in case.class_assignments:
+                self.assertEqual(sorted(a), ["component_class", "conditions", "conditions_operator"])
+                words |= set(a["conditions"] or ["always"])
+        self.assertGreater(with_rules, 30)
+        self.assertLess(with_rules, 75)
+        self.assertGreater(in_board, 20)
+        self.assertGreater(in_project, 20)
+        self.assertEqual(words, {"hasComponentClass(", "A.ComponentClass ==", "A.ComponentClass !=", "== B.ComponentClass", "${Class:", "always",
+                                 "REFERENCE", "FOOTPRINT", "SIDE", "ROTATION", "SHEET_NAME", "CUSTOM"})
 
     def test_arcs_run_both_ways(self):
         cw = ccw = 0
@@ -863,6 +1023,35 @@ class GeneratorTests(Tmp):
         self.assertEqual(pro["net_settings"]["netclass_patterns"][0]["pattern"], "HV*")
         case = pf.Case(1, 0)
         self.assertNotIn("netclass_patterns", case.project()["net_settings"])
+
+    def test_exclusions(self):
+        """The project has exclusions in each form, for each type, at KiCad's marker and 1 nm away."""
+        kinds, forms, moved = set(), set(), 0
+        for seed in range(20):
+            case = pf.generate(seed)
+            pcb = case.pcb()
+            entries = case.project()["board"]["design_settings"]["drc_exclusions"]
+            self.assertEqual(entries, case.exclusions())
+            self.assertEqual(case.pcb(), pcb)
+            centres = set()
+            for item in case.items:
+                m = pf.VIA_ITEM.match(item)
+                if m:
+                    centres.add((round(float(m[2]) * 1e6), round(float(m[3]) * 1e6)))
+            for entry in entries:
+                forms.add("text" if isinstance(entry, str) else "comment" if entry[1] else "no comment")
+                kind, x, y, main, aux = (entry if isinstance(entry, str) else entry[0]).split("|")
+                kinds.add(kind)
+                self.assertIn(main, pcb)
+                self.assertEqual(aux in pcb, kind == "hole_to_hole")
+                if not kind.startswith("track"):
+                    here = (int(x), int(y)) in centres
+                    self.assertTrue(here or (int(x) - 1, int(y)) in centres)
+                    moved += not here
+        self.assertEqual(forms, {"text", "comment", "no comment"})
+        self.assertLessEqual({"track_width", "track_segment_length", "annular_width", "drill_out_of_range",
+                              "hole_to_hole"}, kinds)
+        self.assertGreater(moved, 0)
 
 
 class CorpusTests(Tmp):
@@ -1186,11 +1375,14 @@ class KicadVariesTests(Tmp):
 
     def test_a_kicad_answer_that_matches_sets_the_seed_aside(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]
-        for n, tcache in (pf.VARIANTS[0], pf.VARIANTS[2], pf.VARIANTS[-1]):
+        for n, tcache, mxfast in (pf.VARIANTS[0], pf.VARIANTS[2], pf.VARIANTS[-1]):
             tools = PathTools(pair, quiet=[n])
             r = pf.run_seed(1, "hd", "kicad-cli", self.tmp, self.VARIES, runner=tools)
             self.assertEqual(r["status"], "kicad_varies")
-            self.assertEqual(r["kicad_varies"], {"folder_length": n, "tcache_count": tcache})
+            want = {"folder_length": n, "tcache_count": tcache}
+            if mxfast is not None:
+                want["mxfast"] = mxfast
+            self.assertEqual(r["kicad_varies"], want)
             self.assertEqual(len(set(tools.boards)), 1)      # one file, checked each time
         s = pf.run([1], "hd", "kicad-cli", self.tmp, ignore=self.VARIES, runner=PathTools(pair, [3]))
         self.assertEqual(s["failures"], [])
@@ -1202,7 +1394,7 @@ class KicadVariesTests(Tmp):
         # KiCad's reruns are: from another folder or with another environment.
         pair = segment_uuids(pf.generate(1).pcb())[:2]
         finding = {"type": "clearance", "severity": "error", "items": [{"uuid": u} for u in pair]}
-        lengths = [n for n, _ in pf.VARIANTS]
+        lengths = [n for n, _, _ in pf.VARIANTS]
         for changes in (lambda cmd, env: env is not None,
                         lambda cmd, env: len(os.path.basename(os.path.dirname(cmd[cmd.index("--input") + 1]))) in lengths):
             tools = FakeTools(pair=pair)
@@ -1241,17 +1433,19 @@ class KicadVariesTests(Tmp):
             if cmd[1:3] == ["pcb", "drc"]:
                 seen.append((sorted(os.listdir(os.path.dirname(cmd[-1]))), cmd, env))
             return FakeTools()(cmd, capture_output, text)
-        self.assertEqual(pf.kicad_variant(board, self.NOTHING, "kicad-cli", runner), {"folder_length": 1, "tcache_count": 0})
-        self.assertTrue(seen[0][2] == dict(os.environ, GLIBC_TUNABLES="glibc.malloc.tcache_count=0"))
+        self.assertEqual(pf.kicad_variant(board, self.NOTHING, "kicad-cli", runner),
+                         {"folder_length": 1, "tcache_count": 0, "mxfast": 0})
+        self.assertTrue(seen[0][2] == dict(os.environ, GLIBC_TUNABLES="glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0"))
         self.assertEqual(seen[0][0], ["fuzz%d.kicad_%s" % (seed, e) for e in ("dru", "pcb", "pro")])
         self.assertNotIn("--save-board", seen[0][1])
         self.assertFalse(os.path.exists(os.path.dirname(seen[0][1][-1])))      # removed after
 
     def test_the_variants_change_the_length_and_the_allocator(self):
-        lengths = [n for n, _ in pf.VARIANTS]
+        lengths = [n for n, _, _ in pf.VARIANTS]
         self.assertEqual(lengths, sorted(set(lengths)))
         self.assertLess(lengths[-1], 255)                       # a name a file system takes
-        self.assertEqual({t for _, t in pf.VARIANTS}, {None, 0, 1, 2})
+        self.assertEqual({t for _, t, _ in pf.VARIANTS}, {None, 0, 1, 2})
+        self.assertEqual({m for _, _, m in pf.VARIANTS}, {None, 0})
         envs = []
 
         def runner(cmd, capture_output=True, text=True, env=None):
@@ -1261,8 +1455,11 @@ class KicadVariesTests(Tmp):
         with mock.patch.dict(os.environ, {"GLIBC_TUNABLES": "set.outside=1"}):
             self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", runner))
         self.assertEqual(len(envs), len(pf.VARIANTS))
+        self.assertEqual(envs[0]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
         self.assertEqual(envs[2]["GLIBC_TUNABLES"], "set.outside=1")      # None: as it is
         self.assertEqual(envs[3]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=1")
+        self.assertEqual(envs[4]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0")
+        self.assertEqual(envs[8]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
 
     def test_a_severity_difference_is_not_a_match(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]
@@ -1327,7 +1524,7 @@ class KicadVariesTests(Tmp):
         board = pf.generate(1).write(self.tmp)
         self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", FakeTools(kicad_writes=False)))
         extra = [{"type": "hole_to_hole", "severity": "error", "items": [{"uuid": u} for u in pair]}]
-        tools = PathTools(pair, quiet=[n for n, _ in pf.VARIANTS])
+        tools = PathTools(pair, quiet=[n for n, _, _ in pf.VARIANTS])
         tools.kicad_extra = extra       # one difference goes away, another stays
         self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", tools))
 
@@ -1338,7 +1535,7 @@ class KicadVariesTests(Tmp):
 
     def test_without_the_entry_kicad_is_not_rerun(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]
-        tools = PathTools(pair, quiet=[n for n, _ in pf.VARIANTS])
+        tools = PathTools(pair, quiet=[n for n, _, _ in pf.VARIANTS])
         r = pf.run_seed(1, "hd", "kicad-cli", self.tmp, [], do_shrink=False, runner=tools)
         self.assertEqual(r["status"], "mismatch")
         self.assertEqual(sum(1 for c in tools.calls if c[1:3] == ["pcb", "drc"]),

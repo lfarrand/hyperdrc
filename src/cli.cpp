@@ -33,6 +33,7 @@
 #include "hd/dru.hpp"
 #include "hd/input.hpp"
 #include "hd/json.hpp"
+#include "hd/kicad_report.hpp"
 #include "hd/project.hpp"
 #include "hd/report.hpp"
 #include "hd/rules.hpp"
@@ -73,15 +74,22 @@ for an outline arc in the format before KiCad 6, for machining or courtyards tha
 it cannot evaluate, and for parts of a file older than KiCad 6 that it does not read
 (some arcs, zone fills and layer names, and the rules in the board file). Edge.Cuts
 polygons and Bezier curves use KiCad's chords. The project sets the tolerance for Bezier curves.
+A rounded rectangle on Edge.Cuts makes the check incomplete if it has a fill or if its
+footprint angle is not a multiple of 90 degrees.
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. If no project file exists, KiCad's default board setup
 rules apply (0.2 mm track width, 0.5 mm via diameter, 0.3 mm via drill, 0.1 mm annular
-width, 0.2 mm microvia diameter, 0.1 mm microvia drill, 0.2 mm clearance, 0.25 mm hole to
+width, 0.3 mm microvia diameter, 0.1 mm microvia drill, 0.2 mm clearance, 0.25 mm hole to
 hole and hole clearance, 0.5 mm edge clearance). Conditions can use item properties such as
 A.Pin_Type, A.Layer_Top and A.Start_X. Use fromTo() to select a path between pads. A custom
 rule HyperDRC can't apply yet is listed in the notes and the report, and the exit code says
-so. Any option below overrides the project. Distances are in micrometres.
+so. Any option below overrides the project.
+The default JSON report shows exclusions from the project (drc_exclusions). They count only
+with --severity-exclusions or --severity-all. The marker must match to 1 nm. If HyperDRC cannot
+confirm the marker, the finding keeps its severity. JSON marks it "exclusion_unconfirmed".
+The command-line summary and both KiCad formats give a warning on stderr in this case.
+Distances are in micrometres.
   --input FILE              the board; "-" reads it from standard input. Then no file is found
                             by name: --project or --no-project is necessary, and custom rules
                             are read only from --rules
@@ -117,8 +125,14 @@ exit code is 3 when there are no violations. The types are:
 @TYPES@
 
 Other options:
-  --report FILE             write the JSON report to FILE ("-" = stdout)
-                            "complete" is false if a requested check was incomplete
+  --report FILE             write the report to FILE ("-" = stdout). In HyperDRC's own format,
+                            "complete" is false if a requested check was incomplete.
+                            Protects the board, its adjacent project and rules, and files
+                            given with --project, --rules or --baseline
+  --format FORMAT           json (default), sarif (SARIF 2.1.0), kicad-json or kicad-report
+                            Requires --report. KiCad formats omit exclusions by default
+  --baseline FILE           compare with a previous HyperDRC JSON report. Only new findings
+                            count for the exit code. Use with JSON or SARIF output only
   --all-track-errors        a pair with a copper finding also gets its hole clearance finding
                             (as kicad-cli pcb drc --all-track-errors)
   --keep-nets               keep every track's and via's net as in the file: copper of two
@@ -137,15 +151,23 @@ Other options:
                             stdout (default: no limit; 0 = none, only their number). The
                             report gives the number removed for each type ("removed"); its
                             "counts" and the exit code still cover all of them
+  --severity-error          report the errors. The four --severity options are kicad-cli's and
+                            can be combined; the report, stdout and the exit code then cover
+                            only the severities named. Errors and warnings count by default
+  --severity-warning        report the warnings
+  --severity-exclusions     report the excluded findings, which then count as violations
+  --severity-all            report all three
+  --exit-code-violations    exit code 5 when there are violations, as kicad-cli (not 2)
   -q, --quiet               no summary on stdout
   -v, --verbose             notes and the time of each stage on stderr
-  --timing                  add the time of each stage to the report ("timing", in seconds;
+  --timing                  add the time of each stage to the JSON report ("timing", in s;
                             it describes the run, so it varies from run to run)
   -h, --help                this text
   --version                 print version
 
-Exit codes: 0 no violations, 2 violations found, 3 no violations but incomplete checks,
-1 error, 64 bad command line.
+Exit codes (exclusions count only if requested, and with --baseline only new findings count):
+0 no violations, 2 violations found, 3 no violations but incomplete checks, 5 violations found
+with --exit-code-violations, 1 error, 64 bad command line.
 )";
 
 // The names of the checks, in lines of at most 90 characters.
@@ -186,8 +208,20 @@ bool split_eq(const std::string& s, std::string& k, std::string& v) {
     return true;
 }
 
+enum class Format { Json, Sarif, KicadJson, KicadReport };
+
+std::optional<Format> format_named(const std::string& name) {
+    if (name == "json") return Format::Json;
+    if (name == "sarif") return Format::Sarif;
+    if (name == "kicad-json") return Format::KicadJson;
+    if (name == "kicad-report") return Format::KicadReport;
+    return std::nullopt;
+}
+
 struct Options {
-    std::string input, report, project, custom_rules;
+    std::string input, report, project, custom_rules, baseline;
+    std::optional<Format> format;  // not given: Json
+    bool kicad_format() const { return format == Format::KicadJson || format == Format::KicadReport; }
     bool no_project = false;
     bool no_custom_rules = false;
     // Rule overrides, applied after the project: option name -> nm.
@@ -202,6 +236,8 @@ struct Options {
     bool selected = false;  // --only or --skip was given
     long max_print = 20;
     std::optional<std::size_t> max_per_type;
+    std::optional<unsigned> severities;  // sev:: bits; empty: no --severity option
+    bool exit_code_violations = false;
     bool quiet = false, verbose = false;
     bool timing = false;
     bool from_stdin() const { return input == "-"; }
@@ -273,6 +309,11 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             if (!value(o.input)) return usage_error("--input needs a file");
         } else if (a == "--report") {
             if (!value(o.report)) return usage_error("--report needs a file");
+        } else if (a == "--format") {
+            if (!value(v) || !(o.format = format_named(v)))
+                return usage_error("--format needs json, sarif, kicad-json or kicad-report");
+        } else if (a == "--baseline") {
+            if (!value(o.baseline) || o.baseline.empty()) return usage_error("--baseline needs a file");
         } else if (a == "--project") {
             if (!value(o.project) || o.project.empty()) return usage_error("--project needs a file");
         } else if (a == "--no-project") {
@@ -295,6 +336,16 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             if (a == "--only" && !only) only = CheckSet::none();
             if (const std::string bad = add_types(v, a == "--only" ? *only : skip); !bad.empty()) return usage_error(a + ": " + bad);
             o.selected = true;
+        } else if (a == "--severity-all") {
+            o.severities = sev::kAll;
+        } else if (a == "--severity-error") {
+            o.severities = o.severities.value_or(0) | sev::kError;
+        } else if (a == "--severity-warning") {
+            o.severities = o.severities.value_or(0) | sev::kWarning;
+        } else if (a == "--severity-exclusions") {
+            o.severities = o.severities.value_or(0) | sev::kExclusion;
+        } else if (a == "--exit-code-violations") {
+            o.exit_code_violations = true;
         } else if (Rules probe; rule_field(probe, a)) {
             double n = 0;
             if (!value(v) || !to_number(v, n) || n < 0 || n > kMaxUm)
@@ -342,6 +393,11 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
     if (o.no_custom_rules && !o.custom_rules.empty()) return usage_error("--rules and --no-custom-rules are exclusive");
     if (o.from_stdin() && o.project.empty() && !o.no_project)
         return usage_error("--input - needs --project FILE or --no-project (no file is found by name)");
+    if (o.kicad_format() && !o.baseline.empty())
+        return usage_error("--baseline cannot be used with --format kicad-json or kicad-report. Use json or sarif.");
+    if (o.format && o.report.empty()) return usage_error("--format needs --report");
+    if (o.timing && o.format.value_or(Format::Json) != Format::Json)
+        return usage_error("--timing is only for the json format");
     return std::nullopt;
 }
 
@@ -358,7 +414,7 @@ std::string read_rule_text(const fs::path& path) {
 // rejected), so the board can't be called clean.
 bool load_custom_rules(const fs::path& path, const std::string& text, const Board& b, Rules& rules,
                        std::vector<std::string>& notes, bool creepage) {
-    auto file = std::make_shared<RuleFile>(parse_board_rules(text, b));
+    auto file = std::make_shared<RuleFile>(parse_board_rules(text, b, rules.class_assignments.get()));
     if (!creepage)
         for (auto& r : file->rules)
             for (const auto& k : r.constraints)
@@ -395,6 +451,17 @@ bool load_custom_rules(const fs::path& path, const std::string& text, const Boar
     return incomplete;
 }
 
+// The earlier report of --baseline. A pipe is a file too: --baseline <(git show main:drc.json).
+Baseline load_baseline(const std::string& path) {
+    std::error_code ec;
+    std::ifstream f(path, std::ios::binary);
+    std::ostringstream text;
+    if (f && !fs::is_directory(path, ec)) text << f.rdbuf();
+    else f.setstate(std::ios::badbit);
+    if (f.bad()) throw std::runtime_error("cannot read the baseline " + path);
+    return read_baseline(text.str(), path);
+}
+
 // The stages for -v, one per line, in milliseconds, after the report is written (formatting it
 // is a stage; with no report it is 0).
 std::string verbose_timing(const ReportTiming& t) {
@@ -412,6 +479,30 @@ std::string verbose_timing(const ReportTiming& t) {
 
 // The custom rules next to a board: same name, .kicad_dru extension.
 fs::path rules_for(const fs::path& board) { return fs::path(board).replace_extension(".kicad_dru"); }
+
+// The report in one of KiCad's formats. With `timing`, adds the time it takes to format it, as
+// write_json does.
+void write_kicad(std::ostream& os, const Options& o, const Board& b, const Rules& rules, const DrcResult& r, ReportTiming* timing) {
+    const auto t0 = std::chrono::steady_clock::now();
+    KicadReportOptions opt;
+    if (o.severities) {
+        opt.errors = (*o.severities & sev::kError) != 0;
+        opt.warnings = (*o.severities & sev::kWarning) != 0;
+        opt.exclusions = (*o.severities & sev::kExclusion) != 0;
+    }
+    for (const char* type : r.checks.types(false)) opt.not_checked.push_back(type);
+    if (o.no_creepage) opt.not_checked.push_back(vt::kCreepage);
+    const KicadReport report = make_kicad_report(b, rules, r, o.input, opt);
+    std::ostringstream text;
+    if (o.format == Format::KicadJson) write_kicad_json(text, report);
+    else write_kicad_text(text, report);
+    if (timing) {
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        timing->stages[Stage::Write] += secs;
+        timing->total += secs;
+    }
+    os << text.str();
+}
 
 bool same_file(const std::string& a, const std::string& b) {
     std::error_code ec;
@@ -515,16 +606,25 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
     // The files this run reads, or finds next to the board (a board on standard input has none).
     std::vector<std::string> inputs;
     if (!o.report.empty() && o.report != "-") {
-        if (!o.from_stdin()) inputs.push_back(o.input);
+        if (!o.from_stdin()) {
+            inputs.push_back(o.input);
+            inputs.push_back(project_for(o.input).string());
+            inputs.push_back(rules_for(o.input).string());
+        }
         if (!o.project.empty()) inputs.push_back(o.project);
-        else if (!o.from_stdin()) inputs.push_back(project_for(o.input).string());
         if (!o.custom_rules.empty()) inputs.push_back(o.custom_rules);
-        else if (!o.from_stdin()) inputs.push_back(rules_for(o.input).string());
         for (const auto& f : inputs)
             if (same_file(o.report, f)) {
                 err << "hyperdrc: --report must not name the input file, its project or its custom rules\n";
                 return kExitUsage;
             }
+        if (!o.baseline.empty()) {
+            inputs.push_back(o.baseline);
+            if (same_file(o.report, o.baseline)) {
+                err << "hyperdrc: --report must not name the baseline: its new findings would be known in the next run\n";
+                return kExitUsage;
+            }
+        }
     }
     try {
         const auto t_start = std::chrono::steady_clock::now();
@@ -543,6 +643,8 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         const auto threads = static_cast<unsigned>(o.threads);
         Board b = o.from_stdin() ? load_board(in, &timing.stages, threads, what) : load_board(o.input, &timing.stages, threads, what);
         StageTimer read_rules(&timing.stages, Stage::ReadRules);
+        std::optional<Baseline> baseline;
+        if (!o.baseline.empty()) baseline = load_baseline(o.baseline);
         Rules rules;
         std::vector<std::string> rule_notes;
         if (!o.no_project) {
@@ -553,6 +655,9 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                 load_project(proj, rules, rule_notes);
                 rule_notes.insert(rule_notes.begin(), "rules from " + proj.string());
             } else {
+                // With no project, KiCad's Default net class supplies DEFAULT_UVIA_DIAMETER
+                // after the board minimum (DRC_ENGINE::loadImplicitRules, 10.0.9).
+                rules.min_microvia_diameter = 300000;
                 rule_notes.push_back("no project file " + proj.string() + "; using KiCad's default rules");
             }
         }
@@ -617,8 +722,10 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         dopt.propagate_nets = !o.keep_nets;
         dopt.creepage = !o.no_creepage;
         dopt.creepage_kicad = o.creepage_kicad;
-        dopt.max_per_type = o.max_per_type;
+        if (!baseline && rules.exclusions.empty()) dopt.max_per_type = o.max_per_type;
         dopt.checks = o.checks;
+        // With a baseline, mark the known findings before some are left out: see mark_known.
+        if (!baseline) dopt.severities = o.severities;
         DrcResult r = run_drc(b, rules, dopt);
         if (r.ambiguous_paths) {
             incomplete = true;
@@ -728,6 +835,31 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                                                 : " backdrilled or post-machined via(s) or pad(s) near other copper (a path down the bore to "
                                                   "what is left of the plating isn't searched)"));
         }
+        if (baseline)
+            if (const std::size_t n = mark_known(b, r, *baseline))
+                b.notes.push_back(std::to_string(n) + " finding(s) have an item with no UUID in the board file: they can't be "
+                                                      "compared with the baseline and count as new");
+        if (baseline && o.severities) select_severities(r, *o.severities);
+        // How many findings were left out, and how many of the unconfirmed exclusions are still in.
+        const std::size_t hidden = count_severities(r, sev::kAll & ~o.severities.value_or(sev::kAll));
+        const std::size_t unconfirmed = static_cast<std::size_t>(
+            std::count_if(r.violations.begin(), r.violations.end(), [](const Violation& v) { return v.exclusion == Violation::kUnconfirmed; }));
+        if (unconfirmed)
+            b.notes.push_back(std::to_string(unconfirmed) +
+                              " finding(s) named by a DRC exclusion are still counted. "
+                              "HyperDRC cannot confirm which rule or marker KiCad uses.");
+        // Exclusions are asked for, and one of the findings left out can be excluded in KiCad.
+        if (r.exclusions_unconfirmed > unconfirmed && o.severities && (*o.severities & sev::kExclusion)) {
+            incomplete = true;
+            b.notes.push_back(std::to_string(r.exclusions_unconfirmed - unconfirmed) +
+                              " finding(s) named by a DRC exclusion are not reported. HyperDRC cannot confirm the "
+                              "exclusion, so --severity-exclusions can miss them");
+        }
+        // What counts, less what the baseline knows. The total is not from the list, so a limit on the
+        // list can't change it.
+        if (o.max_per_type && !dopt.max_per_type) limit_per_type(r, *o.max_per_type);
+        const std::size_t known = count_known(r);
+        const std::size_t fresh = count_severities(r, o.severities.value_or(sev::kError | sev::kWarning)) - known;
         timing.stages.merge(r.times);
         timing.total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
         // Formatting the report is timed when the times are wanted (in the report or on stderr).
@@ -738,20 +870,35 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             err << "checked " << r.shapes << " shapes (" << r.pairs_tested << " pair tests) on " << r.threads_used
                 << " thread(s) in " << r.seconds << " s\n";
         }
+        auto write_report = [&](std::ostream& os) {
+            if (o.kicad_format()) return write_kicad(os, o, b, rules, r, report_timing);
+            if (o.format != Format::Sarif) return write_json(os, b, rules, r, o.input, report_timing, o.timing, !incomplete);
+            const auto t0 = std::chrono::steady_clock::now();
+            write_sarif(os, b, rules, r, o.input, !incomplete);
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            timing.stages[Stage::Write] += secs;
+            timing.total += secs;
+        };
+        const bool summary = !o.quiet && o.report != "-";
+        if ((summary || o.kicad_format()) && r.exclusions_unconfirmed)
+            err << "hyperdrc: warning: " << r.exclusions_unconfirmed
+                << " unconfirmed DRC exclusion(s). These findings retain their error or warning severity.\n";
         if (!o.report.empty()) {
+            // HyperDRC's own report says what was not checked; KiCad's formats can't.
+            if (incomplete && o.kicad_format())
+                err << "hyperdrc: the check is not complete, and a report in KiCad's format can't say so (-v gives the reasons)\n";
             if (o.report == "-") {
-                write_json(out, b, rules, r, o.input, report_timing, o.timing, !incomplete);
+                write_report(out);
             } else {
-                write_report_atomic(o.report, inputs, [&](std::ostream& f) {
-                    write_json(f, b, rules, r, o.input, report_timing, o.timing, !incomplete);
-                });
+                write_report_atomic(o.report, inputs, [&](std::ostream& f) { write_report(f); });
             }
         }
         if (o.verbose) err << verbose_timing(timing);
-        const std::size_t total = count_all(r);  // with those --max-per-type removed
-        if (!o.quiet && o.report != "-") {
-            out << total << " violation" << (total == 1 ? "" : "s");
-            auto counts = count_by_type(r);
+        if (summary) {
+            out << fresh << (baseline ? " new" : "") << " violation" << (fresh == 1 ? "" : "s");
+            auto counts = r.removed_new;
+            for (const auto& v : r.violations)
+                if (counted(r, v) && !v.known) ++counts[v.type];
             if (!counts.empty()) {
                 out << " (";
                 bool first = true;
@@ -761,14 +908,28 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                 }
                 out << ")";
             }
+            if (baseline) out << ", " << known << " known in the baseline";
+            if (const std::size_t n = o.severities ? 0 : r.excluded) out << ", " << n << " excluded";
             out << "\n";
             long shown = 0;
             for (const auto& v : r.violations) {
                 if (shown >= o.max_print) break;
+                if (v.known || !counted(r, v)) continue;
                 out << "  " << describe(b, v) << "\n";
                 ++shown;
             }
-            if (static_cast<long>(total) > shown && shown > 0) out << "  ... and " << (static_cast<long>(total) - shown) << " more\n";
+            if (static_cast<long>(fresh) > shown && shown > 0)
+                out << "  ... and " << (static_cast<long>(fresh) - shown) << " more\n";
+            if (hidden) {
+                out << "not reported (severity):";
+                bool first = true;
+                for (const auto& [severity, n] : r.by_severity) {
+                    if (severity_bit(severity) & *o.severities) continue;
+                    out << (first ? " " : ", ") << severity << ": " << n;
+                    first = false;
+                }
+                out << "\n";
+            }
             if (!r.removed.empty()) {
                 out << "removed by --max-per-type " << *o.max_per_type << ":";
                 bool first = true;
@@ -780,15 +941,15 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             }
             if (std::size_t n = zones_not_checked(b))
                 out << "not checked yet: " << n << " zones (not filled)\n";
+            if (b.items_not_checked)
+                out << "not checked yet: " << b.items_not_checked << " items (the report's notes name their kinds; -v shows them)\n";
             if (o.selected && !r.checks.types(false).empty()) {
                 out << "not checked (not selected):";
                 for (const char* t : r.checks.types(false)) out << " " << t;
                 out << "\n";
             }
-            if (b.items_not_checked)
-                out << "not checked yet: " << b.items_not_checked << " items (the report's notes name their kinds; -v shows them)\n";
         }
-        if (total > 0) return kExitViolations;
+        if (fresh) return o.exit_code_violations ? kExitKicadViolations : kExitViolations;
         return incomplete ? kExitIncomplete : kExitClean;
     } catch (const ParseError& e) {
         err << "hyperdrc: " << (o.from_stdin() ? "standard input" : o.input) << ": " << e.what() << "\n";

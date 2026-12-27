@@ -47,6 +47,7 @@ Run run_stdin(std::vector<std::string> args, const std::string& text) {
     fs::remove(path);
     return {rc, o.str(), e.str()};
 }
+
 // Writes the board and a project next to it that ignores the dangling types.
 fs::path write_board(const std::string& name, const std::string& text) {
     fs::path in = hd::test::write_tmp(name, text);
@@ -293,6 +294,187 @@ TEST_CASE("cli writes the JSON report to a file or stdout", "[cli]") {
     CHECK_FALSE(fs::exists(dir.string() + ".hyperdrc-tmp"));
 }
 
+TEST_CASE("cli protects both projects when --project selects another file", "[cli]") {
+    const auto board = hd::test::write_tmp("cli_projects.kicad_pcb", bad_board());
+    const auto adjacent = hd::test::write_tmp("cli_projects.kicad_pro", "{}\r\n");
+    const auto selected = hd::test::write_tmp("cli_selected.kicad_pro", "{}\n");
+    const auto report = hd::test::tmp_dir() / "cli_projects.json";
+    const fs::path tmp = report.string() + ".hyperdrc-tmp";
+    fs::remove(report);
+    fs::remove(tmp);
+    auto protect = [&](const fs::path& output, const fs::path& project) {
+        const Run r = run({"--input", board.string(), "--project", project.string(), "--report", output.string()});
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring("must not name"));
+        CHECK(hd::test::read_file(adjacent) == "{}\r\n");
+        CHECK(hd::test::read_file(selected) == "{}\n");
+    };
+    for (const auto& file : {adjacent, selected}) {
+        protect(file, selected);
+        protect(file.parent_path() / "." / file.filename(), selected);
+        fs::create_hard_link(file, report);
+        protect(report, selected);
+        CHECK(fs::equivalent(file, report));
+        fs::remove(report);
+        CHECK_FALSE(fs::exists(report));
+    }
+    fs::remove(adjacent);
+    CHECK(run({"--input", board.string(), "--project", selected.string(), "--report", adjacent.string()}).rc == kExitUsage);
+    CHECK_FALSE(fs::exists(adjacent));
+}
+
+TEST_CASE("cli protects the board's custom rules in every report format", "[cli]") {
+    const auto in = hd::test::write_tmp("cli_protect.kicad_pcb", bad_board());
+    const std::string rules = "(version 1)\r\n(rule test (constraint clearance (min 0.5mm)))\r\n";
+    const auto dru = hd::test::write_tmp("cli_protect.kicad_dru", rules);
+    const auto alias = dru.parent_path() / "." / dru.filename();
+    const auto project = hd::test::write_tmp("cli_other.kicad_pro", "{}");
+    const auto report = hd::test::tmp_dir() / "cli_protect.json";
+    fs::remove(report);
+    auto protect = [&](const fs::path& path, std::vector<std::string> options) {
+        options.insert(options.end(), {"--input", in.string(), "--report", path.string()});
+        const Run r = run(options);
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring("custom rules"));
+        CHECK(hd::test::read_file(dru) == rules);
+        CHECK_FALSE(fs::exists(report));
+    };
+    protect(dru, {});
+    protect(alias, {"--no-custom-rules"});
+    protect(dru, {"--project", project.string()});
+    fs::create_hard_link(dru, report);
+    for (const auto& opts : {std::vector<std::string>{"--project", project.string()}, {"--no-project"}}) {
+        std::vector<std::string> args = opts;
+        args.insert(args.end(), {"--input", in.string(), "--report", report.string()});
+        const Run r = run(args);
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring("custom rules"));
+        CHECK(hd::test::read_file(dru) == rules);
+        CHECK(fs::equivalent(dru, report));
+    }
+    for (const char* format : {"json", "sarif", "kicad-json", "kicad-report"}) {
+        INFO(format);
+        for (const auto& path : {dru, alias, report}) {
+            const Run r = run({"--format", format, "--input", in.string(), "--report", path.string()});
+            CHECK(r.rc == kExitUsage);
+            CHECK_THAT(r.err, ContainsSubstring("custom rules"));
+            CHECK(hd::test::read_file(dru) == rules);
+        }
+    }
+    fs::remove(report);
+    const auto invalid = (hd::test::tmp_dir() / std::string(4097, 'x')).string();
+    const Run failed = run({"--input", in.string(), "--report", invalid});
+    CHECK(failed.rc == kExitError);
+    CHECK_FALSE(failed.err.empty());
+    CHECK(hd::test::read_file(dru) == rules);
+    fs::remove(dru);
+    CHECK(run({"--input", in.string(), "--report", dru.string()}).rc == kExitUsage);
+    CHECK_FALSE(fs::exists(dru));
+}
+
+TEST_CASE("reports protect explicit inputs on stdin, adjacent files and the baseline", "[cli][baseline]") {
+    const auto board = hd::test::write_tmp("mixed_guard.kicad_pcb", bad_board());
+    const auto pro = hd::test::write_tmp("mixed_guard.kicad_pro", "{}");
+    const auto dru = hd::test::write_tmp("mixed_guard.kicad_dru", "(version 1)");
+    const auto project = hd::test::write_tmp("mixed_alt.kicad_pro", "{}");
+    const auto rules = hd::test::write_tmp("mixed_alt.kicad_dru", "(version 1)");
+    const auto base = hd::test::write_tmp("mixed_guard_base.json", "baseline must not be opened");
+    const auto report = hd::test::tmp_dir() / "mixed_guard.json";
+    const fs::path tmp = report.string() + ".hyperdrc-tmp";
+    fs::remove(report);
+    fs::remove(tmp);
+    // Even with --project, protect the project next to the board.
+    for (const auto& dest : {pro, pro.parent_path() / "." / pro.filename()}) {
+        const auto r = run({"--input", board.string(), "--project", project.string(), "--report", dest.string()});
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring("must not name"));
+        CHECK(hd::test::read_file(pro) == "{}");
+        CHECK_FALSE(fs::exists(dest.string() + ".hyperdrc-tmp"));
+    }
+    for (bool pipe : {false, true}) {
+        const std::vector<std::string> args{"--input", pipe ? "-" : board.string(), "--project", project.string(), "--rules", rules.string(),
+                                            "--baseline", base.string(), "--format", "sarif", "--report", report.string()};
+        for (const auto& file : {board, pro, dru, project, rules, base}) {
+            if (pipe && (file == board || file == pro || file == dru)) continue;
+            const auto original = hd::test::read_file(file);
+            CAPTURE(pipe, file);
+            fs::create_hard_link(file, report);
+            const Run r = pipe ? run_stdin(args, bad_board()) : run(args);
+            CHECK(r.rc == kExitUsage);
+            CHECK_THAT(r.err, ContainsSubstring("must not name"));
+            CHECK(hd::test::read_file(file) == original);
+            CHECK(fs::equivalent(file, report));
+            fs::remove(report);
+        }
+    }
+    // An unrelated file with the old .hyperdrc-tmp suffix is left intact by atomic writes.
+    hd::test::write_tmp(tmp.filename().string(), "unrelated data");
+    CHECK(run({"--input", board.string(), "--report", report.string()}).rc == kExitViolations);
+    CHECK(hd::test::read_file(tmp) == "unrelated data");
+    CHECK(fs::exists(report));
+    fs::remove(report);
+    fs::remove(tmp);
+}
+
+TEST_CASE("cli writes the report in KiCad's two formats", "[cli]") {
+    auto in = write_board("cli_format.kicad_pcb", bad_board());
+    auto rep = hd::test::tmp_dir() / "cli_format.out";
+    fs::remove(rep);
+    Run r = run({"--input", in.string(), "--report", rep.string(), "--format", "kicad-json", "-q"});
+    CHECK(r.rc == kExitViolations);
+    const std::string j = hd::test::read_file(rep);
+    CHECK(j.rfind("{\n    \"$schema\": \"https://schemas.kicad.org/drc.v1.json\",\n", 0) == 0);
+    CHECK_THAT(j, ContainsSubstring("\"source\": \"cli_format.kicad_pcb\""));
+    CHECK_THAT(j, ContainsSubstring("\"type\": \"clearance\""));
+    CHECK_FALSE(fs::exists(rep.string() + ".hyperdrc-tmp"));
+
+    // On stdout: only the report. -v adds the time to write it to the stages on stderr.
+    Run t = run({"--input", in.string(), "--format", "kicad-report", "--report", "-", "-v"});
+    CHECK(t.rc == kExitViolations);
+    CHECK(t.out.rfind("** Drc report for cli_format.kicad_pcb **\n", 0) == 0);
+    CHECK_THAT(t.out, ContainsSubstring("** Found 1 DRC violations **\n[clearance]: Clearance violation"));
+    CHECK_THAT(t.out, ContainsSubstring("** End of Report **\n"));
+    CHECK_THAT(t.err, ContainsSubstring("write"));
+
+    // The default is HyperDRC's own format, and can be named.
+    Run own = run({"--input", in.string(), "--format", "json", "--report", "-", "--timing"});
+    CHECK_THAT(own.out, ContainsSubstring("\"complete\": true"));
+
+    // A check that is switched off is in the list of ignored checks.
+    auto creepage_listed = [&](std::vector<std::string> more) {
+        std::vector<std::string> args = {"--input", in.string(), "--format", "kicad-json", "--report", "-"};
+        args.insert(args.end(), more.begin(), more.end());
+        return run(args).out.find("\"key\": \"creepage\"") != std::string::npos;
+    };
+    CHECK_FALSE(creepage_listed({}));
+    CHECK(creepage_listed({"--no-creepage"}));
+
+    auto usage = [](std::vector<std::string> a, const std::string& msg) {
+        Run u = run(a);
+        CHECK(u.rc == kExitUsage);
+        CHECK_THAT(u.err, ContainsSubstring(msg));
+    };
+    usage({"--input", in.string(), "--report", "-", "--format"}, "--format needs json, sarif, kicad-json or kicad-report");
+    usage({"--input", in.string(), "--report", "-", "--format", "xml"}, "--format needs json, sarif, kicad-json or kicad-report");
+    usage({"--input", in.string(), "--format", "kicad-json"}, "--format needs --report");
+    usage({"--input", in.string(), "--report", "-", "--format", "kicad-json", "--timing"}, "--timing is only for the json format");
+}
+
+TEST_CASE("cli says that a report in KiCad's format does not show an incomplete check", "[cli]") {
+    Pcb p;
+    p.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND");
+    auto in = write_board("cli_format_part.kicad_pcb", p.str());
+    hd::test::write_tmp("cli_format_part.kicad_dru",
+                        "(version 1)\n(rule odd (condition \"A.NoSuchField == 1\") (constraint clearance (min 0.1mm)))\n");
+    Run k = run({"--input", in.string(), "--format", "kicad-json", "--report", "-", "-q"});
+    CHECK(k.rc == kExitIncomplete);
+    CHECK_THAT(k.err, ContainsSubstring("the check is not complete, and a report in KiCad's format can't say so"));
+    Run own = run({"--input", in.string(), "--report", "-", "-q"});
+    CHECK(own.rc == kExitIncomplete);
+    CHECK_THAT(own.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(own.err, !ContainsSubstring("KiCad's format"));
+}
+
 TEST_CASE("cli reports unsupported overlapping pad shapes as incomplete", "[cli]") {
     Pcb p;
     p.edge_rect(-5, -5, 5, 5);
@@ -379,10 +561,16 @@ TEST_CASE("cli reads the project next to the board, or the one given", "[cli]") 
     CHECK_THAT(np.out, ContainsSubstring("track_width: 1"));
     CHECK_THAT(np.out, ContainsSubstring("via_diameter: 1"));
     CHECK_THAT(np.out, ContainsSubstring("drill_out_of_range: 1"));
+    Pcb micro;
+    micro.raw(R"((via micro (at 0 0) (size 0.25) (drill 0.1) (layers "F.Cu" "B.Cu") (net 1)))");
+    const auto uv = hd::test::write_tmp("no_pro_micro.kicad_pcb", micro.str());
+    CHECK_THAT(run({"--input", uv.string(), "--only", "via_diameter"}).out, ContainsSubstring("via_diameter: 1"));
+    CHECK_THAT(run({"--input", uv.string(), "--project", other.string(), "--only", "via_diameter"}).out, ContainsSubstring("0 violations"));
     // --no-project keeps HyperDRC defaults (size checks off)
-    Run no_proj = run({"--input", no_pro.string(), "--no-project", "--skip", "track_dangling,via_dangling,unconnected_items"});
-    CHECK(no_proj.rc == kExitIncomplete);
-    CHECK_THAT(no_proj.out, ContainsSubstring("0 violations"));
+    const auto defaults = run({"--input", no_pro.string(), "--no-project"});
+    CHECK(defaults.rc == kExitViolations);
+    CHECK_THAT(defaults.out, ContainsSubstring("track_dangling: 1") && ContainsSubstring("via_dangling: 1"));
+    CHECK_THAT(defaults.out, !ContainsSubstring("track_width") && !ContainsSubstring("via_diameter"));
     fs::remove(pro);
 }
 
@@ -414,10 +602,10 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
 
     // a rule HyperDRC can't apply: listed, and the exit code says the board isn't proven clean
     rules("(version 1)\n(rule relax (condition \"A.NetName == 'GND' && B.NetName == '+5V'\") (constraint clearance (min 0.1mm)))\n"
-          "(rule areas (condition \"A.getField('Part') == 'test'\") (constraint clearance (min 1mm)))\n");
+          "(rule areas (condition \"A.inNetChain('bus')\") (constraint clearance (min 1mm)))\n");
     Run part = run({"--input", in.string(), "-v", "--report", "-"});
     CHECK(part.rc == kExitIncomplete);
-    CHECK_THAT(part.err, ContainsSubstring("custom rule 'areas' (line 3) not applied: condition uses getField()"));
+    CHECK_THAT(part.err, ContainsSubstring("custom rule 'areas' (line 3) not applied: condition uses inNetChain()"));
     CHECK_THAT(part.out, ContainsSubstring("\"status\": \"not applied\""));
     CHECK_THAT(part.out, ContainsSubstring("\"complete\": false"));
 
@@ -442,6 +630,20 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
         CHECK_THAT(rejected.err, ContainsSubstring("KiCad rejects the file"));
         CHECK_THAT(rejected.out, ContainsSubstring("\"complete\": false"));
     }
+
+    // component classes: applied, unless the project's assignments can't be settled
+    rules("(version 1)\n(rule cls (condition \"A.hasComponentClass('x')\") (constraint clearance (min 1mm)))\n");
+    CHECK(run({"--input", in.string(), "--clearance-um", "100"}).rc == kExitClean);
+    auto cls_pro = hd::test::write_tmp("dru_board.kicad_pro", R"({"board":{"design_settings":{"rule_severities":{"track_dangling":"ignore"}}}, "component_class_settings": {"assignments": [
+        {"component_class": "x", "conditions_operator": "ALL", "conditions": {"FOOTPRINT_FIELD": {"primary": "f", "secondary": "v"}}}]}})");
+    CHECK(run({"--input", in.string(), "--clearance-um", "100"}).rc == kExitClean);
+    hd::test::write_tmp("dru_board.kicad_pro", R"j({"board":{"design_settings":{"rule_severities":{"track_dangling":"ignore"}}}, "component_class_settings": {"assignments": [
+        {"component_class": "x", "conditions_operator": "ALL", "conditions": {"CUSTOM": {"primary": "A.fromTo('R1', 'R2')"}}}]}})j");
+    Run cls = run({"--input", in.string(), "--clearance-um", "100", "-v"});
+    CHECK(cls.rc == kExitIncomplete);
+    CHECK_THAT(cls.err, ContainsSubstring("custom rule 'cls' (line 2) not applied: condition uses component classes, and the project's "
+                                          "assignment of component class 'x' uses fromTo()"));
+    hd::test::write_tmp(cls_pro.filename().string(), hd::test::kIgnoreDanglingProject);
 
     // a rule file KiCad would reject: no custom rule is applied
     rules("(version 1)\n(rule relax (constraint clearance (min 0.1)))\n(rule other (frob))\n");
@@ -475,11 +677,13 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     // Physical distances are outside our scope, but a condition that can
     // affect a keepout must not silently disappear.
     rules("(version 1)\n(rule p (condition \"A.intersectsArea('A')\") (constraint physical_clearance (min 1mm)))\n");
+    Run supported = run({"--input", in.string(), "--clearance-um", "100", "-v", "--report", "-"});
+    CHECK(supported.rc == 0);
+    CHECK_THAT(supported.out, ContainsSubstring("\"complete\": true"));
+    rules("(version 1)\n(rule p (condition \"A.intersectsArea('A') && A.inNetChain('bus')\") (constraint physical_clearance (min 1mm)))\n");
     Run area = run({"--input", in.string(), "--clearance-um", "100", "-v", "--report", "-"});
     CHECK(area.rc == kExitIncomplete);
-    CHECK_THAT(area.err, ContainsSubstring("custom rule 'p' (line 2) not applied"));
-    CHECK_THAT(area.err, ContainsSubstring("0 applied, 1 not applied, 0 only with constraints"));
-    CHECK_THAT(area.out, ContainsSubstring("\"status\": \"not applied\""));
+    CHECK_THAT(area.err, ContainsSubstring("custom rule 'p' (line 2) not applied: condition uses inNetChain()"));
     CHECK_THAT(area.out, ContainsSubstring("\"complete\": false"));
 
     rules("(version 1)\n(rule p (condition \"A.intersectsArea('cut')\") (constraint physical_clearance (min 1mm)))\n");
@@ -488,7 +692,6 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK_THAT(distance.err, ContainsSubstring("0 applied, 0 not applied, 1 only with constraints"));
     CHECK_THAT(distance.out, ContainsSubstring("\"status\": \"not checked\""));
     CHECK_THAT(distance.out, ContainsSubstring("\"complete\": true"));
-
     // an unreadable rule file is an error
     fs::remove(dru);
     fs::create_directory(dru);
@@ -667,7 +870,8 @@ TEST_CASE("cli --rules names the custom rules file", "[cli]") {
     CHECK(gone.rc == kExitError);
     CHECK_THAT(gone.err, ContainsSubstring("cannot read"));
     // The report may not overwrite a rule file: the named one, or the one next to the board.
-    for (const auto& [rep, extra] : {std::pair<fs::path, std::vector<std::string>>{other, {"--rules", other.string()}}, {beside, {}}}) {
+    for (const auto& [rep, extra] : {std::pair<fs::path, std::vector<std::string>>{other, {"--rules", other.string()}},
+                                     {beside, {}}, {beside, {"--rules", other.string()}}, {beside, {"--no-custom-rules"}}}) {
         const std::string before = hd::test::read_file(rep);
         std::vector<std::string> args{"--input", in.string(), "--no-project", "--report", rep.string()};
         args.insert(args.end(), extra.begin(), extra.end());
@@ -1005,7 +1209,7 @@ TEST_CASE("cli checks path order only when the rule reads the changed item", "[c
     CHECK(check(call, "disallow track", false, "F.Cu",
                 " (rule override (severity ignore) (constraint disallow track))") == kExitClean);
     CHECK(check(call, width, false, "F.Cu", " (rule rejected (constraint BAD))") == kExitIncomplete);
-    CHECK(check("A.getField('Reference') == 'J1' && " + call, width, false) == kExitIncomplete);
+    CHECK(check("A.inNetChain('bus') && " + call, width, false) == kExitIncomplete);
     // Only one of these tracks is on the graph-order path. Check both orders.
     CHECK(check("A.Width == 0.2mm && " + call, width, true) == kExitIncomplete);
     CHECK(check("A.Width == 0.4mm && " + call, width, true) == kExitIncomplete);

@@ -13,6 +13,7 @@
 #include "hd/polygon.hpp"
 #include "hd/polyset.hpp"
 #include "kicad_arc.hpp"
+#include "kicad_collide.hpp"
 
 namespace hd {
 
@@ -199,19 +200,6 @@ std::vector<P> rounded_polygon(const PadCopper& c, std::int64_t hx, std::int64_t
     std::vector<P> out;
     if (!corner_polygon(corners, max_error, outside, out)) return {};
     return out;
-}
-
-// SHAPE_LINE_CHAIN_BASE::PointInside: crossings of a ray to the right, so of a rectangle's edges
-// the left and the bottom one are inside and the right and the top one are not.
-bool point_inside(const std::vector<P>& poly, P p) {
-    if (poly.size() < 3) return false;
-    bool inside = false;
-    for (std::size_t i = 0; i < poly.size(); ++i) {
-        const P a = poly[i], b = poly[(i + 1) % poly.size()];
-        if ((a.y >= p.y) == (b.y >= p.y)) continue;
-        if (p.x - a.x < kicad_int::rescale(b.x - a.x, p.y - a.y, b.y - a.y)) inside = !inside;
-    }
-    return inside;
 }
 
 // A custom pad's copper is the union of its anchor and primitives. KiCad makes a polygon of each,
@@ -417,7 +405,7 @@ std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error) {
     if (poly.size() < 3) return std::nullopt;
     const P pos = to_p(pad.at);
     // SHAPE_POLY_SET::Collide(pos, 0): inside or on an outline edge.
-    bool on_pad = point_inside(poly, pos);
+    bool on_pad = kicad_int::point_inside(poly, pos);
     for (std::size_t k = 0; !on_pad && k < poly.size(); ++k)
         if (kicad_int::squared_distance(poly[k], poly[(k + 1) % poly.size()], pos) == 0) on_pad = true;
     if (!on_pad) return 0.0;
@@ -465,7 +453,7 @@ std::optional<double> combined_pad_annulus(const Pad& pad, int layer, const std:
         const auto visit = [&](const polyset::Ring& ring) {
             std::vector<P> points;
             for (const auto& q : ring) points.push_back({q.x, q.y});
-            if (point_inside(points, pos)) inside = !inside;
+            if (kicad_int::point_inside(points, pos)) inside = !inside;
             for (std::size_t i = 0; i < points.size(); ++i)
                 if (kicad_int::squared_distance(points[i], points[(i + 1) % points.size()], pos) == 0) boundary = true;
             if (points.size() >= 3) width = std::min(width, ring_width(points, slot));
@@ -502,7 +490,7 @@ PadHit pad_hit(const Pad& pad, P p, double max_error) {
         const std::vector<P> poly = pad_polygon(c, pad.at, pad.angle, max_error);
         if (poly.empty()) {
             hit = custom_hit(c, to_vec(p), max_error);
-        } else if (point_inside(poly, p)) {
+        } else if (kicad_int::point_inside(poly, p)) {
             hit = PadHit::Yes;
         }
         if (hit == PadHit::Yes) return hit;

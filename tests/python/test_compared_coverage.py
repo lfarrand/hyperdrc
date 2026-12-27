@@ -88,6 +88,9 @@ class Tree(unittest.TestCase):
             self.assertIn("--all-track-errors", cmd)
         else:
             self.comparisons.append((board, cmd[cmd.index("-q") + 1:]))
+            if "--exit-code-violations" not in cmd and "--format" in cmd:
+                self.assertIn("--creepage-kicad", cmd)
+                self.assertIn("--all-track-errors", cmd)
         self.assertNotIn("GCOV_PREFIX_STRIP", env)
         for source, p in self.notes.items():
             if source != self.no_counters_for:
@@ -131,11 +134,41 @@ class GateTests(Tree):
         self.assertEqual(data["files"]["h.hpp"], {"not_run": 1, "lines": 3, "where": "2"})  # run in one file is run
         self.assertEqual(list(data["files"]), ["a.cpp", "b.cpp", "h.hpp"])                  # not the C++ library
 
-    def test_it_runs_each_compared_board_one_time(self):
+    def test_each_board_runs_once_in_each_compared_format(self):
         self.set_baseline(7, a_cpp=7)
         self.main()
         names = [os.path.splitext(os.path.basename(b))[0] for b in self.boards]
         self.assertEqual(sorted(names), sorted([os.path.basename(d) for d in bench.DEMOS] + ["one", "two"]))
+        self.assertCountEqual(self.comparisons, [(b, bench.KICAD_REPORT_OPTIONS) for b in self.boards])
+
+    def test_severity_runs_only_on_the_two_compared_boards(self):
+        boards = [name + ".kicad_pcb" for name in bench.SEVERITY_BOARDS]
+        cc.run_boards("hd", boards + ["another.kicad_pcb"], self.tmp, self.runner, jobs=1)
+        runs = [(b, args) for b, args in self.comparisons if "--exit-code-violations" in args]
+        self.assertEqual(runs, [(b, opts + ["--exit-code-violations"]) for b in boards for opts in bench.SEVERITY_OPTIONS])
+
+    def test_only_severity_runs_accept_exit_five(self):
+        def use_five(cmd, **kw):
+            result = self.runner(cmd, **kw)
+            if "--exit-code-violations" in cmd or ("kicad-json" in cmd and bad):
+                result.returncode = 5
+            return result
+        bad = False
+        cc.run_boards("hd", ["severities.kicad_pcb"], self.tmp, use_five, jobs=1)
+        bad = True
+        with self.assertRaisesRegex(cc.CoverageError, "kicad-json.*exit 5"):
+            cc.run_boards("hd", ["severities.kicad_pcb"], self.tmp, use_five, jobs=1)
+
+    def test_no_stale_report_after_a_failed_second_run(self):
+        run = self.runner
+
+        def no_report(cmd, **kw):
+            if "kicad-json" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return run(cmd, **kw)
+        self.runner = no_report
+        self.set_baseline(7, a_cpp=7)
+        self.assertNoNumber("no report")
 
     def test_above_the_baseline_fails_and_names_the_files(self):
         self.set_baseline(6, a_cpp=5, h_hpp=1)
@@ -178,7 +211,8 @@ class GateTests(Tree):
         self.write(os.path.join(self.tmp, "comment_only.kicad_dru"), "(version 1)\n# creepage is disabled here\n(rule r (constraint clearance (min 0.2mm)))\n")
         cc.run_boards("hd", [slot, plain, other, commented], self.tmp, self.runner, jobs=1)
         self.assertEqual(self.boards, [slot, plain, other, commented])
-        self.assertEqual(self.comparisons, [(slot, ["--all-track-errors"])])
+        phys = [(b, args) for b, args in self.comparisons if "--format" not in args]
+        self.assertEqual(phys, [(slot, ["--all-track-errors"])])
 
     def test_invalid_json_report_fails_physical_creepage_run(self):
         self.write(os.path.join(self.root, "tests/kicad/one.kicad_dru"), "(version 1) (rule r (constraint creepage (min 1mm)))\n")
@@ -186,7 +220,7 @@ class GateTests(Tree):
 
         def bad_json(cmd, **kw):
             res = run(cmd, **kw)
-            if cmd[0] != "gcov" and "--timing" not in cmd:
+            if cmd[0] != "gcov" and "--timing" not in cmd and "--format" not in cmd:
                 self.write(cmd[cmd.index("--report") + 1], "{bad")
             return res
         self.runner = bad_json
@@ -199,7 +233,7 @@ class GateTests(Tree):
 
         def fail_phys(cmd, **kw):
             res = run(cmd, **kw)
-            if cmd[0] != "gcov" and "--timing" not in cmd:
+            if cmd[0] != "gcov" and "--timing" not in cmd and "--format" not in cmd:
                 return subprocess.CompletedProcess(cmd, 1, "", "phys failed")
             return res
         self.runner = fail_phys

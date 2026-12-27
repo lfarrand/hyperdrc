@@ -344,7 +344,16 @@ TEST_CASE("the scan and the parallel reader agree with the plain ones on the fuz
         for (const auto& entry : std::filesystem::directory_iterator(std::string(HD_SOURCE_DIR) + folder)) {
             if (entry.path().extension() != ".kicad_pcb") continue;
             INFO(entry.path().string());
-            const std::string text = slurp(entry.path());
+            std::string text = slurp(entry.path());
+            if (entry.path().filename() == "legacy_teardrop.kicad_pcb") {
+                // Scan both the malformed KiCad 9 file and the balanced form the board reader retries.
+                compare_scans(text);
+                CHECK_THROWS_AS(parse_sexpr(text), ParseError);
+                CHECK_FALSE(parse_in_parallel(text, ParseFilter{}, 2, 3, nullptr));
+                const auto at = text.find(")filter_ratio ");
+                REQUIRE(at != std::string::npos);
+                text.insert(at + 1, "(");
+            }
             compare_scans(text);
             const SNode plain = parse_sexpr(text, KeepFn{nullptr});
             const auto got = parse_in_parallel(text, ParseFilter{}, 2, 3, nullptr);

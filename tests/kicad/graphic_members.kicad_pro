@@ -10,7 +10,21 @@
         "min_track_width": 0.0,
         "min_via_annular_width": 0.0,
         "min_via_diameter": 0.0
-      }
+      },
+      "drc_exclusions": [
+        [
+          "items_not_allowed|12000000|10000000|e6e53499-88e8-5234-b7ac-7d42aa792c6b|00000000-0000-0000-0000-000000000000",
+          "footprint graphic"
+        ],
+        [
+          "items_not_allowed|30000000|9900000|953d4fce-12a6-57ac-b632-a366e69d9bfa|00000000-0000-0000-0000-000000000000",
+          "footprint graphic"
+        ],
+        [
+          "items_not_allowed|36000001|10000000|364c9eea-dbd4-5640-945b-3a8797667a0c|00000000-0000-0000-0000-000000000000",
+          "footprint graphic"
+        ]
+      ]
     }
   },
   "meta": {

@@ -350,7 +350,14 @@ class CommittedBoardTests(Folder):
         self.assertEqual(len({b.name for b in boards}), len(boards))
         for b in boards:
             with self.subTest(board=b.name):
-                root, = parse(b.pcb())
+                pcb = b.pcb()
+                if b.name == "legacy_teardrop":
+                    # Pin the KiCad 9 writer defect, then check the structure it intended.
+                    self.assertEqual(pcb.count(")filter_ratio "), 1)
+                    with self.assertRaises(ValueError):
+                        parse(pcb)
+                    pcb = pcb.replace(")filter_ratio ", ")(filter_ratio ")
+                root, = parse(pcb)
                 ids = UUID.findall(b.pcb())
                 self.assertEqual(len(ids), len(set(ids)))  # findings are compared by uuid
                 layers = {'"%s"' % c for c in b.copper()} | {'"F.Mask"', '"B.Mask"'}

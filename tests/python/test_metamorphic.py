@@ -248,13 +248,25 @@ class TransformTests(unittest.TestCase):
                 self.assertEqual(g.arc_gap(), gap)
                 g.arc_margin = 2000
                 self.assertEqual(g.arc_gap(), moved)
-        original = pf.generate(7)
+        original = mm.generate(7, arc_margin=0)
         changed = mm.generate(7)
-        self.assertNotEqual(mm.filled(original).pcb(), changed.pcb())
+        self.assertNotEqual(original.pcb(), changed.pcb())
         self.assertEqual(original.dru, changed.dru)
         self.assertEqual([mm.item_uuid(mm.parse(i)) for i in original.items],
                          [mm.item_uuid(mm.parse(i)) for i in changed.items])
-        self.assertEqual(original.pcb(), pf.generate(7).pcb())
+        self.assertEqual(original.pcb(), mm.filled(pf.generate(7, arc_margin=0, generate_exclusions=False, extended=False)).pcb())
+
+    def test_transformations_preserve_the_original_project(self):
+        # Regenerating a random set of exclusions after a change in item order
+        # changed the severity of a length finding on 17 and of a drill on 93.
+        for seed in (17, 93, 121):
+            case = mm.generate(seed)
+            self.assertNotIn("drc_exclusions", case.project()["board"]["design_settings"])
+            for name in ("move", "turn", "mirror", "shuffle", "cut"):
+                change = mm.transform(case, name)
+                if change:
+                    self.assertEqual(change.case.project(), case.project())
+            self.assertTrue(pf.generate(seed).project()["board"]["design_settings"]["drc_exclusions"])
 
     def test_filled(self):
         zone = ('(zone (net 1) (net_name "A") (layer "F.Cu") (uuid "z") %s(fill (thermal_gap 0.5))'

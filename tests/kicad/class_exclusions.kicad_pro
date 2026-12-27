@@ -1,0 +1,99 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0
+      },
+      "drc_exclusions": [
+        [
+          "items_not_allowed|10000000|8000000|fa9a1dab-a249-5908-a544-ebd3d85295ce|00000000-0000-0000-0000-000000000000",
+          "allowed here"
+        ],
+        [
+          "items_not_allowed|11000000|8000000|c40b28e1-d05c-53ad-bcdc-3db7ef74b628|00000000-0000-0000-0000-000000000000",
+          "allowed here"
+        ],
+        [
+          "items_not_allowed|20000000|8000000|ef96257d-1258-50f2-9946-7dc68ff06f8f|00000000-0000-0000-0000-000000000000",
+          "allowed here"
+        ],
+        [
+          "items_not_allowed|21000000|8000000|9cad8fe3-c272-5682-9206-868fc34ea127|00000000-0000-0000-0000-000000000000",
+          "allowed here"
+        ],
+        [
+          "items_not_allowed|30000000|8000000|89a11717-33e9-5baa-a12f-6191cf6bf9f0|00000000-0000-0000-0000-000000000000",
+          "allowed here"
+        ],
+        [
+          "items_not_allowed|40000000|8000000|c8a74322-5dbe-5034-8f74-12b1d8945d8f|00000000-0000-0000-0000-000000000000",
+          "allowed here"
+        ],
+        [
+          "items_not_allowed|20000000|20000000|25f78815-7c88-56ec-bdee-94bf222de62c|00000000-0000-0000-0000-000000000000",
+          "allowed here"
+        ],
+        [
+          "items_not_allowed|30000000|20000000|e9d2a8c9-7ded-5627-8030-13d87ca8e452|00000000-0000-0000-0000-000000000000",
+          "allowed here"
+        ],
+        [
+          "items_not_allowed|40000000|20000000|361a0850-7103-5fac-9cc0-0cc15fe2198c|00000000-0000-0000-0000-000000000000",
+          "allowed here"
+        ],
+        [
+          "mirrored_text_on_front_layer|50000000|8000000|d906238b-9a85-5c6f-8056-3add914e5bff|00000000-0000-0000-0000-000000000000",
+          "read from the back"
+        ]
+      ]
+    }
+  },
+  "meta": {
+    "filename": "class_exclusions.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      }
+    ],
+    "meta": {
+      "version": 4
+    }
+  },
+  "component_class_settings": {
+    "assignments": [
+      {
+        "component_class": "blocked",
+        "conditions_operator": "ALL",
+        "conditions": {
+          "FOOTPRINT_FIELD": {
+            "primary": "State",
+            "secondary": "omit"
+          }
+        }
+      }
+    ],
+    "meta": {
+      "version": 0
+    },
+    "sheet_component_classes": {
+      "enabled": false
+    }
+  }
+}

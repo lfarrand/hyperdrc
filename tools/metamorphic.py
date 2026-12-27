@@ -163,6 +163,7 @@ POINTS = {"at", "start", "mid", "end", "center", "xy"}
 ITEMS = {"segment", "arc", "via", "footprint", "zone", "gr_line", "gr_rect", "gr_circle", "gr_arc",
          "gr_poly", "gr_curve", "gr_text", "gr_text_box", "group"}
 IN_FOOTPRINT = {"layer", "uuid", "at", "property", "pad", "sheetname", "group", "attr", "net_tie_pad_groups",
+                "component_classes",
                 "fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve", "fp_text", "fp_text_box"}
 FP_GRAPHICS = {"fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve"}
 LEFT_RIGHT = {"top_left": "top_right", "top_right": "top_left", "bottom_left": "bottom_right", "bottom_right": "bottom_left"}
@@ -364,11 +365,12 @@ def filled(case):
     return changed(case, items)
 
 
-def generate(seed):
+def generate(seed, *, arc_margin=2000):
     """Use the same board for run, gen and parity, including the arc margin.
     Drop custom rules that inspect absolute coordinates (Position_X, Start_X, ...),
-    because move, turn and mirror intentionally change coordinates."""
-    case = filled(pf.generate(seed, arc_margin=2000))
+    because move, turn and mirror intentionally change coordinates, and omit
+    position-dependent project exclusions and rotation-dependent class assignments."""
+    case = filled(pf.generate(seed, arc_margin=arc_margin, generate_exclusions=False, extended=False))
     case.dru = [r for r in case.dru if not COORD_PROPERTY.search(r)]
     return case
 
