@@ -177,6 +177,29 @@ def large_arc():
     return large
 
 
+def large_arc_search():
+    """The two R-tree searches for a 2 m arc use different boxes."""
+    b = Board("large_arc_search")
+    b.outline(0, 0, 60, 20)
+    b.arc((10, 10), (30, 10.1), (50, 10), 0.2, "F.Cu", "A", uid="80000000-1111-4222-8333-444444444444")
+    b.footprint("P1", 10, 10, 0, [("1", "smd", "circle", (0, 0), 0,
+                                 '(size 0.08 0.08) (layers "F.Cu") (net %d "A")' % b.net("A"))])
+    # Each pair differs by 1 nm. A lower UUID makes the segment the query item.
+    # The two tracks at the connectivity limits take the net of P1.
+    cases = [(20, "9.30", False),
+             (14, "7.699999", False), (16, "7.699998", False),
+             (18, "7.799998", True), (22, "7.799997", True),
+             (24, "12.400002", False), (26, "12.400003", False),
+             (28, "12.300001", True), (30, "12.300002", True),
+             (32, "9.699998", False), (34, "9.699997", False),
+             (36, "10.400002", True), (38, "10.400003", True)]
+    for x, y, first in cases:
+        uid = ("%08x" % (x if first else 0x90000000 + x)) + "-1111-4222-8333-444444444444"
+        b.raw('\t(segment (start %.2f %s) (end %.2f %s) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))'
+              % (x - 0.01, y, x + 0.01, y, b.net("B"), uid))
+    return b
+
+
 def outline_curve():
     """The control points of this Bezier edge are on one line."""
     b = Board("outline_curve", rules={"min_copper_edge_clearance": 0.5})
@@ -337,6 +360,25 @@ def arc_ties():
         y = 33 - (299500 + delta) / 1e6
         b.raw('(segment (start %d %.6f) (end %d %.6f) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))'
               % (x - 1, y, x + 1, y, b.net("A"), b.uuid()))
+    return b
+
+
+def round_edge_via():
+    """Seed 104064934. Keep the buried via and the circular cutout at their original coordinates."""
+    b = Board("round_edge_via", inner=4, rules={"min_copper_edge_clearance": 0.3})
+    # The generator now sets the gap at the track ends. Keep the old track as well.
+    stroke = '(stroke (width 0.05) (type default)) (layer "Edge.Cuts")'
+    b.raw('(gr_arc (start 0 2) (mid 0.585786 0.585786) (end 2 0) %s (uuid "%s"))' % (stroke, b.uuid()))
+    for start, end in (("2 0", "80 0"), ("80 0", "80 60"), ("80 60", "0 60"), ("0 60", "0 2")):
+        b.raw('(gr_line (start %s) (end %s) %s (uuid "%s"))' % (start, end, stroke, b.uuid()))
+    b.raw('(segment (start 0.513711 1.514918) (end 0.685441 1.153658) (width 0.3) '
+          '(layer "F.Cu") (net %d) (uuid "%s"))' % (b.net("D_P"), b.uuid()))
+    # Move the second via 1 nm along Y towards its cutout. Keep all six decimal places.
+    for x, y in ((75, "43.189806"), (65, "43.189807")):
+        b.raw('(gr_circle (center %d 45) (end %d.5 45) (stroke (width 0.05) (type default)) '
+              '(fill no) (layer "Edge.Cuts") (uuid "%s"))' % (x, x + 1, b.uuid()))
+        b.raw('(via buried (at %d.575584 %s) (size 0.8) (drill 0.2) (layers "In3.Cu" "In4.Cu") '
+              '(net 0) (uuid "%s"))' % (x, y, b.uuid()))
     return b
 
 
@@ -2517,7 +2559,7 @@ def circle_in_rect():
     return b
 
 
-ARC_BOARDS = [arc_ties, polygon_arc, large_arc, large_circle, outline_curve, bezier_edge,
+ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge,
               full_polygon, full_graphic, full_track, full_pad, full_circle]
 
 BOARDS = ARC_BOARDS + [polygon_ties, zone_ties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,

@@ -347,3 +347,47 @@ TEST_CASE("concentric arcs connect in either operand order, as in KiCad connecti
     CHECK(acn.track_net[0] != acn.track_net[1]);
     CHECK(count(run_drc(ab, r), vt::kClearance) == 1);
 }
+
+TEST_CASE("large arc searches use the track UUID and board clearance", "[drc][kicad-ties]") {
+    // KiCad 10.0.9, large_arc_search. A pad fixes the net after propagation.
+    Pcb p;
+    p.edge_rect(0, 0, 60, 20).arc(10, 10, 30, 10.1, 50, 10, 0.2, "F.Cu", "GND")
+        .segment(19.99, 9.3, 20.01, 9.3, 0.2, "F.Cu", "+5V", "b")
+        .raw(footprint("P", 10, 10, "(pad \"1\" smd circle (at 0 0) (size 0.08 0.08) (layers \"F.Cu\") (net 1 \"GND\"))"));
+    Board b = read_board(p.str());
+    REQUIRE(b.tracks.size() == 2);
+    const Rules r = zero_rules();
+    Rules wide = r;
+    wide.clearance = 1500000;
+    const Rules physical = with_rules(b, r, "(version 1) (rule wide (constraint physical_clearance (min 1.5mm)))");
+    for (bool reverse : {false, true}) {
+        if (reverse) std::swap(b.tracks[0], b.tracks[1]);
+        Track& arc = b.tracks[reverse ? 1 : 0];
+        Track& segment = b.tracks[reverse ? 0 : 1];
+        for (bool uniform : {false, true}) {
+            DrcOptions opt;
+            opt.threads = 1;
+            opt.uniform_margins = uniform;
+            auto shorts = [&](int y, const Rules& rules) {
+                segment.a.y = segment.b.y = y;
+                return count(run_drc(b, rules, opt), vt::kShorting);
+            };
+            CAPTURE(reverse, uniform);
+            arc.uuid = "a";
+            CHECK(shorts(9300000, r) == 1);
+            CHECK(shorts(9699998, r) == 0);  // the segment takes the net of the pad
+            CHECK(shorts(9699997, r) == 1);
+            CHECK(shorts(7699999, r) == 1);
+            CHECK(shorts(7699998, r) == 0);
+            CHECK(shorts(6699999, wide) == 1);
+            CHECK(shorts(6699998, wide) == 0);
+            CHECK(shorts(6699999, physical) == 1);
+            b.pads[0].clearance = 1500000;
+            CHECK(shorts(6699999, r) == 1);
+            b.pads[0].clearance.reset();
+            arc.uuid = "c";
+            CHECK(shorts(7799998, r) == 1);
+            CHECK(shorts(7799997, r) == 0);
+        }
+    }
+}

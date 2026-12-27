@@ -1170,7 +1170,9 @@ class MainTests(Tmp):
             103999068, 104002009, 104003849, 104006079, 104013489, 104022306, 104023885, 104024188,
             104026356, 104035599, 104037302, 104042263, 104048837,
         }
-        self.assertFalse(original.difference(seeds))
+        # The scheduled runs on 24 and 25 December added six cases to issue 22.
+        later = {104056793, 104056804, 104058521, 104058549, 104061373, 104064934}
+        self.assertEqual((original | later).difference(seeds), set())
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
             job = f.read().split("  kicad-compare:", 1)[1].split("  mps-token:", 1)[0]
         self.assertLess(job.index("--seeds 0:200"), job.index("--seed-file tools/parity_seeds.json"))

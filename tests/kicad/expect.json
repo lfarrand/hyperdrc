@@ -20,10 +20,22 @@
         "copper_edge_clearance/error": 3
       }
     },
+    "round_edge_via": {
+      "why": "Seed 104064934. KiCad reports the track at the rounded corner. It accepts the original buried via by the circular cutout. Moving the via 1 nm along Y towards the cutout gives an edge clearance error.",
+      "kicad": {
+        "copper_edge_clearance/error": 2
+      }
+    },
     "large_arc": {
       "why": "At a radius of 2 m KiCad uses the two chords. One chord gives a short.",
       "kicad": {
         "shorting_items/error": 1
+      }
+    },
+    "large_arc_search": {
+      "why": "KiCad tests the segment against the two chords of a 2 m arc. A pad fixes the net. A change of 1 nm can put the segment outside the search for connections or shorts. The lower UUID selects the query track.",
+      "kicad": {
+        "shorting_items/error": 7
       }
     },
     "large_circle": {
