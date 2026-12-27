@@ -334,6 +334,25 @@ def arc_ties():
     return b
 
 
+def round_edge_via():
+    """Seed 104064934. Keep the buried via and the circular cutout at their original coordinates."""
+    b = Board("round_edge_via", inner=4, rules={"min_copper_edge_clearance": 0.3})
+    # The generator now sets the gap at the track ends. Keep the old track as well.
+    stroke = '(stroke (width 0.05) (type default)) (layer "Edge.Cuts")'
+    b.raw('(gr_arc (start 0 2) (mid 0.585786 0.585786) (end 2 0) %s (uuid "%s"))' % (stroke, b.uuid()))
+    for start, end in (("2 0", "80 0"), ("80 0", "80 60"), ("80 60", "0 60"), ("0 60", "0 2")):
+        b.raw('(gr_line (start %s) (end %s) %s (uuid "%s"))' % (start, end, stroke, b.uuid()))
+    b.raw('(segment (start 0.513711 1.514918) (end 0.685441 1.153658) (width 0.3) '
+          '(layer "F.Cu") (net %d) (uuid "%s"))' % (b.net("D_P"), b.uuid()))
+    # Move the second via 1 nm along Y towards its cutout. Keep all six decimal places.
+    for x, y in ((75, "43.189806"), (65, "43.189807")):
+        b.raw('(gr_circle (center %d 45) (end %d.5 45) (stroke (width 0.05) (type default)) '
+              '(fill no) (layer "Edge.Cuts") (uuid "%s"))' % (x, x + 1, b.uuid()))
+        b.raw('(via buried (at %d.575584 %s) (size 0.8) (drill 0.2) (layers "In3.Cu" "In4.Cu") '
+              '(net 0) (uuid "%s"))' % (x, y, b.uuid()))
+    return b
+
+
 def bezier_edge():
     """The project tolerance changes which tracks meet the chords at the top of the curve."""
     b = Board("bezier_edge", rules={"min_copper_edge_clearance": 0.2, "max_error": 0.05})
@@ -2136,7 +2155,7 @@ CREEPAGE_BOARDS = [creep_ties, creep_gap, creep_conditional, creep_slot, creep_n
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
                    creep_no_net, creep_arc_ends, creep_backdrill] + REVIEW_CREEPAGE_BOARDS
 
-ARC_BOARDS = [arc_ties, polygon_arc, large_arc, large_circle, outline_curve, bezier_edge,
+ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_circle, outline_curve, bezier_edge,
               full_polygon, full_graphic, full_track, full_pad, full_circle]
 
 BOARDS = ARC_BOARDS + [polygon_ties, zone_ties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,

@@ -1969,7 +1969,7 @@ beyond the limit.
 
 #### 24. Failed seeds become a permanent list (in progress)
 
-The list contains 67 seeds. Issue #22 gave 53 of them. The first seed, 103893554, is in the
+The list contains 76 seeds. Issue #22 gave 53 of them. The first seed, 103893554, is in the
 edit history. The other 52 are in the comments. The nightly runs of pull requests #25 and #26 on
 2026-12-24 gave 14 more. In 12 of them, KiCad reported one pair as an error on one layer
 and as a warning on a different layer. The comparison kept the last severity in KiCad's report.
@@ -1977,11 +1977,19 @@ HyperDRC kept the rule with the largest minimum, also when it was only a warning
 the error (`severities` in `tools/bench.py`, `most_severe` in `src/drc.cpp`). The board
 `layer_severity` tests this. The other two seeds (104056804 and 104059010) were creepage
 mismatches within 1 nm of a track (item 21, `creep_track_ends`). Both are corrected and in the
-list. The nightly workflow now has one concurrency group for each pull request, because a
+list.
+
+Pull request #30 adds nine seeds. Two cover the track angle calculation (item 27).
+Five test the order of the arcs in the connectivity check. Seed 104061373 tests
+the annular width of a turned pad. Seed 104064934 tests a buried via next to a
+circular cutout. The `round_edge_via` board keeps the original geometry when
+the generator changes.
+
+The nightly workflow now has one concurrency group for each pull request, because a
 push to one pull request cancelled the run of a different one. The pull request job checks the list
 after seeds 0 to 199. Each failed nightly run adds JSON records to the issue.
-Confirm the cause before you add a record to the list. Three consecutive successful
-nightly runs are still necessary.
+Confirm the cause before you add a record to the list. Three consecutive scheduled
+runs must pass. A run on a pull request does not count.
 
 **Why:** A seed that failed one night is not run again. The same fault can come back and stay
 hidden for weeks.
@@ -1994,7 +2002,7 @@ hidden for weeks.
 **Tests:** Python tests for the file format and for the step that runs the list.
 
 **Done when:** The file holds each seed of issue #22, `kicad-compare` runs them, and three
-nightly runs in sequence are green.
+scheduled nightly runs in sequence are green.
 
 #### 25. Move the baseline to KiCad 10.0.9 (done 2026-12-27)
 
@@ -2077,8 +2085,8 @@ new functions.
 **Implementation.** The checker uses KiCad 10.0.9's integer tests for arcs
 against segments, circles and other arcs. The generator now selects contact, the effective
 limit and distances 1 nm on each side. The `arc_ties` board tests the different answers
-at equality. The other ten boards in `ARC_BOARDS` test polygon chords, Bezier edges,
-large radii and full circles. The run for seeds 0 to 3,599 must include these ties.
+at equality. The other boards in `ARC_BOARDS` test circular cutouts, polygon chords,
+Bezier edges, large radii and full circles. The run for seeds 0 to 3,599 must include these ties.
 
 #### 27. KiCad's integer ties: turned polygons (in progress)
 

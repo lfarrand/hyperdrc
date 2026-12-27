@@ -1081,6 +1081,14 @@ class RunTests(unittest.TestCase):
             data = json.loads(result.stdout)
             self.assertTrue(data["complete"], b.name)
             self.assertTrue(data["violations"], b.name)
+            if b.name == "round_edge_via":
+                # Only the shifted via and the original track violate the edge rule.
+                self.assertCountEqual([v["type"] for v in data["violations"]], ["copper_edge_clearance"] * 2)
+                lines = b.pcb().splitlines()
+                copper = [lines[i["line"] - 1] for v in data["violations"] for i in v["items"] if i["kind"] != "edge"]
+                self.assertEqual(len(copper), 2)
+                self.assertTrue(any("(at 65.575584 43.189807)" in line for line in copper))
+                self.assertTrue(any("(start 0.513711 1.514918)" in line for line in copper))
             if b.name == "polygon_arc":
                 self.assertAlmostEqual(data["violations"][0]["actual"], 0.1992, delta=0.00005)
             if b.name == "bezier_edge":
