@@ -1307,23 +1307,25 @@ struct Checker {
                     default: break;
                 }
             }
-            std::vector<const Pad*> overlapping;
-            bool covers = false, cuts = false;
+            // For a normal padstack KiCad checks overlap on F.Cu (layer 0).
+            bool overlaps = false, covers = false, cuts = false;
             for (const Pad* o : same) {
                 const BBox ob = box_of(*o);
-                if (!o->on_layer(layer) && layer != 0) continue;
+                if (!o->on_layer(layer)) continue;
                 if (!ob.overlaps(mine)) continue;
-                overlapping.push_back(o);
+                overlaps = true;
                 if (ob.minx <= mine.minx && ob.miny <= mine.miny && ob.maxx >= mine.maxx && ob.maxy >= mine.maxy) covers = true;
                 if (o->has_hole() && segment_box(o->hole.a, o->hole.b, o->hole.radius).overlaps(mine)) cuts = true;
             }
             // KiCad returns from the measurement here. It still tests the width.
             const bool keep_width = handled && !cuts && !covers && has_min && !has_max &&
                                     (c.kind == PadShapeKind::Circle || width >= mn);
-            if (!handled || (!overlapping.empty() && !keep_width)) {
+            if (!handled || (overlaps && !keep_width)) {
                 // KiCad's implicit board minimum is present even when it is zero.
                 // A maximum alone still needs the width, also for same-number pads.
-                if (overlapping.empty()) {
+                // The slow path includes every pad with this number, even
+                // one on another layer or outside this pad's bounding box.
+                if (same.empty()) {
                     if (const auto exact = pad_annulus(p, layer, rules.max_error)) width = *exact;
                     else width = general_annulus(p, layer, same);
                 } else if (const auto ring = combined_pad_annulus(p, layer, same, rules.max_error)) {

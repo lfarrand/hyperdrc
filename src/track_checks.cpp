@@ -68,19 +68,37 @@ std::vector<P> circle_polygon(std::int64_t radius, double max_error, bool outsid
 }
 
 // TransformOvalToPolygon: built along x from the origin, then turned and moved into place.
-std::vector<P> oval_polygon(P start, P end, std::int64_t radius, double max_error, int minimum = 16) {
+std::vector<P> oval_polygon(P start, P end, std::int64_t radius, double max_error, int minimum = 16, bool outside = false) {
     if ((end - start).x < 0) std::swap(start, end);
     const Vec along = to_vec(end - start);
     const double turn = -kicad_angle_deg(along);
     const std::int64_t len = std::llround(kicad_norm(along));
     const int count = std::max(minimum, circle_segments(static_cast<double>(radius), max_error));
-    const double delta = 360.0 / ((count + 7) / 8 * 8);
+    const int segments = (count + 7) / 8 * 8;
+    const double delta = 360.0 / segments;
+    const auto half_width = radius;
+    if (outside) radius += radius_extension(radius, segments);
     std::vector<P> out{{len, radius}};
     for (double angle = delta / 2; angle < 180; angle += delta) out.push_back(rotate({0, radius}, angle) + P{len, 0});
     out.push_back({len, -radius});
     out.push_back({0, -radius});
     for (double angle = delta / 2; angle < 180; angle += delta) out.push_back(rotate({0, -radius}, angle));
     out.push_back({0, radius});
+    if (radius > half_width) {
+        // TransformOvalToPolygon clips the extended ends to the original
+        // width before rotation. Only the combined outline needs this
+        // outer shape, with dimensions limited to 500 mm.
+        polyset::Region shape;
+        for (P v : out) shape.outline.push_back({static_cast<std::int32_t>(v.x), static_cast<std::int32_t>(v.y)});
+        const auto left = static_cast<std::int32_t>(-radius - 2);
+        const auto right = static_cast<std::int32_t>(len + radius + 2);
+        const auto r = static_cast<std::int32_t>(half_width);
+        const polyset::Region box{{{left, r}, {left, -r}, {right, -r}, {right, r}}, {}};
+        const auto clipped = polyset::combine(polyset::Op::Intersection, {shape}, {box});
+        if (clipped.size() != 1) return {};
+        out.clear();
+        for (const auto& point : clipped.front().outline) out.push_back({point.x, point.y});
+    }
     for (P& p : out) p = rotate(p, turn) + start;
     return out;
 }
@@ -414,8 +432,16 @@ std::optional<double> combined_pad_annulus(const Pad& pad, int layer, const std:
         const P at = to_p(p.at);
         if (std::abs(at.x) > 500000000 || std::abs(at.y) > 500000000) return false;
         const P centre = at + rotate(to_p(c.offset), p.angle);
-        if (c.kind == PadShapeKind::Circle || (c.kind == PadShapeKind::Oval && c.size.x == c.size.y)) {
-            if (!add(copper, circle_polygon(to_p({half_of(c.size.x), 0}).x, max_error, other), centre)) return false;
+        if (c.kind == PadShapeKind::Circle || c.kind == PadShapeKind::Oval) {
+            const auto hx = to_p({half_of(c.size.x), 0}).x, hy = to_p({half_of(c.size.y), 0}).x;
+            if (c.kind == PadShapeKind::Circle || hx == hy) {
+                if (!add(copper, circle_polygon(hx, max_error, other), centre)) return false;
+            } else {
+                const auto r = std::min(hx, hy);
+                const P half = rotate({hx - r, hy - r}, p.angle);
+                const auto oval = oval_polygon(centre - half, centre + half, r, max_error, 16, other);
+                if (oval.empty() || !add(copper, oval, {})) return false;
+            }
         } else if (c.kind == PadShapeKind::Rect || c.kind == PadShapeKind::Trapezoid) {
             // TransformTrapezoidToPolygon halves the size vector with rounding.
             const auto hx = std::llround(c.size.x / 2), hy = std::llround(c.size.y / 2);

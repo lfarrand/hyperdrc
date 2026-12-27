@@ -518,6 +518,50 @@ TEST_CASE("coincident drills remove both annular rings in chamfered pads", "[drc
         if (v.type == std::string(vt::kAnnular)) CHECK(v.actual == 0);
 }
 
+TEST_CASE("the front layer decides overlap but the combined ring includes back pads", "[drc][pads][holes]") {
+    for (bool back : {false, true}) {
+        for (bool offset : {false, true}) {
+            Pcb p;
+            const std::string drill = offset ? "0.8 (offset 0.3 0)" : "0.8";
+            const std::string layer = back ? "B.Cu" : "F.Cu";
+            p.raw(fp("J", 0, 0,
+                     "(pad 1 thru_hole circle (at 0 0) (size 1.6 1.6) (drill " + drill + R"() (layers "*.Cu") (net "GND")))" +
+                     "(pad 1 smd rect (at 0 0) (size 2.4 2.4) (layers " + layer + R"() (net "GND")))"));
+            const Board b = read_board(p.str());
+            Rules r = rules0();
+            r.min_annular = 0;
+            r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule ring (constraint annular_width (max 0.5mm)))", names(b)));
+            const auto result = check(b, r);
+            CHECK(result.annular_widths_unchecked == 0);
+            CHECK(count(result, vt::kAnnular) == (back && !offset ? 0 : 1));
+            for (const auto& v : result.violations)
+                if (v.type == std::string(vt::kAnnular)) CHECK(v.actual == 800000);
+        }
+    }
+}
+
+TEST_CASE("combined pad rings measure oval copper with round drills and slots", "[drc][pads][holes]") {
+    for (const bool slot : {false, true}) {
+        const auto pad = [slot](bool second) {
+            const std::string shape = slot || second ? "oval" : "circle";
+            return "(pad 4 thru_hole " + shape + " (at " + (second ? "1.2" : "0") + " 0) (size 1.6 " +
+                   (slot || second ? "2" : "1.6") + ") (drill " + (slot ? "oval 0.8 1" : "0.8") +
+                   R"( (offset 0.3 0)) (layers "*.Cu") (net "GND")))";
+        };
+        Pcb p;
+        p.raw(fp("A1", 9, 15, pad(false) + pad(true)));
+        const Board b = read_board(p.str());
+        REQUIRE(b.pads.size() == 2);
+        CHECK(combined_pad_annulus(b.pads[1], 0, {&b.pads[0]}, 5000) == (slot ? 295392 : 322031));
+        Rules r = rules0();
+        r.min_annular = 0;
+        r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule ring (constraint annular_width (max 0.18mm)))", names(b)));
+        const auto result = check(b, r);
+        CHECK(result.annular_widths_unchecked == 0);
+        CHECK(count(result, vt::kAnnular) == 1);
+    }
+}
+
 TEST_CASE("combined pad outlines use slot ends and rounded drill radii", "[drc][pads][holes]") {
     const auto pad = [](const std::string& shape, const std::string& at, const std::string& drill) {
         return "(pad 1 thru_hole " + shape + " (at " + at + " 0) (size 1.6 1.6) (drill " + drill +
@@ -592,7 +636,7 @@ TEST_CASE("pad_annulus matches KiCad 10.0.9 slow-path integer arithmetic", "[drc
              "(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"GND\"))"));
     p.raw(fp("T9", 90, 10,
              "(pad \"1\" thru_hole custom (at 0 0) (size 1 1) (drill 0.4) (layers \"*.Cu\") (net \"GND\") (options (anchor circle)))"));
-    // Non-overlapping same-number pads: the trapezoid still uses exact integer pad_annulus.
+    // The distant pad does not change the width at the trapezoid.
     p.raw(fp("T10", 10, 30,
              "(pad \"1\" thru_hole trapezoid (at 0 0 103.2) (size 1 0.7) (drill 0.2) (rect_delta 0 0.2) (layers \"*.Cu\") (net \"GND\"))"
              "(pad \"1\" smd rect (at 10 0) (size 1 1) (layers \"F.Cu\") (net \"GND\"))"));

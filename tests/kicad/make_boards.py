@@ -620,6 +620,40 @@ def pad_rules():
     return b
 
 
+def annular_sides():
+    """Only the centred holes with a B.Cu cover use their own dimensions."""
+    b = Board("annular_sides", dru="""(version 1)
+(rule limit (constraint annular_width (max 0.5mm)))
+""")
+    b.outline(0, 0, 75, 45)
+    for i in range(8):
+        side = "B" if i >= 4 else "F"
+        drill = "0.8 (offset 0.3 0)" if i % 2 else "0.8"
+        body = ('(size 1.6 1.6) (drill %s) (layers "*.Cu" "*.Mask") (net %d "A")' % (drill, b.net("A")))
+        cover = ('(size 2.4 2.4) (layers "%s.Cu" "%s.Mask") (net %d "A")' % (side, side, b.net("A")))
+        b.footprint("J%d" % i, 10 + 15 * (i % 4), 10 + 15 * (i // 4), 0, [
+            ("1", "thru_hole", "rect" if i % 4 >= 2 else "circle", (0, 0), 0, body),
+            ("1", "smd", "rect", (0, 0), 0, cover)])
+    return b
+
+
+def annular_ovals():
+    """Only the second ring in each pair exceeds 0.18 mm."""
+    b = Board("annular_ovals", dru="""(version 1)
+(rule limit (constraint annular_width (max 0.18mm)))
+""")
+    b.outline(0, 0, 25, 20)
+    for i, slot in enumerate((False, True)):
+        pads = []
+        for x in (0, 1.2):
+            oval = slot or x != 0
+            body = ('(size 1.6 %s) (drill %s (offset 0.3 0)) (layers "*.Cu" "*.Mask")'
+                    ' (net %d "A")' % ("2" if oval else "1.6", "oval 0.8 1" if slot else "0.8", b.net("A")))
+            pads.append(("4", "thru_hole", "oval" if oval else "circle", (x, 0), 0, body))
+        b.footprint("J%d" % (i + 1), 9, 5 + 10 * i, 0, pads)
+    return b
+
+
 def annular_max():
     """The board minimum is zero. A separate offset pad has a ring of 0.096148 mm.
     Overlapping pads change the ring. J6 and J7 also have an explicit minimum.
@@ -2246,7 +2280,7 @@ CREEPAGE_BOARDS = [creep_ties, creep_gap, creep_conditional, creep_slot, creep_n
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge,
               full_polygon, full_graphic, full_track, full_pad, full_circle]
 
-BOARDS = ARC_BOARDS + [roundrect_ties, polygon_ties, zone_ties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, annular_max, via_types,
+BOARDS = ARC_BOARDS + [roundrect_ties, polygon_ties, zone_ties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, annular_max, annular_ovals, annular_sides, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit, hole_ties,
           zone_islands, straight_graphics, literal_classes, numeric_pad_net, rule_stack,

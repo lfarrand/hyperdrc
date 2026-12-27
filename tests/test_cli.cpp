@@ -216,7 +216,7 @@ TEST_CASE("cli reports unsupported overlapping pad shapes as incomplete", "[cli]
     Pcb p;
     p.edge_rect(-5, -5, 5, 5);
     p.raw(R"((footprint "L:J" (layer "F.Cu") (at 0 0)
-        (pad "1" thru_hole oval (at 0 0) (size 1.8 1.6) (drill 0.8) (layers "*.Cu") (net "GND"))
+        (pad "1" thru_hole custom (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu") (net "GND") (options (anchor circle)))
         (pad "1" thru_hole circle (at 1.2 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu") (net "GND"))))");
     const auto in = hd::test::write_tmp("annular_unsupported.kicad_pcb", p.str());
     hd::test::write_tmp("annular_unsupported.kicad_dru", "(version 1) (rule ring (constraint annular_width (max 2mm)))");

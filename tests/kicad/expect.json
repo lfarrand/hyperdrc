@@ -146,6 +146,18 @@
         "shorting_items/error": 4
       }
     },
+    "annular_sides": {
+      "why": "A cover on F.Cu makes each ring wider. On B.Cu it makes only the rings with offset drills wider. KiCad checks overlap on F.Cu and includes all same-number pads when it needs the polygon calculation.",
+      "kicad": {
+        "annular_width/error": 6
+      }
+    },
+    "annular_ovals": {
+      "why": "Two overlapping pads share a number. Only the second ring exceeds 0.18 mm, both for a circle and an oval with round drills and for two ovals with slots.",
+      "kicad": {
+        "annular_width/error": 2
+      }
+    },
     "annular_max": {
       "why": "A maximum alone checks the annular width of separate and overlapping offset pads with the same number. Compare a single pad, different numbers, a shared drill and rules with both limits. Check the minimum and equality for centred pads, mixed shapes, slots, both offset directions and a 1 nm change in drill diameter.",
       "kicad": {

@@ -200,13 +200,17 @@ compared only when their fills' boxes meet, by their edges; a teardrop is tested
 minimum through hole: the narrow side against the minimum, the long side against the
 maximum), annular ring (vias by formula; pads by formula for simple shapes, by KiCad's integer
 polygon and nearest-point arithmetic for other single pads except custom pads).
-For overlapping pads with the same number, HyperDRC combines the copper and
-subtracts the other drills. It draws the pad under test with inward chords and the
+For a normal padstack, KiCad checks overlap on F.Cu. A pad with a centred
+hole can use its own dimensions when the only other pad is on B.Cu. An
+offset hole needs the polygon calculation. This combines the copper of all
+pads with the same number in the footprint and subtracts the other drills.
+See `annular_sides` and `annular_ovals`.
+HyperDRC draws the pad under test with inward chords and the
 other pads with outward chords, as KiCad does. It checks the nearest points of
 each side against the centre segment of the slot. KiCad rounds the drill half
 size to the nearest nm and truncates the copper radius of a circle. The test
 board `annular_max` covers both rules and both directions of a drill offset.
-The combined polygon calculation accepts circles, trapezoids and rectangles
+The combined polygon calculation accepts circles, ovals, trapezoids and rectangles
 with square, round or chamfered corners within 0.5 m of the origin.
 Other shapes and coordinates outside this range make the report incomplete
 when the check needs the combined outline.
