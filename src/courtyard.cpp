@@ -1127,6 +1127,124 @@ std::optional<CourtyardRegion> CourtyardRegion::triangles_of(const std::vector<s
     return CourtyardRegion(triangles);
 }
 
+std::shared_ptr<const CourtyardRegion> CourtyardRegion::build_tri_region(const std::vector<std::pair<P, P>>& pieces) {
+    bool touching = false;
+    std::vector<std::vector<P>> rings = rings_of(pieces, touching);
+    if (touching || rings.empty()) return nullptr;
+    struct Group {
+        std::vector<P> outer;
+        double area = 0;
+        Polygon poly;
+        std::vector<std::vector<P>> holes;
+    };
+    std::vector<Group> groups;
+    std::vector<std::vector<P>> holes;
+    for (std::vector<P>& r : rings) {
+        const double a = area_of(r);
+        if (a > 0) {
+            Polygon poly({ring_of(r)});
+            groups.push_back({std::move(r), a, std::move(poly), {}});
+        } else if (a < 0) {
+            holes.push_back(std::move(r));
+        }
+    }
+    for (std::vector<P>& h : holes) {
+        const Vec pt = to_v(h.front());
+        Group* owner = nullptr;
+        for (Group& g : groups)
+            if (g.poly.contains(pt) && (!owner || g.area < owner->area)) owner = &g;
+        if (owner) owner->holes.push_back(std::move(h));
+    }
+    std::vector<std::vector<Vec>> kept_rings;
+    std::vector<std::pair<P, P>> kept_pieces;
+    auto push_ring = [&](const std::vector<P>& r) {
+        kept_rings.push_back(ring_of(r));
+        for (std::size_t i = 0; i < r.size(); ++i) kept_pieces.push_back({r[i], r[(i + 1) % r.size()]});
+    };
+    auto push_tri = [&](Triangle t) {
+        if (cross_of(t[1] - t[0], t[2] - t[0]) < 0) std::swap(t[1], t[2]);
+        kept_rings.push_back({to_v(t[0]), to_v(t[1]), to_v(t[2])});
+        for (int i = 0; i < 3; ++i) kept_pieces.push_back({t[i], t[(i + 1) % 3]});
+    };
+    auto triangulate_ring = [&](std::vector<P> ring, std::vector<Triangle>& out) {
+        const auto last = std::min_element(ring.begin(), ring.end(), [](P a, P b) { return a.y != b.y ? a.y < b.y : a.x > b.x; });
+        std::rotate(ring.begin(), last + 1, ring.end());
+        return add_triangles(ring, out);
+    };
+    for (Group& g : groups) {
+        std::vector<std::pair<P, P>> gp;
+        auto add_edges = [&](const std::vector<P>& r) {
+            for (std::size_t i = 0; i < r.size(); ++i) gp.push_back({r[i], r[(i + 1) % r.size()]});
+        };
+        add_edges(g.outer);
+        for (const auto& h : g.holes) add_edges(h);
+        if (!has_near_corners(gp)) {
+            push_ring(g.outer);
+            for (const auto& h : g.holes) push_ring(h);
+            continue;
+        }
+        if (gp.size() <= 500) {
+            std::vector<P> combined = g.outer;
+            bool fractured = true;
+            if (!g.holes.empty()) {
+                // Bridge each hole from its rightmost vertex to the nearest outer vertex whose
+                // bridge does not cross another edge, matching SHAPE_POLY_SET::Fracture.
+                auto max_x = [](const std::vector<P>& r) {
+                    return static_cast<std::size_t>(
+                        std::max_element(r.begin(), r.end(), [](P a, P b) { return a.x != b.x ? a.x < b.x : a.y < b.y; }) - r.begin());
+                };
+                std::sort(g.holes.begin(), g.holes.end(), [&](const auto& a, const auto& b) {
+                    const P pa = a[max_x(a)], pb = b[max_x(b)];
+                    return pa.x != pb.x ? pa.x > pb.x : pa.y > pb.y;
+                });
+                auto crosses_any = [&](P a, P b) {
+                    for (std::size_t i = 0; i < combined.size(); ++i) {
+                        const P c = combined[i], d = combined[(i + 1) % combined.size()];
+                        if (a == c || a == d || b == c || b == d) continue;
+                        if (kicad_int::intersects(a, b, c, d)) return true;
+                    }
+                    return false;
+                };
+                for (const auto& h : g.holes) {
+                    const std::size_t hi = max_x(h);
+                    const P m = h[hi];
+                    std::size_t best_o = combined.size();
+                    int64_t best_d2 = std::numeric_limits<int64_t>::max();
+                    for (std::size_t oi = 0; oi < combined.size(); ++oi) {
+                        if (combined[oi].x < m.x || (combined[oi].x == m.x && combined[oi].y <= m.y)) continue;
+                        const int64_t d2 = square(combined[oi] - m);
+                        if (d2 < best_d2 && !crosses_any(m, combined[oi])) {
+                            best_d2 = d2;
+                            best_o = oi;
+                        }
+                    }
+                    if (best_o == combined.size()) {
+                        fractured = false;
+                        break;
+                    }
+                    std::vector<P> next;
+                    next.reserve(combined.size() + h.size() + 2);
+                    next.insert(next.end(), combined.begin(), combined.begin() + static_cast<std::ptrdiff_t>(best_o + 1));
+                    for (std::size_t k = 0; k <= h.size(); ++k) next.push_back(h[(hi + k) % h.size()]);
+                    next.insert(next.end(), combined.begin() + static_cast<std::ptrdiff_t>(best_o), combined.end());
+                    combined = std::move(next);
+                }
+            }
+            std::vector<Triangle> tris;
+            if (fractured && triangulate_ring(std::move(combined), tris)) {
+                for (const Triangle& t : tris) push_tri(t);
+                continue;
+            }
+        }
+        push_ring(g.outer);
+        for (const auto& h : g.holes) push_ring(h);
+    }
+    auto out = std::make_shared<CourtyardRegion>();
+    out->loops_ = Polygon(std::move(kept_rings));
+    out->set_pieces(kept_pieces);
+    return out;
+}
+
 void CourtyardRegion::find_triangles(const std::vector<std::pair<P, P>>& pieces) {
     if (!has_near_corners(pieces)) return;
     near_corners_ = true;
@@ -1146,15 +1264,16 @@ void CourtyardRegion::find_triangles(const std::vector<std::pair<P, P>>& pieces)
     // Not known: between the outline and the area the triangles cover for certain.
     outline_too_ = true;
     triangles_.push_back(inside(pieces, kTriangleError));
+    tri_region_ = build_tri_region(pieces);
 }
 
-bool CourtyardRegion::triangulated_empty() const {
-    return empty() || (near_corners_ && !outline_too_ &&
-                       std::all_of(triangles_.begin(), triangles_.end(), [](const CourtyardRegion& t) { return t.empty(); }));
-}
+bool CourtyardRegion::triangulated_empty() const { return active(true).empty(); }
 
 const CourtyardRegion& CourtyardRegion::active(bool triangulated) const {
-    if (triangulated && near_corners_ && !outline_too_ && !triangles_.empty()) return triangles_.front();
+    if (triangulated && near_corners_) {
+        if (!outline_too_ && !triangles_.empty()) return triangles_.front();
+        if (tri_region_) return *tri_region_;
+    }
     return *this;
 }
 
