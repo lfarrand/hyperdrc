@@ -1369,8 +1369,9 @@ gain is that "clean" becomes true for those boards.
 
 **Tests:** unit tests per shape and fill; the reader fuzz corpus gains a board with each.
 
-**Done when:** 0 missed and 0 extra with graphics in scope, and the note is gone from the
-three demo boards and from the MPS job's summary.
+**Acceptance.** With graphics in scope, require 0 missed and 0 extra findings.
+The three demo boards must have no note about unchecked copper graphics.
+Verify the private board with one of the two methods below.
 
 **Status (2026-12-24):** the code, the unit tests, the fixture and the generator are ready.
 The fixture includes two lines with touching or overlapping round ends. It also checks
@@ -1405,8 +1406,11 @@ order that KiCad selects before it places a footprint. In the old format,
 the rule still sees an arc when its rounded points lie on a line.
 
 **Review on 2026-12-27.** The combined comparison passed in run 52145053580.
-Check the `mps-board` summary for the count of notes about unchecked copper
-graphics. It must be zero. The creepage note belongs to item 102.
+The `mps-board` summary does not give a count of unchecked copper graphics.
+Use a complete comparison of the private board (`complete: true` in the report).
+Alternatively, add a dedicated counter to `tools/private_summary.py` and verify
+that it reports 0 unchecked copper graphics. Publish only the total.
+The creepage note belongs to item 102.
 
 Found in KiCad's code and reproduced: a ring is not measured exactly (`SHAPE_ARC::Collide`), a
 footprint's graphic has no net, so its short with a track is `shorting_items` or `clearance` by
@@ -3516,8 +3520,10 @@ and test jobs passed in run 52145053580.
 - At `271cac2c`, `src/item_kinds.cpp` lists 38 board kinds and 55 footprint
   kinds. The footprint list includes `transform` for files newer than KiCad 10.
   See [ARCHITECTURE.md](ARCHITECTURE.md).
-- An unknown kind gives a note on each layer. The reader also identifies copper
-  that it cannot check in barcodes, tables, dimensions, targets and text.
+- The reader reports unknown item kinds regardless of layer. It groups repeated
+  notes for the same kind and gives the count and the first line number.
+- The reader identifies copper that it cannot check in barcodes, tables,
+  dimensions, targets and text.
   The text checks of item 11 do not supply the copper shapes of item 12.
 - The report counts unchecked copper in `items_not_checked`. An incomplete
   check gives exit code 3 if there is no violation.
