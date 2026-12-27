@@ -2,12 +2,13 @@
 // Copyright (C) 2026 Lee Farrand
 #pragma once
 // The subset of a KiCad board that HyperDRC reads: tracks (segments and arcs), vias, the board
-// outline, and footprints with their pads and courtyards. Everything else in the file is
-// counted and reported as not checked.
+// outline, text, graphics on copper layers, and footprints with their pads and courtyards. Everything
+// else in the file is counted and reported as not checked.
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,7 +18,10 @@
 
 #include "hd/checks.hpp"
 #include "hd/geometry.hpp"
+#include "hd/graphic.hpp"
+#include "hd/machining.hpp"
 #include "hd/pad.hpp"
+#include "hd/polyset.hpp"
 #include "hd/timing.hpp"
 
 namespace hd {
@@ -37,6 +41,8 @@ struct Track {
     int group = -1;       // index into Board::groups, -1 = in no group
     std::string uuid;
     int line = 0;
+    bool locked = false, soldermask = false;
+    std::optional<double> mask_margin;
 };
 
 enum class ViaType { Through, Blind, Buried, Micro };
@@ -45,10 +51,25 @@ enum class ViaType { Through, Blind, Buried, Micro };
 // layers"): the pad is kept, or it is removed and only the hole remains there.
 enum class UnusedLayers { KeepAll, RemoveAll, RemoveExceptStartEnd, StartEndOnly };
 
+// BOARD_CONNECTED_ITEM defaults. Only pads and vias can change them in a board file.
+struct Teardrops {
+    double max_length = 1000000, max_width = 2000000;
+    double length_ratio = 0.5, width_ratio = 1, filter_ratio = 0.9;
+    bool enabled = false, curved = false, two_tracks = true, prefer_zones = true;
+};
+
+// KiCad can store one size for all inner layers or one size per layer.
+// The rules run once per padstack entry, even if two entries have the same size.
+struct ViaPadstack {
+    std::vector<double> sizes;
+    std::uint64_t rule_layers = 0;
+    double widest = 0;
+};
+
 struct Via {
     Vec at;
     double size = 0;      // copper diameter, nm
-    double drill = 0;     // hole diameter, nm
+    double drill = 0;     // hole diameter, nm. Zero selects the effective net class in run_drc.
     ViaType type = ViaType::Through;
     // The copper layers it spans (indices, from <= to): every layer for a through via, as in
     // KiCad, whatever layer pair the file gives.
@@ -57,13 +78,29 @@ struct Via {
     int drill_start = 0;  // the layer pair as given (where "keep end layers" keeps the pad)
     int drill_end = 0;
     UnusedLayers unused = UnusedLayers::KeepAll;
-    std::uint64_t zone_layers = 0;  // layers listed in zone_layer_connections: always flashed
+    // (zone_layer_connections ...), when the file has it: the layers it lists always have the
+    // pad, and on the others a zone doesn't connect where the pad may be removed.
+    std::optional<std::uint64_t> zone_connections;
     int net = 0;
     bool free = false;    // (free yes): keeps its net whatever it touches
+    bool complex_bore = false;  // per-layer sizes or machining need more than one via diameter
     bool micro = false;   // microvia: the via size and drill rules don't apply to it
+    int preceding_tracks = 0;  // restore file order for differential pair rules
     int group = -1;       // index into Board::groups, -1 = in no group
+    Bores bores;          // its backdrills, counterbores and countersinks
     std::string uuid;
     int line = 0;
+    bool locked = false;
+    Teardrops teardrops;
+    // Front and back. An unset option uses the board stackup.
+    std::optional<bool> tenting[2], covering[2], plugging[2], capping, filling;
+    std::shared_ptr<const ViaPadstack> stack;
+
+    double size_on(int layer) const {
+        const auto i = static_cast<std::size_t>(layer);
+        return stack && i < stack->sizes.size() ? stack->sizes[i] : size;
+    }
+    double widest() const { return stack ? stack->widest : size; }
 };
 
 // One piece of the board outline (Edge.Cuts): a segment, an arc or a cubic Bezier.
@@ -92,6 +129,8 @@ struct Pad {
     std::uint64_t layers = 0;     // copper layers: bit i is Board::copper_layers[i]
     std::vector<PadCopper> copper;            // copper[0] unless layer_shape says otherwise
     std::vector<std::uint8_t> layer_shape;    // per copper layer, an index into copper (empty: 0)
+    std::int64_t die_delay = 0;   // pad-to-die time, attoseconds
+    std::int64_t die_length = 0;  // pad-to-die distance, nm
     Vec drill;                    // drill size; (0, 0) when there is no hole
     bool oblong = false;          // a slot
     HoleShape hole;               // valid when has_hole()
@@ -99,7 +138,7 @@ struct Pad {
     std::optional<double> clearance;  // the pad's own clearance override, nm
     int zone_connect = -1;        // -1 inherit, else KiCad's ZONE_CONNECTION value
     UnusedLayers unused = UnusedLayers::KeepAll;
-    std::uint64_t zone_layers = 0;
+    std::optional<std::uint64_t> zone_connections;  // as Via::zone_connections
     bool convex_hull_clearance = false;  // custom pad: zones keep clear of its convex hull
     bool castellated = false;     // (property pad_prop_castellated): may sit on the board edge
     // (property pad_prop_...): 0 none, 1 BGA, 2 global fiducial, 3 local fiducial, 4 test
@@ -107,8 +146,13 @@ struct Pad {
     int fab_property = 0;
     bool free = false;            // (pintype "free"): a "free" pin, which takes a track's net
     int group = -1;               // its own group (one inside the footprint), -1 = none
+    Bores bores;                  // its backdrills, counterbores and countersinks
     std::string uuid;
     int line = 0;
+    Teardrops teardrops;
+    std::string pin_name, pin_type;
+    std::optional<double> mask_margin, paste_margin, paste_ratio, thermal_width, thermal_gap;
+    double thermal_angle = 90, corner_ratio = 0.25;
 
     bool has_hole() const { return drill.x > 0 && drill.y > 0; }
     bool on_layer(int layer) const { return layer >= 0 && layer < 64 && ((layers >> layer) & 1u); }
@@ -122,12 +166,29 @@ struct Pad {
 // (curved), or a closed polygon (pts).
 struct FpGraphic {
     std::string kind;             // fp_line, fp_arc, fp_circle, fp_rect, fp_poly
-    Vec a, b;
+    Vec a, b;                     // fp_rect, fp_poly: the points KiCad keeps as its ends
+    std::optional<Vec> mid;       // fp_arc: the middle point as given; fp_circle: the point given on it
     bool curved = false;
     Arc geom;
     std::vector<Vec> pts;         // fp_rect and fp_poly: the corners, closed implicitly
     double width = 0;
     bool filled = false;
+    std::string uuid;
+    int line = 0;
+};
+
+// A graphic on a copper layer, on the board (gr_*) or in a footprint (fp_*), in board
+// coordinates. On the board it has a net, like a track; in a footprint it has none.
+struct CopperGraphic {
+    std::string kind;             // gr_line, gr_arc, ..., fp_curve
+    GraphicGeom geom;
+    PadCopper copper;             // built from geom (build_graphic_copper)
+    int layer = 0;                // index into Board::copper_layers, -1 if disabled
+    std::string disabled_layer;   // retained for the ratsnest
+    int net = 0;
+    bool has_net = false;         // board gr_*: explicit (net ...) was present in the file
+    int footprint = -1;           // index into Board::footprints; -1: the board's own
+    int group = -1;               // its own group (one inside the footprint for an fp_*), -1 = none
     std::string uuid;
     int line = 0;
 };
@@ -146,16 +207,24 @@ struct Footprint {
     // (attr ...): smd, through_hole, board_only, exclude_from_pos_files, exclude_from_bom,
     // allow_missing_courtyard, dnp, allow_soldermask_bridges
     std::vector<std::string> attributes;
-    // Groups of pad numbers allowed to short (net ties).
+    // Groups of pad numbers allowed to short (net ties). An empty string
+    // preserves a nonempty declaration that assigns no pad numbers.
     std::vector<std::vector<std::string>> net_tie_groups;
     // The net-tie group a pad number belongs to (the last one naming it), or -1.
     int net_tie_group(std::string_view number) const;
     std::vector<FpGraphic> courtyard[2];  // F.CrtYd, B.CrtYd
+    // A graphic on that layer isn't read as KiCad reads it (a curve, a rounded rectangle, a
+    // scaled footprint): the courtyard checks list the side as not checked.
+    bool courtyard_unread[2] = {false, false};
     int first_pad = 0;            // its pads are Board::pads[first_pad, first_pad + pad_count)
     int pad_count = 0;
     int line = 0;
+    bool locked = false;
+    std::string description, keywords;
+    std::optional<double> paste_margin, paste_ratio;
 
     bool has_attribute(std::string_view a) const;
+    bool is_net_tie() const;
 };
 
 // One filled polygon of a zone's fill on one layer (KiCad stores fills "fractured": one ring
@@ -175,6 +244,7 @@ struct Zone {
     std::string uuid;
     int priority = 0;
     std::optional<double> clearance;  // (connect_pads (clearance x)), nm
+    int zone_connect = 1;        // 0 none, 1 thermal, 2 solid, 3 thermal for PTH only
     bool rule_area = false;       // (keepout ...)
     bool teardrop = false;        // a teardrop: checked like a track against other zones
     bool filled = false;          // (fill yes): KiCad filled it
@@ -187,6 +257,13 @@ struct Zone {
     int footprint = -1;           // a footprint's own zone
     int group = -1;               // index into Board::groups, -1 = in no group
     int line = 0;
+    bool locked = false, hatch = false, placement = false;
+    std::string source_type = "Sheet Name", source_name;
+    int remove_islands = 0;
+    // ZONE_SETTINGS defaults in KiCad 10.0.9.
+    double min_width = 250000, thermal_width = 500000, thermal_gap = 500000;
+    double hatch_width = 1000000, hatch_gap = 1500000, hatch_min = 0.15;
+    double smoothing_effort = 0, smoothing_amount = 0.1;
 };
 
 // A group of items: on the board, or inside one footprint. Each item is in one group at most,
@@ -195,40 +272,68 @@ struct Group {
     std::string name;
     int parent = -1;              // the group that it is in, -1 = none; never makes a loop
     int footprint = -1;           // a group inside a footprint: index into Board::footprints
+    bool tuning = false;          // a tuning generator, distinct from a group with the same name
+    bool locked = false;
 };
 
-// Secondary and tertiary drills. Layer indices follow the stack from front to back.
-struct Backdrill {
-    bool via;
-    std::size_t index;  // in Board::vias or Board::pads
-    int first, last;
-    double diameter;
+// Text metrics are independent of the copper geometry of the characters.
+struct Text {
+    enum Kind { Plain, Box, Dimension, Leader, Cell } kind = Plain;
+    int layer = -1;  // copper layers first, then Board::other_layers
+    int footprint = -1, group = -1, line = 0;
+    std::string uuid;
+    Vec at;
+    double height = 0, width = 0, thickness = 0, pen = 0;
+    bool mirrored = false, outline = false, bold = false, knockout = false, italic = false;
+    bool locked = false, keep_upright = false;
+    double angle = 0;
+    std::string value, field, font = "KiCad Font";
+    std::string_view horizontal = "Center", vertical = "Center";
+    // parseRenderCache makes a separate outline glyph from each polygon.
+    // Empty if KiCad would render the text again or the cache cannot be verified.
+    PolySet glyphs;
 };
 
 struct Board {
+    std::vector<Text> texts;  // visible text only
+    std::vector<std::pair<std::string, std::string>> other_layers;  // canonical name and alias
+    std::size_t enabled_other_layers = 0;  // the file can also refer to disabled layers
+
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
     std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
     std::vector<std::string> nets;          // nets[0] == "" (no net)
     double thickness = 1600000;             // (general (thickness ...)), nm; KiCad's default 1.6 mm
+    // Each copper foil and the dielectric above it. Empty for the default stackup.
+    struct Foil {
+        std::int64_t thickness, above;
+    };
+    std::vector<Foil> stackup;
+    int mask_layers = 0;
     std::vector<Track> tracks;
     std::vector<Via> vias;
     std::vector<EdgeSeg> edges;
+    std::vector<GraphicGeom> edge_shapes;  // source shape of each outline item, before splitting
     std::size_t edge_items = 0;             // source outline graphics (board and footprints)
     std::vector<Footprint> footprints;
     std::vector<Pad> pads;
     std::vector<Zone> zones;
     std::vector<Group> groups;
-    std::vector<Backdrill> backdrills;
+    std::vector<CopperGraphic> graphics;    // on copper layers
     std::vector<std::string> notes;         // things read approximately or skipped
     bool incomplete_geometry = false;      // some geometry is not fully checked
     bool unread_rules = false;             // rules in the board file (KiCad 5), which KiCad uses
-    // Graphics and visible text on copper layers, on the board or in footprints, that are not
-    // read yet (docs/PLAN.md, items 10 to 12). They are copper all the same: a check that
-    // depends on all the copper being there (creepage) is not complete while any exist.
+    // Visible text, barcodes, tables and dimensions on copper layers, on the board or in
+    // footprints, that are not read yet (docs/PLAN.md, items 11 and 12). They are copper all the
+    // same: a check that depends on all the copper being there (creepage) is not complete while
+    // any exist.
     std::size_t unread_copper = 0;
     // The item kinds that were read. The others are empty here, whatever the file has.
     Reads read = reads::kAll;
+    bool unread_connections = false;  // board graphics absent from the connectivity graph
+    // All of unread_copper, the items of an unknown kind and the scaled footprints. A note names
+    // each kind. A board that has any is not proven clean.
+    std::size_t items_not_checked = 0;
 
     int copper_index(std::string_view name) const;  // -1 if not a copper layer of this board
     int net_id(const std::string& name);             // interns; "" -> 0
@@ -245,6 +350,11 @@ Board read_board(std::string_view text, StageTimes* times = nullptr, unsigned th
 // Read and parse a file. Throws std::runtime_error if it can't be read, or if it is written to
 // while it is being read.
 Board load_board(const std::filesystem::path& path, StageTimes* times = nullptr, unsigned threads = 0, Reads what = reads::kAll);
+
+// Rebuild the copper graphics that depend on the board's max error (Beziers, filled rectangles
+// with rounded corners) for one that isn't KiCad's default: the project gives it, after the board
+// is read.
+void set_max_error(Board& b, double max_error);
 
 // Stack order of KiCad copper layer names: F.Cu first, In1.Cu.. by number, B.Cu last.
 // Returns false for names that aren't copper layers.

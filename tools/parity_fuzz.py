@@ -18,12 +18,22 @@ aside). Geometry is placed near thresholds on purpose: gaps at a rule plus or mi
       --run-url URL                                          # open or update the mismatch issue
 
 A board is 2, 4 or 6 copper layers with a rectangular or round-cornered outline and a round
-cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, footprints
-with every pad shape at any rotation on either side (custom pads with arcs among them), copper
+cutout or not, tracks, arcs drawn both ways, through, blind, buried and micro vias, backdrilled
+and post-machined vias and pads, footprints
+with every pad shape at any rotation on either side (custom pads with arcs among them), graphics
+of every shape on copper layers (on the board and in footprints, net ties among them), copper
 pours that KiCad fills and saves first (kicad-cli --refill-zones --save-board; both checkers
-then read the saved board), rule areas, groups, sheets, net classes and board minimums in the project, and custom rules
+then read the saved board), rule areas, groups, sheets, net classes and board minimums in the
+project, and custom rules
 drawn from the grammar hyperdrc supports.
 The generator also tests track angles and segment lengths on about 40% of the boards.
+It adds a via count rule to one board in eight.
+On each board it joins copper of one net end to end through tracks, arcs, pads, vias and zones,
+or almost (what dangles).
+
+Half the boards also have groups of footprints with courtyards below the board: good, open,
+crossing and missing ones, near a threshold. Every project sets track_not_centered_on_via to
+"error", because KiCad ignores it by default.
 
 `run` fails (exit 1) on a missed or extra finding, a severity difference, a checker failure,
 or an incomplete check. HyperDRC must report a complete check even with findings and exit 2.
@@ -105,9 +115,11 @@ class Case:
         self.dru = []                 # custom rules, one string each
         self.n = 0
         self.rules = {}
+        self.severities = {}
         self.classes = []
         self.patterns = []
         self.default_class = {}
+        self.profiles = []
         self.zones = False
         self.fixed = 0                # leading items (the board's outline) the shrinker keeps
 
@@ -151,9 +163,15 @@ class Case:
         ns = {"classes": [default] + self.classes, "meta": {"version": 4}}
         if self.patterns:
             ns["netclass_patterns"] = self.patterns
-        return {"board": {"design_settings": {"rules": self.rules}}, "meta": {"filename": self.name + ".kicad_pro",
-                                                                               "version": 3},
-                "net_settings": ns}
+        severities = {"track_not_centered_on_via": "error"}
+        severities.update(self.severities)
+        settings = {"rules": self.rules, "rule_severities": severities}
+        project = {"board": {"design_settings": settings}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
+                   "net_settings": ns}
+        if self.profiles:
+            ns["meta"]["version"] = 5
+            project["tuning_profiles"] = {"meta": {"version": 0}, "tuning_profiles_impedance_geometric": self.profiles}
+        return project
 
     def dru_text(self, rules=None):
         rules = self.dru if rules is None else rules
@@ -195,6 +213,7 @@ class Gen:
         self.areas = []           # names of rule areas, for intersectsArea()
         self.creepage = False     # the board has creepage rules (creepage_rules())
         self.arc_margin = 0
+        self.graphic_arc = False
         self.shape = None         # a generator of its own when the board has track shape rules (shape_rules())
         self.cells = [(x, y) for x in range(self.W // self.CELL) for y in range(self.H // self.CELL)]
         self.r.shuffle(self.cells)
@@ -271,7 +290,7 @@ class Gen:
         self.c.add('\t(arc (start %s %s) (mid %s %s) (end %s %s) (width %s) (layer "%s") (net %d) (uuid "%s"))' % (
             mm(s[0]), mm(s[1]), mm(m[0]), mm(m[1]), mm(e[0]), mm(e[1]), mm(w), layer, self.c.net(net), self.c.uuid()))
 
-    def via(self, p, size, drill, net, kind=None):
+    def via(self, p, size, drill, net, kind=None, machining="", extra=""):
         """kind: None (through), 'blind', 'buried' or 'micro', with layers to suit."""
         cu = self.c.copper()
         if kind is None or self.c.inner == 0:
@@ -284,8 +303,8 @@ class Gen:
         else:
             a = self.r.randint(1, len(cu) - 3)
             layers, word = (cu[a], cu[self.r.randint(a + 1, len(cu) - 2)]), " buried"
-        self.c.add('\t(via%s (at %s %s) (size %s) (drill %s) (layers "%s" "%s") (net %d) (uuid "%s"))' % (
-            word, mm(p[0]), mm(p[1]), mm(size), mm(drill), layers[0], layers[1], self.c.net(net), self.c.uuid()))
+        self.c.add('\t(via%s (at %s %s) (size %s) (drill %s)%s (layers "%s" "%s")%s (net %d) (uuid "%s"))' % (
+            word, mm(p[0]), mm(p[1]), mm(size), mm(drill), machining, layers[0], layers[1], extra, self.c.net(net), self.c.uuid()))
 
     def via_kind(self):
         return self.pick([None, None, None, "blind", "buried", "micro"])
@@ -568,6 +587,185 @@ class Gen:
                 near = sorted({t for t in self.targets["clearance" if kind == "creepage" else kind] if t > 0})
                 body = "(min %smm)" % mm(r.choice(near or [200000]))
             self.c.dru.append('(rule m%d (condition "%s") (constraint %s %s))' % (len(self.c.dru) + 1, cond, kind, body))
+
+    def joined_copper(self):
+        """Joined copper and dangling severities, drawn from a generator of their own after all the
+        rest, so the rest of each board is what it was before they were generated."""
+        self.r = random.Random(self.c.seed * 2654435761 + 7)
+        self.dangling_rules()
+        for _ in range(self.r.randint(1, 4)):
+            self.m_ends()
+        for _ in range(self.r.randint(0, 3)):
+            self.m_arc_pad()
+
+    def split_net(self):
+        """Add a split net and a single pad. Keep the earlier motifs for each seed."""
+        self.r = random.Random(self.c.seed * 2654435761 + 8)
+        cx, cy = self.cell()
+        side = self.pick(["F", "B"])
+        layer = side + ".Cu"
+        for i, (x, y) in enumerate(((-2, -2), (2, -2), (-2, 2), (2, 2), (0, 0))):
+            net = "SINGLE" if i == 4 else "SPLIT"
+            pos = cx + x * 1000000, cy + y * 1000000
+            body = self.pad_body("circle", (600000, 600000), side, net, "smd", None)
+            self.footprint("S%d" % i, pos, 0, side == "B", [("1", "smd", "circle", (0, 0), 0, body)])
+        if self.r.choice([False, True]):
+            self.track((cx - 2000000, cy - 2000000), (cx - 2000000, cy + 2000000), 200000, layer, "SPLIT")
+        self.track((cx + 3000000, cy), (cx + 3500000, cy), 200000, self.layer(), "SPLIT")
+        if self.r.choice([False, True]):
+            self.c.add(self.zone_text("SPLIT", layer, [(cx + x, cy + y) for x, y in
+                            [(1400000, -2600000), (2600000, -2600000), (2600000, 2600000), (1400000, 2600000)]]))
+            self.c.zones = True
+        if self.r.random() < 0.25:
+            self.c.severities["unconnected_items"] = self.pick(["warning", "ignore"])
+
+    def thermal_zone(self):
+        """Cut off spokes at a zone edge. Keep a separate island on another layer."""
+        self.r = random.Random(self.c.seed * 2654435761 + 9)
+        cx, cy = self.cell()
+        side = self.pick(["F", "B"])
+        shape = self.pick(["circle", "rect", "roundrect"])
+        body = self.pad_body(shape, (1600000, 1600000), side, "HEAT",
+                             extra=self.pick(["", "(thermal_gap 0.4)", "(zone_connect 2)"]))
+        self.footprint("TH1", (cx, cy), 0, side == "B", [("1", "smd", shape, (0, 0), 0, body)])
+        edge = self.pick([300000, 3000000])
+        for net, layer in (("HEAT", side + ".Cu"), ("FLOAT", "B.Cu" if side == "F" else "F.Cu")):
+            pts = [(cx + x, cy + y) for x, y in [(-3000000, -3000000), (edge, -3000000),
+                                                  (edge, 3000000), (-3000000, 3000000)]]
+            self.c.add(self.zone_text(net, layer, pts).replace("(fill ", "(fill (island_removal_mode 1) "))
+        self.c.zones = True
+        self.c.rules["min_resolved_spokes"] = self.pick([2, 3, 4])
+        if self.r.choice([True, False]):
+            self.c.dru.append("""(rule hot (condition "A.NetName == 'HEAT'") (constraint min_resolved_spokes 4))""")
+        self.c.severities["isolated_copper"] = self.pick(["warning", "error", "ignore"])
+        self.c.severities["starved_thermal"] = self.pick(["warning", "error", "ignore"])
+
+    def from_to(self):
+        """Add a separate net after the other motifs. Use both orders of the pad patterns."""
+        r = random.Random(self.c.seed * 2654435761 + 64)
+        if r.random() >= 0.35 or not self.cells:
+            return
+        x, y = self.cell()
+        back = r.choice([True, False])
+        for ref, at, side in [("FT1", (x - 2000000, y), "F"), ("FT2", (x + 2000000, y), "B" if back else "F"),
+                              ("FT3", (x, y + 2000000), "F")]:
+            body = self.pad_body("circle", (600000, 600000), side, "PATH")
+            self.footprint(ref, at, 0, side == "B", [("1", "smd", "circle", (0, 0), 0, body)])
+            self.track(at, (x, y), 200000, side + ".Cu", "PATH")
+        if back:
+            self.via((x, y), 600000, 300000, "PATH")
+        args = ["FT1-1", r.choice(["FT2", "ft2-?", "FT3-*", "FT?-1", "FT2*", "MISSING"])]
+        if r.choice([True, False]):
+            args.reverse()
+        condition = "A.fromTo('%s', '%s')" % tuple(args)
+        self.c.dru.append('(rule path (condition "%s") (constraint track_width (min 0.4mm)))' % condition)
+        if back:
+            self.c.dru.append('(rule path_via (condition "%s") (constraint via_diameter (min 0.8mm)))' % condition)
+
+    def length_rule(self):
+        """Select the split net, or only the path between two of its pads."""
+        r = random.Random(self.c.seed * 2654435761 + 73)
+        if r.random() >= 0.5:
+            return
+        path = r.choice([False, False, True])
+        cond = "A.fromTo('S0-*','S2-1')" if path else "A.NetName == 'SPLIT'"
+        target = 4000000 if path else r.choice([500000, 4500000])
+        limit = mm(target + r.choice([-1, 0, 1]))
+        bounds = r.choice(["(min %smm)", "(max %smm)", "(min %smm) (opt %smm) (max %smm)"])
+        body = bounds.replace("%s", limit)
+        self.c.dru.append('(rule length73 %s%s(condition "%s") (constraint length %s))' % (
+            r.choice(["", "", "(severity warning) "]), r.choice(["", "", "(layer outer) "]), cond, body))
+
+    def via_count(self):
+        """Select vias by rule. Count each net separately, even when it has several islands."""
+        if self.c.seed % 8:
+            return
+        r = random.Random(self.c.seed + 75)
+        lo = r.choice([0, 1, 2])
+        hi = lo + r.choice([0, 1])
+        severity = r.choice(["error", "warning"])
+        self.c.dru.append('''(rule count (condition "A.Type == 'Via'") (severity %s) '''
+                          '(constraint via_count (min %d) (max %d)))' % (severity, lo, hi))
+
+    def tuning(self):
+        """Test profile width and both gap limits on a separate pair."""
+        if self.c.seed % 8 != 3:
+            return
+        r = random.Random(self.c.seed + 78)
+        x, y = self.cell()
+        width = r.choice([180000, 200000, 220000])
+        gap = 200000 + r.choice([-20000, -501, -500, 0, 500, 501, 20000])
+        for name in ("TP_P", "TP_N"):
+            self.track((x - 2000000, y), (x + 2000000, y), width, "F.Cu", name)
+            y += gap + width
+        self.c.classes.append(dict(name="Pair", priority=2, tuning_profile="Z90", clearance=0.3, diff_pair_gap=0.25))
+        self.c.patterns.append(dict(pattern="TP_*", netclass="Pair"))
+        self.c.severities["tuning_profile_track_geometries"] = r.choice(["ignore", "warning", "error"])
+        layer = dict(signal_layer="F.Cu", top_reference_layer="F.Cu", bottom_reference_layer="B.Cu",
+                     width=200000, diff_pair_gap=200000, delay=6000000)
+        self.c.profiles.append(dict(profile_name="Z90", type=1, target_impedance=90, enable_time_domain_tuning=True,
+                                    layer_entries=[layer], via_prop_delay=7000000, via_overrides=[]))
+        if r.choice([True, False]):
+            self.c.classes.append(dict(name="Unused", priority=3, tuning_profile="Missing"))
+
+    def skew_rule(self):
+        """Select nets for group skew or differential-pair skew near a 1 nm boundary."""
+        r = random.Random(self.c.seed * 2654435761 + 74)
+        if r.random() >= 0.5:
+            return
+        dp = self.c.seed % 8 == 0 and r.choice([True, True, False])
+        if dp:
+            cond = "A.inDiffPair('DP*')"
+            target = 500000  # DP_P is 4 mm and DP_N is 3.5 mm
+            opt_dp = " (within_diff_pairs)"
+        else:
+            cond = "A.NetName == 'SPLIT' || A.NetName == 'SINGLE'"
+            target = r.choice([0, 500000, 4500000])
+            opt_dp = ""
+        limit = mm(target + r.choice([-1, 0, 1]))
+        bounds = r.choice(["(min %smm)", "(max %smm)", "(min %smm) (opt %smm) (max %smm)", "(opt %smm)"])
+        body = bounds.replace("%s", limit) + opt_dp
+        extra = " (constraint length (max 10mm))" if r.random() < 0.2 else ""
+        self.c.dru.append('(rule skew74 %s%s(condition "%s") (constraint skew %s)%s)' % (
+            r.choice(["", "", "(severity warning) "]), r.choice(["", "", "(layer outer) "]), cond, body, extra))
+        if r.random() < 0.25:
+            self.c.severities["skew_out_of_range"] = r.choice(["error", "warning", "ignore"])
+
+    def diff_pair(self):
+        """Add a pair in a free cell. Test both sides of the 500 nm tolerance."""
+        if self.c.seed % 8:
+            return
+        self.r = random.Random(self.c.seed * 2654435761 + 76)
+        x, y = self.cell()
+        layer = self.layer()
+        a, b = self.pick([("DP_P", "DP_N"), ("DP+", "DP-"), ("DPP_2", "DPN_2")])
+        limit = self.pick([350000, 650000])
+        gap = limit + self.pick([-501, -500, 0, 500, 501, 20000, -20000])
+        self.track((x - 2000000, y), (x + 2000000, y), 200000, layer, a)
+        y += gap + 200000
+        self.track((x + 2500000, y), (x - 1000000, y), 200000, layer, b)
+        # The longer side is 4 mm. The common part is 3 mm if the gap passes.
+        total = 1000000 if 350000 - EPS_NM <= gap <= 650000 + EPS_NM else 4000000
+        maximum = total + self.pick([-1, 0, 1, -500000])
+        self.c.dru.append("""(rule pair (condition "A.inDiffPair('DP*')")
+    (constraint diff_pair_gap (min 0.35mm) (max 0.65mm))
+    (constraint diff_pair_uncoupled (max %smm)))""" % mm(maximum))
+        self.c.severities[bench.UNCOUPLED] = self.pick(["error", "warning"])
+        self.c.severities["diff_pair_gap_out_of_range"] = self.pick(["error", "warning"])
+
+    def dangling_rules(self):
+        """Severities for dangling tracks and vias, in the project and by via_dangling rules."""
+        r = self.r
+        if r.random() < 0.25:
+            for t in ("track_dangling", "via_dangling"):
+                if r.random() < 0.6:
+                    self.c.severities[t] = r.choice(["error", "warning", "ignore"])
+        for _ in range(r.choice([0, 0, 0, 1, 2])):
+            cond = r.choice(["", "A.NetName == '%s'" % r.choice([x for x in self.netnames if x]), "A.NetName == 'N*'",
+                             "A.Via_Type != 'Through'", "A.NetClass == 'HV'", "A.existsOnLayer('B.Cu')"])
+            self.c.dru.append('(rule d%d %s%s%s(constraint via_dangling))' % (
+                len(self.c.dru) + 1, r.choice(["", "(severity ignore) ", "(severity ignore) ", "(severity error) "]),
+                r.choice(["", "", "(layer outer) ", '(layer "B.Cu") ']), '(condition "%s") ' % cond if cond else ""))
 
     def custom_rule(self):
         r = self.r
@@ -910,9 +1108,330 @@ class Gen:
         s, d = self.via_dims(kind)
         self.via((cx - h - s / 2 - self.pick([-600, 0, 600, 200000]), cy + 500000), s, d, net, kind)
 
+    def m_ends(self):
+        """One net's copper joined end to end, for the dangling tests: a pad, a via, a zone or
+        nothing at the start, one to three tracks or arcs, and at the far end a pad, a via, a
+        zone, a track's middle or nothing. Each joint is on the spot, or off by what its copper
+        reaches plus or minus the deltas."""
+        cx, cy = self.cell()
+        net, lay, w = self.pick([n for n in self.netnames if n]), self.layer(), self.width()
+        a = self.angle()
+        exact = self.axis(a) or not self.creepage
+        # Steps along the direction, all from the cell's middle: at() is a point on that line.
+        at = lambda x, y=0: tuple(c + d for c, d in zip((cx, cy), rot(x, y, a)))
+
+        def touch(*curved):
+            """Keep the four original choices for arc and rotated creepage joints."""
+            return self.pick(TOUCH_NM if exact and not any(curved) else [-5, 5, -EPS_NM, EPS_NM])
+
+        def reach(r, curved):
+            """How far a track end sits from the middle of something round of radius r."""
+            return self.pick([0, 0, 0, r + w / 2 + touch(curved)])
+
+        def anchor(x, toward, curved):
+            """Something at x for the end of a track (or arc) to meet; returns that end."""
+            kind = self.pick(["pad", "via", "zone", "track", "air"])
+            r = 0
+            if kind == "pad":
+                pth = self.r.random() < 0.4
+                r = 400000
+                body = self.pad_body("circle", (2 * r, 2 * r), lay[0] if lay in ("F.Cu", "B.Cu") else "F", net,
+                                     "thru_hole" if pth else "smd", mm(400000) if pth else None)
+                self.footprint("J%d" % len(self.c.items), at(x), 0, False, [("1", "thru_hole" if pth else "smd", "circle", (0, 0), 0, body)])
+            elif kind == "via":
+                vk = self.via_kind()
+                size, drill = self.via_dims(vk)
+                r = size / 2
+                self.via(at(x), size, drill, net, vk)
+                # Two stubs on one layer must not form an off-axis straight
+                # joint. KiCad can round its angle differently on ARM (seed 89).
+                layers = set()
+                for _ in range(self.r.randint(0, 2)):
+                    d, layer = self.pick([-900000, 900000]), self.layer()
+                    end = at(x, d)
+                    if layer in layers and not self.axis(a):
+                        end = (at(x)[0], at(x)[1] + d)
+                    self.track(at(x), end, w, layer, net)
+                    layers.add(layer)
+            elif kind == "zone":
+                h = 900000
+                x0, y0 = at(x)
+                self.c.add(self.zone_text(net, self.pick([lay, lay, self.layer()]),
+                                          [(x0 - h, y0 - h), (x0 + h, y0 - h), (x0 + h, y0 + h), (x0 - h, y0 + h)]))
+                self.c.zones = True
+            elif kind == "track":
+                self.track(at(x, -900000), at(x, 900000), w, lay, net)
+                r = w / 2
+            return x + toward * reach(r, curved)
+
+        stops = sorted(self.r.randint(-1500000, 1500000) for _ in range(self.r.randint(0, 2)))
+        # Which pieces are arcs. The first and last pieces are always long enough for one.
+        ends = [-1500000] + stops + [1500000]
+        arcs = [self.r.random() < 0.25 and (i in (0, len(stops)) or ends[i + 1] - ends[i] > 1000000) for i in range(len(stops) + 1)]
+        x0, x1 = anchor(-3000000, 1, arcs[0]), anchor(3000000, -1, arcs[-1])
+        points = [x0] + stops + [x1]
+        for i, (p, q) in enumerate(zip(points, points[1:])):
+            if i < len(stops) and self.r.random() >= 0.7:
+                q -= w + touch(arcs[i], arcs[i + 1])
+            if arcs[i]:
+                self.arc(at(p), at((p + q) / 2, (q - p) / 4), at(q), w, lay, net)
+            else:
+                self.track(at(p), at(q), w, lay, net)
+        if self.r.random() < 0.3:                    # both its ends on whatever is there
+            x = self.pick(points)
+            self.track(at(x - 50000), at(x + self.pick([-50000, 50000, 60000])), 100000, lay, net)
+
+    def m_arc_pad(self):
+        """An arc that starts in or near a pad of its net and ends on a track: KiCad connects it to a
+        rectangle on the axes only if its centre line crosses the outline."""
+        r = self.r
+        cx, cy = self.cell()
+        net, side = self.pick([n for n in self.netnames if n]), self.pick(["F", "B"])
+        shape = self.pick(["rect", "rect", "roundrect", "trapezoid", "oval", "circle"])
+        sx, sy = r.randint(300000, 1500000), r.randint(300000, 1500000)
+        if shape == "circle":
+            sy = sx
+        body = self.pad_body(shape, (sx, sy), side, net, "smd", None)
+        self.footprint("J%d" % len(self.c.items), (cx, cy), self.pick([0, 0, 90, 37]), False,
+                       [("1", "smd", shape, (0, 0), 0, body)])
+        s = (cx + r.uniform(-0.7, 0.7) * sx, cy + r.uniform(-0.7, 0.7) * sy)
+        R, a0 = r.randint(150000, 1200000), r.uniform(-math.pi, math.pi)
+        pts = self.arc_points(s[0] - R * math.cos(a0), s[1] - R * math.sin(a0), R, a0, r.uniform(0.5, 4.5), True)
+        e, w = pts[2], self.width()
+        self.track(e, (e[0] + self.pick([-800000, 800000]), e[1]), w, side + ".Cu", net)
+        self.arc(*(pts if r.random() < 0.5 else pts[::-1]), w=w, layer=side + ".Cu", net=net)
+
+    def machining(self, width):
+        """The fields of a bore `width` wide: a second drill from either side, one or two of them,
+        or a counterbore or countersink of some depth."""
+        cu = self.c.copper()
+        k = self.r.randrange(len(cu))
+        span = self.pick([(cu[-1], cu[k]), (cu[0], cu[k])])
+        kind = self.pick(["backdrill", "backdrill", "tertiary_drill", "both", "counterbore", "countersink"])
+        drill = ' (%s (size %s) (layers "%s" "%s"))'
+        if kind == "both":
+            return drill % ("backdrill", mm(width), cu[-1], cu[k]) + drill % ("tertiary_drill", mm(width), cu[0], cu[0])
+        if kind in ("backdrill", "tertiary_drill"):
+            return drill % ((kind, mm(width)) + span)
+        text = " (%s_post_machining %s (size %s)" % (self.pick(["front", "back"]), kind, mm(width))
+        if kind == "counterbore" or self.r.random() < 0.5:
+            text += " (depth %s)" % mm(self.r.randint(10, 1700) * 1000)
+        if kind == "countersink":
+            text += " (angle %d)" % self.pick([60, 82, 90, 100, 120])
+        return text + ")"
+
+    def m_bored(self):
+        """A backdrilled or post-machined via or pad, tracks of its net ending on it on some
+        layers, and a track or a second via or pad near the bore. A bore narrower than its pad
+        has no neighbour: KiCad doesn't look at the copper left round it, and hyperdrc then says
+        that its check isn't complete."""
+        cx, cy = self.cell()
+        n1, n2 = self.nets2()
+        a = self.angle()
+        narrow = self.r.random() < 0.2
+
+        def item(p, net):
+            kind = self.via_kind()
+            size, drill = self.via_dims(kind)
+            width = size - 100000 if narrow else size + self.pick([0, 50000, 100000, 300000, 600000])
+            fields = self.machining(width)
+            if self.r.random() < 0.3:
+                fields += " (remove_unused_layers yes) (keep_end_layers %s)" % self.pick(["yes", "no"])
+            if self.r.random() < 0.6:
+                self.via(p, size, drill, net, kind, fields)
+            else:
+                pad = "thru_hole"
+                if not narrow and self.r.random() < 0.25:
+                    # Not plated, so without a net, and in half of them all hole.
+                    pad, net = "np_thru_hole", None
+                    drill = self.pick([drill, size])
+                body = self.pad_body("circle", (size, size), "F", net, pad, mm(drill), extra=fields.strip())
+                self.footprint("B%d" % len(self.c.items), p, 0, False, [("1", pad, "circle", (0, 0), 0, body)])
+            return width, drill, net
+
+        # No pad then decides the net of tracks at an unplated pad: they have none either, for
+        # KiCad picks one of two by memory layout where they touch the second item.
+        width, drill, n1 = item((cx, cy), n1)
+        for layer in self.r.sample(self.c.copper(), self.r.randint(1, len(self.c.copper()))):
+            q = rot(-self.r.randint(1000000, 3000000), 0, a)
+            self.track((cx, cy), (cx + q[0], cy + q[1]), self.width(), layer, n1)
+        if narrow:
+            return
+        if self.r.random() < 0.7:
+            w = self.width()
+            d = width / 2 + w / 2 + self.gap(turned=not self.axis(a))
+            p, q = rot(d, -1500000, a), rot(d, 1500000, a)
+            self.track((cx + p[0], cy + p[1]), (cx + q[0], cy + q[1]), w, self.layer(), n2)
+        else:
+            # The second item's bore isn't known yet: a gap to a bore of the first one's size.
+            d = width + abs(self.boundary_gap())
+            p = rot(d, 0, a)
+            item((cx + p[0], cy + p[1]), n2)
+
     MOTIFS = ["m_parallel", "m_parallel", "m_end_to_end", "m_cross", "m_arc_track", "m_arc_track", "m_arc_arc",
               "m_via_track", "m_via_via", "m_via_via", "m_sizes", "m_pad_track", "m_pad_track", "m_pad_pad",
               "m_edge", "m_edge", "m_zone", "m_area"]
+
+    # -- courtyards (drawn from a generator of their own, after everything else, so the rest of
+    # a board is what it was before courtyards were generated) --
+    COURTYARDS = ["rect", "rect", "rect", "rect", "lines", "lines", "circle", "poly", "slot", "ring", "round", "bowtie", "open", "apart", "missing", "thin"]
+    COURTYARD_GAPS_NM = [0, 5000, 15000, 19999, 20000, 20001, 25000]    # KiCad joins ends up to 20 um apart
+
+    def courtyard_graphic(self, kind, body, side):
+        return '(fp_%s %s (stroke (width 0.05) (type default))%s (layer "%s.CrtYd") (uuid "%s"))' % (
+            kind, body, "" if kind in ("line", "arc") else " (fill no)", side, self.c.uuid())
+
+    def courtyard_lines(self, r, pts, side, close=True):
+        """Lines from point to point, in any order and direction."""
+        out = []
+        for p, q in zip(pts, pts[1:] + (pts[:1] if close else [])):
+            if r.random() < 0.3:
+                p, q = q, p
+            out.append(self.courtyard_graphic("line", "(start %s %s) (end %s %s)" % tuple(mm(v) for v in p + q), side))
+        r.shuffle(out)
+        return out
+
+    def courtyard(self, r, shape, hx, hy, side):
+        """The graphics of one courtyard, reaching to x = hx on its right (thin ones apart)."""
+        g, xy = self.courtyard_graphic, lambda pts: " ".join("(xy %s %s)" % (mm(x), mm(y)) for x, y in pts)
+        box = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+        rect = lambda x, y: g("rect", "(start %s %s) (end %s %s)" % (mm(-x), mm(-y), mm(x), mm(y)), side)
+        if shape == "missing":
+            return []
+        if shape == "thin":
+            # The 5 um shrink leaves nothing, too little for KiCad's triangles (10 and 24 nm), or
+            # enough (80 and 200 nm). In between it depends on the order of the corners.
+            return [rect(hx, r.choice([4000, 5000, 5005, 5012, 5040, 5100]))]
+        if shape == "apart":                                    # lines with gaps: a finding for each
+            return [g("line", "(start %s %s) (end %s %s)" % (mm(hx * x // 3), mm(hy * y // 3), mm(hx * x // 3 + hx // 9), mm(hy * (y + s) // 3)), side)
+                    for x in (-3, 0, 2) for y in (-3, 0, 2)[:r.randint(1, 3)] for s in (r.choice((0, 1)),)]
+        if shape == "lines":
+            return self.courtyard_lines(r, box + [(-hx, -hy + r.choice(self.COURTYARD_GAPS_NM))], side, close=False)
+        if shape == "open":
+            return self.courtyard_lines(r, box, side, close=False) + ([rect(hx // 2, hy // 2)] if r.random() < 0.3 else [])
+        if shape == "bowtie":
+            # Unequal halves: of equal ones KiCad can keep either, by the order of the lines, which
+            # it changes when it saves the board (the fixture `courtyards` has such a one).
+            return self.courtyard_lines(r, [(-hx, -hy), (hx, hy), (hx, -hy), (-hx, hy // 2)], side)
+        if shape == "circle":
+            return [g("circle", "(center 0 0) (end %s 0)" % mm(hx), side)]
+        if shape == "poly":
+            n = r.randint(3, 9)
+            turn = [(k + 0.7 * r.random()) * 2 * math.pi / n for k in range(1, n)]
+            size = [hx * r.uniform(0.4, 1) for _ in turn]
+            return [g("poly", "(pts %s)" % xy([(hx, 0)] + [(round(d * math.cos(a)), round(d * math.sin(a))) for a, d in zip(turn, size)]), side)]
+        if shape == "ring":
+            return [rect(hx, hy), rect(hx * 3 // 5, hy * 3 // 5)] + ([rect(hx // 5, hy // 5)] if r.random() < 0.3 else [])
+        if shape == "round":                                    # a polygon with an arc for its right side
+            return [g("poly", "(pts %s (arc (start 0 %s) (mid %s 0) (end 0 %s)))" % (
+                xy([(-hx, hy), (-hx, -hy)]), mm(-hy), mm(hx), mm(hy)), side)]
+        if shape == "slot":                                     # two lines and two arcs
+            x = hx // 2
+            bow = "(start %s %s) (mid %s 0) (end %s %s)"
+            ends = [bow % tuple(mm(v) for v in ((sx * x, e * hy, sx * hx, sx * x, -e * hy)))
+                    for sx, e in ((1, r.choice([-1, 1])), (-1, r.choice([-1, 1])))]
+            return [g("arc", ends[0], side), g("arc", ends[1], side)] + [
+                g("line", "(start %s %s) (end %s %s)" % (mm(-x), mm(y), mm(x), mm(y)), side) for y in (-hy, hy)]
+        return [rect(hx, hy)]
+
+    def courtyards(self):
+        """Groups of footprints below the board, each with one in the middle, one placed by its
+        courtyard's right edge and one whose hole is placed there: at the distance where KiCad's
+        shrunk courtyards touch (or are at a rule's clearance), and a few nm either side."""
+        r = random.Random(self.c.seed * 2654435761 + 17)
+        if r.random() < 0.5:
+            return
+        self.c.severities.update({t: s for t, s in (
+            ("missing_courtyard", r.choice(["warning", "error", ""])), ("malformed_courtyard", r.choice(["", "", "warning", "ignore"])),
+            ("courtyards_overlap", r.choice(["", "", "", "warning", "ignore"])), ("pth_inside_courtyard", r.choice(["", "", "warning", "ignore"]))) if s})
+        n, rules, near = r.randint(2, 6), [], [0]
+        for k in range(r.choice([0, 1, 2])):
+            v = r.choice([100000, 250000, 400001, 0, -100000])
+            near.append(max(v, 0))
+            cond = r.choice(["", "A.Reference == 'CA%d'" % r.randrange(n), "A.Reference == 'CB%d' && B.Reference == 'CA%d'" % ((r.randrange(n),) * 2),
+                             "A.Layer == 'B.Cu'", "A.Type == 'Footprint'"])
+            rules.append("(rule y%d %s%s%s(constraint courtyard_clearance (min %smm)))" % (
+                k + 1, r.choice(["", "", "", "(severity warning) ", "(severity ignore) "]), r.choice(["", "", '(layer "F.Cu") ', '(layer "B.Cu") ', "(layer outer) "]),
+                '(condition "%s") ' % cond if cond else "", mm(v)))
+        self.c.dru[:0] = rules
+        for k in range(n):
+            cx, cy = 7000000 + k % 5 * 15000000, self.H + 15000000 + k // 5 * 15000000
+            turn = r.choice([0, 0, 90, 180, 270, 45, round(r.uniform(0, 360), 1)])
+            hx, hy = r.randint(1000000, 2500000), r.randint(600000, 2500000)
+            wide = hx if turn % 180 == 0 else hy                # how far the middle one reaches to the right
+            exact = turn % 90 == 0
+            sides = lambda: r.choice(["F", "F", "F", "B", "FB"])
+
+            def one(ref, p, angle, shape, x, y, pads=()):
+                extra = [t for side in sides() for t in self.courtyard(r, shape, x, y, side)]
+                if r.random() < 0.3 or shape == "missing" and r.random() < 0.6:
+                    extra.insert(0, "(attr allow_missing_courtyard)")
+                self.footprint(ref + str(k), p, angle, r.random() < 0.2, list(pads), "\n\t\t".join(extra))
+
+            one("CA", (cx, cy), turn, r.choice(self.COURTYARDS), hx, hy)
+            off = r.choice(near) - 10000 + r.choice([-600, -2, -1, 0, 1, 2, 600]) if r.random() < 0.7 else r.randint(-2000000, 500000)
+            bx, by = r.randint(500000, 1500000), r.randint(500000, 1500000)
+            one("CB", (cx + wide + bx + off, cy + r.randint(-300000, 300000)), 180 if r.random() < 0.8 else r.choice([0, 90, 33.3]),
+                r.choice(self.COURTYARDS), bx, by)
+            d = r.choice([600000, 800000, 1000000])
+            slot = r.random() < 0.3
+            at = wide - 5000 + d // 2 + r.choice([-600, -2, -1, 0, 1, 2, 600]) if exact and r.random() < 0.6 else r.randint(0, wide + 500000)
+            plated = r.random() < 0.6
+            body = "(size %s %s) (drill %s) (layers \"%s\" \"*.Mask\")%s%s" % (
+                (mm(d + 400000 * plated), mm(d + 400000 * plated + 600000 * slot), "oval %s %s" % (mm(d), mm(d + 600000)) if slot else mm(d),
+                 "*.Cu" if plated else "F&B.Cu", " (property pad_prop_heatsink)" if plated and r.random() < 0.2 else "",
+                 ' (net %d "N1")' % self.c.net("N1") if plated else ""))
+            # above the pair, so that its hole is not at theirs
+            one("CH", (cx + at, cy - hy // 2), 0, "missing" if r.random() < 0.8 else "rect", 700000, 700000,
+                [("1" if plated else "", "thru_hole" if plated else "np_thru_hole", "oval" if slot else "circle", (0, 0), 0, body)])
+
+    def m_via_centre(self):
+        """One to three tracks or arcs of one net with an end at the centre of a via, 1 nm or more
+        from it, or at the edge of the via plus or minus 1 nm. Sometimes the other end of a track is
+        in the same via, or near the centre of a second one."""
+        cx, cy = self.cell()
+        kind, net = self.via_kind(), self.pick(self.netnames)
+        size, drill = self.via_dims(kind)
+        # Without arcs, the via can lose its pad on unused layers. KiCad then connects a track to the
+        # bare hole. That can be an exact tie, which hyperdrc decides as KiCad does for straight tracks only.
+        removed = self.r.random() < 0.3 and not self.creepage
+        extra = " (remove_unused_layers yes)" if removed else ""
+        if self.c.inner and not self.creepage and not removed and kind is None:
+            # Keep the same tracks and random choices. A larger inner pad changes
+            # the hit test even for a track that connects to the front of the via.
+            mode, layer = ("custom", "In1.Cu") if self.c.seed % 2 else ("front_inner_back", "Inner")
+            extra = f' (padstack (mode {mode}) (layer "{layer}" (size {mm(size + 200001)})) (layer "B.Cu" (size {mm(size)})))'
+        self.via((cx, cy), size, drill, net, kind, extra=extra)
+
+        def off(size):
+            d = self.pick([0, 0, 1, 100, 100000, size // 2 - 1, size // 2, size // 2 + 1, self.r.randint(0, size)])
+            return rot(d, 0, self.angle())
+        lay = self.layer()
+        for _ in range(self.r.randint(1, 3)):
+            x, y = off(size)
+            p, w = (cx + x, cy + y), self.width()
+            if self.r.random() < 0.3:
+                lay = self.layer()
+            if not removed and self.r.random() < 0.3:
+                R, a = self.r.randint(500000, 1000000), self.r.uniform(-math.pi, math.pi)
+                s, m, e = self.arc_points(p[0] - R * math.cos(a), p[1] - R * math.sin(a), R, a, self.r.uniform(0.5, 2.5), True)
+                if self.r.random() < 0.5:
+                    s, e = e, s
+                self.arc(s, m, e, w, lay, net)
+                continue
+            roll = self.r.random()
+            if roll < 0.1:
+                x, y = off(size)
+                q = (cx + x, cy + y)
+            else:
+                x, y = rot(self.r.randint(2000000, 3500000), 0, self.angle())
+                q = (cx + x, cy + y)
+                if roll < 0.25:
+                    x, y = off(size)
+                    self.via((q[0] + x, q[1] + y), size, drill, net, kind)
+            if self.r.random() < 0.5:
+                p, q = q, p
+            self.track(p, q, w, lay, net)
 
     def outline(self):
         W, H = self.W, self.H
@@ -941,6 +1460,295 @@ class Gen:
         self.c.add('\t(gr_circle (center %s %s) (end %s %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
             mm(cx), mm(cy), mm(cx + self.hole[2]), mm(cy), stroke, self.c.uuid()))
 
+    # -- graphics on copper layers (docs/PLAN.md, item 10) --
+    GRAPHIC_SHAPES = ["line", "arc", "circle", "rect", "poly", "curve"]
+
+    def graphic_shape(self, turned):
+        """A graphic about the origin: (shape, points in nm, stroke width, fill, corner radius,
+        how far its copper reaches along +y at x = 0, whether that side is straight). turned: it
+        will not stay on the axes, so its fill is left to polygons."""
+        r = self.r
+        shape = self.pick(self.GRAPHIC_SHAPES)
+        w = self.width()
+        fill, radius = "no", 0
+        if shape == "line":
+            L = r.randint(500000, 2000000)
+            return shape, [(-L, 0), (L, 0)], w, fill, radius, w / 2, True
+        if shape == "arc":
+            R, half = r.randint(600000, 2000000), r.uniform(0.3, 2.4)
+            pts = [(R * math.sin(t), R * math.cos(t)) for t in (-half, 0, half)]
+            return shape, pts if r.random() < 0.5 else pts[::-1], w, fill, radius, R + w / 2, False
+        if shape == "curve":
+            L, h = r.randint(500000, 2000000), r.randint(200000, 1500000)
+            pts = [(-L, 0), (-L / 2, h), (L / 2, h), (L, 0)]
+            return shape, pts, w, fill, radius, 0.75 * h + w / 2, False
+        fill = self.pick(["no", "yes", "yes", "hatch"])
+        if fill != "no" and r.random() < 0.4:
+            w = 0
+        if shape == "circle":
+            R = r.randint(300000, 1500000)
+            return shape, [(0, 0), (R, 0)], w, fill, radius, R + w / 2, False
+        hx, hy = r.randint(400000, 1500000), r.randint(400000, 1500000)
+        if shape == "rect":
+            if r.random() < 0.4:
+                radius = self.pick([100000, min(hx, hy) // 2, min(hx, hy)])
+            return shape, [(-hx, -hy), (hx, hy)], w, fill, radius, hy + w / 2, radius == 0 and not turned
+        pts = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+        if r.random() < 0.3:                          # an arched side opposite the one tested
+            pts = [(hx, hy), (-hx, hy), ("arc", (-hx, -hy), (0, -hy - 300000), (hx, -hy))]
+        elif r.random() < 0.3:                        # a notch in it
+            pts = [(-hx, -hy), (0, 0), (hx, -hy), (hx, hy), (-hx, hy)]
+        return shape, pts, w, fill, radius, hy + w / 2, not turned
+
+    def graphic_text(self, prefix, spec, layer, net="", place=lambda p: p):
+        """The s-expression of a graphic from graphic_shape(), its points placed."""
+        shape, pts, w, fill, radius = spec[:5]
+        xy = lambda key, p: "(%s %s %s)" % ((key,) + tuple(mm(v) for v in place(p)))
+        if shape == "line":
+            body = xy("start", pts[0]) + " " + xy("end", pts[1])
+        elif shape == "arc":
+            self.graphic_arc = True
+            body = " ".join(xy(k, p) for k, p in zip(("start", "mid", "end"), pts))
+        elif shape == "circle":
+            body = xy("center", pts[0]) + " " + xy("end", pts[1])
+        elif shape == "rect":
+            body = xy("start", pts[0]) + " " + xy("end", pts[1])
+            if radius:
+                body += " (radius %s)" % mm(radius)
+        else:
+            out = []
+            for p in pts:
+                if p[0] == "arc":
+                    out.append("(arc %s)" % " ".join(xy(k, q) for k, q in zip(("start", "mid", "end"), p[1:])))
+                else:
+                    out.append(xy("xy", p))
+            body = "(pts %s)" % " ".join(out)
+        layers = '(layer "%s")' % layer
+        if layer in ("F.Cu", "B.Cu") and self.r.random() < 0.2:
+            layers = '(layers "%s" "%s.Mask")' % (layer, layer[0])
+        return '(%s_%s %s (stroke (width %s) (type solid))%s %s%s (uuid "%s"))' % (
+            prefix, shape, body, mm(w), "" if shape in ("line", "arc", "curve") else " (fill %s)" % fill, layers,
+            " (net %d)" % self.c.net(net) if net and prefix == "gr" else "", self.c.uuid())
+
+    def g_beside(self):
+        """A graphic, on the board or in a footprint, with something a threshold away from it."""
+        cx, cy = self.cell()
+        on_board = self.r.random() < 0.55
+        deg = self.pick([0, 0, 90, 180, 270, 45, round(self.r.uniform(0, 360), 1)])
+        turned = deg % 90 != 0
+        spec = self.graphic_shape(turned)
+        while on_board and turned and spec[0] == "rect":     # a board's rectangles are on the axes
+            spec = self.graphic_shape(turned)
+        a = math.radians(-deg)
+        place = lambda p: tuple(o + v for o, v in zip((cx, cy), rot(p[0], p[1], a)))
+        reach, exact = spec[5], spec[6]
+        n1, n2 = self.nets2()
+        lay = self.layer()
+        w = self.width()
+        what = self.pick(["track", "track", "via", "graphic", "footprint graphic", "pad"])
+        if what == "via":
+            kind = self.via_kind()
+            size, drill = self.via_dims(kind)
+            hole = self.r.random() < 0.4
+            far = (drill if hole else size) / 2
+        else:
+            hole, far = False, w / 2
+        target = "hole_clearance" if hole else "clearance"
+        d = reach + far + (self.gap(target) if exact else self.boundary_gap(target))
+        half = self.r.randint(100000, 400000)
+        p, q = place((-half, d)), place((half, d))
+        own = []                                              # what goes in the graphic's footprint
+        if what == "track":
+            self.track(p, q, w, lay, n2)
+        elif what == "via":
+            self.via(place((0, d)), size, drill, n2, kind)
+        elif what == "graphic":
+            self.c.add("\t" + self.graphic_text("gr", ("line", [p, q], w, "no", 0), lay, n2))
+        elif what == "footprint graphic":
+            line = self.graphic_text("fp", ("line", [(-half, 0), (half, 0)], w, "no", 0), lay)
+            self.footprint("L%d" % len(self.c.items), place((0, d)), deg, False, [], line)
+        else:
+            shape = self.pick(["oval", "circle", "rect"] if exact else ["oval", "circle"])
+            size = (2 * half + w, w) if shape != "circle" else (w, w)
+            lay = self.pick(["F.Cu", "B.Cu"])
+            pad = ("1", "smd", shape, 0, self.pad_body(shape, size, lay[0], n2))
+            if not on_board and self.r.random() < 0.5:
+                own = [pad[:3] + ((0, d),) + pad[3:]]
+            else:
+                self.footprint("G%d" % len(self.c.items), place((0, d)), deg, lay == "B.Cu", [pad[:3] + ((0, 0),) + pad[3:]])
+        if on_board:
+            self.c.add("\t" + self.graphic_text("gr", spec, lay, n1, place))
+        else:
+            self.footprint("F%d" % len(self.c.items), (cx, cy), deg, lay == "B.Cu", own, self.graphic_text("fp", spec, lay))
+
+    def g_touching(self):
+        """Graphics joining tracks and pads: they take the pads' net as tracks do."""
+        cx, cy = self.cell()
+        lay = self.pick(["F.Cu", "B.Cu"])
+        n1, n2 = self.nets2()
+        net = self.pick([n for n in self.netnames if n])
+        self.footprint("T%d" % len(self.c.items), (cx - 1000000, cy), 0, lay == "B.Cu",
+                       [("1", "smd", "rect", (0, 0), 0, self.pad_body("rect", (800000, 800000), lay[0], net))])
+        spec = ("line", [(-1000000, 0), (1000000, 0)], 200000, "no", 0)
+        if self.r.random() < 0.5:
+            spec = ("rect", [(-1000000, -300000), (1000000, 300000)], self.pick([0, 100000]), "yes", 0)
+        place = lambda p: (cx + p[0], cy + p[1])
+        self.c.add("\t" + self.graphic_text("gr", spec, lay, n1, place))
+        self.track((cx + 900000, cy), (cx + 2000000, cy), 200000, lay, n2)
+        y = cy + 300000 + 50000 + 100000 + self.gap()
+        self.track((cx - 200000, y), (cx + 2000000, y), 200000, lay, self.pick([net, n1, n2]))
+
+    def g_net_tie(self):
+        """A net-tie footprint whose graphic joins its two pads, with tracks on it and beside it."""
+        cx, cy = self.cell()
+        lay = self.pick(["F.Cu", "B.Cu"])
+        n1, n2 = self.pick(self.netnames), self.pick(self.netnames)
+        pad = lambda num, x, n: (num, "smd", "rect", (x, 0), 0, self.pad_body("rect", (600000, 600000), lay[0], n))
+        bar = ("poly", [(-1000000, -150000), (1000000, -150000), (1000000, 150000), (-1000000, 150000)], 0, "yes", 0)
+        deg = self.pick([0, 90, 30])
+        group = '(net_tie_pad_groups "%s")' % self.pick(["1, 2", "1, 2", "1,2,3", "1"])
+        self.footprint("NT%d" % len(self.c.items), (cx, cy), deg, lay == "B.Cu",
+                       [pad("1", -1000000, n1), pad("2", 1000000, n2)], group + "\n\t\t" + self.graphic_text("fp", bar, lay))
+        a = math.radians(-deg)
+        place = lambda x, y: tuple(o + v for o, v in zip((cx, cy), rot(x, y, a)))
+        w = self.width()
+        other = self.pick(self.netnames)
+        self.track(place(-1000000, 0), place(self.pick([-2500000, 0, 300000]), self.pick([0, 1200000])), w, lay, n1)
+        y = 150000 + w / 2 + (self.boundary_gap() if deg == 30 else self.gap())
+        self.track(place(-300000, y), place(300000, y), w, lay, other)
+        if self.r.random() < 0.4:
+            size, drill = self.via_dims(None)
+            self.via(place(self.pick([-1000000, 0, 500000]), 0), size, drill, self.pick([n1, n2, other]))
+
+    def g_edge(self):
+        """A graphic near a straight side of the outline, or across it."""
+        x = self.r.randint(10000000, self.W - 10000000)
+        spec = self.graphic_shape(False)
+        gap = self.gap if spec[6] else self.boundary_gap
+        y = spec[5] + (gap("edge_clearance") if self.r.random() < 0.8 else -300000)
+        place = lambda p: (x - p[0], y - p[1])              # its tested side towards the edge
+        if self.r.random() < 0.5:
+            self.c.add("\t" + self.graphic_text("gr", spec, self.layer(), self.pick(self.netnames), place))
+        else:
+            self.footprint("E%d" % len(self.c.items), (x, y), 180, False, [], self.graphic_text("fp", spec, self.layer()))
+
+    def g_zone(self):
+        """A graphic inside a pour, which the fill avoids unless they share a net."""
+        cx, cy = self.cell()
+        lay = self.layer()
+        net = self.pick(self.netnames)
+        h = 4000000
+        self.c.add(self.zone_text(net, lay, [(cx - h, cy - h), (cx + h, cy - h), (cx + h, cy + h), (cx - h, cy + h)],
+                                  0, self.pick([0.2, 0.3, 0.5])))
+        self.c.zones = True
+        spec = self.graphic_shape(False)
+        if self.r.random() < 0.6:
+            self.c.add("\t" + self.graphic_text("gr", spec, lay, self.pick([net, self.pick(self.netnames)]),
+                                                lambda p: (cx + p[0], cy + p[1])))
+        else:
+            self.footprint("Z%d" % len(self.c.items), (cx, cy), self.pick([0, 90, 30]), False, [], self.graphic_text("fp", spec, lay))
+
+    def graphic_rule(self):
+        """A custom rule about graphics."""
+        v = self.pick([0.05, 0.12, 0.25, 0.35, 0.5])
+        kind = self.pick(["clearance", "clearance", "hole_clearance", "edge_clearance", "disallow"])
+        n = len(self.c.dru) + 1
+        if kind == "disallow":
+            self.c.dru.append('(rule g%d (layer "%s") %s(constraint disallow graphic))' % (
+                n, self.layer(), self.pick(["", "(condition \"A.NetName == 'N*'\") ", "(condition \"A.Width > 0.5mm\") "])))
+            return
+        cond = self.pick(["A.Type == 'Graphic'", "A.Type == 'Graphic' && B.Type == 'Graphic'", "A.Type == 'Graphic' && B.NetClass == 'HV'",
+                          "A.Type == 'Graphic' && A.Net == B.Net", "A.Type == 'Graphic' && B.Type == 'Track'"])
+        self.c.dru.append('(rule g%d (condition "%s") (constraint %s (min %gmm)))' % (n, cond, kind, v))
+        self.targets[kind].append(int(round(v * 1e6)))
+
+    GRAPHIC_MOTIFS = ["g_beside", "g_beside", "g_beside", "g_beside", "g_touching", "g_net_tie", "g_edge", "g_zone"]
+
+    def graphics(self):
+        """Copper graphics on about half of the boards. Not on those with creepage rules: HyperDRC
+        leaves graphics out of the creepage search and says so (docs/PLAN.md, item 102). Drawn
+        from a generator of their own, after everything else, so the other boards, and the other
+        items on these, are what they were before graphics were generated."""
+        r = random.Random(self.c.seed * 2654435761 + 10)
+        if self.creepage or r.random() < 0.5:
+            return
+        self.r = r
+        for _ in range(r.choice([0, 0, 1, 2])):
+            self.graphic_rule()
+        first = len(self.c.items)
+        for _ in range(r.randint(3, 10)):
+            getattr(self, self.pick(self.GRAPHIC_MOTIFS))()
+        if r.random() < 0.4:
+            self.graphic_group(self.c.items[first:])
+
+    def graphic_group(self, items):
+        """Half of the graphics' motifs in a group, with a rule for its members."""
+        ids = [re.search(r'\(uuid "([^"]+)"\)', item).group(1) for item in items]
+        members = self.r.sample(ids, max(1, len(ids) // 2))
+        self.c.add('\t(group "drawn" (uuid "%s") (members %s))' % (self.c.uuid(), " ".join('"%s"' % m for m in members)))
+        kind = self.pick(["clearance", "clearance", "disallow"])
+        body = "disallow graphic" if kind == "disallow" else "clearance (min %smm)" % mm(self.pick(self.targets["clearance"]))
+        self.c.dru.append('(rule g%d %s(condition "%s") (constraint %s))' % (
+            len(self.c.dru) + 1, '(layer "%s") ' % self.layer() if kind == "disallow" else "",
+            self.pick(["A.memberOfGroup('drawn')", "A.Type == 'Graphic' && A.memberOfGroup('dr*')",
+                       "A.Type == 'Graphic' && !A.memberOfGroup('drawn')"]), body))
+
+    def texts(self):
+        """Add text last. Keep the copper and its UUIDs the same for old seeds."""
+        c = self.c
+        r = random.Random(c.seed * 2654435761 + 11)
+        if r.random() < 0.5:
+            return
+        c.rules.update(min_text_height=0.8, min_text_thickness=0.1)
+
+        def style(layer):
+            height = mm(800000 + r.choice([-1, 0, 1]))
+            width = r.choice(["0.32", "0.5", "0.8", "1"])
+            pen = r.choice(["", "(thickness 0.099999)", "(thickness 0.1)", "(thickness 0.100001)", "(thickness 0.3)"])
+            bold = r.choice(["", "(bold yes)"])
+            mirror = r.choice(["", "(justify mirror)"])
+            return (f'(layer "{layer}") (uuid "{c.uuid()}") '
+                    f'(effects (font (size {height} {width}) {pen} {bold}) {mirror})')
+
+        c.add(f'\t(gr_text "A" (at 4 4) {style("B.SilkS")})')
+        c.add(f'\t(gr_text_box "B" (start 10 4) (end 15 8) {style("F.SilkS")})')
+        hide = r.choice(["", "(hide yes)"])
+        c.add(f'\t(footprint "test:Text" (layer "F.Cu") (uuid "{c.uuid()}") (at 20 4 90)\n'
+              f'\t\t(property "Reference" "TXT1" (at 0 0) {hide} {style("B.Fab")})\n'
+              f'\t\t(fp_text user "C" (at 0 4) {style("F.SilkS")})\n'
+              f'\t\t(fp_text_box "D" (start 0 8) (end 5 12) {style("B.SilkS")}))')
+        if r.choice([False, True]):
+            c.dru.append('(rule text (layer "B.Fab") (severity error) (constraint text_height (min 0.8mm)) '
+                         '(constraint text_thickness (max 0.1mm)))')
+        if r.random() < 0.25:
+            # A saved outline glyph on either side of the 0.1 mm minimum.
+            # KiCad does not wrap a single word.
+            right = mm(31100000 + r.choice([-1, 0, 1, 10000]))
+            c.add(f'\t(gr_text_box "I" (start 30 4) (end 33 7) (layer "F.SilkS") (uuid "{c.uuid()}") '
+                  '(effects (font (face "FreeMono") (size 1 1))) '
+                  f'(render_cache "I" 0 (polygon (pts (xy 31 5) (xy {right} 5) (xy {right} 6) (xy 31 6)))))')
+
+    def property_rules(self):
+        """Vary a property without changing the old stream of board geometry."""
+        r = random.Random(self.c.seed * 2654435761 + 69)
+        if r.random() < 0.5:
+            condition, constraint = r.choice([
+                ("A.Start_X < A.End_X", "track_width (min 0.21mm)"),
+                ("A.Origin_Y >= 20mm && !A.Locked", "track_width (min 0.18mm)"),
+                ("A.Layer_Top == 'F.Cu' && A.Automatically_Update_Net", "via_diameter (min 0.65mm)"),
+                ("A.Size_X > A.Size_Y && A.Clearance_Override == null", "disallow pad"),
+                ("A.Hole_Size_X > 0.3mm && A.Hole_Shape == 'Round'", "disallow pad"),
+                ("A.Library_Link == '*' && A.Footprint_Type == 'Unspecified'", "disallow footprint"),
+                ("A.Position_X > 30mm && A.Layer_Bottom == 'B.Cu'", "via_diameter (min 0.7mm)"),
+            ])
+            self.c.dru.append('(rule property (condition "%s") (constraint %s))' % (condition, constraint))
+
+        if self.graphic_arc:
+            axis = r.choice("XY")
+            test = f"A.{r.choice(['Start', 'Center'])}_{axis} {r.choice('<>')} A.End_{axis}"
+            self.c.dru.append(f'(rule arc_ends (layer outer) (condition "A.Type == \'Graphic\' && A.Shape == \'Arc\' && {test}") '
+                              '(constraint disallow graphic))')
+
     def build(self):
         self.outline()
         n_areas = self.r.randint(0, 2)
@@ -953,6 +1761,32 @@ class Gen:
             getattr(self, self.pick(self.MOTIFS))()
         self.membership()
         self.shape_rules()
+        self.joined_copper()
+        self.split_net()
+        self.thermal_zone()
+        self.from_to()
+        self.length_rule()
+        self.via_count()
+        self.diff_pair()
+        self.tuning()
+        self.skew_rule()
+        self.graphics()
+        self.texts()
+        self.property_rules()
+
+        # Off-centre tracks on vias: drawn from a generator of their own after the rest.
+        saved_r = self.r
+        self.r = random.Random(self.c.seed * 2654435761 + 85)
+        for _ in range(self.r.randint(0, 2)):
+            self.m_via_centre()
+        # Bores on about a third of the boards. They are drawn from a generator of their own,
+        # after the rest, so everything else on a seed's board is what it was before them.
+        self.r = random.Random(self.c.seed * 2654435761 + 84)
+        if self.r.random() < 0.35:
+            for _ in range(self.r.randint(1, 4)):
+                self.m_bored()
+        self.r = saved_r
+        self.courtyards()
         return self.c
 
 
@@ -994,6 +1828,7 @@ CORPUS_KINDS = {
     "rule-area": r"^\t\(zone .*\(keepout ",
     "outline-rect": r"^\t\(gr_rect ",
     "outline-round": r"^\t\(gr_arc ",
+    "text-outline": r"^\t\(gr_text_box .*\(render_cache ",
 }
 CORPUS_MAX = 8192                     # bytes: -max_len of the fuzz job; libFuzzer cuts a longer file
 
@@ -1120,8 +1955,10 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
     stats = ours.get("stats") or {}
     if (p.returncode == 3 or ours.get("complete") is not True
             or any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked",
+                                                 "net_lengths_unchecked", "pair_gaps_unchecked", "pair_lengths_unchecked",
+                                                 "text_thickness_unchecked",
                                                  "track_joints_unchecked", "track_lengths_unchecked",
-                                                 "annular_widths_unchecked"))
+                                                 "courtyards_not_checked", "annular_widths_unchecked"))
             or (ours.get("custom_rules") or {}).get("complete") is False):
         out.update(status="incomplete", notes=ours.get("notes", []))
         out["signature"].append(["incomplete", "hyperdrc"])

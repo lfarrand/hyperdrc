@@ -4,13 +4,17 @@
 // Design rules, in nanometres. KiCad keeps them in the project file (.kicad_pro), not the
 // board: see project.hpp. The command line can override every value.
 
+#include <array>
+#include <cstdint>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <regex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hd {
@@ -21,9 +25,33 @@ struct RuleFile;
 // by this much, so geometry that misses a rule by less is not a violation.
 constexpr double kKicadDrcEpsilonNm = 500.0;
 
+// KiCad stores geometry in nm and propagation rates in attoseconds per mm.
+struct TuningProfile {
+    struct Layer {
+        std::string signal;
+        int width = 0;
+        int gap = 0;
+        int delay = 0;
+    };
+    std::string name;
+    bool differential = false;
+    bool time_domain = false;
+    int via_delay = 0;
+    std::vector<Layer> layers;
+    // Signal start and end, then drill start and end. The value is a time.
+    std::map<std::array<std::string, 4>, int> overrides;
+    int rate(std::string_view layer) const;
+};
+
+struct ViaDrills {
+    std::optional<double> via, micro;
+    int priority = -1;  // NETCLASS constructor, for projects with no priority field since schema 4
+};
+
 struct NetClass {
+    static constexpr std::uint16_t kAllDefaultFields = (std::uint16_t{1} << 10) - 1;
     std::optional<double> clearance;      // unset: inherited from Default
-    int priority = 0;                     // lower number = higher priority (KiCad 9)
+    int priority = -1;                    // lower number = higher priority (NETCLASS default -1)
     std::optional<double> diff_pair_gap;  // a smaller gap overrides clearance within a pair
     unsigned parameters = 0;              // which of KiCad's parameters it sets, a bit each (below)
 };
@@ -44,13 +72,17 @@ struct ClassValues {
 struct NetClassPattern {
     std::string pattern;
     std::string netclass;
-    std::shared_ptr<const std::regex> re;  // anchored regex form, if the pattern is valid regex
+    std::shared_ptr<const std::regex> re;  // compiled ASCII regex, if available
+    bool unsupported_syntax = false;       // wxRE_ADVANCED syntax not matched by ECMAScript
 };
 
 struct Rules {
     double clearance = 200000;        // the Default net class's clearance
     double min_clearance = 0;         // board-wide floor under every class clearance
+    double min_text_height = 800000;   // silkscreen only
+    double min_text_thickness = 80000;
     double min_track_width = 0;       // 0 = not checked
+    int min_resolved_spokes = 2;
     double min_via_diameter = 0;      // 0 = not checked
     double min_drill = 0;             // via hole; 0 = not checked
     double min_annular = 0;           // via (size - drill) / 2; 0 = not checked
@@ -60,22 +92,43 @@ struct Rules {
     double hole_clearance = 250000;   // drill edge to other-net copper; 0 = only holes cutting copper
     double edge_clearance = 500000;   // copper to board outline; 0 = only copper crossing it
     double epsilon = kKicadDrcEpsilonNm;
+    bool use_height_for_length_calcs = true;  // KiCad counts vias only with this setting on
     double max_error = 5000;          // chord error of the polygons KiCad makes of round shapes
     std::optional<double> default_diff_pair_gap;  // the Default class's diff pair gap
     bool default_tuning_profile = false;          // the Default class has a tuning profile
+    bool default_has_diff_pair_gap = true;        // false only when project's Default class omits diff_pair_gap
 
     // Violation type -> "error", "warning" or "ignore" (KiCad's rule_severities). A type not
-    // listed gets KiCad's default: a warning for hole_to_hole and holes_co_located, otherwise
-    // an error. Ignored types are not reported.
+    // listed gets KiCad's default: a warning for hole_to_hole and holes_co_located, ignore for
+    // track_not_centered_on_via, otherwise an error. Ignored types are not reported.
     std::map<std::string, std::string> severities;
 
     std::map<std::string, NetClass> classes;                      // excluding Default
+    int default_priority = std::numeric_limits<int>::max();       // Default netclass priority
     std::map<std::string, std::vector<std::string>> assignments;  // net -> explicit classes
     std::vector<NetClassPattern> patterns;
+    std::map<std::string, ViaDrills> via_drills;  // including Default, if the project supplies it
+
+    std::size_t expanded_patterns = 0;
+    bool bus_patterns_unchecked = false;
+    bool has_long_regex = false;
+    bool has_unsupported_regex = false;
+    bool regex_unchecked(const std::string& net) const;
+    bool regex_syntax_unchecked(const std::string& net) const;
+    bool bus_unchecked(const std::string& net) const;
+
+    // PCB_VIA::GetDrillValue for a zero drill. Missing class fields give
+    // -1 nm. An explicit zero stays zero. No value means unresolved.
+    std::optional<double> via_drill_for(const std::string& net, bool micro) const;
+
+    std::map<std::string, std::string> tuning_by_class;
+    std::vector<TuningProfile> profiles;
+    // Geometry uses the first profile with this name. The delay cache uses the last.
+    const TuningProfile* profile_for(const std::vector<std::string>& ordered_classes, bool delay = false) const;
 
     // Add or update a class; a new one gets the next priority after the existing ones.
     void set_class_clearance(const std::string& name, double clearance);
-    // Add a net class pattern: matches as a whole-name regex or a whole-name wildcard
+    // Add a net class pattern: matches as an anchored regex or a whole-name wildcard
     // (* and ?), case-sensitive, like KiCad.
     void add_pattern(const std::string& pattern, const std::string& netclass);
 
@@ -91,9 +144,20 @@ struct Rules {
     // The classes a net belongs to: its explicit assignments plus every matching pattern,
     // without duplicates (empty: Default).
     std::vector<std::string> classes_of(const std::string& net) const;
+    // Thin wrappers around values_for() / class_values_for().
+    double clearance_for(const std::string& net) const { return values_for(net).clearance; }
+    double class_clearance_for(const std::string& net) const { return class_values_for(net).clearance; }
+    std::optional<double> diff_pair_gap_for(const std::string& net) const { return values_for(net).diff_pair_gap; }
+    std::optional<double> class_diff_pair_gap_for(const std::string& net) const { return class_values_for(net).diff_pair_gap; }
+    // Whether KiCad creates a named netclass diff-pair gap rule for this net.
+    bool has_diff_pair_gap_rule(const std::string& net) const;
     // The classes of a net in KiCad's order for a composite class: by priority, then name, and
     // Default last when the others leave a parameter unset. Empty: in no class (Default).
     std::vector<std::string> classes_by_priority(const std::string& net) const;
+    // KiCad's implicit-rule order for an effective netclass: bucket 0 = Default,
+    // bucket 1 = single complete netclass, bucket 2 = composite netclass (including
+    // ",Default" when any parameter is inherited from Default).
+    std::pair<int, std::string> effective_netclass_order(const std::vector<std::string>& ordered_classes) const;
     // The severity of a violation type.
     const std::string& severity(const std::string& type) const;
     // The largest distance any rule can require (sizes the spatial grid), custom rules

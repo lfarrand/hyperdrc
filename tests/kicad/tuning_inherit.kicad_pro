@@ -1,0 +1,126 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.05,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.1,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0
+      },
+      "rule_severities": {
+        "track_dangling": "ignore",
+        "via_dangling": "ignore",
+        "unconnected_items": "ignore",
+        "tuning_profile_track_geometries": "error"
+      }
+    }
+  },
+  "meta": {
+    "filename": "tuning_inherit.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      },
+      {
+        "name": "HV",
+        "priority": 1,
+        "clearance": 0.5,
+        "tuning_profile": "DP100"
+      },
+      {
+        "name": "NoClr",
+        "priority": 2,
+        "diff_pair_gap": 0.12
+      },
+      {
+        "name": "C1",
+        "priority": 3,
+        "clearance": 0.5
+      },
+      {
+        "name": "C2",
+        "priority": 4,
+        "diff_pair_gap": 0.12
+      },
+      {
+        "name": "P1",
+        "priority": 5,
+        "clearance": 0.5,
+        "diff_pair_gap": 0.3
+      },
+      {
+        "name": "P2",
+        "priority": 6,
+        "diff_pair_gap": 0.12
+      }
+    ],
+    "meta": {
+      "version": 5
+    },
+    "netclass_patterns": [
+      {
+        "pattern": "HV*",
+        "netclass": "HV"
+      },
+      {
+        "pattern": "NC*",
+        "netclass": "NoClr"
+      },
+      {
+        "pattern": "CMP*",
+        "netclass": "C1"
+      },
+      {
+        "pattern": "CMP*",
+        "netclass": "C2"
+      },
+      {
+        "pattern": "PR*",
+        "netclass": "P1"
+      },
+      {
+        "pattern": "PR*",
+        "netclass": "P2"
+      }
+    ]
+  },
+  "tuning_profiles": {
+    "meta": {
+      "version": 0
+    },
+    "tuning_profiles_impedance_geometric": [
+      {
+        "profile_name": "DP100",
+        "type": 1,
+        "target_impedance": 100,
+        "enable_time_domain_tuning": false,
+        "via_prop_delay": 0,
+        "via_overrides": [],
+        "layer_entries": [
+          {
+            "signal_layer": "F.Cu",
+            "top_reference_layer": "F.Cu",
+            "bottom_reference_layer": "B.Cu",
+            "width": 200000,
+            "diff_pair_gap": 150000,
+            "delay": 0
+          }
+        ]
+      }
+    ]
+  }
+}

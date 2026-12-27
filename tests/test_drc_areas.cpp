@@ -31,7 +31,7 @@ Rules rules0() {
     r.hole_to_hole = 0;
     r.hole_clearance = 0;
     r.edge_clearance = 0;
-    return r;
+    return hd::test::ignore_dangling(r);
 }
 
 std::vector<std::vector<std::string>> names(const Board& b) {
@@ -512,4 +512,591 @@ TEST_CASE("non-copper filled zones in keepouts report items_not_allowed", "[drc]
     }
     std::sort(hit_uuids.begin(), hit_uuids.end());
     CHECK(hit_uuids == std::vector<std::string>{"z_hit_mask", "z_hit_silk"});
+}
+
+TEST_CASE("Thermal and creepage conditions share the first zone answer", "[drc][area][keepout]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    const auto board = load_board(dir / "zone_query_paths.kicad_pcb");
+    auto rules = with_rules(board, hd::test::read_file(dir / "zone_query_paths.kicad_dru"));
+    rules.severities.erase("starved_thermal");
+    rules.min_resolved_spokes = 2;
+    DrcOptions opt;
+    opt.creepage_kicad = true;
+    for (int threads : {1, 4}) {
+        opt.threads = threads;
+        std::vector<int> thermal, creep;
+        for (const auto& v : run_drc(board, rules, opt).violations)
+            for (const auto& item : v.items)
+                if (item.kind == ItemKind::Zone) {
+                    if (v.type == "starved_thermal") thermal.push_back(item.index);
+                    if (v.type == "creepage") creep.push_back(item.index);
+                }
+        CHECK(thermal == std::vector<int>{4});
+        CHECK(creep == std::vector<int>{2});
+    }
+}
+
+TEST_CASE("Only evaluated thermal and creepage calls can prime a later disallow", "[drc][area][keepout]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    const auto board = load_board(dir / "zone_query_paths.kicad_pcb");
+    const auto hits = [&](std::string first, std::string second, bool skip, bool thermal = true, bool creep = true) {
+        std::string text = "(version 1)\n";
+        for (const std::string name : {"spoke0", "path0"}) {
+            const auto call = [&](const std::string& fn) { return "A.intersects" + fn + "('" + name + "')"; };
+            const auto condition = skip ? "A.Type == 'Via' && " + call(first) : call(first) + " && A.Type == 'Via'";
+            const auto constraint = name == "spoke0" ? "min_resolved_spokes 1" : "creepage (min 4mm)";
+            text += "(rule deny (condition \"" + call(second) + "\") (constraint disallow zone))\n";
+            text += "(rule ask (condition \"" + condition + "\") (constraint " + constraint + "))\n";
+        }
+        auto rules = with_rules(board, text);
+        if (thermal) rules.severities.erase("starved_thermal");
+        DrcOptions opt;
+        opt.creepage_kicad = true;
+        opt.creepage = creep;
+        opt.threads = 1;
+        const auto count = barred(run_drc(board, rules, opt)).size();
+        return count;
+    };
+    CHECK(hits("Area", "Keepout", false) == 2);
+    CHECK(hits("Area", "Keepout", true) == 0);
+    CHECK(hits("Keepout", "Area", false) == 0);
+    CHECK(hits("Keepout", "Area", true) == 2);
+    CHECK(hits("Area", "Keepout", false, false) == 1);
+    CHECK(hits("Area", "Keepout", false, true, false) == 1);
+}
+
+TEST_CASE("Zone outline and fill tests share the first result on each layer", "[drc][area][keepout]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    const auto b = load_board(dir / "zone_query_mixed.kicad_pcb");
+    const auto rules = with_rules(b, hd::test::read_file(dir / "zone_query_mixed.kicad_dru"));
+    for (int threads : {1, 4}) {
+        std::vector<int> tracks;
+        for (const auto& v : check(b, rules, threads).violations)
+            if (v.type == "clearance")
+                for (const auto& item : v.items)
+                    if (item.kind == ItemKind::Track) tracks.push_back(item.index);
+        std::sort(tracks.begin(), tracks.end());
+        CHECK(tracks == std::vector<int>{1, 2, 3});
+    }
+}
+
+TEST_CASE("A failed condition can record a zone query for a later rule", "[drc][area][keepout]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    auto b = load_board(dir / "zone_query_track.kicad_pcb");
+    REQUIRE(b.zones.size() == 2);
+    REQUIRE(b.zones[1].name == "cut");
+    const std::string outline = "A.intersectsArea('cut')";
+    const std::string fill = "A.intersectsKeepout('" + b.zones[1].uuid + "')";
+    auto rule = [](const std::string& name, const std::string& condition) {
+        return "(rule " + name + " (condition \"" + condition + "\") (constraint clearance (min 0.12mm)))\n";
+    };
+    auto hits = [&](const std::string& text) {
+        const auto r = check(b, with_rules(b, "(version 1)\n" + text));
+        return std::count_if(r.violations.begin(), r.violations.end(), [](const auto& v) { return v.type == "clearance"; });
+    };
+    const auto ask_outline = rule("outline", outline + " && A.Type == 'Via'");
+    const auto ask_fill = rule("fill", fill + " && A.Type == 'Via'");
+    CHECK(hits(ask_outline + rule("q", fill)) == 0);
+    CHECK(hits(rule("q", fill) + ask_outline) == 1);
+    CHECK(hits(ask_fill + rule("q", outline)) == 1);
+    CHECK(hits(rule("q", outline) + ask_fill) == 0);
+    CHECK(hits(rule("skip", "A.Type == 'Via' && " + fill) + rule("q", outline)) == 0);
+    CHECK(hits(rule("skip", "A.Type == 'Via' && " + outline) + rule("q", fill)) == 1);
+    const auto disallow = "(version 1) (rule deny (condition \"" + outline + "\") (constraint disallow zone))";
+    CHECK(barred(check(b, with_rules(b, disallow))).empty());
+    b.zones[1].no_pours = false;
+    CHECK(barred(check(b, with_rules(b, disallow))).size() == 1);
+}
+
+TEST_CASE("A clearance query can set the zone keepout result", "[drc][area][keepout]") {
+    // KiCad 10.0.9 on Ubuntu, nightly seed 104063293.
+    Pcb p(false, 2);
+    p.raw(area("cut", "\"In1.Cu\"", 5, 5, 10, 10, "copperpour"));
+    p.raw("(zone (net 0) (layers \"F.Cu\" \"In1.Cu\") (uuid \"pour\") (fill yes) (polygon " + pts(9, 6, 15, 9) +
+          ") (filled_polygon (layer \"In1.Cu\") " + pts(10, 6, 15, 9) + "))");
+    auto cases = [&](const std::string& layer, const std::string& condition) {
+        const auto b = read_board(p.str());
+        const auto rules = with_rules(b, "(version 1) (rule q (layer \"" + layer + "\") (condition \"" +
+                                       condition + "\") (constraint clearance (min 0.12mm)))");
+        return barred(check(b, rules));
+    };
+    const std::string ask = "A.intersectsArea('cut')";
+    CHECK(cases("In1.Cu", ask).empty());
+    p.segment(17, 7, 19, 7, 0.2, "In1.Cu", "D", "far");
+    CHECK(cases("In1.Cu", ask).empty());
+    p.segment(10.5, 7, 14, 7, 0.2, "In1.Cu", "D", "near");
+    CHECK(cases("F.Cu", ask).empty());
+    CHECK(cases("In1.Cu", "A.Type == 'Track' || " + ask).empty());
+    const auto hits = cases("In1.Cu", ask);
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].items.front().kind == ItemKind::Zone);
+}
+
+TEST_CASE("Only a pour queried by the clearance rule can set its keepout result", "[drc][area][keepout]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    auto b = load_board(dir / "zone_query_both.kicad_pcb");
+    REQUIRE(b.zones.size() == 3);
+    REQUIRE(b.zones[1].fills.size() == 2);
+    const auto hits = [&](const std::string& condition) {
+        const auto r = with_rules(b, "(version 1) (rule q (condition \"" + condition + "\") (constraint clearance (min 0.12mm)))");
+        return barred(check(b, r));
+    };
+    // The two separate islands span the other pour only when taken together.
+    const std::string ask = "A.intersectsArea('cut')";
+    const auto found = hits(ask);
+    REQUIRE(found.size() == 1);
+    REQUIRE(found[0].items.size() == 1);
+    CHECK(found[0].items.front().index == 1);
+    CHECK(hits("A.NetName == 'D' && B.intersectsArea('cut')").size() == 1);
+    // A is the other zone. A true result prevents a second evaluation with B first.
+    CHECK(hits(ask + " || A.NetName == 'D'").empty());
+    CHECK(hits("A.NetName == 'D' || " + ask).empty());
+    SECTION("No shared layer") {
+        b.zones[0].layers = 1;
+        b.zones[0].fills[0].layer = 0;
+        CHECK(hits(ask).empty());
+    }
+    SECTION("No fill on the shared layer") {
+        b.zones[0].fills.clear();
+        CHECK(hits(ask).empty());
+    }
+    SECTION("A split fill on different layers does not span the other pour") {
+        b.zones[1].layers |= 1;
+        b.zones[1].fills[0].layer = 0;
+        CHECK(hits(ask).empty());
+    }
+    SECTION("The same net does not need a clearance query") {
+        b.zones[0].net = b.zones[1].net;
+        CHECK(hits(ask).empty());
+    }
+    SECTION("The outline that enters the keepout comes first") {
+        std::swap(b.zones[0], b.zones[1]);
+        CHECK(hits(ask + " || A.NetName == 'D'").size() == 1);
+    }
+}
+
+TEST_CASE("The clearance query uses the copper item's rule properties", "[drc][area][keepout]") {
+    Pcb p(false);
+    p.raw(area("cut", "\"F.Cu\"", 5, 5, 10, 10, "copperpour"));
+    p.raw("(zone (net 0) (layer \"F.Cu\") (uuid \"pour\") (fill yes) (polygon " + pts(9, 6, 15, 9) +
+          ") (filled_polygon (layer \"F.Cu\") " + pts(10, 6, 15, 9) + "))");
+    std::string condition;
+    SECTION("A graphic with no net can query a pour without a net") {
+        p.raw("(gr_line (start 11 7) (end 13 7) (stroke (width 0.2) (type default)) (layer \"F.Cu\") (uuid \"g\"))");
+        condition = "A.Type == 'Graphic'";
+    }
+    SECTION("The flashed via supplies the rule key") {
+        p.via(12, 7, 0.6, 0.3, "D");
+        condition = "A.Type == 'Via' && A.Position_X == 12mm";
+    }
+    SECTION("The pad supplies its number") {
+        p.raw(fp("J1", 12, 7, -1, -1, 1, 1));
+        condition = "A.Pad_Number == '1'";
+    }
+    SECTION("Only the nearby track has the requested start position") {
+        p.segment(20, 7, 21, 7, 0.2, "F.Cu", "D", "far");
+        p.segment(11, 7, 12, 7, 0.2, "F.Cu", "D", "near");
+        condition = "A.Start_X == 11mm";
+    }
+    const auto b = read_board(p.str());
+    auto rules = with_rules(b, "(version 1) (rule q (severity ignore) (condition \"" + condition +
+                               " && B.intersectsArea('cut')\") (constraint clearance (min 0.12mm)))");
+    // Ignoring the result of a rule still evaluates its condition. Turning
+    // off the clearance check in the project prevents the query itself.
+    const auto found = barred(check(b, rules));
+    REQUIRE(found.size() == 1);
+    REQUIRE(found[0].items.size() == 1);
+    CHECK(found[0].items.front().kind == ItemKind::Zone);
+    rules.severities["clearance"] = "ignore";
+    CHECK(barred(check(b, rules)).empty());
+}
+
+TEST_CASE("Copper and physical clearance queries use different exclusions", "[drc][area][keepout]") {
+    Pcb p(false);
+    p.raw(area("cut", "\"F.Cu\"", 5, 5, 10, 10, "copperpour"));
+    p.raw("(zone (net \"D\") (layer \"F.Cu\") (uuid \"pour\") (fill yes) (polygon " + pts(9, 6, 15, 9) +
+          ") (filled_polygon (layer \"F.Cu\") " + pts(10, 6, 15, 9) + "))");
+    auto hits = [&](const std::string& type, const std::string& condition, const std::string& disabled = "") {
+        const auto board = read_board(p.str());
+        auto rules = with_rules(board, "(version 1) (rule q (condition \"" + condition + "\") (constraint " + type + " (min 0.12mm)))");
+        if (!disabled.empty()) rules.severities[disabled] = "ignore";
+        return barred(check(board, rules)).size();
+    };
+    const std::string self = "A.intersectsArea('cut')";
+    const std::string pair = "A.Type == 'Via' && B.intersectsArea('cut')";
+    CHECK(hits("physical_clearance", self, "clearance") == 1);
+    CHECK(hits("physical_clearance", pair) == 0);
+    CHECK(hits("physical_hole_clearance", self) == 0);
+    p.via(12, 7, 0.6, 0.3, "D");
+    CHECK(hits("clearance", pair) == 0);
+    CHECK(hits("hole_clearance", pair) == 0);
+    CHECK(hits("physical_clearance", pair) == 1);
+    CHECK(hits("physical_clearance", pair, "clearance") == 0);
+    CHECK(hits("physical_hole_clearance", pair) == 1);
+    CHECK(hits("physical_hole_clearance", pair, "hole_clearance") == 0);
+    p.via(14, 7, 0.6, 0.3, "E");
+    CHECK(hits("hole_clearance", pair, "clearance") == 1);
+    CHECK(hits("hole_clearance", pair, "hole_clearance") == 0);
+}
+
+TEST_CASE("Keepouts reuse only the zone queries made by enabled checks", "[drc][area][keepout]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    const auto board = load_board(dir / "zone_query_providers.kicad_pcb");
+    auto rules = with_rules(board, hd::test::read_file(dir / "zone_query_providers.kicad_dru"));
+    rules.severities.erase("starved_thermal");  // undo the default in ignore_dangling
+    const auto hits = [&](const std::string& disabled) {
+        auto r = rules;
+        if (!disabled.empty()) r.severities[disabled] = "ignore";
+        DrcOptions opt;
+        opt.creepage_kicad = true;
+        opt.threads = 1;
+        std::vector<int> found;
+        for (const auto& v : barred(run_drc(board, r, opt))) {
+            REQUIRE(v.items.size() == 1);
+            REQUIRE(v.items.front().kind == ItemKind::Zone);
+            found.push_back(v.items.front().index);
+        }
+        std::sort(found.begin(), found.end());
+        return found;
+    };
+    // Each pour precedes its keepout. The first three pads are on the
+    // pour's net. Only the fourth pad has a creepage path to its pour.
+    CHECK(hits("") == std::vector<int>{0, 2, 4, 6, 8});
+    CHECK(hits("starved_thermal") == std::vector<int>{6, 8});
+    CHECK(hits("creepage") == std::vector<int>{0, 2, 4, 8});
+    CHECK(hits("copper_edge_clearance") == std::vector<int>{0, 2, 4, 6});
+}
+
+TEST_CASE("Physical clearance queries precede copper clearance across item types", "[drc][area][keepout]") {
+    Pcb p(false);
+    p.segment(12.4, 2, 12.4, 8, 0.2, "F.Cu", "N2");
+    p.via(12.8, 14, 0.8, 0.4, "N1");
+    p.raw("(zone (net \"N1\") (layer \"F.Cu\") (uuid \"pour\") (fill yes) (polygon " + pts(0, 0, 20, 20) +
+          ") (filled_polygon (layer \"F.Cu\") " + pts(0, 0, 12, 20) + "))");
+    p.raw(area("K", "\"F.Cu\"", 15, 5, 19, 15, "copperpour"));
+    const auto board = read_board(p.str());
+    for (const std::string& phys : {
+             "(rule \"r_phole\" (condition \"A.intersectsKeepout('K')\") (constraint physical_hole_clearance (min 0.1mm)))",
+             "(rule \"r_phys\" (condition \"A.Type == 'Via' && B.intersectsKeepout('K')\") (constraint physical_clearance (min 0.1mm)))",
+         }) {
+        CAPTURE(phys);
+        const auto rules = with_rules(
+            board,
+            "(version 1) (rule \"r_area\" (condition \"A.Type == 'Track' && B.intersectsArea('K')\") (constraint clearance (min 0.6mm))) " + phys);
+        const auto res = check(board, rules);
+        CHECK(barred(res).empty());
+        CHECK(std::none_of(res.violations.begin(), res.violations.end(),
+                           [](const Violation& v) { return v.type == "clearance"; }));
+    }
+}
+
+TEST_CASE("Multi-layer pours keep layer-specific and layerless keepout answers distinct", "[drc][area][keepout]") {
+    Pcb p(false);
+    p.segment(1, 20.5, 3, 20.5, 0.2, "F.Cu", "GND");
+    p.segment(1, 20.5, 3, 20.5, 0.2, "B.Cu", "GND");
+    p.raw("(zone (net \"SIG\") (layers \"F.Cu\" \"B.Cu\") (uuid \"pour\") (fill yes) (polygon " + pts(0, 0, 20, 20) +
+          ") (filled_polygon (layer \"F.Cu\") " + pts(0, 0, 15, 20) +
+          ") (filled_polygon (layer \"B.Cu\") " + pts(0, 0, 4, 20) + "))");
+    p.raw(area("K", "\"B.Cu\"", 6, 6, 14, 14, ""));
+    p.raw(area("K2", "\"F.Cu\"", 16, 16, 19, 19, "copperpour"));
+    const auto board = read_board(p.str());
+    {
+        // Specific-layer clearance on F.Cu tests the pour's F.Cu fill against B.Cu keepout K.
+        const auto rules = with_rules(board, "(version 1) (rule \"keepout_K\" (condition \"A.intersectsKeepout('K')\") (constraint clearance (min 1.0mm)))");
+        const auto res = check(board, rules);
+        const auto clr = std::count_if(res.violations.begin(), res.violations.end(),
+                                       [](const Violation& v) { return v.type == "clearance"; });
+        CHECK(clr == 1);
+    }
+    {
+        // Layerless disallow checks only layers shared with K (B.Cu), even when K2 triggers sharing on F.Cu.
+        const auto rules = with_rules(
+            board,
+            "(version 1) (rule \"area_K2\" (condition \"A.intersectsArea('K2')\") (constraint clearance (min 0.2mm))) "
+            "(rule \"dis_K\" (condition \"A.intersectsKeepout('K')\") (constraint disallow zone))");
+        const auto found = barred(check(board, rules));
+        REQUIRE(found.size() == 1);
+        CHECK(found[0].rule < 0);
+        CHECK(found[0].rule_label.find("K2") != std::string::npos);
+    }
+    {
+        // A B.Cu keepout miss cached before disallow clears the layerless intersectsArea answer on B.Cu.
+        const auto rules = with_rules(
+            board,
+            "(version 1) (rule \"keepout_K\" (condition \"A.intersectsKeepout('K')\") (constraint clearance (min 1.0mm))) "
+            "(rule \"dis_area_K\" (condition \"A.intersectsArea('K')\") (constraint disallow zone))");
+        CHECK(barred(check(board, rules)).empty());
+    }
+}
+
+TEST_CASE("Track order ambiguity on shared zone intersections is flagged only when findings change",
+          "[drc][area][keepout]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    const auto make_board = [&](double probe_x0, double probe_x1, double d_y, const std::string& probe_layer = "In1.Cu",
+                                const std::string& pour_net = "", bool swap = false, bool third_probe = false) {
+        Pcb p(false, 2);
+        p.edge_rect(0, 0, 25, 20);
+        auto add_probe = [&](double y, const std::string& uid) {
+            p.segment(probe_x0, y, probe_x1, y, 0.2, probe_layer, "probe", uid);
+        };
+        auto add_d = [&]() { p.segment(14, d_y, 16, d_y, 0.2, "In1.Cu", "D", "track-d"); };
+        if (swap) {
+            add_d();
+            add_probe(10, "track-p1");
+        } else {
+            add_probe(10, "track-p1");
+            add_d();
+        }
+        if (third_probe) add_probe(11, "track-p2");
+        const std::string net_tok = pour_net.empty() ? "(net 0) (net_name \"\")" : "(net \"" + pour_net + "\")";
+        p.raw("(zone " + net_tok +
+              " (layer \"In1.Cu\") (uuid \"pour-1\") (hatch edge 0.5) (priority 2) (connect_pads (clearance 0.2))"
+              " (min_thickness 0.25) (filled_areas_thickness no) (fill yes)"
+              " (polygon (pts (xy 9 4) (xy 20 4) (xy 20 16) (xy 9 16)))"
+              " (filled_polygon (layer \"In1.Cu\") (pts (xy 10 4) (xy 20 4) (xy 20 7) (xy 12 7)"
+              " (xy 12 13) (xy 20 13) (xy 20 16) (xy 10 16))))");
+        p.raw("(zone (net 0) (net_name \"\") (layers \"In1.Cu\") (uuid \"10d0f6d9-d79f-54f6-9eff-3bad42c52b3b\")"
+              " (name \"cut\") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)"
+              " (filled_areas_thickness no) (keepout (tracks allowed) (vias allowed) (pads allowed)"
+              " (copperpour allowed) (footprints allowed)) (placement (enabled no) (sheetname \"\"))"
+              " (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))"
+              " (polygon (pts (xy 4 3) (xy 10 3) (xy 10 17) (xy 4 17))))");
+        return read_board(p.str());
+    };
+    const std::string cut_uuid = "10d0f6d9-d79f-54f6-9eff-3bad42c52b3b";
+    const std::string outline_first =
+        "(version 1)\n"
+        "(rule q (condition \"B.NetName == 'probe' && A.intersectsArea('cut')\") (constraint clearance (min 0.12mm)))\n"
+        "(rule second (condition \"B.NetName == 'D' && A.intersectsKeepout('" + cut_uuid + "')\") (constraint clearance (min 0.12mm)))\n";
+    const std::string fill_first =
+        "(version 1)\n"
+        "(rule q (condition \"B.NetName == 'probe' && A.intersectsKeepout('" + cut_uuid + "')\") (constraint clearance (min 0.12mm)))\n"
+        "(rule second (condition \"B.NetName == 'D' && A.intersectsArea('cut')\") (constraint clearance (min 0.12mm)))\n";
+
+    auto run_case = [](const Board& b, const std::string& dru, int threads = 1) {
+        auto rules = with_rules(b, dru);
+        DrcOptions opt;
+        opt.threads = threads;
+        opt.all_track_errors = true;
+        return run_drc(b, rules, opt);
+    };
+    auto clearances = [](const DrcResult& r) {
+        return std::count_if(r.violations.begin(), r.violations.end(),
+                             [](const Violation& v) { return v.type == "clearance"; });
+    };
+
+    SECTION("Genuine two-track and three-track ambiguities") {
+        const auto near = make_board(14, 16, 7.2205);
+        for (int threads : {1, 4}) {
+            const auto out = run_case(near, outline_first, threads);
+            CHECK(out.ambiguous_zone_queries);
+            CHECK(clearances(out) == 0);
+            const auto fill = run_case(near, fill_first, threads);
+            CHECK(fill.ambiguous_zone_queries);
+            CHECK(clearances(fill) == 1);
+        }
+        // Swapped board order reports the other answer and still flags ambiguity.
+        const auto swapped = make_board(14, 16, 7.2205, "In1.Cu", "", true);
+        const auto sw_out = run_case(swapped, outline_first);
+        CHECK(sw_out.ambiguous_zone_queries);
+        CHECK(clearances(sw_out) == 1);
+        const auto sw_fill = run_case(swapped, fill_first);
+        CHECK(sw_fill.ambiguous_zone_queries);
+        CHECK(clearances(sw_fill) == 0);
+
+        // Evaluated before a failed conjunct still primes the cache.
+        const std::string asked_false =
+            "(version 1)\n"
+            "(rule q (condition \"B.NetName == 'probe' && A.intersectsArea('cut') && B.Type == 'Via'\") (constraint clearance (min 0.12mm)))\n"
+            "(rule second (condition \"B.NetName == 'D' && A.intersectsKeepout('cut')\") (constraint clearance (min 0.12mm)))\n";
+        CHECK(run_case(near, asked_false).ambiguous_zone_queries);
+
+        // Beyond the zone outline yet within KiCad's 1 mm m_DRCMaxClearance.
+        CHECK(run_case(make_board(21, 23, 7.2205), outline_first).ambiguous_zone_queries);
+
+        // Both orders fail clearance, but either required limit or rule name changes.
+        const auto closer = make_board(14, 16, 7.11);
+        CHECK(run_case(closer, outline_first).ambiguous_zone_queries);
+        const std::string same_limit =
+            "(version 1)\n"
+            "(rule q (condition \"B.NetName == 'probe' && A.intersectsArea('cut')\") (constraint clearance (min 0.2mm)))\n"
+            "(rule second (condition \"B.NetName == 'D' && A.intersectsKeepout('cut')\") (constraint clearance (min 0.2mm)))\n";
+        CHECK(run_case(closer, same_limit).ambiguous_zone_queries);
+
+        // Three tracks [probe, D, probe] still allow D to run first.
+        CHECK(run_case(make_board(14, 16, 7.2205, "In1.Cu", "", false, true), outline_first).ambiguous_zone_queries);
+
+        // Harmless clearances flipping a downstream disallow finding.
+        const std::string disallow_down =
+            "(version 1)\n"
+            "(rule q (condition \"B.NetName == 'probe' && A.intersectsArea('cut')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule second (condition \"B.NetName == 'D' && A.intersectsKeepout('cut')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule deny (condition \"A.intersectsArea('cut')\") (constraint disallow zone))\n";
+        const auto down = run_case(make_board(14, 16, 7.31), disallow_down);
+        CHECK(down.ambiguous_zone_queries);
+        CHECK(barred(down).size() == 1);
+    }
+
+    SECTION("Combined flips across two areas require moving multiple candidates ahead") {
+        Pcb p(false, 2);
+        p.edge_rect(0, 0, 28, 20);
+        p.segment(14, 9, 16, 9, 0.2, "In1.Cu", "P0", "t0");
+        p.segment(14, 10, 16, 10, 0.2, "In1.Cu", "P1", "t1");
+        p.segment(14, 11, 16, 11, 0.2, "In1.Cu", "P2", "t2");
+        p.raw("(footprint \"P\" (layer \"In1.Cu\") (at 15 7.2205) (uuid \"fp-d\")"
+              " (pad \"1\" smd rect (at 0 0) (size 2 0.2) (layers \"In1.Cu\") (net \"D\") (uuid \"pad-d\")))");
+        p.raw("(zone (net 0) (net_name \"\") (layer \"In1.Cu\") (uuid \"pour-2a\") (hatch edge 0.5) (priority 2)"
+              " (connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes)"
+              " (polygon (pts (xy 9 4) (xy 20 4) (xy 20 16) (xy 9 16)))"
+              " (filled_polygon (layer \"In1.Cu\") (pts (xy 10 4) (xy 19 4) (xy 19 7) (xy 12 7)"
+              " (xy 12 13) (xy 19 13) (xy 19 16) (xy 10 16))))");
+        p.raw("(zone (net 0) (net_name \"\") (layers \"In1.Cu\") (uuid \"cut1-u\") (name \"cut1\") (hatch edge 0.5)"
+              " (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))"
+              " (polygon (pts (xy 4 3) (xy 10 3) (xy 10 17) (xy 4 17))))");
+        p.raw("(zone (net 0) (net_name \"\") (layers \"In1.Cu\") (uuid \"cut2-u\") (name \"cut2\") (hatch edge 0.5)"
+              " (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))"
+              " (polygon (pts (xy 19 3) (xy 24 3) (xy 24 17) (xy 19 17))))");
+        const auto board = read_board(p.str());
+        // Needs [t1, t2, t0] (forward combined alternatives): neither t1 alone nor t2 alone suffices.
+        const std::string combined =
+            "(version 1)\n"
+            "(rule r0 (condition \"B.NetName == 'P0' && A.intersectsArea('cut1') && A.intersectsArea('cut2')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule r1 (condition \"B.NetName == 'P1' && A.intersectsKeepout('cut1')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule r2 (condition \"B.NetName == 'P2' && A.intersectsKeepout('cut2')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule rd (condition \"B.NetName == 'D' && !A.intersectsArea('cut1') && !A.intersectsArea('cut2')\") (constraint clearance (min 0.12mm)))\n";
+        CHECK(run_case(board, combined).ambiguous_zone_queries);
+        // Needs [t2, t1, t0] (reverse combined alternatives): t1 before t2 still seeds cut2 = true.
+        const std::string reverse_combined =
+            "(version 1)\n"
+            "(rule r0 (condition \"B.NetName == 'P0' && A.intersectsArea('cut1') && A.intersectsArea('cut2')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule r1 (condition \"B.NetName == 'P1' && (A.intersectsKeepout('cut1') || A.intersectsArea('cut2'))\") (constraint clearance (min 0.12mm)))\n"
+            "(rule r2 (condition \"B.NetName == 'P2' && A.intersectsKeepout('cut2')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule rd (condition \"B.NetName == 'D' && !A.intersectsArea('cut1') && !A.intersectsArea('cut2')\") (constraint clearance (min 0.12mm)))\n";
+        CHECK(run_case(board, reverse_combined).ambiguous_zone_queries);
+    }
+
+    SECTION("Subset of two out of three alternative tracks and fail-closed active-track bound") {
+        auto make_multi = [](int n_alt) {
+            Pcb p(false, 2);
+            p.edge_rect(0, 0, 25, 20);
+            for (int i = 0; i <= n_alt; ++i)
+                p.segment(14, 7.6 + 0.5 * i, 16, 7.6 + 0.5 * i, 0.2, "In1.Cu", "P" + std::to_string(i),
+                          "tr-" + std::to_string(i));
+            p.raw("(zone (net 0) (net_name \"\") (layer \"In1.Cu\") (uuid \"pour-m\") (hatch edge 0.5) (priority 2)"
+                  " (connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes)"
+                  " (polygon (pts (xy 9 4) (xy 20 4) (xy 20 16) (xy 9 16)))"
+                  " (filled_polygon (layer \"In1.Cu\") (pts (xy 10 4) (xy 20 4) (xy 20 7) (xy 12 7)"
+                  " (xy 12 13) (xy 20 13) (xy 20 16) (xy 10 16))))");
+            for (int i = 1; i <= n_alt; ++i) {
+                p.raw("(zone (net 0) (net_name \"\") (layers \"In1.Cu\") (uuid \"cut-" + std::to_string(i) + "\")"
+                      " (name \"cut" + std::to_string(i) + "\") (hatch edge 0.5)"
+                      " (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))"
+                      " (polygon (pts (xy 4 3) (xy 10 3) (xy 10 17) (xy 4 17))))");
+            }
+            return read_board(p.str());
+        };
+        const auto board3 = make_multi(3);
+        const std::string base3 =
+            "(version 1)\n"
+            "(rule q01 (condition \"B.NetName == 'P0' && A.intersectsArea('cut1')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule q11 (condition \"B.NetName == 'P1' && A.intersectsKeepout('cut1')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule q02 (condition \"B.NetName == 'P0' && A.intersectsArea('cut2')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule q22 (condition \"B.NetName == 'P2' && A.intersectsKeepout('cut2')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule q03 (condition \"B.NetName == 'P0' && A.intersectsArea('cut3')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule q33 (condition \"B.NetName == 'P3' && A.intersectsKeepout('cut3')\") (constraint clearance (min 0.12mm)))\n";
+        // Only the 2-of-3 subset [P2, P3] before P0 before P1 triggers deny (cut1=true, cut2=false, cut3=false).
+        const std::string subset_deny =
+            base3 +
+            "(rule deny (condition \"A.intersectsArea('cut1') && !A.intersectsArea('cut2') && !A.intersectsArea('cut3')\") (constraint disallow zone))\n";
+        const auto hit = run_case(board3, subset_deny);
+        CHECK(hit.ambiguous_zone_queries);
+        CHECK(barred(hit).empty());
+        // Without deny, all 8 reachable cache states leave findings identical -> complete.
+        CHECK_FALSE(run_case(board3, base3).ambiguous_zone_queries);
+
+        // Six active conflicting tracks exceed the exhaustive bound -> fail closed.
+        const auto board5 = make_multi(5);
+        std::string dru5 = "(version 1)\n";
+        for (int i = 1; i <= 5; ++i) {
+            const std::string s = std::to_string(i);
+            dru5 += "(rule q0" + s + " (condition \"B.NetName == 'P0' && A.intersectsArea('cut" + s + "')\") (constraint clearance (min 0.12mm)))\n";
+            dru5 += "(rule q" + s + s + " (condition \"B.NetName == 'P" + s + "' && A.intersectsKeepout('cut" + s + "')\") (constraint clearance (min 0.12mm)))\n";
+        }
+        CHECK(run_case(board5, dru5).ambiguous_zone_queries);
+    }
+
+    SECTION("Stable single-track and multi-track controls stay complete") {
+        // Stable committed fixtures.
+        for (const char* name : {"zone_query_track", "zone_query_mixed", "zone_query_paths", "zone_query_tracks"}) {
+            const auto b = load_board(dir / (std::string(name) + ".kicad_pcb"));
+            const auto r = run_case(b, hd::test::read_file(dir / (std::string(name) + ".kicad_dru")));
+            CAPTURE(name);
+            CHECK_FALSE(r.ambiguous_zone_queries);
+        }
+        const auto near = make_board(14, 16, 7.2205);
+        // Same query in both rules.
+        const std::string same_fill =
+            "(version 1)\n"
+            "(rule q (condition \"B.NetName == 'probe' && A.intersectsKeepout('cut')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule second (condition \"B.NetName == 'D' && A.intersectsKeepout('cut')\") (constraint clearance (min 0.12mm)))\n";
+        const std::string same_outline =
+            "(version 1)\n"
+            "(rule q (condition \"B.NetName == 'probe' && A.intersectsArea('cut')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule second (condition \"B.NetName == 'D' && A.intersectsArea('cut')\") (constraint clearance (min 0.12mm)))\n";
+        CHECK_FALSE(run_case(near, same_fill).ambiguous_zone_queries);
+        CHECK_FALSE(run_case(near, same_outline).ambiguous_zone_queries);
+        // Short circuits skip the conflicting query.
+        const std::string skip_first =
+            "(version 1)\n"
+            "(rule q (condition \"B.Type == 'Via' && A.intersectsArea('cut')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule second (condition \"B.NetName == 'D' && A.intersectsKeepout('cut')\") (constraint clearance (min 0.12mm)))\n";
+        const std::string unreached =
+            "(version 1)\n"
+            "(rule q (condition \"B.NetName == 'probe' && (A.intersectsKeepout('cut') && A.intersectsArea('cut'))\") (constraint clearance (min 0.12mm)))\n"
+            "(rule second (condition \"B.NetName == 'D' && A.intersectsKeepout('cut')\") (constraint clearance (min 0.12mm)))\n";
+        const std::string common_first =
+            "(version 1)\n"
+            "(rule previous (condition \"A.intersectsKeepout('cut')\") (constraint clearance (min 0.2mm)))\n"
+            "(rule q (condition \"B.NetName == 'probe' && A.intersectsArea('cut')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule second (condition \"B.NetName == 'D' && A.intersectsKeepout('cut')\") (constraint clearance (min 0.12mm)))\n";
+        const std::string other_area =
+            "(version 1)\n"
+            "(rule q (condition \"B.NetName == 'probe' && A.intersectsArea('absent')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule second (condition \"B.NetName == 'D' && A.intersectsKeepout('cut')\") (constraint clearance (min 0.12mm)))\n";
+        CHECK_FALSE(run_case(near, skip_first).ambiguous_zone_queries);
+        CHECK_FALSE(run_case(near, unreached).ambiguous_zone_queries);
+        CHECK_FALSE(run_case(near, common_first).ambiguous_zone_queries);
+        CHECK_FALSE(run_case(near, other_area).ambiguous_zone_queries);
+        // Far track (> 1 mm outside zone bbox), other layer, same net, and no-effect gap.
+        CHECK_FALSE(run_case(make_board(22, 23, 7.2205), outline_first).ambiguous_zone_queries);
+        CHECK_FALSE(run_case(make_board(14, 16, 7.2205, "F.Cu"), outline_first).ambiguous_zone_queries);
+        CHECK_FALSE(run_case(make_board(14, 16, 7.2205, "In2.Cu"), outline_first).ambiguous_zone_queries);
+        CHECK_FALSE(run_case(make_board(14, 16, 7.2205, "In1.Cu", "probe"), outline_first).ambiguous_zone_queries);
+        CHECK_FALSE(run_case(make_board(14, 16, 7.31), outline_first).ambiguous_zone_queries);
+
+        // Earlier thermal provider seeds the answer before track clearances.
+        Pcb th(false, 2);
+        th.edge_rect(0, 0, 25, 20);
+        th.segment(14, 10, 16, 10, 0.2, "In1.Cu", "probe");
+        th.segment(14, 7.2205, 16, 7.2205, 0.2, "In1.Cu", "D");
+        th.raw("(footprint \"T1\" (layer \"In1.Cu\") (at 11 5.5) (uuid \"fp-th\")"
+               " (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"In1.Cu\") (net \"P\") (uuid \"pad-th\")))");
+        th.raw("(zone (net \"P\") (layer \"In1.Cu\") (uuid \"pour-th\") (fill yes)"
+               " (polygon (pts (xy 9 4) (xy 20 4) (xy 20 16) (xy 9 16)))"
+               " (filled_polygon (layer \"In1.Cu\") (pts (xy 10 4) (xy 20 4) (xy 20 7) (xy 12 7)"
+               " (xy 12 13) (xy 20 13) (xy 20 16) (xy 10 16))))");
+        th.raw("(zone (net 0) (net_name \"\") (layers \"In1.Cu\") (uuid \"cut-th\") (name \"cut\")"
+               " (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))"
+               " (polygon (pts (xy 4 3) (xy 10 3) (xy 10 17) (xy 4 17))))");
+        const auto th_board = read_board(th.str());
+        auto th_rules = with_rules(th_board,
+            "(version 1)\n"
+            "(rule th (condition \"A.intersectsArea('cut')\") (constraint min_resolved_spokes 1))\n"
+            "(rule q (condition \"B.NetName == 'probe' && A.intersectsArea('cut')\") (constraint clearance (min 0.12mm)))\n"
+            "(rule second (condition \"B.NetName == 'D' && A.intersectsKeepout('cut')\") (constraint clearance (min 0.12mm)))\n");
+        th_rules.severities.erase("starved_thermal");
+        DrcOptions th_opt;
+        th_opt.threads = 1;
+        CHECK_FALSE(run_drc(th_board, th_rules, th_opt).ambiguous_zone_queries);
+    }
 }

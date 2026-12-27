@@ -8,7 +8,10 @@ add_executable(hd_tests
   test_polyset.cpp
   ../tools/polyset/compare.cpp
   test_pad.cpp
+  test_graphic.cpp
+  test_machining.cpp
   test_board.cpp
+  test_item_kinds.cpp
   test_rules.cpp
   test_json.cpp
   test_project.cpp
@@ -16,17 +19,29 @@ add_executable(hd_tests
   test_constraints.cpp
   test_margins.cpp
   test_checks.cpp
+  test_connectivity.cpp
+  test_length.cpp
+  test_tuning.cpp
+  test_dangling.cpp
   test_drc.cpp
   test_drc_pads.cpp
+  test_via_centre.cpp
   test_kicad_int.cpp
   test_kicad_arc.cpp
+  test_kicad_arc_collide.cpp
+  test_kicad_int.cpp
   test_drc_zones.cpp
   test_areas.cpp
+  test_courtyard.cpp
   test_drc_areas.cpp
+  test_drc_courtyards.cpp
   test_drc_creepage.cpp
   test_kicad_creep.cpp
   test_kicad_ties.cpp
   test_track_checks.cpp
+  test_via_count.cpp
+  test_diffpair.cpp
+  test_text.cpp
   test_creepage.cpp
   test_report.cpp
   test_limits.cpp
@@ -43,6 +58,7 @@ target_include_directories(hd_tests PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOUR
 target_compile_definitions(hd_tests PRIVATE HD_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/tmp"
                            HD_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
                            HD_TEST_KICAD="${CMAKE_CURRENT_SOURCE_DIR}/kicad")
+set_source_files_properties(test_dru.cpp PROPERTIES COMPILE_DEFINITIONS HD_ROOT="${CMAKE_SOURCE_DIR}")
 include(Catch)
 catch_discover_tests(hd_tests)
 
@@ -57,6 +73,7 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME python_release_gate COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_release_gate.py)
   add_test(NAME python_kicad_version COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_kicad_version.py)
   add_test(NAME python_kicad_types COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_kicad_types.py)
+  add_test(NAME python_kicad_properties COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_kicad_properties.py)
   add_test(NAME python_kicad_io COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_kicad_io.py)
   add_test(NAME python_parity_fuzz COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_parity_fuzz.py)
   set_tests_properties(python_parity_fuzz PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")

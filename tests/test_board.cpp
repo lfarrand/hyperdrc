@@ -225,7 +225,7 @@ TEST_CASE("via types, layer spans and unused-layer modes follow KiCad", "[board]
     REQUIRE(b.vias.size() == 7);
     CHECK(b.vias[0].type == ViaType::Through);
     CHECK((b.vias[0].layer_from == 0 && b.vias[0].layer_to == 3));
-    CHECK((b.vias[0].drill_start == 0 && b.vias[0].drill_end == 1));
+    CHECK((b.vias[0].drill_start == 0 && b.vias[0].drill_end == 3));
     CHECK(b.vias[1].type == ViaType::Blind);
     CHECK((b.vias[1].layer_from == 0 && b.vias[1].layer_to == 2));
     CHECK(b.vias[2].type == ViaType::Buried);
@@ -234,7 +234,7 @@ TEST_CASE("via types, layer spans and unused-layer modes follow KiCad", "[board]
     CHECK(b.vias[3].micro);
     CHECK(b.vias[0].unused == UnusedLayers::KeepAll);
     CHECK(b.vias[4].unused == UnusedLayers::RemoveExceptStartEnd);
-    CHECK(b.vias[4].zone_layers == 4u);  // In2.Cu only; non-copper names and lists are ignored
+    CHECK(b.vias[4].zone_connections == 4u);  // In2.Cu only; non-copper names and lists are ignored
     CHECK(b.vias[5].unused == UnusedLayers::RemoveAll);
     CHECK(b.vias[6].unused == UnusedLayers::StartEndOnly);
 }
@@ -309,7 +309,11 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     CHECK(f.courtyard[0][2].curved);
     CHECK(f.courtyard[0][2].filled);
     CHECK(f.courtyard[0][2].geom.r == Approx(0.5e6));
-    CHECK(f.courtyard[0][3].pts.size() > 3);  // the arc as chords
+    const auto& polygon = f.courtyard[0][3].pts;
+    REQUIRE(polygon.size() > 3);
+    // KiCad turns the arc into chords before it places the footprint.
+    CHECK(polygon.back().x == Approx(11e6));
+    CHECK(polygon.back().y == Approx(19e6));
     // The footprint's outline graphic joins the board outline, placed.
     REQUIRE(b.edges.size() == 2);
     CHECK(b.edges[0].a.x == Approx(10e6));
@@ -329,7 +333,6 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     REQUIRE(b.pads[1].clearance);
     CHECK(*b.pads[1].clearance == 150000);
     CHECK(b.pads[1].zone_connect == 0);
-    CHECK(has_note(b, "footprint graphics on copper layers not checked yet"));
     CHECK(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(has_note(b, "footprint arc in the pre-KiCad-6 format"));
     CHECK(has_note(b, "footprint graphic 'fp_curve' skipped"));
@@ -337,7 +340,7 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     REQUIRE(b.edges[1].controls);
     CHECK(b.edges[1].controls->first.y == Approx(19e6));
     CHECK(b.incomplete_geometry);  // the pre-KiCad-6 fp_arc on F.CrtYd was skipped
-    CHECK(has_note(b, "arc in a footprint polygon read as short chords"));
+    CHECK_FALSE(has_note(b, "arc in a footprint polygon read as short chords"));
 }
 
 TEST_CASE("footprints on the back, old reference text, legacy net ties and clearances", "[board][footprint]") {
@@ -365,6 +368,26 @@ TEST_CASE("footprints on the back, old reference text, legacy net ties and clear
     CHECK(*now.footprints[0].clearance == 0);
     REQUIRE(now.pads[0].clearance);
     CHECK(now.footprints[0].net_tie_groups.empty());
+}
+
+TEST_CASE("footprints: legacy net ties append a group using the pad numbers as written", "[board][footprint]") {
+    auto read = [](const std::string& number, const std::string& tags) {
+        Pcb p;
+        p.raw("(footprint \"NetTie\" (layer F.Cu) (at 0 0) " + tags +
+              " (net_tie_pad_groups \"1\") (pad \"1\" smd rect (at 0 0) (size 1 1) (layers F.Cu))"
+              " (pad \"" + number + "\" smd rect (at 2 0) (size 1 1) (layers F.Cu)))");
+        return read_board(with_version(p.str(), "20220815")).footprints.at(0);
+    };
+    const std::string tags = "(tags \"net tie\")";
+    const auto both = read("2", tags);
+    REQUIRE(both.net_tie_groups.size() == 2);
+    CHECK(both.net_tie_group("1") == 1);
+    CHECK(both.net_tie_group("2") == 1);
+    CHECK(read("", tags).net_tie_group("") == -1);
+    const auto comma = read("2,3", tags);
+    CHECK(comma.net_tie_group("2,3") == -1);
+    CHECK(comma.net_tie_group("3") == 1);
+    CHECK(read("2", tags + " (tags \"other\")").net_tie_group("2") == -1);
 }
 
 TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
@@ -399,7 +422,7 @@ TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
     CHECK(pth.has_hole());
     CHECK(pth.hole.radius == 400000);
     CHECK(pth.unused == UnusedLayers::RemoveExceptStartEnd);
-    CHECK(pth.zone_layers == 0b10u);
+    CHECK(pth.zone_connections == 0b10u);
     CHECK(pth.on_layer(3));
     CHECK_FALSE(pth.on_layer(64));
     CHECK_FALSE(pth.on_layer(-1));
@@ -440,7 +463,7 @@ TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
     CHECK(has_note(b, "arc in a custom pad polygon read as short chords"));
     CHECK(has_note(b, "custom pad Bezier curve read as its control points"));
     CHECK(has_note(b, "custom pad primitive 'gr_text' skipped"));
-    CHECK(has_note(b, "pad backdrill not fully checked"));
+    CHECK(rr.bores.layers == 0);  // a backdrill with no layers cuts nothing
     CHECK(has_note(b, "pad on no copper layer of this board"));
 
     // A footprint with a custom (stackup ...) keeps each PTH pad's declared copper layers.
@@ -530,8 +553,30 @@ TEST_CASE("footprint filter keeps what matters and skips the rest", "[board][foo
     CHECK(b.footprints[0].courtyard[0].empty());
 }
 
+TEST_CASE("a graphic's layer field with any white space", "[board][footprint][courtyard]") {
+    for (const char* layer : {"(layer \"F.CrtYd\")", "(layer  \"F.CrtYd\")", "(layer\n\t\"F.CrtYd\" )", "( layer \"F.CrtYd\")", "(layer F.CrtYd)", "(layer\tF.CrtYd\n)"}) {
+        Pcb p(false);
+        p.raw(std::string("(footprint \"L:P\" (layer \"F.Cu\") (uuid \"u\") (at 0 0) (fp_line (start 0 0) (end 1 0) (uuid \"layer\") ") + layer + ") (fp_line (start 0 0) (end 1 0) (layer  \"F.SilkS\")))");
+        INFO(layer);
+        CHECK(read_board(p.str()).footprints[0].courtyard[0].size() == 1);
+    }
+    // A zone's fill, which is read from the text.
+    for (const char* layer : {"(layer \"F.Cu\")", "(layer   \"F.Cu\")", "(layer\n\t\tF.Cu\n)", "(layer F.Cu \r\n)", "( layer \"F.Cu\")",
+                              R"((layer "\x46.Cu"))", "\n\t# (layer \"B.Cu\")\n (layer F.Cu)"}) {
+        Pcb p(false);
+        p.raw(std::string("(zone (net 0) (net_name \"\") (layer \"F.Cu\") (uuid \"z\") (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9))) (filled_polygon ") + layer +
+              " (pts (xy 0 0) (xy 9 0) (xy 9 9))))");
+        INFO(layer);
+        const Board board = read_board(p.str());
+        REQUIRE(board.zones.size() == 1);
+        REQUIRE(board.zones[0].fills.size() == 1);
+        CHECK(board.zones[0].fills[0].layer == board.copper_index("F.Cu"));
+    }
+}
+
 TEST_CASE("copper graphics and text that are not read are counted", "[board][review]") {
-    // On the board and in footprints; hidden text is not copper; other layers don't count.
+    // On the board and in footprints. Hidden footprint text is not copper, but KiCad 10 shows all
+    // board text. An item without a layer is on F.Cu. Other layers don't count.
     Pcb p(false);
     p.raw("(gr_line (start 0 0) (end 5 0) (stroke (width 0.2)) (layer \"F.Cu\") (uuid \"g1\"))");
     p.raw("(gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (layer \"B.Cu\") (uuid \"g2\"))");
@@ -553,11 +598,13 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
           " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.Cu\") (uuid \"l1\"))"
           " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.SilkS\") (uuid \"l2\")))");
     Board b = read_board(p.str());
-    // Board: 3 graphics, 3 texts, 1 text box, 1 dimension. Footprint: 2 visible texts, 1 line.
-    CHECK(b.unread_copper == 11);
-    CHECK(has_note(b, "graphics on copper layers not checked yet (3 times"));
-    CHECK(has_note(b, "text on copper layers not checked yet (5 times"));
-    CHECK(has_note(b, "footprint graphics on copper layers not checked yet"));
+    CHECK(b.graphics.size() == 4);
+    CHECK_FALSE(has_note(b, "graphics on copper layers"));
+    // Board: 6 texts, 1 text box, 1 dimension. Footprint: 2 visible texts.
+    CHECK(b.unread_copper == 10);
+    CHECK(b.items_not_checked == 10);
+    CHECK(has_note(b, "text on copper layers not checked yet (7 times"));
+    CHECK(has_note(b, "dimensions on copper layers not checked yet (at line"));
     CHECK(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(b.edges.empty());
     // None: nothing to say.
@@ -598,6 +645,7 @@ TEST_CASE("groups: each item, a group in a group, and members that come later", 
     p.raw("(zone (net \"A\") (layer \"F.Cu\") (uuid \"3\") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))");
     p.raw("(gr_line (start 0 0) (end 9 0) (layer \"Edge.Cuts\") (uuid \"7\"))");
     p.raw("(gr_rect (start 0 0) (end 9 9) (layer \"Edge.Cuts\") (uuid \"4\"))");  // four pieces
+    p.raw("(gr_line (start 0 0) (end 9 0) (layer \"F.Cu\") (uuid \"b9\"))").raw("(gr_line (start 0 1) (end 9 1) (layer \"F.Cu\") (uuid \"ba\"))");
     p.raw("(arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layer \"F.Cu\") (net \"A\") (uuid \"5\"))");
     p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 0 0) (uuid \"f1\") (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"8\")))");
     const Board b = read_board(p.str());
@@ -611,6 +659,9 @@ TEST_CASE("groups: each item, a group in a group, and members that come later", 
     REQUIRE(b.edges.size() == 5);
     for (const EdgeSeg& e : b.edges) CHECK(groups_of(b, e.group) == (e.uuid == "4" ? " < outer" : ""));
     CHECK(groups_of(b, b.footprints[0].group) == "outer");
+    REQUIRE(b.graphics.size() == 2);
+    CHECK(groups_of(b, b.graphics[0].group) == "outer");
+    CHECK(b.graphics[1].group == -1);
     CHECK(b.pads[0].group == -1);  // its footprint is in the group, not the pad itself
 }
 
@@ -619,17 +670,21 @@ TEST_CASE("groups: one inside a footprint has only items of that footprint", "[b
     p.segment(0, 0, 1, 0, 0.2, "F.Cu", "A", "1");
     p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 0 0) (uuid \"f1\")"
           " (fp_line (start 0 0) (end 4 0) (layer \"Edge.Cuts\") (uuid \"b1\"))"
+          " (fp_line (start 0 1) (end 4 1) (layer \"F.Cu\") (uuid \"b5\")) (fp_line (start 0 2) (end 4 2) (layer \"F.Cu\") (uuid \"b6\"))"
           " (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"b2\"))"
           " (pad \"2\" smd rect (at 2 0) (size 1 1) (layers \"F.Cu\") (uuid \"b3\"))"
           " (zone (net \"\") (layer \"F.Cu\") (uuid \"b4\") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))"
-          " (group \"pins\" (uuid \"a1\") (members \"b1\" \"b2\" \"b4\" \"1\" \"f1\")))");
-    p.raw("(group \"board\" (uuid \"a2\") (members \"b2\" \"b3\" \"a1\" \"1\"))");
+          " (group \"pins\" (uuid \"a1\") (members \"b1\" \"b2\" \"b4\" \"b5\" \"1\" \"f1\")))");
+    p.raw("(group \"board\" (uuid \"a2\") (members \"b2\" \"b3\" \"b6\" \"a1\" \"1\"))");
     const Board b = read_board(p.str());
     CHECK(b.edges[0].footprint == 0);
     CHECK(groups_of(b, b.edges[0].group) == "pins");
     CHECK(groups_of(b, b.pads[0].group) == "pins");
     CHECK(b.pads[1].group == -1);
     CHECK(groups_of(b, b.zones[0].group) == "pins");
+    REQUIRE(b.graphics.size() == 2);
+    CHECK(groups_of(b, b.graphics[0].group) == "pins");
+    CHECK(b.graphics[1].group == -1);
     CHECK(b.footprints[0].group == -1);
     CHECK(groups_of(b, b.tracks[0].group) == "board");
 }
@@ -921,6 +976,84 @@ TEST_CASE("a bad simple field still gives the original error and line", "[board]
     CHECK_THROWS_WITH(read_board("(kicad_pcb (footprint X (at 1 2\n bad)))"), "line 2: 'at' expected a number, got 'bad'");
 }
 
+TEST_CASE("fill layers ignore comment lines and whitespace around the name", "[board][zone]") {
+    const std::string text = R"pcb(# Unmatched punctuation in a comment (("
+(kicad_pcb (net 1 "A#1")
+    (zone (net 1) (layer F.Cu)
+        (filled_polygon
+          # (layer "B.Cu") (pts (xy 4 5))
+          (layer
+            F.Cu   ) (pts (xy 0 0) (xy 1 0) (xy 0 1)))
+        (filled_polygon (layer "B\x2eCu") (pts (xy 0 0)
+           # (xy 2 2)
+           (xy 1 0) (xy 0 1)))))
+# No final newline)pcb";
+    for (unsigned threads : {1u, 4u}) {
+        const Board b = read_board(std::string(4 << 20, ' ') + text, nullptr, threads);
+        REQUIRE(b.zones.size() == 1);
+        const auto& zone = b.zones.front();
+        CHECK(zone.line == 3);
+        CHECK(b.nets.at(static_cast<std::size_t>(zone.net)) == "A#1");
+        REQUIRE(zone.fills.size() == 2);
+        CHECK(zone.fills[0].layer == b.copper_index("F.Cu"));
+        CHECK(zone.fills[1].layer == b.copper_index("B.Cu"));
+        CHECK(zone.fills[1].poly.rings().front().size() == 3);
+    }
+    CHECK_THROWS_WITH(read_board("# header\n(kicad_pcb\n\t# )\n(segment))"), "line 4: 'segment' is missing (start)");
+}
+
+TEST_CASE("zone fills keep every point across whitespace and comments", "[board][zone]") {
+    const std::string zone = R"pcb((zone (layer F.Cu)
+        (filled_polygon (layer F.Cu)
+            (pts (xy 0 0) (xy 2 0) (
+              # (xy 9 9)
+              xy 2 1) (xy 0 1)))
+        (filled_polygon (layer F.Cu) (
+            pts ( xy 0 0) ( xy 2 0) ( xy 2 1) ( xy 0 1)))))pcb";
+    for (unsigned threads : {1u, 4u}) {
+        const Board b = read_board("(kicad_pcb (version 20250210)" + std::string(4 << 20, ' ') + zone + ")", nullptr, threads);
+        REQUIRE(b.zones.at(0).fills.size() == 2);
+        for (const auto& fill : b.zones[0].fills) {
+            const auto& ring = fill.poly.rings().at(0);
+            REQUIRE(ring.size() == 4);
+            CHECK(ring[2].x == 2e6);
+            CHECK(ring[2].y == 1e6);
+        }
+        CHECK_FALSE(b.incomplete_geometry);
+    }
+    // parseOutlinePoints also accepts arcs. Never use a triangle made
+    // from just the three straight vertices of such a fill.
+    const Board arc = read_board(R"pcb((kicad_pcb (zone (layer F.Cu)
+        (filled_polygon (layer F.Cu) (pts (xy 0 0) (xy 2 0)
+            (arc (start 2 0) (mid 3 1) (end 2 2)) (xy 0 2))))))pcb");
+    CHECK(arc.incomplete_geometry);
+    CHECK(arc.zones.at(0).fills.empty());
+    CHECK(has_note(arc, "vertex other than xy"));
+}
+
+TEST_CASE("only a complete xy keyword starts a fill point", "[board][zone]") {
+    const std::string start = "(kicad_pcb (version 20250210)" + std::string(4 << 20, ' ') +
+        "(zone (layer F.Cu) (filled_polygon (layer F.Cu) (pts (xy\t0 0) (xy 2 0) (xy\n0 1)))\n"
+        "(filled_polygon (layer B.Cu) (pts (xy 0 0) (xy 2 0) (xy 2 1) ";
+    for (unsigned threads : {1u, 8u}) {
+        for (const auto* vertex : {"(x 0 1)", "(ay 0 1)", "(xz 0 1)", "(xyz 0 1)", "(xy0 0 1)"}) {
+            CAPTURE(threads, vertex);
+            const Board board = read_board(start + vertex + "))))", nullptr, threads);
+            CHECK(board.incomplete_geometry);
+            CHECK(has_note(board, "vertex other than xy"));
+            const auto& fills = board.zones.at(0).fills;
+            REQUIRE(fills.size() == 1);
+            CHECK(fills.front().layer == board.copper_index("F.Cu"));
+            CHECK(fills.front().poly.edge_count() == 3);
+        }
+        for (const auto* vertex : {"(xy)", "(xy 0)", "(xy 0 bad)", "( xy 0 bad)"}) {
+            CAPTURE(threads, vertex);
+            CHECK_THROWS_WITH(read_board(start + vertex + "))))", nullptr, threads),
+                              "line 3: filled_polygon: bad coordinate");
+        }
+    }
+}
+
 TEST_CASE("parallel fills keep file order and the first error", "[board][zone]") {
     const std::string start = "(kicad_pcb\n" + std::string(4 << 20, ' ') + "\n";
     const std::string a = "(filled_polygon (layer F.Cu) (pts (xy 0 0) (xy 1 0) (xy 1 1)))";
@@ -977,13 +1110,17 @@ TEST_CASE("zone indexes use the right points after the reader releases the file"
 }
 
 TEST_CASE("unused drill spans do not affect the next via", "[board]") {
-    hd::test::Pcb p;
-    p.raw("(via (at 1 2) (size 1) (drill 0.4) (layers F.Cu Bad) (backdrill (size 1) (layers F.Cu B.Cu)))");
-    p.raw("(via (at 3 4) (size 1) (drill 0.4) (layers F.Cu B.Cu) (backdrill (size 1) (layers In1.Cu B.Cu)))");
-    const Board b = read_board(p.str());
-    CHECK(b.vias.size() == 1);
-    CHECK(b.backdrills.empty());
-    CHECK(b.incomplete_geometry);
+    for (const bool skipped : {false, true}) {
+        hd::test::Pcb p;
+        if (skipped)
+            p.raw("(via (at 1 2) (size 1) (drill 0.4) (layers F.Cu Bad) (backdrill (size 1) (layers F.Cu B.Cu)))");
+        p.raw("(via (at 3 4) (size 1) (drill 0.4) (layers F.Cu B.Cu) (backdrill (size 1) (layers In1.Cu B.Cu)))");
+        const Board b = read_board(p.str());
+        REQUIRE(b.vias.size() == 1);
+        CHECK(b.vias.front().bores.layers == 0);
+        CHECK(b.incomplete_geometry == skipped);
+        CHECK(b.items_not_checked == (skipped ? 1 : 0));
+    }
 }
 
 TEST_CASE("non-copper zone layers, wildcards and fills", "[board][zone]") {

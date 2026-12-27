@@ -46,31 +46,99 @@ class Proc:
 
 
 class ScanTests(unittest.TestCase):
+    def test_cached_box_thickness(self):
+        box = ('(gr_text_box "A" (angle 90) (uuid b) (effects (font (face "FreeMono")))'
+               ' (render_cache "A" 90.0 (polygon (pts (xy 0 0) (xy 1 0) (xy 0 1)))))')
+
+        def checked(item):
+            scope = bench.checked_uuids("(kicad_pcb " + item + ")")
+            return bench.in_scope(scope, "text_thickness", ["b"])
+
+        self.assertTrue(checked(box))
+        self.assertTrue(checked(box.replace("(angle 90)", "").replace("90.0", "0")))
+        self.assertFalse(checked(box.replace("90.0", "0")))
+        self.assertFalse(checked(box.replace('cache "A"', 'cache "B"')))
+        self.assertFalse(checked(box.replace('"A"', '"A B"')))
+        self.assertFalse(checked(box.replace('"A"', '"<<<ESC_DOLLAR:"')))
+        with self.assertRaisesRegex(ValueError, "text box angle"):
+            checked(box.replace("(angle 90)", "(angle)"))
+        self.assertFalse(checked(box.replace('"A"', '"${VALUE}"')))
+        self.assertFalse(checked(box.replace("gr_text_box", "gr_text")))
+        self.assertFalse(checked(box.replace("render_cache", "other")))
+        self.assertFalse(checked(box[:-1] + " (angle 90))"))
+        scope = bench.checked_uuids("(kicad_pcb " + box + ")")
+        v = {"type": "text_thickness", "severity": "warning", "items": [{"uuid": "b"}]}
+        report = {"violations": [v]}
+        self.assertEqual(bench.compare_reports(report, {}, scope)["missed"], 1)
+        self.assertEqual(bench.compare_reports(report, report, scope)["both"], 1)
+
     def test_tokens_and_parse(self):
         self.assertEqual(list(bench.tokens('(a "b \\" c" d)')), ["(", "a", ("str", 'b " c'), "d", ")"])
         self.assertEqual(bench.parse_sexpr('(a (b "c") d)'), ["a", ["b", "c"], "d"])
+        self.assertEqual(bench.parse_sexpr(r'(g "\x32\062" "\xC3\251" "\x" "\\x32\q\8" "\a\b\f\v")'),
+                         ["g", "22", "é", "x", "\\x32\\q\\8", "\a\b\f\v"])
         with self.assertRaises(ValueError):
             bench.parse_sexpr("(a))")
+        with self.assertRaises(UnicodeDecodeError):
+            bench.parse_sexpr(r'(net 1 "\xff")')
         with self.assertRaises(ValueError):
             bench.parse_sexpr("(a) (b)")
         with self.assertRaises(ValueError):
             bench.parse_sexpr("(a")
 
+    def test_board_comments(self):
+        text = ('# unmatched ( "\n(kicad_pcb (net 1 "A#1")\n'
+                '\t # (segment (uuid hidden))\r\n(via (uuid real)))\n# end')
+        self.assertEqual(bench.checked_uuids(text), {"real"})
+        self.assertEqual(bench.parse_sexpr(text), ["kicad_pcb", ["net", "1", "A#1"], ["via", ["uuid", "real"]]])
+        self.assertEqual(bench.parse_sexpr('(net 1 #A)'), ["net", "1", "#A"])
+
     def test_checked_uuids(self):
-        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad", "fp"})
+        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad", "fp", "old"})
         self.assertEqual(bench.checked_uuids('(kicad_pcb x (segment (start 0 0)) (gr_line (layer)))'), set())
         self.assertEqual(bench.checked_uuids('(kicad_pcb (via (tstamp "old")))'), {"old"})
         curves = ('(kicad_pcb (gr_curve (layer "Edge.Cuts") (uuid "g")) (gr_curve (layer "F.Cu") (uuid "cu"))'
+                  ' (gr_curve (layer "F.SilkS") (uuid "silk"))'
                   ' (footprint "C" (fp_curve (layer "Edge.Cuts") (uuid "f"))))')
-        self.assertEqual(bench.checked_uuids(curves), {"g", "f"})
+        self.assertEqual(bench.checked_uuids(curves), {"g", "f", "cu"})
         # empty lists, stray atoms, nested lists inside skipped and kept items, odd strings
         text = '(kicad_pcb () stray (zone (a (b "c)"))) (via blind (at 1 2) (net "x\\"y") (uuid "v2")) (gr_rect (uuid "r")))'
-        self.assertEqual(bench.checked_uuids(text), {"v2"})
-        # footprints: pads and outline graphics count, the rest doesn't; stray ")" is ignored
+        self.assertEqual(bench.checked_uuids(text), {"v2", "r"})
+        # Footprints include pads, copper and outline graphics. stray ")" is ignored
         fp = ('(kicad_pcb (footprint "R" (uuid "f") (property "Reference" "R1" (uuid "p0"))'
               ' (pad "1" smd rect (uuid "p1")) (fp_line (layer "Edge.Cuts") (uuid "e2"))'
               ' (fp_line (layer "F.SilkS") (uuid "s")) (fp_arc (uuid "nolayer")) (pad "2" (tstamp "p2")))) )')
-        self.assertEqual(bench.checked_uuids(fp), {"f", "p1", "e2", "p2"})
+        self.assertEqual(bench.checked_uuids(fp), {"f", "p0", "p1", "e2", "p2", "nolayer"})
+        # graphics on copper layers, also with a solder mask opening, and text boxes
+        cu = ('(kicad_pcb (gr_curve (layer "B.Cu") (uuid "c")) (gr_rect (layers "F.Cu" "F.Mask") (uuid "m"))'
+              ' (gr_poly (layers "F.Mask") (uuid "x")) (gr_text_box "t" (layer "F.Cu") (uuid "y"))'
+              ' (footprint "R" (fp_poly (layers "*.Cu") (uuid "q")) (fp_curve (layer "In1.Cu") (uuid "i"))'
+              ' (fp_text_box "t" (layer "F.Cu") (uuid "z"))))')
+        scope = bench.checked_uuids(cu)
+        self.assertEqual(scope, {"c", "m", "q", "i", "x", "y", "z"})
+        self.assertTrue(bench.in_scope(scope, "text_height", ["z"]))
+        self.assertFalse(bench.in_scope(scope, "clearance", ["c", "z"]))
+        cells = ('(kicad_pcb (table (cells (table_cell "a" (uuid c))))'
+                 ' (dimension (uuid old) (gr_text "1" (uuid new))) (dimension (uuid d)))')
+        self.assertEqual(bench.checked_uuids(cells), {"c", "new", "d"})
+        scope = bench.checked_uuids('(kicad_pcb (gr_text "X" (uuid x) (effects (font (face "Arial")))))')
+        self.assertTrue(bench.in_scope(scope, "text_height", ["x"]))
+        self.assertTrue(bench.in_scope(scope, "nonmirrored_text_on_back_layer", ["x"]))
+        self.assertFalse(bench.in_scope(scope, "text_thickness", ["x"]))
+        report = {"violations": [{"type": "text_thickness", "severity": "warning", "items": [{"uuid": "x"}]}]}
+        self.assertFalse(bench.kicad_findings(report, scope))
+        self.assertEqual(bench.ledger(report, scope)["by_type"], {"text_thickness": {"warning": 1}})
+        self.assertEqual(bench.compare_reports(report, {}, scope)["missed"], 0)
+        single = {"violations": [{"type": "text_height", "severity": "warning", "items": [{"uuid": "x"}]}]}
+        both = {"violations": single["violations"] * 2}
+        self.assertEqual(bench.compare_reports(both, single, scope)["missed"], 1)
+        self.assertEqual(bench.compare_reports(single, both, scope)["extra"], 1)
+        self.assertEqual(bench.compare_reports(both, both, scope)["both"], 2)
+        defaults = ('(kicad_pcb (gr_line (uuid "a")) (footprint "R" (fp_line (uuid "b")))'
+                    ' (gr_line (layers "B.Cu") (layer "F.SilkS") (uuid "c"))'
+                    ' (gr_line (layer F.SilkS) (layers F.Mask) (uuid "d"))'
+                    ' (gr_line (layer F.SilkS) (layers F.Cu) (uuid "e")))')
+        self.assertEqual(bench.checked_uuids(defaults), {"a", "b", "e"})
         self.assertEqual(list(bench.tokens('"open')), [("str", "open")])
         # KiCad 9 wrote some teardrop values without their "(". A text that says the same is a text.
         broken = '(kicad_pcb (footprint "R" (pad "1" smd rect (teardrops (curved_edges no)filter_ratio 0.9) (enabled yes)) (uuid "p1"))) (via (uuid "v")))'
@@ -188,6 +256,191 @@ class CreepageStripTests(unittest.TestCase):
 
 
 class CompareTests(unittest.TestCase):
+    def test_net_lengths(self):
+        scope = bench.checked_uuids(BOARD)
+        self.assertEqual(scope.length_items, {"t1", "t2", "v1", "a1", "pad"})
+        items = [{"uuid": u, "description": "Track [D[0]] on top"} for u in ("t1", "a1")]
+        k = {"type": "length_out_of_range", "severity": "error", "items": items,
+             "description": "Track length out of range (rule 'bus' min length 4.000001 mm; actual 4 mm)"}
+        ours = dict(k, rule="bus", required=4.000001, actual=4, items=[{"uuid": u, "net": "D[0]"} for u in ("v1", "pad")])
+
+        def compare(left, right):
+            return bench.compare_reports({"violations": left}, {"violations": right}, scope)
+
+        self.assertEqual(compare([k], [ours])["both"], 1)
+        self.assertEqual(compare([k, k], [ours])["missed"], 1)
+        self.assertEqual(compare([k], [ours, ours])["extra"], 1)
+        self.assertEqual(compare([k], [dict(ours, severity="warning")])["severity_diff"], 1)
+        path = {"rules": [{"name": "bus", "from_to": True, "status": "applied"}]}
+        tied = dict(k, description=k["description"].replace("4.000001", "5.0000"))
+        result = bench.compare_reports({"violations": [tied]}, {
+            "custom_rules": path, "violations": [dict(ours, required=5, actual=4.2)]}, scope)
+        self.assertEqual(result["both"], 1)
+        for wrong in (dict(ours, actual=3), dict(ours, required=4.000002), dict(ours, rule="other"), dict(ours, required=5), dict(ours, actual=5),
+                      dict(ours, items=ours["items"][:1]), dict(ours, items=[dict(i, net="D") for i in ours["items"]])):
+            self.assertEqual(compare([k], [wrong])["missed"], 1)
+        for wrong in (dict(k, description="unknown"), dict(k, items=[{"uuid": "e1"}]),
+                      dict(k, items=[{"uuid": "t1"}]), dict(k, items=[items[0]] * 2),
+                      dict(k, items=[items[0], dict(items[1], description="Track [E]")]),
+                      dict(k, description=k["description"].replace("min", "max"))):
+            with self.assertRaises(ValueError):
+                compare([wrong], [ours])
+
+    def test_via_count(self):
+        scope = bench.checked_uuids("""(kicad_pcb (segment (uuid s)) (arc (uuid a)) (via (uuid v))
+                                     (footprint U (uuid f) (pad 1 smd rect (uuid p))) (zone (uuid z)))""")
+        self.assertEqual(scope.count_items, set("savp"))
+
+        def report(*findings):
+            return {"violations": list(findings)}
+
+        def items(ids):
+            return [{"uuid": uid} for uid in ids]
+
+        kind = "too_many_vias"
+        over = dict(type=kind, items=items("v"), severity="error",
+                    description="Too many vias on a connection (rule 'test' max count 0; actual 1)")
+        under = dict(type=kind, items=items("p"), severity="warning",
+                     description="Too few vias on a connection (rule 'test' min count 1; actual 0)")
+        a = dict(type=kind, items=items("vs"), severity="error", actual=1, required=0, rule="test")
+        b = dict(type=kind, items=items("pa"), severity="warning", actual=0, required=1, rule="test")
+        for uid in "vs":
+            cmp = bench.compare_reports(report(under, dict(over, items=items(uid))), report(a, b), scope)
+            self.assertEqual((cmp["both"], cmp["missed"], cmp["extra"], cmp["severity_diff"]), (2, 0, 0, 0))
+        for wrong in [dict(a, items=items("a")), dict(a, rule="wrong"), dict(a, actual=2)]:
+            cmp = bench.compare_reports(report(over), report(wrong), scope)
+            self.assertEqual((cmp["missed"], cmp["extra"]), (1, 1))
+        self.assertEqual(bench.compare_reports(report(over, over), report(a), scope)["missed"], 1)
+        self.assertEqual(bench.compare_reports(report(over), report(a, a), scope)["extra"], 1)
+        self.assertEqual(bench.compare_reports(report(under), report(dict(b, severity="error")), scope)["severity_diff"], 1)
+        for bad in [dict(over, items=items("f")), dict(over, items=items("vs")), dict(over, description="bad"),
+                    dict(over, description=over["description"].replace("many", "few"))]:
+            with self.assertRaises(ValueError):
+                bench.compare_reports(report(bad), report(a), scope)
+        for bad in [dict(a, actual=0), dict(a, actual=0.1), dict(a, items=items("vv")), dict(a, items=items("z"))]:
+            with self.assertRaises(ValueError):
+                bench.compare_reports(report(over), report(bad), scope)
+
+    def test_tuning_profiles(self):
+        scope = bench.checked_uuids("(kicad_pcb)")
+        label = "Missing tuning profile (Net Class: Ghost, Tuning Profile: X)"
+        k = dict(type="missing_tuning_profile", severity="warning", description=label, items=[])
+        h = dict(k, rule=label)
+        ref = {"violations": [k, k]}
+
+        def compare(*ours):
+            return bench.compare_reports(ref, {"violations": list(ours)}, scope)
+
+        self.assertEqual(bench.ledger(ref, scope)["total"], 0)
+        self.assertEqual(compare(h, h)["both"], 2)
+        self.assertEqual(compare(h)["missed"], 1)
+        self.assertEqual(compare(h, dict(h, severity="error"))["severity_diff"], 1)
+        wrong = compare(h, dict(h, rule=label.replace("Ghost", "Other")))
+        self.assertEqual((wrong["missed"], wrong["extra"]), (1, 1))
+        for bad in (dict(h, rule="unknown"), dict(h, items=[{"uuid": "p"}])):
+            with self.assertRaises(ValueError):
+                compare(bad)
+
+    def test_net_skews(self):
+        scope = bench.checked_uuids(BOARD)
+        k = {"type": "skew_out_of_range", "severity": "error",
+             "items": [{"uuid": "t1", "description": "Track [D[0]] on top"}],
+             "description": "Skew between tracks out of range (rule 'bus' max skew 0.5000 mm; "
+                            "actual -1.0000 mm; target net length 5.0000 mm (from A); actual 4.0000 mm)"}
+        ours = {"type": "skew_out_of_range", "severity": "error", "rule": "bus",
+                "required": 0.5, "actual": -1.0, "items": [{"uuid": "v1", "net": "D[0]"}]}
+
+        def compare(left, right):
+            return bench.compare_reports({"violations": left}, {"violations": right}, scope)
+
+        self.assertEqual(compare([k], [ours])["both"], 1)
+        self.assertEqual(compare([k], [dict(ours, severity="warning")])["severity_diff"], 1)
+        # Exponent form for 1 nm skew.
+        tiny_k = dict(k, description="Skew between tracks out of range (rule 'bus' max skew 0.0000 mm; "
+                                     "actual -1.000e-06 mm; target net length 5.0000 mm (from A); actual 5.0000 mm)")
+        tiny_o = dict(ours, required=0.0, actual=-1e-6)
+        self.assertEqual(compare([tiny_k], [tiny_o])["both"], 1)
+        # 1 nm violation that KiCad's MessageTextFromValue rounds to equal 4-decimal strings.
+        tie_k = dict(k, description="Skew between tracks out of range (rule 'bus' max skew 4.5000 mm; "
+                                    "actual -4.5000 mm; target net length 4.5000 mm (from A); actual 0.0000 mm)")
+        tie_o = dict(ours, required=4.499999, actual=-4.5)
+        self.assertEqual(compare([tie_k], [tie_o])["both"], 1)
+        # Min skew at 0 (tied with reference) and NPTH pad with no net.
+        min_k = dict(k, items=[{"uuid": "pad", "description": "NPTH pad 1 of J1"}],
+                     description="Skew between tracks out of range (rule 'bus' min skew 0.5000 mm; "
+                                 "actual 0.0000 mm; target net length 5.0000 mm (from ); actual 5.0000 mm)")
+        min_o = dict(ours, required=0.5, actual=0.0, items=[{"uuid": "pad", "net": ""}])
+        self.assertEqual(compare([min_k], [min_o])["both"], 1)
+        # from_to rule ignores exact skew value on path ties.
+        path_r = bench.compare_reports(
+            {"violations": [k]},
+            {"custom_rules": {"rules": [{"name": "bus", "from_to": True, "status": "applied"}]},
+             "violations": [dict(ours, actual=-2.0)]},
+            scope,
+        )
+        self.assertEqual(path_r["both"], 1)
+        for wrong in (dict(ours, actual=-2.0), dict(ours, required=0.4), dict(ours, rule="other"),
+                      dict(ours, items=[{"uuid": "v1", "net": "E"}])):
+            self.assertEqual(compare([k], [wrong])["missed"], 1)
+        for wrong in (dict(k, description="unknown"), dict(k, items=[{"uuid": "e1"}]),
+                      dict(k, items=[{"uuid": "t1"}, {"uuid": "t2"}]),
+                      dict(k, items=[{"uuid": "t1", "description": "Track on top"}]),
+                      dict(k, description=k["description"].replace("max skew 0.5000", "min skew 0.5000")),
+                      dict(k, description=k["description"].replace("actual -1.0000", "actual 1.0000"))):
+            with self.assertRaises(ValueError):
+                compare([wrong], [ours])
+
+    def test_diff_pair_gaps(self):
+        scope = bench.checked_uuids('(kicad_pcb (segment (uuid p)) (arc (uuid n)) (via (uuid v)))')
+        self.assertEqual(scope.tracks, {"p", "n"})
+
+        def report(*pairs):
+            return {"violations": [{"type": "diff_pair_gap_out_of_range", "severity": severity,
+                                    "items": [{"uuid": uid} for uid in ids]} for ids, severity in pairs]}
+
+        both = report(("pn", "error"), ("pn", "warning"))
+        self.assertEqual(bench.compare_reports(both, both, scope)["both"], 2)
+        one = bench.compare_reports(both, report(("pn", "warning")), scope)
+        self.assertEqual((one["missed"], one["severity_diff"]), (1, 0))
+        other = bench.compare_reports(both, report(("np", "warning"), ("pn", "error"), ("pn", "error")), scope)
+        self.assertEqual((other["extra"], other["severity_diff"]), (1, 1))
+        for ids in ("p", "pv"):
+            with self.assertRaises(ValueError):
+                bench.compare_reports(report((ids, "error")), both, scope)
+
+    def test_uncoupled_lengths(self):
+        scope = bench.checked_uuids(BOARD)
+        self.assertEqual(scope.vias, {"v1"})
+        ref = {"type": bench.UNCOUPLED, "severity": "warning",
+               "description": "Differential uncoupled length too long (r maximum uncoupled length 5.0000 mm; actual 5.1574 mm)",
+               "items": [{"uuid": "v1", "description": "Via [D[1]+] on F.Cu - B.Cu"},
+                         {"uuid": "t1", "description": "Track [D[1]-] on F.Cu, length 1 mm"}]}
+        ours = {"type": bench.UNCOUPLED, "severity": "warning", "rule": "r", "required": 5, "actual": 5.157419,
+                "items": [{"uuid": "a1", "net": "D[1]+"}, {"uuid": "t1", "net": "D[1]-"}]}
+
+        def compare(k, o):
+            return bench.compare_reports({"violations": k}, {"violations": o}, scope)
+
+        self.assertEqual(compare([ref], [ours])["both"], 1)
+        escaped = dict(ours, items=[{"uuid": "t2", "net": "D{slash}1+"}])
+        shown = dict(ref, items=[{"uuid": "v1", "description": "Via [D/1+] on F.Cu - B.Cu"}])
+        self.assertEqual(compare([shown], [escaped])["both"], 1)
+        self.assertEqual(compare([ref, ref], [ours])["missed"], 1)
+        self.assertEqual(compare([ref], [dict(ours, severity="error")])["severity_diff"], 1)
+        for wrong in (dict(ours, rule="other"), dict(ours, required=4), dict(ours, actual=5.1575),
+                      dict(ours, items=ours["items"][::-1])):
+            result = compare([ref], [wrong])
+            self.assertEqual((result["missed"], result["extra"]), (1, 1))
+        for limit, actual in [("0.999999", "1"), ("0", "1.000e-06")]:
+            desc = "(r maximum uncoupled length %s mm; actual %s mm)" % (limit, actual)
+            left = dict(ref, items=ref["items"][:1], description=desc)
+            right = dict(ours, items=ours["items"][:1], required=float(limit), actual=float(actual))
+            self.assertEqual(compare([left], [right])["both"], 1)
+        for bad in (dict(ref, description="unknown"), dict(ref, items=[]), dict(ref, items=[{"uuid": "pad"}]),
+                    dict(ref, items=[{"uuid": "a1"}]), dict(ref, description="(r maximum uncoupled length 5 mm; actual 2 mm)")):
+            with self.assertRaises(ValueError):
+                compare([bad], [ours])
+
     def test_directed_angles(self):
         def angle(a, b, value, severity="error"):
             return {"type": "track_angle", "items": [{"uuid": a}, {"uuid": b}], "severity": severity,
@@ -268,6 +521,26 @@ class CompareTests(unittest.TestCase):
         self.assertGreater(len(rows), 1)
         self.assertEqual(sorted(names[r] for r in rows), sorted(bench.TYPES))
         self.assertEqual(sorted(names), sorted(rows))  # each type has its row
+
+    def test_repeated_courtyard_findings_each_count(self):
+        def report(*found):
+            return {"violations": [{"type": t, "severity": s, "items": [{"uuid": u} for u in uu]} for t, s, *uu in found]}
+
+        def compared(kicad, ours):
+            c = bench.compare_reports(kicad, ours, {"f1", "f2"})
+            return c["both"], c["missed"], c["extra"], c["severity_diff"]
+        bad = ("malformed_courtyard", "error", "f1")
+        self.assertEqual(compared(report(bad, bad, bad), report(bad)), (1, 2, 0, 0))
+        self.assertEqual(compared(report(bad), report(bad, bad, bad)), (1, 0, 2, 0))
+        self.assertEqual(compared(report(bad, bad), report(bad, bad)), (2, 0, 0, 0))
+        front, back = ("courtyards_overlap", "error", "f1", "f2"), ("courtyards_overlap", "warning", "f2", "f1")
+        self.assertEqual(compared(report(front, back), report(back, front)), (2, 0, 0, 0))
+        self.assertEqual(compared(report(front, back), report(front)), (1, 1, 0, 0))
+        self.assertEqual(compared(report(front, back), report(front, front)), (2, 0, 0, 1))
+        self.assertEqual(compared(report(bad + ("gone",), bad + ("gone",)), report()), (0, 0, 0, 0))  # out of scope
+        # KiCad repeats other findings for each layer of the same two items: one of ours for all.
+        short = ("shorting_items", "error", "f1", "f2")
+        self.assertEqual(compared(report(short, short), report(short)), (1, 0, 0, 0))
 
     def test_overlaps_kicad_does_not_report(self):
         rep = {"violations": [
@@ -498,6 +771,94 @@ class CompareTests(unittest.TestCase):
         self.assertEqual((c["both"], c["extra"], c["creepage_unchecked"]), (0, 0, 1))
         self.assertIn("creepage", bench.TYPES)
 
+    def test_compare_reports_bored_ends(self):
+        # A track with several bored ends is one finding: hyperdrc names every via and pad, KiCad
+        # one of them, not always the same.
+        kind = "track_on_post_machined_layer"
+
+        def report(*items):
+            return {"violations": [{"type": kind, "severity": "error", "items": [{"uuid": u} for u in items]}]}
+        scope = {"t", "u", "v1", "v2", "v3"}
+
+        def counts(theirs, ours):
+            c = bench.compare_reports(theirs, ours, scope)
+            return c["both"], c["missed"], c["extra"]
+        self.assertEqual(counts(report("t", "v1"), report("t", "v1", "v2")), (1, 0, 0))
+        self.assertEqual(counts(report("v2", "t"), report("t", "v1", "v2")), (1, 0, 0))
+        self.assertEqual(counts(report("t", "v1"), report("t", "v1")), (1, 0, 0))
+        self.assertEqual(counts(report("t", "v3"), report("t", "v1", "v2")), (0, 1, 1))   # an item we don't name
+        self.assertEqual(counts(report("u", "v1"), report("t", "v1", "v2")), (0, 1, 1))   # another track
+        self.assertEqual(counts({"violations": []}, report("t", "v1", "v2")), (0, 0, 1))
+        twice = {"violations": report("t", "v1")["violations"] + report("t", "v2")["violations"]}
+        self.assertEqual(counts(twice, report("t", "v1", "v2")), (0, 2, 1))               # KiCad gives one per track
+        ours = report("t", "v1", "v2")
+        bench.name_kicads_end(report("t", "v1"), ours)
+        self.assertEqual(len(ours["violations"][0]["items"]), 3)                          # the report isn't changed
+        self.assertIn(kind, bench.TYPES)
+        self.assertIn(kind, bench.PAIR_TYPES)
+
+    def test_track_off_the_centre_of_two_vias(self):
+        def rep(*found):
+            return {"violations": [{"type": "track_not_centered_on_via", "severity": s,
+                                    "items": [{"uuid": t}, {"uuid": v}]} for t, v, s in found]}
+        scope = {"t1", "t2", "t3", "v1", "v2"}
+        # the same track, a different via: one finding, and its severities are still compared
+        c = bench.compare_reports(rep(("t1", "v2", "error"), ("t2", "v1", "error")),
+                                  rep(("t1", "v1", "warning"), ("t2", "v1", "error")), scope)
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"], c["severity_diff"]), (2, 0, 0, 1, 1))
+        # different tracks at the same via are different findings
+        c = bench.compare_reports(rep(("t1", "v1", "error")), rep(("t2", "v1", "error")), scope)
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"]), (0, 1, 1, 0))
+        # other types keep the exact match
+        clr = [{"violations": [{"type": "clearance", "items": [{"uuid": "t1"}, {"uuid": v}]}]} for v in ("v1", "v2")]
+        c = bench.compare_reports(clr[0], clr[1], scope)
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"]), (0, 1, 1, 0))
+        # A missing/out-of-scope via UUID must not match as an alternate witness
+        bogus = "00000000-0000-0000-0000-000000000000"
+        c = bench.compare_reports(rep(("t1", "v1", "error")), rep(("t1", bogus, "error")), scope)
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"]), (0, 1, 1, 0))
+        # With board geometry from via_centre.kicad_pcb, only eligible off-centre vias can tie-match
+        with open(os.path.join(ROOT, "tests", "kicad", "via_centre.kicad_pcb"), encoding="utf-8") as f:
+            vc_text = f.read()
+        vc_scope = bench.checked_uuids(vc_text)
+        # Track at (40.1, 10)-(44.9, 10) is off-centre on two vias at (40, 10) and (45, 10);
+        # track at (0.1, 0)-(4, 0) is off-centre on one via at (0, 0); via at (20, 10) is far away.
+        two_track = [u for u, ((ax, ay), (bx, by), _, _) in vc_scope.track_geom.items()
+                     if (ax, ay) == (40100000, 10000000) and (bx, by) == (44900000, 10000000)][0]
+        via_40 = [u for u, (at, _, _, _) in vc_scope.via_geom.items() if at == (40000000, 10000000)][0]
+        via_45 = [u for u, (at, _, _, _) in vc_scope.via_geom.items() if at == (45000000, 10000000)][0]
+        via_far = [u for u, (at, _, _, _) in vc_scope.via_geom.items() if at == (20000000, 10000000)][0]
+        via_blind = [u for u, (at, _, layers, _) in vc_scope.via_geom.items() if layers == ("F.Cu", "In1.Cu")][0]
+        # Eligible alternate off-centre via on the same track matches with other_via=1
+        c = bench.compare_reports(rep((two_track, via_40, "error")), rep((two_track, via_45, "error")), vc_scope)
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"]), (1, 0, 0, 1))
+        # Missing UUID, unrelated far via, wrong-layer via, or a track UUID are all rejected
+        for bad_via in (bogus, via_far, via_blind, two_track):
+            c = bench.compare_reports(rep((two_track, via_40, "error")), rep((two_track, bad_via, "error")), vc_scope)
+            self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"]), (0, 1, 1, 0), bad_via)
+        # Track centered on a via cannot tie-match to that via
+        centered_track = [u for u, ((ax, ay), (bx, by), _, _) in vc_scope.track_geom.items()
+                          if (ax, ay) == (0, 10000000) and (bx, by) == (0, 14000000)][0]
+        via_0_10 = [u for u, (at, _, _, _) in vc_scope.via_geom.items() if at == (0, 10000000)][0]
+        c = bench.compare_reports(rep((centered_track, via_40, "error")), rep((centered_track, via_0_10, "error")), vc_scope)
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"]), (0, 1, 1, 0))
+        # Another connected track ending at via_45's centre on F.Cu excludes via_45 as an alternate witness
+        centered_f = vc_text.rstrip()[:-1] + (
+            '\t(segment (start 45 10) (end 45 12) (width 0.2) (layer "F.Cu") (net 1) '
+            '(uuid "00000000-0000-0000-0000-000000000071"))\n)\n'
+        )
+        c = bench.compare_reports(rep((two_track, via_40, "error")), rep((two_track, via_45, "error")),
+                                  bench.checked_uuids(centered_f))
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"]), (0, 1, 1, 0))
+        # A centered track on another layer (B.Cu) does not exclude via_45 for an F.Cu track
+        centered_b = vc_text.rstrip()[:-1] + (
+            '\t(segment (start 45 10) (end 45 12) (width 0.2) (layer "B.Cu") (net 1) '
+            '(uuid "00000000-0000-0000-0000-000000000072"))\n)\n'
+        )
+        c = bench.compare_reports(rep((two_track, via_40, "error")), rep((two_track, via_45, "error")),
+                                  bench.checked_uuids(centered_b))
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["other_via"]), (1, 0, 0, 1))
+
     def test_check_extras(self):
         rows = [{"board": "a", "compare": {"extra": 3}}, {"board": "b", "compare": {"extra": 1}},
                 {"board": "c", "compare": {"extra": 0}}, {"board": "d"}]
@@ -528,7 +889,7 @@ class CheckKicadTests(unittest.TestCase):
         try:
             with open(os.path.join(tmp, "a.kicad.json"), "w") as f:
                 json.dump({"violations": [{"type": "clearance", "severity": "error"},
-                                          {"type": "via_dangling", "severity": "warning"}]}, f)
+                                          {"type": "connection_width", "severity": "warning"}]}, f)
             self.assertEqual(check_kicad.counts({"violations": [{"type": "clearance", "severity": "error"}]}),
                              {"clearance/error": 1})
             ok = {"a": {"why": "w", "kicad": {"clearance/error": 1}}}
@@ -567,6 +928,48 @@ class CheckKicadTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def test_cluster_check(self):
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        import check_kicad
+        pcb = mock.Mock()
+        board = pcb.LoadBoard.return_value
+        graph = board.GetConnectivity.return_value
+        a, b, z = mock.Mock(), mock.Mock(), mock.Mock()
+        for item, uid in zip((a, b, z), "abz"):
+            item.m_Uuid.AsString.return_value = uid
+            item.GetNetname.return_value = "N"
+        board.GetTracks.return_value = [a]
+        board.GetPads.return_value = [b]
+        board.GetDrawings.return_value = []
+        graph.GetConnectedItems.side_effect = lambda item: [z, item]
+        graph.GetUnconnectedCount.return_value = 1
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, {"pcbnew": pcb}):
+            summary = os.path.join(tmp, "bench.json")
+            with open(summary, "w") as f:
+                json.dump({"rows": [{"board": n, "path": n} for n in ("single", "split")]}, f)
+            with open(os.path.join(tmp, "single.hyperdrc.json"), "w") as f:
+                json.dump({}, f)
+            with open(os.path.join(tmp, "split.hyperdrc.json"), "w") as f:
+                json.dump({"split_clusters": [{"net": "N", "items": [i, "z"]} for i in "ab"]}, f)
+            with mock.patch.object(check_kicad, "check", return_value=[]):
+                self.assertEqual(check_kicad.main(["--no-version-check", "--clusters", summary, tmp]), 0)
+            graph.GetUnconnectedCount.return_value = 2
+            graph.GetConnectedItems.side_effect = lambda item: [a, b]
+            self.assertEqual(len(check_kicad.check_clusters(tmp, summary)), 3)
+
+    def test_from_to_fixture(self):
+        folder = os.path.join(ROOT, "tests", "kicad")
+        with mock.patch.object(sys, "path", [folder] + sys.path):
+            import make_boards
+        with tempfile.TemporaryDirectory() as tmp:
+            for make in (make_boards.custom_rules, make_boards.from_to, make_boards.from_to_missing):
+                board = make()
+                board.write(tmp)
+                for kind in ("pcb", "pro", "dru"):
+                    name = board.name + ".kicad_" + kind
+                    with open(os.path.join(tmp, name), "rb") as actual, open(os.path.join(folder, name), "rb") as expected:
+                        self.assertEqual(actual.read(), expected.read(), name)
+
     def test_stable_uuids(self):
         sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
         import make_boards
@@ -598,6 +1001,96 @@ class CheckKicadTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(ROOT, "tools", "expected_extras.json")))
 
 
+class RatsnestTests(unittest.TestCase):
+    @staticmethod
+    def edge(a, b, severity="error"):
+        return {"type": "unconnected_items", "severity": severity, "items": [{"uuid": a}, {"uuid": b}]}
+
+    def test_rectangles_count_for_connectivity_and_clearance(self):
+        text = '(kicad_pcb (via (uuid "v")) (gr_rect (layer "F.Cu") (fill yes) (uuid "r"))' \
+               ' (gr_rect (layer "F.Cu") (fill no) (uuid "n")) (gr_rect (layer "B.Cu") (fill yes) (radius 1) (uuid "c")))'
+        scope = bench.checked_uuids(text)
+        self.assertEqual(scope, {"v", "r", "n", "c"})
+        k = {"unconnected_items": [self.edge("r", "v")], "violations": [dict(self.edge("r", "v"), type="clearance")]}
+        hd = {"split_clusters": [{"net": "N", "items": [i]} for i in "rv"], "violations": [self.edge("r", "v")]}
+        self.assertEqual(bench.compare_reports(k, hd, scope)["both"], 1)
+        self.assertEqual(bench.compare_reports(k, hd, scope)["missed"], 1)
+        self.assertEqual(bench.ledger(k, scope)["by_type"], {})
+
+    def test_ties_counts_and_severity(self):
+        # The first cluster has two possible witnesses. A different tree is valid.
+        clusters = [{"net": net, "items": list(ids)} for net, ids in
+                    [("A", "ab"), ("A", "c"), ("A", "d"), ("B", "e"), ("B", "f")]]
+        hd = {"split_clusters": clusters, "violations": [self.edge("a", "c"), self.edge("c", "d"), self.edge("e", "f")]}
+        scope = set("abcdef")
+        def compare(*edges):
+            return bench.compare_reports({"unconnected_items": list(edges)}, hd, scope)
+        result = compare(self.edge("b", "d"), self.edge("b", "c"), self.edge("e", "f", "warning"), self.edge("g", "d"))
+        self.assertEqual((result["both"], result["severity_diff"], result["extra"]), (3, 1, 0))
+        self.assertEqual(compare(self.edge("c", "d"), self.edge("e", "f"))["extra"], 1)
+        for bad in [self.edge("a", "b"), self.edge("e", "c"), self.edge("b", "c")]:
+            self.assertGreater(compare(self.edge("a", "c"), bad, self.edge("e", "f"))["missed"], 0)
+        hd["violations"].pop()
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            compare()
+        hd["violations"].append(self.edge("b", "a"))
+        with self.assertRaisesRegex(ValueError, "invalid"):
+            compare()
+
+    def test_zone_islands_and_display_witnesses(self):
+        clusters = [{"net": "A", "items": list(ids), "zone_links": list(links)}
+                    for ids, links in [("az", "zx"), ("bz", "z"), ("cy", "y")]]
+        hd = {"split_clusters": clusters, "violations": [self.edge("a", "b"), self.edge("b", "c")]}
+        # z on the first edge must refer to the second island, since x stands for a.
+        k = {"unconnected_items": [self.edge("z", "c"), self.edge("x", "y")]}
+        self.assertEqual(bench.compare_reports(k, hd, set("abcxyz"))["both"], 2)
+        k["unconnected_items"] = [self.edge("z", "z"), self.edge("y", "z")]
+        self.assertEqual(bench.compare_reports(k, hd, set("abcxyz"))["both"], 2)
+
+    def test_zone_choice_can_require_backtracking(self):
+        groups = [{"net": "A", "items": list(ids)} for ids in ("axz", "byz", "cx", "d")]
+        hd = {"split_clusters": groups, "violations": [self.edge("a", "b"), self.edge("b", "c"), self.edge("c", "d")]}
+        # The last two edges join a, b and d. The first edge must use c, the second island of x.
+        k = {"unconnected_items": [self.edge("x", "b"), self.edge("z", "d"), self.edge("z", "d")]}
+        self.assertEqual(bench.compare_reports(k, hd, set("abcdxyz"))["both"], 3)
+
+    def test_repeated_zone_witness_at_limit(self):
+        groups = [{"net": "N", "items": [str(i), "z"], "zone_links": ["z"]} for i in range(501)]
+        pairs = [self.edge("z", "z")] * 500
+        hd = {"split_clusters": groups, "violations": pairs}
+        result = bench.compare_reports({"unconnected_items": pairs[:499]}, hd, {"z"})
+        self.assertEqual((result["both"], result["extra"], result["capped"]), (499, 0, 1))
+        with self.assertRaisesRegex(ValueError, "invalid"):
+            bench.compare_reports({}, dict(hd, violations=pairs + pairs[:1]), {"z"})
+
+    def test_limit_is_499(self):
+        ids = [str(i) for i in range(501)]
+        edges = [self.edge(a, b) for a, b in zip(ids, ids[1:])]
+        hd = {"split_clusters": [{"net": "A", "items": [u]} for u in ids], "violations": edges}
+        for n, capped, extra in [(498, 0, 2), (499, 1, 0)]:
+            result = bench.compare_reports({"unconnected_items": edges[:n]}, hd, set(ids))
+            self.assertEqual((result["both"], result["capped"], result["extra"]), (n, capped, extra))
+
+    def test_uppercase_uuids_canonicalized(self):
+        u1 = "00000000-0000-0000-0000-00000000000A"
+        u2 = "00000000-0000-0000-0000-00000000000B"
+        u3 = "00000000-0000-0000-0000-00000000000C"
+        z1 = "00000000-0000-0000-0000-00000000000D"
+        text = ('(kicad_pcb (via (uuid "%s")) (via (uuid "%s")) (via (uuid "%s"))'
+                ' (zone (uuid "%s")))') % (u1, u2, u3, z1)
+        scope = bench.checked_uuids(text)
+        clusters = [
+            {"net": "A", "items": [u1], "zone_links": [z1]},
+            {"net": "A", "items": [u2], "zone_links": [z1]},
+            {"net": "A", "items": [u3]},
+        ]
+        hd = {"split_clusters": clusters, "violations": [self.edge(u1, u2), self.edge(u2, u3)]}
+        # KiCad writes lowercase UUIDs while HyperDRC preserves the board's uppercase UUIDs.
+        k = {"unconnected_items": [self.edge(z1.lower(), z1.lower()), self.edge(u2.upper(), u3.lower())]}
+        result = bench.compare_reports(k, hd, scope)
+        self.assertEqual((result["both"], result["missed"], result["extra"], result["severity_diff"]), (2, 0, 0, 0))
+
+
 class LedgerTests(unittest.TestCase):
     SCOPE = {"t1", "t2", "v1", "pad"}
 
@@ -611,8 +1104,8 @@ class LedgerTests(unittest.TestCase):
                 # a checked type with no items
                 {"type": "hole_clearance", "severity": "warning", "items": []},
                 # types hyperdrc doesn't check
-                {"type": "via_dangling", "severity": "warning", "items": [{"uuid": "v1"}]},
-                {"type": "via_dangling", "severity": "error", "items": [{"uuid": "v1"}]},
+                {"type": "connection_width", "severity": "warning", "items": [{"uuid": "v1"}]},
+                {"type": "connection_width", "severity": "error", "items": [{"uuid": "v1"}]},
                 {"type": "silk_overlap", "severity": "warning", "items": [{"uuid": "s1"}, {"uuid": "s2"}]},
                 {"type": "made_up_type", "items": [{"uuid": "x"}]},     # no severity
                 {"severity": "error", "items": []},                    # no type
@@ -624,50 +1117,68 @@ class LedgerTests(unittest.TestCase):
             "schematic_parity": None,
         }
 
+    def test_zone_keys_keep_multiplicity_and_counts(self):
+        island = {"type": "isolated_copper", "severity": "warning", "items": [{"uuid": "v1"}]}
+        scope = bench.checked_uuids('(kicad_pcb (layers (0 "F.Cu" signal "Top")) (zone (uuid "v1"))'
+                                    ' (footprint "U" (pad "1" smd circle (uuid "pad"))))')
+        thermal = {"type": "starved_thermal", "severity": "error", "layer": "F.Cu", "items": [{"uuid": "v1"}, {"uuid": "pad"}]}
+        k = {"violations": [island, island, dict(thermal, description="(layer Top; zone min spoke count 3; actual 1)"),
+                            dict(thermal, description="(layer B.Cu; 2 spokes connected to isolated island)")]}
+        ours = {"violations": [island, dict(thermal, actual=1, required=3), dict(thermal, layer="B.Cu", ignored_spokes=2)]}
+        a, b = bench.zone_keys(k, ours, scope)
+        with self.assertRaises(ValueError):
+            bench.zone_keys({}, {"violations": [dict(thermal, required=2, actual=1.5)]}, scope)
+        self.assertEqual(len(a), 4)
+        self.assertEqual(len(b), 3)
+        self.assertEqual(len(a.keys() - b.keys()), 1)
+        self.assertEqual(bench.zone_keys(k, {}, set()), ({}, {}))
+        with self.assertRaises(ValueError):
+            bench.zone_keys({"violations": [dict(thermal, description="unknown")]}, {}, self.SCOPE)
+
     def test_ledger_is_the_complement_of_the_comparison(self):
         k = self.kicad()
         led = bench.ledger(k, self.SCOPE)
         self.assertEqual(led["by_type"], {
             "clearance": {"error": 1}, "hole_clearance": {"warning": 1}, "made_up_type": {"unknown": 1},
-            "silk_overlap": {"warning": 1}, "unconnected_items": {"error": 2}, "unknown": {"error": 1},
-            "via_dangling": {"warning": 1, "error": 1}})
+            "silk_overlap": {"warning": 1}, "unconnected_items": {"error": 1}, "unknown": {"error": 1},
+            "connection_width": {"warning": 1, "error": 1}})
         self.assertEqual(list(led["by_type"]), sorted(led["by_type"]))   # stable order
-        self.assertEqual(led["total"], 9)
+        self.assertEqual(led["total"], 8)
         self.assertEqual(led["floor_types"], [])
-        compared = len(bench.kicad_findings(k, self.SCOPE))
+        compared = len(bench.kicad_findings(k, self.SCOPE)) + 1  # the in-scope ratsnest edge
         self.assertEqual(compared + led["total"], len(k["violations"]) + len(k["unconnected_items"]))
         self.assertEqual(bench.ledger({}, set()), {"total": 0, "by_type": {}, "floor_types": []})
 
     def test_ledger_marks_counts_at_kicads_limit(self):
-        dangling = [{"type": "via_dangling", "severity": "warning", "items": [{"uuid": "v%d" % i}]}
+        isolated = [{"type": "connection_width", "severity": "warning", "items": [{"uuid": "v%d" % i}]}
                     for i in range(bench.KICAD_LIMIT)]
         # 498 unconnected items is under the extended limit; clearance counts every finding,
         # in scope or not, toward its limit of 499.
         unconnected = [{"type": "unconnected_items", "severity": "error", "items": []}] * 498
         clearance = [{"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "t2"}]}] * 498
         clearance.append({"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "out"}]})
-        led = bench.ledger({"violations": dangling + clearance, "unconnected_items": unconnected}, self.SCOPE)
-        self.assertEqual(led["floor_types"], ["clearance", "via_dangling"])
+        led = bench.ledger({"violations": isolated + clearance, "unconnected_items": unconnected}, self.SCOPE)
+        self.assertEqual(led["floor_types"], ["clearance", "connection_width"])
         self.assertEqual(led["by_type"]["clearance"], {"error": 1})
         self.assertEqual(led["by_type"]["unconnected_items"], {"error": 498})
-        led = bench.ledger({"violations": dangling[:-1]}, self.SCOPE)
+        led = bench.ledger({"violations": isolated[:-1]}, self.SCOPE)
         self.assertEqual(led["floor_types"], [])
 
     def test_ledger_table(self):
         rows = [
             {"board": "a", "ledger": bench.ledger(self.kicad(), self.SCOPE)},
             {"board": "b", "ledger": {"total": 1300, "by_type": {"lib_footprint_issues": {"warning": 1100},
-                                                                   "via_dangling": {"warning": 200}},
-                                      "floor_types": ["via_dangling"]}},
+                                                                   "connection_width": {"warning": 200}},
+                                      "floor_types": ["connection_width"]}},
             {"board": "c"},                                 # hyperdrc only: no ledger
             {"board": "d", "error": "failed"},
         ]
         t = bench.ledger_table(rows).splitlines()
         self.assertEqual(t[0], "| Family | KiCad types (count) | Total | Boards |")
         self.assertEqual(t[2], "| Library parity | `lib_footprint_issues` 1,100 | 1,100 | 1 |")
-        self.assertEqual(t[3], "| Connectivity | `via_dangling` ≥202, `unconnected_items` 2 | ≥204 | 2 |")
+        self.assertEqual(t[3], "| Neck width | `connection_width` ≥202 | ≥202 | 2 |")
         # families of equal total in name order; unknown types under Other
-        self.assertEqual(t[4], "| Other | `clearance` 1, `hole_clearance` 1, `made_up_type` 1, `unknown` 1 | 4 | 1 |")
+        self.assertEqual(t[4], "| Other | `clearance` 1, `hole_clearance` 1, `made_up_type` 1, `unconnected_items` 1, `unknown` 1 | 5 | 1 |")
         self.assertEqual(t[5], "| Silkscreen | `silk_overlap` 1 | 1 | 1 |")
         self.assertEqual(len(t), 6)
         self.assertEqual(bench.ledger_table([{"board": "x"}]).splitlines()[-1], "| (none) | | 0 | 0 |")
@@ -783,10 +1294,11 @@ class RunTests(unittest.TestCase):
         kicad = {"violations": [{"type": "clearance", "severity": "error", "items": self.items("t1", "t2")},
                                 {"type": "hole_clearance", "severity": "error", "items": self.items("v1", "t1")},
                                 {"type": "silk_overlap", "severity": "warning", "items": self.items("silk")}],
-                 "unconnected_items": [{"type": "unconnected_items", "severity": "error", "items": []}]}
+                 "unconnected_items": [{"type": "unconnected_items", "severity": "error", "items": self.items("silk", "t1")}]}
         row = bench.bench_board(self.board, "hd", self.out, "kicad-cli", ["-v"], self.fake_runner(ours, kicad))
         self.assertEqual(row["board"], "b")
         self.assertEqual(row["hyperdrc_counts"], {"clearance": 1})
+        self.assertEqual(row["hyperdrc_exit_code"], 2)
         self.assertEqual(row["hyperdrc_timing"], {"total": 0.002, "parse": 0.001})
         self.assertEqual((row["compare"]["both"], row["compare"]["missed"], row["compare"]["extra"]), (1, 1, 0))
         self.assertEqual(row["ledger"]["by_type"], {"silk_overlap": {"warning": 1}, "unconnected_items": {"error": 1}})
@@ -861,6 +1373,19 @@ class RunTests(unittest.TestCase):
 
         valid = kicad_report(self.board)
         self.assertEqual(read(valid), valid)
+        missing = dict(type="missing_tuning_profile", severity="warning", items=[])
+        with_profile = dict(valid, violations=[missing])
+        self.assertEqual(read(with_profile), with_profile)
+        with self.assertRaisesRegex(ValueError, "wrong item count"):
+            read(dict(valid, violations=[dict(missing, items=[{"uuid": "p"}])]))
+        for n in range(4):
+            items = self.items("t1", "v1", "a1")[:n]
+            report = dict(valid, violations=[{"type": bench.UNCOUPLED, "severity": "error", "items": items}])
+            if n in (1, 2):
+                self.assertEqual(read(report), report)
+            else:
+                with self.assertRaisesRegex(ValueError, "item count"):
+                    read(report)
         for key in valid:
             partial = valid.copy()
             del partial[key]
@@ -1119,7 +1644,7 @@ class RunTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2, (board.name, result.stderr))
             data = json.loads(result.stdout)
             self.assertTrue(data["complete"], board.name)
-            self.assertEqual([v["type"] for v in data["violations"]], ["clearance"] * expected, board.name)
+            self.assertEqual(sum(v["type"] == "clearance" for v in data["violations"]), expected, board.name)
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_arc_geometry(self):
@@ -1134,20 +1659,69 @@ class RunTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2, (b.name, result.stderr))
             data = json.loads(result.stdout)
             self.assertTrue(data["complete"], b.name)
-            self.assertTrue(data["violations"], b.name)
+            findings = [v for v in data["violations"] if v["type"] in ("copper_edge_clearance", "shorting_items", "clearance")]
+            self.assertTrue(findings, b.name)
+            if b.name == "arc_ties":
+                # Only the reversed routed arc keeps its width below the chord limit.
+                probes = [i["net"] for v in findings if v["type"] == "clearance" for i in v["items"]
+                          if i["kind"] == "track" and i["net"].startswith("probe")]
+                self.assertCountEqual(probes, ["probe0_0"] + [f"probe{row}_{col}" for row in range(3) for col in range(2, 6)])
+                drills = [i["net"] for v in data["violations"] if v["type"] == "hole_clearance"
+                          for i in v["items"] if i["kind"] == "arc"]
+                self.assertCountEqual(drills, [f"{kind}{col}" for kind in ("hole", "via") for col in (0, 2, 3, 4, 5)])
+                self.assertEqual(sum(v["type"] == "shorting_items" for v in findings), 6)
             if b.name == "round_edge_via":
                 # Only the shifted via and the original track violate the edge rule.
-                self.assertCountEqual([v["type"] for v in data["violations"]], ["copper_edge_clearance"] * 2)
+                self.assertCountEqual([v["type"] for v in findings], ["copper_edge_clearance"] * 2)
                 lines = b.pcb().splitlines()
-                copper = [lines[i["line"] - 1] for v in data["violations"] for i in v["items"] if i["kind"] != "edge"]
+                copper = [lines[i["line"] - 1] for v in findings for i in v["items"] if i["kind"] != "edge"]
                 self.assertEqual(len(copper), 2)
                 self.assertTrue(any("(at 65.575584 43.189807)" in line for line in copper))
                 self.assertTrue(any("(start 0.513711 1.514918)" in line for line in copper))
+            if b.name == "legacy_arc_copper":
+                probes = [item["net"] for v in findings for item in v["items"] if item["kind"] == "track"]
+                self.assertCountEqual(probes, ["probe0_0", "probe0_1", "probe0_4", "probe0_5",
+                                               "probe1_2", "probe1_3", "probe2_7", "probe2_8",
+                                               "probe3_0", "probe3_1", "probe3_2", "probe3_3", "probe3_4", "probe3_5"])
+                self.assertEqual([v["type"] for v in findings], ["clearance"] * 14)
             if b.name == "polygon_arc":
-                self.assertAlmostEqual(data["violations"][0]["actual"], 0.1992, delta=0.00005)
+                self.assertAlmostEqual(findings[0]["actual"], 0.1992, delta=0.00005)
             if b.name == "bezier_edge":
-                gaps = sorted(v["actual"] for v in data["violations"])
+                gaps = sorted(v["actual"] for v in findings)
                 self.assertEqual(gaps, [0.152863, 0.192863])
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_zone_connections_fail_closed(self):
+        with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
+            import make_boards as m
+        for item in ("custom pad", "unknown fill", "line"):
+            b = m.Board("unchecked_zone")
+            b.outline(-5, -5, 8, 5)
+            if item != "custom pad":
+                m.smd_pad(b, "P", 0, 0, 1, 1, "GND")
+                if item == "line":
+                    b.raw('(gr_line (start 1 0) (end 3 0) (stroke (width 0.2) (type solid)) (layer "F.Cu"))')
+                else:
+                    b.raw('(gr_rect (start 1 0) (end 3 1) (fill) (stroke (width 0.2) (type solid)) (layer "F.Cu"))')
+            else:
+                m.smd_pad(b, "P", 0, 0, 1, 1, "GND", shape="custom",
+                          extra=" (options (clearance outline) (anchor circle))"
+                                " (primitives (gr_line (start 0 0) (end 1 0) (width 0.2)))")
+            b.raw(m.filled_zone(b, "GND", "F.Cu", [(-2, -2, 2, 2)]).replace("connect_pads yes", "connect_pads"))
+            b.write(self.tmp)
+            result = subprocess.run([os.environ["HD_BIN"], "--input", os.path.join(self.tmp, b.name + ".kicad_pcb"),
+                                     "--report", "-", "-q"], capture_output=True, text=True)
+            report = json.loads(result.stdout)
+            if item == "line":
+                # The board line has no net. It overlaps the GND fill.
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertTrue(report["complete"], report["notes"])
+                self.assertEqual(report["counts"], {"clearance": 1})
+                continue
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertFalse(report["complete"])
+            check = "zone connections" if item == "unknown fill" else "starved_thermal"
+            self.assertIn(check + " not fully checked", " ".join(report["notes"]))
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     @unittest.skipUnless(bench.find_kicad_cli(), "kicad-cli not installed")
@@ -1160,8 +1734,8 @@ class RunTests(unittest.TestCase):
         row = bench.bench_board(pcb, os.environ["HD_BIN"], self.out, bench.find_kicad_cli())
         c = row["compare"]
         self.assertEqual((c["both"], c["capped"], c["missed"], c["extra"], c["severity_diff"]),
-                         (199, 31, 0, 0, 0))
-        self.assertEqual(row["hyperdrc_counts"], {"shorting_items": 230})
+                         (199 + 458, 31, 0, 0, 0))
+        self.assertEqual(row["hyperdrc_counts"], {"shorting_items": 230, "unconnected_items": 458})
         with open(os.path.join(self.out, board.name + ".kicad.json")) as f:
             report = json.load(f)
         clearances = [v for v in report["violations"] if v["type"] == "clearance"]
@@ -1230,17 +1804,164 @@ class RunTests(unittest.TestCase):
         self.assertEqual(set(row["hyperdrc_timing"]), {"total", "map_file", "scan", "parse", "build_board",
                                                        "read_fills", "read_rules", "connectivity", "area_classes",
                                                        "build_shapes", "broad_phase", "narrow_phase", "zones",
-                                                       "single_item_checks", "keepouts", "creepage", "sort", "write"})
+                                                       "single_item_checks", "dangling", "courtyards", "keepouts", "creepage", "sort", "write"})
 
+
+
+# The checker writes every counter even when all checks ran.
+CHECKED = {"zones_not_checked": 0, "net_lengths_unchecked": 0, "pair_gaps_unchecked": 0,
+           "pair_lengths_unchecked": 0, "track_lengths_unchecked": 0,
+           "track_joints_unchecked": 0, "annular_widths_unchecked": 0,
+           "items_not_checked": 0, "text_thickness_unchecked": 0, "courtyards_not_checked": 0}
 
 
 class PrivateSummaryTests(unittest.TestCase):
+    def test_private_workflow_reports_each_command(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            rest = f.read().split("\n  mps-board:\n", 1)[1]
+            job = re.split(r"\n  [\w-]+:", rest, maxsplit=1)[0]
+        self.assertIn("if: needs.mps-token.outputs.have == 'yes'", job)
+        for mode in ("compare", "creepage"):
+            command = 'python3 tools/private_summary.py %s >> "$GITHUB_STEP_SUMMARY" 2>/dev/null' % mode
+            self.assertEqual(job.count(command), 1)
+            self.assertIn("        continue-on-error: true\n        run: " + command + "\n", job)
+
+    def test_witness_counts(self):
+        cases = [("missing_tuning_profile", {0}), ("length_out_of_range", {1, 2}),
+                 (bench.UNCOUPLED, {1, 2}), ("too_many_vias", {1, 2, 3}),
+                 ("track_on_post_machined_layer", {2, 3}), ("track_not_centered_on_via", {2}),
+                 ("unconnected_items", {2}), ("skew_out_of_range", {1}),
+                 ("items_not_allowed", {1}), ("shorting_items", {2}), ("clearance", {2})]
+        cases.extend((kind, {1}) for kind in bench.TEXT_TYPES)
+        for kind, valid in cases:
+            for n in range(4):
+                items = [{"uuid": str(i)} for i in range(n)]
+                finding = {"type": kind, "severity": "warning", "items": items}
+                report = {"complete": True, "custom_rules": None, "stats": CHECKED,
+                          "counts": {kind: 1}, "violations": [finding]}
+                self.assertEqual(private_summary.complete(report, 2), n in valid, (kind, n))
+        # Every unchecked stat counter, including diff-pair and courtyard counters, must be integer 0.
+        for key in ("pair_gaps_unchecked", "pair_lengths_unchecked", "courtyards_not_checked"):
+            for bad in (1, False, None):
+                stats = dict(CHECKED, **{key: bad})
+                report = {"complete": True, "custom_rules": None, "stats": stats, "counts": {}, "violations": []}
+                self.assertFalse(creepage_summary.complete(report, 0), (key, bad))
+                self.assertFalse(private_summary.complete(report, 0), (key, bad))
+            missing = {k: v for k, v in CHECKED.items() if k != key}
+            report = {"complete": True, "custom_rules": None, "stats": missing, "counts": {}, "violations": []}
+            self.assertFalse(creepage_summary.complete(report, 0), (key, "missing"))
+
+    def test_comparison_rejects_bad_results_and_keeps_the_next_row(self):
+        secret = "synthetic-private-text"
+        report = {"complete": True, "counts": {}, "violations": [], "custom_rules": None,
+                  "stats": dict(CHECKED, pairs_tested=0), "threads": 1, "seconds": 0}
+        counts = dict(both=0, missed=0, extra=0, severity_diff=0, capped=0, overlap=0, creepage_unchecked=0)
+        row = dict(compare=counts, hyperdrc_s=0, kicad_s=0, hyperdrc_exit_code=0)
+        for bad, partial in ([(dict(row, hyperdrc_exit_code=c), report) for c in (False, None, 2, 3, -9)] +
+                             [(dict(row, error=secret), report), (dict(row, kicad_s=float("inf")), report),
+                              (dict(row, compare=dict(counts, extra=True)), report), (row, {}),
+                              (row, dict(report, complete=False)), (row, dict(report, threads=0)),
+                              (row, dict(report, seconds=secret)), (row, dict(report, stats=CHECKED))]):
+            out = io.StringIO()
+            with mock.patch.object(private_summary.Path, "rglob", return_value=[private_summary.Path(secret)]), \
+                    mock.patch.object(bench, "bench_board", side_effect=[bad, row]), \
+                    mock.patch.object(bench, "read_report", side_effect=[partial, report]), \
+                    redirect_stdout(out), redirect_stderr(out):
+                self.assertEqual(private_summary.main("compare"), 1)
+            text = out.getvalue()
+            self.assertNotIn(secret, text)
+            self.assertEqual(text.count("Matched 0"), 1)
+            self.assertIn("### Live\nMatched 0", text)
+        with mock.patch.object(private_summary.Path, "rglob") as scan:
+            self.assertEqual(private_summary.main(secret), 1)
+            scan.assert_not_called()
+
+    def test_missing_and_ambiguous_board_paths_stay_private(self):
+        secret = private_summary.Path("synthetic-private-text")
+        for mode in ("compare", "creepage"):
+            out = io.StringIO()
+            with mock.patch.object(private_summary.Path, "rglob", side_effect=[[], [secret, secret]]), \
+                    redirect_stdout(out), redirect_stderr(out):
+                self.assertEqual(private_summary.main(mode), 1)
+            text = out.getvalue()
+            self.assertNotIn(str(secret), text)
+            if mode == "compare":
+                self.assertEqual(text.splitlines(), ["Pinned check failed.", "Live check failed."])
+            else:
+                self.assertEqual(text.count("| check failed |"), 4)
+                self.assertEqual(text.count("| physical |"), 2)
+                self.assertEqual(text.count("| KiCad's model |"), 2)
+
+    def test_creepage_failures_keep_each_row_private(self):
+        secret = "synthetic-private-text"
+        partial = {"complete": False, "notes": [secret, "creepage not fully checked: 1 arc(s) within reach of a "
+                                                "curved board edge or hole " + secret]}
+        output = io.StringIO()
+        results = iter([(None, None, 900.1, 0), RuntimeError(secret), (-9, None, 4, 23), (3, partial, 1, 5)])
+        rows_seen = []
+
+        def measure(*args, **kwargs):
+            rows_seen.append(len(output.getvalue().splitlines()))
+            print(secret)
+            print(secret, file=sys.stderr)
+            result = next(results)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        with mock.patch.object(private_summary.Path, "rglob", return_value=[private_summary.Path(secret)]), \
+                mock.patch.object(creepage_summary, "run", side_effect=measure), \
+                redirect_stdout(output), redirect_stderr(output):
+            self.assertEqual(private_summary.main("creepage"), 1)
+        self.assertEqual(rows_seen, [2, 3, 4, 5])
+        self.assertNotIn(secret, output.getvalue())
+        rows = output.getvalue().splitlines()[2:]
+        self.assertIn("| timeout | | | | 900.10 |  | |", rows[0])
+        self.assertIn("| physical | check failed |", rows[1])
+        self.assertIn("| signal 9 | | | | 4.00 | 23 | |", rows[2])
+        self.assertIn("| incomplete (arc near curved wall) |", rows[3])
+        self.assertTrue(all(row.count("|") == 10 for row in rows))
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_incomplete_creepage_with_findings(self):
+        # The checker reads this graphic but omits it from both creepage searches.
+        with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
+            import make_boards
+        with tempfile.TemporaryDirectory() as tmp:
+            b = make_boards.creep_gap()
+            b.raw('(gr_line (start 5 3) (end 15 3) (stroke (width 0.2) (type default)) '
+                  '(layer "F.Cu") (uuid "%s"))' % b.uuid())
+            b.write(tmp)
+            pcb = os.path.join(tmp, b.name + ".kicad_pcb")
+            for model, args in creepage_summary.MODES:
+                proc = subprocess.run([os.environ["HD_BIN"], "--input", pcb, "--report", "-", "-q", "--timing"] + args,
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 2)
+                report = json.loads(proc.stdout)
+                self.assertFalse(report["complete"])
+                self.assertEqual(report["stats"]["graphics"], 1)
+                self.assertEqual(report["stats"]["items_not_checked"], 0)
+                with mock.patch.object(creepage_summary, "run", return_value=(2, report, 1, 5)):
+                    ok, line = private_summary.creepage_result("Pinned", model, pcb, args)
+                self.assertFalse(ok)
+                self.assertIn("| incomplete (copper omitted) |", line)
+                self.assertNotIn(b.name, line)
+            # The comparison removes creepage rules from both inputs. The same
+            # graphic must not make the remaining checks incomplete.
+            with tempfile.TemporaryDirectory() as stripped:
+                board = bench.without_creepage(pcb, stripped)
+                proc = subprocess.run([os.environ["HD_BIN"], "--input", board, "--report", "-", "-q", "--timing",
+                                       "--all-track-errors", "--creepage-kicad"], capture_output=True, text=True)
+                report = json.loads(proc.stdout)
+                self.assertEqual(report["stats"]["graphics"], 1)
+                self.assertTrue(private_summary.complete(report, proc.returncode))
+
     def test_only_numbers_leave_the_job(self):
         secret = "synthetic-rule-text"
         report = {"seconds": 0.015, "threads": 2, "complete": True,
                   "counts": {"creepage": 1},
                   "violations": [{"type": "creepage", "severity": "error", "items": [{"uuid": "a"}, {"uuid": "b"}]}],
-                  "stats": {"pairs_tested": 17, "zones_not_checked": 0, "creepage_pairs": 0, "creepage_searches": 0},
+                  "stats": dict(CHECKED, pairs_tested=17, creepage_pairs=0, creepage_searches=0),
                   "timing": {"creepage": 0.0},
                   "notes": [secret], "custom_rules": {"complete": True, "errors": [],
                                                      "rules": [{"name": secret, "status": "applied"}]}}
@@ -1249,7 +1970,8 @@ class PrivateSummaryTests(unittest.TestCase):
         def compare(*args, **kwargs):
             print(secret)
             print(secret, file=sys.stderr)
-            return dict(compare=counts, hyperdrc_s=0.2, kicad_s=1.2, error=secret)
+            self.assertTrue(kwargs["no_creepage"])
+            return dict(compare=counts, hyperdrc_s=0.2, kicad_s=1.2, hyperdrc_exit_code=2, diagnostic=secret)
 
         def check(mode, rc):
             out = io.StringIO()
@@ -1264,6 +1986,10 @@ class PrivateSummaryTests(unittest.TestCase):
                 mock.patch.object(creepage_summary, "run", return_value=(2, report, 1.0, 2.0)):
             self.assertIn("pairs tested 17", check("compare", 0))
             self.assertIn("1 applied", check("creepage", 0))
+            for result, status in [((1, None, 1, 1), "failed (exit 1)"), ((secret, None, 1, 1), "check failed"),
+                                   ((None, None, -1, 1), "check failed"), ((2, report, 1, float("nan")), "check failed")]:
+                with mock.patch.object(creepage_summary, "run", return_value=result):
+                    self.assertIn(status, check("creepage", 1))
             with mock.patch.dict(report, custom_rules=None):
                 self.assertIn("0 applied", check("creepage", 0))
             for rules in ({"complete": True, "rules": []}, {"complete": True, "rules": [], "errors": False},
@@ -1277,14 +2003,25 @@ class PrivateSummaryTests(unittest.TestCase):
                            dict(items=[{"uuid": ""}, {"uuid": "b"}])):
                 with mock.patch.dict(finding, change):
                     self.assertIn("incomplete", check("creepage", 1))
+            bored = dict(type="track_on_post_machined_layer", items=[{"uuid": "a"}, {"uuid": "b"}, {"uuid": "c"}])
+            with mock.patch.dict(finding, bored), \
+                    mock.patch.dict(report, counts={"track_on_post_machined_layer": 1}):
+                self.assertNotIn("incomplete", check("creepage", 0))
+                with mock.patch.dict(finding, items=[{"uuid": "a"}]):
+                    self.assertIn("incomplete", check("creepage", 1))
             with mock.patch.dict(report["timing"], creepage=True):
                 self.assertIn("check failed", check("creepage", 1))
             with mock.patch.dict(report, complete=False):
                 self.assertIn("incomplete", check("compare", 1))
                 self.assertIn("incomplete", check("creepage", 1))
-            for key in ("items_not_checked", "parity_unchecked", "zones_not_checked"):
+            for key in CHECKED:
+                with mock.patch.dict(report, stats={k: v for k, v in report["stats"].items() if k != key}):
+                    self.assertIn("incomplete", check("compare", 1))
+                    self.assertIn("incomplete", check("creepage", 1))
+            for key in (*CHECKED, "parity_unchecked"):
                 with mock.patch.dict(report["stats"], {key: 1}):
                     self.assertIn("incomplete", check("compare", 1))
+                    self.assertIn("incomplete", check("creepage", 1))
             for code, partial in ((0, {}), (2, None), (3, report), (0, report),
                                   (2, dict(report, counts={})), (0, {"complete": True})):
                 with mock.patch.object(creepage_summary, "run", return_value=(code, partial, 1.0, 2.0)):
@@ -1303,9 +2040,11 @@ class PrivateSummaryTests(unittest.TestCase):
 
 
 class CreepageSummaryTests(unittest.TestCase):
-    REPORT = {"counts": {"creepage": 3, "clearance": 9}, "stats": {"creepage_pairs": 12, "creepage_searches": 20},
-              "timing": {"creepage": 0.25}, "custom_rules": {"rules": [{"status": "applied"}, {"status": "not applied"},
-                                                                        {"status": "not checked"}]}}
+    REPORT = {"complete": True, "seconds": 0.5, "counts": {"creepage": 3},
+              "violations": [{"type": "creepage", "severity": "error", "items": [{"uuid": "a"}, {"uuid": "b"}]}] * 3,
+              "stats": dict(CHECKED, creepage_pairs=12, creepage_searches=20),
+              "timing": {"creepage": 0.25}, "custom_rules": {"complete": True, "errors": [],
+                                                             "rules": [{"status": "applied"}, {"status": "not checked"}]}}
 
     def fake(self, code=2, write=True, out=None, slow=False, seen=None):
         seen = [] if seen is None else seen
@@ -1331,14 +2070,14 @@ class CreepageSummaryTests(unittest.TestCase):
         self.assertEqual(rep["counts"]["creepage"], 3)
         self.assertGreaterEqual(secs, 0)
         self.assertEqual(creepage_summary.row("pinned", "physical", code, rep, 1.234, mb),
-                         "| pinned | physical | 3 | 12 | 20 | 0.25 | 1.23 | 50 | 1 applied, 1 not applied |")
+                         "| pinned | physical | 3 | 12 | 20 | 0.25 | 1.23 | 50 | 1 applied, 0 not applied |")
         # a failed run: no report, and the row says so
         code, rep, _, _ = creepage_summary.run("hd", "b", [], self.fake(code=1, write=False))
         self.assertEqual((code, rep), (1, None))
         self.assertEqual(creepage_summary.row("x", "m", 1, None, 0, 0), "| x | m | failed (exit 1) | | | | | | |")
         # the measuring process printed nothing usable
         code, rep, _, mb = creepage_summary.run("hd", "b", [], self.fake(out=""))
-        self.assertEqual((code, rep, mb), (1, None, 0.0))
+        self.assertEqual((code, rep, mb), (creepage_summary.MeasurementError.WRAPPER, None, 0.0))
         # out of time: the measuring process says so, having stopped the checker itself
         seen = []
         code, rep, secs, mb = creepage_summary.run("hd", "b", [], self.fake(out="timeout 2048\n", seen=seen), timeout=5)
@@ -1352,24 +2091,144 @@ class CreepageSummaryTests(unittest.TestCase):
         code, rep, secs, mb = creepage_summary.run("hd", "b", [], self.fake(slow=True), timeout=5)
         self.assertEqual((code, rep, mb), (None, None, 0.0))
         self.assertEqual(creepage_summary.row("z", "m", None, None, 1200.4, 0), "| z | m | out of time after 1200 s | | | | | | |")
-        # a report without the optional parts
-        self.assertEqual(creepage_summary.row("y", "m", 0, {}, 0, 0), "| y | m | 0 | 0 | 0 | 0.00 | 0.00 | 0 | 0 applied, 0 not applied |")
+        self.assertIn("invalid report", creepage_summary.row("y", "m", 0, {}, 0, 0))
 
+    def test_both_summaries_require_complete_measurements(self):
+        secret = "synthetic-private-text"
+        clean = {"complete": True, "counts": {}, "violations": [], "seconds": 0, "custom_rules": None,
+                 "stats": dict(CHECKED, creepage_pairs=0, creepage_searches=0),
+                 "timing": {"creepage": 0.0}, "notes": [secret]}
+
+        def check(result, valid=False):
+            out = io.StringIO()
+            with mock.patch.object(creepage_summary, "run", return_value=result), \
+                    mock.patch.object(private_summary.Path, "rglob", return_value=[private_summary.Path(secret)]), \
+                    redirect_stdout(out), redirect_stderr(out):
+                self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "public=" + secret]), int(not valid))
+                self.assertEqual(private_summary.main("creepage"), int(not valid))
+            self.assertNotIn(secret, out.getvalue())
+            rows = [line for line in out.getvalue().splitlines() if " | physical | " in line or " | KiCad's model | " in line]
+            self.assertEqual(len(rows), 6)
+            for line in rows:
+                self.assertEqual(line.count("|"), 10)
+                if valid:
+                    self.assertIn("| 0 | 0 | 0 | 0.00 | 0.00 | 0 | 0 applied, 0 not applied |", line)
+                else:
+                    self.assertNotIn("applied", line)
+                    self.assertFalse(line.split("|")[3].strip().isdigit())
+
+        check((0, clean, 0, 0), valid=True)
+        check((0, dict(clean, counts={"creepage": 0}), 0, 0), valid=True)
+        excluded = dict(self.REPORT["violations"][0], excluded=True, comment=secret)
+        check((0, dict(clean, violations=[excluded]), 0, 0))
+        for key in ("complete", "stats", "timing", "counts", "seconds", "custom_rules", "violations"):
+            check((0, {k: v for k, v in clean.items() if k != key}, 0, 0))
+        for report in ({}, None, [], secret, {"complete": True}, dict(clean, complete=1), dict(clean, complete=False, notes=None),
+                       dict(clean, counts={"creepage": 1}), dict(clean, counts={"creepage": False}), dict(clean, counts={secret: 0}),
+                       dict(clean, timing=None), dict(clean, timing={}), dict(clean, stats=[]), dict(clean, custom_rules={})):
+            check((0, report, 0, 0))
+        for key in (*CHECKED, "creepage_pairs", "creepage_searches"):
+            check((0, dict(clean, stats={k: v for k, v in clean["stats"].items() if k != key}), 0, 0))
+            for value in (False, -1, 1.5, secret, None):
+                check((0, dict(clean, stats=dict(clean["stats"], **{key: value})), 0, 0))
+        for value in (False, -0.01, float("nan"), float("inf"), 10 ** 400, secret, None):
+            check((0, dict(clean, timing={"creepage": value}), 0, 0))
+            check((0, dict(clean, seconds=value), 0, 0))
+            check((0, clean, value, 0))
+            check((0, clean, 0, value))
+        for code in (2, 3, False, secret):
+            check((code, clean, 0, 0))
+        check((0, self.REPORT, 0, 0))
+
+    def test_bad_report_file_does_not_hide_the_next_run(self):
+        secret = "synthetic-private-text"
+        for data in (b"", b"\xff", b"{}", b"[" * 5000, ('{"' + secret).encode()):
+            replies = iter((data, json.dumps(self.REPORT).encode()))
+
+            def runner(cmd, **kwargs):
+                with open(cmd[cmd.index("--report") + 1], "wb") as f:
+                    f.write(next(replies))
+                return Proc(0, "2 51200", secret)
+
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(out):
+                self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "--max-memory", "0", "public=" + secret], runner), 1)
+            self.assertNotIn(secret, out.getvalue())
+            self.assertIn("| KiCad's model | incomplete or invalid report |", out.getvalue())
+            self.assertIn("| physical | 3 | 12 | 20 | 0.25 |", out.getvalue())
+
+    def test_measurement_failures(self):
+        secret = "synthetic-private-text"
+        for result in (Proc(1, "1 0", secret), Proc(0, secret), Proc(0, "0 -1"), OSError(secret)):
+            runner = mock.Mock(side_effect=[result, result, result])
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(out):
+                rc = creepage_summary.main(["--hyperdrc", "hd", "--max-memory", "0", "public=" + secret], runner)
+                code, rep, secs, mb = creepage_summary.run("hd", secret, [], runner)
+            self.assertEqual(rc, 1)
+            self.assertEqual(out.getvalue().count("measurement wrapper failed"), 2)
+            self.assertNotIn("exit 1", out.getvalue())
+            self.assertNotIn(secret, out.getvalue())
+            with mock.patch.object(creepage_summary, "run", return_value=(code, rep, secs, mb)) as run:
+                ok, line = private_summary.creepage_result("Pinned", "physical", secret, [])
+                self.assertEqual(run.call_args.kwargs["max_mb"], 5000)
+                self.assertFalse(ok)
+                self.assertIn("measurement wrapper failed", line)
+                self.assertNotIn(secret, line)
+
+    @mock.patch.object(sys, "platform", "darwin")
+    def test_darwin_requires_explicit_opt_out(self):
+        run = mock.Mock()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            for args in ([], ["--max-memory", "100"]):
+                self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "public=b"] + args, run), 1)
+        run.assert_not_called()
+        self.assertEqual(out.getvalue().count("memory cap unsupported on macOS"), 4)
+        self.assertIn("--max-memory 0", out.getvalue())
+        self.assertNotIn("exit 1", out.getvalue())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "--max-memory", "0", "public=b"], self.fake()), 0)
+        for value in ("-1", "0.5"):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                creepage_summary.main(["--hyperdrc", "hd", "--max-memory", value, "public=b"], run)
+        with self.assertRaises(ValueError):
+            creepage_summary.run("hd", "b", [], run, max_mb=0.5)
+        run.assert_not_called()
+
+    @mock.patch.object(sys, "platform", "linux")
     def test_main(self):
         out = io.StringIO()
         with redirect_stdout(out):
-            rc = creepage_summary.main(["--hyperdrc", "hd", "pinned=a.kicad_pcb", "b.kicad_pcb"], self.fake())
+            args = ["--hyperdrc", "hd", "pinned=a.kicad_pcb=secret", "private/folder=b.kicad_pcb"]
+            rc = creepage_summary.main(args, self.fake())
         self.assertEqual(rc, 0)
         lines = out.getvalue().splitlines()
         self.assertEqual(len(lines), 2 + 4)
         self.assertIn("| pinned | KiCad's model | 3 |", lines[2])
-        self.assertIn("| b.kicad_pcb | physical | 3 |", lines[5])
+        self.assertIn("| Board 2 | physical | 3 |", lines[5])
+        self.assertNotIn("kicad_pcb", out.getvalue())
+        self.assertNotIn("private/folder", out.getvalue())
         with redirect_stdout(io.StringIO()):
             self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "a=b"], self.fake(code=1, write=False)), 1)
+            self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "a=b"], self.fake(code=3)), 1)
+            with mock.patch.dict(self.REPORT, complete=False):
+                self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "a=b"], self.fake()), 1)
 
     # The measuring process uses the `resource` module and an address-space limit: Linux, where
     # the tool is run (CI's mps-board job). macOS doesn't enforce the limit and Windows has no
     # such module.
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin", "requires resource")
+    def test_measure_reports_kib(self):
+        # ru_maxrss is in bytes on macOS and KiB on Linux. Use a known value on both.
+        for platform, expected in (("darwin", 5), ("linux", 5120)):
+            with mock.patch.object(sys, "argv", ["-", "0", "0", "dummy"]), \
+                    mock.patch.object(sys, "platform", platform), mock.patch("subprocess.run", return_value=Proc(0)), \
+                    mock.patch("resource.getrusage", return_value=mock.Mock(ru_maxrss=5120)), \
+                    redirect_stdout(io.StringIO()) as out:
+                exec(creepage_summary.MEASURE, {})
+            self.assertEqual(out.getvalue().strip(), "0 %d" % expected)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "the measuring process is for Linux")
     def test_measure_caps_memory(self):
         # The real measuring process: a run within its cap succeeds; one past it fails.

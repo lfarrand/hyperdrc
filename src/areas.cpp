@@ -15,23 +15,6 @@ BBox joined(const BBox& a, const BBox& b) {
     return {std::min(a.minx, b.minx), std::min(a.miny, b.miny), std::max(a.maxx, b.maxx), std::max(a.maxy, b.maxy)};
 }
 
-// Points along an arc (start to end, as stored), chords at most `max_error` from it.
-std::vector<Vec> arc_points(const Arc& a, double max_error) {
-    const double r = std::max(a.r, 1.0);
-    const double e = std::clamp(max_error, 1.0, r);
-    const double step = 2 * std::acos(1 - e / r);
-    const int n = std::clamp(static_cast<int>(std::ceil(a.sweep / std::max(step, 1e-6))), 1, 4096);
-    std::vector<Vec> out;
-    out.reserve(static_cast<std::size_t>(n) + 1);
-    for (int i = 0; i <= n; ++i) {
-        const double t = a.a0 + a.sweep * i / n;
-        out.push_back({a.c.x + a.r * std::cos(t), a.c.y + a.r * std::sin(t)});
-    }
-    out.front() = a.s;
-    out.back() = a.e;
-    return out;
-}
-
 // Signed distance of p from the line through a-b (positive: left of a->b).
 double side(Vec a, Vec b, Vec p) {
     const double l = length(b - a);
@@ -150,77 +133,20 @@ bool deep_overlap(const Polygon& p, const Polygon& q, double depth) {
 
 }  // namespace
 
-Courtyard build_courtyard(const std::vector<FpGraphic>& graphics, double max_error, double chain_eps) {
+Courtyard build_courtyard(const std::vector<FpGraphic>& graphics) {
     Courtyard out;
-    struct Ring {
-        std::size_t first;  // the graphic it starts from (KiCad's outline order)
-        std::vector<Vec> pts;
-    };
-    std::vector<Ring> rings;
-    struct Piece {
-        std::size_t graphic;
-        std::vector<Vec> pts;
-        bool used = false;
-    };
-    std::vector<Piece> open;
-    for (std::size_t i = 0; i < graphics.size(); ++i) {
-        const FpGraphic& g = graphics[i];
-        if (g.kind == "fp_rect" || g.kind == "fp_poly") {
-            if (g.pts.size() >= 3) rings.push_back({i, g.pts});
-            else if (g.pts.size() == 2) open.push_back({i, g.pts});
-        } else if (g.kind == "fp_circle") {
-            if (g.geom.r > 0) {
-                std::vector<Vec> pts = arc_points(g.geom, max_error);
-                pts.pop_back();  // the start again
-                rings.push_back({i, std::move(pts)});
-            }
-        } else if (g.kind == "fp_arc" && g.curved) {
-            std::vector<Vec> pts = arc_points(g.geom, max_error);
-            if (length(pts.front() - g.a) > length(pts.back() - g.a)) std::reverse(pts.begin(), pts.end());
-            open.push_back({i, std::move(pts)});
-        } else if (g.kind == "fp_line" || g.kind == "fp_arc") {
-            open.push_back({i, {g.a, g.b}});
-        }
-    }
-    for (std::size_t k = 0; k < open.size(); ++k) {
-        if (open[k].used) continue;
-        open[k].used = true;
-        std::vector<Vec> chain = open[k].pts;
-        bool closed = false;
-        for (;;) {
-            if (chain.size() >= 3 && length(chain.back() - chain.front()) <= chain_eps) {
-                closed = true;
-                break;
-            }
-            bool grew = false;
-            for (auto& q : open) {
-                if (q.used) continue;
-                if (length(q.pts.front() - chain.back()) <= chain_eps) {
-                    chain.insert(chain.end(), q.pts.begin() + 1, q.pts.end());
-                } else if (length(q.pts.back() - chain.back()) <= chain_eps) {
-                    chain.insert(chain.end(), q.pts.rbegin() + 1, q.pts.rend());
-                } else {
-                    continue;
-                }
-                q.used = true;
-                grew = true;
-                break;
-            }
-            if (!grew) break;
-        }
-        if (!closed) {
-            out.malformed = true;
-            return out;
-        }
-        chain.pop_back();  // the start again (within the chaining distance)
-        rings.push_back({open[k].graphic, std::move(chain)});
+    out.contours = courtyard_contours(graphics);
+    out.malformed = out.contours.fault != CourtyardFault::None;
+    std::vector<std::vector<Vec>> rings;
+    for (const CourtyardContour& c : out.contours.contours) {
+        std::vector<Vec> ring;
+        ring.reserve(c.pts.size());
+        for (kicad_int::P p : c.pts) ring.push_back({static_cast<double>(p.x), static_cast<double>(p.y)});
+        rings.push_back(std::move(ring));
     }
     if (rings.empty()) return out;
-    std::stable_sort(rings.begin(), rings.end(), [](const Ring& a, const Ring& b) { return a.first < b.first; });
-    std::vector<std::vector<Vec>> all;
-    for (auto& r : rings) all.push_back(r.pts);
-    out.first = Polygon({rings.front().pts});
-    out.poly = Polygon(std::move(all));
+    out.first = Polygon({rings.front()});
+    out.poly = Polygon(std::move(rings));
     return out;
 }
 

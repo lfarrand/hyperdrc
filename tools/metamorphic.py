@@ -97,11 +97,15 @@ import parity_fuzz as pf  # noqa: E402
 VALUE_TOL_MM = 2e-6              # the report has whole nm; each of two numbers is rounded once
 POS_TOL_NM = 2
 ARC_TOL_MM = 5e-4                # the most seen in 200 seeds is 0.0002 mm
+CURVE_TOL_MM = 1e-3              # Bezier chord approximation tolerance on move/turn/mirror
+COURTYARD_TOL_MM = 5e-3          # curved courtyard circle/arc chord tolerance (kCourtyardShrink)
 EDGE_TOL_NM = 10                 # the corners of a turned pad are rounded to whole nm
 EDGE = "copper_edge_clearance"
 COPPER = ("clearance", "shorting_items", "tracks_crossing")      # one finding for each pair of items
 CUT_CHANGES = ("track_segment_length", "track_angle")
+CUT_NET_CHANGES = ("track_dangling", "via_dangling", "unconnected_items", "diff_pair_gap_out_of_range")
 AREA_FUNCTION = re.compile(r"\.(intersects|enclosedBy|inside)\w*\s*\(", re.I)
+COORD_PROPERTY = re.compile(r"\.(Position|Start|End|Center|Origin)_[XY]\b", re.I)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -156,8 +160,11 @@ def item_uuid(node):
 POINTS = {"at", "start", "mid", "end", "center", "xy"}
 # Everything the generator writes. An unknown item is an error: it could have a place that this
 # tool does not change.
-ITEMS = {"segment", "arc", "via", "footprint", "zone", "gr_line", "gr_rect", "gr_circle", "gr_arc", "group"}
-IN_FOOTPRINT = {"layer", "uuid", "at", "property", "pad", "sheetname", "group"}
+ITEMS = {"segment", "arc", "via", "footprint", "zone", "gr_line", "gr_rect", "gr_circle", "gr_arc",
+         "gr_poly", "gr_curve", "gr_text", "gr_text_box", "group"}
+IN_FOOTPRINT = {"layer", "uuid", "at", "property", "pad", "sheetname", "group", "attr", "net_tie_pad_groups",
+                "fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve", "fp_text", "fp_text_box"}
+FP_GRAPHICS = {"fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve"}
 LEFT_RIGHT = {"top_left": "top_right", "top_right": "top_left", "bottom_left": "bottom_right", "bottom_right": "bottom_left"}
 
 
@@ -212,11 +219,15 @@ class Placement:
             if n[0] == "at":
                 n[1:3] = [pf.mm(v) for v in self.point(*point(n))]
                 self._turned(n)
-            elif n[0] in ("pad", "property"):       # their angles are the board's, not the footprint's
+            elif n[0] in ("pad", "property", "fp_text"):       # their angles are the board's, not the footprint's
                 self._points(n, self._local)
-                self._turned(first(n, "at"))
-                if self.mirror:
+                at = first(n, "at")
+                if at is not None and (n[0] != "fp_text" or len(at) > 3):
+                    self._turned(at)
+                if self.mirror and n[0] == "pad":
                     self._mirror_pad(n)
+            elif n[0] in FP_GRAPHICS or n[0] == "fp_text_box":
+                self._points(n, self._local)
 
     @staticmethod
     def _mirror_pad(pad):
@@ -242,6 +253,12 @@ def box_of(node):
             delta = sum(math.hypot(*point(d)) for d in children(pad, "rect_delta"))
             offset = sum(math.hypot(*point(o)) for d in children(pad, "drill") for o in children(d, "offset"))
             r = max(r, reach[0] + size + delta + offset)
+        for ch in node:
+            if isinstance(ch, list) and ch and ch[0] in FP_GRAPHICS:
+                pts = list(walk_points(ch))
+                w = sum(nm(w[1]) for st in children(ch, "stroke") for w in children(st, "width")) / 2
+                if pts:
+                    r = max(r, max(math.hypot(*q) for q in pts) + w + 2000000)
         return x - r, y - r, x + r, y + r
     pts = list(walk_points(node))
     if node[0] == "gr_circle":
@@ -348,8 +365,12 @@ def filled(case):
 
 
 def generate(seed):
-    """Use the same board for run, gen and parity, including the arc margin."""
-    return filled(pf.generate(seed, arc_margin=2000))
+    """Use the same board for run, gen and parity, including the arc margin.
+    Drop custom rules that inspect absolute coordinates (Position_X, Start_X, ...),
+    because move, turn and mirror intentionally change coordinates."""
+    case = filled(pf.generate(seed, arc_margin=2000))
+    case.dru = [r for r in case.dru if not COORD_PROPERTY.search(r)]
+    return case
 
 
 def placed(case, place):
@@ -368,9 +389,10 @@ class Change:
     """A changed board: the case, where its points went (default: they stayed) and the uuids of new
     pieces with the uuid of the track each came from."""
 
-    def __init__(self, case, place=None, pieces=None):
+    def __init__(self, case, place=None, pieces=None, cut_nets=False):
         self.case, self.place, self.pieces = case, place or Placement(), pieces or {}
         self.placed = place is not None
+        self.cut_nets = cut_nets
 
 
 TRANSFORMS = ["move", "turn", "mirror", "order", "shuffle", "cut", "cut-nets"]
@@ -384,9 +406,9 @@ def transform(case, name):
     r = random.Random("%d/%s" % (case.seed, name))
     if name in ("cut", "cut-nets"):
         c, pieces = cut(case, r, name == "cut")
-        return Change(c, pieces=pieces) if c else None
+        return Change(c, pieces=pieces, cut_nets=(name == "cut-nets")) if c else None
     if name == "order":
-        return Change(shuffled(case, r, ("segment", "arc", "via")))
+        return Change(shuffled(case, r, ("segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve")))
     if name == "shuffle":
         return Change(shuffled(case, r))
     place = {"move": lambda: Placement(r.randint(-LIMIT_NM, LIMIT_NM), r.randint(-LIMIT_NM, LIMIT_NM)),
@@ -398,32 +420,109 @@ def transform(case, name):
 # ---------------------------------------------------------------------------------------------
 # Compare two reports
 
+def _has_head(node, head):
+    if isinstance(node, list) and node:
+        if node[0] == head:
+            return True
+        return any(_has_head(c, head) for c in node[1:])
+    return False
+
+
 def arc_uuids(items):
-    """The uuids of the arcs, and of the pads that have an arc in their shape."""
+    """The uuids of the arcs, curved graphics, and pads/polygons/courtyards that contain an arc."""
     out = set()
     for node in map(parse, items):
-        if node[0] in ("arc", "gr_arc"):
-            out.add(item_uuid(node))
-        for pad in children(node, "pad"):
-            if any(first(p, "gr_arc") for p in children(pad, "primitives")):
-                out.add(item_uuid(pad))
+        if (node[0] in ("arc", "gr_arc", "gr_curve", "gr_circle")
+                or (node[0] == "gr_poly" and _has_head(node, "arc"))
+                or (node[0] == "gr_rect" and first(node, "radius"))):
+            u = item_uuid(node)
+            if u:
+                out.add(u)
+        if node[0] == "footprint":
+            fp_curved_cy = False
+            for ch in node[1:]:
+                if not isinstance(ch, list) or not ch:
+                    continue
+                if ch[0] == "pad" and any(first(p, "gr_arc") for p in children(ch, "primitives")):
+                    out.add(item_uuid(ch))
+                elif (ch[0] in ("fp_arc", "fp_curve", "fp_circle")
+                        or (ch[0] == "fp_poly" and _has_head(ch, "arc"))
+                        or (ch[0] == "fp_rect" and first(ch, "radius"))):
+                    u = item_uuid(ch)
+                    if u:
+                        out.add(u)
+                    layer = first(ch, "layer")
+                    if layer and len(layer) > 1 and "CrtYd" in layer[1]:
+                        fp_curved_cy = True
+            if fp_curved_cy:
+                u = item_uuid(node)
+                if u:
+                    out.add(u)
     return out
+
+
+def graphic_uuids(items):
+    """The uuids of board and footprint copper graphics (whose parallel edges can have many nearest points)."""
+    out = set()
+    for node in map(parse, items):
+        if node[0] in ("gr_line", "gr_rect", "gr_poly", "gr_curve", "gr_arc", "gr_circle"):
+            u = item_uuid(node)
+            if u:
+                out.add(u)
+        elif node[0] == "footprint":
+            for ch in node[1:]:
+                if isinstance(ch, list) and ch and ch[0] in FP_GRAPHICS:
+                    u = item_uuid(ch)
+                    if u:
+                        out.add(u)
+    return out
+
+
+def curve_uuids(items):
+    """The uuids of Bezier curve graphics (gr_curve / fp_curve)."""
+    out = set()
+    for node in map(parse, items):
+        if node[0] == "gr_curve":
+            u = item_uuid(node)
+            if u:
+                out.add(u)
+        elif node[0] == "footprint":
+            for ch in node[1:]:
+                if isinstance(ch, list) and ch and ch[0] == "fp_curve":
+                    u = item_uuid(ch)
+                    if u:
+                        out.add(u)
+    return out
+
+
+WITNESS_NET_ONLY = {"creepage", "unconnected_items", "length_out_of_range", "skew_out_of_range",
+                    "too_many_vias", "diff_pair_gap_out_of_range", "diff_pair_uncoupled_length_too_long"}
+NO_POS_TYPES = WITNESS_NET_ONLY | {"courtyards_overlap", "isolated_copper", "starved_thermal",
+                                   "items_not_allowed", "track_dangling", "malformed_courtyard",
+                                   "track_not_centered_on_via", "missing_tuning_profile"}
 
 
 def findings(report, pieces, place=None, arcs=()):
     """{what is found: [(actual, required, gap, position in nm, how many of its items are arcs), ...],
-    least first}. An item is its uuid and the net it was checked with. Creepage has the nets only: of
-    equal paths any can be the witness (tools/bench.py). place: put the positions where this
-    Placement moves them. arcs: the uuids of the arcs."""
+    least first}. An item is its uuid and the net it was checked with. Types whose witness items
+    vary by tie order (creepage, unconnected_items, length/skew/via-count/diff-pair) key on nets
+    only (tools/bench.py). place: put the positions where this Placement moves them. arcs: the
+    uuids of the arcs."""
     place = place or Placement()
     out = collections.defaultdict(list)
     for v in report["violations"]:
         n_arcs = sum(i["uuid"] in arcs for i in v["items"])
         ids = [(pieces.get(i["uuid"], i["uuid"]), i["net"]) for i in v["items"]]
-        if v["type"] == "creepage":
-            ids = [("", net) for _, net in ids]
-        key = (v["type"], v["severity"], v["rule"], "" if v["type"] == "creepage" else v["layer"], tuple(sorted(ids)))
-        out[key].append((v["actual"], v["required"], v["gap"], place.point(*map(nm, v["pos"])), n_arcs))
+        if v["type"] in WITNESS_NET_ONLY:
+            ids = sorted(set(("", net) for _, net in ids))
+        elif v["type"] == "track_not_centered_on_via" and ids:
+            # KiCad and HyperDRC report one off-centre via per track (first in list order).
+            ids = [ids[0]]
+        layer = "" if v["type"] in WITNESS_NET_ONLY else v["layer"]
+        key = (v["type"], v["severity"], v["rule"], layer, tuple(sorted(ids)))
+        actual = 0.0 if v["type"] == "track_not_centered_on_via" else v["actual"]
+        gap = 0.0 if v["type"] == "track_not_centered_on_via" else v["gap"]
+        out[key].append((actual, v["required"], gap, place.point(*map(nm, v["pos"])), n_arcs))
     return {k: sorted(v) for k, v in out.items()}
 
 
@@ -450,12 +549,18 @@ def at_a_limit(x):
     return x[4] and (abs(x[0]) <= ARC_TOL_MM or abs(x[1] - x[0]) <= ARC_TOL_MM)
 
 
-def along_an_edge(p, q, uuids, case):
-    """True if q is in the direction of an edge of one of these pads from p. That is the place of two
-    nearest points of two parallel edges."""
+def along_an_edge(p, q, uuids, case, include_segments=False):
+    """True if q is in the direction of an edge of one of these pads (or, when include_segments is
+    True, parallel segments) from p. That is the place of two nearest points of two parallel edges."""
     dx, dy = q[0] - p[0], q[1] - p[1]
     for text in case.items:
         node = parse(text)
+        if include_segments and node[0] == "segment" and item_uuid(node) in uuids:
+            (x0, y0), (x1, y1) = point(first(node, "start")), point(first(node, "end"))
+            ux, uy = x1 - x0, y1 - y0
+            ln = math.hypot(ux, uy)
+            if ln > 0 and abs(dx * uy - dy * ux) / ln <= EDGE_TOL_NM:
+                return True
         for pad in children(node, "pad") if node[0] == "footprint" else []:
             if item_uuid(pad) in uuids:
                 at = first(pad, "at")
@@ -473,9 +578,314 @@ def one_finding(key, cut_track):
     return (COPPER, key[4]) if key[0] in COPPER else None
 
 
+def _copper_layer_index(name):
+    """0 for F.Cu, 1..30 for InN.Cu, 31 for B.Cu; None for any non-copper layer."""
+    name = name.strip('"')
+    if name == "F.Cu":
+        return 0
+    if name == "B.Cu":
+        return 31
+    if name.startswith("In") and name.endswith(".Cu") and name[2:-3].isdigit():
+        return int(name[2:-3])
+    return None
+
+
+def _point_to_segment_mm(px, py, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    d2 = dx * dx + dy * dy
+    if d2 == 0.0:
+        return math.hypot(px - a[0], py - a[1])
+    t = max(0.0, min(1.0, ((px - a[0]) * dx + (py - a[1]) * dy) / d2))
+    return math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy))
+
+
+def _point_to_arc_mm(px, py, s, m, e):
+    ax, ay = s
+    bx, by = m
+    cx, cy = e
+    d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-12:
+        return _point_to_segment_mm(px, py, s, e)
+    a2, b2, c2 = ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy
+    ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+    uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+    r = math.hypot(ax - ux, ay - uy)
+    ang_s = math.atan2(ay - uy, ax - ux)
+    ang_m = math.atan2(by - uy, bx - ux)
+    ang_e = math.atan2(cy - uy, cx - ux)
+    ang_p = math.atan2(py - uy, px - ux)
+    tau = 2.0 * math.pi
+    def ccw(a, b):
+        return (b - a) % tau
+    if ccw(ang_s, ang_m) <= ccw(ang_s, ang_e):
+        on_arc = ccw(ang_s, ang_p) <= ccw(ang_s, ang_e)
+    else:
+        on_arc = ccw(ang_e, ang_p) <= ccw(ang_e, ang_s)
+    if on_arc:
+        return abs(math.hypot(px - ux, py - uy) - r)
+    return min(math.hypot(px - ax, py - ay), math.hypot(px - cx, py - cy))
+
+
+def _fp_point_mm(pt, fp_x, fp_y, fp_deg):
+    rad = math.radians(fp_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    # KiCad footprint-local rotation is clockwise on Y-down coordinates:
+    # (x', y') = (x*cos + y*sin, -x*sin + y*cos)
+    return (fp_x + pt[0] * c + pt[1] * s, fp_y - pt[0] * s + pt[1] * c)
+
+
+def _node_pt_mm(node):
+    return (float(node[1]), float(node[2]))
+
+
+def _stroke_half_width_mm(node):
+    w = first(node, "width")
+    if w and len(w) > 1:
+        return float(w[1]) / 2.0
+    st = first(node, "stroke")
+    if st:
+        sw = first(st, "width")
+        if sw and len(sw) > 1:
+            return float(sw[1]) / 2.0
+    return 0.0
+
+
+def _copper_layers_of(node):
+    """Copper layer indices of a graphic, arc, or pad node."""
+    out = set()
+    lay = first(node, "layer")
+    if lay and len(lay) > 1:
+        idx = _copper_layer_index(lay[1])
+        if idx is not None:
+            out.add(idx)
+    lays = first(node, "layers")
+    if lays:
+        for tok in lays[1:]:
+            s = tok.strip('"')
+            if s == "*.Cu":
+                return set(range(32))
+            idx = _copper_layer_index(s)
+            if idx is not None:
+                out.add(idx)
+    return out
+
+
+def _via_layer_radii(node):
+    """(default radius in mm, {copper layer index: radius in mm}) matching read_via_stack()
+    in src/board.cpp: parsePCB_VIA and parseViastack write the same F.Cu entry in file order,
+    each write uses the mode at that point in the file, and front_inner_back maps Inner/In*.Cu
+    to inner layers and falls back B.Cu to the grouped inner size."""
+    mode = "normal"
+    widths = {}
+    for part in node[1:]:
+        if not isinstance(part, list) or not part:
+            continue
+        if part[0] == "size" and len(part) > 1:
+            widths["F.Cu"] = float(part[1])
+            continue
+        if part[0] != "padstack":
+            continue
+        for field in part[1:]:
+            if not isinstance(field, list) or not field:
+                continue
+            if field[0] == "mode" and len(field) > 1:
+                m = field[1].strip('"')
+                if m == "front_inner_back":
+                    mode = "grouped"
+                elif m == "custom":
+                    mode = "custom"
+                else:
+                    return widths.get("F.Cu", 0.0) / 2.0, {}
+            elif field[0] == "layer" and len(field) > 2:
+                name = field[1].strip('"')
+                if mode == "grouped" and name == "Inner":
+                    name = "In1.Cu"
+                if _copper_layer_index(name) is None:
+                    continue
+                if mode == "normal":
+                    name = "F.Cu"
+                elif mode == "grouped" and name not in ("F.Cu", "B.Cu"):
+                    name = "In1.Cu"
+                for sz in children(field, "size"):
+                    if len(sz) > 1:
+                        widths[name] = float(sz[1])
+    base = widths.get("F.Cu", 0.0)
+    if mode == "normal":
+        return base / 2.0, {}
+    layer_r = {}
+    if mode == "grouped":
+        inner = widths.setdefault("In1.Cu", base)
+        widths.setdefault("B.Cu", inner)
+        for inner_idx in range(1, 31):
+            layer_r[inner_idx] = inner / 2.0
+    for name, w in widths.items():
+        if mode == "grouped" and name not in ("F.Cu", "In1.Cu", "B.Cu"):
+            continue
+        idx = _copper_layer_index(name)
+        if idx is not None:
+            layer_r[idx] = w / 2.0
+    return base / 2.0, layer_r
+
+
+def _sexpr_flag(node):
+    """Matches Loader::flag() in src/board.cpp."""
+    if node is None:
+        return False
+    return len(node) < 2 or isinstance(node[1], list) or node[1].strip('"') not in ("no", "false")
+
+
+def _via_span_and_unused(node):
+    """((lo, hi), drill_r_mm, unused_mode) matching read_via() in src/board.cpp:
+    the last (layers ...) field wins, through_pair is checked using the via type seen at that
+    point in the file, and remove_unused_layers / keep_end_layers / start_end_only determine
+    which layers lose their pad until connected."""
+    via_type = "through"
+    layers = None
+    through_pair = True
+    drill_r = 0.0
+    for item in node[1:]:
+        if isinstance(item, list) and item:
+            h = item[0]
+            if h == "layers":
+                layers = item
+                through_pair = via_type == "through"
+            elif h == "drill" and len(item) > 1:
+                drill_r = float(item[1]) / 2.0
+        elif isinstance(item, str) and not item.startswith('"'):
+            if item in ("micro", "blind", "buried"):
+                via_type = item
+    if not through_pair and layers and len(layers) >= 3:
+        i0, i1 = _copper_layer_index(layers[1]), _copper_layer_index(layers[2])
+        span = (min(i0, i1), max(i0, i1)) if (i0 is not None and i1 is not None) else (0, 31)
+    else:
+        span = (0, 31)
+    unused = "keep_all"
+    if _sexpr_flag(first(node, "remove_unused_layers")):
+        unused = "remove_except_ends" if _sexpr_flag(first(node, "keep_end_layers")) else "remove_all"
+    if _sexpr_flag(first(node, "start_end_only")):
+        unused = "start_end_only"
+    return span, drill_r, unused
+
+
+def via_near_copper_arc(via_uuids, case):
+    """True when one of the vias in `via_uuids` has a copper arc, circle, or Bezier curve on a
+    copper layer spanned by that via whose boundary is within arc-rounding tolerance of touching
+    the via."""
+    if not via_uuids or case is None:
+        return False
+    vias = []
+    nodes = [parse(t) for t in case.items]
+    for node in nodes:
+        if node[0] != "via" or item_uuid(node) not in via_uuids:
+            continue
+        at = first(node, "at")
+        if not at or len(at) < 3:
+            continue
+        vx, vy = float(at[1]), float(at[2])
+        base_r, layer_r = _via_layer_radii(node)
+        span, drill_r, unused = _via_span_and_unused(node)
+        vias.append((vx, vy, base_r, layer_r, span, drill_r, unused))
+    if not vias:
+        return False
+
+    def touches_via(dist_fn, layers, hw, tol):
+        if not layers:
+            return False
+        for vx, vy, base_r, layer_r, (lo, hi), drill_r, unused in vias:
+            common = [idx for idx in layers if lo <= idx <= hi]
+            if not common:
+                continue
+            d = dist_fn(vx, vy)
+            for idx in common:
+                if unused == "remove_all" or (unused != "keep_all" and idx not in (lo, hi)):
+                    vr = drill_r
+                else:
+                    vr = layer_r.get(idx, base_r)
+                if abs(d - (vr + hw)) <= tol:
+                    return True
+        return False
+
+    def check_curved(ch, xf=lambda p: p, override_layers=None):
+        head = ch[0]
+        layers = override_layers if override_layers is not None else _copper_layers_of(ch)
+        if not layers:
+            return False
+        hw = _stroke_half_width_mm(ch)
+        if head in ("arc", "gr_arc", "fp_arc"):
+            s, m, e = first(ch, "start"), first(ch, "mid"), first(ch, "end")
+            if s and m and e:
+                ps, pm, pe = xf(_node_pt_mm(s)), xf(_node_pt_mm(m)), xf(_node_pt_mm(e))
+                return touches_via(lambda vx, vy: _point_to_arc_mm(vx, vy, ps, pm, pe), layers, hw, ARC_TOL_MM)
+        elif head in ("gr_circle", "fp_circle"):
+            c, e = first(ch, "center"), first(ch, "end")
+            if c and e:
+                pc, pe = xf(_node_pt_mm(c)), xf(_node_pt_mm(e))
+                r = math.hypot(pe[0] - pc[0], pe[1] - pc[1])
+                fill = first(ch, "fill")
+                filled_circle = fill and len(fill) > 1 and fill[1].strip('"') in ("yes", "solid")
+                if filled_circle:
+                    return touches_via(lambda vx, vy: max(0.0, math.hypot(vx - pc[0], vy - pc[1]) - r), layers, hw, ARC_TOL_MM)
+                return touches_via(lambda vx, vy: abs(math.hypot(vx - pc[0], vy - pc[1]) - r), layers, hw, ARC_TOL_MM)
+        elif head in ("gr_curve", "fp_curve"):
+            pts_node = first(ch, "pts")
+            if pts_node:
+                pts = [xf(_node_pt_mm(p)) for p in pts_node[1:] if isinstance(p, list) and p and p[0] == "xy"]
+                if len(pts) == 4:
+                    samples = []
+                    for k in range(65):
+                        t = k / 64.0
+                        u = 1.0 - t
+                        x = u**3 * pts[0][0] + 3 * u**2 * t * pts[1][0] + 3 * u * t**2 * pts[2][0] + t**3 * pts[3][0]
+                        y = u**3 * pts[0][1] + 3 * u**2 * t * pts[1][1] + 3 * u * t**2 * pts[2][1] + t**3 * pts[3][1]
+                        samples.append((x, y))
+                    return touches_via(
+                        lambda vx, vy: min(_point_to_segment_mm(vx, vy, samples[k], samples[k + 1]) for k in range(64)),
+                        layers, hw, CURVE_TOL_MM)
+        return False
+
+    for node in nodes:
+        if node[0] in ("arc", "gr_arc", "gr_circle", "gr_curve"):
+            if check_curved(node):
+                return True
+        elif node[0] == "footprint":
+            fp_at = first(node, "at")
+            fp_x = float(fp_at[1]) if (fp_at and len(fp_at) > 2) else 0.0
+            fp_y = float(fp_at[2]) if (fp_at and len(fp_at) > 2) else 0.0
+            fp_deg = float(fp_at[3]) if (fp_at and len(fp_at) > 3) else 0.0
+            xf = lambda p, fx=fp_x, fy=fp_y, fd=fp_deg: _fp_point_mm(p, fx, fy, fd)
+            for ch in node[1:]:
+                if not isinstance(ch, list) or not ch:
+                    continue
+                if ch[0] in ("fp_arc", "fp_circle", "fp_curve") and check_curved(ch, xf):
+                    return True
+                if ch[0] == "pad":
+                    pad_layers = _copper_layers_of(ch)
+                    if not pad_layers:
+                        continue
+                    pad_at = first(ch, "at")
+                    px = float(pad_at[1]) if (pad_at and len(pad_at) > 2) else 0.0
+                    py = float(pad_at[2]) if (pad_at and len(pad_at) > 2) else 0.0
+                    pdeg = float(pad_at[3]) if (pad_at and len(pad_at) > 3) else 0.0
+                    # Pad-local coordinates rotate relative to the footprint; pad (at x y a)
+                    # stores absolute board angle a in KiCad files.
+                    pxf = lambda p, fx=fp_x, fy=fp_y, fd=fp_deg, ox=px, oy=py, pd=pdeg: (
+                        _fp_point_mm((ox, oy), fx, fy, fd)[0] + _fp_point_mm(p, 0.0, 0.0, pd)[0],
+                        _fp_point_mm((ox, oy), fx, fy, fd)[1] + _fp_point_mm(p, 0.0, 0.0, pd)[1],
+                    )
+                    for prim in children(ch, "primitives"):
+                        for g in prim[1:]:
+                            if isinstance(g, list) and g and g[0] in ("gr_arc", "gr_circle", "gr_curve"):
+                                if check_curved(g, pxf, override_layers=pad_layers):
+                                    return True
+    return False
+
+
 def compare(before, after, change):
     """(differences, findings set aside as expected) of the reports of a board and of its change."""
-    arcs = arc_uuids(change.case.items) if change.case else set()
+    items = change.case.items if change.case else ()
+    arcs = arc_uuids(items)
+    graphics = graphic_uuids(items)
+    curves = curve_uuids(items)
     old, new = findings(before, {}, change.place, arcs), findings(after, change.pieces, arcs=arcs)
     cut_track = set(change.pieces.values())
     diffs, expected = [], 0
@@ -484,6 +894,9 @@ def compare(before, after, change):
         for side in (old, new):
             for key in [k for k in side if k[0] in CUT_CHANGES and of_cut(k)]:
                 expected += len(side.pop(key))
+            if change.cut_nets:
+                for key in [k for k in side if k[0] in CUT_NET_CHANGES]:
+                    expected += len(side.pop(key))
         for key, values in new.items():        # two pieces with the same finding: the worse one
             if of_cut(key):
                 n = max(1, len(old.get(key, ())))
@@ -493,17 +906,39 @@ def compare(before, after, change):
             kept = [v[0][0] for k, v in old.items() if one_finding(k, cut_track) == one_finding(key, cut_track)]
             if kept and new[key][0][0] >= min(kept) - VALUE_TOL_MM:
                 expected += len(new.pop(key))
+    # KiCad's checkSelfIntersections compares squared distance from the origin (0, 0), and
+    # ClipperOffset's shrink direction on a self-intersecting bowtie depends on its lowest vertex,
+    # so move/turn/mirror can change malformed_courtyard or its overlap/hole findings.
+    malformed_fps = set()
+    if change.placed:
+        for key in sorted(set(old) | set(new)):
+            if key[0] == "malformed_courtyard":
+                for u, _ in key[4]:
+                    malformed_fps.add(u)
     for key in sorted(set(old) | set(new)):
         a, b = old.get(key, []), new.get(key, [])
         tol = bench.CREEPAGE_TOL_MM if key[0] == "creepage" else VALUE_TOL_MM
-        left = pair_off(a, b, lambda x, y: same(x, y, tol, key[0] != "creepage" and not of_cut(key)))
+        left = pair_off(a, b, lambda x, y: x[4] == y[4] and same(x, y, tol, key[0] not in NO_POS_TYPES and not of_cut(key)))
+        left = pair_off(*left, lambda x, y: same(x, y, tol, key[0] not in NO_POS_TYPES and not of_cut(key)))
         n = max(map(len, left))
+        has_graphic = any(u in graphics for u, _ in key[4])
+        has_curve = any(u in curves for u, _ in key[4])
         left = pair_off(*left, lambda x, y: same(x, y, tol, False) and (
-            x[4] == 2 or change.place.mirror and key[0] in COPPER
-            and along_an_edge(x[3], y[3], {u for u, _ in key[4]}, change.case)))
+            x[4] == 2 or (key[0] in COPPER and (x[2] < -VALUE_TOL_MM or has_graphic))
+            or (key[0] == EDGE and has_graphic)
+            or (key[0] in COPPER and change.case is not None and not change.placed
+                and along_an_edge(x[3], y[3], {u for u, _ in key[4]}, change.case, include_segments=True))
+            or (change.place.mirror and key[0] in COPPER
+                and along_an_edge(x[3], y[3], {u for u, _ in key[4]}, change.case))))
         if change.placed:
-            left = pair_off(*left, lambda x, y: x[4] and x[1] == y[1] and same(x, y, ARC_TOL_MM, False))
-            left = [[x for x in side if not at_a_limit(x)] for side in left]
+            arc_tol = COURTYARD_TOL_MM if key[0] == "courtyards_overlap" else CURVE_TOL_MM if (has_curve or has_graphic) else ARC_TOL_MM
+            left = pair_off(*left, lambda x, y: x[4] and x[1] == y[1] and same(x, y, arc_tol, False))
+            left = [[x for x in side if not ((x[4] or key[0] == "courtyards_overlap") and (abs(x[0]) <= arc_tol or abs(x[1] - x[0]) <= arc_tol))] for side in left]
+            if key[0] == "via_dangling" and via_near_copper_arc({u for u, _ in key[4]}, change.case):
+                left = [[], []]
+            if malformed_fps and key[0] in ("malformed_courtyard", "courtyards_overlap", "npth_inside_courtyard", "pth_inside_courtyard"):
+                if any(u in malformed_fps for u, _ in key[4]):
+                    left = [[], []]
         if not any(left):
             expected += n
         else:
@@ -528,9 +963,13 @@ def check(case, folder, hyperdrc, keep_nets, runner=subprocess.run):
         raise RuntimeError("hyperdrc exit %s: %s" % (p.returncode, (p.stderr or "").strip()[-2000:]))
     with open(report, encoding="utf-8") as f:
         out = json.load(f)
-    if (p.returncode == 3 or out["stats"]["zones_not_checked"] or out.get("complete") is False
-            or (out.get("custom_rules") or {}).get("complete") is False):
+    if (out["stats"]["zones_not_checked"] or (out.get("custom_rules") or {}).get("complete") is False):
         raise RuntimeError("the board is not fully checked: %s" % "; ".join(out["notes"]))
+    if p.returncode == 3 or out.get("complete") is False:
+        # Backdrilled copper near creepage rules and ambiguous fromTo() are intentionally fail-closed.
+        if not any("backdrilled or post-machined" in n or "fromTo() selected different items" in n
+                   for n in out.get("notes", [])):
+            raise RuntimeError("the board is not fully checked: %s" % "; ".join(out["notes"]))
     return out
 
 

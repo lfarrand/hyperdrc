@@ -1,0 +1,65 @@
+{
+  "kicad_version": "10.0.9",
+  "date": "2026-12-25T00:38:18",
+  "why": "KiCad uses memory addresses to choose between paths. These are all 34 lengths from one run, in mm. The keys give the net and the footprint references in rule order. A third reference names the end of a later rule that takes the shared items.",
+  "lengths": {
+    "/DDR4-PS.A4 IC14 IC13 IC5": "43.5317",
+    "/DDR4-PS.A9 IC14 IC13 IC5": "42.3023",
+    "/DDR4-PS.BA1 IC14 IC13 IC5": "43.7796",
+    "/DDR4-PS.CK_N IC14 IC13 IC5": "43.9419",
+    "/DDR4-PS.CK_P IC14 IC13 IC5": "43.6888",
+    "/DDR4-PS.A10 IC13 IC5": "16.1911",
+    "/DDR4-PS.A11 IC13 IC5": "16.4097",
+    "/DDR4-PS.A13 IC13 IC5": "17.5883",
+    "/DDR4-PS.A2 IC13 IC5": "16.3207",
+    "/DDR4-PS.A3 IC13 IC5": "17.6738",
+    "/DDR4-PS.A5 IC13 IC5": "18.1370",
+    "/DDR4-PS.A7 IC13 IC5": "18.3493",
+    "/DDR4-PS.ACTN IC13 IC5": "16.3446",
+    "/DDR4-PS.BA1 IC13 IC5": "17.5061",
+    "/DDR4-PS.CKE IC13 IC5": "15.8582",
+    "/DDR4-PS.CK_N IC13 IC5": "15.5164",
+    "/DDR4-PS.CK_P IC13 IC5": "15.0092",
+    "/DDR4-PS.WEN IC13 IC5": "16.2074",
+    "/DDR4-PS.DQ4 IC14 IC13": "30.5204",
+    "/DDR4-PS.DQS_N0 IC14 IC13": "28.2547",
+    "/DDR4-PS.DQ11 IC14 IC13": "32.1678",
+    "/DDR4-PS.DQ13 IC14 IC13": "32.2032",
+    "/DDR4-PS.DQ15 IC14 IC13": "32.2632",
+    "/DDR4-PS.DQ8 IC14 IC13": "32.0700",
+    "/DDR4-PS.DQ9 IC14 IC13": "32.2085",
+    "/DDR4-PS.DQS_N2 IC14 IC5": "38.6441",
+    "/DDR4-PS.DM3 IC14 IC5": "34.0994",
+    "/DDR4-PS.DQ24 IC14 IC5": "32.2763",
+    "/DDR4-PS.DQ25 IC14 IC5": "34.1422",
+    "/DDR4-PS.DQ27 IC14 IC5": "34.4419",
+    "/DDR4-PS.DQ28 IC14 IC5": "34.1314",
+    "/DDR4-PS.DQ31 IC14 IC5": "34.0316",
+    "/DDR4-PS.DQS_N3 IC14 IC5": "34.2151",
+    "/DDR4-PS.DQS_P3 IC14 IC5": "31.6919"
+  },
+  "dm1_why": "KiCad 10.0.9 reported 34 and 35 length findings on the same file. The extra finding was DM1 at 32.0021 mm against a maximum of 32 mm. Each key is a fixed length in nm. The five listed items are outside that path. Graph order gives 31904442 nm. Two other paths give the displayed violation.",
+  "dm1_omitted": {
+    "31904442": [
+      "015e7a8b-a3e2-4285-8011-beb291c73dd5",
+      "1acf6243-a40f-4f85-ae43-1805a1c531c6",
+      "6a24ffce-4b11-47cf-b9a2-2878937526c4",
+      "cc47ba5f-1761-40c3-8507-fd70f82f8fd9",
+      "fe41b7ad-4c82-419e-a343-b05b854c8033"
+    ],
+    "32002112": [
+      "1acf6243-a40f-4f85-ae43-1805a1c531c6",
+      "7758b20f-ce1d-4253-804a-ba7197bbf95c",
+      "fb28f071-8b31-43a5-bdd4-8a9885138757",
+      "fcd31e01-44cf-4264-89b8-1288338b015e",
+      "fe41b7ad-4c82-419e-a343-b05b854c8033"
+    ],
+    "32002059": [
+      "1acf6243-a40f-4f85-ae43-1805a1c531c6",
+      "5d61d940-2fea-40b8-b16d-9aba59b2317b",
+      "7758b20f-ce1d-4253-804a-ba7197bbf95c",
+      "fb28f071-8b31-43a5-bdd4-8a9885138757",
+      "fcd31e01-44cf-4264-89b8-1288338b015e"
+    ]
+  }
+}

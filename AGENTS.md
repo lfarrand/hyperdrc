@@ -178,6 +178,12 @@ edit. This file holds the standing rules. What to build next is in
   like KiCad's. On Linux the folder names of 1 to 15 characters all gave one answer for seed
   103941488, and the allocator setting gave the other. A fixture board must have a pad in each
   such group, or its answer changes from run to run (`net_of_group`).
+- KiCad holds the items connected to a track in the order of their heap addresses. A check that
+  stops at the first one gives answers that vary: for a track off the centre of two vias,
+  `track_not_centered_on_via` names either via (probed with KiCad 10.0.9, 60 tracks). `bench.py`
+  matches that type by the track and counts the other names as `other_via`.
+- KiCad ignores some types by default (`track_not_centered_on_via`). A board that does not set the
+  severity proves nothing about such a type, and no demo board sets this one.
 - Compare the two checkers on one file. `kicad-cli --refill-zones --save-board` checks the board
   in memory and then saves it, and the file can be 1 nm different (a pad of a turned footprint:
   seed 104042263, a short in memory and a clearance finding in the file). Let KiCad check the
@@ -187,6 +193,14 @@ edit. This file holds the standing rules. What to build next is in
   the start point, so a gap can change by about 40 nm (seed 103902843). Use `make_kicad_arc`
   (`src/kicad_arc.hpp`) for copper and outline arcs, not `make_arc`. The generator's arcs have
   almost round centres and rarely show this: `tests/kicad/arc_centres` does.
+- KiCad's test of an arc against another shape is not the exact distance. It connects an arc to a
+  rectangle on the axes (most pads) only where the arc's centre line crosses the outline: an arc
+  fully in the pad is not connected (seed 70). Against a circle (a via, a round pad) it loses, by
+  rounding, the far end of about one arc in six. It can also connect a circle a fraction of a
+  micrometre past the end of an arc of large radius. `src/kicad_arc_collide.cpp` is a port, and
+  the connectivity pass uses it. The clearance checks use the integer tests of item 26.
+- For two concentric arcs, KiCad's collision test can depend on the order. Check both
+  orders in the connectivity pass. A hit in either order connects the arcs.
 - KiCad names items in its findings by their net after propagation, and creepage findings are
   compared by those names. The report therefore names each item's net as checked
   (`Violation::nets`), not as in the file: a via re-netted by propagation once showed as a
@@ -252,8 +266,9 @@ edit. This file holds the standing rules. What to build next is in
   thing in it, or the tests after it never run there (they did in `test_tools.py`).
 - The `mps-board` job once ended green for a day without a token, having checked nothing.
   Since item 2 of the plan it runs only when `mps-token` finds `MPS_REPO_TOKEN` (otherwise it
-  shows as skipped), a rejected token fails it, and only its comparison step is
-  `continue-on-error`: the MPS board is reported, not gating. Skipped is not a pass either.
+  shows as skipped). A rejected token fails the job. Its comparison and creepage
+  steps use `continue-on-error`. Check both results. A skipped or incomplete check
+  does not count as a pass.
 - On 2026-11-17 Actions failed to start for an hour (`startup_failure`) and commits were
   merged without a verdict. If runs do not start, stop and say so.
 - MSVC 19.52 (GitHub's windows-2025-vs2026 image from 2026-11-16) miscompiles

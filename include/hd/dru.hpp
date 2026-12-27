@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hd {
@@ -39,6 +40,18 @@ enum class Constraint : std::uint8_t {
     Creepage,
     TrackAngle,          // degrees
     TrackSegmentLength,
+    Length,
+    Skew,
+    ViaDangling,
+    ZoneConnection,
+    ThermalGap,
+    MinSpokes,
+    ViaCount,  // unitless
+    DiffPairGap,
+    DiffPairUncoupled,  // maximum length outside the coupled parts
+    TextHeight,
+    TextThickness,
+    CourtyardClearance,
     Other,
 };
 const char* constraint_name(Constraint c);
@@ -66,16 +79,29 @@ inline constexpr std::uint32_t kAnyVia = kThroughVias | kMicroVias | kBlindVias 
 
 // What a condition can ask about one item. The checker fills one per item (or per kind of
 // item: conditions see nothing else, so items with equal RuleItems get equal answers).
-enum class RuleItemType : std::uint8_t { Track, Arc, Via, Pad, Zone, Footprint, Graphic, Other };
+enum class RuleItemType : std::uint8_t { Track, Arc, Via, Pad, Zone, Footprint, Graphic, Text, TextBox, Dimension, Leader, TableCell, Other };
+
+struct Text;
+struct Board;
+
+using FromTo = std::pair<std::string, std::string>;  // ordered pad patterns
+
+struct PathChanges;
 
 struct RuleItem {
+    // For properties that require the original item. The board owns these data.
+    const Board* board = nullptr;
+    std::size_t index = 0;
+    bool edge = false;
+    const Text* text = nullptr;  // set only for text constraints
     RuleItemType type = RuleItemType::Other;
-    bool connected = false;  // tracks, vias, pads, copper zones (a net, possibly "no net")
+    bool connected = false;  // tracks, vias, pads, copper zones, the board's copper graphics (a net, possibly "no net")
+    bool net_props = false;  // graphics: Net, NetName and NetClass are defined, connected or not
     int net = 0;             // board net id; 0 = no net
-    int layer = -1;          // its own copper layer (tracks, single-layer zones); -1 = none
+    int layer = -1;          // copper layers first, then other layers for text. -1 = none
     std::uint64_t layers = 0;  // copper layers it is on
     int via_type = -1;       // ViaType as int, for vias
-    double width = -1;       // tracks: width, nm
+    double width = -1;       // tracks: width; graphics: signed rectangle width or 0, nm (-1: absent on other items)
     double diameter = -1;    // vias: diameter, nm
     double hole = -1;        // vias: drill, nm
     int footprint = -1;      // parent footprint (or itself), -1 = none
@@ -88,6 +114,8 @@ struct RuleItem {
     double local_clearance = -1;  // zones: their own clearance (max'ed with the implicit rules), nm; -1 none
     int id = -1;             // the checker's own id for the item, passed back to RuleWorld
     int cache_index = -1;    // index in the immutable array passed to cache_items, else -1
+    std::vector<FromTo> paths;  // the fromTo calls that select this item
+    const PathChanges* path_changes = nullptr;  // order-sensitive calls on this item
     int area_class = -1;     // the checker's answers to the area functions for this item (see RuleWorld::area)
 };
 
@@ -110,7 +138,8 @@ public:
     virtual const std::vector<std::string>& net_classes(int net) const = 0;
     virtual bool net_exists(std::string_view name) const = 0;
     virtual int copper_layers() const = 0;
-    // Names a copper layer goes by (canonical, and the board's own name if it has one).
+    virtual bool enabled_layer_matches(std::string_view) const { return true; }
+    // Names a layer goes by (canonical, and the board's own name if it has one).
     virtual std::vector<std::string_view> layer_names(int layer) const = 0;
     virtual std::string_view footprint_reference(int fp) const = 0;
     virtual std::string_view footprint_lib_id(int fp) const = 0;
@@ -134,6 +163,7 @@ struct Condition {
     bool uses_b = false;                   // refers to item B (B. or AB.)
     bool uses_footprint = false;           // memberOfFootprint, memberOfSheet, Reference, ...
     bool uses_group = false;               // memberOfGroup
+    bool uses_source = false;             // needs a separate cache entry for each source item
     bool uses_sizes = false;               // Width, Diameter or Hole
     bool uses_layer = false;               // Layer, L.Layer or existsOnLayer()
     bool uses_test_layer = false;          // L.Layer: the layer under test, not one of the item's
@@ -141,6 +171,7 @@ struct Condition {
     // NetName, NetClass, Net, inDiffPair, isCoupledDiffPair, hasNetclass and hasExactNetclass.
     // Otherwise every item of a net gets the same answer.
     bool per_item = false;
+    std::vector<FromTo> path_calls;
     // Every area or courtyard function call: (function, argument), each once.
     std::vector<std::pair<AreaFn, std::string>> area_calls;
 };
@@ -168,8 +199,9 @@ std::optional<double> evaluate_number(std::string_view text);
 struct RuleConstraint {
     Constraint type = Constraint::Other;
     std::string name;  // as written
-    std::optional<double> min, opt, max;  // nm
+    std::optional<double> min, opt, max;  // nm, degrees or whole counts
     std::uint32_t disallow = 0;
+    bool within_diff_pairs = false;  // skew: compare only differential pair partners
 };
 
 // Where a rule applies: (layer outer|inner|NAME), else everywhere.
@@ -189,8 +221,12 @@ struct DruRule {
     std::optional<Condition> condition;
     // Why the rule can't be applied (empty: it can, or it has nothing HyperDRC checks).
     std::vector<std::string> not_applied;
-    bool checked() const;             // has a constraint of a type HyperDRC checks
+    // KiCad can reuse these conditions for a keepout. The physical distances
+    // themselves remain outside the scope of the checker.
+    bool physical_area_query() const;
+    bool checked() const;             // has a constraint that affects a check
     bool applied() const { return checked() && not_applied.empty(); }
+    bool incomplete() const { return !not_applied.empty() && (checked() || physical_area_query()); }
 };
 
 struct RuleFile {
@@ -199,10 +235,14 @@ struct RuleFile {
     std::vector<std::string> errors;  // problems with the file itself (KiCad would reject it)
 };
 
+// Test the pair condition of a differential tuning profile.
+bool tuning_pair(const RuleWorld& world, const RuleItem& a, const RuleItem* b, Constraint c);
+
 // Parse rule file text. Copper layer names resolve (layer ...) items (index order); names
 // not in it are matched against KiCad's non-copper layers. Never throws: problems go to
 // RuleFile::errors or the rule's not_applied list.
-RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names);
+RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names,
+                         const std::vector<std::pair<std::string, std::string>>& other_layers = {});
 
 // KiCad's wildcard match, '*' and '?'. Case-sensitive: wxString::Matches with its differences
 // from a usual wildcard match ('?' after '*' matches nothing too, and it does not try again after

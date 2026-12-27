@@ -53,7 +53,7 @@ TEST_CASE("report describes every item kind and counts by type", "[report]") {
     CHECK_THAT(j, ContainsSubstring("\"source\": \"board \\\"x\\\".kicad_pcb\""));
     CHECK_THAT(j, ContainsSubstring("\"file_version\": \"20241229\""));
     CHECK_THAT(j, ContainsSubstring("\"clearance\": 0.200000"));
-    CHECK_THAT(j, ContainsSubstring("\"footprints\": 1, \"pads\": 1, \"zones\": 0, \"zones_not_checked\": 0"));
+    CHECK_THAT(j, ContainsSubstring("\"footprints\": 1, \"pads\": 1, \"graphics\": 0, \"zones\": 0, \"zones_not_checked\": 0"));
     CHECK_THAT(j, ContainsSubstring("\"uuid\": \"trk-1\""));
     CHECK_THAT(j, ContainsSubstring("\"layer\": \"F.Cu-B.Cu\""));
     CHECK_THAT(j, ContainsSubstring("\"layer\": \"Edge.Cuts\""));
@@ -146,6 +146,7 @@ TEST_CASE("report names each item's net as checked: after propagation, or as wri
     p.segment(0, 0, 5, 0, 0.3, "F.Cu", "GND", "trk-a").segment(5, 0, 10, 0, 0.1, "F.Cu", "+5V", "trk-b");
     Board b = read_board(p.str());
     Rules rules;
+    hd::test::ignore_dangling(rules);
     rules.min_track_width = 200000;  // the second track only
 
     DrcResult r = run_drc(b, rules);
@@ -158,6 +159,13 @@ TEST_CASE("report names each item's net as checked: after propagation, or as wri
     std::ostringstream js;
     write_json(js, b, rules, r, "x");
     CHECK_THAT(js.str(), ContainsSubstring("{\"kind\": \"track\", \"net\": \"GND\", \"layer\": \"F.Cu\", \"uuid\": \"trk-b\""));
+    CHECK_THAT(js.str(), ContainsSubstring("\"pair_gaps_unchecked\": 0, \"pair_lengths_unchecked\": 0"));
+    DrcResult partial = r;
+    partial.pair_gaps_unchecked = 2;
+    partial.pair_lengths_unchecked = 3;
+    std::ostringstream pjs;
+    write_json(pjs, b, rules, partial, "x");
+    CHECK_THAT(pjs.str(), ContainsSubstring("\"pair_gaps_unchecked\": 2, \"pair_lengths_unchecked\": 3"));
 
     // --keep-nets: the file's nets.
     DrcOptions keep;

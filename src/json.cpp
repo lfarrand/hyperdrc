@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "hd/sexpr.hpp"
+#include "utf8.hpp"
 
 namespace hd {
 
@@ -145,7 +146,11 @@ private:
         for (;;) {
             if (p_ >= t_.size()) fail("unterminated string");
             char c = t_[p_++];
-            if (c == '"') return o;
+            if (c == '"') {
+                // Raw bytes, or half of a surrogate pair. KiCad's JSON reader rejects both.
+                if (!valid_utf8(o)) fail("invalid UTF-8 in a string");
+                return o;
+            }
             if (c != '\\') {
                 o += c;
                 continue;

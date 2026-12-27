@@ -1,0 +1,5 @@
+(version 1)
+(rule narrow (layer outer) (condition "A.Type == 'Graphic' && A.Width == -0.000001mm") (constraint disallow graphic))
+(rule turned (layer outer) (condition "A.Shape == 'Polygon' && A.Start_X == 1mm && A.Center_Y == 1mm && A.End_X == 3mm && A.End_Y == 3mm && A.Corner_Radius == 0.2mm && A.Position_X == 33.555635mm && A.Position_Y == 9.141421mm && A.Width == 0mm && A.Height == 0mm") (constraint disallow graphic))
+(rule clamped (layer outer) (condition "A.Corner_Radius == 0.999999mm && (A.Shape != 'Polygon' || (A.Position_X == 52.121320mm && A.Position_Y == 9.707106mm))") (constraint disallow graphic))
+(rule closing (layer outer) (condition "A.Shape == 'Polygon' && A.Position_Y < 3mm") (constraint disallow graphic))

@@ -7,12 +7,15 @@
 #include <climits>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <unordered_map>
 
 #include "rule_program.hpp"
 
+#include "hd/board.hpp"
+#include "hd/project.hpp"
 #include "hd/sexpr.hpp"
 
 namespace hd {
@@ -31,8 +34,20 @@ const char* constraint_name(Constraint c) {
         case Constraint::PhysicalClearance: return "physical_clearance";
         case Constraint::PhysicalHoleClearance: return "physical_hole_clearance";
         case Constraint::Creepage: return "creepage";
+        case Constraint::Length: return "length";
+        case Constraint::Skew: return "skew";
         case Constraint::TrackAngle: return "track_angle";
         case Constraint::TrackSegmentLength: return "track_segment_length";
+        case Constraint::ZoneConnection: return "zone_connection";
+        case Constraint::ThermalGap: return "thermal_relief_gap";
+        case Constraint::MinSpokes: return "min_resolved_spokes";
+        case Constraint::ViaCount: return "via_count";
+        case Constraint::DiffPairUncoupled: return "diff_pair_uncoupled";
+        case Constraint::DiffPairGap: return "diff_pair_gap";
+        case Constraint::ViaDangling: return "via_dangling";
+        case Constraint::TextHeight: return "text_height";
+        case Constraint::TextThickness: return "text_thickness";
+        case Constraint::CourtyardClearance: return "courtyard_clearance";
         case Constraint::Other: break;
     }
     return "other";
@@ -94,10 +109,18 @@ bool wx_matches(std::string_view mask, std::string_view text) {
 
 bool kicad_matches(std::string_view p, std::string_view t, bool case_sensitive) {
     if (case_sensitive) return wx_matches(p, t);
-    auto eq = [](char x, char y) { return lower(x) == lower(y); };
+    // WildCompareString advances by a character for '?' and when it retries '*'.
+    auto next = [t](std::size_t i) {
+        ++i;
+        while (i < t.size() && (static_cast<unsigned char>(t[i]) & 0xC0u) == 0x80u) ++i;
+        return i;
+    };
     std::size_t pi = 0, ti = 0, star = std::string_view::npos, mark = 0;
     while (ti < t.size()) {
-        if (pi < p.size() && (p[pi] == '?' || (p[pi] != '*' && eq(p[pi], t[ti])))) {
+        if (pi < p.size() && p[pi] == '?') {
+            ++pi;
+            ti = next(ti);
+        } else if (pi < p.size() && p[pi] != '*' && lower(p[pi]) == lower(t[ti])) {
             ++pi;
             ++ti;
         } else if (pi < p.size() && p[pi] == '*') {
@@ -105,7 +128,7 @@ bool kicad_matches(std::string_view p, std::string_view t, bool case_sensitive) 
             mark = ti;
         } else if (star != std::string_view::npos) {
             pi = star + 1;
-            ti = ++mark;
+            ti = mark = next(mark);
         } else {
             return false;
         }
@@ -160,19 +183,33 @@ enum class Op : std::uint8_t {
 
 enum class Prop : std::uint8_t {
     NetName, NetClass, Type, Layer, ViaType, Width, Diameter, Hole, PadType, PadShape, PadNumber, Reference, Net,
-    FabProperty,
+    FabProperty, Height, Thickness, AutoThickness, Bold, Italic, Mirrored, Knockout,
+    AutomaticallyUpdateNet, BackCovering, BackPlugging, BackTenting, Capping, CenterX, CenterY, Clearance,
+    ClearanceOverride, CopperLayers, CornerRadius, CornerRadiusRatio, CornerRadiusSize, DoNotPopulate, Enable, EndX,
+    EndY, ExcludeFromBillOfMaterials, ExcludeFromPositionFiles, ExemptFromCourtyardRequirement, Fill, FillMode,
+    Filling, Font, FootprintType, FrontCovering, FrontPlugging, FrontTenting, HatchGap, HatchMinimumHoleRatio,
+    HatchWidth, HoleShape, HoleSizeX, HoleSizeY, HorizontalJustification, KeepOutFootprints, KeepOutPads,
+    KeepOutTracks, KeepOutVias, KeepOutZoneFills, KeepUpright, Keywords, LayerBottom, LayerTop, LibraryDescription,
+    LibraryLink, LineStyle, LineWidth, Locked, MinimumWidth, Name, NotInSchematic, NumberBox, Orientation,
+    PadConnections, PadToDieDelay, PadToDieLength, PinName, PinType, PositionX, PositionY, Radius, RemoveIslands, Shape, SizeX, SizeY,
+    SmoothingAmount, SmoothingEffort, Soldermask, SoldermaskMarginOverride, SolderpasteMarginOverride,
+    SolderpasteMarginRatioOverride, SourceName, SourceType, StartX, StartY, Text, ThermalReliefGap,
+    ThermalReliefSpokeAngle, ThermalReliefSpokeWidth, ThermalSpokeTemplate, VerticalJustification, Visible,
+    ZoneConnectionStyle, NetClassName, EnableTeardrops, BestLengthRatio, MaxLength, BestWidthRatio, MaxWidth,
+    CurvedTeardrops, PreferZoneConnections, AllowTeardropsToSpanTwoTracks, MaxWidthRatio,
 };
 
 enum class Fn : std::uint8_t {
     InDiffPair, IsCoupledDiffPair, HasNetclass, HasExactNetclass, IsPlated, IsMicroVia, IsBlindVia, IsBuriedVia,
     IsBlindBuriedVia, ExistsOnLayer, MemberOfFootprint, MemberOfGroup, MemberOfSheet,
-    MemberOfSheetOrChildren, Area,
+    MemberOfSheetOrChildren, Area, FromToPath,
 };
 
 struct Operand {
     Op op = Op::Number;
     double number = 0;
     std::string str;
+    FromTo path;
     bool wildcard = false;  // string literal holding * or ?
     int item = 0;           // 0 = A, 1 = B, 2 = AB
     Prop prop = Prop::NetName;
@@ -208,6 +245,8 @@ struct Slot {
         std::size_t i = static_cast<std::size_t>(layer) + 1;
         if (key != Layer) {
             if (!it || (key == Net && !it->connected)) return {};
+            // A cached expression cannot tell us if a branch reached fromTo().
+            if (key == Item && it->path_changes) return {};
             i = static_cast<std::size_t>(key == Net ? it->net : it->cache_index);
         }
         if (i >= values.size()) return {};
@@ -519,6 +558,9 @@ private:
         // LIBEVAL passes the text of each argument node to the function during
         // compilation. The function pops the last argument. A property or an
         // operator has no text. getField checks only that an argument exists.
+        // fromToFunc pops two values even during preflight. An empty stack
+        // makes LIBEVAL reject the rule file. An empty string is a value.
+        if (name == "fromto" && field.kids.size() < 2) throw SyntaxError{"missing argument to fromTo()"};
         const bool group_name = name == "memberofgroup" || name == "memberof";
         const bool sheet_name = name == "memberofsheet" || name == "memberofsheetorchildren";
         const bool component_name = name == "hascomponentclass";
@@ -560,7 +602,105 @@ const PropInfo kProps[] = {
     {"NetName", Prop::NetName}, {"NetClass", Prop::NetClass}, {"Type", Prop::Type}, {"Layer", Prop::Layer},
     {"Via_Type", Prop::ViaType}, {"Width", Prop::Width}, {"Diameter", Prop::Diameter}, {"Hole", Prop::Hole},
     {"Pad_Type", Prop::PadType}, {"Pad_Shape", Prop::PadShape}, {"Pad_Number", Prop::PadNumber}, {"Reference", Prop::Reference},
+    {"Height", Prop::Height}, {"Thickness", Prop::Thickness}, {"Auto_Thickness", Prop::AutoThickness},
+    {"Bold", Prop::Bold}, {"Italic", Prop::Italic}, {"Mirrored", Prop::Mirrored}, {"Knockout", Prop::Knockout},
     {"Net", Prop::Net}, {"Fabrication_Property", Prop::FabProperty},
+    {"Automatically_Update_Net", Prop::AutomaticallyUpdateNet},
+    {"Back_covering", Prop::BackCovering},
+    {"Back_plugging", Prop::BackPlugging},
+    {"Back_tenting", Prop::BackTenting},
+    {"Capping", Prop::Capping},
+    {"Center_X", Prop::CenterX},
+    {"Center_Y", Prop::CenterY},
+    {"Clearance", Prop::Clearance},
+    {"Clearance_Override", Prop::ClearanceOverride},
+    {"Copper_Layers", Prop::CopperLayers},
+    {"Corner_Radius", Prop::CornerRadius},
+    {"Corner_Radius_Ratio", Prop::CornerRadiusRatio},
+    {"Corner_Radius_Size", Prop::CornerRadiusSize},
+    {"Do_not_Populate", Prop::DoNotPopulate},
+    {"Enable", Prop::Enable},
+    {"End_X", Prop::EndX},
+    {"End_Y", Prop::EndY},
+    {"Exclude_From_Bill_of_Materials", Prop::ExcludeFromBillOfMaterials},
+    {"Exclude_From_Position_Files", Prop::ExcludeFromPositionFiles},
+    {"Exempt_From_Courtyard_Requirement", Prop::ExemptFromCourtyardRequirement},
+    {"Fill", Prop::Fill},
+    {"Fill_Mode", Prop::FillMode},
+    {"Filling", Prop::Filling},
+    {"Font", Prop::Font},
+    {"Footprint_Type", Prop::FootprintType},
+    {"Front_covering", Prop::FrontCovering},
+    {"Front_plugging", Prop::FrontPlugging},
+    {"Front_tenting", Prop::FrontTenting},
+    {"Hatch_Gap", Prop::HatchGap},
+    {"Hatch_Minimum_Hole_Ratio", Prop::HatchMinimumHoleRatio},
+    {"Hatch_Width", Prop::HatchWidth},
+    {"Hole_Shape", Prop::HoleShape},
+    {"Hole_Size_X", Prop::HoleSizeX},
+    {"Hole_Size_Y", Prop::HoleSizeY},
+    {"Horizontal_Justification", Prop::HorizontalJustification},
+    {"Keep_Out_Footprints", Prop::KeepOutFootprints},
+    {"Keep_Out_Pads", Prop::KeepOutPads},
+    {"Keep_Out_Tracks", Prop::KeepOutTracks},
+    {"Keep_Out_Vias", Prop::KeepOutVias},
+    {"Keep_Out_Zone_Fills", Prop::KeepOutZoneFills},
+    {"Keep_Upright", Prop::KeepUpright},
+    {"Keywords", Prop::Keywords},
+    {"Layer_Bottom", Prop::LayerBottom},
+    {"Layer_Top", Prop::LayerTop},
+    {"Library_Description", Prop::LibraryDescription},
+    {"Library_Link", Prop::LibraryLink},
+    {"Line_Style", Prop::LineStyle},
+    {"Line_Width", Prop::LineWidth},
+    {"Locked", Prop::Locked},
+    {"Minimum_Width", Prop::MinimumWidth},
+    {"Name", Prop::Name},
+    {"Not_in_Schematic", Prop::NotInSchematic},
+    {"Number_Box", Prop::NumberBox},
+    {"Orientation", Prop::Orientation},
+    {"Pad_Connections", Prop::PadConnections},
+    {"Pad_To_Die_Delay", Prop::PadToDieDelay},
+    {"Pad_To_Die_Length", Prop::PadToDieLength},
+    {"Pin_Name", Prop::PinName},
+    {"Pin_Type", Prop::PinType},
+    {"Position_X", Prop::PositionX},
+    {"Position_Y", Prop::PositionY},
+    {"Radius", Prop::Radius},
+    {"Remove_Islands", Prop::RemoveIslands},
+    {"Shape", Prop::Shape},
+    {"Size_X", Prop::SizeX},
+    {"Size_Y", Prop::SizeY},
+    {"Smoothing_Amount", Prop::SmoothingAmount},
+    {"Smoothing_Effort", Prop::SmoothingEffort},
+    {"Soldermask", Prop::Soldermask},
+    {"Soldermask_Margin_Override", Prop::SoldermaskMarginOverride},
+    {"Solderpaste_Margin_Override", Prop::SolderpasteMarginOverride},
+    {"Solderpaste_Margin_Ratio_Override", Prop::SolderpasteMarginRatioOverride},
+    {"Source_Name", Prop::SourceName},
+    {"Source_Type", Prop::SourceType},
+    {"Start_X", Prop::StartX},
+    {"Start_Y", Prop::StartY},
+    {"Text", Prop::Text},
+    {"Thermal_Relief_Gap", Prop::ThermalReliefGap},
+    {"Thermal_Relief_Spoke_Angle", Prop::ThermalReliefSpokeAngle},
+    {"Thermal_Relief_Spoke_Width", Prop::ThermalReliefSpokeWidth},
+    {"Thermal_Spoke_Template", Prop::ThermalSpokeTemplate},
+    {"Vertical_Justification", Prop::VerticalJustification},
+    {"Visible", Prop::Visible},
+    {"Zone_Connection_Style", Prop::ZoneConnectionStyle},
+    {"Net_Class", Prop::NetClassName},
+    {"Enable_Teardrops", Prop::EnableTeardrops},
+    {"Best_Length_Ratio", Prop::BestLengthRatio},
+    {"Max_Length", Prop::MaxLength},
+    {"Best_Width_Ratio", Prop::BestWidthRatio},
+    {"Max_Width", Prop::MaxWidth},
+    {"Curved_Teardrops", Prop::CurvedTeardrops},
+    {"Prefer_Zone_Connections", Prop::PreferZoneConnections},
+    {"Allow_Teardrops_To_Span_Two_Tracks", Prop::AllowTeardropsToSpanTwoTracks},
+    {"Max_Width_Ratio", Prop::MaxWidthRatio},
+    {"Origin_X", Prop::StartX},
+    {"Origin_Y", Prop::StartY},
 };
 
 bool same_property(std::string_view field, std::string_view name) {
@@ -579,6 +719,7 @@ struct FnInfo {
     int args;
 };
 const FnInfo kFns[] = {
+    {"fromto", Fn::FromToPath, AreaFn::IntersectsArea, 2},
     {"indiffpair", Fn::InDiffPair, AreaFn::IntersectsArea, 1},
     {"iscoupleddiffpair", Fn::IsCoupledDiffPair, AreaFn::IntersectsArea, 0},
     {"hasnetclass", Fn::HasNetclass, AreaFn::IntersectsArea, 1},
@@ -605,13 +746,13 @@ const FnInfo kFns[] = {
     {"insidebackcourtyard", Fn::Area, AreaFn::IntersectsBackCourtyard, 1},
 };
 // Functions KiCad has that HyperDRC doesn't evaluate yet.
-const char* const kKnownFns[] = {"fromto", "memberof",
+const char* const kKnownFns[] = {"memberof",
                                   "getfield", "innetchain", "hasnetchain", "innetchainclass", "hascomponentclass",
                                   "customproperty", "hascustomproperty", "isstackedvia"};
 
 class CodeGen {
 public:
-    explicit CodeGen(Condition& c) : c_(c) {}
+    explicit CodeGen(Condition& c, bool text_only = false) : c_(c), text_only_(text_only) {}
 
     std::shared_ptr<Expr> gen(const Node& n) {
         auto e = std::make_shared<Expr>();
@@ -672,6 +813,7 @@ public:
 
 private:
     Condition& c_;
+    bool text_only_;
 
     std::shared_ptr<Expr> unsupported(const std::string& what) {
         if (std::find(c_.unsupported.begin(), c_.unsupported.end(), what) == c_.unsupported.end()) c_.unsupported.push_back(what);
@@ -701,16 +843,21 @@ private:
                 c_.uses_test_layer = true;
                 return e;
             }
-            if (item == 2) throw SyntaxError{"AB has no properties"};
+            // PCBEXPR_UCODE maps AB to A except for its special references.
+            if (item == 2 && (iequals(field.text, "NetName") || iequals(field.text, "NetClass") ||
+                              iequals(field.text, "ComponentClass") || iequals(field.text, "Type")))
+                throw SyntaxError{"AB has no properties of this kind"};
             for (const auto& p : kProps) {
                 if (same_property(field.text, p.name)) {
+                    if (p.prop == Prop::Height || (p.prop > Prop::Knockout && p.prop != Prop::NetClassName))
+                        c_.uses_source = true;
                     e->op = Op::Prop;
                     e->prop = p.prop;
-                    e->item = item;
+                    e->item = item == 2 ? 0 : item;
                     if (p.prop == Prop::Reference || p.prop == Prop::PadNumber) c_.uses_footprint = true;
                     if (p.prop == Prop::Width || p.prop == Prop::Diameter || p.prop == Prop::Hole) c_.uses_sizes = true;
                     if (p.prop == Prop::Layer) c_.uses_layer = true;
-                    if (p.prop != Prop::NetName && p.prop != Prop::NetClass && p.prop != Prop::Net) c_.per_item = true;
+                    if (p.prop != Prop::NetName && p.prop != Prop::NetClass && p.prop != Prop::NetClassName && p.prop != Prop::Net) c_.per_item = true;
                     return e;
                 }
             }
@@ -736,15 +883,21 @@ private:
             e->fn = f.fn;
             e->area = f.area;
             e->item = item;
-            for (const auto& k : field.kids) {
+            for (const auto& k : field.kids)
                 if (k->kind != Node::Str) return unsupported(field.text + "() with an argument that isn't a string");
-                e->str = k->text;
+            if (f.fn == Fn::FromToPath) {
+                // LIBEVAL pushes parameters on its compiler stack in source order.
+                // They run in reverse order, so fromToFunc pops the first as "to".
+                e->path = {field.kids[1]->text, field.kids[0]->text};
+                c_.path_calls.push_back(e->path);
+            } else if (f.args == 1) {
+                e->str = field.kids[0]->text;
             }
             if (f.fn == Fn::Area) c_.geometry = true;
             if (f.fn == Fn::ExistsOnLayer) c_.uses_layer = true;
             if (f.fn != Fn::InDiffPair && f.fn != Fn::IsCoupledDiffPair && f.fn != Fn::HasNetclass && f.fn != Fn::HasExactNetclass)
                 c_.per_item = true;
-            if (f.fn == Fn::ExistsOnLayer)
+            if (f.fn == Fn::ExistsOnLayer && !text_only_)
                 for (const char* nc : kNonCopper)
                     if (kicad_matches(e->str, nc)) return unsupported("existsOnLayer('" + e->str + "') (a non-copper layer)");
             if (f.fn == Fn::MemberOfFootprint) {
@@ -771,7 +924,7 @@ private:
 
 // --- evaluation ---
 
-enum class VK : std::uint8_t { Undefined, Null, Num, Str, NetClass, Net, Layer };
+enum class VK : std::uint8_t { Undefined, Failed, Null, Num, Str, NetClass, NetClassName, PinType, Net, Layer };
 
 struct Value {
     VK k = VK::Undefined;
@@ -789,6 +942,7 @@ struct Ctx {
     Constraint constraint;
     const RuleBindings* bindings = nullptr;
     const BoundRule* rule = nullptr;
+    bool matching = false;  // exclude speculative binding and partial evaluation
 };
 
 const char* type_name(RuleItemType t) {
@@ -800,6 +954,11 @@ const char* type_name(RuleItemType t) {
         case RuleItemType::Zone: return "Zone";
         case RuleItemType::Footprint: return "Footprint";
         case RuleItemType::Graphic: return "Graphic";
+        case RuleItemType::Text: return "Text";
+        case RuleItemType::TextBox: return "Text Box";
+        case RuleItemType::Dimension: return "Dimension";
+        case RuleItemType::Leader: return "Leader";
+        case RuleItemType::TableCell: return "Table Cell";
         case RuleItemType::Other: break;
     }
     return "";
@@ -833,7 +992,9 @@ std::string effective_class(const RuleWorld& w, int net) {
 // The value as a string, without copying where it can (`buf` holds a composite class name).
 std::string_view as_string(const Ctx& c, const Value& v, std::string& buf) {
     switch (v.k) {
+        case VK::PinType:
         case VK::Str: return v.str;
+        case VK::NetClassName:
         case VK::NetClass: return buf = effective_class(c.w, v.item->net);
         case VK::Net: return c.w.net_name(v.item->net);
         case VK::Layer: {
@@ -846,7 +1007,7 @@ std::string_view as_string(const Ctx& c, const Value& v, std::string& buf) {
 
 double as_double(const Value& v) { return v.k == VK::Num ? v.num : 0.0; }
 
-bool is_stringish(VK k) { return k == VK::Str || k == VK::NetClass || k == VK::Net || k == VK::Layer; }
+bool is_stringish(VK k) { return k == VK::PinType || k == VK::NetClassName || k == VK::Str || k == VK::NetClass || k == VK::Net || k == VK::Layer; }
 
 // LIBEVAL::VALUE::EqualTo
 bool base_equal(const Ctx& c, const Value& a, const Value& b) {
@@ -870,6 +1031,14 @@ bool layer_matches(const Ctx& c, int layer, std::string_view pattern) {
 }
 
 bool equal(const Ctx& c, const Value& a, const Value& b) {
+    if (a.k == VK::PinType) {
+        std::string buf;
+        const auto rhs = as_string(c, b, buf);
+        auto matches = [&](std::string_view s) { return iequals(s, rhs) || kicad_matches(rhs, s); };
+        return matches(a.str) || (a.str == "tri_state" && matches("Tri-state")) ||
+               (a.str == "power_in" && matches("Power input")) || (a.str == "power_out" && matches("Power output")) ||
+               (a.str == "no_connect" && matches("Unconnected"));
+    }
     if (a.k == VK::NetClass) {
         if (b.k == VK::NetClass) {
             const auto x = static_cast<std::size_t>(a.item->net), y = static_cast<std::size_t>(b.item->net);
@@ -922,46 +1091,358 @@ Value string_value(std::string_view s) {
     return r;
 }
 
+Value optional_number(std::optional<double> n) {
+    if (n) return number(*n);
+    Value v;
+    v.k = VK::Null;
+    return v;
+}
+
+// The UI conversion in PCBEXPR_VAR_REF needs a unit. A bare pad number is a string.
+Value field_value(std::string_view text) {
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == text.npos) return string_value(text);
+    const auto s = text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+    const auto end = s.find_first_not_of("0123456789.,+-");
+    if (!end || end == s.npos) return string_value(text);
+    const auto unit = s.substr(s.find_first_not_of(" \t\r\n", end));
+    static constexpr std::pair<std::string_view, double> scales[] = {
+        {"mm", 1e6}, {"um", 1e3}, {"\xC2\xB5m", 1e3}, {"\xCE\xBCm", 1e3}, {"cm", 1e7},
+        {"mil", 25400}, {"mils", 25400}, {"thou", 25400}, {"in", 25.4e6}, {"\"", 25.4e6},
+        {"oz", 1.37 * 25400}, {"ra", 180e6 / 3.141592653589793}, {"fs", 1e3}, {"ps", 1e6},
+        {"ps/in", 1e6 / 25.4}, {"ps/cm", 1e5}, {"ps/mm", 1e6}};
+    for (auto [name, scale] : scales) {
+        if (!iequals(unit, name)) continue;
+        std::string digits(s.substr(0, end));
+        std::replace(digits.begin(), digits.end(), ',', '.');
+        double d = 0;
+        if (parse_number(digits, d)) return number(d * scale);
+    }
+    return string_value(text);
+}
+
+Value zone_connection(int mode) {
+    static constexpr const char* names[] = {"Inherited", "None", "Thermal reliefs", "Solid", "Thermal reliefs for PTH"};
+    return mode >= -1 && mode <= 3 ? string_value(names[mode + 1]) : Value{};
+}
+
+Value via_option(std::optional<bool> value, const char* yes, const char* no) {
+    return string_value(!value ? "From board stackup" : *value ? yes : no);
+}
+
+Value via_property(const Via& via, Prop p) {
+    switch (p) {
+        case Prop::AutomaticallyUpdateNet: return number(!via.free);
+        case Prop::LayerTop:
+        case Prop::LayerBottom: {
+            Value v;
+            v.k = VK::Layer;
+            v.layer = p == Prop::LayerTop ? via.layer_from : via.layer_to;
+            return v;
+        }
+        case Prop::FrontTenting:
+        case Prop::BackTenting: return via_option(via.tenting[p == Prop::BackTenting], "Tented", "Not tented");
+        case Prop::FrontCovering:
+        case Prop::BackCovering: return via_option(via.covering[p == Prop::BackCovering], "Covered", "Not covered");
+        case Prop::FrontPlugging:
+        case Prop::BackPlugging: return via_option(via.plugging[p == Prop::BackPlugging], "Plugged", "Not plugged");
+        case Prop::Capping: return via_option(via.capping, "Capped", "Not capped");
+        case Prop::Filling: return via_option(via.filling, "Filled", "Not filled");
+        default: return {};
+    }
+}
+
+Value pad_property(const Pad& pad, Prop p) {
+    const Vec size = pad.copper.empty() ? Vec{} : pad.copper.front().size;
+    switch (p) {
+        case Prop::PinName: return field_value(pad.pin_name);
+        case Prop::PinType: {
+            Value v = string_value(pad.pin_type);
+            v.k = VK::PinType;
+            return v;
+        }
+        case Prop::Orientation: {
+            const double angle = std::fmod(pad.angle, 360.0);
+            return number(angle < 0 ? angle + 360 : angle);
+        }
+        case Prop::SizeX: return number(size.x);
+        case Prop::SizeY: return number(size.y);
+        case Prop::CornerRadiusRatio: return number(pad.corner_ratio);
+        case Prop::CornerRadiusSize: return number(std::round(pad.corner_ratio * std::min(size.x, size.y)));
+        case Prop::HoleShape: return string_value(pad.oblong ? "Oblong" : "Round");
+        case Prop::HoleSizeX: return number(pad.drill.x);
+        case Prop::HoleSizeY: return number(pad.drill.y);
+        case Prop::CopperLayers: {
+            static constexpr const char* names[] = {"All copper layers", "Connected layers only",
+                "Front, back and connected layers", "Start and end layers only"};
+            return string_value(names[static_cast<int>(pad.unused)]);
+        }
+        case Prop::PadToDieLength: return number(pad.die_length);
+        case Prop::PadToDieDelay: return number(pad.die_delay);
+        case Prop::ClearanceOverride: return optional_number(pad.clearance);
+        case Prop::SoldermaskMarginOverride: return optional_number(pad.mask_margin);
+        case Prop::SolderpasteMarginOverride: return optional_number(pad.paste_margin);
+        case Prop::SolderpasteMarginRatioOverride: return optional_number(pad.paste_ratio);
+        case Prop::ZoneConnectionStyle: return zone_connection(pad.zone_connect);
+        case Prop::ThermalReliefSpokeWidth: return optional_number(pad.thermal_width);
+        case Prop::ThermalReliefSpokeAngle: return number(pad.thermal_angle);
+        case Prop::ThermalReliefGap: return optional_number(pad.thermal_gap);
+        default: return {};
+    }
+}
+
+Value footprint_property(const Footprint& fp, Prop p) {
+    switch (p) {
+        case Prop::Orientation: {
+            const double angle = std::fmod(fp.angle, 360.0);
+            return number(angle <= -180 ? angle + 360 : angle > 180 ? angle - 360 : angle);
+        }
+        case Prop::LibraryLink: return field_value(fp.lib_id);
+        case Prop::LibraryDescription: return field_value(fp.description);
+        case Prop::Keywords: return field_value(fp.keywords);
+        case Prop::FootprintType: return string_value(fp.has_attribute("smd") ? "SMD" :
+            fp.has_attribute("through_hole") ? "Through hole" : "Unspecified");
+        case Prop::NotInSchematic: return number(fp.has_attribute("board_only"));
+        case Prop::ExcludeFromPositionFiles: return number(fp.has_attribute("exclude_from_pos_files"));
+        case Prop::ExcludeFromBillOfMaterials: return number(fp.has_attribute("exclude_from_bom"));
+        case Prop::DoNotPopulate: return number(fp.has_attribute("dnp"));
+        case Prop::ExemptFromCourtyardRequirement: return number(fp.has_attribute("allow_missing_courtyard"));
+        case Prop::ClearanceOverride: return optional_number(fp.clearance);
+        case Prop::SolderpasteMarginOverride: return optional_number(fp.paste_margin);
+        case Prop::SolderpasteMarginRatioOverride: return optional_number(fp.paste_ratio);
+        case Prop::ZoneConnectionStyle: return zone_connection(fp.zone_connect);
+        default: return {};
+    }
+}
+
+Value zone_property(const Zone& z, Prop p) {
+    switch (p) {
+        case Prop::Name: return field_value(z.name);
+        // ZONE_SETTINGS initializes these three flags even on a copper pour.
+        case Prop::KeepOutTracks: return number(!z.rule_area || z.no_tracks);
+        case Prop::KeepOutVias: return number(!z.rule_area || z.no_vias);
+        case Prop::KeepOutPads: return number(!z.rule_area || z.no_pads);
+        case Prop::KeepOutZoneFills: return number(z.no_pours);
+        case Prop::KeepOutFootprints: return number(z.no_footprints);
+        case Prop::Enable: return number(z.placement);
+        case Prop::SourceType: return string_value(z.source_type);
+        case Prop::SourceName: return field_value(z.source_name);
+        case Prop::FillMode: return string_value(z.hatch ? "Hatch pattern" : "Solid fill");
+        case Prop::HatchWidth: return number(z.hatch_width);
+        case Prop::HatchGap: return number(z.hatch_gap);
+        case Prop::HatchMinimumHoleRatio: return number(z.hatch_min);
+        case Prop::SmoothingEffort: return number(z.smoothing_effort);
+        case Prop::SmoothingAmount: return number(z.smoothing_amount);
+        case Prop::RemoveIslands: return string_value(z.remove_islands == 0 ? "Always" : z.remove_islands == 1 ? "Never" : "Below area limit");
+        case Prop::Clearance: return number(z.rule_area ? 0 : z.clearance.value_or(500000));
+        case Prop::MinimumWidth: return number(z.min_width);
+        case Prop::PadConnections: return zone_connection(z.zone_connect);
+        // PCBEXPR_VAR_REF asks for optional<int> on both pads and zones.
+        // A zone stores int. KiCad fails this operand order at the read.
+        case Prop::ThermalReliefGap:
+        case Prop::ThermalReliefSpokeWidth: {
+            Value failed;
+            failed.k = VK::Failed;
+            return failed;
+        }
+        default: return {};
+    }
+}
+
+Value shape_property(const GraphicGeom& g, Prop p) {
+    // EDA_SHAPE registers Center X/Y with the Start getters. A polygon keeps its
+    // vertices in the polygon set, separate from the two endpoint fields.
+    const bool endpoints = g.shape != GraphicShape::Poly && !g.pts.empty();
+    Vec a = endpoints ? g.pts.front() : g.poly_start, b = endpoints ? g.pts.back() : g.poly_end;
+    if (g.shape == GraphicShape::Arc && g.arc_reversed) std::swap(a, b);
+    switch (p) {
+        case Prop::StartX: case Prop::CenterX: return number(a.x);
+        case Prop::StartY: case Prop::CenterY: return number(a.y);
+        case Prop::EndX: return number(b.x);
+        case Prop::EndY: return number(b.y);
+        case Prop::Shape: {
+            static constexpr const char* names[] = {"Segment", "Arc", "Circle", "Rectangle", "Polygon", "Bezier"};
+            return string_value(names[static_cast<int>(g.shape)]);
+        }
+        case Prop::Radius: {
+            const double r = g.shape == GraphicShape::Circle ? length(a - b) :
+                g.shape == GraphicShape::Arc ? length(graphic_position(g) - a) : 0;
+            return number(std::clamp(std::round(r), 1.0, 1073741824.0));
+        }
+        case Prop::Height: return number(g.shape == GraphicShape::Rect ? b.y - a.y : 0);
+        case Prop::CornerRadius: return number(g.corner_radius);
+        case Prop::LineWidth: return number(g.width);
+        case Prop::LineStyle: return string_value(g.style);
+        case Prop::Fill: return string_value(g.fill);
+        case Prop::NumberBox: case Prop::ThermalSpokeTemplate: return number(0);  // pad editor proxies only
+        case Prop::Soldermask: return number(g.soldermask);
+        case Prop::SoldermaskMarginOverride: return optional_number(g.mask_margin);
+        default: return {};
+    }
+}
+
+// Resolve on the source item first. Only a missing property can use the parent
+// footprint. An empty optional on a pad is null and stops the lookup.
+Value source_property(const RuleItem& it, Prop p) {
+    if (!it.board) return {};
+    const Board& board = *it.board;
+    const auto i = it.index;
+    const auto* fp = it.footprint < 0 ? nullptr : &board.footprints[static_cast<std::size_t>(it.footprint)];
+    auto locked = [&](bool own, int group) {
+        for (int g = group; g >= 0; g = board.groups[static_cast<std::size_t>(g)].parent)
+            if (board.groups[static_cast<std::size_t>(g)].locked) return number(1);
+        return number(own);
+    };
+    auto position = [&](Vec at) { return number(p == Prop::PositionX ? at.x : at.y); };
+    const bool pos = p == Prop::PositionX || p == Prop::PositionY;
+    if (p >= Prop::EnableTeardrops && (it.connected || it.net_props)) {
+        static constexpr Teardrops defaults;
+        const auto& td = it.type == RuleItemType::Pad ? board.pads[i].teardrops :
+                         it.type == RuleItemType::Via ? board.vias[i].teardrops : defaults;
+        switch (p) {
+            case Prop::EnableTeardrops: return number(td.enabled);
+            case Prop::BestLengthRatio: return number(td.length_ratio);
+            case Prop::MaxLength: return number(td.max_length);
+            case Prop::BestWidthRatio: return number(td.width_ratio);
+            case Prop::MaxWidth: return number(td.max_width);
+            case Prop::CurvedTeardrops: return number(td.curved);
+            case Prop::PreferZoneConnections: return number(td.prefer_zones);
+            case Prop::AllowTeardropsToSpanTwoTracks: return number(td.two_tracks);
+            case Prop::MaxWidthRatio: return number(td.filter_ratio);
+            default: break;
+        }
+    }
+    if (it.type == RuleItemType::Track || it.type == RuleItemType::Arc) {
+        const auto& track = board.tracks[i];
+        switch (p) {
+            case Prop::StartX: return number(track.a.x);
+            case Prop::StartY: return number(track.a.y);
+            case Prop::EndX: return number(track.b.x);
+            case Prop::EndY: return number(track.b.y);
+            case Prop::Locked: return locked(track.locked, track.group);
+            case Prop::Soldermask: return number(track.soldermask);
+            case Prop::SoldermaskMarginOverride: return optional_number(track.mask_margin);
+            default: return {};
+        }
+    }
+    if (it.type == RuleItemType::Via) {
+        const auto& via = board.vias[i];
+        if (pos) return position(via.at);
+        if (p == Prop::Locked) return locked(via.locked, via.group);
+        return via_property(via, p);
+    }
+    Value v;
+    if (it.type == RuleItemType::Pad) {
+        const auto& pad = board.pads[i];
+        if (pos) return position(pad.at);
+        v = pad_property(pad, p);
+    } else if (it.type == RuleItemType::Zone) {
+        const auto& z = board.zones[i];
+        if (pos) return position(z.outline.empty() || z.outline.front().empty() ? Vec{} : z.outline.front().front());
+        if (p == Prop::Locked) return locked(z.locked, z.group);
+        v = zone_property(z, p);
+    } else if (it.type == RuleItemType::Graphic) {
+        if (it.edge && i >= board.edges.size()) return {};
+        const EdgeSeg* edge = it.edge ? &board.edges[i] : nullptr;
+        const auto source = edge ? static_cast<std::size_t>(edge->item) : i;
+        if (edge && source >= board.edge_shapes.size()) return {};
+        const auto& g = edge ? board.edge_shapes[source] : board.graphics[i].geom;
+        if (p == Prop::Locked) return locked(g.locked, edge ? edge->group : board.graphics[i].group);
+        // DRC_TEST_PROVIDER_EDGE_CLEARANCE uses clones with zero stroke width.
+        // Each side of an unfilled rectangle or polygon is a separate segment.
+        if (edge && p == Prop::LineWidth) return number(0);
+        if (edge && g.fill != "Solid" && (g.shape == GraphicShape::Rect || g.shape == GraphicShape::Poly)) {
+            Vec a = edge->a, b = edge->b;
+            if (g.shape == GraphicShape::Rect && (a.x > b.x || a.y > b.y)) std::swap(a, b);
+            if (pos) return position(a);
+            switch (p) {
+                case Prop::Shape: return string_value("Segment");
+                case Prop::StartX: case Prop::CenterX: return number(a.x);
+                case Prop::StartY: case Prop::CenterY: return number(a.y);
+                case Prop::EndX: return number(b.x);
+                case Prop::EndY: return number(b.y);
+                case Prop::Height: return number(0);
+                default: break;
+            }
+        }
+        if (pos) return position(graphic_position(g));
+        v = shape_property(g, p);
+    } else if (it.text) {
+        const auto& t = *it.text;
+        if ((t.kind == Text::Dimension || t.kind == Text::Leader) && (p == Prop::Text || p == Prop::Orientation)) return {};
+        if (pos) return position(t.at);
+        switch (p) {
+            case Prop::Locked: return locked(t.locked, t.group);
+            case Prop::Orientation: return number(t.angle);
+            case Prop::Visible: return number(1);  // the text checker only sees visible items
+            case Prop::Text: return field_value(t.value);
+            case Prop::Name: return t.field.empty() ? Value{} : field_value(t.field);
+            case Prop::Font: return string_value(t.font);
+            case Prop::HorizontalJustification: return string_value(t.horizontal);
+            case Prop::VerticalJustification: return string_value(t.vertical);
+            case Prop::KeepUpright: return t.kind == Text::Box || t.kind == Text::Cell ? Value{} : number(t.keep_upright);
+            default: break;
+        }
+    }
+    if (v.k != VK::Undefined || !fp) return v;
+    if (p == Prop::Locked) return locked(fp->locked, fp->group);  // PAD masks Locked
+    if (pos) return position(fp->at);
+    return footprint_property(*fp, p);
+}
+
 Value property(const Ctx& c, const Operand& e) {
     const RuleItem* it = c.items[e.item];
     Value v;
     if (!it) return v;
     switch (e.prop) {
         case Prop::NetName:
-            if (!it->connected) return v;
+            if (!it->connected && !it->net_props) return v;
             v.k = VK::Net;
             v.item = it;
             return v;
+        case Prop::NetClassName:
         case Prop::NetClass:
-            if (!it->connected) return v;
-            v.k = VK::NetClass;
+            if (!it->connected && !it->net_props) return v;
+            v.k = e.prop == Prop::NetClassName ? VK::NetClassName : VK::NetClass;
             v.item = it;
             return v;
         case Prop::Type: return string_value(type_name(it->type));
         case Prop::Layer:
-            if (it->layer < 0) return v;  // vias and pads hide Layer
+            if (it->layer < 0) return v;  // vias hide Layer
             v.k = VK::Layer;
             v.layer = it->layer;
             return v;
         case Prop::ViaType: return it->type == RuleItemType::Via ? string_value(via_type_name(it->via_type)) : v;
-        case Prop::Width: return it->width >= 0 ? number(it->width) : v;
+        case Prop::Height: return it->text ? number(it->text->height) : source_property(*it, e.prop);
+        case Prop::Thickness:
+            if (!it->text) return v;
+            return number(it->text->pen == 0 ? it->text->thickness : it->text->pen);
+        case Prop::AutoThickness: return it->text ? number(it->text->pen == 0) : v;
+        case Prop::Bold: return it->text ? number(it->text->bold) : v;
+        case Prop::Italic: return it->text ? number(it->text->italic) : v;
+        case Prop::Mirrored: return it->text ? number(it->text->mirrored) : v;
+        case Prop::Knockout: return it->text ? number(it->text->knockout) : v;
+        case Prop::Width:
+            // A footprint rectangle can have a signed width of exactly -1 nm.
+            return it->type == RuleItemType::Graphic || it->width != -1 ? number(it->width) : v;
         case Prop::Diameter: return it->diameter >= 0 ? number(it->diameter) : v;
-        case Prop::Hole: return it->hole >= 0 ? number(it->hole) : v;
+        // GetDrillValue can return -1 nm when Default omits the field.
+        case Prop::Hole: return it->type == RuleItemType::Via ? number(it->hole) : v;
         case Prop::PadType: return it->type == RuleItemType::Pad ? string_value(pad_type_name(it->pad_type)) : v;
         case Prop::PadShape: return it->type == RuleItemType::Pad ? string_value(pad_shape_name(it->pad_shape)) : v;
-        case Prop::PadNumber: return it->type == RuleItemType::Pad ? string_value(it->pad_number) : v;
+        case Prop::PadNumber: return it->type == RuleItemType::Pad ? field_value(it->pad_number) : v;
         case Prop::Reference:
-            return it->footprint >= 0 ? string_value(c.w.footprint_reference(it->footprint)) : v;
+            return it->footprint >= 0 ? field_value(c.w.footprint_reference(it->footprint)) : v;
         case Prop::Net:  // the net's number: compare it with another item's (equal nets, equal numbers)
-            return it->connected ? number(it->net) : v;
+            return it->connected || it->net_props ? number(it->net) : v;
         case Prop::FabProperty: {
             static const char* const kNames[] = {"None", "BGA pad", "Fiducial, global to board", "Fiducial, local to footprint",
                                                  "Test point pad", "Heatsink pad", "Castellated pad", "Mechanical pad", "Press-fit pad"};
             if (it->type != RuleItemType::Pad || it->fab_property < 0 || it->fab_property > 8) return v;
             return string_value(kNames[it->fab_property]);
         }
+        default: return source_property(*it, e.prop);
     }
-    return v;
 }
 
 bool in_diff_pair(const Ctx& c, const RuleItem* it, const std::string& arg) {
@@ -1019,6 +1500,13 @@ bool in_sheet(const Ctx& c, int fp, std::string_view pattern, bool children) {
 Value call(const Ctx& c, const Operand& e) {
     const RuleItem* it = e.item == 2 ? c.items[0] : c.items[e.item];
     switch (e.fn) {
+        case Fn::FromToPath:
+            if (c.matching && it && it->path_changes) {
+                const auto& changes = *it->path_changes;
+                if (std::find(changes.calls.begin(), changes.calls.end(), e.path) != changes.calls.end())
+                    changes.evaluated.store(true, std::memory_order_relaxed);
+            }
+            return number(it && std::find(it->paths.begin(), it->paths.end(), e.path) != it->paths.end());
         case Fn::InDiffPair: return number(in_diff_pair(c, it, e.str));
         case Fn::IsCoupledDiffPair: {
             const RuleItem* a = c.items[0];
@@ -1046,6 +1534,7 @@ Value call(const Ctx& c, const Operand& e) {
         case Fn::IsBlindBuriedVia: return number(it && it->type == RuleItemType::Via && (it->via_type == 1 || it->via_type == 2));
         case Fn::ExistsOnLayer: {
             if (!it || e.str.empty()) return number(0);
+            if (it->text) return number(layer_matches(c, it->layer, e.str));
             for (int l = 0; l < c.w.copper_layers() && l < 64; ++l)
                 if ((it->layers >> l & 1u) && layer_matches(c, l, e.str)) return number(1);
             return number(0);
@@ -1110,15 +1599,20 @@ Value eval(const Ctx& c, const Expr& e) {
         }
         case Op::Call: return call(c, e);
         case Op::Unsupported: return Value{};
-        case Op::Not: return number(as_double(eval(c, *e.kids[0])) == 0.0);
-        // Conditions have no side effects: stop as soon as the answer is known.
-        case Op::And: return number(as_double(eval(c, *e.kids[0])) != 0.0 && as_double(eval(c, *e.kids[1])) != 0.0);
-        case Op::Or: return number(as_double(eval(c, *e.kids[0])) != 0.0 || as_double(eval(c, *e.kids[1])) != 0.0);
         default: break;
     }
-    Value a = eval(c, *e.kids[0]);
-    Value b = eval(c, *e.kids[1]);
+    // A failed property read aborts this operand order, even inside
+    // arithmetic or negation. Only evaluate a branch if it is reached.
+    const Value a = eval(c, *e.kids[0]);
+    if (a.k == VK::Failed) return a;
+    if (e.op == Op::Not) return number(as_double(a) == 0);
+    if (e.op == Op::And && as_double(a) == 0) return number(0);
+    if (e.op == Op::Or && as_double(a) != 0) return number(1);
+    const Value b = eval(c, *e.kids[1]);
+    if (b.k == VK::Failed) return b;
     switch (e.op) {
+        case Op::And:
+        case Op::Or: return number(as_double(b) != 0);
         case Op::Add: return number(as_double(a) + as_double(b));
         case Op::Sub: return number(as_double(a) - as_double(b));
         case Op::Mul: return number(as_double(a) * as_double(b));
@@ -1298,6 +1792,7 @@ Value execute(const Ctx& c, const Program& p, std::size_t last) {
             case Op::Number: case Op::String: case Op::Null: case Op::Prop:
             case Op::LayerL: case Op::Call: case Op::Unsupported:
                 stack[n++] = leaf(c, ins);
+                if (stack[n - 1].k == VK::Failed) return stack[n - 1];
                 break;
             default:
                 --n;
@@ -1351,7 +1846,7 @@ bool reference_condition(std::string_view text, const RuleWorld& w, const RuleIt
 }
 #endif
 
-static Condition compile_expression(std::string_view text, bool rule_condition) {
+static Condition compile_expression(std::string_view text, bool rule_condition, bool text_only = false) {
     Condition c;
     c.text = std::string(text);
     try {
@@ -1359,7 +1854,7 @@ static Condition compile_expression(std::string_view text, bool rule_condition) 
         NodeP tree = p.parse(rule_condition);
         auto program = std::make_shared<Program>();
         EmptyWorld empty;
-        emit(*program, *CodeGen(c).gen(*tree), 1, {empty, {nullptr, nullptr}, -1, Constraint::Other});
+        emit(*program, *CodeGen(c, text_only).gen(*tree), 1, {empty, {nullptr, nullptr}, -1, Constraint::Other});
         c.root = std::move(program);
     } catch (const SyntaxError& e) {
         c.error = e.what;
@@ -1409,7 +1904,13 @@ void bind_values(Slot& slot, const RuleWorld& w, const Program& p, std::size_t i
         net.net = static_cast<int>(j);
         const RuleItem& it = slot.key == Slot::Item ? items[j] : net;
         int layer = slot.key == Slot::Layer ? static_cast<int>(j) - 1 : -1;
-        auto value = [&] { return execute({w, {&it, &it}, layer, Constraint::Other}, p, i).num; };
+        auto value = [&] {
+            const auto v = execute({w, {&it, &it}, layer, Constraint::Other}, p, i);
+            // Do not cache a failed read as zero. The caller may negate it
+            // or take another branch instead of stopping the expression.
+            if (v.k == VK::Failed) slot.end = 0;
+            return v.num;
+        };
         if (ins.op == Op::Call && (ins.fn == Fn::MemberOfSheet || ins.fn == Fn::MemberOfSheetOrChildren) && it.footprint >= 0) {
             auto [pos, added] = sheets.try_emplace(w.footprint_sheet(it.footprint));
             if (added) pos->second = value();
@@ -1497,7 +1998,7 @@ bool matches(const RuleBindings* bindings, std::size_t index, const Condition& c
     const Program& p = *cond.root;
     const BoundRule* rule = bindings ? &bindings->rules[index] : nullptr;
     auto test = [&] {
-        Ctx c{w, {&a, b}, layer, constraint, bindings, rule};
+        Ctx c{w, {&a, b}, layer, constraint, bindings, rule, true};
         if (as_double(execute(c, p, p.code.size() - 1)) != 0) return true;
         if (!b) return false;
         std::swap(c.items[0], c.items[1]);
@@ -1527,6 +2028,13 @@ bool evaluate(const Condition& cond, const RuleWorld& w, const RuleItem& a, cons
 bool possible(const RuleBindings* bindings, std::size_t index, const Condition& cond, const RuleWorld& w,
               const RuleItem& x, int side, int layer, Constraint constraint) {
     if (!cond.root) return false;
+    // The broad phase must retain pairs a different path could select.
+    // Only the full condition can decide whether it reads the changed call.
+    if (x.path_changes) {
+        const auto& changes = x.path_changes->calls;
+        for (const auto& call : cond.path_calls)
+            if (std::find(changes.begin(), changes.end(), call) != changes.end()) return true;
+    }
     Ctx c{w, {side == 0 ? &x : nullptr, side == 0 ? nullptr : &x}, layer, constraint, bindings,
           bindings ? &bindings->rules[index] : nullptr};
     return partial(c, *cond.root, cond.root->code.size() - 1, side == 0 ? kB : kA) != Tri::No;
@@ -1536,19 +2044,44 @@ bool may_hold(const Condition& cond, const RuleWorld& w, const RuleItem& x, int 
     return possible(nullptr, 0, cond, w, x, side, layer, constraint);
 }
 
-std::optional<double> evaluate_number(std::string_view text) {
+static std::optional<double> evaluate_limit(std::string_view text, Constraint type) {
     Condition c = compile_condition(text);
     if (!c.root || !c.unsupported.empty()) return std::nullopt;
     EmptyWorld w;
     RuleItem none;
     Ctx ctx{w, {&none, nullptr}, -1, Constraint::Other};
     Value v = execute(ctx, *c.root, c.root->code.size() - 1);
-    if (v.k != VK::Num || !std::isfinite(v.num)) return std::nullopt;
+    if (v.k != VK::Num) return std::nullopt;
+    if (type == Constraint::ViaCount) {
+        // KiCad 10.0.9 KiROUND calls llround before clamping to int. On Linux
+        // x86-64 an invalid conversion gives LLONG_MIN. Keep that result on
+        // every platform without invoking an out-of-range conversion.
+        if (!std::isfinite(v.num) || v.num >= 0x1p63) return std::numeric_limits<int>::min();
+        return std::clamp(v.num, double(std::numeric_limits<int>::min()), double(std::numeric_limits<int>::max()));
+    }
+    if (!std::isfinite(v.num)) return std::nullopt;
     return v.num;
+}
+
+std::optional<double> evaluate_number(std::string_view text) {
+    return evaluate_limit(text, Constraint::Other);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Rule files
+
+bool tuning_pair(const RuleWorld& world, const RuleItem& a, const RuleItem* b, Constraint c) {
+    if (c != Constraint::Clearance) return in_diff_pair({world, {&a, b}, a.layer, c}, &a, "*");
+    std::string other, base;
+    return b && b->connected && a.net && match_dp_suffix(world.net_name(a.net), other, base) &&
+           world.net_name(b->net) == other;
+}
+
+bool DruRule::physical_area_query() const {
+    return condition && condition->geometry && std::any_of(constraints.begin(), constraints.end(), [](const RuleConstraint& c) {
+        return c.type == Constraint::PhysicalClearance || c.type == Constraint::PhysicalHoleClearance;
+    });
+}
 
 bool DruRule::checked() const {
     return std::any_of(constraints.begin(), constraints.end(), [](const RuleConstraint& c) { return constraint_checked(c.type); });
@@ -1603,6 +2136,18 @@ Constraint constraint_of(const std::string& name) {
         {"creepage", Constraint::Creepage},
         {"track_angle", Constraint::TrackAngle},
         {"track_segment_length", Constraint::TrackSegmentLength},
+        {"length", Constraint::Length},
+        {"skew", Constraint::Skew},
+        {"via_count", Constraint::ViaCount},
+        {"via_dangling", Constraint::ViaDangling},
+        {"zone_connection", Constraint::ZoneConnection},
+        {"thermal_relief_gap", Constraint::ThermalGap},
+        {"min_resolved_spokes", Constraint::MinSpokes},
+        {"diff_pair_gap", Constraint::DiffPairGap},
+        {"diff_pair_uncoupled", Constraint::DiffPairUncoupled},
+        {"text_height", Constraint::TextHeight},
+        {"text_thickness", Constraint::TextThickness},
+        {"courtyard_clearance", Constraint::CourtyardClearance},
     };
     auto it = kTypes.find(name);
     return it == kTypes.end() ? Constraint::Other : it->second;
@@ -1655,9 +2200,20 @@ bool is_dsn_number(std::string_view s) {
     return digits && i == n;
 }
 
+// DSNLEXER::isNumber checks the entire unquoted token before the
+// rule reader takes the integer prefix for min_resolved_spokes.
+bool dsn_number(const SNode& token) { return !token.is_list && !token.quoted && is_dsn_number(token.atom); }
+
+// KiCad 10.0.9 casts strtol to int. Read the same 64-bit prefix as on
+// Linux even where long has only 32 bits. A fraction or exponent ends it.
+int dsn_integer(const SNode& token) {
+    return static_cast<int>(std::strtoll(token.atom.c_str(), nullptr, 10));
+}
+
 class RuleReader {
 public:
-    RuleReader(RuleFile& f, const std::vector<std::vector<std::string>>& layers) : f_(f), layers_(layers) {}
+    RuleReader(RuleFile& f, const std::vector<std::vector<std::string>>& layers,
+               const std::vector<std::pair<std::string, std::string>>& other) : f_(f), layers_(layers), other_(other) {}
 
     void read(const SNode& root) {
         bool have_version = false;
@@ -1689,6 +2245,7 @@ public:
 private:
     RuleFile& f_;
     const std::vector<std::vector<std::string>>& layers_;
+    const std::vector<std::pair<std::string, std::string>>& other_;
 
     void error(int line, const std::string& what) { f_.errors.push_back("line " + std::to_string(line) + ": " + what); }
 
@@ -1709,6 +2266,12 @@ private:
             return;
         }
         r.name = n.items[1].atom;
+        // Only text rules can use existsOnLayer for non-copper layers.
+        // A condition can come before its constraints.
+        const auto constraints = n.find_all("constraint");
+        const bool text_only = !constraints.empty() && std::all_of(constraints.begin(), constraints.end(), [](const SNode* k) {
+            return k->size() > 1 && (k->items[1].atom == "text_height" || k->items[1].atom == "text_thickness");
+        });
         for (std::size_t i = 2; i < n.items.size(); ++i) {
             const SNode& c = n.items[i];
             if (!c.is_list) {
@@ -1723,7 +2286,7 @@ private:
                     error(c.line, "rule '" + r.name + "': missing condition expression");
                     continue;
                 }
-                Condition cond = compile_expression(c.items[1].atom, true);
+                Condition cond = compile_expression(c.items[1].atom, true, text_only);
                 if (!cond.error.empty()) error(c.line, "rule '" + r.name + "': could not parse expression '" + cond.text + "': " + cond.error);
                 r.condition = std::move(cond);
             } else if (h == "layer") {
@@ -1738,17 +2301,26 @@ private:
                 error(c.line, "rule '" + r.name + "': unrecognized item '" + h + "'");
             }
         }
-        // Texts and graphics aren't read, so a rule disallowing them can't be enforced.
-        for (const auto& k : r.constraints)
-            if (k.type == Constraint::Disallow && (k.disallow & (disallow::kTexts | disallow::kGraphics))) {
-                r.not_applied.push_back("disallow text or graphic: HyperDRC doesn't check texts and graphics");
+        // Text geometry is not available for area conditions or disallow rules.
+        for (const auto& k : r.constraints) {
+            if ((k.type == Constraint::TextHeight || k.type == Constraint::TextThickness) && r.condition && r.condition->geometry) {
+                r.not_applied.push_back("area conditions need text geometry");
                 break;
             }
+            if (k.type != Constraint::Disallow) continue;
+            if (k.disallow & disallow::kTexts) {
+                r.not_applied.push_back("disallow text: HyperDRC does not check text geometry");
+                break;
+            }
+            if ((k.disallow & disallow::kGraphics) && (r.layers.any || r.layers.non_copper)) {
+                r.not_applied.push_back("disallow graphic: HyperDRC checks graphics on copper layers only, so the rule must name them (layer ...)");
+                break;
+            }
+        }
         if (r.condition && r.condition->text.find("${") != std::string::npos)
             r.not_applied.push_back("condition uses text variables, which HyperDRC doesn't expand");
-        if (r.condition) {
+        if (r.condition)
             for (const auto& u : r.condition->unsupported) r.not_applied.push_back("condition uses " + u + ", which HyperDRC doesn't evaluate yet");
-        }
         f_.rules.push_back(std::move(r));
     }
 
@@ -1780,6 +2352,10 @@ private:
                 }
         for (const char* nc : kNonCopper)
             if (kicad_matches(name, nc)) any = r.layers.non_copper = true;
+        for (const auto& [layer, alias] : other_)
+            if (kicad_matches(name, layer) || (!alias.empty() && kicad_matches(name, alias))) any = r.layers.non_copper = true;
+        for (int k = 1; !any && k <= 45; ++k)
+            if (kicad_matches(name, "User." + std::to_string(k))) any = r.layers.non_copper = true;
         // Copper layers this board doesn't have still name a layer: the rule applies nowhere.
         if (!any && kicad_matches(name, "F.Cu")) any = true;
         if (!any && kicad_matches(name, "B.Cu")) any = true;
@@ -1812,44 +2388,83 @@ private:
             r.constraints.push_back(std::move(k));
             return;
         }
-        if (k.type == Constraint::Other) {  // not checked: its arguments don't matter here
+        if (k.type == Constraint::MinSpokes || k.type == Constraint::ZoneConnection) {
+            const std::string arg = c.size() == 3 ? c.items[2].atom : "";
+            if (k.type == Constraint::MinSpokes) {
+                if (c.size() == 3 && dsn_number(c.items[2])) k.min = dsn_integer(c.items[2]);
+            } else if (arg == "none") k.min = 0;
+            else if (arg == "thermal_reliefs") k.min = 1;
+            else if (arg == "solid") k.min = 2;
+            if (!k.min) error(c.line, "rule '" + r.name + "': invalid " + k.name + " value");
             r.constraints.push_back(std::move(k));
             return;
         }
+        // via_dangling has no value: only the rule's severity counts. Other: not checked, so its
+        // arguments don't matter here.
+        if (k.type == Constraint::Other || k.type == Constraint::ViaDangling) {
+            r.constraints.push_back(std::move(k));
+            return;
+        }
+        std::optional<bool> time;
         for (std::size_t i = 2; i < c.items.size(); ++i) {
             const SNode& v = c.items[i];
             const std::string& h = v.head();
+            if (v.is_list && h == "within_diff_pairs") {
+                if (k.type != Constraint::Skew)
+                    error(v.line, "rule '" + r.name + "': within_diff_pairs option invalid for constraint type");
+                else if (v.size() != 1)
+                    error(v.line, "rule '" + r.name + "': unexpected argument to within_diff_pairs");
+                else
+                    k.within_diff_pairs = true;
+                continue;
+            }
             if (!v.is_list || (h != "min" && h != "max" && h != "opt")) {
                 error(v.line, "rule '" + r.name + "': expected min, max or opt");
                 continue;
             }
             std::string text = joined(v, 1);
-            std::optional<double> val = text.empty() ? std::nullopt : evaluate_number(text);
+            std::optional<double> val = text.empty() ? std::nullopt : evaluate_limit(text, k.type);
             if (!val) {
                 error(v.line, "rule '" + r.name + "': bad " + h + " value '" + text + "'");
                 continue;
             }
-            // Distances need units (mm, mil, in); KiCad rejects a bare number. An angle is a number
-            // of degrees with no unit; KiCad rejects any, "deg" too, and rounds it to whole degrees.
+            // Distances need units (mm, mil, in). Angles and counts take no units.
+            // KiCad rounds both to the nearest integer.
             const bool units = std::any_of(text.begin(), text.end(), [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)); });
-            if (k.type == Constraint::TrackAngle) {
+            if (k.type == Constraint::TrackAngle || k.type == Constraint::ViaCount) {
                 if (units) {
-                    error(v.line, "rule '" + r.name + "': an angle takes no units: '" + text + "'");
+                    error(v.line, "rule '" + r.name + "': " + (k.type == Constraint::ViaCount ? "a count" : "an angle") +
+                                  " takes no units: '" + text + "'");
                     continue;
                 }
             } else if (!units) {
                 error(v.line, "rule '" + r.name + "': missing units for '" + text + "'");
                 continue;
             }
-            (h == "min" ? k.min : h == "max" ? k.max : k.opt) = std::round(*val);
+            if (k.type == Constraint::Length || k.type == Constraint::Skew) {
+                const bool delay = text.find("ps") != std::string::npos || text.find("fs") != std::string::npos;
+                if (time && *time != delay) error(v.line, "rule '" + r.name + "': mixed units for " + k.name);
+                time = delay;
+                if (text.find("deg") != std::string::npos || *val < -2147483648.0 || *val > 2147483647.0)
+                    r.not_applied.push_back(k.name + " limit outside the supported range");
+            }
+            const double value = std::round(*val);
+            if (k.type == Constraint::DiffPairUncoupled &&
+                !(value >= std::numeric_limits<int>::min() && value <= std::numeric_limits<int>::max())) {
+                error(v.line, "rule '" + r.name + "': uncoupled length outside the signed 32-bit range");
+                continue;
+            }
+            (h == "min" ? k.min : h == "max" ? k.max : k.opt) = value;
         }
+        if (time.value_or(false)) r.not_applied.push_back(k.name + " in time units needs propagation delay");
         r.constraints.push_back(std::move(k));
     }
 };
 
 }  // namespace
 
-RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names) {
+RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names,
+                         const std::vector<std::pair<std::string, std::string>>& other_layers) {
     RuleFile f;
     std::string body = "(kicad_dru " + strip_comments(text) + "\n)";
     SNode root;
@@ -1859,8 +2474,37 @@ RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<st
         f.errors.push_back(e.what());
         return f;
     }
-    RuleReader(f, copper_layer_names).read(root);
+    RuleReader(f, copper_layer_names, other_layers).read(root);
     return f;
+}
+
+// A dimension registers its own Text and Orientation. These are the override
+// string and the angle after dimension layout. Neither is the saved gr_text.
+static bool needs_dimension_settings(const Program& p) {
+    for (const Instruction& ins : p.code)
+        if (ins.op == Op::Prop && (ins.prop == Prop::Text || ins.prop == Prop::Orientation)) return true;
+    return false;
+}
+
+RuleFile parse_board_rules(std::string_view text, const Board& b) {
+    std::vector<std::vector<std::string>> names;
+    for (std::size_t l = 0; l < b.copper_layers.size(); ++l) {
+        names.push_back({b.copper_layers[l]});
+        if (l < b.copper_user_names.size() && !b.copper_user_names[l].empty()) names.back().push_back(b.copper_user_names[l]);
+    }
+    RuleFile file = parse_rule_file(text, names, b.other_layers);
+    if (std::none_of(b.texts.begin(), b.texts.end(), [](const Text& t) {
+            return t.kind == Text::Dimension || t.kind == Text::Leader;
+        })) return file;
+    for (auto& r : file.rules) {
+        if (!r.condition || !r.condition->root || !needs_dimension_settings(*r.condition->root)) continue;
+        for (const auto& k : r.constraints) {
+            if (k.type != Constraint::TextHeight && k.type != Constraint::TextThickness) continue;
+            r.not_applied.push_back("Text or Orientation needs dimension settings on this board");
+            break;
+        }
+    }
+    return file;
 }
 
 }  // namespace hd

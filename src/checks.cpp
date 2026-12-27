@@ -16,22 +16,44 @@ const std::vector<Check>& all_checks() {
     // types in TYPES (tests/python/test_tools.py).
     static const std::vector<Check> table = {
         {vt::kAnnular, kNetItems},
-        {vt::kClearance, kNetItems | kZoneFills | kCopperGraphics},
-        {vt::kEdgeClearance, kNetItems | kZoneFills | kOutline | kCopperGraphics},
-        {vt::kCreepage, kNetItems | kZoneFills | kOutline | kCopperGraphics},
+        {vt::kClearance, kNetItems | kZoneFills},
+        {vt::kEdgeClearance, kNetItems | kZoneFills | kOutline},
+        {vt::kCourtyardsOverlap, kNetItems | kCourtyards},
+        {vt::kCreepage, kNetItems | kZoneFills | kOutline | kText},
+        {vt::kDiffPairGap, kNetItems | kZoneFills | kText},
+        {vt::kDiffPairUncoupled, kNetItems | kZoneFills | kText},
         {vt::kDrill, kNetItems},
         // Not reported for a pair that has a copper finding: it needs what clearance needs.
-        {vt::kHoleClearance, kNetItems | kZoneFills | kCopperGraphics},
+        {vt::kHoleClearance, kNetItems | kZoneFills},
         {vt::kHoleToHole, kNetItems},
         {vt::kHolesColocated, kNetItems},
+        {vt::kIsolated, kNetItems | kZoneFills},
         // A footprint is in a keepout by its courtyard, a zone by its fill.
         {vt::kNotAllowed, kNetItems | kZoneFills | kCourtyards},
+        {vt::kLength, kNetItems},
+        {vt::kMalformedCourtyard, kNetItems | kCourtyards},
         {vt::kMicroviaDrill, kNetItems},
-        {vt::kShorting, kNetItems | kCopperGraphics},
+        {vt::kMirroredFront, kNetItems | kText},
+        {vt::kMissingCourtyard, kNetItems | kCourtyards},
+        {vt::kMissingProfile, kNetItems},
+        {vt::kNonmirroredBack, kNetItems | kText},
+        {vt::kNpthInCourtyard, kNetItems | kCourtyards},
+        {vt::kPthInCourtyard, kNetItems | kCourtyards},
+        {vt::kShorting, kNetItems},
+        {vt::kSkew, kNetItems},
+        {vt::kStarved, kNetItems},
+        {vt::kTextHeight, kNetItems | kText},
+        {vt::kTextThickness, kNetItems | kText},
+        {vt::kViaCount, kNetItems | kZoneFills},
         {vt::kTrackAngle, kNetItems},
+        {vt::kTrackDangling, kNetItems | kZoneFills},
+        {vt::kViaCentre, kNetItems},
+        {vt::kPostMachined, kNetItems},
         {vt::kTrackSegmentLength, kNetItems},
         {vt::kTrackWidth, kNetItems},
         {vt::kTracksCrossing, kNetItems},
+        {vt::kUnconnected, kNetItems | kZoneFills},
+        {vt::kViaDangling, kNetItems | kZoneFills},
         {vt::kViaDiameter, kNetItems},
     };
     return table;
@@ -88,10 +110,15 @@ std::vector<const char*> CheckSet::types(bool selected) const {
 
 Reads rule_reads(const RuleFile& f) {
     Reads r = 0;
-    for (const auto& rule : f.rules)
-        if (rule.condition)
-            for (const auto& call : rule.condition->area_calls)
-                if (call.first >= AreaFn::IntersectsCourtyard) r |= reads::kCourtyards;
+    for (const auto& rule : f.rules) {
+        if (!rule.condition) continue;
+        for (const auto& call : rule.condition->area_calls)
+            if (call.first >= AreaFn::IntersectsCourtyard) r |= reads::kCourtyards;
+        if (!rule.condition->area_calls.empty()) {
+            for (const auto& c : rule.constraints)
+                if (c.type == Constraint::Creepage || c.type == Constraint::EdgeClearance) r |= reads::kOutline;
+        }
+    }
     return r;
 }
 

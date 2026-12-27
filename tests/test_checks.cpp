@@ -173,14 +173,15 @@ TEST_CASE("the reader skips the item kinds that are not asked for", "[checks]") 
         REQUIRE(all.zones.size() == 3);
         REQUIRE(all.footprints.size() == 1);
         REQUIRE(all.footprints[0].courtyard[0].size() == 1);
-        REQUIRE(all.unread_copper == 5);
+        REQUIRE(all.graphics.size() == 2);
+        REQUIRE(all.unread_copper == 3);
         auto fills = [](const Board& b) {
             std::size_t n = 0;
             for (const Zone& z : b.zones) n += z.fills.size();
             return n;
         };
         REQUIRE(fills(all) == 1);
-        for (int k = 0; k < 8; ++k) {
+        for (int k = 0; k < 9; ++k) {
             const Reads kind = Reads{1} << k;
             for (const Reads what : {kind, reads::kAll & ~kind}) {
                 INFO("kind " << k << (what == kind ? " alone" : " left out"));
@@ -193,7 +194,8 @@ TEST_CASE("the reader skips the item kinds that are not asked for", "[checks]") 
                 CHECK(b.edges.size() == count(reads::kOutline, all.edges.size()));
                 CHECK(b.zones.size() == count(reads::kZones | reads::kZoneFills, 3));
                 CHECK(fills(b) == count(reads::kZoneFills, 1));
-                CHECK(b.unread_copper == count(reads::kCopperGraphics, 5));
+                CHECK(b.graphics.size() == count(reads::kCopperGraphics, 2));
+                CHECK(b.unread_copper == count(reads::kCopperGraphics, 3));
                 CHECK(b.copper_layers == all.copper_layers);
                 if (b.footprints.empty()) continue;
                 CHECK(b.footprints[0].reference == "U1");
@@ -208,8 +210,8 @@ TEST_CASE("a quote inside a skipped atom does not hide the items after it", "[ch
     // A quote starts a string only at the start of a token (KiCad's lexer). A scan that takes the
     // one in ab"c for a string goes past the segment, up to the next quote.
     Pcb p;
-    p.raw("(gr_line ab\"c (layer F.Cu))").segment(0, 0, 10, 0, 0.1, "F.Cu", "GND", "after").raw("(gr_line (layer \"F.Cu\"))");
-    p.raw("(gr_line \"a(\"b\"c (layer \"F.Cu\"))").segment(0, 5, 10, 5, 0.1, "F.Cu", "GND", "last");
+    p.raw("(gr_line ab\"c (layer F.SilkS))").segment(0, 0, 10, 0, 0.1, "F.Cu", "GND", "after").raw("(gr_line (layer \"F.SilkS\"))");
+    p.raw("(gr_line \"a(\"b\"c (layer \"F.SilkS\"))").segment(0, 5, 10, 5, 0.1, "F.Cu", "GND", "last");
     std::string large = p.str();  // and on the path for large files
     large.insert(large.rfind(')'), "(generated \"" + std::string(std::size_t{5} << 20, 'x') + "\")");
     for (const std::string& t : {p.str(), large})
@@ -267,10 +269,13 @@ TEST_CASE("cli: each type alone gives the findings of a full run", "[checks][cli
     auto found = same_alone(in, opts);
     opts.insert(opts.end(), {"--all-track-errors", "--keep-nets", "--creepage-kicad"});
     found.merge(same_alone(in, opts));  // with --keep-nets, tracks of two nets can cross
-    // The board is only a proof for the types that it makes.
-    for (const Check& c : all_checks()) {
-        INFO(c.type);
-        CHECK((found.count(c.type) == 1 || std::strcmp(c.type, vt::kMicroviaDrill) == 0));
+    // The board is only a proof for the types that it makes; the KiCad fixture tests cover the rest.
+    for (const char* t : {vt::kAnnular, vt::kClearance, vt::kEdgeClearance, vt::kCreepage, vt::kDrill,
+                          vt::kHoleClearance, vt::kHoleToHole, vt::kHolesColocated, vt::kNotAllowed,
+                          vt::kShorting, vt::kTrackAngle, vt::kTrackSegmentLength, vt::kTrackWidth,
+                          vt::kTracksCrossing, vt::kViaDiameter}) {
+        INFO(t);
+        CHECK(found.count(t) == 1);
     }
     fs::remove(dru);
 }
@@ -298,8 +303,9 @@ TEST_CASE("cli: --only and --skip choose the checks", "[checks][cli]") {
     Pcb p;
     p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").segment(0, 0.3, 10, 0.3, 0.2, "F.Cu", "+5V");  // clearance and two widths
     auto in = hd::test::write_tmp("checks_cli.kicad_pcb", p.str());
+    auto pro = hd::test::write_tmp("checks_cli.kicad_pro", hd::test::kIgnoreDanglingProject);
     auto with = [&](std::vector<std::string> more) {
-        std::vector<std::string> a = {"--input", in.string(), "--no-project", "--min-track-width-um", "250"};
+        std::vector<std::string> a = {"--input", in.string(), "--project", pro.string(), "--min-track-width-um", "250"};
         a.insert(a.end(), more.begin(), more.end());
         return run(a);
     };
@@ -312,7 +318,7 @@ TEST_CASE("cli: --only and --skip choose the checks", "[checks][cli]") {
     const Run width = with({"--only", "track_width"});
     CHECK(width.rc == kExitViolations);
     CHECK_THAT(width.out, ContainsSubstring("2 violations (track_width: 2)"));
-    CHECK_THAT(width.out, ContainsSubstring("not checked (not selected): annular_width clearance copper_edge_clearance creepage "));
+    CHECK_THAT(width.out, ContainsSubstring("not checked (not selected): annular_width clearance copper_edge_clearance courtyards_overlap "));
     CHECK_THAT(with({"--skip", "track_width"}).out, ContainsSubstring("1 violation (clearance: 1)"));
     // Lists, repeated options, and the two together.
     CHECK_THAT(with({"--only", "track_width,clearance"}).out, ContainsSubstring("3 violations"));
@@ -331,11 +337,11 @@ TEST_CASE("cli: --only and --skip choose the checks", "[checks][cli]") {
     // Every type by name is a full run.
     std::string every;
     for (const Check& c : all_checks()) every += (every.empty() ? "" : ",") + std::string(c.type);
-    CHECK(run({"--input", in.string(), "--no-project", "--clearance-um", "50", "--only", every}).rc == kExitClean);
-    CHECK(run({"--input", in.string(), "--no-project", "--clearance-um", "50"}).rc == kExitClean);
+    CHECK(run({"--input", in.string(), "--project", pro.string(), "--clearance-um", "50", "--only", every}).rc == kExitClean);
+    CHECK(run({"--input", in.string(), "--project", pro.string(), "--clearance-um", "50"}).rc == kExitClean);
 
     // --no-creepage takes creepage out as before: without a creepage rule the board can be clean.
-    const Run nc = run({"--input", in.string(), "--no-project", "--clearance-um", "50", "--no-creepage", "--report", "-"});
+    const Run nc = run({"--input", in.string(), "--project", pro.string(), "--clearance-um", "50", "--no-creepage", "--report", "-"});
     CHECK(nc.rc == kExitClean);
     CHECK_THAT(nc.out, ContainsSubstring("\"not_checked\": [\"creepage\"]"));
 
@@ -380,15 +386,16 @@ TEST_CASE("cli: a selection leaves the rules of the other checks alone", "[check
     // clearance still applies.
     Pcb p;
     p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").segment(0, 1, 10, 1, 0.2, "F.Cu", "+5V");
-    p.raw("(gr_line (start 0 5) (end 1 5) (stroke (width 0.2)) (layer \"F.Cu\") (uuid \"cl\"))");
+    p.raw("(gr_text \"t\" (at 0 5) (layer \"F.Cu\") (uuid \"txt\"))");
     auto in = hd::test::write_tmp("checks_rule.kicad_pcb", p.str());
+    auto pro = hd::test::write_tmp("checks_rule.kicad_pro", hd::test::kIgnoreDanglingProject);
     auto dru = hd::test::write_tmp("checks_rule.kicad_dru", "(version 1)\n(rule r (constraint clearance (min 0.9mm)) (constraint creepage (min 0.5mm)))\n");
-    const Run r = run({"--input", in.string(), "--no-project", "-v", "--skip", "creepage"});
+    const Run r = run({"--input", in.string(), "--project", pro.string(), "-v", "--skip", "creepage"});
     CHECK(r.rc == kExitViolations);
     CHECK_THAT(r.out, ContainsSubstring("1 violation (clearance: 1)"));
     CHECK_THAT(r.err, ContainsSubstring("1 applied, 0 not applied"));
     CHECK_THAT(r.err, !ContainsSubstring("creepage not fully checked"));
-    CHECK_THAT(run({"--input", in.string(), "--no-project", "-v", "--only", "creepage"}).err, ContainsSubstring("creepage not fully checked"));
+    CHECK_THAT(run({"--input", in.string(), "--project", pro.string(), "-v", "--only", "creepage"}).err, ContainsSubstring("creepage not fully checked"));
     // A rule file that cannot be read stays an error.
     fs::remove(dru);
     fs::create_directory(dru);
@@ -438,7 +445,7 @@ TEST_CASE("footprint graphic with repeated layer fields matches full read under 
         (footprint "L:Y" (layer "F.Cu") (at 0 0)
             (fp_rect (start -1 -1) (end 1 1) (layer "Edge.Cuts") (layer "F.CrtYd"))
             (fp_rect (start -2 -2) (end 2 2) (layer "F.CrtYd") (layer "Edge.Cuts"))
-            (fp_line (start 0 0) (end 1 0) (layer "F.Cu") (layer "F.SilkS")))))pcb";
+            (fp_line (start 0 0) (end 1 0) (layer "F.SilkS") (layer "F.Cu")))))pcb";
     const Board b_out = read_board(multi, nullptr, 0, reads::kOutline);
     CHECK(b_out.edges.size() == 4);
     CHECK(b_out.footprints[0].courtyard[0].empty());
@@ -450,11 +457,45 @@ TEST_CASE("footprint graphic with repeated layer fields matches full read under 
     const Board b_cu = read_board(multi, nullptr, 0, reads::kCopperGraphics);
     CHECK(b_cu.edges.empty());
     CHECK(b_cu.footprints[0].courtyard[0].empty());
-    CHECK(b_cu.unread_copper == 1);
-    const Board b_none = read_board(multi, nullptr, 0, reads::kNetItems);
+    CHECK(b_cu.graphics.size() == 1);
+    const Board b_none = read_board(multi, nullptr, 0, reads::kTracks);
     CHECK(b_none.edges.empty());
-    CHECK(b_none.footprints[0].courtyard[0].empty());
-    CHECK(b_none.unread_copper == 0);
+    CHECK(b_none.footprints.empty());
+    CHECK(b_none.graphics.empty());
+}
+
+TEST_CASE("footprint property with wide whitespace before Reference matches full run under --only", "[checks]") {
+    const std::string spaces(48, ' ');
+    const std::string pcb =
+        "(kicad_pcb (version 20221018) (generator \"pcbnew\")\n"
+        " (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal))\n"
+        " (net 0 \"\") (net 1 \"A\") (net 2 \"B\")\n"
+        " (footprint \"L:U1\" (layer \"F.Cu\") (at 10 10) (uuid \"fp1\")\n"
+        "  (property" + spaces + "\"Reference\" \"U1\" (at 0 0) (layer \"F.SilkS\"))\n"
+        "  (property" + spaces + "\"Sheetname\" \"/Power\" (at 0 0) (layer \"F.SilkS\"))\n"
+        "  (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 1 \"A\") (uuid \"p1\"))\n"
+        "  (pad \"2\" smd rect (at 1.3 0) (size 1 1) (layers \"F.Cu\") (net 2 \"B\") (uuid \"p2\")))\n"
+        ")\n";
+    const std::string dru =
+        "(version 1)\n"
+        "(rule ref_clr (condition \"A.memberOfFootprint('U1')\") (constraint clearance (min 0.5mm)))\n"
+        "(rule sheet_disallow (condition \"A.memberOfSheet('/Power')\") (constraint disallow pad))\n";
+    const fs::path in = hd::test::write_tmp("checks_ws_ref.kicad_pcb", pcb);
+    const fs::path dru_p = hd::test::write_tmp("checks_ws_ref.kicad_dru", dru);
+    const Run full = run({"--input", in.string(), "--no-project", "--report", "-", "--all-track-errors", "--creepage-kicad"});
+    REQUIRE(full.rc == kExitViolations);
+    const auto want_clr = findings(full.out, vt::kClearance);
+    const auto want_dis = findings(full.out, vt::kNotAllowed);
+    REQUIRE(want_clr.size() == 1);
+    REQUIRE(want_dis.size() == 2);
+    const Run only_clr = run({"--input", in.string(), "--no-project", "--report", "-", "--all-track-errors", "--creepage-kicad", "--only", vt::kClearance});
+    const Run only_dis = run({"--input", in.string(), "--no-project", "--report", "-", "--all-track-errors", "--creepage-kicad", "--only", vt::kNotAllowed});
+    CHECK(only_clr.rc == kExitViolations);
+    CHECK(only_dis.rc == kExitViolations);
+    CHECK(findings(only_clr.out, vt::kClearance) == want_clr);
+    CHECK(findings(only_dis.out, vt::kNotAllowed) == want_dis);
+    fs::remove(in);
+    fs::remove(dru_p);
 }
 
 TEST_CASE("footprint reference with leading spaces is kept under --only", "[checks][cli]") {
@@ -490,7 +531,7 @@ TEST_CASE("footprint reference with leading spaces is kept under --only", "[chec
     CHECK(only.rc == kExitViolations);
     const Json full_json = parse_json(full.out);
     const Json only_json = parse_json(only.out);
-    auto collect = [](const Json& j) {
+    auto collect = [](const Json& j, bool only_clearance) {
         const Json* viols = j.get("violations");
         REQUIRE(viols != nullptr);
         std::vector<std::string> out;
@@ -499,6 +540,7 @@ TEST_CASE("footprint reference with leading spaces is kept under --only", "[chec
             REQUIRE(v.get("severity") != nullptr);
             REQUIRE(v.get("rule") != nullptr);
             REQUIRE(v.get("description") != nullptr);
+            if (!only_clearance && v.get("type")->string != "clearance") continue;
             CHECK(v.get("type")->string == "clearance");
             CHECK(v.get("severity")->string == "warning");
             CHECK(v.get("rule")->string == "warn_ref");
@@ -506,8 +548,8 @@ TEST_CASE("footprint reference with leading spaces is kept under --only", "[chec
         }
         return out;
     };
-    const auto full_v = collect(full_json);
-    const auto only_v = collect(only_json);
+    const auto full_v = collect(full_json, false);
+    const auto only_v = collect(only_json, true);
     CHECK(full_v.size() == 2);
     CHECK(only_v == full_v);
 }

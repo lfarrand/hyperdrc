@@ -42,6 +42,10 @@ double angle_of_deg(Vec v);
 // [start, end + 360]; within the arc when below `end`.
 double angle_in_arc(const KicadArc& a, Vec p);
 
+// VECTOR2I::Resize: v with a length of `length`, truncated to a whole number, both coordinates
+// rounded.
+Vec resized(Vec v, double length);
+
 // The arc as KiCad builds it from a track drawn from `start` through `mid` to `end`.
 KicadArc arc_of_track(Vec start, Vec mid, Vec end, double width);
 

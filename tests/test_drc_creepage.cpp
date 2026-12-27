@@ -40,6 +40,7 @@ Rules with_rules(const Board& b, const std::string& text) {
     Rules r;
     r.hole_to_hole = r.hole_clearance = r.edge_clearance = 0;
     r.clearance = 0;
+    hd::test::ignore_dangling(r);
     r.custom = std::make_shared<RuleFile>(parse_rule_file(text, names(b)));
     REQUIRE(r.custom->errors.empty());
     for (const auto& rule : r.custom->rules) {
@@ -1029,14 +1030,14 @@ TEST_CASE("creepage: a drill removes copper only on the layers that it reaches",
         pcb.segment(-1, 1.5, 1, 1.5, 0.2, layer, layer);
     Board b = read_board(pcb.str());
     const Rules rules = with_rules(b, kHv);
-    REQUIRE(b.backdrills.size() == 2);
-    CHECK(b.backdrills[1].first == 2);
-    CHECK(b.backdrills[1].last == 3);
+    auto& bores = b.vias[0].bores;
+    REQUIRE(bores.layers == 15);
+    REQUIRE(bores.cut == std::vector<std::int64_t>{1000000, 1000000, 990000, 990000});
     CHECK(creepage(check(b, rules, true)).size() == 2);
-    b.backdrills[1].diameter = MM;
+    bores.cut[2] = bores.cut[3] = 1000000;
     CHECK(creepage(check(b, rules, true)).empty());
     CHECK(creepage(check(b, rules, false)).empty());
-    b.backdrills.clear();
+    bores = {};
     CHECK(creepage(check(b, rules, true)).size() == 4);
 }
 
@@ -1050,13 +1051,15 @@ TEST_CASE("creepage: a pad uses the diameter of its outer polygon", "[creepage][
         pcb.segment(-1, 1.5, 1, 1.5, 0.2, "F.Cu", "LV");
         Board b = read_board(pcb.str());
         const Rules rules = with_rules(b, kHv);
-        REQUIRE(b.backdrills.size() == 1);
+        auto& bores = b.pads[0].bores;
+        REQUIRE(bores.layers == 3);
         CHECK(creepage(check(b, rules, true)).size() == 1);
-        b.backdrills[0].diameter = 1.2 * MM;
+        bores.size = 1200000;
+        bores.cut.assign(2, bores.size);
         CHECK(creepage(check(b, rules, true)).empty() == (shape == "circle"));
-        b.backdrills[0].diameter = 1.5 * MM;
-        // The outer polygon of an oval is not supported. Keep its copper and the incomplete flag.
-        CHECK(creepage(check(b, rules, true)).empty() == (shape != "oval"));
-        CHECK(b.incomplete_geometry);
+        bores.size = 1500000;
+        bores.cut.assign(2, bores.size);
+        CHECK(creepage(check(b, rules, true)).empty());
+        CHECK_FALSE(b.incomplete_geometry);
     }
 }

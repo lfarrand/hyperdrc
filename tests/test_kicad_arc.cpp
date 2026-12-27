@@ -10,6 +10,7 @@
 #include <random>
 
 #include "../src/kicad_arc.hpp"
+#include "../src/kicad_arc_collide.hpp"
 #include "../src/creepage_board.hpp"
 #include "fixtures.hpp"
 #include "hd/board.hpp"
@@ -306,4 +307,25 @@ TEST_CASE("KiCad tests for a straight arc before it turns a graphic", "[board][k
     REQUIRE(parts.size() == 2);
     CHECK_FALSE(parts.back().curved);
     CHECK(same(parts.back().b, {5e6, -5e6}));
+}
+
+TEST_CASE("arc and via connectivity includes the KiCad endpoint and circle tests", "[kicad_arc]") {
+    auto meets = [](Vec start, Vec mid, Vec end, double width, Vec centre, double radius) {
+        return kicad_arc::ArcShape(start, mid, end, width).meets_circle(centre, radius);
+    };
+
+    CHECK(meets({10e6, 0}, {6e6, 8e6}, {0, 10e6}, 2e5, {0, 0}, 10e6) == true);
+    // Seed 104064735: arc strictly inside the via circle, >= width/2 from its circumference -> false.
+    CHECK(meets({55103603, 44825922}, {55034550, 44956440}, {55000000, 45100000}, 250000, {55000000, 45000000}, 400000) == false);
+    // Seed 104062284: clockwise arc ending 1 nm inside the via rim -> false; swapped CCW -> true.
+    CHECK(meets({65947277, 4402009}, {65492481, 4587882}, {65224999, 5000000}, 300000, {65000000, 5000000}, 225000) == false);
+    CHECK(meets({65224999, 5000000}, {65492481, 4587882}, {65947277, 4402009}, 300000, {65000000, 5000000}, 225000) == true);
+    // Circle-circle intersection inside slice on both branches (+y and -y) -> true.
+    CHECK(meets({0, 10e6}, {10e6, 0}, {0, -10e6}, 2e5, {10e6, 2e6}, 3e6) == true);
+    CHECK(meets({0, -10e6}, {10e6, 0}, {0, 10e6}, 2e5, {10e6, -2e6}, 3e6) == true);
+    // Full-circle arc (start == end) -> collides when near circumference, not when far.
+    CHECK(meets({1e6, 0}, {-1e6, 0}, {1e6, 0}, 2e5, {1.05e6, 0}, 2e5) == true);
+    CHECK(meets({1e6, 0}, {-1e6, 0}, {1e6, 0}, 2e5, {5e6, 0}, 2e5) == false);
+    // Co-centred circle inside arc's circle (nearest_on_circle dx==0, dy==0 fallback).
+    CHECK(meets({1e6, 0}, {0, 1e6}, {-1e6, 0}, 2e5, {0, 0}, 2e5) == false);
 }

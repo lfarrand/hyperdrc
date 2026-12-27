@@ -19,6 +19,7 @@
 #include "hd/checks.hpp"
 #include "hd/drc.hpp"
 #include "hd/json.hpp"
+#include "hd/length.hpp"
 #include "hd/project.hpp"
 #include "hd/report.hpp"
 #include "hd/sexpr.hpp"
@@ -46,7 +47,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         good = true;
         hd::DrcOptions o;
         o.threads = 1;
-        const hd::DrcResult full = hd::run_drc(b, hd::Rules{}, o);
+        hd::Rules r;
+        r.severities["track_not_centered_on_via"] = "error";  // off by default
+        const hd::DrcResult full = hd::run_drc(b, r, o);
         const hd::Check& c = hd::all_checks()[size % hd::all_checks().size()];
         o.checks = hd::CheckSet::none();
         o.checks.add(c.type);
@@ -54,8 +57,11 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         std::vector<std::string> want, got;
         for (const auto& v : full.violations)
             if (std::string_view(v.type) == c.type) want.push_back(hd::describe(b, v));
-        for (const auto& v : hd::run_drc(part, hd::Rules{}, o).violations) got.push_back(hd::describe(part, v));
+        for (const auto& v : hd::run_drc(part, r, o).violations) got.push_back(hd::describe(part, v));
         if (got != want) std::abort();
+        const auto conn = hd::compute_connectivity(b);
+        if (!conn.graph.nodes.empty()) hd::net_length(b, conn, {}, conn.graph.nodes.front().net);
+        if (b.pads.size() >= 2) hd::length_path(conn.graph, 0, 1);
     } catch (const hd::ParseError&) {
         if (good) std::abort();  // a part of a good board is good
     }
@@ -63,6 +69,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         hd::Rules r;
         std::vector<std::string> notes;
         hd::apply_project(hd::parse_json(text), r, notes);
+        for (const auto& assignment : r.assignments)
+            r.via_drill_for(assignment.first, false);
     } catch (const hd::JsonError&) {
     }
     return 0;

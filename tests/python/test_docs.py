@@ -234,5 +234,38 @@ class PlanTests(unittest.TestCase):
                              % (n, self.table[n], self.sections[n]))
 
 
+def item_kinds_in_code(text, array):
+    """{status: [names]} from one array of src/item_kinds.cpp."""
+    body = re.search(r"constexpr FileItemKind %s\[\] = \{\n(.*?)\n\};" % array, text, re.S).group(1)
+    out = {}
+    for name, status in re.findall(r'\{"(\w+)", (\w+)\}', body):
+        out.setdefault(status, []).append(name)
+    return out
+
+
+def item_kinds_in_docs(text):
+    """{status: (board names, footprint names)} from the marked table of docs/ARCHITECTURE.md."""
+    table = re.search(r"<!-- item-kinds:begin.*?-->(.*?)<!-- item-kinds:end -->", text, re.S).group(1)
+    out = {}
+    for line in table.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and "`" in cells[1]:
+            out[cells[0]] = tuple(re.findall(r"`(\w+)`", c) for c in cells[1:])
+    return out
+
+
+class ItemKindTests(unittest.TestCase):
+    def test_architecture_lists_the_kinds_of_the_code(self):
+        code = read("src/item_kinds.cpp")
+        docs = item_kinds_in_docs(read("docs/ARCHITECTURE.md"))
+        names = {"Read": "Read", "Noted": "Noted", "Not copper": "NotCopper"}
+        self.assertEqual(sorted(docs), sorted(names))
+        for column, array in enumerate(("kBoard", "kFootprint")):
+            kinds = item_kinds_in_code(code, array)
+            self.assertEqual(sorted(kinds), sorted(names.values()), array)
+            for shown, status in names.items():
+                self.assertEqual(sorted(docs[shown][column]), sorted(kinds[status]), "%s: %s" % (array, shown))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -39,15 +39,23 @@ std::string degrees(double x) {
     return s;
 }
 
-// A violation's actual, gap and required: mm, or degrees for an angle.
+// A violation's actual, gap and required in mm, degrees or whole counts.
 bool in_degrees(const Violation& v) { return v.type == vt::kTrackAngle; }
 std::string value(const Violation& v, double x, int decimals = 6) {
+    if (v.type == vt::kStarved) return std::to_string(static_cast<std::int64_t>(x));
+    if (v.type == vt::kViaCount) return std::to_string(std::llround(x));
     if (!in_degrees(v)) return mm(x, decimals);
     return decimals == 6 ? degrees(x) : mm(x * 1e6, decimals);
 }
 
 std::string layer_name(const Board& b, int layer) {
-    if (layer < 0 || static_cast<std::size_t>(layer) >= b.copper_layers.size()) return "";
+    if (layer == kFrontCourtyard) return "F.CrtYd";
+    if (layer == kBackCourtyard) return "B.CrtYd";
+    if (layer < 0) return "";
+    if (static_cast<std::size_t>(layer) >= b.copper_layers.size()) {
+        const auto i = static_cast<std::size_t>(layer) - b.copper_layers.size();
+        return i < b.other_layers.size() ? b.other_layers[i].first : "";
+    }
     return b.copper_layers[static_cast<std::size_t>(layer)];
 }
 
@@ -104,6 +112,21 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
             i = {"footprint", "", f.uuid, side, f.line, f.reference.empty() ? "footprint" : "footprint " + f.reference};
             break;
         }
+        case ItemKind::Text: {
+            const Text& t = b.texts[static_cast<std::size_t>(r.index)];
+            i = {"text", "", t.uuid, layer_name(b, t.layer), t.line, ""};
+            break;
+        }
+        case ItemKind::Graphic: {
+            const CopperGraphic& g = b.graphics[static_cast<std::size_t>(r.index)];
+            std::string label = "graphic";
+            if (g.footprint >= 0) {
+                const std::string& ref = b.footprints[static_cast<std::size_t>(g.footprint)].reference;
+                label = (ref.empty() ? std::string("?") : ref) + " graphic";
+            }
+            i = {"graphic", net(g.net), g.uuid, g.layer < 0 ? g.disabled_layer : layer_name(b, g.layer), g.line, label};
+            break;
+        }
     }
     if (checked >= 0) i.net = net(checked);
     return i;
@@ -126,7 +149,7 @@ bool custom_rules_complete(const Rules& rules) {
     if (!rules.custom) return true;
     if (!rules.custom->errors.empty()) return false;
     for (const auto& r : rules.custom->rules)
-        if (r.checked() && !r.applied()) return false;
+        if (r.incomplete()) return false;
     return true;
 }
 
@@ -140,9 +163,13 @@ std::string custom_rules_json(const Rules& rules) {
     o << "], \"rules\": [";
     for (std::size_t i = 0; i < f.rules.size(); ++i) {
         const DruRule& r = f.rules[i];
-        const char* status = !r.checked() ? "not checked" : (r.applied() && f.errors.empty()) ? "applied" : "not applied";
+        const char* status = "not checked";
+        if (r.applied() && f.errors.empty()) status = "applied";
+        else if (r.checked() || r.incomplete()) status = "not applied";
         o << (i ? ", " : "") << "{\"name\": " << json_string(r.name) << ", \"line\": " << r.line << ", \"status\": \"" << status
-          << "\", \"why\": [";
+          << "\"";
+        if (r.condition && !r.condition->path_calls.empty()) o << ", \"from_to\": true";
+        o << ", \"why\": [";
         for (std::size_t k = 0; k < r.not_applied.size(); ++k) o << (k ? ", " : "") << json_string(r.not_applied[k]);
         o << "]}";
     }
@@ -188,14 +215,42 @@ std::size_t count_all(const DrcResult& r) {
 std::string describe(const Board& b, const Violation& v) {
     std::ostringstream s;
     s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": ";
+    if (v.type == vt::kMissingProfile) return s.str() + v.rule_label;
     if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
+    else if (v.type == vt::kMirroredFront) s << "mirrored text";
+    else if (v.type == vt::kNonmirroredBack) s << "text is not mirrored";
+    else if (v.type == vt::kTextThickness && !v.items.empty() && v.items.front().kind == ItemKind::Text &&
+             b.texts[static_cast<std::size_t>(v.items.front().index)].outline)
+        s << "outline font has insufficient stroke weight for a minimum of " << mm(v.required) << " mm";
+    else if (v.type == vt::kShorting && !v.rule_label.empty()) s << "joins pads that are not in one net-tie group";
+    else if (v.type == vt::kIsolated) s << "zone fill has no path to a pad";
+    else if (v.type == vt::kStarved) {
+        s << "thermal spokes " << v.actual << ", required " << v.required;
+        if (v.ignored_spokes) s << ", " << v.ignored_spokes << " connected to an isolated island";
+    } else if (v.type == vt::kUnconnected) s << "missing connection between items";
+    else if (v.type == vt::kTrackDangling) s << "an end is not connected";
+    else if (v.type == vt::kViaCount)
+        s << (v.actual > v.required ? "too many vias" : "too few vias") << " ("
+          << value(v, v.actual) << (v.actual > v.required ? " > " : " < ") << value(v, v.required) << ")";
+    else if (v.type == vt::kViaDangling) s << "connected on fewer than two layers";
+    else if (v.type == vt::kSkew) {
+        s << mm(v.actual, 6) << " mm (" << (std::abs(v.actual) > v.required ? "max " : "min ") << mm(v.required, 6) << " mm)";
+    } else if (v.type == vt::kMalformedCourtyard) s << "the courtyard is malformed (" << v.detail << ")";
+    else if (v.type == vt::kMissingCourtyard) s << "the footprint has no courtyard";
+    else if (v.type == vt::kPthInCourtyard || v.type == vt::kNpthInCourtyard) s << "a pad's hole is inside another footprint's courtyard";
+    else if (v.type == vt::kCourtyardsOverlap && v.required <= 0) s << "the courtyards overlap";
+    else if (v.type == vt::kPostMachined) s << "ends on a via or pad that is backdrilled or post-machined there";
+    else if (v.type == vt::kViaCentre) s << "a track end is " << mm(v.actual) << " mm from the centre of the via";
     else {
         const char* unit = in_degrees(v) ? " deg" : " mm";
-        s << value(v, v.actual, 3) << unit << (v.actual > v.required ? " > " : " < ") << value(v, v.required, 3) << unit;
+        const int digits = v.type == vt::kLength || v.type == vt::kTextHeight || v.type == vt::kTextThickness ||
+                           ((v.type == vt::kDrill || v.type == vt::kMicroviaDrill) && (v.actual < 0 || v.required < 1000)) ? 6 : 3;
+        s << value(v, v.actual, digits) << unit << (v.actual > v.required ? " > " : " < ") << value(v, v.required, digits) << unit;
     }
     if (std::string l = layer_name(b, v.layer); !l.empty()) s << " on " << l;
     s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm:";
     for (std::size_t k = 0; k < v.items.size(); ++k) {
+        if (v.type == vt::kViaCount && k > 0) break;
         ItemInfo i = info(b, v.items[k], k < v.nets.size() ? v.nets[k] : -1);
         s << (k ? " /" : "") << " " << (i.label.empty() ? i.kind : i.label);
         if (!i.net.empty()) s << " " << i.net;
@@ -248,13 +303,20 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
     if (timing) os << "  \"timing\": " << timing_json(*timing) << ",\n";
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()
        << ", \"track_joints_unchecked\": " << r.track_joints_unchecked
+       << ", \"net_lengths_unchecked\": " << r.net_lengths_unchecked
+       << ", \"pair_gaps_unchecked\": " << r.pair_gaps_unchecked
+       << ", \"pair_lengths_unchecked\": " << r.pair_lengths_unchecked
+       << ", \"texts\": " << b.texts.size() << ", \"text_thickness_unchecked\": " << r.text_thickness_unchecked
        << ", \"track_lengths_unchecked\": " << r.track_lengths_unchecked
        << ", \"annular_widths_unchecked\": " << r.annular_widths_unchecked
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
-       << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
+       << ", \"graphics\": " << b.graphics.size() << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
+       << ", \"items_not_checked\": " << b.items_not_checked
+       << ", \"courtyards_not_checked\": " << r.courtyards_unchecked
        << ", \"creepage_pairs\": " << r.creepage_pairs << ", \"creepage_searches\": " << r.creepage_searches << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
+       << ", \"min_text_height\": " << mm(rules.min_text_height) << ", \"min_text_thickness\": " << mm(rules.min_text_thickness)
        << ", \"min_track_width\": " << mm(rules.min_track_width) << ", \"min_via_diameter\": " << mm(rules.min_via_diameter)
        << ", \"min_drill\": " << mm(rules.min_drill) << ", \"min_annular\": " << mm(rules.min_annular)
        << ", \"hole_to_hole\": " << mm(rules.hole_to_hole) << ", \"hole_clearance\": " << mm(rules.hole_clearance)
@@ -271,6 +333,22 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
     os << "  \"notes\": [";
     for (std::size_t i = 0; i < b.notes.size(); ++i) os << (i ? ", " : "") << json_string(b.notes[i]);
     os << "],\n";
+    if (!r.split_clusters.empty()) {
+        os << "  \"split_clusters\": [";
+        for (std::size_t j = 0; j < r.split_clusters.size(); ++j) {
+            const auto& c = r.split_clusters[j];
+            os << (j ? ", " : "") << "{\"net\": " << json_string(b.nets.at(c.net)) << ", \"items\": [";
+            for (std::size_t k = 0; k < c.items.size(); ++k)
+                os << (k ? ", " : "") << json_string(info(b, c.items[k]).uuid);
+            if (!c.zone_links.empty()) {
+                os << "], \"zone_links\": [";
+                for (std::size_t k = 0; k < c.zone_links.size(); ++k)
+                    os << (k ? ", " : "") << json_string(b.zones[c.zone_links[k]].uuid);
+            }
+            os << "]}";
+        }
+        os << "],\n";
+    }
     os << "  \"violations\": [";
     for (std::size_t k = 0; k < r.violations.size(); ++k) {
         const Violation& v = r.violations[k];
@@ -279,6 +357,7 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
            << ", \"required\": " << value(v, v.required) << ", \"layer\": " << json_string(layer_name(b, v.layer))
            << ", \"pos\": [" << mm(v.pos.x) << ", " << mm(v.pos.y) << "], \"rule\": " << json_string(rule_name(rules, v))
            << ", \"description\": " << json_string(describe(b, v));
+        if (v.ignored_spokes) os << ", \"ignored_spokes\": " << v.ignored_spokes;
         if (!v.path.empty()) {
             os << ", \"path\": [";
             for (std::size_t j = 0; j < v.path.size(); ++j) os << (j ? ", " : "") << "[" << mm(v.path[j].x) << ", " << mm(v.path[j].y) << "]";

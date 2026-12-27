@@ -20,7 +20,7 @@ folder). The commit of each release is fixed here. The boards are not in this re
 folder has a release already, the tool does not get it again.
 
 A board is different if:
-  * a finding is in one report only (see finding_key for what must agree);
+  * a finding is in one report only (see finding_key and match_contacts for what must agree);
   * HyperDRC says that one board is fully checked and the other is not. One case is permitted: a
     file older than the KiCad 6 release that is not fully checked. HyperDRC does not read all of
     these formats, and says so (exit code 3).
@@ -31,6 +31,7 @@ KiCad 10, or a program that failed).
 import argparse
 import collections
 import concurrent.futures
+import functools
 import json
 import os
 import re
@@ -51,7 +52,9 @@ RELEASES = {
     "8.0.9": "9c4f534cf1a8fa5b2f3e7d4e1804fad681de921a",
     "9.0.9": "92e7567e8c97db7d713818576838599b8d0779b0",
 }
+KICAD_5 = 20171130   # the format of the microwave demo in KiCad 6.0.11
 KICAD_6 = 20211014   # the board format of the KiCad 6 release
+ZONE_LAYER_CONNECTIONS = 20221018  # format that added (zone_layer_connections ...)
 KICAD_10 = 20260206  # and of KiCad 10
 
 STRICT_RULES = """(version 1)
@@ -68,6 +71,10 @@ STRICT_RULES = """(version 1)
 
 VERSION = re.compile(r"\(\s*kicad_pcb\s*\(\s*version\s+(\d+)\s*\)")
 ITEM_ID = re.compile(r'\((uuid|tstamp)\s+"?([^"()\s]+)"?\s*\)')
+EMPTY_ZONE_CONN = re.compile(
+    r"(?:^[ \t]*\(zone_layer_connections\)\r?\n|[ \t]+\(zone_layer_connections\)(?=[ \t\r\n)]))",
+    re.MULTILINE,
+)
 
 
 class NotComplete(Exception):
@@ -80,9 +87,23 @@ def run(command, runner=subprocess.run):
         raise NotComplete("%s failed (exit %s): %s" % (" ".join(command), p.returncode, (p.stderr or p.stdout or "").strip()))
 
 
+def git_env():
+    """Keep the caller's transport settings, but do not select its repository."""
+    # git -C changes directory only. Clear the variables from
+    # git rev-parse --local-env-vars and the related namespace and path settings.
+    local = {
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_QUARANTINE_PATH",
+        "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_NAMESPACE", "GIT_ATTR_SOURCE",
+        "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    }
+    return {k: v for k, v in os.environ.items() if k not in local and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+
+
 def fetch(folder, releases=None, repository=REPOSITORY, runner=subprocess.run):
     """The demos of each release in folder/<release>/demos. A folder that is there is complete:
     it gets its name last."""
+    runner = functools.partial(runner, env=git_env())
     roots = []
     for release, commit in (RELEASES if releases is None else releases).items():
         root = os.path.join(folder, release)
@@ -131,6 +152,20 @@ def upgrade(cli, board, runner=subprocess.run):
     run([cli, "pcb", "upgrade", board], runner)
 
 
+def undo_empty_zone_connections(path):
+    """Remove empty (zone_layer_connections) clauses written by KiCad 10 when upgrading older
+    formats. Before format 20221018 the clause did not exist, so KiCad loads those vias and pads
+    with ZLO_NONE (inner zones still connect). "kicad-cli pcb upgrade" saves without refilling
+    zones and writes empty (zone_layer_connections) whenever remove_unused_layers is set, which
+    reloads as ZLO_FORCE_NO_ZONE_CONNECTION and disconnects those items from inner zones."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    updated = EMPTY_ZONE_CONN.sub("", text)
+    if updated != text:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(updated)
+
+
 def check(binary, board, report, runner=subprocess.run):
     """HyperDRC's report of a board, with all findings."""
     p = runner([binary, "--input", board, "--report", report, "-q", "--all-track-errors"], capture_output=True, text=True)
@@ -143,7 +178,7 @@ def check(binary, board, report, runner=subprocess.run):
     return out
 
 
-def finding_key(v, shared):
+def finding_key(v, shared, upgraded_from_5=False):
     """What must be the same in the two reports: the check, its severity and rule, the distances,
     and each item's kind, net and id. "shared" has the ids that the two files have.
 
@@ -151,6 +186,8 @@ def finding_key(v, shared):
       * the lines, which the upgrade changes, and the position, which can be one of several
         points at the same distance;
       * the id of a zone that is not in the two files: KiCad 10 writes none for a teardrop;
+      * ids that the upgrade gives to KiCad 5 text, pads and graphics. Keep any id in the
+        original report, so loss of that id still fails the comparison;
       * the layer between items that are on several layers: it is one of those with the smallest
         distance;
       * the piece of outline nearest to an item: at a corner, two pieces are at the same distance,
@@ -159,20 +196,44 @@ def finding_key(v, shared):
     one_layer = len(v["items"]) < 2
     for i in v["items"]:
         uid = bench.canonical_uuid(i["uuid"])
+        if upgraded_from_5 and i["kind"] in ("text", "pad", "graphic") and uid not in shared:
+            uid = ""
         if (i["kind"] == "zone" and uid not in shared) or (i["kind"] == "edge" and v["type"] == "copper_edge_clearance"):
             uid = ""
         items.append((i["kind"], i.get("net") or "", uid))
-        one_layer = one_layer or i["kind"] in ("track", "arc") or (i["kind"] == "pad" and "-" not in (i.get("layer") or "-"))
+        one_layer = one_layer or i["kind"] in ("track", "arc", "graphic") or (
+            i["kind"] == "pad" and "-" not in (i.get("layer") or "-"))
     return (v["type"], v["severity"], v.get("rule") or "", v.get("required"), v.get("actual"),
             (v.get("layer") or "") if one_layer else "", tuple(sorted(items)))
 
 
+def match_contacts(clearances, shorts):
+    """Match only changes of type after exact matches. KiCad 10.0.9 orders the pair by id.
+    At zero distance it reports a short if the second item has a net object. A footprint
+    graphic has none. The upgrade can change the order when it gives the graphic an id.
+    KiCad attaches the clearance rule only to the clearance finding."""
+    for key in clearances:
+        kind, severity, _, required, actual, layer, items = key
+        if (kind == "clearance" and actual == 0 and len(items) == 2 and ("graphic", "", "") in items
+                and any(k in ("pad", "track", "arc", "via") for k, _, _ in items)):
+            short = ("shorting_items", severity, "", required, actual, layer, items)
+            count = min(clearances[key], shorts[short])
+            if count:
+                clearances[key] -= count
+                shorts[short] -= count
+
+
 def compare(old, new, shared, version):
     """The differences between the two reports, one text each."""
-    counts = [collections.Counter(finding_key(v, shared) for v in r["violations"]) for r in (old, new)]
+    before = collections.Counter(finding_key(v, shared) for v in old["violations"])
+    after = collections.Counter(finding_key(v, shared, version == KICAD_5) for v in new["violations"])
+    lost, added = before - after, after - before
+    if version == KICAD_5:
+        match_contacts(lost, added)
+        match_contacts(added, lost)
     out = []
-    for name, more in (("old", counts[0] - counts[1]), ("upgraded", counts[1] - counts[0])):
-        out += ["only in the %s board: %s" % (name, (k,) if n == 1 else (k, "%d times" % n)) for k, n in sorted(more.items(), key=repr)]
+    for name, more in (("old", lost), ("upgraded", added)):
+        out += ["only in the %s board: %s" % (name, (k,) if n == 1 else (k, "%d times" % n)) for k, n in sorted(more.items(), key=repr) if n]
     if old["complete"] != new["complete"] and not (new["complete"] and version < KICAD_6):
         out.append("fully checked: %s in the old board, %s in the upgraded board" % (old["complete"], new["complete"]))
     return out
@@ -203,6 +264,8 @@ def check_board(board, binary, cli, runner=subprocess.run):
             raise NotComplete("%s is in the format of KiCad 10 already (%d)" % (board, version))
         if new_version != KICAD_10:
             raise NotComplete("KiCad wrote %s in format %d, not %d" % (board, new_version, KICAD_10))
+        if version < ZONE_LAYER_CONNECTIONS:
+            undo_empty_zone_connections(copies[2])
         row = {"board": board, "version": version, "differences": []}
         for rules in ("own", "strict"):
             reports = []

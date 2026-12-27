@@ -22,7 +22,7 @@ TEST_CASE("project rules and KiCad 9 net classes", "[project]") {
       "board": {"design_settings": {"rules": {
         "min_clearance": 0.1, "min_track_width": 0.0969, "min_via_diameter": 0.45,
         "min_through_hole_diameter": 0.2, "min_via_annular_width": 0.125, "min_hole_to_hole": 0.25,
-        "min_hole_clearance": 0.22, "min_copper_edge_clearance": 0.3, "max_error": 0.005,
+        "min_hole_clearance": 0.22, "min_copper_edge_clearance": 0.3, "max_error": 0.01,
         "min_text_height": "bogus"},
         "rule_severities": {"clearance": "warning", "hole_to_hole": "ignore", "track_width": "loud", "x": 1}}},
       "net_settings": {
@@ -52,6 +52,7 @@ TEST_CASE("project rules and KiCad 9 net classes", "[project]") {
     CHECK(r.hole_to_hole == 250000);
     CHECK(r.hole_clearance == 220000);
     CHECK(r.edge_clearance == 300000);
+    CHECK(r.max_error == 10000);
     CHECK(r.clearance == 150000);
     CHECK(r.severity("clearance") == "warning");
     CHECK(r.severity("hole_to_hole") == "ignore");
@@ -65,6 +66,7 @@ TEST_CASE("project rules and KiCad 9 net classes", "[project]") {
     CHECK_FALSE(r.classes["Diff"].clearance.has_value());
     CHECK_FALSE(r.classes["Neg"].clearance.has_value());  // negative values are ignored
     CHECK(r.classes["Neg"].priority == -5);               // explicit negative priority is kept as in KiCad 10.0.9
+    CHECK(r.classes["Diff"].priority == 1);
     CHECK(r.patterns.size() == 3);
     CHECK(r.values_for("MAINS").clearance == 1000000);
     CHECK(r.values_for("USB_DP").clearance == 150000);
@@ -90,7 +92,7 @@ TEST_CASE("which parameters a net class sets", "[project]") {
 }
 
 TEST_CASE("KiCad 6/7 projects list members inside each class", "[project]") {
-    const char* kicad6 = R"({"net_settings": {"meta": {"version": 3}, "classes": [
+    const char* kicad6 = R"({"net_settings": {"meta": {"version": 2}, "classes": [
         {"name": "Default", "clearance": 0.2, "nets": ["GND"]},
         {"name": "Power", "clearance": 0.3, "nets": ["+5V", 7]}]}})";
     Rules r;
@@ -99,6 +101,8 @@ TEST_CASE("KiCad 6/7 projects list members inside each class", "[project]") {
     CHECK(r.values_for("+5V").clearance == 300000);
     CHECK(r.values_for("GND").clearance == 200000);
     CHECK(r.classes["Power"].priority == 0);
+    CHECK(r.via_drills["Power"].priority == 0);
+    CHECK(r.default_priority == std::numeric_limits<int>::max());
     CHECK(notes.empty());
 }
 
@@ -158,6 +162,73 @@ TEST_CASE("netclass priority matches KiCad 10.0.9 for schema 4 and schema < 4 mi
     CHECK(r3.values_for("N").clearance == 150000);  // FirstB (0) < SecondA (1)
 }
 
+TEST_CASE("net class priorities follow KiCad 10.0.9 schema rules uniformly", "[project]") {
+    // Schema 4: omitted defaults to -1, INT_MAX and negative priorities sort numerically with name tie-break.
+    const char* schema4 = R"({
+      "net_settings": {
+        "meta": {"version": 4},
+        "classes": [
+          {"name": "Default", "clearance": 0.2, "via_drill": 0.3, "priority": 2147483647},
+          {"name": "ZWeak", "clearance": 0.20, "via_drill": 0.30},
+          {"name": "AStrong", "clearance": 0.39, "via_drill": 0.15},
+          {"name": "ZMax", "priority": 2147483647, "clearance": 0.20, "via_drill": 0.30},
+          {"name": "AMax", "priority": 2147483647, "clearance": 0.39, "via_drill": 0.16},
+          {"name": "ZZero", "priority": 0, "clearance": 0.20, "via_drill": 0.30},
+          {"name": "ANeg", "priority": -1, "clearance": 0.39, "via_drill": 0.17},
+          {"name": "ZNeg", "priority": -2, "clearance": 0.39, "via_drill": 0.18}
+        ],
+        "netclass_assignments": {
+          "Omit": ["ZWeak", "AStrong"],
+          "Max": ["ZMax", "AMax"],
+          "Neg": ["ZZero", "ANeg"],
+          "NegOrder": ["ZNeg", "ANeg"]
+        }
+      }
+    })";
+    Rules r4;
+    std::vector<std::string> notes;
+    apply_project(parse_json(schema4), r4, notes);
+    CHECK(r4.classes["ZWeak"].priority == -1);
+    CHECK(r4.classes["AStrong"].priority == -1);
+    CHECK(r4.classes["ZMax"].priority == std::numeric_limits<int>::max());
+    CHECK(r4.classes["AMax"].priority == std::numeric_limits<int>::max());
+    CHECK(r4.classes["ZZero"].priority == 0);
+    CHECK(r4.classes["ANeg"].priority == -1);
+    CHECK(r4.classes["ZNeg"].priority == -2);
+    CHECK(r4.via_drills["ZMax"].priority == std::numeric_limits<int>::max());
+    CHECK(r4.clearance_for("Omit") == 390000);
+    CHECK(r4.clearance_for("Max") == 390000);
+    CHECK(r4.clearance_for("Neg") == 390000);
+    CHECK(r4.clearance_for("NegOrder") == 390000);
+    CHECK(r4.via_drill_for("Omit", false) == 150000);
+    CHECK(r4.via_drill_for("Max", false) == 160000);
+    CHECK(r4.via_drill_for("Neg", false) == 170000);
+    CHECK(r4.via_drill_for("NegOrder", false) == 180000);
+
+    // Schema 3: migrateSchema3to4 replaces explicit priorities with list order (Default excluded from counter).
+    const char* schema3 = R"({
+      "net_settings": {
+        "meta": {"version": 3},
+        "classes": [
+          {"name": "Default", "clearance": 0.2, "via_drill": 0.3, "priority": 0},
+          {"name": "ZWeak", "priority": 1, "clearance": 0.20, "via_drill": 0.30},
+          {"name": "AStrong", "priority": 0, "clearance": 0.39, "via_drill": 0.15}
+        ],
+        "netclass_assignments": {"Sig": "ZWeak"},
+        "netclass_patterns": [{"pattern": "Sig*", "netclass": "AStrong"}]
+      }
+    })";
+    Rules r3;
+    apply_project(parse_json(schema3), r3, notes);
+    CHECK(r3.default_priority == std::numeric_limits<int>::max());
+    CHECK(r3.classes["ZWeak"].priority == 0);
+    CHECK(r3.classes["AStrong"].priority == 1);
+    CHECK(r3.via_drills["ZWeak"].priority == 0);
+    CHECK(r3.via_drills["AStrong"].priority == 1);
+    CHECK(r3.clearance_for("Sig") == 200000);
+    CHECK(r3.via_drill_for("Sig", false) == 300000);
+}
+
 TEST_CASE("projects without the sections leave the defaults", "[project]") {
     Rules r;
     std::vector<std::string> notes;
@@ -167,6 +238,11 @@ TEST_CASE("projects without the sections leave the defaults", "[project]") {
     Rules d;
     CHECK(r.clearance == d.clearance);
     CHECK(r.edge_clearance == d.edge_clearance);
+    // Outside KiCad's range, the default stays.
+    for (const char* bad : {"0.00001", "1.5", "0", "\"x\""}) {
+        apply_project(parse_json(std::string("{\"board\": {\"design_settings\": {\"rules\": {\"max_error\": ") + bad + "}}}}"), r, notes);
+        CHECK(r.max_error == 5000);
+    }
     CHECK(r.classes.empty());
 }
 
@@ -203,6 +279,7 @@ TEST_CASE("severities default as in KiCad, and the KiCad 6 hole_near_hole key is
     CHECK(r.severity("hole_to_hole") == "warning");
     CHECK(r.severity("holes_co_located") == "warning");
     CHECK(r.severity("clearance") == "error");
+    CHECK(r.severity("track_not_centered_on_via") == "ignore");
     std::vector<std::string> notes;
     Rules legacy;
     apply_project(parse_json(R"({"board": {"design_settings": {"rule_severities": {"hole_near_hole": "error"}}}})"), legacy, notes);
@@ -217,4 +294,58 @@ TEST_CASE("severities default as in KiCad, and the KiCad 6 hole_near_hole key is
     Rules notstr;
     apply_project(parse_json(R"({"board": {"design_settings": {"rule_severities": {"hole_near_hole": 3}}}})"), notstr, notes);
     CHECK(notstr.severity("hole_to_hole") == "warning");
+    // KiCad 5's courtyard switches win over the current names; missing courtyards are off by default.
+    CHECK(r.severity("missing_courtyard") == "ignore");
+    CHECK(r.severity("malformed_courtyard") == "error");
+    Rules five;
+    apply_project(parse_json(R"({"board": {"design_settings": {"rule_severities": {"legacy_no_courtyard_defined": true, "legacy_courtyards_overlap": false,
+                                "courtyards_overlap": "warning"}}}})"), five, notes);
+    CHECK(five.severity("missing_courtyard") == "error");
+    CHECK(five.severity("courtyards_overlap") == "ignore");
+}
+
+TEST_CASE("a zero via drill uses the first class that sets that field", "[project][class_drill]") {
+    Rules r;
+    CHECK(r.via_drill_for("A", false) == 300000);
+    CHECK(r.via_drill_for("A", true) == 100000);
+    std::vector<std::string> notes;
+    apply_project(parse_json(R"({"net_settings":{"meta":{"version":5},"classes":[
+        {"name":"Default","priority":2147483647,"via_drill":0.32,"microvia_drill":0.14},
+        {"name":"Weak","priority":4,"via_drill":0.22,"microvia_drill":0.20},
+        {"name":"Strong","priority":1,"via_drill":0.39},
+        {"name":"Alpha","priority":1,"via_drill":0.36,"microvia_drill":0.18},
+        {"name":"Zero","via_drill":0,"microvia_drill":-1},
+        {"name":"Limit","via_drill":2200}],
+        "netclass_assignments":{"A":["Weak"],"AB":["Weak","Strong"],"B":["Strong"],
+            "C":["Unknown"],"Z":["Zero","Weak"],"L":["Limit"]},
+        "netclass_patterns":[{"pattern":"A*","netclass":"Strong"},{"pattern":"AB","netclass":"Alpha"}]
+    }})"), r, notes);
+    CHECK(r.via_drill_for("A", false) == 390000);
+    CHECK(r.via_drill_for("A", true) == 200000);
+    CHECK(r.via_drill_for("AB", false) == 360000);
+    CHECK(r.via_drill_for("AB", true) == 180000);
+    CHECK(r.via_drill_for("B", true) == 140000);
+    CHECK(r.via_drill_for("C", false) == 320000);
+    CHECK(r.via_drill_for("Z", false) == 0);
+    CHECK_FALSE(r.via_drill_for("Z", true));
+    CHECK_FALSE(r.via_drill_for("L", false));
+    CHECK(r.via_drill_for("D[0..2]", false) == 320000);
+    r.add_pattern("D[0..2]", "Alpha");
+    CHECK(r.via_drill_for("D0", false) == 360000);
+    CHECK(r.via_drill_for("", false) == 320000);
+}
+
+TEST_CASE("the net settings version selects the priority order for drills", "[project][class_drill]") {
+    auto drill = [](int version) {
+        Rules r;
+        std::vector<std::string> notes;
+        apply_project(parse_json(R"({"net_settings":{"meta":{"version":)" + std::to_string(version) +
+            R"(},"classes":[{"name":"Default"},{"name":"Zulu","via_drill":0.25},{"name":"Alpha","via_drill":0.4}],
+            "netclass_patterns":[{"pattern":"*","netclass":"Zulu"},{"pattern":"*","netclass":"Alpha"}]}})"), r, notes);
+        CHECK(r.via_drill_for("A", true) == -1);
+        return r.via_drill_for("A", false);
+    };
+    CHECK(drill(3) == 250000);
+    CHECK(drill(4) == 400000);
+    CHECK(drill(5) == 400000);
 }

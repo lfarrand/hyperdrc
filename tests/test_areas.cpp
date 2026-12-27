@@ -82,7 +82,7 @@ TEST_CASE("courtyards: closed shapes, chained lines and arcs, malformed outlines
         CHECK(c.poly.contains({0.9e6, 0}));     // inside the arc
         CHECK_FALSE(c.poly.contains({-1e5, 0}));
         CHECK(c.poly.contains({5.9e6, 0}));
-        CHECK(c.first.box().maxx == Approx(1e6).margin(10));  // the chain starts the list
+        CHECK(c.first.box().maxx == Approx(1e6).margin(2501));  // the chain starts the list; KiCad draws arcs half its 5 um error wide
     }
     SECTION("an open chain: malformed and empty") {
         Courtyard c = build_courtyard({line({0, 0}, {1e6, 0}), line({1e6, 0}, {1e6, 1e6})});

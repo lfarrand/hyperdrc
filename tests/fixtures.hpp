@@ -8,6 +8,8 @@
 #include <sstream>
 #include <string>
 
+#include "hd/rules.hpp"
+
 namespace hd::test {
 
 class Pcb {
@@ -76,6 +78,19 @@ inline std::filesystem::path write_tmp(const std::string& name, const std::strin
     std::ofstream(p, std::ios::binary) << text;
     return p;
 }
+
+// Most test boards are a few loose tracks and vias, so every end is dangling. A test of another
+// check can ignore dangling items and missing connections in the rules or the project.
+inline Rules& ignore_dangling(Rules& r) {
+    r.severities["track_dangling"] = "ignore";
+    r.severities["via_dangling"] = "ignore";
+    r.severities["unconnected_items"] = "ignore";
+    r.severities["isolated_copper"] = "ignore";
+    r.severities["starved_thermal"] = "ignore";
+    return r;
+}
+inline const char* const kIgnoreDanglingProject =
+    R"({"board": {"design_settings": {"rule_severities": {"track_dangling": "ignore", "via_dangling": "ignore", "unconnected_items": "ignore", "isolated_copper": "ignore", "starved_thermal": "ignore"}}}})";
 
 inline std::filesystem::path project_path(std::filesystem::path board) { return board.replace_extension(".kicad_pro"); }
 

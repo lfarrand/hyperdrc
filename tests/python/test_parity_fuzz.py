@@ -104,6 +104,91 @@ class FormatTests(unittest.TestCase):
 
 
 class GeneratorTests(Tmp):
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    def test_via_count(self):
+        limits, severities = set(), set()
+        for seed in range(0, 200, 8):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "via_count", lambda self: None):
+                old = pf.generate(seed)
+            self.assertEqual(case.items, old.items)
+            self.assertEqual(case.dru[:-1], old.dru)
+            rule = bench.parse_sexpr(case.dru[-1])
+            constraint = bench.child(rule, "constraint")
+            self.assertEqual(constraint[1], "via_count")
+            limits.add(int(bench.child(constraint, "min")[1]))
+            severities.add(bench.child(rule, "severity")[1])
+        self.assertEqual(limits, {0, 1, 2})
+        self.assertEqual(severities, {"warning", "error"})
+        self.assertNotIn("constraint via_count", pf.generate(1).dru_text())
+
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
+    def test_tuning_profiles(self):
+        severities, missing, gaps = set(), set(), set()
+        for seed in range(3, 200, 8):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "tuning", lambda self: None):
+                before = pf.generate(seed)
+            self.assertEqual(case.items[:-2], before.items)
+            self.assertNotIn("tuning_profiles", before.project())
+            project = case.project()
+            self.assertEqual(project["net_settings"]["meta"]["version"], 5)
+            classes = {c["name"]: c.get("tuning_profile") for c in project["net_settings"]["classes"]}
+            self.assertEqual(classes["Pair"], "Z90")
+            missing.add(classes.get("Unused"))
+            severities.add(case.severities["tuning_profile_track_geometries"])
+            profile, = project["tuning_profiles"]["tuning_profiles_impedance_geometric"]
+            self.assertEqual(profile["profile_name"], "Z90")
+            self.assertEqual(profile["layer_entries"][0]["diff_pair_gap"], 200000)
+            a, b = [bench.parse_sexpr(t) for t in case.items[-2:]]
+            distance = float(bench.child(b, "start")[2]) - float(bench.child(a, "start")[2])
+            gaps.add(round((distance - float(bench.child(a, "width")[1])) * 1e6))
+        self.assertEqual(severities, {"ignore", "warning", "error"})
+        self.assertEqual(missing, {None, "Missing"})
+        self.assertLess(min(gaps), 199500)
+        self.assertGreater(max(gaps), 200500)
+
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "length_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
+    def test_diff_pair_gaps(self):
+        gaps, limits = set(), set()
+        for seed in range(0, 200, 8):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "diff_pair", lambda self: None):
+                before = pf.generate(seed)
+            self.assertEqual(case.items[:-2], before.items)
+            self.assertEqual(case.dru[:-1], before.dru)
+            self.assertIn("constraint diff_pair_gap", case.dru[-1])
+            self.assertIn("constraint diff_pair_uncoupled", case.dru[-1])
+            limits.add(bench.parse_sexpr(case.dru[-1])[-1][-1][1])
+            self.assertIn(case.severities[bench.UNCOUPLED], {"error", "warning"})
+            self.assertIn(case.severities["diff_pair_gap_out_of_range"], {"error", "warning"})
+            tracks = [bench.parse_sexpr(t) for t in case.items[-2:]]
+            first, second = (case.nets[int(bench.child(t, "net")[1])] for t in tracks)
+            self.assertIn((first, second), [("DP_P", "DP_N"), ("DP+", "DP-"), ("DPP_2", "DPN_2")])
+            y, z = (float(bench.child(t, "start")[2]) for t in tracks)
+            gaps.add(round((z - y) * 1e6) - 200000)
+        self.assertTrue(min(gaps) < 349500 and max(gaps) > 650500)
+        self.assertTrue({"0.999999mm", "1mm", "1.000001mm", "3.999999mm"} <= limits)
+        self.assertNotIn("constraint diff_pair_gap", pf.generate(1).dru_text())
+
     def test_deterministic_per_seed(self):
         for seed in (0, 1, 17, 123456):
             a, b = pf.generate(seed), pf.generate(seed)
@@ -159,6 +244,32 @@ class GeneratorTests(Tmp):
                    '(layer "B.Cu") (uuid', "(drill oval", "zones", "rules", "6 layers", "2 layers"} - seen
         self.assertEqual(missing, set())
 
+    def test_tracks_near_the_centre_of_a_via(self):
+        # Track and arc ends at, 1 nm from and at the edge of the centre of a via. The check is on.
+        seen = set()
+        for seed in range(80):
+            case = pf.generate(seed)
+            self.assertEqual(case.project()["board"]["design_settings"]["rule_severities"]["track_not_centered_on_via"],
+                             "error")
+            root = bench.parse_sexpr(case.pcb())
+            nm = lambda node, key: tuple(round(float(v) * 1e6) for v in bench.child(node, key)[1:3])
+            vias = [(nm(c, "at"), round(float(bench.child(c, "size")[1]) * 1e6)) for c in root[1:]
+                    if isinstance(c, list) and c and c[0] == "via"]
+            for c in root[1:]:
+                if not isinstance(c, list) or not c or c[0] not in ("segment", "arc"):
+                    continue
+                for end in (nm(c, "start"), nm(c, "end")):
+                    for at, size in vias:
+                        d = math.hypot(end[0] - at[0], end[1] - at[1])
+                        seen.update((c[0], what) for what, hit in (
+                            ("centre", d == 0), ("1 nm", d == 1), ("edge", d == size // 2), ("outside", d == size // 2 + 1)) if hit)
+            seen.update(w for w in ("(remove_unused_layers yes)", "(padstack (mode custom)", "(padstack (mode front_inner_back)")
+                        if w in case.pcb())
+        self.assertEqual(seen, {(k, w) for k in ("segment", "arc") for w in ("centre", "1 nm", "edge", "outside")}
+                         | {"(remove_unused_layers yes)", "(padstack (mode custom)", "(padstack (mode front_inner_back)"})
+
+    @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     def test_creepage_rules(self):
         # About a third of the boards have creepage rules, with and without conditions, layers
         # and severities; arc tracks are on boards with them and without them (KiCad's creepage
@@ -166,7 +277,7 @@ class GeneratorTests(Tmp):
         with_rules, arcs_without, arcs_with, words = 0, 0, 0, set()
         for seed in range(150):
             case = pf.generate(seed)
-            dru = [r for r in case.dru if not r.startswith(("(rule m", "(rule s"))]
+            dru = [r for r in case.dru if not r.startswith(("(rule text", "(rule m", "(rule s", "(rule d", "(rule path", "(rule length73", "(rule skew74", "(rule count ", "(rule pair "))]
             rules = [r for r in dru if "constraint creepage" in r]
             if not rules:
                 arcs_without += "\n\t(arc (start" in case.pcb()
@@ -190,6 +301,21 @@ class GeneratorTests(Tmp):
         # the same rules every time
         self.assertEqual(pf.generate(7).dru, pf.generate(7).dru)
 
+    @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "from_to", lambda self: None)
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "length_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "via_count", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
+    @mock.patch.object(pf.Gen, "split_net", lambda self: None)
+    @mock.patch.object(pf.Gen, "joined_copper", lambda self: None)     # it comes after the shape rules
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item: the rest of the board is as before.
@@ -199,7 +325,7 @@ class GeneratorTests(Tmp):
             rules = [r for r in case.dru if r.startswith("(rule s")]
             with mock.patch.object(pf.Gen, "shape_rules", lambda self: None):
                 before = pf.generate(seed)
-            self.assertEqual(case.dru[:len(case.dru) - len(rules)], before.dru)
+            self.assertEqual([r for r in case.dru if not r.startswith("(rule s")], before.dru)
             self.assertEqual(case.items[:len(before.items)], before.items)
             if not rules:
                 self.assertEqual(case.pcb(), before.pcb())
@@ -221,7 +347,22 @@ class GeneratorTests(Tmp):
                                  "(severity ignore)", "(max ", "(min ", "(segment ", "(arc ", " smd ", " thru_hole ",
                                  "(drill (offset", "(chamfer ", "(rect_delta ", "(roundrect_rratio "})
 
+    @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "from_to", lambda self: None)
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "length_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "via_count", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
+    @mock.patch.object(pf.Gen, "split_net", lambda self: None)
+    @mock.patch.object(pf.Gen, "joined_copper", lambda self: None)
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
             before = [pf.generate(s) for s in range(60)]
@@ -254,6 +395,288 @@ class GeneratorTests(Tmp):
         self.assertEqual(sheets, set(pf.Gen.SHEETS))
         self.assertGreater(nested, 0)
         self.assertGreater(inside, 0)
+
+    def test_dangling_severities_and_rules(self):
+        severities, actions = set(), set()
+        for seed in range(80):
+            c = pf.generate(seed)
+            settings = c.project()["board"]["design_settings"]
+            self.assertEqual(settings["rule_severities"], {"track_not_centered_on_via": "error", **c.severities})
+            self.assertLessEqual(set(c.severities), {"track_dangling", "via_dangling", "unconnected_items",
+                                                     "isolated_copper", "starved_thermal", "skew_out_of_range",
+                                                     "diff_pair_gap_out_of_range", "tuning_profile_track_geometries",
+                                                     bench.UNCOUPLED, "courtyards_overlap", "missing_courtyard", "malformed_courtyard",
+                                                     "pth_inside_courtyard", "npth_inside_courtyard"})
+            severities.update(c.severities.values())
+            for rule in c.dru:
+                if "via_dangling" in rule:
+                    actions.update(a for a in ("ignore", "error") if "(severity %s)" % a in rule)
+                    if "(severity" not in rule:
+                        actions.add("none")
+        self.assertEqual(severities, {"error", "warning", "ignore"})
+        self.assertEqual(actions, {"ignore", "error", "none"})
+
+    def test_thermal_zones(self):
+        seen = set()
+        for seed in range(20):
+            g = pf.Gen(seed)
+            g.thermal_zone()
+            self.assertTrue(g.c.zones)
+            self.assertIn("FLOAT", g.c.pcb())
+            self.assertIn("island_removal_mode 1", g.c.pcb())
+            seen.add(g.c.rules["min_resolved_spokes"])
+        self.assertEqual(seen, {2, 3, 4})
+
+    def test_from_to(self):
+        seen, counts = set(), set()
+        for seed in range(100):
+            g = pf.Gen(seed)
+            g.from_to()
+            counts.add(len(g.c.dru))
+            if not g.c.dru:
+                self.assertFalse(g.c.items)
+                continue
+            self.assertEqual(g.c.pcb().count("(segment "), 3)
+            self.assertEqual(g.c.pcb().count(" smd circle "), 3)
+            self.assertEqual("(via " in g.c.pcb(), len(g.c.dru) == 2)
+            args = re.search(r"fromTo\('([^']+)', '([^']+)'\)", g.c.dru[0]).groups()
+            self.assertIn("FT1-1", args)
+            seen.update(args)
+            for rule in g.c.dru:
+                self.assertIn("A.fromTo('%s', '%s')" % args, rule)
+        self.assertEqual(counts, {0, 1, 2})
+        self.assertEqual(seen, {"FT1-1", "FT2", "ft2-?", "FT3-*", "FT?-1", "FT2*", "MISSING"})
+
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
+    @mock.patch.object(pf.Gen, "via_count", lambda self: None)
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    def test_length_rules(self):
+        words = set()
+        for seed in range(60):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "length_rule", lambda self: None):
+                old = pf.generate(seed)
+            self.assertEqual(case.pcb(), old.pcb())
+            self.assertEqual(case.dru[:len(old.dru)], old.dru)
+            for rule in case.dru[len(old.dru):]:
+                self.assertIn("(constraint length ", rule)
+                words.update(w for w in ("SPLIT", "fromTo", "layer outer", "severity warning",
+                                         "(min ", "(max ", "(opt ", "3.999999mm", "4.000001mm") if w in rule)
+        self.assertEqual(len(words), 9, words)
+
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    def test_skew_rules(self):
+        words = set()
+        for seed in range(120):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "skew_rule", lambda self: None):
+                old = pf.generate(seed)
+            self.assertEqual(case.pcb(), old.pcb())
+            self.assertEqual(case.dru[:len(old.dru)], old.dru)
+            for rule in case.dru[len(old.dru):]:
+                self.assertIn("(constraint skew ", rule)
+                words.update(w for w in ("SPLIT", "inDiffPair", "within_diff_pairs", "layer outer",
+                                         "severity warning", "(min ", "(max ", "(opt ",
+                                         "(constraint length ", "0.499999mm", "0.500001mm") if w in rule)
+        self.assertEqual(len(words), 11, words)
+
+    def test_split_nets(self):
+        seen = set()
+        for seed in range(30):
+            gen = pf.Gen(seed)
+            gen.split_net()
+            self.assertEqual(gen.c.nets, ["", "SPLIT", "SINGLE"])
+            self.assertEqual(gen.c.pcb().count(" smd circle "), 5)
+            seen.add((gen.c.zones, gen.c.pcb().count("(segment ")))
+        self.assertEqual(seen, {(True, 1), (True, 2), (False, 1), (False, 2)})
+
+    @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "from_to", lambda self: None)
+    @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "length_rule", lambda self: None)
+    @mock.patch.object(pf.Gen, "via_count", lambda self: None)
+    @mock.patch.object(pf.Gen, "tuning", lambda self: None)
+    @mock.patch.object(pf.Gen, "diff_pair", lambda self: None)
+    @mock.patch.object(pf.Gen, "split_net", lambda self: None)
+    @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
+    def test_joined_copper_comes_last(self):
+        # The motif for dangling items has its own random numbers and runs after the others, so
+        # it adds to a seed's board and changes nothing else on it.
+        with mock.patch.object(pf.Gen, "joined_copper"):
+            before = [pf.generate(seed) for seed in range(12)]
+        for seed, old in enumerate(before):
+            new = pf.generate(seed)
+            self.assertGreater(len(new.items), len(old.items))
+            self.assertEqual(new.items[:len(old.items)], old.items)
+            self.assertEqual(new.dru[:len(old.dru)], old.dru)
+
+    def test_arcs_start_at_pads_of_every_shape(self):
+        # KiCad connects an arc to a rectangle on the axes by a rule of its own.
+        met = set()
+        for seed in range(60):
+            g = pf.Gen(seed)
+            g.c.net("N")
+            g.netnames = ["N"]
+            with mock.patch.object(g, "pad_body", side_effect=lambda shape, *a, **k: met.add(shape) or ""):
+                g.m_arc_pad()
+            self.assertEqual(sum(item.startswith("\t(arc") for item in g.c.items), 1)
+        self.assertEqual(met, {"rect", "roundrect", "trapezoid", "oval", "circle"})
+
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
+    def test_texts(self):
+        seen = set()
+        for seed in range(40):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "texts", lambda self: None):
+                plain = pf.generate(seed)
+            self.assertEqual(case.items[:len(plain.items)], plain.items)
+            extra = " ".join(case.items[len(plain.items):] + case.dru[len(plain.dru):])
+            seen.update(word for word in ("gr_text ", "gr_text_box", "fp_text ", "fp_text_box", "property ",
+                                          "hide yes", "justify mirror", "bold yes", "text_height", "text_thickness",
+                                          "render_cache")
+                        if word in extra)
+        self.assertEqual(len(seen), 11, seen)
+
+    @mock.patch.object(pf.Gen, "texts", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
+    def test_graphics(self):
+        """Copper graphics of every shape on the board and in footprints, filled and not, net ties
+        and rules about graphics; none on a board with creepage rules; the rest of the board is
+        the same with them and without them."""
+        seen, boards = set(), 0
+        for seed in range(150):
+            case = pf.generate(seed)
+            graphics = []
+            for item in case.items[case.fixed:]:
+                node = bench.parse_sexpr(item)
+                for g in [node] + [c for c in node if isinstance(c, list)]:
+                    layers = (bench.child(g, "layer") or bench.child(g, "layers") or ["", ""])[1:] if g[0][:3] in ("gr_", "fp_") else []
+                    if any(n.endswith(".Cu") for n in layers):
+                        graphics.append(g)
+                        seen.add(g[0])
+                        seen.add("fill " + (bench.child(g, "fill") or ["", "none"])[1])
+                        seen.update(k for k in ("radius", "layers", "net") if bench.child(g, k))
+                        if any(c[0] == "arc" for c in bench.child(g, "pts") or []):
+                            seen.add("arc in outline")
+            if any("constraint creepage" in r for r in case.dru):
+                self.assertEqual(graphics, [], seed)
+                continue
+            boards += bool(graphics)
+            for word, there in (("net tie", any("net_tie_pad_groups" in item for item in case.items)),
+                                ("rule", any(r.startswith("(rule g") for r in case.dru)),
+                                ("disallow", any("disallow graphic" in r for r in case.dru)),
+                                ("group", any('(group "drawn"' in item for item in case.items))):
+                if there:
+                    seen.add(word)
+            with mock.patch.object(pf.Gen, "graphics", lambda self: None):
+                plain = pf.generate(seed)
+            self.assertEqual(case.items[:len(plain.items)], plain.items)
+            self.assertEqual(case.dru[:len(plain.dru)], plain.dru)
+        self.assertGreater(boards, 30)
+        kinds = {p + k for p in ("gr_", "fp_") for k in ("line", "arc", "circle", "rect", "poly", "curve")}
+        self.assertEqual((kinds | {"fill yes", "fill no", "fill hatch", "radius", "layers", "net", "arc in outline", "net tie",
+                                   "rule", "disallow", "group"}) - seen, set())
+
+    def test_graphics_use_boundary_gaps(self):
+        # Curves and rotated polygons use the same 1 nm offsets as arc tracks and pads.
+        seen = set()
+        for seed in range(80):
+            g = pf.Gen(seed)
+            g.project()
+            for motif in (g.g_beside, g.g_net_tie, g.g_edge):
+                with mock.patch.object(g, "boundary_gap", return_value=199500) as gap:
+                    motif()
+                    if gap.called:
+                        seen.add((motif.__name__, gap.call_args.args))
+        self.assertEqual(seen, {("g_beside", ("clearance",)), ("g_beside", ("hole_clearance",)),
+                                ("g_net_tie", ()), ("g_edge", ("edge_clearance",))})
+
+    def test_courtyards(self):
+        # About half of the boards have groups of footprints with courtyards, all below the board,
+        # with every kind of shape; rules and severities are with and without.
+        boards, with_rules, off, words, shapes = 0, 0, 0, set(), set()
+        real = pf.Gen.courtyard
+
+        def spy(gen, r, shape, *rest):
+            shapes.add(shape)
+            return real(gen, r, shape, *rest)
+        with mock.patch.object(pf.Gen, "courtyard", spy):
+            for seed in range(120):
+                case = pf.generate(seed)
+                groups = [i for i in case.items if 'Reference" "C' in i]
+                rules = [r for r in case.dru if "courtyard_clearance" in r]
+                with mock.patch.object(pf.Gen, "courtyards", lambda self: None):
+                    plain = pf.generate(seed)
+                self.assertTrue(plain.severities.items() <= case.severities.items())
+                if not groups:
+                    self.assertEqual((rules, case.severities), ([], plain.severities))
+                    self.assertEqual(case.project(), plain.project())
+                    continue
+                boards += 1
+                with_rules += bool(rules)
+                self.assertEqual(case.dru[:len(rules)], rules)
+                self.assertEqual(case.items[-len(groups):], groups)       # after everything else
+                for g in groups:
+                    y = float(bench.child(bench.parse_sexpr(g), "at")[2])
+                    self.assertGreater(y, pf.Gen.H / 1e6 + 5)
+                text = "\n".join(groups + rules)
+                for w in ("fp_rect", "fp_line", "fp_circle", "fp_poly", "fp_arc", "(arc ", '"F.CrtYd"', '"B.CrtYd"', "allow_missing_courtyard",
+                          "pad_prop_heatsink", " np_thru_hole ", "(drill oval", "(severity ignore)", "(min -0.1mm)", "(min 0.400001mm)"):
+                    if w in text:
+                        words.add(w)
+                off += any(v == "ignore" for k, v in case.severities.items() if k not in plain.severities)
+        self.assertGreater(boards, 40)
+        self.assertLess(boards, 80)
+        self.assertGreater(with_rules, 20)
+        self.assertGreater(off, 5)
+        self.assertEqual(shapes, set(pf.Gen.COURTYARDS))
+        self.assertEqual(len(words), 15, words)
+
+    @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
+    def test_bores(self):
+        # About a third of the boards have backdrilled or post-machined vias and pads. The other
+        # items of those boards come first and are not changed by them.
+        words = ("(backdrill ", "(tertiary_drill ", "(front_post_machining counterbore", "(back_post_machining counterbore",
+                 "(front_post_machining countersink", "(back_post_machining countersink", "(depth ", "(angle ")
+        unplated = 0
+        bored, seen, in_via, in_pad = 0, set(), 0, 0
+        for seed in range(150):
+            case = pf.generate(seed)
+            has = [any(w in item for w in words[:6]) for item in case.items]
+            seen.update(w for w in words for item in case.items if w in item)
+            in_via += any(h and item.startswith("\t(via") for h, item in zip(has, case.items))
+            in_pad += any(h and item.startswith("\t(footprint") for h, item in zip(has, case.items))
+            if True not in has:
+                continue
+            bored += 1
+            unplated += any(h and " np_thru_hole " in item for h, item in zip(has, case.items))
+            with mock.patch.object(pf.Gen, "m_bored", lambda self: None):
+                plain = pf.generate(seed)
+            self.assertEqual(case.items[:has.index(True)], plain.items)
+            self.assertEqual(case.dru, plain.dru)
+        self.assertGreater(bored, 30)
+        self.assertLess(bored, 75)
+        self.assertGreater(in_via, 10)
+        self.assertGreater(in_pad, 10)
+        self.assertGreater(unplated, 3)
+        self.assertEqual(seen, set(words))
 
     def test_arcs_run_both_ways(self):
         cw = ccw = 0
@@ -343,6 +766,23 @@ class GeneratorTests(Tmp):
             ties = [off for off in self.turned_hole_gaps(seed) if abs(off) <= 3]
             self.assertEqual(len(ties), 1, seed)
             self.assertTrue(-0.5 <= ties[0] < 0, (seed, ties))
+
+    def test_seed_1571_keeps_the_rounded_pad_and_track(self):
+        # KiCad measures 1 nm between these two items. A repeated corner gives a short.
+        self.assertIn(1571, pf.load_seeds(os.path.join(ROOT, "tools", "parity_seeds.json")))
+        items = bench.parse_sexpr(pf.generate(1571).pcb())[1:]
+        footprints = [c for c in items if c[0] == "footprint" and ["at", "45", "25", "41.4"] in c]
+        tracks = [c for c in items if c[0] == "segment" and ["start", "45.053279", "25.619598"] in c]
+        self.assertEqual((len(footprints), len(tracks)), (1, 1))
+        pad = bench.child(footprints[0], "pad")
+        self.assertEqual(pad[2:4], ["thru_hole", "roundrect"])
+        self.assertIn(["at", "0", "0", "41.4"], pad)
+        self.assertIn(["size", "1.5", "0.8"], pad)
+        self.assertIn(["roundrect_rratio", "0.5"], pad)
+        self.assertIn(["end", "45.608034", "25.130515"], tracks[0])
+        self.assertIn(["width", "0.2"], tracks[0])
+        self.assertIn(["layer", "B.Cu"], tracks[0])
+        self.assertNotEqual(bench.child(pad, "net")[1], bench.child(tracks[0], "net")[1])
 
     def test_axis(self):
         self.assertTrue(pf.Gen.axis(0.0))
@@ -621,7 +1061,8 @@ class CheckBoardTests(Tmp):
     def test_incomplete_with_findings(self):
         # hyperdrc exits 2 when it found something, even if it couldn't check everything: the
         # report's fields count too.
-        for report in ({"stats": {"zones_not_checked": 1}}, {"custom_rules": {"complete": False}},
+        for report in ({"stats": {"zones_not_checked": 1}}, {"stats": {"courtyards_not_checked": 1}},
+                       {"custom_rules": {"complete": False}},
                        {"stats": {"items_not_checked": 1}}, {"stats": {"parity_unchecked": 1}},
                        {"stats": {"track_joints_unchecked": 1}}, {"stats": {"track_lengths_unchecked": 1}},
                        {"stats": {"annular_widths_unchecked": 1}},
@@ -1205,6 +1646,87 @@ class MainTests(Tmp):
 
 @unittest.skipUnless(os.environ.get("HD_BIN") and bench.find_kicad_cli(), "HD_BIN and kicad-cli needed")
 class EndToEndTests(Tmp):
+    def test_graphic_creepage_with_clearance(self):
+        # A separate violation gives exit 2 even when creepage is incomplete.
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        try:
+            import make_boards
+        finally:
+            sys.path.pop(0)
+        b = make_boards.Board("graphic_creep", dru="(version 1)\n(rule c (constraint creepage (min 1mm)))\n")
+        b.outline(0, 0, 40, 30)
+        b.track(5, 5, 10, 5, 0.2, "F.Cu", "A")
+        b.track(5, 5.3, 10, 5.3, 0.2, "F.Cu", "B")
+        b.raw('(gr_line (start 20 10) (end 22 10) (stroke (width 0.2) (type solid)) (uuid "%s"))' % b.uuid())
+        b.write(self.tmp)
+        result = pf.check_board(os.path.join(self.tmp, b.name + ".kicad_pcb"), os.environ["HD_BIN"],
+                                bench.find_kicad_cli(), False)
+        self.assertEqual(result["status"], "incomplete", result)
+        self.assertEqual(result["exit"], 2)
+        self.assertTrue(any("creepage not fully checked" in n for n in result["notes"]))
+        self.assertGreaterEqual(result["compare"]["both"], 1)
+
+    def test_net_tie_zone(self):
+        # BOARD::FillItemMap omits the footprint zone in KiCad 10.0.9.
+        # Verify the named pads independently. The strict reader must
+        # continue to reject a pair without its second identifier.
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        try:
+            import make_boards
+        finally:
+            sys.path.pop(0)
+        b = make_boards.Board("net_tie_zone")
+        b.outline(0, 0, 30, 30)
+        fill = "(pts (xy 9 9.8) (xy 11 9.8) (xy 11 10.2) (xy 9 10.2))"
+        zone_id = b.uuid()
+        zone = ('(zone (net 0) (net_name "") (layer "F.Cu") (uuid "%s") (hatch edge 0.5) '
+                '(connect_pads yes (clearance 0)) (min_thickness 0.1) (fill yes) '
+                '(filled_areas_thickness no) (polygon %s) (filled_polygon (layer "F.Cu") %s))' % (zone_id, fill, fill))
+        pads = [(str(i), "smd", "rect", (x, 0), 0, '(size 0.6 0.6) (layers "F.Cu") (net %d "%s")' % (b.net(n), n))
+                for i, x, n in [(1, -1, "A"), (2, 1, "B")]]
+        b.footprint("NT1", 10, 10, 0, pads, extra='(net_tie_pad_groups "1") ' + zone)
+        b.write(self.tmp)
+        board = os.path.join(self.tmp, b.name + ".kicad_pcb")
+        ref = os.path.join(self.tmp, "kicad.json")
+        hd = os.path.join(self.tmp, "hyperdrc.json")
+        bench.run_kicad(bench.find_kicad_cli(), board, ref)
+        bench.run_hyperdrc(os.environ["HD_BIN"], board, hd)
+        with self.assertRaisesRegex(ValueError, "wrong item count"):
+            bench.read_report(ref, kicad_board=board)
+        with open(ref, encoding="utf-8") as f:
+            findings = [v for v in json.load(f)["violations"] if v["type"] in bench.TYPES]
+        self.assertCountEqual([v["type"] for v in findings], ["clearance", "clearance", "shorting_items"])
+        self.assertTrue(all(len(v["items"]) == 1 for v in findings))
+        expected = [(v["type"], v["severity"], v["items"][0]["uuid"]) for v in findings]
+        result = bench.read_report(hd)
+        self.assertTrue(result["complete"])
+        actual = []
+        for v in result["violations"]:
+            ids = {i["kind"]: i["uuid"] for i in v["items"]}
+            self.assertEqual(ids["zone"], zone_id)
+            actual.append((v["type"], v["severity"], ids["pad"]))
+        self.assertCountEqual(actual, expected)
+
+        # Stop the fill 0.04 mm before the second pad. KiCad expands the
+        # old fill by 0.05 mm, which brings the second pad into the group.
+        for legacy in (False, True):
+            text = b.pcb().replace("(xy 11 ", "(xy 10.66 ")
+            if legacy:
+                text = text.replace("(filled_areas_thickness no)", "")
+            with open(board, "w", encoding="utf-8") as f:
+                f.write(text)
+            bench.run_kicad(bench.find_kicad_cli(), board, ref)
+            bench.run_hyperdrc(os.environ["HD_BIN"], board, hd)
+            with open(ref, encoding="utf-8") as f:
+                shorts = [v for v in json.load(f)["violations"] if v["type"] == "shorting_items"]
+            self.assertEqual(len(shorts), int(legacy))
+            result = bench.read_report(hd)
+            self.assertEqual(result["complete"], not legacy)
+            if legacy:
+                self.assertTrue(any("net-tie pad groups not fully checked" in n for n in result["notes"]))
+            else:
+                self.assertFalse(any(v["type"] == "shorting_items" for v in result["violations"]))
+
     def test_a_few_real_seeds(self):
         s = pf.run([0, 1, 2], os.environ["HD_BIN"], bench.find_kicad_cli(), self.tmp, jobs=2, ignore=[])
         self.assertEqual(s["failures"], [])

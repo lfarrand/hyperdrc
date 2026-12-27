@@ -1,0 +1,5 @@
+(version 1)
+(rule spoke0 (condition "A.intersectsArea('spoke0') && A.intersectsKeepout('spoke0')") (constraint min_resolved_spokes 1))
+(rule path0 (condition "A.intersectsArea('path0') && A.intersectsKeepout('path0')") (constraint creepage (min 4mm)))
+(rule spoke1 (condition "A.intersectsKeepout('spoke1') || A.intersectsArea('spoke1')") (constraint min_resolved_spokes 1))
+(rule path1 (condition "A.intersectsKeepout('path1') || A.intersectsArea('path1')") (constraint creepage (min 4mm)))

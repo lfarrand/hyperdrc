@@ -1,0 +1,2 @@
+(version 1)
+(rule absent (condition "A.Hole < 0mm") (constraint via_diameter (min 0.7mm)))

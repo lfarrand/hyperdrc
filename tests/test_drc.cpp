@@ -25,7 +25,7 @@ Rules quiet_rules() {
     r.hole_to_hole = 0;
     r.hole_clearance = 0;
     r.edge_clearance = 0;
-    return r;
+    return hd::test::ignore_dangling(r);
 }
 
 std::size_t count(const DrcResult& r, const std::string& type) {
@@ -45,6 +45,7 @@ TEST_CASE("item kind names", "[drc]") {
     CHECK(std::string(kind_name(ItemKind::Track)) == "track");
     CHECK(std::string(kind_name(ItemKind::Via)) == "via");
     CHECK(std::string(kind_name(ItemKind::Edge)) == "edge");
+    CHECK(std::string(kind_name(ItemKind::Graphic)) == "graphic");
     CHECK(std::string(kind_name(static_cast<ItemKind>(42))) == "?");
 }
 
@@ -162,6 +163,7 @@ TEST_CASE("overlapping copper is a short or a crossing", "[drc]") {
     disabled.severities["clearance"] = "ignore";
     CHECK(check(cross.str(), disabled).violations.empty());
     disabled.severities.clear();
+    hd::test::ignore_dangling(disabled);
     disabled.severities["clearance"] = "ignore";
     CHECK(count(check(cross.str(), disabled), vt::kTracksCrossing) == 1);
     disabled.severities["hole_clearance"] = "ignore";
@@ -450,8 +452,9 @@ TEST_CASE("results are identical for any thread count and match brute force", "[
     for (std::size_t i = 0; i < one.violations.size(); ++i) {
         CHECK(one.violations[i].type == four.violations[i].type);
         CHECK(one.violations[i].actual == four.violations[i].actual);
-        CHECK(one.violations[i].items[0].index == four.violations[i].items[0].index);
-        CHECK(one.violations[i].items[1].index == four.violations[i].items[1].index);
+        REQUIRE(one.violations[i].items.size() == four.violations[i].items.size());  // one item when dangling, else two
+        for (std::size_t k = 0; k < one.violations[i].items.size(); ++k)
+            CHECK(one.violations[i].items[k].index == four.violations[i].items[k].index);
     }
     CHECK(one.pairs_tested == four.pairs_tested);
 

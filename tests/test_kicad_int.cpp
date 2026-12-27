@@ -297,6 +297,22 @@ TEST_CASE("kicad_int: polygon contact, holes and closing sides", "[kicad_int]") 
     CHECK(collision(line, p, 1, 2)->actual == 1);
 }
 
+TEST_CASE("kicad_int: a ring inside a closed line chain touches the fill", "[kicad_int]") {
+    auto ring = semicircle(0, 10000, 1000);
+    ring.arc = hd::full_circle({0, 0}, 10000);
+    ring.a = ring.b = ring.arc.s;
+    const auto box = hd::rect_polygon({}, 30000, 30000, 0);
+    hd::CoreShape pad;
+    pad.poly = &box;
+    // The centre line of the ring is inside the pad, so the measured gap is zero.
+    const auto hit = collision(ring, pad, 0, 2000);
+    REQUIRE(hit);
+    CHECK(hit->hit);
+    CHECK(hit->actual == 0);
+    pad.rect = true;
+    CHECK_FALSE(collision(ring, pad, 0, 2000)->hit);
+}
+
 TEST_CASE("kicad_int: an arc at the side of a polygon", "[kicad_int]") {
     const auto arc = semicircle(0, 10000, 100);
     const auto box = hd::rect_polygon({0, 10700}, 2000, 1000, 0);

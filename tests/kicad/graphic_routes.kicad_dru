@@ -1,0 +1,4 @@
+(version 1)
+(rule width (condition "A.fromTo('J1-1','J2-1')") (constraint track_width (min 0.3mm)))
+(rule route (condition "A.fromTo('J1-1','J2-1')") (constraint length (max 9mm)))
+(rule propagated (condition "A.NetName == 'Route'") (constraint via_count (max 0)))

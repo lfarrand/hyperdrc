@@ -1,0 +1,113 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.34,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.16,
+        "min_via_diameter": 0.0,
+        "min_microvia_drill": 0.19
+      },
+      "rule_severities": {
+        "via_dangling": "ignore"
+      }
+    }
+  },
+  "meta": {
+    "filename": "via_bus_drill.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647,
+        "microvia_drill": 0.14
+      },
+      {
+        "name": "Weak",
+        "priority": 4,
+        "via_drill": 0.22,
+        "microvia_drill": 0.2
+      },
+      {
+        "name": "Strong",
+        "priority": 1,
+        "via_drill": 0.39
+      },
+      {
+        "name": "Alpha",
+        "priority": 1,
+        "via_drill": 0.36,
+        "microvia_drill": 0.18
+      }
+    ],
+    "meta": {
+      "version": 4
+    },
+    "netclass_assignments": {
+      "D0": [
+        "Strong"
+      ],
+      "D1": [
+        "Strong"
+      ],
+      "D2": [
+        "Weak"
+      ],
+      "D[0..1]": [
+        "Weak"
+      ],
+      "MX1": [
+        "Weak"
+      ],
+      "MX2": [
+        "Weak"
+      ]
+    },
+    "netclass_patterns": [
+      {
+        "netclass": "Strong",
+        "pattern": "MX[2..0]"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "G{A[0..1],B ~{RST}}"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "Data\\ Bus[1..2]"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "\"Test Bus\"[1..2]"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "D_{[4..5]}"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "~{BE[2..3]}"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "/IN[3..1]-"
+      },
+      {
+        "netclass": "Alpha",
+        "pattern": "G{MX2}"
+      }
+    ]
+  }
+}

@@ -384,7 +384,7 @@ std::optional<Hit> arc_collision(const CoreShape& a, const CoreShape& b, double 
     // can add several nm. For two arcs KiCad can select a different endpoint.
     // A nearly closed arc can also switch to the full-circle test. It
     // omits the arc width and can change the answer away from a tie.
-    const bool ring_test = first != second && !q.circle && p.arc.sweep > std::numbers::pi && !p.arc.reversed
+    const bool ring_test = first != second && !q.circle && kicad_ring_sweep(p.arc)
                            && length(p.arc.s - p.arc.e) < clearance + q.r;
     // For a segment inside the limit, the last candidate that collides can
     // give a different actual distance from the geometric minimum.
@@ -456,6 +456,9 @@ Hit polygon_hit(const CoreShape& poly, const CoreShape& other, I limit) {
     I best = std::numeric_limits<I>::max();
     std::vector<std::uint32_t> near;
     if (other.curved && !other.arc.line) {
+        // KiCad checks the arc start inside a closed line chain before it tests
+        // the sides. SHAPE_RECT tests only the sides (copper_graphics R5 and R6).
+        if (!poly.rect && outline.contains(other.arc.s)) return {true, 0};
         const Ring arc(other);
         outline.edges_near(core_box(other, static_cast<double>(limit + side + 4)), near);
         for (auto e : near) {
