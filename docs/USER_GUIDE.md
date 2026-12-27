@@ -11,14 +11,33 @@ KiCad (see [What it doesn't check yet](#what-it-doesnt-check-yet)).
 ## 1. Get it
 
 Download a release zip for your platform, or build it (see the [README](../README.md#build)).
-The release has two zips: `hyperdrc-<version>-<os>.zip` with the command-line binary, and
-`hyperdrc-kicad-plugin-<version>-<os>.zip` with the KiCad plugin and the binary inside it.
+Each release provides:
+
+- `hyperdrc-<version>-<os>.zip`: the command-line binary (`linux-x86_64`, `windows-x86_64`,
+  `macos-arm64`, or `macos-x86_64`).
+- `hyperdrc-kicad-plugin-<version>-<os>.zip`: the single-platform KiCad **SWIG** action
+  plugin with the checker binary inside (`hyperdrc/bin/`).
+- `hyperdrc-pcm-<version>.zip` (with `.sha256`): the multi-platform KiCad **SWIG** Plugin
+  and Content Manager (PCM) package (`runtime: "swig"`, KiCad 9 and 10) bundling all four
+  platform binaries in `plugins/bin/<platform-arch>/`. Install in KiCad via **Plugin and
+  Content Manager > Install from File...**.
+
+Both plugin ZIP archives target KiCad's **SWIG** runtime only. For the **KiCad 10.0.9 IPC
+plugin**, copy the `kicad_plugin/` folder from the source tree into KiCad's IPC plugins
+folder (see below).
+
+To verify release archives from a source checkout, run:
+
+- `python3 tools/check_release_zip.py <zip>` (use `--inspect-only` for another OS or architecture)
+- `python3 tools/check_pcm.py --sha256 <pcm-zip>.sha256 <pcm-zip>` (fails closed on unsupported hosts unless `--inspect-only` is given)
 
 ## 2. Check a board from the PCB editor
 
-1. Unzip the plugin zip into KiCad's scripting plugins folder (in KiCad: **Tools > External
-   Plugins > Open Plugin Directory**), so that you have `.../plugins/hyperdrc/action.py` and
-   `.../plugins/hyperdrc/bin/hyperdrc`.
+1. Either install `hyperdrc-pcm-<version>.zip` in KiCad via **Plugin and Content Manager >
+   Install from File...** (SWIG runtime, KiCad 9 and 10), or unzip
+   `hyperdrc-kicad-plugin-<version>-<os>.zip` into KiCad's scripting plugins folder (in KiCad:
+   **Tools > External Plugins > Open Plugin Directory**), so that you have
+   `.../plugins/hyperdrc/action.py` and `.../plugins/hyperdrc/bin/hyperdrc`.
 2. **Tools > External Plugins > Refresh Plugins**.
 3. Click the HyperDRC toolbar button, or **Tools > External Plugins > HyperDRC**.
 

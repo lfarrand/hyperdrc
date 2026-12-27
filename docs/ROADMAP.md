@@ -101,10 +101,21 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   large reports (item 37), `--only`/`--skip` check selection reading only required item kinds
   (item 38), and a measured no-go on a GPU broad phase (item 39). See
   [BENCHMARKS.md](BENCHMARKS.md).
-- **K. The edit loop, second round** (40 to 51): a board from standard input, a written serve
-  protocol, incremental connectivity and creepage, the live board through KiCad's IPC API,
-  the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
-  and Content Manager.
+- **K. The edit loop, second round** (40 to 51; 46, 47, 48, 49 and 50 in progress): a board from
+  standard input, a written serve protocol with JSON Schemas (`docs/PROTOCOL.md`, `docs/schema/`,
+  item 41), declared check reaches (item 42), incremental connectivity (item 43) and creepage,
+  zone refills diffed island by island (item 45), the live board through KiCad's IPC API
+  (item 46, measured with `tools/ipc_board_timing.py` on KiCad 10.0.9, with optional direct
+  transfer to the checker and a temporary file by default), the KiCad 10.0.9 IPC plugin
+  (`kicad_plugin/plugin.json`, `kicad_plugin/toolbar.py`, `kicad_plugin/hyperdrc/ipc_action.py`,
+  item 47 in progress) sharing the serve client, findings dialog and background-check toggle with
+  the SWIG plugin, opt-in DRC markers in the editor (item 48 in progress), background checks with
+  debounce, stale-result discard and UI-thread SWIG marshaling (item 49 in progress), an
+  edit-loop benchmark (`tools/edit_bench.py`, item 51), and a multi-platform SWIG package for
+  KiCad's Plugin and Content Manager (`kicad_plugin/pcm/metadata.json`, `tools/check_pcm.py`,
+  item 50 in progress; IPC plugin remains a source-tree install from `kicad_plugin/`). Release
+  v0.2.0 preparation (`tools/check_release_zip.py`, `docs/RELEASE_NOTES_v0.2.0.md`, item 111) is
+  in progress.
 - **L. Board and item checks** (52 to 63): scope map of all 67 KiCad finding types (see below),
   track angle and segment length (done), outline validity (`invalid_outline`, `text_on_edge_cuts`, done),
   disabled layers (`item_on_disabled_layer`, done), assertions (`assertion_failure`, done),

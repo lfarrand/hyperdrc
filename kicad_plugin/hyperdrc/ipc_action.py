@@ -20,31 +20,51 @@ import tempfile
 import threading
 import time
 
-# Allow direct execution as a script from a terminal.
-_PACKAGE_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-if _PACKAGE_ROOT not in sys.path:  # pragma: no cover - script entrypoint path setup
-    sys.path.insert(0, _PACKAGE_ROOT)
-
-from hyperdrc.background import (  # noqa: E402
-    BackgroundChecker,
-    board_snapshot,
-    hash_snapshot,
-    make_serve_runner,
-    read_optional_bytes,
-)
-from hyperdrc.findings import (  # noqa: E402
-    FROM_TO_ORDER,
-    active_violations,
-    board_line_source,
-    canonical_board_key,
-    excluded_violation_count,
-    find_checker,
-    show_findings_wx,
-    summary,
-    sync_rule_files,
-    violation_count,
-)
-from hyperdrc.serve_client import ServePool  # noqa: E402
+if __package__:
+    from .background import (
+        BackgroundChecker,
+        board_snapshot,
+        hash_snapshot,
+        make_serve_runner,
+        read_optional_bytes,
+    )
+    from .findings import (
+        FROM_TO_ORDER,
+        active_violations,
+        board_line_source,
+        canonical_board_key,
+        excluded_violation_count,
+        find_checker,
+        show_findings_wx,
+        summary,
+        sync_rule_files,
+        violation_count,
+    )
+    from .serve_client import ServePool
+else:  # pragma: no cover - direct execution as a script from a terminal
+    _PACKAGE_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    if _PACKAGE_ROOT not in sys.path:
+        sys.path.insert(0, _PACKAGE_ROOT)
+    from hyperdrc.background import (  # noqa: E402
+        BackgroundChecker,
+        board_snapshot,
+        hash_snapshot,
+        make_serve_runner,
+        read_optional_bytes,
+    )
+    from hyperdrc.findings import (  # noqa: E402
+        FROM_TO_ORDER,
+        active_violations,
+        board_line_source,
+        canonical_board_key,
+        excluded_violation_count,
+        find_checker,
+        show_findings_wx,
+        summary,
+        sync_rule_files,
+        violation_count,
+    )
+    from hyperdrc.serve_client import ServePool  # noqa: E402
 
 # KiCad 10.0.9 api/proto/board/board_commands.proto: enum DrcSeverity.
 DRS_WARNING = 1

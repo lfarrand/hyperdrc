@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
-project(hyperdrc VERSION 0.1.0 DESCRIPTION "HyperDRC: high-performance design rule checking for KiCad" LANGUAGES C CXX)
+project(hyperdrc VERSION 0.2.0 DESCRIPTION "HyperDRC: high-performance design rule checking for KiCad" LANGUAGES C CXX)
+
+# A candidate can have a suffix such as -rc1. PCM stores the numeric part.
+if(DEFINED HD_RELEASE_TAG)
+  string(REGEX REPLACE "^v?([0-9]+[.][0-9]+[.][0-9]+)(-[A-Za-z0-9._-]+)?$" "\\1" hd_version "${HD_RELEASE_TAG}")
+  if(NOT hd_version STREQUAL PROJECT_VERSION)
+    message(FATAL_ERROR "Release tag ${HD_RELEASE_TAG} does not match checker ${PROJECT_VERSION}")
+  endif()
+endif()
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -115,6 +123,7 @@ add_library(hd_core_obj OBJECT
   src/cli.cpp
 )
 target_include_directories(hd_core_obj PUBLIC include PRIVATE src)
+target_compile_definitions(hd_core_obj PUBLIC HD_VERSION="${PROJECT_VERSION}")
 target_include_directories(hd_core_obj SYSTEM PRIVATE ${clipper_dir}/include)
 set_target_properties(hd_core_obj PROPERTIES
   POSITION_INDEPENDENT_CODE ON
@@ -134,7 +143,7 @@ if(NOT WIN32)
   # libraries so coverage builds only emit one capi.cpp.gcno.
   add_library(hd_capi_obj OBJECT src/capi.cpp)
   target_include_directories(hd_capi_obj PUBLIC include PRIVATE src)
-  target_compile_definitions(hd_capi_obj PRIVATE HD_CAPI_EXPORTS)
+  target_compile_definitions(hd_capi_obj PRIVATE HD_CAPI_EXPORTS HD_VERSION="${PROJECT_VERSION}")
   set_target_properties(hd_capi_obj PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CXX_VISIBILITY_PRESET hidden
@@ -150,10 +159,12 @@ if(HD_COVERAGE)
     target_sources(hd_core INTERFACE $<TARGET_OBJECTS:hd_capi_obj>)
   endif()
   target_include_directories(hd_core INTERFACE include src)
+  target_compile_definitions(hd_core INTERFACE HD_VERSION="${PROJECT_VERSION}")
   target_link_libraries(hd_core INTERFACE Threads::Threads)
 else()
   add_library(hd_core STATIC $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
   target_include_directories(hd_core PUBLIC include PRIVATE src)
+  target_compile_definitions(hd_core PUBLIC HD_VERSION="${PROJECT_VERSION}")
   target_link_libraries(hd_core PUBLIC Threads::Threads)
 endif()
 
@@ -168,7 +179,7 @@ endif()
 add_library(hd_capi_static STATIC ${hd_capi_src} $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
 target_include_directories(hd_capi_static PUBLIC include PRIVATE src)
 target_link_libraries(hd_capi_static PUBLIC Threads::Threads)
-target_compile_definitions(hd_capi_static PUBLIC HD_CAPI_STATIC)
+target_compile_definitions(hd_capi_static PUBLIC HD_CAPI_STATIC HD_VERSION="${PROJECT_VERSION}")
 set_target_properties(hd_capi_static PROPERTIES
   LINKER_LANGUAGE CXX
   POSITION_INDEPENDENT_CODE ON
@@ -186,6 +197,7 @@ if(NOT HD_FUZZ)
   add_library(hd_capi SHARED ${hd_capi_src} $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
   target_include_directories(hd_capi PUBLIC include PRIVATE src)
   target_link_libraries(hd_capi PRIVATE Threads::Threads)
+  target_compile_definitions(hd_capi PRIVATE HD_VERSION="${PROJECT_VERSION}")
   set_target_properties(hd_capi PROPERTIES
     LINKER_LANGUAGE CXX
     CXX_VISIBILITY_PRESET hidden

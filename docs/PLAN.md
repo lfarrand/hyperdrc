@@ -422,7 +422,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/plugin.json`, `kicad_plugin/hyperdrc/ipc_action.py`, `README.md` | 46 | in progress |
 | 48 | Findings as markers in the editor | agent, Lee's machine | `kicad_plugin/hyperdrc/ipc_action.py`, `kicad_plugin/hyperdrc/findings.py` | 47 | in progress |
 | 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc/background.py`, `kicad_plugin/hyperdrc/findings.py`, `kicad_plugin/hyperdrc/action.py` | 47, 16 | in progress |
-| 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` (new) | 47 | not started |
+| 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` (new) | 47 | in progress |
 | 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | done 2026-12-25 |
 | 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | done 2026-12-27 |
 | 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-27 |
@@ -483,7 +483,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 108 | The options and exit codes of `kicad-cli` | agent, CI | `src/cli.cpp`, `src/drc.cpp`, `src/report.cpp`, `README.md` | none | done 2026-12-25 |
 | 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | done 2026-12-25 |
 | 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | done 2026-12-25 |
-| 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
+| 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | in progress |
 | 112 | Tests by transformation | agent | `tools/metamorphic.py`, `tests/python`, `tests/CMakeLists.txt`, `src/drc.cpp` | none | done 2026-12-25 |
 | 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new), `src/dru.cpp`, `src/rules.cpp`, `src/project.cpp`, `tests/kicad` | none | in progress |
 | 114 | The same report on each platform | CI | `.github/workflows/ci.yml`, `tools/platform_reports.py` (new) | none | done 2026-12-25 |
@@ -562,7 +562,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 64 done, 32 in progress, 1 ready, 26 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 18, 24, 26, 27, 34, 46, 47, 48, 49, 64, 69, 72, 73, 74, 75, 76, 77, 78, 80, 83, 84, 85, 99, 104, 113. Ready now: 87.
+123 items: 64 done, 34 in progress, 1 ready, 24 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 18, 24, 26, 27, 34, 46, 47, 48, 49, 50, 64, 69, 72, 73, 74, 75, 76, 77, 78, 80, 83, 84, 85, 99, 104, 111, 113. Ready now: 87.
 
 ```mermaid
 flowchart LR
@@ -641,7 +641,7 @@ flowchart LR
     i47["47 The plugin as an IPC plugin"]:::busy
     i48["48 Findings as markers in the editor"]:::busy
     i49["49 Checks in the background"]:::busy
-    i50["50 A PCM package with the binaries"]:::waiting
+    i50["50 A PCM package with the binaries"]:::busy
     i51["51 A benchmark of the edit loop"]:::done
   end
   subgraph gL ["L: Board and item checks"]
@@ -720,7 +720,7 @@ flowchart LR
     i108["108 The options and exit codes of kicad-cli"]:::done
     i109["109 A C interface for callers in one process"]:::done
     i110["110 A pre-commit hook and a CI recipe"]:::done
-    i111["111 Release v0.2.0"]:::waiting
+    i111["111 Release v0.2.0"]:::busy
   end
   subgraph gT ["T: Test depth"]
     i112["112 Tests by transformation"]:::done
@@ -2765,7 +2765,7 @@ an old result discarded.
 **Done when:** With the option on, an edit in KiCad's editor updates the list with no action
 from the user.
 
-#### 50. A PCM package with the binaries
+#### 50. A PCM package with the binaries (in progress)
 
 **Why:** The user copies the plugin and the binary by hand now. KiCad's Plugin and Content
 Manager (PCM) installs a ZIP file with `metadata.json`, `plugins/` and `resources/icon.png`.
@@ -2781,6 +2781,13 @@ Manager (PCM) installs a ZIP file with `metadata.json`, `plugins/` and `resource
 
 **Done when:** The release workflow builds the archive and its SHA-256, and the check tool
 passes on the three systems.
+
+**Progress (2026-12-27):** Added `kicad_plugin/pcm/metadata.json` (`runtime: "swig"`),
+`kicad_plugin/pcm/resources/icon.png`, `tools/check_pcm.py`, host platform-arch binary
+resolution and native header validation in `kicad_plugin/hyperdrc/findings.py`, package-safe
+relative imports in `kicad_plugin/hyperdrc/ipc_action.py`, and the `pcm` / `verify-pcm` jobs
+in `.github/workflows/release.yml`. Remains in progress until a candidate workflow run passes
+on all three systems.
 
 #### 51. A benchmark of the edit loop (done 2026-12-25)
 
@@ -4226,7 +4233,7 @@ mode of item 16 keeps a board in memory, but a caller in the same process needs 
 The [CI guide](CI.md) gives the three tiers and a GitHub Actions workflow.
 The tests run the hook and the example commands on fixture boards. CI must still pass.
 
-#### 111. Release v0.2.0
+#### 111. Release v0.2.0 (in progress)
 
 **Why:** The last release is v0.1. Lee pushes the release tags.
 
@@ -4240,6 +4247,13 @@ The tests run the hook and the example commands on fixture boards. CI must still
 **Tests:** Python tests of the check tool.
 
 **Done when:** The workflow publishes v0.2.0 from a commit with a green `ci` run.
+
+**Progress (2026-12-27):** Single-sourced `0.2.0` via `HD_VERSION` and `HD_RELEASE_TAG` in
+`CMakeLists.txt`, added `tools/check_release_zip.py` (strict binary OS/arch header validation,
+plugin package import checks, and fail-closed host matching), added `workflow_dispatch`
+candidate packaging to `.github/workflows/release.yml`, and drafted
+`docs/RELEASE_NOTES_v0.2.0.md`. Remains in progress pending the cross-platform candidate run
+and Lee's release tag.
 
 ### Group T: test depth
 
