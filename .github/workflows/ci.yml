@@ -60,6 +60,26 @@ jobs:
           linux-x86-64=bundles/platform-reports-linux-x86-64
           windows-x86-64=bundles/platform-reports-windows-x86-64
           macos-arm64=bundles/platform-reports-macos-arm64
+  lto-reports:
+    # Prove that an opt-in LTO build (-DHD_LTO=ON) produces byte-identical reports to the
+    # default Release build across all fixture boards and 200 generated boards (item 36).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build Release and LTO binaries
+        run: |
+          cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DHD_WERROR=ON -DHD_BUILD_TESTS=OFF
+          cmake --build build-release --parallel 4 --target hyperdrc
+          cmake -S . -B build-lto -DCMAKE_BUILD_TYPE=Release -DHD_WERROR=ON -DHD_LTO=ON -DHD_BUILD_TESTS=OFF
+          cmake --build build-lto --parallel 4 --target hyperdrc
+      - name: Compare Release and LTO reports
+        run: |
+          python tools/platform_reports.py write --hyperdrc build-release/hyperdrc --out reports-release --jobs 4
+          python tools/platform_reports.py write --hyperdrc build-lto/hyperdrc --out reports-lto --jobs 4
+          python tools/platform_reports.py compare linux-x86-64:release=reports-release linux-x86-64:lto=reports-lto
   coverage:
     runs-on: ubuntu-latest
     steps:

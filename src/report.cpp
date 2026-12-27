@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <sstream>
+#include <streambuf>
 
 namespace hd {
 
@@ -174,7 +175,14 @@ std::string json_string(const std::string& s) {
 std::map<std::string, std::size_t> count_by_type(const DrcResult& r) {
     std::map<std::string, std::size_t> m;
     for (const auto& v : r.violations) ++m[v.type];
+    for (const auto& [type, n] : r.removed) m[type] += n;
     return m;
+}
+
+std::size_t count_all(const DrcResult& r) {
+    std::size_t n = r.violations.size();
+    for (const auto& [type, k] : r.removed) n += k;
+    return n;
 }
 
 std::string describe(const Board& b, const Violation& v) {
@@ -205,24 +213,30 @@ std::string timing_json(const ReportTiming& t) {
     return o.str();
 }
 
-void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source,
-                ReportTiming* timing, bool emit_timing, std::optional<bool> complete) {
-    if (timing) {
-        // Format the report without the timing first, timing it; then write it with the timing.
-        const auto t0 = std::chrono::steady_clock::now();
-        std::ostringstream body;
-        write_json(body, b, rules, r, source, nullptr, false, complete);
-        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        timing->stages[Stage::Write] += secs;
-        timing->total += secs;
-        std::string text = body.str();
-        // The timing object goes right after "threads", with the other fields about the run.
-        const std::string key = "\n  \"stats\": ";
-        const std::size_t at = text.find(key);  // always there: strings escape newlines
-        if (emit_timing && at != std::string::npos) text.insert(at + 1, "  \"timing\": " + timing_json(*timing) + ",\n");
-        os << text;
-        return;
+namespace {
+// {"clearance": 3, ...}, in type order.
+std::string counts_json(const std::map<std::string, std::size_t>& counts) {
+    std::ostringstream o;
+    o << "{";
+    bool first = true;
+    for (const auto& [type, n] : counts) {
+        o << (first ? "" : ", ") << json_string(type) << ": " << n;
+        first = false;
     }
+    o << "}";
+    return o.str();
+}
+
+// Accepts everything and keeps nothing.
+class NullBuffer : public std::streambuf {
+    int_type overflow(int_type c) override { return traits_type::not_eof(c); }
+    std::streamsize xsputn(const char*, std::streamsize n) override { return n; }
+};
+
+// Writes the report one finding at a time, so its text is never in memory as a whole. With
+// `timing` it has the "timing" object, with the other fields about the run.
+void write_report(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source,
+                  const ReportTiming* timing, std::optional<bool> complete) {
     os << "{\n";
     os << "  \"hyperdrc_version\": " << json_string(kVersion) << ",\n";
     os << "  \"source\": " << json_string(source) << ",\n";
@@ -231,6 +245,7 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     if (complete.has_value()) os << "  \"complete\": " << (*complete ? "true" : "false") << ",\n";
     os << "  \"seconds\": " << r.seconds << ",\n";
     os << "  \"threads\": " << r.threads_used << ",\n";
+    if (timing) os << "  \"timing\": " << timing_json(*timing) << ",\n";
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()
        << ", \"track_joints_unchecked\": " << r.track_joints_unchecked
        << ", \"track_lengths_unchecked\": " << r.track_lengths_unchecked
@@ -244,13 +259,14 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
        << ", \"hole_to_hole\": " << mm(rules.hole_to_hole) << ", \"hole_clearance\": " << mm(rules.hole_clearance)
        << ", \"edge_clearance\": " << mm(rules.edge_clearance) << "},\n";
     os << "  \"custom_rules\": " << custom_rules_json(rules) << ",\n";
-    os << "  \"counts\": {";
-    bool first = true;
-    for (const auto& [type, n] : count_by_type(r)) {
-        os << (first ? "" : ", ") << json_string(type) << ": " << n;
-        first = false;
-    }
-    os << "},\n";
+    auto types = [&](bool selected) {
+        std::string s;
+        for (const char* t : r.checks.types(selected)) s += (s.empty() ? "" : ", ") + json_string(t);
+        return "[" + s + "]";
+    };
+    os << "  \"checks\": {\"checked\": " << types(true) << ", \"not_checked\": " << types(false) << "},\n";
+    os << "  \"counts\": " << counts_json(count_by_type(r)) << ",\n";
+    if (r.max_per_type) os << "  \"max_per_type\": " << *r.max_per_type << ",\n  \"removed\": " << counts_json(r.removed) << ",\n";
     os << "  \"notes\": [";
     for (std::size_t i = 0; i < b.notes.size(); ++i) os << (i ? ", " : "") << json_string(b.notes[i]);
     os << "],\n";
@@ -276,6 +292,23 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
         os << "]}";
     }
     os << (r.violations.empty() ? "" : "\n  ") << "]\n}\n";
+}
+}  // namespace
+
+void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source,
+                ReportTiming* timing, bool emit_timing, std::optional<bool> complete) {
+    if (timing) {
+        // The "timing" object comes before the findings and gives the time to format them: format
+        // the report once for the clock and once for the output, and keep neither.
+        const auto t0 = std::chrono::steady_clock::now();
+        NullBuffer nowhere;
+        std::ostream null(&nowhere);
+        write_report(null, b, rules, r, source, nullptr, complete);
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        timing->stages[Stage::Write] += secs;
+        timing->total += secs;
+    }
+    write_report(os, b, rules, r, source, emit_timing ? timing : nullptr, complete);
 }
 
 }  // namespace hd

@@ -53,13 +53,17 @@ inline Reference reference_scan(std::string_view d) {
         scan::Element e{pos, 0, line};
         if (d[pos] == '(') {
             int depth = 0;
+            std::size_t string_end = 0;
             do {
                 if (pos >= n) return r;
                 const char c = d[pos++];
                 if (c == '(') ++depth;
                 else if (c == ')') --depth;
                 else if (c == '\n') ++line;
-                else if (c == '"' && !string()) return r;
+                else if (c == '"' && scan::starts_string(d.data(), pos - 1, string_end)) {
+                    if (!string()) return r;
+                    string_end = pos;
+                }
             } while (depth > 0);
         } else if (d[pos] == '"') {
             ++pos;

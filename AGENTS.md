@@ -32,6 +32,10 @@ edit. This file holds the standing rules. What to build next is in
   `parity-nightly` runs 5,000 new seeds a night and keeps one issue
   open while any differ. A new check also extends the generator in the same pull request, so
   the fuzzer produces what the check reads.
+- **The table of checks.** Each finding type has one row in `src/checks.cpp`, with every item kind
+  that can change its findings. The steps are in
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#add-a-check). A type alone (`--only`) must give the
+  findings of a full run.
 - **KiCad's behaviour is the specification.** Read it from KiCad's source at the tag CI
   compares against (10.0.9), not from `master` and not from the
   documentation. A review finding that KiCad's behaviour contradicts is closed by a fixture

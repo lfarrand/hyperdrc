@@ -28,7 +28,7 @@ using scan::is_space;
 
 class Reader {
 public:
-    Reader(std::string_view t, KeepFn keep) : text_(t), keep_(keep) {}
+    Reader(std::string_view t, const KeepFn& keep) : text_(t), keep_(keep) {}
     Reader(std::string_view t, const ParseFilter& f, std::pmr::memory_resource* arena = nullptr)
         : text_(t), keep_(f.top), nested_(f.nested), arena_(arena) {
         for (int i = 0; i < 4; ++i) parents_[i] = f.parents[i];
@@ -72,9 +72,9 @@ public:
 
 private:
     std::string_view text_;
-    KeepFn keep_ = nullptr;
+    KeepFn keep_;
     std::string_view parents_[4];
-    NestedKeepFn nested_ = nullptr;
+    NestedKeepFn nested_;
 
     std::pmr::memory_resource* arena_ = nullptr;
     // Reuse the growing list at each depth. Only its final contents go in the
@@ -202,6 +202,7 @@ private:
     // lines; strings may hold parentheses and escaped quotes.
     void skip_list(int line) {
         scan::Cursor cursor(text_, pos_);
+        std::size_t string_end = 0;
         for (int depth = 1; depth > 0;) {
             const std::size_t at = cursor.next();
             if (at == text_.size()) throw ParseError("unterminated list (opened on line " + std::to_string(line) + ")", line_);
@@ -210,10 +211,15 @@ private:
                 case '(': ++depth; break;
                 case ')': --depth; break;
                 case '\n': ++line_; break;
-                default: {  // a quote
-                    const int opened = line_;
-                    if (cursor.close_quote(at, line_) == text_.size()) throw ParseError("unterminated quoted string", opened);
-                }
+                default:  // a quote
+                    if (scan::starts_string(text_.data(), at, string_end)) {
+                        const int opened = line_;
+                        const std::size_t close = cursor.close_quote(at, line_);
+                        if (close == text_.size()) throw ParseError("unterminated quoted string", opened);
+                        pos_ = close + 1;
+                        string_end = pos_;
+                    }
+                    break;
             }
         }
     }

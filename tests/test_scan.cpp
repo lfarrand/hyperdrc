@@ -356,12 +356,13 @@ TEST_CASE("the scan and the parallel reader agree with the plain ones on the fuz
     CHECK(files > 20);
 }
 
-TEST_CASE("a word with a quote in it is left to the plain reader", "[scan]") {
-    // At the top level the scan can't take it; in a kept list the reader sees that the scan
-    // took another end for the list.
-    for (const char* text : {"(k a\"b (c \"d\"))", "(k (c a\"b) (d \"e\"))", "(k (c a\"b))"}) {
+TEST_CASE("a word with a quote in it is read the same on one or more threads", "[scan]") {
+    const ParseFilter f = some_filter();
+    for (const char* text : {"(k a\"b (c \"d\"))", "(k (c a\"b) (d \"e\"))", "(k (c a\"b))", "(k (b a\"b) (c) (b \"d\"))"}) {
         const SNode plain = parse_sexpr(text);
-        CHECK_FALSE(parse_in_parallel(text, ParseFilter{}, 2, 2, nullptr));
+        compare_scans(text);
+        compare_readers(text, ParseFilter{}, true);
+        compare_readers(text, f, true);
         // The same in a large file, through the reader's own choice.
         std::string big = "(k";
         while (big.size() < (std::size_t{4} << 20)) big += " (x \"" + std::string(4000, 'y') + "\")\n";
@@ -370,7 +371,6 @@ TEST_CASE("a word with a quote in it is left to the plain reader", "[scan]") {
         CHECK(same_tree(got, parse_sexpr(big)));
         CHECK(got.items.back().items.size() == plain.items.back().items.size());
     }
-    // Two of them close the scan's string again: the same tree, from either reader.
     compare_readers("(k a\"b c\"d (e))", ParseFilter{}, true);
 }
 

@@ -72,6 +72,20 @@ TEST_CASE("empty report is valid", "[report]") {
     CHECK_THAT(js.str(), ContainsSubstring("\"counts\": {}"));
 }
 
+TEST_CASE("report lists the types that were checked and those that were not", "[report]") {
+    const Board b = read_board(Pcb().str());
+    DrcOptions o;
+    o.checks = CheckSet::none();
+    o.checks.add(vt::kTrackWidth);
+    o.checks.add(vt::kClearance);
+    std::ostringstream some;
+    write_json(some, b, Rules{}, run_drc(b, Rules{}, o), "some");
+    CHECK_THAT(some.str(), ContainsSubstring("\"checks\": {\"checked\": [\"clearance\", \"track_width\"], \"not_checked\": [\"annular_width\", "));
+    std::ostringstream all;
+    write_json(all, b, Rules{}, run_drc(b, Rules{}), "all");
+    CHECK_THAT(all.str(), ContainsSubstring("\"not_checked\": []}"));
+}
+
 TEST_CASE("negative zero is printed as zero", "[report]") {
     Board b = read_board(Pcb().str());
     Violation v;
