@@ -87,10 +87,10 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   53 from issue #22. Item 25 records the review of the KiCad 10.0.9 changes and the
   regression tests. The comparison job and a nightly run must pass. Items 26 to 28
   cover exact limits for arcs, turned polygons, holes and creepage.
-- **J. Speed, second round** (29 to 39, done): a benchmark record and a gate for each commit
+- **J. Speed, second round** (29 to 39): a benchmark record and a gate for each commit
   (item 29), scan measurement keeping the item 5 scanner (item 30), integer coordinates
   (item 31), compiled rule conditions (item 32), batched narrow-phase tests (item 33),
-  thread scaling (`tools/thread_sweep.py`, item 34), peak memory measurement and limits
+  thread scaling (`tools/thread_sweep.py`, item 34 in progress), peak memory measurement and limits
   (item 35), opt-in LTO with measured LTO/PGO decision and CI report comparison (item 36; LTO
   and PGO stay off by default under the 5% Jetson gate), `--max-per-type` and low-memory
   large reports (item 37), `--only`/`--skip` check selection reading only required item kinds
@@ -122,8 +122,9 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
   SARIF, a baseline of known findings, `kicad-cli`'s options and exit codes, a C interface,
   a `pre-commit` hook, release v0.2.0.
 - **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
-  the same report on each platform, older file formats, a second corpus of open-hardware
-  boards, reader fuzzing, MSVC warnings as errors.
+  the same report on each platform, older file formats, a second corpus of 37 open-hardware
+  boards (`tools/corpus.json`, `tools/corpus.py`, `corpus-weekly.yml`), reader fuzzing, MSVC
+  warnings as errors, and a shrinker for real boards (`tools/shrink_board.py`).
 
 ## KiCad's finding types
 

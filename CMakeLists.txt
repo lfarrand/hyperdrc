@@ -29,7 +29,14 @@ else()
   target_compile_options(hd_clipper2 PRIVATE -include iterator -ffp-contract=off)
 endif()
 
-add_library(hd_core STATIC
+# The coverage gate needs counters even for modules that only the tests use.
+# A static archive would leave polyset.cpp out of the checker.
+if(HD_COVERAGE)
+  set(hd_core_type OBJECT)
+else()
+  set(hd_core_type STATIC)
+endif()
+add_library(hd_core ${hd_core_type}
   src/file_text.cpp
   src/scan.cpp
   src/sexpr.cpp

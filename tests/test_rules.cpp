@@ -201,3 +201,18 @@ TEST_CASE("equal priorities use the class name for literal and wildcard patterns
     CHECK(r.values_for("CLK1").clearance == 300000);
     CHECK(r.values_for("clk").clearance == 200000);
 }
+
+TEST_CASE("KiCad default board design settings", "[rules]") {
+    const Rules d = Rules::kicad_defaults();
+    CHECK(d.clearance == 200000);
+    CHECK(d.min_clearance == 0);
+    CHECK(d.min_track_width == 200000);
+    CHECK(d.min_via_diameter == 500000);
+    CHECK(d.min_drill == 300000);
+    CHECK(d.min_annular == 100000);
+    CHECK(d.min_microvia_diameter == 200000);
+    CHECK(d.min_microvia_drill == 100000);
+    CHECK(d.hole_to_hole == 250000);
+    CHECK(d.hole_clearance == 250000);
+    CHECK(d.edge_clearance == 500000);
+}

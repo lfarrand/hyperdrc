@@ -814,8 +814,8 @@ Measured on 2026-12-25 on an Apple M5 Max (18 cores, Apple Clang 21, Release) at
 `6771b35` with `--threads 1,2,4,8,12,16,18 --repeats 3 --all-track-errors` on the KiCad
 10.0.9 demo files. **The host was busy during the sweep: the load average was 141.29,
 113.87, 129.56 before the run and 101.53, 107.20, 125.68 after.** Wall times and stage
-medians include scheduler contention and should be re-measured on an idle host after
-item 6 merges.
+medians include time waiting for the CPU. This sweep was before item 6. Repeat it on
+an idle host with item 6 before closing item 34.
 
 ### jetson-agx-thor-baseboard (84.8 MB)
 
@@ -883,13 +883,13 @@ threads. The remaining stages do not scale on `6771b35` for the following reason
   edge grids serially on one thread. Item 6 (PR #32) already parallelizes this stage.
 - `build_board` (27.9% on Jetson, 5.2% on vme-wren at 8 threads): `Loader::load` in
   `src/board.cpp` walks top-level `SNode` children serially on one thread to build tracks,
-  vias, footprints, pads and zones. Item 6 (PR #32) already parallelizes board construction.
+  vias, footprints, pads and zones. Item 6 runs work on zone fills in parallel.
+  The top-level loop in `Loader::load` still runs on one thread.
 - `connectivity` (6.0% on Jetson, 22.5% on vme-wren at 8 threads): `compute_connectivity`
   in `src/connectivity.cpp` (called via `Checker::timed_connectivity` in `src/drc.cpp`)
   runs contact grid construction, union-find propagation and copper flashing on one thread.
-  The 22.5% share on vme-wren was inflated by host load (uncontended CPU time is ~20–26 ms
-  on this processor), and item 43 makes connectivity incremental in `--serve`. Re-measure
-  on an idle host after item 6 merges to see if full-run `connectivity` exceeds 15%.
+  The sweep does not show how much the host load changed the 22.5% share. Measure
+  each stage again at eight threads to check the 15% limit in item 34.
 - `build_shapes` (0.6% on Jetson, 11.4% on vme-wren), `area_classes` (2.0% on vme-wren)
   and `broad_phase` (0.1% on Jetson, 4.3% on vme-wren): `Checker::build_shapes`,
   `Checker::Checker` area evaluation and `Grid::Grid` in `src/drc.cpp` run on one thread.
