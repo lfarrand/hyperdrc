@@ -1714,16 +1714,23 @@ Value call(const Ctx& c, const Operand& e) {
         case Fn::HasComponentClass: return number(it && it->footprint >= 0 && has_class(c.w, it->footprint, e.str));
         case Fn::Area: {
             if (!it) return number(0);
+            std::optional<bool> r;
             if (e.area_target >= 0) {
                 // Only a zone is an area, and only a footprint has a courtyard (a pad's parent
                 // doesn't count): KiCad's dynamic_cast of the item.
                 const RuleItem* target = c.items[e.area_target];
                 const RuleItemType wanted = e.area >= AreaFn::IntersectsCourtyard ? RuleItemType::Footprint : RuleItemType::Zone;
                 if (!target || target->type != wanted) return number(0);
-                return number(c.w.area_of(e.area, *target, *it, c.layer).value_or(false));
+                r = c.w.area_of(e.area, *target, *it, c.layer);
+            } else {
+                r = c.w.area(e.area, e.str, *it, c.layer);
             }
-            std::optional<bool> r = c.w.area(e.area, e.str, *it, c.layer);
-            return number(r.value_or(false));
+            if (!r) {
+                Value failed;
+                failed.k = VK::Failed;
+                return failed;
+            }
+            return number(*r);
         }
     }
     return number(0);
@@ -2085,9 +2092,14 @@ void bind_area(Slot& slot, const RuleWorld& w, const Instruction& ins, const std
         }
         if (done[id]) continue;
         done[id] = true;
-        for (int l = -1; l < 63; ++l)
-            if (w.area(ins.area, ins.str, it, l).value_or(false))
-                slot.masks[id] |= std::uint64_t{1} << (l < 0 ? 63 : l);
+        for (int l = -1; l < 63; ++l) {
+            const auto r = w.area(ins.area, ins.str, it, l);
+            if (!r) {
+                slot.end = 0;
+                return;
+            }
+            if (*r) slot.masks[id] |= std::uint64_t{1} << (l < 0 ? 63 : l);
+        }
     }
 }
 
