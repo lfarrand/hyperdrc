@@ -461,6 +461,63 @@ TEST_CASE("minimum annular width still applies when the pad diameter determines 
         if (v.type == std::string(vt::kAnnular)) CHECK(v.actual == 400000);
 }
 
+TEST_CASE("a distant rectangle does not change the ring of two overlapping pads", "[drc][pads][holes]") {
+    Pcb p;
+    p.raw(fp("A1", 0, 15,
+             R"((pad 4 thru_hole circle (at 9 0) (size 1.6 1.6) (drill 0.8 (offset 0.3 0)) (layers "*.Cu") (net "GND")))"
+             R"((pad 4 thru_hole circle (at 10.2 0) (size 1.6 1.6) (drill 0.8 (offset 0.3 0)) (layers "*.Cu") (net "GND")))"
+             R"((pad 4 thru_hole rect (at 18 0) (size 1.6 1.6) (drill 0.8 (offset 0.3 0)) (layers "*.Cu") (net "GND")))"));
+    const Board b = read_board(p.str());
+    REQUIRE(b.pads.size() == 3);
+    for (const std::string minimum : {"", "(min 0.02mm)"}) {
+        for (const std::string maximum : {"0.098", "0.18"}) {
+            Rules r = rules0();
+            r.min_annular = 0;
+            const auto text = "(version 1) (rule test (constraint annular_width " + minimum + " (max " + maximum + "mm)))";
+            r.custom = std::make_shared<RuleFile>(parse_rule_file(text, names(b)));
+            const auto result = check(b, r);
+            CHECK(result.annular_widths_unchecked == 0);
+            CHECK(count(result, vt::kAnnular) == (maximum == "0.098" ? 2 : 1));
+            for (const auto& v : result.violations) {
+                if (v.type != std::string(vt::kAnnular)) continue;
+                CHECK(v.items.at(0).index != 0);
+                CHECK(v.actual == (v.items.at(0).index == 1 ? 206499 : 100000));
+            }
+        }
+    }
+}
+
+TEST_CASE("combined pad outlines clip rounded corners and keep chamfers", "[drc][pads][holes]") {
+    // KiCad 10.0.9 accepts these maxima and reports each ring 1 nm below.
+    for (const bool chamfer : {false, true}) {
+        const std::string corner = chamfer ? "(roundrect_rratio 0.25) (chamfer_ratio 0.17) (chamfer top_left)" : "(roundrect_rratio 0.3)";
+        Pcb p;
+        p.raw(fp("J5", 40, 0, pth("1", 0, 0, "GND", 0.5, 0.2) +
+                 R"((pad 1 smd roundrect (at 0.6 0.6) (size 2 2) (layers "F.Cu") (net "GND") )" + corner + ")"));
+        const Board b = read_board(p.str());
+        REQUIRE(b.pads.size() == 2);
+        CHECK(combined_pad_annulus(b.pads[0], 0, {&b.pads[1]}, 5000) == (chamfer ? 225269 : 219577));
+    }
+}
+
+TEST_CASE("coincident drills remove both annular rings in chamfered pads", "[drc][pads][holes]") {
+    // RoyalBlue54L-Feather, J2. The third pad overlaps both.
+    Pcb p;
+    const std::string pad = R"((pad 1 thru_hole roundrect (at 0 0) (size 1.7 1.7) (drill 1)
+        (layers "*.Cu") (roundrect_rratio 0) (chamfer_ratio 0.25) (chamfer top_left) (net "GND")))";
+    p.raw(fp("J2", 0, 0, pad + pad +
+             R"((pad 1 thru_hole rect (at 0 -1.27) (size 1.7 1.7) (drill 1) (layers "*.Cu") (net "GND")))"));
+    const Board b = read_board(p.str());
+    REQUIRE(b.pads.size() == 3);
+    Rules r = rules0();
+    r.min_annular = 50000;
+    const auto result = check(b, r);
+    CHECK(result.annular_widths_unchecked == 0);
+    CHECK(count(result, vt::kAnnular) == 2);
+    for (const auto& v : result.violations)
+        if (v.type == std::string(vt::kAnnular)) CHECK(v.actual == 0);
+}
+
 TEST_CASE("combined pad outlines use slot ends and rounded drill radii", "[drc][pads][holes]") {
     const auto pad = [](const std::string& shape, const std::string& at, const std::string& drill) {
         return "(pad 1 thru_hole " + shape + " (at " + at + " 0) (size 1.6 1.6) (drill " + drill +

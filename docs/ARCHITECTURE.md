@@ -206,9 +206,10 @@ other pads with outward chords, as KiCad does. It checks the nearest points of
 each side against the centre segment of the slot. KiCad rounds the drill half
 size to the nearest nm and truncates the copper radius of a circle. The test
 board `annular_max` covers both rules and both directions of a drill offset.
-The combined polygon calculation accepts circles, rectangles and trapezoids
-within 0.5 m of the origin. Other shapes and coordinates outside the supported
-range make the report incomplete when the check needs the combined outline.
+The combined polygon calculation accepts circles, trapezoids and rectangles
+with square, round or chamfered corners within 0.5 m of the origin.
+Other shapes and coordinates outside this range make the report incomplete
+when the check needs the combined outline.
 The older sampling method still applies to a single custom pad. HyperDRC also
 checks the length of each track and arc when a `track_segment_length` rule asks for it.
 

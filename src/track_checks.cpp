@@ -52,12 +52,17 @@ int circle_segments(double radius, double max_error) {
 // The segments of a round pad's circle: 16 at least, and a multiple of 8.
 int pad_circle_segments(double radius, double max_error) { return (std::max(16, circle_segments(radius, max_error)) + 7) / 8 * 8; }
 
+// CircleToEndSegmentDeltaRadius for an outer polygon.
+std::int64_t radius_extension(std::int64_t radius, int count) {
+    return std::llround(std::abs(static_cast<double>(radius) * (1 - 1 / std::cos(std::numbers::pi / count))));
+}
+
 // TransformCircleToPolygon, about the origin.
 std::vector<P> circle_polygon(std::int64_t radius, double max_error, bool outside = false) {
     std::vector<P> out;
     const int count = pad_circle_segments(static_cast<double>(radius), max_error);
     const double delta = 360.0 / count;
-    if (outside) radius += std::llround(std::abs(static_cast<double>(radius) * (1 - 1 / std::cos(std::numbers::pi / count))));
+    if (outside) radius += radius_extension(radius, count);
     for (double angle = delta / 2; angle < 360; angle += delta) out.push_back(rotate({radius, 0}, angle));
     return out;
 }
@@ -87,7 +92,7 @@ struct Corner {
 
 // CornerListToPolygon, for corners in clockwise order whose round ones are square: all that a round
 // or chamfered rectangle has. False when a round corner is not.
-bool corner_polygon(const std::vector<Corner>& corners, double max_error, std::vector<P>& out) {
+bool corner_polygon(const std::vector<Corner>& corners, double max_error, bool outside, std::vector<P>& out) {
     auto sign = [](std::int64_t v) { return static_cast<std::int64_t>((v > 0) - (v < 0)); };
     const std::size_t n = corners.size();
     for (std::size_t i = 0; i < n; ++i) {
@@ -101,23 +106,81 @@ bool corner_polygon(const std::vector<Corner>& corners, double max_error, std::v
         const P dir{sign(in.x), sign(in.y)};
         const P start{at.x - dir.x * radius, at.y - dir.y * radius};
         const P centre{start.x - dir.y * radius, start.y + dir.x * radius};
-        // The arc's end: its start mirrored in the line from the corner to the centre
-        // (SEG::ReflectPoint), the projection rounded to whole nm.
-        // The projection is halfway along the diagonal. Do not square the
-        // radius here. The reader also accepts sizes beyond KiCad's range.
-        const P d = centre - at;
-        const P foot{at.x + kicad_int::rescale(1, d.x, 2), at.y + kicad_int::rescale(1, d.y, 2)};
-        const P end{2 * foot.x - start.x, 2 * foot.y - start.y};
-
-        const double step = 360.0 / std::max(16, circle_segments(static_cast<double>(radius), max_error));
+        // SEG::ReflectPoint across the diagonal. The point lies on the
+        // incoming line. Halve its distance to the corner before mirroring.
+        const auto reflect = [&](P p) {
+            const P d = p - at;
+            const auto half = kicad_int::rescale(1, d.x * dir.x + d.y * dir.y, 2);
+            const P foot{at.x + (dir.x + dir.y) * half, at.y + (dir.y - dir.x) * half};
+            return P{2 * foot.x - p.x, 2 * foot.y - p.y};
+        };
+        const int count = std::max(16, circle_segments(static_cast<double>(radius), max_error));
+        const double step = 360.0 / count;
         double last = 90;
         while (last > step) last -= step;
-        out.push_back(start);
-        for (double angle = last == 0 ? step : (step + last) / 2; angle < 90; angle += step)
-            out.push_back(rotate(start - centre, -angle) + centre);
+        double angle = last == 0 ? step : (step + last) / 2, stop = 90;
+        P origin = start - centre, end = at;
+        if (!outside) {
+            out.push_back(start);
+            end = reflect(start);
+        } else {
+            // ERROR_OUTSIDE extends the arc and clips it against the two
+            // straight sides. The incoming side is an infinite line.
+            const auto extra = radius_extension(radius, count);
+            origin = origin + P{dir.y * extra, -dir.x * extra};
+            P prev = centre + origin;
+            while (angle < stop) {
+                const P pt = centre + rotate(origin, -angle);
+                angle += step;
+                if (dir.x * (pt.y - at.y) - dir.y * (pt.x - at.x) > 0) {
+                    const P edge = pt - prev;
+                    const auto t = dir.x ? at.y - prev.y : at.x - prev.x;
+                    const auto extent = dir.x ? edge.y : edge.x;
+                    const P cross = prev + P{kicad_int::rescale(t, edge.x, extent), kicad_int::rescale(t, edge.y, extent)};
+                    out.push_back(cross);
+                    out.push_back(pt);
+                    end = reflect(cross);
+                    break;
+                }
+                stop -= step;
+                prev = pt;
+            }
+        }
+        for (; angle < stop; angle += step) out.push_back(rotate(origin, -angle) + centre);
         out.push_back(end);
     }
     return true;
+}
+
+std::vector<P> rounded_polygon(const PadCopper& c, std::int64_t hx, std::int64_t hy, double max_error, bool outside) {
+    const double shorter = std::min(c.size.x, c.size.y);
+    const std::int64_t radius = std::llround(shorter * c.rratio);
+    const unsigned chamfers = c.kind == PadShapeKind::ChamferedRect ? c.chamfers : 0;
+    const std::int64_t chamfer = std::max<std::int64_t>(0, std::llround(c.chamfer_ratio * shorter));
+    // Clockwise from the top left: the corner, its flag (PadGeom::chamfers) and the way the
+    // edge before it and the edge after it run.
+    const struct {
+        P at;
+        unsigned flag;
+        P in, next;
+    } square[4] = {{{-hx, -hy}, 1u, {0, -1}, {1, 0}},
+                   {{hx, -hy}, 2u, {1, 0}, {0, 1}},
+                   {{hx, hy}, 8u, {0, 1}, {-1, 0}},
+                   {{-hx, hy}, 4u, {-1, 0}, {0, -1}}};
+    std::vector<Corner> corners;
+    for (const auto& s : square) {
+        if (!(chamfers & s.flag)) {
+            corners.push_back({s.at, radius});
+        } else if (chamfer == 0) {
+            corners.push_back({s.at, 0});
+        } else {
+            corners.push_back({{s.at.x - s.in.x * chamfer, s.at.y - s.in.y * chamfer}, 0});
+            corners.push_back({{s.at.x + s.next.x * chamfer, s.at.y + s.next.y * chamfer}, 0});
+        }
+    }
+    std::vector<P> out;
+    if (!corner_polygon(corners, max_error, outside, out)) return {};
+    return out;
 }
 
 // SHAPE_LINE_CHAIN_BASE::PointInside: crossings of a ray to the right, so of a rectangle's edges
@@ -217,32 +280,7 @@ std::vector<P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_
         }
         case PadShapeKind::RoundRect:
         case PadShapeKind::ChamferedRect: {
-            const double shorter = std::min(c.size.x, c.size.y);
-            const std::int64_t radius = std::llround(shorter * c.rratio);
-            const unsigned chamfers = c.kind == PadShapeKind::ChamferedRect ? c.chamfers : 0;
-            const std::int64_t chamfer = std::max<std::int64_t>(0, std::llround(c.chamfer_ratio * shorter));
-            // Clockwise from the top left: the corner, its flag (PadGeom::chamfers) and the way the
-            // edge before it and the edge after it run.
-            const struct {
-                P at;
-                unsigned flag;
-                P in, next;
-            } square[4] = {{{-hx, -hy}, 1u, {0, -1}, {1, 0}},
-                           {{hx, -hy}, 2u, {1, 0}, {0, 1}},
-                           {{hx, hy}, 8u, {0, 1}, {-1, 0}},
-                           {{-hx, hy}, 4u, {-1, 0}, {0, -1}}};
-            std::vector<Corner> corners;
-            for (const auto& s : square) {
-                if (!(chamfers & s.flag)) {
-                    corners.push_back({s.at, radius});
-                } else if (chamfer == 0) {
-                    corners.push_back({s.at, 0});
-                } else {
-                    corners.push_back({{s.at.x - s.in.x * chamfer, s.at.y - s.in.y * chamfer}, 0});
-                    corners.push_back({{s.at.x + s.next.x * chamfer, s.at.y + s.next.y * chamfer}, 0});
-                }
-            }
-            if (!corner_polygon(corners, max_error, out)) return {};
+            out = rounded_polygon(c, hx, hy, max_error, false);
             break;
         }
         case PadShapeKind::Custom: return {};
@@ -384,6 +422,11 @@ std::optional<double> combined_pad_annulus(const Pad& pad, int layer, const std:
             const auto dx = c.kind == PadShapeKind::Trapezoid ? std::llround(half_of(c.delta.x)) : 0;
             const auto dy = c.kind == PadShapeKind::Trapezoid ? std::llround(half_of(c.delta.y)) : 0;
             std::vector<P> corners{{-hx + dy, -hy - dx}, {hx - dy, -hy + dx}, {hx + dy, hy - dx}, {-hx - dy, hy + dx}};
+            for (P& v : corners) v = rotate(v, p.angle);
+            if (!add(copper, corners, centre)) return false;
+        } else if (c.kind == PadShapeKind::RoundRect || c.kind == PadShapeKind::ChamferedRect) {
+            auto corners = rounded_polygon(c, std::llround(c.size.x / 2), std::llround(c.size.y / 2), max_error, other);
+            if (corners.empty()) return false;
             for (P& v : corners) v = rotate(v, p.angle);
             if (!add(copper, corners, centre)) return false;
         } else {

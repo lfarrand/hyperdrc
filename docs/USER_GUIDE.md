@@ -140,9 +140,10 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - A turned pad's annular ring is measured as KiCad does, between two points turned with the
   pad and rounded to whole nm: a ring exactly at the minimum can come out 1 nm short.
 - The annular width check can need the combined outline of overlapping pads
-  with the same number. It supports circles, rectangles and trapezoids with round
-  drills or slots. Other shapes or coordinates outside the supported range make
-  this check incomplete. See `annular_widths_unchecked` in the report.
+  with the same number. It supports round drills and slots in circles,
+  trapezoids and rectangles with square, round or chamfered corners.
+  Other shapes or coordinates outside the supported range make this check
+  incomplete. See `annular_widths_unchecked` in the report.
 - `track_angle` applies to two straight tracks on one layer whose copper touches and whose
   centre lines meet. The limits are whole degrees with no unit: `(min 90)`. The angle is 180
   degrees for a track that continues straight on, and near 0 for a track that folds back. Where
