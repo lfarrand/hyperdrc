@@ -192,6 +192,10 @@ std::shared_ptr<const ClassAssignments> read_class_assignments(const Json& proje
     return out;
 }
 
+// KiCad's DEFAULT_UVIA_DIAMETER (netclass.cpp): the Default class of a project that doesn't
+// define the class itself.
+constexpr double kDefaultMicroviaDiameterNm = 300000;
+
 }  // namespace
 
 void apply_project(const Json& project, Rules& rules, std::vector<std::string>& notes) {
@@ -215,8 +219,10 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         mm_member(*r, "min_copper_edge_clearance", rules.edge_clearance);
         if (const Json* n = r->get("min_resolved_spokes"); n && n->is_number() && n->number >= 0 && n->number <= 99)
             rules.min_resolved_spokes = static_cast<int>(n->number);
-        double err = 0;
-        if (mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
+        if (const Json* h = r->get("use_height_for_length_calcs"); h && h->type == Json::Type::Bool)
+            rules.use_height_for_length_calcs = h->boolean;
+        // KiCad keeps its default for a value outside 0.1 um to 1 mm.
+        if (double err = 0; mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
     }
     if (const Json* sv = ds ? ds->get("rule_severities") : nullptr; sv && sv->is_object()) {
         for (const auto& [type, v] : sv->object)
@@ -240,6 +246,7 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
 
     rules.class_assignments = read_class_assignments(project, notes);
 
+    rules.default_microvia_diameter = kDefaultMicroviaDiameterNm;
     read_profiles(project, rules);
     const Json* ns = project.get("net_settings");
     if (!ns) return;
@@ -283,9 +290,11 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
             drills.micro = read_drill("microvia_drill");
             drills.priority = priority;
             rules.via_drills[name->string] = drills;
-            double clr = 0, dpg = 0;
+            double clr = 0, dpg = 0, uvia = 0;
             bool has_clr = mm_member(c, "clearance", clr);
             bool has_dpg = mm_member(c, "diff_pair_gap", dpg);
+            // The microvia drill sets the hole size for a zero drill. The board sets the minimum.
+            bool has_uvia = mm_member(c, "microvia_diameter", uvia);
             const Json* tuning = c.get("tuning_profile");
             const bool has_tuning = names && tuning && tuning->is_string() && !tuning->string.empty();
             if (name->string == "Default") {
@@ -295,10 +304,12 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
                 if (has_dpg) rules.default_diff_pair_gap = dpg;
                 else rules.default_diff_pair_gap.reset();
                 rules.default_tuning_profile = has_tuning;
+                rules.default_microvia_diameter = has_uvia ? std::optional<double>(uvia) : std::nullopt;
             } else {
                 NetClass nc;
                 if (has_clr) nc.clearance = clr;
                 if (has_dpg) nc.diff_pair_gap = dpg;
+                if (has_uvia) nc.microvia_diameter = uvia;
                 for (std::size_t i = 0; i < std::size(kNetClassParameters); ++i)
                     if (const Json* v = c.get(kNetClassParameters[i]); v && v->is_number()) nc.parameters |= 1u << i;
                 if (has_tuning) nc.parameters |= kTuningProfileBit;

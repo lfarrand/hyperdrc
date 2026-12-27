@@ -53,6 +53,7 @@ struct Case {
     DrcOptions opt;
     Case() {
         hd::test::ignore_dangling(rules);
+        rules.severities[vt::kInvalidOutline] = "ignore";
         rules.clearance = rules.hole_to_hole = 0;
         rules.min_clearance = rules.min_track_width = rules.min_via_diameter = rules.min_drill = rules.min_annular = 0;
         rules.hole_clearance = rules.edge_clearance = 0;
@@ -305,6 +306,7 @@ TEST_CASE("exclusions: pads, outlines and distances with no known position", "[e
     Case c;
     c.rules.clearance = 200000;
     c.rules.edge_clearance = 500000;
+    c.rules.severities[vt::kPadWithoutHole] = "ignore";
     auto pad = [](int n, double x, double y, int net, const std::string& shape, const std::string& more) {
         std::ostringstream s;
         s << "(footprint \"f\" (layer \"F.Cu\") (uuid \"" << id(n + 100) << "\") (at " << x << " " << y << ") (pad \"1\" smd " << shape
@@ -810,6 +812,46 @@ TEST_CASE("exclusions: courtyard overlap stays active as unconfirmed", "[exclusi
     CHECK_THAT(r.out, ContainsSubstring("\"unconfirmed\": 1}"));
 }
 
+TEST_CASE("exclusions: missing_footprint at the origin covers every missing footprint", "[exclusions][parity]") {
+    Pcb p;
+    p.edge_rect(0, 0, 30, 30);
+    const auto board = hd::test::write_tmp("missing_fp_excl.kicad_pcb", p.str());
+    const auto netlist = hd::test::write_tmp(
+        "missing_fp_excl.net",
+        "(export (version \"E\")"
+        " (components"
+        "  (comp (ref \"R3\") (value \"3k3\") (footprint \"hyperdrc:R\") (libsource (lib \"L\") (part \"R3\")))"
+        "  (comp (ref \"R4\") (value \"no footprint\") (libsource (lib \"L\") (part \"R4\")))"
+        " )"
+        " (libparts"
+        "  (libpart (lib \"L\") (part \"R3\") (footprints))"
+        "  (libpart (lib \"L\") (part \"R4\") (footprints))"
+        " )"
+        " (nets))");
+    const std::string nil = "00000000-0000-0000-0000-000000000000";
+    hd::test::write_tmp(
+        "missing_fp_excl.kicad_pro",
+        R"({"board": {"design_settings": {"rule_severities": {"missing_footprint": "error"}, "drc_exclusions": [")" +
+            text(vt::kMissingFootprint, 0, 0, nil, nil) + R"("]}}})");
+    const Run excl = cli({"--input", board.string(), "--netlist", netlist.string(), "--severity-exclusions", "--report", "-", "-q"});
+    CHECK(excl.rc == kExitViolations);
+    CHECK_THAT(excl.out, ContainsSubstring("\"complete\": true"));
+    CHECK_THAT(excl.out, ContainsSubstring("\"missing_footprint\": 2"));
+    CHECK_THAT(excl.out, ContainsSubstring("\"excluded\": 2"));
+    CHECK_THAT(excl.out, ContainsSubstring("\"unconfirmed\": 0"));
+    const Run active = cli({"--input", board.string(), "--netlist", netlist.string(), "--report", "-", "-q"});
+    CHECK(active.rc == kExitClean);
+    // A 1 nm shift or a non-nil item id does not exclude missing_footprint.
+    for (const auto& wrong : {text(vt::kMissingFootprint, 1, 0, nil, nil), text(vt::kMissingFootprint, 0, 0, id(1), nil)}) {
+        hd::test::write_tmp(
+            "missing_fp_excl.kicad_pro",
+            R"({"board": {"design_settings": {"rule_severities": {"missing_footprint": "error"}, "drc_exclusions": [")" + wrong + R"("]}}})");
+        const Run r = cli({"--input", board.string(), "--netlist", netlist.string(), "--severity-exclusions", "--report", "-", "-q"});
+        CHECK(r.rc == kExitClean);
+        CHECK_THAT(r.out, ContainsSubstring("\"excluded\": 0"));
+    }
+}
+
 // The index of the exclusion goes where the struct had padding: a report of many findings must not grow.
 TEST_CASE("exclusions: a finding has the size it had before", "[exclusions]") {
     struct Before {
@@ -826,6 +868,8 @@ TEST_CASE("exclusions: a finding has the size it had before", "[exclusions]") {
         std::string detail;
         std::vector<Vec> path;
         std::vector<int> nets;
+        std::string message;
+        int part;
         int ignored_spokes;
         bool exempt;
         bool unreported;

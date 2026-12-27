@@ -24,7 +24,7 @@ ConstraintResolver::ConstraintResolver(const Rules& rules, const RuleFile* custo
     if (!custom || !custom->errors.empty()) return;  // KiCad rejects a rule file with errors
     first_ = custom->rules.data();
     for (const auto& r : custom->rules) {
-        if (!r.applied()) continue;
+        if (!r.applied() || r.only_assertions()) continue;  // assertions: see assertions.hpp
         applied_.push_back(&r);
         for (const auto& k : r.constraints)
             if (k.type == Constraint::Clearance) profile_clearance_ = true;
@@ -92,10 +92,7 @@ double ConstraintResolver::bound(Constraint c, int na, int nb, int layer) const 
             bool sure = false;
             if (r.condition && r.condition->per_item) {
                 // Might match: only the layers can rule it out.
-                if (!r.layers.any) {
-                    if (layer >= 0 && !(layer < 64 && (r.layers.copper >> layer & 1u))) break;
-                    if (r.layers.copper == 0 && !r.layers.non_copper) break;
-                }
+                if (!r.layers.enabled() || (layer >= 0 && !r.layers.names(layer))) break;
             } else {
                 if (!applies(r, c, a, &b, layer)) break;
                 sure = true;
@@ -150,9 +147,8 @@ std::vector<ConstraintResolver::Reach> ConstraintResolver::reaches(Constraint c,
 // KiCad: a rule whose layers don't include the layer under test is skipped, and so is one
 // naming no enabled layer at all.
 bool ConstraintResolver::on_layer(const DruRule& r, int layer) {
-    if (r.layers.any) return true;
-    if (layer >= 0 && !(layer < 64 && (r.layers.copper >> layer & 1u))) return false;
-    return r.layers.copper != 0 || r.layers.non_copper;
+    if (!r.layers.enabled()) return false;
+    return layer < 0 || r.layers.names(layer);
 }
 
 bool ConstraintResolver::applies(const DruRule& r, Constraint c, const RuleItem& a, const RuleItem* b, int layer) const {
@@ -177,13 +173,14 @@ std::optional<Resolved> ConstraintResolver::disallowed(const RuleItem& a, std::u
         const DruRule* r = *i;
         for (const auto& k : r->constraints) {
             if (k.type != Constraint::Disallow || !(k.disallow & mask)) continue;
+            if (!r->layers.enabled()) break;
             if (!r->layers.any) {
                 // KiCad: the rule's layers must meet the item's; a footprint with a courtyard
                 // is on that side's layers as well.
                 std::uint64_t mine = layers & ~(kFront | kBack);
                 if (layers & kFront) mine |= front;
                 if (layers & kBack) mine |= back;
-                if (!(r->layers.copper & mine) && !(r->layers.non_copper && (layers & (kFront | kBack)))) break;
+                if (!((r->layers.copper | r->layers.disabled) & mine) && !(r->layers.non_copper && (layers & (kFront | kBack)))) break;
             }
             if (r->condition && !matches(bindings_.get(), r - first_, *r->condition, world_, a, nullptr, -1, Constraint::Disallow)) break;
             Resolved res;
@@ -227,6 +224,12 @@ double ConstraintResolver::class_clearance(const RuleItem& it) const {
     if (it.net == 0) return rules_.clearance;
     if (it.net > 0 && static_cast<std::size_t>(it.net) < clearance_.size()) return clearance_[static_cast<std::size_t>(it.net)];
     return rules_.class_values_for(std::string(world_.net_name(it.net))).clearance;
+}
+
+double ConstraintResolver::class_microvia_diameter(const RuleItem& it) const {
+    // A net assigned to Default does have a class, which matters when Default sets no value.
+    if (world_.only_default_class(it.net)) return rules_.min_microvia_diameter_in({"Default"});
+    return rules_.min_microvia_diameter_in(world_.net_classes(it.net));
 }
 
 // DRC_ENGINE::loadImplicitRules adds the profile after the net classes.
@@ -298,9 +301,10 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
         }
         case Constraint::TrackWidth: res.min = rules_.min_track_width; break;
         case Constraint::ViaDiameter:
-            res.min = a.type == RuleItemType::Via && a.via_type == 3 ? rules_.min_microvia_diameter : rules_.min_via_diameter;
+            res.min = a.type == RuleItemType::Via && a.via_type == 3 ? class_microvia_diameter(a) : rules_.min_via_diameter;
             break;
         case Constraint::HoleSize:
+            // (A net class's drill sizes are KiCad's preferred values; they don't move the minimum.)
             res.min = a.type == RuleItemType::Via && a.via_type == 3 ? rules_.min_microvia_drill : rules_.min_drill;
             break;
         case Constraint::MinSpokes: res.min = rules_.min_resolved_spokes; break;

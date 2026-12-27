@@ -25,9 +25,11 @@ import kicad_version  # noqa: E402
 
 def counts(report):
     out = {}
-    for v in report.get("violations", []) + report.get("unconnected_items", []):
+    for v in (report.get("violations") or []) + (report.get("schematic_parity") or []) + (report.get("unconnected_items") or []):
         if v.get("type") in bench.TYPES:
-            key = "%s/%s%s" % (v["type"], v.get("severity"), " (excluded)" if v.get("excluded") else "")
+            # bench.py injects synthetic exclusions for EDGE_TYPES to check marker positions.
+            excl = " (excluded)" if v.get("excluded") and v.get("type") not in bench.EDGE_TYPES else ""
+            key = "%s/%s%s" % (v["type"], v.get("severity"), excl)
             out[key] = out.get(key, 0) + 1
     return out
 

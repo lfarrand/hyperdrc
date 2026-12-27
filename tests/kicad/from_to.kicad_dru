@@ -8,3 +8,7 @@
 (rule routes (severity warning) (condition "A.fromTo('V1', 'V2')") (constraint track_width (min 0.4mm)))
 (rule plane_only (condition "A.fromTo('P1', 'P2')") (constraint disallow pad))
 (rule plane (condition "A.fromTo('P3', 'P4')") (constraint disallow zone))
+(rule route_assert (condition "A.Type == 'Track' && A.NetName == 'BRANCH'")
+      (constraint assertion "A.fromTo('U1-1', 'J1-1')"))
+(rule via_assert (condition "A.Type == 'Via' && A.fromTo('V1-1', 'V2-1')")
+      (constraint assertion "A.Diameter > 0.7mm"))

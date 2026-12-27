@@ -40,6 +40,7 @@ enum class Constraint : std::uint8_t {
     Creepage,
     TrackAngle,          // degrees
     TrackSegmentLength,
+    Assertion,
     Length,
     Skew,
     ViaDangling,
@@ -73,7 +74,7 @@ inline constexpr std::uint32_t kHoles = 1u << 9;
 inline constexpr std::uint32_t kFootprints = 1u << 10;
 // KiCad's DRC_DISALLOW_VIAS: a keepout's vias are through vias only.
 inline constexpr std::uint32_t kVias = kThroughVias;
-// "via" in a rule: every kind of via.
+// "via" in a rule file: every kind of via (KiCad 10.0.9's rule parser).
 inline constexpr std::uint32_t kAnyVia = kThroughVias | kMicroVias | kBlindVias | kBuriedVias;
 }  // namespace disallow
 
@@ -83,7 +84,20 @@ enum class RuleItemType : std::uint8_t { Track, Arc, Via, Pad, Zone, Footprint, 
 
 struct Text;
 struct Board;
+struct Board;
 
+inline constexpr int kNoLayerProperty = -1;
+inline constexpr int kManyLayers = -2;
+inline constexpr int kTechLayer = 64;  // the first id of the layers that are not copper
+
+// What HyperDRC does not know about an item (RuleItem::unknown). Only holds() looks at it.
+namespace unknown {
+inline constexpr unsigned kNet = 1u << 0;
+inline constexpr unsigned kWidth = 1u << 1;
+inline constexpr unsigned kFootprint = 1u << 2;   // whether it is in a footprint or a group, and which
+inline constexpr unsigned kCourtyards = 1u << 3;  // a courtyard function that says no can be wrong
+inline constexpr unsigned kEnclosed = 1u << 4;    // enclosedByArea()
+}  // namespace unknown
 using FromTo = std::pair<std::string, std::string>;  // ordered pad patterns
 
 struct PathChanges;
@@ -98,9 +112,12 @@ struct RuleItem {
     bool connected = false;  // tracks, vias, pads, copper zones, the board's copper graphics (a net, possibly "no net")
     bool net_props = false;  // graphics: Net, NetName and NetClass are defined, connected or not
     int net = 0;             // board net id; 0 = no net
-    int layer = -1;          // copper layers first, then other layers for text. -1 = none
-    std::uint64_t layers = 0;  // copper layers it is on
-    std::uint32_t all_copper = 0;  // canonical 32-bit copper mask (includes disabled copper layers)
+    // What A.Layer gives: a copper layer (enabled or disabled), or kTechLayer + n for a layer
+    // that is not copper. kNoLayerProperty: the item has no Layer (vias). kManyLayers: it has
+    // one that equals no layer (a zone on several layers). A pad has its footprint's side, as in KiCad.
+    int layer = kNoLayerProperty;
+    std::uint64_t layers = 0;  // copper layers it is on, disabled ones included
+    std::uint32_t absent_inner = 0;  // extra absent inner layers for tests: bit n is In<n>.Cu
     int via_type = -1;       // ViaType as int, for vias
     double width = -1;       // tracks: width; graphics: signed rectangle width or 0, nm (-1: absent on other items)
     double diameter = -1;    // vias: diameter, nm
@@ -118,6 +135,8 @@ struct RuleItem {
     std::vector<FromTo> paths;  // the fromTo calls that select this item
     const PathChanges* path_changes = nullptr;  // order-sensitive calls on this item
     int area_class = -1;     // the checker's answers to the area functions for this item (see RuleWorld::area)
+    std::string_view type_name = {};  // what A.Type gives, when it isn't the name of `type`
+    unsigned unknown = 0;    // unknown:: flags
 };
 
 // Area and courtyard functions (geometry-dependent): the checker answers them.
@@ -137,10 +156,13 @@ public:
     // The net's classes, highest priority first, with Default last where KiCad adds it
     // (Rules::classes_by_priority); empty for a net in no class (Default).
     virtual const std::vector<std::string>& net_classes(int net) const = 0;
+    // The net is assigned to Default and to no other class (net_classes leaves that out).
+    virtual bool only_default_class(int /*net*/) const { return false; }
     virtual bool net_exists(std::string_view name) const = 0;
     virtual int copper_layers() const = 0;
     virtual bool enabled_layer_matches(std::string_view) const { return true; }
-    // Names a layer goes by (canonical, and the board's own name if it has one).
+    // Names a layer goes by (canonical, and the board's own name if it has one). Copper layers
+    // by index, disabled copper layers starting at copper_layers(), the others from kTechLayer.
     virtual std::vector<std::string_view> layer_names(int layer) const = 0;
     virtual std::string_view footprint_reference(int fp) const = 0;
     virtual std::string_view footprint_lib_id(int fp) const = 0;
@@ -237,6 +259,15 @@ std::vector<std::string> component_classes_of(const std::vector<std::string>& ow
 // is a component class; other text is a pattern for the reference or, with a ':', the library id.
 bool footprint_selected(const RuleWorld& w, int fp, std::string_view selector);
 
+// The item's type, as A.Type gives it.
+std::string_view item_type_name(const RuleItem& it);
+
+// Whether the expression holds for item A alone, in three-valued logic: Unknown when the answer
+// depends on something that HyperDRC does not know (RuleItem::unknown, or no answer from
+// RuleWorld::area). A blank expression holds, as in KiCad.
+enum class Tri : std::uint8_t { False, True, Unknown };
+Tri holds(const Condition& c, const RuleWorld& w, const RuleItem& a, int layer, Constraint constraint);
+
 // A numeric expression with units, as in (min 0.2mm): the value in nm (mm, mil, in), or as
 // written for unitless numbers. nullopt if it isn't one.
 std::optional<double> evaluate_number(std::string_view text);
@@ -246,6 +277,7 @@ struct RuleConstraint {
     std::string name;  // as written
     std::optional<double> min, opt, max;  // nm, degrees or whole counts
     std::uint32_t disallow = 0;
+    std::optional<Condition> test;  // assertion: the expression
     bool within_diff_pairs = false;  // skew: compare only differential pair partners
 };
 
@@ -253,8 +285,14 @@ struct RuleConstraint {
 struct RuleLayers {
     bool any = true;                  // no (layer ...) item
     std::uint64_t copper = 0;         // the copper layers it names
+    std::uint64_t disabled = 0;       // the disabled copper layers it names (Board::disabled_layers)
     bool non_copper = false;          // it names a non-copper layer (enabled on the board)
     std::string source;               // as written
+
+    // KiCad skips a rule that names no enabled layer. A rule that names one counts for an item on
+    // a disabled layer too, if it names that layer.
+    bool enabled() const { return any || copper != 0 || non_copper; }
+    bool names(int layer) const { return any || (layer >= 0 && layer < 64 && ((copper | disabled) >> layer & 1u) != 0); }
 };
 
 struct DruRule {
@@ -272,6 +310,8 @@ struct DruRule {
     bool checked() const;             // has a constraint that affects a check
     bool applied() const { return checked() && not_applied.empty(); }
     bool incomplete() const { return !not_applied.empty() && (checked() || physical_area_query()); }
+    // Only assertions: the rule sets no distance, size or keepout.
+    bool only_assertions() const;
 };
 
 struct RuleFile {
@@ -289,7 +329,13 @@ bool tuning_pair(const RuleWorld& world, const RuleItem& a, const RuleItem* b, C
 // component class assignments: when they are unknown, a rule that uses the classes isn't applied.
 RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names,
                          const ClassAssignments* assignments = nullptr,
+                         const std::vector<std::string>& disabled_layer_names = {},
                          const std::vector<std::pair<std::string, std::string>>& other_layers = {});
+inline RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names,
+                                const std::vector<std::string>& disabled_layer_names,
+                                const std::vector<std::pair<std::string, std::string>>& other_layers = {}) {
+    return parse_rule_file(text, copper_layer_names, nullptr, disabled_layer_names, other_layers);
+}
 
 // KiCad's wildcard match, '*' and '?'. Case-sensitive: wxString::Matches with its differences
 // from a usual wildcard match ('?' after '*' matches nothing too, and it does not try again after

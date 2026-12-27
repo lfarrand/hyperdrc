@@ -45,6 +45,9 @@ std::vector<Vec> rect_corners(double hx, double hy, Vec td) {
     return {{-hx - td.y, hy + td.x}, {hx + td.y, hy - td.x}, {hx - td.y, -hy + td.x}, {-hx + td.y, -hy - td.x}};
 }
 
+// A cut longer than any board: a ratio far over 1 (KiCad reads any) can't overflow later.
+constexpr double kMaxChamfer = 1e9;
+
 // Are the four corners, placed, those of a rectangle on the axes? KiCad then has a SHAPE_RECT, not
 // a polygon (PAD::buildEffectiveShape). Without a width or a height it has fewer corners (a chain
 // drops repeated points), and is a polygon.
@@ -60,7 +63,7 @@ bool on_axes(const std::vector<Vec>& c) {
 void chamfered_rect(Builder& out, Vec size, double radius, double ratio, unsigned chamfers) {
     const double hx = half_of(size.x), hy = half_of(size.y);
     const double shorter = std::min(size.x, size.y);
-    const double chamfer = chamfers ? std::max(0.0, kiround(ratio * shorter)) : 0.0;
+    const double chamfer = chamfers ? std::clamp(kiround(ratio * shorter), 0.0, kMaxChamfer) : 0.0;
     // Corners clockwise on screen from the top left, with KiCad's flag bit for each and the
     // unit vectors along the edges leaving it (towards the previous and next corner).
     struct Corner {
@@ -202,7 +205,8 @@ PadCopper build_pad_copper(const PadGeom& g, Vec pos, double angle) {
         PadGeom anchor = g;
         anchor.rratio = 0;
         basic_shape(out, g.anchor == PadShapeKind::Rect ? PadShapeKind::Rect : PadShapeKind::Circle, anchor);
-        for (const auto& p : g.primitives) primitive(out, p);
+        for (const auto& p : g.primitives)
+            if (!p.proxy) primitive(out, p);
     } else {
         basic_shape(out, g.shape, g);
     }

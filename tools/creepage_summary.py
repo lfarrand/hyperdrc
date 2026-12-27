@@ -112,15 +112,41 @@ def measurement(value):
 
 def witness_count(kind, n):
     """HyperDRC lists all selected items for a via count. KiCad lists only one."""
-    if kind == "missing_tuning_profile":
+    if kind in ("missing_tuning_profile", "missing_footprint"):
         return n == 0
-    if kind == "track_on_post_machined_layer":
-        return n >= 2  # One track and every via or pad with a machined end.
     if kind == "too_many_vias":
         return n > 0
-    if kind in ("length_out_of_range", bench.UNCOUPLED):
+    if kind == "track_on_post_machined_layer":
+        return n >= 2  # One track can end on several bored vias and pads.
+    if kind == "duplicate_footprints":
+        return n == 2
+    if kind == "shorting_items":
+        return n in (2, 3)
+    if kind in ("invalid_outline", "length_out_of_range", bench.UNCOUPLED):
         return n in (1, 2)
     return n == (2 if kind in bench.PAIR_TYPES else 1)
+
+
+def valid_witnesses(finding):
+    kind, items = finding["type"], finding.get("items")
+    if not isinstance(items, list) or not witness_count(kind, len(items)):
+        return False
+    if not all(isinstance(i, dict) for i in items):
+        return False
+    if kind == "invalid_outline":
+        # A missing outline names the board itself. Only this item has no UUID.
+        if len(items) == 1 and items[0].get("kind") == "board":
+            description = finding.get("description")
+            return items[0].get("uuid") == "" and isinstance(description, str) and bench.NO_OUTLINE in description
+        if any(i.get("kind") != "edge" for i in items):
+            return False
+    if kind == "shorting_items" and len(items) == 3:
+        # The copper that shorts two net-tie pads can be a footprint graphic or zone.
+        if (not isinstance(finding.get("message"), str) or not finding["message"]
+                or items[0].get("kind") not in ("graphic", "zone")
+                or any(i.get("kind") != "pad" for i in items[1:])):
+            return False
+    return all(isinstance(i.get("uuid"), str) and i["uuid"] for i in items)
 
 
 def unconfirmed_zone_rule(finding, rules):
@@ -163,9 +189,10 @@ def complete(report, code):
                    for k in ("zones_not_checked", "net_lengths_unchecked",
                              "pair_gaps_unchecked", "pair_lengths_unchecked",
                              "track_lengths_unchecked", "track_joints_unchecked",
-                             "annular_widths_unchecked", "items_not_checked",
-                             "text_thickness_unchecked", "courtyards_not_checked"))
-            or type(stats.get("parity_unchecked", 0)) is not int or stats.get("parity_unchecked", 0) != 0
+                             "annular_widths_unchecked", "parity_unchecked",
+                             "pads_not_checked", "net_ties_not_checked",
+                             "items_not_checked", "text_thickness_unchecked",
+                             "courtyards_not_checked"))
             or any(k not in bench.TYPES or type(n) is not int or n < 0 for k, n in counts.items())):
         return False
     exclusions = report.get("exclusions")
@@ -181,10 +208,7 @@ def complete(report, code):
                 or type(finding.get("excluded", False)) is not bool
                 or type(finding.get("exclusion_unconfirmed", False)) is not bool
                 or finding.get("severity") not in ("error", "warning")
-                or not isinstance(finding.get("items"), list)
-                or not witness_count(finding["type"], len(finding["items"]))
-                or any(not isinstance(i, dict) or not isinstance(i.get("uuid"), str) or not i["uuid"]
-                       for i in finding["items"])):
+                or not valid_witnesses(finding)):
             return False
         if finding["type"] == "missing_tuning_profile":
             if (not isinstance(finding.get("net_class"), str) or not finding["net_class"]

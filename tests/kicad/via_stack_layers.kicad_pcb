@@ -50,6 +50,7 @@
 	(net 22 "N7")
 	(net 23 "T7")
 	(net 24 "N7A")
+	(net 25 "Off")
 	(gr_rect (start -5 -5) (end 75 25) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "9583391c-7584-5424-a70f-488705d7a872"))
 	(via (at 0 0) (size 0.6) (drill 0.3) (padstack (mode front_inner_back) (layer "Inner" (size 0.4))) (layers "F.Cu" "B.Cu") (net 1) (uuid "d3e90378-0c90-561a-b8bc-8f4c973927a4"))
 	(segment (start -2 0.65) (end 2 0.65) (width 0.2) (layer "F.Cu") (net 2) (uuid "151ee041-b63e-5e12-894a-6b82f88aaf97"))
@@ -83,4 +84,5 @@
 	(segment (start 68 0.65) (end 72 0.65) (width 0.2) (layer "B.Cu") (net 23) (uuid "e168cc5a-d75b-53c8-9f7a-f0fa019d3152"))
 	(via (at 70 10) (size 0.6) (drill 0.3) (padstack (mode custom) (layer "In1.Cu" (size 0.800001)) (layer "B.Cu" (size 0.4))) (layers "F.Cu" "B.Cu") (net 24) (uuid "6d43651b-67c3-5554-88e1-fb98a82a0e8e"))
 	(segment (start 70.400001 10) (end 73 10) (width 0.5) (layer "B.Cu") (net 24) (uuid "74d7a743-d6ae-5b26-9017-1565abd5b8fd"))
+	(via (at 0 20) (size 0.6) (drill 0.3) (padstack (mode custom) (layer "In3.Cu" (size 0.4))) (layers "F.Cu" "B.Cu") (net 25) (uuid "b4436345-169e-5e8f-823f-cf6bb9fb7751"))
 )

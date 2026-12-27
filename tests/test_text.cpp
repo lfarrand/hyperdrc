@@ -14,10 +14,11 @@
 using namespace hd;
 
 namespace {
+constexpr const char* outline = " (gr_rect (start -20 -20) (end 100 100) (fill no) (layer Edge.Cuts))";
 Board text_board(const std::string& body) {
     return read_board(R"((kicad_pcb (version 20241229)
         (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user "F.Silkscreen") (7 B.SilkS user)
-                (1 F.Mask user) (3 B.Mask user) (35 F.Fab user) (33 B.Fab user) (9 B.Paste user) (39 User.1 user)))" + body + ")");
+                (1 F.Mask user) (3 B.Mask user) (35 F.Fab user) (33 B.Fab user) (9 B.Paste user) (39 User.1 user)))" + body + outline + ")");
 }
 
 Rules text_rules(const std::string& s) {
@@ -174,7 +175,7 @@ TEST_CASE("Board text limits can be zero. Later rules change one bound at a time
     r = text_rules("(rule first (constraint text_height (min 0.6mm))) (rule second (constraint text_height (max 0.9mm)))");
     r.severities["text_thickness"] = "ignore";
     CHECK(run_drc(b, r).violations.empty());
-    CHECK(run_drc(read_board("(kicad_pcb (layers (0 F.Cu signal)) (gr_text x (layer B.SilkS)))"), Rules{}).violations.empty());
+    CHECK(run_drc(read_board(std::string("(kicad_pcb (layers (0 F.Cu signal)) (gr_text x (layer B.SilkS))") + outline + ")"), Rules{}).violations.empty());
 }
 
 TEST_CASE("Outline font thickness needs glyphs only for a positive minimum", "[text]") {
@@ -184,7 +185,7 @@ TEST_CASE("Outline font thickness needs glyphs only for a positive minimum", "[t
     Rules r = text_rules("(rule off (constraint text_thickness (min 0mm) (max 0.001mm)))");
     CHECK(run_drc(b, r).text_thickness_unchecked == 0);
     CHECK(run_drc(b, r).violations.empty());
-    const auto in = hd::test::write_tmp("font.kicad_pcb", "(kicad_pcb (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user)) " + item + ")");
+    const auto in = hd::test::write_tmp("font.kicad_pcb", "(kicad_pcb (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user)) " + item + outline + ")");
     std::ostringstream out, err;
     CHECK(run_cli({"--input", in.string(), "--no-project", "--report", "-"}, out, err) == kExitIncomplete);
     CHECK(out.str().find("text_thickness not fully checked") != std::string::npos);

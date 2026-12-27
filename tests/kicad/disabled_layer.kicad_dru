@@ -1,0 +1,9 @@
+(version 1)
+# (layer inner) and a pattern take In5.Cu with them; a rule for In5.Cu alone names no enabled layer
+(rule inner (layer inner) (condition "A.NetName == 'RI'") (constraint track_width (min 0.5mm)))
+(rule pattern (layer "In*.Cu") (condition "A.NetName == 'RP'") (constraint disallow track via))
+(rule alone (layer "In5.Cu") (condition "A.NetName == 'RA'") (constraint disallow track via))
+(rule by_layer (condition "A.Layer == 'In5.Cu' && A.NetName == 'RL'") (constraint track_width (min 0.5mm)))
+(rule exists (condition "A.existsOnLayer('In5.Cu') && A.NetName == 'RE'") (constraint disallow track via pad))
+(rule area (condition "A.intersectsArea('named') && A.NetName == 'RN'") (constraint disallow track via))
+(rule creep (condition "A.NetName == 'CV*' && B.NetName == 'CT*'") (constraint creepage (min 0.8mm)))
