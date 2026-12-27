@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Lee Farrand
+"""Tests for tools/compared_coverage.py on a small source tree and small gcov output: they need no
+KiCad, no compiler and no gcov."""
+import io
+import json
+import ntpath
+import os
+import posixpath
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import bench  # noqa: E402
+import compared_coverage as cc  # noqa: E402
+
+
+def lines(counts):
+    return [{"line_number": n, "count": c} for n, c in counts.items()]
+
+
+def function(name, first, last):
+    return {"demangled_name": name, "start_line": first, "end_line": last}
+
+
+class Tree(unittest.TestCase):
+    """A repository with two source files and a header, a build of it, and KiCad's demo boards."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.root = os.path.join(self.tmp, "repo")
+        self.build = os.path.join(self.root, "build")
+        self.demos = os.path.join(self.tmp, "demos")
+        self.baseline = os.path.join(self.tmp, "baseline.json")
+        self.json = os.path.join(self.tmp, "out.json")
+        for f in ("src/a.cpp", "src/b.cpp", "src/h.hpp", "tests/kicad/one.kicad_pcb", "tests/kicad/two.kicad_pcb"):
+            self.write(os.path.join(self.root, f))
+        self.write(os.path.join(self.root, "tests/kicad/expect.json"), json.dumps({"boards": {"one": {}, "two": {}}}))
+        for d in bench.DEMOS:
+            self.write(os.path.join(self.demos, d + ".kicad_pcb"))
+        self.notes = {s: os.path.join(self.build, "CMakeFiles", target, "src", s + ".gcno")
+                      for s, target in (("a.cpp", "hd_core.dir"), ("b.cpp", "hyperdrc.dir"))}
+        for p in self.notes.values():
+            self.write(p, "notes")
+        src = os.path.join(self.root, "src")
+        header = {"file": os.path.join(src, "h.hpp"), "functions": [function("hd::twice(int)", 1, 3)]}
+        self.gcov = {
+            "a.cpp": {"gcc_version": "13.3.0", "files": [
+                # f: 2 of 5 lines not run, one of them in a lambda inside it. g: not run.
+                {"file": os.path.join(src, "a.cpp"), "lines": lines({10: 1, 11: 4, 12: 0, 13: 0, 14: 1, 20: 0, 21: 0, 22: 0, 30: 0}),
+                 "functions": [function("hd::(anonymous namespace)::f(int)::{lambda(int)#1}::operator()(int) const", 12, 13),
+                               function("hd::(anonymous namespace)::f(int)", 10, 14), function("void hd::S::g<int>(int)", 20, 22)]},
+                dict(header, lines=lines({1: 0, 2: 0, 3: 1})),
+                {"file": "/usr/include/c++/13/vector", "lines": lines({5: 0}), "functions": []}]},
+            "b.cpp": {"gcc_version": "13.3.0", "files": [
+                {"file": os.path.join(src, "b.cpp"), "lines": lines({1: 1}), "functions": [function("main", 1, 1)]},
+                dict(header, lines=lines({1: 1, 2: 0, 3: 0}))]}}
+        self.boards = []
+        self.hyperdrc_rc = 0
+        self.gcov_result = None        # (exit code, stdout, stderr) in place of the JSON
+        self.no_counters_for = None
+
+    def write(self, path, text=""):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def runner(self, cmd, env=None, capture_output=True, text=True):
+        if cmd[0] == "gcov":
+            # gcov needs the notes beside the counters.
+            self.assertTrue(os.path.exists(cmd[-1]) and os.path.exists(cmd[-1][:-len(".gcda")] + ".gcno"))
+            if self.gcov_result:
+                return subprocess.CompletedProcess(cmd, *self.gcov_result)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(self.gcov[os.path.basename(cmd[-1])[:-len(".gcda")]]), "")
+        self.boards.append(cmd[cmd.index("--input") + 1])
+        self.assertIn("--creepage-kicad", cmd)
+        self.assertIn("--all-track-errors", cmd)
+        self.assertNotIn("GCOV_PREFIX_STRIP", env)
+        for source, p in self.notes.items():
+            if source != self.no_counters_for:
+                self.write(cc.counter_path(os.path.realpath(p), env["GCOV_PREFIX"]), "counters")
+        self.write(cmd[cmd.index("--report") + 1], "{}")
+        return subprocess.CompletedProcess(cmd, self.hyperdrc_rc, "", "it broke")
+
+    def main(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cc.main(["--build", self.build, "--demos", self.demos, "--baseline", self.baseline, "--json", self.json]
+                         + list(extra), runner=self.runner, root=self.root)
+        return rc, out.getvalue(), err.getvalue()
+
+    def set_baseline(self, n, **files):
+        self.write(self.baseline, json.dumps({"schema": 1, "lines_not_run": n, "gcc": "13.3.0",
+                                              "files": {k.replace("_", "."): v for k, v in files.items()}}))
+
+    def assertNoNumber(self, message, *extra):
+        """Exit code 2, the cause on stderr, nothing on stdout and no result file."""
+        self.write(self.json, "old")
+        rc, out, err = self.main(*extra)
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn(message, err)
+        self.assertFalse(os.path.exists(self.json))
+
+
+class GateTests(Tree):
+    def test_equal_to_the_baseline(self):
+        self.set_baseline(7, a_cpp=6, h_hpp=1)
+        rc, out, err = self.main()
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("**7** of 13 lines (53.8%), on 15 boards. Baseline 7: equal to the baseline.", out)
+        # The largest function first; the lambda's lines are f's.
+        rows = [line for line in out.splitlines() if line.startswith("| `")]
+        self.assertEqual(rows, ["| `S::g` | `src/a.cpp:20` | 3 | 3 |", "| `f` | `src/a.cpp:10` | 2 | 5 |",
+                                "| `(no function)` | `src/a.cpp:0` | 1 | 1 |", "| `twice` | `src/h.hpp:1` | 1 | 3 |"])
+        with open(self.json, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["files"]["a.cpp"], {"not_run": 6, "lines": 9, "where": "12-13, 20-22, 30"})
+        self.assertEqual(data["files"]["h.hpp"], {"not_run": 1, "lines": 3, "where": "2"})  # run in one file is run
+        self.assertEqual(list(data["files"]), ["a.cpp", "b.cpp", "h.hpp"])                  # not the C++ library
+
+    def test_it_runs_each_compared_board_one_time(self):
+        self.set_baseline(7, a_cpp=7)
+        self.main()
+        names = [os.path.splitext(os.path.basename(b))[0] for b in self.boards]
+        self.assertEqual(sorted(names), sorted([os.path.basename(d) for d in bench.DEMOS] + ["one", "two"]))
+
+    def test_above_the_baseline_fails_and_names_the_files(self):
+        self.set_baseline(6, a_cpp=5, h_hpp=1)
+        rc, out, err = self.main()
+        self.assertEqual(rc, 1)
+        self.assertIn("Baseline 6: **above the baseline**.", out)
+        self.assertIn("More lines in: `a.cpp` (6, was 5).", out)
+        self.assertIn("7 lines of src/ run on no compared board, the baseline is 6", err)
+        self.assertTrue(os.path.exists(self.json))  # the artifact says which lines
+
+    def test_below_the_baseline_passes_and_asks_for_a_new_one(self):
+        self.set_baseline(8, a_cpp=8)
+        rc, out, _ = self.main()
+        self.assertEqual(rc, 0)
+        self.assertIn("below the baseline: write a new one with `--update`", out)
+
+    def test_another_compiler_is_named(self):
+        self.set_baseline(7, a_cpp=7)
+        for doc in self.gcov.values():
+            doc["gcc_version"] = "14.2.0"
+        self.assertIn("The baseline is from GCC 13.3.0, this number from GCC 14.2.0", self.main()[1])
+
+    def test_the_counters_of_the_build_stay_as_they_are(self):
+        self.set_baseline(7, a_cpp=7)
+        old = self.notes["a.cpp"][:-len(".gcno")] + ".gcda"
+        self.write(old, "unit tests")
+        self.main()
+        with open(old, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "unit tests")
+
+
+class MissingDataTests(Tree):
+    """A part of the data is never enough."""
+
+    def setUp(self):
+        super().setUp()
+        self.set_baseline(100, a_cpp=100)
+
+    def test_a_missing_demo_board(self):
+        os.remove(os.path.join(self.demos, bench.DEMOS[3] + ".kicad_pcb"))
+        self.assertNoNumber("demo boards are not installed: " + bench.DEMOS[3])
+        self.assertEqual(self.boards, [])
+
+    def test_no_demo_folder(self):
+        shutil.rmtree(self.demos)
+        self.assertNoNumber("demo boards are not installed")
+
+    def test_a_missing_fixture(self):
+        os.remove(os.path.join(self.root, "tests/kicad/two.kicad_pcb"))
+        self.assertNoNumber("do not have the same boards: two")
+
+    def test_a_fixture_that_is_not_in_expect_json(self):
+        self.write(os.path.join(self.root, "tests/kicad/three.kicad_pcb"))
+        self.assertNoNumber("do not have the same boards: three")
+
+    def test_expect_json_cannot_be_read(self):
+        self.write(os.path.join(self.root, "tests/kicad/expect.json"), "{")
+        self.assertNoNumber("cannot read tests/kicad/expect.json")
+
+    def test_no_fixtures(self):
+        for n in ("one", "two"):
+            os.remove(os.path.join(self.root, "tests/kicad", n + ".kicad_pcb"))
+        self.write(os.path.join(self.root, "tests/kicad/expect.json"), '{"boards": {}}')
+        self.assertNoNumber("do not have the same boards: none")
+
+    def test_hyperdrc_fails(self):
+        self.hyperdrc_rc = 1
+        self.assertNoNumber("hyperdrc failed on")
+
+    def test_no_sources(self):
+        shutil.rmtree(os.path.join(self.root, "src"))
+        self.assertNoNumber("no source files in")
+
+    def test_a_source_file_without_notes(self):
+        self.write(os.path.join(self.root, "src/new.cpp"))
+        self.assertNoNumber("No .gcno file for new.cpp")
+
+    def test_a_source_file_compiled_two_times(self):
+        self.write(os.path.join(self.build, "CMakeFiles/other.dir/src/a.cpp.gcno"))
+        self.assertNoNumber("a.cpp was compiled two times")
+
+    def test_no_counters(self):
+        self.no_counters_for = "b.cpp"
+        self.assertNoNumber("no counters for b.cpp")
+
+    def test_gcov_fails(self):
+        for result, message in (((1, "", "bad file"), "gcov failed"), ((0, "not json", ""), "cannot read gcov's output"),
+                                ((0, "[]", ""), "cannot read gcov's output"),
+                                ((0, "{}", "a.gcda:stamp mismatch with notes file"), "from another build")):
+            with self.subTest(message):
+                self.gcov_result = result
+                self.assertNoNumber(message)
+
+    def test_gcov_is_not_installed(self):
+        run = self.runner
+
+        def no_gcov(cmd, **kw):
+            if cmd[0] == "gcov":
+                raise FileNotFoundError("gcov")
+            return run(cmd, **kw)
+        self.runner = no_gcov
+        self.assertNoNumber("could not start gcov")
+
+    def test_gcov_has_no_lines_for_a_file(self):
+        self.gcov["b.cpp"]["files"][0]["lines"] = []
+        self.assertNoNumber("gcov has no lines for b.cpp")
+
+    def test_a_baseline_that_is_not_correct(self):
+        good = {"schema": 1, "lines_not_run": 7, "gcc": "13.3.0", "files": {"a.cpp": 7}}
+        for bad in ({"schema": 2}, {"lines_not_run": "7"}, {"lines_not_run": -1}, {"lines_not_run": 8}, {"files": None},
+                    {"files": {"a.cpp": 7.0}}, {"lines_not_run": True, "files": {"a.cpp": 1}}):
+            with self.subTest(bad):
+                self.write(self.baseline, json.dumps(dict(good, **bad)))
+                self.assertNoNumber("is not a correct baseline")
+        self.write(self.baseline, "[]")
+        self.assertNoNumber("is not a correct baseline")
+        os.remove(self.baseline)
+        self.assertNoNumber("cannot read the baseline")
+
+
+class UpdateTests(Tree):
+    def read(self):
+        with open(self.baseline, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_the_first_baseline(self):
+        self.assertEqual(self.main("--update")[0], 0)
+        self.assertEqual(self.read(), {"schema": 1, "lines_not_run": 7, "gcc": "13.3.0", "files": {"a.cpp": 6, "h.hpp": 1}})
+        self.assertEqual(self.main()[0], 0)
+
+    def test_a_decrease_needs_no_cause(self):
+        self.set_baseline(9, a_cpp=9)
+        self.assertEqual(self.main("--update")[0], 0)
+        self.assertEqual(self.read()["lines_not_run"], 7)
+
+    def test_an_increase_needs_a_cause(self):
+        self.set_baseline(6, a_cpp=6)
+        for extra in ([], ["--cause", "  "]):
+            rc, _, err = self.main("--update", *extra)
+            self.assertEqual(rc, 2)
+            self.assertIn("goes from 6 to 7 lines", err)
+            self.assertEqual(self.read()["lines_not_run"], 6)
+        self.assertEqual(self.main("--update", "--cause", "KiCad has no such check")[0], 0)
+        self.assertEqual(self.read()["cause"], "KiCad has no such check")
+        self.assertEqual(self.main("--update")[0], 0)  # no change: the cause stays
+        self.assertEqual(self.read()["cause"], "KiCad has no such check")
+
+
+class NameTests(unittest.TestCase):
+    def test_short_name(self):
+        for name, want in (
+                ("main", "main"),
+                ("hd::run_drc(hd::Board const&, int)", "run_drc"),
+                ("hd::(anonymous namespace)::Checker::pads(std::vector<int, std::allocator<int> >&) const", "Checker::pads"),
+                ("std::vector<int, std::allocator<int> > hd::f<int>(int)", "f"),
+                ("double hd::creep::box_min<hd::G::cross(int)::{lambda(double)#1}&>(double)", "creep::box_min"),
+                ("hd::Less::operator()(int, int) const", "Less::operator()"),
+                ("hd::operator<(hd::A const&, hd::A const&)", "operator<"),
+                ("std::ostream& hd::operator<<(std::ostream&, hd::A const&)", "operator<<"),
+                ("hd::A::operator bool() const", "A::operator bool")):
+            self.assertEqual(cc.short_name(name), want)
+
+    def test_ranges(self):
+        self.assertEqual(cc.ranges([9, 3, 5, 4]), "3-5, 9")
+        self.assertEqual(cc.ranges([]), "")
+
+    def test_counter_path_strips_windows_drive(self):
+        self.assertEqual(
+            cc.counter_path("/repo/build/a.cpp.gcno", "/tmp/gcov-1", pathmod=posixpath),
+            "/tmp/gcov-1/repo/build/a.cpp.gcda",
+        )
+        self.assertEqual(
+            cc.counter_path(r"C:\repo\build\a.cpp.gcno", r"C:\Users\runner\Temp\gcov-1", pathmod=ntpath),
+            r"C:\Users\runner\Temp\gcov-1\repo\build\a.cpp.gcda",
+        )
+
+
+class RepositoryTests(unittest.TestCase):
+    """The baseline and the coverage job of this repository."""
+
+    def setUp(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            ci = f.read()
+        self.job = re.search(r"^  coverage:\n(.*?)^  \w[\w-]*:\n", ci, re.M | re.S).group(1)
+
+    def test_the_baseline_is_correct(self):
+        data = cc.load_baseline(cc.BASELINE)
+        for name in data["files"]:
+            self.assertTrue(os.path.exists(os.path.join(ROOT, "src", name)), name)
+
+    def test_the_coverage_job_runs_the_gate(self):
+        step = re.search(r"- name: Code that no compared board runs\n(.*?)(?=^      - |\Z)", self.job, re.M | re.S).group(1)
+        self.assertIn("python3 tools/compared_coverage.py --build build", step)
+        self.assertIn("set -o pipefail", step)               # tee must not hide the exit code
+        self.assertIn('tee -a "$GITHUB_STEP_SUMMARY"', step)
+        self.assertNotIn("--update", step)
+        self.assertNotIn("--baseline", step)
+        for escape in ("continue-on-error", "|| true", "if:"):
+            self.assertNotIn(escape, step)
+
+    def test_the_coverage_job_has_the_demo_boards(self):
+        self.assertIn("packages: kicad-demos", self.job)
+        self.assertIn("runs-on: ubuntu-24.04", self.job)     # one compiler: another can change the number
+
+
+if __name__ == "__main__":
+    unittest.main()

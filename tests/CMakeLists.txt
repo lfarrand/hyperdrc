@@ -15,6 +15,7 @@ add_executable(hd_tests
   test_dru.cpp
   test_constraints.cpp
   test_margins.cpp
+  test_checks.cpp
   test_drc.cpp
   test_drc_pads.cpp
   test_kicad_int.cpp
@@ -28,14 +29,20 @@ add_executable(hd_tests
   test_track_checks.cpp
   test_creepage.cpp
   test_report.cpp
+  test_limits.cpp
   test_cli.cpp
   test_timing.cpp
   test_fuzz.cpp
   test_sexpr_mutator.cpp
 )
 target_link_libraries(hd_tests PRIVATE hd_core Catch2::Catch2WithMain)
+if(HD_LTO)
+  set_property(TARGET hd_tests PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+endif()
 target_include_directories(hd_tests PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/fuzz ${CMAKE_SOURCE_DIR}/tools/polyset ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_definitions(hd_tests PRIVATE HD_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/tmp" HD_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_definitions(hd_tests PRIVATE HD_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/tmp"
+                           HD_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+                           HD_TEST_KICAD="${CMAKE_CURRENT_SOURCE_DIR}/kicad")
 include(Catch)
 catch_discover_tests(hd_tests)
 
@@ -59,11 +66,25 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(python_old_formats PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
   add_test(NAME python_stage_compare COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_stage_compare.py)
   set_tests_properties(python_stage_compare PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_thread_sweep COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_thread_sweep.py)
+  set_tests_properties(python_thread_sweep PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
   add_test(NAME python_board_changes COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_board_changes.py)
   set_tests_properties(python_board_changes PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
   add_test(NAME python_bench_history COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_bench_history.py)
   add_test(NAME python_platform_reports COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_platform_reports.py)
   set_tests_properties(python_platform_reports PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_metamorphic COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_metamorphic.py)
+  set_tests_properties(python_metamorphic PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  # The 200 seeds of the tests by transformation, in four parts that can run at the same time.
+  foreach(seeds 0:50 50:100 100:150 150:200)
+    string(REPLACE ":" "_" part ${seeds})
+    add_test(NAME python_metamorphic_seeds_${part} COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/metamorphic.py run
+             --hyperdrc $<TARGET_FILE:hyperdrc> --seeds ${seeds} --out ${CMAKE_CURRENT_BINARY_DIR}/metamorphic-out)
+  endforeach()
+  add_test(NAME python_compared_coverage COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_compared_coverage.py)
+  add_test(NAME python_corpus COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_corpus.py)
+  add_test(NAME python_shrink_board COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_shrink_board.py)
+  set_tests_properties(python_shrink_board PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
   add_test(NAME python_docs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_docs.py)
   add_test(NAME python_plan_graph COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_plan_graph.py)
   # The scripts of tests/kicad. These tests do not run KiCad.

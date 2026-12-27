@@ -1,4 +1,4 @@
-# HyperDRC: the plan (items 1 to 120)
+# HyperDRC: the plan (items 1 to 123)
 
 Items 1 to 20: planned 2026-11-18 against `main` at `d1eb284` (pull requests #1 to #5 merged,
 CI green). Items 21 to 120: planned 2026-12-22 against `main` at `e46b1e7` (pull requests #1 to
@@ -394,13 +394,13 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 31 | Reader: numbers as integers | agent | `src/sexpr.cpp` | 5 | done 2026-12-25 |
 | 32 | Rule conditions: compile one time | agent | `src/dru.cpp`, `src/constraints.cpp` | 4 | done 2026-12-25 |
 | 33 | Narrow phase: tests in batches | agent | `src/drc.cpp`, `src/geometry.cpp` | 4 | done 2026-12-25 |
-| 34 | Thread scaling on Lee's machines | Lee's machine | `tools/thread_sweep.py` (new), `docs/BENCHMARKS.md` | 5, 6 | not started |
+| 34 | Thread scaling on Lee's machines | Lee's machine | `tools/thread_sweep.py` (new), `docs/BENCHMARKS.md` | 5, 6 | in progress |
 | 35 | Peak memory: measured and limited | agent | `tools/bench.py`, `src/board.cpp`, `docs/BENCHMARKS.md` | 6 | done 2026-12-25 |
-| 36 | Release builds: link-time and profile-guided optimisation | agent, CI | `CMakeLists.txt`, `.github/workflows/release.yml` | 29 | not started |
-| 37 | Large reports in limited memory | agent | `src/report.cpp`, `src/cli.cpp`, `README.md` | none | not started |
-| 38 | Select the checks; read only what they use | agent | `src/cli.cpp`, `src/board.cpp`, `src/drc.cpp` | none | not started |
-| 39 | GPU broad phase: go or no-go | agent | `docs/BENCHMARKS.md`, `docs/ROADMAP.md` | 4, 33 | not started |
-| 40 | Read a board from standard input | agent | `src/cli.cpp`, `src/sexpr.cpp`, `README.md` | none | not started |
+| 36 | Release builds: link-time and profile-guided optimisation | agent, CI | `CMakeLists.txt`, `.github/workflows/release.yml` | 29 | done 2026-12-25 |
+| 37 | Large reports in limited memory | agent | `src/report.cpp`, `src/cli.cpp`, `README.md` | none | done 2026-12-25 |
+| 38 | Select the checks; read only what they use | agent | `src/checks.cpp`, `src/cli.cpp`, `src/board.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
+| 39 | GPU broad phase: go or no-go | agent | `docs/BENCHMARKS.md`, `docs/ROADMAP.md` | 4, 33 | done 2026-12-25 |
+| 40 | Read a board from standard input | agent | `src/cli.cpp`, `src/input.cpp` (new), `README.md` | none | done 2026-12-25 |
 | 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | not started |
 | 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | not started |
 | 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | not started |
@@ -472,15 +472,18 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | not started |
 | 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | not started |
 | 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
-| 112 | Tests by transformation | agent | `tools/metamorphic.py` (new), `tests/python` | none | not started |
-| 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new) | none | not started |
+| 112 | Tests by transformation | agent | `tools/metamorphic.py`, `tests/python`, `tests/CMakeLists.txt`, `src/drc.cpp` | none | done 2026-12-25 |
+| 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new), `src/dru.cpp`, `src/rules.cpp`, `src/project.cpp`, `tests/kicad` | none | in progress |
 | 114 | The same report on each platform | CI | `.github/workflows/ci.yml`, `tools/platform_reports.py` (new) | none | done 2026-12-25 |
 | 115 | Boards in the formats of KiCad 6 to 9 | agent, CI | `tools/old_formats.py` (new), `.github/workflows` | none | done 2026-12-25 |
-| 116 | A second corpus: open-hardware boards | agent, CI | `tools/corpus.json` (new), `.github/workflows` | 24 | not started |
+| 116 | A second corpus: open-hardware boards | agent, CI | `tools/corpus.json` (new), `tools/corpus.py` (new), `.github/workflows/corpus-weekly.yml` (new) | 24 | done 2026-12-25 |
 | 117 | Reader fuzzing with structure | agent, CI | `fuzz/fuzz_board.cpp`, `.github/workflows/ci.yml` | none | done 2026-12-25 |
 | 118 | Unit tests for the fixture scripts | agent | `tests/kicad`, `tests/python`, `.github/workflows/ci.yml` | none | done 2026-12-25 |
 | 119 | MSVC warnings as errors | agent, CI | `CMakeLists.txt`, `.github/workflows/ci.yml` | none | done 2026-12-25 |
-| 120 | A shrinker for real boards | agent | `tools/shrink_board.py` (new) | 116 | not started |
+| 120 | A shrinker for real boards | agent | `tools/shrink_board.py` (new) | 116 | done 2026-12-25 |
+| 121 | Overlapping cutouts in creepage | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
+| 122 | Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
+| 123 | Bare hole and circle inside axis-aligned rectangular pad | agent | `src/pad.cpp`, `src/core_shape.hpp`, `src/drc.cpp` | none | done 2026-12-25 |
 
 One branch and pull request per group:
 
@@ -494,7 +497,7 @@ One branch and pull request per group:
 | F | 14, 15 | Creepage |
 | G | 16, 17 | Incremental checking and the plugin |
 | H | 18, 19, 20 | Neck width, silkscreen, solder mask |
-| I | 21 to 28 | Parity upkeep |
+| I | 21 to 28, 123 | Parity upkeep |
 | J | 29 to 39 | Speed, second round |
 | K | 40 to 51 | The edit loop, second round |
 | L | 52 to 63 | Board and item checks |
@@ -503,7 +506,7 @@ One branch and pull request per group:
 | O | 79 to 83 | Polygon sets |
 | P | 84 to 86 | Item kinds of KiCad 9 and 10 |
 | Q | 87 to 97 | KiCad 11 |
-| R | 98 to 103 | Creepage, second round |
+| R | 98 to 103, 121, 122 | Creepage, second round |
 | S | 104 to 111 | Reports and integration |
 | T | 112 to 120 | Test depth |
 
@@ -547,7 +550,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 27 done, 4 in progress, 35 ready, 54 waiting. In progress: 15, 24, 26, 27. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 80, 83, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+123 items: 36 done, 6 in progress, 27 ready, 54 waiting. In progress: 15, 24, 26, 27, 34, 113. Ready now: 7, 10, 13, 18, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 80, 83, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108.
 
 ```mermaid
 flowchart LR
@@ -600,6 +603,7 @@ flowchart LR
     i26["26 KiCad's integer ties: arc tracks and curved..."]:::busy
     i27["27 KiCad's integer ties: turned polygons"]:::busy
     i28["28 KiCad's integer ties: hole to hole, and..."]:::done
+    i123["123 Bare hole and circle inside axis-aligned..."]:::done
   end
   subgraph gJ ["J: Speed, second round"]
     i29["29 A benchmark record for each commit, and a gate"]:::done
@@ -607,15 +611,15 @@ flowchart LR
     i31["31 Reader: numbers as integers"]:::done
     i32["32 Rule conditions: compile one time"]:::done
     i33["33 Narrow phase: tests in batches"]:::done
-    i34["34 Thread scaling on Lee's machines"]:::ready
+    i34["34 Thread scaling on Lee's machines"]:::busy
     i35["35 Peak memory: measured and limited"]:::done
-    i36["36 Release builds: link-time and profile-guided..."]:::ready
-    i37["37 Large reports in limited memory"]:::ready
-    i38["38 Select the checks; read only what they use"]:::ready
-    i39["39 GPU broad phase: go or no-go"]:::ready
+    i36["36 Release builds: link-time and profile-guided..."]:::done
+    i37["37 Large reports in limited memory"]:::done
+    i38["38 Select the checks; read only what they use"]:::done
+    i39["39 GPU broad phase: go or no-go"]:::done
   end
   subgraph gK ["K: The edit loop, second round"]
-    i40["40 Read a board from standard input"]:::ready
+    i40["40 Read a board from standard input"]:::done
     i41["41 The serve protocol: a specification and..."]:::waiting
     i42["42 Each check declares its reach"]:::waiting
     i43["43 Incremental connectivity"]:::waiting
@@ -693,6 +697,8 @@ flowchart LR
     i101["101 Pin KiCad's reported slot cases"]:::ready
     i102["102 Creepage with copper graphics and text"]:::waiting
     i103["103 A creepage table for a design review"]:::waiting
+    i121["121 Overlapping cutouts in creepage"]:::waiting
+    i122["122 Physical creepage speed near rounded edges..."]:::waiting
   end
   subgraph gS ["S: Reports and integration"]
     i104["104 DRC exclusions from the project file"]:::ready
@@ -705,15 +711,15 @@ flowchart LR
     i111["111 Release v0.2.0"]:::waiting
   end
   subgraph gT ["T: Test depth"]
-    i112["112 Tests by transformation"]:::ready
-    i113["113 Code that no compared board runs"]:::ready
+    i112["112 Tests by transformation"]:::done
+    i113["113 Code that no compared board runs"]:::busy
     i114["114 The same report on each platform"]:::done
     i115["115 Boards in the formats of KiCad 6 to 9"]:::done
-    i116["116 A second corpus: open-hardware boards"]:::waiting
+    i116["116 A second corpus: open-hardware boards"]:::done
     i117["117 Reader fuzzing with structure"]:::done
     i118["118 Unit tests for the fixture scripts"]:::done
     i119["119 MSVC warnings as errors"]:::done
-    i120["120 A shrinker for real boards"]:::waiting
+    i120["120 A shrinker for real boards"]:::done
   end
   i1 --> i2
   i2 --> i3
@@ -818,6 +824,8 @@ flowchart LR
   i50 --> i111
   i24 --> i116
   i116 --> i120
+  i15 --> i121
+  i15 --> i122
 ```
 
 <!-- plan-graph:end -->
@@ -2274,7 +2282,12 @@ Thread-count invariance. TSan.
 
 **Done when:** The reports are byte-identical, and the times before and after are recorded.
 
-#### 34. Thread scaling on Lee's machines
+#### 34. Thread scaling on Lee's machines (in progress)
+
+The sweep on `6771b35` was before item 6. At eight threads, board construction took
+27.9% of the time on Jetson. Connectivity took 22.5% on vme-wren. The host was busy.
+Repeat the sweep on an idle host with item 6. Make each stage that does not scale
+and still takes more than 15% of the time at eight threads parallel.
 
 **Why:** All speed figures come from a 2-core machine. The effect of more cores is not known.
 
@@ -2304,7 +2317,7 @@ with a rule on each pair (item 15).
 **Done when:** The column is in `BENCHMARKS.md`. *Target:* the peak on Jetson is 4 times the
 file size or less.
 
-#### 36. Release builds: link-time and profile-guided optimisation
+#### 36. Release builds: link-time and profile-guided optimisation (done 2026-12-25)
 
 **Why:** The release build uses `-O3` only. MSVC 19.52 compiled `closest_polygons` incorrectly
 at `/O2`, so a new optimisation needs a proof.
@@ -2320,7 +2333,7 @@ at `/O2`, so a new optimisation needs a proof.
 **Done when:** The decision and its numbers are in `BENCHMARKS.md`, and the reports of the two
 builds are byte-identical.
 
-#### 37. Large reports in limited memory
+#### 37. Large reports in limited memory (done 2026-12-25)
 
 **Why:** Jetson with a creepage rule on each pair gave 898,725 findings and used 3.4 GB (item
 15). KiCad stops at 199 findings of a type (499 for two types).
@@ -2337,7 +2350,7 @@ no limit.
 **Done when:** The peak memory of the Jetson run with and without the limit is recorded, and
 `--help` and `README.md` describe the option.
 
-#### 38. Select the checks; read only what they use
+#### 38. Select the checks; read only what they use (done 2026-12-25)
 
 **Why:** Each new check makes the reader do more work. A user who wants only copper checks after
 an edit must not get slower runs. One user report says that KiCad's DRC on one board went from
@@ -2354,7 +2367,11 @@ more than 10 minutes to 8.5 s without the silkscreen check. This was not measure
 **Done when:** A run with `--only clearance` on Jetson is not slower than the run before item
 10, and the number is recorded.
 
-#### 39. GPU broad phase: go or no-go
+**Result (2026-12-24):** 5,564 million instructions and 423 ms of CPU time, against 5,817 million
+and 465 ms before (`BENCHMARKS.md`, "One check alone"). The steps to add a check are in
+`ARCHITECTURE.md`, "Add a check". Item 10 was not merged at that time: measure again after it.
+
+#### 39. GPU broad phase: go or no-go (done 2026-12-25)
 
 **Why:** *Hypothesis.* A GPU sweep can find candidate pairs faster. Its source measured 55 ms
 for 1,097,664 segments, against 12,821 ms for its own R-tree checker (PDRC, DAC 2024; a copied
@@ -2377,7 +2394,7 @@ is built.
 Group G (items 16 and 17) stays first. These items make the serve mode complete and put the
 checker into KiCad's editor without the SWIG module.
 
-#### 40. Read a board from standard input
+#### 40. Read a board from standard input (done 2026-12-25)
 
 **Why:** KiCad's IPC API can give the board of the editor as text. The plugin writes a temporary
 file now.
@@ -2393,6 +2410,14 @@ input and cut input give an error.
 
 **Done when:** The tests pass on Linux, Windows and macOS, and `--help` and `README.md` describe
 the option.
+
+**State on 2026-12-23:** The option, its tests and its documents exist. The tests must still pass
+in CI on Linux and Windows. Two decisions:
+
+- `source` in the report is `-`, because standard input has no file name. The tests compare all
+  the other bytes, except `seconds`.
+- The reader (`src/sexpr.cpp`) did not change. Standard input gives its text to `read_board`, as a
+  file does. Thus the work of item 5 on the reader also applies to standard input.
 
 #### 41. The serve protocol: a specification and schemas
 
@@ -3604,7 +3629,7 @@ mode of item 16 keeps a board in memory, but a caller in the same process needs 
 Lee did not select robustness as a priority on 2026-12-22. These items are thus last in the
 order of work. Items 112 and 113 are cheap and can go earlier.
 
-#### 112. Tests by transformation
+#### 112. Tests by transformation (done 2026-12-25)
 
 **Why:** A board that is moved, turned by 90 degrees or mirrored must give the same findings,
 moved in the same way. This test needs no KiCad.
@@ -3619,7 +3644,84 @@ moved in the same way. This test needs no KiCad.
 
 **Done when:** 200 seeds pass in `ctest`, and the test finds the fault put in on purpose.
 
-#### 113. Code that no compared board runs
+**Done (2026-12-24):** `tools/metamorphic.py` and `tests/python/test_metamorphic.py`. `ctest` runs
+seeds 0 to 199 in four parts (`python_metamorphic_seeds_*`).
+
+- *Transformations.* There are seven: move, turn, mirror, two that change the sequence of the items
+  (one keeps the sequence of the tracks and vias), and two that cut a track (one only at a point
+  where the track touches nothing). The head of the tool says which findings stay in each one, and
+  why some do not. The tool prints how many findings it set aside for such a reason. All other
+  differences fail.
+- *What stays.* All rules give the same finding at the same place after a move, a turn, a mirror
+  and a new sequence. There are three exceptions: the place of a creepage finding, of a finding
+  between parallel edges or arcs with one centre, and small changes for arcs.
+- *Arcs.* KiCad 10.0.9 calculates the centre of an arc from its board coordinates and rounds it.
+  Its own findings for arcs change when the board moves: on 6 generated boards `kicad-cli` gave one
+  clearance finding more or less after a move, and HyperDRC with the arc circle of pull request #25
+  agreed with KiCad before and after. The tool sets aside a change of not more than 0.0005 mm for arcs.
+- *Limits for arcs.* On 2026-12-27 we checked both boards of 43 reduced cases with
+  KiCad 10.0.9. KiCad changed its findings in 36 cases. Moving seed 7 added a
+  clearance finding at 0.0285 mm. Cutting a track in seed 9 changed one clearance
+  finding at 0.1003 mm into two at 0.1003 and 0.0115 mm. The transformation test
+  now sets the generated gap for an arc pair, an arc and a track or a round corner
+  at least 2 µm from contact and the nominal limit. This keeps the gap away from
+  the 0.5 µm reduction in the limit and the rounding of the centre. The KiCad
+  comparison still uses exact ties. No seed or finding type is excluded.
+- *Seven checker differences.* In seeds 12, 18, 46 and 49 the distance to a
+  segment comes from the last candidate that hits the arc. For seed 66, the
+  physical creepage search uses net names to order the graph and the search.
+  In both transformations of seed 122, the choice between a keepout and a rule
+  is independent of the position of the finding.
+- *A cut.* It changes the length of a track and the angle between two tracks. Each piece can also
+  have its own copper or edge finding, but the finding of the whole track must stay.
+- *Sequence.* In a group of touching items with no pad, KiCad gives each item the net of the first
+  track or via in the file. Thus a full change of the sequence is tested with `--keep-nets`.
+- *Planted faults.* Each transformation has a planted fault, and the test fails if it does not find
+  it. The real checker runs behind a runner that damages the board. Two faults put into the C++ code (a pad at 90
+  degrees read as at 0, an arc read in one direction only) are also found.
+- *Compared with KiCad 10.0.9.* `metamorphic.py parity` on seeds 0 to 3: 20 of 26 changed boards
+  agree. The 6 changes of seed 3 have the same two extra findings as the board before the change: a
+  via in the fill of a different net. KiCad gives the via the net of the zone. That is item 7
+  (zones in connectivity). The fills of this tool cause it, because they do not keep away from
+  other copper.
+- *A real fault.* Two vias that overlap have two hole findings with an actual value of 0. The
+  reported `gap` depended on the sequence of the file (33 of the 200 seeds). `run_drc` now
+  compares all the values of a finding before it keeps one.
+
+#### 113. Code that no compared board runs (in progress)
+
+The tool, the baseline, the job step and the fixtures are complete and pass locally. The
+item is done when the `coverage` job on GitHub shows the number in its summary and passes.
+
+- *The number.* On `ba539fc`, the 13 demo boards and 57 test boards did not run 1,406 of 8,026
+  lines of `src` (17.5%); with three more boards the number was 1,298 of 8,020 (16.2%). Rebased
+  onto `5593b38` (PRs #26, #28, #32) with item 40 (`src/input.cpp`), the 13 demo boards and 72
+  test boards do not run 1,460 of 9,583 lines (15.2%). GCC 13.3.0 on Ubuntu 24.04 x86-64 (a
+  container on macOS) gave these numbers, not the GitHub runner. With items 34, 40, 112
+  and the integer geometry changes, 13 demos and 100 test boards leave 1,930 of 10,896
+  lines untested (17.7%). Combining PRs #36, #38 and #44 onto `153d9355` (99 test boards)
+  with the `class_priorities` fixture gives 13 demos and 108 test boards that leave 1,902
+  of 11,103 lines untested (17.1%), below the 1,930 baseline in `tools/compared_coverage.json`.
+- *The gate.* `tools/compared_coverage.py` runs the boards and reads the counters with `gcov`.
+  It fails when the number is above `tools/compared_coverage.json`. It also fails when a demo
+  board, a test board, a source file or a counter is missing. It does not use the counters of
+  the unit tests, and it measures no time.
+- *The largest functions.* Seven of the ten largest are in the physical creepage model
+  (`src/creepage.cpp` and `Checker::creepage_checks`). KiCad has no such model, so no comparison
+  can run them. Their tests are the unit tests and the reference implementations of item 14. Two
+  more are the command line (`parse`, `run_cli`). Thus the new fixtures are for the three
+  largest functions that a compared board can run: `CodeGen::gen` (26 lines), `eval` (21) and
+  `call` (20) in `src/dru.cpp`. The boards are `rule_operators` and `rule_functions`.
+- *Three faults found.* Unit tests pinned the first two. (1) `hasNetclass()` accepted the joined name
+  of the classes and no wildcard. Also, KiCad adds Default to the classes of a net when they
+  leave a parameter unset (`NET_SETTINGS::makeEffectiveNetclass`). HyperDRC did not, so
+  `hasNetclass('Default')` and `hasExactNetclass()` gave different answers. (2) HyperDRC used
+  the diff pair gap of a class only when a net had one class with a clearance and a gap. KiCad
+  takes each from the class with the highest priority that sets it, or from Default. (3) Of two
+  classes with the same priority, HyperDRC used the first assigned one. KiCad uses the first by
+  name. The board for (2) and (3) is `class_pairs`.
+- *Not in the number.* The random boards of `tools/parity_fuzz.py` also run code. They need
+  KiCad, and the `coverage` job does not install it.
 
 **Why:** The parity gate proves the fixtures, not the code ([AGENTS.md](../AGENTS.md)). Unit
 tests can pin an incorrect belief. No number says how much code only unit tests run.
@@ -3717,7 +3819,7 @@ new, and its first run is with the pull request.
   `fuzz/corpus/unbalanced_old_format` is a new seed. It has no `.kicad_pcb` extension, because only
   `read_board` accepts it and not the plain reader.
 
-#### 116. A second corpus: open-hardware boards
+#### 116. A second corpus: open-hardware boards (done 2026-12-25)
 
 **Why:** The 13 demo boards are KiCad's own. Boards from other designers use the file format in
 other ways.
@@ -3731,6 +3833,35 @@ other ways.
 **Tests:** Python tests of the corpus file and of the issue step.
 
 **Done when:** The first run is triaged to no difference without a cause.
+
+**Done (2026-12-25, KiCad 10.0.9).** `tools/corpus.json` lists 37 open-hardware boards from 37
+public GitHub repositories (KiCad 6: 10, KiCad 7: 7, KiCad 8: 8, KiCad 9: 7, KiCad 10: 5), each
+pinned to a verified 40-character commit SHA and open-hardware licence. `tools/corpus.py` fetches
+each board and its optional sibling `.kicad_pro` and `.kicad_dru` files into a cache, compares
+HyperDRC against KiCad 10.0.9 through `tools/bench.py`, and opens or updates one `corpus-weekly`
+issue on differences. `.github/workflows/corpus-weekly.yml` runs weekly, on pull requests that
+change `tools/corpus.*`, and on manual dispatch. `tests/python/test_corpus.py` tests the manifest,
+fetcher, runner and issue reporter offline.
+
+All eight triaged parity root causes across the 10 initially differing boards are fixed and pinned
+by fixtures (`tests/kicad/corpus_parity_1`, `edge_npth_and_multi`, `no_project_defaults`,
+`noncopper_keepout`):
+1. `bus-pirate-5-plank`: single-sided PTH pads (`F.Cu` only) expand onto all copper layers when
+   the footprint has no custom `(stackup ...)` (`FOOTPRINT::FixUpPadsForBoard`).
+2. `moteus-x1`: net-tie exemption uses KiCad's UUID order and `SHAPE::Collide` point.
+3. `olimex-rp2350-pico2-xxl`: pad and footprint clearance overrides apply only when the other item
+   is on a copper layer (`PAD::IsOnCopperLayer`).
+4. `crkbd-corne-chocolate`, `inkplate-10`: non-copper NPTH pads without an annular ring skip
+   `copper_edge_clearance`.
+5. `sensor-watch`, `inkplate-6`: copperless NPTH pads (any drill shape) skip
+   `copper_edge_clearance`, and `bench.py` normalizes multi-segment `Edge.Cuts` hits per pad.
+6. `ulx3s`: boards without a sibling `.kicad_pro` use KiCad's `BOARD_DESIGN_SETTINGS` defaults.
+7. `openesc-20x20`: filled non-copper zones (including wildcard layer keepouts) are checked for
+   `items_not_allowed`.
+8. `zynq-som`: straight-track crossing runs KiCad integer `SEG::intersects` in UUID order after
+   `QueryColliding` against `m_DRCMaxClearance` (including KiCad 10.0.9's 1.0 mm floor).
+
+All 37 of 37 corpus boards match KiCad 10.0.9 with 0 missed, 0 extra and 0 severity differences.
 
 #### 117. Reader fuzzing with structure (done 2026-12-25)
 
@@ -3818,7 +3949,7 @@ job did not run with them yet. Close this item when that job is green.
   `src/main.cpp` and `tools/dump_pads.cpp` do not use `/W4`. A new MSVC on the Windows image can
   give new warnings, and the job then fails.
 
-#### 120. A shrinker for real boards
+#### 120. A shrinker for real boards (done 2026-12-25)
 
 **Why:** The shrinker of `tools/parity_fuzz.py` works only on boards that it made. A difference
 on a real board has thousands of items.
@@ -3831,7 +3962,67 @@ on a real board has thousands of items.
 
 **Tests:** Python tests: a difference put in on purpose shrinks to 3 items or fewer.
 
+**Done (2026-12-25).** Added `tools/shrink_board.py` and `tests/python/test_shrink_board.py` for
+real `.kicad_pcb` boards (plus sidecar `.kicad_pro` and `.kicad_dru`). It shrinks top-level
+items, `Edge.Cuts` pieces, footprint children, custom rules, and unused net declarations in
+parity or crash mode, ignores `"incomplete"`/`"error"` signature entries when isolating real
+mismatches, verifies pinned git checkouts (board and sidecar blobs) against `tools/corpus.json`,
+and prints a privacy warning for unverified or non-corpus boards. Corpus parity differences from item
+116 were shrunk into `tests/kicad/corpus_parity_1`, `edge_npth_and_multi`, `no_project_defaults`
+and `noncopper_keepout`.
+
 **Done when:** The tool shrinks one difference from item 116 to a fixture board.
+
+#### 121. Overlapping cutouts in creepage
+
+**Why:** Cutouts and NPTH slots that overlap each other or intersect the board outline are not
+merged into a single barrier polygon before building the creepage surface.
+
+**Do:**
+- Union overlapping cutouts and slots (and clip against the outer board contour) before building
+  the creepage barrier walls.
+- Pin overlapping-cutout behaviour against KiCad 10.0.9 in `tests/kicad`.
+
+**Tests:** Unit tests in `tests/test_creepage.cpp` and a KiCad parity fixture.
+
+**Done when:** Overlapping cutouts agree with KiCad in `--creepage-kicad` and produce valid
+shortest surface paths in the physical model.
+
+#### 122. Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes
+
+**Why:** Physical creepage expands rounded board edges and filled `Edge.Cuts` shapes into many
+short chord vertices, which increases visibility-graph construction cost on boards with curved
+edges.
+
+**Do:**
+- Profile physical creepage on boards with rounded edges and filled `Edge.Cuts` shapes.
+- Reduce visibility-graph edge work (for example, tangent pruning or chord-vertex culling) while
+  preserving exact path lengths and determinism.
+
+**Tests:** Unit tests comparing pruned and unpruned physical creepage distances, plus benchmarks.
+
+**Done when:** Physical creepage is faster on rounded-edge boards with identical findings.
+
+#### 123. Bare hole and circle inside axis-aligned rectangular pad (done 2026-12-25)
+
+**Why:** In KiCad 10.0.9 (`libs/kimath/src/geometry/shape_collisions.cpp`),
+`Collide(SHAPE_RECT, SHAPE_CIRCLE)` returns `actual = max(0, dist_to_nearest_side - r_circle)`
+instead of `0` when the circle centre lies strictly inside an axis-aligned `SHAPE_RECT`. KiCad
+reports `clearance` rather than `shorting_items`, even when `actual` exceeds the required
+clearance.
+
+**Do:**
+- Mark `PadPart::circle` and `PadPart::axis_rect` matching KiCad 10.0.9
+  `PAD::BuildEffectiveShapes`.
+- Add `Checker::kicad_rect_circle_actual` in `src/drc.cpp` (including round-rect border-segment
+  tangency when `lim == 0`) and track `Violation::layer_mask` so `shorting_items` supersedes
+  `clearance` only on overlapping layers.
+- Pin KiCad 10.0.9 behaviour in `tests/kicad/circle_in_rect` and `tests/test_drc_pads.cpp`.
+
+**Tests:** Unit tests in `tests/test_drc_pads.cpp` and parity fixture `tests/kicad/circle_in_rect`.
+
+**Done when:** `circle_in_rect` matches KiCad 10.0.9 with 0 missed, 0 extra and 0 severity
+differences.
 
 
 ## 6. Left out, and findings for elsewhere

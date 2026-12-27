@@ -129,9 +129,10 @@ class WorkflowTests(unittest.TestCase):
             self.ci = f.read()
         self.code = "\n".join(line for line in self.ci.splitlines() if not line.lstrip().startswith("#"))
 
-    def test_both_kicad_jobs_install_the_recorded_version(self):
+    def test_each_job_installs_the_recorded_version(self):
         found = self.USES.findall(self.ci)
-        self.assertEqual([packages for _, _, packages in found], ["kicad kicad-demos", "kicad"])
+        # coverage (the demo boards only), kicad-compare, mps-board
+        self.assertEqual([packages for _, _, packages in found], ["kicad-demos", "kicad kicad-demos", "kicad"])
         for ref, version, _ in found:
             self.assertEqual(version, '"%s"' % kv.recorded())       # quoted: YAML would read 10.0 as a number
             self.assertRegex(ref, r"^[0-9a-f]{40}$")                # pinned by commit, not by a branch or tag
@@ -142,7 +143,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_every_install_of_kicad_goes_through_the_store(self):
         self.assertEqual(self.code.count("name: Install KiCad"), len(self.USES.findall(self.ci)))
-        self.assertEqual(self.code.count("lfarrand/kicad-packages@"), 2)
+        self.assertEqual(self.code.count("lfarrand/kicad-packages@"), 3)
 
     def test_the_ppa_is_not_used(self):
         self.assertNotIn("add-apt-repository", self.code)
@@ -163,6 +164,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("add-apt-repository", code)
         # Runs of different pull requests do not cancel each other.
         self.assertIn("\nconcurrency:\n  group: parity-nightly-${{ github.event_name == 'pull_request' && "
+                      "github.event.pull_request.number || 'main' }}\n  cancel-in-progress: false\n", code)
+
+    def test_the_weekly_corpus_run_installs_the_same_kicad(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "corpus-weekly.yml"), encoding="utf-8") as f:
+            weekly = f.read()
+        found = self.USES.findall(weekly)
+        self.assertEqual(len(found), 1)
+        ref, version, packages = found[0]
+        self.assertEqual(version, '"%s"' % kv.recorded())
+        self.assertEqual(ref, self.USES.findall(self.ci)[0][0])
+        self.assertEqual(packages, "kicad")
+        self.assertIn("python3 tools/kicad_version.py", weekly)
+        code = "\n".join(line for line in weekly.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotIn("add-apt-repository", code)
+        self.assertIn("\nconcurrency:\n  group: corpus-weekly-${{ github.event_name == 'pull_request' && "
                       "github.event.pull_request.number || 'main' }}\n  cancel-in-progress: false\n", code)
 
 

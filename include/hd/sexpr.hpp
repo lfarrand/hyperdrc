@@ -9,6 +9,7 @@
 //    backslash is kept literally, as KiCad's own lexer does.
 
 #include <cstddef>
+#include <functional>
 #include <memory_resource>
 #include <stdexcept>
 #include <string>
@@ -58,7 +59,7 @@ SNode parse_sexpr(std::string_view text);
 // As parse_sexpr, but children of the top-level list whose keyword `keep` rejects are only
 // scanned for balance, not built: they come back as skipped lists holding just their keyword.
 // Much faster on boards whose bulk (footprints, zones) isn't needed.
-using KeepFn = bool (*)(std::string_view keyword);
+using KeepFn = std::function<bool(std::string_view keyword)>;
 SNode parse_sexpr(std::string_view text, KeepFn keep);
 
 // A finer filter: `top` as above for the children of the top-level list; and for the
@@ -66,11 +67,11 @@ SNode parse_sexpr(std::string_view text, KeepFn keep);
 // that keyword, the child's keyword and its raw text (from '(' to ')') and decides whether it
 // is built. Used to read footprints without their silkscreen, 3D models and text, and zones
 // without building their fills (read later from the raw text).
-using NestedKeepFn = bool (*)(std::string_view parent, std::string_view keyword, std::string_view raw);
+using NestedKeepFn = std::function<bool(std::string_view parent, std::string_view keyword, std::string_view raw)>;
 struct ParseFilter {
-    KeepFn top = nullptr;
+    KeepFn top;
     std::string_view parents[4];
-    NestedKeepFn nested = nullptr;
+    NestedKeepFn nested;  // both are called from several threads on large files
 };
 SNode parse_sexpr(std::string_view text, const ParseFilter& filter);
 // As above, on up to `threads` threads (0: one for each core, up to 8; texts under 4 MiB are

@@ -64,27 +64,98 @@ TEST_CASE("project rules and KiCad 9 net classes", "[project]") {
     CHECK(r.classes["HV"].priority == 0);
     CHECK_FALSE(r.classes["Diff"].clearance.has_value());
     CHECK_FALSE(r.classes["Neg"].clearance.has_value());  // negative values are ignored
-    CHECK(r.classes["Neg"].priority == 3);                // so is a negative priority: list order
+    CHECK(r.classes["Neg"].priority == -5);               // explicit negative priority is kept as in KiCad 10.0.9
     CHECK(r.patterns.size() == 3);
-    CHECK(r.clearance_for("MAINS") == 1000000);
-    CHECK(r.clearance_for("USB_DP") == 150000);
-    CHECK(r.clearance_for("PSU_HV") == 1000000);
-    CHECK(r.clearance_for("X") == 150000);
+    CHECK(r.values_for("MAINS").clearance == 1000000);
+    CHECK(r.values_for("USB_DP").clearance == 150000);
+    CHECK(r.values_for("PSU_HV").clearance == 1000000);
+    CHECK(r.values_for("X").clearance == 150000);
     CHECK(has(notes, "net class Ghost is assigned but not defined"));
     CHECK(has(notes, "net class Phantom is assigned but not defined"));
 }
 
+TEST_CASE("which parameters a net class sets", "[project]") {
+    Rules r;
+    std::vector<std::string> notes;
+    apply_project(parse_json(R"({"net_settings": {"classes": [
+        {"name": "Default", "clearance": 0.2, "tuning_profile": ""},
+        {"name": "Full", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3, "microvia_diameter": 0.3,
+         "microvia_drill": 0.1, "diff_pair_width": 0.2, "diff_pair_gap": 0.25, "wire_width": 6, "bus_width": 12},
+        {"name": "Some", "clearance": 0.3, "track_width": "0.2", "tuning_profile": "P"}]}})"), r, notes);
+    CHECK_FALSE(r.default_tuning_profile);
+    CHECK(r.classes["Full"].parameters == kTuningProfileBit - 1);
+    CHECK(r.classes["Some"].parameters == (1u | kTuningProfileBit));  // a string is not a width
+    apply_project(parse_json(R"({"net_settings": {"classes": [{"name": "Default", "tuning_profile": "P"}]}})"), r, notes);
+    CHECK(r.default_tuning_profile);
+}
+
 TEST_CASE("KiCad 6/7 projects list members inside each class", "[project]") {
-    const char* kicad6 = R"({"net_settings": {"classes": [
+    const char* kicad6 = R"({"net_settings": {"meta": {"version": 3}, "classes": [
         {"name": "Default", "clearance": 0.2, "nets": ["GND"]},
         {"name": "Power", "clearance": 0.3, "nets": ["+5V", 7]}]}})";
     Rules r;
     std::vector<std::string> notes;
     apply_project(parse_json(kicad6), r, notes);
-    CHECK(r.clearance_for("+5V") == 300000);
-    CHECK(r.clearance_for("GND") == 200000);
-    CHECK(r.classes["Power"].priority == 1);
+    CHECK(r.values_for("+5V").clearance == 300000);
+    CHECK(r.values_for("GND").clearance == 200000);
+    CHECK(r.classes["Power"].priority == 0);
     CHECK(notes.empty());
+}
+
+TEST_CASE("netclass priority matches KiCad 10.0.9 for schema 4 and schema < 4 migration", "[project]") {
+    // Version 4: omitted priority defaults to -1 (NETCLASS constructor), explicit negative
+    // priorities are kept, and ties break by class name rather than list order.
+    const char* v4 = R"({"net_settings": {
+      "meta": {"version": 4},
+      "classes": [
+        {"name": "Default", "clearance": 0.2, "priority": 2147483647},
+        {"name": "Zero", "clearance": 0.15, "priority": 0},
+        {"name": "Neg1", "clearance": 0.35, "priority": -1},
+        {"name": "OmitB", "clearance": 0.15},
+        {"name": "OmitA", "clearance": 0.30}
+      ],
+      "netclass_assignments": {"N_OMIT": ["OmitB", "OmitA"], "N_NEG": ["Zero", "Neg1"]}
+    }})";
+    Rules r4;
+    std::vector<std::string> notes;
+    apply_project(parse_json(v4), r4, notes);
+    CHECK(r4.classes["Zero"].priority == 0);
+    CHECK(r4.classes["Neg1"].priority == -1);
+    CHECK(r4.classes["OmitB"].priority == -1);
+    CHECK(r4.classes["OmitA"].priority == -1);
+    CHECK(r4.values_for("N_OMIT").clearance == 300000);  // OmitA < OmitB at priority -1
+    CHECK(r4.values_for("N_NEG").clearance == 350000);   // Neg1 (-1) < Zero (0)
+
+    // Missing meta.version does not run migrateSchema3to4 in KiCad 10.0.9 (filever == -1).
+    const char* no_meta = R"({"net_settings": {
+      "classes": [
+        {"name": "Default", "clearance": 0.2},
+        {"name": "OmitB", "clearance": 0.15},
+        {"name": "OmitA", "clearance": 0.30}
+      ],
+      "netclass_assignments": {"N_OMIT": ["OmitB", "OmitA"]}
+    }})";
+    Rules rnm;
+    apply_project(parse_json(no_meta), rnm, notes);
+    CHECK(rnm.classes["OmitB"].priority == -1);
+    CHECK(rnm.classes["OmitA"].priority == -1);
+    CHECK(rnm.values_for("N_OMIT").clearance == 300000);
+
+    // Version 3: migrateSchema3to4 assigns 0-based list order to non-Default classes.
+    const char* v3 = R"({"net_settings": {
+      "meta": {"version": 3},
+      "classes": [
+        {"name": "Default", "clearance": 0.2},
+        {"name": "FirstB", "clearance": 0.15},
+        {"name": "SecondA", "clearance": 0.30}
+      ],
+      "netclass_assignments": {"N": ["FirstB", "SecondA"]}
+    }})";
+    Rules r3;
+    apply_project(parse_json(v3), r3, notes);
+    CHECK(r3.classes["FirstB"].priority == 0);
+    CHECK(r3.classes["SecondA"].priority == 1);
+    CHECK(r3.values_for("N").clearance == 150000);  // FirstB (0) < SecondA (1)
 }
 
 TEST_CASE("projects without the sections leave the defaults", "[project]") {

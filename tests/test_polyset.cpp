@@ -440,4 +440,44 @@ TEST_CASE("inscribed hole touching outline at every vertex stays a hole", "[poly
         CHECK_FALSE(oracle::inside(rs, 125123.5, 184321.5));
         CHECK(area(rs) == Catch::Approx(45965760037.0).margin(1.0));
     }
+
+    SECTION("exact vertex-on-edge pinch in single-pass unite matches KiCad 10.0.9") {
+        // Minimized from CI fuzz_polyset 84-byte reproducer (crash-b87e673b): vertex (80000, 230000)
+        // of s[2] lies exactly on s[1]'s diagonal (0, 310000)-(310000, 0). Truncation of the
+        // s[1]-s[3] crossing to (220526, 89473) shifts that edge 0.36 nm past (80000, 230000),
+        // causing Clipper2 2.0.1's DoSplitOp (and KiCad 10.0.9 SHAPE_POLY_SET::BooleanAdd) to drop
+        // the 2.749e9 nm^2 enclosed triangular hole and emit the exact same 13-point outline.
+        const PolySet s = {
+            {{{230000, 230000}, {230000, 230000}, {230000, 0}, {230000, 230000}, {236993, 230000}, {230000, 230000}}, {}},
+            {{{80000, 260000}, {310000, 0}, {0, 310000}, {150074, 270000}}, {}},
+            {{{90000, 22442}, {80000, 230000}, {230000, 40000}}, {}},
+            {{{230000, 20000}, {200000, 240000}, {310000, 220000}}, {}},
+        };
+        const PolySet u = unite(s);
+        CHECK(u == unite(s));
+        REQUIRE(u.size() == 1);
+        CHECK(u[0].holes.empty());
+        CHECK(u[0].outline == Ring{{80000, 229998}, {90000, 22442}, {227318, 39663}, {230000, 20000},
+                                   {247142, 62857}, {310000, 0}, {249401, 68502}, {310000, 220000},
+                                   {200000, 240000}, {218644, 103271}, {80000, 260000}, {150074, 270000},
+                                   {0, 310000}});
+        CHECK(area(u) == Catch::Approx(35676764722.0).margin(1.0));
+
+        // Shifting the pinch vertex 1 nm off the diagonal opens or closes the bay cleanly.
+        PolySet s_open = s;
+        s_open[2].outline[1].y -= 1;
+        const PolySet u_open = unite(s_open);
+        REQUIRE(u_open.size() == 1);
+        CHECK(u_open[0].holes.empty());
+        CHECK_FALSE(oracle::inside(u_open, 125123.5, 184321.5));
+        CHECK(area(u_open) == Catch::Approx(32927890636.0).margin(1.0));
+
+        PolySet s_closed = s;
+        s_closed[2].outline[1].y += 1;
+        const PolySet u_closed = unite(s_closed);
+        REQUIRE(u_closed.size() == 1);
+        REQUIRE(u_closed[0].holes.size() == 1);
+        CHECK_FALSE(oracle::inside(u_closed, 125123.5, 184321.5));
+        CHECK(area(u_closed) == Catch::Approx(32928019580.5).margin(1.0));
+    }
 }

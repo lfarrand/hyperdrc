@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <climits>
 #include <map>
 #include <random>
 #include <string>
@@ -206,7 +207,11 @@ TEST_CASE("conditions: nets, classes, types and layers", "[dru]") {
     CHECK(eval("A.NetClass == B.NetClass", usbp, &usbn));
     CHECK_FALSE(eval("A.NetClass != B.NetClass", usbp, &usbn));
     CHECK(eval("A.hasNetclass('HS')", clk));
-    CHECK(eval("A.hasNetclass('HS,Fast')", clk));
+    CHECK_FALSE(eval("A.hasNetclass('HS,Fast')", clk));  // each class by itself, not the joined name
+    CHECK(eval("A.hasNetclass('F?st')", clk));
+    CHECK_FALSE(eval("A.hasNetclass('fast')", clk));     // case-sensitive, unlike A.NetClass ==
+    CHECK_FALSE(eval("A.hasNetclass('')", clk));
+    CHECK(eval("A.hasNetclass('Def*')", gnd));
     CHECK(eval("A.hasNetclass('Default')", gnd));
     CHECK_FALSE(eval("A.hasNetclass('USB')", gnd));
     CHECK(eval("A.hasExactNetclass('HS,Fast')", clk));
@@ -561,6 +566,30 @@ TEST_CASE("rule files: errors are reported, never thrown", "[dru]") {
     CHECK(errors("").empty());
     CHECK_THAT(errors("(rule a (constraint clearance (min 1mm)))")[0], ContainsSubstring("missing version"));
     CHECK_THAT(errors("(version)")[0], ContainsSubstring("missing version number"));
+    CHECK_THAT(errors("(version foo)")[0], ContainsSubstring("missing version number"));
+    CHECK_THAT(errors("(version \"1\")")[0], ContainsSubstring("missing version number"));
+    CHECK_THAT(errors("(version 1e)")[0], ContainsSubstring("missing version number"));
+    CHECK_THAT(errors("(version .)")[0], ContainsSubstring("missing version number"));
+    CHECK_THAT(errors("(version 1 2)")[0], ContainsSubstring("missing version number"));
+    // KiCad 10.0.9 accepts any unquoted DSN_NUMBER and reads its base-10 integer prefix via strtol.
+    for (const auto& [txt, want] : std::vector<std::pair<const char*, int>>{
+             {"(version 0)", 0},
+             {"(version 2)", 2},
+             {"(version 1.5)", 1},
+             {"(version .5)", 0},
+             {"(version 1e29)", 1},
+             {"(version -1e29)", -1},
+             {"(version 1e500)", 1},
+             {"(version 2147483647)", INT_MAX},
+             {"(version -2147483648)", INT_MIN},
+             {"(version 99999999999999999999)", INT_MAX},
+             {"(version -99999999999999999999)", INT_MIN},
+         }) {
+        const RuleFile rf = parse_rule_file(txt, kLayers);
+        INFO(txt);
+        CHECK(rf.errors.empty());
+        CHECK(rf.version == want);
+    }
     CHECK_THAT(errors("(version 1) stray")[0], ContainsSubstring("unexpected 'stray'"));
     CHECK_THAT(errors("(version 1) (frob)")[0], ContainsSubstring("expected rule or version"));
     CHECK_THAT(errors("(version 1) (rule)")[0], ContainsSubstring("missing rule name"));

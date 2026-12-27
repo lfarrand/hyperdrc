@@ -3,8 +3,11 @@
 #include "hd/cli.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -14,9 +17,21 @@
 #include <sstream>
 #include <system_error>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #include "hd/board.hpp"
+#include "hd/checks.hpp"
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
+#include "hd/input.hpp"
 #include "hd/json.hpp"
 #include "hd/project.hpp"
 #include "hd/report.hpp"
@@ -34,6 +49,7 @@ const char* kUsage = R"(hyperdrc 0.1.0 - HyperDRC: high-performance design rule 
 
 Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
+  hyperdrc --input - (--project FILE | --no-project) [--rules FILE] [options] < board
 
 Checks tracks, arcs, vias, pads and zone fills against each other, the board outline and
 rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
@@ -46,11 +62,18 @@ read (some arcs, zone fills and layer names, and the rules in the board file). E
 polygons and Bezier curves use KiCad's chords. The project sets the tolerance for Bezier curves.
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
-custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
-notes and the report, and the exit code says so. Any option below overrides the project.
-Distances are in micrometres.
+custom rules from board.kicad_dru. If no project file exists, KiCad's default board setup
+rules apply (0.2 mm track width, 0.5 mm via diameter, 0.3 mm via drill, 0.1 mm annular
+width, 0.2 mm microvia diameter, 0.1 mm microvia drill, 0.2 mm clearance, 0.25 mm hole to
+hole and hole clearance, 0.5 mm edge clearance). A custom rule HyperDRC can't apply yet is
+listed in the notes and the report, and the exit code says so. Any option below overrides
+the project. Distances are in micrometres.
+  --input FILE              the board; "-" reads it from standard input. Then no file is found
+                            by name: --project or --no-project is necessary, and custom rules
+                            are read only from --rules
   --project FILE            read the rules from FILE instead
-  --no-project              ignore the project: hyperdrc defaults plus the options below
+  --no-project              ignore the project: hyperdrc defaults (size checks off) plus the options below
+  --rules FILE              read the custom rules from FILE, not from board.kicad_dru
   --no-custom-rules         ignore board.kicad_dru
   --clearance-um N          Default net class clearance (default 200)
   --min-clearance-um N      board-wide minimum clearance floor (default 0)
@@ -69,6 +92,14 @@ Distances are in micrometres.
   --epsilon-um N            distance rules are relaxed by this much (default 0.5, KiCad's
                             DRCEpsilon)
 
+Choose the checks. TYPES is a list with commas, and each option can be repeated:
+  --only TYPES              check only these types
+  --skip TYPES              check all types (or those of --only) except these
+The findings of a type are the same as in a full run. The reader skips the items that no
+selected check uses. A type that is not selected is not checked: the report lists it, and the
+exit code is 3 when there are no violations. The types are:
+@TYPES@
+
 Other options:
   --report FILE             write the JSON report to FILE ("-" = stdout)
                             "complete" is false if a requested check was incomplete
@@ -86,6 +117,10 @@ Other options:
   --threads N               threads for reading and checking (default: all cores, up to 8 to
                             read; output is the same for any N)
   --max-print N             violations listed on stdout (default 20, 0 = none)
+  --max-per-type N          list only the first N findings of each type, in the report and on
+                            stdout (default: no limit; 0 = none, only their number). The
+                            report gives the number removed for each type ("removed"); its
+                            "counts" and the exit code still cover all of them
   -q, --quiet               no summary on stdout
   -v, --verbose             notes and the time of each stage on stderr
   --timing                  add the time of each stage to the report ("timing", in seconds;
@@ -96,6 +131,26 @@ Other options:
 Exit codes: 0 no violations, 2 violations found, 3 no violations but incomplete checks,
 1 error, 64 bad command line.
 )";
+
+// The names of the checks, in lines of at most 90 characters.
+std::string type_lines() {
+    std::string out, line = " ";
+    for (const Check& c : all_checks()) {
+        const std::string word = " " + std::string(c.type);
+        if (line.size() + word.size() > 90) {
+            out += line + "\n";
+            line = " ";
+        }
+        line += word;
+    }
+    return out + line + "\n";
+}
+
+std::string usage_text() {
+    std::string s = kUsage;
+    const std::string mark = "@TYPES@\n";
+    return s.replace(s.find(mark), mark.size(), type_lines());
+}
 
 bool to_number(const std::string& s, double& v) {
     std::size_t pos = 0;
@@ -116,7 +171,7 @@ bool split_eq(const std::string& s, std::string& k, std::string& v) {
 }
 
 struct Options {
-    std::string input, report, project;
+    std::string input, report, project, custom_rules;
     bool no_project = false;
     bool no_custom_rules = false;
     // Rule overrides, applied after the project: option name -> nm.
@@ -127,9 +182,13 @@ struct Options {
     bool all_track_errors = false;
     bool keep_nets = false;
     bool no_creepage = false, creepage_kicad = false;
+    CheckSet checks = CheckSet::all();
+    bool selected = false;  // --only or --skip was given
     long max_print = 20;
+    std::optional<std::size_t> max_per_type;
     bool quiet = false, verbose = false;
     bool timing = false;
+    bool from_stdin() const { return input == "-"; }
 };
 
 double* rule_field(Rules& r, const std::string& opt) {
@@ -161,6 +220,17 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
         return kExitUsage;
     };
     constexpr double kMaxUm = 1e6;  // 1 m: anything larger is a typo
+    std::optional<CheckSet> only;
+    CheckSet skip;
+    // Adds the types of a list with commas to `set`; an empty message when all are known.
+    auto add_types = [](const std::string& list, CheckSet& set) -> std::string {
+        std::istringstream in(list + ",");
+        for (std::string t; std::getline(in, t, ',');) {
+            if (t.empty()) return "has an empty type in '" + list + "'";
+            if (!set.add(t)) return "'" + t + "' is not a type that HyperDRC checks. The types are:\n" + type_lines();
+        }
+        return "";
+    };
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         auto value = [&](std::string& v) -> bool {
@@ -170,7 +240,7 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
         };
         std::string v;
         if (a == "-h" || a == "--help") {
-            out << kUsage;
+            out << usage_text();
             return kExitClean;
         }
         if (a == "--version") {
@@ -188,9 +258,12 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
         } else if (a == "--report") {
             if (!value(o.report)) return usage_error("--report needs a file");
         } else if (a == "--project") {
-            if (!value(o.project)) return usage_error("--project needs a file");
+            if (!value(o.project) || o.project.empty()) return usage_error("--project needs a file");
         } else if (a == "--no-project") {
             o.no_project = true;
+        } else if (a == "--rules") {
+            // An empty name (an unset shell variable) must not mean "no custom rules".
+            if (!value(o.custom_rules) || o.custom_rules.empty()) return usage_error("--rules needs a file");
         } else if (a == "--no-custom-rules") {
             o.no_custom_rules = true;
         } else if (a == "--all-track-errors") {
@@ -201,6 +274,11 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             o.no_creepage = true;
         } else if (a == "--creepage-kicad") {
             o.creepage_kicad = true;
+        } else if (a == "--only" || a == "--skip") {
+            if (!value(v)) return usage_error(a + " needs a list of types");
+            if (a == "--only" && !only) only = CheckSet::none();
+            if (const std::string bad = add_types(v, a == "--only" ? *only : skip); !bad.empty()) return usage_error(a + ": " + bad);
+            o.selected = true;
         } else if (Rules probe; rule_field(probe, a)) {
             double n = 0;
             if (!value(v) || !to_number(v, n) || n < 0 || n > kMaxUm)
@@ -230,29 +308,46 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             if (!value(v) || !to_number(v, n) || n < 0 || n > 1e9 || n != std::floor(n))
                 return usage_error("--max-print needs a whole number >= 0");
             o.max_print = static_cast<long>(n);
+        } else if (a == "--max-per-type") {
+            double n = 0;
+            if (!value(v) || !to_number(v, n) || n < 0 || n > 1e9 || n != std::floor(n))
+                return usage_error("--max-per-type needs a whole number >= 0");
+            o.max_per_type = static_cast<std::size_t>(n);
         } else {
             return usage_error("unknown option " + a);
         }
     }
     if (o.input.empty()) return usage_error("--input is required");
     if (o.no_project && !o.project.empty()) return usage_error("--project and --no-project are exclusive");
+    if (only) o.checks = *only;
+    for (const char* t : skip.types()) o.checks.remove(t);
+    if (o.no_creepage) o.checks.remove(vt::kCreepage);
+    if (o.checks.empty()) return usage_error("the options leave no check to run");
+    if (o.no_custom_rules && !o.custom_rules.empty()) return usage_error("--rules and --no-custom-rules are exclusive");
+    if (o.from_stdin() && o.project.empty() && !o.no_project)
+        return usage_error("--input - needs --project FILE or --no-project (no file is found by name)");
     return std::nullopt;
 }
 
-// Read the custom rules, note what can't be applied; true if some can't (or the file is
-// rejected), so the board can't be called clean.
-bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::vector<std::string>& notes, bool creepage) {
+std::string read_rule_text(const fs::path& path) {
     std::error_code ec;
     std::ifstream f(path, std::ios::binary);
     if (!f || !fs::is_regular_file(path, ec)) throw std::runtime_error("cannot read " + path.string());
     std::ostringstream text;
     text << f.rdbuf();
+    return text.str();
+}
+
+// Read the custom rules, note what can't be applied; true if some can't (or the file is
+// rejected), so the board can't be called clean.
+bool load_custom_rules(const fs::path& path, const std::string& text, const Board& b, Rules& rules,
+                       std::vector<std::string>& notes, bool creepage) {
     std::vector<std::vector<std::string>> names;
     for (std::size_t l = 0; l < b.copper_layers.size(); ++l) {
         names.push_back({b.copper_layers[l]});
         if (l < b.copper_user_names.size() && !b.copper_user_names[l].empty()) names.back().push_back(b.copper_user_names[l]);
     }
-    auto file = std::make_shared<RuleFile>(parse_rule_file(text.str(), names));
+    auto file = std::make_shared<RuleFile>(parse_rule_file(text, names));
     if (!creepage)
         for (auto& r : file->rules)
             for (const auto& k : r.constraints)
@@ -300,50 +395,157 @@ std::string verbose_timing(const ReportTiming& t) {
     return o.str();
 }
 
+// The custom rules next to a board: same name, .kicad_dru extension.
+fs::path rules_for(const fs::path& board) { return fs::path(board).replace_extension(".kicad_dru"); }
+
 bool same_file(const std::string& a, const std::string& b) {
     std::error_code ec;
     if (fs::exists(a, ec) && fs::exists(b, ec)) return fs::equivalent(a, b, ec);
     return fs::weakly_canonical(a, ec) == fs::weakly_canonical(b, ec);
 }
 
+class FileBuf : public std::streambuf {
+    std::FILE* f_;
+public:
+    explicit FileBuf(std::FILE* f) : f_(f) {}
+protected:
+    int_type overflow(int_type c) override {
+        if (c == traits_type::eof()) return traits_type::not_eof(c);
+        return std::fputc(c, f_) == EOF ? traits_type::eof() : c;
+    }
+    std::streamsize xsputn(const char* s, std::streamsize n) override {
+        return n <= 0 ? 0 : static_cast<std::streamsize>(std::fwrite(s, 1, static_cast<std::size_t>(n), f_));
+    }
+};
+
+// Creates a new exclusive temporary file next to `path`, writes through it, and renames it into
+// place so a failed write never truncates `path` and no existing file (including inputs) is clobbered.
+template <class WriteFn>
+void write_report_atomic(const std::string& path, const std::vector<std::string>& inputs, WriteFn&& write_fn) {
+    static std::atomic<std::uint64_t> seq{0};
+#ifdef _WIN32
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    std::string tmp;
+    int fd = -1;
+    for (int attempt = 0; attempt < 1024; ++attempt) {
+        tmp = path + ".hyperdrc-tmp-" + std::to_string(pid) + "-" + std::to_string(++seq);
+        bool clashes = false;
+        for (const auto& f : inputs)
+            if (same_file(tmp, f)) {
+                clashes = true;
+                break;
+            }
+        if (clashes) continue;
+#ifdef _WIN32
+        fd = ::_wopen(fs::path(tmp).c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+        fd = ::open(tmp.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+#endif
+        if (fd >= 0) break;
+        if (errno != EEXIST) throw std::runtime_error("cannot write " + path);
+    }
+    if (fd < 0) throw std::runtime_error("cannot write " + path);
+
+    std::error_code ec;
+#ifdef _WIN32
+    std::FILE* fp = ::_fdopen(fd, "wb");
+#else
+    std::FILE* fp = ::fdopen(fd, "wb");
+#endif
+    if (!fp) {
+#ifdef _WIN32
+        ::_close(fd);
+#else
+        ::close(fd);
+#endif
+        fs::remove(tmp, ec);
+        throw std::runtime_error("cannot write " + path);
+    }
+
+    bool ok = false;
+    try {
+        FileBuf buf(fp);
+        std::ostream os(&buf);
+        write_fn(os);
+        os.flush();
+        ok = static_cast<bool>(os) && !std::ferror(fp);
+    } catch (...) {
+        std::fclose(fp);
+        fs::remove(tmp, ec);
+        throw;
+    }
+    if (std::fclose(fp) != 0 || !ok) {
+        fs::remove(tmp, ec);
+        throw std::runtime_error("cannot write " + path);
+    }
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        throw std::runtime_error("cannot write " + path);
+    }
+}
+
 }  // namespace
 
 int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err) {
+    return run_cli(args, stdin, out, err);
+}
+
+int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& out, std::ostream& err) {
     Options o;
     if (auto rc = parse(args, o, out, err)) return *rc;
+    // The files this run reads, or finds next to the board (a board on standard input has none).
+    std::vector<std::string> inputs;
     if (!o.report.empty() && o.report != "-") {
-        const std::string proj = o.project.empty() ? project_for(o.input).string() : o.project;
-        if (same_file(o.report, o.input) || same_file(o.report, proj)) {
-            err << "hyperdrc: --report must not name the input file or its project\n";
-            return kExitUsage;
-        }
+        if (!o.from_stdin()) inputs.push_back(o.input);
+        if (!o.project.empty()) inputs.push_back(o.project);
+        else if (!o.from_stdin()) inputs.push_back(project_for(o.input).string());
+        if (!o.custom_rules.empty()) inputs.push_back(o.custom_rules);
+        else if (!o.from_stdin()) inputs.push_back(rules_for(o.input).string());
+        for (const auto& f : inputs)
+            if (same_file(o.report, f)) {
+                err << "hyperdrc: --report must not name the input file, its project or its custom rules\n";
+                return kExitUsage;
+            }
     }
     try {
         const auto t_start = std::chrono::steady_clock::now();
         ReportTiming timing;
-        Board b = load_board(o.input, &timing.stages, static_cast<unsigned>(o.threads));
+        const fs::path dru = o.custom_rules.empty() ? rules_for(o.input) : fs::path(o.custom_rules);
+        std::error_code dru_ec;
+        const bool custom_rules = !o.no_custom_rules && (!o.custom_rules.empty() || (!o.from_stdin() && fs::exists(dru, dru_ec)));
+        Reads what = o.checks.reads();
+        // Use the same text to select board items and to apply the rules.
+        std::string rule_text;
+        if (custom_rules) {
+            StageTimer t(&timing.stages, Stage::ReadRules);
+            rule_text = read_rule_text(dru);
+            if (what != reads::kAll) what |= rule_reads(parse_rule_file(rule_text, {}));
+        }
+        const auto threads = static_cast<unsigned>(o.threads);
+        Board b = o.from_stdin() ? load_board(in, &timing.stages, threads, what) : load_board(o.input, &timing.stages, threads, what);
         StageTimer read_rules(&timing.stages, Stage::ReadRules);
         Rules rules;
         std::vector<std::string> rule_notes;
         if (!o.no_project) {
+            rules = Rules::kicad_defaults();
             fs::path proj = o.project.empty() ? project_for(o.input) : fs::path(o.project);
             std::error_code ec;
             if (!o.project.empty() || fs::exists(proj, ec)) {
                 load_project(proj, rules, rule_notes);
                 rule_notes.insert(rule_notes.begin(), "rules from " + proj.string());
             } else {
-                rule_notes.push_back("no project file " + proj.string() + "; using hyperdrc's default rules");
+                rule_notes.push_back("no project file " + proj.string() + "; using KiCad's default rules");
             }
         }
         apply_overrides(o, rules);
-        bool incomplete = false;
-        if (!o.no_custom_rules) {
-            fs::path dru = fs::path(o.input).replace_extension(".kicad_dru");
-            std::error_code ec;
-            if (fs::exists(dru, ec)) {
-                incomplete = load_custom_rules(dru, b, rules, rule_notes, !o.no_creepage);
-                rules.custom_source = dru.filename().string();
-            }
+        bool incomplete = o.selected && !o.checks.types(false).empty();
+        if (custom_rules) {
+            if (load_custom_rules(dru, rule_text, b, rules, rule_notes, !o.no_creepage)) incomplete = true;
+            rules.custom_source = dru.filename().string();
         }
         read_rules.stop();
         if (b.incomplete_geometry || b.unread_rules) incomplete = true;
@@ -353,7 +555,7 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             if (!z.rule_area && !z.filled && z.layers) incomplete = true;
         // Creepage runs over all the copper there is, and other copper bridges a path: with
         // copper that is not read (graphics and text on copper layers) it isn't fully checked.
-        if (!o.no_creepage && b.unread_copper > 0 && rules.custom) {
+        if (o.checks.has(vt::kCreepage) && b.unread_copper > 0 && rules.custom) {
             bool asked = false;
             for (const auto& rule : rules.custom->rules)
                 for (const auto& k : rule.constraints) asked = asked || (rule.applied() && k.type == Constraint::Creepage && k.min.value_or(0.0) > 0);
@@ -369,6 +571,8 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
         dopt.propagate_nets = !o.keep_nets;
         dopt.creepage = !o.no_creepage;
         dopt.creepage_kicad = o.creepage_kicad;
+        dopt.max_per_type = o.max_per_type;
+        dopt.checks = o.checks;
         DrcResult r = run_drc(b, rules, dopt);
         if (r.ambiguous_nets)
             b.notes.push_back(std::to_string(r.ambiguous_nets) +
@@ -410,29 +614,15 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             if (o.report == "-") {
                 write_json(out, b, rules, r, o.input, report_timing, o.timing, !incomplete);
             } else {
-                // Write a temporary file next to the report and rename it into place, so a
-                // failed write never leaves a truncated report behind.
-                const std::string tmp = o.report + ".hyperdrc-tmp";
-                std::error_code ec;
-                {
-                    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-                    if (f) write_json(f, b, rules, r, o.input, report_timing, o.timing, !incomplete);
-                    if (f) f.close();
-                    if (!f) {
-                        fs::remove(tmp, ec);
-                        throw std::runtime_error("cannot write " + o.report);
-                    }
-                }
-                fs::rename(tmp, o.report, ec);
-                if (ec) {
-                    fs::remove(tmp, ec);
-                    throw std::runtime_error("cannot write " + o.report);
-                }
+                write_report_atomic(o.report, inputs, [&](std::ostream& f) {
+                    write_json(f, b, rules, r, o.input, report_timing, o.timing, !incomplete);
+                });
             }
         }
         if (o.verbose) err << verbose_timing(timing);
+        const std::size_t total = count_all(r);  // with those --max-per-type removed
         if (!o.quiet && o.report != "-") {
-            out << r.violations.size() << " violation" << (r.violations.size() == 1 ? "" : "s");
+            out << total << " violation" << (total == 1 ? "" : "s");
             auto counts = count_by_type(r);
             if (!counts.empty()) {
                 out << " (";
@@ -450,15 +640,28 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
                 out << "  " << describe(b, v) << "\n";
                 ++shown;
             }
-            if (static_cast<long>(r.violations.size()) > shown && shown > 0)
-                out << "  ... and " << (static_cast<long>(r.violations.size()) - shown) << " more\n";
+            if (static_cast<long>(total) > shown && shown > 0) out << "  ... and " << (static_cast<long>(total) - shown) << " more\n";
+            if (!r.removed.empty()) {
+                out << "removed by --max-per-type " << *o.max_per_type << ":";
+                bool first = true;
+                for (const auto& [t, n] : r.removed) {
+                    out << (first ? " " : ", ") << t << ": " << n;
+                    first = false;
+                }
+                out << "\n";
+            }
             if (std::size_t n = zones_not_checked(b))
                 out << "not checked yet: " << n << " zones (not filled)\n";
+            if (o.selected && !r.checks.types(false).empty()) {
+                out << "not checked (not selected):";
+                for (const char* t : r.checks.types(false)) out << " " << t;
+                out << "\n";
+            }
         }
-        if (!r.violations.empty()) return kExitViolations;
+        if (total > 0) return kExitViolations;
         return incomplete ? kExitIncomplete : kExitClean;
     } catch (const ParseError& e) {
-        err << "hyperdrc: " << o.input << ": " << e.what() << "\n";
+        err << "hyperdrc: " << (o.from_stdin() ? "standard input" : o.input) << ": " << e.what() << "\n";
     } catch (const JsonError& e) {
         err << "hyperdrc: " << e.what() << "\n";
     } catch (const std::exception& e) {

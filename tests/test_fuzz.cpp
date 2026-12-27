@@ -5,12 +5,16 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <random>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "fixtures.hpp"
 #include "hd/board.hpp"
+#include "hd/checks.hpp"
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
+#include "hd/report.hpp"
 #include "hd/sexpr.hpp"
 
 using namespace hd;
@@ -57,8 +61,27 @@ TEST_CASE("mutated boards never crash the reader or checker", "[fuzz]") {
             Board b = read_board(s);
             DrcOptions o;
             o.threads = 1 + static_cast<int>(rng() % 3);
-            run_drc(b, Rules{}, o);
+            const DrcResult full = run_drc(b, Rules{}, o);
             ++parsed;
+            // One type alone, on the board read for it only, gives the same findings of that type.
+            const Check& c = all_checks()[static_cast<std::size_t>(iter) % all_checks().size()];
+            o.checks = CheckSet::none();
+            o.checks.add(c.type);
+            const Board part = [&] {
+                try {
+                    return read_board(s, nullptr, 0, c.reads);
+                } catch (const ParseError& e) {  // a part of a good board is good: do not count it as rejected
+                    throw std::runtime_error(std::string("only the partial read fails: ") + e.what());
+                }
+            }();
+            std::vector<std::string> want, got;
+            for (const Violation& v : full.violations)
+                if (std::string(v.type) == c.type) want.push_back(describe(b, v));
+            for (const Violation& v : run_drc(part, Rules{}, o).violations) got.push_back(describe(part, v));
+            if (got != want) {
+                INFO(c.type << " alone differs on:\n" << s);
+                CHECK(got == want);
+            }
         } catch (const ParseError&) {
             ++rejected;
         }

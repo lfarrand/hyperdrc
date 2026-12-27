@@ -36,6 +36,7 @@ Chunk scan_chunk(std::string_view text, std::size_t begin, std::size_t end) {
     Chunk c;
     const std::string_view part = text.substr(0, end);
     Cursor cursor(part, begin);
+    std::size_t string_end = 0;
     for (;;) {
         const std::size_t at = cursor.next();
         if (at == end) return c;
@@ -62,10 +63,15 @@ Chunk scan_chunk(std::string_view text, std::size_t begin, std::size_t end) {
                 }
                 break;
             default:  // a quote
-                if (cursor.close_quote(at, c.lines) == end) {
-                    c.in_string = true;
-                    return c;
+                if (starts_string(part.data(), at, string_end)) {
+                    const std::size_t close = cursor.close_quote(at, c.lines);
+                    if (close == end) {
+                        c.in_string = true;
+                        return c;
+                    }
+                    string_end = close + 1;
                 }
+                break;
         }
     }
 }
