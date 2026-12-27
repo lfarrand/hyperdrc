@@ -337,16 +337,15 @@ Open. None blocks work: build on the working assumption.
 | What happens when the PPA moves past KiCad 10.0.8? | Nothing, since 2026-11-18: CI installs the version `ci.yml` names from the package store (`lfarrand/kicad-packages`), which keeps every KiCad version it has stored, and item 2's check still fails with a message naming the installed and expected versions if the two ever differ. Moving the baseline is its own pull request that updates `expect.json`, the `version` in `ci.yml` and the docs. | Lee prefers following the latest release automatically. |
 | Should a release tag need a green `ci` run on its commit? | Yes: item 2 makes `release.yml` refuse otherwise. | Lee wants to be able to release from any commit. |
 | The two open Codex threads on #3 where HyperDRC matches KiCad but Codex suggested otherwise. | KiCad's behaviour wins; item 2 pins it with fixtures and resolves the threads. | Lee wants HyperDRC to differ from KiCad there (it would then need an allowed-difference list in the gate). |
-| `connection_width`, `solder_mask_bridge` if exact parity needs KiCad's polygon union (items 18, 20). | Stop and report the options before building a union. | Lee approves a polygon union in the kernel, or a dependency. |
 | Creepage from arc tracks in KiCad's model (item 15): KiCad 10.0.8 gives no distance, or another distance than the surface one, in several cases. | **Decided by Lee, 2026-11-19: match KiCad.** `--creepage-kicad` joins copper by KiCad's own candidate connections (`src/kicad_creep.cpp`, a port of `CU_SHAPE_*::Paths`), arc tracks and touching copper included; generated boards with creepage rules have arc tracks again. | — |
 | Creepage where two nets' copper touches (a short): KiCad's distance is a small number of its own, HyperDRC's is 0. | The comparison pairs the two by rule and nets when ours is exactly 0 (`bench.creepage_keys`). | Lee wants KiCad's number reproduced. |
 | The physical model when the rules ask different amounts on the two outer faces. | Each face is also searched by itself and judged by its own rules; a path from one face to the other is asked the larger amount. | Lee wants a rule for one face to apply only to paths wholly on that face, or to every path between the nets. |
 | What gets priority in items 21 to 120? | **Decided by Lee, 2026-12-22: "Completeness, Speed and edit loop".** Lee did not select "Trust and robustness" or "Keep present order". Sections 1.11 and 4 give the order. | — |
 | Do items 21 to 24 (the nightly gate) come before new checks, although trust is not a priority? | Yes. A red gate hides new faults, and the brief says that a difference from KiCad is a bug. | Lee wants new checks first. Items 21 to 24 then go after group H. |
 | One session or two? | One session, which takes one group from each track of section 4 in turn. | Lee starts a second session. Each session then takes one track. |
-| Move the baseline from KiCad 10.0.8 to 10.0.9 (item 25)? | **Lee decided on 2026-12-23 to use KiCad 10.0.9 for all remaining items.** The package store has this version. Use it for items 21 to 24. Complete the review of DRC changes and the tests in item 25 after item 24. | Lee selects a different version. |
+| Move the baseline from KiCad 10.0.8 to 10.0.9 (item 25)? | **Lee decided on 2026-12-23 to use KiCad 10.0.9 for all remaining items.** The package store has this version. Use it for items 21 to 24. Item 25 records the review and the tests. | Lee selects a different version. |
 | A second baseline for KiCad 11 (item 88)? | Add it when KiCad 11.0.0 is released. Until then, item 87 only reads the files that 11.0.0-rc1 writes. KiCad 10 stays the gate. | Lee wants a gate on a release candidate, or wants no KiCad 11 work. |
-| Which polygon union (items 79, 80, 83 and 97)? | The earlier row stays: item 79 reports the options with measurements and stops. The report's first option is Clipper2 at the version that KiCad uses (Boost Software License). The merge of item 79's pull request is the approval. | Lee selects a different option in the review of item 79. |
+| Which polygon union (items 18, 20, 79, 80 and 83)? | **Lee approved the Clipper2 2.0.1 copy from KiCad 10.0.9 on 2026-12-24.** Use the `hd::polyset` interface. See [the measurements and licence](research/polygon-union/README.md). | Item 97 covers the change for KiCad 11. |
 | Schematic parity (item 60): KiCad needs the schematic. | HyperDRC reads a netlist that `kicad-cli sch export netlist` writes. It does not read schematic files. | Lee wants HyperDRC to read `.kicad_sch` files, or wants no schematic parity. |
 | Library parity (`lib_footprint_issues`, `lib_footprint_mismatch`) | Out of scope, as before. It needs the footprint libraries. | Lee wants it. It then becomes a new group. |
 | The groove width in the physical model (item 99) | The default is the board's minimum groove width (item 98), which is 0 unless the user sets it. No default comes from a pollution degree: the values of the standard came from a secondary source. | Lee confirms the values of the standard and wants a default from the pollution degree. |
@@ -386,10 +385,10 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 22 | Nightly parity: the extra `hole_to_hole` findings | agent, CI | `src/drc.cpp`, `src/kicad_int.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-23 |
 | 23 | Nightly parity: the five single seeds | agent, CI | `src/kicad_arc.cpp`, `src/board.cpp`, `src/pad.cpp`, `tools/parity_fuzz.py`, `tests/kicad` | none | done 2026-12-24 |
 | 24 | Failed seeds become a permanent list | agent, CI | `tools/parity_fuzz.py`, `tools/parity_seeds.json` (new), `.github/workflows` | 21, 22, 23 | in progress |
-| 25 | Move the baseline to KiCad 10.0.9 | CI, needs Lee | `.github/workflows/ci.yml`, `tests/kicad/expect.json`, `docs` | 24 | done 2026-12-25 |
-| 26 | KiCad's integer ties: arc tracks and curved board edges | agent, CI | `src/kicad_int.cpp`, `src/geometry.cpp`, `tools/parity_fuzz.py` | 24 | done 2026-12-25 |
-| 27 | KiCad's integer ties: turned polygons | agent, CI | `src/kicad_int.cpp`, `src/polygon.cpp`, `tools/parity_fuzz.py` | 26 | done 2026-12-25 |
-| 28 | KiCad's integer ties: hole to hole, and creepage | agent, CI | `src/kicad_int.cpp`, `src/kicad_creep.cpp`, `tools/parity_fuzz.py` | 22, 27 | done 2026-12-25 |
+| 25 | Move the baseline to KiCad 10.0.9 | CI | `.github/workflows/ci.yml`, `tests/kicad/expect.json`, `docs` | 24 | done 2026-12-27 |
+| 26 | KiCad's integer ties: arc tracks and curved board edges | agent, CI | `src/kicad_int.cpp`, `src/geometry.cpp`, `tools/parity_fuzz.py` | 24 | in progress |
+| 27 | KiCad's integer ties: turned polygons | agent, CI | `src/kicad_int.cpp`, `src/polygon.cpp`, `tools/parity_fuzz.py` | 26 | in progress |
+| 28 | KiCad's integer ties: hole to hole, and creepage | agent, CI | `src/kicad_int.cpp`, `src/kicad_creep.cpp`, `tools/parity_fuzz.py` | 22, 27 | done 2026-12-27 |
 | 29 | A benchmark record for each commit, and a gate | agent, CI | `tools/bench_history.py` (new), `tools/perf_budget.json` (new), `.github/workflows/ci.yml` | none | done 2026-12-25 |
 | 30 | Reader: a bit-mask index of the structure | agent | `src/sexpr.cpp` | 5 | done 2026-12-25 |
 | 31 | Reader: numbers as integers | agent | `src/sexpr.cpp` | 5 | done 2026-12-25 |
@@ -548,7 +547,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 26 done, 5 in progress, 35 ready, 54 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 80, 83, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 24 done, 7 in progress, 35 ready, 54 waiting. In progress: 15, 24, 26, 27, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 80, 83, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -598,8 +597,8 @@ flowchart LR
     i23["23 Nightly parity: the five single seeds"]:::done
     i24["24 Failed seeds become a permanent list"]:::busy
     i25["25 Move the baseline to KiCad 10.0.9"]:::done
-    i26["26 KiCad's integer ties: arc tracks and curved..."]:::done
-    i27["27 KiCad's integer ties: turned polygons"]:::done
+    i26["26 KiCad's integer ties: arc tracks and curved..."]:::busy
+    i27["27 KiCad's integer ties: turned polygons"]:::busy
     i28["28 KiCad's integer ties: hole to hole, and..."]:::done
   end
   subgraph gJ ["J: Speed, second round"]
@@ -1668,16 +1667,14 @@ board. `zones_intersect` 14.
 **Do:**
 - `connection_width` (`drc_test_provider_connection_width.cpp`): narrow necks in same-net
   copper, with tracks, pads and fills taken together per net and layer. Read KiCad's
-  algorithm first; it works on merged polygons and may need a polygon union the kernel lacks.
-  If it does, stop and report the options (section 3).
+  algorithm first. Use the polygon union from item 79 for merged copper.
 - `zones_intersect`: copper zone outlines of different nets that intersect on a shared layer
   (confirm the priority and same-net rules).
 - Fixtures for both.
 
 **Tests:** unit tests per neck shape (track to pad, pad to fill, fill to fill).
 
-**Done when:** 0 missed and 0 extra for both types, or the options are reported and
-`zones_intersect` alone is done.
+**Done when:** 0 missed and 0 extra for both types.
 
 #### 19. Silkscreen
 
@@ -1704,11 +1701,11 @@ board. `zones_intersect` 14.
   between apertures of different nets, and the board's "allow bridged apertures in
   footprints" setting.
 - Fixture `mask`.
-- The same stop-and-report rule as item 18 if it needs a polygon union.
+- Use the polygon union from item 79 where the check needs it.
 
 **Tests:** unit tests of expansion resolution and of each bridge case.
 
-**Done when:** 0 missed and 0 extra for `solder_mask_bridge`, or the options are reported.
+**Done when:** 0 missed and 0 extra for `solder_mask_bridge`.
 
 ### Group I: parity upkeep
 
@@ -1999,13 +1996,42 @@ hidden for weeks.
 **Done when:** The file holds each seed of issue #22, `kicad-compare` runs them, and three
 nightly runs in sequence are green.
 
-#### 25. Move the baseline to KiCad 10.0.9 (done 2026-12-25)
+#### 25. Move the baseline to KiCad 10.0.9 (done 2026-12-27)
 
 **Baseline selection (2026-12-23).** Lee selected 10.0.9 for all remaining work. CI and the
 nightly job use the same packages. On each of `fuzz_found` and `creep_renet`, KiCad selected
 two different nets in eight runs from different directories. A pad now sets the net in each
 fixture. The tests in `tests/python/test_tools.py` also run the two original boards without
-these pads. The review of DRC changes and the nightly tests below are still required.
+these pads.
+
+**Source review (2026-12-25).** The review covered the subjects and file lists of all
+117 commits. Eight changed `pcbnew/drc` or `libs/kimath`. The review also covered the
+reader, project settings, rule compiler, connectivity and zone fills.
+
+| KiCad change | Effect in HyperDRC | Test board |
+|---|---|---|
+| `9d59b8a` | Both programs select the nearer end of the arc at 5.76 mm. | `creep_arc_ends` |
+| `491ebde` | The creepage check excludes copper that a bore removes completely on a layer. | `creep_backdrill` |
+| `f22013e` | The reader tests for a straight arc before rotation. | `track_shape`, `straight_graphics` |
+| `37f7dd4` | Class names set the order for equal priorities. | `literal_classes` |
+| `8d1aa23` | The reader accepts an unquoted numeric net name on a legacy pad. | `numeric_pad_net` |
+| `80bcc39` | A call with more than 100 arguments invalidates the rule file. | `rule_stack` |
+| `e93f59d` | The checker tests each saved island of a zone without a net. | `zone_islands` |
+
+A backdrill, a tertiary drill or post-machining on a pad or via makes the report
+incomplete. The creepage check accounts for bores on vias of constant size and on
+round, rectangular and trapezoidal pads. Other checks use the original copper.
+Item 84 covers the remaining work.
+
+Items 20 and 81 cover mask rules. Item 64 covers the `fromTo()` cache.
+Item 54 covers outline markers. Items 11 and 12 cover text checks.
+
+**Comparison.** The [local test](BENCHMARKS.md#kicad-1009-comparison-for-item-25)
+matched 1,472 findings on 76 fixtures and 13 demos. On pull request #30 at `d1eaa161`,
+`kicad-compare` and `parity-nightly` passed with KiCad 10.0.9. Of 5,000 seeds,
+4,993 matched directly. For the other seven, a second or later KiCad run matched
+the original HyperDRC report. This pull request run does not count as one of the
+three scheduled runs in item 24.
 
 **Why:** KiCad 10.0.9 has the tag date 2026-12-11. It has 117 commits after 10.0.8. Some of them
 change DRC. The creepage path from a segment to an arc is stored by value. Backdrilled copper is
@@ -2016,8 +2042,7 @@ plain text.
 - Store the 10.0.9 packages in `lfarrand/kicad-packages` (section 6).
 - Change the version in `ci.yml` and in `expect.json`. Run `kicad-compare`.
 - Read each DRC commit between the two tags. Correct HyperDRC for each change of behaviour.
-- Compare the case "an arc against a track through freed memory" (item 15) again. KiCad's answer
-  is defined now. Reproduce it.
+- Check the path between a track and the end of an arc (item 15).
 - Change the version in [AGENTS.md](../AGENTS.md), `README.md` and the documents.
 
 **Tests:** A fixture board for each change of behaviour.
@@ -2025,7 +2050,7 @@ plain text.
 **Done when:** `kicad-compare` and one nightly run of 5,000 seeds are green with KiCad 10.0.9,
 and no document names 10.0.8 as the baseline.
 
-#### 26. KiCad's integer ties: arc tracks and curved board edges (done 2026-12-25)
+#### 26. KiCad's integer ties: arc tracks and curved board edges (in progress)
 
 **Why:** With ties permitted on all turned geometry, 26 of the seeds 0 to 599 gave a difference
 (item 3, measured on 2026-11-19). 22 of them had arc tracks and one had a curved board edge. The
@@ -2049,13 +2074,13 @@ new functions.
 
 **Done when:** The seeds 0 to 3,599 give no difference with arc ties permitted.
 
-**In progress (2026-12-25).** The checker uses KiCad 10.0.9's integer tests for arcs
+**Implementation.** The checker uses KiCad 10.0.9's integer tests for arcs
 against segments, circles and other arcs. The generator now selects contact, the effective
 limit and distances 1 nm on each side. The `arc_ties` board tests the different answers
 at equality. The other ten boards in `ARC_BOARDS` test polygon chords, Bezier edges,
-large radii and full circles. Keep this item open until the full seed range and CI pass.
+large radii and full circles. The run for seeds 0 to 3,599 must include these ties.
 
-#### 27. KiCad's integer ties: turned polygons (done 2026-12-25)
+#### 27. KiCad's integer ties: turned polygons (in progress)
 
 **Why:** At a limit, rounding the squared distance can give a different answer from
 rounding the nearest point. KiCad uses both methods for polygons.
@@ -2069,20 +2094,22 @@ rounding the nearest point. KiCad uses both methods for polygons.
 
 **Done when:** The seeds 0 to 3,599 give no difference with polygon ties permitted.
 
-**In progress (2026-12-25).** The checker and connectivity pass use integer collisions
+**Implementation.** The checker and connectivity pass use integer collisions
 for turned pads. The generator places tracks and pads at contact and at the effective
 limit, and 1 nm on each side. The `polygon_ties` and `zone_ties` boards test the
 rounding for pad edges, arc tracks, triangular fills and pairs of pours. The first
 board also tests the difference between a missing corner radius ratio and zero.
-Keep this item open until CI and seeds 0 to 3,599 pass.
+The run for seeds 0 to 3,599 must include these ties.
 
-On macOS, one of 200 new seeds (27000401) gave two missed `track_angle`
-findings. The same difference occurs with the item 26 build. The reduced
-board has only the board edge and two tracks on top of each other. KiCad
-10.0.9 reports zero degrees in each direction. Check this case on Linux
-for item 53 before changing the angle calculation.
+**Track angles.** Seed 27000401 exposed a difference between KiCad 10.0.9 builds.
+On two coincident tracks, ARM64 used a fused multiply-add and reported two angles
+of zero degrees. On x86-64 the arc cosine gave no valid angle. HyperDRC follows
+the x86-64 result on all platforms. The generator now puts these collinear tracks
+on an axis. The `track_collinear` board tests cases where both builds agree.
+The regression list includes seeds 312 and 1506. All three seeds passed a
+separate test on `d1eaa161`.
 
-#### 28. KiCad's integer ties: hole to hole, and creepage (done 2026-12-25)
+#### 28. KiCad's integer ties: hole to hole, and creepage (done 2026-12-27)
 
 **Why:** These are the last two shapes that the generator keeps from a tie. Two of the 26
 differences of item 26 were creepage.
@@ -2096,6 +2123,10 @@ differences of item 26 were creepage.
 **Tests:** Tests at the limit, and 1 nm each side of it, for each shape pair.
 
 **Done when:** The generator makes ties for all shapes, and 5,000 seeds give no difference.
+
+**Result.** The generator now permits ties for all shapes. The `hole_ties` and
+`creep_ties` boards test both sides of each limit and equality. The 5,000 seeds
+on `d1eaa161` passed (item 25). Items 26 and 27 specify a separate seed range.
 
 ### Group J: speed, second round
 
@@ -3003,16 +3034,14 @@ rules that profiles generate. The severity of each finding agrees with KiCad.
 
 ### Group O: polygon sets
 
-Some KiCad checks use the union of all copper of a net. The kernel has no union. Lee's decision
-of 2026-11-18 stays: report the options before a union is built. Item 79 is that report, with
-measurements.
+Some KiCad checks use the union of all copper of a net. Item 79 supplies the
+union through `hd::polyset`. See the [options and measurements](research/polygon-union/README.md).
 
 #### 79. A polygon union: the options, measured (done 2026-12-25)
 
-**Why:** KiCad 10.0.8 uses Clipper2 2.0.1 for its unions (`thirdparty/clipper2` at the tag, read
-on 2026-12-22). Clipper2 has the Boost Software License 1.0. The same library version does not
-make the same output certain. A fused multiply-add can change a point that is then rounded (a
-comment in Clipper2's own code).
+**Why:** KiCad 10.0.9 uses its own copy of Clipper2 2.0.1 under the Boost Software
+License 1.0. The upstream tag has different code. A fused multiply-add can change
+a point before rounding.
 
 **Do:**
 - Write the options in the pull request: Clipper2 at KiCad's version, a union written for this
@@ -3020,7 +3049,7 @@ comment in Clipper2's own code).
 - Measure the first option: build the union of the copper of each net on one layer of vme-wren.
   Compare the area and the number of points with KiCad's result, from the `pcbnew` module in CI.
 - Put the library behind one module, so that items 18, 20, 80 and 97 use one interface.
-- Do not merge. Lee's merge is his approval of the dependency (section 3).
+- Use the copy that Lee approved (section 3).
 
 **Tests:** Unit tests of the module on squares, holes, shapes that touch, and shapes with no
 area. A fuzz target.
@@ -3807,7 +3836,7 @@ Added on 2026-12-22:
   creepage semantics (items 14, 15) in particular rest on research notes.
 - Ratsnest reproduction (item 8) may not be exact; the fallback comparison is defined there.
 - A polygon union may be needed by items 18 and 20, and by item 7's islands if stored fills
-  overlap. The kernel has none.
+  overlap. Item 79 now supplies this operation.
 - Speed targets are estimates. The profile in 1.2 is instruction counts under Callgrind on a
   different machine from the benchmark VM, and its demo files came from KiCad's `master`
   mirror (`3f3d8fb`), the same sizes as the 10.0.8 package but not verified identical.
