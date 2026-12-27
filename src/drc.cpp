@@ -3040,10 +3040,7 @@ struct Checker {
         bool unknown = false;
         auto hit_shape = [&](const CoreShape& s, bool tri) {
             if (tri && reg && reg->triangulation_unknown()) {
-                if (core_box(s, 0).overlaps(reg->box())) {
-                    mark_area_courtyard_unchecked(fp);
-                    unknown = true;
-                }
+                if (core_box(s, 0).overlaps(reg->box())) unknown = true;
                 return false;
             }
             return reg ? reg->collides(s, tri) : penetrates(s, c.poly, kCourtyardError);
@@ -3051,19 +3048,13 @@ struct Checker {
         switch (k) {
             case ItemKind::Zone:
                 if (reg && reg->triangulation_unknown()) {
-                    if (outline(static_cast<std::size_t>(idx)).box().overlaps(reg->box())) {
-                        mark_area_courtyard_unchecked(fp);
-                        return std::nullopt;
-                    }
+                    if (outline(static_cast<std::size_t>(idx)).box().overlaps(reg->box())) return std::nullopt;
                     return false;
                 }
                 return reg ? reg->collides(outline(static_cast<std::size_t>(idx)), true)
                            : penetrates(outline(static_cast<std::size_t>(idx)), c.poly, kCourtyardError);
             case ItemKind::Footprint: {
-                if (reg && reg->triangulation_unknown()) {
-                    mark_area_courtyard_unchecked(fp);
-                    return std::nullopt;
-                }
+                if (reg && reg->triangulation_unknown()) return std::nullopt;
                 if (reg && reg->triangulated_empty()) return false;
                 const Footprint& f = board.footprints[static_cast<std::size_t>(idx)];
                 bool hit = false;
@@ -3141,23 +3132,29 @@ struct Checker {
 
     // Adds to m/u the layers (and bit 63: no particular layer) on which the item meets (or
     // cannot be decided against) the courtyard of footprint fp, or its front or back one.
-    void add_courtyard(AreaFn fn, const AreaItem& it, std::size_t fp, std::uint64_t& m, std::uint64_t& u) {
+    void add_courtyard(AreaFn fn, const AreaItem& it, std::size_t fp, std::uint64_t& m, std::uint64_t& u,
+                       std::vector<std::size_t>& unk_fps) {
         const int front = board.footprints[fp].back ? 1 : 0;
+        std::uint64_t fp_u = 0;
         for (int side = 0; side < 2; ++side) {
             if ((fn == AreaFn::IntersectsFrontCourtyard && side != front) || (fn == AreaFn::IntersectsBackCourtyard && side == front)) continue;
             const Courtyard& c = courtyard(fp, side);
             if (c.empty() || !c.poly.box().overlaps(it.box)) continue;
             if (it.layerless()) {
                 const auto h = hits_courtyard(it.kind, it.index, -1, fp, side);
-                if (!h) u |= all_layers() | kAnyLayer;
+                if (!h) fp_u |= all_layers() | kAnyLayer;
                 else if (*h) m |= all_layers() | kAnyLayer;
                 continue;
             }
             for (std::uint64_t r = it.layers & ~m; r; r &= r - 1) {
                 const auto h = hits_courtyard(it.kind, it.index, std::countr_zero(r), fp, side);
-                if (!h) u |= lowest_bit(r) | kAnyLayer;
+                if (!h) fp_u |= lowest_bit(r) | kAnyLayer;
                 else if (*h) m |= lowest_bit(r) | kAnyLayer;
             }
+        }
+        if (fp_u & ~m) {
+            u |= fp_u;
+            unk_fps.push_back(fp);
         }
     }
 
@@ -3203,10 +3200,14 @@ struct Checker {
         const AreaFn fn = areas.calls[call].first;
         std::uint64_t m = 0, u = 0;
         if (it.nowhere()) return {m, u};
+        std::vector<std::size_t> unk_fps;
         for (int t : call_targets[call]) {
-            if (fn >= AreaFn::IntersectsCourtyard) add_courtyard(fn, it, static_cast<std::size_t>(t), m, u);
+            if (fn >= AreaFn::IntersectsCourtyard) add_courtyard(fn, it, static_cast<std::size_t>(t), m, u, unk_fps);
             else add_area(fn, it, static_cast<std::size_t>(t), m);
         }
+        u &= ~m;
+        if (u)
+            for (std::size_t fp : unk_fps) mark_area_courtyard_unchecked(fp);
         return {m, u};
     }
 
@@ -3244,7 +3245,11 @@ struct Checker {
             std::uint64_t m = 0, u = 0;
             if (fn >= AreaFn::IntersectsCourtyard) {
                 if (it.kind != ItemKind::Footprint) continue;
-                add_courtyard(fn, it, static_cast<std::size_t>(it.index), m, u);
+                std::vector<std::size_t> unk_fps;
+                add_courtyard(fn, it, static_cast<std::size_t>(it.index), m, u, unk_fps);
+                u &= ~m;
+                if (u)
+                    for (std::size_t fp : unk_fps) mark_area_courtyard_unchecked(fp);
                 add(out, fn, it.index, m);
                 add(unk, fn, it.index, u);
                 continue;

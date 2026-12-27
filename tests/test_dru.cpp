@@ -1124,6 +1124,56 @@ TEST_CASE("division of NaN by zero still gives NaN in both evaluators", "[dru]")
     }
 }
 
+TEST_CASE("unknown area answers follow Kleene three-valued logic in both evaluators", "[dru]") {
+    World w;
+    RuleItem a = track(1, 0);  // A.Net == 1 (true), A.Net == 2 (false)
+    a.area_class = 0;
+    a.cache_index = 0;
+    std::vector<RuleItem> items{a};
+    const std::string U = "A.intersectsArea('unknown')";
+    const std::string T = "A.Net == 1";
+    const std::string F = "A.Net == 2";
+    const std::vector<std::pair<std::string, bool>> cases{
+        {U, false},
+        {"!(" + U + ")", false},
+        {U + " || " + T, true},
+        {T + " || " + U, true},
+        {U + " || " + F, false},
+        {F + " || " + U, false},
+        {U + " || " + U, false},
+        {U + " && " + T, false},
+        {T + " && " + U, false},
+        {U + " && " + F, false},
+        {F + " && " + U, false},
+        {U + " && " + U, false},
+        {"!(" + U + " && " + F + ")", true},
+        {"!(" + F + " && " + U + ")", true},
+        {"!(" + U + " || " + F + ")", false},
+        {"!(" + F + " || " + U + ")", false},
+        {"!(" + U + " && " + T + ")", false},
+        {"!(" + T + " && " + U + ")", false},
+        {"(" + U + ") == 1", false},
+        {"(" + U + ") != 1", false},
+        {"(" + U + ") + 1 > 0", false},
+    };
+    for (const auto& [text, want] : cases) {
+        CAPTURE(text);
+        DruRule rule;
+        const Condition& c = rule.condition.emplace(compile_condition(text));
+        REQUIRE(c.root);
+        REQUIRE(c.unsupported.empty());
+        auto bindings = bind_rules(w, {&rule}, &rule, items, w.nets.size());
+        CHECK(evaluate(c, w, a, nullptr, 0) == want);
+        CHECK(matches(bindings.get(), 0, c, w, a, nullptr, 0, Constraint::Other) == want);
+        CHECK(reference_condition(text, w, a, nullptr, 0, Constraint::Other, -1) == want);
+        for (int side : {0, 1}) {
+            const bool may = reference_condition(text, w, a, nullptr, 0, Constraint::Other, side);
+            CHECK(may_hold(c, w, a, side, 0) == may);
+            CHECK(possible(bindings.get(), 0, c, w, a, side, 0, Constraint::Other) == may);
+        }
+    }
+}
+
 TEST_CASE("short circuit skips calls but never hides invalid code", "[dru]") {
     struct CountingWorld : World {
         mutable int calls = 0;
