@@ -307,15 +307,19 @@ def _strip_tail_dir(path, count):
     return cur
 
 
+def _git_cmd(repo_root, *args):
+    return ["git", "--no-replace-objects", "-C", repo_root, *args]
+
+
 def _matches_git_blob(repo_root, commit, git_rel, disk_path):
     """True only when `disk_path` is a regular file whose bytes match `<commit>:<git_rel>`
     (or, when `core.autocrlf=true`, hashes to `<commit>:<git_rel>` via Git's own CRLF and
-    binary classification)."""
+    binary classification), ignoring any local Git replacement objects."""
     if os.path.islink(disk_path) or not os.path.isfile(disk_path):
         return False
     spec = "%s:%s" % (commit, git_rel)
     blob = subprocess.run(
-        ["git", "-C", repo_root, "cat-file", "blob", spec],
+        _git_cmd(repo_root, "cat-file", "blob", spec),
         capture_output=True, check=False,
     )
     if blob.returncode != 0:
@@ -330,17 +334,17 @@ def _matches_git_blob(repo_root, commit, git_rel, disk_path):
     if raw.replace(b"\r\n", b"\n") != blob.stdout:
         return False
     crlf = subprocess.run(
-        ["git", "-C", repo_root, "config", "--get", "core.autocrlf"],
+        _git_cmd(repo_root, "config", "--get", "core.autocrlf"),
         capture_output=True, text=True, check=False,
     )
     if crlf.returncode != 0 or crlf.stdout.strip().lower() != "true":
         return False
     want = subprocess.run(
-        ["git", "-C", repo_root, "rev-parse", spec],
+        _git_cmd(repo_root, "rev-parse", spec),
         capture_output=True, text=True, check=False,
     )
     got = subprocess.run(
-        ["git", "-C", repo_root, "hash-object", "--path", git_rel, "--", os.path.abspath(disk_path)],
+        _git_cmd(repo_root, "hash-object", "--path", git_rel, "--", os.path.abspath(disk_path)),
         capture_output=True, text=True, check=False,
     )
     return want.returncode == 0 and got.returncode == 0 and want.stdout.strip() == got.stdout.strip()
@@ -349,7 +353,7 @@ def _matches_git_blob(repo_root, commit, git_rel, disk_path):
 def _matches_git_checkout(repo_root, repo_url, commit, relpath, board_path):
     """True only when `repo_root` is a git checkout of `repo_url` at the pinned 40-hex
     `commit`, and `board_path` plus its `.kicad_pro`/`.kicad_dru` sidecars match their
-    committed blobs at `commit` (no symlinks, no local additions, deletions, or edits)."""
+    committed blobs at `commit` (no symlinks, replacements, or local edits)."""
     want_slug = _repo_slug(repo_url)
     if (not want_slug or not repo_root or not isinstance(commit, str) or not _HEX40_RE.match(commit)
             or not os.path.exists(os.path.join(repo_root, ".git"))):
@@ -359,13 +363,13 @@ def _matches_git_checkout(repo_root, repo_url, commit, relpath, board_path):
         return False
     try:
         top = subprocess.run(
-            ["git", "-C", repo_root, "rev-parse", "--show-toplevel"],
+            _git_cmd(repo_root, "rev-parse", "--show-toplevel"),
             capture_output=True, text=True, check=False,
         )
         if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(repo_root):
             return False
         remotes = subprocess.run(
-            ["git", "-C", repo_root, "config", "--get-regexp", r"^remote\..*\.url$"],
+            _git_cmd(repo_root, "config", "--get-regexp", r"^remote\..*\.url$"),
             capture_output=True, text=True, check=False,
         )
         if remotes.returncode != 0:
@@ -374,7 +378,7 @@ def _matches_git_checkout(repo_root, repo_url, commit, relpath, board_path):
         if not any(_repo_slug(u) == want_slug for u in urls):
             return False
         head = subprocess.run(
-            ["git", "-C", repo_root, "rev-parse", "HEAD"],
+            _git_cmd(repo_root, "rev-parse", "HEAD"),
             capture_output=True, text=True, check=False,
         )
         if head.returncode != 0 or head.stdout.strip().lower() != commit.lower():
@@ -390,7 +394,7 @@ def _matches_git_checkout(repo_root, repo_url, commit, relpath, board_path):
                     return False
             else:
                 tracked = subprocess.run(
-                    ["git", "-C", repo_root, "cat-file", "-e", "%s:%s" % (commit, git_stem + ext)],
+                    _git_cmd(repo_root, "cat-file", "-e", "%s:%s" % (commit, git_stem + ext)),
                     capture_output=True, check=False,
                 )
                 if tracked.returncode == 0:

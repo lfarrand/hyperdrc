@@ -379,6 +379,24 @@ class PrivacyWarningTests(unittest.TestCase):
                 self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
                 with open(pro_path, "wb") as f:
                     f.write(b'{"note":"$Id$"}\n')
+                # Git replacement objects (refs/replace/*) must not spoof a pinned commit or blob.
+                with open(pro_path, "wb") as f:
+                    f.write(b'{"note":"replacement"}\n')
+                subprocess.run(["git", "-C", clone_root, "add",
+                                "hardware/hackrf-one/hackrf-one.kicad_pro"], check=True)
+                subprocess.run(["git", "-C", clone_root, "-c", "commit.gpgsign=false",
+                                "commit", "-q", "-m", "replacement target"], check=True)
+                repl_head = subprocess.check_output(["git", "-C", clone_root, "rev-parse", "HEAD"], text=True).strip()
+                subprocess.run(["git", "-C", clone_root, "checkout", "-q", ident_head], check=True)
+                subprocess.run(["git", "-C", clone_root, "replace", ident_head, repl_head], check=True)
+                with open(pro_path, "wb") as f:
+                    f.write(b'{"note":"replacement"}\n')
+                self.assertFalse(sb._matches_git_blob(
+                    clone_root, ident_head, "hardware/hackrf-one/hackrf-one.kicad_pro", pro_path))
+                self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
+                subprocess.run(["git", "-C", clone_root, "replace", "-d", ident_head], check=True)
+                with open(pro_path, "wb") as f:
+                    f.write(b'{"note":"$Id$"}\n')
                 sidecar_head = ident_head
                 subprocess.run(["git", "-C", clone_root, "config", "core.autocrlf", "false"], check=True)
             real_head = sidecar_head
