@@ -232,9 +232,62 @@ class PrivacyWarningTests(unittest.TestCase):
                 f.write('(kicad_pcb (net 1 "local change"))\n')
             self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
             # Restore clean content and verify warning is suppressed again.
-            with open(cloned, "w", encoding="utf-8") as f:
+            with open(cloned, "w", encoding="utf-8", newline="\n") as f:
                 f.write("(kicad_pcb)\n")
             self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
+            # assume-unchanged does not defeat byte-level blob comparison.
+            subprocess.run(["git", "-C", clone_root, "update-index", "--assume-unchanged",
+                            "hardware/hackrf-one/hackrf-one.kicad_pcb"], check=True)
+            with open(cloned, "w", encoding="utf-8", newline="\n") as f:
+                f.write('(kicad_pcb (net 1 "assume-unchanged edit"))\n')
+            self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
+            subprocess.run(["git", "-C", clone_root, "update-index", "--no-assume-unchanged",
+                            "hardware/hackrf-one/hackrf-one.kicad_pcb"], check=True)
+            with open(cloned, "w", encoding="utf-8", newline="\n") as f:
+                f.write("(kicad_pcb)\n")
+            self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
+            # Untracked local .kicad_pro or .kicad_dru sidecars trigger the privacy warning.
+            stem = os.path.splitext(cloned)[0]
+            for ext, body in ((".kicad_pro", '{"text_variables":{"NOTE":"local"}}\n'),
+                              (".kicad_dru", "(version 1)\n")):
+                sidecar = stem + ext
+                with open(sidecar, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(body)
+                self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest), msg=ext)
+                os.remove(sidecar)
+            self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
+            # Committed sidecars stay clean until modified locally.
+            pro_path = stem + ".kicad_pro"
+            dru_path = stem + ".kicad_dru"
+            with open(pro_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write("{}\n")
+            with open(dru_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write("(version 1)\n")
+            subprocess.run(["git", "-C", clone_root, "add", "."], check=True)
+            subprocess.run(["git", "-C", clone_root, "-c", "commit.gpgsign=false",
+                            "commit", "-q", "-m", "add sidecars"], check=True)
+            sidecar_head = subprocess.check_output(["git", "-C", clone_root, "rev-parse", "HEAD"], text=True).strip()
+            with open(manifest, "w", encoding="utf-8") as f:
+                json.dump({
+                    "boards": [{
+                        "name": "hackrf-one",
+                        "repo": "https://github.com/greatscottgadgets/hackrf",
+                        "commit": sidecar_head,
+                        "path": "hardware/hackrf-one/hackrf-one.kicad_pcb",
+                    }]
+                }, f)
+            self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
+            with open(pro_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write('{"modified": true}\n')
+            self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
+            with open(pro_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write("{}\n")
+            with open(dru_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write("(version 1)\n(rule local (constraint clearance (min 0.2mm)))\n")
+            self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
+            with open(dru_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write("(version 1)\n")
+            real_head = sidecar_head
             # Untracked board inside the matching checkout still warns.
             untracked = os.path.join(clone_root, "hardware", "hackrf-one", "untracked.kicad_pcb")
             with open(untracked, "w", encoding="utf-8") as f:

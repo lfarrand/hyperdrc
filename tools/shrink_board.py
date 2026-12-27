@@ -307,9 +307,25 @@ def _strip_tail_dir(path, count):
     return cur
 
 
-def _matches_git_checkout(repo_root, repo_url, commit, relpath):
+def _matches_git_blob(repo_root, commit, git_rel, disk_path):
+    """True only when `disk_path` exists and its exact bytes match `<commit>:<git_rel>`."""
+    blob = subprocess.run(
+        ["git", "-C", repo_root, "cat-file", "blob", "%s:%s" % (commit, git_rel)],
+        capture_output=True, check=False,
+    )
+    if blob.returncode != 0:
+        return False
+    try:
+        with open(disk_path, "rb") as f:
+            return f.read() == blob.stdout
+    except OSError:
+        return False
+
+
+def _matches_git_checkout(repo_root, repo_url, commit, relpath, board_path):
     """True only when `repo_root` is a git checkout of `repo_url` at the pinned 40-hex
-    `commit` and `relpath` is tracked and unmodified at `HEAD`."""
+    `commit`, and `board_path` plus any present `.kicad_pro`/`.kicad_dru` sidecars match
+    their committed blobs at `commit` byte-for-byte."""
     want_slug = _repo_slug(repo_url)
     if (not want_slug or not repo_root or not isinstance(commit, str) or not _HEX40_RE.match(commit)
             or not os.path.exists(os.path.join(repo_root, ".git"))):
@@ -339,23 +355,15 @@ def _matches_git_checkout(repo_root, repo_url, commit, relpath):
         )
         if head.returncode != 0 or head.stdout.strip().lower() != commit.lower():
             return False
-        blob = subprocess.run(
-            ["git", "-C", repo_root, "cat-file", "-e", "%s:%s" % (commit, git_rel)],
-            capture_output=True, text=True, check=False,
-        )
-        if blob.returncode != 0:
+        if not _matches_git_blob(repo_root, commit, git_rel, board_path):
             return False
-        diff = subprocess.run(
-            ["git", "-C", repo_root, "diff", "--quiet", "HEAD", "--", git_rel],
-            capture_output=True, text=True, check=False,
-        )
-        if diff.returncode != 0:
-            return False
-        status = subprocess.run(
-            ["git", "-C", repo_root, "status", "--porcelain", "--", git_rel],
-            capture_output=True, text=True, check=False,
-        )
-        return status.returncode == 0 and not status.stdout.strip()
+        disk_stem, _ = os.path.splitext(board_path)
+        git_stem, _ = os.path.splitext(git_rel)
+        for ext in (".kicad_pro", ".kicad_dru"):
+            sidecar = disk_stem + ext
+            if os.path.lexists(sidecar) and not _matches_git_blob(repo_root, commit, git_stem + ext, sidecar):
+                return False
+        return True
     except OSError:
         return False
 
@@ -395,7 +403,7 @@ def is_in_corpus(board_path, corpus_path=DEFAULT_CORPUS):
                 rel_tail = _norm_parts(relpath)
                 if rel_tail and _ends_with_parts(board_part_views[0], rel_tail):
                     repo_root = _strip_tail_dir(real_board, len(rel_tail))
-                    if _matches_git_checkout(repo_root, repo, commit, relpath):
+                    if _matches_git_checkout(repo_root, repo, commit, relpath, real_board):
                         return True
                 continue
             for key in ("path", "board", "file"):
