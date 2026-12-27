@@ -42,6 +42,7 @@ from hyperdrc.findings import (  # noqa: E402
     show_findings_wx,
     summary,
     sync_rule_files,
+    violation_count,
 )
 from hyperdrc.serve_client import ServePool  # noqa: E402
 
@@ -638,7 +639,7 @@ def _report_error(message, wx_mod, err, toolbar):
 
 def _toolbar_message(report, status_text):
     # KiCad 10.0.9 discards stdout. Its Messages window does not wrap lines.
-    count = len(active_violations(report))
+    count = violation_count(report)
     excluded = excluded_violation_count(report)
     head = "wxPython is unavailable. %d violation%s" % (count, "" if count == 1 else "s")
     if excluded:
@@ -760,7 +761,7 @@ def run_ipc_action(binary=None, kipy_mod=None, wx_mod=None, pool=None, env=None,
         print(summary(report), file=out)
         if status_text:
             print(status_text, file=out)
-    if active_violations(report):
+    if violation_count(report):
         return 2
     return 3 if report.get("complete") is False else 0
 

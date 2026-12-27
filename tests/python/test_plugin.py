@@ -1515,6 +1515,40 @@ class PluginTests(unittest.TestCase):
         self.assertIn("1 violation (items_not_allowed: 1) in 0.030 s.", text_unconf)
         self.assertIn("DRC exclusion are still counted", text_unconf)
 
+        # Capped reports (--max-per-type) show total counted violations and an omission note,
+        # never "0 violations" when findings were removed.
+        capped_zero = {
+            "seconds": 0.004, "complete": True, "max_per_type": 0,
+            "counts": {"clearance": 11, "track_width": 3},
+            "removed": {"clearance": 11, "track_width": 3},
+            "exclusions": {"in_project": 0, "excluded": 0, "unconfirmed": 0},
+            "violations": [],
+        }
+        self.assertEqual(findings.violation_count(capped_zero), 14)
+        self.assertEqual(findings.removed_violation_count(capped_zero), 14)
+        cap_text = findings.summary(capped_zero)
+        self.assertTrue(cap_text.startswith("14 violations (clearance: 11, track_width: 3) in 0.004 s."))
+        self.assertIn("14 findings omitted by --max-per-type 0.", cap_text)
+
+        capped_excl_only = {
+            "seconds": 0.004, "complete": True, "max_per_type": 0,
+            "counts": {}, "removed": {"clearance": 1},
+            "exclusions": {"in_project": 1, "excluded": 1, "unconfirmed": 0},
+            "violations": [],
+        }
+        self.assertEqual(findings.violation_count(capped_excl_only), 0)
+        excl_cap_text = findings.summary(capped_excl_only)
+        self.assertTrue(excl_cap_text.startswith("0 violations, 1 excluded in 0.004 s."))
+        self.assertIn("1 finding omitted by --max-per-type 0.", excl_cap_text)
+
+        capped_no_limit = {
+            "seconds": 0.002, "complete": True,
+            "removed": {"clearance": 2},
+            "violations": [active_err],
+        }
+        self.assertEqual(findings.violation_count(capped_no_limit), 3)
+        self.assertIn("2 findings omitted by --max-per-type.", findings.summary(capped_no_limit))
+
         messages, dialogs = [], []
         action = load_action(with_kicad=True, messages=messages, dialogs=dialogs, board_file=self.board)
         dlg = action.make_swig_findings_dialog(None, action.pcbnew.GetBoard(), clean_excl)

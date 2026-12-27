@@ -1221,11 +1221,67 @@ class Serve(unittest.TestCase):
             (0, {"complete": True, "baseline": {"file": "b.json", "new": 1, "known": 0}, "counts": {"clearance": 1}, "violations": [v_new]}),
             (3, {"complete": False, "baseline": {"file": "b.json", "new": 1, "known": 0}, "counts": {"clearance": 1}, "violations": [v_new]}),
             (2, {"complete": True, "baseline": {"file": "b.json", "new": 0, "known": 1}, "counts": {"clearance": 1}, "violations": [v_known]}),
+            (2, {"complete": True, "max_per_type": 0, "removed": {"clearance": 2},
+                 "exclusions": {"in_project": 0, "excluded": 0, "unconfirmed": 0},
+                 "counts": {"clearance": 1}, "violations": []}),
+            (0, {"complete": True, "max_per_type": 0, "removed": {"clearance": 2},
+                 "exclusions": {"in_project": 0, "excluded": 0, "unconfirmed": 0},
+                 "counts": {}, "violations": []}),
+            (0, {"complete": True, "max_per_type": 0, "removed": {"clearance": 2},
+                 "counts": {}, "violations": []}),
+            (0, {"complete": True, "exclusions": "bad", "counts": {}, "violations": []}),
+            (0, {"complete": True, "exclusions": {"excluded": -1}, "counts": {}, "violations": []}),
+            (0, {"complete": True, "exclusions": {"excluded": 0}, "counts": {},
+                 "violations": [{"type": "clearance", "severity": "error", "excluded": True}]}),
+            (0, {"complete": True, "severity_counts": "bad", "counts": {}, "violations": []}),
+            (0, {"complete": True, "severity_counts": {"error": -1}, "counts": {}, "violations": []}),
+            (2, {"complete": True, "included_severities": ["error"], "severity_counts": {"error": 2},
+                 "counts": {"clearance": 1}, "violations": [v_err]}),
+            (2, {"complete": True, "max_per_type": 0, "removed": {"clearance": 2},
+                 "exclusions": {"in_project": 1, "excluded": 1, "unconfirmed": 0},
+                 "counts": {"clearance": 2}, "violations": []}),
         ]
         for code, report in bad_cases:
             with self.subTest(code=code, report=report):
                 with self.assertRaises(ProtocolError):
                     ServeClient._report({"ok": True, "op": "check", "exit_code": code, "report": report}, "check")
+
+    def test_serve_client_rejects_capped_count_contradictions(self):
+        import copy
+        from hyperdrc.findings import summary
+
+        disabled = ROOT / "tests" / "kicad" / "disabled_layer.kicad_pcb"
+        for extra_args in (("--severity-error", "--max-per-type", "0"), ("--max-per-type", "0")):
+            with self.subTest(extra_args=extra_args):
+                client = ServeClient(BIN, extra_args=extra_args)
+                try:
+                    reply = client._exchange({"op": "check", "input": str(disabled)})
+                    self.assertTrue(reply["ok"], reply)
+                    self.assertEqual(reply["exit_code"], 2)
+                    rep = client._report(reply, "check")
+                    total = sum(rep["counts"].values())
+                    self.assertEqual(total, sum(rep["removed"].values()))
+                    self.assertIn("%d violations (" % total, summary(rep).splitlines()[0])
+                    self.assertIn("%d findings omitted by --max-per-type 0." % total, summary(rep))
+
+                    for label in ("zero", "under", "over", "falsecomplete", "wrongcode"):
+                        tampered = copy.deepcopy(reply)
+                        if label == "zero":
+                            tampered["exit_code"] = 0
+                            tampered["report"]["counts"] = {}
+                        elif label == "under":
+                            tampered["report"]["counts"]["clearance"] -= 1
+                        elif label == "over":
+                            tampered["report"]["counts"]["clearance"] += 1
+                        elif label == "falsecomplete":
+                            tampered["report"]["complete"] = True
+                            tampered["exit_code"] = 3
+                        elif label == "wrongcode":
+                            tampered["exit_code"] = 0
+                        with self.assertRaises(ProtocolError, msg=(extra_args, label)):
+                            client._report(tampered, "check")
+                finally:
+                    client.close()
 
 
 if __name__ == "__main__":

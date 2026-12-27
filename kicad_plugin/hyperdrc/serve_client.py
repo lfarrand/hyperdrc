@@ -242,7 +242,25 @@ class ServeClient:
                     or type(baseline.get("known")) is not int or baseline["known"] < 0
                 ):
                     raise ProtocolError("malformed baseline in HyperDRC report")
+            exclusions = None
+            if "exclusions" in report:
+                exclusions = report["exclusions"]
+                if (
+                    not isinstance(exclusions, dict)
+                    or type(exclusions.get("excluded")) is not int or exclusions["excluded"] < 0
+                ):
+                    raise ProtocolError("malformed exclusions in HyperDRC report")
+            severity_counts = None
+            if "severity_counts" in report:
+                severity_counts = report["severity_counts"]
+                if not isinstance(severity_counts, dict) or any(
+                    not isinstance(k, str) or type(v) is not int or v < 0 for k, v in severity_counts.items()
+                ):
+                    raise ProtocolError("malformed severity_counts in HyperDRC report")
             active = active_violations(report)
+            listed_excluded = len(violations) - len(active)
+            if exclusions is not None and exclusions["excluded"] < listed_excluded:
+                raise ProtocolError("exclusions contradict the HyperDRC report")
             counts_include_excluded = isinstance(included, list) and "exclusion" in included
             counted = violations if counts_include_excluded else active
             if removed or max_per_type is not None:
@@ -278,25 +296,37 @@ class ServeClient:
                     actual_counts[vtype] = actual_counts.get(vtype, 0) + 1
                 nonzero_counts = {k: v for k, v in counts.items() if v > 0}
                 if removed:
-                    for k, v in nonzero_counts.items():
-                        lo = actual_counts.get(k, 0)
-                        hi = lo + removed.get(k, 0)
-                        if v < lo or v > hi:
-                            raise ProtocolError("counts contradict the HyperDRC report")
-                    for k, lo in actual_counts.items():
-                        if nonzero_counts.get(k, 0) < lo:
-                            raise ProtocolError("counts contradict the HyperDRC report")
-                    if counts_include_excluded:
-                        expected_with_removed = dict(actual_counts)
-                        for k, v in removed.items():
-                            expected_with_removed[k] = expected_with_removed.get(k, 0) + v
+                    expected_with_removed = dict(actual_counts)
+                    for k, v in removed.items():
+                        expected_with_removed[k] = expected_with_removed.get(k, 0) + v
+                    if included is not None:
+                        # Any --severity-* filter runs before --max-per-type, so every
+                        # removed finding is counted and counts must match exactly.
                         if nonzero_counts != expected_with_removed:
+                            raise ProtocolError("counts contradict the HyperDRC report")
+                    else:
+                        removed_excluded = (
+                            exclusions["excluded"] - listed_excluded if exclusions is not None else 0
+                        )
+                        for k, v in nonzero_counts.items():
+                            lo = actual_counts.get(k, 0)
+                            hi = expected_with_removed.get(k, 0)
+                            if v < lo or v > hi:
+                                raise ProtocolError("counts contradict the HyperDRC report")
+                        for k, lo in actual_counts.items():
+                            if nonzero_counts.get(k, 0) < lo:
+                                raise ProtocolError("counts contradict the HyperDRC report")
+                        if sum(expected_with_removed.values()) - sum(nonzero_counts.values()) != removed_excluded:
                             raise ProtocolError("counts contradict the HyperDRC report")
                 elif nonzero_counts != actual_counts:
                     raise ProtocolError("counts contradict the HyperDRC report")
                 total_counted = sum(nonzero_counts.values())
             elif removed:
                 raise ProtocolError("removed without counts in HyperDRC report")
+            if included is not None and severity_counts is not None:
+                expected_sev_total = sum(severity_counts.get(s, 0) for s in set(included))
+                if expected_sev_total != total_counted:
+                    raise ProtocolError("severity_counts contradict the HyperDRC report")
             if baseline is not None:
                 if baseline["new"] + baseline["known"] != total_counted:
                     raise ProtocolError("baseline contradicts the HyperDRC report")
