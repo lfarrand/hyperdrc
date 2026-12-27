@@ -1776,12 +1776,10 @@ bool keep_item(std::string_view kw, Reads what) {
     return false;
 }
 
-bool contains(std::string_view raw, std::string_view what) { return raw.find(what) != std::string_view::npos; }
-
 // Inside a footprint: what the loader reads. Silkscreen and fab graphics (most of a large
-// board file), 3D models and text are only scanned past; graphics are kept when they are on
-// a layer that matters (courtyard, outline, copper), text when it is the reference, sheetname,
-// or on copper; all of them only when `what` has their kind.
+// board file) and 3D models are only scanned past; graphics are kept when they are on
+// a layer that matters (courtyard, outline, copper) and only when `what` has their kind;
+// properties and footprint text are kept for the loader to inspect.
 bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
     static constexpr std::string_view kKeep[] = {"at",    "transform",  "layer", "uuid", "tstamp", "attr",
                                                  "clearance", "zone_connect", "net_tie_pad_groups", "tags", "group", "sheetname", "stackup"};
@@ -1805,10 +1803,7 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
         return ((what & reads::kCourtyards) && ends("CrtYd")) || ((what & reads::kOutline) && name == "Edge.Cuts") ||
                ((what & reads::kCopperGraphics) && ends(".Cu"));
     }
-    if (kw == "property" || kw == "fp_text")
-        return contains(raw.substr(0, 40), "\"Reference\"") || contains(raw.substr(0, 40), "reference") ||
-               contains(raw.substr(0, 40), "\"Sheetname\"") || contains(raw.substr(0, 40), "\"Sheet name\"") ||
-               ((what & reads::kCopperGraphics) && contains(raw, ".Cu\""));
+    if (kw == "property" || kw == "fp_text") return true;
     return false;
 }
 

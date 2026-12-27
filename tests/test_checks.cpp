@@ -456,3 +456,58 @@ TEST_CASE("footprint graphic with repeated layer fields matches full read under 
     CHECK(b_none.footprints[0].courtyard[0].empty());
     CHECK(b_none.unread_copper == 0);
 }
+
+TEST_CASE("footprint reference with leading spaces is kept under --only", "[checks][cli]") {
+    const std::string spaces(48, ' ');
+    const std::string pcb =
+        "(kicad_pcb (version 20241229) (generator \"pcbnew\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (net 0 \"\") (net 1 \"A\") (net 2 \"B\")\n"
+        "  (footprint \"L:R\" (layer \"F.Cu\") (at 0 0)\n"
+        "    (property" + spaces + "\"Reference\" \"R_WARN\" (at 0 0) (layer \"F.SilkS\"))\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 1 \"A\") (uuid \"p1\"))\n"
+        "    (pad \"2\" smd rect (at 1.15 0) (size 1 1) (layers \"F.Cu\") (net 2 \"B\") (uuid \"p2\")))\n"
+        "  (footprint \"L:U\" (layer \"F.Cu\") (at 10 0)\n"
+        "    (fp_text" + spaces + "reference \"U_WARN\" (at 0 0) (layer \"F.SilkS\"))\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 1 \"A\") (uuid \"p3\"))\n"
+        "    (pad \"2\" smd rect (at 1.3 0) (size 1 1) (layers \"F.Cu\") (net 2 \"B\") (uuid \"p4\"))))\n";
+    const std::string dru =
+        "(version 1)\n"
+        "(rule warn_ref (severity warning) (condition \"A.Reference == 'R_WARN' || A.Reference == 'U_WARN'\")"
+        " (constraint clearance (min 0.5mm)))\n";
+
+    const Board partial = read_board(pcb, nullptr, 0, reads::kPads | reads::kNetItems);
+    REQUIRE(partial.footprints.size() == 2);
+    CHECK(partial.footprints[0].reference == "R_WARN");
+    CHECK(partial.footprints[1].reference == "U_WARN");
+
+    const auto in = hd::test::write_tmp("checks_ref_spaces.kicad_pcb", pcb);
+    const auto rules = hd::test::write_tmp("checks_ref_spaces.kicad_dru", dru);
+    const Run full = run({"--input", in.string(), "--rules", rules.string(), "--no-project", "--report", "-"});
+    const Run only = run({"--input", in.string(), "--rules", rules.string(), "--no-project", "--only", "clearance",
+                          "--report", "-"});
+    CHECK(full.rc == kExitViolations);
+    CHECK(only.rc == kExitViolations);
+    const Json full_json = parse_json(full.out);
+    const Json only_json = parse_json(only.out);
+    auto collect = [](const Json& j) {
+        const Json* viols = j.get("violations");
+        REQUIRE(viols != nullptr);
+        std::vector<std::string> out;
+        for (const auto& v : viols->array) {
+            REQUIRE(v.get("type") != nullptr);
+            REQUIRE(v.get("severity") != nullptr);
+            REQUIRE(v.get("rule") != nullptr);
+            REQUIRE(v.get("description") != nullptr);
+            CHECK(v.get("type")->string == "clearance");
+            CHECK(v.get("severity")->string == "warning");
+            CHECK(v.get("rule")->string == "warn_ref");
+            out.push_back(v.get("description")->string);
+        }
+        return out;
+    };
+    const auto full_v = collect(full_json);
+    const auto only_v = collect(only_json);
+    CHECK(full_v.size() == 2);
+    CHECK(only_v == full_v);
+}
