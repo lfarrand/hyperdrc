@@ -4956,10 +4956,163 @@ def copper_bezier_inflection():
     return b
 
 
+def disabled_copper_checks():
+    """Disabled copper layers (In3.Cu / In5.Cu on a 2-layer board): tracks, arcs, pads (SMD,
+    non-copper F.Mask, and no-ring NPTH), existsOnLayer exact and wildcard rules, disabled-layer
+    and wildcard keepouts, blind and buried vias with disabled endpoints, edge clearance, and
+    diff-pair disabled-layer filtering (seed 4975)."""
+    dru = """(version 1)
+(rule "off_exact" (condition "A.existsOnLayer('In3.Cu') && A.NetName == 'EX1'") (constraint disallow track))
+(rule "off_wild" (condition "A.existsOnLayer('*.Cu') && A.NetName == 'EX2'") (constraint disallow track))
+(rule "via_in3" (condition "A.existsOnLayer('In3.Cu') && A.NetName == 'BUR'") (constraint disallow via))
+(rule "via_bcu" (condition "A.existsOnLayer('B.Cu') && A.NetName == 'BLI'") (constraint disallow via))
+"""
+    b = Board("disabled_copper_checks",
+              rules={"min_clearance": 0.2, "min_copper_edge_clearance": 0.25, "min_hole_clearance": 0.25},
+              severities={"track_dangling": "warning", "via_dangling": "warning",
+                          "unconnected_items": "error", "missing_courtyard": "ignore"},
+              dru=dru)
+    b.outline(0, 0, 80, 60)
+    # 1. Disabled-layer track, arc, SMD pads, non-copper pad, and no-annular-ring NPTH pad.
+    b.track(10, 10, 20, 10, 0.25, "In3.Cu", "PADNET")
+    b.arc((10, 20), (15, 25), (10, 30), 0.25, "In3.Cu", "ARCNET")
+    n_pad = b.net("PADNET")
+    n_arc = b.net("ARCNET")
+    b.footprint("U1", 20, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "In3.Cu") (net {n_pad} "PADNET")'),
+        ("2", "smd", "rect", (0, 10), 0, f'(size 2 2) (layers "In3.Cu") (net {n_arc} "ARCNET")'),
+        ("3", "smd", "rect", (5, 0), 0, f'(size 1 1) (layers "F.Mask") (net {n_pad} "PADNET")'),
+        ("4", "np_thru_hole", "circle", (10, 0), 0, f'(size 1 1) (drill 1) (layers "In3.Cu") (net {n_pad} "PADNET")'),
+    ])
+    # 2. Disabled-layer keepouts: explicit In3.Cu, *In.Cu wildcard, and *.Cu (trimmed to enabled).
+    for y, net, lspec in [(10, "KEEP1", '(layer "In3.Cu")'),
+                          (20, "KEEP2", '(layers "*In.Cu")'),
+                          (30, "KEEP3", '(layers "*.Cu")')]:
+        b.track(35, y, 45, y, 0.25, "In3.Cu", net)
+        b.raw(f'\t(zone (net 0) (net_name "") {lspec} (uuid "{b.uuid()}") (hatch edge 0.5)'
+              f' (connect_pads (clearance 0.2)) (min_thickness 0.1)'
+              f' (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+              f' (fill yes) (polygon (pts (xy 33 {y - 3}) (xy 47 {y - 3}) (xy 47 {y + 3}) (xy 33 {y + 3}))))')
+    # 3. existsOnLayer exact and wildcard tracks.
+    b.track(10, 40, 20, 40, 0.25, "In3.Cu", "EX1")
+    b.track(10, 45, 20, 45, 0.25, "In3.Cu", "EX2")
+    # 4. Blind (reversed In3.Cu/F.Cu) and buried (In3.Cu/In5.Cu) vias with disabled endpoints.
+    b.track(55, 10, 60, 10, 0.25, "In3.Cu", "BLI")
+    b.track(60, 10, 65, 10, 0.25, "F.Cu", "BLI")
+    b.track(60, 10, 60, 15, 0.25, "B.Cu", "BLI")
+    b.raw(f'\t(via blind (at 60 10) (size 0.6) (drill 0.3) (layers "In3.Cu" "F.Cu") (net {b.net("BLI")}) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(via blind (at 70 10) (size 0.6) (drill 0.3) (layers "F.Cu" "In3.Cu") (net {b.net("BLI2")}) (uuid "{b.uuid()}"))')
+    b.track(68, 9.5, 72, 9.5, 0.25, "B.Cu", "OTHER")
+    b.track(55, 30, 60, 30, 0.25, "In3.Cu", "BUR")
+    b.raw(f'\t(via buried (at 60 30) (size 0.6) (drill 0.3) (layers "In3.Cu" "In5.Cu") (net {b.net("BUR")}) (uuid "{b.uuid()}"))')
+    # 5. Disabled-layer buried via and track near Edge.Cuts, plus disabled-layer diff pair (seed 4975).
+    b.raw(f'\t(via buried (at 0.2 45) (size 0.6) (drill 0.3) (layers "In3.Cu" "In5.Cu") (net {b.net("BUREDGE")}) (uuid "{b.uuid()}"))')
+    b.track(10, 0.2, 20, 0.2, 0.25, "In3.Cu", "TRKEDGE")
+    b.track(55, 50, 65, 50, 0.25, "In3.Cu", "DP_N")
+    b.track(55, 49.7, 65, 49.7, 0.25, "In3.Cu", "DP_P")
+    return b
+
+
+def arc_short_and_glyphs():
+    """Arc-vs-segment shorting, enclosedByArea polygon edge crossing (any_proper_cross),
+    and pinched/inscribed-hole render_cache text glyphs."""
+    dru = """(version 1)
+(rule "enc" (condition "A.enclosedByArea('A1')") (constraint disallow pad))
+(rule "glyph" (layer "F.Fab") (condition "A.Type == 'Text Box'") (severity warning)
+ (constraint text_thickness (min 0.2mm)))
+"""
+    b = Board("arc_short_and_glyphs",
+              rules={"min_clearance": 0.25},
+              severities={"track_dangling": "ignore", "unconnected_items": "ignore",
+                          "missing_courtyard": "ignore"},
+              dru=dru)
+    b.outline(0, 0, 70, 50)
+    def anchor(ref, x, y, net):
+        n = b.net(net)
+        b.footprint(ref, x, y, 0, [
+            ("1", "smd", "rect", (0, 0), 0, f'(size 0.5 0.5) (layers "F.Cu") (net {n} "{net}")')
+        ])
+    # 1. Copper graphic arc crossed twice by segment.
+    anchor("U1", 5, 10, "A1"); anchor("U2", 6, 13, "B1")
+    b.raw(f'\t(gr_arc (start 5 10) (mid 10 15) (end 15 10) (stroke (width 0.2) (type solid)) (layer "F.Cu") (net {b.net("A1")}) (uuid "{b.uuid()}"))')
+    b.track(6, 13, 14, 13, 0.2, "F.Cu", "B1")
+    # 2. Copper graphic arc grazed by segment.
+    anchor("U3", 25, 10, "A2"); anchor("U4", 34, 15.18, "B2")
+    b.raw(f'\t(gr_arc (start 25 10) (mid 30 15) (end 35 10) (stroke (width 0.2) (type solid)) (layer "F.Cu") (net {b.net("A2")}) (uuid "{b.uuid()}"))')
+    b.track(30, 15.18, 34, 15.18, 0.2, "F.Cu", "B2")
+    # 3. Near-full-circle copper graphic arc shorted by segment.
+    anchor("U5", 45, 10, "A3"); anchor("U6", 44, 10, "B3")
+    b.raw(f'\t(gr_arc (start 45 10) (mid 49 10) (end 45 10.05) (stroke (width 0.2) (type solid)) (layer "F.Cu") (net {b.net("A3")}) (uuid "{b.uuid()}"))')
+    b.track(44, 10, 46, 10, 0.2, "F.Cu", "B3")
+    # 4. Rotated pad crossing rule area A1 (hits any_proper_cross) + pad strictly inside A1.
+    b.raw(f'\t(zone (net 0) (net_name "") (layer "F.Cu") (uuid "{b.uuid()}") (name "A1") (hatch edge 0.5)'
+          f' (connect_pads (clearance 0)) (min_thickness 0.1)'
+          f' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))'
+          f' (fill yes) (polygon (pts (xy 5 25) (xy 15 25) (xy 15 35) (xy 5 35))))')
+    b.footprint("U7", 15, 30, 0, [
+        ("1", "smd", "rect", (0, 0), 45, f'(size 4 2) (layers "F.Cu") (net {b.net("P1")} "P1")')
+    ])
+    b.footprint("U8", 10, 30, 0, [
+        ("1", "smd", "rect", (0, 0), 45, f'(size 2 2) (layers "F.Cu") (net {b.net("P2")} "P2")')
+    ])
+    # 5. Pinched dumbbell render_cache glyph (hits polyset::split, collinear, exterior).
+    dumbbell = ("(pts (xy 25 25) (xy 27 25) (xy 27 26.4) (xy 28 26.4) (xy 28 25) (xy 30 25)"
+                " (xy 30 28) (xy 28 28) (xy 28 26.6) (xy 27 26.6) (xy 27 28) (xy 25 28))")
+    b.raw(f'\t(gr_text_box "H" (start 24 24) (end 31 29) (layer "F.Fab") (uuid "{b.uuid()}") '
+          '(effects (font (face "FreeMono") (size 1 1) (thickness 0.2))) '
+          f'(render_cache "H" 0 (polygon {dumbbell})))')
+    # 6. Inscribed diamond hole render_cache glyph.
+    outer_sq = "(pts (xy 35 25) (xy 39 25) (xy 39 29) (xy 35 29))"
+    inner_dm = "(pts (xy 37 25.241421) (xy 35.241421 27) (xy 37 28.758579) (xy 38.758579 27))"
+    b.raw(f'\t(gr_text_box "O" (start 34 24) (end 40 30) (layer "F.Fab") (uuid "{b.uuid()}") '
+          '(effects (font (face "FreeMono") (size 1 1) (thickness 0.2))) '
+          f'(render_cache "O" 0 (polygon {outer_sq} {inner_dm})))')
+    return b
+
+
+def creep_pad_removed():
+    """Backdrilled oval and round PTH pads under creepage (Checker::pad_removed)."""
+    b = Board("creep_pad_removed", inner=2,
+              rules={"min_clearance": 0.25},
+              severities={"track_dangling": "ignore", "unconnected_items": "ignore",
+                          "missing_courtyard": "ignore"},
+              dru='(version 1)\n(rule "bd_creep" (condition "A.NetName == \'BD1\' || B.NetName == \'BD1\'") (constraint creepage (min 2.0mm)))\n')
+    b.outline(0, 0, 30, 25)
+    n_bd1 = b.net("BD1")
+    n_bd2 = b.net("BD2")
+    b.footprint("U1", 10, 10, 0, [
+        ("1", "thru_hole", "oval", (0, 0), 0,
+         f'(size 1.6 1.2) (drill 0.5) (layers "*.Cu") (backdrill (layers "F.Cu" "In1.Cu") (size 0.8)) (net {n_bd1} "BD1")'),
+        ("2", "thru_hole", "oval", (0, 6), 0,
+         f'(size 1.0 0.8) (drill 0.5) (layers "*.Cu") (backdrill (layers "F.Cu" "In1.Cu") (size 1.5)) (net {n_bd1} "BD1")'),
+        ("3", "thru_hole", "oval", (6, 0), 0,
+         f'(size 1.4 1.4) (drill 0.5) (layers "*.Cu") (backdrill (layers "F.Cu" "In1.Cu") (size 0.8)) (net {n_bd2} "BD2")'),
+    ])
+    b.track(12.2, 10, 14.0, 10, 0.2, "F.Cu", "BD2")
+    return b
+
+
+def legacy_overbars():
+    """Pre-20210606 net table overbar conversion (new_overbar): ~, ~{A}, ~~{A}, ~~X, ~RST~, ~EN )."""
+    b = Board("legacy_overbars",
+              rules={"min_clearance": 0.3},
+              severities={"track_dangling": "ignore"},
+              dru='(version 1)\n(rule "rst" (condition "A.NetName == \'~{RST}\'") (constraint clearance (min 0.5mm)))\n')
+    b.version = 20210101
+    b.outline(0, 0, 40, 20)
+    for name in ("~", "~{A}", "~~{A}", "~~X", "~RST~", "~EN )"):
+        b.net(name)
+    b.track(5, 5, 15, 5, 0.2, "F.Cu", "~RST~")
+    b.track(5, 5.6, 15, 5.6, 0.2, "F.Cu", "~EN )")
+    b.track(20, 5, 30, 5, 0.2, "F.Cu", "~~X")
+    b.track(20, 5.4, 30, 5.4, 0.2, "F.Cu", "~{A}")
+    return b
+
+
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge,
               full_polygon, full_graphic, full_track, full_pad, full_circle, legacy_arc_copper, copper_bezier_inflection]
 
-BOARDS = ARC_BOARDS + [rule_arc_legacy, rule_arc_properties,
+BOARDS = ARC_BOARDS + [disabled_copper_checks, arc_short_and_glyphs, creep_pad_removed, legacy_overbars, rule_arc_legacy, rule_arc_properties,
                        rule_edge_properties, rule_properties, text_dims, text_properties, roundrect_ties, polygon_ties, zone_ties, lengths, skews, from_to, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor, netclass_priority_schema4, netclass_priority_schema3, long_net_patterns, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, annular_max, annular_odd, annular_ovals, annular_sides, via_types,
           zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,
           zone_query_paths, zone_query_tracks,

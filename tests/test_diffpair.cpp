@@ -463,6 +463,56 @@ TEST_CASE("diff_pair_checks skips tracks and vias on disabled copper layers (see
     CHECK(bad.tracks.empty());
     CHECK(bad.items_not_checked == 1);
 
+    // Disabled-layer pads, existsOnLayer, keepouts, and blind/buried vias with disabled endpoints
+    // match KiCad 10.0.9 (pr57-disabled-repro).
+    const std::string disabled_pcb = R"pcb((kicad_pcb
+        (version 20260206)
+        (generator "pcbnew")
+        (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+        (gr_rect (start 0 0) (end 80 60) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts"))
+        (segment (start 10 10) (end 20 10) (width 0.25) (layer "In3.Cu") (net "N1"))
+        (footprint "X" (layer "F.Cu") (at 20 10)
+            (property "Reference" "U1" (at 0 0) (layer "F.SilkS"))
+            (pad "1" smd rect (at 0 0) (size 2 2) (layers "In3.Cu") (net "N1"))
+            (pad "2" smd rect (at 5 0) (size 1 1) (layers "F.Mask") (net "N1"))
+            (pad "3" np_thru_hole circle (at 10 0) (size 1 1) (drill 1) (layers "In3.Cu") (net "N1")))
+        (segment (start 35 10) (end 45 10) (width 0.25) (layer "In3.Cu") (net "K1"))
+        (zone (net "") (layer "In3.Cu") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.1)
+            (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))
+            (fill yes) (polygon (pts (xy 30 5) (xy 50 5) (xy 50 15) (xy 30 15))))
+        (segment (start 35 25) (end 45 25) (width 0.25) (layer "In3.Cu") (net "K2"))
+        (zone (net "") (layers "*.Cu") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.1)
+            (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))
+            (fill yes) (polygon (pts (xy 30 20) (xy 50 20) (xy 50 30) (xy 30 30))))
+        (segment (start 55 10) (end 60 10) (width 0.25) (layer "In3.Cu") (net "B1"))
+        (via blind (at 60 10) (size 0.6) (drill 0.3) (layers "In3.Cu" "F.Cu") (net "B1"))
+        (segment (start 55 30) (end 60 30) (width 0.25) (layer "In3.Cu") (net "B2"))
+        (via buried (at 60 30) (size 0.6) (drill 0.3) (layers "In3.Cu" "In5.Cu") (net "B2"))
+    ))pcb";
+    const Board db = read_board(disabled_pcb);
+    CHECK(db.items_not_checked == 0);
+    CHECK_FALSE(db.incomplete_geometry);
+    Rules dr;
+    dr.severities[vt::kTrackDangling] = "warning";
+    dr.severities[vt::kViaDangling] = "warning";
+    dr.severities[vt::kUnconnected] = "error";
+    dr.severities[vt::kMissingCourtyard] = "ignore";
+    dr.custom = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1)\n"
+        "(rule \"ex\" (condition \"A.existsOnLayer('In3.Cu') && A.NetName == 'K2'\") (constraint disallow track))\n"
+        "(rule \"wild\" (condition \"A.existsOnLayer('*.Cu') && A.NetName == 'B2'\") (constraint disallow via))\n",
+        {{"F.Cu"}, {"B.Cu"}}));
+    const DrcResult dres = run_drc(db, dr);
+    int d_unconn = 0, d_vdang = 0, d_disallow = 0;
+    for (const auto& v : dres.violations) {
+        if (v.type == vt::kUnconnected) ++d_unconn;
+        if (v.type == vt::kViaDangling) ++d_vdang;
+        if (v.type == vt::kNotAllowed) ++d_disallow;
+    }
+    CHECK(d_unconn == 3);    // N1 (pad1-track only; pad2 F.Mask & pad3 NPTH skipped), B1, B2
+    CHECK(d_vdang == 2);     // blind + buried
+    CHECK(d_disallow == 3);  // K1 (In3.Cu keepout), K2 (ex rule; *.Cu keepout trimmed), B2 (wild rule)
+
     // A via whose layer_from is on a disabled layer is also skipped and does not select a rule.
     Pcb pv(false);
     pv.via(20, 0, 0.6, 0.3, "USB_N");

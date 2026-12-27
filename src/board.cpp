@@ -885,6 +885,9 @@ private:
         if (const auto* m = n.find("solder_mask_margin")) t.mask_margin = coord(*m, 1);
         t.layer = copper_layer(n, what);
         if (t.layer < 0) return;
+        const auto nl = b_.copper_layers.size();
+        const auto li = static_cast<std::size_t>(t.layer);
+        t.all_copper = canonical_copper_bit(li < nl ? b_.copper_layers[li] : b_.other_layers[li - nl].first);
         t.net = net_of(n);
         t.uuid = uuid_of(n);
         t.line = n.line;
@@ -1001,11 +1004,12 @@ private:
         const int last = static_cast<int>(b_.copper_layers.size()) - 1;
         int from = 0, to = last;
         if (layers && layers->size() >= 3) {
-            const auto& first = layers->atom_at(1);
-            const auto& second = layers->atom_at(2);
-            const int l0 = b_.copper_index(first), l1 = b_.copper_index(second);
-            int key = 0;
-            if ((l0 < 0 && !copper_order_key(first, key)) || (l1 < 0 && !copper_order_key(second, key))) {
+            std::string first = layers->atom_at(1);
+            std::string second = layers->atom_at(2);
+            int l0 = b_.copper_index(first), l1 = b_.copper_index(second);
+            int c0 = l0 >= 0 ? canonical_copper_index(b_.copper_layers[static_cast<std::size_t>(l0)]) : canonical_copper_index(first);
+            int c1 = l1 >= 0 ? canonical_copper_index(b_.copper_layers[static_cast<std::size_t>(l1)]) : canonical_copper_index(second);
+            if ((l0 < 0 && c0 < 0) || (l1 < 0 && c1 < 0)) {
                 b_.incomplete_geometry = true;
                 ++b_.items_not_checked;
                 notes_.add("via with a layer that is not copper skipped", n.line);
@@ -1015,19 +1019,51 @@ private:
             // even if the file names a copper layer the board no longer uses.
             if (!through_pair) {
                 if (l0 < 0 || l1 < 0) {
-                    b_.incomplete_geometry = true;
-                    ++b_.items_not_checked;
-                    notes_.add("via with an endpoint on a disabled copper layer not checked", n.line);
-                    return;
+                    if (c0 > c1) {
+                        std::swap(first, second);
+                        std::swap(l0, l1);
+                        std::swap(c0, c1);
+                    }
+                    from = l0 >= 0 ? l0 : intern_disabled_copper(first);
+                    to = l1 >= 0 ? l1 : intern_disabled_copper(second);
+                    v.disabled_endpoints = true;
+                    // KiCad's PCB_VIA::GetLayerSet walks LAYER_RANGE(start, end, copper_count)
+                    // for at most copper_count steps; CN_ITEM::SetLayers uses canonical [c0, c1].
+                    const int ncu = std::max(static_cast<int>(b_.copper_layers.size()), 2);
+                    auto to_kicad = [](int ord) { return ord == 0 ? 0 : ord == 31 ? 2 : 2 * ord + 2; };
+                    auto from_kicad = [](int id) { return id == 0 ? 0 : id == 2 ? 31 : (id - 2) / 2; };
+                    int cur = to_kicad(c0);
+                    const int stop = to_kicad(c1);
+                    for (int step = 0; step < ncu && cur >= 0 && cur <= 62; ++step) {
+                        const int ord = from_kicad(cur);
+                        if (ord >= 0 && ord < 32) {
+                            v.all_copper |= std::uint32_t{1} << ord;
+                            const int bi = b_.copper_index(std::string(kCanonicalCopper[static_cast<std::size_t>(ord)]));
+                            if (bi >= 0 && bi < 64) {
+                                v.enabled_layers |= std::uint64_t{1} << bi;
+                                if (ord >= c0 && ord <= c1) v.conn_layers |= std::uint64_t{1} << bi;
+                            }
+                        }
+                        if (cur == stop) break;
+                        if (cur == 0 && ncu == 2) cur = 2;
+                        else if (cur == 2 * (ncu - 2) + 2) cur = 2;
+                        else if (cur == 0) cur = 4;
+                        else cur += 2;
+                    }
+                } else {
+                    from = std::min(l0, l1);
+                    to = std::max(l0, l1);
                 }
-                from = std::min(l0, l1);
-                to = std::max(l0, l1);
             }
         } else {
             notes_.add("via without two layers treated as through-hole", n.line);
         }
         v.drill_start = v.layer_from = from;
         v.drill_end = v.layer_to = to;
+        if (!v.disabled_endpoints) {
+            for (int l = std::max(from, 0); l <= to && static_cast<std::size_t>(l) < b_.copper_layers.size(); ++l)
+                v.all_copper |= canonical_copper_bit(b_.copper_layers[static_cast<std::size_t>(l)]);
+        }
         if (flag(n.find("remove_unused_layers")))
             v.unused = flag(n.find("keep_end_layers")) ? UnusedLayers::RemoveExceptStartEnd : UnusedLayers::RemoveAll;
         if (flag(n.find("start_end_only"))) v.unused = UnusedLayers::StartEndOnly;
@@ -1687,6 +1723,29 @@ private:
         out.push_back(e);
     }
 
+    // The canonical 32-bit copper mask of a (layer ...) or (layers ...) list, including disabled
+    // copper layers and wildcards (matching KiCad's m_layerMasks).
+    std::uint32_t canonical_copper_mask(const SNode* layers) const {
+        std::uint32_t m = 0;
+        if (!layers) return m;
+        for (std::size_t i = 1; i < layers->size(); ++i) {
+            if (layers->items[i].is_list) continue;
+            const std::string& name = layers->items[i].atom;
+            if (name == "*.Cu") m |= 0xFFFFFFFFu;
+            else if (name == "*In.Cu") m |= 0x7FFFFFFEu;
+            else if (name == "F&B.Cu") m |= 0x80000001u;
+            else if (std::uint32_t cb = canonical_copper_bit(name)) m |= cb;
+            else if (int l = b_.copper_index(name); l >= 0) m |= canonical_copper_bit(b_.copper_layers[static_cast<std::size_t>(l)]);
+        }
+        return m;
+    }
+
+    std::uint32_t enabled_canonical_copper() const {
+        std::uint32_t m = 0;
+        for (const auto& name : b_.copper_layers) m |= canonical_copper_bit(name);
+        return m;
+    }
+
     // The copper layers a (layers ...) list names, as a bit mask over Board::copper_layers.
     std::uint64_t layer_mask(const SNode* layers) const {
         std::uint64_t m = 0;
@@ -1885,7 +1944,12 @@ private:
         pad.at = place(fields.at);
         pad.angle = fields.angle;
         const int layer = b_.copper_index(fields.layer);
-        if (layer >= 0 && layer < 64) pad.layers = std::uint64_t{1} << layer;
+        if (layer >= 0 && layer < 64) {
+            pad.layers = std::uint64_t{1} << layer;
+            pad.all_copper = canonical_copper_bit(b_.copper_layers[static_cast<std::size_t>(layer)]);
+        } else {
+            pad.all_copper = canonical_copper_bit(fields.layer);
+        }
         if (!fields.net.empty()) {
             const auto start = text_.data() + n.raw_begin;
             const int line = n.line + static_cast<int>(std::count(start, fields.net.data(), '\n'));
@@ -1951,6 +2015,7 @@ private:
                 pad.drill = (pad.attr == PadAttr::SMD || pad.attr == PadAttr::Connector) ? Vec{} : d;
             } else if (h == "layers") {
                 pad.layers = layer_mask(&c);
+                pad.all_copper = canonical_copper_mask(&c);
             } else if (h == "net") {
                 pad.net = net_of(n);
             } else if (h == "clearance") {
@@ -2264,12 +2329,17 @@ private:
             z.net = b_.net_id(nn->items[1].atom);
         if (const SNode* l = n.find("layer")) {
             z.layers = layer_mask(l);
+            z.all_copper = canonical_copper_mask(l);
             z.other_layers = other_layer_mask(l);
         }
         if (const SNode* l = n.find("layers")) {
             z.layers |= layer_mask(l);
+            z.all_copper |= canonical_copper_mask(l);
             z.other_layers |= other_layer_mask(l);
         }
+        // KiCad trims board zones to enabled layers unless the intersection is empty
+        // (ZONE::SetLayerSet ignores an empty LSET, preserving disabled-only zones).
+        if (footprint < 0 && (z.layers || z.other_layers)) z.all_copper &= enabled_canonical_copper();
         if (const SNode* nm = n.find("name"); nm && nm->size() > 1 && !nm->items[1].is_list) z.name = nm->items[1].atom;
         if (const SNode* pr = n.find("priority"); pr && pr->size() > 1) z.priority = static_cast<int>(std::clamp(pr->number_at(1), -1e9, 1e9));
         z.locked = locked(n);

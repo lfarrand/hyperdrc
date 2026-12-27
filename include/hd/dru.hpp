@@ -100,6 +100,7 @@ struct RuleItem {
     int net = 0;             // board net id; 0 = no net
     int layer = -1;          // copper layers first, then other layers for text. -1 = none
     std::uint64_t layers = 0;  // copper layers it is on
+    std::uint32_t all_copper = 0;  // canonical 32-bit copper mask (includes disabled copper layers)
     int via_type = -1;       // ViaType as int, for vias
     double width = -1;       // tracks: width; graphics: signed rectangle width or 0, nm (-1: absent on other items)
     double diameter = -1;    // vias: diameter, nm

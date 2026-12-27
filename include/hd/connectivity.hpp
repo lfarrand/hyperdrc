@@ -83,6 +83,7 @@ std::vector<std::vector<IslandState>> island_states(const Board& b, const Copper
 // Larger sets can have other paths that this comparison misses.
 std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::string_view from, std::string_view to,
                                    std::vector<std::uint32_t>* changed = nullptr);
+std::vector<std::uint32_t> copper_path(const CopperGraph& g, std::uint32_t start, std::uint32_t end);
 
 struct RatsnestResult {
     struct Edge {

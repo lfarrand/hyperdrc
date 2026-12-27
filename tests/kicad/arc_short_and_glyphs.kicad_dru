@@ -1,0 +1,4 @@
+(version 1)
+(rule "enc" (condition "A.enclosedByArea('A1')") (constraint disallow pad))
+(rule "glyph" (layer "F.Fab") (condition "A.Type == 'Text Box'") (severity warning)
+ (constraint text_thickness (min 0.2mm)))

@@ -1512,6 +1512,37 @@
       "kicad": {
         "clearance/error": 2
       }
+    },
+    "disabled_copper_checks": {
+      "why": "Disabled copper layers (In3.Cu / In5.Cu on a 2-layer board): disabled-layer SMD pads stay in connectivity while F.Mask and no-annular-ring NPTH pads are skipped; existsOnLayer matches exact and wildcard names on disabled copper tracks and blind/buried vias; explicit In3.Cu and *In.Cu keepouts disallow disabled-layer tracks while *.Cu keepouts trim to enabled layers; blind and buried vias with disabled endpoints follow KiCad LAYER_RANGE for shapes and canonical [start, end] for connectivity; disabled-layer tracks and buried vias check edge clearance; disabled-layer diff pairs skip diff_pair_gap_out_of_range (seed 4975).",
+      "kicad": {
+        "copper_edge_clearance/error": 2,
+        "hole_clearance/error": 1,
+        "items_not_allowed/error": 6,
+        "track_dangling/warning": 15,
+        "unconnected_items/error": 5,
+        "via_dangling/warning": 4
+      }
+    },
+    "arc_short_and_glyphs": {
+      "why": "Arc-vs-segment shorting, rotated pad crossing enclosedByArea (any_proper_cross), and pinched dumbbell plus inscribed-diamond-hole render_cache text glyphs.",
+      "kicad": {
+        "items_not_allowed/error": 1,
+        "shorting_items/error": 5,
+        "text_thickness/warning": 1
+      }
+    },
+    "creep_pad_removed": {
+      "why": "Backdrilled oval and round PTH pads under creepage (Checker::pad_removed: below, above, and round-pad reach).",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "legacy_overbars": {
+      "why": "Pre-20210606 net table overbar conversion (new_overbar): ~, ~{A}, ~~{A}, ~~X, ~RST~ -> ~{RST}, and ~EN ) -> ~{EN} ) matched by a clearance rule on ~{RST}.",
+      "kicad": {
+        "clearance/error": 2
+      }
     }
   }
 }

@@ -225,8 +225,10 @@ private:
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
             const Via& v = b_.vias[i];
             bored_layers_ |= v.bores.layers;
+            const std::uint64_t vl = v.disabled_endpoints ? v.enabled_layers : span(v.layer_from, v.layer_to);
+            const std::uint64_t vr = v.disabled_endpoints ? v.conn_layers : span(v.layer_from, v.layer_to);
             via_id_.push_back(add(Kind::Via, static_cast<int>(i), segment_box(v.at, v.at, std::ceil(std::max(v.widest(), v.drill) / 2)),
-                                  span(v.layer_from, v.layer_to), span(v.layer_from, v.layer_to), v.net));
+                                  vl, vr, v.net));
         }
         for (std::size_t i = 0; i < b_.pads.size(); ++i) {
             const Pad& p = b_.pads[i];
@@ -682,7 +684,8 @@ private:
         out.via.resize(b_.vias.size());
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
             const Via& v = b_.vias[i];
-            const std::uint64_t on = items_[via_id_[i]].layers;
+            // PCB_VIA::FlashLayer returns false where IsOnLayer (canonical [start, end]) is false.
+            const std::uint64_t on = items_[via_id_[i]].layers & items_[via_id_[i]].range;
             const std::uint64_t ends = bit(v.drill_start) | bit(v.drill_end);
             std::uint64_t keep = on;
             switch (v.unused) {
@@ -1035,10 +1038,18 @@ RatsnestResult find_unconnected(const Board& b, const CopperGraph& g) {
     RatsnestResult out;
     std::vector<std::vector<std::uint32_t>> members(g.clusters);
     std::map<int, std::vector<int>> nets;
+    auto pad_on_copper = [&](int idx) {
+        const Pad& p = b.pads[static_cast<std::size_t>(idx)];
+        if (!p.all_copper) return false;
+        if (p.attr == PadAttr::NPTH)
+            for (const PadCopper& c : p.copper)
+                if (!npth_has_copper(p, c)) return false;
+        return true;
+    };
     for (std::uint32_t i = 0; i < g.nodes.size(); ++i) {
         const auto& n = g.nodes[i];
         if (n.cluster < 0 || n.kind == Kind::Island) continue;
-        if (!n.layers && n.kind != Kind::Graphic && n.kind != Kind::Track && n.kind != Kind::Via) continue;
+        if (!n.layers && n.kind == Kind::Pad && !pad_on_copper(n.index)) continue;
         auto& c = members[n.cluster];
         if (c.empty()) nets[n.net].push_back(n.cluster);
         c.push_back(i);
@@ -1115,7 +1126,8 @@ struct PathOrder {
 };
 
 std::vector<std::uint32_t> copper_path(const CopperGraph& g, std::uint32_t start, std::uint32_t end,
-                                       std::vector<PathNode>& tree, bool reverse, PathOrder* order) {
+                                       std::vector<PathNode>& tree, bool reverse, PathOrder* order,
+                                       bool same_net = false) {
     std::vector<std::uint32_t> path;
     std::deque<std::uint32_t> queue{start};
     tree[start] = {start, 0, true};
@@ -1135,7 +1147,7 @@ std::vector<std::uint32_t> copper_path(const CopperGraph& g, std::uint32_t start
             const auto neighbours = g.neighbours(u);
             for (std::size_t i = 0; i < neighbours.size(); ++i) {
                 const auto v = neighbours[reverse ? neighbours.size() - 1 - i : i];
-                if (tree[v].busy) continue;
+                if (tree[v].busy || (same_net && g.nodes[v].net != g.nodes[start].net)) continue;
                 tree[v] = {u, 0, true};
                 ++tree[u].children;
                 queue.push_back(v);
@@ -1295,6 +1307,11 @@ std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::st
     for (std::uint32_t u = 0; u < selected.size(); ++u)
         if (selected[u]) result.push_back(u);
     return result;
+}
+
+std::vector<std::uint32_t> copper_path(const CopperGraph& g, std::uint32_t start, std::uint32_t end) {
+    std::vector<PathNode> tree(g.nodes.size());
+    return copper_path(g, start, end, tree, false, nullptr, true);
 }
 
 }  // namespace hd

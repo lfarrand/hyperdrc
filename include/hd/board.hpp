@@ -5,6 +5,7 @@
 // outline, text, graphics on copper layers, and footprints with their pads and courtyards. Everything
 // else in the file is counted and reported as not checked.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -26,6 +27,34 @@
 
 namespace hd {
 
+// Canonical KiCad copper layer names (0 = F.Cu, 1..30 = In1.Cu..In30.Cu, 31 = B.Cu).
+inline constexpr std::array<std::string_view, 32> kCanonicalCopper = {
+    "F.Cu",   "In1.Cu",  "In2.Cu",  "In3.Cu",  "In4.Cu",  "In5.Cu",  "In6.Cu",  "In7.Cu",
+    "In8.Cu", "In9.Cu",  "In10.Cu", "In11.Cu", "In12.Cu", "In13.Cu", "In14.Cu", "In15.Cu",
+    "In16.Cu","In17.Cu", "In18.Cu", "In19.Cu", "In20.Cu", "In21.Cu", "In22.Cu", "In23.Cu",
+    "In24.Cu","In25.Cu", "In26.Cu", "In27.Cu", "In28.Cu", "In29.Cu", "In30.Cu", "B.Cu",
+};
+
+inline int canonical_copper_index(std::string_view name) {
+    if (name == "F.Cu") return 0;
+    if (name == "B.Cu") return 31;
+    if (name.size() > 5 && name.substr(0, 2) == "In" && name.substr(name.size() - 3) == ".Cu") {
+        int n = 0;
+        for (char c : name.substr(2, name.size() - 5)) {
+            if (c < '0' || c > '9') return -1;
+            n = n * 10 + (c - '0');
+            if (n > 30) return -1;
+        }
+        return n >= 1 ? n : -1;
+    }
+    return -1;
+}
+
+inline std::uint32_t canonical_copper_bit(std::string_view name) {
+    const int idx = canonical_copper_index(name);
+    return idx >= 0 ? (std::uint32_t{1} << idx) : 0u;
+}
+
 // One copper track: a straight segment a-b, or (arc == true) the exact arc `geom` from a to b.
 // An (arc ...) whose three points are collinear, or so near it that KiCad 10.0.9 reads it as a
 // straight track, is the straight segment a-b here too.
@@ -36,7 +65,8 @@ struct Track {
     Arc geom;
     Vec mid;              // an arc's mid point, as written
     double width = 0;     // nm
-    int layer = 0;        // index into Board::copper_layers
+    int layer = 0;        // index into Board::copper_layers (or disabled copper in other_layers)
+    std::uint32_t all_copper = 0;  // canonical 32-bit copper bit (F.Cu=0, In1..30=1..30, B.Cu=31)
     int net = 0;          // index into Board::nets (0 = no net)
     int group = -1;       // index into Board::groups, -1 = in no group
     std::string uuid;
@@ -77,6 +107,12 @@ struct Via {
     int layer_to = 0;
     int drill_start = 0;  // the layer pair as given (where "keep end layers" keeps the pad)
     int drill_end = 0;
+    // Non-through vias with a disabled copper endpoint follow KiCad's LAYER_RANGE (enabled_layers)
+    // for shapes and canonical [start, end] (conn_layers) for connectivity.
+    bool disabled_endpoints = false;
+    std::uint64_t enabled_layers = 0;
+    std::uint64_t conn_layers = 0;
+    std::uint32_t all_copper = 0;
     UnusedLayers unused = UnusedLayers::KeepAll;
     // (zone_layer_connections ...), when the file has it: the layers it lists always have the
     // pad, and on the others a zone doesn't connect where the pad may be removed.
@@ -127,6 +163,7 @@ struct Pad {
     Vec at;                       // board position: the hole's centre
     double angle = 0;             // degrees, board frame (as in the file)
     std::uint64_t layers = 0;     // copper layers: bit i is Board::copper_layers[i]
+    std::uint32_t all_copper = 0; // canonical 32-bit copper mask (enabled + disabled copper)
     std::vector<PadCopper> copper;            // copper[0] unless layer_shape says otherwise
     std::vector<std::uint8_t> layer_shape;    // per copper layer, an index into copper (empty: 0)
     std::int64_t die_delay = 0;   // pad-to-die time, attoseconds
@@ -239,6 +276,7 @@ struct ZoneFill {
 struct Zone {
     int net = 0;
     std::uint64_t layers = 0;        // copper layers
+    std::uint32_t all_copper = 0;    // canonical 32-bit copper mask (retains disabled copper when no enabled layer)
     std::uint64_t other_layers = 0;  // non-copper layers (indexed by non_copper_layer_index)
     std::string name;
     std::string uuid;

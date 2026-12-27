@@ -1537,6 +1537,9 @@ Value call(const Ctx& c, const Operand& e) {
             if (it->text) return number(layer_matches(c, it->layer, e.str));
             for (int l = 0; l < c.w.copper_layers() && l < 64; ++l)
                 if ((it->layers >> l & 1u) && layer_matches(c, l, e.str)) return number(1);
+            if (it->layer >= c.w.copper_layers() && layer_matches(c, it->layer, e.str)) return number(1);
+            for (std::uint32_t m = it->all_copper; m; m &= m - 1)
+                if (kicad_matches(e.str, kCanonicalCopper[static_cast<std::size_t>(std::countr_zero(m))])) return number(1);
             return number(0);
         }
         // A footprint is not a member of itself (KiCad asks for the item's parent footprint only).

@@ -595,3 +595,22 @@ TEST_CASE("wxRE_ADVANCED regex constructs not supported by ECMAScript fail close
     r.add_pattern(R"(A[\101]X)", "Strong");
     CHECK(r.clearance_for("AAX") == 390000);
 }
+
+TEST_CASE("unicode regex matching keeps \\w, \\d, \\s ASCII-only across platforms", "[rules][regex]") {
+    Rules r;
+    r.clearance = 200000;
+    r.set_class_clearance("Strong", 390000);
+    r.add_pattern(R"(G\w+)", "Strong");
+    r.add_pattern(R"(J\d)", "Strong");
+    r.add_pattern(R"(K\s)", "Strong");
+    r.add_pattern(R"(U[\300-\377])", "Strong");
+    r.add_pattern(R"(W\W+)", "Strong");
+    CHECK(r.clearance_for("G\xc3\xa9") == 200000);       // Gé: non-ASCII letter does not match \w
+    CHECK(r.clearance_for("G1") == 390000);
+    CHECK(r.clearance_for("J\xd9\xa2") == 200000);       // J٢: non-ASCII digit does not match \d
+    CHECK(r.clearance_for("J2") == 390000);
+    CHECK(r.clearance_for("K\xc2\xa0") == 200000);       // K<NBSP>: non-ASCII space does not match \s
+    CHECK(r.clearance_for("K ") == 390000);
+    CHECK(r.clearance_for("U\xc3\xa9") == 390000);       // Ué: octal range preserves code-point order
+    CHECK(r.clearance_for("W\xc3\xa9") == 390000);       // Wé: non-ASCII letter matches \W
+}

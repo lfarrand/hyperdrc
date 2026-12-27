@@ -502,7 +502,7 @@ struct Checker {
     BoardWorld world;
     ConstraintResolver resolver;
     std::vector<RuleItem> rule_items;            // interned: what conditions see of an item
-    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string, double, int, int, bool, int, std::vector<FromTo>>, int> rule_index;
+    std::map<std::tuple<int, bool, int, int, std::uint64_t, std::uint32_t, int, double, double, double, int, int, int, std::string, double, int, int, bool, int, std::vector<FromTo>>, int> rule_index;
     std::vector<int> track_key, via_key, pad_key, zone_key, graphic_key, edge_key;
     PadOutlines outlines;
     Connectivity flash;                          // propagated nets; where vias and pads have copper
@@ -591,7 +591,7 @@ struct Checker {
             rule_items.back().board = &board;
             return static_cast<int>(rule_items.size() - 1);
         }
-        auto key = std::make_tuple(static_cast<int>(it.type), it.connected, it.net, it.layer, it.layers, it.via_type,
+        auto key = std::make_tuple(static_cast<int>(it.type), it.connected, it.net, it.layer, it.layers, it.all_copper, it.via_type,
                                    sizes_matter ? it.width : 0.0, sizes_matter ? it.diameter : 0.0, sizes_matter ? it.hole : 0.0,
                                    footprints_matter ? it.footprint : -1, it.pad_type, it.pad_shape,
                                    footprints_matter ? std::string(it.pad_number) : std::string(), it.local_clearance, it.area_class,
@@ -663,6 +663,7 @@ struct Checker {
             it.net = flash.track_net[track_key.size()];
             it.layer = t.layer;
             it.layers = span_mask(t.layer, t.layer) & all_layers();
+            it.all_copper = t.all_copper;
             it.width = t.width;
             it.group = t.group;
             it.index = track_key.size();
@@ -673,7 +674,8 @@ struct Checker {
             it.type = RuleItemType::Via;
             it.connected = true;
             it.net = flash.via_net[via_key.size()];
-            it.layers = span_mask(v.layer_from, v.layer_to);
+            it.layers = via_layers(v);
+            it.all_copper = v.all_copper;
             it.via_type = static_cast<int>(v.type);
             it.diameter = v.size;
             it.hole = drill_value(via_key.size()).value_or(0);
@@ -687,6 +689,7 @@ struct Checker {
             it.connected = true;
             it.net = p.net;
             it.layers = p.layers;
+            it.all_copper = p.all_copper;
             // PAD masks Layer. PCBEXPR_VAR_REF then tries the parent footprint.
             if (p.footprint >= 0) it.layer = board.footprints[static_cast<std::size_t>(p.footprint)].back ? nl - 1 : 0;
             else if (std::popcount(p.layers) == 1) it.layer = lowest_layer(p.layers);
@@ -706,6 +709,7 @@ struct Checker {
             it.connected = true;
             it.net = z.net;
             it.layers = z.layers;
+            it.all_copper = z.all_copper;
             if (std::popcount(z.layers) == 1) it.layer = lowest_layer(z.layers);
             it.local_clearance = z.clearance.value_or(-1.0);
             it.footprint = z.footprint;
@@ -1009,7 +1013,7 @@ struct Checker {
             s.item = static_cast<int>(i);
             s.a = s.b = v.at;
             s.circle = true;  // KiCad's via copper (and bare hole) is a SHAPE_CIRCLE
-            const std::uint64_t on = span_mask(v.layer_from, v.layer_to) & all_layers;
+            const std::uint64_t on = via_layers(v);
             const std::uint64_t pad = flash.via[i];
             const bool edge_bored = v.bores.on(0);
             s.net = flash.via_net[i];
@@ -2749,11 +2753,15 @@ struct Checker {
     }
 
     // The copper layers of an item (KiCad's GetLayerSet; a footprint is on its side's layer).
+    std::uint64_t via_layers(const Via& v) const {
+        return (v.disabled_endpoints ? v.enabled_layers : span_mask(v.layer_from, v.layer_to)) & all_layers();
+    }
+
     std::uint64_t item_layers(ItemKind k, int idx) const {
         const std::size_t i = static_cast<std::size_t>(idx);
         switch (k) {
             case ItemKind::Track: return layer_bit(board.tracks[i].layer) & all_layers();
-            case ItemKind::Via: return span_mask(board.vias[i].layer_from, board.vias[i].layer_to) & all_layers();
+            case ItemKind::Via: return via_layers(board.vias[i]);
             case ItemKind::Pad: return board.pads[i].layers & all_layers();
             case ItemKind::Zone: return board.zones[i].layers & all_layers();
             case ItemKind::Footprint: return board.footprints[i].back ? layer_bit(nlayers() - 1) : layer_bit(0);
@@ -3311,7 +3319,8 @@ struct Checker {
             core.a = core.b = v.at;
             core.r = half_of(v.widest());
             core.circle = true;
-            for (int l = std::max(v.layer_from, 0); l <= v.layer_to && l < nl; ++l) {
+            for (std::uint64_t m = via_layers(v); m; m &= m - 1) {
+                const int l = std::countr_zero(m);
                 if (v.bores.on(l) && static_cast<double>(v.bores.cut[static_cast<std::size_t>(l)]) >= v.size_on(l)) continue;
                 put(l, core, {ItemKind::Via, static_cast<int>(i)}, flash.via_net[i], via_key[i]);
             }
@@ -4328,7 +4337,7 @@ struct Checker {
         for (int pass = 0; pass < 2; ++pass)
             for (std::size_t z = 0; z < board.zones.size(); ++z) {
                 const Zone& k = board.zones[z];
-                if (!k.rule_area || (!(k.layers & all_layers()) && !k.other_layers) || (k.footprint >= 0) != (pass == 1)) continue;
+                if (!k.rule_area || (!(k.layers & all_layers()) && !k.all_copper && !k.other_layers) || (k.footprint >= 0) != (pass == 1)) continue;
                 if (k.no_tracks || k.no_vias || k.no_pads || k.no_pours || k.no_footprints) keepouts.push_back(z);
             }
         const bool custom_rules = resolver.has_disallow();
@@ -4359,7 +4368,7 @@ struct Checker {
             if (A.empty()) continue;
             for (std::size_t i = 0; i < board.tracks.size(); ++i) {
                 const Shape& s = shapes[i];
-                if (!(k.layers & s.layers) || !s.box.overlaps(A.box())) continue;
+                if (!((k.layers & s.layers) || (k.all_copper & board.tracks[i].all_copper)) || !s.box.overlaps(A.box())) continue;
                 Closest where;
                 if (track_overlaps(s, A, &where)) report(ItemKind::Track, static_cast<int>(i), where.pa, -1, "", keepout_name(kz));
             }

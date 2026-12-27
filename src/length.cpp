@@ -367,7 +367,6 @@ std::vector<Id> length_path(const CopperGraph& g, std::size_t from, std::size_t 
     const Id start = g.pad(from), end = g.pad(to);
     const int net = g.nodes[start].net;
     if (!net || g.nodes[end].net != net) return {};
-    // FROM_TO_CACHE finds candidate pads without going through zones.
     std::vector<bool> seen(g.nodes.size());
     std::vector<Id> queue{start};
     seen[start] = true;
@@ -378,84 +377,12 @@ std::vector<Id> length_path(const CopperGraph& g, std::size_t from, std::size_t 
             queue.push_back(next);
         }
     }
-    if (!seen[end]) return {};
-
-    // KiCad 10.0.9 evaluates the second argument first. uniquePathBetweenNodes
-    // now includes zones. Only the current and queued paths mark a vertex as
-    // visited. A second arrival replaces the first path. Use graph order for
-    // ties, where KiCad visits neighbours in pointer order.
-    // Store the paths as a tree. A queued tip holds all its ancestors
-    // active. Drop a branch as soon as its last tip leaves the queue.
-    const auto none = static_cast<Id>(g.nodes.size());
-    std::vector<Id> parent(g.nodes.size(), none), children(g.nodes.size());
-    std::deque<Id> tips{end};
-    parent[end] = end;
-    std::vector<Id> found;
-    while (!tips.empty()) {
-        Id here = tips.front();
-        tips.pop_front();
-        if (here == start) {
-            const bool second = !found.empty();
-            found.clear();
-            for (Id id = start; id != end; id = parent[id]) found.push_back(id);
-            found.push_back(end);
-            if (second) break;
-        }
-        for (Id next : g.neighbours(here)) {
-            if (parent[next] != none || g.nodes[next].net != net) continue;
-            tips.push_back(next);
-            parent[next] = here;
-            ++children[here];
-        }
-        while (!children[here] && here != end) {
-            const Id previous = parent[here];
-            parent[here] = none;
-            here = previous;
-            --children[here];
-        }
-    }
-    return found;
+    return seen[end] ? copper_path(g, end, start) : std::vector<Id>{};
 }
 
 std::vector<bool> length_paths(const Board& b, const CopperGraph& g, std::string_view from, std::string_view to) {
-    // FROM_TO_CACHE starts at each pad that matches the second argument.
-    // Search each connected component once. Zones cannot supply a destination.
-    std::vector<bool> selected(g.nodes.size()), seen(g.nodes.size());
-    std::vector<Id> component, starts, ends;
-    for (std::size_t i = 0; i < g.pads; ++i) {
-        const Id root = g.pad(i);
-        const int net = g.nodes[root].net;
-        if (seen[root] || !net) continue;
-        component.assign(1, root);
-        starts.clear();
-        ends.clear();
-        seen[root] = true;
-        for (std::size_t j = 0; j < component.size(); ++j) {
-            const Id id = component[j];
-            for (Id next : g.neighbours(id)) {
-                if (seen[next] || g.nodes[next].net != net || g.nodes[next].kind == CopperKind::Island) continue;
-                seen[next] = true;
-                component.push_back(next);
-            }
-            if (g.nodes[id].kind != CopperKind::Pad) continue;
-            const auto index = g.nodes[id].index;
-            const auto& pad = b.pads[index];
-            if (pad.footprint < 0) continue;
-            const auto& ref = b.footprints[pad.footprint].reference;
-            const auto name = ref + "-" + pad.number;
-            if (kicad_matches(to, ref, false) || kicad_matches(to, name, false)) starts.push_back(index);
-            // KiCad counts both names, even when they name the same pad.
-            if (kicad_matches(from, ref, false)) ends.push_back(index);
-            if (kicad_matches(from, name, false)) ends.push_back(index);
-        }
-        // At most two matches can refer to the starting pad itself.
-        if (ends.empty() || ends.size() > 3) continue;
-        for (Id start : starts) {
-            if (ends.size() - std::count(ends.begin(), ends.end(), start) != 1) continue;
-            const Id end = *std::find_if(ends.begin(), ends.end(), [start](Id id) { return id != start; });
-            for (Id id : length_path(g, end, start)) selected[id] = true;
-        }
-    }
+    std::vector<bool> selected(g.nodes.size());
+    for (Id id : from_to(b, g, to, from)) selected[id] = true;
     return selected;
 }
 

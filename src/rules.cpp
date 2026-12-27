@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <locale>
 #include <tuple>
 #include <utility>
 
@@ -324,25 +325,31 @@ std::u32string characters(std::string_view text, bool pattern) {
 
 // A regex atom consumes one character. Even a four-byte character must
 // occupy one element on Windows, where wchar_t has only 16 bits. Keep
-// ASCII as is and number the other characters in code point order.
+// ASCII as is and map non-ASCII code points in order into the Unicode
+// Private Use Area (U+E000..U+F8FF) so MSVC std::wregex does not treat
+// encoded non-ASCII characters as letters in \w (Windows classifies
+// U+0100..U+02FF as C1_ALPHA even under the classic locale).
 bool unicode_match(const std::string& pattern, const std::string& net) {
     const auto expression = characters(anchored(pattern), true);
     const auto name = characters(net, false);
     std::u32string alphabet = expression + name;
     std::sort(alphabet.begin(), alphabet.end());
+    alphabet.erase(std::unique(alphabet.begin(), alphabet.end()), alphabet.end());
     auto encode = [&](std::u32string_view text) {
         std::wstring out;
         for (const auto ch : text) {
             if (ch < 0x80) out += static_cast<wchar_t>(ch);
             else {
                 const auto pos = std::lower_bound(alphabet.begin(), alphabet.end(), ch);
-                out += static_cast<wchar_t>(0x100 + (pos - alphabet.begin()));
+                out += static_cast<wchar_t>(0xE000 + (pos - alphabet.begin()));
             }
         }
         return out;
     };
     try {
-        const std::wregex re(encode(expression), std::regex::ECMAScript);
+        std::wregex re;
+        re.imbue(std::locale::classic());
+        re.assign(encode(expression), std::regex::ECMAScript);
         return std::regex_search(encode(name), re, std::regex_constants::match_continuous);
     } catch (const std::regex_error&) {
         return false;

@@ -1,0 +1,2 @@
+(version 1)
+(rule "bd_creep" (condition "A.NetName == 'BD1' || B.NetName == 'BD1'") (constraint creepage (min 2.0mm)))
