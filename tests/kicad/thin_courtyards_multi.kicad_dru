@@ -1,0 +1,6 @@
+(version 1)
+(rule pad_inv (condition "A.memberOfFootprint('P1') && !A.intersectsBackCourtyard('S1')") (constraint disallow pad))
+(rule m4_trk (condition "A.intersectsBackCourtyard('M4')") (constraint disallow track))
+(rule m4_via (condition "A.intersectsBackCourtyard('M4')") (constraint disallow via))
+(rule m5_pad (condition "A.intersectsBackCourtyard('M5')") (constraint disallow pad))
+(rule m5_trk (condition "A.intersectsBackCourtyard('M5')") (constraint disallow track))

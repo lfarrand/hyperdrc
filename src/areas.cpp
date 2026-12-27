@@ -204,19 +204,19 @@ bool penetrates(const Polygon& p, const Polygon& area, double eps) {
     return deep_overlap(p, area, eps);
 }
 
-bool penetrates(const FpGraphic& g, const Polygon& area, double eps) {
+bool graphic_hits(const FpGraphic& g, const std::function<bool(const CoreShape&)>& hit) {
     CoreShape s;
     s.r = g.width / 2;
     if (!g.pts.empty()) {  // a rectangle or a polygon
         if (g.filled) {
             const Polygon inside({g.pts});
             s.poly = &inside;
-            return penetrates(s, area, eps);
+            return hit(s);
         }
         for (std::size_t i = 0; i < g.pts.size(); ++i) {
             s.a = g.pts[i];
             s.b = g.pts[(i + 1) % g.pts.size()];
-            if (penetrates(s, area, eps)) return true;
+            if (hit(s)) return true;
         }
         return false;
     }
@@ -229,7 +229,11 @@ bool penetrates(const FpGraphic& g, const Polygon& area, double eps) {
         s.curved = g.curved;
         s.arc = g.geom;
     }
-    return penetrates(s, area, eps);
+    return hit(s);
+}
+
+bool penetrates(const FpGraphic& g, const Polygon& area, double eps) {
+    return graphic_hits(g, [&](const CoreShape& s) { return penetrates(s, area, eps); });
 }
 
 bool enclosed(const CoreShape& s, const Polygon& area) {

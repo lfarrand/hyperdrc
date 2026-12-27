@@ -1857,6 +1857,15 @@
         "items_not_allowed/error": 2,
         "track_dangling/warning": 2
       }
+    },
+    "thin_courtyards_multi": {
+      "why": "Circular/oval pads require triangles on 10.01 um courtyards, and multi-outline courtyards drop collapsed (8 um) or zero-triangle (10.01 um) outlines while keeping surviving outlines.",
+      "kicad": {
+        "items_not_allowed/error": 4,
+        "shorting_items/error": 2,
+        "track_dangling/warning": 3,
+        "via_dangling/warning": 1
+      }
     }
   }
 }

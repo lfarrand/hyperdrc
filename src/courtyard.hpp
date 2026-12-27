@@ -30,6 +30,8 @@
 
 namespace hd {
 
+struct CoreShape;
+
 // KiCad's largest error when it draws an arc as straight lines, and the distance by which it
 // shrinks a courtyard (nm).
 constexpr int kCourtyardShrink = 5000;
@@ -106,6 +108,12 @@ public:
     // Is p in the area that is tested against another courtyard?
     bool contains(Vec p) const;
 
+    // Whether a shape or polygon collides with this courtyard region, using KiCad's triangles
+    // when `triangulated` is true (SHAPE_POLY_SET::Collide uses triangles for every shape
+    // except SH_SEGMENT and SH_CIRCLE).
+    bool collides(const CoreShape& s, bool triangulated) const;
+    bool collides(const Polygon& p, bool triangulated) const;
+
     // KiCad's test of two courtyards against each other: nearer than `limit` nm, or an overlap.
     friend CourtyardOverlap overlap_of(const CourtyardRegion& a, const CourtyardRegion& b, std::int64_t limit);
 
@@ -116,6 +124,9 @@ private:
     static CourtyardRegion inside(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces, double by);
     static std::optional<CourtyardRegion> triangles_of(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces);
     void find_triangles(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces);
+    const CourtyardRegion& active(bool triangulated) const;
+    bool collides_here(const CoreShape& s) const;
+    bool collides_poly(const Polygon& p, double radius) const;
 
     bool as_drawn_ = false;       // the contours cross themselves: not shrunk
     Polygon loops_;               // the contours as shifted (or drawn); they can cross themselves

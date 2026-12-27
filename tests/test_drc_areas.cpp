@@ -525,6 +525,57 @@ TEST_CASE("thin courtyards collapsed by shrink or triangulation do not hit footp
     CHECK(disallow("A.intersectsBackCourtyard('C1')", "track").empty());
 }
 
+TEST_CASE("circular/oval pads require triangles and multi-outline courtyards drop discarded outlines", "[drc][areas]") {
+    // Reproducers: inversecircle, inverseoval, multitrack4000, mixedrect5005.
+    Board b = read_board(R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+        (net 0 "") (net 1 "N1")
+        (gr_rect (start -5 -5) (end 60 20) (layer "Edge.Cuts"))
+        (footprint "L:S" (layer "F.Cu") (at 10 5) (uuid "fp-single") (property "Reference" "S1") (attr allow_missing_courtyard)
+            (fp_rect (start -1.5 -0.005005) (end 1.5 0.005005) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:P" (layer "F.Cu") (at 10 5) (uuid "fp-pads") (property "Reference" "P1") (attr allow_missing_courtyard)
+            (pad "1" smd circle (at -0.5 0) (size 0.4 0.4) (layers "F.Cu") (uuid "pad-circle"))
+            (pad "2" smd oval (at 0.5 0) (size 0.6 0.4) (layers "F.Cu") (uuid "pad-oval")))
+        (footprint "L:M4" (layer "F.Cu") (at 25 5) (uuid "fp-m4") (property "Reference" "M4") (attr allow_missing_courtyard)
+            (fp_rect (start 3 -1) (end 5 1) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_rect (start -1.5 -0.004) (end 1.5 0.004) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (segment (start 24 5) (end 26 5) (width 0.2) (layer "F.Cu") (net 1) (uuid "trk-m4"))
+        (via (at 25 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "via-m4"))
+        (footprint "L:M5" (layer "F.Cu") (at 40 5) (uuid "fp-m5") (property "Reference" "M5") (attr allow_missing_courtyard)
+            (fp_rect (start 3 -1) (end 5 1) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_rect (start -1.5 -0.005005) (end 1.5 0.005005) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:MR" (layer "F.Cu") (at 40 5) (uuid "fp-mr") (property "Reference" "MR") (attr allow_missing_courtyard)
+            (pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu") (uuid "pad-m5-rect"))
+            (pad "2" smd circle (at 4 0) (size 0.4 0.4) (layers "F.Cu") (uuid "pad-m5-surv")))
+        (segment (start 39 5) (end 41 5) (width 0.2) (layer "F.Cu") (net 1) (uuid "trk-m5"))
+        (arc (start 39 6) (mid 40 5) (end 41 6) (width 0.2) (layer "F.Cu") (net 1) (uuid "arc-m5"))
+    ))");
+    auto disallow = [&](const std::string& cond, const std::string& what) {
+        Rules r;
+        r.custom = std::make_shared<RuleFile>(parse_rule_file(
+            "(version 1) (rule p (condition \"" + cond + "\") (constraint disallow " + what + "))", {{"F.Cu"}, {"B.Cu"}}));
+        std::vector<std::string> uuids;
+        for (const Violation& v : run_drc(b, r).violations) {
+            if (v.type != vt::kNotAllowed) continue;
+            const auto& it = v.items.front();
+            if (it.kind == ItemKind::Pad) uuids.push_back(b.pads[static_cast<std::size_t>(it.index)].uuid);
+            else if (it.kind == ItemKind::Track) uuids.push_back(b.tracks[static_cast<std::size_t>(it.index)].uuid);
+            else if (it.kind == ItemKind::Via) uuids.push_back(b.vias[static_cast<std::size_t>(it.index)].uuid);
+        }
+        return uuids;
+    };
+    // Circular and oval pads use SHAPE_COMPOUND and do NOT hit a zero-triangle 10.01 um courtyard.
+    CHECK(disallow("A.intersectsBackCourtyard('S1')", "pad").empty());
+    CHECK(disallow("A.memberOfFootprint('P1') && !A.intersectsBackCourtyard('S1')", "pad") ==
+          std::vector<std::string>{"pad-circle", "pad-oval"});
+    // Multi-outline M4: 8 um outline collapses; track and via over it do NOT hit.
+    CHECK(disallow("A.intersectsBackCourtyard('M4')", "track").empty());
+    CHECK(disallow("A.intersectsBackCourtyard('M4')", "via").empty());
+    // Multi-outline M5: 10.01 um outline has 0 triangles (rect pad and arc miss it, straight track hits it),
+    // while the surviving 2 mm outline still hits pad-m5-surv!
+    CHECK(disallow("A.intersectsBackCourtyard('M5')", "pad") == std::vector<std::string>{"pad-m5-surv"});
+    CHECK(disallow("A.intersectsBackCourtyard('M5')", "track") == std::vector<std::string>{"trk-m5"});
+}
+
 TEST_CASE("area conditions are evaluated on every layer of a pair", "[drc][dru][area]") {
     // Two through vias inside an area on B.Cu only: the rule holds on B.Cu, not F.Cu.
     Pcb p(false);
