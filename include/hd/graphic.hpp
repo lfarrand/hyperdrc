@@ -49,6 +49,8 @@ struct GraphicGeom {
     // KiCad places the arc centre separately. Its start can be the last file point.
     std::optional<Vec> arc_centre = {};
     bool arc_reversed = false, legacy_arc = false;
+    // A rotation tie can move the marker, or only the arc's copper.
+    bool position_uncertain = false, arc_end_uncertain = false;
 };
 
 // KiCad's IsStraightArc: an arc it reads as the segment from start to end.

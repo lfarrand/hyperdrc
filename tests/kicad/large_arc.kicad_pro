@@ -10,7 +10,17 @@
         "min_track_width": 0.0,
         "min_via_annular_width": 0.0,
         "min_via_diameter": 0.0
-      }
+      },
+      "drc_exclusions": [
+        [
+          "clearance|30000000|15400000|29ced434-f3c3-5cdb-ab1f-a434b08ed98f|5ca4d131-857c-585e-80e5-9279d602924b",
+          "Old marker near a large arc"
+        ],
+        [
+          "clearance|9500001|5000000|2a688c24-cc81-500c-84df-3f050c9f3aa2|d321a24d-a84c-55aa-98e3-424ac96beb8e",
+          "Marker 1 nm from the track end"
+        ]
+      ]
     }
   },
   "meta": {

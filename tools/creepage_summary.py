@@ -3,11 +3,12 @@
 # Copyright (C) 2026 Lee Farrand
 """Creepage on boards whose details may not be shown (CI's private MPS board): runs hyperdrc in
 KiCad's model (--creepage-kicad) and in the physical one (the default) and prints a Markdown
-table of summary numbers only: findings, net pairs, searches, the creepage stage's time, the
+table of summary numbers only: active findings, net pairs, searches, the creepage stage's time, the
 whole run's time and peak memory, and how many custom rules were applied. No net, position or
 item id is printed. A missing, invalid or incomplete report gives a status row
 and exit code 1. Use a public label for each board. An unlabelled board
-gets a number in the table.
+gets a number in the table. A confirmed exclusion does not count. An unconfirmed
+finding stays active and requires checker exit code 2.
 
 The default address space cap is 5000 MB on Linux. On macOS the wrapper cannot
 enforce this cap. For a public board on macOS, use --max-memory 0 to run without
@@ -122,11 +123,33 @@ def witness_count(kind, n):
     return n == (2 if kind in bench.PAIR_TYPES else 1)
 
 
+def unconfirmed_zone_rule(finding, rules):
+    """Only a zone disallow rule can leave its own exclusion unconfirmed."""
+    index = finding["exclusion_rule_index"]
+    if (not finding.get("exclusion_unconfirmed") or finding["type"] != "items_not_allowed"
+            or finding["items"][0].get("kind") != "zone" or rules is None
+            or type(index) is not int or not 0 <= index < len(rules["rules"])):
+        return False
+    rule = rules["rules"][index]
+    # KiCad accepts a quoted empty name. Both fields must still be present and equal.
+    return (rule["status"] == "applied" and rule.get("why") == [] and rule.get("severity") == "exclusion"
+            and isinstance(rule.get("name"), str) and rule["name"] == finding.get("rule"))
+
+
 def complete(report, code):
-    """A missing field must not produce a normal row with a zero count."""
+    """Validate the full, unfiltered report requested by both summary commands."""
     if type(code) is not int or code not in (0, 2):
         return False
     if not isinstance(report, dict) or report.get("complete") is not True or "custom_rules" not in report:
+        return False
+    # Both summaries request every check and all findings, without a baseline or a limit.
+    if any(k in report for k in ("baseline", "included_severities", "severity_counts", "max_per_type", "removed")):
+        return False
+    checks = report.get("checks")
+    if (not isinstance(checks, dict) or checks.get("not_checked") != []
+            or not isinstance(checks.get("checked"), list)
+            or not all(isinstance(t, str) for t in checks["checked"])
+            or sorted(checks["checked"]) != sorted(bench.TYPES)):
         return False
     rules = report["custom_rules"]
     if rules is not None and (not isinstance(rules, dict) or rules.get("complete") is not True
@@ -145,18 +168,49 @@ def complete(report, code):
             or type(stats.get("parity_unchecked", 0)) is not int or stats.get("parity_unchecked", 0) != 0
             or any(k not in bench.TYPES or type(n) is not int or n < 0 for k, n in counts.items())):
         return False
+    exclusions = report.get("exclusions")
+    if (not isinstance(exclusions, dict)
+            or any(type(exclusions.get(k)) is not int or exclusions[k] < 0
+                   for k in ("in_project", "excluded", "unconfirmed"))):
+        return False
+    active = Counter()
+    excluded = unconfirmed = 0
     for finding in findings:
         if (not isinstance(finding, dict) or finding.get("type") not in bench.TYPES
-                or finding.get("excluded", False) is not False
+                or "known" in finding
+                or type(finding.get("excluded", False)) is not bool
+                or type(finding.get("exclusion_unconfirmed", False)) is not bool
                 or finding.get("severity") not in ("error", "warning")
                 or not isinstance(finding.get("items"), list)
                 or not witness_count(finding["type"], len(finding["items"]))
                 or any(not isinstance(i, dict) or not isinstance(i.get("uuid"), str) or not i["uuid"]
                        for i in finding["items"])):
             return False
-    # This report format counts every finding and omits zero counts.
-    actual = Counter(v["type"] for v in findings)
-    return (code == 2) == bool(findings) and {k: n for k, n in counts.items() if n} == dict(actual)
+        if finding["type"] == "missing_tuning_profile":
+            if (not isinstance(finding.get("net_class"), str) or not finding["net_class"]
+                    or not isinstance(finding.get("tuning_profile"), str) or not finding["tuning_profile"]):
+                return False
+        elif "net_class" in finding or "tuning_profile" in finding:
+            return False
+        # Check each source separately. One rule cannot explain another finding's missing project marker.
+        if "exclusion_rule_index" in finding:
+            if not unconfirmed_zone_rule(finding, rules):
+                return False
+        elif finding.get("exclusion_unconfirmed") and not exclusions["in_project"]:
+            return False
+        if finding.get("excluded"):
+            # A custom rule can exclude a finding even with no exclusions in the project.
+            if finding.get("exclusion_unconfirmed") or not isinstance(finding.get("comment"), str):
+                return False
+            excluded += 1
+        else:
+            if "comment" in finding:
+                return False
+            active[finding["type"]] += 1
+            if finding.get("exclusion_unconfirmed"):
+                unconfirmed += 1
+    return (excluded == exclusions["excluded"] and unconfirmed == exclusions["unconfirmed"]
+            and (code == 2) == bool(active) and {k: n for k, n in counts.items() if n} == dict(active))
 
 
 def checked_row(label, mode, code, report, seconds, peak, *, show_resources=False):

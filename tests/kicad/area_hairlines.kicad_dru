@@ -1,0 +1,2 @@
+(version 1)
+(rule fine (condition "A.enclosedByArea('assembly')") (constraint track_width (min 0.1mm)))

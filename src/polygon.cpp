@@ -299,7 +299,9 @@ Vec rotate_board(Vec p, double deg) {
     else if (a == 225) s = -h, c = -h;
     else if (a == 315) s = -h, c = h;
     else {
-        const double r = a * std::numbers::pi / 180.0;
+        // EDA_ANGLE::AsRadians forms the conversion factor first. At half
+        // a nanometre the other order can move a footprint marker by 1 nm.
+        const double r = a * (std::numbers::pi / 180.0);
         s = std::sin(r);
         c = std::cos(r);
     }

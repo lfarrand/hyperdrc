@@ -101,6 +101,10 @@ def rot(x, y, a):
 # ---------------------------------------------------------------------------------------------
 # The board
 
+TRACK_ITEM = re.compile(r'\t\(segment \(start (\S+) (\S+)\) \(end (\S+) (\S+)\) .*\(uuid "([^"]+)"\)\)$')
+VIA_ITEM = re.compile(r'\t\(via( \w+)? \(at (\S+) (\S+)\) .*\(uuid "([^"]+)"\)\)$')
+
+
 class Case:
     """A generated board: its items (one top-level s-expression each), nets, project rules, net
     classes and custom rules. Uuids come from the seed and a counter, so a seed always gives
@@ -119,6 +123,8 @@ class Case:
         self.classes = []
         self.patterns = []
         self.default_class = {}
+        self.generate_exclusions = True
+        self.class_assignments = []   # the project's component class assignments
         self.profiles = []
         self.zones = False
         self.fixed = 0                # leading items (the board's outline) the shrinker keeps
@@ -166,12 +172,50 @@ class Case:
         severities = {"track_not_centered_on_via": "error"}
         severities.update(self.severities)
         settings = {"rules": self.rules, "rule_severities": severities}
+        if self.generate_exclusions:
+            settings["drc_exclusions"] = self.exclusions()
         project = {"board": {"design_settings": settings}, "meta": {"filename": self.name + ".kicad_pro", "version": 3},
                    "net_settings": ns}
+        if self.class_assignments:
+            project["component_class_settings"] = {"assignments": self.class_assignments, "meta": {"version": 0},
+                                                   "sheet_component_classes": {"enabled": False}}
         if self.profiles:
             ns["meta"]["version"] = 5
             project["tuning_profiles"] = {"meta": {"version": 0}, "tuning_profiles_impedance_geometric": self.profiles}
         return project
+
+    def exclusions(self):
+        """DRC exclusions for findings that the board can have, where KiCad's marker is at a place that
+        the items give: the middle of a straight track, the centre of a via, and the centre of the first
+        of two vias for their holes. A third of them are 1 nm away and match nothing. From a random
+        stream of their own, so that they change no board."""
+        r = random.Random("exclusions/%d" % self.seed)
+        nil = "00000000-0000-0000-0000-000000000000"
+        out, vias = [], []
+
+        def exclude(kinds, x, y, main, aux=nil):
+            for kind in kinds:
+                if r.random() < 0.5:
+                    text = "%s|%d|%d|%s|%s" % (kind, x + (r.random() < 1 / 3), y, main, aux)
+                    out.append(r.choice([text, [text, ""], [text, "note %d" % len(out)]]))
+
+        def half(v):
+            return (abs(v) + 1) // 2 * (1 if v > 0 else -1)
+
+        for item in self.items:
+            m = TRACK_ITEM.match(item)
+            if m:
+                x0, y0, x1, y1 = (round(float(v) * 1e6) for v in m.groups()[:4])
+                exclude(["track_width", "track_segment_length"], half(x0 + x1), half(y0 + y1), m[5])
+            m = VIA_ITEM.match(item)
+            if m:
+                x, y, uid = round(float(m[2]) * 1e6), round(float(m[3]) * 1e6), m[4]
+                exclude(["annular_width", "microvia_drill_out_of_range" if m[1] == " micro" else "drill_out_of_range"], x, y, uid)
+                for micro, vx, vy, other in vias:
+                    if (x - vx) ** 2 + (y - vy) ** 2 < 1500000 ** 2 and not micro:
+                        exclude(["hole_to_hole"], vx, vy, *sorted((other, uid)))
+                vias.append((m[1] == " micro", x, y, uid))
+        return out
 
     def dru_text(self, rules=None):
         rules = self.dru if rules is None else rules
@@ -212,9 +256,12 @@ class Gen:
                         "track_width": [], "via_diameter": [], "hole_size": [], "annular_width": []}
         self.areas = []           # names of rule areas, for intersectsArea()
         self.creepage = False     # the board has creepage rules (creepage_rules())
+        self.extended = True
         self.arc_margin = 0
+        self.pair = None          # the clearance (nm) that its rules on pairs ask for (pair_rules())
         self.graphic_arc = False
         self.shape = None         # a generator of its own when the board has track shape rules (shape_rules())
+        self.class_r = None       # draws the footprints' component classes, on boards that have them
         self.cells = [(x, y) for x in range(self.W // self.CELL) for y in range(self.H // self.CELL)]
         self.r.shuffle(self.cells)
 
@@ -337,6 +384,10 @@ class Gen:
             ref, side, self.c.uuid(), mm(p[0]), mm(p[1]), fmt_angle(angle_deg)),
                '\t\t(property "Reference" "%s" (at 0 -3 0) (layer "%s.SilkS") (uuid "%s") (effects (font (size 1 1))))'
                % (ref, side, self.c.uuid())]
+        if self.class_r:
+            names = self.class_r.sample(self.CLASS_NAMES, self.class_r.choice([0, 1, 1, 2]))
+            if names:
+                extra += "(component_classes %s)" % " ".join('(class "%s")' % x for x in names)
         if extra:
             out.append("\t\t" + extra)
         for number, kind, shape, (px, py), local, body in pads:
@@ -377,7 +428,40 @@ class Gen:
         self.targets["annular_width"].append(nm(rules["min_via_annular_width"]))
         for _ in range(r.randint(0, 5)):
             self.custom_rule()
+        if self.extended:
+            self.component_class_rules()
         self.creepage_rules()
+
+    CLASS_NAMES = ["alpha", "beta", "Gamma"]
+
+    def component_class_rules(self):
+        """Component classes on about a third of the boards: classes in the footprints, classes that
+        the project assigns, and rules that use them. The rules ask distances that the board's
+        gaps are placed around already. Like the creepage rules, they have a generator of their
+        own, so the items of each board are what they were before."""
+        r = random.Random(self.c.seed * 2654435761 + 67)
+        if r.random() >= 0.35:
+            return
+        self.class_r = r
+        for _ in range(r.randint(0, 3)):
+            pool = {"REFERENCE": ["P*", "P1*,Q*", "q*", "P2, P3"], "FOOTPRINT": ["fuzz:P*", "fuzz:q*"], "SIDE": ["Front", "Back", "Any"],
+                    "ROTATION": ["0", "90", "180", "-90", "270", "45", "Any"],
+                    "SHEET_NAME": ["/power", "/power/*", "/"],
+                    "CUSTOM": ["A.Reference != 'P*'", "A.Orientation > 0 deg", "A.Layer == 'B.Cu' || A.Type == 'Pad'",
+                               "A.memberOfGroup('*')", "A.memberOfSheetOrChildren('/power')"]}
+            kinds = r.sample(sorted(pool), r.choice([0, 1, 1, 2]))
+            self.c.class_assignments.append({"component_class": r.choice(self.CLASS_NAMES + ["delta"]), "conditions_operator": r.choice(["ALL", "ANY"]),
+                                             "conditions": {k: {"primary": r.choice(pool[k])} for k in sorted(kinds)} or None})
+        near = sorted({t for t in self.targets["clearance"] if t > 0})
+        for _ in range(r.randint(1, 3)):
+            n = len(self.c.dru) + 1
+            c = r.choice(self.CLASS_NAMES + ["delta"])
+            cond = r.choice(["A.hasComponentClass('%s')" % c, "A.ComponentClass == '%s'" % c, "A.ComponentClass != '%s'" % c,
+                             "A.ComponentClass == '*a,*'", "A.ComponentClass == ''", "A.ComponentClass == B.ComponentClass",
+                             "A.ComponentClass != B.ComponentClass", "A.memberOfFootprint('${Class:%s}')" % c,
+                             "A.hasComponentClass('%s') && B.Type == 'Track'" % c])
+            kind = r.choice(["clearance", "clearance", "hole_clearance"])
+            self.c.dru.append('(rule k%d (condition "%s") (constraint %s (min %smm)))' % (n, cond, kind, mm(r.choice(near))))
 
     def creepage_rules(self):
         """Creepage rules on about a third of the boards, each asking a distance that the board's
@@ -586,7 +670,116 @@ class Gen:
             else:
                 near = sorted({t for t in self.targets["clearance" if kind == "creepage" else kind] if t > 0})
                 body = "(min %smm)" % mm(r.choice(near or [200000]))
+            if self.extended and (self.c.seed + len(self.c.dru)) % 3 == 0:
+                cond = cond.replace("memberOfGroup(", "memberOf(")   # KiCad's old name
             self.c.dru.append('(rule m%d (condition "%s") (constraint %s %s))' % (len(self.c.dru) + 1, cond, kind, body))
+
+    FIELDS = ["Voltage", "voltage", "Value", "Datasheet", "Tolerance", "Footprint", "ki_fp_filters", ""]
+    TEXTS = ["230V", "12V", "10\u00b5F", "", "1%", "a*c"]
+    FIELD_NAMES = ["Voltage", "Voltage", "voltage", "Value", "Datasheet", "Tolerance", "Reference", "Footprint",
+                   "Field5", "Field42", "None"]
+    TEXT_PATTERNS = ["230V", "230v", "2*", "*V", "10?F", "", "", "?*", "1%", "a*c", "abc"]
+
+    def fields(self):
+        """Fields of footprints and rules with getField(), on about a third of the boards. Drawn from
+        a generator of their own once the rest of the board is made, so the other boards are what
+        they were before. The rules use distances that the board's gaps are placed around already."""
+        r = random.Random(self.c.seed * 2654435761 + 66)
+        if r.random() >= 0.35:
+            return
+        for i, item in enumerate(self.c.items):
+            if not item.startswith("\t(footprint "):
+                continue
+            extra = ""
+            for _ in range(r.randint(0, 4)):
+                extra += '\t\t(property "%s" "%s" (at 0 2 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))\n' % (
+                    r.choice(self.FIELDS), r.choice(self.TEXTS), self.c.uuid())
+            if r.random() < 0.3:            # text of an older file: a field if it is hidden
+                extra += '\t\t(fp_text user "%s" (at 0 3 0) (layer "F.Fab")%s (uuid "%s") (effects (font (size 1 1))))\n' % (
+                    r.choice(self.TEXTS), r.choice([" hide", " (hide yes)", ""]), self.c.uuid())
+            self.c.items[i] = item[:-len("\t)")] + extra + "\t)"
+        for _ in range(r.randint(1, 3)):
+            call = lambda item: "%s.getField('%s') %s '%s'" % (
+                item, r.choice(self.FIELD_NAMES), r.choice(["==", "==", "!="]), r.choice(self.TEXT_PATTERNS))
+            kind = r.choice(["disallow", "disallow", "disallow", "clearance", "edge_clearance", "track_width"])
+            cond = call("A")
+            if r.random() < 0.4:
+                cond += r.choice([" && ", " || "]) + call(r.choice(["A", "B", "AB"]))
+            if kind == "disallow":
+                body = r.choice(["footprint", "footprint", "footprint", "pad footprint", "track"])
+            else:
+                near = sorted({t for t in self.targets[kind] if t > 0})
+                body = "(min %smm)" % mm(r.choice(near or [200000]))
+            self.c.dru.append('(rule f%d (condition "%s") (constraint %s %s))' % (len(self.c.dru) + 1, cond, kind, body))
+
+    AREA_FNS = ["intersectsArea", "enclosedByArea", "intersectsKeepout", "insideArea"]
+    COURTYARD_FNS = [a + b + "Courtyard" for a in ("intersects", "inside") for b in ("", "Front", "Back")]
+
+    def pair_rules(self):
+        """On about a third of the boards, rules with the 'A' and 'B' forms of the area and
+        courtyard functions, and with KiCad's old names for these; pair_items() then places
+        the items they are about. From a generator of their own once the rest of the board is
+        made, as membership()."""
+        r = self.pair_r = random.Random(self.c.seed * 2654435761 + 68)
+        if r.random() >= 0.35:
+            return
+        self.pair = r.choice([300000, 400000, 500000])
+        fn, self.pair_tight = r.choice(self.AREA_FNS), True
+        cond = r.choice(["A.%s('B')", "A.%s('B')", "B.%s('A')", "A.%s('B') && B.NetName == 'N*'", "A.%s('B') || A.%s('A')"])
+        cond = cond.replace("%s", fn)
+        if fn == "enclosedByArea":
+            self.pair_tight = False   # KiCad measures a round end on a polygon outside it
+        elif fn != "intersectsArea":
+            # KiCad keeps one answer per pour and area for both functions, though they look at
+            # its outline and its fill: which one it keeps depends on the order it asks in.
+            cond = "%s.Type != 'Zone' && (%s)" % (cond[0], cond)
+        sev = r.choice(["", "", "", "(severity warning) "])
+        self.c.dru.append('(rule p1 %s(condition "%s") (constraint clearance (min %smm)))' % (sev, cond, mm(self.pair)))
+        fn = r.choice(self.COURTYARD_FNS)
+        self.c.dru.append('(rule p2 (condition "A.%s(\'%s\')") (constraint disallow footprint))' % (fn, r.choice("AAAB")))
+
+    def pour(self, net, layer, outline, fill, priority=0):
+        """A pour with its fill given, not made by KiCad, so that it need not follow the outline."""
+        pts = lambda ring: " ".join("(xy %s %s)" % (mm(x), mm(y)) for x, y in ring)
+        self.c.add('\t(zone (net %d) (net_name "%s") (layer "%s") (uuid "%s") (hatch edge 0.5) (priority %d)'
+                   ' (connect_pads (clearance 0.1)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes)'
+                   ' (polygon (pts %s)) (filled_polygon (layer "%s") (pts %s)))' % (
+                       self.c.net(net), net, layer, self.c.uuid(), priority, pts(outline), layer, pts(fill)))
+
+    def pair_items(self):
+        """The items of pair_rules(): a track or a via beside a pour's fill, inside, across or
+        outside its outline; two pours; and footprints with a courtyard."""
+        r = self.pair_r
+        box = lambda x0, y0, x1, y1: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        for _ in range(r.randint(2, 4)):
+            cx, cy = self.cell()
+            net, lay = r.choice(["N1", "N2", "LV1"]), r.choice(self.c.copper())
+            g, w = self.pair + r.choice(DELTAS_NM), r.choice([150000, 200000, 250000])
+            left = [cx, cx - g - w // 2, cx - 2500000]            # outside, across, inside
+            if self.pair_tight:
+                left += [cx - g - d for d in (400, 600)]          # the DRC epsilon is 500 nm
+            fill = box(cx, cy - 1500000, cx + 3000000, cy + 1500000)
+            self.pour(net, lay, box(r.choice(left), cy - 2000000, cx + 3000000, cy + 2000000), fill)
+            if r.random() < 0.6:
+                self.track((cx - g - w // 2, cy - 1000000), (cx - g - w // 2, cy + 1000000), w, lay, "N3")
+            else:
+                other = r.choice(self.c.copper())
+                if other != lay:                                  # the same fill, on another layer
+                    self.pour(net, other, box(r.choice(left), cy - 2000000, cx + 3000000, cy + 2000000), fill)
+                self.via((cx - g - 300000, cy), 600000, 300000, "N3")
+        cx, cy = self.cell()
+        g, e = self.pair + r.choice(DELTAS_NM), 1000000
+        ell = [(cx, cy), (cx + 4 * e, cy), (cx + 4 * e, cy + e), (cx + e, cy + e), (cx + e, cy + 4 * e), (cx, cy + 4 * e)]
+        lay = r.choice(self.c.copper())
+        self.pour("N1", lay, r.choice([ell, box(cx, cy, cx + 4 * e, cy + 4 * e)]), ell)
+        self.pour("N4", lay, box(cx + 2 * e, cy + 2 * e, cx + r.choice([3, 5]) * e, cy + 3 * e),
+                  box(cx + e + g, cy + e + g, cx + 3 * e, cy + 3 * e), 1)
+        for i in range(r.randint(1, 3)):
+            back, side = r.random() < 0.4, r.choice(["F", "B", None])
+            pads = [("1", "smd", "rect", (0, 0), 0, self.pad_body("rect", (800000, 500000), "B" if back else "F", "N1"))]
+            extra = ('(fp_rect (start -1.5 -1.5) (end 1.5 1.5) (stroke (width 0.05) (type default)) (fill no) (layer "%s.CrtYd")'
+                     ' (uuid "%s"))' % (side, self.c.uuid())) if side else ""
+            self.footprint("C%d" % i, self.cell(), r.choice([0, 90, 180]), back, pads if r.random() < 0.7 else [], extra)
 
     def joined_copper(self):
         """Joined copper and dangling severities, drawn from a generator of their own after all the
@@ -1446,14 +1639,23 @@ class Gen:
             lines = [((R, 0), (W - R, 0)), ((W, R), (W, H - R)), ((W - R, H), (R, H)), ((0, H - R), (0, R))]
             arcs = [((W - R, 0), (W - k, k), (W, R)), ((W, H - R), (W - k, H - k), (W - R, H)),
                     ((R, H), (k, H - k), (0, H - R)), ((0, R), (k, k), (R, 0))]
+            pieces = []
             for (p, q) in lines:
-                self.c.add('\t(gr_line (start %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
+                pieces.append('\t(gr_line (start %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
                     mm(p[0]), mm(p[1]), mm(q[0]), mm(q[1]), stroke, self.c.uuid()))
             for (s, m, e) in arcs:
                 if self.r.random() < 0.5:      # either direction
                     s, e = e, s
-                self.c.add('\t(gr_arc (start %s %s) (mid %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
+                pieces.append('\t(gr_arc (start %s %s) (mid %s %s) (end %s %s) %s (layer "Edge.Cuts") (uuid "%s"))' % (
                     mm(s[0]), mm(s[1]), mm(m[0]), mm(m[1]), mm(e[0]), mm(e[1]), stroke, self.c.uuid()))
+            # Half of them as one rectangle with a corner radius: the same outline. Drawn from a
+            # generator of its own, so the other items of each board stay what they were (the
+            # numbers of the footprints change).
+            if self.extended and random.Random(self.c.seed * 2654435761 + 101).random() < 0.5:
+                pieces = ['\t(gr_rect (start 0 0) (end %s %s) (radius %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+                    mm(W), mm(H), mm(R), stroke, uuid.uuid5(NAMESPACE, "%d/outline" % self.c.seed))]
+            for piece in pieces:
+                self.c.add(piece)
         self.c.fixed = len(self.c.items)
         cx, cy = self.cell()
         self.hole = (cx, cy, self.pick([1000000, 1500000]))
@@ -1759,8 +1961,14 @@ class Gen:
         # 10.0.8's creepage from them (src/kicad_creep.cpp; docs/PLAN.md section 3).
         for _ in range(self.r.randint(6, 16)):
             getattr(self, self.pick(self.MOTIFS))()
+        if self.extended:
+            self.pair_rules()
+            if self.pair:
+                self.pair_items()
         self.membership()
         self.shape_rules()
+        if self.extended:
+            self.fields()
         self.joined_copper()
         self.split_net()
         self.thermal_zone()
@@ -1795,10 +2003,12 @@ def fmt_angle(a):
     return ("%g" % a) if a != int(a) else "%d" % int(a)
 
 
-def generate(seed, *, arc_margin=0):
+def generate(seed, *, arc_margin=0, generate_exclusions=True, extended=True):
     """The Case of a seed. Equal inputs give byte-identical boards, projects and rules."""
     gen = Gen(seed)
     gen.arc_margin = arc_margin
+    gen.extended = extended
+    gen.c.generate_exclusions = generate_exclusions
     return gen.build()
 
 
@@ -1873,12 +2083,17 @@ def write_corpus(folder, cli, runner=subprocess.run):
 # Checking one board
 
 # How KiCad is run again on a seed that differs (the "kicad_varies" ignore entry): the length of
-# the board's folder name, and how many freed blocks of a size glibc's allocator keeps for reuse
-# (GLIBC_TUNABLES; macOS has no such setting and ignores it). Both change KiCad's heap layout, and
-# with it any answer that depends on memory order. Neither can change an answer that the file
-# decides. One answer can hold for many lengths (seed 125 on macOS), or for all the lengths tried
-# with the normal allocator (seed 103941488 on Linux, 1 to 15), so both change together.
-VARIANTS = list(zip([1, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110], [0, 2, None, 1] * 3))
+# the board's folder name, and glibc's malloc tunables (tcache_count and mxfast in GLIBC_TUNABLES;
+# macOS has no such setting and ignores it). Both change KiCad's heap layout, and with it any
+# answer that depends on memory order. Neither can change an answer that the file decides. One
+# answer can hold for many lengths (seed 125 on macOS), for all lengths with default fastbins
+# (seed 104061128 on Linux when tcache_count=0 leaves LIFO fastbins active), or for all lengths
+# tried with the normal allocator (seed 103941488 on Linux, 1 to 15), so all three vary together.
+VARIANTS = list(zip(
+    [1, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110],
+    [0, 2, None, 1] * 3,
+    [0, None, None, None, None, None, None, None, 0, None, None, None],
+))
 
 
 def load_ignore(path=IGNORE_FILE):
@@ -2010,10 +2225,15 @@ def kicad_variant(board, ours, cli, runner=subprocess.run):
     with open(board, encoding="utf-8") as f:
         board_text = f.read()
     scope = bench.checked_uuids(board_text)
-    for n, tcache in VARIANTS:
+    for n, tcache, mxfast in VARIANTS:
         env = dict(os.environ)
+        tunables = []
         if tcache is not None:
-            env["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=%d" % tcache
+            tunables.append("glibc.malloc.tcache_count=%d" % tcache)
+        if mxfast is not None:
+            tunables.append("glibc.malloc.mxfast=%d" % mxfast)
+        if tunables:
+            env["GLIBC_TUNABLES"] = ":".join(tunables)
         top = tempfile.mkdtemp(prefix="hd-")
         try:
             folder = os.path.join(top, "v" * n)
@@ -2031,7 +2251,10 @@ def kicad_variant(board, ours, cli, runner=subprocess.run):
         finally:
             shutil.rmtree(top, ignore_errors=True)
         if not signature(bench.compare_reports(kicad, ours, scope, board_text=board_text)):
-            return {"folder_length": n, "tcache_count": tcache}
+            matched = {"folder_length": n, "tcache_count": tcache}
+            if mxfast is not None:
+                matched["mxfast"] = mxfast
+            return matched
     return None
 
 

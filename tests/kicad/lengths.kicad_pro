@@ -10,7 +10,13 @@
         "min_track_width": 0.0,
         "min_via_annular_width": 0.0,
         "min_via_diameter": 0.0
-      }
+      },
+      "drc_exclusions": [
+        [
+          "length_out_of_range|5000000|35000000|d458ab9d-41da-540f-8e67-b8949d040f35|00000000-0000-0000-0000-000000000000",
+          "arc centre"
+        ]
+      ]
     }
   },
   "meta": {

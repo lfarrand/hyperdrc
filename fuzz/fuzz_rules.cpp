@@ -3,11 +3,15 @@
 // libFuzzer harness for custom rules: any input must parse as a rule file (errors are
 // recorded, never thrown), compile as a condition, and be applied by the checker to a small
 // board, without crashing, hanging or tripping the sanitizers. Whatever the rules, the per-item
-// margins of the broad phase must find what one large margin for every item finds.
+// margins of the broad phase must find what one large margin for every item finds. The input is
+// also read as a DRC exclusion of the project file: one that is accepted reads the same after it
+// is written again. And it is read as a baseline report (--baseline): it is compared with the
+// findings, or rejected with JsonError.
 //   build-fuzz/fuzz/fuzz_rules fuzz/corpus_rules
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -15,6 +19,9 @@
 #include "hd/board.hpp"
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
+#include "hd/exclusions.hpp"
+#include "hd/json.hpp"
+#include "hd/report.hpp"
 
 namespace {
 const char* kBoard = R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal "top") (4 "In1.Cu" signal) (2 "B.Cu" signal))
@@ -31,7 +38,9 @@ const char* kBoard = R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal "
  (zone (net 1) (layer "B.Cu") (uuid "z") (name "pour") (fill yes) (polygon (pts (xy 0 6) (xy 4 6) (xy 4 9) (xy 0 9)))
   (filled_polygon (layer "B.Cu") (pts (xy 0 6) (xy 4 6) (xy 4 9) (xy 0 9))))
  (group "buck" (uuid "a1") (members "a2" "f1")) (group "" (uuid "a2") (members "1"))
- (footprint "L:R" (layer "F.Cu") (at 7 7) (uuid "f1") (sheetname "/power/buck/") (property "Reference" "R1") (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))
+ (footprint "L:R" (layer "F.Cu") (at 7 7) (uuid "f1") (sheetname "/power/buck/") (property "Reference" "R1")
+  (property "Voltage" "230V") (property "" "10uF") (fp_text user "h" (layer "F.Fab") hide)
+  (component_classes (class "two") (class "one")) (fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd"))
   (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") (net 1))))
 )";
 }  // namespace
@@ -44,7 +53,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     r.custom = rules;
     hd::DrcOptions o;
     o.threads = 1;
-    const hd::DrcResult found = hd::run_drc(board, r, o);
+    hd::DrcResult found = hd::run_drc(board, r, o);
     o.uniform_margins = true;
     const hd::DrcResult reference = hd::run_drc(board, r, o);
     if (!std::equal(found.violations.begin(), found.violations.end(), reference.violations.begin(), reference.violations.end(),
@@ -52,7 +61,23 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                         return a.type == b.type && a.layer == b.layer && a.pos.x == b.pos.x && a.pos.y == b.pos.y && a.rule == b.rule;
                     }))
         __builtin_trap();
+    try {
+        hd::mark_known(board, found, hd::read_baseline(text, "baseline.json"));
+    } catch (const hd::JsonError&) {
+    }
     hd::compile_condition(text);
+    // The same text as the condition of a component class assignment.
+    auto assignments = std::make_shared<hd::ClassAssignments>();
+    assignments->list.push_back({"three", hd::compile_condition(text, hd::ConditionFor::Assignment)});
+    r.class_assignments = assignments;
+    static const auto uses_classes = std::make_shared<hd::RuleFile>(hd::parse_rule_file(
+        "(version 1) (rule c (condition \"A.ComponentClass == 'three'\") (constraint clearance (min 0.3mm)))", {{"F.Cu", "top"}, {"In1.Cu"}, {"B.Cu"}}));
+    r.custom = uses_classes;
+    hd::run_drc(board, r, o);
     hd::evaluate_number(text);
+    if (const auto e = hd::parse_exclusion(text); e && e->type != "unconnected_items" && e->type != "copper_sliver" && !e->type.starts_with("generic_")) {
+        const auto again = hd::parse_exclusion(e->type + "|" + std::to_string(e->x) + "|" + std::to_string(e->y) + "|" + e->main + "|" + e->aux);
+        if (!again || again->x != e->x || again->y != e->y || again->main != e->main || again->aux != e->aux) std::abort();
+    }
     return 0;
 }

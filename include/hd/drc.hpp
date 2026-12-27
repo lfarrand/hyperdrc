@@ -65,6 +65,12 @@ inline constexpr const char* kViaCentre = "track_not_centered_on_via";  // ignor
 inline constexpr int kFrontCourtyard = -2;
 inline constexpr int kBackCourtyard = -3;
 
+// The severities of findings, as a set of bits (kicad-cli's --severity-* options).
+namespace sev {
+inline constexpr unsigned kError = 1, kWarning = 2, kExclusion = 4;
+inline constexpr unsigned kAll = kError | kWarning | kExclusion;
+}  // namespace sev
+
 enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint, Graphic, Text };  // Graphic: on a copper layer
 
 struct ItemRef {
@@ -79,12 +85,27 @@ struct Violation {
     double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
     int layer = -1;       // layer index, -1 for several layers, or a courtyard constant
-    std::uint64_t layer_mask = 0;  // internal: copper layers where this finding applies
+    // The project file's exclusion that covers it: an index into Rules::exclusions, or one of these.
+    // Unconfirmed: the rule or marker is uncertain, or an exclusion names a tied creepage path.
+    // The finding stays in the count.
+    static constexpr int kNotExcluded = -1, kUnconfirmed = -2;
+    int exclusion = kNotExcluded;
+    // Missing profiles have no copper layers. Keep the two names outside
+    // the finding so that board findings do not need more space.
+    union {
+        std::uint64_t layer_mask = 0;  // internal: copper layers where this finding applies
+        std::size_t missing_profile;   // kMissingProfile only, index into DrcResult::missing_profiles
+    };
     Vec pos;              // where to look, nm (track_dangling: the end that isn't connected)
     std::vector<ItemRef> items;
     int outline = -1;     // copper_edge_clearance: which of `items` is the outline piece (an
                           // Edge.Cuts graphic, or an NPTH slot acting as one)
-    std::string severity = "error";  // from the rules: "error", "warning" (or "exclusion")
+    bool known = false;   // the baseline has this finding (mark_known in report.hpp)
+    // The value also fails the minimum, though `required` is the maximum: a rule set whose minimum
+    // is above its maximum. KiCad's text then says "min" with the maximum's value.
+    bool under_min = false;
+    bool hole_first = false;  // hole_clearance: reverse the pair for KiCad's copper-first report
+    std::string severity = "error";  // from the rules: "error" or "warning"
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
     std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")
     std::string rule_severity;       // that rule's severity, if it sets one
@@ -102,6 +123,9 @@ struct Violation {
     // layers it is on (bit i is Board::copper_layers[i]).
     bool unreported = false;
     std::uint64_t layers = 0;
+    // Excluded in the project file, or by a custom rule with (severity exclusion). Such a finding
+    // is not a violation: KiCad does not count it and does not fail for it.
+    bool excluded() const { return exclusion >= 0 || rule_severity == "exclusion"; }
 };
 
 struct DrcOptions {
@@ -133,6 +157,9 @@ struct DrcOptions {
     // The finding types to report. Work that only the other types need is not done. The findings
     // of a selected type are the same as in a run with every type.
     CheckSet checks = CheckSet::all();
+    // The severities to report (sev:: bits). DrcResult::by_severity counts the others too.
+    // Empty: report all of them.
+    std::optional<unsigned> severities;
 };
 
 // Items in one cluster in a split net. KiCad can display a zone that
@@ -144,10 +171,27 @@ struct SplitCluster {
 };
 
 struct DrcResult {
+    // A skew report also names the reference net and its length. Only skew needs this data.
+    struct SkewTarget {
+        int net;
+        std::int64_t length;
+    };
+    std::map<std::pair<int, int>, SkewTarget> skew_targets;  // by rule and measured net
+    struct MissingProfile {
+        std::string net_class, name;
+    };
+    std::vector<MissingProfile> missing_profiles;
     std::vector<SplitCluster> split_clusters;
-    std::vector<Violation> violations;
+    std::vector<Violation> violations;  // the findings of the severities asked for, the excluded ones too
+    std::optional<unsigned> severities;              // DrcOptions::severities, as asked
+    // The next three are for all the findings, also those of the severities not asked for.
+    std::map<std::string, std::size_t> by_severity;  // an excluded finding is an "exclusion"
+    std::size_t excluded = 0;
+    std::size_t exclusions_unconfirmed = 0;  // how many have Violation::kUnconfirmed
     std::optional<std::size_t> max_per_type;     // DrcOptions::max_per_type, as asked
     std::map<std::string, std::size_t> removed;  // per type, the findings that limit left out
+    std::map<std::string, std::size_t> removed_new;  // counted findings outside the baseline
+    std::map<std::string, std::size_t> removed_known;  // counted findings in the baseline
     CheckSet checks = CheckSet::all();           // the types that were checked
     std::size_t shapes = 0;        // shapes in the broad phase
     std::size_t pairs_tested = 0;  // narrow-phase tests run
@@ -188,11 +232,24 @@ struct DrcResult {
     // KiCad's, where a bore and a pad that isn't round are too close in size to say if KiCad
     // counts the pad as gone.
     std::size_t creepage_bores_unchecked = 0;
+    std::optional<std::string> baseline;  // the report that mark_known compared the findings with
 };
 
 // Throws std::logic_error when `board` was read without an item kind that a selected check or a
 // custom rule reads (Board::read).
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});
+
+// Apply the list limit after baseline matching and severity selection.
+void limit_per_type(DrcResult& res, std::size_t n);
+
+// The sev:: bit of a severity's name. A name that is not known counts as an error.
+unsigned severity_bit(const std::string& severity);
+// The sev:: bit of a finding: kExclusion if it is excluded, whatever its severity on the board.
+unsigned severity_bit(const Violation& v);
+// Keep only the findings of these severities (run_drc does it for DrcOptions::severities).
+void select_severities(DrcResult& r, unsigned severities);
+// How many findings have one of these severities (sev:: bits), reported or not.
+std::size_t count_severities(const DrcResult& r, unsigned severities);
 
 const char* kind_name(ItemKind k);
 

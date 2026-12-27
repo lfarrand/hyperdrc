@@ -33,6 +33,9 @@ struct P {
     bool operator==(const P&) const = default;
 };
 
+// The clearance marker for a straight track whose near end faces an arc.
+std::optional<P> arc_segment_marker(const CoreShape& arc, const CoreShape& segment, std::int64_t limit, double actual);
+
 // a * b / c rounded half away from zero, exactly (math/util.cpp rescale<int64_t>).
 std::int64_t rescale(std::int64_t a, std::int64_t b, std::int64_t c);
 

@@ -1,0 +1,4 @@
+(version 1)
+(rule block (condition "A.hasComponentClass('blocked')") (constraint disallow footprint pad))
+(rule copper (layer "F.Cu") (constraint disallow graphic track))
+(rule holes (condition "A.NetName == 'DRILL'") (constraint disallow via))

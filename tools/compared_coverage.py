@@ -8,7 +8,8 @@
 
 `--build` is a build folder with -DHD_COVERAGE=ON (GCC). The tool runs hyperdrc on the boards that
 the kicad-compare job compares with KiCad: the 13 demo boards (DEMOS in tools/bench.py) and each
-board in tests/kicad. It uses the options that tools/bench.py uses, and also runs fixtures with a
+board in tests/kicad. It uses the options of tools/bench.py, tests/kicad/check_report.py and
+tests/kicad/check_severity.py on the same boards as each comparison, and also runs fixtures with a
 creepage rule in HyperDRC's physical creepage model (Lee's decision, 2026-12-27; KiCad comparison
 stays strictly in --creepage-kicad mode). Then it reads the counters with `gcov` and counts the
 lines of src/ that did not run. Only unit tests run those lines, or nothing does.
@@ -105,10 +106,17 @@ def run_boards(binary, boards, prefix, runner=subprocess.run, jobs=JOBS):
 
     def compare(board, report):
         bench.run_hyperdrc(binary, board, report, runner=run)
-        for args in physical_creepage_options(board):
+        # KiCad JSON does not accept --timing. The severity comparison uses
+        # the default track and creepage options on its fixtures.
+        options = [bench.KICAD_REPORT_OPTIONS]
+        if os.path.splitext(os.path.basename(board))[0] in bench.SEVERITY_BOARDS:
+            options.extend(args + ["--exit-code-violations"] for args in bench.SEVERITY_OPTIONS)
+        options.extend(physical_creepage_options(board))
+        for args in options:
             bench.fresh(report)
             p = run([binary, "--input", board, "--report", report, "-q"] + args, capture_output=True, text=True)
-            if p.returncode not in (0, 2, 3) or not os.path.isfile(report):
+            accepted = (0, 5) if "--exit-code-violations" in args else (0, 2, 3)
+            if p.returncode not in accepted or not os.path.isfile(report):
                 raise RuntimeError("hyperdrc failed on %s with %s (exit %s): %s" %
                                    (board, " ".join(args), p.returncode, (p.stderr or "no report").strip()))
             try:

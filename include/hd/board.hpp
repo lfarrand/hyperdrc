@@ -144,8 +144,10 @@ struct Via {
 struct EdgeSeg {
     Vec a, b;
     bool curved = false;
+    bool straight_arc = false;  // KiCad changed a graphic arc to a segment before placement.
     Arc geom;
     int item = 0;
+    Vec at;               // the item's position as KiCad gives it: an arc's or circle's centre, else its first point
     int footprint = -1;   // a footprint's own outline graphic: index into Board::footprints
     int group = -1;       // index into Board::groups, -1 = in no group
     std::string kind;     // gr_line, gr_arc, gr_circle, gr_rect, gr_poly, gr_curve
@@ -230,8 +232,18 @@ struct CopperGraphic {
     int line = 0;
 };
 
+struct FootprintField {
+    std::string name;
+    std::string text;             // as in the file: text variables are not expanded
+};
+
 struct Footprint {
-    std::string reference;
+    std::string reference;        // the text of its Reference field
+    // Its fields as KiCad has them: Reference, Value, Datasheet and Description, which every
+    // footprint has, then its own in the order of the file.
+    std::vector<FootprintField> fields;
+    // The text of the first field with exactly this name; empty if there is none.
+    std::string_view field(std::string_view name) const;
     std::string lib_id;
     std::string sheet;            // path of its schematic sheet, as KiCad writes it ("/power/")
     int group = -1;               // index into Board::groups, -1 = in no group
@@ -244,6 +256,9 @@ struct Footprint {
     // (attr ...): smd, through_hole, board_only, exclude_from_pos_files, exclude_from_bom,
     // allow_missing_courtyard, dnp, allow_soldermask_bridges
     std::vector<std::string> attributes;
+    // (component_classes (class "name") ...): the classes the schematic gave it, in file order.
+    // The project file can add more (ClassAssignments).
+    std::vector<std::string> component_classes;
     // Groups of pad numbers allowed to short (net ties). An empty string
     // preserves a nonempty declaration that assigns no pad numbers.
     std::vector<std::vector<std::string>> net_tie_groups;
@@ -340,7 +355,10 @@ struct Board {
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
     std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
+    std::string edge_user_name;             // the same for Edge.Cuts
     std::vector<std::string> nets;          // nets[0] == "" (no net)
+    // KiCad assigns net codes in declaration order. HyperDRC interns names in order of use.
+    std::vector<std::string> declared_nets;  // empty for a board without a numbered net table
     double thickness = 1600000;             // (general (thickness ...)), nm; KiCad's default 1.6 mm
     // Each copper foil and the dielectric above it. Empty for the default stackup.
     struct Foil {

@@ -255,6 +255,9 @@ TEST_CASE("pad shapes: rectangles, chamfers and trapezoids as KiCad builds them"
     Vec n = rotate_board({1000000, 0}, -315);
     CHECK((n.x == d.x && n.y == d.y));
     CHECK(rotate_board({1000000, 0}, 450).y == -1000000);
+    // KiCad 10.0.9 puts the line start at 7795.5 nm before KiROUND.
+    CHECK(rotate_board({0, 2000000}, 0.22332519007586984).x == 7796);
+    CHECK(rotate_board({0, -2000000}, 0.22332519007586984).x == -7796);
     Vec t = rotate_board({250000, 0}, 181.7);  // parity_fuzz seed 366's oval: whole nm
     CHECK((t.x == std::round(t.x) && t.y == std::round(t.y)));
     for (double a : {135.0, 225.0, 315.0, 270.0}) {

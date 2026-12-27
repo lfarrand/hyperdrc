@@ -1,0 +1,7 @@
+(version 1)
+(rule entire (condition "A.Reference == 'P*' && A.enclosedByArea('assembly')") (constraint disallow footprint))
+(rule selected (condition "A.intersectsArea('401dd147-3b2f-5807-8e29-893cf8718575')") (constraint via_diameter (min 0.9mm)))
+(rule graphics (condition "A.Reference == 'C*' && A.intersectsFrontCourtyard('T1')") (constraint disallow footprint))
+(rule narrow (condition "A.intersectsCourtyard('T1')") (constraint track_width (min 0.1mm)))
+(rule fine (condition "A.enclosedByArea('assembly')") (constraint track_width (min 0.1mm)))
+(rule pour (condition "A.intersectsCourtyard('T2')") (constraint disallow zone))

@@ -1,0 +1,7 @@
+- id: hyperdrc
+  name: Check KiCad boards with HyperDRC
+  language: script
+  entry: tools/pre_commit.py
+  files: '\.kicad_pcb\Z'
+  types: [file]
+  require_serial: true

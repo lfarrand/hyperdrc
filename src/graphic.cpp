@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <utility>
 
@@ -519,7 +520,67 @@ std::vector<Vec> round_rect_outline(Vec corner, Vec opposite, double radius, dou
     return std::move(outline.points);
 }
 
+namespace {
+// The sine of a rotation can differ by one double between KiCad builds.
+// At a half nm, compute the two doubles that bracket each function. Use
+// the nearest for geometry. Keep the marker active if the other can move it.
+// Retain the residual in a second double. long double varies by platform.
+struct RotationTerm {
+    double value = 0, residual = 0;
+
+    void add(double x, double tail) {
+        const double sum = value + x, part = sum - value;
+        const double error = ((value - (sum - part)) + (x - part)) + (residual + tail);
+        value = sum + error;
+        residual = (sum - value) + error;
+    }
+
+    // Advance x^(n-1)/(n-1)! to x^n/n!, keeping both rounding errors.
+    RotationTerm next(double x, int n) const {
+        const double p = value * x, q = p / n;
+        const double error = std::fma(value, x, -p) + residual * x + std::fma(-q, n, p);
+        RotationTerm result{q};
+        result.add(error / n, 0);
+        return result;
+    }
+
+    double other() const { return std::nextafter(value, residual < 0 ? -1.0 : 1.0); }
+};
+
+Vec placement_tie(Vec p, double angle, bool& uncertain) {
+    double a = std::fmod(angle, 360.0);
+    if (a < 0) a += 360.0;
+    const double x = a * (std::numbers::pi / 180.0);
+    RotationTerm term{1}, sine, cosine{1};
+    // For 0 <= x <= 2 pi the first omitted term is below 1e-38.
+    for (int n = 1; n <= 64; ++n) {
+        term = term.next(x, n);
+        auto& sum = (n % 2) ? sine : cosine;
+        const int sign = n % 4 < 2 ? 1 : -1;
+        sum.add(sign * term.value, sign * term.residual);
+    }
+    auto turn = [&](double s, double c) { return rounded({p.y * s + p.x * c, p.y * c - p.x * s}); };
+    const Vec point = turn(sine.value, cosine.value);
+    for (double s : {sine.value, sine.other()})
+        for (double c : {cosine.value, cosine.other()})
+            if (!same(point, turn(s, c))) uncertain = true;
+    return point;
+}
+}  // namespace
+
 void place_graphic(GraphicGeom& g, Vec at, double angle) {
+    const bool exact = std::fmod(angle, 45.0) == 0;
+    const double s = exact ? 0 : kicad_sin(angle), c = exact ? 0 : kicad_cos(angle);
+    auto place = [&](Vec p, bool& uncertain) {
+        if (exact) return rotate_board(p, angle) + at;
+        const Vec raw{p.y * s + p.x * c, p.y * c - p.x * s};
+        const Vec point = rounded(raw);
+        // Allow for the two products and the sum before integer rounding.
+        const double margin = 4 * std::numeric_limits<double>::epsilon() * (std::abs(p.x) + std::abs(p.y));
+        if (std::max(std::abs(raw.x - point.x), std::abs(raw.y - point.y)) >= 0.5 - margin)
+            return placement_tie(p, angle, uncertain) + at;
+        return point + at;
+    };
     // Only the three-point format uses SetArcOrSegment. A legacy arc
     // already has a centre, even when its rounded points lie on a line.
     if (g.shape == GraphicShape::Arc && !g.arc_centre && is_straight_arc(g.pts[0], g.pts[1], g.pts[2])) {
@@ -534,7 +595,7 @@ void place_graphic(GraphicGeom& g, Vec at, double angle) {
             g.arc_centre = arc.centre;
             g.arc_reversed = !same(arc.start, g.pts[0]);
         }
-        g.arc_centre = rotate_board(*g.arc_centre, angle) + at;
+        g.arc_centre = place(*g.arc_centre, g.position_uncertain);
     }
     if (g.shape == GraphicShape::Rect && std::fmod(angle, 90.0) != 0.0) {
         // KiCad does this while it reads the board, before it has the project's max error.
@@ -545,7 +606,15 @@ void place_graphic(GraphicGeom& g, Vec at, double angle) {
         g.pts = round_rect_outline(g.pts[0], g.pts[1], g.corner_radius, kDefaultMaxError);
         g.shape = GraphicShape::Poly;
     }
-    for (Vec& p : g.pts) p = rotate_board(p, angle) + at;
+    for (std::size_t i = 0; i < g.pts.size(); ++i) {
+        bool uncertain = false;
+        g.pts[i] = place(g.pts[i], uncertain);
+        if (g.shape == GraphicShape::Arc) {
+            if (i != 1 && uncertain) g.arc_end_uncertain = true;
+        } else if (i == 0) {
+            g.position_uncertain = uncertain;
+        }
+    }
 }
 
 Vec graphic_position(const GraphicGeom& g) {
