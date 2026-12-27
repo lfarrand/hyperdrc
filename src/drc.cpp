@@ -1825,25 +1825,18 @@ struct Checker {
             if (ring.size() != 4) continue;
             auto same = [](double a, double b) { return std::round(a) == std::round(b); };
             const bool rect = kicad_rect(ring);
-            // A rectangle of no width or height (a round rect whose corners meet along a side, ratio
-            // 0.5): KiCad's corner chain drops a corner equal to the one before it, so none of its
-            // edges is left (kicad-cli 10.0.9, parity_fuzz seed 103888923, tests/kicad
-            // creep_kicad_arcs P8), and the strokes, which run between that chain's points, have
-            // no length of their own at an end: at neither where the width is 0 (seed 103948442,
-            // creep_round_rects), only at the first corner's where the height is.
-            const bool flat = same(ring[0].x, ring[1].x) && same(ring[0].y, ring[1].y);
-            const bool thin = same(ring[1].x, ring[2].x) && same(ring[1].y, ring[2].y);
-            if (flat || thin) {
-                // add_pieces: the ring, then its strokes 3-0, 0-1, 1-2 and 2-3.
-                const auto stroke = [&](int k) { return ps.begin() + static_cast<std::ptrdiff_t>(i) + k; };
-                if (flat) {
-                    ps.erase(stroke(4));
-                    ps.erase(stroke(2));
-                } else {
-                    ps.erase(stroke(3));
-                }
+            // pad.cpp has already cycled the distinct corners to draw four
+            // strokes. A core of zero width gives A B A B. Zero height gives
+            // A B A A. Neither has an inner area. Keep each distinct stroke
+            // once, including the point at A only in the second case.
+            const bool collapsed = same(ring[0].x, ring[2].x) && same(ring[0].y, ring[2].y);
+            if (collapsed) {
+                // add_pieces emits 3-0, 0-1, 1-2 and 2-3 after the polygon.
+                const bool point = same(ring[0].x, ring[3].x) && same(ring[0].y, ring[3].y);
+                const auto first = ps.begin() + static_cast<std::ptrdiff_t>(i) + 1;
+                ps.erase(first + (point ? 3 : 2), first + 4);
             }
-            if (rect || flat || thin) {
+            if (rect || collapsed) {
                 ps.erase(ps.begin() + static_cast<std::ptrdiff_t>(i));
                 --i;
             }
