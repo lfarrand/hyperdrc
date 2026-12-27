@@ -327,6 +327,8 @@ def _matches_git_blob(repo_root, commit, git_rel, disk_path):
         return False
     if raw == blob.stdout:
         return True
+    if raw.replace(b"\r\n", b"\n") != blob.stdout:
+        return False
     crlf = subprocess.run(
         ["git", "-C", repo_root, "config", "--get", "core.autocrlf"],
         capture_output=True, text=True, check=False,

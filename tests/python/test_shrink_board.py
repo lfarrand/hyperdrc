@@ -351,6 +351,35 @@ class PrivacyWarningTests(unittest.TestCase):
                         f.write(blob)
                     self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest), msg=idx)
                     sidecar_head = bin_head
+                # Under core.autocrlf=true with .gitattributes ident, local $Id: ... $ text must
+                # still trigger the privacy warning even though git hash-object normalizes it back to $Id$.
+                with open(gitattr, "w", encoding="utf-8", newline="\n") as f:
+                    f.write("*.kicad_pro ident\n")
+                with open(pro_path, "wb") as f:
+                    f.write(b'{"note":"$Id$"}\n')
+                subprocess.run(["git", "-C", clone_root, "add", ".gitattributes",
+                                "hardware/hackrf-one/hackrf-one.kicad_pro"], check=True)
+                subprocess.run(["git", "-C", clone_root, "-c", "commit.gpgsign=false",
+                                "commit", "-q", "-m", "ident pro"], check=True)
+                ident_head = subprocess.check_output(["git", "-C", clone_root, "rev-parse", "HEAD"], text=True).strip()
+                with open(manifest, "w", encoding="utf-8") as f:
+                    json.dump({
+                        "boards": [{
+                            "name": "hackrf-one",
+                            "repo": "https://github.com/greatscottgadgets/hackrf",
+                            "commit": ident_head,
+                            "path": "hardware/hackrf-one/hackrf-one.kicad_pcb",
+                        }]
+                    }, f)
+                self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
+                with open(pro_path, "wb") as f:
+                    f.write(b'{"note":"$Id: LOCAL NOTE $"}\r\n')
+                self.assertFalse(sb._matches_git_blob(
+                    clone_root, ident_head, "hardware/hackrf-one/hackrf-one.kicad_pro", pro_path))
+                self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
+                with open(pro_path, "wb") as f:
+                    f.write(b'{"note":"$Id$"}\n')
+                sidecar_head = ident_head
                 subprocess.run(["git", "-C", clone_root, "config", "core.autocrlf", "false"], check=True)
             real_head = sidecar_head
             # Untracked board inside the matching checkout still warns.
