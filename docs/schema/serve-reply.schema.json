@@ -44,7 +44,7 @@
         "op": { "enum": ["check", "check_text"] },
         "exit_code": {
           "type": "integer",
-          "enum": [0, 2, 3]
+          "enum": [0, 2, 3, 5]
         },
         "report": { "$ref": "report.schema.json" }
       }

@@ -314,9 +314,11 @@ class SchemaValidationTests(unittest.TestCase):
             ],
         }
         self.assertEqual(check_schema.validate_instance(base_report, check_schema.REPORT_SCHEMA), [])
-        for exit_code in (0, 2, 3):
+        for exit_code in (0, 2, 3, 5):
             reply = {"ok": True, "op": "check", "exit_code": exit_code, "report": base_report}
             self.assertEqual(check_schema.validate_instance(reply, check_schema.REPLY_SCHEMA), [])
+        bad_exit = {"ok": True, "op": "check", "exit_code": 4, "report": base_report}
+        self.assertTrue(check_schema.validate_instance(bad_exit, check_schema.REPLY_SCHEMA))
 
         # Reject invalid types / unknown values in the new optional Batch 3 fields.
         for mutate in (

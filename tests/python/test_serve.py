@@ -13,7 +13,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "kicad_plugin"))
 import check_schema  # noqa: E402
+from hyperdrc.serve_client import ProtocolError, ServeClient  # noqa: E402
 
 try:
     import jsonschema  # noqa: F401
@@ -1101,6 +1103,129 @@ class Serve(unittest.TestCase):
                 self.assertEqual(report["counts"], want_counts)
                 self.assertEqual(sum(v.get("excluded") is True or v["severity"] == "exclusion" for v in report["violations"]), 1)
         self.quit_serve(child)
+
+    def test_serve_only_matches_fresh_stats_and_findings(self):
+        fixture = ROOT / "tests" / "kicad" / "disabled_layer.kicad_pcb"
+        fresh = subprocess.run(
+            [BIN, "--input", str(fixture), "--report", "-", "--only", "track_width"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(fresh.returncode, 2, fresh.stderr)
+        fresh_report = json.loads(fresh.stdout)
+        client = ServeClient(BIN, extra_args=("--only", "track_width"))
+        try:
+            for _ in range(2):
+                report = client.check(str(fixture))
+                self.assertEqual(report["stats"], fresh_report["stats"])
+                self.assertEqual(report["counts"], fresh_report["counts"])
+                self.assertEqual(report["violations"], fresh_report["violations"])
+                self.assertEqual(report["complete"], fresh_report["complete"])
+            # Copy and edit one segment to exercise selective re-read after an edit.
+            copy = self.board.parent / "disabled_copy.kicad_pcb"
+            src_pro = fixture.with_suffix(".kicad_pro")
+            if src_pro.exists():
+                copy.with_suffix(".kicad_pro").write_bytes(src_pro.read_bytes())
+            text = fixture.read_text(encoding="utf-8")
+            copy.write_text(text, encoding="utf-8")
+            r1 = client.check(str(copy))
+            self.assertEqual(r1["stats"], fresh_report["stats"])
+            edited = text.replace("(width 0.1)", "(width 0.12)", 1)
+            copy.write_text(edited, encoding="utf-8")
+            r2 = client.check(str(copy))
+            fresh2 = json.loads(subprocess.run(
+                [BIN, "--input", str(copy), "--report", "-", "--only", "track_width"],
+                capture_output=True, text=True, check=False,
+            ).stdout)
+            self.assertEqual(r2["stats"], fresh2["stats"])
+            self.assertEqual(r2["counts"], fresh2["counts"])
+            self.assertEqual(r2["violations"], fresh2["violations"])
+        finally:
+            client.close()
+
+    def test_serve_client_accepts_batch3_to_5_cli_options(self):
+        disabled = ROOT / "tests" / "kicad" / "disabled_layer.kicad_pcb"
+        exclusion = ROOT / "tests" / "kicad" / "severity_exclusion.kicad_pcb"
+        baseline = self.board.parent / "disabled_baseline.json"
+        base_run = subprocess.run(
+            [BIN, "--input", str(disabled), "--report", str(baseline)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(base_run.returncode, 2, base_run.stderr)
+
+        validator = check_schema.make_validator(check_schema.REPLY_SCHEMA) if HAS_JSONSCHEMA else None
+        cases = [
+            (exclusion, ("--severity-exclusions",), 2),
+            (exclusion, ("--severity-all",), 2),
+            (exclusion, ("--max-per-type", "0"), 0),
+            (disabled, ("--exit-code-violations",), 5),
+            (disabled, ("--max-per-type", "0"), 2),
+            (disabled, ("--max-per-type", "1"), 2),
+            (disabled, ("--baseline", str(baseline)), 0),
+            (disabled, ("--baseline", str(baseline), "--max-per-type", "0"), 0),
+        ]
+        for board, opts, want_exit in cases:
+            with self.subTest(board=board.name, opts=opts):
+                fresh = subprocess.run(
+                    [BIN, "--input", str(board), "--report", "-", *opts],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(fresh.returncode, want_exit, fresh.stderr)
+                fresh_report = json.loads(fresh.stdout)
+                client = ServeClient(BIN, extra_args=opts)
+                try:
+                    reply = client._exchange({"op": "check", "input": str(board)})
+                    self.assertTrue(reply["ok"], reply)
+                    self.assertEqual(reply["exit_code"], want_exit)
+                    if validator is not None:
+                        self.assertEqual(list(validator.iter_errors(reply)), [])
+                    report = client._report(reply, "check")
+                    self.assertEqual(report["stats"], fresh_report["stats"])
+                    self.assertEqual(report["counts"], fresh_report["counts"])
+                    self.assertEqual(report.get("removed"), fresh_report.get("removed"))
+                    self.assertEqual(report.get("baseline"), fresh_report.get("baseline"))
+                    self.assertEqual(len(report["violations"]), len(fresh_report["violations"]))
+                finally:
+                    client.close()
+
+    def test_serve_client_rejects_malformed_batch3_to_5_replies(self):
+        v_err = {"type": "clearance", "severity": "error"}
+        v_known = {"type": "clearance", "severity": "error", "known": True}
+        v_new = {"type": "clearance", "severity": "error", "known": False}
+        bad_cases = [
+            (4, {"complete": True, "counts": {}, "violations": []}),
+            (True, {"complete": True, "counts": {}, "violations": []}),
+            (5, {"complete": True, "counts": {}, "violations": []}),
+            (2, {"complete": True, "max_per_type": -1, "counts": {}, "violations": []}),
+            (2, {"complete": True, "max_per_type": True, "counts": {}, "violations": []}),
+            (2, {"complete": True, "max_per_type": 0, "counts": {"clearance": 1}, "violations": [v_err]}),
+            (2, {"complete": True, "max_per_type": 0, "removed": {"clearance": 1}, "counts": {"clearance": 1}, "violations": [v_err]}),
+            (2, {"complete": True, "max_per_type": 1, "removed": {"clearance": 1}, "counts": {"clearance": 1}, "violations": []}),
+            (2, {"complete": True, "removed": {"clearance": 1}, "counts": {"clearance": 1}, "violations": []}),
+            (2, {"complete": True, "max_per_type": 0, "removed": {"clearance": 1}, "violations": []}),
+            (2, {"complete": True, "max_per_type": 1, "removed": {"clearance": 1}, "counts": {"clearance": 3}, "violations": [v_err]}),
+            (2, {"complete": True, "max_per_type": 1, "removed": {"clearance": 1}, "counts": {}, "violations": [v_err]}),
+            (2, {"complete": True, "max_per_type": 1, "removed": {"clearance": 1},
+                 "included_severities": ["error", "exclusion"], "counts": {"clearance": 1}, "violations": [v_err]}),
+            (2, {"complete": True, "max_per_type": 0, "removed": {"clearance": 1}, "counts": {"clearance": 1},
+                 "violations": [{"type": "", "severity": "error"}]}),
+            (0, {"complete": True, "baseline": "bad", "counts": {}, "violations": []}),
+            (0, {"complete": True, "baseline": {"file": 1, "new": 0, "known": 0}, "counts": {}, "violations": []}),
+            (0, {"complete": True, "baseline": {"file": "b.json", "new": -1, "known": 0}, "counts": {}, "violations": []}),
+            (0, {"complete": True, "baseline": {"file": "b.json", "new": 0, "known": True}, "counts": {}, "violations": []}),
+            (0, {"complete": True, "baseline": {"file": "b.json", "new": 0, "known": 2}, "counts": {"clearance": 1}, "violations": [v_known]}),
+            (0, {"complete": True, "baseline": {"file": "b.json", "new": 0, "known": 1}, "counts": {"clearance": 1}, "violations": [v_err]}),
+            (0, {"complete": True, "baseline": {"file": "b.json", "new": 0, "known": 1}, "counts": {"clearance": 1}, "violations": [v_new]}),
+            (0, {"complete": True, "baseline": {"file": "b.json", "new": 1, "known": 1},
+                 "max_per_type": 2, "removed": {"clearance": 1}, "counts": {"clearance": 2},
+                 "violations": [v_known, v_known]}),
+            (0, {"complete": True, "baseline": {"file": "b.json", "new": 1, "known": 0}, "counts": {"clearance": 1}, "violations": [v_new]}),
+            (3, {"complete": False, "baseline": {"file": "b.json", "new": 1, "known": 0}, "counts": {"clearance": 1}, "violations": [v_new]}),
+            (2, {"complete": True, "baseline": {"file": "b.json", "new": 0, "known": 1}, "counts": {"clearance": 1}, "violations": [v_known]}),
+        ]
+        for code, report in bad_cases:
+            with self.subTest(code=code, report=report):
+                with self.assertRaises(ProtocolError):
+                    ServeClient._report({"ok": True, "op": "check", "exit_code": code, "report": report}, "check")
 
 
 if __name__ == "__main__":

@@ -4600,15 +4600,48 @@ bool replace_segment(Board& board, const SNode& from, const SNode& to, Edits& ed
 
 }  // namespace
 
-Edits BoardSession::read(std::string_view input, StageTimes* times, unsigned threads) {
+Edits BoardSession::read(std::string_view input, StageTimes* times, unsigned threads, Reads what) {
     Edits edits;
-    if (!elements.empty() && input == text) {
+    if (what == reads::kAll && last_reads == reads::kAll && !elements.empty() && input == text) {
         edits.tracks = identity(board.tracks.size());
         edits.vias = identity(board.vias.size());
         edits.pads = identity(board.pads.size());
         identity_zones(board, edits);
         edits.local = true;
         return edits;
+    }
+    if (what != reads::kAll) {
+        if (last_reads == what && !text.empty() && input == text) {
+            edits.tracks = identity(board.tracks.size());
+            edits.vias = identity(board.vias.size());
+            edits.pads = identity(board.pads.size());
+            identity_zones(board, edits);
+            edits.local = true;
+            return edits;
+        }
+        root = {};
+        elements.clear();
+        hashes.clear();
+        net_table.clear();
+        fill_hashes.clear();
+        text.clear();
+        uncommented.clear();
+        cache.reset();
+        board = read_board(input, times, threads, what);
+        text.assign(input);
+        last_reads = what;
+        return Edits{};
+    }
+    if (last_reads != reads::kAll) {
+        root = {};
+        elements.clear();
+        hashes.clear();
+        net_table.clear();
+        fill_hashes.clear();
+        text.clear();
+        uncommented.clear();
+        cache.reset();
+        last_reads = reads::kAll;
     }
     StageTimer comments(times, Stage::Parse);
     const auto original = input;
@@ -4630,6 +4663,7 @@ Edits BoardSession::read(std::string_view input, StageTimes* times, unsigned thr
         board = read_board(input, times, threads);
         text.assign(original);
         uncommented.clear();
+        last_reads = reads::kAll;
         return Edits{};
     };
     if (!top) return plain();

@@ -220,6 +220,11 @@ class ServeClient:
                     raise ProtocolError("malformed included_severities in HyperDRC report")
             else:
                 included = None
+            max_per_type = None
+            if "max_per_type" in report:
+                max_per_type = report["max_per_type"]
+                if type(max_per_type) is not int or max_per_type < 0:
+                    raise ProtocolError("malformed max_per_type in HyperDRC report")
             removed = None
             if "removed" in report:
                 removed = report["removed"]
@@ -227,15 +232,44 @@ class ServeClient:
                     not isinstance(k, str) or type(v) is not int or v < 1 for k, v in removed.items()
                 ):
                     raise ProtocolError("malformed removed in HyperDRC report")
+            baseline = None
+            if "baseline" in report:
+                baseline = report["baseline"]
+                if (
+                    not isinstance(baseline, dict)
+                    or not isinstance(baseline.get("file"), str)
+                    or type(baseline.get("new")) is not int or baseline["new"] < 0
+                    or type(baseline.get("known")) is not int or baseline["known"] < 0
+                ):
+                    raise ProtocolError("malformed baseline in HyperDRC report")
             active = active_violations(report)
+            counts_include_excluded = isinstance(included, list) and "exclusion" in included
+            counted = violations if counts_include_excluded else active
+            if removed or max_per_type is not None:
+                listed_all = {}
+                for item in violations:
+                    vtype = item.get("type")
+                    if not isinstance(vtype, str) or not vtype:
+                        raise ProtocolError("malformed violation type in HyperDRC report")
+                    listed_all[vtype] = listed_all.get(vtype, 0) + 1
+                if max_per_type is not None and any(n > max_per_type for n in listed_all.values()):
+                    raise ProtocolError("violations exceed max_per_type in HyperDRC report")
+                if removed:
+                    if max_per_type == 0:
+                        if violations:
+                            raise ProtocolError("removed contradicts the HyperDRC report")
+                    elif max_per_type is not None:
+                        if any(listed_all.get(k, 0) != max_per_type for k in removed):
+                            raise ProtocolError("removed contradicts the HyperDRC report")
+                    elif any(listed_all.get(k, 0) == 0 for k in removed):
+                        raise ProtocolError("removed contradicts the HyperDRC report")
+            total_counted = len(counted)
             if "counts" in report:
                 counts = report["counts"]
                 if not isinstance(counts, dict) or any(
                     not isinstance(k, str) or type(v) is not int or v < 0 for k, v in counts.items()
                 ):
                     raise ProtocolError("malformed counts in HyperDRC report")
-                counts_include_excluded = isinstance(included, list) and "exclusion" in included
-                counted = violations if counts_include_excluded else active
                 actual_counts = {}
                 for item in counted:
                     vtype = item.get("type")
@@ -244,27 +278,57 @@ class ServeClient:
                     actual_counts[vtype] = actual_counts.get(vtype, 0) + 1
                 nonzero_counts = {k: v for k, v in counts.items() if v > 0}
                 if removed:
-                    if any(actual_counts.get(k, 0) == 0 for k in removed):
-                        raise ProtocolError("removed contradicts the HyperDRC report")
-                    expected_with_removed = dict(actual_counts)
-                    for k, v in removed.items():
-                        expected_with_removed[k] = expected_with_removed.get(k, 0) + v
-                    if nonzero_counts not in (actual_counts, expected_with_removed):
-                        raise ProtocolError("counts contradict the HyperDRC report")
+                    for k, v in nonzero_counts.items():
+                        lo = actual_counts.get(k, 0)
+                        hi = lo + removed.get(k, 0)
+                        if v < lo or v > hi:
+                            raise ProtocolError("counts contradict the HyperDRC report")
+                    for k, lo in actual_counts.items():
+                        if nonzero_counts.get(k, 0) < lo:
+                            raise ProtocolError("counts contradict the HyperDRC report")
+                    if counts_include_excluded:
+                        expected_with_removed = dict(actual_counts)
+                        for k, v in removed.items():
+                            expected_with_removed[k] = expected_with_removed.get(k, 0) + v
+                        if nonzero_counts != expected_with_removed:
+                            raise ProtocolError("counts contradict the HyperDRC report")
                 elif nonzero_counts != actual_counts:
                     raise ProtocolError("counts contradict the HyperDRC report")
+                total_counted = sum(nonzero_counts.values())
+            elif removed:
+                raise ProtocolError("removed without counts in HyperDRC report")
+            if baseline is not None:
+                if baseline["new"] + baseline["known"] != total_counted:
+                    raise ProtocolError("baseline contradicts the HyperDRC report")
+                listed_known = 0
+                listed_new = 0
+                for item in counted:
+                    known = item.get("known")
+                    if type(known) is not bool:
+                        raise ProtocolError("malformed known flag in HyperDRC report")
+                    if known:
+                        listed_known += 1
+                    else:
+                        listed_new += 1
+                if not removed and (listed_known != baseline["known"] or listed_new != baseline["new"]):
+                    raise ProtocolError("baseline contradicts the HyperDRC report")
+                if listed_known > baseline["known"] or listed_new > baseline["new"]:
+                    raise ProtocolError("baseline contradicts the HyperDRC report")
+                effective = baseline["new"]
+            else:
+                effective = total_counted
             code = reply.get("exit_code")
-            if code is not None and (type(code) is not int or code not in (0, 2, 3)):
+            if code is not None and (type(code) is not int or code not in (0, 2, 3, 5)):
                 raise ProtocolError("invalid exit_code in HyperDRC reply")
-            if code == 2 and not active:
-                raise ProtocolError("exit 2 contradicts the HyperDRC report")
+            if code in (2, 5) and effective == 0:
+                raise ProtocolError("exit %d contradicts the HyperDRC report" % code)
             # Older reports may omit complete. Exit 3 still means incomplete.
             if code == 3:
-                if report.get("complete", False) is not False or active:
+                if report.get("complete", False) is not False or effective > 0:
                     raise ProtocolError("exit 3 contradicts the HyperDRC report")
                 if "complete" not in report:
                     return dict(report, complete=False)
-            if code == 0 and (active or report.get("complete") is False):
+            if code == 0 and (effective > 0 or report.get("complete") is False):
                 raise ProtocolError("exit 0 contradicts the HyperDRC report")
             return report
         code = reply.get("code", "")

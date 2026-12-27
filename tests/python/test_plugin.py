@@ -1447,7 +1447,7 @@ class PluginTests(unittest.TestCase):
             {"ok": True, "op": "check", "exit_code": 2, "report": {"complete": True, "counts": {}, "violations": []}},
             {"ok": True, "op": "check", "exit_code": 2, "report": {"complete": True}},
             {"ok": True, "op": "check", "exit_code": 2, "report": {"complete": True, "counts": {"clearance": 1}, "violations": [excluded_rule]}},
-            {"ok": True, "op": "check", "exit_code": 2, "report": {"complete": True, "counts": {"clearance": 1}, "included_severities": ["exclusion"], "violations": [excluded_rule]}},
+            {"ok": True, "op": "check", "exit_code": 0, "report": {"complete": True, "counts": {"clearance": 1}, "included_severities": ["exclusion"], "violations": [excluded_rule]}},
             {"ok": True, "op": "check", "exit_code": 0, "report": {"complete": True, "counts": "bad", "violations": []}},
             {"ok": True, "op": "check", "exit_code": 0, "report": {"complete": True, "counts": {"clearance": -1}, "violations": []}},
             {"ok": True, "op": "check", "exit_code": 0, "report": {"complete": True, "counts": {"clearance": True}, "violations": []}},
@@ -1458,17 +1458,18 @@ class PluginTests(unittest.TestCase):
         ):
             with self.assertRaises(sc.ProtocolError, msg=repr(bad_reply)):
                 sc.ServeClient._report(bad_reply, "check")
-        # Valid Batch 3 report with included_severities=["exclusion"] and counts={clearance:1} on exit 0,
-        # and a valid capped report with removed.
+        # Valid Batch 3 report with included_severities including "exclusion" and counts={clearance:1}
+        # on exit 2 (or 5 with --exit-code-violations), and a valid capped report with removed.
         b3_excl_counted = {
             "complete": True, "counts": {"clearance": 1},
             "included_severities": ["error", "warning", "exclusion"],
             "violations": [excluded_project],
         }
-        self.assertIs(
-            sc.ServeClient._report({"ok": True, "op": "check", "exit_code": 0, "report": b3_excl_counted}, "check"),
-            b3_excl_counted,
-        )
+        for valid_code in (2, 5):
+            self.assertIs(
+                sc.ServeClient._report({"ok": True, "op": "check", "exit_code": valid_code, "report": b3_excl_counted}, "check"),
+                b3_excl_counted,
+            )
         capped_rep = {
             "complete": True, "counts": {"clearance": 3},
             "removed": {"clearance": 2},

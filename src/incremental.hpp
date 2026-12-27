@@ -77,8 +77,9 @@ struct BoardSession {
     std::map<std::string, std::string> net_table;
     std::vector<std::vector<std::uint64_t>> fill_hashes;
     std::shared_ptr<DrcCache> cache;
+    Reads last_reads = reads::kAll;
     // Discard this session if reading or checking throws.
-    Edits read(std::string_view input, StageTimes* times = nullptr, unsigned threads = 0);
+    Edits read(std::string_view input, StageTimes* times = nullptr, unsigned threads = 0, Reads what = reads::kAll);
     // The caller must set local to false if the rules or options changed.
     DrcResult check(const Rules& rules, const DrcOptions& options, Edits edits);
     // Last connectivity pass stats (for tests and diagnostics).

@@ -1915,3 +1915,59 @@ TEST_CASE("incremental connectivity falls back safely on zone fill, no-net pad, 
         CHECK_FALSE(run_step(session, four).incremental);
     }
 }
+
+TEST_CASE("BoardSession selective Reads matches fresh read_board and switches cleanly", "[incremental]") {
+    const std::string base =
+        "(kicad_pcb (version 20241229)\n"
+        "(layers (0 \"F.Cu\" signal) (44 \"Edge.Cuts\" user))\n"
+        "(net 1 \"A\")\n"
+        "(gr_rect (start 0 0) (end 10 10) (stroke (width 0.1)) (layer \"Edge.Cuts\") (uuid \"e1\"))\n"
+        "(gr_text \"T\" (at 5 5) (layer \"F.SilkS\") (effects (font (size 1 1) (thickness 0.15))) (uuid \"txt1\"))\n"
+        "(segment (start 1 1) (end 5 1) (width 0.1) (layer \"F.Cu\") (net 1) (uuid \"s1\"))\n)\n";
+    const std::string edited =
+        "(kicad_pcb (version 20241229)\n"
+        "(layers (0 \"F.Cu\" signal) (44 \"Edge.Cuts\" user))\n"
+        "(net 1 \"A\")\n"
+        "(gr_rect (start 0 0) (end 10 10) (stroke (width 0.1)) (layer \"Edge.Cuts\") (uuid \"e1\"))\n"
+        "(gr_text \"T\" (at 5 5) (layer \"F.SilkS\") (effects (font (size 1 1) (thickness 0.15))) (uuid \"txt1\"))\n"
+        "(segment (start 1 1) (end 6 1) (width 0.1) (layer \"F.Cu\") (net 1) (uuid \"s1\"))\n)\n";
+    BoardSession session;
+    CheckSet only_set = CheckSet::none();
+    REQUIRE(only_set.add(vt::kTrackWidth));
+    const Reads only_tracks = only_set.reads();
+    REQUIRE(only_tracks != reads::kAll);
+
+    // 1. Selective read skips outline and text just like read_board(..., only_tracks).
+    const Board fresh1 = read_board(base, nullptr, 1, only_tracks);
+    Edits e1 = session.read(base, nullptr, 1, only_tracks);
+    CHECK_FALSE(e1.local);
+    CHECK(session.board.edge_items == fresh1.edge_items);
+    CHECK(session.board.texts.size() == fresh1.texts.size());
+    CHECK(session.board.tracks.size() == fresh1.tracks.size());
+    CHECK(session.board.edge_items == 0);
+    CHECK(session.board.texts.empty());
+
+    // 2. Repeating the same bytes with the same selective mask reuses the board locally.
+    Edits e2 = session.read(base, nullptr, 1, only_tracks);
+    CHECK(e2.local);
+    CHECK(session.board.edge_items == 0);
+
+    // 3. Editing the board under a selective mask re-reads with that mask.
+    Edits e3 = session.read(edited, nullptr, 1, only_tracks);
+    CHECK_FALSE(e3.local);
+    CHECK(session.board.edge_items == 0);
+    CHECK(session.board.texts.empty());
+    CHECK(session.board.tracks.size() == 1);
+    CHECK(session.board.tracks[0].b.x == 6'000'000.0);
+
+    // 4. Switching back to reads::kAll resets and reads outline and text cleanly.
+    Edits e4 = session.read(edited, nullptr, 1, reads::kAll);
+    CHECK_FALSE(e4.local);
+    CHECK(session.board.edge_items == 1);
+    CHECK(session.board.texts.size() == 1);
+
+    // 5. Subsequent full edit is incremental again.
+    Edits e5 = session.read(base, nullptr, 1, reads::kAll);
+    CHECK(e5.local);
+    CHECK(session.board.edge_items == 1);
+}

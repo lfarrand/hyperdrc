@@ -147,14 +147,18 @@ Every reply is a JSON object with a boolean `"ok"` field and no extra fields. Sc
 |---|---|---|
 | `ok` | boolean | `true`. |
 | `op` | string | `"check"`. |
-| `exit_code` | integer | `0` clean, `2` violations found, `3` no violations but check incomplete. |
+| `exit_code` | integer | `0` clean, `2` violations found (`5` with `--exit-code-violations`), `3` no violations but check incomplete. |
 | `report` | object | Full HyperDRC JSON report ([report.schema.json](schema/report.schema.json)). |
 
 For both check operations, exit code 3 means the check is incomplete even
 if an older report omits `complete`. Excluded findings (`excluded: true`
 or `severity: "exclusion"`) do not count as active violations and do not
-cause exit code 2. The plugin rejects a reply that pairs code 3 with
-`complete: true` or any active (non-excluded) finding.
+cause exit code 2 (or 5) unless `--severity-exclusions` or `--severity-all`
+includes `"exclusion"` in `included_severities`. With `--baseline`, only
+new findings drive exit code 2 (or 5). With `--max-per-type 0`, counted
+findings removed from `violations` still count toward `counts` and exit
+code 2 (or 5). The plugin rejects a reply that contradicts its `counts`,
+`removed`, `baseline`, `complete` or `exit_code` fields.
 
 ### `check_text` replies
 

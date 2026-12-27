@@ -651,6 +651,9 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
             custom = o.no_custom_rules || ((o.from_stdin() || text) && o.custom_rules.empty())
                          ? std::nullopt
                          : read_optional_file(dru, !o.custom_rules.empty());
+            Reads what = o.checks.reads();
+            if (custom && what != reads::kAll) what |= rule_reads(parse_rule_file(*custom, {}));
+            if (!o.netlist.empty() && what != reads::kAll) what |= reads::kNetItems;
             read_files.stop();
 
             StageTimer map(&timing.stages, Stage::MapFile);
@@ -665,7 +668,7 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
                 !session->reader.text.empty() && session->reader.text == bytes)
                 return kUnchanged;
             session->reader.board.notes = session->notes;
-            edits = session->reader.read(bytes, &timing.stages, threads);
+            edits = session->reader.read(bytes, &timing.stages, threads, what);
             edits.local = same && edits.local;
             session->notes = session->reader.board.notes;
             session->path = o.input;

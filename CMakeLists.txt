@@ -125,10 +125,29 @@ endif()
 hd_apply_warnings(hd_core_obj)
 
 # The coverage gate needs counters even for modules that only the tests use.
-# A static archive would leave polyset.cpp out of the checker.
+# A static archive would leave polyset.cpp and capi.cpp out of the checker.
+if(NOT WIN32)
+  # Share one compiled capi.cpp object between the static and shared C API
+  # libraries so coverage builds only emit one capi.cpp.gcno.
+  add_library(hd_capi_obj OBJECT src/capi.cpp)
+  target_include_directories(hd_capi_obj PUBLIC include PRIVATE src)
+  target_compile_definitions(hd_capi_obj PRIVATE HD_CAPI_EXPORTS)
+  set_target_properties(hd_capi_obj PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+  )
+  hd_apply_warnings(hd_capi_obj)
+endif()
+
 if(HD_COVERAGE)
   add_library(hd_core INTERFACE)
-  target_link_libraries(hd_core INTERFACE hd_core_obj hd_clipper2 Threads::Threads)
+  target_sources(hd_core INTERFACE $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
+  if(TARGET hd_capi_obj)
+    target_sources(hd_core INTERFACE $<TARGET_OBJECTS:hd_capi_obj>)
+  endif()
+  target_include_directories(hd_core INTERFACE include src)
+  target_link_libraries(hd_core INTERFACE Threads::Threads)
 else()
   add_library(hd_core STATIC $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
   target_include_directories(hd_core PUBLIC include PRIVATE src)
@@ -137,49 +156,64 @@ endif()
 
 # Self-contained C API libraries: static (libhyperdrc.a / hyperdrc_static.lib)
 # and shared (libhyperdrc.so / libhyperdrc.dylib / libhyperdrc.dll).
-add_library(hd_capi_static STATIC src/capi.cpp $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
+if(TARGET hd_capi_obj)
+  set(hd_capi_src $<TARGET_OBJECTS:hd_capi_obj>)
+else()
+  set(hd_capi_src src/capi.cpp)
+endif()
+
+add_library(hd_capi_static STATIC ${hd_capi_src} $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
 target_include_directories(hd_capi_static PUBLIC include PRIVATE src)
 target_link_libraries(hd_capi_static PUBLIC Threads::Threads)
 target_compile_definitions(hd_capi_static PUBLIC HD_CAPI_STATIC)
 set_target_properties(hd_capi_static PROPERTIES
+  LINKER_LANGUAGE CXX
   POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON
 )
 if(WIN32)
   set_target_properties(hd_capi_static PROPERTIES OUTPUT_NAME hyperdrc_static)
+  hd_apply_warnings(hd_capi_static)
 else()
   set_target_properties(hd_capi_static PROPERTIES OUTPUT_NAME hyperdrc)
 endif()
-hd_apply_warnings(hd_capi_static)
 
 if(NOT HD_FUZZ)
-  add_library(hd_capi SHARED src/capi.cpp $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
+  add_library(hd_capi SHARED ${hd_capi_src} $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
   target_include_directories(hd_capi PUBLIC include PRIVATE src)
   target_link_libraries(hd_capi PRIVATE Threads::Threads)
-  target_compile_definitions(hd_capi PRIVATE HD_CAPI_EXPORTS)
   set_target_properties(hd_capi PROPERTIES
+    LINKER_LANGUAGE CXX
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}
   )
   if(WIN32)
+    target_compile_definitions(hd_capi PRIVATE HD_CAPI_EXPORTS)
     set_target_properties(hd_capi PROPERTIES OUTPUT_NAME libhyperdrc)
+    hd_apply_warnings(hd_capi)
   else()
     set_target_properties(hd_capi PROPERTIES OUTPUT_NAME hyperdrc)
   endif()
-  hd_apply_warnings(hd_capi)
 endif()
 
 if(HD_COVERAGE AND NOT MSVC)
   # Atomic counters: the checker is multithreaded, and racy counters give gcovr negative hits.
   target_compile_options(hd_core_obj PRIVATE --coverage -O0 -g -fprofile-update=atomic)
+  if(TARGET hd_capi_obj)
+    target_compile_options(hd_capi_obj PRIVATE --coverage -O0 -g -fprofile-update=atomic)
+  else()
+    target_compile_options(hd_capi_static PRIVATE --coverage -O0 -g -fprofile-update=atomic)
+    if(TARGET hd_capi)
+      target_compile_options(hd_capi PRIVATE --coverage -O0 -g -fprofile-update=atomic)
+    endif()
+  endif()
+  target_compile_options(hd_core INTERFACE --coverage -O0 -g -fprofile-update=atomic)
   target_link_options(hd_core INTERFACE --coverage)
-  target_compile_options(hd_capi_static PRIVATE --coverage -O0 -g -fprofile-update=atomic)
   target_link_options(hd_capi_static PUBLIC --coverage)
   if(TARGET hd_capi)
-    target_compile_options(hd_capi PRIVATE --coverage -O0 -g -fprofile-update=atomic)
     target_link_options(hd_capi PRIVATE --coverage)
   endif()
 endif()
@@ -212,6 +246,9 @@ if(HD_LTO)
     message(FATAL_ERROR "HD_LTO=ON requires IPO/LTO support: ${HD_IPO_OUTPUT}")
   endif()
   set(hd_lto_targets hd_core_obj hd_clipper2 hd_capi_static hyperdrc hd_dump_pads polyset_compare hd_length_probe)
+  if(TARGET hd_capi_obj)
+    list(APPEND hd_lto_targets hd_capi_obj)
+  endif()
   if(NOT HD_COVERAGE)
     list(APPEND hd_lto_targets hd_core)
   endif()
@@ -240,7 +277,11 @@ if(HD_FUZZ)
   # The library must be instrumented too, for coverage-guided fuzzing and the sanitizers.
   target_compile_options(hd_clipper2 PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
   target_compile_options(hd_core_obj PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
-  target_compile_options(hd_capi_static PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
+  if(TARGET hd_capi_obj)
+    target_compile_options(hd_capi_obj PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
+  else()
+    target_compile_options(hd_capi_static PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
+  endif()
   if(HD_COVERAGE)
     target_link_options(hd_core INTERFACE -fsanitize=address,undefined)
   else()
