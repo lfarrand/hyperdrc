@@ -239,6 +239,23 @@ class TransformTests(unittest.TestCase):
         self.assertNotEqual(ordered, case.items)
         self.assertNotEqual(head(mixed), head(case.items))
 
+    def test_arc_ties_stay_in_the_parity_generator(self):
+        g = pf.Gen(7)
+        g.targets["clearance"] = [150000]
+        for gap, moved in [(-1, -2000), (0, 2000), (149500, 148000), (150001, 152000), (99000, 99000)]:
+            with mock.patch.object(g, "boundary_gap", return_value=gap):
+                g.arc_margin = 0
+                self.assertEqual(g.arc_gap(), gap)
+                g.arc_margin = 2000
+                self.assertEqual(g.arc_gap(), moved)
+        original = pf.generate(7)
+        changed = mm.generate(7)
+        self.assertNotEqual(mm.filled(original).pcb(), changed.pcb())
+        self.assertEqual(original.dru, changed.dru)
+        self.assertEqual([mm.item_uuid(mm.parse(i)) for i in original.items],
+                         [mm.item_uuid(mm.parse(i)) for i in changed.items])
+        self.assertEqual(original.pcb(), pf.generate(7).pcb())
+
     def test_filled(self):
         zone = ('(zone (net 1) (net_name "A") (layer "F.Cu") (uuid "z") %s(fill (thermal_gap 0.5))'
                 ' (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))')
@@ -428,12 +445,12 @@ class RunTests(Tmp):
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "seed-0-move", "after")))
 
     def test_an_unknown_item_is_an_error_not_a_pass(self):
-        with mock.patch.object(pf, "generate", lambda seed: case_of(segment(0, 0, 1, 0), '(dimension (uuid "d"))')):
+        with mock.patch.object(mm, "generate", lambda seed: case_of(segment(0, 0, 1, 0), '(dimension (uuid "d"))')):
             rows = mm.run_seed(0, ["move"], "hd", self.tmp, False, Fake(lambda t: report()))
         self.assertEqual((rows[0]["status"], rows[0]["error"]), ("error", "unknown item: dimension"))
 
     def test_a_transformation_that_never_ran_fails(self):
-        with mock.patch.object(pf, "generate", lambda seed: case_of(via(0, 0))):
+        with mock.patch.object(mm, "generate", lambda seed: case_of(via(0, 0))):
             rc, out = self.run_tool("run", "--hyperdrc", "hd", "--seeds", "0:2", "--transform", "cut", "--out", self.tmp,
                                     runner=Fake(lambda t: report()))
         self.assertEqual(rc, 1)
@@ -443,7 +460,7 @@ class RunTests(Tmp):
         rc, out = self.run_tool("gen", "5", "--transform", "mirror", "--out", self.tmp, runner=None)
         self.assertEqual(rc, 0)
         self.assertEqual(len([p for p in out.split() if os.path.exists(p)]), 2)
-        with mock.patch.object(pf, "generate", lambda seed: case_of(via(0, 0))):
+        with mock.patch.object(mm, "generate", lambda seed: case_of(via(0, 0))):
             self.assertEqual(self.run_tool("gen", "5", "--transform", "cut", "--out", self.tmp, runner=None)[0], 1)
 
     def test_parity(self):
@@ -524,6 +541,17 @@ FAULTS = {"move": coarse_grid, "turn": no_quarter_turn, "mirror": left_tracks_lo
 
 @unittest.skipUnless(HD_BIN, "HD_BIN not set")
 class PlantedFaultTests(Tmp):
+    def test_ties_in_the_original_boards(self):
+        # A change of graph order selected another face of a zero-length path (66).
+        # The position of the witness used to select the rule for a barred track (122).
+        # The other seeds exercise KiCad's last arc/segment candidate after a move.
+        for seed, name in [(66, "shuffle"), (122, "turn"), (122, "mirror"),
+                           (12, "move"), (18, "move"), (46, "move"), (49, "move")]:
+            with self.subTest(seed=seed, transform=name):
+                case = mm.filled(pf.generate(seed))
+                row = mm.try_change(case, name, self.tmp, HD_BIN)
+                self.assertEqual(row["status"], "ok", row)
+
     def faulty(self, damage):
         def runner(cmd, **more):
             board = cmd[cmd.index("--input") + 1]

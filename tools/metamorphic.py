@@ -37,6 +37,10 @@ for two nets, and of two equal paths either one can be reported, so its items an
 compared. The place of a finding of a cut track is not compared either: a width finding is at the
 middle of its track, and of two parallel tracks every point is a nearest point.
 
+For these transformations the generator keeps arc gaps 2 micrometres from contact and
+the nominal clearance. At a tie, rounding a centre can change contact, which can also
+change the net of a touching track. The KiCad parity tests still use exact ties.
+
 Arcs are the exception to "the same value". KiCad 10.0.9 calculates the centre of an arc from the
 board coordinates of its three points and rounds it (CalcArcCenter, libs/kimath/src/trigo.cpp). So a
 move, a turn or a mirror changes its answers for arcs by a small amount, and a checker that agrees
@@ -343,6 +347,11 @@ def filled(case):
     return changed(case, items)
 
 
+def generate(seed):
+    """Use the same board for run, gen and parity, including the arc margin."""
+    return filled(pf.generate(seed, arc_margin=2000))
+
+
 def placed(case, place):
     return changed(case, [dump(place.item(parse(i))) for i in case.items])
 
@@ -544,7 +553,7 @@ def try_change(case, name, folder, hyperdrc, runner=subprocess.run, before=None)
 
 def run_seed(seed, names, hyperdrc, out, do_shrink=True, runner=subprocess.run):
     """The rows of one seed. A failing board, made smaller, goes to `out`."""
-    case = filled(pf.generate(seed))
+    case = generate(seed)
     rows, before = [], {}
     with tempfile.TemporaryDirectory(prefix="hd-meta-%d-" % seed) as tmp:
         for name in names:
@@ -611,7 +620,7 @@ def summary_text(s):
 def parity(seeds, names, hyperdrc, cli, runner=subprocess.run):
     """(seed, transformation, status, mismatch) for each changed board, checked with both checkers."""
     for seed in seeds:
-        case = filled(pf.generate(seed))
+        case = generate(seed)
         for name in names:
             change = transform(case, name)
             if change:
@@ -640,7 +649,7 @@ def main(argv=None, runner=subprocess.run):
     g.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "gen":
-        case = filled(pf.generate(a.seed))
+        case = generate(a.seed)
         change = transform(case, a.transform)
         if change is None:
             print("seed %d has no track to cut" % a.seed, file=sys.stderr)

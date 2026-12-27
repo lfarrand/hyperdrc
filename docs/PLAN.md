@@ -3595,6 +3595,19 @@ seeds 0 to 199 in four parts (`python_metamorphic_seeds_*`).
   Its own findings for arcs change when the board moves: on 6 generated boards `kicad-cli` gave one
   clearance finding more or less after a move, and HyperDRC with the arc circle of pull request #25
   agreed with KiCad before and after. The tool sets aside a change of not more than 0.0005 mm for arcs.
+- *Limits for arcs.* On 2026-12-27 we checked both boards of 43 reduced cases with
+  KiCad 10.0.9. KiCad changed its findings in 36 cases. Moving seed 7 added a
+  clearance finding at 0.0285 mm. Cutting a track in seed 9 changed one clearance
+  finding at 0.1003 mm into two at 0.1003 and 0.0115 mm. The transformation test
+  now sets the generated gap for an arc pair, an arc and a track or a round corner
+  at least 2 µm from contact and the nominal limit. This keeps the gap away from
+  the 0.5 µm reduction in the limit and the rounding of the centre. The KiCad
+  comparison still uses exact ties. No seed or finding type is excluded.
+- *Seven checker differences.* In seeds 12, 18, 46 and 49 the distance to a
+  segment comes from the last candidate that hits the arc. For seed 66, the
+  physical creepage search uses net names to order the graph and the search.
+  In both transformations of seed 122, the choice between a keepout and a rule
+  is independent of the position of the finding.
 - *A cut.* It changes the length of a track and the angle between two tracks. Each piece can also
   have its own copper or edge finding, but the finding of the whole track must stay.
 - *Sequence.* In a group of touching items with no pad, KiCad gives each item the net of the first
@@ -3620,7 +3633,10 @@ item is done when the `coverage` job on GitHub shows the number in its summary a
   lines of `src` (17.5%); with three more boards the number was 1,298 of 8,020 (16.2%). Rebased
   onto `5593b38` (PRs #26, #28, #32) with item 40 (`src/input.cpp`), the 13 demo boards and 72
   test boards do not run 1,460 of 9,583 lines (15.2%). GCC 13.3.0 on Ubuntu 24.04 x86-64 (a
-  container on macOS) gave these numbers, not the GitHub runner.
+  container on macOS) gave these numbers, not the GitHub runner. With items 34, 40, 112
+  and the integer geometry changes, 13 demos and 100 test boards leave 1,930 of 10,896
+  lines untested (17.7%). This includes the 280 lines of the polygon module. Its own
+  tests run separately.
 - *The gate.* `tools/compared_coverage.py` runs the boards and reads the counters with `gcov`.
   It fails when the number is above `tools/compared_coverage.json`. It also fails when a demo
   board, a test board, a source file or a counter is missing. It does not use the counters of

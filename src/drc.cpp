@@ -2275,9 +2275,20 @@ struct Checker {
                 net_limit[ni] = kicad_mode && conditional ? worst : std::max(net_limit[ni], target);
             }
         };
-        for (std::size_t na = 0; na < nn; ++na) {
+        // Net numbers follow the order of items in the file. In the physical model a
+        // change of search direction or graph node order can pick another face for a
+        // tied shortest path. Use net names for both orders. Net zero stays first.
+        std::vector<std::size_t> order(nn);
+        std::iota(order.begin(), order.end(), 0);
+        if (!kicad_mode)
+            std::sort(order.begin() + 1, order.end(), [&](auto a, auto b) { return board.nets[a] < board.nets[b]; });
+        std::vector<std::size_t> node(nn);
+        for (std::size_t i = 0; i < nn; ++i) node[order[i]] = i;
+        for (std::size_t i = 0; i < nn; ++i) {
+            const std::size_t na = order[i];
             if (!has[na]) continue;
-            for (std::size_t nb = na + 1; nb < nn; ++nb) {
+            for (std::size_t j = i + 1; j < nn; ++j) {
+                const std::size_t nb = order[j];
                 if (!has[nb]) continue;
                 if (kicad_mode) {
                     if (box_gap(net_box[na], net_box[nb]) > worst) continue;
@@ -2371,7 +2382,7 @@ struct Checker {
                             if (here(0, i)) net.members[nn + k].push_back(&sheet.nets[0][i]);
                 std::vector<std::vector<creep::Piece>> conductors(net.members.size());
                 for (std::size_t c = 0; c < conductors.size(); ++c)
-                    for (const CreepCopper* m : net.members[c]) conductors[c].push_back(m->piece);
+                    for (const CreepCopper* m : net.members[c]) conductors[c < nn ? node[c] : c].push_back(m->piece);
                 net.engine = std::make_unique<creep::Network>(b, std::move(conductors), net_limit[ni], std::move(pairs[ni]));
                 stats.arcs_unreached += net.engine->kicad_unreached();
             }
@@ -2468,15 +2479,15 @@ struct Checker {
                 std::vector<std::size_t> which;
                 for (std::size_t k : ks)
                     if (!jobs[k].floats) {
-                        targets.emplace_back(jobs[k].nb, jobs[k].target);
+                        targets.emplace_back(node[jobs[k].nb], jobs[k].target);
                         which.push_back(k);
                     }
                 if (!targets.empty()) {
-                    std::vector<creep::Result> rs = net.engine->shortest(key.second, targets, !kicad_mode);
+                    std::vector<creep::Result> rs = net.engine->shortest(node[key.second], targets, !kicad_mode);
                     for (std::size_t i = 0; i < which.size(); ++i) {
                         Found f;
                         f.a = witness(net, key.second, rs[i].source_piece);
-                        f.b = witness(net, targets[i].first, rs[i].target_piece);
+                        f.b = witness(net, jobs[which[i]].nb, rs[i].target_piece);
                         f.r = std::move(rs[i]);
                         judge(jobs[which[i]], f);
                     }
@@ -2491,7 +2502,7 @@ struct Checker {
                     for (std::size_t g = 0; g < sheets[si].floats.size(); ++g)
                         if (!net.members[nn + g].empty() && comp[nn + sheet_floats[si][g]] == comp[key.second]) floats.emplace_back(nn + g, jobs[k].target);
                     if (floats.empty()) continue;
-                    std::vector<creep::Result> rs = net.engine->shortest(key.second, floats, true);
+                    std::vector<creep::Result> rs = net.engine->shortest(node[key.second], floats, true);
                     std::size_t best = rs.size();
                     for (std::size_t i = 0; i < rs.size(); ++i)
                         if (rs[i].found && (best == rs.size() || rs[i].distance < rs[best].distance)) best = i;
@@ -3179,8 +3190,10 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
         if (x.gap != y.gap) return x.gap < y.gap;
         // The rest only makes the order total: std::sort places equal findings by what else is in
         // the list, which depends on the thread count and on the selected checks.
-        return std::tie(x.pos.x, x.pos.y, x.layer, x.required, x.type, x.rule, x.rule_label, x.rule_severity) <
-               std::tie(y.pos.x, y.pos.y, y.layer, y.required, y.type, y.rule, y.rule_label, y.rule_severity);
+        // A keepout and a custom rule can both bar the same track. Choose the
+        // rule before the position so turning the board does not change it.
+        return std::tie(x.layer, x.required, x.type, x.rule, x.rule_label, x.rule_severity, x.pos.x, x.pos.y) <
+               std::tie(y.layer, y.required, y.type, y.rule, y.rule_label, y.rule_severity, y.pos.x, y.pos.y);
     });
     auto rank = [&](const Violation& v) { return severity_rank(v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity); };
     std::size_t kept = 0;

@@ -194,6 +194,7 @@ class Gen:
                         "track_width": [], "via_diameter": [], "hole_size": [], "annular_width": []}
         self.areas = []           # names of rule areas, for intersectsArea()
         self.creepage = False     # the board has creepage rules (creepage_rules())
+        self.arc_margin = 0
         self.shape = None         # a generator of its own when the board has track shape rules (shape_rules())
         self.cells = [(x, y) for x in range(self.W // self.CELL) for y in range(self.H // self.CELL)]
         self.r.shuffle(self.cells)
@@ -644,6 +645,15 @@ class Gen:
             angs = angs[::-1]
         return [(cx + R * math.cos(t), cy + R * math.sin(t)) for t in angs]
 
+    def arc_gap(self, kind="clearance"):
+        """The parity run tests exact ties. Transformation tests can move the
+        generated gap away from a tie without changing any random choices."""
+        gap = self.boundary_gap(kind)
+        for limit in [0] + self.targets[kind]:
+            if abs(gap - limit) < self.arc_margin:
+                return limit + (-self.arc_margin if gap < limit else self.arc_margin)
+        return gap
+
     def m_arc_track(self):
         cx, cy = self.cell()
         R = self.r.randint(800000, 3000000)
@@ -651,7 +661,7 @@ class Gen:
         a0, span = self.r.uniform(-math.pi, math.pi), self.r.uniform(0.5, 4.5)
         s, m, e = self.arc_points(cx, cy, R, a0, span, self.r.random() < 0.5)
         self.arc(s, m, e, w1, lay, n1)
-        g = self.boundary_gap()
+        g = self.arc_gap()
         t = a0 + span * self.r.uniform(0.2, 0.8)
         inside = self.r.random() < 0.3 and R > 1500000
         d = R - (w1 + w2) / 2 - g if inside else R + (w1 + w2) / 2 + g
@@ -667,7 +677,7 @@ class Gen:
         cx, cy = self.cell()
         R1 = self.r.randint(800000, 2500000)
         w1, w2, (n1, n2), lay = self.width(), self.width(), self.nets2(), self.layer()
-        R2 = R1 + (w1 + w2) / 2 + self.boundary_gap()
+        R2 = R1 + (w1 + w2) / 2 + self.arc_gap()
         a0, span = self.r.uniform(-math.pi, math.pi), self.r.uniform(0.5, 3.5)
         self.arc(*self.arc_points(cx, cy, R1, a0, span, self.r.random() < 0.5), w=w1, layer=lay, net=n1)
         b0 = a0 + self.r.uniform(-0.5, 0.5)
@@ -828,7 +838,7 @@ class Gen:
         where = self.pick(["side", "side", "corner", "hole"] if self.corner else ["side", "side", "hole"])
         a = self.angle()
         g = (self.gap("edge_clearance") if where == "side" or (where == "hole" and self.axis(a))
-             else self.boundary_gap("edge_clearance"))
+             else self.arc_gap("edge_clearance") if where == "corner" else self.boundary_gap("edge_clearance"))
         if where == "side":
             x = self.r.randint(10000000, self.W - 10000000)
             y = w / 2 + g
@@ -951,9 +961,11 @@ def fmt_angle(a):
     return ("%g" % a) if a != int(a) else "%d" % int(a)
 
 
-def generate(seed):
-    """The Case of a seed. Equal seeds give byte-identical boards, projects and rules."""
-    return Gen(seed).build()
+def generate(seed, *, arc_margin=0):
+    """The Case of a seed. Equal inputs give byte-identical boards, projects and rules."""
+    gen = Gen(seed)
+    gen.arc_margin = arc_margin
+    return gen.build()
 
 
 # ---------------------------------------------------------------------------------------------
