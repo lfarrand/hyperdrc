@@ -393,5 +393,10 @@
     "seed": 104064934,
     "date": "2026-12-25",
     "cause": "KiCad rounds the nearest points of a buried via and a circular cutout before it tests the edge clearance. See round_edge_via."
+  },
+  {
+    "seed": 104070890,
+    "date": "2026-12-27",
+    "cause": "KiCad skips repeated corners of a round rectangle before it draws the four strokes. An extra stroke of zero length caused an extra clearance finding. See roundrect_ties."
   }
 ]

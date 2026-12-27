@@ -1,6 +1,12 @@
 {
   "kicad_version": "10.0.9",
   "boards": {
+    "roundrect_ties": {
+      "why": "Seed 104070890. At a corner radius ratio of 0.5, KiCad skips repeated corners before it draws the four strokes. All three pairs fail 1 nm below the limit. At the limit, only the pair at 60 degrees fails.",
+      "kicad": {
+        "clearance/error": 4
+      }
+    },
     "polygon_ties": {
       "why": "On pads at 30 and 45 degrees, KiCad rounds projections for tracks, circles and axis rectangles. Two simple polygons use squared point distances. An omitted corner radius differs from zero.",
       "kicad": {

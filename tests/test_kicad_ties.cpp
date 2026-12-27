@@ -63,6 +63,30 @@ Rules with_rules(const Board& b, Rules r, const std::string& text) {
 
 }  // namespace
 
+TEST_CASE("a fully rounded rectangle uses KiCad's four corner strokes at the limit", "[drc][kicad-ties]") {
+    // Seed 104070890. A duplicate at the right end gives a squared point
+    // distance 16,289 nm^2 below the limit. The stroke is 38,661 nm^2 above it.
+    Rules r = zero_rules();
+    r.clearance = 300000;
+    for (bool vertical : {false, true}) {
+        for (int delta : {-1, 0, 1}) {
+            CAPTURE(vertical, delta);
+            const std::string spacing = std::to_string((799500 + delta) / 1e6);
+            const std::string offset = vertical ? spacing + " 0" : "0 " + spacing;
+            const std::string rounded = vertical ? "0.5 0.8" : "0.8 0.5";
+            const std::string rect = vertical ? "0.5 1" : "1 0.5";
+            Pcb p;
+            p.raw("(footprint \"L:Q14\" (layer \"F.Cu\") (at 15 55 30)"
+                  " (pad \"1\" smd roundrect (at 0 0 30) (size " + rounded +
+                  ") (layers \"F.Cu\") (roundrect_rratio 0.5) (net 1 \"GND\"))"
+                  " (pad \"2\" smd rect (at " + offset + " 30) (size " + rect +
+                  ") (layers \"F.Cu\") (net 2 \"+5V\")))");
+            const auto result = check(p.str(), r);
+            CHECK(count(result, vt::kClearance) == (delta < 0 ? 1u : 0u));
+        }
+    }
+}
+
 TEST_CASE("touching at a required distance of 0: only shapes measured from their outline collide",
           "[drc][kicad-ties]") {
     Rules r = zero_rules();

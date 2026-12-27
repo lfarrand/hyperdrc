@@ -469,7 +469,10 @@ gives a note, and the board is not fully checked (exit 3):
   collisions (`kicad_int.hpp`: the nearest point rounded through `rescale`, squared distances
   compared as integers). Two simple polygons use the four squared point distances.
   A segment or axis-aligned rectangle against a simple polygon uses rounded projections.
-  A round rectangle has a stroke on each side of its inner rectangle. A chamfered pad
+  A round rectangle has a stroke on each side of its inner rectangle. If the inner
+  rectangle has zero width or height, KiCad skips consecutive duplicate corners.
+  It then reads the points in a cycle to make four strokes. A stroke of zero
+  length uses the point distance test. See `roundrect_ties`. A chamfered pad
   has one polygon. For clearance and connectivity, `pad_outlines` uses the project
   tolerance to make the chords of any remaining round corners. For two pours, the
   checker rounds the distance between the nearest points and uses the full clearance.

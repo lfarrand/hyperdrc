@@ -1969,7 +1969,7 @@ beyond the limit.
 
 #### 24. Failed seeds become a permanent list (in progress)
 
-On 2026-12-27 the list had 79 seeds. The first 53 came from issue #22.
+On 2026-12-27 the list had 80 seeds. The first 53 came from issue #22.
 The edit history has seed 103893554. The comments have the other 52.
 The six later cases from that issue are in the groups below.
 
@@ -1994,11 +1994,18 @@ KiCad 10.0.9 to check them again. All 46 findings in scope agreed on `d1eaa161`.
   Both found a 2.2986 mm path from a track to an arc. The earlier extra finding
   could be related to the KiCad defect in item 21, cause 4. We could not confirm this.
 
-Pull request #30 covers nine more seeds. Two cover the track angle calculation (item 27).
+Pull request #30 covers ten more seeds. Two cover the track angle calculation (item 27).
 Five test the order of the arcs in the connectivity check. Seed 104061373 tests
 the annular width of a turned pad. Seed 104064934 tests a buried via next to a
 circular cutout. The `round_edge_via` board keeps the original geometry when
 the generator changes.
+
+The [run on 2026-12-27](https://github.com/lfarrand/hyperdrc/actions/runs/52033100414)
+found one extra clearance violation on seed 104070890. The inner rectangle of a
+rounded pad had zero height. KiCad removes consecutive duplicate corners before it
+draws the four strokes. The extra stroke at the right end changed the distance
+at the limit. The `roundrect_ties` board tests both orientations at the limit
+and 1 nm on each side.
 
 The nightly workflow now has one concurrency group for each pull request, because a
 push to one pull request cancelled the run of a different one. The pull request job checks the list

@@ -260,6 +260,24 @@ def full_circle():
     return full_circle_arc("circle")
 
 
+def roundrect_ties():
+    """Seed 104070890. The inner rectangle has zero height or zero width."""
+    b = Board("roundrect_ties", default_class={"clearance": 0.3})
+    b.outline(0, 0, 40, 60)
+    for i, delta in enumerate((-1, 0, 1)):
+        d = (799500 + delta) / 1e6
+        # The 60 degree case needs the zero-length stroke at the first corner.
+        for row, (vertical, angle) in enumerate(((False, 30), (True, 30), (False, 60))):
+            rounded = ('(size %s) (layers "F.Cu" "F.Mask") (roundrect_rratio 0.5) (net %d "A")'
+                       % ("0.5 0.8" if vertical else "0.8 0.5", b.net("A")))
+            rect = ('(size %s) (layers "F.Cu" "F.Mask") (net %d "B")'
+                    % ("0.5 1" if vertical else "1 0.5", b.net("B")))
+            b.footprint("Q%d" % (13 + i + 3 * row), 5 + 10 * i, 55 - 10 * row, angle,
+                        [("1", "smd", "roundrect", (0, 0), 0, rounded),
+                         ("2", "smd", "rect", (d, 0) if vertical else (0, d), 0, rect)])
+    return b
+
+
 def polygon_ties():
     """The lower edge of a 30 degree pad goes from (-616025,933013) to (1116025,-66987) nm."""
     b = Board("polygon_ties")
@@ -2228,7 +2246,7 @@ CREEPAGE_BOARDS = [creep_ties, creep_gap, creep_conditional, creep_slot, creep_n
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge,
               full_polygon, full_graphic, full_track, full_pad, full_circle]
 
-BOARDS = ARC_BOARDS + [polygon_ties, zone_ties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, annular_max, via_types,
+BOARDS = ARC_BOARDS + [roundrect_ties, polygon_ties, zone_ties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, annular_max, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit, hole_ties,
           zone_islands, straight_graphics, literal_classes, numeric_pad_net, rule_stack,

@@ -170,6 +170,12 @@ void basic_shape(Builder& out, PadShapeKind shape, const PadGeom& g) {
                 td = {std::trunc(g.delta.x / 2), std::trunc(g.delta.y / 2)};
             }
             std::vector<Vec> pts = rect_corners(hx, hy, td);
+            // PAD::buildEffectiveShape appends corners to SHAPE_LINE_CHAIN before
+            // rotation. Append skips consecutive duplicates. CPoint wraps the
+            // remaining points to draw four strokes. A zero-length stroke uses
+            // a different distance calculation at a clearance limit (104070890).
+            if (r > 0 && hx == 0) pts = {pts[0], pts[2], pts[0], pts[2]};
+            if (r > 0 && hy == 0) pts = {pts[0], pts[1], pts[0], pts[0]};
             for (auto& p : pts) p = out.place(p);
             out.polygon(std::move(pts), r);
             return;
