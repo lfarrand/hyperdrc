@@ -1838,6 +1838,25 @@
       "kicad": {
         "clearance/error": 2
       }
+    },
+    "field_overbars_old": {
+      "why": "Pre-20210606 footprint field overbar conversion inside (effects ...): fp_text value, property, legacy module, hidden user text, literal non-match, and fp_text without effects.",
+      "kicad": {
+        "items_not_allowed/error": 5
+      }
+    },
+    "field_overbars_at": {
+      "why": "Version 20210606 boundary: footprint field overbars are not converted even when (effects ...) is present.",
+      "kicad": {
+        "items_not_allowed/error": 2
+      }
+    },
+    "thin_courtyards": {
+      "why": "Thin courtyards collapsed by 5 um shrink (8 um, 10 um) or zero-triangle triangulation (10.01 um -> 10 nm, seeds 69, 170, 174) vs 12 um control and SH_SEGMENT straight track hit.",
+      "kicad": {
+        "items_not_allowed/error": 2,
+        "track_dangling/warning": 2
+      }
     }
   }
 }

@@ -133,39 +133,6 @@ A type that is not selected is not checked. The summary and the report list thes
 (`checks`, section 6), and the exit code is 3 when there are no violations. Do a full run before
 you call the board clean.
 
-A program that has the board as text can send it to standard input, with no temporary file:
-
-```bash
-hyperdrc --input - --project my_board.kicad_pro --rules my_board.kicad_dru --report - < my_board.kicad_pcb
-```
-
-HyperDRC then finds no file by name. Give the project with `--project`, or use `--no-project`.
-Without one of these options the exit code is 64. Give the custom rules with `--rules`. Without
-`--rules`, no custom rule is applied, and `custom_rules` in the report is `null`. Empty input
-and input that is cut off are errors (exit code 1). With the same project
-and rules, the report is the same as the report for the file, but `source` is `-`.
-
-### Select the checks
-
-Use `--only` or `--skip` for a faster run after an edit:
-
-```bash
-hyperdrc --input board.kicad_pcb --only clearance,shorting_items   # only these two types
-hyperdrc --input board.kicad_pcb --skip creepage                   # all types but this one
-```
-
-- Give the types as a list with commas and no spaces. You can repeat each option.
-- With the two options together, HyperDRC checks the types of `--only` that are not in `--skip`.
-- `hyperdrc --help` lists the types. An unknown type, or a selection with no type, is an error
-  (exit code 64).
-- The findings of a selected type are the same as in a full run.
-- HyperDRC does not read the items that no selected check uses. Thus it does not find an error in
-  the file inside such an item.
-
-A type that is not selected is not checked. The summary and the report list these types
-(`checks`, section 6), and the exit code is 3 when there are no violations. Do a full run before
-you call the board clean.
-
 ## 4. Rules
 
 HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad uses:
@@ -891,9 +858,6 @@ Read these limits before you use one of these reports as a sign-off:
   know. Each one gives the note "unknown item kind" with its name, and the exit code is 3 when
   there is no violation.
 - Silkscreen overlap and clearance and solder mask bridges.
-
-`items_not_checked` in the report's `stats` counts unread items on copper layers, the scaled
-footprints and the items of an unknown kind.
 
 `items_not_checked` in the report's `stats` counts unread items on copper layers, the scaled
 footprints and the items of an unknown kind.

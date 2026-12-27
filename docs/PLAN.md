@@ -2243,11 +2243,6 @@ On `55966121`, an extra stroke of zero length at the right end of the pad
 gave a short. KiCad 10.0.9 and `a66b7d75` reported a clearance warning.
 The generator for pull request #31 keeps the same pad, track and rule.
 
-Seed 1571 keeps a track 1 nm from a fully rounded pad on B.Cu.
-On `55966121`, an extra stroke of zero length at the right end of the pad
-gave a short. KiCad 10.0.9 and `a66b7d75` reported a clearance warning.
-The generator for pull request #31 keeps the same pad, track and rule.
-
 The [run on 2026-12-27](https://github.com/lfarrand/hyperdrc/actions/runs/52033100414)
 found one extra clearance violation on seed 104070890. The inner rectangle of a
 rounded pad had zero height. KiCad removes consecutive duplicate corners before it

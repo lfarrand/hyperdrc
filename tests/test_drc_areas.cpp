@@ -487,6 +487,44 @@ TEST_CASE("'A' as a courtyard: a footprint's own", "[drc][dru][area]") {
     CHECK(under("A.intersectsArea('A')").empty());
 }
 
+TEST_CASE("thin courtyards collapsed by shrink or triangulation do not hit footprint predicates", "[drc][areas]") {
+    // Seeds 69, 170, 174: courtyards <= 10 um collapse to empty after the 5 um shrink;
+    // a 10.01 um courtyard shrinks to 10 nm and produces zero triangles in KiCad, so
+    // SHAPE_POLY_SET::Collide returns false for footprints (SH_COMPOUND) while a
+    // straight track (SH_SEGMENT) still tests the shrunk polygon directly.
+    Board b = read_board(R"((kicad_pcb (version 20240108) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+        (net 0 "") (net 1 "A")
+        (gr_rect (start -10 -10) (end 50 30) (layer "Edge.Cuts"))
+        (footprint "L:C" (layer "B.Cu") (at 5 5 180) (uuid "fp-sliver") (property "Reference" "C0") (attr allow_missing_courtyard)
+            (fp_rect (start -2 -0.005005) (end 2 0.005005) (stroke (width 0.05)) (fill no) (layer "F.CrtYd")))
+        (footprint "L:C" (layer "F.Cu") (at 15 5) (uuid "fp-8um") (property "Reference" "C1") (attr allow_missing_courtyard)
+            (fp_rect (start -1 -0.004) (end 1 0.004) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:C" (layer "F.Cu") (at 25 5) (uuid "fp-10um") (property "Reference" "C2") (attr allow_missing_courtyard)
+            (fp_poly (pts (xy -2 -0.005) (xy 2 -0.005) (xy 2 0.005) (xy -2 0.005)) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:C" (layer "F.Cu") (at 35 5) (uuid "fp-ok") (property "Reference" "C3") (attr allow_missing_courtyard)
+            (fp_rect (start -1 -0.006) (end 1 0.006) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (segment (start 4 5) (end 6 5) (width 0.2) (layer "F.Cu") (net 1) (uuid "trk-sliver"))
+        (segment (start 14 5) (end 16 5) (width 0.2) (layer "F.Cu") (net 1) (uuid "trk-8um"))
+    ))");
+    auto disallow = [&](const std::string& cond, const std::string& what) {
+        Rules r;
+        r.custom = std::make_shared<RuleFile>(parse_rule_file(
+            "(version 1) (rule p (condition \"" + cond + "\") (constraint disallow " + what + "))", {{"F.Cu"}, {"B.Cu"}}));
+        std::vector<std::string> uuids;
+        for (const Violation& v : run_drc(b, r).violations)
+            if (v.type == vt::kNotAllowed) uuids.push_back(v.items.front().kind == ItemKind::Footprint
+                                                                    ? b.footprints[static_cast<std::size_t>(v.items.front().index)].uuid
+                                                                    : b.tracks[static_cast<std::size_t>(v.items.front().index)].uuid);
+        return uuids;
+    };
+    CHECK(disallow("A.insideBackCourtyard('A')", "footprint") == std::vector<std::string>{"fp-ok"});
+    CHECK(disallow("A.insideCourtyard('A')", "footprint") == std::vector<std::string>{"fp-ok"});
+    CHECK(disallow("A.intersectsBackCourtyard('A')", "footprint") == std::vector<std::string>{"fp-ok"});
+    // Straight track (SH_SEGMENT) still hits the 10 nm shrunk courtyard of C0, but not C1 (empty).
+    CHECK(disallow("A.intersectsBackCourtyard('C0')", "track") == std::vector<std::string>{"trk-sliver"});
+    CHECK(disallow("A.intersectsBackCourtyard('C1')", "track").empty());
+}
+
 TEST_CASE("area conditions are evaluated on every layer of a pair", "[drc][dru][area]") {
     // Two through vias inside an area on B.Cu only: the rule holds on B.Cu, not F.Cu.
     Pcb p(false);

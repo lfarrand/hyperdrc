@@ -1515,6 +1515,7 @@ private:
         double width = 1270000;
         t.height = width;
         if (const auto* effects = n.find("effects")) {
+            apply_legacy_overbars(n, t.value);
             width = t.height = 1524000;
             if (const auto* justify = effects->find("justify"))
                 for (const auto& word : justify->items) {
@@ -2559,11 +2560,6 @@ private:
                 notes_.add("zone fill with a vertex other than xy not checked", c.line);
                 continue;
             }
-            if (points.unsupported) {
-                b_.incomplete_geometry = true;
-                notes_.add("zone fill with a vertex other than xy not checked", c.line);
-                continue;
-            }
             if (points.layer < 0 || points.ring.size() < 3) continue;
             auto& dst = points.other ? z.other_fills : z.fills;
             polygons_.push_back({b_.zones.size(), dst.size(), std::move(points.ring), points.other});
@@ -2579,6 +2575,14 @@ private:
             notes_.add("zone fill drawn with a thick outline (pre-KiCad-6) read without it", n.line);
         }
         b_.zones.push_back(std::move(z));
+    }
+
+    // KiCad converts ~...~ to ~{...} inside parseEDA_TEXT when parsing (effects ...)
+    // on files before 20210606 (pcb_io_kicad_sexpr_parser.cpp:750).
+    void apply_legacy_overbars(const SNode& n, std::string& text) const {
+        if (version_ >= 20210606) return;
+        for (const auto& c : n.items)
+            if (c.is_list && c.head() == "effects") text = new_overbar(text);
     }
 
     // A footprint's (property NAME TEXT ...) or (fp_text KIND TEXT ...), put in its fields as
@@ -2618,7 +2622,9 @@ private:
                     return;
                 }
             }
-            if (name == "ki_fp_filters" || name == "Footprint" || set(name)) return;
+            if (name == "ki_fp_filters" || name == "Footprint") return;
+            apply_legacy_overbars(n, text);
+            if (set(name)) return;
             // Its ordinal, which names a field that has no name: from 42 up.
             const int ordinal = 42 + own++;
             if (name.empty()) name = "Field" + std::to_string(ordinal);
@@ -2627,6 +2633,7 @@ private:
         }
         for (const auto& [code, variable] : {std::pair{"%V", "${VALUE}"}, std::pair{"%R", "${REFERENCE}"}})
             for (std::size_t p = text.find(code); p != std::string::npos; p = text.find(code, p)) text.replace(p, 2, variable);
+        apply_legacy_overbars(n, text);
         if (name == "reference") set("Reference");
         else if (name == "value") set("Value");
         // Hidden text is a field to KiCad 10, named by how many there are already. A field with

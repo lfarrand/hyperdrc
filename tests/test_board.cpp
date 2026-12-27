@@ -930,6 +930,61 @@ TEST_CASE("old formats: overbars in net names", "[board][formats]") {
     CHECK(name(20210606, "~RESET~") == "~RESET~");
 }
 
+TEST_CASE("old formats: overbars in footprint fields and text require effects before 20210606", "[board][formats]") {
+    auto field = [](long version, const std::string& body, std::string_view name) {
+        Board b = read_board(old_board(version, body));
+        REQUIRE(b.footprints.size() == 1);
+        for (const FootprintField& f : b.footprints[0].fields)
+            if (f.name == name) return f.text;
+        return std::string("<missing>");
+    };
+    const std::string fp_val =
+        "(footprint \"L:F\" (layer \"F.Cu\") (at 0 0)"
+        " (fp_text reference \"~U1~\" (at 0 0) (layer \"F.SilkS\") (effects (font (size 1 1))))"
+        " (fp_text value \"~CLK~\" (at 0 2) (layer \"F.Fab\") (hide yes) (effects (font (size 1 1)))))";
+    CHECK(field(20210605, fp_val, "Value") == "~{CLK}");
+    CHECK(field(20210605, fp_val, "Reference") == "~{U1}");
+    CHECK(field(20210525, fp_val, "Value") == "~{CLK}");
+    CHECK(field(20210606, fp_val, "Value") == "~CLK~");
+    CHECK(field(20221018, fp_val, "Value") == "~CLK~");
+
+    const std::string fp_no_effects =
+        "(footprint \"L:F\" (layer \"F.Cu\") (at 0 0)"
+        " (fp_text reference \"F1\" (at 0 0) (layer \"F.SilkS\"))"
+        " (fp_text value \"~CLK~\" (at 0 2) (layer \"F.Fab\") (hide yes)))";
+    CHECK(field(20210605, fp_no_effects, "Value") == "~CLK~");
+
+    const std::string fp_prop =
+        "(footprint \"L:F\" (layer \"F.Cu\") (at 0 0)"
+        " (property \"Voltage\" \"~CLK~\" (at 0 2) (layer \"F.Fab\") (hide yes) (effects (font (size 1 1))))"
+        " (property \"ki_description\" \"~RAW~\"))";
+    CHECK(field(20210525, fp_prop, "Voltage") == "~{CLK}");
+    CHECK(field(20210525, fp_prop, "Description") == "~RAW~");
+    CHECK(field(20210606, fp_prop, "Voltage") == "~CLK~");
+
+    const std::string legacy_mod =
+        "(module \"L:F\" (layer \"F.Cu\") (tstamp 5A3BC0A1) (at 0 0)"
+        " (fp_text reference \"F1\" (at 0 0) (layer \"F.SilkS\") (effects (font (size 1 1))))"
+        " (fp_text value \"~CLK~\" (at 0 2) (layer \"F.Fab\") hide (effects (font (size 1 1))))"
+        " (fp_text user \"~EN~\" (at 0 4) (layer \"F.Fab\") hide (effects (font (size 1 1)))))";
+    CHECK(field(20171130, legacy_mod, "Value") == "~{CLK}");
+    CHECK(field(20171130, legacy_mod, "Field4") == "~{EN}");
+
+    // %V expands before overbar conversion, as in KiCad's parsePCB_TEXT.
+    const std::string fp_var =
+        "(footprint \"L:F\" (layer \"F.Cu\") (at 0 0)"
+        " (fp_text value \"~%V~\" (at 0 2) (layer \"F.Fab\") (hide yes) (effects (font (size 1 1)))))";
+    CHECK(field(20210605, fp_var, "Value") == "~{${VALUE}}~{}");
+
+    // Visible gr_text also converts when (effects ...) is present before 20210606.
+    Board b_old = read_board(old_board(20210605,
+        "(gr_text \"~CLK~\" (at 0 0) (layer \"F.SilkS\") (effects (font (size 1 1))))"
+        " (gr_text \"~CLK~\" (at 5 0) (layer \"F.SilkS\"))"));
+    REQUIRE(b_old.texts.size() == 2);
+    CHECK(b_old.texts[0].value == "~{CLK}");
+    CHECK(b_old.texts[1].value == "~CLK~");
+}
+
 TEST_CASE("old formats: the name of a zone's net wins over its number", "[board][formats]") {
     Board b = read_board(old_board(20171130, "(net 0 \"\") (net 1 GND) (net 2 VCC)"
                                              " (zone (net 1) (net_name VCC) (layer F.Cu) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))"

@@ -904,8 +904,9 @@ then the others in the order of the file. If a name occurs again, the last text 
 are in lists that the parser skips, so the reader takes the name and the text from the raw text
 (`leading_atoms`) and builds no tree. Some properties are not fields to KiCad, such as `Footprint`,
 and `Sheetname` in files before version 20230620. Hidden `fp_text user` is a field to KiCad 10.
-`getField()` gives the text as it is in the file. It is an empty string for each item that is not a
-footprint, not an undefined value, so `!=` can be true.
+`getField()` gives the text as KiCad loads it (for board versions before 20210606, legacy `~...~`
+overbars convert to `~{...}` when `(effects ...)` is present). It is an empty string for each item
+that is not a footprint, not an undefined value, so `!=` can be true.
 
 **Component classes.** A footprint has the classes of the board file
 (`Footprint::component_classes`) and those that the project assigns (`ClassAssignments`).
@@ -997,65 +998,6 @@ creepage query, the checker collects the same queries as a full run.
 It reports only selected findings. A project severity of `ignore` prevents
 that provider from making the query. The `--no-creepage` option also
 disables creepage queries.
-
-The two KiCad 10.0.9 packages can give different results on the same
-files. On Ubuntu x86-64, the 12 combinations of track, via or plated pad
-with the four clearance rules gave 10 `items_not_allowed` findings.
-The combined `zone_query_holes` board gave seven. The macOS package
-gave none on those 13 boards. HyperDRC follows the Ubuntu package on
-all platforms.
-
-The `zone_query_track` board keeps the 0.1205 mm gap from seed 104063293
-in pull request #49. On Ubuntu, KiCad applies the 0.12 mm clearance in
-rule `q` and reports a keepout error. On macOS, KiCad applies the 0.2 mm
-clearance of the default net class. It reports a clearance error and
-no keepout error. Without rule `q`, both packages give the macOS result.
-In all cases, KiCad also reports an isolated fill and an unconnected
-track end.
-
-KiCad 10.0.9 uses one cache entry for both intersection tests on the same area,
-item and layer. In the Ubuntu package that CI uses, copper clearance runs first.
-When a clearance condition tests a zone outline against an area, a later keepout
-test can use that result even if the fill stops at the boundary. The checker
-repeats the condition for nearby copper items to find those queries. For pours
-on different nets, KiCad tests the condition if the boxes of the fills on the
-layer meet. Each box includes all islands of the pour. The checker keeps the
-operand order and records only the zones that the condition actually tests.
-See `zone_query_track`, `zone_query_both` and `zone_query_twopours`.
-
-A custom rule can also call both functions. The first call sets the answer
-for that pour, area and layer, even if the answer is false or the rest of
-the condition fails. A name and a UUID can select the same area. A call
-skipped by a short circuit sets no answer. The checker evaluates these
-queries before the parallel checks and stores the results in the pour's
-area class. An implicit keepout can supply the answer for a later custom
-disallow rule. On `zone_query_mixed`, both KiCad packages report clearance
-errors on `either`, `different` and `reverse_both`. The two other tracks
-pass the 0.12 mm rule.
-
-The same cache also receives queries from the hole and physical clearance
-checks. Copper clearance and copper hole clearance skip items on the same
-nonzero net as the zone. Physical clearance has no such exclusion. Both hole
-checks require a drill. KiCad also tests each zone alone for physical
-clearance, even when the project disables clearance between items.
-HyperDRC evaluates these conditions for keepouts. It does not check physical
-distances. See `zone_query_holes`.
-
-KiCad also queries zones when it checks connections to pads, measures
-a creepage path or finds an edge within the largest edge clearance.
-On Ubuntu 10.0.9, thermal rules precede clearance rules, then creepage,
-then disallow. The checker uses this order before it binds the area
-classes. For edges it tests the fill first, then evaluates the rule
-without a layer. See `zone_query_providers`.
-
-When the outline and fill answers can differ, the checker follows the
-pad overrides and the connection and spoke rules in order. A solid
-connection skips the minimum. A zero minimum skips the gap. For a
-creepage condition on a shared area, a separate path search supplies
-the actual witnesses without adding findings or counters. A nearby
-item alone cannot prime the cache. On `zone_query_paths`, both KiCad
-packages report one missing spoke on the second pad and a 2.7 mm path
-at the first pour.
 
 KiCad 10.0.9 checks tracks in parallel (`testTrackClearances`). When eligible
 tracks near a pour can seed different cached answers for a shared area and

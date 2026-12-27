@@ -1,0 +1,8 @@
+(version 1)
+(rule f1_new (condition "A.Reference == 'F1' && A.getField('Value') == '~{CLK}'") (constraint disallow footprint))
+(rule f1_old (condition "A.Reference == 'F1' && A.getField('Value') == '~CLK~'") (constraint disallow footprint))
+(rule f2_prop (condition "A.Reference == 'F2' && A.getField('Voltage') == '~{CLK}'") (constraint disallow footprint))
+(rule f3_mod (condition "A.Reference == 'F3' && A.getField('Value') == '~{CLK}'") (constraint disallow footprint))
+(rule f4_noeff_new (condition "A.Reference == 'F4' && A.getField('Value') == '~{CLK}'") (constraint disallow footprint))
+(rule f4_noeff_old (condition "A.Reference == 'F4' && A.getField('Value') == '~CLK~'") (constraint disallow footprint))
+(rule f5_user (condition "A.Reference == 'F5' && A.getField('Field4') == '~{EN}'") (constraint disallow footprint))

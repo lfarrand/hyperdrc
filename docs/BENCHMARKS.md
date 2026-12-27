@@ -453,25 +453,6 @@ This run compared filled board rectangles for missing connections only.
 The demo rows are from 2026-12-25 against KiCad 10.0.9. The MPS_Switching_Cell row is from
 2026-11-17 against KiCad 10.0.8, before the four types of 2026-12-24 were in scope.
 
-For `isolated_copper`, the KiCad JSON gives the zone UUID for each island.
-The comparison keeps repeated occurrences. For `starved_thermal`, it checks
-the zone and pad UUIDs, the layer and the counts that KiCad gives. These are the required
-and actual spoke counts or the number of spokes to an isolated island.
-
-For `unconnected_items`, KiCad reports the edges of its ratsnest in a separate list.
-It can select different items when distances are equal. The comparison checks each
-edge against the clusters of its net. It rejects cycles and compares the count and
-severity per net. A zone can stand for more than one island. For a pair of zones the
-comparison also checks which clusters they touch. At 499 edges the comparison checks
-the reported part of the tree. The CLI does not list the full cluster membership.
-On fixtures and demos, `check_kicad.py --clusters bench.json bench-out` also
-uses KiCad's Python module. It checks the net and the full list of item UUIDs
-for every reported cluster. It checks the total edge count before KiCad's limit.
-This run compared filled board rectangles for missing connections only.
-
-The demo rows are from 2026-12-25 against KiCad 10.0.9. The MPS_Switching_Cell row is from
-2026-11-17 against KiCad 10.0.8, before the four types of 2026-12-24 were in scope.
-
 | Board | Both | Missed | Extra | Beyond KiCad's limit |
 |---|---:|---:|---:|---:|
 | ecc83-pp, pic_programmer, StickHub, complex_hierarchy, kit-dev-coldfire-xilinx_5213, video, MPS_Switching_Cell | 0 | 0 | 0 | 0 |
