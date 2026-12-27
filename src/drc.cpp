@@ -751,8 +751,7 @@ struct Checker {
 
     void build_shapes() {
         largest = std::max(rules.max_distance(), max_override());
-        drc_max_clearance = std::max(largest, 1000000.0);
-        for (const Zone& z : board.zones) drc_max_clearance = std::max(drc_max_clearance, z.clearance.value_or(0.0));
+        drc_max_clearance = copper_tree_clearance();
         const int nl = static_cast<int>(board.copper_layers.size());
         const std::uint64_t all_layers = span_mask(0, nl - 1);
         for (std::size_t i = 0; i < board.tracks.size(); ++i) {

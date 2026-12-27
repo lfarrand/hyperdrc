@@ -1371,14 +1371,22 @@ private:
 
     // The points of a (pts (xy x y) ...) list in the raw text, quickly: fills are most of the
     // coordinates in a large board.
-    static void raw_points(std::string_view raw, int line, std::vector<Vec>& out) {
+    static bool raw_points(std::string_view raw, int line, std::vector<Vec>& out) {
         std::size_t at = raw.find("(pts");
-        if (at == std::string_view::npos) return;
+        if (at == std::string_view::npos) return false;
+        at += 4;
+        // KiCad allows whitespace after '('. Check every opening parenthesis
+        // before reading any points. Use the tree for the whole fill if even
+        // one vertex has another spelling or is an arc.
         std::size_t count = 0;
-        for (auto p = at; (p = raw.find("(xy", p)) != std::string_view::npos; p += 3) ++count;
+        for (auto p = at; (p = raw.find('(', p)) != std::string_view::npos; p += 3) {
+            if (raw.size() - p < 4 || raw[p + 1] != 'x' || raw[p + 2] != 'y' || !scan::is_space(raw[p + 3]))
+                return false;
+            ++count;
+        }
         out.reserve(count);
         for (;;) {
-            at = raw.find("(xy", at);
+            at = raw.find('(', at);
             if (at == std::string_view::npos) break;
             at += 3;
             double v[2];
@@ -1392,62 +1400,75 @@ private:
             }
             out.push_back({v[0], v[1]});
         }
+        return true;
     }
 
-    // The layer name of a filled_polygon in the raw text, or empty.
-    static std::string_view raw_layer_name(std::string_view raw) {
-        std::size_t at = raw.find("(layer");
-        if (at == std::string_view::npos) return {};
-        std::size_t q = raw.find('"', at);
-        std::size_t close = raw.find(')', at);
-        if (q == std::string_view::npos || q > close) {  // unquoted
-            std::size_t b = at + 6;
-            while (b < raw.size() && raw[b] == ' ') ++b;
-            return close == std::string_view::npos ? std::string_view{} : raw.substr(b, close - b);
-        }
-        std::size_t e = raw.find('"', q + 1);
-        if (e == std::string_view::npos) return {};
-        return raw.substr(q + 1, e - q - 1);
-    }
-
-    // True if a filled_polygon names its layer, known or not.
-    bool has_layer(const SNode& fill) const {
-        return fill.skipped ? text_.substr(fill.raw_begin, fill.raw_end - fill.raw_begin).find("(layer") != std::string_view::npos
-                            : fill.find("layer") != nullptr;
+    // Use the tree for escaped names and for all but plain layer fields.
+    static std::optional<std::string_view> raw_layer_name(std::string_view raw) {
+        constexpr std::string_view space = " \t\r\n";
+        const auto at = raw.find("(layer");
+        if (at == std::string_view::npos) return std::nullopt;
+        const auto start = raw.find_first_not_of(space, at + 6);
+        if (start == std::string_view::npos) return std::nullopt;
+        const bool quoted = raw[start] == '"';
+        if (!quoted && start == at + 6) return std::nullopt;  // a longer keyword
+        const auto first = start + (quoted ? 1 : 0);
+        const auto end = quoted ? raw.find('"', first) : raw.find_first_of(" \t\r\n()", first);
+        if (end == std::string_view::npos || end == first) return std::nullopt;
+        const auto name = raw.substr(first, end - first);
+        if (name.find('\\') != std::string_view::npos) return std::nullopt;
+        return name;
     }
 
     struct FillPoints {
         int layer = -1;
         bool other = false;
         std::vector<Vec> ring;
+        bool unsupported = false;
     };
 
     FillPoints read_fill(const SNode& c, int default_layer = -1, bool default_other = false) const {
         FillPoints points;
-        auto& [layer, other, ring] = points;
-        std::string_view lname;
+        auto& [layer, other, ring, unsupported] = points;
+        auto set_layer = [&](std::string_view name) {
+            layer = b_.copper_index(name);
+            if (layer < 0) {
+                layer = non_copper_layer_index(name);
+                other = layer >= 0;
+            }
+        };
+        const SNode* fill = &c;
+        SNode parsed;
         if (c.skipped) {
             const auto raw = text_.substr(c.raw_begin, c.raw_end - c.raw_begin);
-            lname = raw_layer_name(raw);
-            raw_points(raw, c.line, ring);
-        } else {
-            if (const SNode* l = c.find("layer"); l && l->size() > 1) lname = l->atom_at(1);
-            if (const SNode* pts = c.find("pts")) {
-                ring.reserve(pts->size());
-                for (const auto& p : pts->items)
-                    if (p.is_list && p.head() == "xy") ring.push_back(point(p));
+            if (const auto l = raw_layer_name(raw); l && raw_points(raw, c.line, ring)) {
+                set_layer(*l);
+                return points;
             }
+            parsed = parse_sexpr(raw);
+            fill = &parsed;
         }
-        if (!lname.empty()) {
-            layer = b_.copper_index(lname);
-            if (layer < 0) {
-                layer = non_copper_layer_index(lname);
-                if (layer >= 0) other = true;
-            }
-        }
-        if (layer < 0 && default_layer >= 0 && !has_layer(c)) {  // KiCad 5: the zone's layer
+        if (const SNode* l = fill->find("layer")) {
+            if (l->size() > 1) set_layer(l->atom_at(1));
+        } else {  // KiCad 5: the zone's layer
             layer = default_layer;
             other = default_other;
+        }
+        try {
+            if (const SNode* pts = fill->find("pts")) {
+                ring.reserve(pts->size());
+                for (const auto& p : pts->items) {
+                    if (!p.is_list) continue;
+                    if (p.head() != "xy") {
+                        unsupported = true;
+                        break;
+                    }
+                    ring.push_back(point(p));
+                }
+            }
+        } catch (const ParseError&) {
+            if (fill == &c) throw;
+            throw ParseError("filled_polygon: bad coordinate", c.line);
         }
         return points;
     }
@@ -1580,6 +1601,11 @@ private:
                 const int fallback = z.layers ? static_cast<int>(std::countr_zero(z.layers))
                                               : (z.other_layers ? static_cast<int>(std::countr_zero(z.other_layers)) : -1);
                 points = read_fill(c, fallback, fallback_other);
+            }
+            if (points.unsupported) {
+                b_.incomplete_geometry = true;
+                notes_.add("zone fill with a vertex other than xy not checked", c.line);
+                continue;
             }
             if (points.layer < 0 || points.ring.size() < 3) continue;
             auto& dst = points.other ? z.other_fills : z.fills;

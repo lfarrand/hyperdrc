@@ -673,6 +673,12 @@
         "clearance/error": 4
       }
     },
+    "class_priorities": {
+      "why": "in net_settings schema version 4, omitted netclass priority defaults to -1 (not list order), explicit -1 beats 0, and equal priorities break ties alphabetically by class name",
+      "kicad": {
+        "clearance/error": 2
+      }
+    },
     "edge_npth_and_multi": {
       "why": "corpus root cause #5 (sensor-watch, inkplate-6): copperless NPTH pads (circle+round, oval+round, circle+oblong with size <= drill on F&B.Cu) get no copper_edge_clearance (PAD::IsOnCopperLayer is false regardless of drill shape), NPTH pad with an annular ring gets one, PTH pad near a multi-segment Edge.Cuts corner gets one (KiCad stops at the first R-tree hit), and a track near two Edge.Cuts segments gets both under --all-track-errors",
       "kicad": {

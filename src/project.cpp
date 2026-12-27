@@ -52,6 +52,14 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
 
     const Json* ns = project.get("net_settings");
     if (!ns) return;
+    // KiCad 10.0.9 (common/netclass.cpp:61, common/project/net_settings.cpp:135,449,975):
+    // NETCLASS defaults to priority -1, explicit numeric priorities are kept as written
+    // (including negative ones), and migrateSchema3to4() assigns 0-based list order to
+    // non-Default classes only when net_settings.meta.version is in [0, 3].
+    bool migrate_priorities = false;
+    if (const Json* meta = ns->get("meta"); meta && meta->is_object())
+        if (const Json* ver = meta->get("version"); ver && ver->is_number())
+            migrate_priorities = ver->number >= 0 && ver->number < 4;
     std::set<std::string> defined;
     if (const Json* classes = ns->get("classes"); classes && classes->is_array()) {
         int index = 0;
@@ -75,15 +83,23 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
                 for (std::size_t i = 0; i < std::size(kNetClassParameters); ++i)
                     if (const Json* v = c.get(kNetClassParameters[i]); v && v->is_number()) nc.parameters |= 1u << i;
                 if (has_tuning) nc.parameters |= kTuningProfileBit;
-                const Json* prio = c.get("priority");
-                nc.priority = (prio && prio->is_number() && prio->number >= 0 && prio->number < kDefaultPriority) ? static_cast<int>(prio->number) : index;
+                if (migrate_priorities) {
+                    nc.priority = index;
+                } else {
+                    const Json* prio = c.get("priority");
+                    if (prio && prio->is_number() && prio->number >= std::numeric_limits<int>::min() &&
+                        prio->number <= kDefaultPriority)
+                        nc.priority = static_cast<int>(prio->number);
+                    else
+                        nc.priority = -1;
+                }
                 rules.classes[name->string] = nc;
+                ++index;
             }
             // KiCad 6/7 keep each class's members in the class itself.
             if (const Json* nets = c.get("nets"); nets && nets->is_array())
                 for (const Json& n : nets->array)
                     if (n.is_string()) rules.assignments[n.string].push_back(name->string);
-            ++index;
         }
     }
     auto check_defined = [&](const std::string& cls) {

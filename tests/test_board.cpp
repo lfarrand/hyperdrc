@@ -1034,3 +1034,37 @@ TEST_CASE("non-copper zone layers, wildcards and fills", "[board][zone]") {
         CHECK(b.zones[2].other_fills[0].layer == 6);
     }
 }
+
+TEST_CASE("filled_polygon falls back to full parsing on whitespace after '(' or non-xy vertices", "[board][zone]") {
+    const std::string spaced =
+        "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user))\n"
+        "  (zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (filled_areas_thickness no) (fill yes)\n"
+        "    (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)))\n"
+        "    (filled_polygon (layer \"F.Cu\") (pts ( xy 0 0) ( xy 10 0) ( xy 10 10) ( xy 0 10))))\n"
+        "  (zone (net 0) (layer \"F.SilkS\") (fill yes)\n"
+        "    (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5) (xy 0 5)))\n"
+        "    (filled_polygon ( layer \"F.SilkS\") (pts ( xy 1 1) ( xy 4 1) ( xy 4 4) ( xy 1 4))))\n"
+        ")\n";
+    for (unsigned threads : {1u, 4u}) {
+        const Board b = read_board(spaced, nullptr, threads);
+        CHECK_FALSE(b.incomplete_geometry);
+        REQUIRE(b.zones.size() == 2);
+        REQUIRE(b.zones[0].fills.size() == 1);
+        CHECK(b.zones[0].fills[0].layer == 0);
+        CHECK(b.zones[0].fills[0].poly.edge_count() == 4);
+        REQUIRE(b.zones[1].other_fills.size() == 1);
+        CHECK(b.zones[1].other_fills[0].layer == 5);
+        CHECK(b.zones[1].other_fills[0].poly.edge_count() == 4);
+    }
+
+    const std::string arc_fill =
+        "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal))\n"
+        "  (zone (net 1) (layer \"F.Cu\") (fill yes)\n"
+        "    (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10)))\n"
+        "    (filled_polygon (layer \"F.Cu\") (pts (xy 0 0) (arc (start 0 0) (mid 5 5) (end 10 0)) (xy 10 10))))\n"
+        ")\n";
+    const Board bad = read_board(arc_fill);
+    CHECK(bad.incomplete_geometry);
+    CHECK(has_note(bad, "zone fill with a vertex other than xy not checked"));
+    CHECK(bad.zones.at(0).fills.empty());
+}

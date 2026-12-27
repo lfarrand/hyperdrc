@@ -3,8 +3,11 @@
 #include "hd/cli.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +16,16 @@
 #include <optional>
 #include <sstream>
 #include <system_error>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "hd/board.hpp"
 #include "hd/checks.hpp"
@@ -391,6 +404,90 @@ bool same_file(const std::string& a, const std::string& b) {
     return fs::weakly_canonical(a, ec) == fs::weakly_canonical(b, ec);
 }
 
+class FileBuf : public std::streambuf {
+    std::FILE* f_;
+public:
+    explicit FileBuf(std::FILE* f) : f_(f) {}
+protected:
+    int_type overflow(int_type c) override {
+        if (c == traits_type::eof()) return traits_type::not_eof(c);
+        return std::fputc(c, f_) == EOF ? traits_type::eof() : c;
+    }
+    std::streamsize xsputn(const char* s, std::streamsize n) override {
+        return n <= 0 ? 0 : static_cast<std::streamsize>(std::fwrite(s, 1, static_cast<std::size_t>(n), f_));
+    }
+};
+
+// Creates a new exclusive temporary file next to `path`, writes through it, and renames it into
+// place so a failed write never truncates `path` and no existing file (including inputs) is clobbered.
+template <class WriteFn>
+void write_report_atomic(const std::string& path, const std::vector<std::string>& inputs, WriteFn&& write_fn) {
+    static std::atomic<std::uint64_t> seq{0};
+#ifdef _WIN32
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    std::string tmp;
+    int fd = -1;
+    for (int attempt = 0; attempt < 1024; ++attempt) {
+        tmp = path + ".hyperdrc-tmp-" + std::to_string(pid) + "-" + std::to_string(++seq);
+        bool clashes = false;
+        for (const auto& f : inputs)
+            if (same_file(tmp, f)) {
+                clashes = true;
+                break;
+            }
+        if (clashes) continue;
+#ifdef _WIN32
+        fd = ::_wopen(fs::path(tmp).c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+        fd = ::open(tmp.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+#endif
+        if (fd >= 0) break;
+        if (errno != EEXIST) throw std::runtime_error("cannot write " + path);
+    }
+    if (fd < 0) throw std::runtime_error("cannot write " + path);
+
+    std::error_code ec;
+#ifdef _WIN32
+    std::FILE* fp = ::_fdopen(fd, "wb");
+#else
+    std::FILE* fp = ::fdopen(fd, "wb");
+#endif
+    if (!fp) {
+#ifdef _WIN32
+        ::_close(fd);
+#else
+        ::close(fd);
+#endif
+        fs::remove(tmp, ec);
+        throw std::runtime_error("cannot write " + path);
+    }
+
+    bool ok = false;
+    try {
+        FileBuf buf(fp);
+        std::ostream os(&buf);
+        write_fn(os);
+        os.flush();
+        ok = static_cast<bool>(os) && !std::ferror(fp);
+    } catch (...) {
+        std::fclose(fp);
+        fs::remove(tmp, ec);
+        throw;
+    }
+    if (std::fclose(fp) != 0 || !ok) {
+        fs::remove(tmp, ec);
+        throw std::runtime_error("cannot write " + path);
+    }
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        throw std::runtime_error("cannot write " + path);
+    }
+}
+
 }  // namespace
 
 int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err) {
@@ -400,9 +497,9 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
 int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& out, std::ostream& err) {
     Options o;
     if (auto rc = parse(args, o, out, err)) return *rc;
+    // The files this run reads, or finds next to the board (a board on standard input has none).
+    std::vector<std::string> inputs;
     if (!o.report.empty() && o.report != "-") {
-        // The files this run reads, or finds next to the board (a board on standard input has none).
-        std::vector<std::string> inputs;
         if (!o.from_stdin()) inputs.push_back(o.input);
         if (!o.project.empty()) inputs.push_back(o.project);
         else if (!o.from_stdin()) inputs.push_back(project_for(o.input).string());
@@ -517,24 +614,9 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             if (o.report == "-") {
                 write_json(out, b, rules, r, o.input, report_timing, o.timing, !incomplete);
             } else {
-                // Write a temporary file next to the report and rename it into place, so a
-                // failed write never leaves a truncated report behind.
-                const std::string tmp = o.report + ".hyperdrc-tmp";
-                std::error_code ec;
-                {
-                    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-                    if (f) write_json(f, b, rules, r, o.input, report_timing, o.timing, !incomplete);
-                    if (f) f.close();
-                    if (!f) {
-                        fs::remove(tmp, ec);
-                        throw std::runtime_error("cannot write " + o.report);
-                    }
-                }
-                fs::rename(tmp, o.report, ec);
-                if (ec) {
-                    fs::remove(tmp, ec);
-                    throw std::runtime_error("cannot write " + o.report);
-                }
+                write_report_atomic(o.report, inputs, [&](std::ostream& f) {
+                    write_json(f, b, rules, r, o.input, report_timing, o.timing, !incomplete);
+                });
             }
         }
         if (o.verbose) err << verbose_timing(timing);

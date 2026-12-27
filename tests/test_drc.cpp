@@ -646,6 +646,21 @@ TEST_CASE("tracks_crossing follows KiCad SEG::intersects in UUID order", "[drc]"
     REQUIRE(rm.violations.size() == 1);
     CHECK(rm.violations[0].type == vt::kTracksCrossing);
 
+    // Raising m_DRCMaxClearance via a physical_clearance or physical_hole_clearance custom rule
+    // (even one whose condition matches no net) also brings a distant zero-length crossing into
+    // QueryColliding, matching KiCad's copper_tree_clearance().
+    const Board distant_board = read_board(distant.str());
+    for (const char* constraint : {"physical_clearance", "physical_hole_clearance"}) {
+        Rules phys = rules;
+        const std::string dru = std::string("(version 1)\n(rule physical (condition \"A.NetName == 'ABSENT'\") (constraint ") +
+                                constraint + " (min 8mm)))\n";
+        phys.custom = std::make_shared<RuleFile>(parse_rule_file(dru, {}));
+        REQUIRE(phys.custom->errors.empty());
+        DrcResult rp = run_drc(distant_board, phys);
+        REQUIRE(rp.violations.size() == 1);
+        CHECK(rp.violations[0].type == vt::kTracksCrossing);
+    }
+
     // Tracks outside the 1 m integer range fall back to floating-point centre-line distance.
     Pcb far(false);
     far.segment(2000, 0, 2010, 10, 0.2, "F.Cu", "A", "00000000-0000-4000-8000-000000000011")

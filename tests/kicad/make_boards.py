@@ -605,6 +605,30 @@ def class_pairs():
     return b
 
 
+def class_priorities():
+    """KiCad 10.0.9 net_settings schema version 4: omitted priority defaults to -1 (not list
+    order), explicit -1 beats 0, and equal priorities break ties alphabetically by class name."""
+    b = Board("class_priorities", classes=[
+        {"name": "Zero", "priority": 0, "clearance": 0.15},
+        {"name": "Neg1", "priority": -1, "clearance": 0.35},
+        {"name": "OmitB", "clearance": 0.15},
+        {"name": "OmitA", "clearance": 0.30},
+    ])
+    b.project_patterns = [
+        {"netclass": "Zero", "pattern": "Z_*"},
+        {"netclass": "Neg1", "pattern": "Z_*"},
+        {"netclass": "OmitB", "pattern": "O_*"},
+        {"netclass": "OmitA", "pattern": "O_*"},
+    ]
+    b.outline(-5, -5, 35, 15)
+    # Z_1 and Z_2 are in Zero (0, 0.15 mm) and Neg1 (-1, 0.35 mm): Neg1 wins (0.25 mm < 0.35 mm -> violation).
+    b.track(0, 0, 10, 0, 0.2, "F.Cu", "Z_1").track(0, 0.45, 10, 0.45, 0.2, "F.Cu", "Z_2")
+    # O_1 and O_2 are in OmitB (omitted -> -1, 0.15 mm) and OmitA (omitted -> -1, 0.30 mm):
+    # OmitA wins alphabetically even though OmitB is listed first (0.20 mm < 0.30 mm -> violation).
+    b.track(15, 0, 25, 0, 0.2, "F.Cu", "O_1").track(15, 0.40, 25, 0.40, 0.2, "F.Cu", "O_2")
+    return b
+
+
 def pad_shapes():
     """Item 4: every pad shape KiCad has, in footprints turned by 0, 90, 180, 270 and 33 degrees,
     on the front and the back, with offsets, slots, padstacks and custom shapes. Nothing is
@@ -2688,7 +2712,7 @@ BOARDS = ARC_BOARDS + [roundrect_ties, polygon_ties, zone_ties, kicad_limits, vi
           zone_islands, straight_graphics, literal_classes, numeric_pad_net, rule_stack,
           arc_centres, turned_pads, net_of_group, track_shape, track_collinear, track_directed, track_precision, track_half_turn,
           rule_members, group_number, group_property, group_literal, rule_operators, rule_functions,
-          class_pairs, circle_in_rect, edge_npth_and_multi, no_project_defaults, noncopper_keepout, corpus_parity_1] + CREEPAGE_BOARDS
+          class_pairs, class_priorities, circle_in_rect, edge_npth_and_multi, no_project_defaults, noncopper_keepout, corpus_parity_1] + CREEPAGE_BOARDS
 
 
 def stable_uuids(text, given, name):

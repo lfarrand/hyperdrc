@@ -275,6 +275,12 @@ def unreferenced_net_indices(nets, remaining_items):
 # Privacy check against tools/corpus.json
 
 
+_HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_GITHUB_REPO_RE = re.compile(
+    r"^(?:https?://github\.com/|ssh://git@github\.com/|git@github\.com:)([^/]+/[^/]+?)(?:\.git)?/?$"
+)
+
+
 def _norm_parts(path):
     norm = os.path.normcase(os.path.normpath(path)).replace("\\", "/")
     return [p for p in norm.split("/") if p and p != "."]
@@ -284,8 +290,59 @@ def _ends_with_parts(parts, tail):
     return bool(tail) and len(parts) >= len(tail) and parts[-len(tail):] == tail
 
 
+def _repo_slug(url):
+    if not isinstance(url, str):
+        return None
+    m = _GITHUB_REPO_RE.match(url.strip())
+    return m.group(1).lower() if m else None
+
+
+def _strip_tail_dir(path, count):
+    cur = path
+    for _ in range(count):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+    return cur
+
+
+def _matches_git_checkout(repo_root, repo_url, commit):
+    """True only when `repo_root` is a git checkout of `repo_url` at `commit`."""
+    want_slug = _repo_slug(repo_url)
+    if not want_slug or not repo_root or not os.path.exists(os.path.join(repo_root, ".git")):
+        return False
+    try:
+        top = subprocess.run(
+            ["git", "-C", repo_root, "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, check=False,
+        )
+        if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(repo_root):
+            return False
+        remotes = subprocess.run(
+            ["git", "-C", repo_root, "config", "--get-regexp", r"^remote\..*\.url$"],
+            capture_output=True, text=True, check=False,
+        )
+        if remotes.returncode != 0:
+            return False
+        urls = [line.split(None, 1)[1] for line in remotes.stdout.splitlines() if len(line.split(None, 1)) == 2]
+        if not any(_repo_slug(u) == want_slug for u in urls):
+            return False
+        if isinstance(commit, str) and _HEX40_RE.match(commit):
+            head = subprocess.run(
+                ["git", "-C", repo_root, "rev-parse", "HEAD"],
+                capture_output=True, text=True, check=False,
+            )
+            if head.returncode != 0 or head.stdout.strip().lower() != commit.lower():
+                return False
+        return True
+    except OSError:
+        return False
+
+
 def is_in_corpus(board_path, corpus_path=DEFAULT_CORPUS):
-    """True only when `corpus_path` exists, parses, and explicitly lists `board_path`."""
+    """True only when `corpus_path` exists, parses, and explicitly lists `board_path`
+    with concrete evidence (exact local path, pinned cache entry, or matching git checkout)."""
     if not corpus_path or not os.path.isfile(corpus_path):
         return False
     try:
@@ -308,10 +365,19 @@ def is_in_corpus(board_path, corpus_path=DEFAULT_CORPUS):
             name = entry.get("name")
             commit = entry.get("commit")
             relpath = entry.get("path")
-            if all(isinstance(v, str) and v for v in (name, commit, relpath)):
+            repo = entry.get("repo")
+            if (isinstance(name, str) and name and isinstance(commit, str) and _HEX40_RE.match(commit)
+                    and isinstance(relpath, str) and relpath):
                 cache_tail = _norm_parts(os.path.join(name, commit, os.path.basename(relpath)))
                 if any(_ends_with_parts(bp, cache_tail) for bp in board_part_views):
                     return True
+            if isinstance(repo, str) and repo and isinstance(relpath, str) and relpath and not os.path.isabs(relpath):
+                rel_tail = _norm_parts(relpath)
+                if rel_tail and _ends_with_parts(board_part_views[0], rel_tail):
+                    repo_root = _strip_tail_dir(real_board, len(rel_tail))
+                    if _matches_git_checkout(repo_root, repo, commit):
+                        return True
+                continue
             for key in ("path", "board", "file"):
                 val = entry.get(key)
                 if isinstance(val, str) and val:
@@ -320,10 +386,6 @@ def is_in_corpus(board_path, corpus_path=DEFAULT_CORPUS):
             for base in (ROOT, corpus_dir):
                 full = cand if os.path.isabs(cand) else os.path.join(base, cand)
                 if os.path.realpath(full) == real_board or os.path.normpath(os.path.abspath(full)) == norm_board:
-                    return True
-            if not os.path.isabs(cand):
-                rel_tail = _norm_parts(cand)
-                if len(rel_tail) >= 2 and any(_ends_with_parts(bp, rel_tail) for bp in board_part_views):
                     return True
     return False
 
@@ -413,6 +475,14 @@ def _check_out_dir(board_path, out_dir):
     out_real = os.path.realpath(os.path.abspath(out_dir))
     if out_real == board_dir:
         raise ValueError("output directory must not be the input board's directory: %s" % out_dir)
+    stem, _ = os.path.splitext(board_path)
+    name = os.path.basename(stem)
+    for ext in (".kicad_pro", ".kicad_dru"):
+        stale = os.path.join(out_dir, name + ext)
+        if not os.path.isfile(stem + ext) and os.path.lexists(stale):
+            raise ValueError(
+                "output directory contains conflicting sidecar %s (remove it or use a clean --out directory)" % stale
+            )
 
 
 def _write_case(folder, name, board_text, pro_text, dru_text):

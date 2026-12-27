@@ -190,12 +190,66 @@ class PrivacyWarningTests(unittest.TestCase):
                 f.write("(kicad_pcb)\n")
             self.assertTrue(sb.is_in_corpus(cached, corpus_path=manifest))
 
-            # Upstream clone layout: <clone>/<entry["path"]>
-            cloned = os.path.join(d, "upstream", "hardware", "hackrf-one", "hackrf-one.kicad_pcb")
+            # Upstream clone layout: only suppressed when backed by a real git checkout of the
+            # listed repo at the listed commit (arbitrary matching path suffixes still warn).
+            plain_suffix = os.path.join(d, "unrelated", "hardware", "hackrf-one", "hackrf-one.kicad_pcb")
+            os.makedirs(os.path.dirname(plain_suffix))
+            with open(plain_suffix, "w", encoding="utf-8") as f:
+                f.write("(kicad_pcb)\n")
+            self.assertFalse(sb.is_in_corpus(plain_suffix, corpus_path=manifest))
+
+            # A real git checkout with a matching remote and matching HEAD commit suppresses warning.
+            clone_root = os.path.join(d, "upstream")
+            cloned = os.path.join(clone_root, "hardware", "hackrf-one", "hackrf-one.kicad_pcb")
             os.makedirs(os.path.dirname(cloned))
             with open(cloned, "w", encoding="utf-8") as f:
                 f.write("(kicad_pcb)\n")
+            subprocess.run(["git", "init", "-q", clone_root], check=True)
+            subprocess.run(["git", "-C", clone_root, "remote", "add", "origin",
+                            "https://github.com/greatscottgadgets/hackrf.git"], check=True)
+            subprocess.run(["git", "-C", clone_root, "config", "user.email", "t@example.com"], check=True)
+            subprocess.run(["git", "-C", clone_root, "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", clone_root, "add", "."], check=True)
+            subprocess.run(["git", "-C", clone_root, "commit", "-q", "-m", "init"], check=True)
+            real_head = subprocess.check_output(["git", "-C", clone_root, "rev-parse", "HEAD"], text=True).strip()
+            # Wrong commit SHA still warns.
+            self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
+            # Update manifest to real_head -> concrete repo + commit match suppresses warning.
+            with open(manifest, "w", encoding="utf-8") as f:
+                json.dump({
+                    "boards": [{
+                        "name": "hackrf-one",
+                        "repo": "https://github.com/greatscottgadgets/hackrf",
+                        "commit": real_head,
+                        "path": "hardware/hackrf-one/hackrf-one.kicad_pcb",
+                        "license": "GPL-2.0",
+                        "format": 20211014,
+                    }]
+                }, f)
             self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
+            # Wrong remote URL still warns even if HEAD commit matches.
+            subprocess.run(["git", "-C", clone_root, "remote", "set-url", "origin",
+                            "https://github.com/other/private-board.git"], check=True)
+            self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
+            # Restore original manifest for remaining checks.
+            with open(manifest, "w", encoding="utf-8") as f:
+                json.dump({
+                    "boards": [{
+                        "name": "hackrf-one",
+                        "repo": "https://github.com/greatscottgadgets/hackrf",
+                        "commit": commit,
+                        "path": "hardware/hackrf-one/hackrf-one.kicad_pcb",
+                        "license": "GPL-2.0",
+                        "format": 20211014,
+                    }]
+                }, f)
+
+            # Unrelated directory matching a short two-component suffix in tools/corpus.json warns.
+            bms_fake = os.path.join(d, "unrelated", "kicad", "bms-c1.kicad_pcb")
+            os.makedirs(os.path.dirname(bms_fake))
+            with open(bms_fake, "w", encoding="utf-8") as f:
+                f.write("(kicad_pcb)\n")
+            self.assertFalse(sb.is_in_corpus(bms_fake))
 
             # Private board with only the same basename or wrong commit still warns.
             priv_base = os.path.join(d, "private", "hackrf-one.kicad_pcb")
@@ -310,6 +364,30 @@ class ShrinkBoardTests(unittest.TestCase):
                 sb.shrink_board(board, os.path.join(d, "o"), lambda p: False, err=io.StringIO())
             with self.assertRaises(ValueError):
                 sb.shrink_board(board, d, lambda p: True, err=io.StringIO())
+
+    def test_refuses_stale_conflicting_sidecars_in_reused_out_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            board = os.path.join(d, "no_project_defaults.kicad_pcb")
+            with open(board, "w", encoding="utf-8") as f:
+                f.write(make_board_text([seg(1, 0, 0, 5, 0)]))
+            out_dir = os.path.join(d, "reused")
+            os.makedirs(out_dir)
+            for ext in (".kicad_pro", ".kicad_dru"):
+                stale = os.path.join(out_dir, "no_project_defaults" + ext)
+                with open(stale, "w", encoding="utf-8") as f:
+                    f.write("{}\n")
+                err = io.StringIO()
+                rc = sb.main(
+                    ["--mode", "crash", "--exit-code", "2", "--hyperdrc", "/fake/hd",
+                     "--out", out_dir, "--corpus", os.path.join(d, "none.json"), board],
+                    runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, "", ""),
+                    out=io.StringIO(), err=err,
+                )
+                self.assertEqual(rc, 1)
+                self.assertIn("conflicting sidecar", err.getvalue())
+                # Stale file was not deleted and no shrunk board was written over it.
+                self.assertTrue(os.path.isfile(stale))
+                os.remove(stale)
 
 
 class CliAndModesTests(unittest.TestCase):

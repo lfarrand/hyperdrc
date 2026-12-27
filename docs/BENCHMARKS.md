@@ -89,13 +89,13 @@ The test boards in `tests/kicad` include the following cases.
 - Track angles in each direction, segment lengths, group membership and sheet membership
 - 36 creepage cases, including ties, rotated slots and four project tolerances for curved walls
 
-On 2026-12-25, this build matched 694 findings on the 72 test
-boards and 812 on the 13 public demos. The 694 matches include all eight findings on
-`hole_spacing_limit`. There were no missed findings, extra findings or severity differences
-on these boards. KiCad's limits prevented comparison of 222 further findings. This
-macOS test used fresh KiCad 10.0.9 reports on the test boards and saved 10.0.9 reports on
-the demos. It did not include the private board. The `custom_rules` test deliberately
-uses an unsupported `fromTo` rule. HyperDRC reported that check as incomplete.
+On 2026-12-27, this build matched 895 findings on the 108 test
+boards and 812 on the 13 public demos. There were no missed findings, extra findings or
+severity differences on these boards. KiCad's limits prevented comparison of 222 further
+findings (11 on `kicad_limits`, 211 on `One-Air-Max`). This macOS test used fresh KiCad
+10.0.9 reports on both the test boards and the demos. It did not include the private board.
+The `custom_rules` test deliberately uses an unsupported `fromTo` rule. HyperDRC reported
+that check as incomplete.
 
 In a separate test, 230 pairs of pads on different nets overlapped. HyperDRC reported
 230 shorts. In five runs, KiCad 10.0.9 reported 199 shorts and 29 to 31 clearances with

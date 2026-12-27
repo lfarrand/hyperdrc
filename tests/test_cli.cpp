@@ -658,3 +658,25 @@ TEST_CASE("cli --timing and -v cover the read of standard input", "[cli][stdin]"
     CHECK_THAT(r.out, !ContainsSubstring("\"map_file\": 0.000000000,"));
     CHECK_THAT(r.err, ContainsSubstring("map_file"));
 }
+
+TEST_CASE("cli report write uses an exclusive temp file and preserves inputs named .hyperdrc-tmp", "[cli]") {
+    const fs::path dir = hd::test::tmp_dir() / "report_tmp_guard";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path pcb = dir / "board.kicad_pcb";
+    const fs::path report = dir / "report.json";
+    const fs::path dru = dir / "report.json.hyperdrc-tmp";
+    const std::string dru_text = "(version 1)\n(rule keep_me (constraint clearance (min 0.25mm)))\n";
+    {
+        std::ofstream(pcb, std::ios::binary) << bad_board();
+        std::ofstream(dru, std::ios::binary) << dru_text;
+    }
+    Run r = run({"--input", pcb.string(), "--no-project", "--rules", dru.string(), "--report", report.string()});
+    CHECK(r.rc == kExitViolations);
+    REQUIRE(fs::exists(report));
+    REQUIRE(fs::exists(dru));
+    CHECK(hd::test::read_file(dru) == dru_text);
+    CHECK_THAT(hd::test::read_file(report), ContainsSubstring("\"keep_me\""));
+    fs::remove_all(dir, ec);
+}
