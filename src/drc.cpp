@@ -7,6 +7,7 @@
 #include "creepage_board.hpp"
 #include "kicad_creep.hpp"
 #include "kicad_arc.hpp"
+#include "kicad_track_box.hpp"
 #include "margins.hpp"
 #include "resolve_cache.hpp"
 #include "track_checks.hpp"
@@ -77,6 +78,7 @@ struct Shape : CoreShape {
     int item = 0;       // identity of the source item within `src` (outline pieces share one)
     std::uint64_t layers = 0;
     int net = 0;
+    bool chord = false;     // a track arc that KiCad tests as two chords
     bool straight = false;  // a straight track (not an arc, via or outline)
     bool edge_test = true;  // copper: tested against the outline
     bool bare_hole = false; // copper: a via's or pad's hole where it has no pad
@@ -613,6 +615,23 @@ struct Checker {
     std::vector<double> zone_margin;  // per zone: how far its fills' boxes are grown
     bool uniform_margins = false;     // DrcOptions::uniform_margins
 
+    // BOARD_DESIGN_SETTINGS::GetBiggestClearanceValue includes the implicit
+    // 1 mm barcode physical clearance even without a barcode. BOARD then adds
+    // the local zone and pad overrides. DRC_CACHE_GENERATOR caps the result.
+    double chord_clearance = 0;
+    double copper_tree_clearance() const {
+        double worst = std::max(1e6, rules.max_distance());
+        if (rules.custom && rules.custom->errors.empty())
+            for (const auto& rule : rules.custom->rules)
+                for (const auto& c : rule.constraints)
+                    if (c.type == Constraint::PhysicalClearance || c.type == Constraint::PhysicalHoleClearance)
+                        worst = std::max(worst, c.min.value_or(0.0));
+        worst = std::min(worst, 500e6);
+        for (const auto& z : board.zones) worst = std::max(worst, z.clearance.value_or(0.0));
+        for (const auto& pad : board.pads) worst = std::max(worst, override_of(pad).value_or(0.0));
+        return std::min(worst, static_cast<double>(std::numeric_limits<int>::max() / 3));
+    }
+
     // Pads whose number is on two nets in one footprint. Copper of one logical pad on two nets
     // is a short at any distance under `largest` (test()), whatever the rules ask of the pads.
     std::vector<char> split_pads() const {
@@ -677,7 +696,13 @@ struct Checker {
             grow_box(s, g);
         }
     }
-    static void grow_box(Shape& s, double by) {
+    void grow_box(Shape& s, double by) {
+        if (s.chord || (s.src == ItemKind::Track && s.curved && s.arc.line)) {
+            // Cover both R-tree expansions and the extra half width of the
+            // arc query. test() checks the precise boxes in UUID order.
+            if (chord_clearance == 0) chord_clearance = copper_tree_clearance();
+            by = std::max(by, 2 * chord_clearance + std::ceil(s.r) + 2);
+        }
         s.margin += by;
         s.box = {s.box.minx - by, s.box.miny - by, s.box.maxx + by, s.box.maxy + by};
     }
@@ -700,6 +725,7 @@ struct Checker {
             s.r = t.width / 2;
             s.layers = span_mask(t.layer, t.layer);
             s.net = flash.track_net[i];
+            s.chord = chord_track(t);
             s.straight = !t.arc;
             s.rkey = track_key[i];
             shapes.push_back(s);
@@ -958,8 +984,11 @@ struct Checker {
         const Shape* b = &q;
         if (a->kind > b->kind) std::swap(a, b);
         if (a->src == b->src && a->item == b->item) return;  // same source item
-        // testTrackClearances orders the two shapes by UUID before NearestPoints.
-        if (a->curved && b->curved && b->kind == SKind::Copper) {
+        // testTrackClearances uses the lower UUID for the R-tree query and
+        // for the first operand of NearestPoints.
+        auto segment = [](const Shape& s) { return s.src == ItemKind::Track && (!s.curved || s.arc.line); };
+        const bool chords = (a->chord && segment(*b)) || (b->chord && segment(*a));
+        if ((a->curved && b->curved && b->kind == SKind::Copper) || chords) {
             auto id = [&](const Shape& s) -> const std::string& {
                 const auto i = static_cast<std::size_t>(s.src_index);
                 return s.src == ItemKind::Track ? board.tracks[i].uuid : board.pads[i].uuid;
@@ -982,7 +1011,14 @@ struct Checker {
         // The margins cover the most any rule can ask of the pair on any layer; what this
         // requirement asks can be much less, and then the boxes often answer.
         auto out_of_reach = [&] {
-            return !uniform_margins && boxes_apart(a->box, b->box, a->margin + b->margin, std::max(req.value, 0.0) + 2 * kSlack);
+            if (chords) {
+                const Track& query = board.tracks[static_cast<std::size_t>(a->src_index)];
+                const Track& stored = board.tracks[static_cast<std::size_t>(b->src_index)];
+                return !chord_track_box(query, true, chord_clearance).overlaps(chord_track_box(stored, false, chord_clearance));
+            }
+            // The extra search distance applies only to a segment track.
+            return (!uniform_margins || a->chord || b->chord) &&
+                   boxes_apart(a->box, b->box, a->margin + b->margin, std::max(req.value, 0.0) + 2 * kSlack);
         };
         std::optional<double> integer_actual;
         auto measure = [&] {

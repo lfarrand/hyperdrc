@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "core_shape.hpp"
+#include "kicad_track_box.hpp"
 #include "pad_outlines.hpp"
 #include "track_checks.hpp"
 
@@ -94,8 +95,8 @@ private:
     void index() {
         for (std::size_t i = 0; i < b_.tracks.size(); ++i) {
             const Track& t = b_.tracks[i];
-            add(Kind::Track, static_cast<int>(i), t.curved ? arc_box(t.geom, t.width / 2 + 2) : segment_box(t.a, t.b, t.width / 2),
-                bit(t.layer), t.net);
+            const BBox box = !t.curved || t.geom.line || chord_track(t) ? chord_track_box(t, true) : arc_box(t.geom, t.width / 2 + 2);
+            add(Kind::Track, static_cast<int>(i), box, bit(t.layer), t.net);
         }
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
             const Via& v = b_.vias[i];

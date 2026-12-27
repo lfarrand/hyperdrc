@@ -32,6 +32,12 @@
         "shorting_items/error": 1
       }
     },
+    "large_arc_search": {
+      "why": "KiCad tests the segment against the two chords of a 2 m arc. A pad fixes the net. A change of 1 nm can put the segment outside the search for connections or shorts. The lower UUID selects the query track.",
+      "kicad": {
+        "shorting_items/error": 7
+      }
+    },
     "large_circle": {
       "why": "KiCad measures the diameter through the specified end of the circle.",
       "kicad": {

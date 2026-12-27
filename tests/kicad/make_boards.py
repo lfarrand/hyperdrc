@@ -171,6 +171,29 @@ def large_arc():
     return large
 
 
+def large_arc_search():
+    """The two R-tree searches for a 2 m arc use different boxes."""
+    b = Board("large_arc_search")
+    b.outline(0, 0, 60, 20)
+    b.arc((10, 10), (30, 10.1), (50, 10), 0.2, "F.Cu", "A", uid="80000000-1111-4222-8333-444444444444")
+    b.footprint("P1", 10, 10, 0, [("1", "smd", "circle", (0, 0), 0,
+                                 '(size 0.08 0.08) (layers "F.Cu") (net %d "A")' % b.net("A"))])
+    # Each pair differs by 1 nm. A lower UUID makes the segment the query item.
+    # The two tracks at the connectivity limits take the net of P1.
+    cases = [(20, "9.30", False),
+             (14, "7.699999", False), (16, "7.699998", False),
+             (18, "7.799998", True), (22, "7.799997", True),
+             (24, "12.400002", False), (26, "12.400003", False),
+             (28, "12.300001", True), (30, "12.300002", True),
+             (32, "9.699998", False), (34, "9.699997", False),
+             (36, "10.400002", True), (38, "10.400003", True)]
+    for x, y, first in cases:
+        uid = ("%08x" % (x if first else 0x90000000 + x)) + "-1111-4222-8333-444444444444"
+        b.raw('\t(segment (start %.2f %s) (end %.2f %s) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))'
+              % (x - 0.01, y, x + 0.01, y, b.net("B"), uid))
+    return b
+
+
 def outline_curve():
     """The control points of this Bezier edge are on one line."""
     b = Board("outline_curve", rules={"min_copper_edge_clearance": 0.5})
@@ -2155,7 +2178,7 @@ CREEPAGE_BOARDS = [creep_ties, creep_gap, creep_conditional, creep_slot, creep_n
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
                    creep_no_net, creep_arc_ends, creep_backdrill] + REVIEW_CREEPAGE_BOARDS
 
-ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_circle, outline_curve, bezier_edge,
+ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge,
               full_polygon, full_graphic, full_track, full_pad, full_circle]
 
 BOARDS = ARC_BOARDS + [polygon_ties, zone_ties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,

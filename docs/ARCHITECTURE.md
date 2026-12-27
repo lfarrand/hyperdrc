@@ -181,6 +181,15 @@ at the limit. A full circle can use a different test even far from a tie. For a
 radius of at least `INT_MAX / 2.0` nm the segment test uses the two chords that meet
 at the midpoint. For a circle they form the diameter through the specified end.
 
+For a large arc and a straight track, KiCad can report a short even if the gap
+exceeds the clearance. It projects a track end onto a chord and measures the
+distance from that point to the chord. The search boxes limit this test
+(`src/kicad_track_box.hpp`, `large_arc_search`). Connectivity uses the boxes of
+the two board items. The copper check uses the board item with the lower UUID
+to query the box of the other track's shape. KiCad expands both boxes by the
+board's largest clearance. This includes the 1 mm rule for barcodes even on
+a board without barcodes.
+
 **Zones.** Fills are as KiCad left them (no refill; a zone with no fill is reported as not
 checked and makes the exit code 3). Each fill looks at the cells under it in both grids: items and
 holes of other nets (and no-net items against a no-net pour) are clearance and hole clearance
