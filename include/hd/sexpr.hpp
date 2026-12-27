@@ -69,10 +69,20 @@ SNode parse_sexpr(std::string_view text, KeepFn keep);
 // is built. Used to read footprints without their silkscreen, 3D models and text, and zones
 // without building their fills (read later from the raw text).
 using NestedKeepFn = std::function<bool(std::string_view parent, std::string_view keyword, std::string_view raw)>;
+// Optional fast keyword-only precheck for `nested`: >0 keep without skipping/reading raw,
+// <0 skip without calling `nested`, 0 fall back to skipping and calling `nested(parent, kw, raw)`.
+using NestedKwFn = std::function<int(std::string_view parent, std::string_view keyword)>;
+// Optional single-pass fast skip for ignored depth-2 children when no placeholder node is needed.
+// Called at the byte just after the child's keyword; returns true after advancing pos and line
+// past the child's closing ')' if and only if the child is valid and dropped without placeholder.
+using FastSkipFn = bool (*)(std::string_view parent, std::string_view keyword, std::string_view text,
+                            std::size_t& pos, int& line);
 struct ParseFilter {
     KeepFn top;
     std::string_view parents[4];
     NestedKeepFn nested;  // both are called from several threads on large files
+    NestedKwFn nested_kw;
+    FastSkipFn fast_skip = nullptr;
 };
 SNode parse_sexpr(std::string_view text, const ParseFilter& filter);
 // As above, on up to `threads` threads (0: one for each core, up to 8; texts under 4 MiB are

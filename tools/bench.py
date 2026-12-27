@@ -16,6 +16,7 @@ layer, in an order that can't be reproduced. KiCad checks far more than hyperdrc
 that HyperDRC checks. It matches findings by type and UUIDs. UUID case has no effect. The findings
 about a pad or footprint definition use the item and KiCad's message. Findings about a net tie's
 drawn copper use the first two items. The comparison counts repeated findings.
+KiCad gives no UUIDs or coordinates for a copper sliver. Match each one by layer and severity.
 For too_many_vias it checks the rule, limit, count and membership of the witness in the selected set.
 For uncoupled lengths, the witnesses can change. Compare the nets, rule and both lengths.
 For unconnected_items it checks each tree against the copper clusters and compares
@@ -142,7 +143,7 @@ TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "ho
          "missing_courtyard", "track_on_post_machined_layer", "track_not_centered_on_via",
          "assertion_failure", "item_on_disabled_layer", "invalid_outline", "text_on_edge_cuts",
          "padstack", "padstack_invalid", "through_hole_pad_without_hole", "footprint",
-         "footprint_type_mismatch"] + PARITY_TYPES + TEXT_TYPES
+         "footprint_type_mismatch", "copper_sliver", "zones_intersect", "connection_width"] + PARITY_TYPES + TEXT_TYPES
 
 # The type that hyperdrc checks for every item of a board, text and graphics included: all of
 # KiCad's findings of it are compared, whatever item they name (disabled_keys).
@@ -306,6 +307,15 @@ def items_in_scope(scope, kind, uuids):
     elif kind not in TEXT_TYPES:
         excluded = getattr(scope, "text", ())
     return all(u in scope and u not in excluded for u in uuids)
+
+
+def layer_names(layers):
+    names = {}
+    for row in layers[1:]:
+        if isinstance(row, list) and len(row) >= 3:
+            label = row[3] if len(row) > 3 and isinstance(row[3], str) and row[3] else row[1]
+            names[row[1]] = label if row[1] not in names else None
+    return names
 
 
 def _scan_checked_items(board_text):
@@ -571,7 +581,7 @@ KICAD_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNOR
 KICAD_5_TIME = re.compile(r"[0-9a-f]{1,8}", re.IGNORECASE)
 PAIR_TYPES = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance",
               "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle", "unconnected_items",
-              "starved_thermal", "diff_pair_gap_out_of_range",
+              "starved_thermal", "diff_pair_gap_out_of_range", "zones_intersect",
               "courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard",
               "track_on_post_machined_layer", "track_not_centered_on_via"}
 # Types whose repeated findings are each compared: a courtyard can be malformed in many places,
@@ -630,8 +640,9 @@ def read_report(path, *, kicad_board=None):
             if kicad_board is not None:
                 items = finding["items"]
                 kind = finding["type"]
-                counts = ((0,) if kind in ("missing_tuning_profile", "missing_footprint")
-                          else (1, 2) if kind in ("length_out_of_range", UNCOUPLED)
+                counts = ((0,) if kind in ("missing_tuning_profile", "missing_footprint", "copper_sliver")
+                          else (1, 2) if kind in ("length_out_of_range", UNCOUPLED, "connection_width")
+                          else (0, 1, 2) if kind == "zones_intersect"
                           else (2,) if kind in PAIR_TYPES or kind == "duplicate_footprints" else (1,))
                 ok_edge = (kind == "invalid_outline" and len(items) <= 2) or (kind == "text_on_edge_cuts" and len(items) <= 1)
                 if (kind in TYPES and len(items) not in counts and not ok_edge
@@ -646,7 +657,7 @@ def read_report(path, *, kicad_board=None):
 
 SPECIAL_KEYS = {"assertion_failure", DISABLED, "creepage", "track_angle", "isolated_copper", "starved_thermal", "length_out_of_range",
                  "skew_out_of_range", "too_many_vias", "diff_pair_gap_out_of_range", UNCOUPLED,
-                 "missing_tuning_profile", "unconnected_items"}
+                 "missing_tuning_profile", "unconnected_items", "copper_sliver", "zones_intersect", "connection_width"}
 
 
 def finding_uuids(v):
@@ -730,6 +741,10 @@ def in_scope(v, scope):
         return False
     if uu == (BOARD_ITEM,) or (t in EDGE_TYPES and not uu):
         return True
+    if t == "copper_sliver":
+        return not uu
+    if t == "zones_intersect":
+        return all(scope.covers(t, (u,)) if isinstance(scope, Scope) else items_in_scope(scope, t, (u,)) for u in uu)
     if net_tie_short(v):
         items = v.get("items", [])
         return (bool(items) and items[-1].get("uuid", "") in scope
@@ -786,9 +801,7 @@ def placed(given, synthetic_exclusions=None):
 FAMILIES = {
     "Library parity": ["lib_footprint_issues", "lib_footprint_mismatch"],
     "Silkscreen": ["silk_overlap", "silk_edge_clearance", "silk_over_copper"],
-    "Neck width": ["connection_width"],
     "Solder mask": ["solder_mask_bridge"],
-    "Zone outlines": ["zones_intersect"],
 }
 FAMILY_OF = {t: f for f, ts in FAMILIES.items() for t in ts}
 
@@ -798,7 +811,8 @@ KICAD_LISTS = ["violations", "unconnected_items", "schematic_parity"]
 
 
 def ledger(report, scope):
-    """KiCad findings outside hyperdrc's scope: those of a type it doesn't check, with no items,
+    """KiCad findings outside hyperdrc's scope: those of a type it doesn't check, with no items
+    (except slivers and zone intersections),
     or naming an item it doesn't read (the complement of kicad_findings),
     and a schematic parity finding of a type it doesn't check. {"total": n, "by_type": {type: {severity: n}},
     "floor_types": [types whose count reached KiCad's limit: a floor]}."""
@@ -1435,6 +1449,30 @@ def uncoupled_keys(kicad, ours, scope):
     return occurrence_keys(UNCOUPLED, groups(kicad, True), groups(ours, False))
 
 
+def sliver_keys(kicad, ours, scope):
+    """KiCad gives the layer and severity only. Count every occurrence on a layer."""
+    def groups(report, reference):
+        out = {}
+        for v in report.get("violations", []):
+            if v.get("type") != "copper_sliver":
+                continue
+            if v.get("items") != []:
+                raise ValueError("copper_sliver requires an empty item list")
+            if reference:
+                match = re.fullmatch(r"Copper sliver \((.+)\)", v.get("description", ""))
+                layer = match[1] if match else None
+            else:
+                layer = v.get("layer")
+                if isinstance(layer, str):
+                    layer = getattr(scope, "layer_names", {}).get(layer, layer)
+            if not isinstance(layer, str) or not layer:
+                raise ValueError("cannot read copper_sliver layer")
+            out.setdefault((layer,), Counter())[severity_label(v)] += 1
+        return out
+
+    return occurrence_keys("copper_sliver", groups(kicad, True), groups(ours, False))
+
+
 def occurrence_keys(kind, left, right):
     """Pair equal severities first, then number the occurrences for each key."""
     ks, os_ = {}, {}
@@ -2038,11 +2076,7 @@ def board_pads(board_text):
     """Index pad numbers, types and references by UUID. Do not guess missing identities."""
     pads = {}
     board = parse_sexpr(board_text)
-    names = {}
-    for row in (child(board, "layers") or [])[1:]:
-        if isinstance(row, list) and len(row) >= 3:
-            label = row[3] if len(row) > 3 and isinstance(row[3], str) and row[3] else row[1]
-            names[row[1]] = label if row[1] not in names else None
+    names = layer_names(child(board, "layers") or [])
     for fp in board[1:]:
         if not isinstance(fp, list) or not fp or fp[0] not in ("footprint", "module"):
             continue
@@ -2273,6 +2307,172 @@ def exclude(project, ours, added=None):
     return True
 
 
+def zone_layers(board_text):
+    """Return the enabled copper layers of each zone and the footprint zone IDs."""
+    root = parse_sexpr(board_text)
+    enabled = {row[1] for row in (child(root, "layers") or [])[1:]
+               if isinstance(row, list) and len(row) >= 2 and row[1].endswith(".Cu")}
+    outer = {"F.Cu", "B.Cu"}
+    enabled = enabled or outer
+    masks = {"*.Cu": enabled, "F&B.Cu": outer, "*In.Cu": enabled - outer}
+    layers, footprint = {}, set()
+
+    def add(zone, inside):
+        uid = child(zone, "uuid") or child(zone, "tstamp")
+        if not uid or len(uid) < 2:
+            return
+        key = canonical_uuid(uid[1])
+        if key in layers:
+            raise ValueError("duplicate zone identifier")
+        if inside:
+            footprint.add(key)
+        selected = set()
+        for field in ("layer", "layers"):
+            for name in (child(zone, field) or [])[1:]:
+                if isinstance(name, str):
+                    selected.update(masks.get(name, {name}))
+        layers[key] = selected & enabled
+
+    for node in root[1:]:
+        if isinstance(node, list) and node[:1] == ["zone"]:
+            add(node, False)
+        elif isinstance(node, list) and node and node[0] in ("footprint", "module"):
+            for part in node:
+                if isinstance(part, list) and part[:1] == ["zone"]:
+                    add(part, True)
+    return layers, footprint
+
+
+def zone_intersect_keys(kicad, ours, scope, board_text):
+    """KiCad can omit the layer and the ID of each zone inside a footprint.
+    Reserve full pairs before matching a finding with one or both IDs missing."""
+    kind = "zones_intersect"
+    actual = [v for v in ours.get("violations", []) if v["type"] == kind]
+    layers, footprint = zone_layers(board_text) if actual and board_text else ({}, set())
+    os_, ks, pairs = {}, {}, {}
+    for v in actual:
+        ids = tuple(sorted(i["uuid"] for i in v["items"]))
+        if len(ids) != 2 or ids[0] == ids[1]:
+            raise ValueError("invalid zone intersection pair")
+        layer = v.get("layer")
+        if not layer or (board_text and any(layer not in layers.get(u, ()) for u in ids)):
+            raise ValueError("zone intersection outside shared enabled layers")
+        key = kind, ids + (layer,)
+        if key in os_:
+            raise ValueError("duplicate zone intersection on the same layer")
+        os_[key] = severity_label(v)
+        pairs.setdefault(ids, []).append(key)
+
+    expected = {}
+    for v in kicad.get("violations", []):
+        if v.get("type") == kind:
+            ids = tuple(sorted(i["uuid"] for i in v["items"]))
+            if all(u in scope for u in ids):
+                expected.setdefault(ids, []).append(severity_label(v))
+
+    # Prefer equal severities regardless of marker order. Unmatched occurrences
+    # stay visible even when KiCad supplies no identifiers.
+    def match(ids, available):
+        remaining = []
+        for sev in expected.pop(ids, []):
+            key = next((k for k in available if os_[k] == sev), None)
+            if key is None:
+                remaining.append(sev)
+            else:
+                available.remove(key)
+                ks[key] = sev
+        for i, sev in enumerate(remaining):
+            key = available.pop() if available else (kind, ids + ("missing %d" % i,))
+            ks[key] = sev
+
+    partial = {}
+    for ids, available in sorted(pairs.items()):
+        match(ids, available)
+        visible = tuple(u for u in ids if u not in footprint)
+        if len(visible) < 2:
+            partial.setdefault(visible, []).extend(available)
+    for ids in list(expected):
+        match(ids, partial.get(ids, []))
+    return ks, os_
+
+
+def connection_keys(kicad, ours, scope, board_text):
+    """Match each neck once. KiCad prints at most two of the contributors,
+    in hash table order. Compare the layer, rule and both printed distances."""
+    kind = "connection_width"
+    actual = [v for v in ours.get("violations", []) if v["type"] == kind]
+    expected = [v for v in kicad.get("violations", []) if v["type"] == kind
+                and all(i["uuid"] in scope for i in v["items"])]
+    aliases = {}
+    if board_text and (expected or actual):
+        # Read the layer table only. A large board can have millions of fill points.
+        depth, row, in_layers = 0, [], False
+        for token in tokens(board_text):
+            if token == "(":
+                depth += 1
+                row = []
+            elif token == ")":
+                if in_layers and depth == 3 and len(row) >= 4 and row[1].endswith(".Cu"):
+                    aliases[row[1]] = row[3]
+                depth -= 1
+                if depth == 1 and in_layers:
+                    break
+            else:
+                if depth == 2 and not row and token == "layers":
+                    in_layers = True
+                row.append(token[1] if isinstance(token, tuple) else token)
+    os_, ks = {}, {}
+    available = []
+    for i, v in enumerate(actual):
+        ids = tuple(sorted(item["uuid"] for item in v["items"]))
+        if not ids or len(set(ids)) != len(ids) or not all(ids):
+            raise ValueError("invalid connection width contributors")
+        layer = aliases.get(v["layer"]) or v["layer"]
+        key = kind, ids + (layer, str(v["actual"]), str(i))
+        os_[key] = severity_label(v)
+        available.append((key, v, layer, ids))
+
+    def agrees(shown, value):
+        d = Decimal(shown)
+        return abs(d - Decimal(str(value))) <= Decimal(5).scaleb(d.as_tuple().exponent - 1)
+
+    candidates = []
+    missing = []
+    for i, v in enumerate(expected):
+        ids = tuple(sorted(item["uuid"] for item in v["items"]))
+        m = re.search(r"\((board setup constraints|rule '.*') minimum connection width ([0-9.eE+-]+) mm; "
+                      r"actual ([0-9.eE+-]+) mm\) \((.+)\)$", v.get("description", ""))
+        if not m or not 1 <= len(ids) <= 2 or len(set(ids)) != len(ids):
+            raise ValueError("cannot read KiCad connection width")
+        rule = m[1][6:-1] if m[1].startswith("rule '") else m[1]
+        candidates.append([j for j, (_, a, layer, items) in enumerate(available)
+                           if layer == m[4] and min(2, len(items)) == len(ids) and all(u in items for u in ids)
+                           and a["rule"] == rule and agrees(m[2], a["required"]) and agrees(m[3], a["actual"])])
+        missing.append((kind, ids + (m[4], m[3], "KiCad " + str(i))))
+
+    # Two necks can have the same printed width and two common items. Reassign
+    # an earlier match if it took the only candidate for a later finding.
+    owner = {}
+
+    def assign(i, seen, same_severity):
+        for j in candidates[i]:
+            if j in seen or (same_severity and severity_label(expected[i]) != severity_label(available[j][1])):
+                continue
+            seen.add(j)
+            if j not in owner or assign(owner[j], seen, same_severity):
+                owner[j] = i
+                return True
+        return False
+
+    for same_severity in (True, False):
+        for i in sorted(set(range(len(expected))) - set(owner.values())):
+            assign(i, set(), same_severity)
+    matched = {i: available[j][0] for j, i in owner.items()}
+    for i, v in enumerate(expected):
+        ks[matched.get(i, missing[i])] = severity_label(v)
+    return ks, os_
+
+
 def compare_reports(kicad, ours, scope, creepage=True, board_text=None, given=None, synthetic_exclusions=None):
     """compare() of a KiCad report and a hyperdrc report of the same board, whose checked items
     are `scope` (checked_uuids of the board's text). creepage=False: KiCad didn't check it, so
@@ -2289,12 +2489,22 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None, given=No
     osev = severities(ours, edge_roles=edge_roles, is_kicad=False)
     repeated_text_limits(kicad, k, ksev)
     repeated_text_limits(ours, o, osev)
-    for make_keys in (angle_keys, length_keys, skew_keys, via_count_keys, gap_keys, uncoupled_keys, profile_keys, unconnected_keys, zone_keys):
+    for make_keys in (angle_keys, sliver_keys, length_keys, skew_keys, via_count_keys, gap_keys, uncoupled_keys, profile_keys, unconnected_keys, zone_keys):
         left, right = make_keys(kicad, ours, scope)
         k.update(left)
         o.update(right)
         ksev.update(left)
         osev.update(right)
+    nk, no = connection_keys(kicad, ours, scope, board_text)
+    k.update(nk)
+    o.update(no)
+    ksev.update(nk)
+    osev.update(no)
+    zk, zo = zone_intersect_keys(kicad, ours, scope, board_text)
+    k.update(zk)
+    o.update(zo)
+    ksev.update(zk)
+    osev.update(zo)
     other_via = same_track_other_via(kicad, ours, k, o, scope)
     for theirs, mine in other_via.items():
         k.remove(theirs)

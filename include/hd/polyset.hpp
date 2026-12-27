@@ -28,6 +28,33 @@ struct Region {
 };
 using PolySet = std::vector<Region>;
 
+// KiCad 10.0.9 takes the error in nm. The union check selects its side.
+// Connection width uses high definition. Slivers use low definition.
+// For the solder mask pass the board's max_error and ErrorSide::Outside.
+enum class ErrorSide { Inside, Outside };
+struct CurveOptions {
+    int max_error = 5000;
+    ErrorSide side = ErrorSide::Inside;
+};
+inline constexpr CurveOptions connection_width{5000, ErrorSide::Outside};
+inline constexpr CurveOptions copper_sliver{20000, ErrorSide::Inside};
+
+// Keep the vertices in KiCad order, including an explicit closing point
+// where KiCad writes one. The minimum for a round or oval pad is 16.
+// Sizes and widths are in nm. Invalid dimensions throw std::invalid_argument.
+// Values outside KiCad's integer range throw std::overflow_error, except
+// where KiCad replaces a stroke edge with the chord or limits its count.
+Ring circle(Point centre, int radius, CurveOptions options = {}, int min_segments = 0);
+PolySet oval(Point a, Point b, int width, CurveOptions options = {}, int min_segments = 0);
+Ring round_rect(Point centre, Point size, int radius, double degrees, CurveOptions options = {}, int inflate = 0);
+PolySet stroke_arc(Point start, Point mid, Point end, int width, CurveOptions options = {});
+PolySet stroke_bezier(Point start, Point c1, Point c2, Point end, int width, CurveOptions options = {});
+
+// Open paths. SHAPE_LINE_CHAIN::Append splits the error across the arc.
+// The width contributes to the segment count and the radial correction.
+std::vector<Point> arc_chain(Point start, Point mid, Point end, int width, int max_error = 5000);
+std::vector<Point> bezier(Point start, Point c1, Point c2, Point end, int max_error = 5000);
+
 enum class Op { Union, Intersection, Difference };
 
 // `a` op `b`, with the non-zero fill rule. The regions and the points are in the order in which
@@ -41,6 +68,19 @@ PolySet unite(const PolySet& a);
 // KiCad Simplify splits an outline at a narrow exterior connection before the union.
 // Throws std::overflow_error if an outline spans more than INT32_MAX nm on either axis.
 PolySet simplify(PolySet input);
+
+// KiCad tests the outer contours after simplify(). Lengths are in nm, angles in degrees.
+inline constexpr double sliver_angle = 20;
+struct Sliver {
+    Point tip;
+    double angle;
+    friend bool operator==(const Sliver&, const Sliver&) = default;
+};
+std::vector<Sliver> slivers(const PolySet& copper);
+
+// Simplify and join each hole to the outline by two coincident horizontal edges.
+// Throws if a hole cannot be joined.
+std::vector<Ring> fracture(PolySet input);
 
 // Offset each region as in KiCad Inflate. A negative distance shrinks the region.
 // The error for round corners is in nm. Throws std::overflow_error for an output

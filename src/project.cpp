@@ -205,6 +205,8 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         if (const Json* height = r->get("use_height_for_length_calcs"); height && height->type == Json::Type::Bool)
             rules.use_height_for_length_calcs = height->boolean;
         mm_member(*r, "min_clearance", rules.min_clearance);
+        double connection = 0;
+        if (mm_member(*r, "min_connection", connection) && connection <= 1e8) rules.min_connection = connection;
         mm_member(*r, "min_track_width", rules.min_track_width);
         double value = 0;
         if (mm_member(*r, "min_text_height", value) && value <= 100000000) rules.min_text_height = value;

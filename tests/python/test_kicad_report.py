@@ -132,6 +132,23 @@ class CheckReportTests(unittest.TestCase):
         other["kicad_version"] = "10.0.8"
         self.assertIn("kicad_version", check_report.differences(report(f), other)[1][0])
 
+    def test_leftover_item_mismatches_are_reported(self):
+        # Footprint-zone item count mismatch on zones_intersect must not be silently skipped.
+        zi_one = finding("zones_intersect", (1,), "Copper zones intersect (intersecting zones must have distinct priorities)")
+        zi_two = finding("zones_intersect", (1, 2), "Copper zones intersect (intersecting zones must have distinct priorities)")
+        zi_none = finding("zones_intersect", (), "Copper zones intersect (intersecting zones must have distinct priorities)")
+        self.assertEqual((1, 1), (lambda r: (r[0], len(r[1])))(self.same([zi_one], [zi_two])))
+        self.assertEqual((1, 1), (lambda r: (r[0], len(r[1])))(self.same([zi_none], [zi_two])))
+        self.assertEqual(self.same([zi_none], [zi_none]), (1, []))
+        # connection_width picks 2 of N witnesses from an unordered_set: match severity & description.
+        cw_a = finding("connection_width", (1, 2),
+                       "Copper connection too narrow (board setup constraints minimum connection width 0.2000 mm; actual 0.1200 mm) (B.Cu)")
+        cw_b = finding("connection_width", (1, 3),
+                       "Copper connection too narrow (board setup constraints minimum connection width 0.2000 mm; actual 0.1200 mm) (B.Cu)")
+        self.assertEqual(self.same([cw_a], [cw_b]), (1, []))
+        cw_bad = dict(cw_b, severity="warning")
+        self.assertEqual((1, 1), (lambda r: (r[0], len(r[1])))(self.same([cw_a], [cw_bad])))
+
     def test_creepage_items_are_not_compared(self):
         a = finding("creepage", (1, 2), "Creepage violation (rule 'c' creepage 3.0000 mm; actual 1.0000 mm)")
         b = copy.deepcopy(a)

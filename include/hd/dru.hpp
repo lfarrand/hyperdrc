@@ -31,6 +31,7 @@ enum class Constraint : std::uint8_t {
     EdgeClearance,
     HoleToHole,
     TrackWidth,
+    ConnectionWidth,
     ViaDiameter,
     HoleSize,
     AnnularWidth,

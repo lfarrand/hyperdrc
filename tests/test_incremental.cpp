@@ -850,6 +850,54 @@ TEST_CASE("incremental edit sequences create and clear every checked finding typ
             }
         }
 
+        // Copper sliver, connection width and intersecting zones create and clear incrementally.
+        {
+            Rules rz;
+            rz.min_connection = 200000;
+            DrcOptions zopts = opts;
+            DrcOptions zone_one = zopts;
+            zone_one.threads = 1;
+            const std::string zhdr =
+                "(kicad_pcb (version 20260206) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (44 \"Edge.Cuts\" user))\n"
+                "  (net 0 \"\") (net 1 \"GND\")\n"
+                "  (gr_rect (start -20 -20) (end 100 100) (fill no) (layer \"Edge.Cuts\") (uuid \"ze0\"))\n";
+            const std::string bad_z =
+                "  (gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 5 1.5) (xy 1 2) (xy 1 3) (xy 0 3))"
+                "    (stroke (width 0)) (fill yes) (layer \"F.Cu\") (uuid \"zg1\"))\n"
+                "  (zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (uuid \"zz1\") (connect_pads (clearance 0.2)) (fill yes)"
+                "    (polygon (pts (xy 10 10) (xy 20 10) (xy 20 20) (xy 10 20)))"
+                "    (filled_polygon (layer \"F.Cu\") (pts (xy 10 10) (xy 14 10) (xy 14 14.95) (xy 16 14.95) (xy 16 10) (xy 20 10)"
+                "      (xy 20 20) (xy 16 20) (xy 16 15.05) (xy 14 15.05) (xy 14 20) (xy 10 20))))\n"
+                "  (zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (uuid \"zz2\") (connect_pads (clearance 0.2)) (fill yes)"
+                "    (polygon (pts (xy 15 15) (xy 25 15) (xy 25 25) (xy 15 25))))\n";
+            const std::string good_z =
+                "  (gr_poly (pts (xy 0 0) (xy 3 0) (xy 3 3) (xy 0 3))"
+                "    (stroke (width 0)) (fill yes) (layer \"F.Cu\") (uuid \"zg1\"))\n"
+                "  (zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (uuid \"zz1\") (priority 1) (connect_pads (clearance 0.2)) (fill yes)"
+                "    (polygon (pts (xy 10 10) (xy 20 10) (xy 20 20) (xy 10 20)))"
+                "    (filled_polygon (layer \"F.Cu\") (pts (xy 10 10) (xy 20 10) (xy 20 20) (xy 10 20))))\n"
+                "  (zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (uuid \"zz2\") (priority 2) (connect_pads (clearance 0.2)) (fill yes)"
+                "    (polygon (pts (xy 15 15) (xy 25 15) (xy 25 25) (xy 15 25))))\n";
+            BoardSession zsess;
+            std::set<std::string> prev_z;
+            for (const std::string& text : {zhdr + good_z + ")\n", zhdr + bad_z + ")\n", zhdr + good_z + ")\n"}) {
+                const auto fresh_b = read_board(text);
+                const auto expected = test::canonical(fresh_b, rz, run_drc(fresh_b, rz, zone_one));
+                std::set<std::string> now;
+                for (int rep = 0; rep < 2; ++rep) {
+                    auto edits = zsess.read(text, nullptr, static_cast<unsigned>(threads));
+                    auto inc = zsess.check(rz, zopts, std::move(edits));
+                    REQUIRE(test::canonical(zsess.board, rz, inc) == expected);
+                    for (const auto& v : inc.violations) now.insert(v.type);
+                }
+                for (const auto& t : now)
+                    if (!prev_z.count(t)) appeared.insert(t);
+                for (const auto& t : prev_z)
+                    if (!now.count(t)) cleared.insert(t);
+                prev_z = std::move(now);
+            }
+        }
+
         CHECK(appeared == checked);
         CHECK(cleared == checked);
     }

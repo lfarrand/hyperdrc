@@ -461,7 +461,7 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `A.intersectsCourtyard('A')` for a footprint in its own courtyard. KiCad's old names
   `memberOf()`, `insideCourtyard()`, `insideFrontCourtyard()` and `insideBackCourtyard()` work too. The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
-  `track_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
+  `track_width`, `connection_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
   `track_segment_length`, `length`, `skew` (group and `within_diff_pairs`), `via_count`,
   `diff_pair_gap`, `diff_pair_uncoupled`, `via_dangling` (its severity only), `zone_connection`,
   `min_resolved_spokes`, `thermal_relief_gap`, `text_height`, `text_thickness`, `courtyard_clearance`, `disallow` and `creepage`
@@ -781,9 +781,26 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   Width affects the fill. Refill the board in KiCad after you change it.
   If the pad needs a polygon union or the geometry exceeds the integer range
   of the test, the report marks the check incomplete.
+- `connection_width` checks narrow connections in the copper of each net on each layer.
+  It includes tracks, arcs, pads, vias and saved zone fills. Set `min_connection` in the
+  project or use `--min-connection-um N`. A custom rule can set a different minimum.
+  With the default settings, KiCad allows 6 µm on each side. For a minimum of 0.2 mm,
+  a neck of 0.188 mm passes. A neck of 0.187999 mm can give a warning.
+  The report gives the centre in `pos` and the two ends of the measurement in `path`.
+  Each neck has its own finding. Several findings can name the same items.
+  The report marks the check incomplete if a custom pad curve cannot be converted,
+  if a polygon operation fails or if the choice of items can change the rule.
 - Zone fills are checked as they are in the file: refill your zones in KiCad before checking
   (HyperDRC can't tell a stale fill from a current one). A zone with no fill at all is
   reported as not checked.
+- Two zones of one net that have the same priority must not overlap or touch on a layer that both
+  are on (`zones_intersect`): KiCad cannot know which one to fill first. Give them different
+  priorities, or make one zone of them. The check uses the zone outlines, so it includes zones
+  that are not filled. Each shared enabled layer gives one finding. If the zone boxes overlap
+  and an outline has a detail of 50 nm or less (a short edge, a tip, a neck or a gap), HyperDRC
+  gives no answer for the pair and marks the check incomplete. It does the same when an outline
+  crosses itself and a move of 1 nm changes the answer. Check those zones in KiCad.
+  The JSON field `stats.zone_pairs_unchecked` gives the number of these pairs.
 - A keepout's "vias" are through vias only (KiCad's meaning); an item barely touching a rule
   area's outline (within the epsilon) isn't in it.
 - Near a clearance limit, HyperDRC uses KiCad's rounding for turned pads and zone
@@ -824,6 +841,7 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - One finding per pair of items: a board outline made of many pieces counts as one item.
   KiCad reports a pair one time for each layer, with the severity of the rule for that layer.
   If one of the layers has an error, the HyperDRC finding is an error.
+  For `zones_intersect`, there is one finding per shared layer.
 
 ## 5a. Creepage
 
@@ -1043,7 +1061,7 @@ HyperDRC leaves it untouched and reports a write error.
   "seconds": 0.219,
   "threads": 2,
   "stats": {"track_items": 22151, "vias": 3235, "track_joints_unchecked": 0,
-            "track_lengths_unchecked": 0, "annular_widths_unchecked": 0,
+            "track_lengths_unchecked": 0, "annular_widths_unchecked": 0, "connection_width_unchecked": 0, "zone_pairs_unchecked": 0, "sliver_layers_unchecked": 0,
             "outline_items": 6, "shapes": 34039,
             "pairs_tested": 220935, "footprints": 1125, "pads": 4862, "zones": 131, "zones_not_checked": 0, "items_not_checked": 0},
   "rules": {"clearance": 0.1, "min_clearance": 0.1, "...": 0},
@@ -1117,7 +1135,7 @@ wall time in seconds (`total`), and the seconds spent in each stage, in this ord
 | `build_shapes` | rule keys, shapes and their boxes |
 | `broad_phase` | the grid |
 | `narrow_phase` | the pair tests |
-| `zones` | zone fills against the shapes, and zone against zone |
+| `zones` | zone fills against the shapes, zone against zone, copper slivers and copper connection width |
 | `single_item_checks` | track widths, via diameters, drills, annular rings, hole sizes, track angles and lengths, bored track ends, off-centre via ends |
 | `dangling` | tracks and vias that connect to nothing |
 | `keepouts` | rule areas and `disallow` rules |

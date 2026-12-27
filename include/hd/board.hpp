@@ -406,6 +406,9 @@ struct Zone {
     // Rule areas: what they keep out.
     bool no_tracks = false, no_vias = false, no_pads = false, no_pours = false, no_footprints = false;
     std::vector<std::vector<Vec>> outline;  // the zone's outline rings, board coordinates
+    // The same rings with each arc as the chain of points KiCad makes of it (up to 0.5 um from the
+    // arc, where `outline` is within 10 nm). Empty when the outline has no arc.
+    std::vector<std::vector<Vec>> kicad_outline;
     std::vector<ZoneFill> fills;
     std::vector<ZoneFill> other_fills;  // filled polygons on non-copper layers (keepouts)
     int footprint = -1;           // a footprint's own zone
@@ -464,10 +467,19 @@ struct Text {
     PolySet glyphs;
 };
 
+// A board or footprint drawing used only in the copper sliver check.
+struct SliverGraphic {
+    int layer;
+    int footprint;  // -1 for a board drawing
+    PadPrimitive shape;
+    bool curve = false;  // Bezier curve: 4 control points in shape.pts
+};
+
 struct Board {
     std::vector<Text> texts;  // visible text only
     std::size_t enabled_other_layers = 0;  // the file can also refer to disabled layers
-
+    std::vector<SliverGraphic> sliver_graphics;
+    std::uint64_t sliver_unread = 0;  // copper layers with missing shapes
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
     std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
@@ -508,10 +520,11 @@ struct Board {
     std::vector<std::string> notes;         // things read approximately or skipped
     bool incomplete_geometry = false;      // some geometry is not fully checked
     bool unread_rules = false;             // rules in the board file (KiCad 5), which KiCad uses
-    // Visible text, barcodes, tables and dimensions on copper layers, on the board or in
-    // footprints, that are not read yet (docs/PLAN.md, items 11 and 12). They are copper all the
-    // same: a check that depends on all the copper being there (creepage) is not complete while
-    // any exist.
+    // Visible text, barcodes, tables, dimensions and unsupported graphics on copper layers,
+    // on the board or in footprints, that are not read yet (docs/PLAN.md, items 10 to 12).
+    // They are copper all the same: a check that depends on all the copper being there
+    // (creepage) is not complete while any exist. The sliver check has its own, smaller set
+    // of unsupported shapes (`sliver_unread`).
     std::size_t unread_copper = 0;
     // The item kinds that were read. The others are empty here, whatever the file has.
     Reads read = reads::kAll;

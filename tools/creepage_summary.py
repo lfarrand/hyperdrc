@@ -112,7 +112,7 @@ def measurement(value):
 
 def witness_count(kind, n):
     """HyperDRC lists all selected items for a via count. KiCad lists only one."""
-    if kind in ("missing_tuning_profile", "missing_footprint"):
+    if kind in ("missing_tuning_profile", "missing_footprint", "copper_sliver"):
         return n == 0
     if kind == "too_many_vias":
         return n > 0
@@ -122,7 +122,9 @@ def witness_count(kind, n):
         return n == 2
     if kind == "shorting_items":
         return n in (2, 3)
-    if kind in ("invalid_outline", "length_out_of_range", bench.UNCOUPLED):
+    if kind == "zones_intersect":
+        return n in (0, 1, 2)
+    if kind in ("invalid_outline", "length_out_of_range", bench.UNCOUPLED, "connection_width"):
         return n in (1, 2)
     return n == (2 if kind in bench.PAIR_TYPES else 1)
 
@@ -192,7 +194,9 @@ def complete(report, code):
                              "annular_widths_unchecked", "parity_unchecked",
                              "pads_not_checked", "net_ties_not_checked",
                              "items_not_checked", "text_thickness_unchecked",
-                             "courtyards_not_checked"))
+                             "courtyards_not_checked",
+                             "connection_width_unchecked", "zone_pairs_unchecked",
+                             "sliver_layers_unchecked"))
             or any(k not in bench.TYPES or type(n) is not int or n < 0 for k, n in counts.items())):
         return False
     exclusions = report.get("exclusions")

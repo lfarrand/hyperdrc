@@ -57,9 +57,9 @@ constexpr TypeInfo kTypes[] = {
     {"missing_courtyard", "Footprint has no courtyard defined", true},
     {"malformed_courtyard", "Footprint has malformed courtyard", true},
     {"invalid_outline", "Board has malformed outline", true},
-    {"copper_sliver", "Copper sliver"},
+    {"copper_sliver", "Copper sliver", true},
     {"solder_mask_bridge", "Solder mask aperture bridges items with different nets"},
-    {"connection_width", "Copper connection too narrow"},
+    {"connection_width", "Copper connection too narrow", true},
     {"track_on_post_machined_layer", "Track connected to post-machined or backdrilled layer", true},
     {"track_not_centered_on_via", "Track endpoint not centered on via", true},
     {"tuning_profile_track_geometries", "Tuning profile track geometries"},
@@ -85,7 +85,7 @@ constexpr TypeInfo kTypes[] = {
     {"nonmirrored_text_on_back_layer", "Non-Mirrored text on back layer", true},
     {"items_not_allowed", "Items not allowed", true},
     {"text_on_edge_cuts", "Text or graphic on Edge.Cuts layer", true},
-    {"zones_intersect", "Copper zones intersect"},
+    {"zones_intersect", "Copper zones intersect", true},
     {"isolated_copper", "Isolated copper fill", true},
     {"footprint", "Footprint is not valid", true},
     {"padstack", "Padstack is questionable", true},
@@ -357,6 +357,13 @@ public:
             text = limit_text(s.name, under ? "min angle" : "max angle", v.required, actual, true);
         } else if (v.type == vt::kCreepage) {
             text = limit("creepage");
+        } else if (v.type == vt::kConnectionWidth) {
+            text = limit("minimum connection width") + " (" + layer(v.layer) + ")";
+        } else if (v.type == vt::kCopperSliver) {
+            const std::string l = layer(v.layer);
+            if (!l.empty()) text = "(" + l + ")";
+        } else if (v.type == vt::kZonesIntersect) {
+            text = "(intersecting zones must have distinct priorities)";
         } else if (v.type == vt::kCourtyardsOverlap) {
             if (v.required > 0) text = limit("clearance");
         } else if (v.type == vt::kMalformedCourtyard || v.type == vt::kInvalidOutline) {
@@ -525,6 +532,7 @@ private:
         if (v.type == vt::kEdgeClearance) return {"board setup constraints edge", "board setup constraints edge", true};
         // KiCad decides these two by the clearance, but its finding has no more to say.
         if (v.type == vt::kShorting || v.type == vt::kHolesColocated || v.type == vt::kCourtyardsOverlap ||
+            v.type == vt::kCopperSliver || v.type == vt::kZonesIntersect ||
             v.type == vt::kMissingCourtyard || v.type == vt::kMalformedCourtyard || v.type == vt::kPthInCourtyard ||
             v.type == vt::kNpthInCourtyard || v.type == vt::kPostMachined || v.type == vt::kViaCentre ||
             v.type == vt::kInvalidOutline || v.type == vt::kTextOnEdge || v.type == vt::kDisabledLayer ||
@@ -804,6 +812,8 @@ KicadReport make_kicad_report(const Board& b, const Rules& rules, const DrcResul
         const std::size_t witnesses = v.type == vt::kViaCount ? 1 : 2;
         for (std::size_t k = 0; k < v.items.size() && k < witnesses; ++k) {
             if (v.items[k].kind == ItemKind::Disabled && at(b.disabled_items, v.items[k].index).kicad_unnamed) continue;
+            // BOARD::FillItemMap indexes board Zones() only, never footprint->Zones().
+            if (v.items[k].kind == ItemKind::Zone && at(b.zones, v.items[k].index).footprint >= 0) continue;
             f.items.push_back({kicad_uuid(d.uuid(v.items[k])), d.item(v.items[k], d.net_of(v, k)), d.position(v.items[k])});
         }
         (list == List::Unconnected ? out.unconnected_items : list == List::Parity ? out.schematic_parity : out.violations).push_back(std::move(f));

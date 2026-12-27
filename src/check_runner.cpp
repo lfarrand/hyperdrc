@@ -257,6 +257,21 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
         b.notes.push_back("track_segment_length not fully checked: " + std::to_string(r.track_lengths_unchecked) +
                           " length(s) outside the signed 32-bit range in KiCad");
     }
+    if (r.connection_width_unchecked) {
+        out.incomplete = true;
+        b.notes.push_back("connection_width not fully checked: unsupported copper geometry or ambiguous rule at a neck");
+    }
+    if (r.zone_pairs_unchecked) {
+        out.incomplete = true;
+        b.notes.push_back("zones_intersect not fully checked: " + std::to_string(r.zone_pairs_unchecked) +
+                          " zone pair(s) with an outline detail (an edge, a tip, a neck or a gap) of 50 nm or less, or with an outline "
+                          "that crosses itself and is within 1 nm of a different answer");
+    }
+    if (r.sliver_layers_unchecked) {
+        out.incomplete = true;
+        b.notes.push_back("copper_sliver not fully checked: missing copper geometry on " +
+                          std::to_string(r.sliver_layers_unchecked) + " layer(s)");
+    }
     if (r.track_joints_unchecked) {
         out.incomplete = true;
         b.notes.push_back("track_angle not fully checked: " + std::to_string(r.track_joints_unchecked) +

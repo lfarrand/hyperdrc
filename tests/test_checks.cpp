@@ -321,7 +321,8 @@ TEST_CASE("cli: each type alone gives the findings of a full run", "[checks][cli
     // assertions, disabled layers, outline faults, padstacks, footprint faults, schematic parity or thermal pads.
     for (const char* fixture : {"tuning", "lengths", "skews", "diff_pairs", "via_counts", "thermals", "via_types",
                                 "courtyards", "post_machining", "via_centre", "assertions", "disabled_layer",
-                                "outline_faults", "outline_none", "padstacks", "footprint_faults"})
+                                "outline_faults", "outline_none", "padstacks", "footprint_faults",
+                                "slivers", "connection_width", "zones_intersect"})
         found.merge(same_alone(fs::path(HD_TEST_KICAD) / (std::string(fixture) + ".kicad_pcb"), {}));
     const fs::path sp_pcb = hd::test::write_tmp(
         "checks_parity.kicad_pcb",
@@ -401,7 +402,7 @@ TEST_CASE("cli: --only and --skip choose the checks", "[checks][cli]") {
     const Run width = with({"--only", "track_width"});
     CHECK(width.rc == kExitViolations);
     CHECK_THAT(width.out, ContainsSubstring("2 violations (track_width: 2)"));
-    CHECK_THAT(width.out, ContainsSubstring("not checked (not selected): annular_width assertion_failure clearance copper_edge_clearance courtyards_overlap "));
+    CHECK_THAT(width.out, ContainsSubstring("not checked (not selected): annular_width assertion_failure clearance connection_width copper_edge_clearance copper_sliver courtyards_overlap "));
     CHECK_THAT(with({"--skip", "track_width"}).out, ContainsSubstring("1 violation (clearance: 1)"));
     // Lists, repeated options, and the two together.
     CHECK_THAT(with({"--only", "track_width,clearance"}).out, ContainsSubstring("3 violations"));

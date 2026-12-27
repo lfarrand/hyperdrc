@@ -75,6 +75,8 @@ add_library(hd_core_obj OBJECT
   src/project.cpp
   src/polygon.cpp
   src/polyset.cpp
+  src/sliver.cpp
+  src/connection_width.cpp
   src/pad.cpp
   src/graphic.cpp
   src/areas.cpp
@@ -104,6 +106,7 @@ add_library(hd_core_obj OBJECT
   src/kicad_groove.cpp
   src/kicad_shapes.cpp
   src/outline.cpp
+  src/zone_outline.cpp
   src/drc.cpp
   src/creepage.cpp
   src/report.cpp

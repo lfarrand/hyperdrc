@@ -79,15 +79,15 @@ Items 1 to 20 (planned 2026-11-18):
   `courtyard_clearance` custom rule constraint.
 - **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
   top of it, and a measured answer on KiCad's IPC API.
-- **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
-  solder mask bridges.
+- **H. The long tail** (18 to 20): intersecting zones and copper connection width (in
+  progress), silkscreen and solder mask bridges.
 
 See [the plan](PLAN.md) for the status of items 21 to 123.
 
 - **I. Parity upkeep** (21 to 28 and 123). CI checks every seed in
   [the regression list](../tools/parity_seeds.json). On 2026-12-27 the list had
-  117 seeds. These included the first 53 from issue #22, six later cases from that issue,
-  and 15 cases from Group L.
+  120 seeds. These included the first 53 from issue #22, six later cases from that issue,
+  15 cases from Group L, and three cases from pull request #49.
   Item 24 still needs three consecutive successful runs on the nightly schedule.
   Item 25 records the review of the KiCad 10.0.9 changes and the regression tests.
   Items 26 to 28 cover exact limits for arcs, turned polygons, holes and creepage.
@@ -124,8 +124,11 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   The [path selection on vme-wren](BENCHMARKS.md#path-selection-on-vme-wren)
   can cause one missed length finding.
 - **O. Polygon sets** (79 to 83). Lee approved [Clipper2](research/polygon-union/README.md)
-  on 2026-12-24. The polygon set operations are in test. The copper sliver and silkscreen
-  checks that use them are still to come.
+  on 2026-12-24. The polygon set operations are complete. The copper sliver check and
+  [curve conversions](ARCHITECTURE.md#curves-for-polygon-sets) are in progress.
+  The solder mask check (item 20) must also use the conversions.
+  The sliver check uses the saved copper fills and
+  marks a layer incomplete if copper text or another unsupported shape prevents a full union.
 - **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills and post-machined layers (84, in progress),
   `track_not_centered_on_via` (85, in progress), and a note for each item kind that the reader skips (86, done).
 - **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
@@ -155,7 +158,7 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 54 checked, 10 planned, 3 out of scope.
+KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
 
 | KiCad type | Status |
 |---|---|
@@ -167,7 +170,7 @@ KiCad 10.0.9 has 67 finding types: 54 checked, 10 planned, 3 out of scope.
 | `creepage` | checked |
 | `tracks_crossing` | checked |
 | `copper_edge_clearance` | checked |
-| `zones_intersect` | item 18 |
+| `zones_intersect` | checked |
 | `isolated_copper` | checked |
 | `starved_thermal` | checked |
 | `via_dangling` | checked |
@@ -175,7 +178,7 @@ KiCad 10.0.9 has 67 finding types: 54 checked, 10 planned, 3 out of scope.
 | `hole_clearance` | checked |
 | `hole_to_hole` | checked |
 | `holes_co_located` | checked |
-| `connection_width` | item 18 |
+| `connection_width` | checked |
 | `track_width` | checked |
 | `track_angle` | checked |
 | `track_segment_length` | checked |
@@ -205,7 +208,7 @@ KiCad 10.0.9 has 67 finding types: 54 checked, 10 planned, 3 out of scope.
 | `assertion_failure` | checked |
 | `generic_warning` | item 56 |
 | `generic_error` | item 56 |
-| `copper_sliver` | item 80 |
+| `copper_sliver` | checked |
 | `solder_mask_bridge` | item 20 |
 | `silk_over_copper` | item 19 |
 | `silk_edge_clearance` | item 19 |

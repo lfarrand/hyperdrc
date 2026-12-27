@@ -2043,3 +2043,12 @@ TEST_CASE("cli fails closed on five-track and nine-track fromTo forks", "[cli]")
         CHECK_THAT(r.out, ContainsSubstring("fromTo() selected different items"));
     }
 }
+
+TEST_CASE("cli: sliver check cannot clear a layer with copper text", "[cli][sliver]") {
+    Pcb p(false);
+    p.raw(R"((gr_text "RF" (layer "B.Cu")))");
+    auto in = hd::test::write_tmp("sliver_text.kicad_pcb", p.str());
+    Run r = run({"--input", in.string(), "--no-project", "--only", "copper_sliver", "-v"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.err, ContainsSubstring("copper_sliver not fully checked"));
+}

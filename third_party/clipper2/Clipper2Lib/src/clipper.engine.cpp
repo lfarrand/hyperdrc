@@ -276,9 +276,9 @@ namespace Clipper2Lib {
     return cnt;
   }
 
-  inline OutPt* DuplicateOp(OutPt* op, bool insert_after)
+  inline OutPt* ClipperBase::DuplicateOp(OutPt* op, bool insert_after)
   {
-    OutPt* result = new OutPt(op->pt, op->outrec);
+    OutPt* result = &points_.emplace_back(op->pt, op->outrec);
     if (insert_after)
     {
       result->next = op->next;
@@ -301,25 +301,10 @@ namespace Clipper2Lib {
     OutPt* result = op->next;
     op->prev->next = op->next;
     op->next->prev = op->prev;
-    delete op;
     return result;
   }
 
 
-  inline void DisposeOutPts(OutRec* outrec)
-  {
-    OutPt* op = outrec->pts;
-    op->prev->next = nullptr;
-    while (op)
-    {
-      OutPt* tmp = op;
-      op = op->next;
-      delete tmp;
-    };
-    outrec->pts = nullptr;
-  }
-
-  
   // N.B. this is a functor rather than a free function to allow std::sort to
   // inline the comparison directly in the template rather than calling an
   // external function
@@ -626,7 +611,48 @@ namespace Clipper2Lib {
     return inside ? PointInPolygonResult::IsInside : PointInPolygonResult::IsOutside;
   }
 
-  static PointInPolygonResult PointInOpPolygon(const Point64& pt, OutPt* op)
+  // HyperDRC: partition the original rings at every link that a horizontal
+  // join can replace. Each splice changes the successor of op1 and of the
+  // predecessor of op2. If that predecessor changed, it was itself the
+  // endpoint of an earlier splice. Thus only the last link of a run can
+  // change, and its vertices stay together in the same order.
+  struct JoinRun {
+    int64_t low, high;
+    OutPt* last;
+  };
+
+  static std::vector<JoinRun> JoinRuns(const std::vector<HorzJoin>& joins)
+  {
+    std::vector<JoinRun> runs;
+    if (joins.size() < 32) return runs;
+    constexpr size_t cut = (std::numeric_limits<size_t>::max)();
+    for (const auto& j : joins)
+      j.op1->join_run = j.op2->prev->join_run = cut;
+    for (const auto& j : joins)
+      for (OutPt* end : { j.op1, j.op2->prev })
+      {
+        if (end->join_run != cut) continue;
+        OutPt* p = end->next;
+        do
+        {
+          JoinRun run{p->pt.y, p->pt.y, p};
+          for (int i = 0; i < 64; ++i)
+          {
+            run.low = (std::min)(run.low, p->pt.y);
+            run.high = (std::max)(run.high, p->pt.y);
+            run.last = p;
+            const bool stop = p->join_run == cut;
+            p->join_run = runs.size();
+            p = p->next;
+            if (stop) break;
+          }
+          runs.push_back(run);
+        } while (runs.back().last != end);
+      }
+    return runs;
+  }
+
+  static PointInPolygonResult PointInOpPolygon(const Point64& pt, OutPt* op, const JoinRun* runs)
   {
     if (op == op->next || op->prev == op->next)
       return PointInPolygonResult::IsOutside;
@@ -645,10 +671,22 @@ namespace Clipper2Lib {
     op2 = op->next;
     while (op2 != op)
     {
+      // Skip only vertices the original loop would pass. Never jump
+      // over the stopping point, a horizontal touch or a crossing.
       if (is_above)
-        while (op2 != op && op2->pt.y < pt.y) op2 = op2->next;
+        while (op2 != op && op2->pt.y < pt.y)
+        {
+          if (runs && op2->join_run != op->join_run && runs[op2->join_run].high < pt.y)
+            op2 = runs[op2->join_run].last;
+          op2 = op2->next;
+        }
       else
-        while (op2 != op && op2->pt.y > pt.y) op2 = op2->next;
+        while (op2 != op && op2->pt.y > pt.y)
+        {
+          if (runs && op2->join_run != op->join_run && runs[op2->join_run].low > pt.y)
+            op2 = runs[op2->join_run].last;
+          op2 = op2->next;
+        }
       if (op2 == op) break;
 
       // must have touched or crossed the pt.Y horizontal
@@ -714,14 +752,14 @@ namespace Clipper2Lib {
     return result;
   }
 
-  inline bool Path2ContainsPath1(OutPt* op1, OutPt* op2)
+  inline bool Path2ContainsPath1(OutPt* op1, OutPt* op2, const JoinRun* runs = nullptr)
   {
     // this function accommodates rounding errors that 
     // can cause path micro intersections
     PointInPolygonResult pip = PointInPolygonResult::IsOn;
     OutPt* op = op1;
     do {
-      switch (PointInOpPolygon(op->pt, op2))
+      switch (PointInOpPolygon(op->pt, op2, runs))
       {
       case PointInPolygonResult::IsOutside:
         if (pip == PointInPolygonResult::IsOutside) return false;
@@ -1067,10 +1105,10 @@ namespace Clipper2Lib {
   {
     for (auto outrec : outrec_list_)
     {
-      if (outrec->pts) DisposeOutPts(outrec);
       delete outrec;
     }
     outrec_list_.resize(0);
+    points_.clear();
   }
 
   void ClipperBase::DisposeVerticesAndLocalMinima()
@@ -1556,7 +1594,7 @@ namespace Clipper2Lib {
       }
     }
 
-    OutPt* op = new OutPt(pt, outrec);
+    OutPt* op = &points_.emplace_back(pt, outrec);
     outrec->pts = op;
     return op;
   }
@@ -1698,7 +1736,7 @@ namespace Clipper2Lib {
     else if (pt == op_back->pt)
       return op_back;
 
-    new_op = new OutPt(pt, outrec);
+    new_op = &points_.emplace_back(pt, outrec);
     op_back->prev = new_op;
     new_op->prev = op_front;
     new_op->next = op_back;
@@ -1713,7 +1751,7 @@ namespace Clipper2Lib {
     if (!outrec || outrec->is_open) return;
     if (!IsValidClosedPath(outrec->pts))
     {
-      DisposeOutPts(outrec);
+      outrec->pts = nullptr;
       return;
     }
 
@@ -1732,7 +1770,7 @@ namespace Clipper2Lib {
         op2 = DisposeOutPt(op2);
         if (!IsValidClosedPath(op2))
         {
-          DisposeOutPts(outrec);
+          outrec->pts = nullptr;
           return;
         }
         startOp = op2;
@@ -1764,7 +1802,7 @@ namespace Clipper2Lib {
     double absArea1 = std::fabs(area1);
     if (absArea1 < 2)
     {
-      DisposeOutPts(outrec);
+      outrec->pts = nullptr;
       return;
     }
 
@@ -1780,7 +1818,7 @@ namespace Clipper2Lib {
     }
     else
     {
-      OutPt* newOp2 = new OutPt(ip, prevOp->outrec);
+      OutPt* newOp2 = &points_.emplace_back(ip, prevOp->outrec);
       newOp2->prev = prevOp;
       newOp2->next = nextNextOp;
       nextNextOp->prev = newOp2;
@@ -1800,7 +1838,7 @@ namespace Clipper2Lib {
 
       splitOp->outrec = newOr;
       splitOp->next->outrec = newOr;
-      OutPt* newOp = new OutPt(ip, newOr);
+      OutPt* newOp = &points_.emplace_back(ip, newOr);
       newOp->prev = splitOp->next;
       newOp->next = splitOp;
       newOr->pts = newOp;
@@ -1811,20 +1849,15 @@ namespace Clipper2Lib {
       {
         if (Path2ContainsPath1(prevOp, newOp))
         {
-          newOr->splits = new OutRecList();
+          newOr->splits = new SplitList();
           newOr->splits->emplace_back(outrec);
         }
         else
         {
-          if (!outrec->splits) outrec->splits = new OutRecList();
+          if (!outrec->splits) outrec->splits = new SplitList();
           outrec->splits->emplace_back(newOr);
         }
       }
-    }
-    else
-    {
-      delete splitOp->next;
-      delete splitOp;
     }
   }
 
@@ -1885,7 +1918,7 @@ namespace Clipper2Lib {
 
     e.outrec = outrec;
 
-    OutPt* op = new OutPt(pt, outrec);
+    OutPt* op = &points_.emplace_back(pt, outrec);
     outrec->pts = op;
     return op;
   }
@@ -2300,6 +2333,23 @@ namespace Clipper2Lib {
     }
   }
 
+  // HyperDRC: the stable merge only emits intersections for a strict
+  // inversion. On an ordered scan line, keep the TopX results and skip
+  // the copy to SEL. Only edges ending here need further work. On an
+  // inversion, AdjustCurrXAndCopyToSEL rebuilds the entire list.
+  static bool OrderedScanline(Active* edge, int64_t y, Active*& first_top)
+  {
+    int64_t previous = INT64_MIN;
+    for (; edge; edge = edge->next_in_ael)
+    {
+      edge->curr_x = TopX(*edge, y);
+      if (edge->curr_x < previous) return false;
+      previous = edge->curr_x;
+      if (edge->top.y == y && !first_top) first_top = edge;
+    }
+    return true;
+  }
+
   bool ClipperBase::ExecuteInternal(ClipType ct, FillRule fillrule, bool use_polytrees)
   {
     cliptype_ = ct;
@@ -2321,8 +2371,14 @@ namespace Clipper2Lib {
       }
       bot_y_ = y;  // bot_y_ == bottom of scanbeam
       if (!PopScanline(y)) break;  // y new top of scanbeam
-      DoIntersections(y);
-      DoTopOfScanbeam(y);
+      Active* first_top = nullptr;
+      if (OrderedScanline(actives_, y, first_top))
+        DoTopOfScanbeam(y, first_top, true);
+      else
+      {
+        DoIntersections(y);
+        DoTopOfScanbeam(y, actives_, false);
+      }
       while (PopHorz(e)) DoHorizontal(*e);
     }
     if (succeeded_) ProcessHorzJoins();
@@ -2442,7 +2498,7 @@ namespace Clipper2Lib {
 
   void MoveSplits(OutRec* fromOr, OutRec* toOr)
   {
-    if (!toOr->splits) toOr->splits = new OutRecList();
+    if (!toOr->splits) toOr->splits = new SplitList();
     OutRecList::iterator orIter = fromOr->splits->begin();
     for (; orIter != fromOr->splits->end(); ++orIter)
       if (toOr != *orIter) // #987
@@ -2452,6 +2508,7 @@ namespace Clipper2Lib {
 
   void ClipperBase::ProcessHorzJoins()
   {
+    const auto runs = using_polytree_ ? JoinRuns(horz_join_list_) : std::vector<JoinRun>{};
     for (const HorzJoin& j : horz_join_list_)
     {
       OutRec* or1 = GetRealOutRec(j.op1->outrec);
@@ -2490,14 +2547,14 @@ namespace Clipper2Lib {
             //or2 is now inside or1
             or2->owner = or1;
           }
-          else if (Path2ContainsPath1(or2->pts, or1->pts))
+          else if (Path2ContainsPath1(or2->pts, or1->pts, runs.empty() ? nullptr : runs.data()))
           {
             or2->owner = or1;
           }
           else
             or2->owner = or1->owner;
 
-          if (!or1->splits) or1->splits = new OutRecList();
+          if (!or1->splits) or1->splits = new SplitList();
           or1->splits->emplace_back(or2);
         }
         else
@@ -2568,6 +2625,7 @@ namespace Clipper2Lib {
     //Calculate edge positions at the top of the current scanbeam, and from this
     //we will determine the intersections required to reach these new positions.
     AdjustCurrXAndCopyToSEL(top_y);
+
     //Find all edge intersections in the current scanbeam using a stable merge
     //sort that ensures only adjacent edges are intersecting. Intersect info is
     //stored in FIntersectList ready to be processed in ProcessIntersectList.
@@ -2879,10 +2937,9 @@ namespace Clipper2Lib {
     UpdateEdgeIntoAEL(&horz); // end of an intermediate horiz.
   }
 
-  void ClipperBase::DoTopOfScanbeam(const int64_t y)
+  void ClipperBase::DoTopOfScanbeam(const int64_t y, Active* e, bool ordered)
   {
     sel_ = nullptr;  // sel_ is reused to flag horizontals (see PushHorz below)
-    Active* e = actives_;
     while (e)
     {
       //nb: 'e' will never be horizontal here
@@ -2903,7 +2960,7 @@ namespace Clipper2Lib {
             PushHorz(*e);  // horizontals are processed later
         }
       }
-      else // i.e. not the top of the edge
+      else if (!ordered) // ProcessIntersectList can replace curr_x with an intersection.
         e->curr_x = TopX(*e, y);
 
       e = e->next_in_ael;
@@ -3112,12 +3169,28 @@ namespace Clipper2Lib {
     return true;
   }
 
-  bool ClipperBase::CheckSplitOwner(OutRec* outrec, OutRecList* splits)
+  // HyperDRC: only a complete subtree of stable rings can be excluded.
+  // CheckBounds can change a ring and add children until its bounds are
+  // final. Decline aliases, unfinished paths, cycles and expensive walks.
+  static bool SplitBounds(const OutRec* split, Rect64& box, int& remaining)
+  {
+    if (!remaining || !split->pts || split->bounds.IsEmpty()) return false;
+    --remaining;
+    box += split->bounds;
+    if (split->splits)
+      for (const auto* child : *split->splits)
+        if (!SplitBounds(child, box, remaining)) return false;
+    return true;
+  }
+
+  bool ClipperBase::CheckSplitOwner(OutRec* outrec, SplitList* splits)
   {
     // nb: use indexing (not an iterator) in case 'splits' is modified inside this loop (#1029)
     for (size_t idx = 0; idx < splits->size(); ++idx)
     {
-      OutRec* split = (*splits)[idx]; 
+      if (idx < splits->subtree_bounds.size() &&
+        !splits->subtree_bounds[idx].Contains(outrec->bounds)) continue;
+      OutRec* split = (*splits)[idx];
       if (!split->pts && split->splits &&
         CheckSplitOwner(outrec, split->splits)) return true; //#942
       split = GetRealOutRec(split);
@@ -3136,6 +3209,20 @@ namespace Clipper2Lib {
       outrec->owner = split;
       return true;
       
+    }
+    // Index after the first complete visit, so CheckBounds runs in its
+    // original order. A later append still goes through the original loop.
+    if (splits->size() >= 32 && splits->subtree_bounds.empty())
+    {
+      splits->subtree_bounds.reserve(splits->size());
+      for (const auto* candidate : *splits)
+      {
+        Rect64 box(false);
+        int remaining = 64;
+        if (!SplitBounds(candidate, box, remaining))
+          box = Rect64(INT64_MIN, INT64_MIN, INT64_MAX, INT64_MAX);
+        splits->subtree_bounds.push_back(box);
+      }
     }
     return false;
   }

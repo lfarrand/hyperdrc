@@ -576,7 +576,7 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 
 *Both*, *missed* and *extra* count findings in the scope of
 [`tools/bench.py`](../tools/bench.py). The [roadmap](ROADMAP.md) lists all
-54 checked types. The comparison uses the type and item UUIDs. UUIDs are
+57 checked types. The comparison uses the type and item UUIDs. UUIDs are
 case-insensitive. For track angles the comparison keeps both directions and
 the number of occurrences. It checks the angle at the precision that KiCad
 prints. For outline findings, it also checks the position where KiCad can
@@ -604,6 +604,13 @@ for every reported cluster. It checks the total edge count before KiCad's limit.
 This run compared filled board rectangles for missing connections only.
 The demo rows are from 2026-12-25 against KiCad 10.0.9. The MPS_Switching_Cell row is from
 2026-11-17 against KiCad 10.0.8, before the four types of 2026-12-24 were in scope.
+
+For zone intersections, the comparison counts each occurrence for a pair. KiCad can
+omit the layer. Each HyperDRC layer must be enabled, common to both zones and
+unique for the pair. KiCad can omit the identifier of each footprint zone. Match
+full pairs first. A finding with one identifier must match that board zone and a
+footprint zone. A finding without identifiers requires two footprint zones.
+This checks the count. It cannot confirm an identifier or layer that KiCad omits.
 
 | Board | Both | Missed | Extra | Beyond KiCad's limit |
 |---|---:|---:|---:|---:|
@@ -1324,7 +1331,7 @@ variation between runs. Other builds ran at the same time.
 ## Polygon sets (item 79)
 
 The [polygon union report](research/polygon-union/README.md) gives the processor times
-and the point and area comparisons with KiCad 10.0.9. No DRC check uses the module yet.
+and the point and area comparisons with KiCad 10.0.9. The connection width and copper sliver checks use this module.
 
 On 2026-12-25 we ran `tools/bench.py --no-kicad` on vme-wren on a busy M5 Max.
 For three runs of each Apple Clang 21 Release build, median wall time was 14.614 s
@@ -1353,6 +1360,286 @@ Other builds ran on the Mac. The median across boards for individual runs of the
 same base varied from 1.482 to 8.298 ms. These times cannot isolate the cost of the
 change.
 
+## Copper slivers (item 80)
+
+On 2026-12-25 we used `tools/bench.py` to compare the Apple Clang 21 Release builds
+before and after the sliver check on the 13 KiCad 10.0.9 demos. The table gives
+processor time for the whole command with one thread. We ran each build once per
+board, first item 79 at `55c2ad83`, then item 80, on the same busy M5 Max.
+
+| Boards | Item 79 | Item 80 | Increase |
+|---|---:|---:|---:|
+| Jetson | 0.469 s | 1.893 s | 1.424 s |
+| All 13 | 1.286 s | 3.019 s | 1.733 s |
+
+The layer unions cost most on Jetson. Four projects have copper text on layers
+that the sliver check skips and marks incomplete. Two projects ignore the check.
+The total wall times were 36.4 and 109.0 s. The load average exceeded 300 on
+18 cores. Repeat the test on the benchmark machine before using these times
+to estimate latency.
+
+## Copper connection width (item 18)
+
+On 2026-12-25, the comparison with KiCad 10.0.9 matched 1,698 findings on 13 demo
+boards and 74 test boards. The two tools agreed on severity. There were no missed
+or extra findings in the shared checks. KiCad stopped at its limits before we could
+compare 222 more findings. On vme-wren we matched all 193 narrow copper connections
+and all 12 zone intersections.
+
+We ran the Release CLI on vme-wren with one thread on a busy M5 Max. The base
+included item 79 and the zone intersection check. Processor time increased from
+0.527 s to 4.509 s (+3.98 s) when we added the connection width check. Wall time
+increased from 16.49 s to 214.74 s. Other builds ran on this Mac during the test.
+These are single runs. The checker joins the copper and searches for necks only
+when a minimum exceeds the allowance. The reports with one and eight threads
+were identical after we removed timing and thread counts.
+
+### Connection width and polygon search costs
+
+On 2026-12-27 we compared the Callgrind profiles from PR #49
+([CI run 51838891132](https://github.com/lfarrand/hyperdrc/actions/runs/51838891132))
+with the local Release build after integration of PR #30 at `55966121`.
+The local build uses a grid for necks and a tree of edge boxes for
+polygon splits. It retains the Clipper2 union and its point order.
+
+| KiCad 10.0.9 demo | CI at `525143bd` | Local instructions | Change from CI | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 544,095,595 | 499,978,931 | −8.11% | −31.48% |
+| vme-wren | 42,549,336,216 | 14,757,929,968 | −65.32% | +124.75% |
+| jetson-agx-thor-baseboard | 26,469,505,985 | 16,175,959,455 | −38.89% | +165.90% |
+
+Both large boards still exceed the 2% tolerance. On vme-wren, the neck
+search took 672 million instructions. The tree took 497 million to find
+edge pairs and 14 million to test the rays. Four Clipper2 functions used
+4.67 billion in total (`Path2ContainsPath1`, `CheckSplitOwner`, `CheckBounds`
+and `BuildIntersectList`). On Jetson the neck search took 462 million and
+the two tree queries took 581 million. Clipper2 used 3.89 billion in
+`BuildIntersectList` and 997 million in `DoTopOfScanbeam`.
+
+The local run used Ubuntu 24.04 for x86-64 under emulation, GCC 13.3.0,
+Valgrind 3.22 and one checker thread. Each board had the input hash in
+the budget. The two runs used different machines and Ubuntu compiler
+package revisions. The counts cover the entire command. We measured before
+adding a check for overflow in the polygon index offsets.
+
+### Repeated polygons and copper planes
+
+We timed the Clipper2 operations in a separate Release build on Apple
+silicon. The table gives the median CPU time from three runs with one
+checker thread before reuse. We compared each operation and both inputs,
+including the order of the regions, holes and points. The timer excludes
+that comparison. Short operations include the cost of reading the clock.
+
+| Demo | Check | Union calls | CPU time (ms) | CPU time for repeated inputs (ms) |
+|---|---|---:|---:|---:|
+| vme-wren | Connection width | 7,483 | 1,818 | 243 |
+| jetson-agx-thor-baseboard | Connection width | 6,413 | 454 | 55 |
+| jetson-agx-thor-baseboard | Copper slivers | 48 | 896 | 39 |
+
+On vme-wren, In3.Cu, In8.Cu and In10.Cu have identical inputs. The sliver
+check skips all layers because the reader cannot supply all copper shapes.
+The two most expensive width unions have distinct inputs. In6.Cu has
+170,102 points in one union (686 ms) and In5.Cu has 154,882 (546 ms).
+On Jetson, In3.Cu and In6.Cu have identical inputs. The sliver unions on
+In2.Cu (142,637 points, 280 ms) and In4.Cu (125,064 points, 162 ms) have
+different inputs. So does the largest width union by CPU time on In2.Cu
+(68,229 points, 150 ms).
+
+We then reused the results for identical planes and the local outlines
+of straight tracks and vias. We repeated the x86-64 Callgrind run with
+the overflow check in place. Both large boards still exceed the budget.
+Video used 13,487 more instructions than in the first local run.
+
+| Demo | Instructions with reuse | Change from first local run | Change from budget |
+|---|---:|---:|---:|
+| video | 499,992,418 | +0.003% | −31.47% |
+| vme-wren | 12,424,268,940 | −15.81% | +89.21% |
+| jetson-agx-thor-baseboard | 14,581,402,798 | −9.86% | +139.68% |
+
+### Edge sort
+
+We repeated the same Callgrind run after Clipper2 started to
+[skip the sort for edges already in order](research/polygon-union/README.md#edge-order).
+The three reports agree with the previous run after we remove the run
+times and thread count. Video used 109 more instructions. It has no
+polygon operations in this run.
+
+| Demo | Instructions | Change from reuse alone | Change from PR #49 CI | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 499,992,527 | +0.00002% | −8.11% | −31.47% |
+| vme-wren | 12,094,767,100 | −2.65% | −71.57% | +84.19% |
+| jetson-agx-thor-baseboard | 12,815,836,588 | −12.11% | −51.58% | +110.66% |
+
+The two large boards still exceed the 2% tolerance. On vme-wren,
+connection width used 7.973 billion instructions, including 6.496 billion
+in `fracture`. On Jetson, slivers used 5.552 billion and connection width
+used 4.080 billion. The calls from `simplify` to `combine` used 5.693 billion
+on vme-wren and 7.187 billion on Jetson. These calls are part of the checks
+above. Do not add their counts to the check totals.
+
+To reach the 2% limit by changes to those calls alone, the checker would
+have to remove 94.8% of their instructions on vme-wren and 92.0% on Jetson.
+The two largest unions on each board have distinct inputs, so a cache
+cannot avoid those calls on a first run.
+
+We also ran `tools/bench.py` on the Mac with one checker thread and saved
+KiCad 10.0.9 reports. The 114 boards had 1,800 matching findings, no
+differences and 222 findings beyond the KiCad limits. The table gives one
+elapsed time in seconds for each build. Other jobs used the same machine.
+The increase on video from 0.046 to 0.052 s and the higher times on all
+three boards in the middle run do not establish a repeatable change.
+
+| Demo | Before reuse | With reuse | With reuse and the edge sort change |
+|---|---:|---:|---:|
+| video | 0.046 | 0.132 | 0.052 |
+| vme-wren | 5.228 | 7.444 | 4.137 |
+| jetson-agx-thor-baseboard | 3.236 | 3.730 | 2.630 |
+
+### Keepout queries between pours
+
+After we added the clearance query between two pours, we checked the
+two new fixtures and the previous 114 boards against saved KiCad 10.0.9
+reports. The 116 boards had 1,802 matching findings and no differences.
+KiCad stopped before we could compare 222 more findings.
+
+In one run on the same Mac, video took 0.084 s (+0.032 s), vme-wren took
+3.413 s (−0.724 s) and Jetson took 3.291 s (+0.661 s) compared with the
+last column above. The machine was under load. These are elapsed times
+from separate runs.
+
+### Horizontal joins and hole ownership
+
+We repeated the x86-64 Callgrind run with the keepout correction and the
+[two containment indexes](research/polygon-union/README.md#horizontal-joins-and-hole-ownership).
+The comparison starts at `748a8283`, which includes the edge sort change.
+All three reports agree after we remove the run times and thread count.
+Video used 416 more instructions.
+
+| Demo | Instructions | Change from `748a8283` | Change from PR #49 CI | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 499,992,943 | +0.00008% | −8.11% | −31.47% |
+| vme-wren | 9,390,706,885 | −22.36% | −77.93% | +43.01% |
+| jetson-agx-thor-baseboard | 11,978,455,686 | −6.53% | −54.75% | +96.90% |
+
+On vme-wren, `ProcessHorzJoins` went from 1,488 to 241 million instructions.
+On Jetson, it went from 650 to 138 million. These counts include calls from
+that function. In `CheckSplitOwner` alone, the counts went from 1,175 to
+218 million on vme-wren and from 270 to 71 million on Jetson.
+
+Both boards still exceed the 2% tolerance. Connection width used 5.269 billion
+instructions on vme-wren and 3.701 billion on Jetson. The sliver check used
+5.094 billion on Jetson. The calls from `simplify` to `combine` in these checks
+used 2.989 billion instructions on vme-wren and 6.349 billion on Jetson.
+To meet the limit with changes to those calls alone, we would have to
+remove 90.1% and 90.9% of their instructions, respectively.
+
+We compared Clipper2's output trees and the polygons that HyperDRC read
+from them, with and without the two indexes. We used both large boards,
+20,000 operations on random inputs and 1,000 operations on shapes with
+many horizontal joins. Every vertex, contour, hole and parent was the
+same and in the same order.
+
+On the Mac, `tools/bench.py` matched the same 1,802 findings on 116 boards
+with the saved KiCad 10.0.9 reports. It found no differences. KiCad's
+limits prevented comparison of 222 more findings. In one run with one
+checker thread, video took 0.047 s, vme-wren took 1.412 s and Jetson took
+1.431 s. The load on the machine varied between runs.
+
+### Reuse of positions on ordered scan lines
+
+We repeated the x86-64 Callgrind run after moving the
+[edge order test](research/polygon-union/README.md#edge-order) before the
+copy to the sorted edge list. The checker now calculates each position
+once on an ordered line. On vme-wren, the calls to `BuildIntersectList`
+fell from 682,393 to 30,098. On Jetson they fell from 890,350 to 49,116.
+Video used 56 more instructions.
+
+| Demo | Instructions | Change from `8d2756ea` | Change from PR #49 CI | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 499,992,999 | +0.00001% | −8.11% | −31.47% |
+| vme-wren | 9,060,964,565 | −3.51% | −78.70% | +37.99% |
+| jetson-agx-thor-baseboard | 10,631,744,978 | −11.24% | −59.83% | +74.76% |
+
+The calls from `simplify` to `combine` used 2.664 billion instructions
+on vme-wren and 5.006 billion on Jetson. To meet the 2% limit, the checker
+must save 2.363 billion and 4.426 billion instructions, respectively.
+The entire `ClipperBase::ExecuteInternal` function, including its calls,
+used only 1.789 billion and 3.715 billion. Changes to the scan alone cannot
+close the gap. Splitting the largest unions into smaller ones can change
+the order of corners and holes.
+
+The output trees and polygons matched on both large demos and on the
+same 21,000 generated operations. All 116 board reports and the three
+Linux reports matched after removal of run times and thread counts.
+In one run of `tools/bench.py` on the Mac with one checker thread, video
+took 0.141 s (+0.094 s), vme-wren took 0.867 s (−0.545 s) and Jetson took
+1.197 s (−0.234 s). Video made no polygon calls. The load varied between
+runs.
+
+### Edge pairs and output points
+
+On 2026-12-27 we repeated the one-thread Callgrind comparison. The edge
+tree now checks the two branches at each internal node that can give a
+non-adjacent pair. Clipper2 stores the output points for each operation
+[in a deque](research/polygon-union/README.md#storage-of-output-points).
+The neck search uses one range test for consecutive indices.
+
+| Demo | Instructions | Change from `94073fd6` | Change from PR #49 CI | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 499,984,959 | −0.00161% | −8.11% | −31.48% |
+| vme-wren | 8,466,068,481 | −6.57% | −80.10% | +28.93% |
+| Jetson | 9,792,982,713 | −7.89% | −63.00% | +60.97% |
+
+Both large boards still exceed the 2% limit. All 116 native reports and
+all three Linux reports matched the previous build after removal of run
+times and thread counts. The comparison with the saved KiCad 10.0.9
+reports matched 1,802 findings. Another 222 exceeded the KiCad limits.
+
+On a busy Mac the single `tools/bench.py` run took 3.928 s on vme-wren
+and 3.312 s on Jetson, up from 0.867 s and 1.197 s. We then alternated the
+two builds for four pairs of runs on each board. The median CPU time
+fell from 866 to 810 ms on vme-wren and from 933 to 824 ms on Jetson.
+Median peak memory rose by 0.42 MiB and 0.13 MiB, respectively. The load
+varied too much to infer a change in elapsed time from the single run.
+
+### Repeated width searches
+
+We compared all the ordered inputs to `simplify` in the previous build
+on 2026-12-27. On vme-wren 3,110 of 6,703 inputs were repeats. On Jetson
+3,134 of 5,941 were repeats. The width check can skip 3,110 and 3,084
+searches, respectively. On these nets, all the flashed pads and vias
+were the same and the earlier search found no neck. The other 50 repeats
+on Jetson contained only 757 points in all.
+
+We also reserved space for each zone ring and reused the last via circle
+in the sliver check. One-thread Callgrind gave the following counts.
+
+| Demo | Instructions | Change from previous build | Change from `94073fd6` | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 499,982,315 | −0.00053% | −0.0021% | −31.48% |
+| vme-wren | 8,237,869,641 | −2.70% | −9.08% | +25.45% |
+| Jetson | 9,395,829,457 | −4.06% | −11.62% | +54.45% |
+
+The two large boards still need savings of 1,540,146,186 and
+3,190,577,977 instructions to pass the 2% gate. All 116 native reports and
+three Linux reports matched both builds after removal of run times and
+thread counts. All 30,608 remaining Clipper2 trees and their imported
+polygons matched in order on the two large boards.
+
+One run of `tools/bench.py` on the Mac took 0.335 s on video, 0.928 s on
+vme-wren and 1.215 s on Jetson. These times changed by +0.207 s, −3.000 s
+and −2.097 s from the previous run. We also alternated all three builds
+for four runs each. Median CPU time rose by 2.40% on video and 2.88% on
+vme-wren from the previous build. It fell by 4.73% on Jetson. Median
+peak memory changed by −0.55, +1.89 and +0.12 MiB, respectively.
+
+For a memory test we put 10,000 vias inside a zone fill on the front
+layer. The union discards the via outlines on that layer. Median peak
+memory was 56.38 MiB at `94073fd6`, 61.33 MiB in the previous build and
+58.18 MiB in this build. With 50,000 vias it was 244.02, 243.91 and
+231.05 MiB. These are measurements on macOS arm64. Allocator and deque
+block sizes can differ on other systems.
+
 ## What KiCad finds that HyperDRC doesn't check
 
 Every KiCad finding outside the comparison's scope (a type hyperdrc doesn't check, an item it
@@ -1362,7 +1649,9 @@ the `kicad-compare` job's summary and artifact carry it on every run. From run 4
 `6d4ceb6` (KiCad 10.0.8, 13 demo boards and 11 fixture boards). KiCad stops at 199 findings
 per type per board (499 for `clearance` and `unconnected_items`), so a count that includes a
 board at the limit is a floor, marked ≥. This table predates the checks for
-`via_dangling`, `track_dangling`, `unconnected_items`, `isolated_copper` and `starved_thermal`.
+`via_dangling`, `track_dangling`, `unconnected_items`, `isolated_copper`,
+`starved_thermal`, `zones_intersect` and `connection_width`. The rows
+"Zone outlines" and "Neck width" below refer to the earlier run.
 
 | Family | KiCad types (count) | Total | Boards |
 |---|---|---:|---:|

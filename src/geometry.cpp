@@ -18,12 +18,6 @@ double ccw(double from, double to) {
 
 Vec on_circle(const Arc& a, double angle) { return {a.c.x + a.r * std::cos(angle), a.c.y + a.r * std::sin(angle)}; }
 
-// Sign of the orientation of c relative to the line ab: +1 left, -1 right, 0 on it.
-int orient(Vec a, Vec b, Vec c) {
-    double v = cross(b - a, c - a);
-    return (v > 0) - (v < 0);
-}
-
 void keep_min(Closest& best, const Closest& c) {
     if (c.dist < best.dist) best = c;
 }
@@ -119,19 +113,46 @@ Closest closest_point_segment(Vec p, Vec a, Vec b) {
 
 Closest closest_segments(Vec a0, Vec a1, Vec b0, Vec b1) {
     // Proper crossing: distance 0 at the intersection point.
-    int o1 = orient(a0, a1, b0), o2 = orient(a0, a1, b1);
-    int o3 = orient(b0, b1, a0), o4 = orient(b0, b1, a1);
-    if (o1 * o2 < 0 && o3 * o4 < 0) {
-        Vec r = a1 - a0, s = b1 - b0;
-        double t = cross(b0 - a0, s) / cross(r, s);
-        Vec p = a0 + r * t;
-        return {0.0, p, p};
+    const Vec ab = a1 - a0;
+    const Vec cd = b1 - b0;
+    const double c1 = cross(ab, b0 - a0);
+    const double c2 = cross(ab, b1 - a0);
+    if ((c1 > 0 && c2 < 0) || (c1 < 0 && c2 > 0)) {
+        const double c3 = cross(cd, a0 - b0);
+        const double c4 = cross(cd, a1 - b0);
+        if ((c3 > 0 && c4 < 0) || (c3 < 0 && c4 > 0)) {
+            const double t = cross(b0 - a0, cd) / cross(ab, cd);
+            const Vec p = a0 + ab * t;
+            return {0.0, p, p};
+        }
     }
     // Otherwise (including touching and collinear overlap) the minimum is at an endpoint.
-    Closest best = closest_point_segment(a0, b0, b1);
-    keep_min(best, closest_point_segment(a1, b0, b1));
-    keep_min(best, swapped(closest_point_segment(b0, a0, a1)));
-    keep_min(best, swapped(closest_point_segment(b1, a0, a1)));
+    // Reuse ab_len2 and cd_len2 and defer std::sqrt until squared distance can beat best.
+    const double cd_len2 = dot(cd, cd);
+    const auto proj = [](Vec p, Vec s, Vec ds, double len2) -> Vec {
+        if (len2 <= 0) return s;
+        const double t = std::clamp(dot(p - s, ds) / len2, 0.0, 1.0);
+        return s + ds * t;
+    };
+    const Vec q0 = proj(a0, b0, cd, cd_len2);
+    double best_sq = dot(a0 - q0, a0 - q0);
+    double best_d = std::sqrt(best_sq);
+    Closest best{best_d, a0, q0};
+    auto offer = [&](Vec pa, Vec pb) {
+        const Vec d = pa - pb;
+        const double sq = dot(d, d);
+        if (sq < best_sq) {
+            const double dist = std::sqrt(sq);
+            if (dist < best.dist) {
+                best_sq = sq;
+                best = {dist, pa, pb};
+            }
+        }
+    };
+    offer(a1, proj(a1, b0, cd, cd_len2));
+    const double ab_len2 = dot(ab, ab);
+    offer(proj(b0, a0, ab, ab_len2), b0);
+    offer(proj(b1, a0, ab, ab_len2), b1);
     return best;
 }
 

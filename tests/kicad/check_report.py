@@ -37,6 +37,11 @@ SCHEMA = os.path.join(ROOT, "tests", "schemas", "drc.v1.json")
 HEADER = ("$schema", "coordinate_units", "kicad_version", "source")
 ACTUAL = re.compile(r"; actual [^()]*\)$")
 NET = re.compile(r"\[[^\]]*\]")
+# Finding types whose item lists are deterministic and must not be skipped on item-count mismatch.
+STRICT_LEFTOVER_ITEMS = {"zones_intersect"}
+# KiCad collects contributors in std::unordered_set<BOARD_ITEM*> and truncates to 2 items in JSON
+# reports, so when more than 2 items contribute, compare leftover findings by severity and description.
+UNORDERED_SUBSET = {"connection_width"}
 
 
 def key(finding):
@@ -51,9 +56,9 @@ def said(finding):
     """What the report says about a finding, without what is not compared."""
     items = [] if finding["type"] == "creepage" else [
         (i["uuid"], i["description"], i["pos"]["x"], i["pos"]["y"]) for i in finding["items"]]
-    # KiCad collects length, skew and via-count items in std::set<BOARD_CONNECTED_ITEM*>,
+    # KiCad collects length, skew, via-count and connection-width items in std::set/unordered_set,
     # so their order depends on heap addresses. Compare the exact items independent of order.
-    if finding["type"] in ("length_out_of_range", "skew_out_of_range", "too_many_vias"):
+    if finding["type"] in ("length_out_of_range", "skew_out_of_range", "too_many_vias", "connection_width"):
         items.sort()
     return (finding["severity"], ACTUAL.sub("", finding["description"]), items)
 
@@ -66,16 +71,43 @@ def differences(kicad, ours):
         theirs = {}
         for f in kicad.get(section, []):
             theirs.setdefault(key(f), []).append(said(f))
+        leftover_ours = {}
         for f in ours.get(section, []):
             candidates = theirs.get(key(f))
             if not candidates:
-                continue            # tools/bench.py reports a finding that only one has
+                leftover_ours.setdefault(f["type"], []).append(said(f))
+                continue
             n += 1
             mine = said(f)
             if mine in candidates:
                 candidates.remove(mine)     # a pair can have a finding on each of several layers
             else:
                 out.append("%s:\n    KiCad    %r\n    HyperDRC %r" % (f["type"], candidates[0], mine))
+                candidates.pop(0)
+        leftover_theirs = {}
+        for k, rem in theirs.items():
+            if rem:
+                leftover_theirs.setdefault(k[0], []).extend(rem)
+        for kind, mine_list in leftover_ours.items():
+            their_list = leftover_theirs.get(kind)
+            if not their_list:
+                continue            # tools/bench.py reports a finding that only one has
+            if kind in UNORDERED_SUBSET:
+                rem = [(s, d) for s, d, _ in their_list]
+                for mine in mine_list:
+                    if not rem:
+                        break
+                    n += 1
+                    pair = (mine[0], mine[1])
+                    if pair in rem:
+                        rem.remove(pair)
+                    else:
+                        out.append("%s:\n    KiCad    %r\n    HyperDRC %r" % (kind, rem.pop(0), pair))
+                continue
+            if kind in STRICT_LEFTOVER_ITEMS:
+                for mine, theirs_one in zip(mine_list, their_list):
+                    n += 1
+                    out.append("%s:\n    KiCad    %r\n    HyperDRC %r" % (kind, theirs_one, mine))
     return n, out
 
 

@@ -191,6 +191,12 @@ def summary(report, limit=MAX_LISTED, include_violations=True):
         unchecked.append("%d track length(s)" % stats["track_lengths_unchecked"])
     if stats.get("net_lengths_unchecked"):
         unchecked.append("%d net length(s)" % stats["net_lengths_unchecked"])
+    if stats.get("zone_pairs_unchecked"):
+        unchecked.append("%d zone pair(s)" % stats["zone_pairs_unchecked"])
+    if stats.get("connection_width_unchecked"):
+        unchecked.append("connection width")
+    if stats.get("sliver_layers_unchecked"):
+        unchecked.append("copper slivers on %d layer(s)" % stats["sliver_layers_unchecked"])
     if stats.get("annular_widths_unchecked"):
         unchecked.append("annular width on %d pad layer(s)" % stats["annular_widths_unchecked"])
     if stats.get("items_not_checked"):

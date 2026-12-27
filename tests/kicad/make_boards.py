@@ -282,6 +282,56 @@ def skews():
     return b
 
 
+def slivers():
+    """Two front tips and one back tip survive the union. Cover the other tips with copper."""
+    b = Board("slivers", severities={"copper_sliver": "error"}).outline(0, 0, 95, 20)
+    for i in range(8):
+        x = 10 + 11 * i
+        # The tip starts 4 mm from its base. The last point is over the angle limit.
+        reach = 2 if i == 7 else 4
+        points = [(-6, -1.5), (-4, -1.5), (-4, -0.5), (reach - 4, 0), (-4, 0.5), (-4, 1.5), (-6, 1.5)]
+        pts = " ".join("(xy %g %g)" % (x + dx, 8 + dy) for dx, dy in points)
+        if i == 1:
+            b.raw(f'\t(zone (net 0) (net_name "") (layer "B.Cu") (uuid "{b.uuid()}") (hatch edge 0.5) '
+                  f'(min_thickness 0.1) (filled_areas_thickness no) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5)) '
+                  f'(polygon (pts {pts})) (filled_polygon (layer "B.Cu") (pts {pts})))')
+        elif i == 2:
+            local = " ".join("(xy %g %g)" % (5 + dx, dy) for dx, dy in points)
+            b.footprint("P1", x - 5, 8, 0, [("1", "smd", "custom", (0, 0), 0,
+                        f'(size 1 1) (layers "F.Cu") (options (clearance outline) (anchor rect)) '
+                        f'(primitives (gr_poly (pts {local}) (width 0) (fill yes)))')])
+        else:
+            b.raw(f'\t(gr_poly (pts {pts}) (stroke (width 0) (type default)) (fill yes) (layer "F.Cu") (uuid "{b.uuid()}"))')
+        if i == 3:
+            b.track(x, 7, x, 9, 0.5, "F.Cu", "T")
+        if i == 4:
+            b.via(x, 8, 1, 0.3, "V")
+        if i == 5:
+            b.footprint("P2", x, 8, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu")')])
+        if i == 6:
+            b.arc((x + 1, 7), (x, 8), (x + 1, 9), 0.5, "F.Cu", "A")
+    return b
+
+
+def sliver_limits():
+    """Move one vertex by 1 nm across each limit. A triangle needs more vertices to count."""
+    b = Board("sliver_limits").outline(0, 0, 48, 12)
+    for i, (width, reach) in enumerate([(w, 500000) for w in (79999, 80000, 80001)]
+                                       + [(400000, x) for x in (1134255, 1134256, 1134257)]):
+        x = 4 + 6 * i
+        lo = 5 - (width // 2) / 1e6
+        hi = lo + width / 1e6
+        pts = [(x - 1, 4), (x, 4), (x, lo), (x + reach / 1e6, 5), (x, hi), (x, 6), (x - 1, 6)]
+        text = " ".join("(xy %.6f %.6f)" % pt for pt in pts)
+        b.raw(f'\t(gr_poly (pts {text}) (stroke (width 0) (type default)) (fill yes) (layer "F.Cu") (uuid "{b.uuid()}"))')
+    for x in (37, 43):
+        b.raw(f'\t(gr_poly (pts (xy {x} 4.8) (xy {x + 2} 5) (xy {x} 5.2)) (stroke (width 0) (type default)) '
+              f'(fill yes) (layer "B.Cu") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_rect (start 42 4) (end 43.5 6) (stroke (width 0) (type default)) '
+          f'(fill yes) (layer "B.Cu") (uuid "{b.uuid()}"))')
+    return b
+
+
 def kicad_limits():
     """Item 1 (One-Air-Max): KiCad reports at most 199 findings of a type, so 210 vias with too
     small a drill give 199 KiCad findings and 210 of ours. And a track 0.1 mm short of the
@@ -350,8 +400,6 @@ def large_arc_links():
         b.raw('(segment (start 19.99 %s) (end 20.01 %s) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))'
               % (height, height, b.net(net), ids[1]))
     return b
-
-
 def large_arc_search():
     """The two R-tree searches for a 2 m arc use different boxes."""
     b = Board("large_arc_search")
@@ -674,6 +722,25 @@ def flex_edges():
     for i, (x, y) in enumerate(((5.125, 8.75), (29.625, 5.375))):
         b.track(x, y + 0.25, x, 16, 0.2, "F.Cu", f"Front{i}")
         b.track(x, y + 0.35, x, 16, 0.2, "B.Cu", f"Back{i}")
+    return b
+
+
+def round_edge_via():
+    """Seed 104064934. Keep the buried via and the circular cutout at their original coordinates."""
+    b = Board("round_edge_via", inner=4, rules={"min_copper_edge_clearance": 0.3})
+    # The generator now sets the gap at the track ends. Keep the old track as well.
+    stroke = '(stroke (width 0.05) (type default)) (layer "Edge.Cuts")'
+    b.raw('(gr_arc (start 0 2) (mid 0.585786 0.585786) (end 2 0) %s (uuid "%s"))' % (stroke, b.uuid()))
+    for start, end in (("2 0", "80 0"), ("80 0", "80 60"), ("80 60", "0 60"), ("0 60", "0 2")):
+        b.raw('(gr_line (start %s) (end %s) %s (uuid "%s"))' % (start, end, stroke, b.uuid()))
+    b.raw('(segment (start 0.513711 1.514918) (end 0.685441 1.153658) (width 0.3) '
+          '(layer "F.Cu") (net %d) (uuid "%s"))' % (b.net("D_P"), b.uuid()))
+    # Move the second via 1 nm along Y towards its cutout. Keep all six decimal places.
+    for x, y in ((75, "43.189806"), (65, "43.189807")):
+        b.raw('(gr_circle (center %d 45) (end %d.5 45) (stroke (width 0.05) (type default)) '
+              '(fill no) (layer "Edge.Cuts") (uuid "%s"))' % (x, x + 1, b.uuid()))
+        b.raw('(via buried (at %d.575584 %s) (size 0.8) (drill 0.2) (layers "In3.Cu" "In4.Cu") '
+              '(net 0) (uuid "%s"))' % (x, y, b.uuid()))
     return b
 
 
@@ -5216,6 +5283,143 @@ def creep_joined_slots():
     return b
 
 
+def zone_footprints():
+    """One pair on the board and one pair in a rotated footprint."""
+    b = Board("zone_footprints", default_class={"clearance": 0})
+    b.outline(-2, -32, 42, 32)
+    for x, y in ((0, 0), (4, 4), (20, 0), (24, 4)):
+        zone(b, "A", "F.Cu", [(x, y), (x+5, y), (x+5, y+5), (x, y+5)], clearance=0)
+    inside = b.items[-2:]
+    del b.items[-2:]
+    b.footprint("U1", 30, 0, 90, [], extra=" ".join(inside))
+    return b
+
+
+def zone_mixed():
+    """KiCad names the board zone and omits the footprint zone."""
+    b = Board("zone_mixed", default_class={"clearance": 0})
+    b.outline(-2, -2, 42, 32)
+    zone(b, "A", "F.Cu", [(0, 0), (5, 0), (5, 5), (0, 5)], clearance=0)
+    zone(b, "A", "F.Cu", [(4, 4), (9, 4), (9, 9), (4, 9)], clearance=0)
+    b.footprint("U1", 0, 0, 0, [], extra=b.items.pop())
+    return b
+
+
+def zone_tip():
+    """Outline details that KiCad drops before it compares the zones: an 80 nm by 20 nm tip that
+    reaches into the next zone, and a neck 1 mm long and 31 nm wide that another zone crosses."""
+    b = Board("zone_tip", default_class={"clearance": 0})
+    b.outline(-1, -1, 10, 12)
+    zone(b, "A", "F.Cu", [(0, 0), (5, 0), (5, 2), (5.000080, 2.000010),
+                          (5, 2.000020), (5, 5), (0, 5)], clearance=0, fine=True)
+    zone(b, "A", "F.Cu", [(5.000060, 1), (9, 1), (9, 4), (5.000060, 4)], clearance=0, fine=True)
+    zone(b, "A", "F.Cu", [(0, 7), (1.5, 7), (1.5, 9), (2.5, 9), (2.5, 7), (4, 7), (4, 11), (2.5, 11),
+                          (2.5, 9.000031), (1.5, 9.000031), (1.5, 11), (0, 11)], clearance=0, fine=True)
+    zone(b, "A", "F.Cu", [(1.6, 8.8), (2.4, 8.8), (2.4, 9.2), (1.6, 9.2)], clearance=0, fine=True)
+    # This check uses outlines. Suppress the unrelated warning for missing fills.
+    b.items = [item.replace("(fill (thermal_gap", "(fill yes (thermal_gap") for item in b.items]
+    return b
+
+
+def connection_width():
+    """Item 18. Fixed fills retain the corners of the necks at the rule limit."""
+    b = Board("connection_width", rules={"min_connection": 0.2, "max_error": 0.005}, dru='''(version 1)
+(rule back (layer "B.Cu") (severity error) (constraint connection_width (min 0.3mm)))
+''')
+    b.outline(0, 0, 50, 35)
+    body = '(size 2 2) (layers "F.Cu") (net %d "N")' % b.net("N")
+    b.footprint("J1", 5, 5, 0, [(str(i), "smd", "rect", (x, 0), 0, body)
+                                 for i, x in enumerate([0, 5], 1)])
+    b.track(5, 5, 10, 5, 0.15, "F.Cu", "N")
+
+    def fill(points, layer="F.Cu", priority=0):
+        zone(b, "N", layer, points, priority=priority, fine=True)
+        pts = " ".join("(xy %.6f %.6f)" % p for p in points)
+        b.items[-1] = b.items[-1][:-1].replace("(fill (thermal", "(fill yes (thermal")
+        b.items[-1] += ' (filled_polygon (layer "%s") (pts %s)))' % (layer, pts)
+
+    for x, width in [(5, 0.187999), (15, 0.188), (25, 0.188001)]:
+        pts = [(x, 10), (x+2, 10), (x+2, 11), (x+4, 11), (x+4, 10), (x+6, 10),
+               (x+6, 13), (x+4, 13), (x+4, 11+width), (x+2, 11+width), (x+2, 13), (x, 13)]
+        fill(pts)
+        fill(pts, "B.Cu")
+    # A pad and two fills meet at narrow corners.
+    b.footprint("J2", 5, 20, 0, [("1", "smd", "rect", (0, 0), 0, body)])
+    fill([(6, 20.9), (8, 20.9), (8, 23), (6, 23)])
+    fill([(8, 22.87), (10, 22.87), (10, 25), (8, 25)], priority=1)
+    # The fill leaves four 0.12 mm thermal spokes at the pad.
+    b.footprint("J3", 30, 24, 0, [("1", "smd", "rect", (0, 0), 0, body)])
+    for i in range(4):
+        def turn(x, y):
+            for _ in range(i):
+                x, y = -y, x
+            return 30 + x, 24 + y
+        fill([turn(x, y) for x, y in [(-4, -4), (4, -4), (2, -2), (0.06, -2),
+                                      (0.06, -1), (-0.06, -1), (-0.06, -2), (-2, -2)]], priority=i)
+    return b
+
+
+def zones_intersect():
+    """Item 18: copper zones of one net and one priority whose outlines overlap or touch, one pair
+    in each 12 mm cell. The outlines count, not the fills (no zone here has a fill polygon)."""
+    b = Board("zones_intersect", inner=2)
+    b.outline(0, 0, 102, 64)
+    cells = iter([(2 + 12 * i, 2 + 12 * j) for j in range(5) for i in range(8)])
+
+    def box(x0, y0, x1, y1):
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+    def pair(first, second, net="GND", net2=None, layers=("F.Cu",), layers2=None, prio2=0, more=""):
+        ox, oy = next(cells)
+        at = lambda p: "%.6f %.6f" % (ox + p[0], oy + p[1])
+        for n, ls, prio, extra, rings in ((net, layers, 0, "", first),
+                                          (net if net2 is None else net2, layers2 or layers, prio2, more, second)):
+            body = ""
+            for ring in rings:
+                pts = ["(arc (start %s) (mid %s) (end %s))" % tuple(at(q) for q in p) if isinstance(p[0], tuple)
+                       else "(xy %s)" % at(p) for p in ring]
+                body += " (polygon (pts %s))" % " ".join(pts)
+            b.items.append('\t(zone (net %d) (net_name "%s") (layers %s) (uuid "%s") (hatch edge 0.5) (priority %d)%s'
+                           ' (connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no)'
+                           ' (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))%s)' % (
+                               b.net(n), n, " ".join('"%s"' % l for l in ls), b.uuid(), prio, extra, body))
+
+    base, over = box(0, 0, 5, 5), box(4, 4, 9, 9)
+    ell = [(0, 0), (9, 0), (9, 2), (2, 2), (2, 9), (0, 9)]
+    # Reported: 14 pairs, one of them on two layers.
+    pair([base], [over])
+    pair([base], [over], net="")                                                  # no net counts as one net
+    pair([base], [over], layers=("F.Cu", "In1.Cu", "B.Cu"), layers2=("In1.Cu", "In2.Cu", "B.Cu"))
+    pair([base], [box(5, 0, 9, 5)])                                               # an edge touches
+    pair([base], [box(5, 5, 9, 9)])                                               # a corner touches
+    pair([base], [box(1, 1, 2, 2)])                                               # one inside the other
+    pair([base, box(1, 1, 4, 4)], [box(1, 2, 3, 3)])                              # touches a hole from inside
+    pair([base, box(3, 1, 5, 4)], [box(5, 3, 7, 4.5)])                            # past a hole open to the outside
+    pair([ell, box(4, 4, 8, 8)], [box(5, 5, 6, 6)])                               # a hole outside its outline is copper
+    pair([[(0, 0), (5, 5), (5, 0), (0, 5)]], [box(4, 2, 4.5, 3)])                 # an outline that crosses itself
+    pair([[(0, 0), (9, 0), (9, 9), (2, 9), (2, 2), (7, 2), (7, 7), (0, 7)]], [box(3, 3, 4, 4)])
+    h = 5 * 0.5 ** 0.5
+    disc = [((5, 0), (h, h), (0, 5)), (0, 0)]
+    corner = lambda off: [((5 + off) * 0.5 ** 0.5,) * 2, (8, 7), (8, 8), (7, 8)]
+    pair([disc], [corner(0.0003)])                 # 0.3 um off the arc: KiCad's chain runs 0.5 um outside it
+    pair([base], [[(4.999999, 0), (9, 0), (9, 5), (4.999999, 5)]])
+    pair([[(8, 3), (3, 3), (3, 2), (2, 2), (2, 4), (3, 4), (3, 3)]], [base])      # a spike crosses the outline
+    # Not reported.
+    pair([base], [over], net2="VCC")
+    pair([base], [over], net2="")
+    pair([base], [over], prio2=1)
+    pair([base], [over], layers=("F.Cu", "In1.Cu"), layers2=("In2.Cu", "B.Cu"))
+    pair([base], [over], more=" (attr (teardrop (type padvia)))")
+    pair([base], [box(5.000001, 0, 9, 5)])                                        # 1 nm apart
+    pair([base, box(1, 1, 4, 4)], [box(2, 2, 3, 3)])                              # inside a hole
+    pair([base, box(3, 1, 5, 4)], [box(5, 2, 7, 3)])                              # at a hole's edge along the outline
+    pair([base, box(3, 1, 9, 4)], [box(7, 2, 8, 3)])                              # outside the outline's own box
+    pair([[(0, 0), (5, 0), (5, 2), (9, 2), (5, 2), (5, 5), (0, 5)]], [box(8, 1, 10, 3)])     # at a spike
+    pair([ell], [box(3, 3, 8, 8)])                                                # only the boxes meet
+    pair([disc], [corner(0.0008)])
+    return b
+
+
 REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
@@ -6312,6 +6516,7 @@ BOARDS = ARC_BOARDS + [
     tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
     post_machining, via_centre, via_stack_centre, via_stack_layers, via_stack_order, via_drill_order, via_class_drill, via_bus_drill,
     via_drill_limits, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_pads, severities, severity_exclusion,
+    slivers, sliver_limits, zones_intersect, zone_footprints, zone_mixed, zone_tip, connection_width,
 ] + CREEPAGE_BOARDS
 
 
@@ -6334,11 +6539,12 @@ def stable_uuids(text, given, name):
     return re.sub(r'\(uuid "([^"]+)"\)', stable, text)
 
 
-def zone(b, net, layer, pts, priority=0, clearance=0.2, name=None, teardrop=False):
+def zone(b, net, layer, pts, priority=0, clearance=0.2, name=None, teardrop=False, fine=False):
     """A copper pour (unfilled: zones_board has KiCad fill it), on one layer or a list of them."""
     on = '(layer "%s")' % layer if isinstance(layer, str) else "(layers %s)" % " ".join('"%s"' % l for l in layer)
     extra = (' (name "%s")' % name if name else "") + (" (attr (teardrop (type padvia)))" if teardrop else "")
-    body = " ".join("(xy %g %g)" % p for p in pts)
+    xy = "(xy %.6f %.6f)" if fine else "(xy %g %g)"
+    body = " ".join(xy % p for p in pts)
     b.items.append('\t(zone (net %d) (net_name "%s") %s (uuid "%s")%s (hatch edge 0.5) (priority %d)'
                    ' (connect_pads (clearance %g)) (min_thickness 0.25) (filled_areas_thickness no)'
                    ' (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts %s)))' % (
@@ -7001,12 +7207,6 @@ def copper_graphics_parity():
               ' (stroke (width 0) (type solid)) (fill hatch) (layer "F.Cu") (net %d) (uuid "%s"))'
               % (left, right, b.net("N1"), b.uuid()))
     return b
-    """A copper pour (unfilled: zones_board has KiCad fill it)."""
-    body = " ".join("(xy %g %g)" % p for p in pts)
-    b.items.append('\t(zone (net %d) (net_name "%s") (layer "%s") (uuid "%s")%s (hatch edge 0.5) (priority %d)'
-                   ' (connect_pads (clearance %g)) (min_thickness 0.25) (filled_areas_thickness no)'
-                   ' (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts %s)))' % (
-                       b.net(net), net, layer, b.uuid(), ' (name "%s")' % name if name else "", priority, clearance, body))
 
 
 def zones_board():

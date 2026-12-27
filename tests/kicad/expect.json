@@ -45,6 +45,14 @@
         "track_dangling/warning": 3
       }
     },
+    "arc_rect_overlap": {
+      "why": "KiCad measures the distance again after it moves the arc point by half the stroke width. The first two strokes go 0.041163 mm past the pad edge. KiCad reports clearance for both and for the 1 nm gap. Tangency and two centre line contacts give shorts (seed 13).",
+      "kicad": {
+        "clearance/error": 3,
+        "shorting_items/error": 3,
+        "unconnected_items/error": 5
+      }
+    },
     "arc_ties": {
       "why": "At the effective limit, an arc collides with a segment. Two arcs or an arc and a circle need a smaller gap. Below a chord of 299500 nm, the disc test applies to the positive sweep and both directions of drawn arcs. A reversed routed arc keeps its width against a segment or a drill. The via copper touches in all six cases. Four clearance markers match, including two on rotated footprints. The marker 1 nm away leaves the finding active.",
       "kicad": {
@@ -80,8 +88,9 @@
     "area_hairlines": {
       "why": "KiCad clips a straight track to its integer half-width. At 1 nm the resulting polygon is empty and enclosedByArea is false. The rule applies to a 2 nm straight track and a 1 nm arc.",
       "kicad": {
-        "track_width/error": 2,
-        "track_dangling/warning": 3
+        "copper_sliver/warning": 4,
+        "track_dangling/warning": 3,
+        "track_width/error": 2
       }
     },
     "area_rules": {
@@ -101,6 +110,18 @@
       "why": "The four footprint overrides match, unlike the same parts with no overrides. Pad numbers in mm, um and cm compare as lengths. A bare number and a voltage do not.",
       "kicad": {
         "items_not_allowed/error": 7
+      }
+    },
+    "assertions": {
+      "why": "The 56 assertion rules ignore (layer ...). A pad on *.Cu includes absent inner layers. A zone does not. A.Layer gives the footprint side for a pad, no layer for a via and no matching layer for a zone on two layers. L.Layer is F.Cu for all pads. A teardrop is a Track without Width. A footprint is not a member of itself. Its front courtyard is on its own side. Assertions see each original outline rectangle with its stroke. Severity exclusion gives an error and ignore gives no finding. One back-layer field is not mirrored.",
+      "kicad": {
+        "assertion_failure/error": 161,
+        "assertion_failure/error (excluded)": 1,
+        "assertion_failure/warning": 6,
+        "via_dangling/warning": 4,
+        "track_dangling/warning": 7,
+        "unconnected_items/error": 9,
+        "nonmirrored_text_on_back_layer/warning": 1
       }
     },
     "backdrill": {
@@ -150,7 +171,7 @@
       }
     },
     "bus_clearances": {
-      "why": "The 0.3 mm gap fails on both layers for Data Port1P, ~{RD1}, CH[3..2], PORT{CH2,~{RD0}}, Dµ and R(Ω. A missing member class or two different classes keep the bus at the 0.2 mm default, even when the classes have the same clearance.",
+      "why": "The 0.3 mm gap fails on both layers for Data Port1P, ~{RD1}, CH[3..2], PORT{CH2,~{RD0}}, D\u00b5 and R(\u03a9. A missing member class or two different classes keep the bus at the 0.2 mm default, even when the classes have the same clearance.",
       "kicad": {
         "clearance/error": 12
       }
@@ -217,6 +238,16 @@
         "track_dangling/warning": 4,
         "nonmirrored_text_on_back_layer/warning": 2,
         "unconnected_items/error": 5
+      }
+    },
+    "connection_width": {
+      "why": "Check the 12 um allowance on both sides of the limit, a layer rule, a track between pads, a pad against a fill, two fills and four thermal spokes.",
+      "kicad": {
+        "connection_width/error": 3,
+        "connection_width/warning": 8,
+        "isolated_copper/warning": 6,
+        "starved_thermal/error": 5,
+        "unconnected_items/error": 2
       }
     },
     "copper_bezier_inflection": {
@@ -292,6 +323,13 @@
         "track_dangling/warning": 2
       }
     },
+    "creep_arc_hole": {
+      "why": "Without a groove width, a copper arc is within reach of a round cutout. KiCad finds the direct 1.8 mm path. HyperDRC reports this path and warns about the curved wall.",
+      "kicad": {
+        "creepage/error": 1,
+        "track_dangling/warning": 2
+      }
+    },
     "creep_arc_notch": {
       "why": "KiCad measures 16.155107 mm from the arc to the round pad. The path passes both corners of the notch.",
       "kicad": {
@@ -350,6 +388,12 @@
         "track_dangling/warning": 6
       }
     },
+    "creep_copper_text": {
+      "why": "Unconnected text on F.Cu does not enter KiCad's creepage graph, so KiCad finds the 1 mm gap between the pads. HyperDRC reports this path and warns about the copper text.",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
     "creep_edge_copper": {
       "why": "copper to the wall of a cutout or an unplated hole, as KiCad connects it: pads whose centres are 3.2 mm from a round cutout's centre have no path under a 3 mm rule (the surface distance is 2.4 mm); a via over a cutout's wall reaches it at 0 (2.1195 mm); a track that ends in an unplated hole still reaches its wall (1.5379 mm); a track over a cutout's corner is measured from the corner to its side (2.4580 mm) (nightly seeds 103901753, 103906493, 103929539, issue #22)",
       "kicad": {
@@ -383,6 +427,56 @@
       "kicad": {
         "creepage/error": 1,
         "track_dangling/warning": 4
+      }
+    },
+    "creep_groove": {
+      "why": "a minimum groove width of 0.2 mm with EnableCreepageSlot: a path crosses a cutout of 36 um and the gap of a panel, goes round one of 37 um and two that overlap, and skips the last 0.2 mm of a round wall; an unplated slot whose pad has no copper is a conductor",
+      "kicad": {
+        "creepage/error": 12,
+        "track_dangling/warning": 11,
+        "via_dangling/warning": 6,
+        "invalid_outline/error": 1
+      }
+    },
+    "creep_groove_arcs": {
+      "why": "KiCad compares copper arcs with each other, a pad, a via and straight tracks. The two rectangular cutouts have corners inside the rings. Only the first ring can reach its corners within 5 mm.",
+      "kicad": {
+        "creepage/error": 6,
+        "track_dangling/warning": 6,
+        "via_dangling/warning": 1
+      }
+    },
+    "creep_groove_guard": {
+      "why": "On a circular board with a round hole near a copper arc, KiCad finds a direct path of 1.8 mm. HyperDRC reports this path and warns about the curved wall.",
+      "kicad": {
+        "creepage/error": 1,
+        "track_dangling/warning": 2
+      }
+    },
+    "creep_groove_limit": {
+      "why": "With EnableCreepageSlot and a 30000 nm limit, KiCad crosses the 29999 and 30000 nm slots. The path around the 30001 nm slot exceeds 2.5 mm.",
+      "kicad": {
+        "creepage/error": 2,
+        "track_dangling/warning": 6
+      }
+    },
+    "creep_groove_open": {
+      "why": "KiCad finds a 1 mm gap between two pads with an open outline. HyperDRC warns that it cannot use the groove width.",
+      "kicad": {
+        "creepage/error": 1,
+        "invalid_outline/error": 1
+      }
+    },
+    "creep_groove_round": {
+      "why": "KiCad finds a 1 mm gap between the pads on a board with rounded corners. HyperDRC warns that the groove width check does not support this outline.",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_groove_walls": {
+      "why": "A path follows a circle, a rectangle and a semicircle. Two sides of pad P4 reach the same point on another circle. The shorter step sets the distance.",
+      "kicad": {
+        "creepage/error": 2
       }
     },
     "creep_hole_track": {
@@ -451,6 +545,21 @@
         "creepage/error": 1
       }
     },
+    "creep_outline_overlap": {
+      "why": "Two crossing board outlines make the outline malformed. KiCad finds the direct 1 mm gap between the two pads. HyperDRC reports this path and warns about the outline overlap.",
+      "kicad": {
+        "creepage/error": 1,
+        "invalid_outline/error": 1
+      }
+    },
+    "creep_overlap_cutouts": {
+      "why": "Overlapping cutouts in creepage: two overlapping rectangular cutouts (second cutout starts inside the first, 35.3945 mm), a round cutout overlapped by a rectangular cutout where hugging the circle arc crosses the rectangle (31.0000 mm, tested at both 30 mm pass and 32 mm fail), and three overlapping unplated holes (24.7403 mm).",
+      "kicad": {
+        "creepage/error": 3,
+        "track_dangling/warning": 4,
+        "invalid_outline/error": 3
+      }
+    },
     "creep_pads": {
       "why": "pad shapes as conductors (circle, oval, rounded rectangle, rotated rectangle, trapezoid): 5 findings",
       "kicad": {
@@ -462,6 +571,12 @@
       "kicad": {
         "creepage/error": 1,
         "unconnected_items/error": 2
+      }
+    },
+    "creep_panel_outside": {
+      "why": "On a panel with two disjoint outlines, pad P3 lies outside both outlines while pads P1 and P2 inside the first outline have a 1 mm gap.",
+      "kicad": {
+        "creepage/error": 1
       }
     },
     "creep_renet": {
@@ -484,6 +599,12 @@
         "creepage/error": 11,
         "shorting_items/error": 13,
         "clearance/error": 4
+      }
+    },
+    "creep_round_slot": {
+      "why": "creep_slot with rounded cutouts, a slot with half circles as ends and a wider one with a corner radius: the path follows their arcs, 18.1554 mm < 25 mm",
+      "kicad": {
+        "creepage/error": 1
       }
     },
     "creep_round_walls": {
@@ -587,6 +708,13 @@
         "track_dangling/warning": 2
       }
     },
+    "creep_two_slots_all": {
+      "why": "The same two slots with a 30 mm rule for all nets. KiCad also measures 0.75 mm from each track to the nearest unplated pad with no net.",
+      "kicad": {
+        "creepage/error": 3,
+        "track_dangling/warning": 2
+      }
+    },
     "creep_vias": {
       "why": "a via as a conductor: 3.5 mm < 6 mm",
       "kicad": {
@@ -653,12 +781,13 @@
       "why": "dangling tracks and vias: a track end in a pad, on a via, on a track end or middle and in a pour is connected, one in air, over a pour of another layer or 1 nm outside is not; arcs, zero-length tracks, both ends on one item, pads without copper on a layer; an arc fully in a square pad, one with only its end cap on the pad, and two arcs about one centre whose end caps overlap are not connected in KiCad (seed 70), but an arc in a turned pad is; a via is connected when it reaches items that start on two different layers (blind and buried ones by their span, a pour on an inner layer counts, a plated pad is an item of the front layer); a via_dangling rule changes the severity or ignores the finding",
       "kicad": {
         "clearance/error": 5,
+        "isolated_copper/warning": 24,
+        "padstack/warning": 1,
         "track_dangling/warning": 40,
+        "unconnected_items/error": 64,
         "via_dangling/error": 1,
         "via_dangling/warning": 17,
-        "unconnected_items/error": 64,
-        "isolated_copper/warning": 24,
-        "padstack/warning": 1
+        "zones_intersect/error": 1
       }
     },
     "diff_pairs": {
@@ -694,6 +823,35 @@
       "kicad": {
         "diff_pair_uncoupled_length_too_long/error": 3,
         "track_dangling/warning": 12
+      }
+    },
+    "disabled_layer": {
+      "why": "items on In5.Cu of a board with four copper layers: one finding for each track, each via end (not for a through via), graphic, text, field, dimension, target, table, table cell and board barcode, and none for a pad, a zone or a footprint's table or barcode; what such tracks, vias, zones and rule areas do in the other checks; disallow via in a rule bars a blind via; creepage takes a via's pad on each layer between its ends, also where it is removed as unused",
+      "kicad": {
+        "clearance/error": 11,
+        "copper_edge_clearance/error": 2,
+        "creepage/error": 4,
+        "hole_clearance/error": 16,
+        "hole_to_hole/warning": 2,
+        "item_on_disabled_layer/error": 88,
+        "items_not_allowed/error": 9,
+        "padstack/warning": 1,
+        "shorting_items/error": 1,
+        "track_width/error": 3,
+        "isolated_copper/warning": 1,
+        "track_dangling/warning": 46,
+        "via_dangling/warning": 50,
+        "unconnected_items/error": 76
+      }
+    },
+    "edge_areas": {
+      "why": "the edge clearance to a solid graphic on Edge.Cuts is measured to its whole area (a pad, track, via and zone fill well inside a polygon, circle and rectangle, and a footprint's own polygon: seeds 42 and 62 of tools/parity_fuzz.py), and to the lines of one that is hatched or not filled; a rectangle's rounded corner is measured as the arc it is (a via on the arc, 0.9 mm from the two sides)",
+      "kicad": {
+        "copper_edge_clearance/error": 6,
+        "isolated_copper/warning": 1,
+        "via_dangling/warning": 3,
+        "track_dangling/warning": 2,
+        "unconnected_items/error": 6
       }
     },
     "edge_markers": {
@@ -792,11 +950,27 @@
         "track_dangling/warning": 5
       }
     },
+    "filled_edge_cuts": {
+      "why": "Filled Edge.Cuts graphics in copper_edge_clearance: solid gr_rect, legacy zero-width gr_rect, solid and hatched gr_circle, concave solid gr_poly, and rotated solid fp_rect, fp_circle, and fp_poly report interior copper at 0 mm (and outside near copper at 0.3 mm), while hatched gr_rect, hatched gr_poly, and copper in the concave bay report no violation.",
+      "kicad": {
+        "copper_edge_clearance/error": 9,
+        "track_dangling/warning": 12
+      }
+    },
     "flex_edges": {
       "why": "The two curves on Edge.Cuts have two inflections and one inflection. On each curve the front track fails the 0.2 mm clearance. The back track ends 0.1 mm farther away and passes.",
       "kicad": {
         "copper_edge_clearance/error": 2,
         "track_dangling/warning": 4
+      }
+    },
+    "footprint_faults": {
+      "why": "A plated hole takes priority over surface pads. KiCad checks the type even when the footprint is excluded from the bill of materials. Both type bits give a mismatch. KiCad reports each unknown group number once. An aperture and an unplated hole lose their numbers. An escaped comma stays in the number. Without a layer list an SMD pad keeps back copper and both mask layers. Two back-layer fields are not mirrored.",
+      "kicad": {
+        "footprint/error": 5,
+        "footprint_type_mismatch/warning": 5,
+        "padstack/warning": 1,
+        "nonmirrored_text_on_back_layer/warning": 2
       }
     },
     "from_to": {
@@ -898,6 +1072,14 @@
         "unconnected_items/error": 1
       }
     },
+    "graphic_tie_positions": {
+      "why": "Seeds 103913726, 104060704, 104062984 and 104063258. KiCad chooses the arc sweep from its calculated midpoint. The lower UUID decides whether the contact lies on the oval or on a rounded rectangle stroke. A ring projects its centre onto the pad even on net zero. For the two arcs against a turned rectangle and an oval, KiCad tests the point on the arc for the exemption (seeds 129 and 138).",
+      "kicad": {
+        "clearance/error": 5,
+        "copper_sliver/warning": 1,
+        "shorting_items/error": 2
+      }
+    },
     "group_literal": {
       "why": "The group name is valid. The group is absent. The independent width rule finds both tracks.",
       "kicad": {
@@ -944,14 +1126,15 @@
       }
     },
     "keepouts": {
-      "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it)",
+      "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it); two GND pours of one priority overlap on In2.Cu",
       "kicad": {
         "items_not_allowed/error": 6,
         "track_dangling/warning": 3,
         "via_dangling/warning": 3,
         "isolated_copper/warning": 3,
         "nonmirrored_text_on_back_layer/warning": 1,
-        "courtyards_overlap/error": 1
+        "courtyards_overlap/error": 1,
+        "zones_intersect/error": 1
       }
     },
     "kicad_limits": {
@@ -1091,7 +1274,7 @@
       }
     },
     "netclass_patterns": {
-      "why": "KiCad uses 0.39 mm on AXX, Eé, Gé, J中, K中, Lé, Mé, Näé, SA, T!, Ué, V., WW and the 180-character and 256-character names. The other seven pairs use Default. Each pair has a 0.31 mm gap on both copper layers.",
+      "why": "KiCad uses 0.39 mm on AXX, E\u00e9, G\u00e9, J\u4e2d, K\u4e2d, L\u00e9, M\u00e9, N\u00e4\u00e9, SA, T!, U\u00e9, V., WW and the 180-character and 256-character names. The other seven pairs use Default. Each pair has a 0.31 mm gap on both copper layers.",
       "kicad": {
         "clearance/error": 30
       }
@@ -1110,7 +1293,7 @@
       }
     },
     "netclass_regex_flavor": {
-      "why": "Linux KiCad 10.0.9 matches \\w, \\d and \\s on ASCII characters only, plus \\x41 and octal \\141. Five pairs (G1, J2, K space, NA and Pa) use 0.39 mm across both layers; Gé, J٢ and K with U+00A0 stay on Default.",
+      "why": "Linux KiCad 10.0.9 matches \\w, \\d and \\s on ASCII characters only, plus \\x41 and octal \\141. Five pairs (G1, J2, K space, NA and Pa) use 0.39 mm across both layers; G\u00e9, J\u0662 and K with U+00A0 stay on Default.",
       "kicad": {
         "clearance/error": 10
       }
@@ -1151,10 +1334,31 @@
         "track_dangling/warning": 1
       }
     },
+    "outline_cross": {
+      "why": "a loop of lines, a polygon and a footprint's own curve and line that cross themselves, on a board where every loop is closed: one invalid_outline each",
+      "kicad": {
+        "invalid_outline/error": 3
+      }
+    },
     "outline_curve": {
       "why": "Four points on one line give a straight Bezier edge.",
       "kicad": {
         "copper_edge_clearance/error": 1,
+        "track_dangling/warning": 1
+      }
+    },
+    "outline_faults": {
+      "why": "the board outline: ends 5 um apart are joined and give nothing; loops open by 1 mm and by 11 um, a doubled line (4 findings), a circle under 1 um, two rectangles and a rectangle and a circle that cross, a footprint's own open outline and a lone arc (2 findings) are invalid_outline; a loop and a polygon that cross themselves give nothing here, because KiCad looks for that only when every loop is closed (outline_cross has them); a text of every kind on Edge.Cuts, hidden or in a footprint too, is text_on_edge_cuts",
+      "kicad": {
+        "invalid_outline/error": 12,
+        "text_on_edge_cuts/error": 9
+      }
+    },
+    "outline_none": {
+      "why": "no graphic on Edge.Cuts is one invalid_outline finding about the board; text on the layer is not an outline",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "text_on_edge_cuts/error": 1,
         "track_dangling/warning": 1
       }
     },
@@ -1200,6 +1404,18 @@
       "kicad": {
         "padstack_invalid/error": 20,
         "nonmirrored_text_on_back_layer/warning": 5
+      }
+    },
+    "padstacks": {
+      "why": "one pad for each message of KiCad's pad checks that a file can give (padstack, padstack_invalid, through_hole_pad_without_hole), a sound pad of each kind beside them, and eight net ties: a plated pad without a hole size has a 1 nm hole, a padstack's layers are checked one by one (front, inner and back always as three), a plated pad is on every copper layer unless its footprint has its own layers, parts of a custom pad that touch only at a corner are not one polygon; a net tie's copper is checked on F.Cu, In1.Cu and B.Cu against every pad, whatever the pad's own layers, an unplated pad with no copper on the layer counts with its shape there, and a pad in no group is reported. Two groups refer to pad 2. The footprint tienogroup has no pad 2. The unplated hole in tieunplated has no number.",
+      "kicad": {
+        "clearance/error": 1,
+        "copper_sliver/warning": 1,
+        "footprint/error": 2,
+        "padstack/warning": 28,
+        "padstack_invalid/error": 11,
+        "shorting_items/error": 7,
+        "through_hole_pad_without_hole/error": 3
       }
     },
     "polygon_arc": {
@@ -1348,6 +1564,27 @@
         "track_dangling/warning": 1
       }
     },
+    "schematic_parity": {
+      "why": "the board against its schematic, every finding of KiCad's schematic parity test: a reference used three times, in upper and lower case (2: the board-only footprint is none); two symbols without a footprint; a footprint without a symbol, one whose symbol is not for the board, and the lower-case double (3); value, footprint, two attributes, a library name in other case, and a value with a variable, which the netlist has replaced (6); filters that fit neither the name nor, with a colon, the whole id (2: KiCad ignores this type unless the project asks for it); a missing field and three that differ, one finding for each footprint; pads with another net, no net or no pin, and pins without a pad, stacked pins, an unplated hole and a pad without copper among them (11)",
+      "kicad": {
+        "duplicate_footprints/warning": 2,
+        "missing_footprint/error": 2,
+        "extra_footprint/warning": 3,
+        "footprint_symbol_mismatch/warning": 6,
+        "footprint_filters_mismatch/warning": 2,
+        "footprint_symbol_field_mismatch/warning": 4,
+        "net_conflict/warning": 11,
+        "unconnected_items/error": 47
+      }
+    },
+    "schematic_parity_old": {
+      "why": "a board file from before KiCad 6 against its schematic: overbars written ~RST~ are converted, \"virtual\" is \"not in the bill of materials\" (1), %R in a value is the variable, which the netlist has replaced (1), and two pads have each other's net (2)",
+      "kicad": {
+        "footprint_symbol_mismatch/warning": 2,
+        "net_conflict/warning": 2,
+        "unconnected_items/error": 3
+      }
+    },
     "severities": {
       "why": "one finding of each severity; KiCad names a finding of a rule with severity exclusion an error, and marks it excluded",
       "kicad": {
@@ -1387,6 +1624,22 @@
         "skew_out_of_range/warning": 1,
         "track_dangling/warning": 28,
         "unconnected_items/error": 1
+      }
+    },
+    "sliver_limits": {
+      "why": "At 79999, 80000 and 80001 nm, only the last chord is long enough. Moving a tip by 1 nm across 20 degrees gives one more warning. KiCad skips a triangle until a rectangle joins it and gives the outline more than five vertices.",
+      "kicad": {
+        "copper_sliver/warning": 3
+      }
+    },
+    "slivers": {
+      "why": "A front drawing, a front custom pad and a back zone fill each have a tip under 20 degrees. A track, a via, a pad and an arc cover four other tips. The last tip is too wide. The project sets the severity to error. The pad and the drawing overlap on separate unnamed nets.",
+      "kicad": {
+        "copper_sliver/error": 3,
+        "isolated_copper/warning": 1,
+        "shorting_items/error": 1,
+        "track_dangling/warning": 2,
+        "via_dangling/warning": 1
       }
     },
     "straight_graphics": {
@@ -1432,6 +1685,13 @@
         "starved_thermal/error": 5,
         "starved_thermal/warning": 1,
         "starved_thermal/error (excluded)": 2
+      }
+    },
+    "tie_compounds": {
+      "why": "The two drawings join pads in different net-tie groups. The first also reaches a hole. The closing side of the second touches its tie pad, so KiCad exempts the entire drawing from a clearance finding on that pad (seed 81).",
+      "kicad": {
+        "hole_clearance/error": 1,
+        "shorting_items/error": 1
       }
     },
     "touching": {
@@ -1573,6 +1833,21 @@
         "items_not_allowed/error": 1
       }
     },
+    "uvia_default_unset": {
+      "why": "the Default class has no microvia diameter: a microvia without a class or a net keeps min_microvia_diameter, one of a class with a value gets that, and one of a class without a value, or assigned to Default, has no minimum (KiCad copies Default's missing value as -1)",
+      "kicad": {
+        "via_diameter/error": 3,
+        "via_dangling/warning": 4
+      }
+    },
+    "uvia_no_classes": {
+      "why": "a project without net_settings: KiCad's built-in Default class applies, with a microvia diameter of 0.3 mm over a min_microvia_diameter of 0.2 mm",
+      "kicad": {
+        "via_diameter/error": 2,
+        "via_dangling/warning": 2,
+        "unconnected_items/error": 1
+      }
+    },
     "via_bus_drill": {
       "why": "D[1..0] inherits Strong. D[1..2] uses Default. The explicit class on D[0..1] wins. Group members keep their own names. The drill on MX2 uses Alpha. The microvia on MX1 uses Weak.",
       "kicad": {
@@ -1698,12 +1973,24 @@
         "unconnected_items/error": 3
       }
     },
+    "zone_footprints": {
+      "why": "KiCad names the board pair. It omits both identifiers for the pair in the footprint.",
+      "kicad": {
+        "zones_intersect/error": 2
+      }
+    },
     "zone_islands": {
       "why": "A zone without a net has two saved islands. Each island has a 0.1 mm gap to a different track. The two isolated copper warnings are outside the comparison.",
       "kicad": {
         "clearance/error": 2,
         "track_dangling/warning": 2,
         "isolated_copper/warning": 2
+      }
+    },
+    "zone_mixed": {
+      "why": "Only the board zone has an identifier in the KiCad report for this mixed pair.",
+      "kicad": {
+        "zones_intersect/error": 1
       }
     },
     "zone_query_both": {
@@ -1812,6 +2099,10 @@
         "unconnected_items/error": 2
       }
     },
+    "zone_tip": {
+      "why": "KiCad drops outline details of 50 nm or less before it compares two zones: an 80 nm by 20 nm tip that reaches into the next zone, and a neck 1 mm long and 31 nm wide that another zone crosses. It reports nothing. HyperDRC does not test these two pairs, and its check is incomplete",
+      "kicad": {}
+    },
     "zones": {
       "why": "zone fills as KiCad left them: an item over a pour is a clearance violation (never a short) and its hole a hole clearance one, a no-net item against a no-net pour is checked, pours of two nets are compared only when their fills' boxes meet and only by their edges (one inside another isn't reported), one outline finding per zone",
       "kicad": {
@@ -1856,248 +2147,10 @@
         "clearance/error": 2
       }
     },
-    "padstacks": {
-      "why": "one pad for each message of KiCad's pad checks that a file can give (padstack, padstack_invalid, through_hole_pad_without_hole), a sound pad of each kind beside them, and eight net ties: a plated pad without a hole size has a 1 nm hole, a padstack's layers are checked one by one (front, inner and back always as three), a plated pad is on every copper layer unless its footprint has its own layers, parts of a custom pad that touch only at a corner are not one polygon; a net tie's copper is checked on F.Cu, In1.Cu and B.Cu against every pad, whatever the pad's own layers, an unplated pad with no copper on the layer counts with its shape there, and a pad in no group is reported. Two groups refer to pad 2. The footprint tienogroup has no pad 2. The unplated hole in tieunplated has no number.",
+    "zones_intersect": {
+      "why": "copper zones of one net (no net is one too) and one priority whose outlines overlap or touch, filled or not: 14 pairs, one finding for each shared layer (one pair shares two). An edge that touches, a corner, one zone inside another and 1 nm of overlap count; 1 nm apart, a zone in the other's hole, and an outline edge with no copper on either side (a hole's edge along the outline, a spike) do not. A hole ring outside its outline is copper, but only in the box of the outline's first ring. An arc is KiCad's chain of points, 0.5 um outside the arc: 0.3 um off the arc touches, 0.8 um does not. Another net, another priority, no shared layer and a teardrop are not reported",
       "kicad": {
-        "clearance/error": 1,
-        "footprint/error": 2,
-        "padstack/warning": 28,
-        "padstack_invalid/error": 11,
-        "shorting_items/error": 7,
-        "through_hole_pad_without_hole/error": 3
-      }
-    },
-    "footprint_faults": {
-      "why": "A plated hole takes priority over surface pads. KiCad checks the type even when the footprint is excluded from the bill of materials. Both type bits give a mismatch. KiCad reports each unknown group number once. An aperture and an unplated hole lose their numbers. An escaped comma stays in the number. Without a layer list an SMD pad keeps back copper and both mask layers. Two back-layer fields are not mirrored.",
-      "kicad": {
-        "footprint/error": 5,
-        "footprint_type_mismatch/warning": 5,
-        "padstack/warning": 1,
-        "nonmirrored_text_on_back_layer/warning": 2
-      }
-    },
-    "assertions": {
-      "why": "The 56 assertion rules ignore (layer ...). A pad on *.Cu includes absent inner layers. A zone does not. A.Layer gives the footprint side for a pad, no layer for a via and no matching layer for a zone on two layers. L.Layer is F.Cu for all pads. A teardrop is a Track without Width. A footprint is not a member of itself. Its front courtyard is on its own side. Assertions see each original outline rectangle with its stroke. Severity exclusion gives an error and ignore gives no finding. One back-layer field is not mirrored.",
-      "kicad": {
-        "assertion_failure/error": 161,
-        "assertion_failure/error (excluded)": 1,
-        "assertion_failure/warning": 6,
-        "via_dangling/warning": 4,
-        "track_dangling/warning": 7,
-        "unconnected_items/error": 9,
-        "nonmirrored_text_on_back_layer/warning": 1
-      }
-    },
-    "disabled_layer": {
-      "why": "items on In5.Cu of a board with four copper layers: one finding for each track, each via end (not for a through via), graphic, text, field, dimension, target, table, table cell and board barcode, and none for a pad, a zone or a footprint's table or barcode; what such tracks, vias, zones and rule areas do in the other checks; disallow via in a rule bars a blind via; creepage takes a via's pad on each layer between its ends, also where it is removed as unused",
-      "kicad": {
-        "clearance/error": 11,
-        "copper_edge_clearance/error": 2,
-        "creepage/error": 4,
-        "hole_clearance/error": 16,
-        "hole_to_hole/warning": 2,
-        "item_on_disabled_layer/error": 88,
-        "items_not_allowed/error": 9,
-        "padstack/warning": 1,
-        "shorting_items/error": 1,
-        "track_width/error": 3,
-        "isolated_copper/warning": 1,
-        "track_dangling/warning": 46,
-        "via_dangling/warning": 50,
-        "unconnected_items/error": 76
-      }
-    },
-    "uvia_default_unset": {
-      "why": "the Default class has no microvia diameter: a microvia without a class or a net keeps min_microvia_diameter, one of a class with a value gets that, and one of a class without a value, or assigned to Default, has no minimum (KiCad copies Default's missing value as -1)",
-      "kicad": {
-        "via_diameter/error": 3,
-        "via_dangling/warning": 4
-      }
-    },
-    "uvia_no_classes": {
-      "why": "a project without net_settings: KiCad's built-in Default class applies, with a microvia diameter of 0.3 mm over a min_microvia_diameter of 0.2 mm",
-      "kicad": {
-        "via_diameter/error": 2,
-        "via_dangling/warning": 2,
-        "unconnected_items/error": 1
-      }
-    },
-    "creep_round_slot": {
-      "why": "creep_slot with rounded cutouts, a slot with half circles as ends and a wider one with a corner radius: the path follows their arcs, 18.1554 mm < 25 mm",
-      "kicad": {
-        "creepage/error": 1
-      }
-    },
-    "arc_rect_overlap": {
-      "why": "KiCad measures the distance again after it moves the arc point by half the stroke width. The first two strokes go 0.041163 mm past the pad edge. KiCad reports clearance for both and for the 1 nm gap. Tangency and two centre line contacts give shorts (seed 13).",
-      "kicad": {
-        "clearance/error": 3,
-        "shorting_items/error": 3,
-        "unconnected_items/error": 5
-      }
-    },
-    "schematic_parity": {
-      "why": "the board against its schematic, every finding of KiCad's schematic parity test: a reference used three times, in upper and lower case (2: the board-only footprint is none); two symbols without a footprint; a footprint without a symbol, one whose symbol is not for the board, and the lower-case double (3); value, footprint, two attributes, a library name in other case, and a value with a variable, which the netlist has replaced (6); filters that fit neither the name nor, with a colon, the whole id (2: KiCad ignores this type unless the project asks for it); a missing field and three that differ, one finding for each footprint; pads with another net, no net or no pin, and pins without a pad, stacked pins, an unplated hole and a pad without copper among them (11)",
-      "kicad": {
-        "duplicate_footprints/warning": 2,
-        "missing_footprint/error": 2,
-        "extra_footprint/warning": 3,
-        "footprint_symbol_mismatch/warning": 6,
-        "footprint_filters_mismatch/warning": 2,
-        "footprint_symbol_field_mismatch/warning": 4,
-        "net_conflict/warning": 11,
-        "unconnected_items/error": 47
-      }
-    },
-    "schematic_parity_old": {
-      "why": "a board file from before KiCad 6 against its schematic: overbars written ~RST~ are converted, \"virtual\" is \"not in the bill of materials\" (1), %R in a value is the variable, which the netlist has replaced (1), and two pads have each other's net (2)",
-      "kicad": {
-        "footprint_symbol_mismatch/warning": 2,
-        "net_conflict/warning": 2,
-        "unconnected_items/error": 3
-      }
-    },
-    "outline_faults": {
-      "why": "the board outline: ends 5 um apart are joined and give nothing; loops open by 1 mm and by 11 um, a doubled line (4 findings), a circle under 1 um, two rectangles and a rectangle and a circle that cross, a footprint's own open outline and a lone arc (2 findings) are invalid_outline; a loop and a polygon that cross themselves give nothing here, because KiCad looks for that only when every loop is closed (outline_cross has them); a text of every kind on Edge.Cuts, hidden or in a footprint too, is text_on_edge_cuts",
-      "kicad": {
-        "invalid_outline/error": 12,
-        "text_on_edge_cuts/error": 9
-      }
-    },
-    "outline_cross": {
-      "why": "a loop of lines, a polygon and a footprint's own curve and line that cross themselves, on a board where every loop is closed: one invalid_outline each",
-      "kicad": {
-        "invalid_outline/error": 3
-      }
-    },
-    "edge_areas": {
-      "why": "the edge clearance to a solid graphic on Edge.Cuts is measured to its whole area (a pad, track, via and zone fill well inside a polygon, circle and rectangle, and a footprint's own polygon: seeds 42 and 62 of tools/parity_fuzz.py), and to the lines of one that is hatched or not filled; a rectangle's rounded corner is measured as the arc it is (a via on the arc, 0.9 mm from the two sides)",
-      "kicad": {
-        "copper_edge_clearance/error": 6,
-        "isolated_copper/warning": 1,
-        "via_dangling/warning": 3,
-        "track_dangling/warning": 2,
-        "unconnected_items/error": 6
-      }
-    },
-    "outline_none": {
-      "why": "no graphic on Edge.Cuts is one invalid_outline finding about the board; text on the layer is not an outline",
-      "kicad": {
-        "invalid_outline/error": 1,
-        "text_on_edge_cuts/error": 1,
-        "track_dangling/warning": 1
-      }
-    },
-    "tie_compounds": {
-      "why": "The two drawings join pads in different net-tie groups. The first also reaches a hole. The closing side of the second touches its tie pad, so KiCad exempts the entire drawing from a clearance finding on that pad (seed 81).",
-      "kicad": {
-        "hole_clearance/error": 1,
-        "shorting_items/error": 1
-      }
-    },
-    "graphic_tie_positions": {
-      "why": "Seeds 103913726, 104060704, 104062984 and 104063258. KiCad chooses the arc sweep from its calculated midpoint. The lower UUID decides whether the contact lies on the oval or on a rounded rectangle stroke. A ring projects its centre onto the pad even on net zero. For the two arcs against a turned rectangle and an oval, KiCad tests the point on the arc for the exemption (seeds 129 and 138).",
-      "kicad": {
-        "clearance/error": 5,
-        "shorting_items/error": 2
-      }
-    },
-    "creep_groove": {
-      "why": "a minimum groove width of 0.2 mm with EnableCreepageSlot: a path crosses a cutout of 36 um and the gap of a panel, goes round one of 37 um and two that overlap, and skips the last 0.2 mm of a round wall; an unplated slot whose pad has no copper is a conductor",
-      "kicad": {
-        "creepage/error": 12,
-        "track_dangling/warning": 11,
-        "via_dangling/warning": 6,
-        "invalid_outline/error": 1
-      }
-    },
-    "creep_groove_limit": {
-      "why": "With EnableCreepageSlot and a 30000 nm limit, KiCad crosses the 29999 and 30000 nm slots. The path around the 30001 nm slot exceeds 2.5 mm.",
-      "kicad": {
-        "creepage/error": 2,
-        "track_dangling/warning": 6
-      }
-    },
-    "creep_groove_arcs": {
-      "why": "KiCad compares copper arcs with each other, a pad, a via and straight tracks. The two rectangular cutouts have corners inside the rings. Only the first ring can reach its corners within 5 mm.",
-      "kicad": {
-        "creepage/error": 6,
-        "track_dangling/warning": 6,
-        "via_dangling/warning": 1
-      }
-    },
-    "creep_groove_walls": {
-      "why": "A path follows a circle, a rectangle and a semicircle. Two sides of pad P4 reach the same point on another circle. The shorter step sets the distance.",
-      "kicad": {
-        "creepage/error": 2
-      }
-    },
-    "creep_groove_guard": {
-      "why": "On a circular board with a round hole near a copper arc, KiCad finds a direct path of 1.8 mm. HyperDRC reports this path and warns about the curved wall.",
-      "kicad": {
-        "creepage/error": 1,
-        "track_dangling/warning": 2
-      }
-    },
-    "creep_groove_open": {
-      "why": "KiCad finds a 1 mm gap between two pads with an open outline. HyperDRC warns that it cannot use the groove width.",
-      "kicad": {
-        "creepage/error": 1,
-        "invalid_outline/error": 1
-      }
-    },
-    "creep_groove_round": {
-      "why": "KiCad finds a 1 mm gap between the pads on a board with rounded corners. HyperDRC warns that the groove width check does not support this outline.",
-      "kicad": {
-        "creepage/error": 1
-      }
-    },
-    "creep_arc_hole": {
-      "why": "Without a groove width, a copper arc is within reach of a round cutout. KiCad finds the direct 1.8 mm path. HyperDRC reports this path and warns about the curved wall.",
-      "kicad": {
-        "creepage/error": 1,
-        "track_dangling/warning": 2
-      }
-    },
-    "creep_outline_overlap": {
-      "why": "Two crossing board outlines make the outline malformed. KiCad finds the direct 1 mm gap between the two pads. HyperDRC reports this path and warns about the outline overlap.",
-      "kicad": {
-        "creepage/error": 1,
-        "invalid_outline/error": 1
-      }
-    },
-    "creep_panel_outside": {
-      "why": "On a panel with two disjoint outlines, pad P3 lies outside both outlines while pads P1 and P2 inside the first outline have a 1 mm gap.",
-      "kicad": {
-        "creepage/error": 1
-      }
-    },
-    "creep_copper_text": {
-      "why": "Unconnected text on F.Cu does not enter KiCad's creepage graph, so KiCad finds the 1 mm gap between the pads. HyperDRC reports this path and warns about the copper text.",
-      "kicad": {
-        "creepage/error": 1
-      }
-    },
-    "creep_overlap_cutouts": {
-      "why": "Overlapping cutouts in creepage: two overlapping rectangular cutouts (second cutout starts inside the first, 35.3945 mm), a round cutout overlapped by a rectangular cutout where hugging the circle arc crosses the rectangle (31.0000 mm, tested at both 30 mm pass and 32 mm fail), and three overlapping unplated holes (24.7403 mm).",
-      "kicad": {
-        "creepage/error": 3,
-        "track_dangling/warning": 4,
-        "invalid_outline/error": 3
-      }
-    },
-    "filled_edge_cuts": {
-      "why": "Filled Edge.Cuts graphics in copper_edge_clearance: solid gr_rect, legacy zero-width gr_rect, solid and hatched gr_circle, concave solid gr_poly, and rotated solid fp_rect, fp_circle, and fp_poly report interior copper at 0 mm (and outside near copper at 0.3 mm), while hatched gr_rect, hatched gr_poly, and copper in the concave bay report no violation.",
-      "kicad": {
-        "copper_edge_clearance/error": 9,
-        "track_dangling/warning": 12
-      }
-    },
-    "creep_two_slots_all": {
-      "why": "The same two slots with a 30 mm rule for all nets. KiCad also measures 0.75 mm from each track to the nearest unplated pad with no net.",
-      "kicad": {
-        "creepage/error": 3,
-        "track_dangling/warning": 2
+        "zones_intersect/error": 15
       }
     }
   }

@@ -460,9 +460,19 @@
     "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int, tying two endpoints 0.08 nm apart on opposite sides of .5."
   },
   {
+    "seed": 104062493,
+    "date": "2026-12-27",
+    "cause": "KiCad tests arc hits at a neck with two signed turns. A turn past 180 degrees reverses the sweep."
+  },
+  {
     "seed": 104062562,
     "date": "2026-12-25",
     "cause": "KiCad tests an unflashed NPTH pad's bore against a via's hole."
+  },
+  {
+    "seed": 104062741,
+    "date": "2026-12-27",
+    "cause": "KiCad tests arc hits at a neck with two signed turns. A turn past 180 degrees reverses the sweep."
   },
   {
     "seed": 104063226,

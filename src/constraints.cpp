@@ -291,6 +291,7 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
         // A net class specifies the preferred routing gap. Only the board
         // minimum limits the gap until a custom rule sets a different value.
         case Constraint::DiffPairGap: res.min = rules_.min_clearance; break;
+        case Constraint::ConnectionWidth: res.min = rules_.min_connection; break;
         case Constraint::TextHeight:
         case Constraint::TextThickness: {
             const auto names = world_.layer_names(layer);

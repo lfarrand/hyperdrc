@@ -20,6 +20,9 @@ bool kicad_straight_arc(Vec start, Vec mid, Vec end);
 // PCB_ARC::GetLength in nm. The two turns at the midpoint each span at most half a circle.
 double kicad_arc_length(Vec start, Vec mid, Vec end);
 
+// PCB_ARC::HitTest at a neck. The reach includes half the track width.
+bool kicad_arc_hit(Vec start, Vec mid, Vec end, Vec p, double reach);
+
 // The angle of a vector in degrees, (-180, 180] but for -180 on the axis (EDA_ANGLE(VECTOR2D)).
 double kicad_angle_deg(Vec v);
 

@@ -123,13 +123,31 @@ bool kicad_straight_arc(Vec start, Vec mid, Vec end) {
     return !(o.x >= kMinCenter && o.x <= kMaxCenter && o.y >= kMinCenter && o.y <= kMaxCenter);
 }
 
+// PCB_ARC::GetAngle adds two signed turns. If one turn exceeds 180 degrees,
+// the result can run the other way round the circle from SHAPE_ARC.
+static double track_angle(Vec start, Vec mid, Vec end, Vec c) {
+    const double middle = kicad_angle_deg(mid - c);
+    return normalize180(middle - kicad_angle_deg(start - c)) + normalize180(kicad_angle_deg(end - c) - middle);
+}
+
 double kicad_arc_length(Vec start, Vec mid, Vec end) {
     const Vec c = kicad_arc_center(start, mid, end);
     const double radius = std::min(kicad_norm(start - c), 2147483647 / 2.0);
-    // From the start to the mid and from the mid to the end, each to (-180, 180]: where the mid is
-    // more than half a turn from an end, KiCad's length is that of a shorter arc.
-    const double angle = normalize180(kicad_angle_deg(mid - c) - kicad_angle_deg(start - c)) + normalize180(kicad_angle_deg(end - c) - kicad_angle_deg(mid - c));
-    return radius * std::abs(angle * kDegree);
+    return radius * std::abs(track_angle(start, mid, end, c) * kDegree);
+}
+
+bool kicad_arc_hit(Vec start, Vec mid, Vec end, Vec p, double reach) {
+    if (kicad_norm(p - start) <= reach || kicad_norm(p - end) <= reach) return true;
+    const Vec c = kicad_arc_center(start, mid, end);
+    const double radius = std::min(kicad_norm(start - c), 2147483647 / 2.0);
+    if (std::abs(std::round(kicad_norm(p - c)) - radius) > reach) return false;
+    const double angle = track_angle(start, mid, end, c);
+    double from = kicad_angle_deg(start - c);
+    if (from < 0) from += 360;
+    double turn = kicad_angle_deg(p - c) - from;
+    while (turn < 0) turn += 360;
+    if (turn >= 360) turn -= 360;
+    return angle < 0 ? turn >= 360 + angle : turn <= angle;
 }
 
 // SEG::ApproxCollinear with its default threshold of 1 nm.

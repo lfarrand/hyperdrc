@@ -241,9 +241,12 @@ status on `custom_rules.rules[]`, optional `kicad_unnamed` on
 `violations[].items[]`, and optional `known`, `excluded`, `comment`,
 `exclusion_unconfirmed`, `exclusion_rule_index`, `rule_index`,
 `message`, `ignored_spokes`, `net_class` and `tuning_profile` fields on
-entries in `violations`. `missing_tuning_profile` and
-`missing_footprint` findings have an empty `items` array; `invalid_outline`
-findings can also have an empty `items` array or a `board` item.
+entries in `violations`. `missing_tuning_profile`, `missing_footprint` and `copper_sliver` findings have
+an empty `items` array; `invalid_outline` findings can also have an empty `items`
+array or a `board` item, and `zones_intersect` findings can have 0 to 2 items.
+The report also includes `connection_width`, `copper_sliver` and `zones_intersect`
+findings, `rules.min_connection`, and the `stats` counters
+`connection_width_unchecked`, `zone_pairs_unchecked` and `sliver_layers_unchecked`.
 
 All schemas use JSON Schema Draft 2020-12:
 

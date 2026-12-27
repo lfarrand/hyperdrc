@@ -678,6 +678,7 @@ TEST_CASE("footprint transforms, newer files and malformed pads", "[board][footp
     CHECK(b.pads[0].at.y == Approx(6e6));
     CHECK(b.footprints.size() == 2);
     CHECK(b.edges.empty());
+    CHECK(b.sliver_unread == UINT64_MAX);
     CHECK(has_note(b, "scaled footprint not read"));
     CHECK(b.scaled_footprints == 1);
     CHECK(has_note(b, "footprints in a board file newer than KiCad 10 read as KiCad 10 writes them"));
@@ -788,6 +789,7 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
           " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.SilkS\") (uuid \"l2\")))");
     Board b = read_board(p.bare());
     CHECK(b.graphics.size() == 4);
+    CHECK(b.sliver_graphics.size() == 4);
     CHECK_FALSE(has_note(b, "graphics on copper layers"));
     // Board: 6 texts, 1 text box, 1 dimension. Footprint: 2 visible texts.
     CHECK(b.unread_copper == 10);
