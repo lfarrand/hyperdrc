@@ -9,7 +9,9 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -80,6 +82,28 @@ inline constexpr const char* kMissingCourtyard = "missing_courtyard";
 inline constexpr const char* kPostMachined = "track_on_post_machined_layer";
 inline constexpr const char* kViaCentre = "track_not_centered_on_via";  // ignored unless the project gives it a severity
 }  // namespace vt
+
+// What part of the board a finding type depends on (Plan item 42).
+// The incremental engine uses only this table to decide which cached findings
+// can be reused and which checks must run again after a local edit.
+enum class CheckReach : std::uint8_t {
+    PairDistance,  // one item, or a pair of shapes within their broad-phase margins
+    Net,           // a net's connectivity (and neighbours that touch it)
+    FullBoard,     // any item on the board, or no incremental path yet
+};
+
+struct FindingReach {
+    const char* type;
+    CheckReach reach;
+};
+
+// Every finding type HyperDRC checks, with its declared reach.
+std::span<const FindingReach> finding_reaches();
+
+// Declared reach of a finding type, or nullopt if unknown (fail closed).
+std::optional<CheckReach> reach_of(std::string_view type);
+
+const char* reach_name(CheckReach reach);
 
 // Violation::layer for a finding on F.CrtYd or B.CrtYd (no copper layer has these).
 inline constexpr int kFrontCourtyard = -2;

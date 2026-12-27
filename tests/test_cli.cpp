@@ -16,6 +16,7 @@
 #include "fixtures.hpp"
 #include "hd/cli.hpp"
 #include "hd/input.hpp"
+#include "hd/json.hpp"
 
 using namespace hd;
 using hd::test::Pcb;
@@ -1923,4 +1924,122 @@ TEST_CASE("cli emits pair_gaps_unchecked and pair_lengths_unchecked in JSON stat
     CHECK_THAT(inc.out, ContainsSubstring("\"complete\": false"));
     CHECK_THAT(inc.out, !ContainsSubstring("\"pair_gaps_unchecked\": 0"));
     CHECK_THAT(inc.out, !ContainsSubstring("\"pair_lengths_unchecked\": 0"));
+}
+
+TEST_CASE("cli serve enforces protocol version handshake and error codes", "[cli]") {
+    auto serve = [](const std::string& stdin_text) -> Run {
+        return run_stdin({"--serve", "--threads", "1"}, stdin_text);
+    };
+    auto lines_of = [](const std::string& text) {
+        std::vector<std::string> out;
+        std::istringstream s(text);
+        std::string line;
+        while (std::getline(s, line)) out.push_back(line);
+        return out;
+    };
+
+    // Immediate EOF before handshake exits cleanly with no output.
+    Run empty = serve("");
+    CHECK(empty.rc == kExitClean);
+    CHECK(empty.out.empty());
+
+    // Pre-handshake failures reject further commands and exit 1.
+    const std::string extra_cmd = "{\"op\":\"quit\"}\n";
+    for (const auto& [first, want_code] : std::vector<std::pair<std::string, std::string>>{
+             {"{\"op\":\"check\",\"input\":\"a.kicad_pcb\"}\n", "handshake_required"},
+             {"{\"op\":\"quit\"}\n", "handshake_required"},
+             {"{\"op\":\"hello\",\"version\":2}\n", "unsupported_version"},
+             {"{\"op\":\"hello\",\"version\":0}\n", "unsupported_version"},
+             {"{\"op\":\"hello\",\"version\":-1}\n", "unsupported_version"},
+             {"{\"op\":\"hello\"}\n", "invalid_request"},
+             {"{\"op\":\"hello\",\"version\":\"1\"}\n", "invalid_request"},
+             {"{\"op\":\"hello\",\"version\":true}\n", "invalid_request"},
+             {"{\"op\":\"hello\",\"version\":1.5}\n", "invalid_request"},
+             {"{\"op\":\"hello\",\"version\":1e30}\n", "invalid_request"},
+             {"{\"op\":\"hello\",\"version\":1,\"extra\":0}\n", "invalid_request"},
+             {"{\n", "invalid_request"},
+             {"[]\n", "invalid_request"},
+             {"{}\n", "invalid_request"},
+             {"{\"op\":\"\"}\n", "invalid_request"},
+             {std::string(70000, 'a') + "\n", "invalid_request"},
+         }) {
+        Run r = serve(first + extra_cmd);
+        CHECK(r.rc == kExitError);
+        const auto ls = lines_of(r.out);
+        REQUIRE(ls.size() == 1);
+        const Json reply = parse_json(ls[0]);
+        CHECK_FALSE(reply.get("ok")->boolean);
+        CHECK(reply.get("exit_code")->number == 1);
+        CHECK(reply.get("code")->string == want_code);
+        CHECK_FALSE(reply.get("error")->string.empty());
+        if (want_code == "unsupported_version") {
+            const Json* sv = reply.get("supported_versions");
+            REQUIRE(sv != nullptr);
+            REQUIRE(sv->array.size() == 1);
+            CHECK(sv->array[0].number == 1);
+        }
+    }
+
+    // Post-handshake errors keep the session open until quit or EOF.
+    const std::string big(70000, 'x');
+    Run post = serve(
+        "{\"op\":\"hello\",\"version\":1}\n"
+        "{\"op\":\"hello\",\"version\":1}\n"
+        "{\"op\":\"bogus\"}\n"
+        "{\"op\":\"quit\",\"extra\":1}\n"
+        "{\"op\":\"check\"}\n"
+        "{\"op\":\"check\",\"input\":\"\"}\n"
+        "{\"op\":\"check\",\"input\":\"a\",\"extra\":1}\n"
+        "{\"op\":\"check\",\"input\":\"no_such_board.kicad_pcb\"}\n"
+        + big + "\n"
+        "[]\n"
+        "{\"op\":\"quit\"}\n");
+    CHECK(post.rc == kExitClean);
+    const auto ls = lines_of(post.out);
+    REQUIRE(ls.size() == 11);
+    CHECK(parse_json(ls[0]).get("ok")->boolean);
+    CHECK(parse_json(ls[1]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[2]).get("code")->string == "unknown_op");
+    CHECK(parse_json(ls[3]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[4]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[5]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[6]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[7]).get("code")->string == "check_failed");
+    CHECK(parse_json(ls[8]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[9]).get("code")->string == "invalid_request");
+    CHECK(parse_json(ls[10]).get("ok")->boolean);
+    CHECK(parse_json(ls[10]).get("op")->string == "quit");
+}
+
+TEST_CASE("cli fails closed on five-track and nine-track fromTo forks", "[cli]") {
+    auto make_fork_board = [](int inner_tracks) {
+        std::string pcb =
+            "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal) (25 \"Edge.Cuts\" user))\n"
+            "  (net 1 \"BRANCH\")\n"
+            "  (gr_rect (start -5 -12) (end 25 12) (stroke (width 0.05)) (fill no) (layer \"Edge.Cuts\") (uuid \"e0\"))\n"
+            "  (footprint \"U\" (layer \"F.Cu\") (at 0 0) (uuid \"f1\") (property \"Reference\" \"U1\")\n"
+            "    (pad \"1\" smd rect (at 0 0) (size 1 20) (layers \"F.Cu\") (net 1 \"BRANCH\") (uuid \"p1\")))\n"
+            "  (footprint \"J\" (layer \"F.Cu\") (at 20 0) (uuid \"f2\") (property \"Reference\" \"J1\")\n"
+            "    (pad \"1\" smd rect (at 0 0) (size 1 20) (layers \"F.Cu\") (net 1 \"BRANCH\") (uuid \"p2\")))\n"
+            "  (segment (start 0 -8) (end 20 -8) (width 0.4) (layer \"F.Cu\") (net 1) (uuid \"outer0\"))\n";
+        for (int i = 0; i < inner_tracks; ++i) {
+            const double y = -6.0 + i * 1.5;
+            pcb += "  (segment (start 0 " + std::to_string(y) + ") (end 20 " + std::to_string(y) +
+                   ") (width 0.2) (layer \"F.Cu\") (net 1) (uuid \"in" + std::to_string(i) + "\"))\n";
+        }
+        pcb += "  (segment (start 0 8) (end 20 8) (width 0.4) (layer \"F.Cu\") (net 1) (uuid \"outer1\"))\n)\n";
+        return pcb;
+    };
+    const auto fork_in = write_board("fork_cap.kicad_pcb", make_fork_board(3));
+    hd::test::write_tmp("fork_cap.kicad_pro", "{}");
+    hd::test::write_tmp("fork_cap.kicad_dru",
+                        "(version 1)\n(rule narrow (condition \"A.Width == 0.2mm && A.fromTo('U1-1','J1-1')\") "
+                        "(constraint track_width (min 0.3mm)))\n");
+    for (int inner : {3, 7}) {
+        hd::test::write_tmp("fork_cap.kicad_pcb", make_fork_board(inner));
+        Run r = run({"--input", fork_in.string(), "--report", "-"});
+        CHECK(r.rc == kExitIncomplete);
+        CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+        CHECK_THAT(r.out, ContainsSubstring("fromTo() selected different items"));
+    }
 }

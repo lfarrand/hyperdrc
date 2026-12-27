@@ -203,14 +203,36 @@ a footprint whose nets can't be compared with the netlist, or an omitted check),
 not change, so `3` still tells you that the check is not complete (`kicad-cli` uses `3` for a
 board that it cannot read).
 
-### In KiCad: the action plugin
+### In KiCad: the SWIG and IPC plugins
 
-Copy (or symlink) `kicad_plugin/hyperdrc` into KiCad's scripting plugins folder and put the
-`hyperdrc` binary in the plugin's `bin/` folder (or on the PATH, or set `HYPERDRC` to its
-path). In the PCB editor, use **Tools > External Plugins > HyperDRC** or its toolbar button.
-It checks a temporary copy of the board as it is in the editor (unsaved edits included)
-with the project settings and the saved `.kicad_dru` rules. It lists the findings. The release zips package the plugin with
-the binary inside.
+- **KiCad 9 and 10 (SWIG action plugin):** Copy (or symlink) `kicad_plugin/hyperdrc` into
+  KiCad's scripting plugins folder and put the `hyperdrc` binary in `hyperdrc/bin/` (or on
+  the PATH, or set `HYPERDRC`). In the PCB editor, use **Tools > External Plugins > HyperDRC**
+  or its toolbar button.
+- **KiCad 10.0.9 (IPC plugin, no SWIG `pcbnew` needed):** Copy `kicad_plugin/` (with
+  `plugin.json`, `toolbar.py`, `hyperdrc.png`, `requirements.txt` and `hyperdrc/`) into KiCad's IPC
+  plugins folder. Enable the IPC API in KiCad Preferences. Put the checker on the
+  PATH or set `HYPERDRC` to its path. Click **Run HyperDRC** in the PCB editor.
+  The findings dialog requires wxPython in the plugin's Python environment.
+  Without it, click the warning icon in the KiCad 10.0.9 status bar to read
+  the result in **Messages**. See the [user guide](docs/USER_GUIDE.md).
+
+Both plugins share `serve_client.py` (one persistent Protocol v1 `hyperdrc --serve` process
+and one stable temporary folder per open board, unsaved edits included, with project settings
+and saved `.kicad_dru` rules), `background.py` (opt-in **Check in background** toggle with
+debounce, stale-result discard, and UI-thread marshaling for SWIG `SaveBoard`), and
+`findings.py` (selectable findings list that selects items in the editor; the SWIG plugin also
+zooms with `FocusOnItem`, and the IPC plugin has an opt-in option to inject `HyperDRC` DRC
+markers via `InjectDrcError`). The release plugin ZIP is for SWIG only.
+It includes the checker binary. For IPC, copy the entire `kicad_plugin/`
+folder from the source tree as described above.
+
+The IPC plugin reads the live board with `get_as_string()` by default. Set
+`HYPERDRC_IPC_TRANSPORT=direct` to send that text through the checker pipe.
+Older checkers use a temporary board file. Board line numbers refer to the
+live text for a direct check and the temporary copy for a file check. KiCad can format the saved
+file differently. See the [user guide](docs/USER_GUIDE.md) for copy options and
+the [Jetson measurements](docs/BENCHMARKS.md) for the report comparison.
 
 ## Compare with KiCad's DRC
 
@@ -304,8 +326,8 @@ that the map does not have.
 | `tests/schemas/` | A copy of KiCad's JSON Schema for its DRC report ([origin and licence](tests/schemas/README.md)) |
 | `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the netlist reader and schematic parity checks; the outline check (`fuzz_outline`); the polygon kernel, polygon sets, area tests and KiCad polygons (`fuzz_kicad_poly`); the creepage engine and groove model (`fuzz_kicad_groove`); the ports of KiCad's integer, arc and pad geometry; the scan and the parallel reader of large files (`-DHD_FUZZ=ON`, Clang). `sexpr_mutator.hpp`: the board reader's mutator, which changes full S-expressions. Seed corpora, including a board for each kind of item and inputs that once failed, in `fuzz/corpus*` |
 | `tools/` | `bench.py`: speed, peak memory and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `bench_history.py`: the benchmark record of each commit, and the instruction budget that CI holds it to (`perf_budget.json`; `perf_slowdown.c` is the slowdown put in on purpose that tests the gate); `stage_compare.py`: the stage times and the reports of two builds; `compare_builds.py`: compares two builds on speed and findings; `thread_sweep.py`: sweeps 1 to N threads, measures per-stage speedups and shares, and flags non-scaling stages; `metamorphic.py`: tests by transformation (the same findings on a board that is moved, turned, mirrored or written in a different sequence); `compared_coverage.py`: the lines of `src` that no compared board runs (including physical-mode creepage runs on creepage fixtures), and the gate on their number (`compared_coverage.json`); `corpus.py` and `corpus.json`: pinned manifest and weekly parity runner for 37 open-hardware KiCad boards (fetched at run time, not committed); `shrink_board.py`: shrinks any real `.kicad_pcb` board (top-level items, Edge.Cuts, footprint children, and `.kicad_dru` rules) while preserving a parity difference or HyperDRC crash, with a privacy warning for boards not in `tools/corpus.json`; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `kicad_types.py`: the scope map and its comparison with KiCad; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue, boards for the reader's fuzz corpus; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `old_formats.py`: boards in the formats of KiCad 6 to 9 against their upgraded copies; `platform_reports.py`: writes the reports of one platform and compares those of all platforms; `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
-| `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
-| `docs/` | User guide, architecture, roadmap, benchmark results |
+| `kicad_plugin/` | KiCad SWIG action plugin and KiCad 10 IPC plugin (`serve_client.py`, `background.py`, `findings.py`, `action.py`, `ipc_action.py`, `plugin.json`, `toolbar.py`) |
+| `docs/` | User guide, architecture, serve protocol (`PROTOCOL.md` + `schema/`), roadmap, benchmark results |
 | `docs/research/` | Reference material, not built: the DRC and creepage work from the MPS Switching Cell project |
 | `AGENTS.md`, `CLAUDE.md` | In the repository only: the standing brief for AI agents working on the code (gates, how work is done, traps). `CLAUDE.md` points to `AGENTS.md` |
 | `docs/PLAN.md` | In the repository only: the numbered plan of what is built next (items 1 to 123), with its order of work and a dependency graph, updated by the pull request that completes each item; `tests/python/test_docs.py` checks it and the briefs hold together, and `tests/python/test_plan_graph.py` that the graph is the one its tables give |

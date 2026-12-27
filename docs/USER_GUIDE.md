@@ -22,12 +22,120 @@ The release has two zips: `hyperdrc-<version>-<os>.zip` with the command-line bi
 2. **Tools > External Plugins > Refresh Plugins**.
 3. Click the HyperDRC toolbar button, or **Tools > External Plugins > HyperDRC**.
 
-The plugin checks a temporary copy of the board. The copy includes unsaved board edits.
-For a named board, the plugin uses the project settings and copies the saved `.kicad_dru`
-file if it exists. Save changes to custom rules before you run the check. If the plugin
-cannot copy the rules, it shows an error. The result shows the number of violations, the
-first 40 violations and the counts of unchecked track joints, track lengths and annular
-widths. If the check is incomplete, the plugin shows a warning above the result.
+The plugin keeps one persistent `hyperdrc --serve` process (protocol version 1,
+[PROTOCOL.md](PROTOCOL.md)) and one stable temporary folder per open board, so repeated runs
+reuse the incremental cache and shut down cleanly when KiCad exits. Each check includes unsaved
+board edits. Save changes to the project settings (`.kicad_pro`) and custom rules
+(`.kicad_dru`) before a check. The plugin copies these files to its temporary folder. If a copy fails,
+the plugin shows an error. The SWIG plugin saves only the board. It tells KiCad to skip
+the project settings so the open project keeps its original path.
+On a nonempty board, KiCad 10.0.9 can mark the board as modified when
+it runs a SWIG action. We saw this even on a read-only board. Neither
+the board nor the project file changed on disk.
+
+Board line numbers in findings and IPC markers refer to the live board text for
+a direct check and the temporary copy for a file check. KiCad can format the
+saved file differently. Use the findings list to locate the items in the editor.
+
+The findings window stays open while you edit the board. Click a finding to select its items.
+The SWIG plugin also zooms to the first item. A missing tuning profile has no board item to select.
+If the window shows **The check is incomplete** above the violation count, run KiCad's
+DRC even if the list is empty. The summary gives the counts of unchecked track joints,
+track lengths, net lengths and pad layers that need an annular width check. It
+counts skipped items and text with unchecked stroke thickness. It also gives
+the reasons for incomplete differential pair and net-tie checks.
+If the checker finds that the search order changes the items selected by
+`fromTo()`, the summary warns that KiCad can select a different path.
+You can turn on **Check in background** even if the list is empty.
+The plugin checks again after you pause edits to the board or save changes to either rule
+file. Before the window shows a background result, the plugin reads the inputs
+again and discards results for earlier edits. If the plugin cannot read the
+inputs, it clears the findings list. It checks again when the inputs are available.
+On large boards, KiCad and the findings window can pause for several seconds
+while KiCad supplies the board. To stop the checks, turn off the option or close
+the window. A SWIG check can still be running when you close the window.
+If the toolbar reports a check in progress, wait for it to finish and run
+HyperDRC again.
+
+For KiCad 10.0.9, the `kicad_plugin/` folder also provides an IPC plugin
+manifest (`plugin.json`, `requirements.txt`) and toolbar
+action (`toolbar.py`) built on `kicad-python` (`kipy`). Enable the IPC API in
+KiCad Preferences and copy the entire `kicad_plugin/` folder into KiCad's IPC plugins
+folder. Keep `hyperdrc.png` next to `plugin.json`. KiCad 10.0.9 needs this icon to
+show **Run HyperDRC** on the PCB editor toolbar. Put the checker on the PATH or set
+`HYPERDRC` to its path. The plugin needs wxPython in its Python environment for the
+findings dialog. The plugin's requirements install kicad-python only.
+KiCad 10.0.9 on Ubuntu made system wxPython available to the plugin in
+our test.
+
+If wxPython is absent, the check still runs. Click the warning icon in
+the KiCad 10.0.9 status bar to open **Messages**. Read the latest
+**Run HyperDRC** result. It gives the violation count and warns if the
+check is incomplete. The number on the icon counts messages from KiCad
+and its plugins. It can appear even when there are no violations.
+
+For details without wxPython, open a terminal in the plugin
+folder. With kicad-python available and the PCB editor open, run
+`python3 hyperdrc/ipc_action.py`. This checks the current board again.
+The terminal summary lists up to 40 findings. The exit code is 0
+for a clean check, 2 for findings, 3 for an incomplete check
+without findings and 1 for an error.
+
+Both the SWIG plugin (`action.py`) and the IPC plugin
+(`ipc_action.py`) share `serve_client.py`, `background.py`, and `findings.py` (including the
+opt-in **Check in background** toggle; in the SWIG plugin, background `SaveBoard` calls are
+marshaled onto the wx UI thread). Selecting a finding in the list selects its items in the
+editor. We verified selection and markers with kicad-python 0.9.3 on KiCad 10.0.9.
+To place one DRC marker per finding on the board (each message starting with
+`HyperDRC`), turn on **Add HyperDRC markers (modifies the open board)** in the findings dialog, pass
+`--inject-markers`, or set `HYPERDRC_INJECT_MARKERS=1`. Adding a marker marks the open
+board as modified. The plugin reads the board, project and custom rules again
+before it starts adding markers. If any input has changed, run a new check.
+If you switch boards, run HyperDRC again. The IPC plugin needs a board
+filename and a location. It checks the filename, project name and directory
+before it clears the selection, selects items or adds each marker. KiCad
+10.0.9 handles each check and change as separate requests. It can switch
+boards between them. Wait until the plugin finishes adding markers before
+you edit the board or open another one. The plugin checks the contents
+once for the batch. It leaves any markers already added in place if it stops.
+For a finding with board items, the plugin must find every item by ID.
+A finding with no items, such as a missing tuning profile, can still have a marker.
+The plugin counts a marker only if KiCad returns its ID. If it confirms no
+markers, you can retry. Check the board first if a reply was lost. A background
+check refreshes the list and leaves existing markers in place. Run KiCad's own DRC to remove them.
+If the checker skips a zone fill with a vertex other than `xy`, the
+summary identifies the first affected line in the input it checked.
+
+By default, the IPC plugin reads the live board via
+`Board.get_as_string()`. If that method is unavailable, the plugin requests a copy with
+`Board.save_as()`. To request a copy directly, use `--board-transport save_copy` or set
+`HYPERDRC_IPC_TRANSPORT=save_copy`. The destination is a new temporary board path.
+The plugin sets `include_project=False` and copies the saved project and rules separately.
+It allows up to 120 seconds for an IPC reply on large boards.
+
+To send the live board text to the running checker without writing a board file,
+use `--board-transport direct` or set `HYPERDRC_IPC_TRANSPORT=direct`. This option
+requires `Board.get_as_string()`. The plugin still copies the settings and rules
+to its temporary directory. It uses a temporary board file for older checkers or
+when the board exceeds 256 MiB or the request header exceeds 65,536 bytes.
+When the checker receives the board over the pipe, the report names the
+input `-`. Board lines refer to the text in memory. This mode was slower
+in the [Jetson replay](BENCHMARKS.md).
+
+In KiCad 10.0.9 both plugins use the active project's name for settings
+and the board's name for custom rules. For example, if project `active` has a board called
+`open.kicad_pcb`, the plugin reads `active.kicad_pro` and `open.kicad_dru` from
+the project directory. Both plugins monitor these files during background checks.
+If the SWIG plugin cannot verify the active project for a named board, it
+stops the check. Older SWIG bindings without project lookup use the files
+next to the board with the same base name.
+If a link to either file has no target, the check fails. Restore the target
+or remove the link if you no longer use that file.
+
+**Use the default transport for normal editing.** KiCad 10.0.9 can save changes to the
+open project when it writes a board copy. The plugin therefore refuses the copy method
+when the project exists in a writable folder. The default `get_as_string` method reads
+the open board without saving the project.
 
 ## 3. Check a board from the command line
 
@@ -119,6 +227,66 @@ hyperdrc --input - --project my_board.kicad_pro --rules my_board.kicad_dru --rep
 
 HyperDRC then finds no file by name. Give the project with `--project`, or use `--no-project`.
 Without one of these options the exit code is 64. Give the custom rules with `--rules`. Without
+`--rules`, no custom rule is applied, and `custom_rules` in the report is `null`.
+
+### Watch and serve modes
+
+Use `--watch` or `--serve` to keep one `hyperdrc` process running between edits. Both modes
+keep the parsed board, connectivity graph, broad-phase grid and findings in memory.
+
+```bash
+hyperdrc --watch my_board.kicad_pcb
+```
+
+`--watch` checks the board immediately and then polls the board, project and custom rule
+files. When a file changes, it writes one JSON line to stdout. When no file changes, it
+writes nothing.
+
+```bash
+hyperdrc --serve
+```
+
+`--serve` speaks the versioned JSON Lines protocol (version 1; full specification in
+[PROTOCOL.md](PROTOCOL.md) and JSON Schemas in `docs/schema/`). Send `hello` first, then one
+or more `check` requests, and finish with `quit` or EOF:
+
+```json
+{"op":"hello","version":1}
+{"op":"check","input":"my_board.kicad_pcb"}
+{"op":"quit"}
+```
+
+For each request above, `--serve` writes one JSON line to stdout and flushes the stream.
+
+- On `hello`: `{"ok":true,"op":"hello","version":1,"hyperdrc_version":"0.1.0"}`. The server
+  refuses any unknown or missing version on the first message and closes with exit code `1`.
+- On a completed `check`: `{"ok":true,"op":"check","exit_code":0,"report":{...}}` (or
+  `exit_code` `2` or `3`). The `report` object matches `--report -` from a full run.
+- On `quit`: `{"ok":true,"op":"quit"}` and exits with code `0`.
+- On a malformed request or unreadable file: `{"ok":false,"exit_code":1,"code":"...","error":"..."}`
+  (with `"op"` when known). After handshake, the session resets cached board state so a bad
+  request does not corrupt later checks.
+
+The optional `check_text` operation takes a byte count and explicit project and
+rule paths or `null`. Wait for the server to confirm the byte count before
+sending the board bytes and a final LF. See [PROTOCOL.md](PROTOCOL.md) for
+both replies and the error cases.
+
+Local edits to tracks, arcs, vias or plain footprints parse only the changed top-level
+elements and re-check only the affected items, nets and broad-phase pairs. Global edits
+(rules, stackup, nets, groups, zones, board edges, courtyards or large changes) trigger a
+full re-check automatically. Neither mode accepts `--report`.
+
+### In-process C API
+
+Callers in the same process can link the static library (`hd_capi_static`) or shared
+library (`hd_capi`) and include `include/hd/capi.h`. The interface opens a board session
+from in-memory text (`hd_session_open`), applies updated board text incrementally
+(`hd_session_edit`), updates rules or options (`hd_session_set_rules`,
+`hd_session_set_options`), returns the JSON report (`hd_session_check`, freed with
+`hd_free`), and closes the handle (`hd_session_close`). HyperDRC holds no global mutable
+state, so independent `hd_session` handles run safely in separate threads.
+Without one of these options the exit code is 64. Give the custom rules with `--rules`. Without
 `--rules`, no custom rule is applied, and `custom_rules` in the report is `null`. Empty input
 and input that is cut off are errors (exit code 1). With the same project
 and rules, the report is the same as the report for the file, but `source` is `-`.
@@ -151,6 +319,66 @@ hyperdrc --input - --project my_board.kicad_pro --rules my_board.kicad_dru --rep
 ```
 
 HyperDRC then finds no file by name. Give the project with `--project`, or use `--no-project`.
+Without one of these options the exit code is 64. Give the custom rules with `--rules`. Without
+`--rules`, no custom rule is applied, and `custom_rules` in the report is `null`.
+
+### Watch and serve modes
+
+Use `--watch` or `--serve` to keep one `hyperdrc` process running between edits. Both modes
+keep the parsed board, connectivity graph, broad-phase grid and findings in memory.
+
+```bash
+hyperdrc --watch my_board.kicad_pcb
+```
+
+`--watch` checks the board immediately and then polls the board, project and custom rule
+files. When a file changes, it writes one JSON line to stdout. When no file changes, it
+writes nothing.
+
+```bash
+hyperdrc --serve
+```
+
+`--serve` speaks the versioned JSON Lines protocol (version 1; full specification in
+[PROTOCOL.md](PROTOCOL.md) and JSON Schemas in `docs/schema/`). Send `hello` first, then one
+or more `check` requests, and finish with `quit` or EOF:
+
+```json
+{"op":"hello","version":1}
+{"op":"check","input":"my_board.kicad_pcb"}
+{"op":"quit"}
+```
+
+For each request above, `--serve` writes one JSON line to stdout and flushes the stream.
+
+- On `hello`: `{"ok":true,"op":"hello","version":1,"hyperdrc_version":"0.1.0"}`. The server
+  refuses any unknown or missing version on the first message and closes with exit code `1`.
+- On a completed `check`: `{"ok":true,"op":"check","exit_code":0,"report":{...}}` (or
+  `exit_code` `2` or `3`). The `report` object matches `--report -` from a full run.
+- On `quit`: `{"ok":true,"op":"quit"}` and exits with code `0`.
+- On a malformed request or unreadable file: `{"ok":false,"exit_code":1,"code":"...","error":"..."}`
+  (with `"op"` when known). After handshake, the session resets cached board state so a bad
+  request does not corrupt later checks.
+
+The optional `check_text` operation takes a byte count and explicit project and
+rule paths or `null`. Wait for the server to confirm the byte count before
+sending the board bytes and a final LF. See [PROTOCOL.md](PROTOCOL.md) for
+both replies and the error cases.
+
+Local edits to tracks, arcs, vias or plain footprints parse only the changed top-level
+elements and re-check only the affected items, nets and broad-phase pairs. Global edits
+(rules, stackup, nets, groups, zones, board edges, courtyards or large changes) trigger a
+full re-check automatically. Neither mode accepts `--report`.
+
+### In-process C API
+
+Callers in the same process can link the static library (`hd_capi_static`) or shared
+library (`hd_capi`) and include `include/hd/capi.h`. The interface opens a board session
+from in-memory text (`hd_session_open`), applies updated board text incrementally
+(`hd_session_edit`), updates rules or options (`hd_session_set_rules`,
+`hd_session_set_options`), returns the JSON report (`hd_session_check`, freed with
+`hd_free`), and closes the handle (`hd_session_close`). HyperDRC holds no global mutable
+state, so independent `hd_session` handles run safely in separate threads.
 Without one of these options the exit code is 64. Give the custom rules with `--rules`. Without
 `--rules`, no custom rule is applied, and `custom_rules` in the report is `null`. Empty input
 and input that is cut off are errors (exit code 1). With the same project

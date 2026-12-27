@@ -76,13 +76,15 @@ enum class IslandState { Connected, Single, Isolated };
 std::vector<std::vector<IslandState>> island_states(const Board& b, const CopperGraph& graph);
 
 // Graph nodes on the paths selected by KiCad's fromTo rule function, including both pads.
-// On request, compare graph order with reverse order and all orders of up to
-// four nodes that compete for queue positions in each connected component.
-// Pad pairs in one component share the same order. Compare their combined paths.
+// On request, compare graph order with reverse order and up to 24 trials of
+// the live queue in each connected component. Each trial orders up to eight
+// distinct competing nodes. Pad pairs in one component share the same order.
 // Each changed item is represented by one graph node, including zones with several islands.
-// Larger sets can have other paths that this comparison misses.
+// When a component hits the competitor or trial cap, `uncertain` receives all
+// items reachable in that component so callers can fail closed.
 std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::string_view from, std::string_view to,
-                                   std::vector<std::uint32_t>* changed = nullptr);
+                                   std::vector<std::uint32_t>* changed = nullptr,
+                                   std::vector<std::uint32_t>* uncertain = nullptr);
 std::vector<std::uint32_t> copper_path(const CopperGraph& g, std::uint32_t start, std::uint32_t end);
 
 struct RatsnestResult {

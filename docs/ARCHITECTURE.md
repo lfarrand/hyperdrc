@@ -1465,6 +1465,95 @@ gives a note, and the board is not fully checked (exit 3):
 - the rules in the board file (`net_class`, and the limits in `setup`), which KiCad then uses and
   not those of the project (`Board::unread_rules`).
 
+## Incremental re-check
+
+`--watch` and `--serve` keep one `BoardSession` alive across checks (`src/incremental.hpp`).
+Each check produces a report that is byte-identical to a fresh full run (except `seconds`,
+`threads` and `timing`).
+
+For a `check_text` request, `--serve` reads a bounded body from the same binary
+stream as the request header. It passes the bytes to `BoardSession::read` in
+place of the mapped board. See [PROTOCOL.md](PROTOCOL.md). A change between a
+file and text clears the session. A change to the contents of the project or
+rule file disables local checks. The IPC client takes a snapshot of both files
+with the board so that the checker sees the same inputs that the plugin hashed.
+
+- **Incremental reading (`BoardSession::read`, `src/board.cpp`).** If the board text is
+  identical to the previous check, the session reuses the built `Board` and returns identity
+  maps with zero elements parsed. The session keeps the original text for this
+  comparison and for watch mode. When there are comment lines it also keeps the
+  text without the comments. It uses this second copy for element offsets, hashes
+  and comparisons of fill text. On a cold read, `parse_elements` parses the scanned
+  top-level elements in parallel. On a change, the reader scans top-level extents with
+  `scan::top_level`, hashes each element (in parallel for files of 1 MiB or more), reuses
+  unchanged `SNode` subtrees with relocated line numbers and byte offsets, and parses only
+  changed elements (in parallel when four or more elements change). When a single `segment`
+  changes in place with the same UUID, net field and line on a copper layer,
+  `replace_segment` updates that track in the existing `Board` without rebuilding it.
+- **Zone refill island diffing (item 45, `src/board.cpp`).** When top-level `zone` elements
+  change in place with identical non-fill DRC properties (net, layers, name, UUID, priority,
+  clearance, pad connection mode, thermal settings, hatch, placement, lock state,
+  minimum width, island removal, rule-area flags, teardrop flag, thick-outline flag and outline rings),
+  `try_update_zones_in_place` updates the existing `Board` without rebuilding footprints,
+  tracks, vias or groups, and shifts item line numbers when zone text grows or shrinks
+  (falling back to `Loader` if a shifted line could alter an existing loader note). Inside
+  each changed zone, unchanged `filled_polygon` children match first by raw slice without
+  parsing coordinates, and then by parallel ring parsing plus a 64-bit hash and exact point
+  comparison of `(layer, rings)`. A vertex other than `xy` sends the zone through
+  `Loader` to report the skipped fill. The next change to that zone also
+  uses `Loader` to update the notes and status.
+  Matching islands reuse their existing `Polygon` and edge
+  index; only new or modified islands build a `Polygon`. Combined edits (such as a moved track
+  plus a zone refill) run through `Loader`, which also reuses matching `Polygon` instances
+  from the previous board and maps unchanged tracks, vias, pads, zones and fill islands
+  (`Edits::zones`, `Edits::fills`). Any edit to rules, stackup, nets, groups, zone metadata
+  (net, layer, outline, clearance, priority, keepout), zone count/order, board edges,
+  copper graphics, footprint courtyards/castellated pads/edges/zones, or more than one fifth of the non-zone
+  top-level elements falls back to a full re-check.
+- **Declared check reach (item 42, `include/hd/drc.hpp`, `src/drc.cpp`).** Every checked
+  finding type declares one `CheckReach` in `finding_reaches()`: `PairDistance` (one item or
+  a pair within broad-phase margins), `Net` (a net and its touching neighbours), or
+  `FullBoard` (any item on the board, or no incremental path yet). `BoardSession::check` uses
+  only this table (via `group_reusable`, `reuse_cached_violation`, and `save_by_reach`) to
+  decide which stages run incrementally and which cached findings to reuse or save. Any
+  `FullBoard` or unknown type is never cached or reused.
+  The checker runs the text, length, skew, via count, differential pair and missing
+  profile checks on each request. A route can change the reference length of
+  a group. Copper on another net can block a gap between two unchanged tracks.
+- **Incremental checking (`BoardSession::check`, `src/drc.cpp`, `src/connectivity.cpp`).**
+  `DrcCache` keeps the previous connectivity result, the per-net connectivity cache
+  (`ConnectivityCache`), shapes, zone margins, zone area-class masks, broad-phase grids and
+  raw findings whose declared reach permits reuse (separating shape pairs, island-tagged
+  zone-to-item findings and island-tagged zone-to-zone findings).
+  `ConnectivityCache` keeps a dynamic spatial grid and the previous copper graph.
+  This includes graphics, zone islands, clusters and pad and via flashing masks.
+  On a local edit, `update_connectivity` removes changed items from the grid. It
+  inserts the new geometry and tests contacts with items and zone islands. It
+  propagates nets and sets flashing again on the affected components. It also
+  checks all free pads. Only affected nets need a new cluster search. The graph
+  numbers all clusters in board order to give the same result as a full check.
+  A change to fill geometry or fill order, a free pad or a pad without a net
+  causes a full pass. So do ambiguous nets, a change of stackup or net table,
+  and a change to the propagation option. The checker runs the dangling, missing
+  connection, isolated copper and thermal checks on the full graph each time.
+  `invalidate_nets` marks any item whose propagated net, flashing or free-pad net changed, and
+  any zone whose area-class mask changed (for example, a fill entering or leaving a keepout
+  under `intersectsKeepout`) invalidates all of its islands. `invalidate_paths`
+  compares the `fromTo()` calls that select each surviving track, via, pad, copper graphic and
+  zone. A change invalidates that item, even when the edit was at the other
+  end of the route. `PairDistance` single-item checks
+  (`single_item_checks`) reuse findings for unchanged items and check only dirty ones.
+  A change to a footprint invalidates all its pads. Pads with the same number
+  can contribute to one annular width. If the last check could not measure
+  an annular width or a track length, the next check repeats all single-item
+  checks to count the unsupported cases again. When all
+  unchanged shapes and unchanged zones keep the same broad-phase margins (`same_margins`,
+  `same_zone_margins`), `update_pairs` reuses `PairDistance` shape pairs, zone-to-item findings
+  and zone-to-zone findings, subtracts old dirty pairs from `pairs_tested`, and tests only new
+  dirty pairs, dirty shapes against unchanged fills, dirty fills against shapes in their
+  expanded search boxes, and dirty fills against same-layer fills of other zones. The checker runs all
+  `FullBoard` checks before it sorts and filters the findings.
+
 ## Robustness
 
 - The input files are never written. The report is written to a temporary file and renamed

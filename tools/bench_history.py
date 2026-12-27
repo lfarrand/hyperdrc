@@ -3,14 +3,18 @@
 # Copyright (C) 2026 Lee Farrand
 """A benchmark record for each commit, and a gate on it.
 
-  python3 tools/bench_history.py record --hyperdrc build/hyperdrc --bench bench.json --out perf.json
+  python3 tools/bench_history.py record --hyperdrc build/hyperdrc --bench bench.json \\
+      --edit-bench edit-bench.json --out perf.json
   python3 tools/bench_history.py check --record perf.json
   python3 tools/bench_history.py self-test --hyperdrc build/hyperdrc --record perf.json
   python3 tools/bench_history.py update --record perf.json [--cause TEXT]
 
 record     Counts the instructions of hyperdrc under Callgrind on three of KiCad's demo boards
            (BOARDS). Writes the counts, the stage times of each board in `--bench` (the JSON file
-           of tools/bench.py), the commit and the tools to one JSON file.
+           of tools/bench.py), the commit and the tools to one JSON file. Use --edit-bench to
+           include the median and p95 edit times and incomplete check counts on Jetson and
+           vme-wren. Use separate files for the record, Callgrind profiles, executable,
+           measurements and board inputs.
 check      Compares the counts with tools/perf_budget.json. Exit code 1: a count is above its
            budget by more than the tolerance (2%). Exit code 2: the two cannot be compared (a
            board is missing, or its files are not the ones that the budget was measured on).
@@ -34,16 +38,21 @@ The budget is for x86-64, and for the compiler that it names. Another compiler o
 move a count with no change in this repository; `check` then names both."""
 import argparse
 import concurrent.futures
+import functools
 import hashlib
 import json
+import math
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import bench
+import edit_bench
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUDGET = os.path.join(ROOT, "tools", "perf_budget.json")
@@ -64,19 +73,27 @@ class PerfError(Exception):
 # ---------------------------------------------------------------------------------------------
 # Measurement
 
+def board_files(board):
+    stem = os.path.splitext(board)[0]
+    return board, stem + ".kicad_pro", stem + ".kicad_dru"
+
+
 def inputs_digest(board):
     """SHA-256 of all that a count depends on in the board's folder: the board, its project and
     its custom rules. A file that is not there is part of the digest too."""
     h = hashlib.sha256()
-    stem = os.path.splitext(board)[0]
-    for ext in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
-        if os.path.exists(stem + ext):
-            with open(stem + ext, "rb") as f:
+    for path in board_files(board):
+        ext = os.path.splitext(path)[1]
+        try:
+            with open(path, "rb") as f:
                 data = f.read()
+        except FileNotFoundError:
+            if path == board:
+                raise
+            h.update(("%s absent\n" % ext).encode())
+        else:
             h.update(("%s %d\n" % (ext, len(data))).encode())
             h.update(data)
-        else:
-            h.update(("%s absent\n" % ext).encode())
     return h.hexdigest()
 
 
@@ -89,14 +106,37 @@ def parse_callgrind(text):
     return int(totals[0])
 
 
-def count_instructions(binary, board, profile, runner=subprocess.run, env=None):
+def check_record_paths(inputs, outputs, profiles=None):
+    """Reserve even absent sidecars. Recheck aliases before publishing each result."""
+    reserved = list(inputs)
+    for output in outputs:
+        if os.path.isdir(output) or any(edit_bench.same_path(output, source) for source in reserved):
+            raise PerfError("cannot overwrite an input, directory or another output: %s" % output)
+        reserved.append(output)
+    # Creating the profile directory must not create a missing project or rule file.
+    if profiles is not None:
+        # makedirs creates missing components even before a "..".
+        folder = Path(profiles)
+        for directory in (folder, *folder.parents):
+            if directory.exists():
+                break
+            if any(edit_bench.same_path(directory, source) for source in reserved):
+                raise PerfError("cannot overwrite an input or output with a directory: %s" % directory)
+
+
+def count_instructions(binary, board, profile, runner=subprocess.run, env=None, validate=None):
     """The instructions that hyperdrc executes to check `board`, all threads. Callgrind's profile
     stays in the file `profile`."""
     name = os.path.splitext(os.path.basename(board))[0]
+    if validate is None:
+        validate = functools.partial(check_record_paths, [binary, *board_files(board)], [profile])
+    validate()
     bench.fresh(profile)
     with tempfile.TemporaryDirectory(prefix="hyperdrc-perf-") as tmp:
         report = os.path.join(tmp, "report.json")
-        cmd = ["valgrind", "--tool=callgrind", "--callgrind-out-file=" + profile, binary, "--input", board,
+        # Never give Callgrind a destination that can turn into a link to an input.
+        staged = os.path.join(tmp, "profile")
+        cmd = ["valgrind", "--tool=callgrind", "--callgrind-out-file=" + staged, binary, "--input", board,
                "--report", report, "-q", "--all-track-errors", "--creepage-kicad", "--threads", "1"]
         try:
             p = runner(cmd, capture_output=True, text=True, timeout=TIMEOUT_S, env=env)
@@ -108,16 +148,23 @@ def count_instructions(binary, board, profile, runner=subprocess.run, env=None):
         if p.returncode not in (0, 2, 3) or not os.path.exists(report):
             raise PerfError("%s: hyperdrc under Callgrind failed (exit code %s): %s" % (
                 name, p.returncode, (p.stderr or "").strip()[-600:]))
-    try:
-        with open(profile, encoding="utf-8", errors="replace") as f:
-            return parse_callgrind(f.read())
-    except (OSError, PerfError) as e:
-        raise PerfError("%s: %s" % (name, e))
+        try:
+            with open(staged, "rb") as src:
+                count = parse_callgrind(src.read().decode("utf-8", errors="replace"))
+                src.seek(0)
+                validate()
+                with open(profile, "xb") as dst:
+                    shutil.copyfileobj(src, dst)
+                return count
+        except (OSError, PerfError) as e:
+            raise PerfError("%s: %s" % (name, e))
 
 
-def find_boards(names, demos=None):
+def find_boards(names, demos=None, *, discovered=None):
     """{name: path} of the demo boards `names`."""
-    found = {os.path.splitext(os.path.basename(p))[0]: p for p in bench.demo_boards([demos] if demos else None)}
+    if discovered is None:
+        discovered = bench.demo_boards([demos] if demos else None)
+    found = {os.path.splitext(os.path.basename(p))[0]: p for p in discovered}
     missing = [n for n in names if n not in found]
     if missing:
         raise PerfError("KiCad's demo boards are not installed: %s" % ", ".join(missing))
@@ -152,25 +199,144 @@ def stage_times(rows):
     return times
 
 
-def make_record(binary, rows, profiles, demos=None, jobs=1, runner=subprocess.run, env=None, cpus=None):
-    """The benchmark record of this commit."""
+def check_edit_samples(stats, repeats):
+    """Require the recorded percentiles to come from a full set of measured edits."""
+    if type(stats["samples"]) is not int or stats["samples"] != repeats:
+        raise ValueError("wrong sample count")
+    incomplete = edit_bench.count_incomplete(stats["complete"], repeats)
+    if type(stats["incomplete_samples"]) is not int or stats["incomplete_samples"] != incomplete:
+        raise ValueError("incomplete count disagrees with the samples")
+    for name in ("wall", "check", "total"):
+        values = stats[name + "_ms"]
+        median, p95 = stats[name + "_median_ms"], stats[name + "_p95_ms"]
+        # Older servers do not return a timing breakdown.
+        if name == "total" and values is None and median is None and p95 is None:
+            continue
+        if not isinstance(values, list) or len(values) != repeats or any(
+                type(t) not in (int, float) or not math.isfinite(t) or t < 0 for t in values + [median, p95]):
+            raise ValueError("invalid or missing %s times" % name)
+        if [median, p95] != [round(edit_bench.percentile(values, pct), 3) for pct in (50, 95)]:
+            raise ValueError("%s times disagree with the samples" % name)
+
+
+def reserve_boards(inputs, rows):
+    """Measurements can name boards from a different demo directory."""
+    if not isinstance(rows, list):
+        raise ValueError("expected a list of board measurements")
+    # A bad row must not hide a later board from the stale record check.
+    invalid = False
+    for row in rows:
+        if not isinstance(row, dict):
+            invalid = True
+            continue
+        if "path" in row:
+            path = row["path"]
+            if isinstance(path, str) and path and "\0" not in path:
+                inputs.extend(board_files(path))
+            else:
+                invalid = True
+        if row.get("hyperdrc_timing") and not isinstance(row.get("board"), str):
+            invalid = True
+    if invalid:
+        raise ValueError("invalid board measurement")
+
+
+def read_edits(path, inputs):
+    """Read the two public demo results before starting Callgrind."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        reserve_boards(inputs, data["boards"])
+        if data["tool"] != "edit_bench" or type(data["schema_version"]) is not int or data["schema_version"] != 1:
+            raise ValueError("expected edit_bench schema 1")
+        repeats, threads = data["repeats"], data["threads"]
+        if type(repeats) is not int or repeats < 1 or type(threads) is not int or threads < 0:
+            raise ValueError("invalid repeats or threads")
+        expected = [os.path.splitext(os.path.basename(p))[0] for p in edit_bench.DEFAULT_DEMOS]
+        if sorted(b["board"] for b in data["boards"]) != sorted(expected):
+            raise ValueError("expected one result each for %s" % " and ".join(expected))
+        for board in data["boards"]:
+            initial = board["initial"]
+            if not edit_bench.valid_completion(initial["exit_code"], initial["complete"]):
+                raise ValueError("invalid completion status for the initial check")
+            for kind in edit_bench.EDIT_TYPES:
+                try:
+                    check_edit_samples(board["edits"][kind], repeats)
+                    if "bench_record" in data:
+                        # A plain dict comparison accepts False for 0 and True for 1.
+                        compact = data["bench_record"][board["board"]][kind]
+                        if type(compact["incomplete_samples"]) is not int:
+                            raise ValueError("expected an integer incomplete count in bench_record")
+                except (ValueError, KeyError, TypeError, OverflowError) as e:
+                    raise ValueError("%s, %s: %s" % (board["board"], kind, e))
+        if "bench_record" in data and data["bench_record"] != edit_bench.to_bench_record(data):
+            raise ValueError("bench_record disagrees with the edit times")
+        return data
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise PerfError("cannot read the edit times from %s: %s" % (path, e))
+
+
+def make_record(binary, rows, profiles, demos=None, jobs=1, runner=subprocess.run, env=None, cpus=None,
+                edit_path=None, *, bench_path=None, record_path=None):
+    """The benchmark record of this commit. Resolve the demos only once."""
+    discovered = bench.demo_boards([demos] if demos else None)
+    paths = find_boards(BOARDS, discovered=discovered)
+    inputs = [p for p in (binary, shutil.which(binary), bench_path, edit_path) if p is not None]
+    for board in discovered:
+        inputs.extend(board_files(board))
+    try:
+        reserve_boards(inputs, rows)
+    except ValueError as e:
+        raise PerfError("cannot read stage times: %s" % e)
+    profile_paths = {name: os.path.join(profiles, name + ".callgrind") for name in BOARDS}
+    outputs = list(profile_paths.values())
+    if record_path is not None:
+        outputs.append(record_path)
+
+    def validate():
+        check_record_paths(inputs, outputs, profiles)
+
+    # Even if the edit file fails to load, clear a stale record only after
+    # checking all the inputs we found. Never open an output for truncation.
+    edit_error = None
+    try:
+        edits = read_edits(edit_path, inputs) if edit_path is not None else None
+    except PerfError as e:
+        edit_error = e
+    validate()
+    if record_path is not None:
+        bench.fresh(record_path)
+    if edit_error is not None:
+        raise edit_error
+
     env = os.environ if env is None else env
     cpus = os.cpu_count() if cpus is None else cpus
     if not cpus or cpus < 2:
         raise PerfError("this machine has one processor: the reader then takes another path, and its count is not "
                         "comparable")
     times = stage_times(rows)
-    paths = find_boards(BOARDS, demos)
+    digests = {name: inputs_digest(path) for name, path in paths.items()}
+    commit = first_line(["git", "-C", ROOT, "rev-parse", "HEAD"], runner) or env.get("GITHUB_SHA")
+    revision = edits.get("commit") if edits else None
+    if commit and revision is not None:
+        if not isinstance(revision, str) or not revision or not commit.startswith(revision):
+            raise PerfError("edit times are from another commit")
+    validate()
     os.makedirs(profiles, exist_ok=True)
 
+    def verify_inputs(name):
+        if inputs_digest(paths[name]) != digests[name]:
+            raise PerfError("%s: board inputs changed during measurement" % name)
+
     def one(name):
-        n = count_instructions(binary, paths[name], os.path.join(profiles, name + ".callgrind"), runner)
-        return {"instructions": n, "inputs_sha256": inputs_digest(paths[name])}
+        n = count_instructions(binary, paths[name], profile_paths[name], runner, validate=validate)
+        verify_inputs(name)
+        return {"instructions": n, "inputs_sha256": digests[name]}
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         boards = dict(zip(BOARDS, pool.map(one, BOARDS)))
-    return {
+    record = {
         "schema": SCHEMA,
-        "commit": first_line(["git", "-C", ROOT, "rev-parse", "HEAD"], runner) or env.get("GITHUB_SHA"),
+        "commit": commit,
         "ref": env.get("GITHUB_REF"),
         "run": run_url(env),
         "machine": {"arch": platform.machine(), "system": platform.system(), "cpus": cpus},
@@ -180,6 +346,15 @@ def make_record(binary, rows, profiles, demos=None, jobs=1, runner=subprocess.ru
         "boards": boards,
         "stage_seconds": times,
     }
+    if edits is not None:
+        record = edit_bench.merge_into_record(record, edits)
+    # A later run or version query can outlive a change to an earlier board.
+    for name in BOARDS:
+        verify_inputs(name)
+    if record_path is not None:
+        validate()
+        write_json(record_path, record, exclusive=True)
+    return record
 
 
 # ---------------------------------------------------------------------------------------------
@@ -305,22 +480,21 @@ def self_test(binary, record, tolerance, demos=None, runner=subprocess.run, env=
 
 # ---------------------------------------------------------------------------------------------
 
-def write_json(path, data):
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
+def write_json(path, data, *, exclusive=False):
+    with open(path, "x" if exclusive else "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
 
 
 def run(a, runner):
     if a.command == "record":
-        bench.fresh(a.out)  # a failed run must not leave the record of an earlier commit
         try:
             with open(a.bench, encoding="utf-8") as f:
                 rows = json.load(f)["rows"]
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise PerfError("cannot read %s: %r" % (a.bench, e))
-        record = make_record(a.hyperdrc, rows, a.profiles, a.demos, a.jobs, runner)
-        write_json(a.out, record)
+        record = make_record(a.hyperdrc, rows, a.profiles, a.demos, a.jobs, runner, edit_path=a.edit_bench,
+                             bench_path=a.bench, record_path=a.out)
         for name in BOARDS:
             print("%s: %s instructions" % (name, "{:,}".format(record["boards"][name]["instructions"])))
         return 0
@@ -354,6 +528,7 @@ def main(argv=None, runner=subprocess.run):
     p = sub.add_parser("record", help="count the instructions and write the record")
     p.add_argument("--hyperdrc", required=True, help="the hyperdrc binary (a Release build)")
     p.add_argument("--bench", required=True, help="the JSON file of tools/bench.py, for the stage times")
+    p.add_argument("--edit-bench", help="JSON from tools/edit_bench.py --demos, for the edit times")
     p.add_argument("--out", required=True, help="write the record here")
     p.add_argument("--profiles", default="perf-out", help="folder for Callgrind's profiles (default perf-out)")
     p.add_argument("--demos", help="folder of KiCad's demo boards (default: where KiCad installs them)")
@@ -373,7 +548,7 @@ def main(argv=None, runner=subprocess.run):
     a = ap.parse_args(sys.argv[1:] if argv is None else argv)
     try:
         return run(a, runner)
-    except PerfError as e:
+    except (PerfError, OSError) as e:
         print("bench_history: %s" % e, file=sys.stderr)
         return 2
 

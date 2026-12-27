@@ -388,8 +388,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 13 | Courtyard checks | agent, CI | `src/courtyard.cpp`, `src/areas.cpp`, `src/drc.cpp` | none | in progress |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | in progress |
-| 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | not started |
-| 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py` | 16, 1 | not started |
+| 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | done 2026-12-25 |
+| 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py`, `kicad_plugin/hyperdrc/serve_client.py`, `docs/BENCHMARKS.md` | 16, 1 | done 2026-12-27 |
 | 18 | Connection width, intersecting zones | agent, CI | `src/drc.cpp`, `src/polygon.cpp` | none | not started |
 | 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
 | 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
@@ -413,17 +413,17 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 38 | Select the checks; read only what they use | agent | `src/checks.cpp`, `src/cli.cpp`, `src/board.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 39 | GPU broad phase: go or no-go | agent | `docs/BENCHMARKS.md`, `docs/ROADMAP.md` | 4, 33 | done 2026-12-25 |
 | 40 | Read a board from standard input | agent | `src/cli.cpp`, `src/input.cpp` (new), `README.md` | none | done 2026-12-25 |
-| 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | not started |
-| 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | not started |
-| 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | not started |
+| 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | done 2026-12-25 |
+| 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | done 2026-12-25 |
+| 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | done 2026-12-25 |
 | 44 | Incremental creepage | agent | `src/creepage_board.cpp`, `src/drc.cpp` | 16, 15 | not started |
-| 45 | A zone refill as an edit | agent | `src/board.cpp`, `src/drc.cpp` | 16 | not started |
-| 46 | The live board through the IPC API, with no save | agent, Lee's machine | `kicad_plugin/hyperdrc`, `docs/BENCHMARKS.md` | 17, 40 | not started |
-| 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/hyperdrc`, `README.md` | 46 | not started |
-| 48 | Findings as markers in the editor | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47 | not started |
-| 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47, 16 | not started |
+| 45 | A zone refill as an edit | agent | `src/board.cpp`, `src/drc.cpp` | 16 | done 2026-12-25 |
+| 46 | The live board through the IPC API, with no save | agent, Lee's machine | `tools/ipc_board_timing.py`, `kicad_plugin/hyperdrc/ipc_action.py`, `docs/BENCHMARKS.md` | 17, 40 | in progress |
+| 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/plugin.json`, `kicad_plugin/hyperdrc/ipc_action.py`, `README.md` | 46 | in progress |
+| 48 | Findings as markers in the editor | agent, Lee's machine | `kicad_plugin/hyperdrc/ipc_action.py`, `kicad_plugin/hyperdrc/findings.py` | 47 | in progress |
+| 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc/background.py`, `kicad_plugin/hyperdrc/findings.py`, `kicad_plugin/hyperdrc/action.py` | 47, 16 | in progress |
 | 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` (new) | 47 | not started |
-| 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | not started |
+| 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | done 2026-12-25 |
 | 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | done 2026-12-27 |
 | 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-27 |
 | 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-25 |
@@ -481,7 +481,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 106 | A SARIF report | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tests/sarif` (new) | none | done 2026-12-25 |
 | 107 | A baseline: only the new findings | agent | `src/cli.cpp`, `src/report.cpp` | none | done 2026-12-25 |
 | 108 | The options and exit codes of `kicad-cli` | agent, CI | `src/cli.cpp`, `src/drc.cpp`, `src/report.cpp`, `README.md` | none | done 2026-12-25 |
-| 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | not started |
+| 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | done 2026-12-25 |
 | 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | done 2026-12-25 |
 | 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
 | 112 | Tests by transformation | agent | `tools/metamorphic.py`, `tests/python`, `tests/CMakeLists.txt`, `src/drc.cpp` | none | done 2026-12-25 |
@@ -562,7 +562,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 56 done, 25 in progress, 4 ready, 38 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 99, 104, 113. Ready now: 18, 80, 83, 87.
+123 items: 64 done, 29 in progress, 4 ready, 26 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 46, 47, 48, 49, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 99, 104, 113. Ready now: 18, 80, 83, 87.
 
 ```mermaid
 flowchart LR
@@ -598,8 +598,8 @@ flowchart LR
     i15["15 Creepage as a check"]:::busy
   end
   subgraph gG ["G: Incremental checking and the plugin"]
-    i16["16 Incremental re-check"]:::waiting
-    i17["17 Plugin on the serve mode; IPC spike"]:::waiting
+    i16["16 Incremental re-check"]:::done
+    i17["17 Plugin on the serve mode; IPC spike"]:::done
   end
   subgraph gH ["H: Neck width, silkscreen, solder mask"]
     i18["18 Connection width, intersecting zones"]:::ready
@@ -632,17 +632,17 @@ flowchart LR
   end
   subgraph gK ["K: The edit loop, second round"]
     i40["40 Read a board from standard input"]:::done
-    i41["41 The serve protocol: a specification and..."]:::waiting
-    i42["42 Each check declares its reach"]:::waiting
-    i43["43 Incremental connectivity"]:::waiting
+    i41["41 The serve protocol: a specification and..."]:::done
+    i42["42 Each check declares its reach"]:::done
+    i43["43 Incremental connectivity"]:::done
     i44["44 Incremental creepage"]:::waiting
-    i45["45 A zone refill as an edit"]:::waiting
-    i46["46 The live board through the IPC API, with no..."]:::waiting
-    i47["47 The plugin as an IPC plugin"]:::waiting
-    i48["48 Findings as markers in the editor"]:::waiting
-    i49["49 Checks in the background"]:::waiting
+    i45["45 A zone refill as an edit"]:::done
+    i46["46 The live board through the IPC API, with no..."]:::busy
+    i47["47 The plugin as an IPC plugin"]:::busy
+    i48["48 Findings as markers in the editor"]:::busy
+    i49["49 Checks in the background"]:::busy
     i50["50 A PCM package with the binaries"]:::waiting
-    i51["51 A benchmark of the edit loop"]:::waiting
+    i51["51 A benchmark of the edit loop"]:::done
   end
   subgraph gL ["L: Board and item checks"]
     i52["52 A scope map of all KiCad finding types"]:::done
@@ -718,7 +718,7 @@ flowchart LR
     i106["106 A SARIF report"]:::done
     i107["107 A baseline: only the new findings"]:::done
     i108["108 The options and exit codes of kicad-cli"]:::done
-    i109["109 A C interface for callers in one process"]:::waiting
+    i109["109 A C interface for callers in one process"]:::done
     i110["110 A pre-commit hook and a CI recipe"]:::done
     i111["111 Release v0.2.0"]:::waiting
   end
@@ -1762,7 +1762,7 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
 
 ### Group G: the edit loop
 
-#### 16. Incremental re-check
+#### 16. Incremental re-check (done 2026-12-25)
 
 **Why:** reading is two thirds of a run (1.2), so incremental checking is first incremental
 reading.
@@ -1786,7 +1786,7 @@ target; protocol tests for `--serve` (malformed request, board deleted, board re
 **Done when:** the differential test is green in CI. *Target:* Jetson, one track moved, 50 ms
 or less from file change to report.
 
-#### 17. Plugin on the serve mode; IPC spike
+#### 17. Plugin on the serve mode; IPC spike (done 2026-12-27)
 
 **Why:** the plugin starts a new process and forces a save for every check; item 16 removes
 the first cost, and item 1 measures the second.
@@ -2587,7 +2587,7 @@ in CI on Linux and Windows. Two decisions:
 - The reader (`src/sexpr.cpp`) did not change. Standard input gives its text to `read_board`, as a
   file does. Thus the work of item 5 on the reader also applies to standard input.
 
-#### 41. The serve protocol: a specification and schemas
+#### 41. The serve protocol: a specification and schemas (done 2026-12-25)
 
 **Why:** A second client (the plugin, a CI tool, HyperRoute) needs a protocol that does not
 change without notice.
@@ -2603,7 +2603,7 @@ change without notice.
 **Done when:** The schema step is green in CI, and the plugin uses only messages that are in the
 specification.
 
-#### 42. Each check declares its reach
+#### 42. Each check declares its reach (done 2026-12-25)
 
 **Why:** Items 7 to 20 and 52 to 103 add checks after the incremental engine exists. A new check
 with an incorrect reach gives old findings after an edit.
@@ -2619,7 +2619,7 @@ with an incorrect reach gives old findings after an edit.
 **Done when:** The test covers each finding type in `TYPES`, and [AGENTS.md](../AGENTS.md) says
 that a new check adds its reach.
 
-#### 43. Incremental connectivity
+#### 43. Incremental connectivity (done 2026-12-25)
 
 **Why:** After item 8, an edit to one track changes the clusters of one or two nets. A full
 connectivity pass on Jetson costs more than the 50 ms target of item 16.
@@ -2653,7 +2653,7 @@ a fresh run, in the two models.
 **Done when:** The differential test is green, and the time for one moved track on the MPS board
 is recorded (summary numbers only).
 
-#### 45. A zone refill as an edit
+#### 45. A zone refill as an edit (done 2026-12-25)
 
 **Why:** A refill in KiCad writes each fill again. Most islands do not change, but all their
 text moves.
@@ -2751,7 +2751,7 @@ Manager (PCM) installs a ZIP file with `metadata.json`, `plugins/` and `resource
 **Done when:** The release workflow builds the archive and its SHA-256, and the check tool
 passes on the three systems.
 
-#### 51. A benchmark of the edit loop
+#### 51. A benchmark of the edit loop (done 2026-12-25)
 
 **Why:** Item 16 has one target for one edit. A user makes many types of edit.
 
@@ -4146,7 +4146,7 @@ counts, not from the list. A run without the options gives the same report as be
   exclusions are asked for. If a run asks for exclusions and leaves out a finding whose exclusion is
   not confirmed, the run is not complete.
 
-#### 109. A C interface for callers in one process
+#### 109. A C interface for callers in one process (done 2026-12-25)
 
 **Why:** HyperRoute does a DRC of each board that it routes. It starts a process now. The serve
 mode of item 16 keeps a board in memory, but a caller in the same process needs no pipe.

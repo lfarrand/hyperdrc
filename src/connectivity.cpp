@@ -3,6 +3,7 @@
 #include "hd/connectivity.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -14,6 +15,7 @@
 #include <utility>
 
 #include "core_shape.hpp"
+#include "incremental.hpp"
 #include "kicad_track_box.hpp"
 #include "pad_outlines.hpp"
 #include "track_checks.hpp"
@@ -152,28 +154,226 @@ bool is_free_pad(const Board& b, const Pad& p) {
     return p.free && p.net != 0 && short_net_name(b.nets[static_cast<std::size_t>(p.net)]).starts_with("unconnected-(");
 }
 
+// A uniform grid over the items' boxes, supporting O(cells) insert/remove for incremental edits.
+class DynamicBoxGrid {
+public:
+    void build(const std::vector<Item>& items) {
+        entries_.clear();
+        free_list_.clear();
+        cell_head_.clear();
+        item_head_.assign(items.size(), -1);
+        nx_ = ny_ = 0;
+        if (items.empty()) return;
+        all_ = items[0].box;
+        double extent = 0;
+        for (const auto& it : items) {
+            all_.minx = std::min(all_.minx, it.box.minx);
+            all_.miny = std::min(all_.miny, it.box.miny);
+            all_.maxx = std::max(all_.maxx, it.box.maxx);
+            all_.maxy = std::max(all_.maxy, it.box.maxy);
+            extent += std::max(it.box.maxx - it.box.minx, it.box.maxy - it.box.miny);
+        }
+        cell_ = std::max(extent / static_cast<double>(items.size()), 50000.0);
+        const double w = all_.maxx - all_.minx, h = all_.maxy - all_.miny;
+        const double max_cells = std::max(4096.0, 4.0 * static_cast<double>(items.size()));
+        while ((std::floor(w / cell_) + 1) * (std::floor(h / cell_) + 1) > max_cells) cell_ *= 2;
+        nx_ = static_cast<std::size_t>(std::floor(w / cell_)) + 1;
+        ny_ = static_cast<std::size_t>(std::floor(h / cell_)) + 1;
+        cell_head_.assign(nx_ * ny_, -1);
+        entries_.reserve(items.size() * 2);
+        for (std::uint32_t i = 0; i < items.size(); ++i) insert(i, items[i].box);
+    }
+
+    bool empty() const { return nx_ == 0 || ny_ == 0; }
+
+    void insert(std::uint32_t item, const BBox& box) {
+        if (empty()) return;
+        if (item >= item_head_.size()) item_head_.resize(item + 1, -1);
+        each_cell(box, [&](std::size_t c) {
+            int idx;
+            if (!free_list_.empty()) {
+                idx = free_list_.back();
+                free_list_.pop_back();
+            } else {
+                idx = static_cast<int>(entries_.size());
+                entries_.emplace_back();
+            }
+            const int old_head = cell_head_[c];
+            entries_[static_cast<std::size_t>(idx)] = {item, c, -1, old_head, item_head_[item]};
+            if (old_head >= 0) entries_[static_cast<std::size_t>(old_head)].cell_prev = idx;
+            cell_head_[c] = idx;
+            item_head_[item] = idx;
+        });
+    }
+
+    void remove(std::uint32_t item) {
+        if (item >= item_head_.size()) return;
+        for (int idx = item_head_[item]; idx >= 0;) {
+            auto& e = entries_[static_cast<std::size_t>(idx)];
+            const int next_item = e.item_next;
+            if (e.cell_prev >= 0) entries_[static_cast<std::size_t>(e.cell_prev)].cell_next = e.cell_next;
+            else cell_head_[e.cell] = e.cell_next;
+            if (e.cell_next >= 0) entries_[static_cast<std::size_t>(e.cell_next)].cell_prev = e.cell_prev;
+            e.cell = static_cast<std::size_t>(-1);
+            e.cell_prev = e.cell_next = e.item_next = -1;
+            free_list_.push_back(idx);
+            idx = next_item;
+        }
+        item_head_[item] = -1;
+    }
+
+    void remap(const std::vector<int>& old_to_new, std::size_t new_n) {
+        item_head_.assign(new_n, -1);
+        for (std::size_t idx = 0; idx < entries_.size(); ++idx) {
+            auto& e = entries_[idx];
+            if (e.cell == static_cast<std::size_t>(-1)) continue;
+            const auto mapped = static_cast<std::uint32_t>(old_to_new[e.item]);
+            e.item = mapped;
+            e.item_next = item_head_[mapped];
+            item_head_[mapped] = static_cast<int>(idx);
+        }
+    }
+
+    template <class F>
+    void near(const BBox& box, const std::vector<Item>& items, F&& f) const {
+        if (empty()) return;
+        each_cell(box, [&](std::size_t c) {
+            for (int a = cell_head_[c]; a >= 0; a = entries_[static_cast<std::size_t>(a)].cell_next) {
+                const std::uint32_t id = entries_[static_cast<std::size_t>(a)].item;
+                if (meet_in(c, items[id].box, box)) f(id);
+            }
+        });
+    }
+
+private:
+    struct Entry {
+        std::uint32_t item = 0;
+        std::size_t cell = static_cast<std::size_t>(-1);
+        int cell_prev = -1;
+        int cell_next = -1;
+        int item_next = -1;
+    };
+    BBox all_;
+    double cell_ = 1;
+    std::size_t nx_ = 0, ny_ = 0;
+    std::vector<int> cell_head_;
+    std::vector<int> item_head_;
+    std::vector<Entry> entries_;
+    std::vector<int> free_list_;
+
+    static std::size_t at(double v, double low, double cell, std::size_t n) {
+        return static_cast<std::size_t>(std::clamp(std::floor((v - low) / cell), 0.0, static_cast<double>(n - 1)));
+    }
+    std::size_t ix(double x) const { return at(x, all_.minx, cell_, nx_); }
+    std::size_t iy(double y) const { return at(y, all_.miny, cell_, ny_); }
+
+    template <class F>
+    void each_cell(const BBox& b, F&& f) const {
+        const std::size_t x0 = ix(b.minx), x1 = ix(b.maxx), y1 = iy(b.maxy);
+        for (std::size_t y = iy(b.miny); y <= y1; ++y)
+            for (std::size_t x = x0; x <= x1; ++x) f(y * nx_ + x);
+    }
+
+    bool meet_in(std::size_t c, const BBox& p, const BBox& q) const {
+        return p.overlaps(q) && iy(std::max(p.miny, q.miny)) * nx_ + ix(std::max(p.minx, q.minx)) == c;
+    }
+};
+
+}  // namespace
+
+// Keep the same graph that the full checks use, including graphics and islands.
+// Its node numbers belong to the previous board until the next pass finishes.
+struct ConnectivityCache {
+    DynamicBoxGrid grid;
+    Connectivity previous;
+    std::size_t layers = 0, nets = 0, zones = 0, graphics = 0;
+    bool propagate = false, track_links = false;
+    std::vector<char> fixed_pads;
+
+    bool eligible(const Board& b, const Edits& e, bool change_nets, bool links) const {
+        const CopperGraph& g = previous.graph;
+        if (!e.local || e.zones_changed || grid.empty() || previous.ambiguous || propagate != change_nets ||
+            (links && !track_links) || layers != b.copper_layers.size() || nets != b.nets.size() ||
+            zones != b.zones.size() ||
+            e.tracks.next.size() != g.tracks || e.vias.next.size() != g.vias || e.pads.next.size() != g.pads ||
+            e.tracks.prev.size() != b.tracks.size() || e.vias.prev.size() != b.vias.size() ||
+            e.pads.prev.size() != b.pads.size()) return false;
+        // A fill can move in the file even when all its vertices stay the same.
+        for (const auto& fills : e.fills)
+            for (std::size_t i = 0; i < fills.prev.size(); ++i)
+                if (fills.prev[i] != static_cast<int>(i)) return false;
+        for (std::size_t i = 0; i < g.pads; ++i)
+            if (e.pads.next[i] < 0 && fixed_pads[i]) return false;
+        for (std::size_t i = 0; i < b.pads.size(); ++i)
+            if (e.pads.prev[i] < 0 && (!b.pads[i].net || is_free_pad(b, b.pads[i]))) return false;
+        return true;
+    }
+};
+
+namespace {
+
 class Pass {
 public:
     Pass(const Board& b, bool propagate, const PadOutlines& outlines) : b_(b), outlines_(outlines), propagate_(propagate) {}
 
-    Connectivity run(bool track_links, bool track_vias, unsigned threads) {
+    Connectivity run(bool track_links, bool track_vias, unsigned threads,
+                     ConnectivityCache* cache = nullptr, const Edits* edits = nullptr,
+                     ConnectivityStats* stats = nullptr) {
+        if (cache && edits && cache->eligible(b_, *edits, propagate_, track_links)) reuse_ = cache;
         Connectivity out;
         const int nl = static_cast<int>(b_.copper_layers.size());
         board_ = span(0, nl - 1);
         last_ = nl - 1;
         index();
+        if (reuse_ && reuse_->graphics != graphic_id_.size()) reuse_ = nullptr;
+        if (reuse_ && reuse_->previous.graph.nodes.size() !=
+            reuse_->previous.graph.tracks + reuse_->previous.graph.vias + reuse_->previous.graph.pads +
+            reuse_->graphics + islands_.size()) reuse_ = nullptr;
         // Keep small boards on the calling thread.
         const auto workers = static_cast<unsigned>(std::min<std::size_t>(threads, items_.size() / 1024));
-        connect(workers);
+        if (reuse_) reconnect(*edits);
+        else connect(workers);
         if (track_links) links(out);
         connect_zones(workers);
+        if (reuse_) {
+            // Propagation never crosses an island. Revisit the components on
+            // either side of a new or removed contact, even if a bridge split.
+            for (std::size_t i = 0; i < changed_.size(); ++i)
+                for (auto j : adj_[changed_[i]]) mark_item(j);
+            for (std::uint32_t i = 0; i < items_.size(); ++i) {
+                if (dirty_[i]) {
+                    mark_net(net_[i]);
+                    continue;
+                }
+                const int old_net = previous(i).net;
+                if (old_net != net_[i]) ++out.renetted;
+                net_[i] = old_net;
+            }
+        }
         zone_nets(out);
         propagate(out);
+        if (reuse_ && out.ambiguous)
+            return Pass(b_, propagate_, outlines_).run(track_links, track_vias, threads, cache, nullptr, stats);
+        for (auto i : changed_) mark_net(net_[i]);
         flash(out);
         free_pads(out);
         if (bored_layers_) bored_ends(out);
         if (track_vias) list_track_vias(out);
         graph(out.graph);
+        if (cache) {
+            if (!reuse_ || items_.empty()) cache->grid.build(items_);
+            cache->previous = out;
+            cache->propagate = propagate_;
+            cache->track_links = track_links;
+            cache->layers = b_.copper_layers.size();
+            cache->nets = b_.nets.size();
+            cache->zones = b_.zones.size();
+            cache->graphics = graphic_id_.size();
+            cache->fixed_pads.resize(b_.pads.size());
+            for (std::size_t i = 0; i < b_.pads.size(); ++i)
+                cache->fixed_pads[i] = !b_.pads[i].net || is_free_pad(b_, b_.pads[i]);
+        }
+        if (stats) *stats = {reuse_ != nullptr, static_cast<std::size_t>(std::count(dirty_net_.begin(), dirty_net_.end(), 1))};
         return out;
     }
 
@@ -185,6 +385,25 @@ private:
     std::uint64_t bored_layers_ = 0;
     int last_ = 0;
     BoxGrid grid_;
+    ConnectivityCache* reuse_ = nullptr;
+    std::vector<int> old_id_;
+    std::vector<char> dirty_, dirty_net_;
+    std::vector<std::uint32_t> changed_;
+
+    const CopperNode& previous(std::size_t i) const {
+        return reuse_->previous.graph.nodes[static_cast<std::size_t>(old_id_[i])];
+    }
+
+    void mark_net(int n) {
+        if (n > 0) dirty_net_[static_cast<std::size_t>(n)] = 1;
+    }
+
+    void mark_item(std::uint32_t i) {
+        if (dirty_[i]) return;
+        dirty_[i] = 1;
+        changed_.push_back(i);
+        if (old_id_[i] >= 0) mark_net(previous(i).net);
+    }
     std::vector<Item> items_;
     std::vector<int> net_;                         // per item, propagated
     std::vector<std::vector<std::uint32_t>> adj_;  // connections
@@ -431,6 +650,24 @@ private:
         }
     }
 
+    void connect_pair(std::uint32_t x, std::uint32_t y) {
+        auto cond = [&](std::uint32_t id, int l) { return conditional(items_[id], l); };
+        const Item& ix = items_[x];
+        const Item& iy = items_[y];
+        if (!can_change_net(ix) && !can_change_net(iy) && net_[x] != net_[y]) return;
+        const std::uint64_t common = ix.layers & iy.layers;
+        if (!common || !(ix.range & iy.range)) return;
+        if (ix.kind == Kind::Track && iy.kind == Kind::Track) {  // the common case, quickly
+            if (!overlap(track_shape(b_.tracks[static_cast<std::size_t>(iy.index)]),
+                         track_shape(b_.tracks[static_cast<std::size_t>(ix.index)])))
+                return;
+        } else if (!touching(x, y, common, cond)) {
+            return;
+        }
+        adj_[x].push_back(y);
+        adj_[y].push_back(x);
+    }
+
     void connect(unsigned workers) {
         auto cond = [&](std::uint32_t id, int l) { return conditional(items_[id], l); };
         auto search = [&](std::size_t begin, std::size_t end, const auto& hit) {
@@ -454,6 +691,60 @@ private:
             adj_[x].push_back(y);
             adj_[y].push_back(x);
         });
+    }
+
+    void reconnect(const Edits& edits) {
+        const CopperGraph& old = reuse_->previous.graph;
+        const auto n = static_cast<std::uint32_t>(items_.size());
+        const auto before = static_cast<std::uint32_t>(old.tracks + old.vias + old.pads + reuse_->graphics);
+        dirty_net_.resize(b_.nets.size());
+        dirty_.resize(n);
+        old_id_.assign(n + islands_.size(), -1);
+        std::vector<int> next(before, -1);
+        std::size_t from = 0, to = 0;
+        for (const auto* map : {&edits.tracks, &edits.vias, &edits.pads}) {
+            for (std::size_t i = 0; i < map->next.size(); ++i)
+                if (map->next[i] >= 0) next[from + i] = static_cast<int>(to) + map->next[i];
+            from += map->next.size();
+            to += map->prev.size();
+        }
+        // Board graphics and islands keep their order on a local item edit.
+        for (std::size_t i = 0; i < reuse_->graphics; ++i) next[from + i] = static_cast<int>(to + i);
+        for (std::size_t i = 0; i < islands_.size(); ++i) old_id_[n + i] = static_cast<int>(before + i);
+        bool shifted = n != before;
+        auto& grid = reuse_->grid;
+        for (std::uint32_t i = 0; i < before; ++i) {
+            if (next[i] < 0) {
+                grid.remove(i);
+                mark_net(old.nodes[i].net);
+            } else {
+                old_id_[static_cast<std::size_t>(next[i])] = static_cast<int>(i);
+                if (next[i] != static_cast<int>(i)) shifted = true;
+            }
+        }
+        if (shifted) grid.remap(next, n);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            if (old_id_[i] < 0) {
+                mark_item(i);
+                grid.insert(i, items_[i].box);
+                continue;
+            }
+            for (auto j : old.neighbours(static_cast<std::uint32_t>(old_id_[i]))) {
+                if (j >= before) on_island_.emplace_back(i, j - before);
+                else if (next[j] < 0) mark_item(i);
+                else adj_[i].push_back(static_cast<std::uint32_t>(next[j]));
+            }
+        }
+        for (std::uint32_t i = before; i < old.nodes.size(); ++i)
+            for (auto j : old.neighbours(i))
+                if (j > i) island_pair_.emplace_back(i - before, j - before);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            if (old_id_[i] >= 0) continue;
+            grid.near(items_[i].box, items_, [&](std::uint32_t j) {
+                if (i == j || (old_id_[j] < 0 && j < i)) return;
+                connect_pair(std::min(i, j), std::max(i, j));
+            });
+        }
     }
 
     // Tracks are the first items, so an item's id is its track's index.
@@ -532,6 +823,23 @@ private:
                     first = false;
                 }
         }
+        if (reuse_) {
+            for (std::uint32_t k = 0; k < islands_.size(); ++k) {
+                const Island& is = islands_[k];
+                const Zone& z = zone_of(is);
+                const int layer = layer_of(is);
+                for (auto id : changed_) {
+                    if (old_id_[id] >= 0 || !items_[id].box.overlaps(is.poly->box())) continue;
+                    const Item& it = items_[id];
+                    if (!(it.layers & it.range & bit(layer))) continue;
+                    if (!can_change_net(it) && net_[id] != z.net) continue;
+                    if (!it.box.overlaps(outline[static_cast<std::size_t>(is.zone)]) || !touches_island(it, is, layer)) continue;
+                    on_island_.emplace_back(id, k);
+                }
+            }
+            std::sort(on_island_.begin(), on_island_.end());
+            return;
+        }
         auto search = [&](std::size_t begin, std::size_t end, const auto& hit) {
             for (std::size_t k = begin; k < end; ++k) {
                 const Island& is = islands_[k];
@@ -608,7 +916,7 @@ private:
         std::vector<char> seen(items_.size(), 0);
         std::vector<std::uint32_t> members;
         for (std::uint32_t root = 0; root < items_.size(); ++root) {
-            if (seen[root]) continue;
+            if (seen[root] || (reuse_ && !dirty_[root])) continue;
             members.clear();
             members.push_back(root);
             seen[root] = 1;
@@ -687,6 +995,10 @@ private:
         out.via.resize(b_.vias.size());
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
             const Via& v = b_.vias[i];
+            if (reuse_ && !dirty_[via_id_[i]]) {
+                out.via[i] = reuse_->previous.via[static_cast<std::size_t>(previous(via_id_[i]).index)];
+                continue;
+            }
             const std::uint64_t on = items_[via_id_[i]].layers;
             const std::uint64_t ends = bit(v.layer_from) | bit(v.layer_to);
             std::uint64_t keep = on;
@@ -701,6 +1013,10 @@ private:
         out.pad.resize(b_.pads.size());
         for (std::size_t i = 0; i < b_.pads.size(); ++i) {
             const Pad& p = b_.pads[i];
+            if (reuse_ && !dirty_[pad_id_[i]]) {
+                out.pad[i] = reuse_->previous.pad[static_cast<std::size_t>(previous(pad_id_[i]).index)];
+                continue;
+            }
             const std::uint64_t on = items_[pad_id_[i]].layers;
             if (p.attr == PadAttr::NPTH) {
                 std::uint64_t m = 0;
@@ -752,14 +1068,16 @@ private:
             if (!free_pad(ip)) continue;
             int found = -1;
             bool several = false;
-            grid_.near(ip.box, [&](std::uint32_t y) {
+            auto check = [&](std::uint32_t y) {
                 const Item& iy = items_[y];
                 if (iy.kind == Kind::Pad || iy.kind == Kind::Graphic) return;
                 const std::uint64_t common = ip.layers & iy.layers;
                 if (!common || !touching(pid, y, common, hole)) return;
                 if (found >= 0 && found != net_[y]) several = true;
                 found = net_[y];
-            });
+            };
+            if (reuse_) reuse_->grid.near(ip.box, items_, check);
+            else grid_.near(ip.box, check);
             out.free_pad_net[i] = several ? -1 : found;
         }
     }
@@ -797,8 +1115,17 @@ private:
             std::sort(g.links.begin() + static_cast<std::ptrdiff_t>(g.start[i]), g.links.begin() + static_cast<std::ptrdiff_t>(g.start[i + 1]));
 
         std::vector<std::uint32_t> members;
+        // Assign cluster IDs in board order, also when an insertion or deletion
+        // renumbers clean clusters. Only affected nets need a new traversal.
+        std::vector<int> mapped(reuse_ ? static_cast<std::size_t>(reuse_->previous.graph.clusters) : 0, -1);
         for (std::uint32_t root = 0; root < g.nodes.size(); ++root) {
             if (g.nodes[root].net <= 0 || g.nodes[root].cluster >= 0) continue;
+            if (reuse_ && !dirty_net_[static_cast<std::size_t>(g.nodes[root].net)]) {
+                int& cluster = mapped[static_cast<std::size_t>(previous(root).cluster)];
+                if (cluster < 0) cluster = g.clusters++;
+                g.nodes[root].cluster = cluster;
+                continue;
+            }
             members.assign(1, root);
             g.nodes[root].cluster = g.clusters;
             for (std::size_t k = 0; k < members.size(); ++k)
@@ -1008,6 +1335,15 @@ PadOutlines pad_outlines(const Board& board, double max_error) {
     return outlines;
 }
 
+Connectivity update_connectivity(const Board& b, bool propagate, bool track_links,
+                                 std::shared_ptr<ConnectivityCache>& cache, const Edits* edits,
+                                 ConnectivityStats* stats, const PadOutlines* outlines,
+                                 bool track_vias, unsigned threads) {
+    if (!cache) cache = std::make_shared<ConnectivityCache>();
+    if (outlines) return Pass(b, propagate, *outlines).run(track_links, track_vias, threads, cache.get(), edits, stats);
+    return Pass(b, propagate, pad_outlines(b, 5000)).run(track_links, track_vias, threads, cache.get(), edits, stats);
+}
+
 Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links, const PadOutlines& outlines,
                                   bool track_vias, unsigned threads) {
     return Pass(b, propagate, outlines).run(track_links, track_vias, threads);
@@ -1110,61 +1446,182 @@ struct PathNode {
     std::uint32_t parent = 0;
     std::size_t children = 0;
     bool busy = false;
+    bool past_end = false;
+    std::uint32_t siblings = 0;
 };
 
-// Only siblings that enter the queue together can change their relative
-// order. A route with long, unbranched runs may have very few such nodes.
-// Keep a single order for all visits and pad pairs, as for KiCad pointers.
+// Bounded live-queue order search (ported from local/item64-live-queue 797f0484).
+// Only siblings that can still expand the queue compete for priority. Keep a
+// single partial order across all visits and pad pairs in one connected component.
 struct PathOrder {
-    static constexpr std::size_t limit = 4;  // At most 4! orders for a fixed set.
-    std::vector<std::uint32_t> choices;
-    std::vector<std::uint32_t> priority;
+    using Id = std::uint32_t;
+    static constexpr unsigned limit = 8;
+    static constexpr unsigned trials = 24;
+    // Each decision fixes at least one previously unordered pair.
+    static constexpr unsigned decisions = limit * (limit - 1) / 2;
+    struct Trial {
+        std::array<std::uint8_t, decisions> winners{};
+        unsigned length = 0;
+    };
+    std::array<Trial, trials> pending;
+    unsigned trials_used = 1, current = 0, depth = 0;
+    bool forked = false;
+    bool overflow = false;
+    bool capped = false;
+    std::array<Id, limit> items{};
+    std::array<unsigned, limit> after{};
+    unsigned used = 0;
 
-    void arrange(std::deque<std::uint32_t>& queue, std::size_t count) {
-        if (count < 2 || choices.size() > limit) return;
-        auto begin = queue.end() - static_cast<std::ptrdiff_t>(count);
-        for (auto p = begin; p != queue.end(); ++p) {
-            if (std::find(choices.begin(), choices.end(), *p) != choices.end()) continue;
-            choices.push_back(*p);
-            if (choices.size() > limit) return;
+    void replay(unsigned trial) {
+        current = trial;
+        depth = used = 0;
+        after.fill(0);
+        overflow = false;
+    }
+
+    unsigned index(Id id) {
+        unsigned i = 0;
+        while (i < used && items[i] != id) ++i;
+        if (i == used && used < limit) items[used++] = id;
+        return i;
+    }
+
+    unsigned choose(unsigned choices, Id end) {
+        // Alternate between the first and last eligible IDs. This gives
+        // both ends a turn before the trial limit stops a wide search.
+        const bool last = (current + depth) % 2 != 0;
+        unsigned winner = last ? std::bit_width(choices) - 1 : std::countr_zero(choices);
+        if (!std::has_single_bit(choices)) {
+            auto& trial = pending[current];
+            if (depth < trial.length) {
+                winner = trial.winners[depth];
+            } else {
+                // While space remains for more trials, try another sibling
+                // first so the first path stays busy and queue the
+                // destination for a later trial. Once the trial list is
+                // full, take the destination first so later trials can
+                // release that path instead of repeating the same choice.
+                if (trials_used < trials) {
+                    if (items[winner] == end) {
+                        const unsigned other = choices & ~(1u << winner);
+                        winner = last ? std::bit_width(other) - 1 : std::countr_zero(other);
+                    }
+                    unsigned rest = choices & ~(1u << winner);
+                    while (rest && trials_used < trials) {
+                        auto& next = pending[trials_used++];
+                        std::copy_n(trial.winners.begin(), depth, next.winners.begin());
+                        next.winners[depth] = static_cast<std::uint8_t>(std::countr_zero(rest));
+                        next.length = depth + 1;
+                        rest &= rest - 1;
+                    }
+                    if (rest) capped = true;
+                } else {
+                    capped = true;
+                    for (unsigned i = 0; i < used; ++i) {
+                        if (items[i] == end && (choices & (1u << i))) {
+                            winner = i;
+                            break;
+                        }
+                    }
+                }
+                trial.winners[depth] = static_cast<std::uint8_t>(winner);
+            }
+            ++depth;
         }
-        if (priority.size() != choices.size()) return;
-        const auto rank = [&](auto v) { return std::find(priority.begin(), priority.end(), v); };
-        std::sort(begin, queue.end(), [&](auto a, auto b) {
-            const auto x = rank(a), y = rank(b);
-            return x == y ? a < b : x < y;
-        });
+        return winner;
+    }
+
+    void arrange(const CopperGraph& g, std::deque<Id>& queue, std::vector<PathNode>& tree, Id end) {
+        const auto front = tree[queue.front()];
+        tree[queue.front()].siblings = 0;
+        unsigned n = 0;
+        for (unsigned i = 0; i < front.siblings; ++i) {
+            const Id v = queue[i];
+            // The siblings are now at the front of the queue. Other busy
+            // nodes stay busy until this group drains. A node with
+            // only such neighbours cannot add children or affect a sibling.
+            const auto live = [&](Id u) {
+                return !tree[u].busy || (u != front.parent && tree[u].parent == front.parent && !tree[u].children);
+            };
+            const auto links = g.neighbours(v);
+            if (std::none_of(links.begin(), links.end(), live)) continue;
+            if (n == limit) {
+                overflow = true;
+                return;
+            }
+            std::swap(queue[n++], queue[i]);
+        }
+        if (n < 2) return;
+        // A candidate can go first if no other sibling must precede
+        // it. Do not order the rest. The next visit may rule some out.
+        std::array<unsigned, limit> ids;
+        unsigned siblings = 0, successors = 0;
+        for (unsigned i = 0; i < n; ++i) {
+            ids[i] = index(queue[i]);
+            if (ids[i] == limit) {
+                overflow = true;
+                return;
+            }
+            siblings |= 1u << ids[i];
+            successors |= after[ids[i]];
+        }
+        const unsigned choices = siblings & ~successors;
+        const unsigned winner = choose(choices, end);
+        // The winner and its predecessors now precede every other
+        // sibling and all their successors. Keep this order across pairs.
+        const unsigned later = (siblings | successors) & ~(1u << winner);
+        for (unsigned i = 0; i < used; ++i)
+            if (i == winner || (after[i] & (1u << winner))) after[i] |= later;
+        const auto first = std::find(ids.begin(), ids.begin() + n, winner) - ids.begin();
+        std::swap(queue[0], queue[first]);
+        if (n > 2) tree[queue[1]].siblings = n - 1;
     }
 };
 
 std::vector<std::uint32_t> copper_path(const CopperGraph& g, std::uint32_t start, std::uint32_t end,
                                        std::vector<PathNode>& tree, bool reverse, PathOrder* order,
-                                       bool same_net = false) {
+                                       bool explore = false, bool same_net = false) {
     std::vector<std::uint32_t> path;
     std::deque<std::uint32_t> queue{start};
     tree[start] = {start, 0, true};
+    std::size_t open = 1;
     bool done = false;
     while (!queue.empty()) {
+        if (!done && explore && tree[queue.front()].siblings) {
+            order->arrange(g, queue, tree, end);
+            if (order->overflow) done = true;
+        }
         auto u = queue.front();
         queue.pop_front();
-        if (!done && u == end) {
-            // KiCad keeps the second path when it finds two, even though it marks
-            // that path as non-unique. Drain the queue to free the tree for reuse.
-            done = !path.empty();
-            path.clear();
-            for (auto v = u; v != start; v = tree[v].parent) path.push_back(v);
-            path.push_back(start);
-        }
         if (!done) {
+            if (!tree[u].past_end) --open;
             const auto neighbours = g.neighbours(u);
             for (std::size_t i = 0; i < neighbours.size(); ++i) {
                 const auto v = neighbours[reverse ? neighbours.size() - 1 - i : i];
                 if (tree[v].busy || (same_net && g.nodes[v].net != g.nodes[start].net)) continue;
-                tree[v] = {u, 0, true};
+                // KiCad keeps the second path if it finds two. Once an
+                // arrival enters the queue its path cannot change. After
+                // the second arrival, only drain the tree for reuse.
+                if (v == end) {
+                    done = !path.empty();
+                    path.assign(1, end);
+                    for (auto w = u; w != start; w = tree[w].parent) path.push_back(w);
+                    path.push_back(start);
+                    if (done) break;
+                }
+                tree[v] = {u, 0, true, tree[u].past_end || v == end};
+                if (!tree[v].past_end) ++open;
                 ++tree[u].children;
                 queue.push_back(v);
             }
-            if (order) order->arrange(queue, tree[u].children);
+            // If every path left in the queue already contains the
+            // destination, the search cannot reach it a second time.
+            if (!open) done = true;
+            const auto count = tree[u].children;
+            if (order && count > 1) {
+                order->forked = true;
+                if (explore) tree[queue[queue.size() - count]].siblings = static_cast<std::uint32_t>(count);
+            }
         }
         while (!tree[u].children) {
             tree[u].busy = false;
@@ -1206,32 +1663,41 @@ std::vector<PadPairs> path_groups(const CopperGraph& g, const PadPairs& pairs) {
 }
 
 void compare_paths(const Board& b, const CopperGraph& g, const PadPairs& pairs, std::vector<PathNode>& tree,
-                   std::vector<bool>& selected, std::vector<std::uint32_t>& changed) {
+                   std::vector<bool>& selected, std::vector<std::uint32_t>& changed,
+                   std::vector<std::uint32_t>* uncertain) {
     // KiCad tests membership by parent item. Represent a zone by its
     // first island, but keep the original nodes in the graph-order path.
     std::vector<std::uint32_t> first(b.zones.size());
     for (std::size_t i = g.nodes.size(); i-- > 0;)
         if (g.nodes[i].kind == Kind::Island) first[g.nodes[i].index] = static_cast<std::uint32_t>(i);
     std::vector<bool> present(g.nodes.size()), possible(g.nodes.size()), required(g.nodes.size());
-    std::vector<std::uint32_t> items, common;
+    std::vector<bool> uncertain_seen;
+    std::vector<std::uint32_t> items, common, comp_queue;
     for (const auto& group : path_groups(g, pairs)) {
         PathOrder order;
-        enum class Visit { Initial, Reverse, Permutation };
+        bool group_capped = false;
+        enum class Visit { Initial, Reverse, Trial };
         auto collect = [&](Visit visit) {
             const bool initial = visit == Visit::Initial;
             const bool reverse = visit == Visit::Reverse;
+            const bool explore = visit == Visit::Trial;
+            bool aborted = false;
             for (const auto& [start, end] : group) {
-                for (auto v : copper_path(g, start, end, tree, reverse, &order)) {
+                for (auto v : copper_path(g, start, end, tree, reverse, &order, explore)) {
                     if (initial) selected[v] = true;
                     const auto& node = g.nodes[v];
                     if (node.kind == Kind::Island) v = first[node.index];
                     if (!present[v]) items.push_back(v);
                     present[v] = true;
                 }
+                if (order.overflow) {
+                    aborted = true;
+                    break;
+                }
             }
-            // Discard a partial order. A new choice needs a place in
-            // the order on every visit, including earlier visits.
-            if (initial || reverse || order.priority.size() == order.choices.size()) {
+            if (order.overflow || order.capped) group_capped = true;
+            // Discard an overflowed trial so partial paths never cause false changes.
+            if (!aborted) {
                 for (auto v : items) possible[v] = true;
                 if (initial) common = items;
                 else std::erase_if(common, [&](auto v) { return !present[v]; });
@@ -1240,30 +1706,49 @@ void compare_paths(const Board& b, const CopperGraph& g, const PadPairs& pairs, 
             items.clear();
         };
         collect(Visit::Initial);
-        if (!order.choices.empty()) collect(Visit::Reverse);
-        // Forward and reverse cover two choices. A third choice can expose
-        // a route that neither visits. Restart if a new fork comes into view.
-        while (order.choices.size() > 2 && order.choices.size() <= PathOrder::limit) {
-            order.priority = order.choices;
-            std::sort(order.priority.begin(), order.priority.end());
-            do {
-                collect(Visit::Permutation);
-                if (order.choices.size() != order.priority.size()) break;
-            } while (std::next_permutation(order.priority.begin(), order.priority.end()));
-            if (order.choices.size() == order.priority.size()) break;
+        if (order.forked) {
+            collect(Visit::Reverse);
+            for (unsigned trial = 0; trial < order.trials_used; ++trial) {
+                order.replay(trial);
+                collect(Visit::Trial);
+            }
         }
         // Islands of a zone can occur in disconnected components.
         // If any component always selects it, the whole call does too.
         for (auto v : common) required[v] = true;
+        if (group_capped && uncertain) {
+            if (uncertain_seen.empty()) uncertain_seen.assign(g.nodes.size(), false);
+            for (const auto& [start, end] : group) {
+                (void)end;
+                if (uncertain_seen[start]) continue;
+                uncertain_seen[start] = true;
+                comp_queue.assign(1, start);
+                for (std::size_t i = 0; i < comp_queue.size(); ++i) {
+                    const auto u = comp_queue[i];
+                    const auto rep = g.nodes[u].kind == Kind::Island ? first[g.nodes[u].index] : u;
+                    uncertain->push_back(rep);
+                    for (auto v : g.neighbours(u)) {
+                        if (uncertain_seen[v]) continue;
+                        uncertain_seen[v] = true;
+                        comp_queue.push_back(v);
+                    }
+                }
+            }
+        }
     }
     for (std::uint32_t v = 0; v < g.nodes.size(); ++v)
         if (possible[v] && !required[v]) changed.push_back(v);
+    if (uncertain && !uncertain->empty()) {
+        std::sort(uncertain->begin(), uncertain->end());
+        uncertain->erase(std::unique(uncertain->begin(), uncertain->end()), uncertain->end());
+    }
 }
 
 }  // namespace
 
 std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::string_view from, std::string_view to,
-                                   std::vector<std::uint32_t>* changed) {
+                                   std::vector<std::uint32_t>* changed,
+                                   std::vector<std::uint32_t>* uncertain) {
     PadPairs pairs;
     std::vector<bool> seen(g.nodes.size()), selected(g.nodes.size());
     std::vector<PathNode> tree(g.nodes.size());
@@ -1311,9 +1796,10 @@ std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::st
                 for (auto v : copper_path(g, start, end, tree, false, nullptr)) selected[v] = true;
         }
     }
+    if (uncertain) uncertain->clear();
     if (changed) {
         changed->clear();
-        if (!pairs.empty()) compare_paths(b, g, pairs, tree, selected, *changed);
+        if (!pairs.empty()) compare_paths(b, g, pairs, tree, selected, *changed, uncertain);
     }
     std::vector<std::uint32_t> result;
     for (std::uint32_t u = 0; u < selected.size(); ++u)
@@ -1323,7 +1809,7 @@ std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::st
 
 std::vector<std::uint32_t> copper_path(const CopperGraph& g, std::uint32_t start, std::uint32_t end) {
     std::vector<PathNode> tree(g.nodes.size());
-    return copper_path(g, start, end, tree, false, nullptr, true);
+    return copper_path(g, start, end, tree, false, nullptr, false, true);
 }
 
 }  // namespace hd

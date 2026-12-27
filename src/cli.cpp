@@ -16,6 +16,7 @@
 #include <optional>
 #include <sstream>
 #include <system_error>
+#include <thread>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -27,6 +28,8 @@
 #include <unistd.h>
 #endif
 
+#include "check_runner.hpp"
+#include "file_text.hpp"
 #include "hd/board.hpp"
 #include "hd/checks.hpp"
 #include "hd/drc.hpp"
@@ -40,7 +43,7 @@
 #include "hd/rules.hpp"
 #include "hd/sexpr.hpp"
 #include "hd/timing.hpp"
-#include "netclass_bus.hpp"
+#include "incremental.hpp"
 
 namespace fs = std::filesystem;
 
@@ -53,6 +56,18 @@ const char* kUsage = R"(hyperdrc 0.1.0 - HyperDRC: high-performance design rule 
 Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]
   hyperdrc --input - (--project FILE | --no-project) [--rules FILE] [options] < board
+  hyperdrc --watch board.kicad_pcb [options]
+  hyperdrc --serve [options]
+
+--serve speaks the versioned JSON Lines protocol (version 1, see docs/PROTOCOL.md):
+  first request:  {"op":"hello","version":1}
+  check request:  {"op":"check","input":"board.kicad_pcb"}
+  check_text:     send a bounded byte count and explicit project and rules, then wait
+                  for ready before sending board bytes (see docs/PROTOCOL.md)
+  close request:  {"op":"quit"}
+  Each reply is one JSON line with "ok" (true or false).
+--watch checks the board and repeats when the board, project or rules change,
+writing one JSON line per result with exit_code and report or error.
 
 Checks project tuning profiles for missing names, track width, pair gap and clearance.
 Checks tracks, arcs, vias, pads, copper graphics and zone fills against each other,
@@ -240,6 +255,7 @@ struct Options {
     std::string input, report, project, custom_rules, baseline, netlist;
     std::optional<Format> format;  // not given: Json
     bool kicad_format() const { return format == Format::KicadJson || format == Format::KicadReport; }
+    bool serve = false, watch = false;
     bool no_project = false;
     bool no_custom_rules = false;
     // Rule overrides, applied after the project: option name -> nm.
@@ -259,7 +275,7 @@ struct Options {
     bool exit_code_violations = false;
     bool quiet = false, verbose = false;
     bool timing = false;
-    bool from_stdin() const { return input == "-"; }
+    bool from_stdin() const { return !serve && !watch && input == "-"; }
 };
 
 double* rule_field(Rules& r, const std::string& opt) {
@@ -325,7 +341,13 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             o.verbose = true;
         } else if (a == "--timing") {
             o.timing = true;
+        } else if (a == "--serve") {
+            o.serve = true;
+        } else if (a == "--watch") {
+            if (!o.input.empty() || !value(o.input) || o.input.empty()) return usage_error("--watch needs one board");
+            o.watch = true;
         } else if (a == "--input") {
+            if (o.watch) return usage_error("--watch and --input are exclusive");
             if (!value(o.input)) return usage_error("--input needs a file");
         } else if (a == "--report") {
             if (!value(o.report)) return usage_error("--report needs a file");
@@ -420,7 +442,9 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             return usage_error("unknown option " + a);
         }
     }
-    if (o.input.empty()) return usage_error("--input is required");
+    if (o.serve && !o.input.empty()) return usage_error("--serve reads the board name from each request");
+    if ((o.serve || o.watch) && !o.report.empty()) return usage_error("--serve and --watch write to stdout");
+    if (!o.serve && o.input.empty()) return usage_error("--input is required");
     if (o.no_project && !o.project.empty()) return usage_error("--project and --no-project are exclusive");
     if (only) o.checks = *only;
     for (const char* t : skip.types()) o.checks.remove(t);
@@ -448,48 +472,10 @@ std::string read_rule_text(const fs::path& path) {
     return text.str();
 }
 
-// Read the custom rules, note what can't be applied; true if some can't (or the file is
-// rejected), so the board can't be called clean.
-bool load_custom_rules(const fs::path& path, const std::string& text, const Board& b, Rules& rules,
-                       std::vector<std::string>& notes, bool creepage) {
-    auto file = std::make_shared<RuleFile>(parse_board_rules(text, b, rules.class_assignments.get()));
-    if (!creepage)
-        for (auto& r : file->rules)
-            for (const auto& k : r.constraints)
-                if (k.type == Constraint::Creepage) {
-                    r.not_applied.push_back("creepage is not checked (--no-creepage)");
-                    break;
-                }
-    if (b.unread_connections)
-        for (auto& r : file->rules)
-            if ((r.condition && !r.condition->path_calls.empty()) ||
-                std::any_of(r.constraints.begin(), r.constraints.end(), [](const RuleConstraint& k) {
-                    return k.test && !k.test->path_calls.empty();
-                }))
-                r.not_applied.push_back("fromTo() needs board graphics on copper layers that were not read");
-    const std::string name = path.filename().string();
-    bool incomplete = false;
-    if (!file->errors.empty()) {
-        notes.push_back("custom rules in " + name + " not applied: KiCad rejects the file (" + file->errors.front() +
-                        (file->errors.size() > 1 ? ", and " + std::to_string(file->errors.size() - 1) + " more" : std::string()) + ")");
-        incomplete = true;  // what KiCad would make of it is unknown: fail closed
-    } else {
-        std::size_t applied = 0, not_applied = 0, other = 0;
-        for (const auto& r : file->rules) {
-            if (r.applied()) ++applied;
-            else if (r.incomplete()) ++not_applied;
-            else ++other;
-        }
-        notes.push_back("custom rules in " + name + ": " + std::to_string(applied) + " applied, " + std::to_string(not_applied) +
-                        " not applied, " + std::to_string(other) + " only with constraints HyperDRC doesn't check");
-        for (const auto& r : file->rules) {
-            if (!r.incomplete()) continue;
-            incomplete = true;
-            notes.push_back("custom rule '" + r.name + "' (line " + std::to_string(r.line) + ") not applied: " + r.not_applied.front());
-        }
-    }
-    rules.custom = std::move(file);
-    return incomplete;
+std::optional<std::string> read_optional_file(const fs::path& path, bool required = false) {
+    std::error_code ec;
+    if (!required && !fs::exists(path, ec)) return std::nullopt;
+    return std::string(FileText(path).view());
 }
 
 // The earlier report of --baseline. A pipe is a file too: --baseline <(git show main:drc.json).
@@ -635,331 +621,121 @@ void write_report_atomic(const std::string& path, const std::vector<std::string>
     }
 }
 
-}  // namespace
+struct Session {
+    BoardSession reader;
+    std::string path;
+    bool from_text = false;
+    std::optional<std::string> project, custom;
+    std::vector<std::string> notes;
+};
 
-int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err) {
-    return run_cli(args, stdin, out, err);
-}
+constexpr int kUnchanged = -1;
 
-int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& out, std::ostream& err) {
-    Options o;
-    if (auto rc = parse(args, o, out, err)) return *rc;
-    // The files this run reads, or finds next to the board (a board on standard input has none).
-    std::vector<std::string> inputs;
-    if (!o.report.empty() && o.report != "-") {
-        if (!o.from_stdin()) {
-            inputs.push_back(o.input);
-            inputs.push_back(project_for(o.input).string());
-            inputs.push_back(rules_for(o.input).string());
-        }
-        if (!o.project.empty()) inputs.push_back(o.project);
-        if (!o.custom_rules.empty()) inputs.push_back(o.custom_rules);
-        for (const auto& f : inputs)
-            if (same_file(o.report, f)) {
-                err << "hyperdrc: --report must not name the input file, its project or its custom rules\n";
-                return kExitUsage;
-            }
-        if (!o.netlist.empty()) {
-            inputs.push_back(o.netlist);
-            if (same_file(o.report, o.netlist)) {
-                err << "hyperdrc: --report must not name the netlist\n";
-                return kExitUsage;
-            }
-        }
-        if (!o.baseline.empty()) {
-            inputs.push_back(o.baseline);
-            if (same_file(o.report, o.baseline)) {
-                err << "hyperdrc: --report must not name the baseline: its new findings would be known in the next run\n";
-                return kExitUsage;
-            }
-        }
-    }
-    std::string reading = o.from_stdin() ? std::string("standard input") : o.input;
+int check(const Options& o, std::ostream& out, std::ostream& err, const std::vector<std::string>& inputs,
+          Session* session = nullptr, std::FILE* input = nullptr, std::optional<std::string_view> text = std::nullopt) {
+    std::string reading = (o.from_stdin() || text) ? std::string("standard input") : o.input;
     try {
         const auto t_start = std::chrono::steady_clock::now();
         ReportTiming timing;
+        Board once;
+        Edits edits;
+        const fs::path proj = o.project.empty() ? project_for(o.input) : fs::path(o.project);
         const fs::path dru = o.custom_rules.empty() ? rules_for(o.input) : fs::path(o.custom_rules);
-        std::error_code dru_ec;
-        const bool custom_rules = !o.no_custom_rules && (!o.custom_rules.empty() || (!o.from_stdin() && fs::exists(dru, dru_ec)));
-        Reads what = o.checks.reads();
-        // Use the same text to select board items and to apply the rules.
-        std::string rule_text;
-        if (custom_rules) {
-            StageTimer t(&timing.stages, Stage::ReadRules);
-            rule_text = read_rule_text(dru);
-            if (what != reads::kAll) what |= rule_reads(parse_rule_file(rule_text, {}));
-        }
-        if (!o.netlist.empty() && what != reads::kAll) what |= reads::kNetItems;
+        std::optional<std::string> project;
+        std::optional<std::string> custom;
         const auto threads = static_cast<unsigned>(o.threads);
-        Board b = o.from_stdin() ? load_board(in, &timing.stages, threads, what) : load_board(o.input, &timing.stages, threads, what);
-        StageTimer read_rules(&timing.stages, Stage::ReadRules);
-        std::optional<Baseline> baseline;
-        if (!o.baseline.empty()) baseline = load_baseline(o.baseline);
-        Rules rules;
-        std::vector<std::string> rule_notes;
-        if (!o.no_project) {
-            rules = Rules::kicad_defaults();
-            fs::path proj = o.project.empty() ? project_for(o.input) : fs::path(o.project);
-            std::error_code ec;
-            if (!o.project.empty() || fs::exists(proj, ec)) {
-                load_project(proj, rules, rule_notes);
-                rule_notes.insert(rule_notes.begin(), "rules from " + proj.string());
-            } else {
-                // With no project, KiCad's Default net class supplies DEFAULT_UVIA_DIAMETER
-                // after the board minimum (DRC_ENGINE::loadImplicitRules, 10.0.9).
-                rules.min_microvia_diameter = 300000;
-                rule_notes.push_back("no project file " + proj.string() + "; using KiCad's default rules");
+
+        if (session) {
+            StageTimer read_files(&timing.stages, Stage::ReadRules);
+            project = o.no_project ? std::nullopt : read_optional_file(proj, !o.project.empty());
+            custom = o.no_custom_rules || ((o.from_stdin() || text) && o.custom_rules.empty())
+                         ? std::nullopt
+                         : read_optional_file(dru, !o.custom_rules.empty());
+            read_files.stop();
+
+            StageTimer map(&timing.stages, Stage::MapFile);
+            std::optional<FileText> file;
+            if (!text) file.emplace(o.input);
+            const auto bytes = text ? *text : file->view();
+            map.stop();
+            if (session->path != o.input || session->from_text != text.has_value()) *session = {};
+            session->from_text = text.has_value();
+            const bool same = session->project == project && session->custom == custom;
+            if (o.watch && same && o.baseline.empty() && o.netlist.empty() && session->reader.cache &&
+                !session->reader.text.empty() && session->reader.text == bytes)
+                return kUnchanged;
+            session->reader.board.notes = session->notes;
+            edits = session->reader.read(bytes, &timing.stages, threads);
+            edits.local = same && edits.local;
+            session->notes = session->reader.board.notes;
+            session->path = o.input;
+            session->project = project;
+            session->custom = custom;
+        } else {
+            std::error_code dru_ec;
+            const bool custom_rules = !o.no_custom_rules && (!o.custom_rules.empty() || (!o.from_stdin() && fs::exists(dru, dru_ec)));
+            Reads what = o.checks.reads();
+            if (custom_rules) {
+                StageTimer t(&timing.stages, Stage::ReadRules);
+                custom = read_rule_text(dru);
+                if (what != reads::kAll) what |= rule_reads(parse_rule_file(*custom, {}));
+            }
+            if (!o.netlist.empty() && what != reads::kAll) what |= reads::kNetItems;
+            once = o.from_stdin() ? load_board(input, &timing.stages, threads, what)
+                                  : load_board(o.input, &timing.stages, threads, what);
+            if (!o.no_project) {
+                StageTimer t(&timing.stages, Stage::ReadRules);
+                project = read_optional_file(proj, !o.project.empty());
             }
         }
-        apply_overrides(o, rules);
-        set_max_error(b, rules.max_error);
-        bool incomplete = o.selected && !o.checks.types(false).empty();
-        if (custom_rules) {
-            if (load_custom_rules(dru, rule_text, b, rules, rule_notes, !o.no_creepage)) incomplete = true;
-            rules.custom_source = dru.filename().string();
-        }
-        read_rules.stop();
-        if (b.incomplete_geometry || b.unread_rules) incomplete = true;
-        bool regex_limit = false;
-        bool regex_syntax = false;
-        bool unsupported_bus = rules.bus_patterns_unchecked;
-        for (const auto& net : b.nets) {
-            if (regex_limit && regex_syntax && unsupported_bus) break;
-            if (!regex_limit && rules.regex_unchecked(net)) regex_limit = true;
-            if (!regex_syntax && rules.regex_syntax_unchecked(net)) regex_syntax = true;
-            const auto issues = netclass_bus::check(rules, net);
-            if (issues.unsupported) unsupported_bus = true;
-            if (issues.regex_limit) regex_limit = true;
-            if (issues.regex_syntax) regex_syntax = true;
-        }
-        if (regex_limit) {
-            incomplete = true;
-            b.notes.push_back("net class assignments not fully checked: regex or net name exceeds 256 characters");
-        }
-        if (regex_syntax) {
-            incomplete = true;
-            b.notes.push_back("net class assignments not fully checked: unsupported regex syntax");
-        }
-        if (unsupported_bus) {
-            incomplete = true;
-            b.notes.push_back("net class assignments not fully checked: unsupported bus expansion");
+
+        Board& b = session ? session->reader.board : once;
+        const bool was_local = edits.local;
+        const std::size_t parsed_elements = edits.parsed;
+
+        std::optional<Baseline> baseline;
+        if (!o.baseline.empty()) {
+            StageTimer t(&timing.stages, Stage::ReadRules);
+            baseline = load_baseline(o.baseline);
         }
         std::optional<Netlist> netlist;
+        std::string netlist_note;
         if (!o.netlist.empty()) {
             StageTimer read(&timing.stages, Stage::ReadNetlist);
             reading = o.netlist;
             netlist = load_netlist(o.netlist);
-            rule_notes.push_back("schematic parity checked against " + fs::path(o.netlist).filename().string() + ": " +
-                                 std::to_string(netlist->components.size()) + " symbols");
+            netlist_note = "schematic parity checked against " + fs::path(o.netlist).filename().string() + ": " +
+                           std::to_string(netlist->components.size()) + " symbols";
         }
-        if (b.unread_connections && rules.severity(vt::kUnconnected) != "ignore") {
-            incomplete = true;
-            b.notes.push_back("unconnected_items not fully checked: board graphics on copper layers can connect items");
-        }
-        b.notes.insert(b.notes.begin(), rule_notes.begin(), rule_notes.end());
-        // A copper zone KiCad hasn't filled has no copper to check yet: not proven clean.
-        for (const auto& z : b.zones)
-            if (!z.rule_area && !z.filled && z.layers) incomplete = true;
-        if (b.items_not_checked) incomplete = true;
-        // Creepage runs over all the copper there is, and other copper bridges a path: with
-        // copper that it leaves out (graphics and text on copper layers) it isn't fully checked.
-        const std::size_t left_out = b.unread_copper + static_cast<std::size_t>(
-            std::count_if(b.graphics.begin(), b.graphics.end(), [](const CopperGraphic& g) { return g.layer >= 0; }));
-        if (o.checks.has(vt::kCreepage) && !o.no_creepage && rules.custom) {
-            bool asked = false;
-            for (const auto& rule : rules.custom->rules)
-                for (const auto& k : rule.constraints) asked = asked || (rule.applied() && k.type == Constraint::Creepage && k.min.value_or(0.0) > 0);
-            if (asked && rules.min_groove_width > 0 && o.creepage_kicad && !o.creepage_kicad_groove)
-                b.notes.push_back("the project's minimum groove width is not used: KiCad uses it only with its advanced option "
-                                  "EnableCreepageSlot (--creepage-kicad-groove)");
-            if (asked && left_out > 0) {
-                incomplete = true;
-                b.notes.push_back("creepage not fully checked: " + std::to_string(left_out) +
-                                  " graphics or text item(s) on copper layers are not in the creepage search, and a path can run through such copper");
-            }
-        }
-        DrcOptions dopt;
-        dopt.threads = o.threads;
-        dopt.all_track_errors = o.all_track_errors;
-        dopt.propagate_nets = !o.keep_nets;
-        dopt.creepage = !o.no_creepage;
-        dopt.creepage_kicad = o.creepage_kicad;
-        dopt.creepage_kicad_groove = o.creepage_kicad_groove;
-        if (!baseline && rules.exclusions.empty()) dopt.max_per_type = o.max_per_type;
-        dopt.checks = o.checks;
-        // With a baseline, mark the known findings before some are left out: see mark_known.
-        if (!baseline) dopt.severities = o.severities;
-        if (netlist) dopt.netlist = &*netlist;
-        DrcResult r = run_drc(b, rules, dopt);
-        if (r.ambiguous_paths) {
-            incomplete = true;
-            b.notes.push_back("fromTo() selected different items in another search order. "
-                              "KiCad can select a different path. HyperDRC used graph order.");
-        }
-        if (r.parity_unchecked) {
-            incomplete = true;
-            b.notes.push_back("schematic parity not fully checked: the pads of " + std::to_string(r.parity_unchecked) +
-                              " scaled footprint(s) are not read, so their nets are not compared");
-        }
-        if (r.ambiguous_nets)
-            b.notes.push_back(std::to_string(r.ambiguous_nets) +
-                              " group(s) of touching copper of different nets with no pad: KiCad gives each the net of an "
-                              "item it picks by memory layout (it can differ between runs); HyperDRC uses the first in the file");
-        if (r.text_thickness_unchecked) {
-            incomplete = true;
-            b.notes.push_back("text_thickness not fully checked for " + std::to_string(r.text_thickness_unchecked) +
-                              " text items with outline fonts");
-        }
-        if (r.net_ties_unchecked) {
-            incomplete = true;
-            b.notes.push_back("net-tie pad groups not fully checked: " + std::to_string(r.net_ties_unchecked) +
-                              " net-tie footprint(s) with a complex copper outline or an unsupported zone fill");
-        }
-        if (r.creepage_arcs_unchecked) {
-            incomplete = true;
-            b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_arcs_unchecked) +
-                              " arc(s) within reach of a curved board edge or hole, which KiCad's model joins in a way "
-                              "--creepage-kicad doesn't reproduce (a path round that edge from the arc isn't searched)");
-        }
-        if (r.ambiguous_zone_queries) {
-            incomplete = true;
-            b.notes.push_back("Zone rules not fully checked. KiCad can reuse different intersectsArea() and "
-                              "intersectsKeepout() answers depending on which track runs first. "
-                              "HyperDRC reports the findings in board order.");
-        }
-        if (r.thermals_unchecked) {
-            incomplete = true;
-            b.notes.push_back("starved_thermal not fully checked: unsupported custom pad, outline, gap or coordinate range");
-        }
-        if (b.unread_connections && !b.zones.empty() &&
-            (rules.severity(vt::kIsolated) != "ignore" || rules.severity(vt::kStarved) != "ignore")) {
-            incomplete = true;
-            b.notes.push_back("zone connections not fully checked: copper graphics can connect fills or add spokes");
-        }
-        if (r.net_lengths_unchecked) {
-            incomplete = true;
-            b.notes.push_back("length_out_of_range not fully checked: cannot measure " +
-                              std::to_string(r.net_lengths_unchecked) + " net length(s) with this geometry (also applies to skew_out_of_range)");
-        }
-        if (b.unread_copper > 0 &&
-            std::any_of(r.violations.begin(), r.violations.end(), [](const Violation& v) { return v.type == vt::kDiffPairGap; })) {
-            incomplete = true;
-            b.notes.push_back("diff_pair_gap not fully checked: graphics or text on copper layers can block a gap");
-        }
-        if (r.pair_gaps_unchecked) {
-            incomplete = true;
-            b.notes.push_back("diff_pair_gap not fully checked: coordinate outside the integer range or a custom pad boundary");
-        }
-        if (r.pair_lengths_unchecked) {
-            incomplete = true;
-            b.notes.push_back("diff_pair_uncoupled not fully checked: integer range, uncertain gap or unread copper");
-        }
-        if (r.via_drills_unchecked) {
-            incomplete = true;
-            b.notes.push_back("via drill from the net class not checked for " +
-                              std::to_string(r.via_drills_unchecked) + " via(s)");
-        }
-        if (r.annular_widths_unchecked) {
-            incomplete = true;
-            b.notes.push_back("annular_width not fully checked: " + std::to_string(r.annular_widths_unchecked) +
-                              " pad layer(s) outside the supported shapes or coordinate range");
-        }
-        if (r.creepage_outlines_unchecked) {
-            incomplete = true;
-            b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_outlines_unchecked) +
-                              " board outline or cutout overlap(s) cannot be modelled fully");
-        }
-        if (!r.creepage_groove_unchecked.empty()) {
-            incomplete = true;
-            b.notes.push_back("creepage not fully checked: " + r.creepage_groove_unchecked);
-        }
-        if (r.creepage_groove_unsettled) {
-            incomplete = true;
-            b.notes.push_back("creepage not fully checked: for " + std::to_string(r.creepage_groove_unsettled) +
-                              " pair(s) of nets KiCad's Linux and macOS programs get different distances with this minimum groove "
-                              "width (its square does not fit in KiCad's number); HyperDRC uses the shorter distance");
-        }
-        if (r.track_lengths_unchecked) {
-            incomplete = true;
-            b.notes.push_back("track_segment_length not fully checked: " + std::to_string(r.track_lengths_unchecked) +
-                              " length(s) outside the signed 32-bit range in KiCad");
-        }
-        if (r.track_joints_unchecked) {
-            incomplete = true;
-            b.notes.push_back("track_angle not fully checked: " + std::to_string(r.track_joints_unchecked) +
-                              " track joint(s) at a wrong angle are so near the edge of a custom pad, or so far from the "
-                              "origin, that HyperDRC can't tell if KiCad finds them in the pad (it reports none there)");
-        }
-        for (const auto& [i, why] : r.partial_rules) {
-            incomplete = true;
-            const DruRule& rule = rules.custom->rules[static_cast<std::size_t>(i)];
-            b.notes.push_back("custom rule '" + rule.name + "' (line " + std::to_string(rule.line) + ") not fully checked: " + why);
-        }
-        for (const auto& why : r.outline_not_checked) {
-            incomplete = true;
-            b.notes.push_back("board outline not fully checked: " + why);
-        }
-        if (r.pads_unchecked) {
-            incomplete = true;
-            b.notes.push_back("padstacks not fully checked: " + std::to_string(r.pads_unchecked) +
-                              " pad(s) with a shape that is too large, too complex or read approximately, or with a hole "
-                              "that leaves copper less than 1 nm wide");
-        }
-        // A board graphic can connect a track or via even when the project
-        // ignores unconnected_items. Do not certify a partial graph.
-        if (b.unread_connections &&
-            ((!b.tracks.empty() && rules.severity(vt::kTrackDangling) != "ignore") ||
-             (!b.vias.empty() && rules.severity(vt::kViaDangling) != "ignore"))) {
-            incomplete = true;
-            b.notes.push_back("dangling items not fully checked: a board graphic on a copper layer can connect a track or via");
-        }
-        if (r.courtyards_unchecked) {
-            incomplete = true;
-            b.notes.push_back("courtyards not fully checked: " + std::to_string(r.courtyards_unchecked) +
-                              " footprint(s) with a courtyard HyperDRC can't make as KiCad does (a curve, a rounded rectangle, "
-                              "an arc in the pre-KiCad-6 format, a scaled footprint, or nested outlines that cross), or an overlap that "
-                              "depends on corners 50 nm or less apart");
-        }
-        if (r.bores_unreported) {
-            incomplete = true;
-            b.notes.push_back(std::to_string(r.bores_unreported) +
-                              " pair(s) closer than the rules allow at a backdrilled or post-machined via or pad, which KiCad "
-                              "doesn't report: the rest of a pad outside a narrower bore, or a bore much wider than its pad "
-                              "(the other of the pair can be a rule area that bars the via or pad)");
-        }
-        if (r.creepage_bores_unchecked) {
-            incomplete = true;
-            b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_bores_unchecked) +
-                              (o.creepage_kicad ? " pad(s) with a bore so close to the pad's size that KiCad may or may not count the pad as removed"
-                                                : " backdrilled or post-machined via(s) or pad(s) near other copper (a path down the bore to "
-                                                  "what is left of the plating isn't searched)"));
-        }
-        if (baseline)
-            if (const std::size_t n = mark_known(b, r, *baseline))
-                b.notes.push_back(std::to_string(n) + " finding(s) have an item with no UUID in the board file: they can't be "
-                                                      "compared with the baseline and count as new");
-        if (baseline && o.severities) select_severities(r, *o.severities);
-        // How many findings were left out, and how many of the unconfirmed exclusions are still in.
-        const std::size_t hidden = count_severities(r, sev::kAll & ~o.severities.value_or(sev::kAll));
-        const std::size_t unconfirmed = static_cast<std::size_t>(
-            std::count_if(r.violations.begin(), r.violations.end(), [](const Violation& v) { return v.exclusion == Violation::kUnconfirmed; }));
-        if (unconfirmed)
-            b.notes.push_back(std::to_string(unconfirmed) +
-                              " finding(s) named by a DRC exclusion are still counted. "
-                              "HyperDRC cannot confirm which rule or marker KiCad uses.");
-        // Exclusions are asked for, and one of the findings left out can be excluded in KiCad.
-        if (r.exclusions_unconfirmed > unconfirmed && o.severities && (*o.severities & sev::kExclusion)) {
-            incomplete = true;
-            b.notes.push_back(std::to_string(r.exclusions_unconfirmed - unconfirmed) +
-                              " finding(s) named by a DRC exclusion are not reported. HyperDRC cannot confirm the "
-                              "exclusion, so --severity-exclusions can miss them");
-        }
-        // What counts, less what the baseline knows. The total is not from the list, so a limit on the
-        // list can't change it.
-        if (o.max_per_type && !dopt.max_per_type) limit_per_type(r, *o.max_per_type);
-        const std::size_t known = count_known(r);
-        const std::size_t fresh = count_severities(r, o.severities.value_or(sev::kError | sev::kWarning)) - known;
-        timing.stages.merge(r.times);
+
+        CheckInput in;
+        in.project_text = &project;
+        in.custom_text = &custom;
+        in.project_name = proj.string();
+        in.custom_rules_name = dru.filename().string();
+        in.no_project = o.no_project;
+        in.all_track_errors = o.all_track_errors;
+        in.keep_nets = o.keep_nets;
+        in.no_creepage = o.no_creepage;
+        in.creepage_kicad = o.creepage_kicad;
+        in.creepage_kicad_groove = o.creepage_kicad_groove;
+        in.threads = o.threads;
+        in.checks = o.checks;
+        in.selected = o.selected;
+        in.max_per_type = o.max_per_type;
+        in.severities = o.severities;
+        in.baseline = baseline ? &*baseline : nullptr;
+        in.netlist = netlist ? &*netlist : nullptr;
+        in.netlist_note = std::move(netlist_note);
+        in.exit_code_violations = o.exit_code_violations;
+        in.apply_overrides = [&](Rules& r) { apply_overrides(o, r); };
+
+        CheckOutput checked = run_checked_board(b, in, session ? &session->reader : nullptr, session ? &edits : nullptr, &timing.stages);
+        const Rules& rules = checked.rules;
+        const DrcResult& r = checked.drc;
+        const bool incomplete = checked.incomplete;
+        if (session && o.verbose)
+            err << (was_local ? "local" : "full") << " check, " << parsed_elements << " elements parsed\n";
         timing.total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
         // Formatting the report is timed when the times are wanted (in the report or on stderr).
         ReportTiming* report_timing = (o.timing || o.verbose) ? &timing : nullptr;
@@ -994,7 +770,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         }
         if (o.verbose) err << verbose_timing(timing);
         if (summary) {
-            out << fresh << (baseline ? " new" : "") << " violation" << (fresh == 1 ? "" : "s");
+            out << checked.fresh << (baseline ? " new" : "") << " violation" << (checked.fresh == 1 ? "" : "s");
             auto counts = r.removed_new;
             for (const auto& v : r.violations)
                 if (counted(r, v) && !v.known) ++counts[v.type];
@@ -1007,7 +783,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                 }
                 out << ")";
             }
-            if (baseline) out << ", " << known << " known in the baseline";
+            if (baseline) out << ", " << checked.known << " known in the baseline";
             if (const std::size_t n = o.severities ? 0 : r.excluded) out << ", " << n << " excluded";
             out << "\n";
             long shown = 0;
@@ -1017,9 +793,9 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                 out << "  " << describe(b, v) << "\n";
                 ++shown;
             }
-            if (static_cast<long>(fresh) > shown && shown > 0)
-                out << "  ... and " << (static_cast<long>(fresh) - shown) << " more\n";
-            if (hidden) {
+            if (static_cast<long>(checked.fresh) > shown && shown > 0)
+                out << "  ... and " << (static_cast<long>(checked.fresh) - shown) << " more\n";
+            if (checked.hidden) {
                 out << "not reported (severity):";
                 bool first = true;
                 for (const auto& [severity, n] : r.by_severity) {
@@ -1050,8 +826,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                 out << "\n";
             }
         }
-        if (fresh) return o.exit_code_violations ? kExitKicadViolations : kExitViolations;
-        return incomplete ? kExitIncomplete : kExitClean;
+        return checked.exit_code;
     } catch (const ParseError& e) {
         err << "hyperdrc: " << reading << ": " << e.what() << "\n";
     } catch (const JsonError& e) {
@@ -1060,6 +835,260 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         err << "hyperdrc: " << e.what() << "\n";
     }
     return kExitError;
+}
+
+constexpr int kServeProtocolVersion = 1;
+constexpr std::size_t kMaxServeLineBytes = 65536;
+constexpr std::size_t kMaxBoardBytes = 256 * 1024 * 1024;
+
+bool valid_path(const Json* value) {
+    return value && value->is_string() && !value->string.empty() && value->string.find('\0') == std::string::npos;
+}
+
+// No sidecar discovery for a byte stream. A null explicitly disables that input.
+bool text_header(const Json& request, Options& o, std::size_t& size) {
+    const auto* count = request.get("bytes");
+    const auto* project = request.get("project");
+    const auto* rules = request.get("rules");
+    if (request.object.size() != 4 || !count || !count->is_number() || !std::isfinite(count->number) ||
+        count->number < 1 || count->number > kMaxBoardBytes || std::floor(count->number) != count->number ||
+        !project || !(project->is_null() || valid_path(project)) || !rules || !(rules->is_null() || valid_path(rules)))
+        return false;
+    // Do not silently override a project or rule selection made on the command line.
+    if (!o.project.empty() || o.no_project || !o.custom_rules.empty() || o.no_custom_rules) return false;
+    size = static_cast<std::size_t>(count->number);
+    o.input = "-";
+    o.project = project->string;
+    o.no_project = project->is_null();
+    o.custom_rules = rules->string;
+    o.no_custom_rules = rules->is_null();
+    return true;
+}
+
+// Read one line up to '\n' or EOF, keeping at most `limit` bytes.
+// If the line exceeds `limit` bytes, drain to '\n' or EOF and set `oversized` to true.
+bool read_line_limited(std::FILE* in, std::string& line, std::size_t limit, bool& oversized) {
+    line.clear();
+    oversized = false;
+    bool got_any = false;
+    for (;;) {
+        const int ch = std::fgetc(in);
+        if (ch == EOF) return got_any;
+        got_any = true;
+        if (ch == '\n') return true;
+        if (line.size() < limit) line.push_back(static_cast<char>(ch));
+        else oversized = true;
+    }
+}
+
+std::string trim_trailing_newlines(std::string s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+    return s;
+}
+
+void write_serve_error(std::ostream& out, std::string_view code, const std::string& message,
+                       std::string_view op = {}, bool include_versions = false) {
+    const std::string clean = trim_trailing_newlines(message);
+    out << "{\"ok\":false";
+    if (!op.empty()) out << ",\"op\":" << json_string(std::string(op));
+    out << ",\"exit_code\":1,\"code\":" << json_string(std::string(code))
+        << ",\"error\":" << json_string(clean.empty() ? std::string(code) : clean);
+    if (include_versions) out << ",\"supported_versions\":[" << kServeProtocolVersion << "]";
+    out << "}\n";
+}
+
+int serve_loop(Options o, std::FILE* in, std::ostream& out, std::ostream& err) {
+    o.report = "-";
+    Session session;
+    const std::vector<std::string> no_inputs;
+    bool negotiated = false;
+    std::string line;
+    bool oversized = false;
+    while (read_line_limited(in, line, kMaxServeLineBytes, oversized)) {
+        auto fail = [&](std::string_view code, const std::string& message, std::string_view op = {},
+                        bool include_versions = false) -> std::optional<int> {
+            session = {};
+            write_serve_error(out, code, message, op, include_versions);
+            if (!out.flush() || !negotiated) return kExitError;
+            return std::nullopt;
+        };
+        if (oversized) {
+            if (auto rc = fail("invalid_request",
+                               "request line exceeds " + std::to_string(kMaxServeLineBytes) + " bytes"))
+                return *rc;
+            continue;
+        }
+        Json request;
+        try {
+            request = parse_json(line);
+        } catch (const JsonError& e) {
+            if (auto rc = fail("invalid_request", e.what())) return *rc;
+            continue;
+        }
+        if (!request.is_object()) {
+            if (auto rc = fail("invalid_request", "request must be a JSON object")) return *rc;
+            continue;
+        }
+        const Json* op_val = request.get("op");
+        if (!op_val || !op_val->is_string() || op_val->string.empty()) {
+            if (auto rc = fail("invalid_request", "request requires a nonempty string 'op'")) return *rc;
+            continue;
+        }
+        const std::string& op = op_val->string;
+        if (!negotiated) {
+            if (op != "hello") {
+                return *fail("handshake_required",
+                             "first request must be hello with version " + std::to_string(kServeProtocolVersion));
+            }
+            const Json* ver = request.get("version");
+            if (!ver || request.object.size() != 2 || !ver->is_number() || !std::isfinite(ver->number) ||
+                std::floor(ver->number) != ver->number || std::abs(ver->number) > 1e15) {
+                return *fail("invalid_request", "hello requires integer 'version' and no other fields", "hello");
+            }
+            if (ver->number != static_cast<double>(kServeProtocolVersion)) {
+                std::ostringstream msg;
+                msg << "unsupported protocol version " << static_cast<long long>(ver->number)
+                    << "; supported versions: " << kServeProtocolVersion;
+                return *fail("unsupported_version", msg.str(), "hello", true);
+            }
+            negotiated = true;
+            out << "{\"ok\":true,\"op\":\"hello\",\"version\":" << kServeProtocolVersion
+                << ",\"hyperdrc_version\":" << json_string(kVersion) << "}\n";
+            if (!out.flush()) return kExitError;
+            continue;
+        }
+        if (op == "hello") {
+            if (auto rc = fail("invalid_request", "handshake already completed", "hello")) return *rc;
+            continue;
+        }
+        if (op == "quit") {
+            if (request.object.size() != 1) {
+                if (auto rc = fail("invalid_request", "quit accepts no extra fields", "quit")) return *rc;
+                continue;
+            }
+            out << "{\"ok\":true,\"op\":\"quit\"}\n";
+            return out.flush() ? kExitClean : kExitError;
+        }
+        Options current = o;
+        std::optional<std::string> text;
+        if (op == "check_text") {
+            std::size_t size = 0;
+            if (!text_header(request, current, size)) {
+                if (auto rc = fail("invalid_request", "check_text needs bytes (1..268435456), project and rules "
+                                   "and no project or rule options on the command line", op)) return *rc;
+                continue;
+            }
+            text.emplace(size, '\0');
+            out << "{\"ok\":true,\"op\":\"check_text\",\"ready\":true,\"bytes\":" << size << "}\n";
+            if (!out.flush()) return kExitError;
+            // Once accepted, a short body or missing delimiter loses framing.
+            // Never interpret a suffix of the board as another request.
+            if (std::fread(text->data(), 1, size, in) != size || std::fgetc(in) != '\n') {
+                fail("invalid_request", "short check_text body or missing LF delimiter", op);
+                return kExitError;
+            }
+        } else if (op == "check") {
+            const Json* input = request.get("input");
+            if (request.object.size() != 2 || !valid_path(input)) {
+                if (auto rc = fail("invalid_request", "check requires nonempty string 'input' and no other fields", op))
+                    return *rc;
+                continue;
+            }
+            current.input = input->string;
+        } else {
+            if (auto rc = fail("unknown_op", "unknown op " + json_string(op))) return *rc;
+            continue;
+        }
+        std::ostringstream body, diagnostics;
+        const int code = check(current, body, diagnostics, no_inputs, &session, nullptr, text);
+        if (code == kExitError) {
+            if (auto rc = fail("check_failed", diagnostics.str(), op)) return *rc;
+        } else {
+            err << diagnostics.str();
+            auto json = body.str();
+            std::erase(json, '\n');  // Newlines in strings are already escaped.
+            out << "{\"ok\":true,\"op\":" << json_string(op) << ",\"exit_code\":" << code << ",\"report\":" << json << "}\n";
+            if (!out.flush()) return kExitError;
+        }
+    }
+    return std::ferror(in) ? kExitError : kExitClean;
+}
+
+int watch_loop(Options o, std::ostream& out, std::ostream& err) {
+    o.report = "-";
+    Session session;
+    const std::vector<std::string> no_inputs;
+    std::string last_error;
+    for (;;) {
+        std::ostringstream body, diagnostics;
+        const int code = check(o, body, diagnostics, no_inputs, &session);
+        if (code == kExitError) {
+            session = {};
+            const auto message = diagnostics.str();
+            if (message != last_error) out << "{\"exit_code\":1,\"error\":" << json_string(message) << "}\n";
+            last_error = message;
+        } else if (code != kUnchanged) {
+            last_error.clear();
+            err << diagnostics.str();
+            auto json = body.str();
+            std::erase(json, '\n');  // Newlines in strings are already escaped.
+            out << "{\"exit_code\":" << code << ",\"report\":" << json << "}\n";
+        }
+        if (!out.flush()) return kExitError;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
+}  // namespace
+
+int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err) {
+    return run_cli(args, stdin, out, err);
+}
+
+int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& out, std::ostream& err) {
+    Options o;
+    if (auto rc = parse(args, o, out, err)) return *rc;
+    if (o.serve) {
+        // Select binary mode before reading even the first JSON header. The CRT
+        // can buffer bytes beyond a line, translate CRLF and stop at control-Z.
+        if (!binary_input(in)) {
+            err << "hyperdrc: cannot read standard input\n";
+            return kExitError;
+        }
+        return serve_loop(o, in, out, err);
+    }
+    if (o.watch) return watch_loop(o, out, err);
+    // The files this run reads, or finds next to the board (a board on standard input has none).
+    std::vector<std::string> inputs;
+    if (!o.report.empty() && o.report != "-") {
+        if (!o.from_stdin()) {
+            inputs.push_back(o.input);
+            inputs.push_back(project_for(o.input).string());
+            inputs.push_back(rules_for(o.input).string());
+        }
+        if (!o.project.empty()) inputs.push_back(o.project);
+        if (!o.custom_rules.empty()) inputs.push_back(o.custom_rules);
+        for (const auto& f : inputs)
+            if (same_file(o.report, f)) {
+                err << "hyperdrc: --report must not name the input file, its project or its custom rules\n";
+                return kExitUsage;
+            }
+        if (!o.netlist.empty()) {
+            inputs.push_back(o.netlist);
+            if (same_file(o.report, o.netlist)) {
+                err << "hyperdrc: --report must not name the netlist\n";
+                return kExitUsage;
+            }
+        }
+        if (!o.baseline.empty()) {
+            inputs.push_back(o.baseline);
+            if (same_file(o.report, o.baseline)) {
+                err << "hyperdrc: --report must not name the baseline: its new findings would be known in the next run\n";
+                return kExitUsage;
+            }
+        }
+    }
+    return check(o, out, err, inputs, nullptr, in);
 }
 
 }  // namespace hd

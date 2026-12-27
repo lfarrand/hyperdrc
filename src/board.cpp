@@ -9,10 +9,13 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <span>
@@ -21,6 +24,7 @@
 #include <thread>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "board_number.hpp"
@@ -31,6 +35,7 @@
 #include "hd/kicad_text.hpp"
 #include "hd/rules.hpp"
 #include "hd/sexpr.hpp"
+#include "incremental.hpp"
 #include "item_kinds.hpp"
 #include "kicad_arc.hpp"
 #include "kicad_poly.hpp"
@@ -464,9 +469,198 @@ void for_fills(std::size_t count, unsigned threads, const Work& work) {
     });
 }
 
+std::uint64_t mix64(std::uint64_t h, std::uint64_t v) {
+    h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    return h;
+}
+
+std::uint64_t hash_rings(int layer, const std::vector<std::vector<Vec>>& rings) {
+    std::uint64_t h = mix64(0x517cc1b727220a95ull, static_cast<std::uint64_t>(static_cast<std::uint32_t>(layer)));
+    h = mix64(h, rings.size());
+    for (const auto& ring : rings) {
+        h = mix64(h, ring.size());
+        for (const Vec& p : ring) {
+            const double x = p.x == 0.0 ? 0.0 : p.x;
+            const double y = p.y == 0.0 ? 0.0 : p.y;
+            std::uint64_t bx = 0, by = 0;
+            std::memcpy(&bx, &x, sizeof bx);
+            std::memcpy(&by, &y, sizeof by);
+            h = mix64(h, bx);
+            h = mix64(h, by);
+        }
+    }
+    return h;
+}
+
+std::uint64_t hash_single_ring(int layer, const std::vector<Vec>& ring) {
+    std::uint64_t h = mix64(0x517cc1b727220a95ull, static_cast<std::uint64_t>(static_cast<std::uint32_t>(layer)));
+    h = mix64(h, 1);
+    h = mix64(h, ring.size());
+    for (const Vec& p : ring) {
+        const double x = p.x == 0.0 ? 0.0 : p.x;
+        const double y = p.y == 0.0 ? 0.0 : p.y;
+        std::uint64_t bx = 0, by = 0;
+        std::memcpy(&bx, &x, sizeof bx);
+        std::memcpy(&by, &y, sizeof by);
+        h = mix64(h, bx);
+        h = mix64(h, by);
+    }
+    return h;
+}
+
+std::uint64_t hash_fill(const ZoneFill& f) { return hash_rings(f.layer, f.poly.rings()); }
+
+bool same_rings(const std::vector<std::vector<Vec>>& a, const std::vector<std::vector<Vec>>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t r = 0; r < a.size(); ++r) {
+        if (a[r].size() != b[r].size()) return false;
+        for (std::size_t i = 0; i < a[r].size(); ++i)
+            if (a[r][i].x != b[r][i].x || a[r][i].y != b[r][i].y) return false;
+    }
+    return true;
+}
+
+bool same_single_ring(int layer, const std::vector<Vec>& ring, const ZoneFill& f) {
+    if (layer != f.layer || f.poly.rings().size() != 1) return false;
+    const auto& other = f.poly.rings()[0];
+    if (ring.size() != other.size()) return false;
+    for (std::size_t i = 0; i < ring.size(); ++i)
+        if (ring[i].x != other[i].x || ring[i].y != other[i].y) return false;
+    return true;
+}
+
+bool same_fill(const ZoneFill& a, const ZoneFill& b) {
+    return a.layer == b.layer && same_rings(a.poly.rings(), b.poly.rings());
+}
+
+std::vector<std::vector<std::uint64_t>> compute_fill_hashes(const Board& b) {
+    std::vector<std::vector<std::uint64_t>> out(b.zones.size());
+    for (std::size_t zi = 0; zi < b.zones.size(); ++zi) {
+        const auto& fills = b.zones[zi].fills;
+        out[zi].reserve(fills.size());
+        for (const auto& f : fills) out[zi].push_back(hash_fill(f));
+    }
+    return out;
+}
+
+bool same_zone_drc_props(const Zone& a, const Zone& b, bool ignore_filled = false) {
+    return a.net == b.net && a.layers == b.layers && a.other_layers == b.other_layers &&
+           a.absent_inner == b.absent_inner && a.tech_layers == b.tech_layers &&
+           a.name == b.name && a.uuid == b.uuid && a.priority == b.priority &&
+           a.locked == b.locked && a.hatch == b.hatch && a.placement == b.placement &&
+           a.source_type == b.source_type && a.source_name == b.source_name && a.remove_islands == b.remove_islands &&
+           a.min_width == b.min_width && a.thermal_width == b.thermal_width &&
+           a.hatch_width == b.hatch_width && a.hatch_gap == b.hatch_gap && a.hatch_min == b.hatch_min &&
+           a.smoothing_effort == b.smoothing_effort && a.smoothing_amount == b.smoothing_amount &&
+           a.zone_connect == b.zone_connect && a.thermal_gap == b.thermal_gap &&
+           a.clearance == b.clearance && a.rule_area == b.rule_area && a.teardrop == b.teardrop &&
+           (ignore_filled || a.filled == b.filled) && a.thick_outline == b.thick_outline &&
+           a.no_tracks == b.no_tracks && a.no_vias == b.no_vias && a.no_pads == b.no_pads &&
+           a.no_pours == b.no_pours && a.no_footprints == b.no_footprints && a.footprint == b.footprint &&
+           a.group == b.group && a.other_fills.size() == b.other_fills.size() && same_rings(a.outline, b.outline);
+}
+
+bool raw_points_into(std::string_view raw, int line, std::vector<Vec>& out) {
+    std::size_t at = raw.find("(pts");
+    if (at == std::string_view::npos) return false;
+    at += 4;
+    std::size_t count = 0;
+    for (auto p = at; (p = raw.find('(', p)) != std::string_view::npos; p += 3) {
+        if (raw.size() - p < 4 || raw[p + 1] != 'x' || raw[p + 2] != 'y' || !scan::is_space(raw[p + 3]))
+            return false;
+        ++count;
+    }
+    out.reserve(count);
+    for (;;) {
+        at = raw.find('(', at);
+        if (at == std::string_view::npos) break;
+        at += 3;
+        double v[2];
+        for (double& d : v) {
+            while (at < raw.size() && (raw[at] == ' ' || raw[at] == '\t' || raw[at] == '\n' || raw[at] == '\r')) ++at;
+            std::size_t end = at;
+            while (end < raw.size() && raw[end] != ' ' && raw[end] != ')' && raw[end] != '\t' && raw[end] != '\n' && raw[end] != '\r') ++end;
+            if (parse_coord(raw.substr(at, end - at), d) != CoordStatus::Ok)
+                throw ParseError("filled_polygon: bad coordinate", line);
+            at = end;
+        }
+        out.push_back({v[0], v[1]});
+    }
+    return true;
+}
+
+std::optional<int> raw_layer_of(const Board& board, std::string_view raw) {
+    constexpr std::string_view space = " \t\r\n";
+    const auto at = raw.find("(layer");
+    if (at == std::string_view::npos) return std::nullopt;
+    const auto start = raw.find_first_not_of(space, at + 6);
+    if (start == std::string_view::npos) return std::nullopt;
+    const bool quoted = raw[start] == '"';
+    if (!quoted && start == at + 6) return std::nullopt;
+    const auto first = start + (quoted ? 1 : 0);
+    const auto end = quoted ? raw.find('"', first) : raw.find_first_of(" \t\r\n()", first);
+    if (end == std::string_view::npos || end == first) return std::nullopt;
+    const auto name = raw.substr(first, end - first);
+    if (name.find('\\') != std::string_view::npos) return std::nullopt;
+    return board.copper_index(name);
+}
+
+bool parse_fill_ring(const Board& b, std::string_view text, const SNode& c, int& layer, std::vector<Vec>& ring,
+                     int default_layer = -1) {
+    layer = -1;
+    ring.clear();
+    const SNode* fill = &c;
+    SNode parsed;
+    if (c.skipped) {
+        const auto raw = text.substr(c.raw_begin, c.raw_end - c.raw_begin);
+        if (const auto l = raw_layer_of(b, raw); l && raw_points_into(raw, c.line, ring)) {
+            layer = *l;
+            return true;
+        }
+        parsed = parse_sexpr(raw);
+        fill = &parsed;
+    }
+    if (const SNode* l = fill->find("layer")) layer = l->size() > 1 ? b.copper_index(l->atom_at(1)) : -1;
+    else layer = default_layer;
+    try {
+        if (const SNode* pts = fill->find("pts")) {
+            ring.reserve(pts->size());
+            for (const auto& p : pts->items) {
+                if (!p.is_list) continue;
+                if (p.head() != "xy") {
+                    ring.clear();
+                    return false;
+                }
+                ring.push_back(point(p));
+            }
+        }
+    } catch (const ParseError&) {
+        if (fill == &c) throw;
+        throw ParseError("filled_polygon: bad coordinate", c.line);
+    }
+    return true;
+}
+
+ZoneFill make_fill_from_ring(int layer, std::vector<Vec> ring) {
+    if (layer < 0 || ring.size() < 3) return {-1, {}};
+    std::vector<std::vector<Vec>> rings;
+    rings.push_back(std::move(ring));
+    return {layer, Polygon(std::move(rings))};
+}
+
 class Loader {
 public:
-    Loader(Board& b, std::string_view text, StageTimes* times) : b_(b), text_(text), times_(times) {}
+    Loader(Board& b, std::string_view text, StageTimes* times,
+           const Board* prev_board = nullptr,
+           const std::vector<std::vector<std::uint64_t>>* prev_hashes = nullptr)
+        : b_(b), text_(text), times_(times), prev_board_(prev_board), prev_hashes_(prev_hashes) {}
+
+    std::map<std::string, std::string> net_table() const {
+        std::map<std::string, std::string> out;
+        for (const auto& [k, idx] : net_table_)
+            if (idx < b_.declared_nets.size()) out.emplace(k, b_.declared_nets[idx]);
+        return out;
+    }
 
     std::vector<PolygonJob> load(const SNode& root, unsigned threads) {
         if (root.head() != "kicad_pcb") throw ParseError("not a KiCad board (expected 'kicad_pcb')", root.line);
@@ -544,6 +738,9 @@ private:
     Board& b_;
     std::string_view text_;
     StageTimes* times_ = nullptr;  // fills are timed on their own
+    const Board* prev_board_ = nullptr;
+    const std::vector<std::vector<std::uint64_t>>* prev_hashes_ = nullptr;
+    std::unordered_map<std::string_view, std::size_t> prev_zone_index_;
     Notes notes_;
     std::map<std::string, std::size_t> net_table_;
     std::set<std::string> layer_names_;  // every layer the board has, copper or not
@@ -1031,11 +1228,18 @@ private:
         add_track(n, t, "arc track");
     }
 
-    void add_track(const SNode& n, Track& t, std::string_view what) {
+    public:
+    static void track_properties(const SNode& n, Track& t) {
         t.width = size_of(req(n, "width"));
         t.locked = locked(n);
         t.soldermask = has_mask(n);
+        t.mask_margin.reset();
         if (const auto* m = n.find("solder_mask_margin")) t.mask_margin = coord(*m, 1);
+    }
+
+    private:
+    void add_track(const SNode& n, Track& t, std::string_view what) {
+        track_properties(n, t);
         t.layer = copper_layer(n, what);
         if (t.layer < 0) return;
         t.net = net_of(n);
@@ -2867,17 +3071,43 @@ private:
         int layer = -1;
         bool other = false;
         std::vector<Vec> ring;
+        std::optional<ZoneFill> reused;
         bool unsupported = false;
     };
 
-    FillPoints read_fill(const SNode& c, int default_layer = -1, bool default_other = false) const {
+    void init_prev_zones() {
+        if (!prev_board_ || !prev_hashes_ || !prev_zone_index_.empty()) return;
+        std::unordered_set<std::string_view> dup;
+        for (std::size_t zi = 0; zi < prev_board_->zones.size(); ++zi) {
+            const Zone& z = prev_board_->zones[zi];
+            if (z.footprint >= 0 || z.uuid.empty()) continue;
+            if (!prev_zone_index_.emplace(z.uuid, zi).second) dup.insert(z.uuid);
+        }
+        for (auto id : dup) prev_zone_index_.erase(id);
+    }
+
+    FillPoints read_fill(const SNode& c, int default_layer = -1, bool default_other = false, int old_zi = -1) const {
         FillPoints points;
-        auto& [layer, other, ring, unsupported] = points;
+        auto& [layer, other, ring, reused, unsupported] = points;
         auto set_layer = [&](std::string_view name) {
             layer = b_.layer_index(name);
             if (layer < 0) {
                 layer = non_copper_layer_index(name);
                 other = layer >= 0;
+            }
+        };
+        auto try_reuse = [&]() {
+            if (!other && layer >= 0 && ring.size() >= 3 && old_zi >= 0 && prev_board_ && prev_hashes_) {
+                const auto h = hash_single_ring(layer, ring);
+                const auto zi = static_cast<std::size_t>(old_zi);
+                const auto& old_fills = prev_board_->zones[zi].fills;
+                const auto& old_h = (*prev_hashes_)[zi];
+                for (std::size_t fi = 0; fi < old_fills.size(); ++fi)
+                    if (old_h[fi] == h && same_single_ring(layer, ring, old_fills[fi])) {
+                        reused = old_fills[fi];
+                        ring.clear();
+                        return;
+                    }
             }
         };
         const SNode* fill = &c;
@@ -2886,6 +3116,7 @@ private:
             const auto raw = text_.substr(c.raw_begin, c.raw_end - c.raw_begin);
             if (const auto l = raw_layer_name(raw); l && raw_points(raw, c.line, ring)) {
                 set_layer(*l);
+                try_reuse();
                 return points;
             }
             parsed = parse_sexpr(raw);
@@ -2913,6 +3144,7 @@ private:
             if (fill == &c) throw;
             throw ParseError("filled_polygon: bad coordinate", c.line);
         }
+        if (!unsupported) try_reuse();
         return points;
     }
 
@@ -2920,6 +3152,7 @@ private:
         const SNode* node;
         int default_layer = -1;
         bool default_other = false;
+        int old_zi = -1;
         FillPoints fill;
         std::exception_ptr error;
     };
@@ -2933,6 +3166,7 @@ private:
     void prepare_fills(const SNode& root, unsigned threads) {
         if (!(b_.read & reads::kZoneFills)) return;
         StageTimer timer(times_, Stage::ReadFills);
+        init_prev_zones();
         for (const auto& zone : root.items) {
             if (!zone.is_list || zone.head() != "zone") continue;
             std::uint64_t zl = 0, ol = 0;
@@ -2947,8 +3181,14 @@ private:
             const bool fallback_other = !zl && ol != 0;
             const int fallback = zl ? static_cast<int>(std::countr_zero(zl))
                                     : (ol ? static_cast<int>(std::countr_zero(ol)) : -1);
+            int old_zi = -1;
+            if (!prev_zone_index_.empty()) {
+                const auto id = uuid_of(zone);
+                auto it = prev_zone_index_.find(id);
+                if (it != prev_zone_index_.end()) old_zi = static_cast<int>(it->second);
+            }
             for (const auto& c : zone.items)
-                if (c.skipped && c.head() == "filled_polygon") fills_.push_back({&c, fallback, fallback_other, {}, {}});
+                if (c.skipped && c.head() == "filled_polygon") fills_.push_back({&c, fallback, fallback_other, old_zi, {}, {}});
         }
         if (fills_.size() < 2) {
             fills_.clear();
@@ -2957,7 +3197,7 @@ private:
         for_fills(fills_.size(), threads, [&](std::size_t i) {
             auto& job = fills_[i];
             try {
-                job.fill = read_fill(*job.node, job.default_layer, job.default_other);
+                job.fill = read_fill(*job.node, job.default_layer, job.default_other, job.old_zi);
             } catch (const ParseError&) {
                 job.error = std::current_exception();
             }
@@ -3089,14 +3329,9 @@ private:
                 notes_.add("zone fill with a vertex other than xy not checked", c.line);
                 continue;
             }
-            if (points.unsupported) {
-                b_.incomplete_geometry = true;
-                notes_.add("zone fill with a vertex other than xy not checked", c.line);
-                continue;
-            }
-            if (points.unsupported) {
-                b_.incomplete_geometry = true;
-                notes_.add("zone fill with a vertex other than xy not checked", c.line);
+            if (points.reused) {
+                if (!points.other && b_.disabled(points.reused->layer) && !(z.layers >> points.reused->layer & 1u)) continue;
+                z.fills.push_back(std::move(*points.reused));
                 continue;
             }
             if (points.layer < 0 || points.ring.size() < 3) continue;
@@ -3117,6 +3352,167 @@ private:
         b_.zones.push_back(std::move(z));
     }
 
+    public:
+    // Return false if a net is missing or the zone uses features outside the fast in-place path.
+    static bool read_zone_meta(const SNode& n, const Board& b, const std::map<std::string, std::string>& net_table,
+                               const std::unordered_map<std::string_view, int>& net_ids, Zone& z) {
+        if (n.find("fill_segments")) return false;
+        z = {};
+        z.footprint = -1;
+        z.line = n.line;
+        z.uuid = uuid_of(n);
+        if (const SNode* net = n.find("net"); net && net->size() >= 2) {
+            const SNode& a = net->items[1];
+            if (a.is_list) throw ParseError("'net' item 1 should be an atom", a.line);
+            if (!a.quoted && !net_table.empty()) {
+                auto it = net_table.find(a.atom);
+                if (it != net_table.end()) {
+                    if (it->second.empty()) z.net = 0;
+                    else {
+                        auto id = net_ids.find(it->second);
+                        if (id == net_ids.end()) return false;
+                        z.net = id->second;
+                    }
+                } else {
+                    if (is_unsigned_int(a.atom)) return false;
+                    if (a.atom == "0") z.net = 0;
+                    else {
+                        auto id = net_ids.find(a.atom);
+                        if (id == net_ids.end()) return false;
+                        z.net = id->second;
+                    }
+                }
+            } else if (!a.quoted && a.atom == "0") {
+                z.net = 0;
+            } else if (!a.atom.empty()) {
+                auto id = net_ids.find(a.atom);
+                if (id == net_ids.end()) return false;
+                z.net = id->second;
+            }
+        }
+        if (const SNode* nn = n.find("net_name"); nn && nn->size() > 1 && !nn->items[1].is_list && !nn->items[1].atom.empty()) {
+            auto id = net_ids.find(nn->items[1].atom);
+            if (id == net_ids.end()) return false;
+            z.net = id->second;
+        }
+        auto mask_strict = [&](const SNode* layers) -> std::optional<std::uint64_t> {
+            std::uint64_t m = 0;
+            if (!layers) return m;
+            const std::size_t nc = std::min<std::size_t>(b.copper_layers.size(), 64);
+            for (std::size_t i = 1; i < layers->size(); ++i) {
+                if (layers->items[i].is_list) continue;
+                const std::string& name = layers->items[i].atom;
+                if (name == "*.Cu") {
+                    for (std::size_t l = 0; l < nc; ++l) m |= std::uint64_t{1} << l;
+                } else if (name == "*In.Cu") {
+                    for (std::size_t l = 1; l + 1 < nc; ++l) m |= std::uint64_t{1} << l;
+                } else if (name == "F&B.Cu") {
+                    m |= 1u;
+                    if (nc > 1) m |= std::uint64_t{1} << (nc - 1);
+                } else {
+                    const int l = b.copper_index(name);
+                    if (l < 0 || l >= 64) return std::nullopt;
+                    m |= std::uint64_t{1} << l;
+                }
+            }
+            return m;
+        };
+        if (const SNode* l = n.find("layer")) {
+            auto m = mask_strict(l);
+            if (!m) return false;
+            z.layers = *m;
+        }
+        if (const SNode* l = n.find("layers")) {
+            auto m = mask_strict(l);
+            if (!m) return false;
+            z.layers |= *m;
+        }
+        if (const SNode* nm = n.find("name"); nm && nm->size() > 1 && !nm->items[1].is_list) z.name = nm->items[1].atom;
+        if (const SNode* pr = n.find("priority"); pr && pr->size() > 1)
+            z.priority = static_cast<int>(std::clamp(pr->number_at(1), -1e9, 1e9));
+        z.locked = locked(n);
+        if (const auto* cp = n.find("connect_pads")) {
+            if (const auto* cl = cp->find("clearance")) z.clearance = size_of(*cl);
+            for (const auto& word : cp->items) {
+                if (word.atom == "yes") z.zone_connect = 2;
+                if (word.atom == "no") z.zone_connect = 0;
+                if (word.atom == "thru_hole_only") z.zone_connect = 3;
+            }
+        }
+        if (const auto* m = n.find("min_thickness")) z.min_width = size_of(*m);
+        if (const auto* f = n.find("fill")) {
+            if (const auto* mode = f->find("mode")) z.hatch = mode->atom_at(1) == "hatch";
+            if (const auto* width = f->find("hatch_thickness")) z.hatch_width = coord(*width, 1);
+            if (const auto* gap = f->find("hatch_gap")) z.hatch_gap = coord(*gap, 1);
+            if (const auto* area = f->find("hatch_min_hole_area")) z.hatch_min = area->number_at(1);
+            if (const auto* effort = f->find("hatch_smoothing_level")) z.smoothing_effort = std::trunc(effort->number_at(1));
+            if (const auto* amount = f->find("hatch_smoothing_value")) z.smoothing_amount = amount->number_at(1);
+            if (const auto* gap = f->find("thermal_gap")) z.thermal_gap = size_of(*gap);
+            if (const auto* width = f->find("thermal_bridge_width")) z.thermal_width = coord(*width, 1);
+            if (const auto* removal = f->find("island_removal_mode")) {
+                const double mode = removal->number_at(1);
+                if (mode >= 0 && mode <= 2) z.remove_islands = static_cast<int>(mode);
+            }
+        }
+        if (const auto* placement = n.find("placement")) {
+            z.rule_area = true;
+            z.placement = flag(placement->find("enabled"));
+            for (const auto& source : placement->items) {
+                if (!source.is_list) continue;
+                if (source.head() == "sheetname") z.source_type = "Sheet Name";
+                else if (source.head() == "component_class") z.source_type = "Component Class";
+                else if (source.head() == "group") z.source_type = "Group";
+                else continue;
+                z.source_name = source.atom_at(1);
+            }
+        }
+        if (const SNode* k = n.find("keepout")) {
+            z.rule_area = true;
+            auto barred = [&](std::string_view what) {
+                const SNode* c = k->find(what);
+                return c && c->size() > 1 && !c->items[1].is_list && c->items[1].atom == "not_allowed";
+            };
+            z.no_tracks = barred("tracks");
+            z.no_vias = barred("vias");
+            z.no_pads = barred("pads");
+            z.no_pours = barred("copperpour");
+            z.no_footprints = barred("footprints");
+        }
+        if (const SNode* a = n.find("attr"); a && a->find("teardrop")) z.teardrop = true;
+        if (const SNode* f = n.find("fill"))
+            for (std::size_t i = 1; i < f->size(); ++i)
+                if (!f->items[i].is_list && f->items[i].atom == "yes") z.filled = true;
+        long ver = 0;
+        if (!b.version.empty()) {
+            double dv = 0;
+            if (parse_number(b.version, dv)) ver = static_cast<long>(std::clamp(dv, 0.0, 1e9));
+        }
+        const SNode* thickness = n.find("filled_areas_thickness");
+        const SNode* min_width = n.find("min_thickness");
+        z.thick_outline = ver < 20250210 && !z.rule_area && !(thickness && !flag(thickness)) && !(min_width && size_of(*min_width) == 0);
+        for (const auto& poly : n.items) {
+            if (!poly.is_list || poly.head() != "polygon") continue;
+            std::vector<Vec> ring;
+            if (const SNode* pts = poly.find("pts")) {
+                ring.reserve(pts->size());
+                for (const auto& p : pts->items) {
+                    if (!p.is_list) continue;
+                    if (p.head() == "xy") {
+                        ring.push_back(point(p));
+                    } else if (p.head() == "arc") {
+                        const SNode* st = p.find("start");
+                        const SNode* m = p.find("mid");
+                        const SNode* e = p.find("end");
+                        if (st && m && e) append_arc_points(ring, point(*st), point(*m), point(*e));
+                    }
+                }
+            }
+            if (!ring.empty()) z.outline.push_back(std::move(ring));
+        }
+        return true;
+    }
+
+    private:
     // A footprint's (property NAME TEXT ...) or (fp_text KIND TEXT ...), put in its fields as
     // KiCad 10.0.9 does (pcb_io_kicad_sexpr_parser.cpp). `own` counts the fields it added.
     void read_field(const SNode& n, Footprint& fp, int& own) {
@@ -3692,6 +4088,747 @@ void set_max_error(Board& b, double max_error) {
 
 Board read_board(std::string_view text, StageTimes* times, unsigned threads, Reads what) {
     return read_impl(text, times, threads, what, nullptr);
+}
+
+namespace {
+
+ParseFilter full_board_filter() {
+    ParseFilter filter;
+    filter.top = [](std::string_view kw) { return keep_item(kw, reads::kAll); };
+    filter.parents[0] = "footprint";
+    filter.parents[1] = "zone";
+    filter.nested = [](std::string_view parent, std::string_view kw, std::string_view raw) {
+        return keep_nested(parent, kw, raw, reads::kAll);
+    };
+    return filter;
+}
+
+void relocate(SNode& node, const scan::Element& from, const scan::Element& to) {
+    if (from.line == to.line && from.begin == to.begin) return;
+    node.line = to.line + (node.line - from.line);
+    if (node.skipped) {
+        node.raw_begin = to.begin + (node.raw_begin - from.begin);
+        node.raw_end = to.begin + (node.raw_end - from.begin);
+    }
+    for (auto& child : node.items) relocate(child, from, to);
+}
+
+using Changed = std::unordered_set<std::string>;
+
+template <class Items, class Dirty>
+bool map_items(IndexMap& map, const Items& before, const Items& after, Dirty dirty) {
+    std::unordered_map<std::string_view, std::size_t> ids;
+    map.next.assign(before.size(), -1);
+    map.prev.assign(after.size(), -1);
+    for (std::size_t i = 0; i < before.size(); ++i)
+        if (!ids.emplace(before[i].uuid, i).second) return false;
+    int last = -1;
+    for (std::size_t i = 0; i < after.size(); ++i) {
+        if (dirty(after[i])) continue;
+        auto it = ids.find(after[i].uuid);
+        if (it == ids.end() || static_cast<int>(it->second) <= last) return false;
+        last = static_cast<int>(it->second);
+        map.link(it->second, i);
+    }
+    return true;
+}
+
+bool global_footprints(const Board& b) {
+    for (const auto& g : b.graphics) if (g.footprint >= 0) return true;
+    for (const auto& f : b.footprints)
+        if (!f.courtyard[0].empty() || !f.courtyard[1].empty()) return true;
+    for (const auto& p : b.pads) if (p.castellated) return true;
+    for (const auto& e : b.edges) if (e.footprint >= 0) return true;
+    for (const auto& z : b.zones) if (z.footprint >= 0) return true;
+    return false;
+}
+
+IndexMap identity(std::size_t n) {
+    IndexMap map;
+    map.next.resize(n);
+    std::iota(map.next.begin(), map.next.end(), 0);
+    map.prev = map.next;
+    return map;
+}
+
+void identity_zones(const Board& b, Edits& edits) {
+    edits.zones = identity(b.zones.size());
+    edits.fills.clear();
+    edits.fills.reserve(b.zones.size());
+    for (const auto& z : b.zones) edits.fills.push_back(identity(z.fills.size()));
+    edits.zones_changed = false;
+}
+
+IndexMap match_fills(const std::vector<ZoneFill>& old_fills, const std::vector<std::uint64_t>& old_hashes,
+                     const std::vector<ZoneFill>& new_fills, const std::vector<std::uint64_t>& new_hashes,
+                     bool& any_changed) {
+    IndexMap map;
+    map.next.assign(old_fills.size(), -1);
+    map.prev.assign(new_fills.size(), -1);
+    std::unordered_multimap<std::uint64_t, std::size_t> by_hash;
+    by_hash.reserve(old_fills.size());
+    for (std::size_t i = 0; i < old_fills.size(); ++i) by_hash.emplace(old_hashes[i], i);
+    std::size_t matched = 0;
+    for (std::size_t j = 0; j < new_fills.size(); ++j) {
+        auto [a, b] = by_hash.equal_range(new_hashes[j]);
+        for (auto it = a; it != b; ++it) {
+            const std::size_t i = it->second;
+            if (map.next[i] < 0 && same_fill(old_fills[i], new_fills[j])) {
+                map.link(i, j);
+                ++matched;
+                break;
+            }
+        }
+    }
+    if (matched != old_fills.size() || matched != new_fills.size()) any_changed = true;
+    return map;
+}
+
+bool map_zones_and_fills(Edits& edits, const Board& before, const std::vector<std::vector<std::uint64_t>>& old_hashes,
+                         const Board& after, const std::vector<std::vector<std::uint64_t>>& new_hashes,
+                         const Changed& changed_zones) {
+    if (before.zones.size() != after.zones.size()) return false;
+    if (changed_zones.empty()) {
+        identity_zones(after, edits);
+        return true;
+    }
+    std::unordered_set<std::string_view> seen_uuids;
+    for (const auto& z : before.zones) {
+        if (z.footprint >= 0) continue;
+        if (!z.uuid.empty() && !seen_uuids.insert(z.uuid).second && changed_zones.count(z.uuid)) return false;
+    }
+    edits.zones.next.assign(before.zones.size(), -1);
+    edits.zones.prev.assign(after.zones.size(), -1);
+    edits.fills.assign(after.zones.size(), {});
+    edits.zones_changed = false;
+    for (std::size_t zi = 0; zi < after.zones.size(); ++zi) {
+        const Zone& old_z = before.zones[zi];
+        const Zone& new_z = after.zones[zi];
+        if (old_z.uuid != new_z.uuid || old_z.footprint != new_z.footprint) return false;
+        if (old_z.footprint >= 0 || !changed_zones.count(new_z.uuid)) {
+            if (!same_zone_drc_props(old_z, new_z) || old_z.fills.size() != new_z.fills.size()) return false;
+            edits.zones.link(zi, zi);
+            edits.fills[zi] = identity(new_z.fills.size());
+            continue;
+        }
+        if (old_z.uuid.empty() || !old_z.other_fills.empty() || !new_z.other_fills.empty()) return false;
+        if (old_z.rule_area || new_z.rule_area) {
+            if (!same_zone_drc_props(old_z, new_z) || !old_z.fills.empty() || !new_z.fills.empty()) return false;
+            edits.zones.link(zi, zi);
+            edits.fills[zi] = identity(0);
+            continue;
+        }
+        const bool ignore_filled = old_z.fills.empty() || new_z.fills.empty();
+        if (!same_zone_drc_props(old_z, new_z, ignore_filled)) return false;
+        edits.zones.link(zi, zi);
+        edits.fills[zi] = match_fills(old_z.fills, old_hashes[zi], new_z.fills, new_hashes[zi], edits.zones_changed);
+    }
+    return true;
+}
+
+bool notes_affected_by_shift(const Board& b, int first_shifted_line) {
+    if (first_shifted_line == std::numeric_limits<int>::max()) return false;
+    for (const auto& note : b.notes) {
+        if (note.find(" zones not filled: ") != std::string::npos) continue;
+        const auto at = note.rfind("at line ");
+        if (at == std::string::npos) return true;
+        int line = 0;
+        std::size_t p = at + 8;
+        bool any = false;
+        while (p < note.size() && std::isdigit(static_cast<unsigned char>(note[p]))) {
+            line = line * 10 + (note[p] - '0');
+            ++p;
+            any = true;
+        }
+        if (!any || line >= first_shifted_line) return true;
+    }
+    return false;
+}
+
+bool try_update_zones_in_place(Board& board, std::vector<std::vector<std::uint64_t>>& fill_hashes,
+                               const std::map<std::string, std::string>& net_table, const SNode& old_root,
+                               const SNode& new_root, std::string_view old_text, std::string_view new_text,
+                               const std::vector<scan::Element>& old_elems, const std::vector<scan::Element>& new_elems,
+                               const std::vector<std::size_t>& changed_slots, unsigned threads, StageTimes* times,
+                               Edits& edits) {
+    int first_shifted_line = std::numeric_limits<int>::max();
+    std::size_t first_shifted_idx = old_elems.size();
+    for (std::size_t i = 0; i < old_elems.size(); ++i) {
+        if (old_elems[i].line != new_elems[i].line) {
+            first_shifted_line = old_elems[i].line;
+            first_shifted_idx = i;
+            break;
+        }
+    }
+    if (first_shifted_idx < old_elems.size()) {
+        if (notes_affected_by_shift(board, first_shifted_line)) return false;
+        for (std::size_t k = first_shifted_idx; k < old_elems.size(); ++k) {
+            if (k == 0) continue;
+            if (old_elems[k].line <= old_elems[k - 1].line) return false;
+            const auto gap = old_text.substr(old_elems[k - 1].end, old_elems[k].begin - old_elems[k - 1].end);
+            if (gap.find('\n') == std::string_view::npos) return false;
+        }
+    }
+
+    std::unordered_map<std::string_view, int> net_ids;
+    std::unordered_map<std::string_view, std::size_t> zone_by_uuid;
+    std::unordered_set<std::string_view> dup_uuids;
+    if (!changed_slots.empty()) {
+        net_ids.reserve(board.nets.size());
+        for (std::size_t i = 1; i < board.nets.size(); ++i) net_ids.emplace(board.nets[i], static_cast<int>(i));
+        zone_by_uuid.reserve(board.zones.size());
+        for (std::size_t zi = 0; zi < board.zones.size(); ++zi) {
+            const Zone& z = board.zones[zi];
+            if (z.footprint >= 0 || z.uuid.empty()) continue;
+            if (!zone_by_uuid.emplace(z.uuid, zi).second) dup_uuids.insert(z.uuid);
+        }
+        for (auto id : dup_uuids) zone_by_uuid.erase(id);
+    }
+
+    struct ZoneWork {
+        std::size_t slot = 0;
+        std::size_t zi = 0;
+        Zone meta;
+        std::vector<const SNode*> new_fill_nodes;
+        std::vector<int> raw_match;
+        std::vector<char> old_used;
+        std::vector<ZoneFill> fills;
+        std::vector<std::uint64_t> hashes;
+        IndexMap fill_map;
+    };
+    std::vector<ZoneWork> jobs;
+    jobs.reserve(changed_slots.size());
+    std::unordered_set<std::size_t> touched_zones;
+
+    for (std::size_t slot : changed_slots) {
+        const SNode& from = old_root.items[slot];
+        const SNode& to = new_root.items[slot];
+        if (from.head() != "zone" || to.head() != "zone") return false;
+        const std::string id = uuid_of(to);
+        if (id.empty() || id != uuid_of(from)) return false;
+        auto it = zone_by_uuid.find(id);
+        if (it == zone_by_uuid.end()) return false;
+        const std::size_t zi = it->second;
+        const Zone& old_z = board.zones[zi];
+        if (old_z.line != from.line || !touched_zones.insert(zi).second) return false;
+        if (from.find("fill_segments") || !old_z.other_fills.empty() || !old_z.tech_layers.empty() ||
+            old_z.other_layers != 0 || old_z.absent_inner != 0) return false;
+        if (board.incomplete_geometry) {
+            std::size_t saved = 0;
+            for (const auto& c : from.items)
+                if (c.is_list && c.head() == "filled_polygon") ++saved;
+            if (saved != old_z.fills.size()) return false;
+        }
+
+        ZoneWork job;
+        job.slot = slot;
+        job.zi = zi;
+        if (!Loader::read_zone_meta(to, board, net_table, net_ids, job.meta)) return false;
+        if (old_z.thick_outline != job.meta.thick_outline) return false;
+        if (old_z.thick_outline && old_z.line != job.meta.line) return false;
+        job.meta.group = old_z.group;
+        if (old_z.rule_area || job.meta.rule_area) {
+            if (!same_zone_drc_props(old_z, job.meta) || !old_z.fills.empty()) return false;
+            for (const auto& c : to.items)
+                if (c.is_list && c.head() == "filled_polygon") return false;
+            job.fill_map = identity(0);
+            jobs.push_back(std::move(job));
+            continue;
+        }
+        if (!same_zone_drc_props(old_z, job.meta, /*ignore_filled=*/true)) return false;
+        for (const auto& c : to.items)
+            if (c.is_list && c.head() == "filled_polygon") job.new_fill_nodes.push_back(&c);
+        if (old_z.thick_outline && old_z.fills.empty() != job.new_fill_nodes.empty()) return false;
+        job.raw_match.assign(job.new_fill_nodes.size(), -1);
+        job.old_used.assign(old_z.fills.size(), 0);
+        jobs.push_back(std::move(job));
+    }
+
+    struct PendingRing {
+        std::size_t job_idx = 0;
+        std::size_t fill_pos = 0;
+        const SNode* node = nullptr;
+        int layer = -1;
+        std::vector<Vec> ring;
+        std::exception_ptr error;
+        bool supported = true;
+    };
+    auto default_layer = [&](const PendingRing& p) {
+        const auto layers = jobs[p.job_idx].meta.layers;
+        return layers ? static_cast<int>(std::countr_zero(layers)) : -1;
+    };
+    std::vector<PendingRing> pending;
+    {
+        StageTimer fill_timer(times, Stage::ReadFills);
+        for (std::size_t ji = 0; ji < jobs.size(); ++ji) {
+            auto& job = jobs[ji];
+            if (job.new_fill_nodes.empty()) continue;
+            const SNode& from = old_root.items[job.slot];
+            const Zone& old_z = board.zones[job.zi];
+            std::vector<std::string_view> old_raw;
+            for (const auto& c : from.items)
+                if (c.is_list && c.skipped && c.head() == "filled_polygon")
+                    old_raw.push_back(old_text.substr(c.raw_begin, c.raw_end - c.raw_begin));
+            std::unordered_multimap<std::size_t, std::size_t> by_raw;
+            const bool can_raw = old_raw.size() == old_z.fills.size() && !old_raw.empty();
+            if (can_raw) {
+                by_raw.reserve(old_raw.size());
+                for (std::size_t fi = 0; fi < old_raw.size(); ++fi)
+                    by_raw.emplace(std::hash<std::string_view>{}(old_raw[fi]), fi);
+            }
+            for (std::size_t pos = 0; pos < job.new_fill_nodes.size(); ++pos) {
+                const SNode* c = job.new_fill_nodes[pos];
+                bool matched = false;
+                if (can_raw && c->skipped) {
+                    const auto raw = new_text.substr(c->raw_begin, c->raw_end - c->raw_begin);
+                    const auto key = std::hash<std::string_view>{}(raw);
+                    auto [a, b] = by_raw.equal_range(key);
+                    for (auto it = a; it != b; ++it) {
+                        const std::size_t fi = it->second;
+                        if (!job.old_used[fi] && old_raw[fi] == raw) {
+                            job.old_used[fi] = 1;
+                            job.raw_match[pos] = static_cast<int>(fi);
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if (!matched) pending.push_back({ji, pos, c, -1, {}, {}, true});
+            }
+        }
+
+        if (pending.size() >= 2 && threads > 1) {
+            std::atomic<std::size_t> next_p{0};
+            run_parallel(static_cast<unsigned>(std::min<std::size_t>(threads, pending.size())), [&](unsigned) {
+                for (;;) {
+                    const auto idx = next_p.fetch_add(1, std::memory_order_relaxed);
+                    if (idx >= pending.size()) break;
+                    auto& p = pending[idx];
+                    try {
+                        p.supported = parse_fill_ring(board, new_text, *p.node, p.layer, p.ring, default_layer(p));
+                    } catch (const ParseError&) {
+                        p.error = std::current_exception();
+                    }
+                }
+            });
+        } else {
+            for (auto& p : pending)
+                p.supported = parse_fill_ring(board, new_text, *p.node, p.layer, p.ring, default_layer(p));
+        }
+        for (const auto& p : pending) {
+            if (p.error) std::rethrow_exception(p.error);
+            if (!p.supported) return false;
+        }
+
+        struct NewPoly {
+            std::size_t job_idx = 0;
+            std::size_t out_idx = 0;
+            int layer = -1;
+            std::vector<Vec> ring;
+            ZoneFill built;
+        };
+        std::vector<NewPoly> to_build;
+        std::vector<std::vector<std::size_t>> job_pending(jobs.size());
+        for (std::size_t pi = 0; pi < pending.size(); ++pi) job_pending[pending[pi].job_idx].push_back(pi);
+
+        for (std::size_t ji = 0; ji < jobs.size(); ++ji) {
+            auto& job = jobs[ji];
+            const Zone& old_z = board.zones[job.zi];
+            const auto& old_h = fill_hashes[job.zi];
+            std::unordered_multimap<std::uint64_t, std::size_t> by_geom;
+            for (std::size_t fi = 0; fi < old_z.fills.size(); ++fi)
+                if (!job.old_used[fi]) by_geom.emplace(old_h[fi], fi);
+
+            std::size_t p_cursor = 0;
+            job.fills.reserve(job.new_fill_nodes.size());
+            job.hashes.reserve(job.new_fill_nodes.size());
+            std::vector<int> out_old_fi;
+            out_old_fi.reserve(job.new_fill_nodes.size());
+
+            for (std::size_t pos = 0; pos < job.new_fill_nodes.size(); ++pos) {
+                if (job.raw_match[pos] >= 0) {
+                    const auto fi = static_cast<std::size_t>(job.raw_match[pos]);
+                    job.fills.push_back(old_z.fills[fi]);
+                    job.hashes.push_back(old_h[fi]);
+                    out_old_fi.push_back(static_cast<int>(fi));
+                    continue;
+                }
+                auto& p = pending[job_pending[ji][p_cursor++]];
+                if (p.layer < 0 || p.ring.size() < 3) continue;
+                const auto h = hash_single_ring(p.layer, p.ring);
+                int matched_fi = -1;
+                auto [a, b] = by_geom.equal_range(h);
+                for (auto it = a; it != b; ++it) {
+                    const std::size_t fi = it->second;
+                    if (!job.old_used[fi] && same_single_ring(p.layer, p.ring, old_z.fills[fi])) {
+                        job.old_used[fi] = 1;
+                        matched_fi = static_cast<int>(fi);
+                        break;
+                    }
+                }
+                if (matched_fi >= 0) {
+                    const auto fi = static_cast<std::size_t>(matched_fi);
+                    job.fills.push_back(old_z.fills[fi]);
+                    job.hashes.push_back(old_h[fi]);
+                    out_old_fi.push_back(matched_fi);
+                } else {
+                    const std::size_t out_idx = job.fills.size();
+                    job.fills.push_back({});
+                    job.hashes.push_back(h);
+                    out_old_fi.push_back(-1);
+                    to_build.push_back({ji, out_idx, p.layer, std::move(p.ring), {}});
+                }
+            }
+
+            if (old_z.filled != job.meta.filled && !old_z.fills.empty() && !job.fills.empty()) return false;
+
+            job.fill_map.next.assign(old_z.fills.size(), -1);
+            job.fill_map.prev.assign(job.fills.size(), -1);
+            for (std::size_t nf = 0; nf < out_old_fi.size(); ++nf)
+                if (out_old_fi[nf] >= 0) job.fill_map.link(static_cast<std::size_t>(out_old_fi[nf]), nf);
+        }
+
+        if (to_build.size() >= 2 && threads > 1) {
+            std::atomic<std::size_t> next_b{0};
+            run_parallel(static_cast<unsigned>(std::min<std::size_t>(threads, to_build.size())), [&](unsigned) {
+                for (;;) {
+                    const auto idx = next_b.fetch_add(1, std::memory_order_relaxed);
+                    if (idx >= to_build.size()) break;
+                    auto& b = to_build[idx];
+                    b.built = make_fill_from_ring(b.layer, std::move(b.ring));
+                }
+            });
+        } else {
+            for (auto& b : to_build) b.built = make_fill_from_ring(b.layer, std::move(b.ring));
+        }
+        for (auto& b : to_build) jobs[b.job_idx].fills[b.out_idx] = std::move(b.built);
+    }
+
+    std::size_t old_unfilled = 0, new_unfilled = 0;
+    for (const auto& z : board.zones)
+        if (!z.rule_area && !z.filled && z.layers) ++old_unfilled;
+    new_unfilled = old_unfilled;
+    for (const auto& job : jobs) {
+        const Zone& old_z = board.zones[job.zi];
+        if (old_z.rule_area || !old_z.layers) continue;
+        if (!old_z.filled) --new_unfilled;
+        if (!job.meta.filled) ++new_unfilled;
+    }
+    if (old_unfilled != new_unfilled && old_unfilled > 0 &&
+        (board.notes.empty() || board.notes[0].find(" zones not filled: ") == std::string::npos))
+        return false;
+
+    if (first_shifted_idx < old_elems.size()) {
+        auto shift_line = [&](int& line) {
+            if (line < first_shifted_line) return;
+            auto it = std::upper_bound(old_elems.begin(), old_elems.end(), line,
+                                       [](int l, const scan::Element& e) { return l < e.line; });
+            if (it != old_elems.begin()) {
+                const std::size_t k = static_cast<std::size_t>((it - 1) - old_elems.begin());
+                line += new_elems[k].line - old_elems[k].line;
+            }
+        };
+        for (auto& t : board.tracks) shift_line(t.line);
+        for (auto& v : board.vias) shift_line(v.line);
+        for (auto& f : board.footprints) shift_line(f.line);
+        for (auto& p : board.pads) shift_line(p.line);
+        for (auto& e : board.edges) shift_line(e.line);
+        for (auto& g : board.graphics) shift_line(g.line);
+        for (auto& t : board.texts) shift_line(t.line);
+        for (auto& z : board.zones) shift_line(z.line);
+        for (auto& d : board.disabled_items) shift_line(d.line);
+        for (auto& o : board.outline) shift_line(o.line);
+        for (auto& et : board.edge_texts) shift_line(et.line);
+    }
+
+    edits.tracks = identity(board.tracks.size());
+    edits.vias = identity(board.vias.size());
+    edits.pads = identity(board.pads.size());
+    identity_zones(board, edits);
+    for (auto& job : jobs) {
+        Zone& z = board.zones[job.zi];
+        const std::size_t old_count = z.fills.size();
+        const std::size_t new_count = job.fills.size();
+        z.filled = job.meta.filled;
+        z.line = job.meta.line;
+        z.fills = std::move(job.fills);
+        fill_hashes[job.zi] = std::move(job.hashes);
+        std::size_t matched = 0;
+        for (int p : job.fill_map.prev)
+            if (p >= 0) ++matched;
+        if (matched != old_count || matched != new_count) edits.zones_changed = true;
+        edits.fills[job.zi] = std::move(job.fill_map);
+    }
+    if (old_unfilled != new_unfilled) {
+        const auto note = std::to_string(new_unfilled) + " zones not filled: not checked (fill them in KiCad, then check again)";
+        if (old_unfilled > 0 && new_unfilled > 0) board.notes[0] = note;
+        else if (old_unfilled > 0) board.notes.erase(board.notes.begin());
+        else board.notes.insert(board.notes.begin(), note);
+    }
+    return true;
+}
+
+bool replace_segment(Board& board, const SNode& from, const SNode& to, Edits& edits) {
+    if (from.head() != "segment" || to.head() != "segment") return false;
+    auto net = [](const SNode& n) {
+        const auto* field = n.find("net");
+        return field && field->size() > 1 ? std::pair{field->atom_at(1), field->items[1].quoted}
+                                          : std::pair{std::string(), false};
+    };
+    const auto id = uuid_of(from);
+    if (id.empty() || id != uuid_of(to) || net(from) != net(to)) return false;
+    auto& tracks = board.tracks;
+    auto t = std::find_if(tracks.begin(), tracks.end(), [&](const Track& x) { return x.uuid == id; });
+    if (t == tracks.end() || t->line != from.line || t->arc ||
+        std::any_of(t + 1, tracks.end(), [&](const Track& x) { return x.uuid == id; })) return false;
+    if (from.find("layers") || to.find("layers")) return false;
+    const int layer = board.copper_index(req(to, "layer").atom_at(1));
+    if (layer < 0 || board.copper_index(req(from, "layer").atom_at(1)) < 0) return false;
+    const Vec a = point(req(to, "start"));
+    const Vec b = point(req(to, "end"));
+    Loader::track_properties(to, *t);
+    t->a = a;
+    t->b = b;
+    t->layer = layer;
+    edits.tracks = identity(tracks.size());
+    edits.tracks.invalidate(static_cast<std::size_t>(t - tracks.begin()));
+    edits.vias = identity(board.vias.size());
+    edits.pads = identity(board.pads.size());
+    identity_zones(board, edits);
+    return true;
+}
+
+}  // namespace
+
+Edits BoardSession::read(std::string_view input, StageTimes* times, unsigned threads) {
+    Edits edits;
+    if (!elements.empty() && input == text) {
+        edits.tracks = identity(board.tracks.size());
+        edits.vias = identity(board.vias.size());
+        edits.pads = identity(board.pads.size());
+        identity_zones(board, edits);
+        edits.local = true;
+        return edits;
+    }
+    StageTimer comments(times, Stage::Parse);
+    const auto original = input;
+    std::string clean = remove_board_comments(input);
+    if (!clean.empty()) input = clean;
+    const std::string_view previous = uncommented.empty() ? text : uncommented;
+    comments.stop();
+    const unsigned n = reader_threads(input.size(), threads, std::thread::hardware_concurrency());
+    StageTimer scan_time(times, Stage::Scan);
+    auto top = scan::top_level(input, n);
+    scan_time.stop();
+    auto plain = [&] {
+        root = {};
+        elements.clear();
+        hashes.clear();
+        net_table.clear();
+        fill_hashes.clear();
+        text.clear();
+        board = read_board(input, times, threads);
+        text.assign(original);
+        uncommented.clear();
+        return Edits{};
+    };
+    if (!top) return plain();
+    StageTimer parse_time(times, Stage::Parse);
+    auto slice = [](std::string_view s, const scan::Element& e) { return s.substr(e.begin, e.end - e.begin); };
+    auto& parts = top->elements;
+    const auto filter = full_board_filter();
+    SNode next;
+    next.is_list = true;
+    next.line = top->line;
+    next.items.reserve(parts.size());
+    std::vector<std::size_t> keys(parts.size());
+    std::vector<char> same_slot(parts.size(), 0);
+    if (n > 1 && parts.size() >= 2) {
+        std::vector<std::size_t> cut{0};
+        for (unsigned t = 1; t < n; ++t) {
+            const std::size_t target = input.size() / n * t;
+            auto it = std::lower_bound(parts.begin(), parts.end(), target,
+                                       [](const scan::Element& e, std::size_t at) { return e.begin < at; });
+            cut.push_back(static_cast<std::size_t>(it - parts.begin()));
+        }
+        cut.push_back(parts.size());
+        run_parallel(n, [&](unsigned t) {
+            for (std::size_t i = cut[t]; i < cut[t + 1]; ++i) {
+                const auto raw = slice(input, parts[i]);
+                const auto key = keys[i] = std::hash<std::string_view>{}(raw);
+                if (i < elements.size() && hashes[i] == key && slice(previous, elements[i]) == raw) same_slot[i] = 1;
+            }
+        });
+    } else {
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            const auto raw = slice(input, parts[i]);
+            const auto key = keys[i] = std::hash<std::string_view>{}(raw);
+            if (i < elements.size() && hashes[i] == key && slice(previous, elements[i]) == raw) same_slot[i] = 1;
+        }
+    }
+    std::vector<char> used(elements.size());
+    std::unordered_multimap<std::size_t, std::size_t> positions;
+    Changed changed, footprints, changed_zones;
+    bool local = !elements.empty();
+    bool aligned = local && root.line == next.line && parts.size() == elements.size();
+    bool same_order = aligned;
+    std::size_t last = 0, modified = 0, removed = 0;
+    std::size_t non_zone_parsed = 0, non_zone_removed = 0;
+    std::vector<std::size_t> to_parse;
+    auto mark = [&](const SNode& node, std::string_view raw, bool is_removed) {
+        const auto& h = node.head();
+        if (h == "segment" || h == "arc" || h == "via") {
+            changed.insert(uuid_of(node));
+            ++(is_removed ? non_zone_removed : non_zone_parsed);
+        } else if (h == "footprint" || h == "module") {
+            const auto* id = node.find("uuid");
+            if (id && id->skipped) {
+                SimpleFields fields(raw.substr(id->raw_begin, id->raw_end - id->raw_begin));
+                if (!fields.header("uuid")) local = false;
+                footprints.emplace(fields.value);
+            } else footprints.insert(uuid_of(node));
+            ++(is_removed ? non_zone_removed : non_zone_parsed);
+        } else if (h == "gr_text" || h == "gr_text_box") {
+            ++(is_removed ? non_zone_removed : non_zone_parsed);
+        } else if (h == "zone") {
+            changed_zones.insert(uuid_of(node));
+        } else {
+            local = false;
+            ++(is_removed ? non_zone_removed : non_zone_parsed);
+        }
+    };
+    try {
+        if (elements.empty()) {
+            parse_elements(input, filter, parts, n, next);
+            edits.parsed = parts.size();
+        } else {
+            for (std::size_t i = 0; i < parts.size(); ++i) {
+                const auto raw = slice(input, parts[i]);
+                const auto key = keys[i];
+                auto matches = [&](std::size_t k) {
+                    return k < elements.size() && !used[k] && hashes[k] == key && slice(previous, elements[k]) == raw;
+                };
+                std::size_t old = i;
+                if (aligned && parts[i].line != elements[i].line) aligned = false;
+                if (!(same_slot[i] && !used[i])) {
+                    if (positions.empty())
+                        for (std::size_t j = 0; j < hashes.size(); ++j) positions.emplace(hashes[j], j);
+                    auto [a, b] = positions.equal_range(key);
+                    while (a != b && !matches(a->second)) ++a;
+                    if (a == b) {
+                        next.items.emplace_back();
+                        to_parse.push_back(i);
+                        ++edits.parsed;
+                        modified = i;
+                        continue;
+                    }
+                    old = a->second;
+                }
+                if (old < last) local = false;
+                last = old;
+                if (i != old) {
+                    aligned = false;
+                    same_order = false;
+                }
+                used[old] = 1;
+                next.items.push_back(std::move(root.items[old]));
+                relocate(next.items.back(), elements[old], parts[i]);
+            }
+            if (to_parse.size() >= 4 && n > 1) {
+                std::vector<SNode> parsed_nodes(to_parse.size());
+                std::vector<std::exception_ptr> errors(to_parse.size());
+                std::atomic<std::size_t> cursor{0};
+                run_parallel(static_cast<unsigned>(std::min<std::size_t>(n, to_parse.size())), [&](unsigned) {
+                    for (;;) {
+                        const auto k = cursor.fetch_add(1, std::memory_order_relaxed);
+                        if (k >= to_parse.size()) break;
+                        try {
+                            SNode holder;
+                            append_element(input, filter, parts, to_parse[k], holder);
+                            if (!holder.items.empty()) parsed_nodes[k] = std::move(holder.items[0]);
+                        } catch (const ParseError&) {
+                            errors[k] = std::current_exception();
+                        }
+                    }
+                });
+                for (const auto& err : errors)
+                    if (err) std::rethrow_exception(err);
+                for (std::size_t k = 0; k < to_parse.size(); ++k) {
+                    next.items[to_parse[k]] = std::move(parsed_nodes[k]);
+                    if (local) mark(next.items[to_parse[k]], input, false);
+                }
+            } else {
+                for (std::size_t idx : to_parse) {
+                    SNode holder;
+                    append_element(input, filter, parts, idx, holder);
+                    if (!holder.items.empty()) next.items[idx] = std::move(holder.items[0]);
+                    if (local) mark(next.items[idx], input, false);
+                }
+            }
+        }
+    } catch (const ParseError&) {
+        parse_time.stop();
+        return plain();
+    }
+    for (std::size_t i = 0; i < used.size(); ++i)
+        if (!used[i]) {
+            if (local) mark(root.items[i], previous, true);
+            ++removed;
+        }
+    local = local && !changed.count("") && !footprints.count("") && !changed_zones.count("") &&
+            std::max(non_zone_removed, non_zone_parsed) <= std::max<std::size_t>(4, parts.size() / 5);
+    parse_time.stop();
+    const double fills = times ? (*times)[Stage::ReadFills] : 0;
+    StageTimer build(times, Stage::BuildBoard);
+    if (local && aligned && edits.parsed == 0 && removed == 0) {
+        edits.tracks = identity(board.tracks.size());
+        edits.vias = identity(board.vias.size());
+        edits.pads = identity(board.pads.size());
+        identity_zones(board, edits);
+        edits.local = true;
+    } else if (local && aligned && edits.parsed == 1 && replace_segment(board, root.items[modified], next.items[modified], edits)) {
+        edits.local = true;
+    } else if (local && same_order && non_zone_parsed == 0 && non_zone_removed == 0 &&
+               try_update_zones_in_place(board, fill_hashes, net_table, root, next, previous, input, elements, parts, to_parse,
+                                         n, times, edits)) {
+        edits.local = true;
+    } else {
+        Board fresh;
+        Loader loader(fresh, input, times, elements.empty() ? nullptr : &board, elements.empty() ? nullptr : &fill_hashes);
+        auto polygons = loader.load(next, n);
+        {
+            StageTimer indexes(times, Stage::ReadFills);
+            for_fills(polygons.size(), n, [&](std::size_t i) {
+                auto& job = polygons[i];
+                std::vector<std::vector<Vec>> rings;
+                rings.push_back(std::move(job.points));
+                auto& dst = job.other ? fresh.zones[job.zone].other_fills : fresh.zones[job.zone].fills;
+                dst[job.fill].poly = Polygon(std::move(rings));
+            });
+        }
+        auto fresh_hashes = compute_fill_hashes(fresh);
+        auto dirty = [&](const auto& item) { return changed.count(item.uuid); };
+        edits.local = local && board.nets == fresh.nets && board.groups.empty() && fresh.groups.empty() &&
+                      (footprints.empty() || (!global_footprints(board) && !global_footprints(fresh))) &&
+                      map_items(edits.tracks, board.tracks, fresh.tracks, dirty) &&
+                      map_items(edits.vias, board.vias, fresh.vias, dirty) &&
+                      map_items(edits.pads, board.pads, fresh.pads, [&](const Pad& pad) {
+                          return footprints.count(fresh.footprints[static_cast<std::size_t>(pad.footprint)].uuid);
+                      }) &&
+                      map_zones_and_fills(edits, board, fill_hashes, fresh, fresh_hashes, changed_zones);
+        net_table = loader.net_table();
+        fill_hashes = std::move(fresh_hashes);
+        board = std::move(fresh);
+    }
+    root = std::move(next);
+    if (original.size() > text.capacity()) text.reserve(original.size() + 4096);
+    text.assign(original);
+    uncommented = std::move(clean);
+    elements = std::move(parts);
+    hashes = std::move(keys);
+    build.stop();
+    if (times) (*times)[Stage::BuildBoard] -= (*times)[Stage::ReadFills] - fills;
+    return edits;
 }
 
 Board load_board(const std::filesystem::path& path, StageTimes* times, unsigned threads, Reads what) {
