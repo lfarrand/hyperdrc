@@ -2778,6 +2778,7 @@ struct Checker {
     bool shapes_indexed = false;
     std::vector<std::unique_ptr<Polygon>> outline_cache;
     std::vector<std::unique_ptr<Courtyard>> courtyard_cache[2];
+    std::vector<std::unique_ptr<CourtyardRegion>> courtyard_region_cache[2];
 
     int nlayers() const { return static_cast<int>(board.copper_layers.size()); }
     std::uint64_t layer_bit(int l) const { return l >= 0 && l < 64 ? std::uint64_t{1} << l : 0; }
@@ -2796,6 +2797,14 @@ struct Checker {
         auto& c = cache[fp];
         if (!c) c = std::make_unique<Courtyard>(build_courtyard(board.footprints[fp].courtyard[side]));
         return *c;
+    }
+
+    const CourtyardRegion& courtyard_region(std::size_t fp, int side) {
+        auto& cache = courtyard_region_cache[side];
+        if (cache.size() != board.footprints.size()) cache.resize(board.footprints.size());
+        auto& r = cache[fp];
+        if (!r) r = std::make_unique<CourtyardRegion>(courtyard(fp, side).contours);
+        return *r;
     }
 
     void index_item_shapes() {
@@ -2936,6 +2945,7 @@ struct Checker {
                 for (int side = 0; side < 2; ++side) {
                     if (!sides[side]) continue;
                     const Courtyard& c = courtyard(static_cast<std::size_t>(idx), side);
+                    if (!c.contours.unknown && courtyard_region(static_cast<std::size_t>(idx), side).empty()) continue;
                     if (penetrates(c.first, A, eps + kCourtyardError)) return true;
                 }
                 return false;
@@ -2994,9 +3004,14 @@ struct Checker {
     bool hits_courtyard(ItemKind k, int idx, int l, std::size_t fp, int side) {
         const Courtyard& c = courtyard(fp, side);
         if (c.empty()) return false;
+        const CourtyardRegion* reg = c.contours.unknown ? nullptr : &courtyard_region(fp, side);
+        if (reg && reg->empty()) return false;
+        const bool tri_empty = reg && reg->triangulated_empty();
         switch (k) {
-            case ItemKind::Zone: return penetrates(outline(static_cast<std::size_t>(idx)), c.poly, kCourtyardError);
+            case ItemKind::Zone:
+                return !tri_empty && penetrates(outline(static_cast<std::size_t>(idx)), c.poly, kCourtyardError);
             case ItemKind::Footprint: {
+                if (tri_empty) return false;
                 const Footprint& f = board.footprints[static_cast<std::size_t>(idx)];
                 bool hit = false;
                 for (int p = f.first_pad; p < f.first_pad + f.pad_count && !hit; ++p)
@@ -3009,7 +3024,12 @@ struct Checker {
             }
             default: {
                 bool hit = false;
-                cores_on(k, idx, l, false, [&](const Shape& s) { return hit = penetrates(s, c.poly, kCourtyardError); });
+                cores_on(k, idx, l, false, [&](const Shape& s) {
+                    // SHAPE_POLY_SET::Collide uses triangulation for every shape except SH_SEGMENT and SH_CIRCLE.
+                    if (tri_empty && (k == ItemKind::Graphic || k == ItemKind::Text || s.poly != nullptr || s.curved))
+                        return false;
+                    return hit = penetrates(s, c.poly, kCourtyardError);
+                });
                 return hit;
             }
         }
@@ -4672,11 +4692,15 @@ struct Checker {
             std::uint64_t rule_layers = layers;  // a footprint's courtyards put it on their side
             std::uint64_t custom_layers = layers;
             if (k == ItemKind::Footprint) {
-                if (!courtyard(static_cast<std::size_t>(idx), 0).empty()) {
+                auto has_courtyard = [&](int side) {
+                    const Courtyard& c = courtyard(static_cast<std::size_t>(idx), side);
+                    return !c.empty() && (c.contours.unknown || !courtyard_region(static_cast<std::size_t>(idx), side).empty());
+                };
+                if (has_courtyard(0)) {
                     rule_layers |= layer_bit(0);
                     custom_layers |= ConstraintResolver::kFront;
                 }
-                if (!courtyard(static_cast<std::size_t>(idx), 1).empty()) {
+                if (has_courtyard(1)) {
                     rule_layers |= layer_bit(nl - 1);
                     custom_layers |= ConstraintResolver::kBack;
                 }

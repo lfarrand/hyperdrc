@@ -140,6 +140,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         for (const auto& h : {st, ts}) {
             if (h ? std::abs(static_cast<double>(h->actual) - gap) > 3 : gap < static_cast<double>(clearance) - 3) std::abort();
         }
+    }
 
     {
         // An arc through three of the points against a circle, a segment, a rectangle and an arc:
@@ -165,7 +166,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             if (hd::make_arc(at, u, w, other) && other.r < 1e8 && shape.meets_arc({at, u, w, 2 * r}) &&
                 hd::closest_arcs(arc, other).dist - width / 2 - r > slack + std::sqrt(16 * other.r))
                 std::abort();
-    }
+        }
     }
     return 0;
 }

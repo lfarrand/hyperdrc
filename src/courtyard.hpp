@@ -92,6 +92,9 @@ public:
     explicit CourtyardRegion(const CourtyardContours& c);
 
     bool empty() const { return loops_.empty() || (edges_.empty() && !as_drawn_); }
+    // True when KiCad's triangulation has no triangles (empty after 5 um shrink, or every
+    // corner dropped by the 50 nm / 32 nm filter in CacheTriangulation).
+    bool triangulated_empty() const;
     const BBox& box() const { return as_drawn_ ? loops_.box() : edges_.box(); }
 
     // The squared distance between two courtyards, or from the hole axis a-b to one: 0 when they

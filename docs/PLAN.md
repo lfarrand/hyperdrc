@@ -2106,7 +2106,7 @@ beyond the limit.
 
 #### 24. Failed seeds become a permanent list (in progress)
 
-On 2026-12-27 the list had 103 seeds. The first 53 came from issue #22.
+On 2026-12-27 the list had 107 seeds. The first 53 came from issue #22.
 The edit history has seed 103893554. The comments have the other 52.
 The six later cases from that issue are in the groups below.
 
@@ -2141,11 +2141,6 @@ the annular width of a turned pad. Seed 104064934 tests a buried via next to a
 circular cutout. The `round_edge_via` board keeps the original geometry when
 the generator changes. Six more seeds cover the copper graphics and geometry checks
 of pull request #31.
-
-Seed 1571 keeps a track 1 nm from a fully rounded pad on B.Cu.
-On `55966121`, an extra stroke of zero length at the right end of the pad
-gave a short. KiCad 10.0.9 and `a66b7d75` reported a clearance warning.
-The generator for pull request #31 keeps the same pad, track and rule.
 
 Seed 1571 keeps a track 1 nm from a fully rounded pad on B.Cu.
 On `55966121`, an extra stroke of zero length at the right end of the pad

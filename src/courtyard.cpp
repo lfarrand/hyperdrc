@@ -1147,6 +1147,11 @@ void CourtyardRegion::find_triangles(const std::vector<std::pair<P, P>>& pieces)
     triangles_.push_back(inside(pieces, kTriangleError));
 }
 
+bool CourtyardRegion::triangulated_empty() const {
+    return empty() || (near_corners_ && !outline_too_ &&
+                       std::all_of(triangles_.begin(), triangles_.end(), [](const CourtyardRegion& t) { return t.empty(); }));
+}
+
 bool CourtyardRegion::contains(Vec p) const {
     std::vector<std::uint32_t> near;
     return !empty() && filled(loops_, as_drawn_, p, near);

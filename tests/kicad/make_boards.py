@@ -6727,8 +6727,101 @@ def empty_rule_name():
     return b
 
 
+def field_overbars_old():
+    """Pre-20210606 footprint field overbar conversion: fp_text value, property, legacy module,
+    hidden user text, literal non-match, and fp_text without (effects ...)."""
+    b = Board("field_overbars_old", dru="""(version 1)
+(rule f1_new (condition "A.Reference == 'F1' && A.getField('Value') == '~{CLK}'") (constraint disallow footprint))
+(rule f1_old (condition "A.Reference == 'F1' && A.getField('Value') == '~CLK~'") (constraint disallow footprint))
+(rule f2_prop (condition "A.Reference == 'F2' && A.getField('Voltage') == '~{CLK}'") (constraint disallow footprint))
+(rule f3_mod (condition "A.Reference == 'F3' && A.getField('Value') == '~{CLK}'") (constraint disallow footprint))
+(rule f4_noeff_new (condition "A.Reference == 'F4' && A.getField('Value') == '~{CLK}'") (constraint disallow footprint))
+(rule f4_noeff_old (condition "A.Reference == 'F4' && A.getField('Value') == '~CLK~'") (constraint disallow footprint))
+(rule f5_user (condition "A.Reference == 'F5' && A.getField('Field4') == '~{EN}'") (constraint disallow footprint))
+""")
+    b.version = 20210605
+    b.outline(-5, -5, 45, 15)
+    smd = '(size 1 1) (layers "F.Cu" "F.Mask")'
+    # F1: fp_text value with effects -> ~{CLK} (matches f1_new, not f1_old).
+    b.footprint("F1", 0, 0, 0, [("1", "smd", "rect", (0, 0), 0, smd)],
+                extra='(fp_text value "~CLK~" (at 0 2 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))' % b.uuid())
+    # F2: property with effects -> ~{CLK} (matches f2_prop).
+    b.footprint("F2", 10, 0, 0, [("1", "smd", "rect", (0, 0), 0, smd)],
+                extra='(property "Voltage" "~CLK~" (at 0 2 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))' % b.uuid())
+    # F3: legacy module with tstamp and bare hide + effects -> ~{CLK} (matches f3_mod).
+    b.raw('\t(module "hyperdrc:F3" (layer "F.Cu") (tstamp 5A3BC0A1) (at 20 0 0)\n'
+          '\t\t(fp_text reference "F3" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(fp_text value "~CLK~" (at 0 2 0) (layer "F.Fab") hide (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(pad "1" smd rect (at 0 0 0) %s (uuid "%s"))\n\t)' % (b.uuid(), b.uuid(), smd, b.uuid()))
+    # F4: fp_text value WITHOUT (effects ...) -> stays ~CLK~ (matches f4_noeff_old, not f4_noeff_new).
+    b.raw('\t(footprint "hyperdrc:F4" (layer "F.Cu") (uuid "%s") (at 30 0 0)\n'
+          '\t\t(fp_text reference "F4" (at 0 -3 0) (layer "F.SilkS") (uuid "%s"))\n'
+          '\t\t(fp_text value "~CLK~" (at 0 2 0) (layer "F.Fab") (hide yes) (uuid "%s"))\n'
+          '\t\t(pad "1" smd rect (at 0 0 0) %s (uuid "%s"))\n\t)' % (b.uuid(), b.uuid(), b.uuid(), smd, b.uuid()))
+    # F5: hidden fp_text user with effects -> Field4 == ~{EN} (matches f5_user).
+    b.footprint("F5", 40, 0, 0, [("1", "smd", "rect", (0, 0), 0, smd)],
+                extra='(fp_text user "~EN~" (at 0 2 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))' % b.uuid())
+    return b
+
+
+def field_overbars_at():
+    """Version 20210606 boundary: footprint field overbars are not converted even with (effects ...)."""
+    b = Board("field_overbars_at", dru="""(version 1)
+(rule f1_new (condition "A.Reference == 'F1' && A.getField('Value') == '~{CLK}'") (constraint disallow footprint))
+(rule f1_old (condition "A.Reference == 'F1' && A.getField('Value') == '~CLK~'") (constraint disallow footprint))
+(rule f2_prop (condition "A.Reference == 'F2' && A.getField('Voltage') == '~CLK~'") (constraint disallow footprint))
+""")
+    b.version = 20210606
+    b.outline(-5, -5, 25, 15)
+    smd = '(size 1 1) (layers "F.Cu" "F.Mask")'
+    b.footprint("F1", 0, 0, 0, [("1", "smd", "rect", (0, 0), 0, smd)],
+                extra='(fp_text value "~CLK~" (at 0 2 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))' % b.uuid())
+    b.footprint("F2", 10, 0, 0, [("1", "smd", "rect", (0, 0), 0, smd)],
+                extra='(property "Voltage" "~CLK~" (at 0 2 0) (layer "F.Fab") (hide yes) (uuid "%s") (effects (font (size 1 1))))' % b.uuid())
+    return b
+
+
+def thin_courtyards():
+    """Seeds 69, 170, 174: courtyards collapsed by the 5 um shrink (8 um, 10 um) or left
+    with zero triangles (10.01 um -> 10 nm) under 'A' courtyard predicates, vs a 12 um control."""
+    b = Board("thin_courtyards", dru="""(version 1)
+(rule back_self (condition "A.insideBackCourtyard('A')") (constraint disallow footprint))
+(rule any_self (condition "A.insideCourtyard('A')") (constraint disallow footprint))
+(rule track_sliver (condition "A.intersectsBackCourtyard('C0')") (constraint disallow track))
+(rule track_empty (condition "A.intersectsBackCourtyard('C1')") (constraint disallow track))
+""")
+    b.outline(-5, -5, 45, 15)
+    # C0 (flipped on B.Cu, F.CrtYd = back courtyard): 10.01 um tall -> 10 nm shrunk -> 0 triangles.
+    b.raw('\t(footprint "hyperdrc:C0" (layer "B.Cu") (uuid "%s") (at 5 5 180)\n'
+          '\t\t(property "Reference" "C0" (at 0 -3 0) (layer "B.SilkS") (uuid "%s") (effects (font (size 1 1)) (justify mirror)))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(fp_rect (start -2.093603 -0.005005) (end 2.093603 0.005005) (stroke (width 0.05) (type default)) (fill no) (layer "F.CrtYd") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid()))
+    # C1 (F.Cu, B.CrtYd = back courtyard): 8 um tall -> empty after 5 um shrink.
+    b.raw('\t(footprint "hyperdrc:C1" (layer "F.Cu") (uuid "%s") (at 15 5 0)\n'
+          '\t\t(property "Reference" "C1" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(fp_rect (start -0.557801 -0.004) (end 0.557801 0.004) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid()))
+    # C2 (F.Cu, B.CrtYd = back courtyard): 10 um tall fp_poly -> empty after 5 um shrink.
+    b.raw('\t(footprint "hyperdrc:C2" (layer "F.Cu") (uuid "%s") (at 25 5 0)\n'
+          '\t\t(property "Reference" "C2" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(fp_poly (pts (xy -2 -0.005) (xy 2 -0.005) (xy 2 0.005) (xy -2 0.005)) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid()))
+    # C3 (F.Cu, B.CrtYd = back courtyard): 12 um tall -> 2 um shrunk -> valid triangles (control).
+    b.raw('\t(footprint "hyperdrc:C3" (layer "F.Cu") (uuid "%s") (at 35 5 0)\n'
+          '\t\t(property "Reference" "C3" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(fp_rect (start -1 -0.006) (end 1 0.006) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid()))
+    b.track(4, 5, 6, 5, 0.2, "F.Cu", "N1")
+    b.track(14, 5, 16, 5, 0.2, "F.Cu", "N2")
+    return b
+
+
 BOARDS += [area_courtyards, rounded_slots, area_hairlines, zone_query_order, zone_query_severity, zone_query_layers, zone_query_marker]
-BOARDS += [edge_markers, assembly_rules, arc_rect_limits, creep_arc_notch, empty_rule_name]
+BOARDS += [edge_markers, assembly_rules, arc_rect_limits, creep_arc_notch, empty_rule_name, field_overbars_old, field_overbars_at, thin_courtyards]
 BOARDS += [length_terminals, legacy_net_ties, legacy_module, user_layer_zones]
 BOARDS += [legacy_nets, legacy_teardrop, copper_curves, rule_fields, rule_fields_old, component_classes, class_exclusions]
 
