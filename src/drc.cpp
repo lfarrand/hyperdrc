@@ -1799,18 +1799,32 @@ struct Checker {
         return queries_first(other, s);
     }
 
-    // The box of a via or pad as KiCad has it, which knows nothing of its bores.
+    // The box of a via, pad or rounded rectangle graphic as KiCad has it (GetBoundingBox):
+    // vias and pads know nothing of their bores, and a rounded rectangle uses its rectangle
+    // corners inflated by half its stroke width before CalcArcCenter shifts corner arcs.
     BBox via_box(const Via& v) const { return segment_box(v.at, v.at, std::ceil(v.widest() / 2)); }
+    static BBox round_rect_graphic_box(const GraphicGeom& g) {
+        return segment_box(g.pts[0], g.pts[1], half_of(std::max(0.0, g.width)));
+    }
+    bool is_round_rect_graphic(const Shape& s) const {
+        if (s.src != ItemKind::Graphic) return false;
+        const GraphicGeom& g = board.graphics[static_cast<std::size_t>(s.src_index)].geom;
+        return g.shape == GraphicShape::Rect && g.corner_radius > 0 && g.pts.size() >= 2;
+    }
     BBox kicad_box(const Shape& s) const {
         const std::size_t i = static_cast<std::size_t>(s.src_index);
-        return s.src == ItemKind::Via ? via_box(board.vias[i]) : s.src == ItemKind::Pad ? pad_box(board.pads[i]) : core_box(s, 0);
+        if (s.src == ItemKind::Via) return via_box(board.vias[i]);
+        if (s.src == ItemKind::Pad) return pad_box(board.pads[i]);
+        if (is_round_rect_graphic(s)) return round_rect_graphic_box(board.graphics[i].geom);
+        return core_box(s, 0);
     }
 
     // Does KiCad look at this pair at all? It searches from one item's box, grown by the largest
-    // clearance, for the other's shape, grown as much: a bore much wider than its pad can be
-    // within the clearance and out of that reach.
+    // clearance, for the other's shape, grown as much: a bore much wider than its pad, or a
+    // rounded rectangle whose corner arc shifted outside its rectangle box, can be within the
+    // clearance and out of that reach.
     bool kicad_looks(const Shape& a, const Shape& b) const {
-        if (!a.bored && !b.bored) return true;
+        if (!a.bored && !b.bored && !is_round_rect_graphic(a) && !is_round_rect_graphic(b)) return true;
         auto reaches = [&](const Shape& from, const Shape& to, double margin) {
             BBox f = kicad_box(from), t = core_box(to, margin);
             if (to.src != ItemKind::Edge) grow(t, kicad_box(to));
@@ -2476,7 +2490,9 @@ struct Checker {
         // KiCad 10.0.9 tests the clearance rule before it reports a short, but
         // only attaches that rule to clearance and track crossing findings.
         if (v.type != vt::kShorting) tag(v, req);
-        v.unreported = a->cut || b->cut || !kicad_looks(*a, *b);
+        const bool looks = kicad_looks(*a, *b);
+        if (!a->bored && !b->bored && !looks) return;
+        v.unreported = a->cut || b->cut || !looks;
         v.layers = common;
         out.push_back(std::move(v));
     }
@@ -3230,8 +3246,57 @@ struct Checker {
             for (int l = 1; l < nl - 1; ++l) single(l, false);
         }
         for (auto& s : sheets) s.nets.resize(std::max<std::size_t>(board.nets.size(), 1));
+        auto creep_parent_box = [&](const ItemRef& ref) -> BBox {
+            const std::size_t idx = static_cast<std::size_t>(ref.index);
+            switch (ref.kind) {
+                case ItemKind::Pad: return pad_box(board.pads[idx]);
+                case ItemKind::Via: {
+                    BBox b = via_box(board.vias[idx]);
+                    b.maxx += 1;
+                    b.maxy += 1;
+                    return b;
+                }
+                case ItemKind::Track: {
+                    const Track& t = board.tracks[idx];
+                    if (t.arc && t.curved && !t.geom.line) {
+                        Arc arc = t.geom;
+                        arc.r = std::round(arc.r);
+                        const double grow = t.width > 0 ? 2 * std::ceil(t.width / 2) + 1 : 0;
+                        const BBox box = arc_box(arc, grow);
+                        return {std::round(box.minx), std::round(box.miny), std::round(box.maxx) + 1, std::round(box.maxy) + 1};
+                    }
+                    BBox b = segment_box(t.a, t.b, std::ceil(t.width / 2));
+                    b.maxx += 1;
+                    b.maxy += 1;
+                    return b;
+                }
+                case ItemKind::Zone: {
+                    const Zone& z = board.zones[idx];
+                    BBox b = empty_box();
+                    for (const auto& ring : z.outline)
+                        for (Vec pt : ring) {
+                            b.minx = std::min(b.minx, pt.x);
+                            b.miny = std::min(b.miny, pt.y);
+                            b.maxx = std::max(b.maxx, pt.x);
+                            b.maxy = std::max(b.maxy, pt.y);
+                        }
+                    for (const auto& f : z.fills)
+                        if (!f.poly.empty()) {
+                            const BBox& fb = f.poly.box();
+                            b.minx = std::min(b.minx, fb.minx);
+                            b.miny = std::min(b.miny, fb.miny);
+                            b.maxx = std::max(b.maxx, fb.maxx);
+                            b.maxy = std::max(b.maxy, fb.maxy);
+                        }
+                    return b;
+                }
+                default: return empty_box();
+            }
+        };
         bool in_box = true;
         auto put = [&](int layer, const CoreShape& core, ItemRef ref, int net, int rkey) {
+            const BBox pbox = kicad_mode ? creep_parent_box(ref) : empty_box();
+            const bool has_pbox = kicad_mode && pbox.minx <= pbox.maxx;
             for (const auto& [si, face] : where[static_cast<std::size_t>(layer)]) {
                 auto& list = sheets[static_cast<std::size_t>(si)].nets[static_cast<std::size_t>(net)];
                 std::vector<creep::Piece> ps;
@@ -3251,6 +3316,10 @@ struct Checker {
                 const bool strokes = kicad_mode && (ref.kind == ItemKind::Track || (core.poly && core.r > 0));
                 for (auto& p : ps) {
                     p.stroke = strokes;
+                    if (has_pbox) {
+                        p.has_parent_box = true;
+                        p.parent_box = pbox;
+                    }
                     list.push_back({std::move(p), ref, rkey, in_box});
                 }
             }
@@ -3296,12 +3365,18 @@ struct Checker {
                 p.a = start;
                 p.b = end;
                 p.r = s.r + (half <= std::numbers::pi / 2 ? g.r * (1 - std::cos(half)) : 2 * g.r);
+                const ItemRef aref = ref_of(s, first_edge);
+                const BBox pbox = creep_parent_box(aref);
+                if (pbox.minx <= pbox.maxx) {
+                    p.has_parent_box = true;
+                    p.parent_box = pbox;
+                }
                 for (std::uint64_t m = layers; m; m &= m - 1) {
                     const int l = std::countr_zero(m);
                     if (l >= nl) continue;
                     for (const auto& [si, face] : where[static_cast<std::size_t>(l)]) {
                         p.face = face;
-                        sheets[static_cast<std::size_t>(si)].nets[static_cast<std::size_t>(s.net)].push_back({p, ref_of(s, first_edge), s.rkey, true});
+                        sheets[static_cast<std::size_t>(si)].nets[static_cast<std::size_t>(s.net)].push_back({p, aref, s.rkey, true});
                     }
                 }
                 continue;
@@ -4594,6 +4669,10 @@ struct Checker {
         // triangle of the fill, which can reach further than the triangle; one box round the
         // whole fill is used here, so a pair KiCad misses can be reported.)
         bool unreported = s.cut;
+        if (!s.bored && is_round_rect_graphic(s) && !unreported) {
+            const BBox k = kicad_box(s);
+            if (!BBox{k.minx - lim, k.miny - lim, k.maxx + lim, k.maxy + lim}.overlaps(f.poly.box())) return;
+        }
         if (s.bored && !unreported) {
             const BBox k = kicad_box(s);
             unreported = !BBox{k.minx - lim, k.miny - lim, k.maxx + lim, k.maxy + lim}.overlaps(f.poly.box());

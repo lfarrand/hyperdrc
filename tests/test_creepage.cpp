@@ -915,3 +915,42 @@ TEST_CASE("creepage: over a wall into copper that reaches the rim", "[creepage][
     CHECK(q.target_piece == 1);
 }
 
+TEST_CASE("creepage: KiCad model keeps exact edge witness and parent-box filter", "[creepage][kicad]") {
+    // Seed 104070195: piece 0 is a wide disc overlapping the target (no KiCad circle-circle
+    // connection), while piece 1 is a track starting at piece 0's centre with a valid 0.025 mm
+    // connection. The witness must be piece 1 (the track), not piece 0.
+    Surface s;
+    s.outline = {{0, 0}, {80 * MM, 0}, {80 * MM, 60 * MM}, {0, 60 * MM}};
+    s.kicad = true;
+    Piece pad = disc(55, 55, 0.225);
+    Piece track = capsule(55, 55, 54.288851, 56.160801, 0.125);
+    track.stroke = true;
+    Piece other = disc(55.287318, 54.531014, 0.4);
+    s.source = {pad, track};
+    s.target = {other};
+    Result r = shortest(s, 0.08 * MM);
+    REQUIRE(r.found);
+    CHECK(r.distance == Approx(0.025 * MM).margin(10));
+    CHECK(r.source_piece == 1);
+    CHECK(r.target_piece == 0);
+
+    // Seed 104071134: a post-machined pad has bore radius 0.7 mm, but its parent bounding box
+    // has radius 0.4 mm. GeneratePaths rejects the pair when parent boxes are more than limit apart.
+    Surface p;
+    p.outline = s.outline;
+    p.kicad = true;
+    Piece bored = disc(65, 15, 0.7);
+    bored.has_parent_box = true;
+    bored.parent_box = {64.6 * MM, 14.6 * MM, 65.4 * MM, 15.4 * MM};
+    Piece trk = capsule(66.099999, 13.5, 66.099999, 16.5, 0.1);
+    trk.stroke = true;
+    trk.has_parent_box = true;
+    trk.parent_box = {65.999999 * MM, 13.4 * MM, 66.2 * MM, 16.6 * MM};
+    p.source = {bored};
+    p.target = {trk};
+    CHECK_FALSE(shortest(p, 0.3 * MM).found);
+    Result wide = shortest(p, 1.0 * MM);
+    REQUIRE(wide.found);
+    CHECK(wide.distance == Approx(0.299999 * MM).margin(5));
+}
+

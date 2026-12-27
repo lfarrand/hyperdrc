@@ -510,8 +510,28 @@
     "cause": "KiCad rounds the nearest points of a buried via and a circular cutout before it tests the edge clearance. See round_edge_via."
   },
   {
+    "seed": 104070195,
+    "date": "2026-12-27",
+    "cause": "In KiCad's creepage model, a path from a track starting inside an overlapping post-machined pad must name the track as its witness so the back-layer pad pair is not deduplicated."
+  },
+  {
     "seed": 104070890,
     "date": "2026-12-27",
     "cause": "KiCad skips repeated corners of a round rectangle before it draws the four strokes. An extra stroke of zero length caused an extra clearance finding. See roundrect_ties."
+  },
+  {
+    "seed": 104071134,
+    "date": "2026-12-27",
+    "cause": "KiCad's creepage graph filters item pairs by parent GetBoundingBox(), which excludes post-machining bores on pads and vias."
+  },
+  {
+    "seed": 104072257,
+    "date": "2026-12-27",
+    "cause": "KiCad's edge-clearance R-tree queries a rounded rectangle using its rectangle corners plus half stroke width before CalcArcCenter shifts corner arcs."
+  },
+  {
+    "seed": 104072316,
+    "date": "2026-12-27",
+    "cause": "KiCad's connectivity R-tree indexes a rounded rectangle using its rectangle corners plus half stroke width before CalcArcCenter shifts corner arcs."
   }
 ]

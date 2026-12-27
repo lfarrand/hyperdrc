@@ -198,12 +198,20 @@ struct Core {
     Vec a, b;
     double r = 0;
     bool circle = false;  // for KiCad's model: a circle, not a segment of no length
+    int piece = -1;       // index into the conductor's pieces
+    bool has_parent_box = false;
+    BBox parent_box{};
+};
+
+struct ArcRef {
+    int piece = -1;
+    const Piece* p = nullptr;
 };
 
 struct Group {
     std::vector<Core> cores[2];
     std::vector<const std::vector<Vec>*> polys[2];  // any point inside is on the conductor
-    std::vector<const Piece*> arcs[2];              // KiCad's arc tracks, reached KiCad's way
+    std::vector<ArcRef> arcs[2];                    // KiCad's arc tracks, reached KiCad's way
     bool on(int f) const { return !cores[f].empty() || !polys[f].empty() || !arcs[f].empty(); }
 };
 
@@ -217,16 +225,19 @@ double arc_distance(const KicadArc& a, Vec x) {
 
 Group make_group(const std::vector<Piece>& pieces) {
     Group g;
-    for (const Piece& p : pieces) {
+    for (std::size_t idx = 0; idx < pieces.size(); ++idx) {
+        const Piece& p = pieces[idx];
+        const int pi = static_cast<int>(idx);
         if (p.face != 0 && p.face != 1) throw std::invalid_argument("creepage: a piece's face must be 0 (front) or 1 (back)");
         const auto f = static_cast<std::size_t>(p.face);
         if (p.kicad_arc) {
-            g.arcs[f].push_back(&p);
+            g.arcs[f].push_back({pi, &p});
         } else if (p.poly.size() >= 3) {
-            for (std::size_t i = 0, j = p.poly.size() - 1; i < p.poly.size(); j = i++) g.cores[f].push_back({p.poly[j], p.poly[i], 0});
+            for (std::size_t i = 0, j = p.poly.size() - 1; i < p.poly.size(); j = i++)
+                g.cores[f].push_back({p.poly[j], p.poly[i], 0, false, pi, p.has_parent_box, p.parent_box});
             g.polys[f].push_back(&p.poly);
         } else if (p.poly.empty()) {
-            g.cores[f].push_back({p.a, p.b, p.r, !p.stroke && p.a.x == p.b.x && p.a.y == p.b.y});
+            g.cores[f].push_back({p.a, p.b, p.r, !p.stroke && p.a.x == p.b.x && p.a.y == p.b.y, pi, p.has_parent_box, p.parent_box});
         }
     }
     return g;
@@ -342,6 +353,7 @@ struct Edge {
     int to;
     double cost;
     int first, count;  // its steps in steps_, as walked from the edge's origin
+    int from_piece = -1, to_piece = -1;  // KiCad's model: exact piece indices at conductor endpoints
 };
 
 // The surface's barriers, outline edges and obstacles on a grid, so a straight step is tested
@@ -509,9 +521,9 @@ public:
                 }
                 for (const auto* poly : groups_[g].polys[f])
                     for (Vec v : *poly) face_box_[g][f].add(v, 0);
-                for (const Piece* p : groups_[g].arcs[f]) {
-                    face_box_[g][f].add(p->a, p->r);
-                    face_box_[g][f].add(p->b, p->r);
+                for (const ArcRef& ar : groups_[g].arcs[f]) {
+                    face_box_[g][f].add(ar.p->a, ar.p->r);
+                    face_box_[g][f].add(ar.p->b, ar.p->r);
                 }
             }
         build_grid();
@@ -589,7 +601,7 @@ private:
             });
         for (std::size_t g = 0; g < groups_.size(); ++g)
             for (int f = 0; f < 2; ++f)
-                for (const Piece* a : groups_[g].arcs[f]) take(g, arc_distance(a->arc, p));
+                for (const ArcRef& a : groups_[g].arcs[f]) take(g, arc_distance(a.p->arc, p));
         if (network_) return 2 * std::min({ds, dt, bridge}) - 2 * extra;  // either end may be any conductor
         return std::min(ds, bridge) + std::min(dt, bridge) - 2 * extra;
     }
@@ -640,9 +652,9 @@ private:
                 }
         for (std::size_t g = 0; g < groups_.size(); ++g)
             for (int f = 0; f < 2; ++f)
-                for (const Piece* p : groups_[g].arcs[f]) {
-                    boxes[g].add(p->a, p->r);
-                    boxes[g].add(p->b, p->r);
+                for (const ArcRef& ar : groups_[g].arcs[f]) {
+                    boxes[g].add(ar.p->a, ar.p->r);
+                    boxes[g].add(ar.p->b, ar.p->r);
                 }
         for (std::size_t g = 0; g < groups_.size(); ++g)
             for (int f = 0; f < 2; ++f) {
@@ -789,11 +801,12 @@ private:
         return true;
     }
 
-    void add_edge(int a, int b, double cost, const std::vector<Step>& fwd) {
+    void add_edge(int a, int b, double cost, const std::vector<Step>& fwd, int pa = -1, int pb = -1) {
         const int n = static_cast<int>(fwd.size());
-        adj_[static_cast<std::size_t>(a)].push_back({b, cost, static_cast<int>(steps_.size()), n});
+        const int fa = surface_.kicad ? pa : -1, fb = surface_.kicad ? pb : -1;
+        adj_[static_cast<std::size_t>(a)].push_back({b, cost, static_cast<int>(steps_.size()), n, fa, fb});
         steps_.insert(steps_.end(), fwd.begin(), fwd.end());
-        adj_[static_cast<std::size_t>(b)].push_back({a, cost, static_cast<int>(steps_.size()), n});
+        adj_[static_cast<std::size_t>(b)].push_back({a, cost, static_cast<int>(steps_.size()), n, fb, fa});
         for (int i = n - 1; i >= 0; --i) {
             Step s = fwd[static_cast<std::size_t>(i)];
             std::swap(s.from, s.to);
@@ -803,9 +816,11 @@ private:
 
     // Can a straight step from pa to pb costing `cost` be on a path?
     bool usable(Vec pa, Vec pb, double cost) const { return cost <= limit_ + kTol && clear(pa, pb); }
-    void add_straight(int a, int b, Vec pa, Vec pb, double cost, int f) { add_edge(a, b, cost, {Step{pa, pb, false, {}, 0, cost, f}}); }
-    void link(int a, int b, Vec pa, Vec pb, double cost, int f) {
-        if (usable(pa, pb, cost)) add_straight(a, b, pa, pb, cost, f);
+    void add_straight(int a, int b, Vec pa, Vec pb, double cost, int f, int piece_a = -1, int piece_b = -1) {
+        add_edge(a, b, cost, {Step{pa, pb, false, {}, 0, cost, f}}, piece_a, piece_b);
+    }
+    void link(int a, int b, Vec pa, Vec pb, double cost, int f, int piece_a = -1, int piece_b = -1) {
+        if (usable(pa, pb, cost)) add_straight(a, b, pa, pb, cost, f, piece_a, piece_b);
     }
     // The same from board edge to board edge. KiCad makes those steps once for all layers
     // (GeneratePaths on Edge_Cuts) and tests them against no track.
@@ -920,25 +935,25 @@ private:
                 }
         // Crossing a conductor is free, so of the straight links to one only the shortest clear
         // one matters.
-        std::vector<std::tuple<int, double, Vec>> cand;  // group, length, where it lands
+        std::vector<std::tuple<int, double, Vec, int>> cand;  // group, length, where it lands, piece
         near_cores(f, p.x, p.y, p.x, p.y, limit_ + kTol, [&](const CoreRef& r) {
             if (in_poly[static_cast<std::size_t>(r.g)]) return;
             const Core& c = *r.c;
             if (surface_.kicad) {
-                for (const auto& pc : kicad_point_links(c, p)) cand.emplace_back(r.g, pc.weight, pc.a1);
+                for (const auto& pc : kicad_point_links(c, p)) cand.emplace_back(r.g, pc.weight, pc.a1, c.piece);
                 return;
             }
             const Closest k = closest_point_segment(p, c.a, c.b);
-            if (k.dist <= c.r) cand.emplace_back(r.g, 0.0, p);
-            else if (k.dist - c.r <= limit_ + kTol) cand.emplace_back(r.g, k.dist - c.r, k.pb + unit(p - k.pb) * c.r);
+            if (k.dist <= c.r) cand.emplace_back(r.g, 0.0, p, c.piece);
+            else if (k.dist - c.r <= limit_ + kTol) cand.emplace_back(r.g, k.dist - c.r, k.pb + unit(p - k.pb) * c.r, c.piece);
         });
         std::stable_sort(cand.begin(), cand.end(), [](const auto& x, const auto& y) {
             return std::tie(std::get<0>(x), std::get<1>(x)) < std::tie(std::get<0>(y), std::get<1>(y));
         });
         int done = -1;
-        for (const auto& [g, len, at] : cand) {
+        for (const auto& [g, len, at, piece] : cand) {
             if (g == done || !usable(p, at, len)) continue;
-            add_straight(pn, g, p, at, len, f);
+            add_straight(pn, g, p, at, len, f, -1, piece);
             done = g;
         }
     }
@@ -950,13 +965,31 @@ private:
         });
     }
 
+    // CREEPAGE_GRAPH::GeneratePaths filters parent pairs by parent->GetBoundingBox() before
+    // generating connections. For a bored pad or via that box does not include the bore.
+    bool kicad_parents_near(bool has_a, const BBox& ba, bool has_b, const BBox& bb) const {
+        if (!has_a || !has_b) return true;
+        const double max_d = std::trunc(limit_);
+        const double dx = std::max({0.0, bb.minx - ba.maxx, ba.minx - bb.maxx});
+        const double dy = std::max({0.0, bb.miny - ba.maxy, ba.miny - bb.maxy});
+        if (dx > max_d || dy > max_d) return false;
+        if (max_d <= 3e9) {
+            const std::int64_t ix = static_cast<std::int64_t>(std::llround(dx));
+            const std::int64_t iy = static_cast<std::int64_t>(std::llround(dy));
+            const std::int64_t im = static_cast<std::int64_t>(max_d);
+            return ix * ix + iy * iy <= im * im;
+        }
+        return dx * dx + dy * dy <= max_d * max_d;
+    }
+
     // KiCad's connections from a core to a round hole or cutout (kicad_creep.hpp), or to a slot's
     // end: KiCad holds a slot as two half circles and four points, the ends of its sides.
     void edges_circle_core_kicad(int ci, int g, const Core& k) {
         const Circle C = circles_[static_cast<std::size_t>(ci)];
+        if (!kicad_parents_near(k.has_parent_box, k.parent_box, true, {C.c.x - C.r, C.c.y - C.r, C.c.x + C.r, C.c.y + C.r})) return;
         auto add = [&](Vec wall, Vec copper, double weight) {
             if (weight <= limit_ + kTol && clear(wall, copper))
-                add_straight(tangent_node(ci, wall), g, wall, copper, weight, C.face);
+                add_straight(tangent_node(ci, wall), g, wall, copper, weight, C.face, -1, k.piece);
         };
         const kicad::Circle hole{C.c, C.r};
         const bool slot = C.side.x != 0 || C.side.y != 0;
@@ -1027,8 +1060,10 @@ private:
     std::vector<kicad::Connection> kicad_point_links(const Core& k, Vec p) const {
         return k.circle ? kicad::circle_point({k.a, k.r}, p, limit_) : kicad::segment_point({k.a, k.b, 2 * k.r}, p, limit_);
     }
-    // KiCad's candidate connections between two cores, after KiCad's sifting by position and radius.
+    // KiCad's candidate connections between two cores, after KiCad's sifting by parent box,
+    // position and radius.
     std::vector<kicad::Connection> kicad_links(const Core& x, const Core& y) const {
+        if (!kicad_parents_near(x.has_parent_box, x.parent_box, y.has_parent_box, y.parent_box)) return {};
         const bool cx = x.circle, cy = y.circle;
         const kicad::Segment sx{x.a, x.b, 2 * x.r}, sy{y.a, y.b, 2 * y.r};
         const kicad::Circle ox{x.a, x.r}, oy{y.a, y.r};
@@ -1041,9 +1076,9 @@ private:
         if (cy) return kicad::segment_circle(sx, oy, limit_);
         return kicad::segment_segment(sx, sy, limit_);
     }
-    void add_connections(int g, int h, const std::vector<kicad::Connection>& pcs, int f) {
+    void add_connections(int g, int h, const std::vector<kicad::Connection>& pcs, int f, int pg = -1, int ph = -1) {
         for (const kicad::Connection& pc : pcs)
-            if (usable(pc.a1, pc.a2, pc.weight)) add_straight(g, h, pc.a1, pc.a2, pc.weight, f);
+            if (usable(pc.a1, pc.a2, pc.weight)) add_straight(g, h, pc.a1, pc.a2, pc.weight, f, pg, ph);
     }
     void edges_kicad_arcs(int f) {
         const auto F = static_cast<std::size_t>(f);
@@ -1052,33 +1087,37 @@ private:
             return dot(p - q, p - q) <= t * t;
         };
         for (std::size_t g = 0; g < groups_.size(); ++g)
-            for (const Piece* pa : groups_[g].arcs[F]) {
+            for (const ArcRef& ar : groups_[g].arcs[F]) {
+                const Piece* pa = ar.p;
                 const KicadArc& A = pa->arc;
                 const int gi = static_cast<int>(g);
                 // Other conductors' segments and circles.
                 near_cores(f, A.c.x - A.r, A.c.y - A.r, A.c.x + A.r, A.c.y + A.r, A.width / 2 + limit_ + kTol, [&](const CoreRef& y) {
                     if (y.g == gi || !may_link(gi, y.g)) return;
                     const Core& c = *y.c;
+                    if (!kicad_parents_near(pa->has_parent_box, pa->parent_box, c.has_parent_box, c.parent_box)) return;
                     if (c.circle) {
                         const kicad::Circle k{c.a, c.r};
-                        if (near_enough(A.c, A.r, k.c, std::trunc(k.r))) add_connections(gi, y.g, kicad::arc_circle(A, k, limit_), f);
+                        if (near_enough(A.c, A.r, k.c, std::trunc(k.r)))
+                            add_connections(gi, y.g, kicad::arc_circle(A, k, limit_), f, ar.piece, c.piece);
                     } else {
                         const kicad::Segment k{c.a, c.b, 2 * c.r};
-                        if (near_enough(A.c, A.r, kicad::position_of(k), kicad::radius_of(k))) add_connections(gi, y.g, kicad::arc_segment(A, k, limit_), f);
+                        if (near_enough(A.c, A.r, kicad::position_of(k), kicad::radius_of(k)))
+                            add_connections(gi, y.g, kicad::arc_segment(A, k, limit_), f, ar.piece, c.piece);
                     }
                 });
                 // The board edge's points.
                 for (const Point& pt : points_) {
                     const Node& P = nodes_[static_cast<std::size_t>(pt.node)];
                     if (P.face != f || !near_enough(A.c, A.r, P.at, 0)) continue;
-                    add_connections(gi, pt.node, kicad::arc_point(A, P.at, limit_), f);
+                    add_connections(gi, pt.node, kicad::arc_point(A, P.at, limit_), f, ar.piece, -1);
                 }
             }
         // Curved walls (circle atoms) within reach: KiCad connects an arc to them its own way,
         // which isn't reproduced here (Network::kicad_unreached).
         for (std::size_t g = 0; g < groups_.size(); ++g)
-            for (const Piece* pa : groups_[g].arcs[F]) {
-                const KicadArc& A = pa->arc;
+            for (const ArcRef& ar : groups_[g].arcs[F]) {
+                const KicadArc& A = ar.p->arc;
                 for (const Circle& w : circles_)
                     if (w.face == f && near_enough(A.c, A.r + A.width / 2, w.c, w.r)) {
                         ++unreached_;
@@ -1088,22 +1127,25 @@ private:
         // Arcs of two conductors, swept by x (sifted pairs are no further apart in x than the
         // limit plus both radii). KiCad takes a pair in an order of its own; this takes the
         // earlier conductor's arc first.
-        std::vector<std::pair<int, const Piece*>> all;
+        std::vector<std::pair<int, ArcRef>> all;
         for (std::size_t g = 0; g < groups_.size(); ++g)
-            for (const Piece* pa : groups_[g].arcs[F]) all.emplace_back(static_cast<int>(g), pa);
+            for (const ArcRef& ar : groups_[g].arcs[F]) all.emplace_back(static_cast<int>(g), ar);
         std::sort(all.begin(), all.end(), [](const auto& x, const auto& y) {
-            const double kx = x.second->arc.c.x - x.second->arc.r, ky = y.second->arc.c.x - y.second->arc.r;
-            return kx != ky ? kx < ky : x.first != y.first ? x.first < y.first : x.second < y.second;
+            const double kx = x.second.p->arc.c.x - x.second.p->arc.r, ky = y.second.p->arc.c.x - y.second.p->arc.r;
+            return kx != ky ? kx < ky : x.first != y.first ? x.first < y.first : x.second.p < y.second.p;
         });
         for (std::size_t i = 0; i < all.size(); ++i) {
-            const KicadArc& A = all[i].second->arc;
+            const KicadArc& A = all[i].second.p->arc;
             for (std::size_t j = i + 1; j < all.size(); ++j) {
-                const KicadArc& B = all[j].second->arc;
+                const KicadArc& B = all[j].second.p->arc;
                 if (B.c.x - B.r > A.c.x + A.r + limit_) break;
                 auto [g, h] = std::pair{all[i].first, all[j].first};
                 if (g == h || !may_link(g, h) || !near_enough(A.c, A.r, B.c, B.r)) continue;
-                if (g < h) add_connections(g, h, kicad::arc_arc(A, B, limit_), f);
-                else add_connections(h, g, kicad::arc_arc(B, A, limit_), f);
+                if (!kicad_parents_near(all[i].second.p->has_parent_box, all[i].second.p->parent_box,
+                                        all[j].second.p->has_parent_box, all[j].second.p->parent_box))
+                    continue;
+                if (g < h) add_connections(g, h, kicad::arc_arc(A, B, limit_), f, all[i].second.piece, all[j].second.piece);
+                else add_connections(h, g, kicad::arc_arc(B, A, limit_), f, all[j].second.piece, all[i].second.piece);
             }
         }
     }
@@ -1133,6 +1175,7 @@ private:
             double len;
             Vec pa, pb;
             std::uint32_t xi, yi;  // the two cores (indices into refs_)
+            int px = -1, py = -1;  // conductor piece indices
         };
         auto make = [&](std::uint32_t xi, std::uint32_t yi, Cand& out) {
             const CoreRef &x = refs_[xi], &y = refs_[yi];
@@ -1145,14 +1188,14 @@ private:
                 const kicad::Connection* m = &pcs.front();
                 for (const auto& pc : pcs)
                     if (pc.weight < m->weight) m = &pc;
-                out = {x.g, y.g, m->weight, m->a1, m->a2, xi, yi};
+                out = {x.g, y.g, m->weight, m->a1, m->a2, xi, yi, cx.piece, cy.piece};
                 return true;
             }
             const Closest k = closest_segments(cx.a, cx.b, cy.a, cy.b);
             const double len = std::max(0.0, k.dist - cx.r - cy.r);
             if (len > limit_ + kTol) return false;
             const Vec u = unit(k.pb - k.pa);
-            out = {x.g, y.g, len, k.pa + u * std::min(cx.r, k.dist), k.pb - u * std::min(cy.r, k.dist), xi, yi};
+            out = {x.g, y.g, len, k.pa + u * std::min(cx.r, k.dist), k.pb - u * std::min(cy.r, k.dist), xi, yi, cx.piece, cy.piece};
             return true;
         };
         // Taken in core order (x, then y), the first of equally short links: the least
@@ -1201,7 +1244,7 @@ private:
             std::sort(best.begin(), best.end(), [](const Cand& p, const Cand& q) { return p.h < q.h; });
             std::vector<int> blocked;
             for (const Cand& c : best) {
-                if (usable(c.pa, c.pb, c.len)) add_straight(c.g, c.h, c.pa, c.pb, c.len, f);
+                if (usable(c.pa, c.pb, c.len)) add_straight(c.g, c.h, c.pa, c.pb, c.len, f, c.px, c.py);
                 else blocked.push_back(c.h);
                 slot[static_cast<std::size_t>(c.h)] = -1;
             }
@@ -1230,7 +1273,7 @@ private:
                     bool done = false;
                     for (; e < all.size() && all[e].h == all[k].h; ++e) {
                         if (done || !usable(all[e].pa, all[e].pb, all[e].len)) continue;
-                        add_straight(all[e].g, all[e].h, all[e].pa, all[e].pb, all[e].len, f);
+                        add_straight(all[e].g, all[e].h, all[e].pa, all[e].pb, all[e].len, f, all[e].px, all[e].py);
                         done = true;
                     }
                     k = e;
@@ -1836,6 +1879,8 @@ private:
         for (int v = dst, hops = 0; v != src && static_cast<std::size_t>(hops) <= n; ++hops) {
             const auto [u, i] = from[static_cast<std::size_t>(v)];
             const Edge& e = adj_[static_cast<std::size_t>(u)][i];
+            if (v == dst && e.to_piece >= 0) r.target_piece = e.to_piece;
+            if (u == src && e.from_piece >= 0) r.source_piece = e.from_piece;
             for (int k = e.count - 1; k >= 0; --k) r.path.push_back(steps_[static_cast<std::size_t>(e.first + k)]);
             v = u;
         }
@@ -1897,8 +1942,8 @@ static int end_face(const std::vector<Step>& path, bool front) {
 // The pieces of `source` and `target` that path `r` starts and ends on.
 static void witnesses(Result& r, const std::vector<Piece>& source, const std::vector<Piece>& target) {
     if (!r.found || r.path.empty()) return;
-    r.source_piece = nearest_piece(source, r.path.front().from, end_face(r.path, true));
-    r.target_piece = nearest_piece(target, r.path.back().to, end_face(r.path, false));
+    if (r.source_piece < 0) r.source_piece = nearest_piece(source, r.path.front().from, end_face(r.path, true));
+    if (r.target_piece < 0) r.target_piece = nearest_piece(target, r.path.back().to, end_face(r.path, false));
 }
 
 Result shortest(const Surface& surface, double limit) {

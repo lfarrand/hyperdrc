@@ -462,6 +462,30 @@ TEST_CASE("footprint graphic with repeated layer fields matches full read under 
     CHECK(b_none.edges.empty());
     CHECK(b_none.footprints.empty());
     CHECK(b_none.graphics.empty());
+
+    // Regression for fuzz_board crash-b7dd8dea: a nested (stroke (layer "Edge.Cuts")) or a
+    // quoted "(layer \"F.SilkS\")" inside fp_line is not a direct-child (layer ...) field; the
+    // graphic defaults to F.Cu and must stay present under every selective Reads mask.
+    const std::string nested = R"pcb((kicad_pcb (version 20241229) (net 0 "") (net 1 "GND")
+        (footprint "L:X" (layer "B.Cu") (at 1 2 33) (clearance 0.2)
+            (fp_line (start 3 0) (end 4 0) (stroke (layer "Edge.Cuts")) (width 0.1))
+            (fp_line (start 3 0) (end 4 0) (uuid "(layer \"F.SilkS\")") (width 0.1))
+            (pad "5" thru_hole circle (at 4 0 33) (size 1.4 1.4) (drill 0.7) (layers "*.Cu")))))pcb";
+    const Board nested_full = read_board(nested);
+    const DrcResult nested_drc = run_drc(nested_full, Rules{}, DrcOptions{1});
+    for (const Check& c : all_checks()) {
+        INFO(c.type);
+        DrcOptions co;
+        co.threads = 1;
+        co.checks = CheckSet::none();
+        co.checks.add(c.type);
+        const Board part = read_board(nested, nullptr, 0, c.reads);
+        std::vector<std::string> want, got;
+        for (const auto& v : nested_drc.violations)
+            if (std::string_view(v.type) == c.type) want.push_back(describe(nested_full, v));
+        for (const auto& v : run_drc(part, Rules{}, co).violations) got.push_back(describe(part, v));
+        CHECK(got == want);
+    }
 }
 
 TEST_CASE("footprint property with wide whitespace before Reference matches full run under --only", "[checks]") {

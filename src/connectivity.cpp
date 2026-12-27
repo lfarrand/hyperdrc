@@ -256,7 +256,12 @@ private:
         for (std::size_t i = 0; i < b_.graphics.size(); ++i) {
             const CopperGraphic& g = b_.graphics[i];
             if (g.footprint >= 0 || g.copper.parts.empty()) continue;
-            graphic_id_.emplace_back(add(Kind::Graphic, static_cast<int>(i), g.copper.box, bit(g.layer), bit(g.layer), g.net), i);
+            // EDA_SHAPE::getBoundingBox uses the rectangle corners inflated by half the stroke
+            // width, before CalcArcCenter shifts a rounded corner arc.
+            const BBox box = g.geom.shape == GraphicShape::Rect && g.geom.corner_radius > 0 && g.geom.pts.size() >= 2
+                                 ? segment_box(g.geom.pts[0], g.geom.pts[1], half_of(std::max(0.0, g.geom.width)))
+                                 : g.copper.box;
+            graphic_id_.emplace_back(add(Kind::Graphic, static_cast<int>(i), box, bit(g.layer), bit(g.layer), g.net), i);
         }
         adj_.resize(items_.size());
         grid_ = BoxGrid(items_);

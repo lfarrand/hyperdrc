@@ -63,6 +63,10 @@ struct Piece {
     // For KiCad's model: KiCad holds this capsule as a segment even when a == b (a track or a
     // stroke of no length), and connects that differently from a circle.
     bool stroke = false;
+    // For KiCad's model: the parent item's GetBoundingBox(), which for a bored pad or via does
+    // not include its bore (CREEPAGE_GRAPH::GeneratePaths parent-bbox filter).
+    bool has_parent_box = false;
+    BBox parent_box{};
 };
 
 // Somewhere the path can't go, through the whole board: a capsule (a round hole when a == b, a

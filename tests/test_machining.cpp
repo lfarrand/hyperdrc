@@ -793,3 +793,52 @@ TEST_CASE("a net class drill changes hole spacing and annular width", "[machinin
     CHECK(of(large, vt::kHoleToHole).at(0).actual == 650000);
     CHECK(of(large, vt::kAnnular).at(0).actual == 100000);
 }
+
+TEST_CASE("creepage: post-machined pad witness and parent-box filter match KiCad", "[machining][creepage]") {
+    auto six = [] {
+        Pcb p(false, 4);
+        p.raw("(general (thickness 1.6))");
+        p.edge_rect(0, 0, 80, 60);
+        return p;
+    };
+    auto with_dru = [](const std::string& dru) {
+        Rules r = bare_rules();
+        r.custom = std::make_shared<RuleFile>(parse_rule_file(
+            "(version 1)\n" + dru, {{"F.Cu"}, {"In1.Cu"}, {"In2.Cu"}, {"In3.Cu"}, {"In4.Cu"}, {"B.Cu"}}));
+        return r;
+    };
+    // Seed 104070195: front counterbore makes B92 overlap B95 on F.Cu, so F.Cu reports (track, B95)
+    // and B.Cu independently reports (B92, B95).
+    {
+        Pcb p = six();
+        p.raw(pad("B92", 55, 55, "N4", "",
+                  "thru_hole circle (at 0 0) (size 0.45 0.45) (drill 0.25) "
+                  "(front_post_machining counterbore (size 0.45) (depth 0.04)) "
+                  "(layers \"*.Cu\") (remove_unused_layers yes) (keep_end_layers no)"));
+        p.raw(pad("B95", 55.287318, 54.531014, "N1", "",
+                  "thru_hole circle (at 0 0) (size 0.8 0.8) (drill 0.3) "
+                  "(front_post_machining countersink (size 0.8) (angle 120)) "
+                  "(layers \"*.Cu\") (remove_unused_layers yes) (keep_end_layers yes)"));
+        p.segment(55, 55, 54.288851, 56.160801, 0.25, "F.Cu", "N4");
+        const Board b = read_board(p.str());
+        const DrcResult res = check(b, with_dru("(rule c1 (severity warning) (condition \"A.Type == 'Pad'\") (constraint creepage (min 0.08mm)))"), true);
+        const auto cr = of(res, vt::kCreepage);
+        REQUIRE(cr.size() == 2);
+        CHECK(cr[0].layer != cr[1].layer);
+    }
+    // Seed 104071134: countersunk NPTH pad's parent box (r=0.4 mm) is > 0.3 mm from the In2.Cu track,
+    // so KiCad's GeneratePaths skips it at 0.3 mm and reports it at 1.0 mm.
+    {
+        Pcb p = six();
+        p.raw(pad("B70", 65, 15, "", "",
+                  "np_thru_hole circle (at 0 0) (size 0.8 0.8) (drill 0.8) "
+                  "(front_post_machining countersink (size 1.4) (angle 60)) "
+                  "(layers \"*.Cu\")"));
+        p.segment(65, 15, 63.68581, 15, 0.25, "F.Cu", "");
+        p.segment(35.185076, 14.155379, 34.357865, 17.930471, 0.25, "B.Cu", "N3");
+        p.segment(66.099999, 13.5, 66.099999, 16.5, 0.2, "In2.Cu", "N3");
+        const Board b = read_board(p.str());
+        CHECK(of(check(b, with_dru("(rule c3 (severity warning) (layer inner) (condition \"A.Type == 'Pad'\") (constraint creepage (min 0.3mm)))"), true), vt::kCreepage).empty());
+        CHECK(of(check(b, with_dru("(rule c3 (severity warning) (layer inner) (condition \"A.Type == 'Pad'\") (constraint creepage (min 1.0mm)))"), true), vt::kCreepage).size() == 1);
+    }
+}

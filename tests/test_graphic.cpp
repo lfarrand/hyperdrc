@@ -877,6 +877,42 @@ TEST_CASE("graphic: KiCad checks the arcs of a filled round rectangle against an
     CHECK(hits("(start 20.670648 0) (end 22.067382 1.947260)") == 1);
     CHECK(hits("(start -1 -1) (end 1 1)") == 1);
     CHECK(hits("(start 20 -1) (end 22 1)") == 1);
+
+    // Seed 104072257: KiCad's edge R-tree uses EDA_SHAPE::getBoundingBox() (y_min = 1 nm), so
+    // a 0 nm edge clearance does not query the rounded rectangle even though CalcArcCenter shifts
+    // its 180-degree side arc past y = 0. A positive clearance or 1 nm shift queries and hits it.
+    auto edge_case = [](double y0, double y1, double ec_nm) {
+        Pcb board(false);
+        board.edge_rect(0, 0, 80, 60).raw(
+            gr("rect",
+               "(start 23.77531 " + std::to_string(y0) + ") (end 24.9694 " + std::to_string(y1) + ") (radius 0.520763)",
+               0.1, "D_P", "no"));
+        Rules r = quiet_rules();
+        r.edge_clearance = ec_nm;
+        return check(board.str(), r);
+    };
+    const DrcResult at_zero = edge_case(0.050001, 1.091527, 0);
+    CHECK(count(at_zero, "copper_edge_clearance") == 0);
+    CHECK(at_zero.bores_unreported == 0);
+    CHECK(count(edge_case(0.050001, 1.091527, 2), "copper_edge_clearance") == 1);
+    CHECK(count(edge_case(0.050000, 1.091526, 0), "copper_edge_clearance") == 1);
+
+    // Seed 104072316: KiCad's connectivity R-tree also uses EDA_SHAPE::getBoundingBox()
+    // (x_max = 66.145342 < 66.145343), so the rounded rectangle and segment do not merge nets
+    // and clearance reports KiCad's last-candidate actual (~0.0348 mm).
+    Pcb conn_board(false);
+    conn_board.edge_rect(0, 0, 80, 60)
+        .raw("(gr_rect (start 63.929658 24.210757) (end 66.070342 25.789243) (radius 0.789243) "
+             "(stroke (width 0.15) (type solid)) (fill hatch) (layer \"B.Cu\") (net \"D_N\") (uuid \"r1\"))")
+        .raw("(segment (start 66.295343 25.268118) (end 66.295343 24.731882) (width 0.3) (layer \"B.Cu\") (net \"HV2\") (uuid \"s1\"))");
+    Rules cr = quiet_rules();
+    cr.clearance = 300000;
+    const Board cb = read_board(conn_board.str());
+    const DrcResult cres = run_drc(cb, cr);
+    CHECK(count(cres, "shorting_items") == 0);
+    REQUIRE(count(cres, "clearance") == 1);
+    for (const Violation& v : cres.violations)
+        if (v.type == "clearance") CHECK(v.actual == Approx(34841).margin(50));
 }
 
 TEST_CASE("graphic: holes, the outline and pours", "[graphic][drc]") {

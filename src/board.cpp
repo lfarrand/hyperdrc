@@ -2675,32 +2675,81 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
     // can contain a literal layer expression. Tables can omit the layer.
     if (kw.substr(0, 3) == "fp_") {
         if (!(what & (reads::kCourtyards | reads::kOutline | reads::kCopperGraphics))) return false;
-        const auto at = raw.find("(layer");
-        if (at == std::string_view::npos) return true;
-        // A later layer or layers field overrides this one. Its keyword can
-        // start after whitespace, including a line break.
-        for (auto pos = raw.find('(', at + 1); pos != std::string_view::npos; pos = raw.find('(', pos + 1)) {
-            const auto next = raw.substr(pos + 1);
-            if (next.starts_with("layer") || (!next.empty() && std::isspace(static_cast<unsigned char>(next.front())))) return true;
+        if (raw.find("layer") == std::string_view::npos) return true;
+        // Find direct-child (depth 2) (layer ...) inside `raw`, ignoring nested lists such as
+        // (stroke (layer "Edge.Cuts")) and quoted strings. A direct (layers ...) or escaped
+        // layer name keeps the item for the full loader.
+        std::string_view last_layer;
+        bool found_layer = false;
+        int depth = 0;
+        for (std::size_t i = 0; i < raw.size();) {
+            const char ch = raw[i];
+            if (ch == '"') {
+                for (++i; i < raw.size() && raw[i] != '"'; ++i)
+                    if (raw[i] == '\\' && i + 1 < raw.size()) ++i;
+                if (i < raw.size()) ++i;
+                continue;
+            }
+            if (ch == '(') {
+                ++depth;
+                ++i;
+                if (depth == 2) {
+                    while (i < raw.size() && std::isspace(static_cast<unsigned char>(raw[i]))) ++i;
+                    const std::size_t kw0 = i;
+                    while (i < raw.size() && !std::isspace(static_cast<unsigned char>(raw[i])) &&
+                           raw[i] != '(' && raw[i] != ')' && raw[i] != '"')
+                        ++i;
+                    const std::string_view child_kw = raw.substr(kw0, i - kw0);
+                    if (child_kw == "layers") return true;
+                    if (child_kw == "layer") {
+                        while (i < raw.size() && std::isspace(static_cast<unsigned char>(raw[i]))) ++i;
+                        if (i < raw.size() && raw[i] == '"') {
+                            const std::size_t s0 = ++i;
+                            bool esc = false;
+                            while (i < raw.size() && raw[i] != '"') {
+                                if (raw[i] == '\\') {
+                                    esc = true;
+                                    if (i + 1 < raw.size()) ++i;
+                                }
+                                ++i;
+                            }
+                            if (esc) return true;
+                            last_layer = raw.substr(s0, i - s0);
+                            found_layer = true;
+                            if (i < raw.size()) ++i;
+                        } else if (i < raw.size() && raw[i] != '(' && raw[i] != ')') {
+                            const std::size_t s0 = i;
+                            while (i < raw.size() && !std::isspace(static_cast<unsigned char>(raw[i])) &&
+                                   raw[i] != '(' && raw[i] != ')' && raw[i] != '"')
+                                ++i;
+                            if (raw.substr(s0, i - s0).find('\\') != std::string_view::npos) return true;
+                            last_layer = raw.substr(s0, i - s0);
+                            found_layer = true;
+                        } else {
+                            last_layer = {};
+                            found_layer = true;
+                        }
+                    }
+                }
+                continue;
+            }
+            if (ch == ')') --depth;
+            ++i;
         }
-        const auto rest = raw.substr(at);
+        if (!found_layer) return true;
         // Large footprint drawings can have hundreds of thousands of User.N lines.
-        constexpr std::string_view user = "(layer \"User.";
-        if (rest.starts_with(user)) {
-            const auto end = rest.find_first_not_of("0123456789", user.size());
-            if (end != std::string_view::npos && end > user.size() && rest.substr(end).starts_with("\")")) return false;
+        if (last_layer.starts_with("User.")) {
+            const auto rest = last_layer.substr(5);
+            if (!rest.empty() && rest.find_first_not_of("0123456789") == std::string_view::npos) return false;
         }
-        if (rest.starts_with("(layer \"F.SilkS\")") || rest.starts_with("(layer \"B.SilkS\")") ||
-            rest.starts_with("(layer \"F.Fab\")") || rest.starts_with("(layer \"B.Fab\")")) return false;
-        if (what != reads::kAll && at + 6 < raw.size() && std::isspace(static_cast<unsigned char>(raw[at + 6]))) {
-            std::string_view layer_rest = raw.substr(at + 6);
-            while (!layer_rest.empty() && std::isspace(static_cast<unsigned char>(layer_rest.front()))) layer_rest.remove_prefix(1);
-            if (!layer_rest.empty() && layer_rest[0] == '"') layer_rest.remove_prefix(1);
-            std::string_view name = layer_rest.substr(0, layer_rest.find_first_of("\") \t\r\n\f\v"));
-            if (name.find('\\') != std::string_view::npos) return true;
-            auto ends = [&](std::string_view e) { return name.size() >= e.size() && name.substr(name.size() - e.size()) == e; };
-            return ((what & reads::kCourtyards) && ends("CrtYd")) || ((what & reads::kOutline) && name == "Edge.Cuts") ||
-                   ((what & reads::kCopperGraphics) && ends(".Cu"));
+        if (last_layer == "F.SilkS" || last_layer == "B.SilkS" || last_layer == "F.Fab" || last_layer == "B.Fab") return false;
+        if (what != reads::kAll) {
+            auto ends = [&](std::string_view e) {
+                return last_layer.size() >= e.size() && last_layer.substr(last_layer.size() - e.size()) == e;
+            };
+            if (ends("CrtYd")) return (what & reads::kCourtyards) != 0;
+            if (last_layer == "Edge.Cuts") return (what & reads::kOutline) != 0;
+            return (what & reads::kCopperGraphics) != 0;
         }
     }
     return true;
