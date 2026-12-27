@@ -206,7 +206,11 @@ TEST_CASE("conditions: nets, classes, types and layers", "[dru]") {
     CHECK(eval("A.NetClass == B.NetClass", usbp, &usbn));
     CHECK_FALSE(eval("A.NetClass != B.NetClass", usbp, &usbn));
     CHECK(eval("A.hasNetclass('HS')", clk));
-    CHECK(eval("A.hasNetclass('HS,Fast')", clk));
+    CHECK_FALSE(eval("A.hasNetclass('HS,Fast')", clk));  // each class by itself, not the joined name
+    CHECK(eval("A.hasNetclass('F?st')", clk));
+    CHECK_FALSE(eval("A.hasNetclass('fast')", clk));     // case-sensitive, unlike A.NetClass ==
+    CHECK_FALSE(eval("A.hasNetclass('')", clk));
+    CHECK(eval("A.hasNetclass('Def*')", gnd));
     CHECK(eval("A.hasNetclass('Default')", gnd));
     CHECK_FALSE(eval("A.hasNetclass('USB')", gnd));
     CHECK(eval("A.hasExactNetclass('HS,Fast')", clk));
