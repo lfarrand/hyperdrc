@@ -97,6 +97,7 @@ public:
     // True when KiCad's triangulation has no triangles (empty after 5 um shrink, or every
     // corner dropped by the 50 nm / 32 nm filter in CacheTriangulation).
     bool triangulated_empty() const;
+    bool triangulation_unknown() const { return tri_unknown_; }
     const BBox& box() const { return as_drawn_ ? loops_.box() : edges_.box(); }
 
     // The squared distance between two courtyards, or from the hole axis a-b to one: 0 when they
@@ -123,7 +124,8 @@ private:
     void set_pieces(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces);
     static CourtyardRegion inside(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces, double by);
     static std::optional<CourtyardRegion> triangles_of(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces);
-    static std::shared_ptr<const CourtyardRegion> build_tri_region(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces);
+    static std::shared_ptr<const CourtyardRegion> build_tri_region(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces,
+                                                                 bool& unknown);
     void find_triangles(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces);
     const CourtyardRegion& active(bool triangulated) const;
     bool collides_here(const CoreShape& s) const;
@@ -138,6 +140,7 @@ private:
     // are not known: the least and (with `outline_too_`) the most they can cover.
     bool near_corners_ = false;
     bool outline_too_ = false;
+    bool tri_unknown_ = false;
     std::vector<CourtyardRegion> triangles_;
     // Per-outline filtered region for collides(..., true) when outline_too_ is set (e.g. a
     // courtyard has both an outline with a hole and a separate thin outline).

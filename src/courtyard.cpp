@@ -802,11 +802,16 @@ using Triangle = std::array<P, 3>;
 // The triangles KiCad cuts a ring into, added to `out`: createList and earcutList, up to the point
 // where KiCad finds no ear and adds corners. Then the result is not known, and this is false. The
 // ring starts at KiCad's first corner.
+constexpr std::size_t kMostTriCorners = 20000;
+
 bool add_triangles(const std::vector<P>& ring, std::vector<Triangle>& out) {
+    constexpr std::size_t kNone = static_cast<std::size_t>(-1);
     struct Corner {
         double x, y;
         P p;
         std::size_t prev, next;
+        std::uint32_t z = 0;
+        std::size_t prev_z = kNone, next_z = kNone;
     };
     const std::size_t n = ring.size();
     double sum = 0;
@@ -822,9 +827,36 @@ bool add_triangles(const std::vector<P>& ring, std::vector<Triangle>& out) {
     }
     if (v.size() > 1 && v.back().p == v.front().p) v.erase(v.begin());
     if (v.size() < 3) return true;
+    double minx = v[0].x, maxx = v[0].x, miny = v[0].y, maxy = v[0].y;
     for (std::size_t i = 0; i < v.size(); ++i) {
         v[i].prev = (i + v.size() - 1) % v.size();
         v[i].next = (i + 1) % v.size();
+        minx = std::min(minx, v[i].x);
+        maxx = std::max(maxx, v[i].x);
+        miny = std::min(miny, v[i].y);
+        maxy = std::max(maxy, v[i].y);
+    }
+    auto z_code = [&](double x, double y) -> std::uint32_t {
+        const double lx = maxx > minx ? std::clamp((x - minx) / (maxx - minx), 0.0, 1.0) : 0.0;
+        const double ly = maxy > miny ? std::clamp((y - miny) / (maxy - miny), 0.0, 1.0) : 0.0;
+        auto spread = [](std::uint32_t k) {
+            k = (k | (k << 8)) & 0x00FF00FFu;
+            k = (k | (k << 4)) & 0x0F0F0F0Fu;
+            k = (k | (k << 2)) & 0x33333333u;
+            k = (k | (k << 1)) & 0x55555555u;
+            return k;
+        };
+        return spread(static_cast<std::uint32_t>(lx * 32767.0)) | (spread(static_cast<std::uint32_t>(ly * 32767.0)) << 1);
+    };
+    std::vector<std::size_t> z_order(v.size());
+    std::iota(z_order.begin(), z_order.end(), 0);
+    for (std::size_t i = 0; i < v.size(); ++i) v[i].z = z_code(v[i].x, v[i].y);
+    std::sort(z_order.begin(), z_order.end(), [&](std::size_t a, std::size_t b) {
+        return std::tie(v[a].z, v[a].x, v[a].y, a) < std::tie(v[b].z, v[b].x, v[b].y, b);
+    });
+    for (std::size_t k = 0; k < z_order.size(); ++k) {
+        if (k > 0) v[z_order[k]].prev_z = z_order[k - 1];
+        if (k + 1 < z_order.size()) v[z_order[k]].next_z = z_order[k + 1];
     }
     auto area = [&](std::size_t p, std::size_t q, std::size_t r) {
         return (v[q].y - v[p].y) * (v[r].x - v[q].x) - (v[q].x - v[p].x) * (v[r].y - v[q].y);
@@ -836,8 +868,16 @@ bool add_triangles(const std::vector<P>& ring, std::vector<Triangle>& out) {
     auto is_ear = [&](std::size_t b) {
         const std::size_t a = v[b].prev, c = v[b].next;
         if (area(a, b, c) >= 0) return false;
-        for (std::size_t p = v[c].next; p != a; p = v[p].next)
-            if (in_triangle(p, a, b, c) && area(v[p].prev, p, v[p].next) >= 0) return false;
+        const double tx0 = std::min({v[a].x, v[b].x, v[c].x}), ty0 = std::min({v[a].y, v[b].y, v[c].y});
+        const double tx1 = std::max({v[a].x, v[b].x, v[c].x}), ty1 = std::max({v[a].y, v[b].y, v[c].y});
+        const std::uint32_t min_z = z_code(tx0, ty0), max_z = z_code(tx1, ty1);
+        auto blocks = [&](std::size_t p) {
+            return p != a && p != c && in_triangle(p, a, b, c) && area(v[p].prev, p, v[p].next) >= 0;
+        };
+        for (std::size_t p = v[b].prev_z; p != kNone && v[p].z >= min_z; p = v[p].prev_z)
+            if (blocks(p)) return false;
+        for (std::size_t p = v[b].next_z; p != kNone && v[p].z <= max_z; p = v[p].next_z)
+            if (blocks(p)) return false;
         return true;
     };
     auto sign = [](double a) { return (a > 0) - (a < 0); };
@@ -857,6 +897,8 @@ bool add_triangles(const std::vector<P>& ring, std::vector<Triangle>& out) {
     auto remove = [&](std::size_t i) {
         v[v[i].prev].next = v[i].next;
         v[v[i].next].prev = v[i].prev;
+        if (v[i].prev_z != kNone) v[v[i].prev_z].next_z = v[i].next_z;
+        if (v[i].next_z != kNone) v[v[i].next_z].prev_z = v[i].prev_z;
     };
     std::size_t at = v.size() - 1, stop = at;
     while (v[at].prev != v[at].next) {
@@ -1114,8 +1156,7 @@ CourtyardRegion CourtyardRegion::inside(const std::vector<std::pair<P, P>>& piec
 // and are no holes. Clipper2 gives each ring so that its area is over 0 and its last corner is the
 // one with the lowest y (then the highest x): true for 3,822 of 3,822 random outlines in KiCad.
 std::optional<CourtyardRegion> CourtyardRegion::triangles_of(const std::vector<std::pair<P, P>>& pieces) {
-    constexpr std::size_t kMostCorners = 500;  // the time is their number squared or more
-    if (pieces.size() > kMostCorners) return std::nullopt;
+    if (pieces.size() > kMostTriCorners) return std::nullopt;
     bool touching = false;
     std::vector<std::vector<P>> rings = rings_of(pieces, touching);
     if (touching || (rings.empty() && !pieces.empty())) return std::nullopt;
@@ -1234,10 +1275,14 @@ static bool fracture_holes(const std::vector<P>& outer, const std::vector<std::v
     return true;
 }
 
-std::shared_ptr<const CourtyardRegion> CourtyardRegion::build_tri_region(const std::vector<std::pair<P, P>>& pieces) {
+std::shared_ptr<const CourtyardRegion> CourtyardRegion::build_tri_region(const std::vector<std::pair<P, P>>& pieces, bool& unknown) {
+    unknown = false;
     bool touching = false;
     std::vector<std::vector<P>> rings = rings_of(pieces, touching);
-    if (touching || rings.empty()) return nullptr;
+    if (touching || rings.empty()) {
+        unknown = true;
+        return nullptr;
+    }
     struct Group {
         std::vector<P> outer;
         double area = 0;
@@ -1285,7 +1330,7 @@ std::shared_ptr<const CourtyardRegion> CourtyardRegion::build_tri_region(const s
             for (const auto& h : g.holes) push_ring(h);
             continue;
         }
-        if (gp.size() <= 500) {
+        if (gp.size() <= kMostTriCorners) {
             const auto o_last = std::min_element(g.outer.begin(), g.outer.end(), [](P a, P b) { return a.y != b.y ? a.y < b.y : a.x > b.x; });
             std::rotate(g.outer.begin(), o_last + 1, g.outer.end());
             for (std::vector<P>& h : g.holes) {
@@ -1299,8 +1344,8 @@ std::shared_ptr<const CourtyardRegion> CourtyardRegion::build_tri_region(const s
                 continue;
             }
         }
-        push_ring(g.outer);
-        for (const auto& h : g.holes) push_ring(h);
+        unknown = true;
+        return nullptr;
     }
     auto out = std::make_shared<CourtyardRegion>();
     out->loops_ = Polygon(std::move(kept_rings));
@@ -1327,7 +1372,7 @@ void CourtyardRegion::find_triangles(const std::vector<std::pair<P, P>>& pieces)
     // Not known: between the outline and the area the triangles cover for certain.
     outline_too_ = true;
     triangles_.push_back(inside(pieces, kTriangleError));
-    tri_region_ = build_tri_region(pieces);
+    tri_region_ = build_tri_region(pieces, tri_unknown_);
 }
 
 bool CourtyardRegion::triangulated_empty() const { return active(true).empty(); }
