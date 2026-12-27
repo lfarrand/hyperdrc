@@ -5991,13 +5991,13 @@ struct Checker {
             }
             case GraphicShape::Arc: {
                 if (gm.pts.size() < 3) return false;
-                if (kicad_norm(p - gm.pts[0]) <= maxdist || kicad_norm(p - gm.pts[2]) <= maxdist) return true;
-                Arc arc;
-                if (!make_kicad_arc(gm.pts[0], gm.pts[1], gm.pts[2], arc))
-                    return test_segment_hit(p, gm.pts[0], gm.pts[2], maxdist);
-                const Vec centre = gm.arc_centre ? *gm.arc_centre : arc.c;
-                const double r = kicad_radius(gm.pts[0] - centre);
-                const Vec rel = p - centre;
+                const DrawnArc da = gm.arc_centre
+                                        ? DrawnArc{*gm.arc_centre, gm.arc_reversed ? gm.pts[2] : gm.pts[0],
+                                                   gm.arc_reversed ? gm.pts[0] : gm.pts[2]}
+                                        : drawn_arc(gm.pts[0], gm.pts[1], gm.pts[2]);
+                if (kicad_norm(p - da.start) <= maxdist || kicad_norm(p - da.end) <= maxdist) return true;
+                const double r = kicad_radius(da.start - da.centre);
+                const Vec rel = p - da.centre;
                 const double d = kicad_norm(rel);
                 if (gm.filled) {
                     if (d > r + maxdist) return false;
@@ -6005,12 +6005,12 @@ struct Checker {
                     return false;
                 }
                 auto norm_deg = [](double deg) {
-                    deg = std::fmod(deg, 360.0);
-                    return deg < 0 ? deg + 360.0 : deg;
+                    while (deg < 0.0) deg += 360.0;
+                    while (deg >= 360.0) deg -= 360.0;
+                    return deg;
                 };
-                double sa = norm_deg(kicad_angle_deg(gm.pts[0] - centre));
-                double ea = norm_deg(kicad_angle_deg(gm.pts[2] - centre));
-                if (cross(gm.pts[1] - gm.pts[0], gm.pts[2] - gm.pts[0]) < 0) std::swap(sa, ea);
+                const double sa = norm_deg(kicad_angle_deg(da.start - da.centre));
+                const double ea = norm_deg(kicad_angle_deg(da.end - da.centre));
                 const double pa = norm_deg(kicad_angle_deg(rel));
                 return ea > sa ? (pa >= sa && pa <= ea) : (pa >= sa || pa <= ea);
             }

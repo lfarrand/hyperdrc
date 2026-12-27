@@ -535,18 +535,52 @@ TEST_CASE("connection_width graphic hit boundaries match KiCad 10.0.9 TestSegmen
     const char* rule_200 = R"((rule graphic_min (condition "A.Type == 'Graphic' || B.Type == 'Graphic'") (constraint connection_width (min 0.2mm))))";
     const char* rule_100 = R"((rule graphic_min (condition "A.Type == 'Graphic' || B.Type == 'Graphic'") (constraint connection_width (min 0.1mm))))";
 
-    // Segment TestSegmentHit boundaries (diag, near, segdiag, segdeep): distance < (maxdist + 1).
+    // Segment TestSegmentHit boundaries (diag, near, segdiag): distance < (maxdist + 1).
     for (const char* line : {
              R"((gr_line (start 9.22 11.0946) (end 9.8 12) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
              R"((gr_line (start 9.22 11.094099) (end 9.8 12) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
              R"((gr_line (start 9.155564 11.249563) (end 10 12) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
-             R"((gr_line (start 9.155564 11.230564) (end 10 12) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
          }) {
         CAPTURE(line);
         test::Pcb p(false);
         p.raw(neck_188).raw(line);
         const Board b = read_board(p.str());
         CHECK(necks(b, widths(b, 100000, rule_200)).size() == 1);
+    }
+
+    // segdeep: diagonal segment at distance 220000.72 nm from the 0.150 mm neck hits (< 220001 nm).
+    {
+        test::Pcb p(false);
+        p.raw(neck_150).raw(
+            R"((gr_line (start 9.155564 11.230564) (end 10 12) (stroke (width 0.04) (type default)) (layer "F.Cu")))");
+        const Board b = read_board(p.str());
+        CHECK(necks(b, widths(b, 100000, rule_200)).size() == 1);
+    }
+
+    // Copper arc radius uses KiCad's post-swap start endpoint (offset6rev0/rev1 hit, offset-6rev0/rev1 miss).
+    for (const char* arc : {
+             R"((gr_arc (start 10.22 10.075006) (mid 9.22 11.075) (end 10.22 12.075006) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+             R"((gr_arc (start 10.22 12.075006) (mid 9.22 11.075) (end 10.22 10.075006) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+             R"((gr_arc (start 10.22 10.074992) (mid 9.22 11.075) (end 10.22 12.074992) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+             R"((footprint "F" (layer "F.Cu") (at 0 0) (fp_arc (start 10.22 10.075006) (mid 9.22 11.075) (end 10.22 12.075006) (stroke (width 0.04) (type default)) (layer "F.Cu"))))",
+         }) {
+        CAPTURE(arc);
+        test::Pcb p(false);
+        p.raw(neck_150).raw(arc);
+        const Board b = read_board(p.str());
+        CHECK(necks(b, widths(b, 100000, rule_200)).size() == 1);
+    }
+    for (const char* arc : {
+             R"((gr_arc (start 10.22 10.074994) (mid 9.22 11.075) (end 10.22 12.074994) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+             R"((gr_arc (start 10.22 12.074994) (mid 9.22 11.075) (end 10.22 10.074994) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+             R"((gr_arc (start 10.22 10.075008) (mid 9.22 11.075) (end 10.22 12.075008) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+             R"((footprint "F" (layer "F.Cu") (at 0 0) (fp_arc (start 10.22 10.074994) (mid 9.22 11.075) (end 10.22 12.074994) (stroke (width 0.04) (type default)) (layer "F.Cu"))))",
+         }) {
+        CAPTURE(arc);
+        test::Pcb p(false);
+        p.raw(neck_150).raw(arc);
+        const Board b = read_board(p.str());
+        CHECK(necks(b, widths(b, 100000, rule_200)).empty());
     }
 
     // Filled rect/poly Collide boundaries (rectedge, rectout, polyedge): exact dist == maxdist misses.
