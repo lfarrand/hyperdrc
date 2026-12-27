@@ -62,6 +62,8 @@ def summary(report, limit=MAX_LISTED):
     if counts:
         head += " (" + ", ".join("%s: %d" % kv for kv in sorted(counts.items())) + ")"
     lines = [head + " in %.3f s." % report.get("seconds", 0.0)]
+    if report.get("complete") is False:
+        lines.append("The check is incomplete. Run KiCad's DRC.")
     for item in v[:limit]:
         lines.append("  " + item.get("description", item.get("type", "?")))
     if len(v) > limit:
@@ -78,10 +80,15 @@ def summary(report, limit=MAX_LISTED):
         unchecked.append("%d track joint(s)" % stats["track_joints_unchecked"])
     if stats.get("track_lengths_unchecked"):
         unchecked.append("%d track length(s)" % stats["track_lengths_unchecked"])
+    if stats.get("net_lengths_unchecked"):
+        unchecked.append("%d net length(s)" % stats["net_lengths_unchecked"])
+    if stats.get("items_not_checked"):
+        unchecked.append("%d items of a kind HyperDRC does not check" % stats["items_not_checked"])
     if unchecked:
         lines.append("")
         lines.append("Not checked yet: %s. Run KiCad's DRC for those." % ", ".join(unchecked))
-    notes = [n for n in report.get("notes", []) if "custom rules" in n or "no project" in n]
+    notes = [n for n in report.get("notes", []) if "custom rules" in n or "no project" in n
+             or n.startswith("fromTo() selected different items")]
     if notes:
         lines.append("")
         lines.extend(notes)

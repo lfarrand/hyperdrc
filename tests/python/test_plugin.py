@@ -96,6 +96,14 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(self.action.command("hd", "b.kicad_pcb", pro, "r.json")[-2:], ["--project", pro])
         self.assertNotIn("--project", self.action.command("hd", "b", None, "r"))
 
+    def test_incomplete_path_without_violations(self):
+        note = "fromTo() selected different items in another search order."
+        report = {"violations": [], "complete": False, "notes": [note]}
+        text = self.action.summary(report)
+        self.assertIn("The check is incomplete. Run KiCad's DRC.", text)
+        self.assertIn(note, text)
+        self.assertNotIn("incomplete", self.action.summary({"complete": True}))
+
     def test_summary(self):
         report = {"seconds": 0.0123, "counts": {"clearance": 2, "track_width": 1},
                   "violations": [{"description": "clearance: one"}, {"type": "clearance"}, {"description": "w"}],
@@ -113,13 +121,16 @@ class HelperTests(unittest.TestCase):
         self.assertIn("Not checked yet: 7 pads. Run", s)
         s = self.action.summary({"violations": [], "seconds": 0, "stats": {"zones": 4, "zones_not_checked": 2}})
         self.assertIn("Not checked yet: 2 zones (not filled). Run", s)
+        s = self.action.summary({"violations": [], "seconds": 0, "stats": {"zones_not_checked": 1, "items_not_checked": 3}})
+        self.assertIn("Not checked yet: 1 zones (not filled), 3 items of a kind HyperDRC does not check. Run", s)
+        self.assertNotIn("Not checked", self.action.summary({"violations": [], "stats": {"items_not_checked": 0}}))
         self.assertNotIn("Not checked", self.action.summary({"violations": [], "stats": {"zones": 3, "zones_not_checked": 0}}))
         self.assertNotIn("Not checked", self.action.summary({"violations": [], "stats": {"pads_not_checked": 0}}))
         self.assertEqual(self.action.summary({"violations": [{"description": "x"}], "seconds": 1}), "1 violation in 1.000 s.\n  x")
 
     def test_unchecked_tracks(self):
-        stats = {"track_joints_unchecked": 2, "track_lengths_unchecked": 1}
-        self.assertIn("Not checked yet: 2 track joint(s), 1 track length(s).",
+        stats = {"track_joints_unchecked": 2, "track_lengths_unchecked": 1, "net_lengths_unchecked": 3}
+        self.assertIn("Not checked yet: 2 track joint(s), 1 track length(s), 3 net length(s).",
                       self.action.summary({"stats": stats}))
         self.assertNotIn("Not checked", self.action.summary({"stats": dict.fromkeys(stats, 0)}))
 
@@ -136,8 +147,9 @@ class HelperTests(unittest.TestCase):
         with open(board, "w") as f:
             f.write(BOARD)
         report = self.action.run_check(os.environ["HD_BIN"], board, None)
-        self.assertEqual(report["counts"], {"clearance": 1})
-        self.assertIn("1 violation (clearance: 1)", self.action.summary(report))
+        # Each track touches nothing, so it is dangling too.
+        self.assertEqual(report["counts"], {"clearance": 1, "track_dangling": 2})
+        self.assertIn("3 violations (clearance: 1, track_dangling: 2)", self.action.summary(report))
 
 
 class PluginTests(unittest.TestCase):
@@ -232,6 +244,8 @@ class PluginTests(unittest.TestCase):
                     for track in tracks:
                         f.write('(segment (start %g %g) (end %g %g) (width %g) (layer "F.Cu") (net 1))' % track)
                     f.write(")")
+                with open(base + ".kicad_pro", "w") as f:     # the tracks' ends are not the subject here
+                    f.write('{"board": {"design_settings": {"rule_severities": {"track_dangling": "ignore"}}}}')
                 with open(base + ".kicad_dru", "w") as f:
                     f.write("(version 1)\n" + rules)
                 messages = []
@@ -251,7 +265,7 @@ class PluginTests(unittest.TestCase):
         action, p = self.plugin(messages)
         p.Run()
         text, style = messages[-1]
-        self.assertIn("1 violation (clearance: 1)", text)
+        self.assertIn("3 violations (clearance: 1, track_dangling: 2)", text)
         self.assertIn("Not checked yet: 1 zones (not filled)", text)
         self.assertEqual(style, 1 | 4)
 

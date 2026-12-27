@@ -13,6 +13,7 @@ namespace hd {
 // Other checks can still use the original pad geometry.
 using PadOutlines = std::unordered_map<const PadCopper*, Polygon>;
 PadOutlines pad_outlines(const Board& board, double max_error);
-Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links, const PadOutlines& outlines);
+Connectivity compute_connectivity(const Board& b, bool propagate, bool track_links, const PadOutlines& outlines,
+                                  bool track_vias = false, unsigned threads = 1);
 
 }  // namespace hd

@@ -1,0 +1,5 @@
+(version 1)
+(rule "off_exact" (condition "A.existsOnLayer('In3.Cu') && A.NetName == 'EX1'") (constraint disallow track))
+(rule "off_wild" (condition "A.existsOnLayer('*.Cu') && A.NetName == 'EX2'") (constraint disallow track))
+(rule "via_in3" (condition "A.existsOnLayer('In3.Cu') && A.NetName == 'BUR'") (constraint disallow via))
+(rule "via_bcu" (condition "A.existsOnLayer('B.Cu') && A.NetName == 'BLI'") (constraint disallow via))

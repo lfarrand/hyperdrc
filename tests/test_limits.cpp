@@ -175,8 +175,10 @@ TEST_CASE("the report is written in small pieces, with and without its timing", 
 
 TEST_CASE("hyperdrc --max-per-type", "[limits][cli]") {
     auto in = hd::test::write_tmp("limits.kicad_pcb", crowded_board());
+    auto pro = hd::test::write_tmp("limits.kicad_pro",
+        R"({"board":{"design_settings":{"rules":{"min_track_width":0,"min_via_diameter":0,"min_via_annular_width":0,"min_through_hole_diameter":0},"rule_severities":{"track_dangling":"ignore","via_dangling":"ignore","unconnected_items":"ignore","isolated_copper":"ignore","starved_thermal":"ignore"}}}})");
     hd::test::write_tmp("limits.kicad_dru", kCreepRule);
-    const std::vector<std::string> base{"--input", in.string(), "--no-project"};
+    const std::vector<std::string> base{"--input", in.string(), "--project", pro.string()};
     auto with = [&](std::vector<std::string> more) {
         more.insert(more.begin(), base.begin(), base.end());
         return run(more);

@@ -64,6 +64,7 @@ class Tree(unittest.TestCase):
                 {"file": os.path.join(src, "b.cpp"), "lines": lines({1: 1}), "functions": [function("main", 1, 1)]},
                 dict(header, lines=lines({1: 1, 2: 0, 3: 0}))]}}
         self.boards = []
+        self.comparisons = []
         self.hyperdrc_rc = 0
         self.gcov_result = None        # (exit code, stdout, stderr) in place of the JSON
         self.no_counters_for = None
@@ -80,9 +81,13 @@ class Tree(unittest.TestCase):
             if self.gcov_result:
                 return subprocess.CompletedProcess(cmd, *self.gcov_result)
             return subprocess.CompletedProcess(cmd, 0, json.dumps(self.gcov[os.path.basename(cmd[-1])[:-len(".gcda")]]), "")
-        self.boards.append(cmd[cmd.index("--input") + 1])
-        self.assertIn("--creepage-kicad", cmd)
-        self.assertIn("--all-track-errors", cmd)
+        board = cmd[cmd.index("--input") + 1]
+        if "--timing" in cmd:
+            self.boards.append(board)
+            self.assertIn("--creepage-kicad", cmd)
+            self.assertIn("--all-track-errors", cmd)
+        else:
+            self.comparisons.append((board, cmd[cmd.index("-q") + 1:]))
         self.assertNotIn("GCOV_PREFIX_STRIP", env)
         for source, p in self.notes.items():
             if source != self.no_counters_for:
@@ -160,6 +165,46 @@ class GateTests(Tree):
         self.main()
         with open(old, encoding="utf-8") as f:
             self.assertEqual(f.read(), "unit tests")
+
+    def test_physical_creepage_runs_on_creepage_fixtures_only(self):
+        slot = os.path.join(self.tmp, "creep_slot.kicad_pcb")
+        plain = os.path.join(self.tmp, "plain.kicad_pcb")
+        other = os.path.join(self.tmp, "other_rule.kicad_pcb")
+        commented = os.path.join(self.tmp, "comment_only.kicad_pcb")
+        for p in (slot, plain, other, commented):
+            self.write(p)
+        self.write(os.path.join(self.tmp, "creep_slot.kicad_dru"), "(version 1) (rule \"r#1\" (constraint creepage (min 1mm)))\n")
+        self.write(os.path.join(self.tmp, "other_rule.kicad_dru"), "(version 1) (rule r (constraint clearance (min 0.2mm)))\n")
+        self.write(os.path.join(self.tmp, "comment_only.kicad_dru"), "(version 1)\n# creepage is disabled here\n(rule r (constraint clearance (min 0.2mm)))\n")
+        cc.run_boards("hd", [slot, plain, other, commented], self.tmp, self.runner, jobs=1)
+        self.assertEqual(self.boards, [slot, plain, other, commented])
+        self.assertEqual(self.comparisons, [(slot, ["--all-track-errors"])])
+
+    def test_invalid_json_report_fails_physical_creepage_run(self):
+        self.write(os.path.join(self.root, "tests/kicad/one.kicad_dru"), "(version 1) (rule r (constraint creepage (min 1mm)))\n")
+        run = self.runner
+
+        def bad_json(cmd, **kw):
+            res = run(cmd, **kw)
+            if cmd[0] != "gcov" and "--timing" not in cmd:
+                self.write(cmd[cmd.index("--report") + 1], "{bad")
+            return res
+        self.runner = bad_json
+        self.set_baseline(7, a_cpp=7)
+        self.assertNoNumber("invalid report")
+
+    def test_physical_creepage_nonzero_exit_fails_coverage(self):
+        self.write(os.path.join(self.root, "tests/kicad/one.kicad_dru"), "(version 1) (rule r (constraint creepage (min 1mm)))\n")
+        run = self.runner
+
+        def fail_phys(cmd, **kw):
+            res = run(cmd, **kw)
+            if cmd[0] != "gcov" and "--timing" not in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "phys failed")
+            return res
+        self.runner = fail_phys
+        self.set_baseline(7, a_cpp=7)
+        self.assertNoNumber("hyperdrc failed on")
 
 
 class MissingDataTests(Tree):

@@ -158,8 +158,8 @@ class PlacementTests(unittest.TestCase):
     def test_unknown_items_are_errors(self):
         with self.assertRaisesRegex(ValueError, "unknown item: dimension"):
             mm.Placement().item(["dimension"])
-        with self.assertRaisesRegex(ValueError, "unknown item in a footprint: fp_line"):
-            mm.Placement().item(mm.parse("(footprint (at 0 0) (fp_line (start 0 0)))"))
+        with self.assertRaisesRegex(ValueError, "unknown item in a footprint: fp_unknown"):
+            mm.Placement().item(mm.parse("(footprint (at 0 0) (fp_unknown (start 0 0)))"))
 
 
 class CutTests(unittest.TestCase):
@@ -584,6 +584,158 @@ class PlantedFaultTests(Tmp):
                          self.faulty(left_tracks_lost))
         self.assertEqual(rc, 1, out.getvalue())
         self.assertTrue([d for d in os.listdir(self.tmp) if d.endswith("-mirror")])
+
+    def test_unrelated_circle_does_not_hide_missing_via_dangling(self):
+        for label, extra in [
+            ("remote_silkscreen_circle",
+             '(gr_circle (center 80 80) (end 81 80) (stroke (width 0.05) (type solid)) (fill no) (layer "F.SilkS") (uuid "%s"))'),
+            ("remote_copper_circle",
+             '(gr_circle (center 80 80) (end 81 80) (stroke (width 0.05) (type solid)) (fill no) (layer "F.Cu") (uuid "%s"))'),
+            ("colocated_silkscreen_circle",
+             '(gr_circle (center 10 10) (end 10.3 10) (stroke (width 0.05) (type solid)) (fill no) (layer "F.SilkS") (uuid "%s"))'),
+        ]:
+            with self.subTest(label):
+                case = pf.Case(888, 0)
+                case.net("V")
+                case.add('(gr_rect (start 0 0) (end 100 100) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % case.uuid())
+                case.add('(via (at 10 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "%s"))' % case.uuid())
+                case.add(extra % case.uuid())
+                change = mm.transform(case, "move")
+                before = mm.check(case, os.path.join(self.tmp, label + "_a"), HD_BIN, False)
+                after = mm.check(change.case, os.path.join(self.tmp, label + "_b"), HD_BIN, False)
+                self.assertEqual(mm.compare(before, after, change)[0], [])
+                after["violations"] = [v for v in after["violations"] if v["type"] != "via_dangling"]
+                diffs, expected = mm.compare(before, after, change)
+                self.assertEqual(len(diffs), 1)
+                self.assertEqual(diffs[0]["type"], "via_dangling")
+                self.assertEqual(expected, 0)
+
+    def test_grazing_copper_arc_allows_via_dangling_tolerance(self):
+        self.assertFalse(mm.via_near_copper_arc(set(), None))
+        case = pf.Case(889, 0)
+        case.net("V")
+        via_u = case.uuid()
+        case.add('(via (at 78 45) (size 0.8) (drill 0.25) (layers "F.Cu" "B.Cu") (net 1) (uuid "%s"))' % via_u)
+        case.add('(arc (start 75.27692 45) (mid 76.413462 45.568271) (end 77.550005 45) (width 0.1) (layer "B.Cu") (net 1) (uuid "%s"))' % case.uuid())
+        self.assertTrue(mm.via_near_copper_arc({via_u}, case))
+
+        # Blind via on F.Cu..In1.Cu does not match a B.Cu arc or distant items.
+        blind = pf.Case(890, 0)
+        blind.net("V")
+        bv = blind.uuid()
+        blind.add('(via blind (at 10 10) (drill 0.25) (layers "F.Cu" "In1.Cu") (padstack (layer "F.Cu" (size 0.6))) (net 1) (uuid "%s"))' % bv)
+        blind.add('(gr_arc (start 10.35 9) (mid 10.35 10) (end 10.35 11) (stroke (width 0.1)) (layer "B.Cu") (uuid "%s"))' % blind.uuid())
+        self.assertFalse(mm.via_near_copper_arc({bv}, blind))
+
+        # Filled copper circle, cubic Bezier, footprint fp_arc, and pad arc primitive grazing the via.
+        for extra in [
+            '(gr_circle (center 11.35 10) (end 10.35 10) (stroke (width 0.1)) (fill solid) (layer "F.Cu") (uuid "%s"))',
+            '(gr_curve (pts (xy 10.35 8) (xy 10.35 9) (xy 10.35 11) (xy 10.35 12)) (stroke (width 0.1)) (layer "In1.Cu") (uuid "%s"))',
+            '(footprint "L:A" (layer "F.Cu") (at 10 10 0) (fp_arc (start 0.35 -1) (mid 0.35 0) (end 0.35 1) (stroke (width 0.1)) (layer "F.Cu") (uuid "%s")))',
+            '(footprint "L:B" (layer "F.Cu") (at 10 10 0) (pad "1" smd custom (at 0 0 0) (size 0.1 0.1) (layers "*.Cu") (primitives (gr_arc (start 0.35 -1) (mid 0.35 0) (end 0.35 1) (width 0.1))) (uuid "%s")))',
+        ]:
+            c = pf.Case(891, 0)
+            c.net("V")
+            u = c.uuid()
+            c.add('(via blind (at 10 10) (size 0.6) (drill 0.25) (layers "F.Cu" "In1.Cu") (net 1) (uuid "%s"))' % u)
+            c.add(extra % c.uuid())
+            self.assertTrue(mm.via_near_copper_arc({u}, c), extra[:20])
+        self.assertAlmostEqual(mm._point_to_segment_mm(1.0, 1.0, (1.0, 1.0), (1.0, 1.0)), 0.0)
+        self.assertAlmostEqual(mm._point_to_arc_mm(0.0, 1.0, (0.0, 0.0), (1.0, 0.0), (2.0, 0.0)), 1.0)
+        self.assertAlmostEqual(mm._point_to_arc_mm(0.0, 1.0, (0.0, 0.0), (0.0, -1.0), (1.0, 0.0)), math.hypot(0.0, 1.0))
+
+    def test_via_padstack_diameter_uses_common_copper_layer(self):
+        # A via with 0.6 mm on F.Cu and 1.2 mm on B.Cu must not use B.Cu's 1.2 mm diameter
+        # to allow a missing via_dangling against an F.Cu arc 0.3 mm outside the F.Cu pad.
+        for diam, x, want_near in [(0.6, 10.65, False), (1.2, 10.65, False), (1.2, 10.35, True)]:
+            with self.subTest(diam=diam, x=x):
+                case = pf.Case(888, 0)
+                case.net("V")
+                case.add('(gr_rect (start 0 0) (end 100 100) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % case.uuid())
+                u = case.uuid()
+                case.add('(via (at 10 10) (size 0.6) (drill 0.3) (padstack (mode custom) (layer "B.Cu" (size %g))) (layers "F.Cu" "B.Cu") (net 1) (uuid "%s"))' % (diam, u))
+                case.add('(segment (start 10 10) (end 8 10) (width 0.1) (layer "B.Cu") (net 1) (uuid "%s"))' % case.uuid())
+                case.add('(arc (start %.3f 9) (mid %.3f 10) (end %.3f 11) (width 0.1) (layer "F.Cu") (net 1) (uuid "%s"))' % (x + 1, x, x + 1, case.uuid()))
+                change = mm.transform(case, "move")
+                self.assertEqual(mm.via_near_copper_arc({u}, change.case), want_near)
+                if not want_near:
+                    before = mm.check(case, os.path.join(self.tmp, "l_%g_%g_a" % (diam, x)), HD_BIN, False)
+                    after = mm.check(change.case, os.path.join(self.tmp, "l_%g_%g_b" % (diam, x)), HD_BIN, False)
+                    self.assertEqual(mm.compare(before, after, change)[0], [])
+                    after["violations"] = [v for v in after["violations"] if v["type"] != "via_dangling"]
+                    diffs, expected = mm.compare(before, after, change)
+                    self.assertEqual((len(diffs), expected), (1, 0))
+
+    def test_via_padstack_inner_fallback_and_size_order(self):
+        # Covers KiCad read_via_stack() semantics:
+        # 1) "Inner" layer name in front_inner_back maps to In1.Cu..In30.Cu.
+        # 2) Omitted B.Cu in front_inner_back inherits the grouped inner size.
+        # 3) Later (size ...) after (padstack (mode custom) (layer "F.Cu" ...)) overwrites F.Cu.
+        specs = [
+            ("inner",
+             '(via (at 10 10) (size 0.6) (drill 0.3) (padstack (mode front_inner_back) (layer "Inner" (size 0.4)) (layer "B.Cu" (size 0.6))) (layers "F.Cu" "B.Cu") (net 1) (uuid "%s"))',
+             "B.Cu", "In2.Cu"),
+            ("fallback",
+             '(via (at 10 10) (size 0.6) (drill 0.3) (padstack (mode front_inner_back) (layer "In1.Cu" (size 0.4))) (layers "F.Cu" "B.Cu") (net 1) (uuid "%s"))',
+             "F.Cu", "B.Cu"),
+            ("order",
+             '(via (at 10 10) (padstack (mode custom) (layer "F.Cu" (size 0.6))) (size 0.4) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "%s"))',
+             "B.Cu", "F.Cu"),
+        ]
+        for label, via_tpl, seg_layer, arc_layer in specs:
+            for x, want_near in [(10.35, False), (10.25, True), (10.249, False)]:
+                with self.subTest(label=label, x=x):
+                    case = pf.Case(888, 2)
+                    case.net("V")
+                    case.add('(gr_rect (start 0 0) (end 100 100) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % case.uuid())
+                    u = case.uuid()
+                    case.add(via_tpl % u)
+                    case.add('(segment (start 10 10) (end 8 10) (width 0.1) (layer "%s") (net 1) (uuid "%s"))' % (seg_layer, case.uuid()))
+                    case.add('(arc (start %.3f 9) (mid %.3f 10) (end %.3f 11) (width 0.1) (layer "%s") (net 1) (uuid "%s"))' % (x + 1, x, x + 1, arc_layer, case.uuid()))
+                    change = mm.transform(case, "move")
+                    self.assertEqual(mm.via_near_copper_arc({u}, change.case), want_near)
+                    if x == 10.35:
+                        before = mm.check(case, os.path.join(self.tmp, "%s_%g_a" % (label, x)), HD_BIN, False)
+                        after = mm.check(change.case, os.path.join(self.tmp, "%s_%g_b" % (label, x)), HD_BIN, False)
+                        self.assertEqual(mm.compare(before, after, change)[0], [])
+                        after["violations"] = [v for v in after["violations"] if v["type"] != "via_dangling"]
+                        diffs, expected = mm.compare(before, after, change)
+                        self.assertEqual((len(diffs), expected), (1, 0))
+        # Unknown padstack mode falls back safely to F.Cu size; pre-mode layer writes F.Cu.
+        self.assertEqual(mm._via_layer_radii(mm.parse('(via (size 0.6) (padstack (mode unknown) (layer "B.Cu" (size 1.2))))')), (0.3, {}))
+        self.assertEqual(mm._via_layer_radii(mm.parse('(via (size 0.6) (padstack (layer "In1.Cu" (size 0.8)) (mode custom) (layer "In2.Cu" (size 1.0))))')), (0.4, {0: 0.4, 2: 0.5}))
+        self.assertEqual(mm._via_layer_radii(mm.parse('(via (size 0.6) (padstack (mode front_inner_back) (layer "In2.Cu" (size 0.8)) (layer "F.SilkS" (size 2.0))))'))[1][31], 0.4)
+
+    def test_via_repeated_layers_late_type_and_remove_unused_layers(self):
+        # 1) Repeated (layers ...): last field wins (F.Cu..In1.Cu excludes In2.Cu).
+        # 2) Late via type: (layers "F.Cu" "In1.Cu") before `blind` stays through-hole (F.Cu..B.Cu).
+        # 3) remove_unused_layers: inner layer uses bare drill/2 (0.15 mm), not nominal pad (0.30 mm).
+        specs = [
+            ("repeat", "blind", '(layers "F.Cu" "In2.Cu") (layers "F.Cu" "In1.Cu")', [(10.35, False), (10.349, False)]),
+            ("late", "", '(layers "F.Cu" "In1.Cu") blind', [(10.35, True), (10.349, False)]),
+            ("unused", "", '(layers "F.Cu" "B.Cu") (remove_unused_layers yes)', [(10.35, False), (10.349, False), (10.20, True), (10.199, False)]),
+            ("keep_ends", "", '(layers "F.Cu" "B.Cu") (remove_unused_layers yes) (keep_end_layers yes)', [(10.35, False), (10.20, True)]),
+            ("start_end", "", '(layers "F.Cu" "B.Cu") (start_end_only yes)', [(10.35, False), (10.20, True)]),
+        ]
+        for label, word, layers, checks in specs:
+            for x, want_near in checks:
+                with self.subTest(label=label, x=x):
+                    case = pf.Case(888, 2)
+                    case.net("V")
+                    case.add('(gr_rect (start 0 0) (end 100 100) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "%s"))' % case.uuid())
+                    u = case.uuid()
+                    case.add('(via %s (at 10 10) (size 0.6) (drill 0.3) %s (net 1) (uuid "%s"))' % (word, layers, u))
+                    case.add('(segment (start 10 10) (end 8 10) (width 0.1) (layer "F.Cu") (net 1) (uuid "%s"))' % case.uuid())
+                    case.add('(arc (start %.3f 9) (mid %.3f 10) (end %.3f 11) (width 0.1) (layer "In2.Cu") (net 1) (uuid "%s"))' % (x + 1, x, x + 1, case.uuid()))
+                    change = mm.transform(case, "move")
+                    self.assertEqual(mm.via_near_copper_arc({u}, change.case), want_near)
+                    if label in ("repeat", "unused") and x == 10.35:
+                        before = mm.check(case, os.path.join(self.tmp, "%s_%g_a" % (label, x)), HD_BIN, False)
+                        after = mm.check(change.case, os.path.join(self.tmp, "%s_%g_b" % (label, x)), HD_BIN, False)
+                        self.assertEqual(mm.compare(before, after, change)[0], [])
+                        after["violations"] = [v for v in after["violations"] if v["type"] != "via_dangling"]
+                        diffs, expected = mm.compare(before, after, change)
+                        self.assertEqual((len(diffs), expected), (1, 0))
 
 
 if __name__ == "__main__":

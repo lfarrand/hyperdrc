@@ -1,0 +1,7 @@
+(version 1)
+(rule gap (constraint diff_pair_gap (max 0.6mm)))
+(rule length (condition "!A.inDiffPair('G*')") (constraint diff_pair_uncoupled (max 2mm)))
+(rule quiet (condition "A.inDiffPair('G*')") (severity ignore) (constraint diff_pair_gap (max 0.5mm)))
+(rule first (condition "A.NetName == 'G*+'") (constraint diff_pair_uncoupled (max 1mm)))
+(rule second (condition "A.NetName == 'G*-'") (constraint diff_pair_uncoupled (min 0mm)))
+(rule single (condition "A.inDiffPair('S*')") (severity error) (constraint diff_pair_uncoupled (max 0mm)))

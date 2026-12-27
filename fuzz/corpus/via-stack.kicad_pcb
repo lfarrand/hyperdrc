@@ -1,0 +1,6 @@
+(kicad_pcb (layers (0 F.Cu signal) (4 In1.Cu signal) (6 In2.Cu signal) (2 B.Cu signal))
+ (via (at 0 0) (size 0.6) (drill 0.3) (layers F.Cu B.Cu) (net GND)
+  (padstack (mode custom) (layer In1.Cu (size 0.900001)) (layer B.Cu (size 0.4))))
+ (segment (start 0.45 0) (end 4 0) (layer In1.Cu) (width 0.2) (net GND))
+ (via (at 4 0) (size 0.6) (drill 0.3) (layers F.Cu B.Cu) (net GND)
+  (padstack (mode front_inner_back) (layer Inner (size 0.8)))))

@@ -1,0 +1,3 @@
+(version 1)
+(rule outline (condition "B.NetName == 'probe' && A.intersectsArea('cut')") (constraint clearance (min 0.12mm)))
+(rule fill (condition "B.NetName == 'D' && A.intersectsKeepout('cut')") (constraint clearance (min 0.12mm)))

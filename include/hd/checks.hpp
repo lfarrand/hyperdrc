@@ -26,11 +26,13 @@ inline constexpr Reads kZones = 1u << 3;           // zones and rule areas: outl
 inline constexpr Reads kZoneFills = 1u << 4;       // the filled polygons of the zones
 inline constexpr Reads kOutline = 1u << 5;         // Edge.Cuts graphics
 inline constexpr Reads kCourtyards = 1u << 6;      // F.CrtYd and B.CrtYd graphics
-inline constexpr Reads kCopperGraphics = 1u << 7;  // graphics and text on copper layers (counted only)
-inline constexpr Reads kAll = (1u << 8) - 1;
+inline constexpr Reads kCopperGraphics = 1u << 7;  // graphics on copper layers
+inline constexpr Reads kText = 1u << 8;            // board and footprint text items
+inline constexpr Reads kAll = (1u << 9) - 1;
 // What decides the net of an item, and what a rule condition can see. A check that names a net
-// or evaluates a custom rule needs all of it: a pad gives its net to the tracks that touch it.
-inline constexpr Reads kNetItems = kTracks | kVias | kPads | kZones;
+// or evaluates a custom rule needs all of it: pads and zone fills give their net to copper that
+// touches them.
+inline constexpr Reads kNetItems = kTracks | kVias | kPads | kZones | kZoneFills | kCopperGraphics;
 }  // namespace reads
 
 struct Check {

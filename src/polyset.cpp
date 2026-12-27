@@ -353,7 +353,8 @@ PolySet simplify(PolySet input) {
     return unite(input);
 }
 
-PolySet offset(const PolySet& input, std::int32_t distance, Join join, std::int32_t max_error) {
+static PolySet offset_impl(const PolySet& input, std::int32_t distance, Join join, std::int32_t max_error,
+                           bool simplify_output) {
     using namespace Clipper2Lib;
     // KiCad takes abs(int) and Clipper2 converts the magnitude to int for a single point.
     if (distance == INT32_MIN) throw std::overflow_error("offset magnitude outside the KiCad range");
@@ -375,9 +376,45 @@ PolySet offset(const PolySet& input, std::int32_t distance, Join join, std::int3
     const double segments = std::round(360 / step);
     engine.ArcTolerance(radius * (1 - std::cos(std::numbers::pi / segments)));
     PolyTree64 tree;
-    engine.Execute(distance, tree);
+    if (simplify_output) {
+        // SHAPE_POLY_SET::inflate2 calls SimplifyPaths but discards its
+        // return value. The positive union consumes the original paths.
+        Paths64 paths;
+        engine.Execute(distance, paths);
+        Clipper64 c;
+        c.PreserveCollinear(false);
+        c.AddSubject(paths);
+        if (!c.Execute(ClipType::Union, FillRule::Positive, tree))
+            throw std::runtime_error("polyset: Clipper2 could not unite the offset paths");
+    } else {
+        engine.Execute(distance, tree);
+    }
     if (engine.ErrorCode()) throw std::runtime_error("Clipper2 could not offset the polygons");
     return from_tree(tree);
+}
+
+PolySet offset(const PolySet& input, std::int32_t distance, Join join, std::int32_t max_error) {
+    return offset_impl(input, distance, join, max_error, false);
+}
+
+bool thin_glyph(const Region& glyph, std::int32_t minimum) {
+    // DRC_TEST_PROVIDER_TEXT_DIMS::Run, KiCad 10.0.9. Each cached glyph
+    // has one outline. SHAPE_POLY_SET::Area uses the absolute ring areas.
+    constexpr std::int32_t low_def = 20000;
+    const auto half = minimum / 2;
+    const auto inner = simplify(offset({glyph}, -half, Join::Square, low_def));
+    if (inner.size() != 1 || inner.front().holes.size() != glyph.holes.size()) return true;
+    auto glyph_area = [](const Region& region) {
+        double a = std::abs(kicad_area(region.outline));
+        for (const auto& hole : region.holes) a -= std::abs(kicad_area(hole));
+        return a;
+    };
+    const double before = glyph_area(glyph);
+    if (before == 0) return false;
+    const auto restored = offset_impl(inner, half, Join::Square, low_def, true);
+    double after = 0;
+    for (const auto& region : restored) after += glyph_area(region);
+    return std::abs(after - before) / before > 0.1;
 }
 
 double signed_area(const Ring& r) {

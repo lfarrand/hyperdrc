@@ -1,0 +1,127 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0
+      },
+      "rule_severities": {
+        "via_dangling": "ignore"
+      }
+    }
+  },
+  "meta": {
+    "filename": "netclass_patterns.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      },
+      {
+        "name": "Strong",
+        "priority": 1,
+        "clearance": 0.39
+      }
+    ],
+    "meta": {
+      "version": 4
+    },
+    "netclass_patterns": [
+      {
+        "netclass": "Strong",
+        "pattern": "A|B"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "(C|D)"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "E?"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "F??"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "G."
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "H.."
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "J?"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "K."
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "L\\xE9"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "M\\u00e9"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "N\\xE4\\xE9"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "P\\u0100"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "Q[^\\xE9]"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "(R\u00e9)+"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "S\\101"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "T\\041"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "U[\\300-\\377]"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "V\\056"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "(W)\\1"
+      },
+      {
+        "netclass": "Strong",
+        "pattern": "X+"
+      }
+    ]
+  }
+}

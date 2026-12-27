@@ -233,7 +233,7 @@ PadHit custom_hit(const PadCopper& c, Vec p, double max_error) {
         } else if (part.curved) {
             depth = part.radius - closest_segment_arc(p, p, part.geom).dist;
         } else {
-            depth = part.radius - closest_segments(p, p, part.a, part.b).dist;
+            depth = solid_radius(c, part) - closest_segments(p, p, part.a, part.b).dist;
         }
         if (depth > unsure) return PadHit::Yes;
         near = near || depth >= -unsure;
@@ -242,6 +242,8 @@ PadHit custom_hit(const PadCopper& c, Vec p, double max_error) {
 }
 
 }  // namespace
+
+bool inside_pad_polygon(const std::vector<P>& poly, P p) { return point_inside(poly, p); }
 
 std::optional<TrackJoint> track_joint(const Track& ta, const Track& tb) {
     const P a0 = to_p(ta.a), a1 = to_p(ta.b), b0 = to_p(tb.a), b1 = to_p(tb.b);

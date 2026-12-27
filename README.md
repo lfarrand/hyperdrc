@@ -8,49 +8,84 @@ without waiting for a full DRC each time. The binary is `hyperdrc`. It reads the
 semantics, and reports violations with KiCad's names in a JSON report. A KiCad action plugin
 runs it on the open board in one click.
 
-**Status: in development (after v0.1).** It checks the copper of tracks, arcs, vias, pads
-and zone fills against each other, the board outline and rule areas: copper clearance (net
-classes, diff pair gaps, pad and footprint overrides, net ties), shorts, crossing tracks, hole
-clearance, hole to hole, co-located holes, copper to edge, track width, via diameter, drill
-size (vias and pads), annular ring (vias and pads), keepouts (`items_not_allowed`), the
-angle between connected tracks and the length of each track (when a custom rule asks), and the
-board's custom rules (`.kicad_dru`), area and courtyard conditions included, and creepage
+**Status: in development (after v0.1).** It checks the copper of tracks, arcs, vias, pads,
+graphics and zone fills against each other, the board outline and rule areas: copper clearance (net
+classes, diff pair gaps, tuning profiles, pad and footprint overrides, net ties), shorts,
+crossing tracks, hole clearance, hole to hole, co-located holes, copper to edge, track width,
+via diameter, drill size (vias and pads), annular ring (vias and pads), dangling tracks and
+vias, missing connections, isolated copper, starved thermal reliefs, keepouts
+(`items_not_allowed`), track angles, track segment lengths, net and path lengths
+(`length_out_of_range`), group and differential-pair skew (`skew_out_of_range`), via counts
+(`too_many_vias`), differential pair gaps (`diff_pair_gap_out_of_range`), differential pair
+uncoupled lengths (`diff_pair_uncoupled_length_too_long`), missing tuning profiles
+(`missing_tuning_profile`), custom rules (`.kicad_dru`, including `fromTo()`, groups, sheets,
+area and courtyard conditions), courtyard overlaps, malformed and missing courtyards,
+holes inside courtyards, tracks on machined layers and track ends off a via centre (when enabled), and creepage
 (exact shortest paths over the board's surface: the physical one by default, KiCad's with
 `--creepage-kicad`). Like KiCad, it
-first gives tracks and vias the net of the pads they touch and works out where vias and pads
-have copper.
+first gives tracks, vias and board graphics the net of the pads they touch. It determines where vias and pads
+have copper. For a net with separate copper clusters, it reports one missing
+connection for each link needed to join the clusters. Board graphics connect
+tracks, vias, pads and zone fills on the same copper layer.
+A `fromTo()` rule can select different paths in KiCad. If changing the order
+of the neighbours changes the answer to a call that a rule evaluates, HyperDRC marks
+the check incomplete. When two tracks near a pour can query the same area
+with `intersectsArea()` and `intersectsKeepout()` and a different track
+order changes a reported finding, HyperDRC reports board order and marks
+the check incomplete. See `docs/USER_GUIDE.md` for these limits.
+For each stored zone fill, HyperDRC looks for a path to
+a pad and counts thermal spokes. It marks the check incomplete if a custom pad
+needs a polygon union that it cannot calculate.
 
-CI uses KiCad 10.0.9. In local comparisons on 2026-12-25, HyperDRC matched every
-finding in scope across the 13 KiCad demo boards and all test boards. There were no missed or extra
-findings in the checks that the two tools share. All severities agreed. KiCad stopped at its reporting limits
-for some checks. This prevented comparison of 222 more findings.
+HyperDRC checks text height, stroke thickness and mirroring. Project limits apply to
+silkscreen text. Custom rules can specify limits on other layers. For outline fonts,
+HyperDRC checks the saved glyphs of board text boxes when it can verify the text
+and angle. A positive minimum with unresolved glyphs makes the check incomplete.
+HyperDRC does not select a substitute font.
+
+CI uses KiCad 10.0.9. On 2026-12-27, HyperDRC matched 4,644 findings in saved
+KiCad reports for 13 demo boards and 134 test boards. All severities agreed.
+KiCad stopped at its reporting limits before it could confirm 233 more findings.
+Two outline font thickness findings on `tinytapeout-demo` are outside the comparison.
+
+On `vme-wren`, KiCad reported 34 or 35 length findings on the same file.
+HyperDRC selects a 31.904442 mm path for `/DDR4-PS.DM1`. When KiCad selects a
+path that measures 32.0021 mm at its display precision, HyperDRC misses one
+finding against the 32 mm limit. This still fails the [strict comparison](docs/BENCHMARKS.md#path-selection-on-vme-wren).
 
 At a clearance limit, HyperDRC uses KiCad's integer tests for turned pads and zone fills.
 For round drills it checks co-location first. It then rounds the centre distance to
 whole nm and subtracts each truncated radius. In KiCad's creepage model it rounds
 the distance between circle centres and keeps the fractional gap between track ends.
 HyperDRC checks three-point circles and the chords that KiCad uses for large arcs,
-outline polygons and Bezier curves. HyperDRC marks the check incomplete for backdrills,
-tertiary drills and post-machining on pads and vias, and for an outline arc in the format
+outline polygons and Bezier curves. HyperDRC marks the check incomplete for an outline arc in the format
 before KiCad 6. A circle specified with a centre and an end point is supported if its
 radius is less than about 1.074 m. The annular width check marks a report incomplete
 if it cannot combine the outlines of pads with the same number.
 
+HyperDRC reads backdrills, counterbores and countersinks on vias and pads. It uses the bore
+shape to test track ends on each layer the bore reaches. A zone cannot connect
+to a pad or via on that layer. KiCad can miss copper that remains around a
+narrow bore. HyperDRC marks the check incomplete if other copper is too close.
+
 CI checks the demo boards, the test boards, 200 fixed seeds and all previous failed seeds in
 [the regression list](tools/parity_seeds.json). A missed or extra
 finding fails the comparison. CI reports the results for the private MPS Switching Cell
-board separately. The job publishes summary numbers only. It marks failed or
-incomplete checks in the summary. Those results do not determine whether the comparison passes.
+board separately. The job publishes only fixed labels and summary numbers. Each
+creepage model has its own row. If a run fails, times out or is incomplete, the
+row gives its status instead of a finding count. Both the CI job and
+[`creepage_summary.py`](tools/creepage_summary.py) reject missing or invalid
+reports and measurements. A complete check can have zero findings. These results
+do not affect the comparison gate.
 
 The [speed measurements](docs/BENCHMARKS.md) used KiCad 10.0.8. On the same machine,
 HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson board took
 0.66 s in HyperDRC and 48 s in KiCad. The 70 MB vme-wren board took 0.80 s and 114 s.
 
-Not checked yet: connectivity (unconnected and
-dangling items, isolated copper, starved thermals), copper graphics and text (on the board or
-in footprints: a board that has any is not called clean by the creepage check), silkscreen,
-solder mask and courtyard overlap. Use it for fast iteration and KiCad's
-DRC as the final sign-off; see [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
+KiCad must still check silkscreen, solder mask and the copper geometry of text.
+Copper graphics and text on the board or in footprints make creepage checks incomplete.
+Use HyperDRC after each edit and KiCad's DRC for the final check. See the
+[roadmap](docs/ROADMAP.md) for the next steps.
 
 New here? Start with the [user guide](docs/USER_GUIDE.md).
 
@@ -82,6 +117,8 @@ The rules come from `board.kicad_pro` next to the board, as in KiCad: the board-
 constraints, net classes (explicit assignments and patterns, KiCad 6 to 10 formats, with
 KiCad 9's multiple classes per net and priorities), diff pair gaps, and rule severities
 (`ignore` drops a type, `warning` labels it); and the custom rules in `board.kicad_dru`.
+Conditions can use item properties such as `A.Pin_Type`, `A.Layer_Top` and `A.Start_X`.
+The [property list](tools/kicad_properties.json) gives the status for each class and name.
 Any option overrides the project. The table gives the defaults for `--no-project`.
 When a board has no project file and you omit `--no-project`, HyperDRC uses KiCad's
 [board setup defaults](docs/USER_GUIDE.md), including the minimum sizes.
@@ -106,7 +143,7 @@ With `--input -`, HyperDRC reads the board from standard input. It then finds no
 | `--min-clearance-um N` | 0 | Board-wide floor under every clearance. |
 | `--netclass NAME=N` | | Clearance of net class NAME (`Default` sets the Default class). Repeatable. |
 | `--net-class NET=NAME` | | Assign net NET to class NAME. Repeatable. |
-| `--netclass-pattern PAT=NAME` | | Nets matching PAT (whole-name wildcard with `*` and `?`, or a regular expression; case-sensitive, like KiCad) are in class NAME. Repeatable. |
+| `--netclass-pattern PAT=NAME` | | Nets matching PAT (whole-name wildcard with `*` and `?`, or a regular expression; case-sensitive, like KiCad) are in class NAME. Repeatable. See [limits on long patterns](docs/USER_GUIDE.md). |
 | `--min-track-width-um N` | 0 (off) | Minimum track width. |
 | `--min-via-diameter-um N` | 0 (off) | Minimum via diameter. |
 | `--min-drill-um N` | 0 (off) | Minimum via drill (KiCad's minimum through hole). |
@@ -170,7 +207,8 @@ of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exac
 
 `tools/parity_fuzz.py` adds randomised parity: it generates small boards from a seed (2 to 6
 layers, tracks, arcs both ways, every via type, every pad shape at any rotation, filled pours,
-rule areas, net classes and custom rules), with geometry placed at the rules' thresholds, and
+board and footprint text, rule areas, net classes and custom rules), with geometry placed at
+the rules' thresholds, and
 compares both checkers' findings the same way. KiCad fills the pours and saves the board first;
 then the two checkers read the saved file. `kicad-compare` runs 200 fixed seeds and then the seeds in
 `tools/parity_seeds.json`. It fails if a check is incomplete or a finding or its severity differs. If KiCad gives different
@@ -184,7 +222,11 @@ Confirm the cause before you add a seed to the list.
 and 9 from KiCad's repository, and `kicad-cli pcb upgrade` writes a copy of each in the format of
 KiCad 10. HyperDRC must give the same findings for the old board and for the copy, with the board's
 own rules and with strict rules that give many findings. `kicad-compare` runs it and fails on a
-difference.
+difference. The microwave demo uses the KiCad 5 format (20171130). The comparison ignores new
+IDs that KiCad assigns to text, pads and graphics in this format. A graphic without a net or an ID
+can touch copper. The order of the new IDs determines whether KiCad reports a short or a
+clearance violation. The comparison accepts this change only at zero distance. The severity,
+layer, required clearance and number of findings must still agree.
 
 `tools/corpus.py` checks HyperDRC against KiCad on a second corpus of 37 real open-hardware boards
 from 37 public GitHub repositories (`tools/corpus.json`, KiCad 6 to 10 formats). The boards are

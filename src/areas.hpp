@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core_shape.hpp"
+#include "courtyard.hpp"
 #include "hd/board.hpp"
 #include "hd/polygon.hpp"
 
@@ -21,14 +22,14 @@ namespace hd {
 struct Courtyard {
     Polygon poly;           // every closed outline (even-odd: an outline inside another is a hole)
     Polygon first;          // the first outline only (what keepouts test, as KiCad's Outline(0))
-    bool malformed = false; // the graphics don't close (KiCad: "not a single, closed shape")
+    CourtyardContours contours;  // the same outlines and holes, as KiCad has them
+    bool malformed = false;      // the graphics don't close, or cross (KiCad: "not a single, closed shape")
     bool empty() const { return poly.empty(); }
 };
 
-// Courtyard graphics to closed outlines: closed shapes as they are, lines and arcs chained end
-// to start within `chain_eps`; arcs as chords within `max_error`. Any open chain: malformed
-// (and an empty courtyard, as KiCad then uses none).
-Courtyard build_courtyard(const std::vector<FpGraphic>& graphics, double max_error = 5000, double chain_eps = 20000);
+// Courtyard graphics to closed outlines (courtyard_contours). Any open chain: malformed, and
+// an empty courtyard, as KiCad then uses none.
+Courtyard build_courtyard(const std::vector<FpGraphic>& graphics);
 
 // The distance from a core to a polygon's edges (the boundary only: 0 when they cross, and
 // not 0 for a core well inside), or at least `limit`.

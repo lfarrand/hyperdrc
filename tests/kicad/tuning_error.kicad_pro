@@ -1,0 +1,128 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0
+      },
+      "rule_severities": {
+        "track_dangling": "ignore",
+        "unconnected_items": "ignore",
+        "tuning_profile_track_geometries": "error",
+        "missing_tuning_profile": "error"
+      }
+    }
+  },
+  "meta": {
+    "filename": "tuning_error.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      },
+      {
+        "name": "Pair",
+        "priority": 0,
+        "tuning_profile": "Pair",
+        "clearance": 0.3,
+        "diff_pair_gap": 0.27
+      },
+      {
+        "name": "Single",
+        "priority": 1,
+        "tuning_profile": "Single",
+        "clearance": 0.3,
+        "diff_pair_gap": 0.27
+      },
+      {
+        "name": "Ghost",
+        "priority": 2,
+        "tuning_profile": "Ghost",
+        "clearance": 0.3,
+        "diff_pair_gap": 0.27
+      },
+      {
+        "name": "Unused",
+        "priority": 3,
+        "tuning_profile": "Unused",
+        "clearance": 0.3,
+        "diff_pair_gap": 0.27
+      }
+    ],
+    "meta": {
+      "version": 5
+    },
+    "netclass_patterns": [
+      {
+        "pattern": "USB*",
+        "netclass": "Pair"
+      },
+      {
+        "pattern": "SIG",
+        "netclass": "Single"
+      },
+      {
+        "pattern": "MISSING",
+        "netclass": "Ghost"
+      }
+    ]
+  },
+  "tuning_profiles": {
+    "meta": {
+      "version": 0
+    },
+    "tuning_profiles_impedance_geometric": [
+      {
+        "profile_name": "Single",
+        "type": 0,
+        "target_impedance": 50,
+        "enable_time_domain_tuning": true,
+        "via_prop_delay": 7500000,
+        "via_overrides": [],
+        "layer_entries": [
+          {
+            "signal_layer": "F.Cu",
+            "top_reference_layer": "F.Cu",
+            "bottom_reference_layer": "B.Cu",
+            "width": 200000,
+            "diff_pair_gap": 150000,
+            "delay": 6000000
+          }
+        ]
+      },
+      {
+        "profile_name": "Pair",
+        "type": 1,
+        "target_impedance": 90,
+        "enable_time_domain_tuning": true,
+        "via_prop_delay": 7500000,
+        "via_overrides": [],
+        "layer_entries": [
+          {
+            "signal_layer": "F.Cu",
+            "top_reference_layer": "F.Cu",
+            "bottom_reference_layer": "B.Cu",
+            "width": 200000,
+            "diff_pair_gap": 150000,
+            "delay": 6000000
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+(version 1)
+(rule zone_connection (condition "A.intersectsArea('zone_connection')") (constraint zone_connection thermal_reliefs))
+(rule min_resolved_spokes (condition "A.intersectsArea('min_resolved_spokes')") (constraint min_resolved_spokes 2))
+(rule thermal_relief_gap (condition "A.intersectsArea('thermal_relief_gap')") (constraint thermal_relief_gap (min 0.2mm)))
+(rule creepage (condition "A.intersectsArea('creepage')") (constraint creepage (min 4mm)))
+(rule edge_clearance (condition "A.intersectsArea('edge_clearance')") (constraint edge_clearance (min 0.5mm)))

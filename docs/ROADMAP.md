@@ -40,8 +40,8 @@ CI also fails on any extra finding.
 9. [x] **Custom rules (`.kicad_dru`)**: the rule language, applied to every item kind.
 10. [x] **Custom rules with geometry conditions**: `intersectsArea`, `enclosedByArea`,
        `intersectsKeepout`/`insideArea`, `intersectsCourtyard` (front, back), custom
-       `disallow` rules, `A.Net`, `A.Fabrication_Property`. No rule is left "not applied" on
-       vme-wren, Jetson or the MPS Switching Cell board, and all three match KiCad exactly.
+       `disallow` rules, `A.Net`, `A.Fabrication_Property`. At that stage, the checks in
+       scope matched KiCad on vme-wren, Jetson and the MPS Switching Cell board.
 
 Missed: the Jetson board's 0.6 s target (0.66 s on the 2-core benchmark VM,
 [BENCHMARKS.md](BENCHMARKS.md)).
@@ -59,23 +59,24 @@ Items 1 to 20 (planned 2026-11-18):
   HyperDRC doesn't check, stage timings; fixtures for what is only verified by hand, and gates
   that cannot pass without checking; randomised parity against KiCad on every pull request
   and nightly (`tools/parity_fuzz.py`).
-- **F. Creepage** (14, 15), second since 2026-11-18, in progress: an exact surface-path
-  engine over both faces and the walls (item 14, done), then the check (item 15, in
-  progress: both models, 37 fixtures matching KiCad and creepage rules in the randomised
-  parity run; KiCad's model reproduces KiCad's arc tracks and touching copper; the MPS board
-  next). Design
-  notes and two reference implementations are in
-  [research/mps-switching-cell](research/mps-switching-cell/README.md).
+- **F. Creepage** (14, 15). Item 14 supplies the engine for both faces and the
+  walls. Item 15 checks creepage in both models. The comparison uses KiCad's
+  model on the fixtures and random boards. The physical model still needs a
+  complete check on the pinned MPS board and measurements of time and peak
+  memory. See the [design notes](research/mps-switching-cell/README.md).
 - **B. Speed** (4 to 6): per-item broad-phase margin (item 4) and a one-pass, wide-scanning
   reader (item 5); a reader that builds less (item 6). Targets, not measurements: the MPS board's
   check at 150 ms or less (557 ms before item 4), the Jetson board at 0.5 s or less end to end
   (0.66 s before item 5).
-- **C. Connectivity** (7 to 9): dangling tracks and vias, unconnected items, isolated copper,
-  starved thermals.
-- **D. Copper graphics and text** (10 to 12): graphics, text sizes and mirroring, text
-  geometry with KiCad's stroke font (its glyph data, GPL-3.0-or-later, with attribution in
-  `NOTICE`).
-- **E. Courtyards** (13).
+- **C. Connectivity** (7 to 9): dangling tracks and vias, missing connections,
+  isolated copper and starved thermals. Items 7 to 9 await CI.
+- **D. Copper graphics and text** (10 to 12). Item 10 awaits CI and the
+  `mps-board` summary. HyperDRC checks text
+  height, mirroring and stroke thickness. Item 11 remains open for outline
+  fonts when KiCad regenerates the glyphs. Copper text geometry awaits item 11.
+- **E. Courtyards** (13, in progress): `courtyards_overlap`, `pth_inside_courtyard`,
+  `npth_inside_courtyard`, `malformed_courtyard`, `missing_courtyard`, and the
+  `courtyard_clearance` custom rule constraint.
 - **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
   top of it, and a measured answer on KiCad's IPC API.
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
@@ -85,7 +86,7 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
 
 - **I. Parity upkeep** (21 to 28 and 123). CI checks every seed in
   [the regression list](../tools/parity_seeds.json). On 2026-12-27 the list had
-  80 seeds. These included the first 53 from issue #22 and six later cases from that issue.
+  103 seeds. These included the first 53 from issue #22 and six later cases from that issue.
   Item 24 still needs three consecutive successful runs on the nightly schedule.
   Item 25 records the review of the KiCad 10.0.9 changes and the regression tests.
   Items 26 to 28 cover exact limits for arcs, turned polygons, holes and creepage.
@@ -104,18 +105,25 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
   and Content Manager.
 - **L. Board and item checks** (52 to 63): a map of all 67 KiCad finding types (see below), then track
-  angle and segment length (in progress), outline validity, disabled layers, unresolved variables,
+  angle and segment length (done), outline validity, disabled layers, unresolved variables,
   assertions, padstacks, footprint types, schematic parity from a netlist, physical
   clearance.
-- **M. The rule language** (64 to 71): `fromTo()`, groups and sheets (in progress), `getField()`, component
-  classes, the `'A'` and `'B'` forms, every property KiCad's rules can name.
-- **N. Length and differential pairs** (72 to 78): net length as KiCad measures it, length,
-  skew, via count, pair gap and uncoupled length, tuning profiles.
+- **M. The rule language** (64 to 71). HyperDRC checks group and sheet membership.
+  Work continues on `fromTo()` and [rule properties](../tools/kicad_properties.json).
+  The report is incomplete if changing the neighbour order changes
+  the answer to a `fromTo()` call that a rule evaluates.
+  Item 69 depends on items 10 and 11. Other items cover `getField()`, component
+  classes and the `'A'` and `'B'` forms.
+- **N. Length and differential pairs** (72 to 78, in progress): net length as KiCad measures it,
+  `length_out_of_range`, `skew_out_of_range`, `too_many_vias`, `diff_pair_gap_out_of_range`,
+  `diff_pair_uncoupled_length_too_long`, and tuning profiles.
+  The [path selection on vme-wren](BENCHMARKS.md#path-selection-on-vme-wren)
+  can cause one missed length finding.
 - **O. Polygon sets** (79 to 83). Lee approved [Clipper2](research/polygon-union/README.md)
   on 2026-12-24. The polygon set operations are in test. The copper sliver and silkscreen
   checks that use them are still to come.
-- **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills, and a note for every item kind
-  that is not read.
+- **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills and post-machined layers (84, in progress),
+  `track_not_centered_on_via` (85, in progress), and a note for each item kind that the reader skips (86, done).
 - **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
@@ -140,11 +148,11 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
+KiCad 10.0.9 has 67 finding types: 38 checked, 26 planned, 3 out of scope.
 
 | KiCad type | Status |
 |---|---|
-| `unconnected_items` | item 8 |
+| `unconnected_items` | checked |
 | `shorting_items` | checked |
 | `items_not_allowed` | checked |
 | `text_on_edge_cuts` | item 54 |
@@ -153,10 +161,10 @@ KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
 | `tracks_crossing` | checked |
 | `copper_edge_clearance` | checked |
 | `zones_intersect` | item 18 |
-| `isolated_copper` | item 9 |
-| `starved_thermal` | item 9 |
-| `via_dangling` | item 7 |
-| `track_dangling` | item 7 |
+| `isolated_copper` | checked |
+| `starved_thermal` | checked |
+| `via_dangling` | checked |
+| `track_dangling` | checked |
 | `hole_clearance` | checked |
 | `hole_to_hole` | checked |
 | `holes_co_located` | checked |
@@ -170,11 +178,11 @@ KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
 | `padstack` | item 58 |
 | `padstack_invalid` | item 58 |
 | `microvia_drill_out_of_range` | checked |
-| `courtyards_overlap` | item 13 |
-| `missing_courtyard` | item 13 |
-| `malformed_courtyard` | item 13 |
-| `pth_inside_courtyard` | item 13 |
-| `npth_inside_courtyard` | item 13 |
+| `courtyards_overlap` | checked |
+| `missing_courtyard` | checked |
+| `malformed_courtyard` | checked |
+| `pth_inside_courtyard` | checked |
+| `npth_inside_courtyard` | checked |
 | `item_on_disabled_layer` | item 55 |
 | `invalid_outline` | item 54 |
 | `duplicate_footprints` | item 60 |
@@ -195,22 +203,22 @@ KiCad 10.0.9 has 67 finding types: 16 checked, 49 planned, 2 out of scope.
 | `silk_over_copper` | item 19 |
 | `silk_edge_clearance` | item 19 |
 | `silk_overlap` | item 19 |
-| `text_height` | item 11 |
-| `text_thickness` | item 11 |
-| `length_out_of_range` | item 73 |
-| `skew_out_of_range` | item 74 |
-| `too_many_vias` | item 75 |
-| `diff_pair_gap_out_of_range` | item 76 |
-| `diff_pair_uncoupled_length_too_long` | item 77 |
+| `text_height` | checked |
+| `text_thickness` | checked (Stroke fonts and verified saved glyphs in board text boxes. A positive minimum with unresolved glyphs makes the check incomplete.) |
+| `length_out_of_range` | checked |
+| `skew_out_of_range` | checked |
+| `too_many_vias` | checked |
+| `diff_pair_gap_out_of_range` | checked |
+| `diff_pair_uncoupled_length_too_long` | checked |
 | `footprint` | item 59 |
 | `footprint_type_mismatch` | item 59 |
 | `through_hole_pad_without_hole` | item 58 |
-| `mirrored_text_on_front_layer` | item 11 |
-| `nonmirrored_text_on_back_layer` | item 11 |
-| `missing_tuning_profile` | item 78 |
-| `tuning_profile_track_geometries` | item 78 (KiCad gives no finding of this type: it is the severity of the rules that a tuning profile makes) |
-| `track_on_post_machined_layer` | item 84 |
-| `track_not_centered_on_via` | item 85 |
+| `mirrored_text_on_front_layer` | checked |
+| `nonmirrored_text_on_back_layer` | checked |
+| `missing_tuning_profile` | checked |
+| `tuning_profile_track_geometries` | out of scope: KiCad uses this setting for the severity of profile geometry rules. It gives no finding of this type. |
+| `track_on_post_machined_layer` | checked |
+| `track_not_centered_on_via` | checked |
 
 <!-- kicad-types:end -->
 

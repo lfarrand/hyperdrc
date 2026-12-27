@@ -1,0 +1,3 @@
+{"net_settings":{"classes":[{"name":"Default"},{"name":"Bus","via_drill":0.2}],
+ "netclass_assignments":{"A[0..3]":["Bus"],"G{A0 A1}":["Bus"]},
+ "netclass_patterns":[{"netclass":"Bus","pattern":"G{A[3..0],~{RST},Data\\ Bus[0..2]}"}]}}

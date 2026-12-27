@@ -48,6 +48,9 @@ PolySet simplify(PolySet input);
 enum class Join { Round, Square, Miter, AllowAcute };
 PolySet offset(const PolySet& input, std::int32_t distance, Join join = Join::Round, std::int32_t max_error = 5000);
 
+// KiCad's outline-font thickness check, with the minimum in whole nm.
+bool thin_glyph(const Region& glyph, std::int32_t minimum);
+
 // The signed area of a ring in nm^2, summed in doubles.
 double signed_area(const Ring& r);
 // Outlines less holes, in nm^2. The set must be a result of combine() or unite().

@@ -5,19 +5,39 @@
 KiCad's model (--creepage-kicad) and in the physical one (the default) and prints a Markdown
 table of summary numbers only: findings, net pairs, searches, the creepage stage's time, the
 whole run's time and peak memory, and how many custom rules were applied. No net, position or
-item id is printed.
+item id is printed. A missing, invalid or incomplete report gives a status row
+and exit code 1. Use a public label for each board. An unlabelled board
+gets a number in the table.
+
+The default address space cap is 5000 MB on Linux. On macOS the wrapper cannot
+enforce this cap. For a public board on macOS, use --max-memory 0 to run without
+a cap. A requested cap that is unavailable stops the run before the checker starts.
 
   python3 tools/creepage_summary.py --hyperdrc build/hyperdrc "LABEL=BOARD.kicad_pcb" ...
 """
 import argparse
+from collections import Counter
+from enum import Enum
 import json
+import math
 import os
 import subprocess
 import sys
 import tempfile
 import time
 
+if __package__:
+    from . import bench
+else:
+    import bench
+
 MODES = [("KiCad's model", ["--creepage-kicad"]), ("physical", [])]
+
+
+class MeasurementError(Enum):
+    UNSUPPORTED_CAP = "memory cap unsupported on macOS"
+    WRAPPER = "measurement wrapper failed"
+
 
 # Runs a command and prints its exit code and peak memory (KB): a process of its own per run,
 # since a process's children's peak covers every child it ever had. The first argument caps the
@@ -32,7 +52,8 @@ MEASURE = ("import resource, subprocess, sys; m = int(sys.argv[1]) << 20; t = fl
            "    c = subprocess.run(sys.argv[3:], preexec_fn=cap, timeout=t).returncode\n"
            "except subprocess.TimeoutExpired:\n"
            "    c = 'timeout'\n"
-           "print(c, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)")
+           "rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss\n"
+           "print(c, rss // 1024 if sys.platform == 'darwin' else rss)")
 
 # How much longer than the command's own limit the wrapper is given before it is stopped from
 # outside (which could leave the command running: the last resort, not the timeout).
@@ -40,8 +61,12 @@ GRACE = 30
 
 
 def run(binary, board, extra, runner=subprocess.run, clock=time.perf_counter, timeout=None, max_mb=0):
-    """One hyperdrc run: (exit code, report or None, seconds, peak memory in MB). Exit code
-    None: it ran out of time. `max_mb` caps its memory (0: no cap)."""
+    """Return (checker exit code, report, seconds, peak MB). A timeout has code None.
+    A wrapper error has a MeasurementError instead of a checker exit code."""
+    if max_mb < 0 or int(max_mb) != max_mb:
+        raise ValueError("memory cap must be a whole number of MB greater than or equal to zero")
+    if max_mb and sys.platform == "darwin":
+        return MeasurementError.UNSUPPORTED_CAP, None, 0.0, 0.0
     with tempfile.TemporaryDirectory() as tmp:
         report = os.path.join(tmp, "r.json")
         t0 = clock()
@@ -51,55 +76,162 @@ def run(binary, board, extra, runner=subprocess.run, clock=time.perf_counter, ti
                        capture_output=True, text=True, timeout=timeout + GRACE if timeout else None)
         except subprocess.TimeoutExpired:
             return None, None, clock() - t0, 0.0
+        except (OSError, UnicodeError):
+            return MeasurementError.WRAPPER, None, clock() - t0, 0.0
         secs = clock() - t0
-        code, mb = 1, 0.0
+        if p.returncode != 0:
+            return MeasurementError.WRAPPER, None, secs, 0.0
         try:
-            c, kb = (p.stdout or "").split()[-2:]
+            c, kb = (p.stdout or "").split()
             mb = int(kb) / 1024
+            if mb < 0:
+                return MeasurementError.WRAPPER, None, secs, 0.0
             if c == "timeout":
                 return None, None, secs, mb
             code = int(c)
-        except ValueError:
-            pass
+        except (ValueError, OverflowError):
+            return MeasurementError.WRAPPER, None, secs, 0.0
         rep = None
-        if code in (0, 2, 3) and os.path.exists(report):
-            with open(report, encoding="utf-8") as f:
-                rep = json.load(f)
+        if code in (0, 2, 3):
+            try:
+                with open(report, encoding="utf-8") as f:
+                    rep = json.load(f)
+            except (OSError, ValueError, RecursionError):
+                # Keep the exit code and measurements. Never print the path or a parser diagnostic.
+                pass
         return code, rep, secs, mb
 
 
-def row(label, mode, code, rep, secs, mb):
+def measurement(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    except OverflowError:  # An integer too large to format as a time or peak.
+        return False
+
+
+def witness_count(kind, n):
+    """HyperDRC lists all selected items for a via count. KiCad lists only one."""
+    if kind == "missing_tuning_profile":
+        return n == 0
+    if kind == "track_on_post_machined_layer":
+        return n >= 2  # One track and every via or pad with a machined end.
+    if kind == "too_many_vias":
+        return n > 0
+    if kind in ("length_out_of_range", bench.UNCOUPLED):
+        return n in (1, 2)
+    return n == (2 if kind in bench.PAIR_TYPES else 1)
+
+
+def complete(report, code):
+    """A missing field must not produce a normal row with a zero count."""
+    if type(code) is not int or code not in (0, 2):
+        return False
+    if not isinstance(report, dict) or report.get("complete") is not True or "custom_rules" not in report:
+        return False
+    rules = report["custom_rules"]
+    if rules is not None and (not isinstance(rules, dict) or rules.get("complete") is not True
+                              or not isinstance(rules.get("rules"), list) or rules.get("errors") != []
+                              or any(not isinstance(r, dict) or r.get("status") not in
+                                     ("applied", "not checked") for r in rules["rules"])):
+        return False
+    stats, counts, findings = report.get("stats"), report.get("counts"), report.get("violations")
+    if (not isinstance(stats, dict) or not isinstance(counts, dict) or not isinstance(findings, list)
+            or any(type(stats.get(k)) is not int or stats[k] != 0
+                   for k in ("zones_not_checked", "net_lengths_unchecked",
+                             "pair_gaps_unchecked", "pair_lengths_unchecked",
+                             "track_lengths_unchecked", "track_joints_unchecked",
+                             "annular_widths_unchecked", "items_not_checked",
+                             "text_thickness_unchecked", "courtyards_not_checked"))
+            or type(stats.get("parity_unchecked", 0)) is not int or stats.get("parity_unchecked", 0) != 0
+            or any(k not in bench.TYPES or type(n) is not int or n < 0 for k, n in counts.items())):
+        return False
+    for finding in findings:
+        if (not isinstance(finding, dict) or finding.get("type") not in bench.TYPES
+                or finding.get("excluded", False) is not False
+                or finding.get("severity") not in ("error", "warning")
+                or not isinstance(finding.get("items"), list)
+                or not witness_count(finding["type"], len(finding["items"]))
+                or any(not isinstance(i, dict) or not isinstance(i.get("uuid"), str) or not i["uuid"]
+                       for i in finding["items"])):
+            return False
+    # This report format counts every finding and omits zero counts.
+    actual = Counter(v["type"] for v in findings)
+    return (code == 2) == bool(findings) and {k: n for k, n in counts.items() if n} == dict(actual)
+
+
+def checked_row(label, mode, code, report, seconds, peak, *, show_resources=False):
+    """Return success and a row. Both entry points require the same complete report."""
+    def failed(reason):
+        return False, "| %s | %s | %s | | | | | | |" % (label, mode, reason)
+
+    if isinstance(code, MeasurementError):
+        return failed(code.value)
+    if not all(measurement(t) for t in (seconds, peak)) or (code is not None and type(code) is not int):
+        return failed("check failed")
     if code is None:
-        return "| %s | %s | out of time after %.0f s | | | | | | |" % (label, mode, secs)
-    if rep is None:
-        return "| %s | %s | failed (exit %d) | | | | | | |" % (label, mode, code)
-    stats = rep.get("stats", {})
-    rules = (rep.get("custom_rules") or {}).get("rules", [])
-    applied = sum(1 for r in rules if r.get("status") == "applied")
-    not_applied = sum(1 for r in rules if r.get("status") == "not applied")
-    return "| %s | %s | %d | %d | %d | %.2f | %.2f | %.0f | %d applied, %d not applied |" % (
-        label, mode, (rep.get("counts") or {}).get("creepage", 0), stats.get("creepage_pairs", 0),
-        stats.get("creepage_searches", 0), (rep.get("timing") or {}).get("creepage", 0.0), secs, mb, applied, not_applied)
+        reason = "timeout" if show_resources else "out of time after %.0f s" % seconds
+    elif code not in (0, 2, 3):
+        reason = "signal %d" % -code if code < 0 else "failed (exit %d)" % code
+    elif isinstance(report, dict) and report.get("complete") is False:
+        reason = "incomplete"
+        # The CLI can report findings (exit 2) and an incomplete check at the same time.
+        notes = report.get("notes")
+        for note in notes if isinstance(notes, list) else []:
+            if not isinstance(note, str) or not note.startswith("creepage not fully checked: "):
+                continue
+            if "graphics or text item(s) on copper layers" in note:
+                reason = "incomplete (copper omitted)"
+                break
+            if "arc(s) within reach of a curved board edge or hole" in note:
+                reason = "incomplete (arc near curved wall)"
+    elif not complete(report, code):
+        reason = "incomplete or invalid report"
+    else:
+        stats, timing = report["stats"], report.get("timing")
+        if (not all(type(stats.get(k)) is int and stats[k] >= 0 for k in ("creepage_pairs", "creepage_searches"))
+                or not isinstance(timing, dict) or not measurement(timing.get("creepage")) or not measurement(report.get("seconds"))):
+            return failed("check failed")
+        rules = report["custom_rules"]
+        applied = sum(r["status"] == "applied" for r in rules["rules"]) if rules else 0
+        return True, "| %s | %s | %d | %d | %d | %.2f | %.2f | %.0f | %d applied, 0 not applied |" % (
+            label, mode, report["counts"].get("creepage", 0), stats["creepage_pairs"], stats["creepage_searches"],
+            timing["creepage"], seconds, peak, applied)
+    if not show_resources:
+        return failed(reason)
+    # Only show process measurements on failure. The wrapper can time out before it reads RSS.
+    return False, "| %s | %s | %s | | | | %.2f | %s | |" % (
+        label, mode, reason, seconds, "%.0f" % peak if peak else "")
+
+
+def row(label, mode, code, rep, secs, mb):
+    return checked_row(label, mode, code, rep, secs, mb)[1]
 
 
 def main(argv=None, runner=subprocess.run):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hyperdrc", required=True)
     ap.add_argument("--timeout", type=float, default=1200, help="seconds allowed for each run (default 1200)")
-    ap.add_argument("--max-memory", type=float, default=5000,
-                    help="MB of address space allowed for each run, 0 for no cap (default 5000)")
+    ap.add_argument("--max-memory", type=int, default=5000,
+                    help="address space in whole MB for each run, 0 for no cap (default 5000)")
     ap.add_argument("boards", nargs="+", help="LABEL=BOARD")
     a = ap.parse_args(argv)
+    if a.max_memory < 0:
+        ap.error("--max-memory must be zero or more")
+    if a.max_memory and sys.platform == "darwin":
+        print("macOS cannot enforce the memory cap. Use --max-memory 0 to run without a cap.", file=sys.stderr)
     # Each row as it is known, so a job stopped part way still shows the rows before.
-    print("| Board | Model | Creepage findings | Net pairs | Searches | Creepage (s) | Run (s) | Peak memory (MB) | Custom rules |")
+    print("| Board | Model | Findings or status | Net pairs | Searches | Creepage (s) | Run (s) | Peak memory (MB) | Custom rules |")
     print("|---|---|---:|---:|---:|---:|---:|---:|---|", flush=True)
     failed = False
-    for spec in a.boards:
-        label, _, board = spec.rpartition("=")
+    for index, spec in enumerate(a.boards, 1):
+        label, sep, board = spec.partition("=")
+        if not sep or "/" in label or "\\" in label:
+            label, board = "", spec
         for mode, extra in MODES:
-            code, rep, secs, mb = run(a.hyperdrc, board, extra, runner, timeout=a.timeout, max_mb=a.max_memory)
-            failed |= rep is None
-            print(row(label or board, mode, code, rep, secs, mb), flush=True)
+            result = run(a.hyperdrc, board, extra, runner, timeout=a.timeout, max_mb=a.max_memory)
+            ok, line = checked_row(label or "Board %d" % index, mode, *result)
+            failed |= not ok
+            print(line, flush=True)
     return 1 if failed else 0
 
 

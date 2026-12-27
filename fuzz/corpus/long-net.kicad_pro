@@ -1,0 +1,4 @@
+{"net_settings":{"classes":[{"name":"Default"},{"name":"Strong","priority":1,"via_drill":0.39}],
+ "netclass_assignments":{"AéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAéAé":["Default"]},
+ "netclass_patterns":[{"netclass":"Strong","pattern":"A|B"},{"netclass":"Strong","pattern":"(Aé)+"},
+ {"netclass":"Strong","pattern":"é+[12]"}]}}

@@ -4,7 +4,15 @@
 
 #include "hd/dru.hpp"
 
+#include <atomic>
+
 namespace hd {
+
+// Only the checker owns these records. Several workers can read the same item.
+struct PathChanges {
+    std::vector<FromTo> calls;
+    mutable std::atomic<bool> evaluated{false};
+};
 
 // A rule file can serve more than one board. Only the resolver owns board data.
 struct RuleBindings;

@@ -1,5 +1,201 @@
 # Benchmarks
 
+## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
+
+We built the combined Release binary (`42269e9e`) on Ubuntu 24.04.5 for x86-64
+in Docker on Apple silicon with GCC 13.3.0, glibc 2.39 and `-DHD_WERROR=ON`.
+The binary matched 557 findings across the three saved Ubuntu KiCad 10.0.9 demo
+reports with zero missed, extra or severity differences. Callgrind 3.22.0
+counted instructions once per board with one checker thread. All three counts
+passed the unchanged `tools/perf_budget.json` limits, and the self-test
+detected an injected +5.02% slowdown on `video`.
+
+| Board | Instructions | Budget | Change from budget | Result |
+|---|---:|---:|---:|---|
+| video | 664,796,292 | 729,641,082 | −8.89% | ok |
+| vme-wren | 6,569,466,931 | 6,566,395,545 | +0.05% | ok |
+| jetson-agx-thor-baseboard | 4,391,086,688 | 6,083,579,883 | −27.82% | ok |
+
+## Long net class patterns
+
+We compared the Release build of tree `57420a41` with the same source
+and the iterative matcher. We used the same demo inputs on Ubuntu 24.04
+for x86-64 in Docker on Apple silicon. Callgrind 3.22.0 counted instructions
+once per board with GCC 13.3.0 and glibc 2.39. All three counts passed the
+existing budget. These counts do not measure elapsed time.
+
+| Board | Base | With the matcher | Change from base | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 664,015,863 | 664,060,810 | +0.007% | −8.99% |
+| vme-wren | 6,554,193,436 | 6,554,136,591 | −0.001% | −0.19% |
+| jetson-agx-thor-baseboard | 4,394,036,373 | 4,394,918,210 | +0.020% | −27.76% |
+
+## Path order on small graphs on 2026-12-27
+
+We checked all 120 node orders on each of 1,024 graphs with two pads and
+three tracks. The selected items varied on 490 graphs. Graph order and
+reverse order agreed on 36 of these. On another 177 graphs the two orders
+found only some of the items that changed.
+
+On a board with two pads and three tracks, KiCad 10.0.9 reported a track
+width below the minimum in four of 24 runs on the same file. The other
+20 runs gave no track width finding. HyperDRC keeps the result in graph
+order and returns 3. The report says that the check is incomplete.
+
+The Release builds of `a6263f79` and `606af3b3` each matched 4,852 findings
+on 145 fixtures and 13 demos. KiCad stopped before 233 more findings.
+Only the path warning on vme-wren changed after removal of the time and
+thread fields. The alternate report still gave one missed length finding.
+
+We alternated six pairs of runs with one thread on a shared macOS arm64
+host. Median process CPU time rose from 47.98 to 49.31 ms on video
+(+2.79%) and from 412.28 to 413.46 ms on vme-wren (+0.29%). It fell from
+287.84 to 287.11 ms on Jetson (−0.25%). Median instruction counts rose by
+0.16%, 0.46% and 0.20% respectively. The times include process startup.
+
+## Path conditions and clearances on 2026-12-27
+
+We compared the Release builds of `25f56c00` and `625877e7` on the same
+145 fixtures and 13 demos. The reports agreed after we removed the times
+and thread count. Each build matched 4,848 findings in the saved KiCad
+10.0.9 reports. A further 233 findings exceeded KiCad's limits. The
+alternate report for vme-wren still gave one missed length finding.
+
+On 28 boards with two routes, the Ubuntu package reported nine keepout
+findings after physical area queries. HyperDRC reported those nine and
+marked the checks incomplete. The macOS package gave none of the nine.
+Both packages also reported two physical clearances on one board with
+no area query. HyperDRC does not check those distances.
+
+We alternated six pairs of runs with one thread on a shared macOS arm64
+host. Median process CPU time fell from 45.60 to 45.23 ms on video
+(−0.82%) and from 408.96 to 400.14 ms on vme-wren (−2.16%). It rose from
+279.73 to 288.66 ms on Jetson (+3.19%). Median instruction counts changed
+by −0.12%, −0.12% and +0.15% respectively. These times include startup.
+
+## Zone queries and keepouts on 2026-12-27
+
+We ran the Release build with one checker thread on Ubuntu 24.04 for x86-64
+in Docker on an Apple silicon Mac. KiCad 10.0.9 matched 3,626 findings on
+139 fixtures and 1,062 on the 13 demos. There were no missed or extra
+findings or severity differences. KiCad stopped at its limits before we
+could compare 233 more findings. The five new boards contributed 44 matches.
+See [the architecture notes](ARCHITECTURE.md) for the difference between
+the Ubuntu and macOS packages.
+
+Callgrind 3.22.0 counted instructions once per board with GCC 13.3.0 and
+glibc 2.39. The base and the build with the keepout correction used the same
+demo inputs. All counts passed the existing gate. These small differences
+between builds do not establish a change in elapsed time.
+
+| Board | Base `5c76b401` | With the correction | Change from base | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 645,528,932 | 642,589,798 | −0.46% | −11.93% |
+| vme-wren | 6,435,186,897 | 6,413,853,660 | −0.33% | −2.32% |
+| jetson-agx-thor-baseboard | 4,281,668,003 | 4,273,629,665 | −0.19% | −29.75% |
+
+## Copper graphics, route checks, courtyards and machining
+
+We compared the combined Release build at `ec3cce92` with each parent on
+macOS (Apple M5 Max). We ran each build ten times with one thread,
+`--creepage-kicad` and `--all-track-errors`. We reversed the order after
+each pair. The table gives median process CPU time in ms, including file
+input and output. Other jobs ran on the host during these two tests.
+
+| Board | Parent | Added checks | Parent CPU | Combined CPU | Change |
+|---|---|---|---:|---:|---:|
+| vme-wren | `4353103f` | Courtyards and machining | 412.34 | 419.06 | +1.6% |
+| jetson-agx-thor-baseboard | `4353103f` | Courtyards and machining | 295.45 | 302.78 | +2.5% |
+| vme-wren | `b4d07cde` | Copper graphics | 345.55 | 408.95 | +18.3% |
+| jetson-agx-thor-baseboard | `b4d07cde` | Copper graphics | 256.66 | 284.77 | +11.0% |
+
+## KiCad 10.0.9 comparison for items 13, 84 and 85
+
+On 2026-12-27 we added the large arc searches and the `bore_routes` board.
+The Release build matched 3,138 findings on 123 fixtures and 1,034 on 13
+demos. There were no missed or extra findings or differences in severity.
+KiCad's limits prevented comparison of 233 more findings.
+
+We measured median process CPU time in ms on macOS with one thread. We
+reversed the build order after each run. Other jobs ran on the same host.
+The last column skips bore checks on intact layers and skips the search
+for holes and crossings in a single rectangular courtyard.
+
+| Board | Runs per build | Before item 84 (`45733b71`) | Combined checks (`608690d9`) | With these changes |
+|---|---:|---:|---:|---:|
+| vme-wren | 10 | 375.3 | 380.2 | 377.6 |
+| jetson-agx-thor-baseboard | 10 | 277.5 | 288.7 | 289.0 |
+| vme-wren with stage timers | 12 | 364.9 | 371.7 | 365.4 |
+| jetson-agx-thor-baseboard with stage timers | 12 | 273.7 | 281.7 | 283.4 |
+
+In the first series the changes reduced the increase on vme-wren from
+1.3% to 0.6%. On Jetson the increase went from 4.0% to 4.2%. Neither
+series showed a reduction on Jetson.
+
+### Earlier comparison without the large arc search changes
+
+On 2026-12-27, the Release build with courtyard and machining checks matched
+3,093 findings on 121 fixtures and 1,034 on the 13 demos. We used saved
+KiCad 10.0.9 reports. There were no missed or extra findings or severity
+differences. The reporting limits prevented comparison of 233 more findings.
+
+We ran each build four times on macOS with two threads and reversed the order
+after each pair. Median process CPU time on vme-wren increased from 382.7 ms
+at `76f94a7` to 392.1 ms (+2.4%). On jetson-agx-thor-baseboard it increased
+from 302.3 ms to 315.8 ms (+4.5%). Other jobs ran on the same host.
+
+## KiCad 10.0.9 comparison for items 64 and 72 to 78
+
+On 2026-12-27, the Release build with these checks matched 2,664 findings on
+116 fixtures and 984 on the 13 demos. We used saved KiCad 10.0.9 reports.
+There were no missed or extra findings or severity differences. KiCad stopped
+before we could compare 233 more findings.
+
+We ran each build four times on macOS, with two threads. We reversed the order
+after each pair of runs. Median process CPU time on vme-wren increased from
+366.2 ms at `868b3c0` to 392.7 ms (+7.2%). On jetson-agx-thor-baseboard it
+increased from 311.0 ms to 315.3 ms (+1.4%). Other jobs ran on the same host.
+
+### Path selection on vme-wren
+
+KiCad 10.0.9 can give 34 or 35 length findings on the same board. On
+2026-12-27 we compared the Release build with one new report and three
+saved reports on macOS. The board, project and rule files were identical.
+The new report and one saved report had 34 length findings. All 171 findings
+in scope matched. The other two reports had 35 length findings. Each failed
+the strict comparison with one missed finding on `/DDR4-PS.DM1`. Neither
+had an extra finding or a difference in severity.
+
+The rule `length_DDR_Byte1` uses `fromTo()` and permits 31 to 32 mm. HyperDRC
+selects a path of 31.904442 mm. KiCad reported 32.0021 mm in the two failures.
+Two different paths give this value at the precision in the report.
+
+The [length test](../tests/length/check.py) selects the same items for both
+programs in a temporary copy of the net. They agreed on all three paths
+(31.904442, 32.002112 and 32.002059 mm) at the demo limits, at the exact
+length and at limits 1 nm above and below it. These 12 checks test the
+measurements. The comparison on the original board still tests path selection
+and fails on any missed finding.
+
+On 2026-12-27 a reduced copy of the net with a closed board outline and a
+0.1 mm minimum drill gave the length finding in three of 12 KiCad runs.
+The other nine had no findings. HyperDRC now marks the check incomplete
+and returns 3 on that copy. The two search orders select different items.
+The report keeps the findings from graph order.
+
+Before and after this change, 139 fixtures and 13 demos matched 4,799
+findings from saved KiCad 10.0.9 reports. A further 233 exceeded KiCad's
+limits. The alternate report with 35 length findings still gave one miss.
+Only the note on vme-wren changed in the 152 reports after we removed
+timing and thread fields.
+
+We alternated two Release builds with tests enabled for ten pairs on a
+shared macOS arm64 host. Both used one thread. Compared with tree
+`1e984ba2`, median process CPU time decreased from 417.83 to 414.59 ms
+on vme-wren (−0.78%), from 301.83 to 300.38 ms on Jetson (−0.48%)
+and from 47.32 to 46.15 ms on video (−2.47%). The measurements include
+process startup. Other jobs ran on the same host.
+
 ## KiCad 10.0.9 comparison for item 25
 
 On 2026-12-25, `tools/bench.py` compared HyperDRC with KiCad 10.0.9 on macOS.
@@ -57,45 +253,373 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 
 *Zones* counts copper pours and rule areas, the footprints' own included.
 
-## Findings: exact match
+## Findings before the text checks
 
 *Both*, *missed* and *extra* count findings of the types hyperdrc checks (`clearance`,
 `shorting_items`, `tracks_crossing`, `hole_clearance`, `hole_to_hole`, `holes_co_located`,
 `copper_edge_clearance`, `track_width`, `via_diameter`, `drill_out_of_range`,
 `microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`, and since
-2026-12-24 `track_angle` and `track_segment_length`) whose items are all
-items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
+2026-12-24 `track_angle`, `track_segment_length`, `track_dangling` and `via_dangling`, plus
+`unconnected_items`, `isolated_copper` and `starved_thermal` from 2026-12-25) whose
+items are all items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
 by type and item UUIDs (`tools/bench.py`). Uppercase and lowercase letters in a UUID
 identify the same item. For track angles the comparison keeps both directions and the
-number of occurrences. It checks the angle at the precision that KiCad prints.
+number of occurrences. It checks the angle at the precision that KiCad prints. For
+`track_not_centered_on_via`, KiCad names an arbitrary touching via by heap order, so the
+comparison matches by the track and counts different via names under `other_via`.
+
+For `isolated_copper`, the KiCad JSON gives the zone UUID for each island.
+The comparison keeps repeated occurrences. For `starved_thermal`, it checks
+the zone and pad UUIDs, the layer and the counts that KiCad gives. These are the required
+and actual spoke counts or the number of spokes to an isolated island.
+
+For `unconnected_items`, KiCad reports the edges of its ratsnest in a separate list.
+It can select different items when distances are equal. The comparison checks each
+edge against the clusters of its net. It rejects cycles and compares the count and
+severity per net. A zone can stand for more than one island. For a pair of zones the
+comparison also checks which clusters they touch. At 499 edges the comparison checks
+the reported part of the tree. The CLI does not list the full cluster membership.
+On fixtures and demos, `check_kicad.py --clusters bench.json bench-out` also
+uses KiCad's Python module. It checks the net and the full list of item UUIDs
+for every reported cluster. It checks the total edge count before KiCad's limit.
+This run compared filled board rectangles for missing connections only.
+
+The demo rows are from 2026-12-25 against KiCad 10.0.9. The MPS_Switching_Cell row is from
+2026-11-17 against KiCad 10.0.8, before the four types of 2026-12-24 were in scope.
 
 | Board | Both | Missed | Extra | Beyond KiCad's limit |
 |---|---:|---:|---:|---:|
-| ecc83-pp, pic_programmer, StickHub, complex_hierarchy, kit-dev-coldfire-xilinx_5213, video, vme-wren, MPS_Switching_Cell | 0 | 0 | 0 | 0 |
+| ecc83-pp, pic_programmer, StickHub, complex_hierarchy, kit-dev-coldfire-xilinx_5213, video, MPS_Switching_Cell | 0 | 0 | 0 | 0 |
 | interf_u | 1 | 0 | 0 | 0 |
-| CM5_MINIMA_3 | 4 | 0 | 0 | 0 |
-| tinytapeout-demo | 12 | 0 | 0 | 0 |
+| CM5_MINIMA_3 | 7 | 0 | 0 | 0 |
+| tinytapeout-demo | 17 | 0 | 0 | 0 |
+| vme-wren | 93 | 0 | 0 | 0 |
 | RoyalBlue54L-Feather | 227 | 0 | 0 | 0 |
-| One-Air-Max | 211 | 0 | 0 | 211 |
+| One-Air-Max | 213 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
+
+## Item 11 on macOS
+
+On 2026-12-25, the Release build matched 858 findings on 75 fixtures and 890 on
+13 demo boards. KiCad 10.0.9 produced the reference reports on the same Mac.
+The checks in scope had no missed findings, extra findings or severity differences.
+The counts include 118 text findings. KiCad stopped before it could confirm 222
+other findings. The test did not include the private board.
+
+This run compared height and mirroring for all text UUIDs. It compared thickness
+for the stroke font. It listed outline font thickness and text geometry findings
+in the ledger. KiCad 10.0.9 reported two such thickness findings on
+`tinytapeout-demo` on macOS. If both limits fail for one text item, the
+comparison counts both findings.
+
+The timing test used `bench.run_hyperdrc` with one thread and alternated the two Release builds.
+The table gives the median CPU time of the child process in six runs per build.
+Other tests ran on the same Mac. Wall times varied too much for a speed comparison.
+
+The first series preceded the fixes for default field styles and visibility.
+The second series includes those fixes. The base for both was `a3b8c67`.
+
+| Board | First change | Second base, ms | Second with item 11, ms | Second change |
+|---|---:|---:|---:|---:|
+| text_dims | −2.3% | 3.316 | 3.462 | +4.4% |
+| CM5_MINIMA_3 | +3.4% | 41.663 | 42.745 | +2.6% |
+| tinytapeout-demo | +12.0% | 44.589 | 51.481 | +15.5% |
+
+### Saved outline glyphs
+
+On 2026-12-27, the Release build matched 1,088 findings on 101 fixtures and 890
+on 13 demos against KiCad 10.0.9 on macOS. There were no missed findings, extra
+findings or severity differences in scope. KiCad stopped before it could confirm
+222 other findings. The five new text boxes in `text_dims` gave three warnings
+and two passes. Four text items on `tinytapeout-demo` still need a font to check
+their thickness. The ledger includes the two warnings that KiCad gave for them.
+
+We alternated the Release build at `03c449a9` and the build with the glyph check.
+The table gives median CPU time in milliseconds for 12 runs per build with one
+thread. Other jobs ran on the same Mac. The small differences can include noise.
+
+| Board | Before | With saved glyphs | Change |
+|---|---:|---:|---:|
+| copper_graphics | 4.612 | 4.515 | −2.1% |
+| text_dims | 3.241 | 3.325 | +2.6% |
+| CM5_MINIMA_3 | 31.026 | 30.810 | −0.7% |
+| tinytapeout-demo | 31.191 | 31.463 | +0.9% |
+
+## Copper graphics, text and routing on Linux
+
+On 2026-12-27, we ran `tools/bench_history.py` on the KiCad 10.0.9 demo files.
+We used Ubuntu 24.04 for x86-64 in Docker on an Apple silicon Mac. The Release
+build used GCC 13.3.0 and glibc 2.39. Callgrind 3.22.0 counted instructions
+for the full command with `--threads 1`. The tools and input files matched the
+budget. We ran each board once per build.
+
+The base was `7fec60f3` with routing and pad checks. The build at `4353103f`
+added copper graphics, text and the associated rule checks. At `75a44250`,
+the geometry code reserves space for up to nine pieces of a rounded rectangle.
+The last two columns compare this last build with the base and the budget.
+
+| Board | `7fec60f3` | `4353103f` | `75a44250` | Change from base | Change from budget |
+|---|---:|---:|---:|---:|---:|
+| video | 588,477,743 | 632,816,398 | 632,822,331 | +7.54% | −13.27% |
+| vme-wren | 5,171,739,747 | 6,332,425,635 | 6,332,425,622 | +22.44% | −3.56% |
+| jetson-agx-thor-baseboard | 3,792,760,936 | 4,199,029,874 | 4,199,029,946 | +10.71% | −30.98% |
+
+All three boards passed the unchanged 2% gate. The largest increase was on
+vme-wren. Between `7fec60f3` and `4353103f`, the instruction count rose by
+1,161 million. Of these, 1,084 million were in `load_board`, including 840
+million in `parse_board_tree`. The reader now builds the nodes for footprint
+fields on all layers before it checks their visibility. A later visibility
+setting can make a hidden field visible.
+
+On macOS, the strict comparison at `4353103f` with KiCad 10.0.9 matched 3,552 findings on
+132 fixtures and 1,062 on 13 demos. No findings in scope were missing, extra
+or different in severity. KiCad stopped before it could confirm 233 more
+findings. The two outline font warnings on `tinytapeout-demo` remain outside
+the comparison, as described above.
+
+## Saved zone fills (items 5 and 6)
+
+On 2026-12-27 we used the same Linux setup, demo files and command as above.
+At `b95a2e78` the reader handled whitespace and comments in fill layers.
+At `5c76b401` it also checked every vertex before reading the coordinates.
+This prevents the reader from dropping a point when whitespace follows the
+opening parenthesis. If a vertex has this spacing or is an arc, the reader
+parses the whole fill as a tree.
+
+On vme-wren, Callgrind attributed 47 million more instructions to
+`string_view::substr` and `string_view::compare` at `5c76b401`.
+At `6504b82c` the reader uses the opening parenthesis it already found.
+It checks that enough bytes remain and then checks the two letters of `xy`
+and the separator. The table gives instruction counts for the full command.
+Both increases are relative to `b95a2e78`.
+
+| Board | `b95a2e78` | `5c76b401` | Increase | `6504b82c` | Increase | Change from `5c76b401` |
+|---|---:|---:|---:|---:|---:|---:|
+| video | 633,398,451 | 645,528,932 | +1.915% | 637,372,367 | +0.627% | −1.264% |
+| vme-wren | 6,339,311,064 | 6,435,186,897 | +1.512% | 6,370,653,165 | +0.494% | −1.003% |
+| jetson-agx-thor-baseboard | 4,207,545,526 | 4,281,668,003 | +1.762% | 4,230,708,560 | +0.551% | −1.190% |
+
+The change removed 67% to 69% of the added instructions. All counts passed
+the unchanged gate. The new vme-wren count was 2.98% below its budget.
+
+On macOS we alternated the last two builds for six runs each. The table
+gives median elapsed times in milliseconds. The 18-core Mac had a one-minute
+load average of 32 at the start and 27 at the end. The total for video with
+eight threads ranged from 31 to 391 ms at `5c76b401`. The times vary too
+much to infer a repeatable speed change.
+
+| Board | Threads | Read fills before | Read fills after | Total before | Total after |
+|---|---:|---:|---:|---:|---:|
+| video | 1 | 8.48 | 10.02 | 45.22 | 72.73 |
+| video | 8 | 5.36 | 4.69 | 33.74 | 32.36 |
+| vme-wren | 1 | 60.90 | 60.23 | 551.21 | 656.04 |
+| vme-wren | 8 | 39.23 | 17.99 | 636.28 | 483.74 |
+| jetson-agx-thor-baseboard | 1 | 36.24 | 36.56 | 533.64 | 447.63 |
+| jetson-agx-thor-baseboard | 8 | 10.36 | 7.55 | 270.74 | 227.04 |
+
+On macOS, both builds gave identical exit codes and report bytes on 134
+fixtures and 13 demos with one and eight threads, after removing `seconds`,
+`threads` and `timing`. On Linux, the same check passed on the three boards
+above. On each system, both builds also gave identical results and error
+messages on 54 tests of whitespace, comments, arcs and malformed input.
+
+The saved KiCad 10.0.9 reports matched 3,582 fixture findings and 1,062 demo
+findings. No findings in scope were missing, extra or different in severity.
+KiCad stopped before it could confirm 233 more findings.
+
+## Item 69 on macOS
+
+On 2026-12-25, the Release build matched 984 findings on 77 test boards and 890
+on 13 demos. KiCad 10.0.9 supplied the reference reports on the same Mac.
+There were no missed findings, extra findings or severity differences in scope.
+KiCad stopped before it could confirm 222 more findings.
+
+The table compares the build after items 10, 86 and 11 (`b6024c7`) with item 69.
+The test alternated the two Release builds with one thread. Each time is the
+median CPU time of the child process in six runs. Other tests ran on the Mac.
+
+| Board | Base, ms | With item 69, ms | Change |
+|---|---:|---:|---:|
+| text_dims | 3.198 | 3.109 | −2.8% |
+| CM5_MINIMA_3 | 42.896 | 44.126 | +2.9% |
+| tinytapeout-demo | 54.283 | 55.525 | +2.3% |
+
+### Footprint rectangle properties
+
+On 2026-12-27 the new `rule_rect_properties` fixture gave three missed
+findings at `bdd0a9f8`. After the correction all three matched KiCad 10.0.9.
+The 135 fixtures and 13 demos gave 4,647 matches on the saved reports,
+with no differences in scope. KiCad stopped before we could compare 233
+more findings. This test used the 34-length report for vme-wren.
+
+On macOS arm64, we alternated the two Release builds with tests enabled,
+one thread and six runs per build. The vme-wren median elapsed time rose
+from 526.0 to 676.7 ms (+28.7%). The one-minute load average rose from
+31 to 39 on 18 logical CPUs. The minimum instruction count changed by
+−0.01% on vme-wren and +0.07% on Jetson. In a separate six-run comparison,
+median process CPU time fell from 425.8 to 421.6 ms on vme-wren and from
+306.7 to 302.1 ms on Jetson. The elapsed times under load do not establish
+a repeatable change in speed.
+
+Two more cases in `rule_rect_properties` check the upper limit on the
+corner radius. Both matched after the reader applied the limit before
+rotation. In six alternating pairs on macOS arm64 with one thread, median
+process CPU time fell from 434.1 to 432.5 ms on vme-wren and from 311.6 to
+308.9 ms on Jetson.
+
+### Graphic arc properties
+
+On 2026-12-27, the Release build with the rectangle and arc corrections
+matched 3,617 findings on 138 fixtures and 1,062 on 13 demos. The comparison
+used six new and 145 saved KiCad 10.0.9 reports, including the 34-length
+report for vme-wren. There were no misses, extras or severity differences.
+KiCad stopped before we could compare 233 more findings.
+
+We measured the arc corrections separately on a shared macOS arm64 host.
+Both builds included the first rectangle correction. Each used one thread.
+After two warm-up pairs, we measured 20 pairs in both orders. The table
+gives median times in milliseconds.
+
+| Board | CPU before | CPU after | Change | Elapsed before | Elapsed after | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| video | 47.464 | 47.386 | −0.16% | 50.646 | 50.787 | +0.28% |
+| vme-wren | 404.340 | 412.259 | +1.96% | 502.842 | 553.766 | +10.13% |
+| jetson-agx-thor-baseboard | 286.414 | 280.154 | −2.19% | 325.298 | 306.268 | −5.85% |
+
+### Legacy arc copper
+
+On 2026-12-27, the `legacy_arc_copper` fixture matched 14 clearance errors
+and 29 dangling track warnings. The corrected build matched 3,660 findings
+on 139 fixtures and 1,062 on 13 demos. We used eight new and 144 saved
+KiCad 10.0.9 reports, including the 34-length report for vme-wren. There
+were no misses, extras or severity differences. KiCad stopped before we
+could compare 233 more findings. The two 35-length reports still gave
+one miss each on `/DDR4-PS.DM1`.
+
+We measured the legacy arc and signed sweep changes together, with the
+arc property changes in both builds. The Release builds used one thread
+on a shared macOS arm64 host. After two warm-up pairs, we measured 20
+pairs in both orders.
+
+| Board | Median CPU before (ms) | Median CPU after (ms) | CPU change | Elapsed change |
+|---|---:|---:|---:|---:|
+| video | 44.480 | 44.872 | +0.88% | +0.94% |
+| vme-wren | 422.817 | 421.693 | −0.27% | +1.32% |
+| jetson-agx-thor-baseboard | 296.023 | 297.142 | +0.38% | −9.89% |
+
+### Three-point graphic arcs
+
+On 2026-12-27, the extended `arc_ties` fixture matched 117 findings in a
+new KiCad 10.0.9 report. The previous build gave two extra clearances.
+The 139 fixtures matched 3,737 findings. The 13 demos matched 1,062.
+We used saved reports for the other boards, including the vme-wren report
+with 34 length findings. There were no misses, extras or severity differences
+in this comparison. KiCad limits prevented comparison of 233 more findings.
+
+Both builds include the signed sweep test. The second build also uses the
+ordered start for graphic copper. We used one thread on a shared macOS
+arm64 host and Release builds. After two warm-up pairs, we measured 20
+pairs with each build first in ten pairs.
+
+| Board | Median CPU before (ms) | Median CPU after (ms) | CPU change | Elapsed change |
+|---|---:|---:|---:|---:|
+| video | 44.605 | 45.076 | +1.06% | −0.71% |
+| vme-wren | 380.006 | 389.520 | +2.50% | +11.36% |
+| jetson-agx-thor-baseboard | 281.310 | 281.669 | +0.13% | −5.06% |
+
+## Test boards
 
 The test boards in `tests/kicad` include the following cases.
 
+- `netclass_patterns` checks clearance for regular expressions with alternatives,
+  octal and hexadecimal escapes, a character range and a backreference.
+  One name has 180 characters in 270 UTF-8 bytes. Another has 256 characters.
+- `long_net_patterns` checks seven matches and eight controls with explicit
+  via drills. It includes long Unicode names, an anchored literal, alternatives,
+  repeated text, a group pattern and buses with and without a shared class.
+- `via_stack_centre` checks connections to a via with different diameters
+  on different layers. `via_stack_layers` also checks clearance, diameter
+  and annular width. Its wide tracks end on the largest radius or 1 nm
+  outside it. `via_stack_order` changes the order of size, layer and mode
+  fields for the same via.
+- `via_class_drill` checks zero and explicit drills, overlapping classes,
+  microvias, hole spacing and a via that takes the net of a pad.
+- `via_bus_drill` checks ranges, group members, escaped names, overlapping
+  assignments and a separate drill size for microvias.
+- `via_drill_limits` checks missing and zero class sizes against drill
+  minimums of 0 nm and 1 nm.
+- `via_drill_order` checks repeated drill fields and a through via on a
+  two-layer board after removal of an inner layer.
+- `fill_layers` checks the layer of a stored zone fill. The five cases use
+  a quoted name, line breaks, spaces, an escape and a comment that names
+  another layer. Each fill gives one clearance finding on F.Cu.
+- `fill_points` checks that each vertex stays in the fill when whitespace or
+  a comment separates an opening parenthesis from `pts` or `xy`.
+- `graphic_bores` checks clearance between a via and a graphic in both UUID
+  orders. It also checks connections on each side of a backdrill stop layer,
+  a layer rule for graphics and copper that remains around a narrow bore.
+- `rule_properties` has one rule for each answered property name. It tests
+  117 findings, including a pad with no clearance override on a footprint that
+  has one. The zones have no fill. The rules test the zone settings.
+- `rule_edge_properties` tests nine findings on a rectangular board outline.
+  The rules use the layer, endpoints, line width and shape of each side.
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
 - The operators and functions of a rule’s condition, and nets with incomplete or several classes
 - Arc centres, turned pads, ties at pad and zone edges, net assignment, severity of shorts,
   severity of a pair on several layers and hole spacing at a limit
+- Text height, effective pen width, mirroring, layer conditions and custom limits
 - Track angles in each direction, segment lengths, group membership and sheet membership
+- Courtyards (overlaps, PTH/NPTH holes inside courtyards, malformed and missing courtyards,
+  and custom `courtyard_clearance` rules), backdrills and post-machined layers
+  (`track_on_post_machined_layer`), and tracks not centred on a via (`track_not_centered_on_via`)
+- Net lengths, path lengths, skew, via counts, differential pairs and tuning profiles
+- Dangling tracks and vias: each place where a track can end, blind and buried vias, and vias
+  that only zones connect
+- Missing connections on split planes, stacked pads, free pads and inner layers
+- Isolated fills on outer and inner layers, thermal spokes, overrides and a manual spoke
+- Copper graphics: each shape, net ties, groups and sheets; circles in custom pads; layer names with escapes
 - 36 creepage cases, including ties, rotated slots and four project tolerances for curved walls
 
-On 2026-12-27, this build matched 895 findings on the 108 test
+On 2026-12-27, the PR #56 build matched 895 findings on the 108 test
 boards and 812 on the 13 public demos. There were no missed findings, extra findings or
 severity differences on these boards. KiCad's limits prevented comparison of 222 further
 findings (11 on `kicad_limits`, 211 on `One-Air-Max`). This macOS test used fresh KiCad
 10.0.9 reports on both the test boards and the demos. It did not include the private board.
 The `custom_rules` test deliberately uses an unsupported `fromTo` rule. HyperDRC reported
 that check as incomplete.
+
+On 2026-12-24, the combined build for items 52, 53 and 65 matched 650 findings on the 69 test
+boards and 812 on the 13 public demos. The 650 matches include all eight findings on
+`hole_spacing_limit`. There were no missed findings, extra findings or severity differences
+on these boards. KiCad's limits prevented comparison of 222 further findings. This
+macOS test used fresh KiCad 10.0.9 reports on the test boards and saved 10.0.9 reports on
+the demos. It did not include the private board. At that time, the `custom_rules` test
+used a `fromTo` rule that HyperDRC could not apply. HyperDRC reported that check as incomplete.
+
+With item 7, on the same date, HyperDRC matched 1,365 findings on the 65 test boards (753 of
+them dangling tracks and vias) and 912 on the 13 public demos (100 of them dangling). There
+were no missed findings, extra findings or severity differences. KiCad's limits prevented
+comparison of 233 further findings. All reports were from KiCad 10.0.9 on macOS. This test did
+not include the private board.
+
+On 2026-12-25 the build with items 7 and 8 matched 1,985 findings on 71 test
+boards and 913 on 13 demos. This includes 523 missing connections. The Python
+check verified all 593 clusters on split nets. There were no missed or extra
+findings and all severities agreed. KiCad's limits prevented comparison of 233
+more findings. This run used fresh KiCad 10.0.9 reports on macOS. It excluded
+the private board.
+
+On 2026-12-25 the build with items 7 to 9 matched 2,056 findings on 73 test boards
+and 916 on 13 demos. The totals include 59 isolated fills and 9 starved thermal
+reliefs. There were no misses, extras or severity differences. The limits prevented
+comparison of 233 other findings. The Python check verified 599 clusters. This
+local run used KiCad 10.0.9 reports on macOS and excluded the private board.
+
+The median CPU time in three alternating runs with one thread changed from
+523 to 516 ms on vme-wren and from 488 to 479 ms on the Jetson board after
+item 9. These small differences are within the spread of the measurements.
+The host was busy. These are process CPU times, including file input and output.
 
 In a separate test, 230 pairs of pads on different nets overlapped. HyperDRC reported
 230 shorts. In five runs, KiCad 10.0.9 reported 199 shorts and 29 to 31 clearances with
@@ -116,9 +640,12 @@ Notes:
 - **One-Air-Max**: hyperdrc reports all 410 vias whose 0.4 mm drill is under the project's
   0.508 mm minimum through hole; KiCad stops after 199 findings of a type (499 for
   clearances), so 211 are *beyond KiCad's limit*, not extra.
+- **Dangling tracks and vias** are 100 of the demo findings: 98 `via_dangling` (92 on vme-wren,
+  3 on CM5_MINIMA_3, 3 on tinytapeout-demo) and 2 `track_dangling` (vme-wren and
+  tinytapeout-demo).
 - **vme-wren** and **MPS_Switching_Cell**: their custom rules relax clearances in areas (under
   the FPGA and DDR on vme-wren) and between named nets; with the rules applied neither has a
-  finding in scope. Before custom rules and area functions were applied, hyperdrc reported
+  clearance finding. Before custom rules and area functions were applied, hyperdrc reported
   1,280 and 360 findings there that KiCad waives.
 - **jetson-agx-thor-baseboard**: the 357 clearance findings are tracks and vias against its
   zone fills; its 34 footprint keepouts bar copper pours and footprints, and nothing breaks
@@ -247,12 +774,13 @@ give no evidence of a change in checker speed.
 ## What KiCad finds that HyperDRC doesn't check
 
 Every KiCad finding outside the comparison's scope (a type hyperdrc doesn't check, an item it
-doesn't read, and every unconnected item) is counted per board by `tools/bench.py` (`ledger`
+doesn't read or a schematic parity finding) is counted per board by `tools/bench.py` (`ledger`
 in its JSON, by type and severity) and summed by family in a table under the comparison, so
 the `kicad-compare` job's summary and artifact carry it on every run. From run 44312242400 on
 `6d4ceb6` (KiCad 10.0.8, 13 demo boards and 11 fixture boards). KiCad stops at 199 findings
 per type per board (499 for `clearance` and `unconnected_items`), so a count that includes a
-board at the limit is a floor, marked ≥.
+board at the limit is a floor, marked ≥. This table predates the checks for
+`via_dangling`, `track_dangling`, `unconnected_items`, `isolated_copper` and `starved_thermal`.
 
 | Family | KiCad types (count) | Total | Boards |
 |---|---|---:|---:|
@@ -270,7 +798,8 @@ board at the limit is a floor, marked ≥.
 
 It agrees with the count made by hand for [PLAN.md](PLAN.md) section 1.1 and adds two
 `clearance` findings on One-Air-Max that the hand count missed: F2's pads against a copper
-segment drawn inside that footprint on B.Cu, a footprint graphic on a copper layer (item 10).
+segment drawn inside that footprint on B.Cu, a footprint graphic on a copper layer. HyperDRC
+finds these two since item 10 (2026-12-24).
 
 ## Stage times
 
@@ -682,6 +1211,35 @@ each, with `--threads 2 -q`, on an Apple M5 Max (18 cores, macOS 27.3, Apple cla
 - The saving is small because `clearance` needs almost all the items that are read today. It will
   increase when the reader reads silkscreen, text and other items that `clearance` does not use.
   Measure again when item 10 is merged.
+
+### Connectivity with zones (item 7)
+
+Item 7 of [PLAN.md](PLAN.md) adds the zone fills to the connectivity pass and adds the
+`dangling` stage. The table above is older than this change. These numbers are from 2026-12-24
+on an Apple M5 Max, before (`d48a0c7`) and after. The other work on the computer was very high
+(a load average of 230 to 240 on 18 cores), so wall times are not useful here. The table gives
+the CPU time of one thread (the lowest of 20 runs; `dangling`: the lowest wall time of
+6 runs) and the instructions of the full command with `--threads 1` (the lowest of 4 runs):
+
+| | jetson-agx-thor-baseboard | vme-wren |
+|---|---:|---:|
+| connectivity, before (ms) | 19.1 | 26.0 |
+| connectivity, after (ms) | 46.6 | 43.5 |
+| dangling (ms) | 3.1 | 5.0 |
+| full command, before (million instructions) | 5,890 | 6,628 |
+| full command, after (million instructions) | 5,951 (+1.0%) | 6,499 (-2.0%) |
+
+The pass is on one thread, so a run with many threads gets 20 to 30 ms longer on these boards.
+The point-in-polygon test now skips the edges fully above or below the point first. That saves
+most of the added work in the full command, because the zone checks use the same test.
+
+### Missing connections (item 8)
+
+On 2026-12-25, the median CPU time of the full command on one thread changed
+from 527.4 to 512.7 ms on vme-wren (2.8% faster) and from 489.9 to 494.9 ms on
+Jetson (1.0% slower). These are three runs of each Release build on macOS with
+`bench.run_hyperdrc`, alternating the order of item 7 alone and items 7 and 8.
+The machine was busy. The Jetson times overlap, so the change may be measurement noise.
 
 ## KiCad's own load and save
 

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Lee Farrand
+#pragma once
+
+#include "hd/graphic.hpp"
+
+namespace hd {
+
+// KiCad uses the first vertex of a closed polygon for its position.
+// Keep track of an arc at that vertex while adding points to the outline.
+struct GraphicOutline {
+    std::vector<Vec> points;
+    bool starts_with_arc = false;
+
+    void arc(Vec start, Vec mid, Vec end, double error = kOutlineArcError);
+};
+
+}  // namespace hd

@@ -55,6 +55,9 @@ std::optional<double> pad_bounding_diameter(const Pad& pad, double max_error);
 // or outside KiCad's integer coordinate range.
 std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error);
 
+// SHAPE_LINE_CHAIN_BASE::PointInside with zero accuracy.
+bool inside_pad_polygon(const std::vector<kicad_int::P>& poly, kicad_int::P p);
+
 // The aggregate ring around a drill or slot in same-number pads.
 // No value when a shape or its coordinates are outside this calculation.
 std::optional<double> combined_pad_annulus(const Pad& pad, int layer, const std::vector<const Pad*>& same, double max_error);

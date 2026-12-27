@@ -1,0 +1,64 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0
+      },
+      "rule_severities": {
+        "via_dangling": "ignore"
+      }
+    }
+  },
+  "meta": {
+    "filename": "bus_clearances.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      },
+      {
+        "name": "Sense",
+        "priority": 1,
+        "clearance": 0.4
+      },
+      {
+        "name": "Drive",
+        "priority": 2,
+        "clearance": 0.4
+      }
+    ],
+    "meta": {
+      "version": 4
+    },
+    "netclass_patterns": [
+      {
+        "netclass": "Sense",
+        "pattern": "IN{\"Data Port\"[2..1]P,~{RD[0..1]},CH_{[2..3]}}"
+      },
+      {
+        "netclass": "Drive",
+        "pattern": "D(\\\\|\u00b5)"
+      },
+      {
+        "netclass": "Sense",
+        "pattern": "R(\u03a9"
+      }
+    ]
+  }
+}

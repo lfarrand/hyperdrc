@@ -1,0 +1,2 @@
+(version 1)
+(rule q (condition "A.intersectsArea('cut') || B.intersectsArea('cut')") (constraint clearance (min 0.12mm)))

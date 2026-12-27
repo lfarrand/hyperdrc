@@ -7,6 +7,7 @@
 // and max separately). A clearance set by a custom rule is final; otherwise local
 // clearances are taken into account and the board minimum is a floor.
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -20,6 +21,7 @@ namespace hd {
 struct Resolved {
     std::optional<double> min, max;  // nm
     int rule = -1;                   // the custom rule that decided it (index), -1: board or net class
+    const TuningProfile* profile = nullptr;
     std::string severity;            // that rule's severity; "" = the board's for the violation type
 };
 
@@ -89,6 +91,8 @@ private:
     std::vector<const DruRule*> applied_;
     const DruRule* first_ = nullptr;
     bool layer_dependent_ = false;
+    bool profile_clearance_ = false;
+    void apply_profile(Resolved& res, Constraint c, const RuleItem& a, const RuleItem* b) const;
     std::vector<double> clearance_;                // per net (cache_nets), -1: not cached
     std::vector<int> partner_;                     // diff pair partner net, -1: none
     std::vector<std::optional<double>> pair_gap_;  // its class's diff pair gap

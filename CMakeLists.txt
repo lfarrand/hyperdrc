@@ -41,24 +41,35 @@ add_library(hd_core ${hd_core_type}
   src/scan.cpp
   src/sexpr.cpp
   src/geometry.cpp
+  src/machining.cpp
   src/board.cpp
   src/input.cpp
+  src/item_kinds.cpp
   src/rules.cpp
   src/json.cpp
   src/project.cpp
   src/polygon.cpp
   src/polyset.cpp
   src/pad.cpp
+  src/graphic.cpp
   src/areas.cpp
+  src/courtyard.cpp
   src/connectivity.cpp
+  src/thermal.cpp
+  src/length.cpp
+  src/dangling.cpp
+  src/diffpair.cpp
+
+  src/via_centre.cpp
   src/kicad_int.cpp
-  src/kicad_arc.cpp
+  src/kicad_arc_collide.cpp
   src/track_checks.cpp
   src/dru.cpp
   src/constraints.cpp
   src/margins.cpp
   src/checks.cpp
   src/creepage_board.cpp
+  src/kicad_arc.cpp
   src/kicad_creep.cpp
   src/drc.cpp
   src/creepage.cpp
@@ -106,13 +117,17 @@ add_executable(polyset_compare tools/polyset/polyset_compare.cpp tools/polyset/c
 target_link_libraries(polyset_compare PRIVATE hd_core)
 target_include_directories(polyset_compare PRIVATE tests)
 
+# Developer probe for the matched-length calculation (plan item 72).
+add_executable(hd_length_probe tests/length/probe.cpp)
+target_link_libraries(hd_length_probe PRIVATE hd_core)
+
 if(HD_LTO)
   include(CheckIPOSupported)
   check_ipo_supported(RESULT HD_IPO_SUPPORTED OUTPUT HD_IPO_OUTPUT)
   if(NOT HD_IPO_SUPPORTED)
     message(FATAL_ERROR "HD_LTO=ON requires IPO/LTO support: ${HD_IPO_OUTPUT}")
   endif()
-  set_property(TARGET hd_core hyperdrc hd_dump_pads polyset_compare PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+  set_property(TARGET hd_core hyperdrc hd_dump_pads polyset_compare hd_length_probe PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 endif()
 
 if(HD_BUILD_TESTS)

@@ -8,9 +8,10 @@
 
 `--build` is a build folder with -DHD_COVERAGE=ON (GCC). The tool runs hyperdrc on the boards that
 the kicad-compare job compares with KiCad: the 13 demo boards (DEMOS in tools/bench.py) and each
-board in tests/kicad. It uses the options that tools/bench.py uses. Then it reads the counters with
-`gcov` and counts the lines of src/ that did not run. Only unit tests run those lines, or nothing
-does: no comparison with KiCad says that they are correct.
+board in tests/kicad. It uses the options that tools/bench.py uses, and also runs fixtures with a
+creepage rule in HyperDRC's physical creepage model (Lee's decision, 2026-12-27; KiCad comparison
+stays strictly in --creepage-kicad mode). Then it reads the counters with `gcov` and counts the
+lines of src/ that did not run. Only unit tests run those lines, or nothing does.
 
 The counters go to a temporary folder. The unit tests that ran in the same build have no effect
 on the number, and this tool does not change their counters.
@@ -50,6 +51,22 @@ class CoverageError(Exception):
     """There is no complete number. Never a pass."""
 
 
+def has_creepage_rule(board):
+    """True when the board has a companion .kicad_dru file that mentions creepage outside comments."""
+    dru = os.path.splitext(board)[0] + ".kicad_dru"
+    if not os.path.isfile(dru):
+        return False
+    with open(dru, encoding="utf-8", errors="replace") as f:
+        text = re.sub(r'"(?:\\.|[^"\\])*"|#[^\n]*', lambda m: m.group(0) if m.group(0)[0] == '"' else "", f.read())
+    return "creepage" in text
+
+
+def physical_creepage_options(board):
+    """Physical-mode creepage runs for fixtures with a creepage rule (Lee's decision, 2026-12-27).
+    KiCad comparison stays strictly in --creepage-kicad mode."""
+    return [["--all-track-errors"]] if has_creepage_rule(board) else []
+
+
 # ---------------------------------------------------------------------------------------------
 # The boards and the runs
 
@@ -77,16 +94,31 @@ def compared_boards(root=ROOT, demos=None):
 
 
 def run_boards(binary, boards, prefix, runner=subprocess.run, jobs=JOBS):
-    """Runs hyperdrc on each board as tools/bench.py does, `jobs` at a time. The counters go below
+    """Runs hyperdrc on each board as tools/bench.py does, plus physical-mode creepage runs on
+    creepage fixtures (Lee's decision, 2026-12-27), `jobs` at a time. The counters go below
     `prefix`: libgcov locks a counter file while it adds the counts of one run."""
     env = dict(os.environ, GCOV_PREFIX=prefix)
     env.pop("GCOV_PREFIX_STRIP", None)
 
     def run(cmd, **kw):
         return runner(cmd, env=env, **kw)
+
+    def compare(board, report):
+        bench.run_hyperdrc(binary, board, report, runner=run)
+        for args in physical_creepage_options(board):
+            bench.fresh(report)
+            p = run([binary, "--input", board, "--report", report, "-q"] + args, capture_output=True, text=True)
+            if p.returncode not in (0, 2, 3) or not os.path.isfile(report):
+                raise RuntimeError("hyperdrc failed on %s with %s (exit %s): %s" %
+                                   (board, " ".join(args), p.returncode, (p.stderr or "no report").strip()))
+            try:
+                with open(report, encoding="utf-8") as f:
+                    json.load(f)
+            except (OSError, ValueError) as e:
+                raise RuntimeError("invalid report on %s with %s: %s" % (board, " ".join(args), e))
+
     with tempfile.TemporaryDirectory(prefix="hyperdrc-cov-") as out, ThreadPoolExecutor(jobs) as pool:
-        runs = [pool.submit(bench.run_hyperdrc, binary, b, os.path.join(out, "%d.json" % i), runner=run)
-                for i, b in enumerate(boards)]
+        runs = [pool.submit(compare, b, os.path.join(out, "%d.json" % i)) for i, b in enumerate(boards)]
         try:
             for r in runs:
                 r.result()

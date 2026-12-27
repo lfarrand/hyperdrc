@@ -352,6 +352,9 @@ Open. None blocks work: build on the working assumption.
 | Air clearance through a slot, in three dimensions | Not planned. Creepage is a distance on the surface, and KiCad has no such check. | Lee wants it. |
 | Who sends the package of item 50 to KiCad's official repository, and who pushes the tag of item 111? | Lee. The agent builds and tests the package and prepares the release notes. | — |
 | Does the `mps-board` job stay report-only? | Yes (`continue-on-error`), as today. | Lee wants a difference on that board to fail the run. |
+| How should HyperDRC handle text without valid saved glyphs (item 11)? | **Decided by Lee, 2026-12-27: add optional support for exact font files with FreeType, HarfBuzz and Fontconfig. Keep the default build independent.** Item 11 stays `in progress` while optional font support is prepared separately. | Lee wants outline fonts required in the default build or omitted. |
+| How should HyperDRC handle long net-class regexes (more than 256 Unicode characters, item 85)? | **Decided by Lee, 2026-12-27: keep the bounded O(P+N) iterative fast path and fail closed (exit 3) on other long patterns, with no new third-party regex dependency.** | Lee approves a third-party regex library or wants a different limit. |
+| Measure physical-mode creepage fixtures in `tools/compared_coverage.py` (item 113)? | **Decided by Lee, 2026-12-27: yes.** Run fixtures that have a creepage rule in the physical model inside `tools/compared_coverage.py`, and keep KiCad comparisons strictly in `--creepage-kicad` mode. | — |
 
 ## 4. The items
 
@@ -367,13 +370,13 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 4 | Per-item broad-phase margin, flat constraint cache | agent | `src/drc.cpp`, `src/constraints.cpp`, `src/margins.cpp` | 1 | done 2026-12-25 |
 | 5 | Reader: one pass, wide scanning | agent | `src/sexpr.cpp`, `src/board.cpp`, `src/cli.cpp` | 1 | done 2026-12-25 |
 | 6 | Reader: build less | agent | `src/board.cpp`, `src/sexpr.cpp`, `src/polygon.cpp` | 5 | done 2026-12-25 |
-| 7 | Zone islands in connectivity; dangling tracks and vias | agent, CI | `src/connectivity.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
-| 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | not started |
-| 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | not started |
-| 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/rules.cpp` | none | not started |
-| 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | not started |
+| 7 | Zone islands in connectivity; dangling tracks and vias | agent, CI | `src/connectivity.cpp`, `src/drc.cpp`, `tests/kicad` | none | in progress |
+| 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | in progress |
+| 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | in progress |
+| 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/graphic.cpp`, `src/drc.cpp` | none | in progress |
+| 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | in progress |
 | 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
-| 13 | Courtyard checks | agent, CI | `src/areas.cpp`, `src/drc.cpp` | none | not started |
+| 13 | Courtyard checks | agent, CI | `src/courtyard.cpp`, `src/areas.cpp`, `src/drc.cpp` | none | in progress |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | in progress |
 | 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | not started |
@@ -424,29 +427,29 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 61 | `physical_clearance` and `physical_hole_clearance` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10 | not started |
 | 62 | The microvia sizes of a net class | agent, CI | `src/project.cpp`, `src/constraints.cpp` | none | not started |
 | 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | none | not started |
-| 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | not started |
+| 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | in progress |
 | 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | done 2026-12-27 |
 | 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | not started |
 | 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | not started |
 | 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | not started |
-| 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` (new) | 10, 11 | not started |
+| 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` | 10, 11 | in progress |
 | 70 | Rule files: compare what KiCad accepts | agent, CI | `tools/parity_fuzz.py`, `src/dru.cpp` | 69 | not started |
 | 71 | `disallow` for text and graphics | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10, 11 | not started |
-| 72 | The length of a net as KiCad measures it | agent, CI | `src/length.cpp` (new), `src/connectivity.cpp` | 8 | not started |
-| 73 | `length_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 72 | not started |
-| 74 | `skew_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 73, 76 | not started |
-| 75 | `too_many_vias` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 8 | not started |
-| 76 | Differential pairs and `diff_pair_gap_out_of_range` | agent, CI | `src/diffpair.cpp` (new), `src/drc.cpp` | 8 | not started |
-| 77 | `diff_pair_uncoupled_length_too_long` | agent, CI | `src/diffpair.cpp`, `src/drc.cpp` | 76, 72 | not started |
-| 78 | Tuning profiles | agent, CI | `src/project.cpp`, `src/length.cpp`, `src/drc.cpp` | 72 | not started |
+| 72 | The length of a net as KiCad measures it | agent, CI | `src/length.cpp` (new), `src/connectivity.cpp` | 8 | in progress |
+| 73 | `length_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 72 | in progress |
+| 74 | `skew_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 73, 76 | in progress |
+| 75 | `too_many_vias` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 8 | in progress |
+| 76 | Differential pairs and `diff_pair_gap_out_of_range` | agent, CI | `src/diffpair.cpp` (new), `src/drc.cpp` | 8 | in progress |
+| 77 | `diff_pair_uncoupled_length_too_long` | agent, CI | `src/diffpair.cpp`, `src/drc.cpp` | 76, 72 | in progress |
+| 78 | Tuning profiles | agent, CI | `src/project.cpp`, `src/length.cpp`, `src/drc.cpp` | 72 | in progress |
 | 79 | A polygon union: the options, measured | agent, CI | `src/polyset.cpp` (new), `third_party` (new), `NOTICE` | none | done 2026-12-25 |
 | 80 | `copper_sliver` | agent, CI | `src/polyset.cpp`, `src/drc.cpp` | 79 | not started |
 | 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | not started |
 | 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | not started |
 | 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79 | not started |
-| 84 | Backdrills and post-machined layers | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | not started |
-| 85 | `track_not_centered_on_via` | agent, CI | `src/drc.cpp` | none | not started |
-| 86 | Item kinds that are not read give a note | agent, CI | `src/board.cpp`, `tests/test_board.cpp` | none | not started |
+| 84 | Backdrills and post-machined layers | agent, CI | `src/machining.cpp`, `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | in progress |
+| 85 | `track_not_centered_on_via` | agent, CI | `src/via_centre.cpp`, `src/connectivity.cpp`, `src/drc.cpp` | none | in progress |
+| 86 | Item kinds that are not read give a note | agent, CI | `src/item_kinds.cpp` (new), `src/board.cpp`, `src/cli.cpp`, `tests/test_item_kinds.cpp` (new) | none | done 2026-12-25 |
 | 87 | Read the boards that KiCad 11 writes | agent, CI | `src/board.cpp`, `tests/kicad` | 86 | not started |
 | 88 | A second baseline in CI: KiCad 11 | CI, needs Lee | `.github/workflows/ci.yml`, `tests/kicad`, `tools/bench.py` | 87, 25 | not started |
 | 89 | The finding type names of KiCad 11 | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tools/kicad_types.json` | 88, 52 | not started |
@@ -550,7 +553,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 36 done, 6 in progress, 27 ready, 54 waiting. In progress: 15, 24, 26, 27, 34, 113. Ready now: 7, 10, 13, 18, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 80, 83, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108.
+123 items: 37 done, 23 in progress, 22 ready, 41 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 113. Ready now: 18, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 80, 83, 87, 98, 100, 101, 104, 105, 106, 107, 108.
 
 ```mermaid
 flowchart LR
@@ -569,17 +572,17 @@ flowchart LR
     i6["6 Reader: build less"]:::done
   end
   subgraph gC ["C: Connectivity"]
-    i7["7 Zone islands in connectivity; dangling tracks..."]:::ready
-    i8["8 Unconnected items"]:::waiting
-    i9["9 Isolated copper, starved thermals"]:::waiting
+    i7["7 Zone islands in connectivity; dangling tracks..."]:::busy
+    i8["8 Unconnected items"]:::busy
+    i9["9 Isolated copper, starved thermals"]:::busy
   end
   subgraph gD ["D: Copper graphics and text"]
-    i10["10 Copper graphics"]:::ready
-    i11["11 Text items: sizes and mirroring"]:::waiting
+    i10["10 Copper graphics"]:::busy
+    i11["11 Text items: sizes and mirroring"]:::busy
     i12["12 Copper text geometry"]:::waiting
   end
   subgraph gE ["E: Courtyards"]
-    i13["13 Courtyard checks"]:::ready
+    i13["13 Courtyard checks"]:::busy
   end
   subgraph gF ["F: Creepage"]
     i14["14 Creepage engine"]:::done
@@ -647,23 +650,23 @@ flowchart LR
     i63["63 Scaled footprints"]:::ready
   end
   subgraph gM ["M: The rule language"]
-    i64["64 fromTo()"]:::waiting
+    i64["64 fromTo()"]:::busy
     i65["65 memberOfGroup(), memberOfSheet() and..."]:::done
     i66["66 getField() and footprint fields"]:::ready
     i67["67 Component classes"]:::ready
     i68["68 The 'A' and 'B' forms, and the old function..."]:::ready
-    i69["69 Each property of the rule language"]:::waiting
+    i69["69 Each property of the rule language"]:::busy
     i70["70 Rule files: compare what KiCad accepts"]:::waiting
     i71["71 disallow for text and graphics"]:::waiting
   end
   subgraph gN ["N: Length and differential pairs"]
-    i72["72 The length of a net as KiCad measures it"]:::waiting
-    i73["73 length_out_of_range"]:::waiting
-    i74["74 skew_out_of_range"]:::waiting
-    i75["75 too_many_vias"]:::waiting
-    i76["76 Differential pairs and..."]:::waiting
-    i77["77 diff_pair_uncoupled_length_too_long"]:::waiting
-    i78["78 Tuning profiles"]:::waiting
+    i72["72 The length of a net as KiCad measures it"]:::busy
+    i73["73 length_out_of_range"]:::busy
+    i74["74 skew_out_of_range"]:::busy
+    i75["75 too_many_vias"]:::busy
+    i76["76 Differential pairs and..."]:::busy
+    i77["77 diff_pair_uncoupled_length_too_long"]:::busy
+    i78["78 Tuning profiles"]:::busy
   end
   subgraph gO ["O: Polygon sets"]
     i79["79 A polygon union: the options, measured"]:::done
@@ -673,12 +676,12 @@ flowchart LR
     i83["83 Curves as polygons, as KiCad makes them"]:::ready
   end
   subgraph gP ["P: Item kinds of KiCad 9 and 10"]
-    i84["84 Backdrills and post-machined layers"]:::ready
-    i85["85 track_not_centered_on_via"]:::ready
-    i86["86 Item kinds that are not read give a note"]:::ready
+    i84["84 Backdrills and post-machined layers"]:::busy
+    i85["85 track_not_centered_on_via"]:::busy
+    i86["86 Item kinds that are not read give a note"]:::done
   end
   subgraph gQ ["Q: KiCad 11"]
-    i87["87 Read the boards that KiCad 11 writes"]:::waiting
+    i87["87 Read the boards that KiCad 11 writes"]:::ready
     i88["88 A second baseline in CI: KiCad 11"]:::waiting
     i89["89 The finding type names of KiCad 11"]:::waiting
     i90["90 copper_outside_board and hole_aspect_ratio"]:::waiting
@@ -1133,7 +1136,7 @@ Confirm every rule below in `connectivity_data.cpp`, `connectivity_algo.cpp`,
 `connectivity_items.cpp` and `drc_test_provider_connectivity.cpp` at the 10.0.9 tag before
 coding.
 
-#### 7. Zone islands in connectivity; dangling tracks and vias
+#### 7. Zone islands in connectivity; dangling tracks and vias (in progress)
 
 **Why:** `via_dangling` 321 and `track_dangling` 52: the most common findings HyperDRC lacks.
 
@@ -1159,7 +1162,52 @@ overlap check; thread-count invariance.
 Jetson and vme-wren recorded. KiCad's 199 limit goes to the existing "beyond KiCad's limit"
 count.
 
-#### 8. Unconnected items
+**In progress (2026-12-24).** The work is built and tested against KiCad 10.0.9. One part of the
+proof is open: the comparison on the MPS board, which only the `mps-board` job in CI can do.
+The item is done when that job and `kicad-compare` give 0 missed and 0 extra.
+
+*Built:*
+- `compute_connectivity` has each island of each fill of the board's own zones as a node, and
+  gives the graph (`CopperGraph`: the neighbours, the layers and the cluster of each node).
+- `find_dangling` (`src/dangling.cpp`) finds both types from the graph. The project gives the
+  severities. A `via_dangling` custom rule can change the severity of a via or ignore it.
+- Fixture `tests/kicad/dangling` (40 `track_dangling`, 18 `via_dangling`), and unit tests for
+  each end case, for the graph against a brute-force check, and for one thread against many.
+- `tools/parity_fuzz.py` makes joined copper and dangling severities on each board.
+
+*What KiCad's source and `kicad-cli` showed:*
+- A via that touches zones only takes the net of one of them: the first in the board's net list.
+- Two islands of one zone never connect directly. A footprint's own zones are not in the graph.
+- KiCad knows an SMD pad only on its first copper layer, and a plated pad from front to back. So
+  a via with only a plated pad and a front track dangles.
+- KiCad's test of an arc against a circle can lose the far end of the arc.
+  It can also connect a circle that is up to about 0.3 um past the end of an arc of large
+  radius. An arc that is a line to the nanometre is a segment there.
+- KiCad connects an arc to a rectangle on the axes only where the centre line of the arc crosses
+  the outline. An arc fully in a square pad, or with only its edge on it, is not connected.
+  A turned pad is a polygon and does not have this rule. Seed 70 showed it.
+- The collision test for two concentric arcs can give a different result when the
+  order changes. The connectivity pass checks both orders. A hit in either order
+  connects the arcs. The tests for seeds 104060059, 104061006, 104063396, 104063752
+  and 104064375 check both file orders.
+- The connectivity pass uses `src/kicad_arc_collide.cpp`. The clearance checks use
+  the integer tests in `src/kicad_int.cpp` at a tie (item 26).
+
+*Results on 2026-12-24:* 0 missed, 0 extra and no difference of severity on the 13 demo boards
+(912 findings both, 100 of them dangling) and on the 65 fixture boards (1,365 both, 753 of them
+dangling). `tools/parity_fuzz.py`: 198 of seeds 0 to 199 and all 53 seeds of
+`tools/parity_seeds.json` agree. Seeds 125 (`via_diameter`) and 160 (`via_dangling`,
+`track_segment_length`) are `kicad_varies`: KiCad's own answer changes between runs.
+[BENCHMARKS.md](BENCHMARKS.md) has the times.
+
+Item 10 adds board copper graphics to the graph. The `graphic_routes` fixture
+checks a track that ends on a line, a filled rectangle and a line on the other
+layer. It also checks net propagation through a line and a via. The line joins
+the route for `fromTo`. Only the tracks add length on this board. A curve that
+reaches both ends of a track counts for one end only (seed 104063746).
+An unsupported board copper graphic keeps the connectivity checks incomplete.
+
+#### 8. Unconnected items (in progress)
 
 **Why:** 257 findings on 9 boards; a board cannot be called routed without this check.
 
@@ -1180,20 +1228,28 @@ it is needed; unconnected items added to item 3's generator.
 
 **Done when:** partitions and counts are identical to KiCad's on all boards.
 
-#### 9. Isolated copper, starved thermals
+**Local implementation.** The checker builds a minimum spanning tree on each split
+net. It reports one edge per missing connection. The graph, report and fixture include
+zone islands. The comparison uses the cluster test above. Equal weights can give
+different witnesses on the generated boards. KiCad also adjusts zone witnesses after
+it selects the edges. The KiCad Python module checks the net and all member UUIDs
+of each reported cluster. The graph includes solid copper rectangles on the board
+because two such rectangles connect pads on One-Air-Max. See
+[ARCHITECTURE.md](ARCHITECTURE.md). CI is pending.
+
+#### 9. Isolated copper, starved thermals (in progress)
 
 **Why:** 12 findings; few, but both are real manufacturing faults on a power board.
 
 **Do:**
-- `isolated_copper`: a fill island with no pad or via of its net connected (KiCad's
+- `isolated_copper`: a fill island without a path to a non-free pad of its net (KiCad's
   `FillIsolatedIslandsMap`). The stored fill decides; islands KiCad removed are not there to
   report.
 - `starved_thermal` (`drc_test_provider_zone_connections.cpp`): for each pad connected to a
   zone by thermal relief, count the spokes that reach the fill against `min_resolved_spokes`
   (parsed in `dru.cpp`, resolved per pad, zone and layer). Needs the pad's connection type,
-  thermal gap and spoke width as KiCad resolves them through pad, footprint, zone and rule.
-  `Pad::zone_connect` and `Footprint::zone_connect` are read already; the thermal fields are
-  not.
+  thermal gap and minimum spoke count. KiCad 10.0.9 uses the spoke width when it fills
+  zones. Its DRC uses the stored fill. A via alone does not prevent an isolated island.
 - Fixtures: `isolated` (islands with and without a via, on outer and inner layers) and
   `thermals` (2, 3 and 4 spokes surviving; a pad set solid; a rule raising the minimum).
 
@@ -1201,9 +1257,15 @@ it is needed; unconnected items added to item 3's generator.
 
 **Done when:** 0 missed and 0 extra for both types.
 
+**Local result.** KiCad 10.0.9 and HyperDRC agreed on 59 isolated fills and
+9 starved thermals on 73 fixtures and 13 demos. The two new fixtures check
+a via with and without a path to a pad, one to four spokes, manual spokes,
+overrides and rule severity. Custom pads that need a polygon union keep the
+check incomplete. CI is pending.
+
 ### Group D: copper graphics and text
 
-#### 10. Copper graphics
+#### 10. Copper graphics (in progress)
 
 **Why:** closes "footprint graphics on copper layers not checked yet" (`board.cpp:1003`) on
 vme-wren, tinytapeout, One-Air-Max and the MPS board. No parity gain is expected (1.1); the
@@ -1224,9 +1286,62 @@ gain is that "clean" becomes true for those boards.
 **Done when:** 0 missed and 0 extra with graphics in scope, and the note is gone from the
 three demo boards and from the MPS job's summary.
 
-#### 11. Text items: sizes and mirroring
+**Status (2026-12-24):** the code, the unit tests, the fixture and the generator are ready.
+The fixture includes two lines with touching or overlapping round ends. It also checks
+a graphic on the back that crosses the boundary of a zone on the front.
+The board `copper_graphics_parity` checks two filled round rectangles that cross the edge
+by 1 nm (seed 104063546). KiCad checks the corner arcs against the edge. Only one
+rectangle gives a finding.
+The `legacy_arc_copper` fixture checks signed angles beyond one turn. In the
+old format KiCad derives the sweep from the placed endpoints. Equal endpoint
+angles give a full ring, even for an input angle of zero. On an oblique
+radius, rounding can give a sweep of -270 degrees. KiCad keeps the stroke
+width for this sweep when it checks a segment.
+A separate test checks a footprint zone that connects two pads. KiCad 10.0.9 omits the
+zone identifier in its JSON report, so the strict comparison rejects that report.
+More complex zone fills still give an incomplete net-tie check.
+A filled circle with a stroke in a custom pad is a disc and a ring, as in KiCad (`pad_circles`).
+Its stroke counts for the pad's annular width. Each net-tie finding is reported, as KiCad does,
+also where the same two items have a short.
+Text that is not UTF-8 in a board or a project is an error, from raw bytes or from escapes.
+A layer name with escapes (`"F\x2eCu"`) is the layer that KiCad reads, also in zone fills and
+footprint text (`escaped_layers`). Rules can ask for the group, the sheet and the footprint of
+a copper graphic (`graphic_members`, with item 65).
+Locally with KiCad 10.0.9, the 13 demo boards and 68 fixture boards have 0 missed and 0
+extra. So do 199 of 200 generated boards (seeds 0 to 199); KiCad's own answer for seed 125
+changes from run to run. The note is gone from vme-wren,
+tinytapeout and One-Air-Max. One-Air-Max has 213 findings in common with KiCad (211 before):
+its two clearance findings against a footprint's segment are now in scope.
 
-**Why:** 83 findings on 5 boards, none of which need glyph outlines.
+On 2026-12-27, `rule_arc_properties` and `rule_arc_legacy` matched all 19
+findings from KiCad 10.0.9. A `disallow graphic` rule now sees the endpoint
+order that KiCad selects before it places a footprint. In the old format,
+the rule still sees an arc when its rounded points lie on a line.
+
+**Open (2026-12-27).** The local comparison did not check the private board.
+Verify in the `mps-board` summary that the note about unchecked copper graphics
+is gone. Check the CI results for the combined changes.
+
+Found in KiCad's code and reproduced: a ring is not measured exactly (`SHAPE_ARC::Collide`), a
+footprint's graphic has no net, so its short with a track is `shorting_items` or `clearance` by
+the order of the two uuids, and pads that a net-tie footprint's graphics join must be in one
+group (`FOOTPRINT::CheckNetTies`). Not part of this item: copper text (items 11 and 12),
+`disallow` on layers that are not copper (item 71), and creepage along graphics (item 102).
+
+#### 11. Text items: sizes and mirroring (in progress)
+
+**Why:** The original comparison found 83 text findings on five boards.
+KiCad 10.0.9 also tests the shapes of characters in outline fonts.
+
+**In progress.** HyperDRC checks height, stroke font thickness and both mirror directions.
+It checks visible fields, text boxes, dimensions and board table cells. For an outline
+font, HyperDRC uses the polygon operations of item 79 on verified saved glyphs in board
+text boxes. The fixture `text_dims` checks a lost stroke, a change in area and a lost hole.
+If KiCad regenerates the glyphs, a positive minimum keeps the check incomplete.
+On macOS, KiCad 10.0.9 substituted Andale Mono Regular for FreeMono. The two thickness
+findings on `tinytapeout-demo` stay in the comparison ledger. The remaining work needs
+the same resolved font, shaping and glyph geometry as KiCad (see `ARCHITECTURE.md`).
+Item 12 covers copper text geometry. Keep this item open for the remaining work and CI.
 
 **Do:**
 - Read `gr_text`, `fp_text`, `gr_text_box`, footprint `property` text and dimension text on
@@ -1269,7 +1384,7 @@ named in `ROADMAP.md`.
 
 ### Group E: courtyards
 
-#### 13. Courtyard checks
+#### 13. Courtyard checks (in progress)
 
 **Why:** 51 findings on 6 boards, and `areas.cpp` already builds courtyards from their
 graphics.
@@ -1348,7 +1463,7 @@ per source net, and the witness tie-break on uuids. Two things item 15 has to se
   for chords of angle a. Item 15 must choose a so that this sits inside the stated tolerance,
   or give the engine true arcs for the outline.
 
-#### 15. Creepage as a check
+#### 15. Creepage as a check (in progress)
 
 **Why:** the engine has to answer the board's own `creepage` rules and agree with KiCad where
 KiCad can finish.
@@ -1359,8 +1474,8 @@ KiCad can finish.
 - Parity on 12 or more small fixtures checked by stock KiCad. The comparison is tie-aware
   (rule, net pair, distance within a tolerance), because KiCad's witness items vary between
   runs for equal paths.
-- Where HyperDRC is deliberately stricter (zone fills included), `--creepage-kicad`
-  reproduces KiCad for the comparison and the default stays strict.
+- Use `--creepage-kicad` for the comparison. Both models include saved zone fills.
+  The physical model also follows paths across other copper.
 - MPS board: the references are the sharded-KiCad prototype (0 violations at `05f48ec`) and
   the raster checker's lower bounds. Report only.
 - `bench.py`: `creepage` joins `TYPES`; `--no-creepage` stays for boards KiCad cannot finish.
@@ -1460,8 +1575,20 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
     physical model ran out of time at 900 s.
 - **MPS job.** The second run (f0d9195) was lost when the runner shut down during the creepage
   step, probably out of memory. `creepage_summary.py` now prints each row as soon as it is
-  known, caps each run's memory (`--max-memory`, 5,000 MB by default) and is given 900 s per
-  run in CI.
+  known. The Linux job sets a 5,000 MB address space limit and a 900 s timeout for
+  each run. On macOS the wrapper cannot enforce the limit. It reports the unsupported
+  cap and exits with an error before it starts the checker. To measure a public board
+  on macOS without a cap, specify `--max-memory 0`. A wrapper failure and a checker
+  exit have separate status messages.
+  Both commands check that the report is complete and that its findings agree
+  with the counts and the exit code. The comparison checks the times and the
+  counts of findings, threads and tested pairs. Each creepage summary checks
+  the pair and search counts, times and peak memory. An empty report or a
+  missing measurement gives a failure message and exit code 1. A complete
+  check can have zero findings.
+  Both commands require the counters for unchecked items and text thickness.
+  A copper graphic can pass the comparison without creepage. If a creepage
+  rule applies, both models omit the graphic and report an incomplete check.
 - **Review of pull request #16 (2026-11-19).** Codex raised 14 findings; each was reproduced
   first (KiCad 10.0.8 was installed locally from `lfarrand/kicad-packages`, so KiCad's answers
   below are KiCad's, not arguments).
@@ -1585,6 +1712,9 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
       `SHAPE_ARC(centre, end, 360)` does. Its 0.2 mm finding against a round pad was missed
       before and now matches KiCad (`creep_kicad_arcs` P6, P7).
     - The fuzz invariant now allows KiCad's unnormalised start angle, in [-180, 180].
+  - *KiCad 10.0.9.* When a track misses the ring of an arc, KiCad keeps the
+    shortest path by value. Both programs select the near end at 5.76 mm on
+    `creep_arc_ends` (item 25).
   - *Not reproduced.*
     - KiCad's arc track against a board-edge circle or arc. There KiCad compares the arc
       with its own end caps (`CU_SHAPE_ARC::Paths(BE_SHAPE_CIRCLE)` ignores the hole), so
@@ -1595,24 +1725,21 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
       - *Example (kicad-cli 10.0.8).* An arc and a track 5 mm apart with a round NPTH hole
         between them. KiCad finds nothing under a 6 mm rule, and the physical model finds
         4.95 mm.
-    - KiCad's arc against a track where the track misses the arc's ring. In that case
-      `CU_SHAPE_SEGMENT::Paths(CU_SHAPE_ARC)` keeps `bestPath`, a pointer into the vectors
-      that each `Paths()` call returns as a temporary. Each vector is freed as its loop ends
-      and its memory is reused by the next loop's, so KiCad's answer depends on the heap.
-      - *Example.* An arc and a track whose ends are 5.76 mm apart: KiCad finds nothing alone,
-        and 9.75 mm (the arc's far end) with more copper on the board.
-      - This takes the defined reading, the shortest of those candidates. It can find a path
-        KiCad misses, never miss one KiCad finds by that route. `circle_arc` keeps its vectors
-        and is ported as it is.
     - KiCad's order for a pair of arc tracks (by heap address); this takes the earlier
       conductor's first.
     - KiCad's per-pair limit. A network uses the largest limit it serves, which can only add
       candidates over a pair's own limit.
+- **Private board check (2026-12-27).** Item 4 supplies the per-item margins.
+  The [job on pull request #30](https://github.com/lfarrand/hyperdrc/actions/runs/51839424098/job/160298909275)
+  completed the comparison without creepage. The separate creepage command
+  returned 1. That code alone does not identify the cause or the model.
+  The job now reports each model separately. If a check fails or is incomplete,
+  it gives a fixed status and only the available process measurements.
 - **Still to do.**
-  - The MPS board again: the physical model ran out of time there before this review, and it
-    now searches more pairs, not fewer. A pruning bound tighter than "in one chain" needs the
-    per-item margins of item 4.
-  - Recording the times in BENCHMARKS, on the benchmark VM.
+  - Check the pinned board in the physical model against both references.
+    An incomplete check cannot establish agreement.
+  - Record the elapsed time and peak memory in [BENCHMARKS.md](BENCHMARKS.md)
+    on the benchmark VM.
 - **Settled from item 14.**
   - Chorded arcs on walls: chords stay within 0.1 um of the arc (`kChordError`), so a wall's
     excess is negligible.
@@ -1977,7 +2104,7 @@ beyond the limit.
 
 #### 24. Failed seeds become a permanent list (in progress)
 
-On 2026-12-27 the list had 80 seeds. The first 53 came from issue #22.
+On 2026-12-27 the list had 103 seeds. The first 53 came from issue #22.
 The edit history has seed 103893554. The comments have the other 52.
 The six later cases from that issue are in the groups below.
 
@@ -2002,11 +2129,20 @@ KiCad 10.0.9 to check them again. All 46 findings in scope agreed on `d1eaa161`.
   Both found a 2.2986 mm path from a track to an arc. The earlier extra finding
   could be related to the KiCad defect in item 21, cause 4. We could not confirm this.
 
+Pull request #31 adds six seeds for copper graphics. The combined routing and
+graphics checks add seed 104063746 for a track beside a curve.
+Pull request #37 adds nine seeds for courtyard offsets, bores and arc connectivity.
+Pull request #35 adds five seeds for the track endpoint distance test.
 Pull request #30 covers ten more seeds. Two cover the track angle calculation (item 27).
 Five test the order of the arcs in the connectivity check. Seed 104061373 tests
 the annular width of a turned pad. Seed 104064934 tests a buried via next to a
 circular cutout. The `round_edge_via` board keeps the original geometry when
 the generator changes.
+
+Seed 1571 keeps a track 1 nm from a fully rounded pad on B.Cu.
+On `55966121`, an extra stroke of zero length at the right end of the pad
+gave a short. KiCad 10.0.9 and `a66b7d75` reported a clearance warning.
+The generator for pull request #31 keeps the same pad, track and rule.
 
 The [run on 2026-12-27](https://github.com/lfarrand/hyperdrc/actions/runs/52033100414)
 found one extra clearance violation on seed 104070890. The inner rectangle of a
@@ -2014,6 +2150,12 @@ rounded pad had zero height. KiCad removes consecutive duplicate corners before 
 draws the four strokes. The extra stroke at the right end changed the distance
 at the limit. The `roundrect_ties` board tests both orientations at the limit
 and 1 nm on each side.
+
+In pull request #49, seed 104063293 tests a zone outline against a rule
+area. The generator on this branch omits that zone. The `zone_query_track`
+board keeps the query. The Ubuntu package of KiCad 10.0.9 uses the result
+of a clearance rule for the keepout check on the same layer. See
+[the architecture notes](ARCHITECTURE.md) for the difference between packages.
 
 The nightly workflow now has one concurrency group for each pull request, because a
 push to one pull request cancelled the run of a different one. The pull request job checks the list
@@ -2056,10 +2198,12 @@ reader, project settings, rule compiler, connectivity and zone fills.
 | `80bcc39` | A call with more than 100 arguments invalidates the rule file. | `rule_stack` |
 | `e93f59d` | The checker tests each saved island of a zone without a net. | `zone_islands` |
 
-A backdrill, a tertiary drill or post-machining on a pad or via makes the report
-incomplete. The creepage check accounts for bores on vias of constant size and on
-round, rectangular and trapezoidal pads. Other checks use the original copper.
-Item 84 covers the remaining work.
+Item 84 extends these checks to backdrills, tertiary drills, counterbores and
+countersinks. The report is incomplete if KiCad omits a pair that breaks a
+rule near a bore. In KiCad's creepage model, the report is also incomplete
+if the checker cannot tell whether the bore removes the full pad. In the
+physical model, a path down a bore to the remaining plating can be outside
+the search. The checker marks the report incomplete for nearby copper.
 
 Items 20 and 81 cover mask rules. Item 64 covers the `fromTo()` cache.
 Item 54 covers outline markers. Items 11 and 12 cover text checks.
@@ -2115,7 +2259,11 @@ new functions.
 **Implementation.** The checker uses KiCad 10.0.9's integer tests for arcs
 against segments, circles and other arcs. The generator now selects contact, the effective
 limit and distances 1 nm on each side. The `arc_ties` board tests the different answers
-at equality. The other boards in `ARC_BOARDS` test circular cutouts, polygon chords,
+at equality. It also tests chords of 299499, 299500 and 299501 nm in both directions.
+For a 0.2 mm segment or drill, only the first chord permits the disc test.
+The routed arc must also have a positive sweep. KiCad orders the ends of the
+board and footprint drawings before it builds the copper.
+The other boards in `ARC_BOARDS` test circular cutouts, polygon chords,
 Bezier edges, large radii and full circles. The run for seeds 0 to 3,599 must include these ties.
 
 #### 27. KiCad's integer ties: turned polygons (in progress)
@@ -2841,10 +2989,16 @@ A rule that uses an unknown function is reported as not applied, and the exit co
 items remove each cause of that note. Read `pcbnew/pcbexpr_functions.cpp` and
 `pcbnew/drc/drc_rule_condition.cpp` at the tag first.
 
-#### 64. `fromTo()`
+#### 64. `fromTo()` (in progress)
 
-**Why:** A rule with `fromTo()` is not applied. KiCad answers it from a cache of the paths
-between pads (`pcbnew/connectivity/from_to_cache.cpp`).
+**Why:** KiCad answers `fromTo()` from a cache of the paths between pads
+(`pcbnew/connectivity/from_to_cache.cpp`). HyperDRC now uses the copper graph.
+Unread board copper graphics keep these rules from being applied. When there
+are several paths, the selected items can differ. HyperDRC marks the check
+incomplete if changing the order of the neighbours changes the answer
+to a call that the rule evaluates. Pad pairs in each connected component
+share one order. Disconnected components are checked independently.
+Other orders can still give different results. See item 73.
 
 **Do:**
 - Read that file at the tag.
@@ -2944,7 +3098,17 @@ and `insideBackCourtyard`.
 **Done when:** The fixture matches KiCad, and the list of unknown functions in `USER_GUIDE.md`
 is empty.
 
-#### 69. Each property of the rule language
+#### 69. Each property of the rule language (in progress)
+
+**In progress.** The property list, parser tests and fixtures are in place. Item 69
+depends on items 10 and 11. Keep it open until both are complete.
+The `rule_arc_properties` fixture checks the endpoint order, centre and radius
+of graphic arcs on the board and in rotated footprints. `rule_arc_legacy`
+checks both signs of the angle in the old file format. The board
+`rule_rect_properties` checks the positions of turned rectangles and
+polygons that close with an arc. The `thermal_properties` board checks
+when a zone property read stops a condition and when the condition can
+still match after exchanging the pad and zone.
 
 **Why:** A condition can use each property that KiCad registers for a board item. HyperDRC knows
 the ones that its tests found. A property that it does not know makes the rule not applied.
@@ -2989,11 +3153,11 @@ in on purpose.
 
 ### Group N: length and differential pairs
 
-The 68 findings of these types are all on vme-wren (section 1.1). Read
+The 68 findings in the original comparison were all on vme-wren (section 1.1). Read
 `drc_test_provider_matched_length.cpp` and `drc_test_provider_diff_pair_coupling.cpp` at the tag
 first.
 
-#### 72. The length of a net as KiCad measures it
+#### 72. The length of a net as KiCad measures it (in progress)
 
 **Why:** The length checks, the skew check and the uncoupled length all use KiCad's length
 calculation. It counts the height of a via from the stackup, the pad-to-die length, and the part
@@ -3007,12 +3171,24 @@ of a track that is in a pad.
 **Tests:** Unit tests: tracks, arcs, a via between two layers, a track that ends in a pad, a
 pad-to-die length.
 
-**Done when:** Each length in KiCad's 34 `length_out_of_range` findings on vme-wren agrees to
-the last digit that KiCad prints.
+**Done when:** Each length in KiCad's `length_out_of_range` findings on vme-wren agrees to
+the last digit that KiCad prints. This includes the additional finding in item 73
+when KiCad reports it.
 
-#### 73. `length_out_of_range`
+#### 73. `length_out_of_range` (in progress)
 
-**Why:** 34 findings on vme-wren.
+**Why:** KiCad 10.0.9 reported 34 and 35 length findings on successive runs on the
+same vme-wren file. The strict comparison missed one finding when KiCad reported
+32.0021 mm for `/DDR4-PS.DM1` against the 32 mm maximum in `length_DDR_Byte1`.
+
+KiCad visits connected items in memory address order. HyperDRC uses graph order.
+[The length test](../tests/length/check.py) fixes the items on three paths in a
+temporary copy of that net. The path in graph order measures 31.904442 mm.
+Two other paths measure 32.002112 mm and 32.002059 mm. Each rounds to the
+length in KiCad's finding. Both programs check the demo limits, the exact
+length and limits 1 nm above and below it. The test also checks the warning
+when the rule selects a different path in another neighbour order. The live
+comparison still requires zero missed findings.
 
 **Do:**
 - Add the `length` constraint with its minimum and its maximum.
@@ -3023,7 +3199,7 @@ the last digit that KiCad prints.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 74. `skew_out_of_range`
+#### 74. `skew_out_of_range` (in progress)
 
 **Why:** The `skew` constraint compares the lengths of the nets that one rule selects, and the
 two nets of a differential pair.
@@ -3036,9 +3212,11 @@ two nets of a differential pair.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 75. `too_many_vias`
+#### 75. `too_many_vias` (in progress)
 
-**Why:** The `via_count` constraint is parsed and not checked.
+**Why:** The `via_count` constraint sets limits on the number of vias on a net.
+HyperDRC now checks those limits. The `via_count_limits` fixture also checks
+that division by zero does not suppress the other rules.
 
 **Do:**
 - Count the vias of each net that a rule selects.
@@ -3048,7 +3226,7 @@ two nets of a differential pair.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 76. Differential pairs and `diff_pair_gap_out_of_range`
+#### 76. Differential pairs and `diff_pair_gap_out_of_range` (in progress)
 
 **Why:** 28 findings on vme-wren. KiCad finds the two nets of a pair by their names, and then
 the segments that are coupled.
@@ -3062,7 +3240,7 @@ the segments that are coupled.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 77. `diff_pair_uncoupled_length_too_long`
+#### 77. `diff_pair_uncoupled_length_too_long` (in progress)
 
 **Why:** 6 findings on vme-wren.
 
@@ -3074,7 +3252,7 @@ the segments that are coupled.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 78. Tuning profiles
+#### 78. Tuning profiles (in progress)
 
 **Why:** A KiCad 10 tuning profile can specify a delay. KiCad can report a
 `missing_tuning_profile` finding. The `tuning_profile_track_geometries` setting gives the
@@ -3180,7 +3358,7 @@ of ten sizes.
 KiCad 9 and KiCad 10 added item kinds that HyperDRC does not read. An item kind that is not read
 must give a note.
 
-#### 84. Backdrills and post-machined layers
+#### 84. Backdrills and post-machined layers (in progress)
 
 **Why:** KiCad 10 has backdrills and post-machining. A bore removes copper from layers. KiCad
 gives `track_on_post_machined_layer`, and KiCad 10.0.9 leaves backdrilled copper out of the
@@ -3198,7 +3376,7 @@ creepage graph.
 
 **Done when:** 0 missed and 0 extra for the type, and the fixture matches KiCad in creepage.
 
-#### 85. `track_not_centered_on_via`
+#### 85. `track_not_centered_on_via` (in progress)
 
 **Why:** This finding type is new in KiCad 10.
 
@@ -3213,9 +3391,9 @@ creepage graph.
 **Done when:** 0 missed and 0 extra for the type, or the scope map says that KiCad does not give
 it.
 
-#### 86. Item kinds that are not read give a note
+#### 86. Item kinds that are not read give a note (done 2026-12-25)
 
-**Why:** KiCad 10.0.8's board parser reads tables, barcodes, images, points and generated items
+**Why:** KiCad 10.0.9's board parser reads tables, barcodes, images, points and generated items
 (`pcb_io_kicad_sexpr_parser.cpp` at the tag). HyperDRC has no code for tables and barcodes. A
 kind on a copper layer must not be skipped silently.
 
@@ -3230,6 +3408,16 @@ kind on a copper layer must not be skipped silently.
 **Tests:** A test with an item kind that does not exist. A test for each kind in the list.
 
 **Done when:** A board with an unknown kind on `F.Cu` gives the note and exit code 3.
+
+**Local result (CI is pending):**
+- `src/item_kinds.cpp` has the two lists, and [ARCHITECTURE.md](ARCHITECTURE.md) shows them.
+  They have each kind that KiCad 10.0.9 reads: 38 on the board and 54 in a footprint.
+- An unknown kind gives the note and exit code 3 on each layer, on the board and in a footprint.
+- Barcodes, tables and dimensions on a copper layer are noted, not read. Targets are noted too,
+  because KiCad tests a target on a copper layer against zone fills.
+- Each noted item on a copper layer counts in `items_not_checked` and gives exit code 3 when there
+  is no violation. The count includes unread text and scaled footprints. The checks in item 10
+  include graphics with a solder mask opening and graphics with no layer field.
 
 ### Group Q: KiCad 11
 
@@ -3344,8 +3532,10 @@ types.
 
 #### 94. `customProperty()`, `hasCustomProperty()` and `Parent`
 
-**Why:** The two functions are in `pcbexpr_functions.cpp` at the rc1 tag. A forum thread of
-KiCad's developers says that a condition can use `A.Parent` (not read in KiCad's source).
+**Why:** The two functions are in `pcbexpr_functions.cpp` at the rc1 tag.
+KiCad 10.0.9 already registers `Parent` in `board_item.cpp`. It returns the footprint
+reference or the UUID of the parent item. HyperDRC cannot obtain the UUID that
+KiCad generates for the board.
 
 **Do:**
 - Read the two functions and the `Parent` property at the KiCad 11 tag.

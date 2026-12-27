@@ -10,6 +10,7 @@ came from ("kicad_version"); a different kicad-cli fails first, naming both vers
 
   python3 tests/kicad/check_kicad.py REPORT_DIR    # REPORT_DIR holds <board>.kicad.json
   python3 tests/kicad/check_kicad.py --no-version-check REPORT_DIR
+  python3 tests/kicad/check_kicad.py --clusters bench.json REPORT_DIR   # needs pcbnew
 """
 import json
 import os
@@ -23,7 +24,7 @@ import kicad_version  # noqa: E402
 
 def counts(report):
     out = {}
-    for v in report.get("violations", []):
+    for v in report.get("violations", []) + report.get("unconnected_items", []):
         if v.get("type") in bench.TYPES:
             key = "%s/%s" % (v["type"], v.get("severity"))
             out[key] = out.get(key, 0) + 1
@@ -45,10 +46,45 @@ def check(report_dir, expect):
     return problems
 
 
+def check_clusters(report_dir, summary):
+    """Compare split nets with KiCad's graph. Its CLI only reports the missing edges."""
+    import pcbnew
+    with open(summary, encoding="utf-8") as f:
+        rows = json.load(f)["rows"]
+    problems = []
+    total = 0
+    for row in rows:
+        name = row["board"]
+        with open(os.path.join(report_dir, name + ".hyperdrc.json"), encoding="utf-8") as f:
+            groups = json.load(f).get("split_clusters", [])
+        if not groups:
+            continue  # bench.py checks for missing edges on every net
+        board = pcbnew.LoadBoard(row["path"])
+        graph = board.GetConnectivity()
+        items = {i.m_Uuid.AsString(): i for seq in (board.GetTracks(), board.GetPads(), board.GetDrawings()) for i in seq}
+        # The first item is an anchor. A zone UUID alone can select several islands.
+        seen = set()
+        for group in groups:
+            ids = [bench.canonical_uuid(u) for u in group["items"]]
+            anchor = items[ids[0]]
+            connected = sorted(i.m_Uuid.AsString() for i in graph.GetConnectedItems(anchor))
+            if (group["net"] != anchor.GetNetname() or sorted(ids) != connected or ids[0] in seen):
+                problems.append("%s: different cluster at %s on %s" % (name, ids[0], group["net"]))
+            seen.update(ids)
+            total += 1
+        if graph.GetUnconnectedCount(False) != len(groups) - len({g["net"] for g in groups}):
+            problems.append("%s: different number of missing connections" % name)
+    print("Checked %d copper clusters on split nets" % total)
+    return problems
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     version_check = "--no-version-check" not in argv
     argv = [a for a in argv if a != "--no-version-check"]
+    summary = None
+    if len(argv) == 3 and argv[0] == "--clusters":
+        summary, argv = argv[1], argv[2:]
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2
@@ -62,6 +98,8 @@ def main(argv=None):
         if not ok:
             problems.append(msg)
     problems += check(argv[0], expect["boards"])
+    if summary:
+        problems += check_clusters(argv[0], summary)
     for p in problems:
         print(p, file=sys.stderr)
     return 1 if problems else 0

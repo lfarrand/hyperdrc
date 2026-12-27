@@ -1,0 +1,2 @@
+(version 1)
+(rule "rst" (condition "A.NetName == '~{RST}'") (constraint clearance (min 0.5mm)))

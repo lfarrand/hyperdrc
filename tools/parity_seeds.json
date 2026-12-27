@@ -10,6 +10,11 @@
     "cause": "Generated coincident tracks off the axes depend on KiCad's ARM FMA rounding at dot product 1."
   },
   {
+    "seed": 1571,
+    "date": "2026-12-27",
+    "cause": "An extra stroke of zero length on a fully rounded pad changed a 1 nm clearance to a short. KiCad skips the repeated corner before it rotates the pad."
+  },
+  {
     "seed": 103893554,
     "date": "2026-11-21",
     "cause": "A round rectangle can have a zero inner dimension."
@@ -360,9 +365,69 @@
     "cause": "A pair on several layers has an error on one layer and a warning on a different one."
   },
   {
+    "seed": 104060953,
+    "date": "2026-12-25",
+    "cause": "SHAPE_ARC::Collide(SEG) overwrites actual with the last colliding candidate."
+  },
+  {
+    "seed": 104063047,
+    "date": "2026-12-25",
+    "cause": "DRC_RTREE::QueryColliding drops small unfilled circles at m_DRCMaxClearance."
+  },
+  {
+    "seed": 104063240,
+    "date": "2026-12-25",
+    "cause": "Collide(SHAPE_RECT, SHAPE_CIRCLE) reports edge distance for an interior circle."
+  },
+  {
+    "seed": 104063293,
+    "date": "2026-12-27",
+    "cause": "On PR #49, a clearance rule in the Ubuntu package stores a zone outline hit before the keepout test reads it. The zone_query_track board keeps this case when the generator omits the zone."
+  },
+  {
+    "seed": 104063701,
+    "date": "2026-12-25",
+    "cause": "Board gr_* without explicit net stays on ORPHANED_ITEM and conflicts with no-net pads."
+  },
+  {
+    "seed": 104064827,
+    "date": "2026-12-25",
+    "cause": "SHAPE_ARC::Collide(SEG) overwrites actual on an fp_arc overlapping an oval pad."
+  },
+  {
     "seed": 104060059,
     "date": "2026-12-25",
     "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
+  },
+  {
+    "seed": 104060097,
+    "date": "2026-12-25",
+    "cause": "A thin rotated courtyard shrinks to a two-vertex zero-area sliver."
+  },
+  {
+    "seed": 104060160,
+    "date": "2026-12-25",
+    "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int when both ends of a short track hit a segment."
+  },
+  {
+    "seed": 104060387,
+    "date": "2026-12-25",
+    "cause": "KiCad's arc-to-circle connectivity drops a clockwise arc's end on the via edge."
+  },
+  {
+    "seed": 104060480,
+    "date": "2026-12-25",
+    "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int when both ends of a short track hit an arc."
+  },
+  {
+    "seed": 104060488,
+    "date": "2026-12-25",
+    "cause": "A grazing courtyard offset notch needs a smaller normal step in boundary_of."
+  },
+  {
+    "seed": 104060702,
+    "date": "2026-12-25",
+    "cause": "A copper clearance on one layer does not hide a hole clearance on another layer."
   },
   {
     "seed": 104061006,
@@ -370,9 +435,39 @@
     "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
   },
   {
+    "seed": 104061324,
+    "date": "2026-12-25",
+    "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int when both ends of a short track hit a segment and an arc."
+  },
+  {
     "seed": 104061373,
     "date": "2026-12-25",
     "cause": "A rotated trapezoid pad puts its annular width at a 1 nm integer-polygon tie."
+  },
+  {
+    "seed": 104062042,
+    "date": "2026-12-25",
+    "cause": "A concave polygon courtyard offset notch needs a smaller normal step in boundary_of."
+  },
+  {
+    "seed": 104062284,
+    "date": "2026-12-25",
+    "cause": "KiCad's arc-to-circle connectivity drops a clockwise arc's end near the via edge."
+  },
+  {
+    "seed": 104062447,
+    "date": "2026-12-25",
+    "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int, tying two endpoints 0.08 nm apart on opposite sides of .5."
+  },
+  {
+    "seed": 104062562,
+    "date": "2026-12-25",
+    "cause": "KiCad tests an unflashed NPTH pad's bore against a via's hole."
+  },
+  {
+    "seed": 104063226,
+    "date": "2026-12-25",
+    "cause": "A layer-specific copper clearance rule does not hide a hole clearance on another layer."
   },
   {
     "seed": 104063396,
@@ -380,9 +475,24 @@
     "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
   },
   {
+    "seed": 104063546,
+    "date": "2026-12-27",
+    "cause": "KiCad tests the corner arcs of a filled round rectangle against a straight edge. The chords give an extra edge finding at a 1 nm overlap."
+  },
+  {
+    "seed": 104063746,
+    "date": "2026-12-27",
+    "cause": "One graphic can reach both ends of a track. KiCad counts only the end nearer to the graphic's position. See graphic_routes."
+  },
+  {
     "seed": 104063752,
     "date": "2026-12-25",
     "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
+  },
+  {
+    "seed": 104064211,
+    "date": "2026-12-25",
+    "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int when a short track connects a pad and an arc."
   },
   {
     "seed": 104064375,
@@ -390,13 +500,38 @@
     "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
   },
   {
+    "seed": 104064735,
+    "date": "2026-12-25",
+    "cause": "KiCad measures an arc to a circle's circumference, not its interior."
+  },
+  {
     "seed": 104064934,
     "date": "2026-12-25",
     "cause": "KiCad rounds the nearest points of a buried via and a circular cutout before it tests the edge clearance. See round_edge_via."
   },
   {
+    "seed": 104070195,
+    "date": "2026-12-27",
+    "cause": "In KiCad's creepage model, a path from a track starting inside an overlapping post-machined pad must name the track as its witness so the back-layer pad pair is not deduplicated."
+  },
+  {
     "seed": 104070890,
     "date": "2026-12-27",
     "cause": "KiCad skips repeated corners of a round rectangle before it draws the four strokes. An extra stroke of zero length caused an extra clearance finding. See roundrect_ties."
+  },
+  {
+    "seed": 104071134,
+    "date": "2026-12-27",
+    "cause": "KiCad's creepage graph filters item pairs by parent GetBoundingBox(), which excludes post-machining bores on pads and vias."
+  },
+  {
+    "seed": 104072257,
+    "date": "2026-12-27",
+    "cause": "KiCad's edge-clearance R-tree queries a rounded rectangle using its rectangle corners plus half stroke width before CalcArcCenter shifts corner arcs."
+  },
+  {
+    "seed": 104072316,
+    "date": "2026-12-27",
+    "cause": "KiCad's connectivity R-tree indexes a rounded rectangle using its rectangle corners plus half stroke width before CalcArcCenter shifts corner arcs."
   }
 ]
