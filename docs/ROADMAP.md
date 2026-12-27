@@ -83,11 +83,12 @@ Items 1 to 20 (planned 2026-11-18):
 
 See [the plan](PLAN.md) for the status of items 21 to 120.
 
-- **I. Parity upkeep** (21 to 28). CI checks 76 regression seeds, including the
-  53 from issue #22. Item 25 records the review of the KiCad 10.0.9 changes and the
-  regression tests. Item 24 still needs three consecutive successful runs on the
-  nightly schedule. Items 26 to 28
-  cover exact limits for arcs, turned polygons, holes and creepage.
+- **I. Parity upkeep** (21 to 28). CI checks every seed in
+  [the regression list](../tools/parity_seeds.json). On 2026-12-27 the list had
+  79 seeds. These included the first 53 from issue #22 and six later cases from that issue.
+  Item 24 still needs three consecutive successful runs on the nightly schedule.
+  Item 25 records the review of the KiCad 10.0.9 changes and the regression tests.
+  Items 26 to 28 cover exact limits for arcs, turned polygons, holes and creepage.
 - **J. Speed, second round** (29 to 39): a benchmark record and a gate for each commit, a
   measurement of scan time (item 30; keeps the item 5 scanner), integer conversion of
   coordinates (item 31), compiled rule conditions (item 32), batched narrow-phase tests

@@ -1969,10 +1969,13 @@ beyond the limit.
 
 #### 24. Failed seeds become a permanent list (in progress)
 
-The list contains 79 seeds. The first 53 came from issue #22. The first seed, 103893554, is in the
-edit history. The other 52 are in the comments. The nightly runs of pull requests #25 and #26 on
-2026-12-24 gave 14 more. In 12 of them, KiCad reported one pair as an error on one layer
-and as a warning on a different layer. The comparison kept the last severity in KiCad's report.
+On 2026-12-27 the list had 79 seeds. The first 53 came from issue #22.
+The edit history has seed 103893554. The comments have the other 52.
+The six later cases from that issue are in the groups below.
+
+The nightly runs of pull requests #25 and #26 on 2026-12-24 gave 14 more.
+In 12 of them, KiCad reported one pair as an error on one layer and as a warning
+on a different layer. The comparison kept the last severity in KiCad's report.
 HyperDRC kept the rule with the largest minimum, also when it was only a warning. Both now keep
 the error (`severities` in `tools/bench.py`, `most_severe` in `src/drc.cpp`). The board
 `layer_severity` tests this. The other two seeds (104056804 and 104059010) were creepage
