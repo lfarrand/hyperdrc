@@ -566,7 +566,11 @@ TEST_CASE("cli --input - finds no file by name", "[cli][stdin]") {
     auto dru = hd::test::write_tmp("stdin_beside.kicad_dru", "(version 1)\n(rule ban (constraint disallow track))\n");
     Run r = run_stdin({"--input", "-", "--project", pro.string(), "--report", "-"}, bad_board());
     CHECK_THAT(r.out, ContainsSubstring("\"custom_rules\": null"));
-    CHECK_THAT(r.out, !ContainsSubstring("items_not_allowed"));
+    // The list of enabled checks includes the type even when there is no violation.
+    const auto ban = ContainsSubstring("\"type\": \"items_not_allowed\"");
+    CHECK_THAT(r.out, !ban);
+    Run named = run_stdin({"--input", "-", "--project", pro.string(), "--rules", dru.string(), "--report", "-"}, bad_board());
+    CHECK_THAT(named.out, ban);
     // Nor is a file that the name "-" would lead to ("-.kicad_dru" in the current folder).
     const fs::path trap = "-.kicad_dru";
     REQUIRE_FALSE(fs::exists(trap));
