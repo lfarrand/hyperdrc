@@ -295,7 +295,8 @@ struct AreaTable {
     std::vector<std::pair<AreaFn, std::string>> calls;
     std::vector<AreaFn> item_calls;
     std::vector<std::vector<std::uint64_t>> classes;
-    std::map<std::vector<std::uint64_t>, int> index;
+    std::vector<std::vector<std::uint64_t>> unknowns;
+    std::map<std::pair<std::vector<std::uint64_t>, std::vector<std::uint64_t>>, int> index;
 
     int call(AreaFn fn, std::string_view arg) const {
         for (std::size_t i = 0; i < calls.size(); ++i)
@@ -306,22 +307,37 @@ struct AreaTable {
     static std::uint64_t item_key(AreaFn fn, int target) {
         return static_cast<std::uint64_t>(fn) << 32 | static_cast<std::uint32_t>(target);
     }
-    std::uint64_t item_mask(int cls, AreaFn fn, int target) const {
-        const auto& c = classes[static_cast<std::size_t>(cls)];
+    std::uint64_t unk_call(std::size_t cls, std::size_t c) const {
+        return c < unknowns[cls].size() ? unknowns[cls][c] : 0;
+    }
+    std::uint64_t lookup_item(const std::vector<std::uint64_t>& c, AreaFn fn, int target) const {
         const std::uint64_t key = item_key(fn, target);
         for (std::size_t i = calls.size(); i + 1 < c.size(); i += 2)
             if (c[i] == key) return c[i + 1];
         return 0;
     }
+    std::uint64_t item_mask(int cls, AreaFn fn, int target) const {
+        return lookup_item(classes[static_cast<std::size_t>(cls)], fn, target);
+    }
+    std::uint64_t item_unk_mask(int cls, AreaFn fn, int target) const {
+        return lookup_item(unknowns[static_cast<std::size_t>(cls)], fn, target);
+    }
     template <class F>
     void each_mask(int cls, F f) const {
-        const auto& c = classes[static_cast<std::size_t>(cls)];
-        for (std::size_t i = 0; i < calls.size(); ++i) f(c[i]);
-        for (std::size_t i = calls.size() + 1; i < c.size(); i += 2) f(c[i]);
+        auto visit = [&](const std::vector<std::uint64_t>& c) {
+            for (std::size_t i = 0; i < calls.size() && i < c.size(); ++i) f(c[i]);
+            for (std::size_t i = calls.size() + 1; i < c.size(); i += 2) f(c[i]);
+        };
+        visit(classes[static_cast<std::size_t>(cls)]);
+        visit(unknowns[static_cast<std::size_t>(cls)]);
     }
-    int intern(std::vector<std::uint64_t> masks) {
-        auto [pos, added] = index.emplace(std::move(masks), static_cast<int>(classes.size()));
-        if (added) classes.push_back(pos->first);
+    int intern(std::vector<std::uint64_t> masks, std::vector<std::uint64_t> unk = {}) {
+        if (std::all_of(unk.begin(), unk.end(), [](std::uint64_t m) { return m == 0; })) unk.clear();
+        auto [pos, added] = index.emplace(std::pair{std::move(masks), std::move(unk)}, static_cast<int>(classes.size()));
+        if (added) {
+            classes.push_back(pos->first.first);
+            unknowns.push_back(pos->first.second);
+        }
         return pos->second;
     }
 };
@@ -411,12 +427,18 @@ public:
         const int c = areas_->call(fn, arg);
         if (c < 0) return std::nullopt;
         if (item.area_class < 0) return false;  // an outline graphic: in no area
-        return on_layer(areas_->classes[static_cast<std::size_t>(item.area_class)][static_cast<std::size_t>(c)], layer);
+        const auto cls = static_cast<std::size_t>(item.area_class);
+        if (on_layer(areas_->classes[cls][static_cast<std::size_t>(c)], layer)) return true;
+        if (on_layer(areas_->unk_call(cls, static_cast<std::size_t>(c)), layer)) return std::nullopt;
+        return false;
     }
     std::optional<bool> area_of(AreaFn fn, const RuleItem& target, const RuleItem& item, int layer) const override {
         if (!areas_) return std::nullopt;
         if (item.area_class < 0) return false;
-        return on_layer(areas_->item_mask(item.area_class, fn, target.type == RuleItemType::Zone ? target.zone : target.footprint), layer);
+        const int t = target.type == RuleItemType::Zone ? target.zone : target.footprint;
+        if (on_layer(areas_->item_mask(item.area_class, fn, t), layer)) return true;
+        if (on_layer(areas_->item_unk_mask(item.area_class, fn, t), layer)) return std::nullopt;
+        return false;
     }
     void set_areas(const AreaTable* t) { areas_ = t; }
 
@@ -3008,23 +3030,40 @@ struct Checker {
     }
 
     // KiCad's collidesWithCourtyard: the item (its shape on layer l; a zone by its outline)
-    // against a footprint's courtyard on one side.
-    bool hits_courtyard(ItemKind k, int idx, int l, std::size_t fp, int side) {
+    // against a footprint's courtyard on one side. Returns nullopt when triangulation is unknown
+    // (fail closed without testing the untriangulated outline).
+    std::optional<bool> hits_courtyard(ItemKind k, int idx, int l, std::size_t fp, int side) {
         const Courtyard& c = courtyard(fp, side);
         if (c.empty()) return false;
         const CourtyardRegion* reg = c.contours.unknown ? nullptr : &courtyard_region(fp, side);
         if (reg && reg->empty()) return false;
+        bool unknown = false;
         auto hit_shape = [&](const CoreShape& s, bool tri) {
-            if (tri && reg && reg->triangulation_unknown()) mark_area_courtyard_unchecked(fp);
+            if (tri && reg && reg->triangulation_unknown()) {
+                if (core_box(s, 0).overlaps(reg->box())) {
+                    mark_area_courtyard_unchecked(fp);
+                    unknown = true;
+                }
+                return false;
+            }
             return reg ? reg->collides(s, tri) : penetrates(s, c.poly, kCourtyardError);
         };
         switch (k) {
             case ItemKind::Zone:
-                if (reg && reg->triangulation_unknown()) mark_area_courtyard_unchecked(fp);
+                if (reg && reg->triangulation_unknown()) {
+                    if (outline(static_cast<std::size_t>(idx)).box().overlaps(reg->box())) {
+                        mark_area_courtyard_unchecked(fp);
+                        return std::nullopt;
+                    }
+                    return false;
+                }
                 return reg ? reg->collides(outline(static_cast<std::size_t>(idx)), true)
                            : penetrates(outline(static_cast<std::size_t>(idx)), c.poly, kCourtyardError);
             case ItemKind::Footprint: {
-                if (reg && reg->triangulation_unknown()) mark_area_courtyard_unchecked(fp);
+                if (reg && reg->triangulation_unknown()) {
+                    mark_area_courtyard_unchecked(fp);
+                    return std::nullopt;
+                }
                 if (reg && reg->triangulated_empty()) return false;
                 const Footprint& f = board.footprints[static_cast<std::size_t>(idx)];
                 bool hit = false;
@@ -3046,7 +3085,9 @@ struct Checker {
                 cores_on(k, idx, l, false, [&](const Shape& s) {
                     return hit = hit_shape(s, needs_tri || s.curved);
                 });
-                return hit;
+                if (hit) return true;
+                if (unknown) return std::nullopt;
+                return false;
             }
         }
     }
@@ -3098,21 +3139,25 @@ struct Checker {
     };
     static constexpr std::uint64_t kAnyLayer = std::uint64_t{1} << kAnyLayerBit;
 
-    // Adds to m the layers (and bit 63: no particular layer) on which the item meets the
-    // courtyard of footprint fp, or its front or back one. KiCad's front is the footprint's
-    // own: the back of the board for a footprint placed there.
-    void add_courtyard(AreaFn fn, const AreaItem& it, std::size_t fp, std::uint64_t& m) {
+    // Adds to m/u the layers (and bit 63: no particular layer) on which the item meets (or
+    // cannot be decided against) the courtyard of footprint fp, or its front or back one.
+    void add_courtyard(AreaFn fn, const AreaItem& it, std::size_t fp, std::uint64_t& m, std::uint64_t& u) {
         const int front = board.footprints[fp].back ? 1 : 0;
         for (int side = 0; side < 2; ++side) {
             if ((fn == AreaFn::IntersectsFrontCourtyard && side != front) || (fn == AreaFn::IntersectsBackCourtyard && side == front)) continue;
             const Courtyard& c = courtyard(fp, side);
             if (c.empty() || !c.poly.box().overlaps(it.box)) continue;
             if (it.layerless()) {
-                if (hits_courtyard(it.kind, it.index, -1, fp, side)) m |= all_layers() | kAnyLayer;
+                const auto h = hits_courtyard(it.kind, it.index, -1, fp, side);
+                if (!h) u |= all_layers() | kAnyLayer;
+                else if (*h) m |= all_layers() | kAnyLayer;
                 continue;
             }
-            for (std::uint64_t r = it.layers & ~m; r; r &= r - 1)
-                if (hits_courtyard(it.kind, it.index, std::countr_zero(r), fp, side)) m |= lowest_bit(r) | kAnyLayer;
+            for (std::uint64_t r = it.layers & ~m; r; r &= r - 1) {
+                const auto h = hits_courtyard(it.kind, it.index, std::countr_zero(r), fp, side);
+                if (!h) u |= lowest_bit(r) | kAnyLayer;
+                else if (*h) m |= lowest_bit(r) | kAnyLayer;
+            }
         }
     }
 
@@ -3153,16 +3198,16 @@ struct Checker {
         }
     }
 
-    // Layer mask of where `call` holds for the item (bit 63: with no particular layer).
-    std::uint64_t membership(std::size_t call, const AreaItem& it) {
+    // Layer mask of where `call` holds (or is unknown) for the item (bit 63: no particular layer).
+    std::pair<std::uint64_t, std::uint64_t> membership(std::size_t call, const AreaItem& it) {
         const AreaFn fn = areas.calls[call].first;
-        std::uint64_t m = 0;
-        if (it.nowhere()) return m;
+        std::uint64_t m = 0, u = 0;
+        if (it.nowhere()) return {m, u};
         for (int t : call_targets[call]) {
-            if (fn >= AreaFn::IntersectsCourtyard) add_courtyard(fn, it, static_cast<std::size_t>(t), m);
+            if (fn >= AreaFn::IntersectsCourtyard) add_courtyard(fn, it, static_cast<std::size_t>(t), m, u);
             else add_area(fn, it, static_cast<std::size_t>(t), m);
         }
-        return m;
+        return {m, u};
     }
 
     // The zones that can be the other item of a pair (not rule areas), by where they are.
@@ -3185,7 +3230,7 @@ struct Checker {
     // The answers to the functions called with 'A' or 'B', as AreaTable keeps them. A pair is
     // two copper items, one of them the zone; a footprint is only ever tested alone, so the
     // one courtyard it can be asked about is its own.
-    void add_item_answers(const AreaItem& it, std::vector<std::uint64_t>& out) {
+    void add_item_answers(const AreaItem& it, std::vector<std::uint64_t>& out, std::vector<std::uint64_t>& unk) {
         if (it.nowhere()) return;
         std::vector<int> zones;
         if (item_zone_grid && it.kind != ItemKind::Footprint) {
@@ -3193,20 +3238,21 @@ struct Checker {
             std::sort(zones.begin(), zones.end());
         }
         for (AreaFn fn : areas.item_calls) {
-            auto add = [&](int target, std::uint64_t mask) {
-                if (mask) out.insert(out.end(), {AreaTable::item_key(fn, target), mask});
+            auto add = [](std::vector<std::uint64_t>& dst, AreaFn f, int target, std::uint64_t mask) {
+                if (mask) dst.insert(dst.end(), {AreaTable::item_key(f, target), mask});
             };
-            std::uint64_t m = 0;
+            std::uint64_t m = 0, u = 0;
             if (fn >= AreaFn::IntersectsCourtyard) {
                 if (it.kind != ItemKind::Footprint) continue;
-                add_courtyard(fn, it, static_cast<std::size_t>(it.index), m);
-                add(it.index, m);
+                add_courtyard(fn, it, static_cast<std::size_t>(it.index), m, u);
+                add(out, fn, it.index, m);
+                add(unk, fn, it.index, u);
                 continue;
             }
             for (int z : zones) {
                 m = 0;
                 add_area(fn, it, static_cast<std::size_t>(z), m);
-                add(z, m);
+                add(out, fn, z, m);
             }
         }
     }
@@ -3217,11 +3263,11 @@ struct Checker {
     bool area_varies(int key) const { return key >= 0 && static_cast<std::size_t>(key) < key_varies.size() && key_varies[static_cast<std::size_t>(key)]; }
 
     int area_class_of(ItemKind k, int idx) {
-        std::vector<std::uint64_t> masks(areas.calls.size());
+        std::vector<std::uint64_t> masks(areas.calls.size()), unk(areas.calls.size());
         const AreaItem it{k, idx, item_layers(k, idx), item_box(k, idx)};
-        for (std::size_t c = 0; c < masks.size(); ++c) masks[c] = membership(c, it);
-        add_item_answers(it, masks);
-        return areas.intern(std::move(masks));
+        for (std::size_t c = 0; c < masks.size(); ++c) std::tie(masks[c], unk[c]) = membership(c, it);
+        add_item_answers(it, masks, unk);
+        return areas.intern(std::move(masks), std::move(unk));
     }
 
     // Custom rules calling area or courtyard functions: answer them for every item, once, and
@@ -4262,7 +4308,8 @@ struct Checker {
                 }
             }
             if (masks == areas.classes[static_cast<std::size_t>(it.area_class)]) continue;
-            it.area_class = areas.intern(std::move(masks));
+            auto unk = areas.unknowns[static_cast<std::size_t>(it.area_class)];
+            it.area_class = areas.intern(std::move(masks), std::move(unk));
             zone_key[zi] = intern(it);
         }
     }

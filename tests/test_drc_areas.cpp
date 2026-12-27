@@ -765,7 +765,8 @@ TEST_CASE("large multi-hole courtyards (>500 edges) triangulate cleanly and un-t
         CHECK(barred(dir).empty());
     }
     // Fail-closed: a self-crossing bow-tie courtyard with near corners cannot be triangulated safely,
-    // so querying it with a pad sets courtyards_unchecked in both full runs and --only items_not_allowed.
+    // so querying it with a pad sets courtyards_unchecked and emits no spurious findings for either
+    // direct or negated rules in both full runs and --only items_not_allowed.
     const Board bow = read_board(R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (net 0 "")
         (gr_rect (start -5 -5) (end 30 20) (layer "Edge.Cuts"))
         (footprint "L:B1" (layer "F.Cu") (at 10 5) (uuid "fp-b1") (property "Reference" "B1") (attr allow_missing_courtyard)
@@ -778,15 +779,82 @@ TEST_CASE("large multi-hole courtyards (>500 edges) triangulate cleanly and un-t
         (footprint "L:X1" (layer "F.Cu") (at 10 5) (uuid "fp-x1") (property "Reference" "X1") (attr allow_missing_courtyard)
             (pad "1" smd rect (at 1 2) (size 0.4 0.4) (layers "F.Cu") (uuid "pad-bow")))
     ))");
-    Rules bow_rules;
-    bow_rules.custom = std::make_shared<RuleFile>(parse_rule_file(
-        "(version 1) (rule p (condition \"A.memberOfFootprint('X1') && A.intersectsBackCourtyard('B1')\") (constraint disallow pad))",
-        {{"F.Cu"}, {"B.Cu"}}));
-    CHECK(run_drc(bow, bow_rules).courtyards_unchecked >= 1);
     DrcOptions only_opt;
     only_opt.checks = CheckSet::none();
     only_opt.checks.add(vt::kNotAllowed);
-    CHECK(run_drc(bow, bow_rules, only_opt).courtyards_unchecked >= 1);
+    for (const char* cond : {"A.memberOfFootprint('X1') && A.intersectsBackCourtyard('B1')",
+                             "A.memberOfFootprint('X1') && !A.intersectsBackCourtyard('B1')"}) {
+        CAPTURE(cond);
+        Rules bow_rules;
+        bow_rules.custom = std::make_shared<RuleFile>(parse_rule_file(
+            std::string("(version 1) (rule p (condition \"") + cond + "\") (constraint disallow pad))", {{"F.Cu"}, {"B.Cu"}}));
+        const DrcResult full = run_drc(bow, bow_rules);
+        CHECK(full.courtyards_unchecked >= 1);
+        CHECK(barred(full).empty());
+        const DrcResult only = run_drc(bow, bow_rules, only_opt);
+        CHECK(only.courtyards_unchecked >= 1);
+        CHECK(barred(only).empty());
+    }
+    // Boundary at 20,000 vs 20,001 edges (direct20000, direct20001, over):
+    // 20,000 edges triangulates cleanly; 20,001 edges fails closed with 0 findings for both direct and negated rules.
+    auto make_big_limit = [](bool over_limit) {
+        std::string rects;
+        rects.reserve(600000);
+        rects += " (fp_rect (start -2 -2) (end 15 2) (stroke (width 0.05)) (fill no) (layer \"B.CrtYd\"))"
+                 " (fp_rect (start -1.989990 -1.989990) (end 1 1) (stroke (width 0.05)) (fill no) (layer \"B.CrtYd\"))";
+        int added = 0;
+        for (int j = 0; j < 50 && added < 4998; ++j) {
+            for (int i = 0; i < 100 && added < 4998; ++i) {
+                const double x = 1.12 + i * 0.13, y = -1.9 + j * 0.076;
+                ++added;
+                if (over_limit && added == 4998) {
+                    rects += " (fp_poly (pts (xy " + std::to_string(x) + " " + std::to_string(y) + ") (xy " +
+                             std::to_string(x + 0.06) + " " + std::to_string(y) + ") (xy " + std::to_string(x + 0.06) +
+                             " " + std::to_string(y + 0.026) + ") (xy " + std::to_string(x + 0.05) + " " +
+                             std::to_string(y + 0.036) + ") (xy " + std::to_string(x) + " " + std::to_string(y + 0.036) +
+                             ")) (stroke (width 0.05)) (fill no) (layer \"B.CrtYd\"))";
+                } else {
+                    rects += " (fp_rect (start " + std::to_string(x) + " " + std::to_string(y) + ") (end " +
+                             std::to_string(x + 0.06) + " " + std::to_string(y + 0.036) +
+                             ") (stroke (width 0.05)) (fill no) (layer \"B.CrtYd\"))";
+                }
+            }
+        }
+        return read_board(
+            "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)) (net 0 \"\")"
+            " (gr_rect (start -5 -5) (end 35 20) (layer \"Edge.Cuts\"))"
+            " (footprint \"L:C1\" (layer \"F.Cu\") (at 15 5) (uuid \"fp-c1\") (property \"Reference\" \"C1\")"
+            "  (attr allow_missing_courtyard)" +
+            rects +
+            ")"
+            " (footprint \"L:X1\" (layer \"F.Cu\") (at 15 5) (uuid \"fp-x1\") (property \"Reference\" \"X1\")"
+            "  (attr allow_missing_courtyard)"
+            "  (pad \"1\" smd rect (at -1.995 0) (size 0.12 0.12) (layers \"F.Cu\") (uuid \"pad-left\"))))");
+    };
+    Rules dir_rule, inv_rule;
+    dir_rule.custom = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1) (rule p (condition \"A.memberOfFootprint('X1') && A.intersectsBackCourtyard('C1')\") (constraint disallow pad))",
+        {{"F.Cu"}, {"B.Cu"}}));
+    inv_rule.custom = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1) (rule p (condition \"A.memberOfFootprint('X1') && !A.intersectsBackCourtyard('C1')\") (constraint disallow pad))",
+        {{"F.Cu"}, {"B.Cu"}}));
+    const Board b20000 = make_big_limit(false);
+    const DrcResult r20000_dir = run_drc(b20000, dir_rule);
+    CHECK(r20000_dir.courtyards_unchecked == 0);
+    CHECK(barred(r20000_dir).empty());
+    const DrcResult r20000_inv = run_drc(b20000, inv_rule);
+    CHECK(r20000_inv.courtyards_unchecked == 0);
+    CHECK(barred(r20000_inv).size() == 1);
+
+    const Board b20001 = make_big_limit(true);
+    for (const Rules* rr : {&dir_rule, &inv_rule}) {
+        const DrcResult full = run_drc(b20001, *rr);
+        CHECK(full.courtyards_unchecked == 1);
+        CHECK(barred(full).empty());
+        const DrcResult only = run_drc(b20001, *rr, only_opt);
+        CHECK(only.courtyards_unchecked == 1);
+        CHECK(barred(only).empty());
+    }
 }
 
 TEST_CASE("area conditions are evaluated on every layer of a pair", "[drc][dru][area]") {
