@@ -397,8 +397,21 @@ class MainTests(Tmp):
         e1, e2 = sample_entry(name="a"), sample_entry(name="b", path="hw/b.kicad_pcb")
         self.assertEqual(corpus.select_entries([e1, e2], ""), [e1, e2])
         self.assertEqual(corpus.select_entries([e1, e2], "b"), [e2])
+        self.assertEqual(corpus.select_entries([e1, e2], " b, a "), [e2, e1])
         with self.assertRaises(ValueError):
             corpus.select_entries([e1, e2], "nope")
+
+    def test_invalid_selection_stops_before_fetch_or_comparison(self):
+        manifest = self.write_manifest({"boards": [sample_entry()]})
+        for names, message in [(" , ", "at least one"), (" ", "at least one"),
+                               ("demo-board, demo-board ", "duplicate board name")]:
+            for command in (["fetch", "--cache", self.tmp], ["run", "--hyperdrc", "hd", "--jobs", "2"]):
+                with self.subTest(names=names, command=command):
+                    rc, out, err = self.run_main(command + ["--manifest", manifest, "--boards", names],
+                                                 runner=self.fail, opener=self.fail)
+                    self.assertEqual(rc, 2)
+                    self.assertEqual(out, "")
+                    self.assertIn(message, err)
 
     def test_main_fetch(self):
         e = sample_entry()

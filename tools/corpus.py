@@ -296,6 +296,10 @@ def select_entries(entries, names):
     if not names:
         return entries
     wanted = [s.strip() for s in names.split(",") if s.strip()]
+    if not wanted:
+        raise ValueError("--boards needs at least one board name")
+    if len(set(wanted)) != len(wanted):
+        raise ValueError("duplicate board name in --boards")
     by_name = {e["name"]: e for e in entries}
     missing = [w for w in wanted if w not in by_name]
     if missing:
@@ -329,8 +333,13 @@ def main(argv=None, runner=subprocess.run, opener=urllib.request.urlopen, api=No
     i.add_argument("--run-url")
 
     a = ap.parse_args(argv)
+    if a.cmd in ("fetch", "run"):
+        try:
+            entries = select_entries(load_manifest(a.manifest), a.boards)
+        except ValueError as exc:
+            print("corpus: %s" % exc, file=sys.stderr)
+            return 2
     if a.cmd == "fetch":
-        entries = select_entries(load_manifest(a.manifest), a.boards)
         for entry in entries:
             path = fetch_board(entry, a.cache, opener=opener)
             print("%s -> %s" % (entry["name"], path))
@@ -357,7 +366,6 @@ def main(argv=None, runner=subprocess.run, opener=urllib.request.urlopen, api=No
         if not ok:
             print("corpus: %s" % msg, file=sys.stderr)
             return 2
-    entries = select_entries(load_manifest(a.manifest), a.boards)
     summary = run_corpus(entries, a.hyperdrc, cli, a.cache, a.out, jobs=a.jobs, runner=runner, opener=opener)
     md = summary_markdown(summary)
     print(md)
