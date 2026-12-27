@@ -425,8 +425,8 @@ TEST_CASE("the annular width reaches the combined outline of offset round pads",
     const Board b = read_board(p.str());
     REQUIRE(b.pads.size() == 2);
     // KiCad 10.0.9 reports each width at a maximum 1 nm lower, and accepts equality.
-    CHECK(round_pad_annulus(b.pads[0], 0, {&b.pads[1]}, 5000) == 96148);
-    CHECK(round_pad_annulus(b.pads[1], 0, {&b.pads[0]}, 5000) == 206499);
+    CHECK(combined_pad_annulus(b.pads[0], 0, {&b.pads[1]}, 5000) == 96148);
+    CHECK(combined_pad_annulus(b.pads[1], 0, {&b.pads[0]}, 5000) == 206499);
     Rules r = rules0();
     r.min_annular = 0;
     r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule overlap (constraint annular_width (max 0.18mm)))", names(b)));
@@ -440,11 +440,45 @@ TEST_CASE("the annular width reaches the combined outline of offset round pads",
     }
     Pad other = b.pads[1];
     other.at.x = 5e8;
-    CHECK_FALSE(round_pad_annulus(b.pads[0], 0, {&other}, 5000));
+    CHECK_FALSE(combined_pad_annulus(b.pads[0], 0, {&other}, 5000));
     other = b.pads[1];
-    other.oblong = true;
-    CHECK_FALSE(round_pad_annulus(other, 0, {&b.pads[0]}, 5000));
-    CHECK_FALSE(round_pad_annulus(b.pads[0], 0, {&other}, 5000));
+    other.copper[0].kind = PadShapeKind::Custom;
+    CHECK_FALSE(combined_pad_annulus(other, 0, {&b.pads[0]}, 5000));
+    CHECK_FALSE(combined_pad_annulus(b.pads[0], 0, {&other}, 5000));
+}
+
+TEST_CASE("minimum annular width still applies when the pad diameter determines the ring", "[drc][pads][holes]") {
+    Pcb p;
+    p.raw(fp("J8", 0, 0, pth("1", 0, 0, "GND", 1.6, 0.8) + pth("1", 1.4, 0, "GND", 1.6, 0.8)));
+    const Board b = read_board(p.str());
+    Rules r = rules0();
+    r.min_annular = 400000;
+    CHECK(count(check(b, r), vt::kAnnular) == 0);
+    r.min_annular = 401000;
+    const auto result = check(b, r);
+    CHECK(count(result, vt::kAnnular) == 2);
+    for (const auto& v : result.violations)
+        if (v.type == std::string(vt::kAnnular)) CHECK(v.actual == 400000);
+}
+
+TEST_CASE("combined pad outlines use slot ends and rounded drill radii", "[drc][pads][holes]") {
+    const auto pad = [](const std::string& shape, const std::string& at, const std::string& drill) {
+        return "(pad 1 thru_hole " + shape + " (at " + at + " 0) (size 1.6 1.6) (drill " + drill +
+               R"( (offset 0.3 0)) (layers "*.Cu") (net "GND")))";
+    };
+    for (const auto& drill : {"0.8", "0.800001", "oval 0.8 0.6"}) {
+        Pcb p;
+        p.raw(fp("J", 0, 0, pad("circle", "0", drill) + pad("circle", "1.2", drill)));
+        const Board b = read_board(p.str());
+        const bool odd = std::string(drill) == "0.800001";
+        CHECK(combined_pad_annulus(b.pads[0], 0, {&b.pads[1]}, 5000) == (odd ? 96147 : 96148));
+        CHECK(combined_pad_annulus(b.pads[1], 0, {&b.pads[0]}, 5000) == (b.pads[1].oblong ? 264257 : odd ? 206498 : 206499));
+    }
+    Pcb p;
+    p.raw(fp("J10", 0, 0, pad("circle", "0", "0.8") + pad("rect", "1.2", "0.8")));
+    const Board b = read_board(p.str());
+    CHECK(combined_pad_annulus(b.pads[0], 0, {&b.pads[1]}, 5000) == 96148);
+    CHECK(combined_pad_annulus(b.pads[1], 0, {&b.pads[0]}, 5000) == 400000);
 }
 
 TEST_CASE("pad annular rings", "[drc][pads][holes]") {

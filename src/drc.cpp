@@ -1233,7 +1233,7 @@ struct Checker {
     }
 
     // A pad's hole size and annular ring, as KiCad checks them.
-    void pad_checks(std::size_t i, std::vector<Violation>& out, ResolveCache& cache) const {
+    void pad_checks(std::size_t i, std::vector<Violation>& out, ResolveCache& cache, std::size_t& unchecked_rings) const {
         const Pad& p = board.pads[i];
         if (!p.has_hole()) return;
         const ItemRef ref{ItemKind::Pad, static_cast<int>(i)};
@@ -1317,19 +1317,20 @@ struct Checker {
                 if (ob.minx <= mine.minx && ob.miny <= mine.miny && ob.maxx >= mine.maxx && ob.maxy >= mine.maxy) covers = true;
                 if (o->has_hole() && segment_box(o->hole.a, o->hole.b, o->hole.radius).overlaps(mine)) cuts = true;
             }
-            if (handled && !overlapping.empty() && !cuts && !covers && has_min && !has_max) {
-                if (c.kind == PadShapeKind::Circle || width >= mn) continue;
-            }
-            if (!handled || !overlapping.empty()) {
+            // KiCad returns from the measurement here. It still tests the width.
+            const bool keep_width = handled && !cuts && !covers && has_min && !has_max &&
+                                    (c.kind == PadShapeKind::Circle || width >= mn);
+            if (!handled || (!overlapping.empty() && !keep_width)) {
                 // KiCad's implicit board minimum is present even when it is zero.
                 // A maximum alone still needs the width, also for same-number pads.
                 if (overlapping.empty()) {
                     if (const auto exact = pad_annulus(p, layer, rules.max_error)) width = *exact;
                     else width = general_annulus(p, layer, same);
-                } else if (const auto ring = round_pad_annulus(p, layer, same, rules.max_error)) {
+                } else if (const auto ring = combined_pad_annulus(p, layer, same, rules.max_error)) {
                     width = *ring;
                 } else {
-                    width = general_annulus(p, layer, same);
+                    ++unchecked_rings;
+                    continue;
                 }
             }
             if (has_min && width < mn) report(vt::kAnnular, width, mn, -1, q);
@@ -2712,7 +2713,8 @@ struct Checker {
     // min and the max of the constraint that applies, with no epsilon (sizes are whole nm). And the
     // length of each track and arc, when a custom rule asks for it.
     // Microvias get the board's microvia minimums, and their drill its own violation type.
-    void single_item_checks(std::vector<Violation>& out, ResolveCache& cache, std::size_t& unchecked_lengths) const {
+    void single_item_checks(std::vector<Violation>& out, ResolveCache& cache, std::size_t& unchecked_lengths,
+                            std::size_t& unchecked_rings) const {
         auto check = [&](Constraint c, double actual, int key, int layer, const char* type, int vlayer, Vec pos, ItemRef ref) {
             Requirement q;
             double minimum = 0;
@@ -2760,7 +2762,7 @@ struct Checker {
                 check(Constraint::TrackSegmentLength, track_length(t), track_key[i], t.layer, vt::kTrackSegmentLength, t.layer, pos,
                       {ItemKind::Track, static_cast<int>(i)});
         }
-        for (std::size_t i = 0; i < board.pads.size(); ++i) pad_checks(i, out, cache);
+        for (std::size_t i = 0; i < board.pads.size(); ++i) pad_checks(i, out, cache, unchecked_rings);
         for (std::size_t i = 0; i < board.vias.size(); ++i) {
             const Via& v = board.vias[i];
             ItemRef r{ItemKind::Via, static_cast<int>(i)};
@@ -2803,7 +2805,7 @@ DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt)
     {
         StageTimer t(times, Stage::SingleItemChecks);
         ResolveCache cache = ck.make_cache();
-        ck.single_item_checks(res.violations, cache, res.track_lengths_unchecked);
+        ck.single_item_checks(res.violations, cache, res.track_lengths_unchecked, res.annular_widths_unchecked);
         res.track_joints_unchecked = ck.track_angle_checks(res.violations, cache);
     }
     {

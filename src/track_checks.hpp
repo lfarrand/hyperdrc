@@ -55,9 +55,9 @@ std::optional<double> pad_bounding_diameter(const Pad& pad, double max_error);
 // or outside KiCad's integer coordinate range.
 std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error);
 
-// The aggregate ring around a round drill in same-number circular pads.
+// The aggregate ring around a drill or slot in overlapping same-number pads.
 // No value when a shape or its coordinates are outside this calculation.
-std::optional<double> round_pad_annulus(const Pad& pad, int layer, const std::vector<const Pad*>& same, double max_error);
+std::optional<double> combined_pad_annulus(const Pad& pad, int layer, const std::vector<const Pad*>& same, double max_error);
 
 // PAD::HitTest: the point is in the pad's polygon on any layer, or in its hole. A pad with no hole
 // has a hole of size 0 in KiCad, so its position is always a hit.

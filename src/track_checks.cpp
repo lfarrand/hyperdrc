@@ -269,30 +269,24 @@ std::optional<double> pad_bounding_diameter(const Pad& pad, double max_error) {
     return 2 * reach;
 }
 
-std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error) {
-    if (!pad.has_hole()) return std::nullopt;
-    const PadCopper& c = pad.copper_on(layer);
-    constexpr double kPosReach = 1e9, kSizeReach = 5e8;
-    if (std::max(std::abs(pad.at.x), std::abs(pad.at.y)) > kPosReach ||
-        std::max({std::abs(c.offset.x), std::abs(c.offset.y), c.size.x, c.size.y,
-                  std::abs(c.delta.x), std::abs(c.delta.y), pad.drill.x, pad.drill.y}) > kSizeReach)
-        return std::nullopt;
-    const std::vector<P> poly = pad_polygon(c, pad.at, pad.angle, max_error);
-    if (poly.size() < 3) return std::nullopt;
+namespace {
+struct DrillSlot {
+    P a, b;
+    std::int64_t radius;
+};
+
+// PAD::BuildEffectiveShapes divides the drill vector by two with KiROUND.
+// The circle's copper radius uses integer division instead.
+DrillSlot drill_slot(const Pad& pad) {
     const P pos = to_p(pad.at);
-    // SHAPE_POLY_SET::Collide(pos, 0): inside or on an outline edge.
-    bool on_pad = point_inside(poly, pos);
-    for (std::size_t k = 0; !on_pad && k < poly.size(); ++k)
-        if (kicad_int::squared_distance(poly[k], poly[(k + 1) % poly.size()], pos) == 0) on_pad = true;
-    if (!on_pad) return 0.0;
+    const auto hx = std::llround(pad.drill.x / 2), hy = std::llround(pad.drill.y / 2);
+    const auto radius = pad.oblong ? std::min(hx, hy) : hx;
+    const P half = pad.oblong ? rotate({hx - radius, hy - radius}, pad.angle) : P{};
+    return {pos - half, pos + half, radius};
+}
 
-    // PAD::BuildEffectiveShapes: integer slot segment and half width.
-    const std::int64_t hx = to_p({half_of(pad.drill.x), 0}).x;
-    const std::int64_t hy = to_p({half_of(pad.drill.y), 0}).x;
-    const std::int64_t half_width = pad.oblong ? std::min(hx, hy) : hx;
-    const P half_len = pad.oblong ? rotate({hx - half_width, hy - half_width}, pad.angle) : P{0, 0};
-    const P slot_a = pos - half_len, slot_b = pos + half_len;
-
+double ring_width(const std::vector<P>& poly, const DrillSlot& slot) {
+    const auto& [slot_a, slot_b, half_width] = slot;
     // SEG::NearestPoint(const SEG&) in KiCad 10.0.9 (libs/kimath/src/geometry/seg.cpp).
     auto nearest_seg_point = [](P a0, P a1, P b0, P b1) -> P {
         if (const auto hit = kicad_int::intersection(a0, a1, b0, b1)) return *hit;
@@ -336,12 +330,34 @@ std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error) {
     return std::round(kicad_norm(to_vec(best_a - best_b)));
 }
 
+}  // namespace
+
+std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error) {
+    if (!pad.has_hole()) return std::nullopt;
+    const PadCopper& c = pad.copper_on(layer);
+    constexpr double kPosReach = 1e9, kSizeReach = 5e8;
+    if (std::max(std::abs(pad.at.x), std::abs(pad.at.y)) > kPosReach ||
+        std::max({std::abs(c.offset.x), std::abs(c.offset.y), c.size.x, c.size.y,
+                  std::abs(c.delta.x), std::abs(c.delta.y), pad.drill.x, pad.drill.y}) > kSizeReach)
+        return std::nullopt;
+    const std::vector<P> poly = pad_polygon(c, pad.at, pad.angle, max_error);
+    if (poly.size() < 3) return std::nullopt;
+    const P pos = to_p(pad.at);
+    // SHAPE_POLY_SET::Collide(pos, 0): inside or on an outline edge.
+    bool on_pad = point_inside(poly, pos);
+    for (std::size_t k = 0; !on_pad && k < poly.size(); ++k)
+        if (kicad_int::squared_distance(poly[k], poly[(k + 1) % poly.size()], pos) == 0) on_pad = true;
+    if (!on_pad) return 0.0;
+
+    return ring_width(poly, drill_slot(pad));
+}
+
 // DRC_TEST_PROVIDER_ANNULAR_WIDTH::getPadAnnulusPts. KiCad draws this pad
 // inside its copper and the others outside, then subtracts their drill holes.
-std::optional<double> round_pad_annulus(const Pad& pad, int layer, const std::vector<const Pad*>& same, double max_error) {
-    if (!pad.has_hole() || pad.oblong) return std::nullopt;
+std::optional<double> combined_pad_annulus(const Pad& pad, int layer, const std::vector<const Pad*>& same, double max_error) {
+    if (!pad.has_hole()) return std::nullopt;
     const P pos = to_p(pad.at);
-    const auto radius = std::llround(pad.drill.x / 2);
+    const DrillSlot slot = drill_slot(pad);
     PolySet copper, holes;
     const auto add = [&](PolySet& set, const std::vector<P>& points, P centre) {
         polyset::Ring ring;
@@ -356,13 +372,26 @@ std::optional<double> round_pad_annulus(const Pad& pad, int layer, const std::ve
     };
     const auto draw = [&](const Pad& p, bool other) {
         const auto& c = p.copper_on(layer);
-        if (c.kind != PadShapeKind::Circle || p.oblong || c.size.x < 2 || c.size.x > 5e8 || p.drill.x > 5e8) return false;
+        if (c.size.x < 2 || c.size.y < 2 || std::max({c.size.x, c.size.y, p.drill.x, p.drill.y}) > 5e8) return false;
         const P at = to_p(p.at);
         if (std::abs(at.x) > 500000000 || std::abs(at.y) > 500000000) return false;
         const P centre = at + rotate(to_p(c.offset), p.angle);
-        if (!add(copper, circle_polygon(to_p({half_of(c.size.x), 0}).x, max_error, other), centre)) return false;
-        // TransformHoleToPolygon uses an oval with no minimum segment count.
-        return !other || !p.has_hole() || add(holes, oval_polygon({}, {}, std::llround(p.drill.x / 2), max_error, 0), at);
+        if (c.kind == PadShapeKind::Circle || (c.kind == PadShapeKind::Oval && c.size.x == c.size.y)) {
+            if (!add(copper, circle_polygon(to_p({half_of(c.size.x), 0}).x, max_error, other), centre)) return false;
+        } else if (c.kind == PadShapeKind::Rect || c.kind == PadShapeKind::Trapezoid) {
+            // TransformTrapezoidToPolygon halves the size vector with rounding.
+            const auto hx = std::llround(c.size.x / 2), hy = std::llround(c.size.y / 2);
+            const auto dx = c.kind == PadShapeKind::Trapezoid ? std::llround(half_of(c.delta.x)) : 0;
+            const auto dy = c.kind == PadShapeKind::Trapezoid ? std::llround(half_of(c.delta.y)) : 0;
+            std::vector<P> corners{{-hx + dy, -hy - dx}, {hx - dy, -hy + dx}, {hx + dy, hy - dx}, {-hx - dy, hy + dx}};
+            for (P& v : corners) v = rotate(v, p.angle);
+            if (!add(copper, corners, centre)) return false;
+        } else {
+            return false;
+        }
+        if (!other || !p.has_hole()) return true;
+        const DrillSlot hole = drill_slot(p);
+        return add(holes, oval_polygon(hole.a, hole.b, hole.radius, max_error, 0), {});
     };
     if (!draw(pad, false)) return std::nullopt;
     for (const Pad* p : same)
@@ -376,18 +405,16 @@ std::optional<double> round_pad_annulus(const Pad& pad, int layer, const std::ve
             std::vector<P> points;
             for (const auto& q : ring) points.push_back({q.x, q.y});
             if (point_inside(points, pos)) inside = !inside;
-            for (std::size_t i = 0; i < points.size(); ++i) {
-                const P a = points[i], b = points[(i + 1) % points.size()];
-                const P delta = kicad_int::nearest_point(a, b, pos) - pos;
-                if (kicad_int::squared_distance(a, b, pos) == 0) boundary = true;
-                const P gap = delta - kicad_int::resize(delta, radius);
-                width = std::min(width, std::round(kicad_norm(to_vec(gap))));
-            }
+            for (std::size_t i = 0; i < points.size(); ++i)
+                if (kicad_int::squared_distance(points[i], points[(i + 1) % points.size()], pos) == 0) boundary = true;
+            if (points.size() >= 3) width = std::min(width, ring_width(points, slot));
         };
         visit(region.outline);
         for (const auto& hole : region.holes) visit(hole);
     }
-    return inside || boundary ? width : 0;
+    if (!inside && !boundary) return 0;
+    if (!std::isfinite(width)) return std::nullopt;
+    return width;
 }
 
 PadHit pad_hit(const Pad& pad, P p, double max_error) {

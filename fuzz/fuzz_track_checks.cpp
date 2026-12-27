@@ -119,7 +119,7 @@ void pads(Bytes& b) {
         hd::Pad a = pad, other = pad;
         a.drill = other.drill = {shorter / 2, shorter / 2};
         other.at = a.at + Vec{b.coord(20), b.coord(20)};
-        const auto ring = hd::round_pad_annulus(a, 0, {&other}, max_error);
+        const auto ring = hd::combined_pad_annulus(a, 0, {&other}, max_error);
         if (!ring || !std::isfinite(*ring) || *ring < 0) std::abort();
     }
     const Vec v = pad.at + Vec{b.coord(50), b.coord(50)};

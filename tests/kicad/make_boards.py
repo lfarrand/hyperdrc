@@ -604,13 +604,18 @@ def pad_rules():
 
 def annular_max():
     """The board minimum is zero. A separate offset pad has a ring of 0.096148 mm.
-    Overlapping pads change the ring. The last two pairs also have an explicit minimum."""
+    Overlapping pads change the ring. J6 and J7 also have an explicit minimum.
+    J8 to J15 test minimums, slots, different pad shapes and odd drills."""
     b = Board("annular_max", severities={"holes_co_located": "error"}, dru="""(version 1)
-(rule maximum (constraint annular_width (max 0.05mm)))
-(rule overlap (condition "A.memberOfFootprint('J5')") (constraint annular_width (max 0.18mm)))
+(rule maximum (condition "A.NetName == 'A'") (constraint annular_width (max 0.05mm)))
+(rule minimum (condition "A.NetName == 'C'") (constraint annular_width (min 0.401mm)))
+(rule equality (condition "A.NetName == 'D'") (constraint annular_width (min 0.4mm)))
+(rule mixed (condition "A.NetName == 'E'") (constraint annular_width (max 0.098mm)))
+(rule rounding (condition "A.NetName == 'F'") (constraint annular_width (max 0.096147mm)))
+(rule overlap (condition "A.memberOfFootprint('J5') || A.memberOfFootprint('J18')") (constraint annular_width (max 0.18mm)))
 (rule both (condition "A.NetName == 'B'") (constraint annular_width (min 0.02mm) (max 0.05mm)))
 """)
-    b.outline(-5, -5, 75, 10)
+    b.outline(-5, -5, 75, 18)
     for i, (net, second, distance) in enumerate([("A", "1", 4), ("A", "2", 4), ("A", None, 0),
                                                   ("A", "1", 0), ("A", "1", 1.2),
                                                   ("B", "1", 4), ("B", "1", 0)]):
@@ -618,6 +623,29 @@ def annular_max():
                 ' (net %d "%s")' % (b.net(net), net))
         pads = [(num, "thru_hole", "circle", (x, 0), 0, body) for num, x in [("1", 0), (second, distance)] if num]
         b.footprint("J%d" % (i + 1), 10 * i, 0, 0, pads)
+    # J8 and J9 have 0.4 mm rings. The fast path must still test the minimum.
+    # J10 and J11 use a rectangle and slots. Only the second ring exceeds 0.098 mm.
+    # J12 to J15 differ by 1 nm in drill diameter, alone and in a pair.
+    cases = [("C", "0.8", "circle"), ("D", "0.8", "circle"),
+             ("E", "0.8", "rect"), ("E", "oval 0.8 0.6", "circle"),
+             ("F", "0.8", None), ("F", "0.800001", None),
+             ("F", "0.8", "circle"), ("F", "0.800001", "circle")]
+    for i, (net, drill, second) in enumerate(cases):
+        centred = net in ("C", "D")
+        if not centred:
+            drill += " (offset 0.3 0)"
+        body = ('(size 1.6 1.6) (drill %s) (layers "*.Cu" "*.Mask")'
+                ' (net %d "%s")' % (drill, b.net(net), net))
+        pads = [("1", "thru_hole", "circle", (0, 0), 0, body)]
+        if second:
+            pads.append(("1", "thru_hole", second, (1.4 if centred else 1.2, 0), 0, body))
+        b.footprint("J%d" % (i + 8), 10 * i, 6, 0, pads)
+    # Check both directions of the offset at maxima of 0.098 and 0.18 mm.
+    for i, offset in enumerate([0.3, -0.3, -0.3]):
+        body = ('(size 1.6 1.6) (drill 0.8 (offset %g 0)) (layers "*.Cu" "*.Mask")'
+                ' (net %d "E")' % (offset, b.net("E")))
+        b.footprint("J%d" % (i + 16), 10 * i, 12, 0, [
+            ("1", "thru_hole", "circle", (x, 0), 0, body) for x in (0, 1.2)])
     return b
 
 

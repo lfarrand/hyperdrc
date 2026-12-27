@@ -1108,7 +1108,8 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
     stats = ours.get("stats") or {}
     if (p.returncode == 3 or ours.get("complete") is not True
             or any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked",
-                                                 "track_joints_unchecked", "track_lengths_unchecked"))
+                                                 "track_joints_unchecked", "track_lengths_unchecked",
+                                                 "annular_widths_unchecked"))
             or (ours.get("custom_rules") or {}).get("complete") is False):
         out.update(status="incomplete", notes=ours.get("notes", []))
         out["signature"].append(["incomplete", "hyperdrc"])

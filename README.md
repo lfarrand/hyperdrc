@@ -33,7 +33,8 @@ HyperDRC checks three-point circles and the chords that KiCad uses for large arc
 outline polygons and Bezier curves. HyperDRC marks the check incomplete for backdrills,
 tertiary drills and post-machining on pads and vias, and for an outline arc in the format
 before KiCad 6. A circle specified with a centre and an end point is supported if its
-radius is less than about 1.074 m.
+radius is less than about 1.074 m. The annular width check marks a report incomplete
+if it cannot combine the outlines of overlapping pads with the same number.
 
 CI checks the demo boards, the test boards, 200 fixed seeds and all previous failed seeds in
 [the regression list](tools/parity_seeds.json). A missed or extra

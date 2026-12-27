@@ -48,7 +48,7 @@ fill rule. It keeps the input order and puts islands before the outline around t
 `simplify` first splits an outline where two edges overlap and both sides are outside
 the copper. `offset` sends each region to Clipper2 as a group. The wrapper throws an
 exception if a result point is outside the coordinate range. The annular width check
-uses the difference operation for overlapping circular pads with round drills. See the [comparison with KiCad](research/polygon-union/README.md).
+uses the difference operation for overlapping pads with round drills or slots. See the [comparison with KiCad](research/polygon-union/README.md).
 
 ## Reading a board fast
 
@@ -200,14 +200,17 @@ compared only when their fills' boxes meet, by their edges; a teardrop is tested
 minimum through hole: the narrow side against the minimum, the long side against the
 maximum), annular ring (vias by formula; pads by formula for simple shapes, by KiCad's integer
 polygon and nearest-point arithmetic for other single pads except custom pads).
-For overlapping circular pads with the same number and round drills, HyperDRC combines
-the copper and subtracts the other drills. It draws the pad under test with inward
-chords and the other pads with outward chords, as KiCad does. The test board
-`annular_max` has two rings of 96,148 and 206,499 nm on J5. The older sampling method
-is still used for custom pads, other overlapping shapes and points beyond the 0.5 m
-coordinate range of this calculation. It can differ near a limit. HyperDRC also checks
-the length of each track and arc when a
-`track_segment_length` rule asks for it.
+For overlapping pads with the same number, HyperDRC combines the copper and
+subtracts the other drills. It draws the pad under test with inward chords and the
+other pads with outward chords, as KiCad does. It checks the nearest points of
+each side against the centre segment of the slot. KiCad rounds the drill half
+size to the nearest nm and truncates the copper radius of a circle. The test
+board `annular_max` covers both rules and both directions of a drill offset.
+The combined polygon calculation accepts circles, rectangles and trapezoids
+within 0.5 m of the origin. Other shapes and coordinates outside the supported
+range make the report incomplete when the check needs the combined outline.
+The older sampling method still applies to a single custom pad. HyperDRC also
+checks the length of each track and arc when a `track_segment_length` rule asks for it.
 
 **Track angles** (`DRC_TEST_PROVIDER_TRACK_ANGLE`, `Checker::track_angle_checks`). The
 connectivity pass lists the pairs of tracks whose copper meets, only when a `track_angle` rule

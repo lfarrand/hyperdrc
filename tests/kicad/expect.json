@@ -141,9 +141,9 @@
       }
     },
     "annular_max": {
-      "why": "A maximum alone checks the annular width of separate and overlapping offset pads with the same number. Compare a single pad, different numbers, a shared drill and rules with both limits.",
+      "why": "A maximum alone checks the annular width of separate and overlapping offset pads with the same number. Compare a single pad, different numbers, a shared drill and rules with both limits. Check the minimum and equality for centred pads, mixed shapes, slots, both offset directions and a 1 nm change in drill diameter.",
       "kicad": {
-        "annular_width/error": 10
+        "annular_width/error": 21
       }
     },
     "pad_holes": {

@@ -212,6 +212,21 @@ TEST_CASE("cli writes the JSON report to a file or stdout", "[cli]") {
     CHECK_FALSE(fs::exists(dir.string() + ".hyperdrc-tmp"));
 }
 
+TEST_CASE("cli reports unsupported overlapping pad shapes as incomplete", "[cli]") {
+    Pcb p;
+    p.edge_rect(-5, -5, 5, 5);
+    p.raw(R"((footprint "L:J" (layer "F.Cu") (at 0 0)
+        (pad "1" thru_hole oval (at 0 0) (size 1.8 1.6) (drill 0.8) (layers "*.Cu") (net "GND"))
+        (pad "1" thru_hole circle (at 1.2 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu") (net "GND"))))");
+    const auto in = hd::test::write_tmp("annular_unsupported.kicad_pcb", p.str());
+    hd::test::write_tmp("annular_unsupported.kicad_dru", "(version 1) (rule ring (constraint annular_width (max 2mm)))");
+    const auto r = run({"--input", in.string(), "--report", "-", "--no-project"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.out, ContainsSubstring("annular_width not fully checked"));
+    CHECK_THAT(r.out, ContainsSubstring("\"annular_widths_unchecked\": 2"));
+}
+
 TEST_CASE("cli errors on unreadable or malformed boards", "[cli]") {
     Run missing = run({"--input", (hd::test::tmp_dir() / "nope.kicad_pcb").string()});
     CHECK(missing.rc == kExitError);

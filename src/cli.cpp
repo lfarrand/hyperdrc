@@ -39,6 +39,7 @@ Checks tracks, arcs, vias, pads and zone fills against each other, the board out
 rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
 are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
 filled (the report says how many were skipped). The report marks a check incomplete
+for unsupported overlapping pad shapes in an annular width check,
 for an outline arc in the format before KiCad 6, for a backdrill, tertiary drill or
 post-machining on a pad or via, and for parts of a file older than KiCad 6 that it does not
 read (some arcs, zone fills and layer names, and the rules in the board file). Edge.Cuts
@@ -378,6 +379,11 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_arcs_unchecked) +
                               " arc(s) within reach of a curved board edge or hole, which KiCad's model joins in a way "
                               "--creepage-kicad doesn't reproduce (a path round that edge from the arc isn't searched)");
+        }
+        if (r.annular_widths_unchecked) {
+            incomplete = true;
+            b.notes.push_back("annular_width not fully checked: " + std::to_string(r.annular_widths_unchecked) +
+                              " overlapping pad layer(s) outside the supported shapes or coordinate range");
         }
         if (r.track_lengths_unchecked) {
             incomplete = true;

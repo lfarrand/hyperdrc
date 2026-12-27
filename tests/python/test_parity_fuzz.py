@@ -624,6 +624,7 @@ class CheckBoardTests(Tmp):
         for report in ({"stats": {"zones_not_checked": 1}}, {"custom_rules": {"complete": False}},
                        {"stats": {"items_not_checked": 1}}, {"stats": {"parity_unchecked": 1}},
                        {"stats": {"track_joints_unchecked": 1}}, {"stats": {"track_lengths_unchecked": 1}},
+                       {"stats": {"annular_widths_unchecked": 1}},
                        {"complete": False}, {"complete": None}, {"complete": "false"}):
             tools = FakeTools(hd_rc=2)
             orig = tools.__call__
