@@ -151,7 +151,16 @@ Other options:
                             two nets' copper, paths blocked by track centre lines. The default
                             is the physical surface: both outer faces joined over the board
                             edge and the walls of slots and unplated holes, other copper
-                            crossed for free (never longer than KiCad's)
+                            crossed for free
+  --creepage-kicad-groove   use KiCad's model with EnableCreepageSlot=1 in kicad_advanced.
+                            KiCad squares the width in 32 bits. The effective limit can be
+                            smaller than the project's minimum groove width.
+  --creepage-groove-um N    physical model only. Set the minimum groove width X in micrometres
+                            (default: project value or 0). The path crosses a narrower slot
+                            and includes the full crossing. For a V below 80 degrees,
+                            the insulating link across the tip counts.
+  --pollution-degree 1|2|3  set X to 250, 1000 or 1500 micrometres (IEC 60664-1).
+                            Use only one of these two physical model options.
   --no-creepage             don't check creepage (its custom rules are then not applied)
   --threads N               threads for reading and checking (default: all cores, up to 8 to
                             read; output is the same for any N)
@@ -240,7 +249,8 @@ struct Options {
     int threads = 0;
     bool all_track_errors = false;
     bool keep_nets = false;
-    bool no_creepage = false, creepage_kicad = false;
+    bool no_creepage = false, creepage_kicad = false, creepage_kicad_groove = false;
+    std::optional<double> groove_nm;
     CheckSet checks = CheckSet::all();
     bool selected = false;  // --only or --skip was given
     long max_print = 20;
@@ -265,6 +275,7 @@ double* rule_field(Rules& r, const std::string& opt) {
 }
 
 void apply_overrides(const Options& o, Rules& r) {
+    if (o.groove_nm) r.min_groove_width = *o.groove_nm;
     for (const auto& [opt, nm] : o.overrides) *rule_field(r, opt) = nm;
     for (const auto& [name, nm] : o.class_clearances) {
         if (name == "Default") r.clearance = nm;
@@ -342,6 +353,20 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             o.no_creepage = true;
         } else if (a == "--creepage-kicad") {
             o.creepage_kicad = true;
+        } else if (a == "--creepage-kicad-groove") {
+            o.creepage_kicad = o.creepage_kicad_groove = true;
+        } else if (a == "--creepage-groove-um" || a == "--pollution-degree") {
+            if (o.groove_nm) return usage_error("set the groove width only once with --creepage-groove-um or --pollution-degree");
+            if (a == "--pollution-degree") {
+                if (!value(v) || (v != "1" && v != "2" && v != "3"))
+                    return usage_error("--pollution-degree needs 1, 2 or 3");
+                o.groove_nm = v == "1" ? 250000 : v == "2" ? 1000000 : 1500000;
+            } else {
+                double n = 0;
+                if (!value(v) || !to_number(v, n) || n < 0 || n > kMaxUm)
+                    return usage_error(a + " needs a number of micrometres from 0 to 1000000");
+                o.groove_nm = std::round(n * 1000);
+            }
         } else if (a == "--only" || a == "--skip") {
             if (!value(v)) return usage_error(a + " needs a list of types");
             if (a == "--only" && !only) only = CheckSet::none();
@@ -399,6 +424,8 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
     if (o.no_project && !o.project.empty()) return usage_error("--project and --no-project are exclusive");
     if (only) o.checks = *only;
     for (const char* t : skip.types()) o.checks.remove(t);
+    if (o.groove_nm && (o.no_creepage || o.creepage_kicad))
+        return usage_error("--creepage-groove-um and --pollution-degree require the physical creepage model");
     if (o.no_creepage) o.checks.remove(vt::kCreepage);
     if (o.checks.empty()) return usage_error("the options leave no check to run");
     if (o.no_custom_rules && !o.custom_rules.empty()) return usage_error("--rules and --no-custom-rules are exclusive");
@@ -738,11 +765,14 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         // copper that it leaves out (graphics and text on copper layers) it isn't fully checked.
         const std::size_t left_out = b.unread_copper + static_cast<std::size_t>(
             std::count_if(b.graphics.begin(), b.graphics.end(), [](const CopperGraphic& g) { return g.layer >= 0; }));
-        if (o.checks.has(vt::kCreepage) && !o.no_creepage && left_out > 0 && rules.custom) {
+        if (o.checks.has(vt::kCreepage) && !o.no_creepage && rules.custom) {
             bool asked = false;
             for (const auto& rule : rules.custom->rules)
                 for (const auto& k : rule.constraints) asked = asked || (rule.applied() && k.type == Constraint::Creepage && k.min.value_or(0.0) > 0);
-            if (asked) {
+            if (asked && rules.min_groove_width > 0 && o.creepage_kicad && !o.creepage_kicad_groove)
+                b.notes.push_back("the project's minimum groove width is not used: KiCad uses it only with its advanced option "
+                                  "EnableCreepageSlot (--creepage-kicad-groove)");
+            if (asked && left_out > 0) {
                 incomplete = true;
                 b.notes.push_back("creepage not fully checked: " + std::to_string(left_out) +
                                   " graphics or text item(s) on copper layers are not in the creepage search, and a path can run through such copper");
@@ -754,6 +784,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         dopt.propagate_nets = !o.keep_nets;
         dopt.creepage = !o.no_creepage;
         dopt.creepage_kicad = o.creepage_kicad;
+        dopt.creepage_kicad_groove = o.creepage_kicad_groove;
         if (!baseline && rules.exclusions.empty()) dopt.max_per_type = o.max_per_type;
         dopt.checks = o.checks;
         // With a baseline, mark the known findings before some are left out: see mark_known.
@@ -832,6 +863,21 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             incomplete = true;
             b.notes.push_back("annular_width not fully checked: " + std::to_string(r.annular_widths_unchecked) +
                               " pad layer(s) outside the supported shapes or coordinate range");
+        }
+        if (r.creepage_outlines_unchecked) {
+            incomplete = true;
+            b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_outlines_unchecked) +
+                              " board outline or cutout overlap(s) cannot be modelled fully");
+        }
+        if (!r.creepage_groove_unchecked.empty()) {
+            incomplete = true;
+            b.notes.push_back("creepage not fully checked: " + r.creepage_groove_unchecked);
+        }
+        if (r.creepage_groove_unsettled) {
+            incomplete = true;
+            b.notes.push_back("creepage not fully checked: for " + std::to_string(r.creepage_groove_unsettled) +
+                              " pair(s) of nets KiCad's Linux and macOS programs get different distances with this minimum groove "
+                              "width (its square does not fit in KiCad's number); HyperDRC uses the shorter distance");
         }
         if (r.track_lengths_unchecked) {
             incomplete = true;

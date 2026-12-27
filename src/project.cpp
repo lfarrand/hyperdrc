@@ -223,6 +223,9 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
             rules.use_height_for_length_calcs = h->boolean;
         // KiCad keeps its default for a value outside 0.1 um to 1 mm.
         if (double err = 0; mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
+        // KiCad: from 0 to 25 mm, and a value out of that range is not used.
+        double groove = 0;
+        if (mm_member(*r, "min_groove_width", groove) && groove <= 25e6) rules.min_groove_width = groove;
     }
     if (const Json* sv = ds ? ds->get("rule_severities") : nullptr; sv && sv->is_object()) {
         for (const auto& [type, v] : sv->object)

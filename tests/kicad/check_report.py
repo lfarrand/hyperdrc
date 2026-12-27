@@ -102,7 +102,7 @@ def main(argv=None, runner=subprocess.run):
                 raise RuntimeError("missing netlist %s for schematic parity" % netlist)
             with tempfile.TemporaryDirectory() as tmp:
                 report = os.path.join(tmp, "report.json")
-                p = runner([a.hyperdrc, "--input", board, "--report", report, "-q"] + bench.KICAD_REPORT_OPTIONS + extra,
+                p = runner([a.hyperdrc, "--input", board, "--report", report, "-q"] + bench.kicad_report_options(board) + extra,
                            capture_output=True, text=True)
                 if p.returncode not in (0, 2, 3) or not os.path.exists(report):
                     raise RuntimeError("hyperdrc exit %s: %s" % (p.returncode, (p.stderr or "").strip()))

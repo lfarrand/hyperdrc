@@ -131,7 +131,8 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
 - **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
-- **R. Creepage, second round** (98 to 103, 121 and 122): KiCad's minimum groove width, the known limit at
+- **R. Creepage, second round** (98 to 103, 121 and 122): KiCad's minimum groove width (item 98, done),
+  the width in the physical model (item 99, in progress), the known limit at
   walls (item 100, done), KiCad's reported slot cases (item 101, done), creepage with copper graphics and text, a creepage table for a design review.
 - **S. Reports and integration** (104 to 111): KiCad's report formats,
   SARIF, a baseline of known findings, `kicad-cli` options and exit codes, and the

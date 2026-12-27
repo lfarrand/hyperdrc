@@ -127,18 +127,26 @@ TEST_CASE("kicad arc: the diameter test starts at INT_MAX / 2", "[kicad_arc][boa
     for (const bool large : {false, true}) {
         const std::string end = large ? "(end 1074 0)" : "(end 1073 0)";
         for (const std::string& item : {
-                 "(gr_circle (center 0 0) " + end + " (layer \"Edge.Cuts\"))",
-                 "(footprint \"a\" (layer \"F.Cu\") (at 4 2 45) (fp_circle (center 0 0) " + end + " (layer \"Edge.Cuts\")))",
+                 "(gr_circle (center 0 0) " + end + " (stroke (width 0.1)) (fill none) (layer \"Edge.Cuts\"))",
+                 "(footprint \"a\" (layer \"F.Cu\") (at 4 2 45) (fp_circle (center 0 0) " + end +
+                     " (stroke (width 0.1)) (fill none) (layer \"Edge.Cuts\")))",
                  pad + end + " (width 0.2) (fill no)))))", pad + end + " (width 0.2) (fill yes)))))"}) {
             test::Pcb p;
             p.raw(item);
             INFO(item);
             CHECK_FALSE(read_board(p.str()).incomplete_geometry);
         }
-        // Without a line KiCad has the disc only (SHAPE_CIRCLE).
-        test::Pcb p;
-        p.raw(pad + end + " (width 0) (fill yes)))))");
-        CHECK_FALSE(read_board(p.str()).incomplete_geometry);
+        // Without a line KiCad has the disc only (SHAPE_CIRCLE); on Edge.Cuts, width is always 0
+        // in edge clearance, so any filled circle is also a SHAPE_CIRCLE only.
+        for (const std::string& item : {
+                 pad + end + " (width 0) (fill yes)))))",
+                 "(gr_circle (center 0 0) " + end + " (layer \"Edge.Cuts\"))",
+                 "(gr_circle (center 0 0) " + end + " (stroke (width 0.1)) (fill solid) (layer \"Edge.Cuts\"))"}) {
+            test::Pcb p;
+            p.raw(item);
+            INFO(item);
+            CHECK_FALSE(read_board(p.str()).incomplete_geometry);
+        }
     }
 }
 
@@ -328,4 +336,12 @@ TEST_CASE("arc and via connectivity includes the KiCad endpoint and circle tests
     CHECK(meets({1e6, 0}, {-1e6, 0}, {1e6, 0}, 2e5, {5e6, 0}, 2e5) == false);
     // Co-centred circle inside arc's circle (nearest_on_circle dx==0, dy==0 fallback).
     CHECK(meets({1e6, 0}, {0, 1e6}, {-1e6, 0}, 2e5, {0, 0}, 2e5) == false);
+}
+
+TEST_CASE("kicad arc: a point turned about a centre", "[kicad_arc][groove]") {
+    CHECK(same(kicad_turn({10, 0}, {0, 0}, 90), {0, 10}));
+    CHECK(same(kicad_turn({10, 0}, {0, 0}, -90), {0, -10}));
+    CHECK(same(kicad_turn({15, 5}, {5, 5}, 180), {-5, 5}));
+    CHECK(same(kicad_turn({15, 5}, {5, 5}, 0), {15, 5}));
+    CHECK(same(kicad_turn({1000, 0}, {0, 0}, 30), {866, 500}));
 }

@@ -2001,6 +2001,104 @@
         "clearance/error": 5,
         "shorting_items/error": 2
       }
+    },
+    "creep_groove": {
+      "why": "a minimum groove width of 0.2 mm with EnableCreepageSlot: a path crosses a cutout of 36 um and the gap of a panel, goes round one of 37 um and two that overlap, and skips the last 0.2 mm of a round wall; an unplated slot whose pad has no copper is a conductor",
+      "kicad": {
+        "creepage/error": 12,
+        "track_dangling/warning": 11,
+        "via_dangling/warning": 6,
+        "invalid_outline/error": 1
+      }
+    },
+    "creep_groove_limit": {
+      "why": "With EnableCreepageSlot and a 30000 nm limit, KiCad crosses the 29999 and 30000 nm slots. The path around the 30001 nm slot exceeds 2.5 mm.",
+      "kicad": {
+        "creepage/error": 2,
+        "track_dangling/warning": 6
+      }
+    },
+    "creep_groove_arcs": {
+      "why": "KiCad compares copper arcs with each other, a pad, a via and straight tracks. The two rectangular cutouts have corners inside the rings. Only the first ring can reach its corners within 5 mm.",
+      "kicad": {
+        "creepage/error": 6,
+        "track_dangling/warning": 6,
+        "via_dangling/warning": 1
+      }
+    },
+    "creep_groove_walls": {
+      "why": "A path follows a circle, a rectangle and a semicircle. Two sides of pad P4 reach the same point on another circle. The shorter step sets the distance.",
+      "kicad": {
+        "creepage/error": 2
+      }
+    },
+    "creep_groove_guard": {
+      "why": "On a circular board with a round hole near a copper arc, KiCad finds a direct path of 1.8 mm. HyperDRC reports this path and warns about the curved wall.",
+      "kicad": {
+        "creepage/error": 1,
+        "track_dangling/warning": 2
+      }
+    },
+    "creep_groove_open": {
+      "why": "KiCad finds a 1 mm gap between two pads with an open outline. HyperDRC warns that it cannot use the groove width.",
+      "kicad": {
+        "creepage/error": 1,
+        "invalid_outline/error": 1
+      }
+    },
+    "creep_groove_round": {
+      "why": "KiCad finds a 1 mm gap between the pads on a board with rounded corners. HyperDRC warns that the groove width check does not support this outline.",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_arc_hole": {
+      "why": "Without a groove width, a copper arc is within reach of a round cutout. KiCad finds the direct 1.8 mm path. HyperDRC reports this path and warns about the curved wall.",
+      "kicad": {
+        "creepage/error": 1,
+        "track_dangling/warning": 2
+      }
+    },
+    "creep_outline_overlap": {
+      "why": "Two crossing board outlines make the outline malformed. KiCad finds the direct 1 mm gap between the two pads. HyperDRC reports this path and warns about the outline overlap.",
+      "kicad": {
+        "creepage/error": 1,
+        "invalid_outline/error": 1
+      }
+    },
+    "creep_panel_outside": {
+      "why": "On a panel with two disjoint outlines, pad P3 lies outside both outlines while pads P1 and P2 inside the first outline have a 1 mm gap.",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_copper_text": {
+      "why": "Unconnected text on F.Cu does not enter KiCad's creepage graph, so KiCad finds the 1 mm gap between the pads. HyperDRC reports this path and warns about the copper text.",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_overlap_cutouts": {
+      "why": "Overlapping cutouts in creepage: two overlapping rectangular cutouts (second cutout starts inside the first, 35.3945 mm), a round cutout overlapped by a rectangular cutout where hugging the circle arc crosses the rectangle (31.0000 mm, tested at both 30 mm pass and 32 mm fail), and three overlapping unplated holes (24.7403 mm).",
+      "kicad": {
+        "creepage/error": 3,
+        "track_dangling/warning": 4,
+        "invalid_outline/error": 3
+      }
+    },
+    "filled_edge_cuts": {
+      "why": "Filled Edge.Cuts graphics in copper_edge_clearance: solid gr_rect, legacy zero-width gr_rect, solid and hatched gr_circle, concave solid gr_poly, and rotated solid fp_rect, fp_circle, and fp_poly report interior copper at 0 mm (and outside near copper at 0.3 mm), while hatched gr_rect, hatched gr_poly, and copper in the concave bay report no violation.",
+      "kicad": {
+        "copper_edge_clearance/error": 9,
+        "track_dangling/warning": 12
+      }
+    },
+    "creep_two_slots_all": {
+      "why": "The same two slots with a 30 mm rule for all nets. KiCad also measures 0.75 mm from each track to the nearest unplated pad with no net.",
+      "kicad": {
+        "creepage/error": 3,
+        "track_dangling/warning": 2
+      }
     }
   }
 }

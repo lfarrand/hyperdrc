@@ -174,9 +174,12 @@ struct DrcOptions {
     bool creepage = true;
     // KiCad's model of creepage instead of the physical one: each copper layer alone, only
     // the two nets' copper, track centre lines blocking paths. The physical one (default)
-    // joins the outer faces over the board's walls and crosses other copper for free, so it is
-    // never longer.
+    // joins the outer faces over the board's walls and crosses other copper for free. It goes
+    // around a straight slot at the minimum width. KiCad can cross at equality.
     bool creepage_kicad = false;
+    // With creepage_kicad: use Rules::min_groove_width, as KiCad does only when its advanced option
+    // EnableCreepageSlot is on.
+    bool creepage_kicad_groove = false;
     // For the tests: the reference that the per-item margins are compared with. Every box is
     // grown by half of the largest distance any rule can require, and no pair is refused by its
     // boxes. Slower, with the same findings; only `pairs_tested` differs.
@@ -237,6 +240,9 @@ struct DrcResult {
     // KiCad's model: arc tracks (and custom pads' arcs) within reach of a curved board edge or
     // hole, which KiCad joins in a way HyperDRC doesn't reproduce: creepage not fully checked.
     std::size_t creepage_arcs_unchecked = 0;
+    // Malformed outlines or overlapping cutouts that the physical model cannot represent
+    // (an island of board material or curved walls on a two-sided board).
+    std::size_t creepage_outlines_unchecked = 0;
     // Track joints at a wrong angle that HyperDRC can't tell to be in a pad or out of it, as KiCad
     // does (it reports none in a pad): the track_angle rules are not fully checked.
     bool thermals_unchecked = false;
@@ -271,6 +277,11 @@ struct DrcResult {
     // KiCad's, where a bore and a pad that isn't round are too close in size to say if KiCad
     // counts the pad as gone.
     std::size_t creepage_bores_unchecked = 0;
+    // For creepage_kicad_groove, the searches for which KiCad's Linux and macOS builds do not get the
+    // same distance (the shorter one is used). For either model, why the width was not used, or not in
+    // full, on this board (empty: it was). In both cases creepage is not fully checked.
+    std::size_t creepage_groove_unsettled = 0;
+    std::string creepage_groove_unchecked;
     std::optional<std::string> baseline;  // the report that mark_known compared the findings with
 };
 

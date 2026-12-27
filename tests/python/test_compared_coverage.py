@@ -84,13 +84,11 @@ class Tree(unittest.TestCase):
         board = cmd[cmd.index("--input") + 1]
         if "--timing" in cmd:
             self.boards.append(board)
-            self.assertIn("--creepage-kicad", cmd)
-            self.assertIn("--all-track-errors", cmd)
         else:
             self.comparisons.append((board, cmd[cmd.index("-q") + 1:]))
-            if "--exit-code-violations" not in cmd and "--format" in cmd:
-                self.assertIn("--creepage-kicad", cmd)
-                self.assertIn("--all-track-errors", cmd)
+        if "--exit-code-violations" not in cmd and ("--timing" in cmd or "kicad-json" in cmd):
+            self.assertIn("--creepage-kicad", cmd)
+            self.assertIn("--all-track-errors", cmd)
         self.assertNotIn("GCOV_PREFIX_STRIP", env)
         for source, p in self.notes.items():
             if source != self.no_counters_for:
@@ -139,13 +137,49 @@ class GateTests(Tree):
         self.main()
         names = [os.path.splitext(os.path.basename(b))[0] for b in self.boards]
         self.assertEqual(sorted(names), sorted([os.path.basename(d) for d in bench.DEMOS] + ["one", "two"]))
-        self.assertCountEqual(self.comparisons, [(b, bench.KICAD_REPORT_OPTIONS) for b in self.boards])
+        self.assertCountEqual(self.comparisons, [(b, bench.kicad_report_options(b)) for b in self.boards])
 
     def test_severity_runs_only_on_the_two_compared_boards(self):
         boards = [name + ".kicad_pcb" for name in bench.SEVERITY_BOARDS]
         cc.run_boards("hd", boards + ["another.kicad_pcb"], self.tmp, self.runner, jobs=1)
         runs = [(b, args) for b, args in self.comparisons if "--exit-code-violations" in args]
         self.assertEqual(runs, [(b, opts + ["--exit-code-violations"]) for b in boards for opts in bench.SEVERITY_OPTIONS])
+
+    def test_physical_creepage_runs_on_creepage_fixtures_only(self):
+        slot = os.path.join(self.tmp, "creep_slot.kicad_pcb")
+        plain = os.path.join(self.tmp, "plain.kicad_pcb")
+        other = os.path.join(self.tmp, "other_rule.kicad_pcb")
+        commented = os.path.join(self.tmp, "comment_only.kicad_pcb")
+        for p in (slot, plain, other, commented):
+            self.write(p)
+        self.write(os.path.join(self.tmp, "creep_slot.kicad_dru"), "(version 1) (rule \"r#1\" (constraint creepage (min 1mm)))\n")
+        self.write(os.path.join(self.tmp, "other_rule.kicad_dru"), "(version 1) (rule r (constraint clearance (min 0.2mm)))\n")
+        self.write(os.path.join(self.tmp, "comment_only.kicad_dru"), "(version 1)\n# creepage is disabled here\n(rule r (constraint clearance (min 0.2mm)))\n")
+        cc.run_boards("hd", [slot, plain, other, commented], self.tmp, self.runner, jobs=1)
+        self.assertEqual(self.boards, [slot, plain, other, commented])
+        phys = [(b, args) for b, args in self.comparisons if "kicad-json" not in args and "--exit-code-violations" not in args]
+        self.assertEqual(phys, [
+            (slot, ["--all-track-errors"]),
+            (slot, ["--all-track-errors", "--creepage-groove-um", "250"]),
+            (slot, ["--all-track-errors", "--pollution-degree", "2"]),
+        ])
+        # KiCad comparison runs remain strictly in --creepage-kicad mode.
+        kicad_runs = [(b, args) for b, args in self.comparisons if "kicad-json" in args]
+        self.assertEqual(len(kicad_runs), 4)
+        for _, args in kicad_runs:
+            self.assertIn("--creepage-kicad", args)
+
+    def test_invalid_json_report_fails_coverage(self):
+        run = self.runner
+
+        def bad_json(cmd, **kw):
+            res = run(cmd, **kw)
+            if "kicad-json" in cmd:
+                self.write(cmd[cmd.index("--report") + 1], "{bad")
+            return res
+        self.runner = bad_json
+        self.set_baseline(7, a_cpp=7)
+        self.assertNoNumber("invalid report")
 
     def test_only_severity_runs_accept_exit_five(self):
         def use_five(cmd, **kw):
@@ -198,21 +232,6 @@ class GateTests(Tree):
         self.main()
         with open(old, encoding="utf-8") as f:
             self.assertEqual(f.read(), "unit tests")
-
-    def test_physical_creepage_runs_on_creepage_fixtures_only(self):
-        slot = os.path.join(self.tmp, "creep_slot.kicad_pcb")
-        plain = os.path.join(self.tmp, "plain.kicad_pcb")
-        other = os.path.join(self.tmp, "other_rule.kicad_pcb")
-        commented = os.path.join(self.tmp, "comment_only.kicad_pcb")
-        for p in (slot, plain, other, commented):
-            self.write(p)
-        self.write(os.path.join(self.tmp, "creep_slot.kicad_dru"), "(version 1) (rule \"r#1\" (constraint creepage (min 1mm)))\n")
-        self.write(os.path.join(self.tmp, "other_rule.kicad_dru"), "(version 1) (rule r (constraint clearance (min 0.2mm)))\n")
-        self.write(os.path.join(self.tmp, "comment_only.kicad_dru"), "(version 1)\n# creepage is disabled here\n(rule r (constraint clearance (min 0.2mm)))\n")
-        cc.run_boards("hd", [slot, plain, other, commented], self.tmp, self.runner, jobs=1)
-        self.assertEqual(self.boards, [slot, plain, other, commented])
-        phys = [(b, args) for b, args in self.comparisons if "--format" not in args]
-        self.assertEqual(phys, [(slot, ["--all-track-errors"])])
 
     def test_invalid_json_report_fails_physical_creepage_run(self):
         self.write(os.path.join(self.root, "tests/kicad/one.kicad_dru"), "(version 1) (rule r (constraint creepage (min 1mm)))\n")

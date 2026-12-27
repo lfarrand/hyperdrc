@@ -3,14 +3,17 @@
 #include "hd/creepage.hpp"
 
 #include "kicad_creep.hpp"
+#include "poly_index.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <queue>
 #include <stdexcept>
 #include <tuple>
@@ -35,62 +38,63 @@ double angle_of(Vec v) {
     return a < 0 ? a + kTwoPi : a;
 }
 
-bool inside_polygon(const std::vector<Vec>& poly, Vec p) {
+double polygon_signed_area(const std::vector<Vec>& poly) {
+    double s = 0;
+    for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) s += cross(poly[j], poly[i]);
+    return s * 0.5;
+}
+
+Arc run_arc(const BoundaryRun& r) {
+    if (r.turn >= 0) {
+        double a0 = std::fmod(r.from, kTwoPi);
+        if (a0 < 0) a0 += kTwoPi;
+        return Arc{r.c, r.r, a0, r.turn, r.a, r.b};
+    }
+    double a0 = std::fmod(r.from + r.turn, kTwoPi);
+    if (a0 < 0) a0 += kTwoPi;
+    return Arc{r.c, r.r, a0, -r.turn, r.b, r.a};
+}
+
+double runs_signed_area(const std::vector<BoundaryRun>& runs) {
+    double s = 0;
+    for (const BoundaryRun& r : runs) {
+        s += cross(r.a, r.b) * 0.5;
+        if (r.arc && r.r > 0) s += 0.5 * r.r * r.r * (r.turn - std::sin(r.turn));
+    }
+    return s;
+}
+
+bool inside_runs(const std::vector<BoundaryRun>& runs, Vec p) {
     bool in = false;
-    for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
-        const Vec a = poly[i], b = poly[j];
-        if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) in = !in;
+    for (const BoundaryRun& r : runs) {
+        if ((r.a.y > p.y) == (r.b.y > p.y)) continue;
+        if (!r.arc) {
+            if (p.x < (r.b.x - r.a.x) * (p.y - r.a.y) / (r.b.y - r.a.y) + r.a.x) in = !in;
+        } else {
+            // Each arc run is split at cardinal angles so it is y-monotone and lies on one
+            // side of its centre x = r.c.x.
+            const Vec mid = r.c + dir(r.from + r.turn * 0.5) * r.r;
+            const double dy = p.y - r.c.y;
+            const double dx = std::sqrt(std::max(0.0, r.r * r.r - dy * dy));
+            const double ix = mid.x >= r.c.x ? r.c.x + dx : r.c.x - dx;
+            if (p.x < ix) in = !in;
+        }
     }
     return in;
 }
 
-// Point in polygon for big rings (zone fills, chorded outlines): the ring's edges by horizontal
-// band, so a test looks only at the edges crossing the point's band.
-class PolyIndex {
-public:
-    explicit PolyIndex(const std::vector<Vec>& poly) : poly_(poly) {
-        y0_ = kInf;
-        double y1 = -kInf;
-        for (Vec v : poly) {
-            y0_ = std::min(y0_, v.y);
-            y1 = std::max(y1, v.y);
-        }
-        n_ = std::max<std::size_t>(1, static_cast<std::size_t>(std::sqrt(static_cast<double>(poly.size()))));
-        h_ = std::max((y1 - y0_) / static_cast<double>(n_), 1e-9);
-        bands_.assign(n_, {});
-        for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
-            const double lo = std::min(poly[i].y, poly[j].y), hi = std::max(poly[i].y, poly[j].y);
-            for (std::size_t b = band(lo); b <= band(hi); ++b) bands_[b].push_back(static_cast<std::uint32_t>(i));
-        }
-    }
-    bool inside(Vec p) const {
-        if (p.y < y0_ || p.y > y0_ + h_ * static_cast<double>(n_)) return false;
-        bool in = false;
-        const std::size_t m = poly_.size();
-        for (std::uint32_t i : bands_[band(p.y)]) {
-            const Vec a = poly_[i], b = poly_[(i + m - 1) % m];
-            if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) in = !in;
-        }
-        return in;
-    }
-
-private:
-    const std::vector<Vec>& poly_;
-    double y0_ = 0, h_ = 1;
-    std::size_t n_ = 1;
-    std::vector<std::vector<std::uint32_t>> bands_;
-    std::size_t band(double y) const {
-        return std::min(n_ - 1, static_cast<std::size_t>(std::max(0.0, (y - y0_) / h_)));
-    }
-};
-
-double polygon_boundary_distance(const std::vector<Vec>& poly, Vec p) {
+double runs_boundary_distance(const std::vector<BoundaryRun>& runs, Vec p) {
     double d = kInf;
-    for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
-        d = std::min(d, closest_point_segment(p, poly[j], poly[i]).dist);
+    for (const BoundaryRun& r : runs)
+        d = std::min(d, r.arc ? closest_point_arc(p, run_arc(r)).dist : closest_point_segment(p, r.a, r.b).dist);
     return d;
 }
 
+bool angle_in_ccw(double a, double a0, double sweep, double tol = 1e-9) {
+    double d = a - a0;
+    d -= kTwoPi * std::floor(d / kTwoPi);
+    return d <= sweep + tol || d >= kTwoPi - tol;
+}
 // Parameters t in (0, 1) where segment u-v meets segment a-b (touching included).
 void meet_params(Vec u, Vec v, Vec a, Vec b, std::vector<double>& ts) {
     const Vec d = v - u, e = b - a;
@@ -107,6 +111,63 @@ void meet_params(Vec u, Vec v, Vec a, Vec b, std::vector<double>& ts) {
         if (closest_point_segment(w, u, v).dist > kTol) continue;
         const double t = dot(w - u, d) / dd;
         if (t > 0 && t < 1) ts.push_back(t);
+    }
+}
+
+void meet_run_params(Vec u, Vec v, const BoundaryRun& r, std::vector<double>& ts) {
+    if (!r.arc) {
+        meet_params(u, v, r.a, r.b, ts);
+        return;
+    }
+    const Arc a = run_arc(r);
+    const Vec d = v - u, m = u - a.c;
+    const double qa = dot(d, d), qb = 2 * dot(m, d), qc = dot(m, m) - a.r * a.r;
+    const double disc = qb * qb - 4 * qa * qc;
+    if (!(qa > 0) || disc < 0) return;
+    const double sd = std::sqrt(disc);
+    for (double sgn : {-1.0, 1.0}) {
+        const double t = (-qb + sgn * sd) / (2 * qa);
+        if (t > 0 && t < 1 && angle_in_ccw(angle_of(u + d * t - a.c), a.a0, a.sweep, 1e-7)) ts.push_back(t);
+    }
+}
+
+// Parameters u in (0, 1) along CCW arc `arc` where segment p-q crosses it.
+void arc_meet_segment(const Arc& arc, Vec p, Vec q, std::vector<double>& ts) {
+    if (!(arc.sweep > 0)) return;
+    const Vec d = q - p, m = p - arc.c;
+    const double qa = dot(d, d), qb = 2 * dot(m, d), qc = dot(m, m) - arc.r * arc.r;
+    const double disc = qb * qb - 4 * qa * qc;
+    if (!(qa > 0) || disc < 0) return;
+    const double sd = std::sqrt(disc);
+    for (double sgn : {-1.0, 1.0}) {
+        const double t = (-qb + sgn * sd) / (2 * qa);
+        if (t < -1e-9 || t > 1 + 1e-9) continue;
+        const Vec pt = p + d * std::clamp(t, 0.0, 1.0);
+        double turn = angle_of(pt - arc.c) - arc.a0;
+        turn -= kTwoPi * std::floor(turn / kTwoPi);
+        if (turn > 1e-9 && turn < arc.sweep - 1e-9) ts.push_back(turn / arc.sweep);
+    }
+}
+
+void arc_meet_run(const Arc& arc, const BoundaryRun& r, std::vector<double>& ts) {
+    if (!r.arc) {
+        arc_meet_segment(arc, r.a, r.b, ts);
+        return;
+    }
+    const Arc b = run_arc(r);
+    const Vec delta = b.c - arc.c;
+    const double d = length(delta);
+    if (!(d > 1e-9) || d > arc.r + b.r + kTol || d < std::abs(arc.r - b.r) - kTol) return;
+    const double x = (d * d + arc.r * arc.r - b.r * b.r) / (2 * d);
+    const double h2 = std::max(0.0, arc.r * arc.r - x * x);
+    const double h = std::sqrt(h2);
+    const Vec u = delta * (1.0 / d), n{-u.y, u.x};
+    for (double sgn : {-1.0, 1.0}) {
+        const Vec pt = arc.c + u * x + n * (h * sgn);
+        if (!angle_in_ccw(angle_of(pt - b.c), b.a0, b.sweep, 1e-7)) continue;
+        double turn = angle_of(pt - arc.c) - arc.a0;
+        turn -= kTwoPi * std::floor(turn / kTwoPi);
+        if (turn > 1e-9 && turn < arc.sweep - 1e-9) ts.push_back(turn / arc.sweep);
     }
 }
 
@@ -236,16 +297,23 @@ struct Box {
 };
 
 // A wall: a closed loop in the plane (the board edge, a cutout, a hole or slot) as straight
-// pieces and counter-clockwise arcs, by arclength.
+// pieces and arcs, by arclength.
 struct WallPiece {
     bool arc = false;
+    bool cw = false;   // arc walked clockwise (from a0 + sweep down to a0)
     Vec a, e;          // straight: start and direction
-    Arc circle;        // arc: centre, radius, start angle, sweep
+    Arc circle;        // arc: centre, radius, start angle, sweep (CCW)
     double len = 0;    // arclength
     double start = 0;  // arclength of its start along the loop
+    bool centre_in_board = false;
+    double offset(double angle) const {
+        double turn = angle - circle.a0;
+        turn -= kTwoPi * std::floor(turn / kTwoPi);
+        return (cw ? circle.sweep - turn : turn) * circle.r;
+    }
     Vec board{};       // straight: the unit normal to the board's side, zero if not known
     Vec at(double s) const {
-        return arc ? circle.c + dir(circle.a0 + s / circle.r) * circle.r : a + e * s;
+        return arc ? circle.c + dir(cw ? circle.a0 + circle.sweep - s / circle.r : circle.a0 + s / circle.r) * circle.r : a + e * s;
     }
     // A lower bound of the distance from point p to the piece.
     double distance(Vec p) const {
@@ -320,6 +388,31 @@ Loop polygon_loop(const std::vector<Vec>& poly, bool hole) {
     return l;
 }
 
+Loop runs_loop(const std::vector<BoundaryRun>& runs, bool hole) {
+    const bool board_left = (runs_signed_area(runs) > 0) != hole;
+    Loop l;
+    for (const BoundaryRun& r : runs) {
+        if (!r.arc) {
+            if (length(r.b - r.a) <= 1e-6) continue;
+            add_straight(l, r.a, r.b);
+            WallPiece& w = l.pieces.back();
+            w.board = Vec{-w.e.y, w.e.x} * (board_left ? 1 : -1);
+            continue;
+        }
+        if (!(r.r > 0) || !(std::abs(r.turn) > 1e-12)) continue;
+        WallPiece p;
+        p.arc = true;
+        p.cw = r.turn < 0;
+        p.centre_in_board = board_left != p.cw;
+        p.circle = run_arc(r);
+        p.len = r.r * std::abs(r.turn);
+        p.start = l.perimeter;
+        l.perimeter += p.len;
+        l.pieces.push_back(p);
+    }
+    return l;
+}
+
 Loop capsule_loop(const Obstacle& o) {
     Loop l;
     if (o.a.x == o.b.x && o.a.y == o.b.y) {
@@ -357,10 +450,10 @@ struct Edge {
 // blocks, and sorts the crossings it collects.
 class BodyIndex {
 public:
-    enum Kind : std::uint8_t { kBarrier, kOutlineEdge, kObstacleEdge, kRound, kObstacle };
+    enum Kind : std::uint8_t { kBarrier, kOutlineEdge, kOutlineRun, kObstacleEdge, kObstacleRun, kRound, kObstacle };
     struct Item {
         Kind kind;
-        std::uint32_t a, b;  // barrier / edge index / obstacle, and the edge within an obstacle
+        std::uint32_t a, b;  // barrier / edge index / obstacle, and the edge/run within an obstacle
     };
 
     BodyIndex(const Surface& s, double limit) {
@@ -374,6 +467,17 @@ public:
             boxes.push_back(bx);
             shape.emplace_back(p, q, r);
         };
+        auto add_run = [&](Kind k, std::uint32_t o, std::uint32_t i, const BoundaryRun& r, double reach) {
+            if (!r.arc) {
+                add(k, o, i, r.a, r.b, reach);
+                return;
+            }
+            const BBox ab = arc_box(run_arc(r), reach);
+            Box bx{ab.minx, ab.miny, ab.maxx, ab.maxy};
+            items_.push_back({k, o, i});
+            boxes.push_back(bx);
+            shape.emplace_back(Vec{}, Vec{}, -1.0);
+        };
         constexpr double kReach = 1;  // > every tolerance a test uses (0.5 for barriers, kTol)
         for (std::size_t i = 0; i < s.barriers.size(); ++i)
             add(kBarrier, static_cast<std::uint32_t>(i), 0, s.barriers[i].first, s.barriers[i].second, kReach);
@@ -381,11 +485,33 @@ public:
             for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
                 add(k, o, static_cast<std::uint32_t>(i), poly[j], poly[i], kReach);
         };
-        if (s.outline.size() >= 3) edges(kOutlineEdge, 0, s.outline);
+        if (!s.kicad && !s.outline_runs.empty()) {
+            for (std::size_t i = 0; i < s.outline_runs.size(); ++i)
+                add_run(kOutlineRun, 0, static_cast<std::uint32_t>(i), s.outline_runs[i], kReach);
+        } else if (s.outline.size() >= 3) {
+            edges(kOutlineEdge, 0, s.outline);
+        }
         for (std::size_t o = 0; o < s.obstacles.size(); ++o) {
             const Obstacle& ob = s.obstacles[o];
             const auto oi = static_cast<std::uint32_t>(o);
-            if (ob.poly.size() >= 3) {
+            if (!s.kicad && !ob.runs.empty()) {
+                Box bx;
+                for (std::size_t i = 0; i < ob.runs.size(); ++i) {
+                    const BoundaryRun& r = ob.runs[i];
+                    add_run(kObstacleRun, oi, static_cast<std::uint32_t>(i), r, kReach);
+                    if (r.arc) {
+                        const BBox ab = arc_box(run_arc(r), kReach);
+                        bx.add({ab.minx, ab.miny}, 0);
+                        bx.add({ab.maxx, ab.maxy}, 0);
+                    } else {
+                        bx.add(r.a, kReach);
+                        bx.add(r.b, kReach);
+                    }
+                }
+                items_.push_back({kObstacle, oi, 0});
+                boxes.push_back(bx);
+                shape.emplace_back(Vec{}, Vec{}, -1.0);
+            } else if (ob.poly.size() >= 3) {
                 edges(kObstacleEdge, oi, ob.poly);
                 Box bx;
                 for (Vec v : ob.poly) bx.add(v, kReach);
@@ -484,6 +610,212 @@ private:
     mutable std::uint32_t epoch_ = 0;
 };
 
+// Change the region available on each face only. Keep the original loops for
+// travel between faces. A link is insulating, so every step still costs its
+// full length. In particular, a link is neither copper nor a new vertical wall.
+struct Grooves {
+    Surface face;
+    std::vector<Vec> bends;
+    bool unchecked = false;
+
+    static bool parallel(Vec a, Vec b) {
+        const double l = length(a) * length(b);
+        return l > 0 && std::abs(cross(a, b)) <= 1e-9 * l;
+    }
+
+    static bool perpendicular(Vec a, Vec b) {
+        const double l = length(a) * length(b);
+        return l > 0 && std::abs(dot(a, b)) <= 1e-9 * l;
+    }
+
+    // IEC 60664-1 bridges a V-groove only when the included angle is less than 80 degrees.
+    bool is_vee(Vec a, Vec b) {
+        static const double kCos80 = std::cos(80.0 * std::numbers::pi / 180.0);
+        const double scale = length(a) * length(b);
+        const double difference = dot(a, b) - kCos80 * scale;
+        // Allow for rounding of the products and lengths. A wider tolerance
+        // can hide a real angle below 80 degrees even at integer coordinates.
+        if (std::abs(difference) > 4 * std::numeric_limits<double>::epsilon() * scale)
+            return difference > 0;
+        // The tangent of 80 degrees is irrational. Integer vectors cannot
+        // make that exact angle, so an unresolved comparison is incomplete.
+        auto integral = [](Vec v) { return std::trunc(v.x) == v.x && std::trunc(v.y) == v.y; };
+        if (integral(a) && integral(b)) unchecked = true;
+        return false;
+    }
+
+    // The link across a V removes as much of its contour as possible. For
+    // distances a and b along the sides and included angle t, its square is
+    // (a+b)^2 sin^2(t/2) + (a-b)^2 cos^2(t/2). Thus a = b unless the shorter
+    // side ends first. In that case intersect the other side with a circle
+    // of radius X about that end.
+    void vee(std::vector<Vec>& out, Vec left, Vec tip, Vec right, double x) {
+        const double l = length(left - tip), r = length(right - tip);
+        const Vec u = unit(left - tip), v = unit(right - tip);
+        if (l > 0 && r > 0 && !is_vee(left - tip, right - tip)) {
+            out.push_back(tip);
+            return;
+        }
+        const double span = length(u - v);
+        if (span == 0 || l == 0 || r == 0) {
+            unchecked = true;
+            out.push_back(tip);
+            return;
+        }
+        if (length(right - left) <= x) return;
+        double a = x / span, b = a;
+        const double s = std::min(l, r);
+        if (a > s) {
+            const double h = cross(u, v) * s;
+            const double far = s * dot(u, v) + std::sqrt(std::max(0.0, x * x - h * h));
+            a = l < r ? l : far;
+            b = r < l ? r : far;
+        }
+        auto end = [&](Vec p) {
+            out.push_back(p);
+            bends.push_back(p);
+        };
+        if (a < l) end(tip + u * a);
+        if (b < r) end(tip + v * b);
+    }
+
+    // Splitting a straight side into several drawing items must not turn a
+    // slot into two Vs. Keep the original vertices on the actual walls.
+    static void join_straights(std::vector<Vec>& p) {
+        if (p.size() < 3) return;
+        auto same = [](Vec a, Vec b) { return a.x == b.x && a.y == b.y; };
+        p.erase(std::unique(p.begin(), p.end(), same), p.end());
+        if (same(p.front(), p.back())) p.pop_back();
+        std::vector<Vec> out;
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            const Vec a = p[i] - p[(i + p.size() - 1) % p.size()], b = p[(i + 1) % p.size()] - p[i];
+            if (cross(a, b) != 0 || dot(a, b) < 0) out.push_back(p[i]);
+        }
+        if (out.size() >= 3) p = std::move(out);
+    }
+
+    // A groove in an outline starts and ends at the two lips. The turns
+    // between the lips go into the material, independent of winding.
+    void outline(std::vector<Vec>& p, double x) {
+        const auto n = p.size();
+        if (n < 3) return;
+        double area = 0;
+        for (std::size_t i = 1; i + 1 < n; ++i) area += cross(p[i] - p[0], p[i + 1] - p[0]);
+        auto at = [&](std::size_t i) { return p[i % n]; };
+        auto inward = [&](std::size_t i) {
+            return cross(at(i) - at(i + n - 1), at(i + 1) - at(i)) * area < 0;
+        };
+        std::size_t start = 0;
+        while (start < n && inward(start)) ++start;
+        std::vector<Vec> out;
+        for (std::size_t i = start; i < start + n;) {
+            out.push_back(at(i));
+            std::size_t j = i + 1;
+            while (j < start + n && inward(j)) ++j;
+            if (j == i + 2) {
+                vee(out, at(i), at(i + 1), at(j), x);
+            } else if (j > i + 2) {
+                const Vec a = at(i + 1) - at(i), b = at(j - 1) - at(j);
+                const Vec mouth = at(j) - at(i), bottom = at(j - 1) - at(i + 1);
+                const bool slot = j == i + 3 && parallel(a, b) && dot(a, b) > 0 &&
+                                  perpendicular(a, mouth) && perpendicular(a, bottom);
+                if (!slot) unchecked = true;
+                if (!slot || std::abs(cross(a, mouth)) >= x * length(a))
+                    for (auto k = i + 1; k < j; ++k) out.push_back(at(k));
+            }
+            i = j;
+        }
+        if (out.size() >= 3) p = std::move(out);
+        else unchecked = true;
+    }
+
+    void cutout(std::vector<Vec>& p, double x) {
+        if (p.size() < 3) return;
+        // Test the perpendicular width first for all cutouts, including
+        // triangles. Equality leaves the slot in the visibility graph.
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            const Vec d = p[(i + 1) % p.size()] - p[i];
+            double lo = 0, hi = 0;
+            const double limit = x * length(d);
+            for (Vec q : p) {
+                const double t = cross(d, q - p[i]);
+                lo = std::min(lo, t);
+                hi = std::max(hi, t);
+                if (hi - lo >= limit) break;
+            }
+            if (hi - lo < limit) {
+                p.clear();
+                return;
+            }
+        }
+        if (p.size() == 3) {
+            // All three altitudes are at least x > 0, so the triangle is non-degenerate.
+            // Bridge every corner with an included angle less than 80 degrees independently
+            // of vertex order. Fail closed when two corner links overlap on an edge.
+            double cut[3] = {0, 0, 0};
+            Vec u[3], v[3];
+            for (std::size_t k = 0; k < 3; ++k) {
+                const Vec prev = p[(k + 2) % 3], tip = p[k], next = p[(k + 1) % 3];
+                u[k] = unit(prev - tip);
+                v[k] = unit(next - tip);
+                if (is_vee(prev - tip, next - tip)) cut[k] = x / length(u[k] - v[k]);
+            }
+            for (std::size_t k = 0; k < 3; ++k) {
+                const double side = length(p[(k + 1) % 3] - p[k]);
+                if (cut[k] + cut[(k + 1) % 3] > side + 1e-6) {
+                    unchecked = true;
+                    return;
+                }
+            }
+            std::vector<Vec> out;
+            auto push = [&](Vec q, bool bend) {
+                if (!out.empty() && length(q - out.back()) <= 1e-6) return;
+                out.push_back(q);
+                if (bend) bends.push_back(q);
+            };
+            for (std::size_t k = 0; k < 3; ++k) {
+                if (cut[k] == 0) {
+                    push(p[k], false);
+                } else {
+                    push(p[k] + u[k] * cut[k], true);
+                    push(p[k] + v[k] * cut[k], true);
+                }
+            }
+            if (out.size() > 1 && length(out.front() - out.back()) <= 1e-6) out.pop_back();
+            p = std::move(out);
+            return;
+        }
+        const bool rect = p.size() == 4 &&
+                          parallel(p[1] - p[0], p[3] - p[2]) && dot(p[1] - p[0], p[3] - p[2]) < 0 &&
+                          parallel(p[2] - p[1], p[0] - p[3]) && dot(p[2] - p[1], p[0] - p[3]) < 0 &&
+                          perpendicular(p[1] - p[0], p[2] - p[1]);
+        if (!rect) unchecked = true;
+    }
+
+    explicit Grooves(const Surface& s) {
+        const double x = s.min_groove_width;
+        // The board reader converts round holes and slots to capsules. A
+        // caller can also supply exact boundary runs without a polygon.
+        // The groove map cannot infer a width from those runs.
+        if (!s.outline_runs.empty() && s.outline.empty()) unchecked = true;
+        face.outline = s.outline;
+        face.barriers = s.barriers;
+        join_straights(face.outline);
+        outline(face.outline, x);
+        face.obstacles.reserve(s.obstacles.size());
+        for (const auto& o : s.obstacles) {
+            if (!o.runs.empty()) unchecked = true;
+            // A polygon has no radius, even if the caller set the capsule
+            // fields. Removing it must not uncover a second obstacle.
+            const double r = o.poly.empty() && 2 * o.r >= x ? o.r : 0;
+            face.obstacles.push_back({o.a, o.b, r, o.poly});
+            auto& p = face.obstacles.back().poly;
+            join_straights(p);
+            cutout(p, x);
+        }
+    }
+};
+
 class Graph {
 public:
     // Between the surface's source and target, or (`network` given) between any two of the
@@ -537,37 +869,53 @@ public:
     }
     void build() { build_edges(); }
     std::size_t unreached() const { return unreached_; }
+    bool grooves_unchecked() const { return grooves_ && grooves_->unchecked; }
+    std::size_t overlap_walls_unchecked() const { return overlap_walls_unchecked_; }
 
 private:
     struct Circle {
         Vec c;
         double r;
         int face;
-        int loop;  // the wall it belongs to
-        Vec side;  // a slot's end: from its centre to where one of the slot's sides starts, so
-                   // that {-side.y, side.x} points away from the slot's middle
+        int loop;      // the wall it belongs to
+        int obstacle;  // index into surface_.obstacles, or -1 for an outline concave arc
+        Vec side;      // a slot's end: from its centre to where one of the slot's sides starts, so
+                       // that {-side.y, side.x} points away from the slot's middle
         bool kicad_wall;  // Obstacle::kicad_error is given
-        Vec offset{};  // from the arc centre to the centre of the drill at this end
+        Vec offset{};     // from the arc centre to the centre of the drill at this end
+        bool bounded = false;      // exact arc atom spanning [a0, a0 + sweep] CCW
+        double a0 = 0, sweep = kTwoPi;
+        bool angle_on(double a) const { return !bounded || angle_in_ccw(a, a0, sweep, 1e-7); }
     };
     struct Point {
         int node;
         int loop = -1, vertex = -1;  // the wall loop and vertex it is a corner of
+        bool has_cone = false;       // physical mode: unit incident boundary directions at this reflex corner
+        Vec e1{}, e2{};
     };
 
     const Surface& surface_;
     double limit_;
     std::vector<std::vector<int>> partners_;  // when not empty: the only groups each links straight to
-    BodyIndex body_{surface_, limit_};
+    std::optional<Grooves> grooves_ = !surface_.kicad && surface_.min_groove_width > 0
+        ? std::optional<Grooves>(std::in_place, surface_) : std::nullopt;
+    const Surface& face_ = grooves_ ? grooves_->face : surface_;
+    BodyIndex body_{face_, limit_};
     bool network_ = false;  // any two conductors, not a source and a target
+    bool use_outline_runs_ = !face_.kicad && !face_.outline_runs.empty();
     bool active_[2] = {false, false};  // faces with copper on them
     std::vector<Group> groups_;
     std::vector<std::array<Box, 2>> face_box_;  // per group and face, after pruning
     std::vector<Loop> loops_;
+    std::vector<int> loop_obstacle_;   // per loop: -1 for outline, or index into surface_.obstacles
+    std::vector<char> loop_overlaps_;  // per loop: true if it overlaps another obstacle or outline
     std::vector<int> obstacle_loop_;   // per obstacle, its loop or -1
     int outline_loop_ = -1;
     std::vector<Node> nodes_;
     std::vector<Point> points_;        // point atoms
+    std::vector<std::pair<int, int>> point_circle_links_;  // (point node, circle index) 0-cost joins
     std::size_t unreached_ = 0;        // KiCad's model: arcs within reach of a curved wall
+    std::size_t overlap_walls_unchecked_ = 0;  // physical model: unmerged curved overlap on two-sided walls
     std::vector<Circle> circles_;      // circle atoms
     std::vector<std::map<double, int>> on_circle_;  // tangent nodes per circle, by angle
     std::vector<std::vector<Edge>> adj_;
@@ -665,39 +1013,248 @@ private:
             }
     }
 
+    bool use_ob_runs(const Obstacle& o) const { return !face_.kicad && !grooves_ && !o.runs.empty(); }
+
+    bool outside_outline_geom(const Surface& s, bool use_runs, Vec p) const {
+        if (use_runs) return !inside_runs(s.outline_runs, p) && runs_boundary_distance(s.outline_runs, p) > kTol;
+        if (s.outline.size() >= 3) return !inside(s.outline, p) && polygon_boundary_distance(s.outline, p) > kTol;
+        return false;
+    }
+
+    bool in_obstacle_geom(const Obstacle& o, Vec p) const {
+        if (use_ob_runs(o)) return inside_runs(o.runs, p) && runs_boundary_distance(o.runs, p) > kTol;
+        if (o.poly.size() >= 3) return inside(o.poly, p) && polygon_boundary_distance(o.poly, p) > kTol;
+        if (o.poly.empty() && o.r > 0) return closest_point_segment(p, o.a, o.b).dist < o.r - kTol;
+        return false;
+    }
+
+    bool outside_outline(Vec p) const { return outside_outline_geom(face_, use_outline_runs_, p); }
+
+    bool in_obstacle(std::size_t k, Vec p) const { return in_obstacle_geom(face_.obstacles[k], p); }
+
+    bool in_other_obstacle(Vec p, int skip_obstacle) const {
+        for (std::size_t k = 0; k < face_.obstacles.size(); ++k)
+            if (static_cast<int>(k) != skip_obstacle && in_obstacle(k, p)) return true;
+        return false;
+    }
+
+    bool in_other_surface_obstacle(Vec p, int skip_obstacle) const {
+        for (std::size_t k = 0; k < surface_.obstacles.size(); ++k)
+            if (static_cast<int>(k) != skip_obstacle && in_obstacle_geom(surface_.obstacles[k], p)) return true;
+        return false;
+    }
+
+    static bool locally_supporting(const Point& pt, Vec p, Vec q) {
+        if (!pt.has_cone) return true;
+        const Vec v = q - p;
+        const double vv = dot(v, v);
+        if (vv <= kTol * kTol) return true;
+        return cross(v, pt.e1) * cross(v, pt.e2) >= -1e-9 * vv;
+    }
+
+    static Box loop_box(const Loop& L) {
+        Box bx;
+        for (const WallPiece& w : L.pieces) {
+            const Box pb = piece_box(w);
+            bx.add({pb.x0, pb.y0}, 0);
+            bx.add({pb.x1, pb.y1}, 0);
+        }
+        return bx;
+    }
+
     void build_loops() {
-        if (surface_.outline.size() >= 3) {
+        if (use_outline_runs_) {
+            outline_loop_ = static_cast<int>(loops_.size());
+            loops_.push_back(runs_loop(surface_.outline_runs, false));
+            loop_obstacle_.push_back(-1);
+        } else if (surface_.outline.size() >= 3) {
             outline_loop_ = static_cast<int>(loops_.size());
             loops_.push_back(polygon_loop(surface_.outline, false));
+            loop_obstacle_.push_back(-1);
         }
-        for (const Obstacle& o : surface_.obstacles) {
-            if (o.poly.size() >= 3) {
+        for (std::size_t k = 0; k < surface_.obstacles.size(); ++k) {
+            const Obstacle& o = surface_.obstacles[k];
+            if (use_ob_runs(o)) {
+                obstacle_loop_.push_back(static_cast<int>(loops_.size()));
+                loops_.push_back(runs_loop(o.runs, true));
+                loop_obstacle_.push_back(static_cast<int>(k));
+            } else if (o.poly.size() >= 3) {
                 obstacle_loop_.push_back(static_cast<int>(loops_.size()));
                 loops_.push_back(polygon_loop(o.poly, true));
+                loop_obstacle_.push_back(static_cast<int>(k));
             } else if (o.poly.empty() && o.r > 0) {
                 obstacle_loop_.push_back(static_cast<int>(loops_.size()));
                 loops_.push_back(capsule_loop(o));
+                loop_obstacle_.push_back(static_cast<int>(k));
             } else {
                 obstacle_loop_.push_back(-1);
             }
         }
+        loop_overlaps_.assign(loops_.size(), 0);
+        if (loops_.size() < 2) return;
+        std::vector<Box> lbox(loops_.size());
+        for (std::size_t i = 0; i < loops_.size(); ++i) lbox[i] = loop_box(loops_[i]);
+        auto piece_near = [](const WallPiece& a, const WallPiece& b) {
+            if (piece_box(a).gap(piece_box(b)) > kTol) return false;
+            if (!a.arc && !b.arc) return closest_segments(a.a, a.a + a.e * a.len, b.a, b.a + b.e * b.len).dist <= kTol;
+            if (!a.arc && b.arc) return closest_segment_arc(a.a, a.a + a.e * a.len, b.circle).dist <= kTol;
+            if (a.arc && !b.arc) return closest_segment_arc(b.a, b.a + b.e * b.len, a.circle).dist <= kTol;
+            const double d = length(a.circle.c - b.circle.c);
+            return d <= a.circle.r + b.circle.r + kTol && d >= std::abs(a.circle.r - b.circle.r) - kTol;
+        };
+        auto loops_touch_or_overlap = [&](std::size_t i, std::size_t j) {
+            if (lbox[i].gap(lbox[j]) > kTol) return false;
+            for (const WallPiece& a : loops_[i].pieces)
+                for (const WallPiece& b : loops_[j].pieces)
+                    if (piece_near(a, b)) return true;
+            // Also check containment of a sample point.
+            if (!loops_[i].pieces.empty() && !loops_[j].pieces.empty()) {
+                const int oi = loop_obstacle_[i], oj = loop_obstacle_[j];
+                const Vec pi = loops_[i].pieces[0].at(0), pj = loops_[j].pieces[0].at(0);
+                if (oj >= 0 && in_obstacle_geom(surface_.obstacles[static_cast<std::size_t>(oj)], pi)) return true;
+                if (oi >= 0 && in_obstacle_geom(surface_.obstacles[static_cast<std::size_t>(oi)], pj)) return true;
+            }
+            return false;
+        };
+        auto near_any_copper = [&](const Box& bx) {
+            for (const auto& fb : face_box_)
+                if (bx.gap(fb[0]) <= limit_ + kTol || bx.gap(fb[1]) <= limit_ + kTol) return true;
+            return false;
+        };
+        for (std::size_t i = 0; i < loops_.size(); ++i)
+            for (std::size_t j = i + 1; j < loops_.size(); ++j) {
+                if (!loops_touch_or_overlap(i, j)) continue;
+                loop_overlaps_[i] = loop_overlaps_[j] = 1;
+                if (!surface_.kicad && walls() && loop_obstacle_[i] >= 0 && loop_obstacle_[j] >= 0) {
+                    Box u = lbox[i];
+                    u.add({lbox[j].x0, lbox[j].y0}, 0);
+                    u.add({lbox[j].x1, lbox[j].y1}, 0);
+                    if (near_any_copper(u)) ++overlap_walls_unchecked_;
+                }
+            }
     }
 
-    void add_point(Vec p, int f, int loop, int vertex) {
-        if (!useful(p)) return;
-        points_.push_back({static_cast<int>(nodes_.size()), loop, vertex});
+    int add_point(Vec p, int f, int loop, int vertex, bool has_cone = false, Vec e1 = {}, Vec e2 = {}) {
+        if (!useful(p)) return -1;
+        const int id = static_cast<int>(nodes_.size());
+        points_.push_back({id, loop, vertex, has_cone, e1, e2});
         nodes_.push_back({p, f});
+        return id;
+    }
+
+    // Collect atoms from exact straight/arc BoundaryRuns in the physical model.
+    void collect_runs_atoms(const std::vector<BoundaryRun>& runs, int f, int loop, int obstacle, bool is_outer) {
+        if (runs.empty()) return;
+        const bool ccw = runs_signed_area(runs) > 0;
+        const std::size_t n = runs.size();
+        auto run_tan = [](const BoundaryRun& r, bool at_end) {
+            if (!r.arc) return unit(r.b - r.a);
+            const double ang = at_end ? r.from + r.turn : r.from;
+            const Vec rad = dir(ang);
+            return r.turn >= 0 ? Vec{-rad.y, rad.x} : Vec{rad.y, -rad.x};
+        };
+        // Identify reflex arcs (concave on outer outline, convex on cutout) and merge adjacent
+        // co-circular pieces into one bounded Circle atom.
+        auto is_reflex_arc = [&](const BoundaryRun& r) {
+            if (!r.arc || !(r.r > 0) || !(std::abs(r.turn) > 1e-12)) return false;
+            const bool turns_left = (r.turn > 0) == ccw;
+            const bool centre_in_material = is_outer ? turns_left : !turns_left;
+            return !centre_in_material;
+        };
+        std::vector<int> run_circle(n, -1);
+        std::vector<char> arc_visited(n, 0);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (arc_visited[i] || !is_reflex_arc(runs[i])) continue;
+            // Walk backward to the start of a contiguous co-circular chain (unless full circle).
+            auto same_arc = [&](std::size_t a, std::size_t b) {
+                if (!is_reflex_arc(runs[b])) return false;
+                return length(runs[a].c - runs[b].c) <= 1.0 && std::abs(runs[a].r - runs[b].r) <= 1.0 &&
+                       (runs[a].turn > 0) == (runs[b].turn > 0) && length(runs[a].b - runs[b].a) <= 10.0;
+            };
+            std::size_t start = i;
+            for (std::size_t step = 0; step < n; ++step) {
+                const std::size_t prev = (start + n - 1) % n;
+                if (prev == i || !same_arc(prev, start)) break;
+                start = prev;
+            }
+            std::vector<std::size_t> chain;
+            double total_turn = 0;
+            std::size_t cur = start;
+            for (std::size_t step = 0; step < n; ++step) {
+                if (arc_visited[cur]) break;
+                arc_visited[cur] = 1;
+                chain.push_back(cur);
+                total_turn += runs[cur].turn;
+                const std::size_t next = (cur + 1) % n;
+                if (next == start || !same_arc(cur, next)) break;
+                cur = next;
+            }
+            const BoundaryRun& first = runs[chain.front()];
+            const double sweep = std::min(kTwoPi, std::abs(total_turn));
+            if (!useful(first.c, first.r)) continue;
+            double a0 = total_turn >= 0 ? first.from : first.from + total_turn;
+            a0 = std::fmod(a0, kTwoPi);
+            if (a0 < 0) a0 += kTwoPi;
+            const bool full = sweep >= kTwoPi - 1e-7;
+            const int ci = static_cast<int>(circles_.size());
+            circles_.push_back({first.c, first.r, f, loop, obstacle, {}, false, {}, !full, a0, full ? kTwoPi : sweep});
+            for (std::size_t idx : chain) run_circle[idx] = ci;
+        }
+        // Sharp reflex junctions between runs become Point atoms (and link at 0 cost to any
+        // incident bounded Circle atom).
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t prev = (i + n - 1) % n;
+            const Vec p = runs[i].a;
+            const Vec t_in = run_tan(runs[prev], true), t_out = run_tan(runs[i], false);
+            const double z = cross(t_in, t_out);
+            const bool reflex = is_outer ? (ccw ? z < -1e-7 : z > 1e-7) : (ccw ? z > 1e-7 : z < -1e-7);
+            if (!reflex) continue;
+            if ((!is_outer && outside_outline(p)) || in_other_obstacle(p, obstacle)) continue;
+            const int pn = add_point(p, f, loop, static_cast<int>(i), true, t_in * -1.0, t_out);
+            if (pn < 0) continue;
+            if (run_circle[prev] >= 0) point_circle_links_.emplace_back(pn, run_circle[prev]);
+            if (run_circle[i] >= 0 && run_circle[i] != run_circle[prev]) point_circle_links_.emplace_back(pn, run_circle[i]);
+        }
+    }
+
+    void collect_poly_atoms(const std::vector<Vec>& poly, int f, int loop, int obstacle, bool is_outer) {
+        const std::size_t n = poly.size();
+        if (n < 3) return;
+        const bool ccw = polygon_signed_area(poly) > 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Vec p = poly[i];
+            if ((!is_outer && outside_outline(p)) || in_other_obstacle(p, obstacle)) continue;
+            if (surface_.kicad || grooves_) {
+                add_point(p, f, loop, static_cast<int>(i));
+                continue;
+            }
+            const Vec prev = poly[(i + n - 1) % n], next = poly[(i + 1) % n];
+            const Vec u = p - prev, v = next - p;
+            const double lu = length(u), lv = length(v);
+            if (!(lu > 0) || !(lv > 0)) continue;
+            const double z = cross(u, v) / (lu * lv);
+            const bool reflex = is_outer ? (ccw ? z < -1e-9 : z > 1e-9) : (ccw ? z > 1e-9 : z < -1e-9);
+            if (!reflex) continue;
+            add_point(p, f, loop, static_cast<int>(i), true, (prev - p) * (1.0 / lu), (next - p) * (1.0 / lv));
+        }
     }
 
     void collect_atoms(int f) {
-        for (std::size_t i = 0; i < surface_.outline.size() && outline_loop_ >= 0; ++i)
-            add_point(surface_.outline[i], f, outline_loop_, static_cast<int>(i));
+        if (grooves_)
+            for (Vec p : grooves_->bends) add_point(p, f, -1, -1);
+        if (outline_loop_ >= 0) {
+            if (use_outline_runs_) collect_runs_atoms(surface_.outline_runs, f, outline_loop_, -1, true);
+            else collect_poly_atoms(surface_.outline, f, outline_loop_, -1, true);
+        }
         for (std::size_t k = 0; k < surface_.obstacles.size(); ++k) {
             const Obstacle& o = surface_.obstacles[k];
             const int loop = obstacle_loop_[k];
-            if (o.poly.size() >= 3) {
-                for (std::size_t i = 0; i < o.poly.size(); ++i) add_point(o.poly[i], f, loop, static_cast<int>(i));
-            } else if (loop >= 0) {
+            if (loop < 0) continue;
+            if (use_ob_runs(o)) {
+                collect_runs_atoms(o.runs, f, loop, static_cast<int>(k), false);
+            } else if (o.poly.size() >= 3) {
+                collect_poly_atoms(o.poly, f, loop, static_cast<int>(k), false);
+            } else if (face_.obstacles[k].r > 0) {
                 // A round hole is one circle; a slot's straight sides are the common tangents of
                 // its two end circles.
                 const bool round = o.a.x == o.b.x && o.a.y == o.b.y;
@@ -707,9 +1264,9 @@ private:
                     if (!useful(p, o.r)) return;
                     if (!round && surface_.kicad && kicad_wall) {
                         const auto arc = kicad::slot_end(p, q - p, o.r);
-                        circles_.push_back({arc.c, arc.r, f, loop, arc.p0 - p, kicad_wall, p - arc.c});
+                        circles_.push_back({arc.c, arc.r, f, loop, static_cast<int>(k), arc.p0 - p, kicad_wall, p - arc.c});
                     } else {
-                        circles_.push_back({p, o.r, f, loop, direction, kicad_wall});
+                        circles_.push_back({p, o.r, f, loop, static_cast<int>(k), direction, kicad_wall});
                     }
                 };
                 add_end(o.a, o.b, side);
@@ -758,13 +1315,19 @@ private:
                 break;
             }
             case BodyIndex::kOutlineEdge:
-                if (!point) edge(surface_.outline, it.b);
+                if (!point) edge(face_.outline, it.b);
+                break;
+            case BodyIndex::kOutlineRun:
+                if (!point) meet_run_params(u, v, face_.outline_runs[it.b], ts);
                 break;
             case BodyIndex::kObstacleEdge:
-                if (!point) edge(surface_.obstacles[it.a].poly, it.b);
+                if (!point) edge(face_.obstacles[it.a].poly, it.b);
+                break;
+            case BodyIndex::kObstacleRun:
+                if (!point) meet_run_params(u, v, face_.obstacles[it.a].runs[it.b], ts);
                 break;
             case BodyIndex::kRound: {
-                const Obstacle& o = surface_.obstacles[it.a];
+                const Obstacle& o = face_.obstacles[it.a];
                 if (surface_.kicad && o.kicad_error > 0) {
                     // PATH_CONNECTION::isValid: no crossing of the wall, and the middle not in
                     // the hole's polygon by more than 100 nm.
@@ -785,13 +1348,80 @@ private:
         for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
             if (ts[i + 1] - ts[i] < 1e-12) continue;
             const Vec m = u + (v - u) * ((ts[i] + ts[i + 1]) / 2);
-            if (surface_.outline.size() >= 3 && !inside(surface_.outline, m) &&
-                polygon_boundary_distance(surface_.outline, m) > kTol)
-                return false;
-            for (std::uint32_t o : polys) {
-                const auto& poly = surface_.obstacles[o].poly;
-                if (inside(poly, m) && polygon_boundary_distance(poly, m) > kTol) return false;
+            if (outside_outline(m)) return false;
+            for (std::uint32_t o : polys)
+                if (in_obstacle(o, m)) return false;
+        }
+        return true;
+    }
+
+    // Is the CCW circular arc from a0 spanning da along circle atom ci clear of every other
+    // obstacle and inside the board outline?
+    bool arc_clear(int ci, double a0, double da) const {
+        const Circle& C = circles_[static_cast<std::size_t>(ci)];
+        if (!(da > 1e-12) || !(C.r > 0)) return true;
+        const Vec s = C.c + dir(a0) * C.r, e = C.c + dir(a0 + da) * C.r;
+        const Arc arc{C.c, C.r, a0, da, s, e};
+        const BBox ab = arc_box(arc, kTol);
+        // For a slot's end cap, reject an arc that cuts through the slot's own interior.
+        if (C.obstacle >= 0) {
+            const Obstacle& self = face_.obstacles[static_cast<std::size_t>(C.obstacle)];
+            if (self.poly.empty() && !use_ob_runs(self) && (self.a.x != self.b.x || self.a.y != self.b.y)) {
+                const Vec other = length(C.c + C.offset - self.a) < length(C.c + C.offset - self.b) ? self.b : self.a;
+                const Vec axis = other - (C.c + C.offset);
+                for (int step = 1; step <= 3; ++step) {
+                    const Vec pt = C.c + dir(a0 + da * step / 4.0) * C.r;
+                    if (dot(pt - (C.c + C.offset), axis) > kTol && closest_point_segment(pt, self.a, self.b).dist < self.r - kTol)
+                        return false;
+                }
             }
+        }
+        std::vector<double> ts{0.0, 1.0};
+        if (use_outline_runs_) {
+            for (const BoundaryRun& r : face_.outline_runs) arc_meet_run(arc, r, ts);
+        } else if (face_.outline.size() >= 3) {
+            for (std::size_t i = 0, j = face_.outline.size() - 1; i < face_.outline.size(); j = i++)
+                if (segment_box(face_.outline[j], face_.outline[i], kTol).overlaps(ab))
+                    arc_meet_segment(arc, face_.outline[j], face_.outline[i], ts);
+        }
+        std::vector<std::size_t> near_obs;
+        for (std::size_t k = 0; k < face_.obstacles.size(); ++k) {
+            if (static_cast<int>(k) == C.obstacle) continue;
+            const Obstacle& o = face_.obstacles[k];
+            if (use_ob_runs(o)) {
+                bool hit = false;
+                for (const BoundaryRun& r : o.runs) {
+                    const BBox rb = r.arc ? arc_box(run_arc(r), kTol) : segment_box(r.a, r.b, kTol);
+                    if (rb.overlaps(ab)) {
+                        hit = true;
+                        arc_meet_run(arc, r, ts);
+                    }
+                }
+                if (hit || in_obstacle(k, C.c + dir(a0 + da * 0.5) * C.r)) near_obs.push_back(k);
+            } else if (o.poly.size() >= 3) {
+                BBox ob{kInf, kInf, -kInf, -kInf};
+                for (Vec v : o.poly) {
+                    ob.minx = std::min(ob.minx, v.x);
+                    ob.miny = std::min(ob.miny, v.y);
+                    ob.maxx = std::max(ob.maxx, v.x);
+                    ob.maxy = std::max(ob.maxy, v.y);
+                }
+                if (!BBox{ob.minx - kTol, ob.miny - kTol, ob.maxx + kTol, ob.maxy + kTol}.overlaps(ab)) continue;
+                near_obs.push_back(k);
+                for (std::size_t i = 0, j = o.poly.size() - 1; i < o.poly.size(); j = i++)
+                    if (segment_box(o.poly[j], o.poly[i], kTol).overlaps(ab))
+                        arc_meet_segment(arc, o.poly[j], o.poly[i], ts);
+            } else if (o.poly.empty() && o.r > 0) {
+                if (closest_segment_arc(o.a, o.b, arc).dist < o.r - kTol) return false;
+            }
+        }
+        std::sort(ts.begin(), ts.end());
+        for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
+            if (ts[i + 1] - ts[i] < 1e-12) continue;
+            const Vec m = C.c + dir(a0 + da * ((ts[i] + ts[i + 1]) * 0.5)) * C.r;
+            if (outside_outline(m)) return false;
+            for (std::size_t k : near_obs)
+                if (in_obstacle(k, m)) return false;
         }
         return true;
     }
@@ -904,22 +1534,34 @@ private:
     }
 
     // Tangent points on circle (c, r) of the lines from p.
-    static int point_tangents(Vec p, Vec c, double r, Vec out[2]) {
+    int point_tangents(Vec p, Vec c, double r, Vec out[2]) const {
         const double d = length(p - c);
         if (d < r - kTol) return 0;
         if (d <= r + kTol) {
             out[0] = p;
             return 1;
         }
-        const double base = angle_of(p - c), al = std::acos(r / d);
-        out[0] = c + dir(base + al) * r;
-        out[1] = c + dir(base - al) * r;
+        if (surface_.kicad) {
+            const double base = angle_of(p - c), al = std::acos(r / d);
+            out[0] = c + dir(base + al) * r;
+            out[1] = c + dir(base - al) * r;
+        } else {
+            // The two tangent points are reflections in the line through c and p.
+            // Form both from the same projection. Separate angle conversions can
+            // make one of two equal paths shorter on only one platform.
+            const Vec radius = (p - c) * (r / d);
+            const Vec along = radius * (r / d);
+            const Vec across = Vec{-radius.y, radius.x} * (std::sqrt((d - r) * (d + r)) / d);
+            out[0] = c + (along + across);
+            out[1] = c + (along - across);
+        }
         return 2;
     }
 
     // From point atom pn at p to each conductor on face f: straight to the nearest point of each
     // core near enough, or nothing at all when p is inside the conductor's polygon.
-    void edges_point_groups(int pn, Vec p, int f) {
+    void edges_point_groups(const Point& pt, Vec p, int f) {
+        const int pn = pt.node;
         const auto F = static_cast<std::size_t>(f);
         std::vector<char> in_poly(groups_.size(), 0);
         for (std::size_t g = 0; g < groups_.size() && !surface_.kicad; ++g)  // KiCad has no inside
@@ -940,7 +1582,10 @@ private:
             }
             const Closest k = closest_point_segment(p, c.a, c.b);
             if (k.dist <= c.r) cand.emplace_back(r.g, 0.0, p, c.piece);
-            else if (k.dist - c.r <= limit_ + kTol) cand.emplace_back(r.g, k.dist - c.r, k.pb + unit(p - k.pb) * c.r, c.piece);
+            else if (k.dist - c.r <= limit_ + kTol) {
+                const Vec at = k.pb + unit(p - k.pb) * c.r;
+                if (locally_supporting(pt, p, at)) cand.emplace_back(r.g, k.dist - c.r, at, c.piece);
+            }
         });
         std::stable_sort(cand.begin(), cand.end(), [](const auto& x, const auto& y) {
             return std::tie(std::get<0>(x), std::get<1>(x)) < std::tie(std::get<0>(y), std::get<1>(y));
@@ -1017,6 +1662,7 @@ private:
                 Vec t[2];
                 const int n = point_tangents(e, C.c, C.r, t);
                 for (int i = 0; i < n; ++i) {
+                    if (!C.angle_on(angle_of(t[i] - C.c))) continue;
                     const double d = length(e - t[i]);
                     if (d <= k.r) continue;
                     const Vec at = e + unit(t[i] - e) * k.r;
@@ -1031,6 +1677,7 @@ private:
             const Vec u = unit(d);
             for (double sgn : {1.0, -1.0}) {
                 const Vec t = C.c + u * (C.r * sgn);
+                if (!C.angle_on(angle_of(t - C.c))) continue;
                 const double s = dot(t - k.a, u);
                 if (s <= 0 || s >= length(d)) continue;
                 const Vec foot = k.a + u * s;
@@ -1286,21 +1933,28 @@ private:
         edges_kicad_arcs(f);
         // Point atoms.
         for (std::size_t i = 0; i < points_.size(); ++i) {
-            const int pn = points_[i].node;
+            const Point& pt = points_[i];
+            const int pn = pt.node;
             const Node& P = nodes_[static_cast<std::size_t>(pn)];
             if (P.face != f) continue;
             const Vec p = P.at;
-            edges_point_groups(pn, p, f);
+            edges_point_groups(pt, p, f);
             for (std::size_t j = i + 1; j < points_.size(); ++j) {
-                const Node& Q = nodes_[static_cast<std::size_t>(points_[j].node)];
-                if (Q.face == f && usable_edge(p, Q.at)) add_straight(pn, points_[j].node, p, Q.at, length(Q.at - p), f);
+                const Point& qt = points_[j];
+                const Node& Q = nodes_[static_cast<std::size_t>(qt.node)];
+                if (Q.face != f) continue;
+                if (!locally_supporting(pt, p, Q.at) || !locally_supporting(qt, Q.at, p)) continue;
+                if (usable_edge(p, Q.at)) add_straight(pn, qt.node, p, Q.at, length(Q.at - p), f);
             }
             for (std::size_t c = 0; c < circles_.size(); ++c) {
                 if (circles_[c].face != f) continue;
                 Vec t[2];
                 const int n = point_tangents(p, circles_[c].c, circles_[c].r, t);
-                for (int k = 0; k < n; ++k)
+                for (int k = 0; k < n; ++k) {
+                    if (!circles_[c].angle_on(angle_of(t[k] - circles_[c].c))) continue;
+                    if (!locally_supporting(pt, p, t[k])) continue;
                     if (usable_edge(p, t[k])) add_straight(pn, tangent_node(static_cast<int>(c), t[k]), p, t[k], length(t[k] - p), f);
+                }
             }
         }
         // Circle atoms: to conductors and to each other (the four common tangents).
@@ -1328,6 +1982,7 @@ private:
                     for (double s : {1.0, -1.0}) {
                         const Vec n = dir(phi + s * al);
                         const Vec pa = A.c + n * A.r, pb = B.c + n * (inner ? -B.r : B.r);
+                        if (!A.angle_on(angle_of(pa - A.c)) || !B.angle_on(angle_of(pb - B.c))) continue;
                         if (usable_edge(pa, pb))
                             add_straight(tangent_node(static_cast<int>(c), pa), tangent_node(static_cast<int>(e), pb), pa, pb, length(pb - pa), f);
                     }
@@ -1469,7 +2124,7 @@ private:
             Vec t[2];
             const int n = point_tangents(x, C.c, C.r, t);
             for (int i = 0; i < n; ++i)
-                if (clear(t[i], x)) out.push_back({tangent_node(e.id, t[i]), t[i], length(x - t[i])});
+                if (C.angle_on(angle_of(t[i] - C.c)) && clear(t[i], x)) out.push_back({tangent_node(e.id, t[i]), t[i], length(x - t[i])});
             break;
         }
         case End::kGroup: {
@@ -1535,11 +2190,58 @@ private:
         wall_at_.clear();
     }
 
+    // Cut a wall at each intersection before minimising the crossing. If the minimum
+    // is in a void, the nearest point on the remaining wall can be an intersection.
+    // Each missing stretch separates two spans. A crossing must stay on one span,
+    // including when it passes the start of the loop.
+    struct WallSpan {
+        double lo, hi;
+        int region;
+    };
+    struct ExposedWall {
+        std::vector<std::vector<WallSpan>> spans;
+        int gaps = 0;
+    };
+    ExposedWall exposed_wall(std::size_t li) const {
+        ExposedWall out;
+        if (!loop_overlaps_[li]) return out;
+        const int ob = loop_obstacle_[li];
+        for (const WallPiece& w : loops_[li].pieces) {
+            auto& spans = out.spans.emplace_back();
+            std::vector<double> ts{0, 1};
+            const Box box = piece_box(w);
+            for (std::size_t j = 0; j < loops_.size(); ++j) {
+                if (j == li || !loop_overlaps_[j]) continue;
+                for (const WallPiece& other : loops_[j].pieces) {
+                    if (box.gap(piece_box(other)) > kTol) continue;
+                    const Arc& c = other.circle;
+                    const BoundaryRun r{other.arc, other.at(0), other.at(other.len), c.c, c.r, c.a0, c.sweep};
+                    if (w.arc) arc_meet_run(w.circle, r, ts);
+                    else meet_run_params(w.a, w.at(w.len), r, ts);
+                }
+            }
+            if (w.cw)
+                for (double& t : ts) t = 1 - t;
+            std::sort(ts.begin(), ts.end());
+            for (std::size_t i = 1; i < ts.size(); ++i) {
+                const double lo = ts[i - 1] * w.len, hi = ts[i] * w.len;
+                if (hi <= lo) continue;
+                const Vec mid = w.at((lo + hi) / 2);
+                if ((ob >= 0 && outside_outline_geom(surface_, use_outline_runs_, mid)) || in_other_surface_obstacle(mid, ob))
+                    ++out.gaps;
+                else
+                    spans.push_back({lo, hi, out.gaps});
+            }
+        }
+        return out;
+    }
+
     void wall_edges_found() {
         const double T = surface_.thickness;
         for (std::size_t li = 0; li < loops_.size(); ++li) {
             const Loop& L = loops_[li];
             const int loop = static_cast<int>(li);
+            const ExposedWall wall = exposed_wall(li);
             const std::vector<End> ends[2] = {wall_ends(0, loop), wall_ends(1, loop)};
             // Lower bounds of each end's straight length to each piece.
             const std::size_t np = L.pieces.size();
@@ -1621,7 +2323,18 @@ private:
                                     for (int fb = 0; fb < 2; ++fb) {
                                         double lo1, hi1, lo2, hi2;
                                         if (!end_range(ea, loop, L, i, fa, lo1, hi1) || !end_range(eb, loop, L, j, fb, lo2, hi2)) continue;
-                                        cross_wall(ea, eb, A, B, base, lo1, hi1, lo2, hi2, local(0, a, i), local(1, b, j));
+                                        Local *na = local(0, a, i), *nb = local(1, b, j);
+                                        if (wall.spans.empty()) {
+                                            cross_wall(ea, eb, A, B, base, lo1, hi1, lo2, hi2, na, nb);
+                                            continue;
+                                        }
+                                        for (const WallSpan& x : wall.spans[i])
+                                            for (const WallSpan& y : wall.spans[j]) {
+                                                if (x.region != y.region + wrap * wall.gaps) continue;
+                                                if (x.hi < lo1 || x.lo > hi1 || y.hi < lo2 || y.lo > hi2) continue;
+                                                cross_wall(ea, eb, A, B, base, std::max(x.lo, lo1), std::min(x.hi, hi1),
+                                                           std::max(y.lo, lo2), std::min(y.hi, hi2), na, nb);
+                                            }
                                     }
                             }
                         }
@@ -1635,7 +2348,7 @@ private:
     //   A straight piece: the distance is convex on all of it. Copper that is partly behind it
     //   is reached from where the piece runs over the copper, and from the side where the
     //   nearest copper is in front; copper fully behind it only from the first.
-    //   An arc (always round a void): the distance is convex just where the nearest point is in
+    //   An arc round a void: the distance is convex just where the nearest point is in
     //   front of the arc's tangent. That changes only where the tangent goes through an end of
     //   the core or is square to it, and at the ends of the arc's runs over the copper.
     template <class F>
@@ -1643,7 +2356,8 @@ private:
         const Vec d = b - a;
         const double L = length(d);
         const Vec e = L > 0 ? d * (1 / L) : Vec{};
-        if (!(hi > lo)) {
+        // At a convex board corner the copper can approach from inside the circle.
+        if (!(hi > lo) || W.centre_in_board) {
             fn(lo, hi);
             return true;
         }
@@ -1688,9 +2402,8 @@ private:
         const double R = W.circle.r;
         std::vector<double> ts{lo, hi};
         auto add = [&](double angle) {
-            double turn = angle - W.circle.a0;
-            turn -= kTwoPi * std::floor(turn / kTwoPi);
-            if (turn * R > lo && turn * R < hi) ts.push_back(turn * R);
+            const double s = W.offset(angle);
+            if (s > lo && s < hi) ts.push_back(s);
         };
         auto sides = [&](double middle, double cosine) {
             if (!(std::abs(cosine) <= 1)) return;
@@ -1753,9 +2466,7 @@ private:
             for (double cosine : {front, (m * m + R * R - C.r * C.r) / (2 * m * R)}) {
                 if (!(std::abs(cosine) <= 1)) continue;
                 for (double side : {-1.0, 1.0}) {
-                    double turn = angle_of(to) + side * std::acos(cosine) - W.circle.a0;
-                    turn -= kTwoPi * std::floor(turn / kTwoPi);
-                    add(turn * R);
+                    add(W.offset(angle_of(to) + side * std::acos(cosine)));
                 }
             }
         }
@@ -1763,7 +2474,7 @@ private:
         for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
             const Vec x = W.at((ts[i] + ts[i + 1]) / 2);
             if (length(x - C.c) < C.r - kTol) continue;
-            if (W.arc && dot(x - W.circle.c, to) < front * m * W.circle.r) continue;
+            if (W.arc && !W.centre_in_board && dot(x - W.circle.c, to) < front * m * W.circle.r) continue;
             fn(ts[i], ts[i + 1]);
         }
     }
@@ -1814,9 +2525,8 @@ private:
                 for (double sign : {-1.0, 1.0}) {
                     const double t = (-qb + sign * std::sqrt(disc)) / (2 * qa);
                     if (t < 0 || t > 1) continue;
-                    double turn = angle_of(p + d * t - W.circle.c) - W.circle.a0;
-                    turn -= kTwoPi * std::floor(turn / kTwoPi);
-                    const double at = (turn * W.circle.r - lo) / (hi - lo);
+                    const double s = W.offset(angle_of(p + d * t - W.circle.c));
+                    const double at = (s - lo) / (hi - lo);
                     if (at > 0 && at < 1) ts.push_back(at);
                 }
             }
@@ -1852,14 +2562,14 @@ private:
         const double len = length(d);
         body_.near(x, to, [&](const BodyIndex::Item& it) {
             if (it.kind == BodyIndex::kRound) {
-                const Obstacle& o = surface_.obstacles[it.a];
+                const Obstacle& o = face_.obstacles[it.a];
                 if (!o.kicad_poly.empty()) return;
                 const Closest k = closest_segments(x, to, o.a, o.b);
                 if (k.dist < o.r - kTol) out.push_back({it.kind, it.a, 0, k.pa});
                 return;
             }
             if (it.kind != BodyIndex::kOutlineEdge && it.kind != BodyIndex::kObstacleEdge) return;
-            const auto& poly = it.kind == BodyIndex::kOutlineEdge ? surface_.outline : surface_.obstacles[it.a].poly;
+            const auto& poly = it.kind == BodyIndex::kOutlineEdge ? face_.outline : face_.obstacles[it.a].poly;
             const Vec p = poly[it.b == 0 ? poly.size() - 1 : it.b - 1], q = poly[it.b] - p;
             const double den = cross(d, q);
             if (den == 0) return;
@@ -2057,11 +2767,13 @@ private:
         if (lost >= best - kTol && ((wa && wb) || rest >= best)) return;
         // Then with all copper within the limit that can be reached.
         auto all = [&](const End& e, int f, const WallPiece& W, double lo, double hi, Local* n, std::vector<WallCand>& own) -> const std::vector<WallCand>& {
-            if (n && n->all) return *n->all;
+            // The cached candidates cover a whole piece. A clipped span has its own bounds.
+            const bool cache = n && lo == 0 && hi == W.len;
+            if (cache && n->all) return *n->all;
             std::vector<WallCand> found;
             wall_cands(e, f, W, lo, hi, n ? &groups_[static_cast<std::size_t>(e.id)].cores[f] : nullptr, n ? &n->polys : nullptr, found);
             for (const WallCand& k : found) reachable(e, W, k, own);
-            if (!n) return own;
+            if (!cache) return own;
             n->all = std::make_unique<std::vector<WallCand>>(std::move(own));
             return *n->all;
         };
@@ -2076,20 +2788,44 @@ private:
         for (int f = 0; f < 2; ++f)
             if (active_[f]) edges_on_face(f);
         if (walls()) wall_edges();
+        // Join sharp corners at the ends of bounded circular arcs onto their circle atoms at 0 cost.
+        for (const auto& [pn, ci] : point_circle_links_) {
+            const Node& P = nodes_[static_cast<std::size_t>(pn)];
+            const int tn = tangent_node(ci, P.at);
+            add_edge(pn, tn, 0.0, {});
+        }
         // Along each circle, between neighbouring tangent points. Not tested against barriers:
         // KiCad's path round a hole crosses a track's centre line that runs through the hole
         // (tests/kicad/creep_hole_track pins its answer), and the physical surface has none.
+        // Tested against other obstacles and the board outline so an arc cannot cut through an
+        // overlapping cutout or leave the board.
         for (std::size_t c = 0; c < circles_.size(); ++c) {
+            const Circle& C = circles_[c];
             std::vector<int> ns;
             for (const auto& [angle, n] : on_circle_[c]) ns.push_back(n);
-            for (std::size_t i = 0; i < ns.size() && ns.size() > 1; ++i) {
+            if (ns.size() < 2) continue;
+            if (C.bounded) {
+                std::sort(ns.begin(), ns.end(), [&](int x, int y) {
+                    auto rel = [&](int id) {
+                        double a = nodes_[static_cast<std::size_t>(id)].angle - C.a0;
+                        a -= kTwoPi * std::floor((a + 1e-6) / kTwoPi);
+                        return a;
+                    };
+                    return rel(x) < rel(y);
+                });
+            }
+            const std::size_t edge_count = C.bounded ? ns.size() - 1 : ns.size();
+            for (std::size_t i = 0; i < edge_count; ++i) {
                 const int a = ns[i], b = ns[(i + 1) % ns.size()];
-                double da = nodes_[static_cast<std::size_t>(b)].angle - nodes_[static_cast<std::size_t>(a)].angle;
+                const double aa = nodes_[static_cast<std::size_t>(a)].angle;
+                double da = nodes_[static_cast<std::size_t>(b)].angle - aa;
                 if (da < 0) da += kTwoPi;
-                const double len = circles_[c].r * da;
+                if (C.bounded && da > C.sweep + 1e-6) continue;
+                const double len = C.r * da;
                 if (len > limit_ + kTol) continue;
+                if (!arc_clear(static_cast<int>(c), aa, da)) continue;
                 const Vec pa = nodes_[static_cast<std::size_t>(a)].at, pb = nodes_[static_cast<std::size_t>(b)].at;
-                add_edge(a, b, len, {Step{pa, pb, true, circles_[c].c, circles_[c].r, len, circles_[c].face}});
+                add_edge(a, b, len, {Step{pa, pb, true, C.c, C.r, len, C.face}});
             }
         }
     }
@@ -2283,6 +3019,7 @@ Result shortest(const Surface& surface, double limit) {
     }
     Graph g(surface, limit);
     Result r = g.solve();
+    r.grooves_unchecked = g.grooves_unchecked();
     witnesses(r, surface.source, surface.target);
     return r;
 }
@@ -2305,10 +3042,12 @@ Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors
     impl_->only = std::move(only);
     if (!(body.thickness >= 0)) throw std::invalid_argument("creepage: the board's thickness must be 0 or more");
     impl_->body.outline = body.outline;
+    impl_->body.outline_runs = body.outline_runs;
     impl_->body.obstacles = body.obstacles;
     impl_->body.thickness = body.thickness;
     impl_->body.barriers = body.barriers;
     impl_->body.kicad = body.kicad;
+    impl_->body.min_groove_width = body.min_groove_width;
     impl_->conductors = std::move(conductors);
     impl_->limit = std::max(0.0, limit);
     if (!(limit >= 0)) {
@@ -2321,7 +3060,10 @@ Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors
 
 Network::~Network() = default;
 
+bool Network::grooves_unchecked() const { return impl_->graph->grooves_unchecked(); }
+
 std::size_t Network::kicad_unreached() const { return impl_->graph->unreached(); }
+std::size_t Network::overlap_walls_unchecked() const { return impl_->graph->overlap_walls_unchecked(); }
 
 Result Network::shortest(std::size_t a, std::size_t b, double limit, bool bridges) const {
     return std::move(shortest(a, {{b, limit}}, bridges)[0]);
@@ -2351,6 +3093,7 @@ std::vector<Result> Network::shortest(std::size_t a, const std::vector<std::pair
     for (std::size_t k = 0; k < rs.size(); ++k) {
         Result& r = rs[k];
         witnesses(r, cs[a], cs[static_cast<std::size_t>(dsts[k].first)]);
+        r.grooves_unchecked = grooves_unchecked();
         out[which[k]] = std::move(r);
     }
     return out;

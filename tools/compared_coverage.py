@@ -46,6 +46,11 @@ BASELINE = os.path.join(ROOT, "tools", "compared_coverage.json")
 SCHEMA = 1
 LARGEST = 10
 JOBS = 2
+PHYSICAL_GROOVE_OPTIONS = {
+    "creep_slot": [["--all-track-errors", "--creepage-groove-um", "250"],
+                   ["--all-track-errors", "--pollution-degree", "2"]],
+    "creep_notch": [["--all-track-errors", "--creepage-groove-um", "250"]],
+}
 
 
 class CoverageError(Exception):
@@ -65,7 +70,11 @@ def has_creepage_rule(board):
 def physical_creepage_options(board):
     """Physical-mode creepage runs for fixtures with a creepage rule (Lee's decision, 2026-12-27).
     KiCad comparison stays strictly in --creepage-kicad mode."""
-    return [["--all-track-errors"]] if has_creepage_rule(board) else []
+    if not has_creepage_rule(board):
+        return []
+    name = os.path.splitext(os.path.basename(board))[0]
+    # Default physical model (uses the project's min_groove_width when set), plus CLI groove flags.
+    return [["--all-track-errors"]] + PHYSICAL_GROOVE_OPTIONS.get(name, [])
 
 
 # ---------------------------------------------------------------------------------------------
@@ -108,7 +117,8 @@ def run_boards(binary, boards, prefix, runner=subprocess.run, jobs=JOBS):
         bench.run_hyperdrc(binary, board, report, runner=run)
         # KiCad JSON does not accept --timing. The severity comparison uses
         # the default track and creepage options on its fixtures.
-        options = [bench.KICAD_REPORT_OPTIONS]
+        # Fixtures with a creepage rule also run in the physical model (Lee's decision, 2026-12-27).
+        options = [bench.kicad_report_options(board)]
         if os.path.splitext(os.path.basename(board))[0] in bench.SEVERITY_BOARDS:
             options.extend(args + ["--exit-code-violations"] for args in bench.SEVERITY_OPTIONS)
         options.extend(physical_creepage_options(board))

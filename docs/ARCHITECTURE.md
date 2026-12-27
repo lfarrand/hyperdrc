@@ -56,10 +56,12 @@ nanometre, and every value read from a file is rounded to one).
 | `checks.hpp/.cpp` | The table of checks: each finding type and the item kinds that its check reads. A selection of checks (`CheckSet`). |
 | `exclusions.hpp/.cpp` | The `drc_exclusions` of the project: the text that KiCad writes for a marker, in both forms. |
 | `drc.hpp/.cpp` | The checker. |
-| `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a tangent visibility graph and Dijkstra; a `Network` of many conductors for many searches. |
-| `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops and unplated holes as the body, copper as pieces, curves chorded on the side that shortens a path. |
-| `kicad_creep.hpp/.cpp` (internal) | KiCad 10.0.9's candidate connections between copper shapes (segments, circles, arcs), board-edge points and round holes, ported step for step for `--creepage-kicad`, quirks included. |
-| `report.hpp/.cpp` | Text lines, the JSON report (with `--timing`, its `timing` object) and the SARIF report. Also reads an earlier JSON report and marks the findings that it has (`--baseline`). |
+| `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a reflex-only bitangent visibility graph, cardinal-split exact circular-arc runs, overlapping-obstacle checks, and Dijkstra; a `Network` of many conductors for many searches. |
+| `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops (classified by non-crossing containment, with overlapping polygonal cutouts merged for physical walls and malformed outer outlines flagged fail-closed) and unplated holes as the body, exact arc runs for physical boundaries, and copper as pieces. |
+| `kicad_creep.hpp/.cpp` (internal) | KiCad 10.0.9's candidate connections between copper shapes (segments, circles, arcs), board-edge points and round holes, ported step for step for `--creepage-kicad`, quirks included. Also KiCad's functions for a minimum groove width: which grooves a step can cross, the connections between two shapes of the board's edge, and the way along a round wall. |
+| `kicad_groove.hpp/.cpp` (internal) | KiCad 10.0.9's creepage graph for a board with a minimum groove width (`--creepage-kicad-groove`). |
+| `poly_index.hpp` (internal) | A grid index of polygon edges, for tests of points against the board's outline. |
+| `report.hpp/.cpp` | Text lines, the JSON report (with `--timing`, its `timing` object), the SARIF report and the CSV creepage table (`--creepage-table`). Also reads an earlier JSON report and marks the findings that it has (`--baseline`). |
 | `kicad_report.hpp/.cpp` | The findings as KiCad 10.0.9's own report, JSON or text (`--format kicad-json`, `kicad-report`): KiCad's texts for each finding and item, its order of the items and its list of ignored checks. |
 | `timing.hpp` | The stages of a run and a scoped timer. The reader, `run_drc` and the report each add their own stages; the CLI merges them for `--timing` and `-v`. |
 | `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, the baseline, atomic report writing, exit codes. |
@@ -935,6 +937,11 @@ can give the same direct path length. It indexes the markers that agree with the
 to 1 nm and have the same item order. If the nets, layer and distance match a path for
 a different pair, HyperDRC marks the exclusion as unconfirmed. It keeps the finding active.
 
+For creepage exclusions, `ExclusionPass` also checks whether another pair of round pads
+can give the same direct path length. It indexes the markers that agree with the project
+to 1 nm and have the same item order. If the nets, layer and distance match a path for
+a different pair, HyperDRC marks the exclusion as unconfirmed. It keeps the finding active.
+
 **What counts.** The steps have a fixed order: exclusions, count by severity
 (`DrcResult::by_severity`, where an excluded finding is an `exclusion`), baseline, selection.
 `select_severities` removes the severities that are not asked for. With a baseline the CLI calls it
@@ -1289,11 +1296,16 @@ conductors crossed for free. It is exact rather than a raster. On a face the ato
 straight segments between them that are clear of every obstacle: point to point, the
 tangents from a point to a circle, the four common tangents of two circles, perpendiculars
 and end tangents to capsule conductors, and the arcs along each circle between its tangent
-points. A wall is a developable band of the board's thickness T, so crossing it from
+points. The physical model computes both tangent points from one projection
+onto the line from the circle centre to the external point. Separate angle
+calculations can make opposite paths around a hole differ by one unit in
+the last place on only one platform.
+
+A wall is a developable band of the board's thickness T, so crossing it from
 arclength s1 along its loop to s2 costs exactly sqrt(ds^2 + T^2); for each pair of ends (a
 point, a circle left along a tangent, or a conductor) and pair of wall pieces, where the path
-meets the wall is minimised by a grid and nested golden-section search (exact for point and
-disc ends, whose cost is jointly convex), and the edge is kept if both face legs are clear.
+meets the wall is minimised by nested golden-section search. Both face legs must be
+clear. At overlapping boundaries, the search also checks the path along the wall.
 A conductor's distance is the least over its pieces, which is not convex along the wall, so
 for a conductor the search runs piece by piece (each core, and each stretch of the wall that
 lies inside one of its polygons, is convex) over the pairs of pieces in the order of a lower
@@ -1307,9 +1319,10 @@ lower bound (to the source or a bridge, and to the target or a bridge) is over i
 no path can reach. Cores sit on a grid as wide as the limit, so every query sees only those
 that can matter; big polygons get a banded point-in-polygon index. Barriers, outline edges
 and obstacles sit on a grid too, so testing a straight step looks only at those near it. A
-wall crossing whose end is a conductor sees only the conductor's cores that can be nearest to
-that wall piece, and is skipped when the conductor's nearest core (from the grid) is out of
-reach. Barriers (zero-width lines
+wall crossing first tests the cores of each conductor that can be nearest to the wall
+piece. If the nearest copper is blocked, it tests all cores within reach. On circular
+walls the search follows the direction of the boundary. At a convex outer corner the
+copper can approach the wall from inside the circle. Barriers (zero-width lines
 a path may not cross, touch or turn round) model KiCad's blocking by track centre lines.
 Approximations on a face only shorten a path. A tie keeps the predecessor settled first, so
 the path is deterministic; a path is continuous, with a zero-length step where it crosses a
@@ -1317,6 +1330,12 @@ conductor. A `Network` builds the graph once for many conductors, each a node, a
 search between any two, the rest crossed for free, exactly as `shortest` would; asked for no
 bridges, it ignores the rest, exactly as `shortest` with the two alone (KiCad's model). One
 search from a conductor answers for many targets at once, each exactly as its own search.
+
+The physical model joins overlapping polygonal cutouts before it builds the
+wall graph. Each obstacle can hold one boundary. An inner ring would remove
+an island of board material if the model kept only the outer boundary.
+In this case it keeps the original cutouts and reports an incomplete check.
+KiCad's models use the individual cutouts and skip this operation.
 
 **The check** (item 15, `Checker::creepage_checks` in `drc.cpp`) takes the custom rules'
 creepage constraints and, for each pair of nets (no net included) and sheet, the most any rule
@@ -1343,7 +1362,41 @@ cutout also has the polygon that KiCad's board outline gives it (`Obstacle::kica
 middle of a step is tested against that polygon, as in KiCad. The project setting
 `max_error` controls the polygon tolerance. KiCad builds each slot end from three points and
 rounds the centre of the resulting arc. Its centre can differ from the drill centre. When both
-sides of a hole project onto a track, KiCad uses the first path length for both connections. For the physical model the sheets are
+sides of a hole project onto a track, KiCad uses the first path length for both connections.
+
+With a minimum groove width, KiCad's shortest path is not a path round obstacles: a step can cross
+the board's edge. Then `GrooveNetwork` (`kicad_groove.cpp`) takes the place of `creep::Network`. It
+makes KiCad's own graph. The nodes are the points on each shape of the edge. The connections
+between two shapes of the edge are made once for the board (`GrooveEdge`), and those from the copper
+once for each net. A step is permitted when KiCad's `PATH_CONNECTION::isValid` permits it: the
+crossings with the edge are sorted from the largest y to the smallest, and each second gap between
+them must be narrow enough. KiCad also sorts by x, but its test for that is never true, and the port
+keeps this. The square of the width is a 32-bit `int` that overflows. KiCad for Linux and KiCad for
+macOS extend it to 64 bits in different ways (`GrooveSquare`). When the two values are different,
+the search runs once for each.
+
+For a positive physical groove width, `Grooves` in `creepage.cpp` makes a separate map
+for straight steps on each face. A narrow slot or cutout has no barrier on that map. At a
+V-groove whose included angle is less than 80 degrees, the two ends of the insulating link
+are possible turns. Corners of 80 degrees or more stay unbridged. The cost of a step
+includes the distance across the link. The graph uses the original wall loops to change
+face. Thus a link cannot create a wall or remove one. The reader identifies slots with two
+semicircular ends before it makes chords. It also checks the right angle at
+the original middle point of each arc before KiCad rounds its centre.
+The dot product retains the rounding error of the multiplication. At a
+radius of 100 mm, an offset of 1 nm along the diameter changes this
+product by only 1 nm².
+The project tolerance can hide a change of width along a Bezier edge. The
+physical groove check requires both control points on the segment between
+the ends before it converts the curve to straight lines. For a
+positive physical width, the diameter and the distance between the end centres
+of a drill come from the full dimensions. The KiCad model retains its integer
+half sizes. If the angle between integer vectors is too close to 80 degrees to
+decide, the physical check is incomplete. The check reports skewed parallelograms,
+non-perpendicular U-slots, overlapping triangle cuts, and other profiles it cannot measure
+as incomplete.
+
+For the physical model the sheets are
 the two outer faces joined, each inner layer, and, when a rule names layers or looks at the
 items (so the two faces can be asked different amounts), each outer face by itself as well.
 Copper with no net is one more net in KiCad's model; in the physical one each such item is a
@@ -1478,9 +1531,10 @@ gives a note, and the board is not fully checked (exit 3):
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
   kernel, polygon sets and area tests, the creepage engine (determinism, the limit, continuous paths whose
-  steps add up, the straight-gap lower bound, on both faces with walls), the ports of KiCad's
-  integer, arc and pad geometry, the scan and the parallel reader of large files, and the whole
-  suite under ASan/UBSan and TSan.
+  steps add up, the straight-gap lower bound, on both faces with walls), KiCad's standard creepage
+  model, the ports of KiCad's integer, arc and pad geometry, the scan and the parallel reader
+  of large files, and the whole suite under ASan/UBSan and TSan.
+  Use the separate target `fuzz_kicad_groove` to test KiCad’s model with a groove width.
   The target of the board reader starts from a small board for each kind of item that
   `parity_fuzz.py` draws (`fuzz/corpus/generated-*`, made by `parity_fuzz.py corpus`). Half of its
   new inputs come from a mutator that deletes, copies or exchanges full S-expressions

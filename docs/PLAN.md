@@ -246,7 +246,7 @@ appears two times.
   the baseline.
 - KiCad uses Clipper2 2.0.1 at `10.0.8` and Clipper2 3.0.0 at `11.0.0-rc1`.
 - `m_MinGrooveWidth` is a board setting at `10.0.8`, and `drc_creepage_utils.cpp` uses it.
-  HyperDRC does not read it. Item 98 adds it.
+  HyperDRC reads it since item 98 (`--creepage-kicad-groove`).
 
 ### 1.10 Research taken in on 2026-12-22
 
@@ -276,7 +276,7 @@ the repository. Each line below is a hypothesis, not a result. The evidence labe
 | KiCad's report schema `resources/schemas/drc.v1.json` | read: the file is at the tag | Taken: item 105 |
 | SARIF as a report format | idea | Taken: item 106 |
 | KiCad's minimum groove width setting | read: `board_design_settings.h` at the tag | Taken: item 98 |
-| IEC 60664-1 groove widths of 0.25 mm, 1.0 mm and 1.5 mm for pollution degrees 1, 2 and 3 | reported, from a secondary source; the standard was not read | Taken: item 99. No default comes from the standard until Lee confirms the values. |
+| IEC 60664-1 groove widths of 0.25 mm, 1.0 mm and 1.5 mm for pollution degrees 1, 2 and 3 | Lee confirmed the values and the V-groove rule on 2026-12-24 | Item 99. Use a pollution degree only on request. |
 | KiCad issues #23578 and #24523: creepage paths round slots that KiCad misses | reported; the issues were not read | Taken: item 101 pins the cases |
 | KiCad issues #19488 and #21482: creepage is slow or stops | reported | No item. They agree with the reason for items 14 and 15. |
 | Clipper2 for polygon union; its warning about fused multiply-add; KiCad's arc error of 0.005 mm | Clipper2's versions were read; the remainder is reported | Taken: items 79, 83 and 97. `-ffp-contract=off` is already set. |
@@ -329,6 +329,16 @@ opens an issue is wanted (2026-11-18); `MPS_REPO_TOKEN` is set (2026-11-18); the
 for items 21 to 120 are "Completeness, Speed and edit loop" (2026-12-22, the first row of
 that date in the table below).
 
+On 2026-12-24, Lee confirmed the IEC 60664-1 groove widths for item 99. Use 0.25 mm,
+1.0 mm and 1.5 mm for pollution degrees 1, 2 and 3, respectively. Lee also confirmed the
+V-groove rule. Count the insulating link across the tip. Use the project width unless the
+user gives a width or a pollution degree.
+
+On 2026-12-27, Lee decided to include physical-mode creepage runs on creepage fixtures in
+`tools/compared_coverage.py`, while keeping all KiCad comparisons strictly in
+`--creepage-kicad` mode. This measures the physical creepage and groove code without raising
+the `tools/compared_coverage.json` limit.
+
 Open. None blocks work: build on the working assumption.
 
 | Decision | Working assumption | What reverses it |
@@ -348,7 +358,6 @@ Open. None blocks work: build on the working assumption.
 | Which polygon union (items 18, 20, 79, 80 and 83)? | **Lee approved the Clipper2 2.0.1 copy from KiCad 10.0.9 on 2026-12-24.** Use the `hd::polyset` interface. See [the measurements and licence](research/polygon-union/README.md). | Item 97 covers the change for KiCad 11. |
 | Schematic parity (item 60): KiCad needs the schematic. | HyperDRC reads a netlist that `kicad-cli sch export netlist` writes. It does not read schematic files. | Lee wants HyperDRC to read `.kicad_sch` files, or wants no schematic parity. |
 | Library parity (`lib_footprint_issues`, `lib_footprint_mismatch`) | Out of scope, as before. It needs the footprint libraries. | Lee wants it. It then becomes a new group. |
-| The groove width in the physical model (item 99) | The default is the board's minimum groove width (item 98), which is 0 unless the user sets it. No default comes from a pollution degree: the values of the standard came from a secondary source. | Lee confirms the values of the standard and wants a default from the pollution degree. |
 | Air clearance through a slot, in three dimensions | Not planned. Creepage is a distance on the surface, and KiCad has no such check. | Lee wants it. |
 | Who sends the package of item 50 to KiCad's official repository, and who pushes the tag of item 111? | Lee. The agent builds and tests the package and prepares the release notes. | — |
 | Does the `mps-board` job stay report-only? | Yes (`continue-on-error`), as today. | Lee wants a difference on that board to fail the run. |
@@ -461,12 +470,12 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 95 | `footprint_scaled_with_pads` | agent, CI | `src/drc.cpp` | 88, 63 | not started |
 | 96 | The tools without the SWIG module | agent, CI | `tests/kicad/check_pads.py`, `tools/kicad_io_timing.py` | 88 | not started |
 | 97 | Clipper2 3.0.0 for the KiCad 11 baseline | agent, CI | `third_party`, `src/polyset.cpp` | 79, 88 | not started |
-| 98 | The minimum groove width in KiCad's model | agent, CI | `src/project.cpp`, `src/kicad_creep.cpp`, `tests/kicad` | none | not started |
-| 99 | The groove width in the physical model | agent, needs Lee | `src/creepage.cpp`, `src/cli.cpp` | 98 | not started |
+| 98 | The minimum groove width in KiCad's model | agent, CI | `src/project.cpp`, `src/kicad_creep.cpp`, `src/kicad_groove.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-24 |
+| 99 | The groove width in the physical model | agent, CI | `src/creepage.cpp`, `src/creepage_board.cpp`, `src/drc.cpp`, `src/cli.cpp` | 98 | in progress |
 | 100 | Creepage across a wall: the known limit | agent | `src/creepage.cpp`, `fuzz/fuzz_creepage.cpp` | none | done 2026-12-25 |
 | 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad`, `src/board.cpp`, `src/creepage_board.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-25 |
 | 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | not started |
-| 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `README.md` | 15 | not started |
+| 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `src/drc.cpp`, `src/constraints.cpp`, `README.md` | 15 | not started |
 | 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | in progress |
 | 105 | A report in KiCad's formats | agent, CI | `src/kicad_report.cpp`, `src/cli.cpp` | none | done 2026-12-25 |
 | 106 | A SARIF report | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tests/sarif` (new) | none | done 2026-12-25 |
@@ -553,7 +562,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 55 done, 24 in progress, 5 ready, 39 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 104, 113. Ready now: 18, 80, 83, 87, 98.
+123 items: 56 done, 25 in progress, 4 ready, 38 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 99, 104, 113. Ready now: 18, 80, 83, 87.
 
 ```mermaid
 flowchart LR
@@ -694,8 +703,8 @@ flowchart LR
     i97["97 Clipper2 3.0.0 for the KiCad 11 baseline"]:::waiting
   end
   subgraph gR ["R: Creepage, second round"]
-    i98["98 The minimum groove width in KiCad's model"]:::ready
-    i99["99 The groove width in the physical model"]:::waiting
+    i98["98 The minimum groove width in KiCad's model"]:::done
+    i99["99 The groove width in the physical model"]:::busy
     i100["100 Creepage across a wall: the known limit"]:::done
     i101["101 Pin KiCad's reported slot cases"]:::done
     i102["102 Creepage with copper graphics and text"]:::waiting
@@ -1951,11 +1960,9 @@ and `kicad_varies` for one (103947560). Before this item 28 of them did not agre
   that touches or overlaps a track, and on the 70 boards of the second review, all distances
   agree with KiCad 10.0.9. On 11 of the 37 boards, each track ends at the edge of a pad or of
   another track with no net: before this correction, 179 of these 880 cases were different.
-- *Not corrected: cutouts that overlap.* KiCad does not follow the wall of a cutout inside
-  another cutout (`m_hasOverlappingCutouts`). HyperDRC does (`creepage.hpp`). Its paths are
-  then too short. On two probe boards of 40 pairs, 79 of the 80 distances differed. HyperDRC gave
-  a smaller distance each time, for example 1.4039 mm where KiCad gives 2.0306 mm. This can
-  give a false finding. It does not hide one. No seed of issue #22 has this cause.
+- *Overlapping cutouts.* Before Group R follow-up (a), HyperDRC could follow
+  the wall of one cutout through another. It gave a shorter distance than KiCad
+  on 79 of 80 probe pairs. The fixture `creep_overlap_cutouts` now tests this case.
 
 #### 22. Nightly parity: the extra `hole_to_hole` findings (done 2026-12-23)
 
@@ -3666,15 +3673,15 @@ not have it. KiCad 11 has `kicad-cli api-server`.
 
 ### Group R: creepage, second round
 
-Item 15 stays open for the MPS board in the physical model. These items add what the
-reassessment of 2026-12-22 found.
+Item 15 stays open. The physical model still needs the comparison with both
+references on the pinned MPS snapshot and a record of time and peak memory.
+Items 102 and 103 must wait for item 15.
 
-#### 98. The minimum groove width in KiCad's model
+#### 98. The minimum groove width in KiCad's model (done 2026-12-24)
 
-**Why:** KiCad 10.0.8 has a board setting for the minimum groove width (`m_MinGrooveWidth`,
-default 0; `include/board_design_settings.h` and `pcbnew/drc/drc_creepage_utils.cpp` at the tag,
-read on 2026-12-22). A path can go across a groove that is narrower. HyperDRC does not read the
-setting. On a board that sets it, the two programs can disagree, and no fixture shows that.
+**Why:** KiCad 10.0.9 has a board setting for the minimum groove width
+(`m_MinGrooveWidth`, default 0). A path can cross a narrow groove. Before
+item 98, HyperDRC ignored the setting.
 
 **Do:**
 - First: read the setting. If it is not 0, write the note "creepage not fully checked" and give
@@ -3687,16 +3694,55 @@ setting. On a board that sets it, the two programs can disagree, and no fixture 
 
 **Done when:** The fixture matches KiCad, and 5,000 seeds give no creepage difference.
 
-#### 99. The groove width in the physical model
+**Earlier test (2026-12-24, KiCad 10.0.9).** The record from pull request #34
+applies to the original item 98 changes. The fixture matched KiCad. Of seeds 0 to 4999,
+1,265 set a groove width. There were 4,976 matches, 12 cases where KiCad gave
+different answers on repeated runs and 12 clearance severity differences.
+No creepage difference repeated. This test predates the integration with
+the integer geometry changes in pull request #30.
 
-**Why:** *Hypothesis.* In IEC 60664-1, a creepage path goes straight across a groove that is
-narrower than X. X is 0.25 mm, 1.0 mm or 1.5 mm for pollution degree 1, 2 or 3. A glossary of a
-manufacturer says so; the standard was not read. The physical model follows each groove wall
-now, so it can give a path that is longer than the standard permits.
+- *The option.* KiCad uses the width only when its advanced option `EnableCreepageSlot` is on, and
+  the option is off by default. Thus `--creepage-kicad` does not use the width, and a note
+  says so. `--creepage-kicad-groove` uses it. Item 99 adds the width to the physical model.
+- *Another graph.* With a width, a KiCad path can cross the board's edge, and a path along a round
+  wall leaves the wall before its end. The engine of item 14 removes steps that such a path can
+  use. `src/kicad_groove.cpp` has KiCad's full graph. It runs only when the width is more than 0.
+- *KiCad's number is too small.* KiCad keeps the square of the width in 32 bits. A width above
+  46.340 µm does not fit. For 0.1 mm, KiCad lets a path cross a groove of 37.551 µm at most. For
+  some widths the Linux and macOS programs do not agree. HyperDRC then calculates the two
+  distances, uses the shorter one, and says "creepage not fully checked" if they are different.
+- *Faults found in the KiCad model without a groove width.* The new seeds found them. They are
+  corrected for `--creepage-kicad` too:
+
+  | Fault | Seeds |
+  |---|---|
+  | An unplated pad whose hole takes all of its copper is still a conductor with no net. KiCad does not test it for the clearance to the board's edge. | 1418 |
+  | The nearest point on a segment is cut to whole nanometres, not rounded. | 92, 346, 381 |
+  | The quotient for that point is a `float`. | 1418 |
+  | From a segment to a circle, KiCad does not round the end point. | 326 |
+  | The length of an integer vector is a rounded integer. | none; read in the code of KiCad |
+  | A custom rule sees the pad of an unplated slot, not a graphic. | 651 |
+
+- *Limits.* These give the note "creepage not fully checked": a copper arc near a round wall (as
+  before), a rectangle on `Edge.Cuts` with round corners, and an outline that is not closed.
+- *KiCad varies.* For seeds 1128, 2058 and 3777, KiCad gives different creepage answers for one
+  file. HyperDRC agrees with one of them. No entry was added to `tools/parity_fuzz_ignore.json`.
+- *Not corrected here: clearance severity.* For seeds 245, 815, 852, 2302, 2975, 3254, 3385, 3458,
+  3958, 3989, 4580 and 4616, HyperDRC gives an error and KiCad gives a warning. The program before
+  this item does the same.
+- *Tests.* The fixture `creep_groove` has 12 findings, and KiCad on macOS and on Linux gives the
+  same 12. The generator sets a width on about a quarter of the boards. `fuzz_kicad_groove` is a
+  new fuzz target.
+
+#### 99. The groove width in the physical model (in progress)
+
+**Why:** A path around a narrow slot can be longer than IEC 60664-1 permits. Lee confirmed
+the three widths and the V-groove rule on 2026-12-24 (section 3).
 
 **Do:**
-- Lee: confirm the three values, and the rule for a V-groove, in the standard.
-- Add `--creepage-groove-um N`. The default is the board setting of item 98.
+- Use the project setting from item 98 by default.
+- Accept `--creepage-groove-um N` or `--pollution-degree 1|2|3`.
+- At a V, put an insulating link across the tip where it replaces the most contour.
 - A path can cross a slot or a cutout that is narrower than N in a straight line. The length of
   the crossing counts.
 - Add cases to `tests/test_creepage.cpp`, calculated by hand.
@@ -3704,6 +3750,16 @@ now, so it can give a path that is longer than the standard permits.
 **Tests:** Analytic cases: a slot narrower than N, equal to N and wider than N.
 
 **Done when:** The cases are exact to 1 nm, and `USER_GUIDE.md` gives the rule and its source.
+
+**Progress:** The project setting and both command-line options are available.
+The tests cover the width limit at round holes and slot ends, including odd
+drill sizes and a 1 nm change at each pollution degree. They also cover both
+sides of the 80° limit for a V-groove. The model and the summary report an
+incomplete check for a profile that cannot be measured. This includes
+a Bezier edge with a control point off the segment between its ends.
+`tools/compared_coverage.py` now runs creepage fixtures in the physical model,
+including `--creepage-groove-um` and `--pollution-degree` passes, per Lee's
+2026-12-27 decision (section 3). CI is pending.
 
 #### 100. Creepage across a wall: the known limit (done 2026-12-25)
 
@@ -3750,8 +3806,10 @@ item 15, not corrected). The distance can then be too long, and a finding can be
   0 of 4,000 cases differ; before, 66 did. The unit test runs the first 600.
   `HD_CREEPAGE_CASES=4000` runs them all. `fuzz_creepage` now also compares with the pairs of
   pieces.
-- *Not in this item:* where two holes overlap, or a hole cuts the board edge, a wall is searched
-  as if it were complete.
+- Where a cutout removes part of a wall, the search divides the wall at the
+  intersections before it finds the shortest crossing. A crossing stays on one
+  continuous part of the wall. The separate reference search checks for missing
+  wall between its samples. See follow-up (a) after item 103 for the limits.
 
 #### 101. Pin KiCad's reported slot cases (done 2026-12-25)
 
@@ -3778,7 +3836,8 @@ paths. HyperDRC already had the correct answer for #24523. It had a wrong one fo
   Copper near a rounded corner of the outline was measured to the square corner, which also
   missed findings.
 - *Issue #24523, `creep_two_slots`.* The path goes between the ends of two parallel NPTH slots:
-  4.3478 mm.
+  4.3478 mm. With a 30 mm rule for all nets (`creep_two_slots_all`), KiCad also
+  finds two paths of 0.75 mm from the tracks to the unplated pads.
 - *The correction.* `add_round_rect` in `src/board.cpp` divides the rectangle as KiCad does:
   sides and quarter circles, or two half circles, with the radius cut to half of the shorter
   side. KiCad measures a filled rectangle, or one in a footprint turned by an angle that is not
@@ -3788,11 +3847,13 @@ paths. HyperDRC already had the correct answer for #24523. It had a wrong one fo
   slots that overlap, with an arc end of each at one point. `creep_body` joined the pieces of the
   two slots into one loop, and the path went through the joint (1.87 mm; KiCad: 3.90 mm). A
   piece of the same graphic now goes first.
-- *Tests.* The three fixtures (`creep_rounded_slot`, `creep_two_slots`, `creep_joined_slots`).
+- *Tests.* The four fixtures are `creep_rounded_slot`, `creep_two_slots`,
+  `creep_two_slots_all` and `creep_joined_slots`.
   Unit tests compare both models with distances calculated by hand, and test the division of the
   rectangle.
-- *Generator.* `parity_fuzz.py` writes half of its rounded outlines as one rectangle with a
-  corner radius.
+- *Generator.* On boards without a minimum groove width, `parity_fuzz.py` writes
+  about half of its rounded outlines as one rectangle with a corner radius.
+  The groove check uses separate arcs and sides.
 
 #### 102. Creepage with copper graphics and text
 
@@ -3809,7 +3870,7 @@ paths. HyperDRC already had the correct answer for #24523. It had a wrong one fo
 **Done when:** The fixture matches KiCad, and the MPS job shows no such note (summary numbers
 only).
 
-#### 103. A creepage table for a design review
+#### 103. A creepage table for a design review (waiting for item 15)
 
 **Why:** The report gives only the pairs that fail. A review of a high-voltage board needs the
 margin of each pair.
@@ -3825,6 +3886,30 @@ report.
 
 **Done when:** The table for a fixture board is byte-identical for each thread count, and
 `README.md` describes the option.
+
+**Prerequisite:** Item 15 is still open. Pull request #34 has a prototype.
+Keep it separate until item 15 is complete.
+
+#### Follow-up (a): Overlapping cutouts in creepage
+
+`creep_body` classifies outline loops by non-crossing containment so overlapping cutouts do
+not turn each other into outer outlines. Loops that cross or touch an outer outline become
+cutout obstacles and increment `malformed_outlines`, so physical, `--creepage-kicad`, and
+`--creepage-kicad-groove` runs fail closed (`complete: false`, exit code 3 when clean).
+The physical model joins overlapping polygonal cutouts with `merge_physical_cutouts`.
+If the combined boundary encloses an island, the model keeps the original obstacles
+and reports an incomplete check. This limit does not apply to KiCad's models.
+The checker tests each circular arc against other obstacles and the board outline.
+Unmerged curved or mixed overlaps near copper on two-sided boards make the physical
+check incomplete. The fixture is `tests/kicad/creep_overlap_cutouts`.
+
+#### Follow-up (b): Filled Edge.Cuts shapes and physical creepage speed near rounded edges
+
+The `filled_edge_cuts` fixture checks copper clearance to rectangles, circles
+and polygons on the board and in footprints. The fill does not change the
+creepage path. The physical model uses circular arcs for rounded outlines and
+cutouts. See `docs/BENCHMARKS.md` for the original measurements. These two
+follow-ups have local tests. They do not close item 15.
 
 ### Group S: reports and integration
 
@@ -4189,6 +4274,19 @@ number for this set of checks in its summary and passes.
   lines untested (17.7%). Combining PRs #36, #38 and #44 onto `153d9355` (99 test boards)
   with the `class_priorities` fixture gives 13 demos and 108 test boards that leave 1,902
   of 11,103 lines untested (17.1%), below the 1,930 baseline in `tools/compared_coverage.json`.
+- *Group R creepage and groove paths on `449b32ff`.* On the integrated Group R tree with
+  185 fixtures and 13 demos, GCC 13.3.0 left 3,235 of 19,795 lines untested (691 above the
+  unchanged limit of 2,544). Adding 5 groove fixtures (`creep_groove_arcs`,
+  `creep_groove_walls`, `creep_groove_guard`, `creep_groove_open`, `creep_groove_round`) and
+  4 adjacent KiCad-mode creepage fixtures (`creep_arc_hole`, `creep_outline_overlap`,
+  `creep_panel_outside`, `creep_copper_text`) reduced the count by 93 lines to **3,142 of
+  19,795 lines (15.9%)** on 194 fixtures and 13 demos.
+- *Physical-mode creepage runs on `dec0c092` (Lee's decision, 2026-12-27).* Adding physical-mode
+  runs for fixtures with a creepage rule (including `--creepage-groove-um` and
+  `--pollution-degree` on `creep_slot` and `creep_notch`, while keeping all KiCad comparisons
+  strictly in `--creepage-kicad` mode) reduced the GCC 13.3.0 count to **2,100 of 20,108 lines
+  (10.4%)** on 213 boards (444 below the unchanged limit of 2,544). The hosted coverage job still
+  needs to pass.
 - *The gate.* `tools/compared_coverage.py` runs the boards and reads the counters with `gcov`.
   It fails when the number is above `tools/compared_coverage.json`. It also fails when a demo
   board, a test board, a source file or a counter is missing. It does not use the counters of
@@ -4533,7 +4631,7 @@ Added on 2026-12-22:
 - For `lfarrand/hyperroute`: item 109 gives a C interface, so the router can call the checker
   in one process.
 - For `lfarrand/mps-switching-cell`: look at the minimum groove width in the board setup.
-  HyperDRC does not use that setting until item 98 lands.
+  The physical model and `--creepage-kicad-groove` use that setting (items 98 and 99).
 - Separate legacy follow-up: pre-KiCad-6 `(angle ...)` arcs without `(mid ...)` on `Edge.Cuts`
   are skipped by `Loader::add_outline` (`src/board.cpp`; 12 missed KiCad findings on the
   temporary `legacy_edge_arc_probe` board, distinct from the `F.Cu` `rule_arc_legacy` fixture)

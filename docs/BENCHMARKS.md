@@ -1020,6 +1020,26 @@ changes ranged from −2.73% to +1.57%.
 
 ### Combined checks for groups M, R and S
 
+On 2026-12-27 the macOS arm64 Release build at `cd201913` matched 942 findings
+on 109 test boards and 812 on 13 public demos. There were no missed findings,
+extra findings or differences in severity. KiCad 10.0.9 stopped at its limits
+before we could compare 222 more findings. We ran KiCad again for the three
+exclusion boards. We checked the inputs and reused the other 119 reports.
+
+HyperDRC confirmed 43 exclusions. On `exclusion_creepage_tie`, KiCad can select
+either of two 3 mm paths. The project excludes both markers. HyperDRC kept this
+one finding active and marked the exclusion as unconfirmed.
+
+We compared `977483ba` and `cd201913` on One-Air-Max. Each series used one checker
+thread, two warm-ups and 32 pairs in random order. Each build ran first in 16
+pairs. The table gives median process CPU time and the median change within
+each pair. Other jobs used the same machine.
+
+| Series | Base CPU (ms) | Combined CPU (ms) | Paired change |
+|---|---:|---:|---:|
+| 1 | 21.258 | 21.279 | -0.18% |
+| 2 | 20.995 | 20.853 | +1.04% |
+
 On 2026-12-27, `tools/bench.py` compared the local build at `f63a65c9` with KiCad
 10.0.9 on macOS arm64. The 104 test boards and 13 public demos gave 1,726
 matches. There were no missed findings, extra findings or differences in severity.
@@ -1311,6 +1331,27 @@ For three runs of each Apple Clang 21 Release build, median wall time was 14.614
 at `1771e2a0` and 11.337 s with the module. The two CLI executables were byte-identical.
 The spread from 9.915 s to 17.043 s shows the variation under load. These measurements
 give no evidence of a change in checker speed.
+
+## Item 99 on macOS
+
+On 2026-12-25 we compared the Release builds before and after item 99 on the same Mac.
+The base included item 98 on commit `1771e2a`. The table gives the median time of the
+physical creepage stage in milliseconds. We ran each build 11 times with one thread
+and alternated the order. Only `creep_groove` sets a minimum groove width. The earlier
+physical model reported an incomplete check there.
+
+| Board | Before | After | Change |
+|---|---:|---:|---:|
+| creep_groove | 789.099 | 636.567 | −19.3% |
+| creep_slot | 1.002 | 0.969 | −3.3% |
+| creep_npth_slot | 0.849 | 0.865 | +1.9% |
+
+We also ran `tools/bench.py --no-kicad` three times per build on the 70 fixtures.
+This tool selects the KiCad model. For each board we took the median internal time.
+The median of those 70 times increased from 2.968 to 4.676 ms (+57.5%).
+Other builds ran on the Mac. The median across boards for individual runs of the
+same base varied from 1.482 to 8.298 ms. These times cannot isolate the cost of the
+change.
 
 ## What KiCad finds that HyperDRC doesn't check
 
@@ -2217,6 +2258,35 @@ context initialization (10 to 200 ms) makes the run slower than the CPU path. By
 PDRC (DAC 2024) reported a large GPU speedup on 1,097,664 segments (23 times more shapes than
 `vme-wren`) with spacing checks only and no file reading, zone fills, connectivity or custom
 rules, against an R-tree baseline of 12,821 ms.
+
+## Physical creepage near rounded edges
+
+Before the exact-arc boundary change, `creep_body` chorded every `Edge.Cuts` arc to
+`kChordError = 100 nm` (125 segments per 5 mm quarter-turn, 1,111 segments for a 25 mm circle),
+`collect_atoms` added every chord vertex (including convex outer vertices) to the visibility
+graph, and `wall_edges_found` evaluated piece-pair × end-pair combinations in $O(N^4)$ time on
+two-sided boards.
+
+With cardinal-split exact `BoundaryRun` arcs (4 quarter-circle wall pieces for a full circle, 8
+pieces for a rounded rectangle, 6 pieces for a rounded slot), free-space reflex vertex
+filtering, and local bitangent pruning, physical creepage near rounded edges runs orders of
+magnitude faster with exact circular-arc geometry.
+
+Measured on 2026-12-25 on an Apple M5 Max (18 cores, Apple clang 21, Release, `--threads 1`,
+default physical creepage model) against baseline commit `6771b35`. **The host was busy
+(1-minute load average 81 during baseline, 130 during after)**; times are the median of 5 runs
+for `after` (`timing.creepage` in milliseconds) and single 10 s timeout runs for `before` where
+two-sided boards exceeded 10 s:
+
+| Synthetic board (6 nets, 20 mm creepage rule) | Before (`6771b35`) | After | Speed-up |
+|---|---:|---:|---:|
+| `rounded_rect_r5_2side` (5 mm corner radius, 2-sided) | >10,000 ms (timeout) | 2.95 ms | >3,300× |
+| `rounded_rect_r15_2side` (15 mm corner radius, 2-sided) | >10,000 ms (timeout) | 1.96 ms | >5,100× |
+| `circular_r25_2side` (25 mm circle outline, 2-sided) | >10,000 ms (timeout) | 7.15 ms | >1,390× |
+| `rounded_slot_r4_2side` (4 mm rounded cutout slot, 2-sided) | >10,000 ms (timeout) | 7.66 ms | >1,300× |
+| `rounded_rect_r5_1side` (5 mm corner radius, 1-sided) | 12.80 ms | 1.00 ms | 12.8× |
+| `circular_r25_1side` (25 mm circle outline, 1-sided) | 54.59 ms | 5.99 ms | 9.1× |
+| `rounded_slot_r4_1side` (4 mm rounded cutout slot, 1-sided) | 70.03 ms | 1.12 ms | 62.5× |
 
 ## How to reproduce
 

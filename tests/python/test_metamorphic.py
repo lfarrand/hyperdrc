@@ -97,7 +97,10 @@ class ParseTests(unittest.TestCase):
     def test_all_generator_items_are_known(self):
         for seed in range(40):
             for text in pf.generate(seed).items:
-                mm.Placement(1, 2, 1, True).item(mm.parse(text))
+                # A groove stadium groups its four outline lines and arcs into one shrinkable item.
+                parts = text.splitlines() if text.lstrip().startswith("(gr_") and "\n" in text else [text]
+                for part in parts:
+                    mm.Placement(1, 2, 1, True).item(mm.parse(part))
 
 
 class PlacementTests(unittest.TestCase):
@@ -148,12 +151,13 @@ class PlacementTests(unittest.TestCase):
 
     def test_two_mirrors_and_four_turns_give_the_board_back(self):
         case = pf.generate(3)
+        parts = [part for t in case.items for part in (t.splitlines() if t.lstrip().startswith("(gr_") and "\n" in t else [t])]
         for place, n in ((mm.Placement(mirror=True), 2), (mm.Placement(quarters=1), 4)):
-            nodes = [mm.parse(t) for t in case.items]
+            nodes = [mm.parse(t) for t in parts]
             for _ in range(n):
                 nodes = [place.item(node) for node in nodes]
             self.assertEqual([list(mm.walk_points(node)) for node in nodes],
-                             [list(mm.walk_points(mm.parse(t))) for t in case.items])
+                             [list(mm.walk_points(mm.parse(t))) for t in parts])
 
     def test_unknown_items_are_errors(self):
         with self.assertRaisesRegex(ValueError, "unknown item: target"):

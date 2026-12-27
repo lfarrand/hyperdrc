@@ -15,14 +15,11 @@
 // under 1 nm). A conductor with pieces on both faces (a via, a plated hole) joins them: its
 // group is one node, so changing face there is free.
 //
-// Straight edges and circles are exact; an arc that isn't a whole circle must be given as chords
-// inside the obstacle (the caller's job), which can only shorten a path on a face. Overlapping
-// obstacles are not merged: a path may follow a circle's boundary through another obstacle,
-// which again can only shorten it. So on a face the engine can report a distance too short (a
-// false finding), never one too long (a missed finding). On a wall, chords make the band as
-// long as the chord polygon's perimeter, which for chords outside a true arc is longer than the
-// arc: a path along such a wall may come out longer by up to that excess (for chords of angle
-// a, a factor tan(a/2) / (a/2) on the distance travelled along the wall).
+// Straight edges, circles, and circular-arc boundary runs are exact. Overlapping obstacles
+// block each other's interior vertices, arcs, and wall crossings, so a path cannot cut across
+// an overlapping void. When an arc is supplied only as chords inside an obstacle, it can only
+// shorten a path on a face; on a wall, chords outside an arc lengthen that wall by at most
+// tan(a/2) / (a/2) for chord angle a.
 
 #include <cstddef>
 #include <limits>
@@ -69,9 +66,22 @@ struct Piece {
     BBox parent_box{};
 };
 
+// One piece of an exact closed boundary loop (outline or cutout): a straight segment from a
+// to b, or a circular arc around c of radius r turning `turn` radians from `from` (positive
+// counter-clockwise). Arc pieces must be split at cardinal angles (0, pi/2, pi, 3*pi/2) so
+// each arc is monotone in x and y and spans at most a quarter turn.
+struct BoundaryRun {
+    bool arc = false;
+    Vec a, b;
+    Vec c;
+    double r = 0;
+    double from = 0, turn = 0;
+};
+
 // Somewhere the path can't go, through the whole board: a capsule (a round hole when a == b, a
-// slot otherwise) or a polygon (a cutout, three points or more). Anything else (r <= 0, a
-// polygon of fewer than three points) is ignored. Each has a wall.
+// slot otherwise) or a polygon (a cutout, three points or more), or exact boundary runs (for
+// curved cutouts in the physical model). Anything else (r <= 0, a polygon of fewer than three
+// points and no runs) is ignored. Each has a wall.
 struct Obstacle {
     Vec a, b;
     double r = 0;
@@ -82,10 +92,16 @@ struct Obstacle {
     // round cutout with a radius below half its maximum error: then only the crossings count.
     std::vector<Vec> kicad_poly{};
     double kicad_error = 0;  // nm, KiCad's maximum error for that polygon. 0: tested exactly
+    // Exact straight and cardinal-split arc pieces for a curved cutout in the physical model.
+    // Ignored when Surface::kicad is true.
+    std::vector<BoundaryRun> runs{};
 };
 
 struct Surface {
     std::vector<Vec> outline;            // the board's outline (inside is allowed); empty: unbounded
+    // Exact straight and cardinal-split arc pieces for a curved board outline in the physical
+    // model. When non-empty and `kicad` is false, this replaces `outline`.
+    std::vector<BoundaryRun> outline_runs;
     std::vector<Obstacle> obstacles;
     double thickness = 0;                // the board's, for its walls (>= 0)
     std::vector<Piece> source, target;   // the two conductors
@@ -100,6 +116,9 @@ struct Surface {
     // circles and arc tracks), so overlapping or crossing copper is measured as KiCad measures
     // it, not as 0.
     bool kicad = false;
+    // Physical model only, in nm. Cross narrower slots on a face. Retain
+    // the actual walls for changes of face. Zero disables this rule.
+    double min_groove_width = 0;
 };
 
 constexpr int kWall = -1;       // Step::face of a step across a wall
@@ -126,6 +145,7 @@ struct Result {
     // The pieces of the source and of the target the path starts and ends on (indices into
     // Surface::source and Surface::target; the lowest index when several are equally close).
     int source_piece = -1, target_piece = -1;
+    bool grooves_unchecked = false;  // see Network::grooves_unchecked
 };
 
 // The shortest path from the source to the target no longer than `limit` (paths longer than
@@ -160,6 +180,12 @@ public:
     // KiCad joins such an arc to that wall by connections HyperDRC doesn't reproduce (they
     // test the arc against its own end caps), so a path round the wall is not fully checked.
     std::size_t kicad_unreached() const;
+    // At least one groove has a profile the physical model cannot evaluate.
+    bool grooves_unchecked() const;
+    // Physical model: overlapping curved or mixed obstacles on a two-sided board whose shared
+    // wall seam is not merged into one loop (wall crossings through the overlap are blocked,
+    // and the run is marked not fully checked).
+    std::size_t overlap_walls_unchecked() const;
 
 private:
     struct Impl;
