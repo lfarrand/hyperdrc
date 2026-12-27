@@ -227,7 +227,52 @@ class PrivacyWarningTests(unittest.TestCase):
                     }]
                 }, f)
             self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
-            # Wrong remote URL still warns even if HEAD commit matches.
+            # Locally modified board in the matching checkout still warns.
+            with open(cloned, "w", encoding="utf-8") as f:
+                f.write('(kicad_pcb (net 1 "local change"))\n')
+            self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
+            # Restore clean content and verify warning is suppressed again.
+            with open(cloned, "w", encoding="utf-8") as f:
+                f.write("(kicad_pcb)\n")
+            self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
+            # Untracked board inside the matching checkout still warns.
+            untracked = os.path.join(clone_root, "hardware", "hackrf-one", "untracked.kicad_pcb")
+            with open(untracked, "w", encoding="utf-8") as f:
+                f.write("(kicad_pcb)\n")
+            with open(manifest, "w", encoding="utf-8") as f:
+                json.dump({
+                    "boards": [{
+                        "name": "hackrf-one",
+                        "repo": "https://github.com/greatscottgadgets/hackrf",
+                        "commit": real_head,
+                        "path": "hardware/hackrf-one/untracked.kicad_pcb",
+                    }]
+                }, f)
+            self.assertFalse(sb.is_in_corpus(untracked, corpus_path=manifest))
+            # Missing, empty, or malformed commit in manifest still warns.
+            for bad_commit in (None, "", "wrong", "z" * 40):
+                with open(manifest, "w", encoding="utf-8") as f:
+                    json.dump({
+                        "boards": [{
+                            "name": "hackrf-one",
+                            "repo": "https://github.com/greatscottgadgets/hackrf",
+                            "commit": bad_commit,
+                            "path": "hardware/hackrf-one/hackrf-one.kicad_pcb",
+                        }]
+                    }, f)
+                self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest), msg=repr(bad_commit))
+            # Restore matching commit manifest and verify wrong remote URL still warns.
+            with open(manifest, "w", encoding="utf-8") as f:
+                json.dump({
+                    "boards": [{
+                        "name": "hackrf-one",
+                        "repo": "https://github.com/greatscottgadgets/hackrf",
+                        "commit": real_head,
+                        "path": "hardware/hackrf-one/hackrf-one.kicad_pcb",
+                        "license": "GPL-2.0",
+                        "format": 20211014,
+                    }]
+                }, f)
             subprocess.run(["git", "-C", clone_root, "remote", "set-url", "origin",
                             "https://github.com/other/private-board.git"], check=True)
             self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))

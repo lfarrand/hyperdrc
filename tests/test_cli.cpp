@@ -680,3 +680,20 @@ TEST_CASE("cli report write uses an exclusive temp file and preserves inputs nam
     CHECK_THAT(hd::test::read_file(report), ContainsSubstring("\"keep_me\""));
     fs::remove_all(dir, ec);
 }
+
+TEST_CASE("cli --netclass handles a project netclass at INT_MAX priority without overflow", "[cli]") {
+    const fs::path dir = hd::test::tmp_dir() / "cli_int_max_prio";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path pcb = dir / "max.kicad_pcb";
+    const fs::path pro = dir / "max.kicad_pro";
+    {
+        std::ofstream(pcb, std::ios::binary) << bad_board();
+        std::ofstream(pro, std::ios::binary)
+            << R"({"net_settings":{"meta":{"version":4},"classes":[{"name":"Default","clearance":0.2,"priority":2147483647},{"name":"Zero","clearance":0.15,"priority":2147483647}]}})";
+    }
+    Run r = run({"--input", pcb.string(), "--project", pro.string(), "--netclass", "Extra=200", "-q"});
+    CHECK(r.rc == kExitViolations);
+    fs::remove_all(dir, ec);
+}

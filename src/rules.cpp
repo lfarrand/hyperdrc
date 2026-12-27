@@ -42,8 +42,10 @@ bool wildcard_match(std::string_view p, std::string_view t) {
 void Rules::set_class_clearance(const std::string& name, double c) {
     auto it = classes.find(name);
     if (it == classes.end()) {
+        constexpr int kMax = std::numeric_limits<int>::max();
         int next = 0;
-        for (const auto& [n, cls] : classes) next = std::max(next, cls.priority + 1);
+        for (const auto& [n, cls] : classes)
+            next = std::max(next, cls.priority < kMax ? cls.priority + 1 : kMax);
         NetClass nc;
         nc.priority = next;
         it = classes.emplace(name, nc).first;

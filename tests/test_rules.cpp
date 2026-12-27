@@ -216,3 +216,20 @@ TEST_CASE("KiCad default board design settings", "[rules]") {
     CHECK(d.hole_clearance == 250000);
     CHECK(d.edge_clearance == 500000);
 }
+
+TEST_CASE("set_class_clearance saturates without signed overflow at INT_MAX priority", "[rules]") {
+    constexpr int kMax = std::numeric_limits<int>::max();
+    Rules r;
+    NetClass max_prio;
+    max_prio.clearance = 150000.0;
+    max_prio.priority = kMax;
+    max_prio.parameters = 1u;
+    r.classes["MaxPrio"] = max_prio;
+    r.set_class_clearance("Extra", 200000.0);
+    REQUIRE(r.classes.count("Extra") == 1);
+    CHECK(r.classes["Extra"].priority == kMax);
+    CHECK(r.classes["Extra"].clearance == 200000.0);
+    r.assignments["N"] = {"MaxPrio", "Extra"};
+    // Both have priority INT_MAX; alphabetical tie-break picks Extra before MaxPrio.
+    CHECK(r.values_for("N").clearance == 200000.0);
+}

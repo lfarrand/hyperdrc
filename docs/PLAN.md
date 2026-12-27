@@ -3699,9 +3699,9 @@ item is done when the `coverage` job on GitHub shows the number in its summary a
   test boards do not run 1,460 of 9,583 lines (15.2%). GCC 13.3.0 on Ubuntu 24.04 x86-64 (a
   container on macOS) gave these numbers, not the GitHub runner. With items 34, 40, 112
   and the integer geometry changes, 13 demos and 100 test boards leave 1,930 of 10,896
-  lines untested (17.7%). On `main` (`153d9355`) with the annular ring, round-rectangle and
-  net-class priority fixtures, 13 demos and 108 test boards leave 1,900 of 11,101 lines
-  untested (17.1%), below the 1,930 baseline in `tools/compared_coverage.json`.
+  lines untested (17.7%). Combining PRs #36, #38 and #44 onto `153d9355` (99 test boards)
+  with the `class_priorities` fixture gives 13 demos and 108 test boards that leave 1,902
+  of 11,103 lines untested (17.1%), below the 1,930 baseline in `tools/compared_coverage.json`.
 - *The gate.* `tools/compared_coverage.py` runs the boards and reads the counters with `gcov`.
   It fails when the number is above `tools/compared_coverage.json`. It also fails when a demo
   board, a test board, a source file or a counter is missing. It does not use the counters of

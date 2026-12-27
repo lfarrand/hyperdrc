@@ -307,10 +307,15 @@ def _strip_tail_dir(path, count):
     return cur
 
 
-def _matches_git_checkout(repo_root, repo_url, commit):
-    """True only when `repo_root` is a git checkout of `repo_url` at `commit`."""
+def _matches_git_checkout(repo_root, repo_url, commit, relpath):
+    """True only when `repo_root` is a git checkout of `repo_url` at the pinned 40-hex
+    `commit` and `relpath` is tracked and unmodified at `HEAD`."""
     want_slug = _repo_slug(repo_url)
-    if not want_slug or not repo_root or not os.path.exists(os.path.join(repo_root, ".git")):
+    if (not want_slug or not repo_root or not isinstance(commit, str) or not _HEX40_RE.match(commit)
+            or not os.path.exists(os.path.join(repo_root, ".git"))):
+        return False
+    git_rel = "/".join(p for p in os.path.normpath(relpath).replace("\\", "/").split("/") if p and p != ".")
+    if not git_rel:
         return False
     try:
         top = subprocess.run(
@@ -328,14 +333,29 @@ def _matches_git_checkout(repo_root, repo_url, commit):
         urls = [line.split(None, 1)[1] for line in remotes.stdout.splitlines() if len(line.split(None, 1)) == 2]
         if not any(_repo_slug(u) == want_slug for u in urls):
             return False
-        if isinstance(commit, str) and _HEX40_RE.match(commit):
-            head = subprocess.run(
-                ["git", "-C", repo_root, "rev-parse", "HEAD"],
-                capture_output=True, text=True, check=False,
-            )
-            if head.returncode != 0 or head.stdout.strip().lower() != commit.lower():
-                return False
-        return True
+        head = subprocess.run(
+            ["git", "-C", repo_root, "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=False,
+        )
+        if head.returncode != 0 or head.stdout.strip().lower() != commit.lower():
+            return False
+        blob = subprocess.run(
+            ["git", "-C", repo_root, "cat-file", "-e", "%s:%s" % (commit, git_rel)],
+            capture_output=True, text=True, check=False,
+        )
+        if blob.returncode != 0:
+            return False
+        diff = subprocess.run(
+            ["git", "-C", repo_root, "diff", "--quiet", "HEAD", "--", git_rel],
+            capture_output=True, text=True, check=False,
+        )
+        if diff.returncode != 0:
+            return False
+        status = subprocess.run(
+            ["git", "-C", repo_root, "status", "--porcelain", "--", git_rel],
+            capture_output=True, text=True, check=False,
+        )
+        return status.returncode == 0 and not status.stdout.strip()
     except OSError:
         return False
 
@@ -375,7 +395,7 @@ def is_in_corpus(board_path, corpus_path=DEFAULT_CORPUS):
                 rel_tail = _norm_parts(relpath)
                 if rel_tail and _ends_with_parts(board_part_views[0], rel_tail):
                     repo_root = _strip_tail_dir(real_board, len(rel_tail))
-                    if _matches_git_checkout(repo_root, repo, commit):
+                    if _matches_git_checkout(repo_root, repo, commit, relpath):
                         return True
                 continue
             for key in ("path", "board", "file"):
