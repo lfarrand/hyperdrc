@@ -172,7 +172,13 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(crz.detect_platform("hyperdrc-v0.2.0-windows-x86_64.zip", {}), "windows-x86_64")
         self.assertEqual(crz.detect_platform("hyperdrc-v0.2.0-macos-arm64.zip", {}), "macos-arm64")
         self.assertEqual(crz.detect_platform("hyperdrc-v0.2.0-macos-x86_64.zip", {}), "macos-x86_64")
+        # Candidate labels containing OS or plugin substrings must not override prefix/suffix matching.
+        self.assertEqual(crz.detect_platform("hyperdrc-v0.2.0-linux-rc-macos-arm64.zip", {}), "macos-arm64")
+        self.assertEqual(crz.detect_platform("hyperdrc-kicad-plugin-v0.2.0-linux-rc-macos-x86_64.zip", {}), "macos-x86_64")
+        self.assertEqual(crz.detect_platform("hyperdrc-v0.2.0-windows-rc-linux-x86_64.zip", {}), "linux-x86_64")
+        self.assertEqual(crz.detect_platform("hyperdrc-v0.2.0-macos-arm64-rc-windows-x86_64.zip", {}), "windows-x86_64")
         self.assertIsNone(crz.detect_platform("hyperdrc-v0.2.0-macos.zip", {}))
+        self.assertIsNone(crz.detect_platform("hyperdrc-pcm-v0.2.0.zip", {}))
         self.assertEqual(crz.detect_platform("generic.zip", {"hyperdrc.exe": None}), "windows-x86_64")
         self.assertEqual(crz.detect_platform("x.zip", {}, platform="linux"), "linux-x86_64")
         self.assertEqual(crz.detect_platform("x.zip", {}, platform="windows"), "windows-x86_64")
@@ -181,6 +187,8 @@ class HelperTests(unittest.TestCase):
 
     def test_detect_kind_and_paths(self):
         self.assertEqual(crz.detect_kind("hyperdrc-kicad-plugin-v0.2.0-linux-x86_64.zip", {}), "plugin")
+        self.assertEqual(crz.detect_kind("hyperdrc-kicad-plugin-v0.2.0-linux-rc-macos-arm64.zip", {}), "plugin")
+        self.assertEqual(crz.detect_kind("hyperdrc-v0.2.0-kicad-plugin-rc-linux-x86_64.zip", {}), "cli")
         self.assertEqual(crz.detect_kind("x.zip", {"hyperdrc/action.py": None}), "plugin")
         self.assertEqual(crz.detect_kind("hyperdrc-v0.2.0-linux-x86_64.zip", {}), "cli")
         self.assertEqual(crz.detect_kind("x.zip", {}, kind="plugin"), "plugin")
@@ -259,6 +267,17 @@ class ZipCheckTests(unittest.TestCase):
             res = crz.check_zip(plug_z, host=target, board=PAD_RULES, expect_exit=2, min_violations=1, run=runner)
             self.assertTrue(res["ok"], (target, res["errors"]))
             self.assertTrue(res["ran"])
+
+        # Candidate labels containing OS or plugin substrings must inspect and run with the right kind/platform.
+        cand_mac = self._make_cli_zip("macos-arm64", name="hyperdrc-v0.2.0-linux-rc-macos-arm64.zip")
+        res = crz.check_zip(cand_mac, host="macos-arm64", board=PAD_RULES, expect_exit=2, min_violations=1, run=runner)
+        self.assertTrue(res["ok"], res["errors"])
+        self.assertEqual((res["kind"], res["platform"]), ("cli", "macos-arm64"))
+
+        cand_cli = self._make_cli_zip("linux-x86_64", name="hyperdrc-v0.2.0-kicad-plugin-rc-linux-x86_64.zip")
+        res = crz.check_zip(cand_cli, host="linux-x86_64", board=PAD_RULES, expect_exit=2, min_violations=1, run=runner)
+        self.assertTrue(res["ok"], res["errors"])
+        self.assertEqual((res["kind"], res["platform"]), ("cli", "linux-x86_64"))
 
     def test_wrong_arch_binary_rejected_even_in_inspect_only(self):
         # macos-x86_64 binary inside macos-arm64 archive must be rejected!

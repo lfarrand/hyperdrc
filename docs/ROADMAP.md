@@ -86,7 +86,7 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
 
 - **I. Parity upkeep** (21 to 28 and 123). CI checks every seed in
   [the regression list](../tools/parity_seeds.json). On 2026-12-27 the list had
-  120 seeds. These included the first 53 from issue #22, six later cases from that issue,
+  124 seeds. These included the first 53 from issue #22, six later cases from that issue,
   15 cases from Group L, and three cases from pull request #49.
   Item 24 still needs three consecutive successful runs on the nightly schedule.
   Item 25 records the review of the KiCad 10.0.9 changes and the regression tests.
@@ -149,10 +149,11 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   the width in the physical model (item 99, in progress), the known limit at
   walls (item 100, done), KiCad's reported slot cases (item 101, done), creepage with copper graphics and text, a creepage table for a design review.
 - **S. Reports and integration** (104 to 111): KiCad's report formats,
-  SARIF, a baseline of known findings, `kicad-cli` options and exit codes, and the
-  [pre-commit hook and CI example](CI.md) are available. Support for KiCad's DRC
-  exclusions is partial. See the [limits](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad).
-  A C interface and release v0.2.0 are planned.
+  SARIF, a baseline of known findings, `kicad-cli` options and exit codes, the C interface
+  (`include/hd/capi.h`, item 109), and the [pre-commit hook and CI example](CI.md) are
+  available. Support for KiCad's DRC exclusions is partial. See the
+  [limits](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad). Release v0.2.0 (item 111)
+  is in progress.
 - **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
   the same report on each platform, older file formats, a second corpus of 37 open-hardware
   boards (`tools/corpus.json`, `tools/corpus.py`, `corpus-weekly.yml`), reader fuzzing, MSVC

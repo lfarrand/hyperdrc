@@ -2152,7 +2152,7 @@ beyond the limit.
 
 #### 24. Failed seeds become a permanent list (in progress)
 
-On 2026-12-27 the list had 120 seeds, including 15 from the Group L nightly run and 3 from pull request #49.
+On 2026-12-27 the list had 124 seeds, including 15 from the Group L nightly run and 3 from pull request #49.
 The first 53 came from issue #22.
 The edit history has seed 103893554. The comments have the other 52.
 The six later cases from that issue are in the groups below.

@@ -67,12 +67,40 @@ def host_platform(sys_platform=None, machine=None):
     return None
 
 
+PLATFORM_SUFFIXES = (
+    ("-windows-x86_64", "windows-x86_64"),
+    ("-windows-amd64", "windows-x86_64"),
+    ("-windows-x64", "windows-x86_64"),
+    ("-windows", "windows-x86_64"),
+    ("-win-x86_64", "windows-x86_64"),
+    ("-win64", "windows-x86_64"),
+    ("-linux-x86_64", "linux-x86_64"),
+    ("-linux-amd64", "linux-x86_64"),
+    ("-linux", "linux-x86_64"),
+    ("-macos-arm64", "macos-arm64"),
+    ("-macos-aarch64", "macos-arm64"),
+    ("-darwin-arm64", "macos-arm64"),
+    ("-darwin-aarch64", "macos-arm64"),
+    ("-osx-arm64", "macos-arm64"),
+    ("-osx-aarch64", "macos-arm64"),
+    ("-macos-x86_64", "macos-x86_64"),
+    ("-macos-x64", "macos-x86_64"),
+    ("-macos-amd64", "macos-x86_64"),
+    ("-darwin-x86_64", "macos-x86_64"),
+    ("-darwin-x64", "macos-x86_64"),
+    ("-darwin-amd64", "macos-x86_64"),
+    ("-osx-x86_64", "macos-x86_64"),
+    ("-osx-x64", "macos-x86_64"),
+    ("-osx-amd64", "macos-x86_64"),
+)
+
+
 def detect_kind(zip_path, names, kind="auto"):
-    """Return 'cli' or 'plugin' from the option, file name, or archive entries."""
+    """Return 'cli' or 'plugin' from the option, file name prefix, or archive entries."""
     if kind != "auto":
         return kind
     base = os.path.basename(zip_path).lower()
-    if "kicad-plugin" in base or "hyperdrc/action.py" in names:
+    if base.startswith("hyperdrc-kicad-plugin-") or "hyperdrc/action.py" in names:
         return "plugin"
     return "cli"
 
@@ -89,16 +117,10 @@ def detect_platform(zip_path, names, platform="auto"):
             return platform
         return None
     base = os.path.basename(zip_path).lower()
-    if "windows" in base or "-win" in base:
-        return "windows-x86_64"
-    if "linux" in base:
-        return "linux-x86_64"
-    if "macos" in base or "darwin" in base or "osx" in base:
-        if "arm64" in base or "aarch64" in base:
-            return "macos-arm64"
-        if "x86_64" in base or "x64" in base or "amd64" in base:
-            return "macos-x86_64"
-        return None
+    stem = base[:-4] if base.endswith(".zip") else base
+    for suffix, target in PLATFORM_SUFFIXES:
+        if stem.endswith(suffix):
+            return target
     if any(name.endswith("hyperdrc.exe") for name in names):
         return "windows-x86_64"
     return None
