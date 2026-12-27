@@ -183,18 +183,21 @@ class PrivacyWarningTests(unittest.TestCase):
                     }]
                 }, f)
 
-            # Cached layout: <cache>/<name>/<commit>/<basename(path)>
+            # Unverified cache path without cryptographic provenance still warns (cannot verify
+            # board or local sidecar bytes against the pinned commit).
             cached = os.path.join(d, "corpus-cache", "hackrf-one", commit, "hackrf-one.kicad_pcb")
             os.makedirs(os.path.dirname(cached))
-            with open(cached, "w", encoding="utf-8") as f:
+            with open(cached, "w", encoding="utf-8", newline="\n") as f:
                 f.write("(kicad_pcb)\n")
-            self.assertTrue(sb.is_in_corpus(cached, corpus_path=manifest))
+            with open(os.path.splitext(cached)[0] + ".kicad_pro", "w", encoding="utf-8", newline="\n") as f:
+                f.write('{"text_variables": {"Note": "local"}}\n')
+            self.assertFalse(sb.is_in_corpus(cached, corpus_path=manifest))
 
             # Upstream clone layout: only suppressed when backed by a real git checkout of the
             # listed repo at the listed commit (arbitrary matching path suffixes still warn).
             plain_suffix = os.path.join(d, "unrelated", "hardware", "hackrf-one", "hackrf-one.kicad_pcb")
             os.makedirs(os.path.dirname(plain_suffix))
-            with open(plain_suffix, "w", encoding="utf-8") as f:
+            with open(plain_suffix, "w", encoding="utf-8", newline="\n") as f:
                 f.write("(kicad_pcb)\n")
             self.assertFalse(sb.is_in_corpus(plain_suffix, corpus_path=manifest))
 
@@ -202,7 +205,7 @@ class PrivacyWarningTests(unittest.TestCase):
             clone_root = os.path.join(d, "upstream")
             cloned = os.path.join(clone_root, "hardware", "hackrf-one", "hackrf-one.kicad_pcb")
             os.makedirs(os.path.dirname(cloned))
-            with open(cloned, "w", encoding="utf-8") as f:
+            with open(cloned, "w", encoding="utf-8", newline="\n") as f:
                 f.write("(kicad_pcb)\n")
             subprocess.run(["git", "init", "-q", clone_root], check=True)
             subprocess.run(["git", "-C", clone_root, "remote", "add", "origin",
@@ -210,7 +213,8 @@ class PrivacyWarningTests(unittest.TestCase):
             subprocess.run(["git", "-C", clone_root, "config", "user.email", "t@example.com"], check=True)
             subprocess.run(["git", "-C", clone_root, "config", "user.name", "Test"], check=True)
             subprocess.run(["git", "-C", clone_root, "add", "."], check=True)
-            subprocess.run(["git", "-C", clone_root, "commit", "-q", "-m", "init"], check=True)
+            subprocess.run(["git", "-C", clone_root, "-c", "commit.gpgsign=false",
+                            "commit", "-q", "-m", "init"], check=True)
             real_head = subprocess.check_output(["git", "-C", clone_root, "rev-parse", "HEAD"], text=True).strip()
             # Wrong commit SHA still warns.
             self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
@@ -226,6 +230,32 @@ class PrivacyWarningTests(unittest.TestCase):
                         "format": 20211014,
                     }]
                 }, f)
+            self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
+            # Symlink pointing to the clean checkout board (with a local sidecar) still warns.
+            if hasattr(os, "symlink"):
+                alias_dir = os.path.join(d, "alias_work")
+                os.makedirs(alias_dir)
+                alias_pcb = os.path.join(alias_dir, "copy.kicad_pcb")
+                try:
+                    os.symlink(cloned, alias_pcb)
+                except OSError:
+                    alias_pcb = None
+                if alias_pcb:
+                    with open(os.path.join(alias_dir, "copy.kicad_pro"), "w", encoding="utf-8", newline="\n") as f:
+                        f.write('{"text_variables": {"Note": "local"}}\n')
+                    self.assertFalse(sb.is_in_corpus(alias_pcb, corpus_path=manifest))
+            # Simulated Windows core.autocrlf=true checkout with CRLF on disk still matches its LF blob,
+            # while binary blobs and modified content still require exact bytes.
+            subprocess.run(["git", "-C", clone_root, "config", "core.autocrlf", "true"], check=True)
+            with open(cloned, "wb") as f:
+                f.write(b"(kicad_pcb)\r\n")
+            self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
+            subprocess.run(["git", "-C", clone_root, "config", "core.autocrlf", "false"], check=True)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+                self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
+            with open(cloned, "wb") as f:
+                f.write(b"(kicad_pcb)\n")
             self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
             # Locally modified board in the matching checkout still warns.
             with open(cloned, "w", encoding="utf-8") as f:

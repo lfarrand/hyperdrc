@@ -3966,8 +3966,8 @@ on a real board has thousands of items.
 real `.kicad_pcb` boards (plus sidecar `.kicad_pro` and `.kicad_dru`). It shrinks top-level
 items, `Edge.Cuts` pieces, footprint children, custom rules, and unused net declarations in
 parity or crash mode, ignores `"incomplete"`/`"error"` signature entries when isolating real
-mismatches, matches both repo-relative and corpus-cache paths against `tools/corpus.json`, and
-prints a privacy warning for every board not in the corpus. Corpus parity differences from item
+mismatches, verifies pinned git checkouts (board and sidecar blobs) against `tools/corpus.json`,
+and prints a privacy warning for unverified or non-corpus boards. Corpus parity differences from item
 116 were shrunk into `tests/kicad/corpus_parity_1`, `edge_npth_and_multi`, `no_project_defaults`
 and `noncopper_keepout`.
 

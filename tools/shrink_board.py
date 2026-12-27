@@ -308,7 +308,10 @@ def _strip_tail_dir(path, count):
 
 
 def _matches_git_blob(repo_root, commit, git_rel, disk_path):
-    """True only when `disk_path` exists and its exact bytes match `<commit>:<git_rel>`."""
+    """True only when `disk_path` is a regular file whose bytes match `<commit>:<git_rel>`
+    (allowing CRLF-only checkout conversion on non-binary text when `core.autocrlf=true`)."""
+    if os.path.islink(disk_path) or not os.path.isfile(disk_path):
+        return False
     blob = subprocess.run(
         ["git", "-C", repo_root, "cat-file", "blob", "%s:%s" % (commit, git_rel)],
         capture_output=True, check=False,
@@ -317,15 +320,25 @@ def _matches_git_blob(repo_root, commit, git_rel, disk_path):
         return False
     try:
         with open(disk_path, "rb") as f:
-            return f.read() == blob.stdout
+            raw = f.read()
     except OSError:
         return False
+    if raw == blob.stdout:
+        return True
+    if (b"\x00" not in raw and b"\x00" not in blob.stdout and b"\r" not in blob.stdout
+            and raw.replace(b"\r\n", b"\n") == blob.stdout):
+        crlf = subprocess.run(
+            ["git", "-C", repo_root, "config", "--get", "core.autocrlf"],
+            capture_output=True, text=True, check=False,
+        )
+        return crlf.returncode == 0 and crlf.stdout.strip().lower() == "true"
+    return False
 
 
 def _matches_git_checkout(repo_root, repo_url, commit, relpath, board_path):
     """True only when `repo_root` is a git checkout of `repo_url` at the pinned 40-hex
-    `commit`, and `board_path` plus any present `.kicad_pro`/`.kicad_dru` sidecars match
-    their committed blobs at `commit` byte-for-byte."""
+    `commit`, and `board_path` plus its `.kicad_pro`/`.kicad_dru` sidecars match their
+    committed blobs at `commit` (no symlinks, no local additions, deletions, or edits)."""
     want_slug = _repo_slug(repo_url)
     if (not want_slug or not repo_root or not isinstance(commit, str) or not _HEX40_RE.match(commit)
             or not os.path.exists(os.path.join(repo_root, ".git"))):
@@ -361,8 +374,16 @@ def _matches_git_checkout(repo_root, repo_url, commit, relpath, board_path):
         git_stem, _ = os.path.splitext(git_rel)
         for ext in (".kicad_pro", ".kicad_dru"):
             sidecar = disk_stem + ext
-            if os.path.lexists(sidecar) and not _matches_git_blob(repo_root, commit, git_stem + ext, sidecar):
-                return False
+            if os.path.lexists(sidecar):
+                if not _matches_git_blob(repo_root, commit, git_stem + ext, sidecar):
+                    return False
+            else:
+                tracked = subprocess.run(
+                    ["git", "-C", repo_root, "cat-file", "-e", "%s:%s" % (commit, git_stem + ext)],
+                    capture_output=True, check=False,
+                )
+                if tracked.returncode == 0:
+                    return False
         return True
     except OSError:
         return False
@@ -370,8 +391,9 @@ def _matches_git_checkout(repo_root, repo_url, commit, relpath, board_path):
 
 def is_in_corpus(board_path, corpus_path=DEFAULT_CORPUS):
     """True only when `corpus_path` exists, parses, and explicitly lists `board_path`
-    with concrete evidence (exact local path, pinned cache entry, or matching git checkout)."""
-    if not corpus_path or not os.path.isfile(corpus_path):
+    with concrete verification (exact local path or verified git checkout whose board and
+    sidecars match the pinned commit; symlinks and unverified cache paths always warn)."""
+    if not corpus_path or not os.path.isfile(corpus_path) or os.path.islink(board_path):
         return False
     try:
         with open(corpus_path, encoding="utf-8") as f:
@@ -383,27 +405,24 @@ def is_in_corpus(board_path, corpus_path=DEFAULT_CORPUS):
         return False
     real_board = os.path.realpath(board_path)
     norm_board = os.path.normpath(os.path.abspath(board_path))
-    board_part_views = (_norm_parts(real_board), _norm_parts(norm_board))
+    if (os.path.realpath(os.path.dirname(norm_board)) != os.path.realpath(os.path.dirname(real_board))
+            or os.path.basename(norm_board) != os.path.basename(real_board)):
+        return False
+    board_parts = _norm_parts(real_board)
     corpus_dir = os.path.dirname(os.path.realpath(corpus_path))
     for entry in entries:
         candidates = []
         if isinstance(entry, str):
             candidates.append(entry)
         elif isinstance(entry, dict):
-            name = entry.get("name")
             commit = entry.get("commit")
             relpath = entry.get("path")
             repo = entry.get("repo")
-            if (isinstance(name, str) and name and isinstance(commit, str) and _HEX40_RE.match(commit)
-                    and isinstance(relpath, str) and relpath):
-                cache_tail = _norm_parts(os.path.join(name, commit, os.path.basename(relpath)))
-                if any(_ends_with_parts(bp, cache_tail) for bp in board_part_views):
-                    return True
             if isinstance(repo, str) and repo and isinstance(relpath, str) and relpath and not os.path.isabs(relpath):
                 rel_tail = _norm_parts(relpath)
-                if rel_tail and _ends_with_parts(board_part_views[0], rel_tail):
+                if rel_tail and _ends_with_parts(board_parts, rel_tail):
                     repo_root = _strip_tail_dir(real_board, len(rel_tail))
-                    if _matches_git_checkout(repo_root, repo, commit, relpath, real_board):
+                    if _matches_git_checkout(repo_root, repo, commit, relpath, norm_board):
                         return True
                 continue
             for key in ("path", "board", "file"):
