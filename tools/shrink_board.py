@@ -309,11 +309,13 @@ def _strip_tail_dir(path, count):
 
 def _matches_git_blob(repo_root, commit, git_rel, disk_path):
     """True only when `disk_path` is a regular file whose bytes match `<commit>:<git_rel>`
-    (allowing CRLF-only checkout conversion on non-binary text when `core.autocrlf=true`)."""
+    (or, when `core.autocrlf=true`, hashes to `<commit>:<git_rel>` via Git's own CRLF and
+    binary classification)."""
     if os.path.islink(disk_path) or not os.path.isfile(disk_path):
         return False
+    spec = "%s:%s" % (commit, git_rel)
     blob = subprocess.run(
-        ["git", "-C", repo_root, "cat-file", "blob", "%s:%s" % (commit, git_rel)],
+        ["git", "-C", repo_root, "cat-file", "blob", spec],
         capture_output=True, check=False,
     )
     if blob.returncode != 0:
@@ -325,14 +327,21 @@ def _matches_git_blob(repo_root, commit, git_rel, disk_path):
         return False
     if raw == blob.stdout:
         return True
-    if (b"\x00" not in raw and b"\x00" not in blob.stdout and b"\r" not in blob.stdout
-            and raw.replace(b"\r\n", b"\n") == blob.stdout):
-        crlf = subprocess.run(
-            ["git", "-C", repo_root, "config", "--get", "core.autocrlf"],
-            capture_output=True, text=True, check=False,
-        )
-        return crlf.returncode == 0 and crlf.stdout.strip().lower() == "true"
-    return False
+    crlf = subprocess.run(
+        ["git", "-C", repo_root, "config", "--get", "core.autocrlf"],
+        capture_output=True, text=True, check=False,
+    )
+    if crlf.returncode != 0 or crlf.stdout.strip().lower() != "true":
+        return False
+    want = subprocess.run(
+        ["git", "-C", repo_root, "rev-parse", spec],
+        capture_output=True, text=True, check=False,
+    )
+    got = subprocess.run(
+        ["git", "-C", repo_root, "hash-object", "--path", git_rel, "--", os.path.abspath(disk_path)],
+        capture_output=True, text=True, check=False,
+    )
+    return want.returncode == 0 and got.returncode == 0 and want.stdout.strip() == got.stdout.strip()
 
 
 def _matches_git_checkout(repo_root, repo_url, commit, relpath, board_path):

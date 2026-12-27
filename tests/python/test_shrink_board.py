@@ -246,13 +246,13 @@ class PrivacyWarningTests(unittest.TestCase):
                     self.assertFalse(sb.is_in_corpus(alias_pcb, corpus_path=manifest))
             # Simulated Windows core.autocrlf=true checkout with CRLF on disk still matches its LF blob,
             # while binary blobs and modified content still require exact bytes.
-            subprocess.run(["git", "-C", clone_root, "config", "core.autocrlf", "true"], check=True)
-            with open(cloned, "wb") as f:
-                f.write(b"(kicad_pcb)\r\n")
-            self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
-            subprocess.run(["git", "-C", clone_root, "config", "core.autocrlf", "false"], check=True)
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+                subprocess.run(["git", "-C", clone_root, "config", "core.autocrlf", "true"], check=True)
+                with open(cloned, "wb") as f:
+                    f.write(b"(kicad_pcb)\r\n")
+                self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest))
+                subprocess.run(["git", "-C", clone_root, "config", "core.autocrlf", "false"], check=True)
                 self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
             with open(cloned, "wb") as f:
                 f.write(b"(kicad_pcb)\n")
@@ -317,6 +317,41 @@ class PrivacyWarningTests(unittest.TestCase):
             self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest))
             with open(dru_path, "w", encoding="utf-8", newline="\n") as f:
                 f.write("(version 1)\n")
+            # Under core.autocrlf=true, CRLF edits on files Git classifies as binary (via
+            # .gitattributes binary or Git's binary heuristic) must still trigger the warning.
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+                subprocess.run(["git", "-C", clone_root, "config", "core.autocrlf", "true"], check=True)
+                gitattr = os.path.join(clone_root, ".gitattributes")
+                for idx, (attr, blob) in enumerate((("*.kicad_pro binary\n", b"{\n}\n"),
+                                                    ("", b"\x01\x02\x03\x04\n"))):
+                    with open(gitattr, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(attr)
+                    with open(pro_path, "wb") as f:
+                        f.write(blob)
+                    subprocess.run(["git", "-C", clone_root, "add", ".gitattributes",
+                                    "hardware/hackrf-one/hackrf-one.kicad_pro"], check=True)
+                    subprocess.run(["git", "-C", clone_root, "-c", "commit.gpgsign=false",
+                                    "commit", "-q", "-m", "binary pro %d" % idx], check=True)
+                    bin_head = subprocess.check_output(["git", "-C", clone_root, "rev-parse", "HEAD"], text=True).strip()
+                    with open(manifest, "w", encoding="utf-8") as f:
+                        json.dump({
+                            "boards": [{
+                                "name": "hackrf-one",
+                                "repo": "https://github.com/greatscottgadgets/hackrf",
+                                "commit": bin_head,
+                                "path": "hardware/hackrf-one/hackrf-one.kicad_pcb",
+                            }]
+                        }, f)
+                    self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest), msg=idx)
+                    with open(pro_path, "wb") as f:
+                        f.write(blob.replace(b"\n", b"\r\n"))
+                    self.assertFalse(sb.is_in_corpus(cloned, corpus_path=manifest), msg=idx)
+                    with open(pro_path, "wb") as f:
+                        f.write(blob)
+                    self.assertTrue(sb.is_in_corpus(cloned, corpus_path=manifest), msg=idx)
+                    sidecar_head = bin_head
+                subprocess.run(["git", "-C", clone_root, "config", "core.autocrlf", "false"], check=True)
             real_head = sidecar_head
             # Untracked board inside the matching checkout still warns.
             untracked = os.path.join(clone_root, "hardware", "hackrf-one", "untracked.kicad_pcb")
