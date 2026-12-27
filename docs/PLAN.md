@@ -413,8 +413,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47, 16 | not started |
 | 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` (new) | 47 | not started |
 | 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | not started |
-| 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | in progress |
-| 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | in progress |
+| 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | done 2026-12-27 |
+| 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-27 |
 | 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
 | 55 | `item_on_disabled_layer` | agent, CI | `src/board.cpp`, `src/drc.cpp` | none | not started |
 | 56 | `unresolved_variable`, `generic_warning` and `generic_error` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 11 | not started |
@@ -426,7 +426,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 62 | The microvia sizes of a net class | agent, CI | `src/project.cpp`, `src/constraints.cpp` | none | not started |
 | 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | none | not started |
 | 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | not started |
-| 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | in progress |
+| 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | done 2026-12-27 |
 | 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | not started |
 | 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | not started |
 | 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 26 done, 5 in progress, 35 ready, 54 waiting. In progress: 15, 24, 52, 53, 65. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 80, 83, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
+120 items: 29 done, 2 in progress, 35 ready, 54 waiting. In progress: 15, 24. Ready now: 7, 10, 13, 18, 34, 36, 37, 38, 39, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 80, 83, 84, 85, 86, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113.
 
 ```mermaid
 flowchart LR
@@ -630,8 +630,8 @@ flowchart LR
     i51["51 A benchmark of the edit loop"]:::waiting
   end
   subgraph gL ["L: Board and item checks"]
-    i52["52 A scope map of all KiCad finding types"]:::busy
-    i53["53 track_angle and track_segment_length"]:::busy
+    i52["52 A scope map of all KiCad finding types"]:::done
+    i53["53 track_angle and track_segment_length"]:::done
     i54["54 invalid_outline and text_on_edge_cuts"]:::ready
     i55["55 item_on_disabled_layer"]:::ready
     i56["56 unresolved_variable, generic_warning and..."]:::waiting
@@ -645,7 +645,7 @@ flowchart LR
   end
   subgraph gM ["M: The rule language"]
     i64["64 fromTo()"]:::waiting
-    i65["65 memberOfGroup(), memberOfSheet() and..."]:::busy
+    i65["65 memberOfGroup(), memberOfSheet() and..."]:::done
     i66["66 getField() and footprint fields"]:::ready
     i67["67 Component classes"]:::ready
     i68["68 The 'A' and 'B' forms, and the old function..."]:::ready
@@ -2516,7 +2516,7 @@ KiCad 10.0.8 has 67 finding types (`pcbnew/drc/drc_item.cpp` at the tag, read on
 KiCad 10.0.9 also has 67 types. HyperDRC checks 16. Items 7 to 20 cover 20 more. This group adds the types that need no new
 geometry kernel. For each item, read the named provider at the tag first.
 
-#### 52. A scope map of all KiCad finding types (in progress)
+#### 52. A scope map of all KiCad finding types (done 2026-12-27)
 
 **Why:** The plan had no full list of KiCad's finding types. A type that KiCad adds is not seen.
 
@@ -2532,13 +2532,15 @@ geometry kernel. For each item, read the named provider at the tag first.
 
 **Done when:** The CI step is green, and `ROADMAP.md` shows a status for each of the 67 types.
 
-**State (2026-12-24):** The scope map includes the two checks in item 53. Both CI steps
-must still pass. KiCad 10.0.9 writes 62 of the 67 types to a new project. It omits
+**Result (2026-12-27).** Both map checks passed in
+[CI on `d1eaa161`](https://github.com/lfarrand/hyperdrc/actions/runs/51839424098/job/160266488192).
+The table in `ROADMAP.md` agrees with the map for all 67 finding types.
+KiCad 10.0.9 writes 62 of the 67 types to a new project. It omits
 `via_diameter`, `assertion_failure`, `padstack_invalid`, `generic_error` and `generic_warning`.
 The map marks each of these types with `"in_project": false`. The second CI step checks the
 reports for types that the project file does not list.
 
-#### 53. `track_angle` and `track_segment_length` (in progress)
+#### 53. `track_angle` and `track_segment_length` (done 2026-12-27)
 
 **Why:** A rule can limit the angle at a joint or the length of a track. Check each limit.
 
@@ -2552,9 +2554,11 @@ reports for types that the project file does not list.
 
 **Done when:** 0 missed and 0 extra for the two types.
 
-**In progress (2026-12-24, KiCad 10.0.9).** `src/track_checks.cpp`, `src/kicad_arc.cpp` and
-`Checker::track_angle_checks`. `src/kicad_arc.cpp` has the arc centre that `src/kicad_creep.cpp`
-had before. Each fact below was read in the source at the tag and confirmed with `kicad-cli`.
+**Result (2026-12-27).** On `d1eaa161`, HyperDRC and KiCad 10.0.9 agreed on all 110
+findings in scope on the five `track_*` boards. No finding was missing or extra.
+All severities agreed. The checks use `src/track_checks.cpp`, `src/kicad_arc.cpp` and
+`Checker::track_angle_checks`. The arc centre calculation moved from `src/kicad_creep.cpp`
+to `src/kicad_arc.cpp`.
 
 - *Angle.* KiCad takes two straight tracks on one layer whose copper meets and whose centre lines
   meet. When the joint is an end of both tracks, 180 degrees is straight on. Else the angle is
@@ -2766,7 +2770,7 @@ between pads (`pcbnew/connectivity/from_to_cache.cpp`).
 **Done when:** The fixture matches KiCad, and no rule with `fromTo()` is reported as not
 applied.
 
-#### 65. `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` (in progress)
+#### 65. `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` (done 2026-12-27)
 
 **Why:** Rules with these functions are not applied.
 
@@ -2779,7 +2783,9 @@ applied.
 
 **Done when:** The fixture matches KiCad.
 
-**In progress (2026-12-24).** Both checkers found 76 violations on `rule_members`.
+**Result (2026-12-27).** On `d1eaa161`, HyperDRC and KiCad 10.0.9 agreed on all 76
+findings in scope on `rule_members` and both findings on the three `group_*` boards.
+No finding was missing or extra. All severities agreed.
 The tests for F1 and F2 check the difference between a footprint and its pads.
 At y = 17 mm, KiCad reads all member lists and uses the last group identifier.
 The first four tracks give width findings. The fifth uses an old identifier.
