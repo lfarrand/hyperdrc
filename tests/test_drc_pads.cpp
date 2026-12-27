@@ -388,6 +388,35 @@ TEST_CASE("pad holes: hole to hole, co-located, sizes", "[drc][pads][holes]") {
         if (v.type == std::string(vt::kDrill) && v.required == Approx(2500000)) CHECK(v.actual == Approx(3000000));
 }
 
+TEST_CASE("a maximum annular width also applies to pads with the same number", "[drc][pads][holes]") {
+    const auto offset = [](int x, int number) {
+        return "(pad " + std::to_string(number) + " thru_hole circle (at " + std::to_string(x) +
+               R"( 0) (size 1.6 1.6) (drill 0.8 (offset 0.3 0)) (layers "*.Cu") (net "GND")))";
+    };
+    Pcb p;
+    p.raw(fp("J1", 0, 0, offset(0, 1) + offset(4, 1)));
+    p.raw(fp("J2", 10, 0, offset(0, 1) + offset(4, 2)));
+    p.raw(fp("J3", 20, 0, offset(0, 1)));
+    p.raw(fp("J4", 30, 0, offset(0, 1) + offset(0, 1)));
+    const Board b = read_board(p.str());
+    for (bool minimum : {false, true}) {
+        Rules r = rules0();
+        r.min_annular = 0;
+        const std::string bounds = minimum ? "(min 0.02mm) (max 0.05mm)" : "(max 0.05mm)";
+        r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule ring (constraint annular_width " + bounds + "))", names(b)));
+        std::vector<int> flagged;
+        for (const auto& v : check(b, r).violations) {
+            if (v.type != std::string(vt::kAnnular)) continue;
+            const int index = v.items.at(0).index;
+            flagged.push_back(index);
+            CHECK(v.actual == (index < 5 ? 96148 : 0));
+            CHECK(v.required == (index < 5 ? 50000 : 20000));
+        }
+        std::sort(flagged.begin(), flagged.end());
+        CHECK(flagged == (minimum ? std::vector<int>{0, 1, 2, 3, 4, 5, 6} : std::vector<int>{0, 1, 2, 3, 4}));
+    }
+}
+
 TEST_CASE("pad annular rings", "[drc][pads][holes]") {
     Rules r = rules0();
     r.min_annular = 150000;

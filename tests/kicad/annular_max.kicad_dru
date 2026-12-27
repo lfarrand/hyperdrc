@@ -1,0 +1,3 @@
+(version 1)
+(rule maximum (constraint annular_width (max 0.05mm)))
+(rule both (condition "A.NetName == 'B'") (constraint annular_width (min 0.02mm) (max 0.05mm)))

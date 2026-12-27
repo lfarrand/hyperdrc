@@ -602,6 +602,24 @@ def pad_rules():
     return b
 
 
+def annular_max():
+    """The board minimum is zero. A separate offset pad has a ring of 0.096148 mm.
+    Overlapping pads change the ring. The last two pairs also have an explicit minimum."""
+    b = Board("annular_max", severities={"holes_co_located": "error"}, dru="""(version 1)
+(rule maximum (constraint annular_width (max 0.05mm)))
+(rule both (condition "A.NetName == 'B'") (constraint annular_width (min 0.02mm) (max 0.05mm)))
+""")
+    b.outline(-5, -5, 75, 10)
+    for i, (net, second, distance) in enumerate([("A", "1", 4), ("A", "2", 4), ("A", None, 0),
+                                                  ("A", "1", 0), ("A", "1", 1.2),
+                                                  ("B", "1", 4), ("B", "1", 0)]):
+        body = ('(size 1.6 1.6) (drill 0.8 (offset 0.3 0)) (layers "*.Cu" "*.Mask")'
+                ' (net %d "%s")' % (b.net(net), net))
+        pads = [(num, "thru_hole", "circle", (x, 0), 0, body) for num, x in [("1", 0), (second, distance)] if num]
+        b.footprint("J%d" % (i + 1), 10 * i, 0, 0, pads)
+    return b
+
+
 def pad_holes():
     """Item 6: pad holes and slots. Hole to hole between pads and vias (slots don't count, nor
     two microvias), pads drilled at one place, pad hole sizes against the min and max (the
@@ -2181,7 +2199,7 @@ CREEPAGE_BOARDS = [creep_ties, creep_gap, creep_conditional, creep_slot, creep_n
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge,
               full_polygon, full_graphic, full_track, full_pad, full_circle]
 
-BOARDS = ARC_BOARDS + [polygon_ties, zone_ties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
+BOARDS = ARC_BOARDS + [polygon_ties, zone_ties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, annular_max, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit, hole_ties,
           zone_islands, straight_graphics, literal_classes, numeric_pad_net, rule_stack,

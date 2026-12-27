@@ -1321,13 +1321,13 @@ struct Checker {
                 if (c.kind == PadShapeKind::Circle || width >= mn) continue;
             }
             if (!handled || !overlapping.empty()) {
-                if (same.empty() || has_min) {
-                    if (overlapping.empty()) {
-                        if (const auto exact = pad_annulus(p, layer, rules.max_error)) width = *exact;
-                        else width = general_annulus(p, layer, same);
-                    } else {
-                        width = general_annulus(p, layer, same);
-                    }
+                // KiCad's implicit board minimum is present even when it is zero.
+                // A maximum alone still needs the width, also for same-number pads.
+                if (overlapping.empty()) {
+                    if (const auto exact = pad_annulus(p, layer, rules.max_error)) width = *exact;
+                    else width = general_annulus(p, layer, same);
+                } else {
+                    width = general_annulus(p, layer, same);
                 }
             }
             if (has_min && width < mn) report(vt::kAnnular, width, mn, -1, q);

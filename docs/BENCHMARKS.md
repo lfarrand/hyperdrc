@@ -79,7 +79,7 @@ number of occurrences. It checks the angle at the precision that KiCad prints.
 | One-Air-Max | 211 | 0 | 0 | 211 |
 | jetson-agx-thor-baseboard | 357 | 0 | 0 | 0 |
 
-The 91 test boards in `tests/kicad` include the following cases.
+The 95 test boards in `tests/kicad` include the following cases.
 
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types

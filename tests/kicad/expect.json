@@ -140,6 +140,12 @@
         "shorting_items/error": 4
       }
     },
+    "annular_max": {
+      "why": "A maximum alone checks the annular width of separate and overlapping offset pads with the same number. Compare a single pad, different numbers, a shared drill and rules with both limits.",
+      "kicad": {
+        "annular_width/error": 11
+      }
+    },
     "pad_holes": {
       "why": "pad holes: hole to hole between pads and vias but not slots or two microvias, pads drilled at one place, hole size min against a slot's narrow side and max against the long side (also for NPTH), annular rings of simple pads by KiCad's formula and of offset and custom pads measured, two same-number pads sharing a hole have none; two microvias exactly touching are a short (KiCad's connectivity needs overlap)",
       "kicad": {
