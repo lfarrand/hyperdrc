@@ -49,12 +49,6 @@ std::vector<kicad_int::P> pad_polygon(const PadCopper& c, Vec at, double angle, 
 // No value for shapes whose outer polygon we do not construct.
 std::optional<double> pad_bounding_diameter(const Pad& pad, double max_error);
 
-// KiCad 10.0.9's slow-path annular width for a single pad on one layer
-// (drc_test_provider_annular_width.cpp): TransformShapeToPolygon(ERROR_INSIDE), Collide(pos),
-// SHAPE_POLY_SET::NearestPoints(slot), and EuclideanNorm. Empty when the shape is custom, invalid,
-// or outside KiCad's integer coordinate range.
-std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error);
-
 // SHAPE_LINE_CHAIN_BASE::PointInside with zero accuracy.
 bool inside_pad_polygon(const std::vector<kicad_int::P>& poly, kicad_int::P p);
 

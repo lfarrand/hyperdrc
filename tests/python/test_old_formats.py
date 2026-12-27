@@ -481,7 +481,8 @@ class FormatTests(Base):
         path = self.write("kicad5/b.kicad_pcb", text)
         rc, out, err = self.main([path], subprocess.run, cli=bench.find_kicad_cli())
         self.assertEqual((rc, err), (0, ""), out)
-        self.assertIn("| 20171130 | 1 | 3 | 3 |", out)
+        # The board also has no outline. Both versions must report that fault.
+        self.assertIn("| 20171130 | 1 | 4 | 4 |", out)
 
 
 if __name__ == "__main__":

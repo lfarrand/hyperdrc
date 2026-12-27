@@ -51,6 +51,10 @@ std::string item_uuid(const Board& b, ItemRef r) {
         case ItemKind::Zone: return canonical_uuid(b.zones[at(r.index)].uuid);
         case ItemKind::Graphic: return canonical_uuid(b.graphics[at(r.index)].uuid);
         case ItemKind::Text: return canonical_uuid(b.texts[at(r.index)].uuid);
+        case ItemKind::Disabled: return canonical_uuid(b.disabled_items[at(r.index)].uuid);
+        case ItemKind::Outline: return canonical_uuid(b.outline[at(r.index)].uuid);
+        case ItemKind::EdgeText: return canonical_uuid(b.edge_texts[at(r.index)].uuid);
+        case ItemKind::Board: return std::string(kNilUuid);
         case ItemKind::Footprint: return canonical_uuid(b.footprints[at(r.index)].uuid);
     }
     return "";
@@ -548,6 +552,10 @@ P MarkerFinder::position(ItemRef r) const {
         case ItemKind::Pad: return to_p(b_.pads[at(r.index)].at);
         case ItemKind::Graphic: return to_p(graphic_position(b_.graphics[at(r.index)].geom));
         case ItemKind::Text: return to_p(b_.texts[at(r.index)].at);
+        case ItemKind::Disabled: return to_p(b_.disabled_items[at(r.index)].at);
+        case ItemKind::Outline: return to_p(b_.outline[at(r.index)].a);
+        case ItemKind::EdgeText: return to_p(b_.edge_texts[at(r.index)].at);
+        case ItemKind::Board: return {};
         case ItemKind::Footprint: return to_p(b_.footprints[at(r.index)].at);
         case ItemKind::Zone: {
             const auto& rings = b_.zones[at(r.index)].outline;

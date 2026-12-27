@@ -225,10 +225,8 @@ private:
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
             const Via& v = b_.vias[i];
             bored_layers_ |= v.bores.layers;
-            const std::uint64_t vl = v.disabled_endpoints ? v.enabled_layers : span(v.layer_from, v.layer_to);
-            const std::uint64_t vr = v.disabled_endpoints ? v.conn_layers : span(v.layer_from, v.layer_to);
             via_id_.push_back(add(Kind::Via, static_cast<int>(i), segment_box(v.at, v.at, std::ceil(std::max(v.widest(), v.drill) / 2)),
-                                  vl, vr, v.net));
+                                  v.layers & v.span, v.span, v.net));
         }
         for (std::size_t i = 0; i < b_.pads.size(); ++i) {
             const Pad& p = b_.pads[i];
@@ -290,8 +288,8 @@ private:
         if (it.kind == Kind::Via) {
             const Via& v = b_.vias[static_cast<std::size_t>(it.index)];
             u = v.unused;
-            start = v.drill_start;
-            end = v.drill_end;
+            start = v.layer_from;
+            end = v.layer_to;
         } else {
             u = b_.pads[static_cast<std::size_t>(it.index)].unused;
         }
@@ -689,9 +687,8 @@ private:
         out.via.resize(b_.vias.size());
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
             const Via& v = b_.vias[i];
-            // PCB_VIA::FlashLayer returns false where IsOnLayer (canonical [start, end]) is false.
-            const std::uint64_t on = items_[via_id_[i]].layers & items_[via_id_[i]].range;
-            const std::uint64_t ends = bit(v.drill_start) | bit(v.drill_end);
+            const std::uint64_t on = items_[via_id_[i]].layers;
+            const std::uint64_t ends = bit(v.layer_from) | bit(v.layer_to);
             std::uint64_t keep = on;
             switch (v.unused) {
                 case UnusedLayers::KeepAll: break;
@@ -1024,7 +1021,14 @@ Connectivity compute_connectivity(const Board& b, bool propagate, bool track_lin
 // A via alone cannot supply one. HasSingleConnection counts all neighbours.
 std::vector<std::vector<IslandState>> island_states(const Board& b, const CopperGraph& graph) {
     std::vector<std::vector<IslandState>> states;
-    for (const auto& z : b.zones) states.emplace_back(z.fills.size(), IslandState::Connected);
+    // FillIsolatedIslandsMap reports each copper island outside the graph.
+    // Build omits disabled layers. Footprint zones have no entry in the map.
+    for (const auto& z : b.zones) {
+        auto& state = states.emplace_back(z.fills.size(), IslandState::Connected);
+        if (z.footprint < 0 && !z.rule_area && !z.teardrop)
+            for (std::size_t i = 0; i < z.fills.size(); ++i)
+                if (b.disabled(z.fills[i].layer) && !z.fills[i].poly.empty()) state[i] = IslandState::Isolated;
+    }
     std::vector<bool> has_pad(graph.clusters);
     for (const auto& node : graph.nodes)
         if (node.kind == CopperKind::Pad && node.cluster >= 0 && !is_free_pad(b, b.pads[node.index]))
@@ -1045,7 +1049,7 @@ RatsnestResult find_unconnected(const Board& b, const CopperGraph& g) {
     std::map<int, std::vector<int>> nets;
     auto pad_on_copper = [&](int idx) {
         const Pad& p = b.pads[static_cast<std::size_t>(idx)];
-        if (!p.all_copper) return false;
+        if (!p.layers && !p.disabled) return false;
         if (p.attr == PadAttr::NPTH)
             for (const PadCopper& c : p.copper)
                 if (!npth_has_copper(p, c)) return false;
@@ -1053,8 +1057,11 @@ RatsnestResult find_unconnected(const Board& b, const CopperGraph& g) {
     };
     for (std::uint32_t i = 0; i < g.nodes.size(); ++i) {
         const auto& n = g.nodes[i];
+        // CN_LIST keeps track and via anchors even on disabled layers. The enabled
+        // mask limits which items can touch, not which nets have missing connections.
         if (n.cluster < 0 || n.kind == Kind::Island) continue;
-        if (!n.layers && n.kind == Kind::Pad && !pad_on_copper(n.index)) continue;
+        if (!n.layers && n.kind != Kind::Graphic && n.kind != Kind::Track && n.kind != Kind::Via &&
+            !(n.kind == Kind::Pad && pad_on_copper(n.index))) continue;
         auto& c = members[n.cluster];
         if (c.empty()) nets[n.net].push_back(n.cluster);
         c.push_back(i);

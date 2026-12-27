@@ -56,20 +56,20 @@ constexpr TypeInfo kTypes[] = {
     {"courtyards_overlap", "Courtyards overlap", true},
     {"missing_courtyard", "Footprint has no courtyard defined", true},
     {"malformed_courtyard", "Footprint has malformed courtyard", true},
-    {"invalid_outline", "Board has malformed outline"},
+    {"invalid_outline", "Board has malformed outline", true},
     {"copper_sliver", "Copper sliver"},
     {"solder_mask_bridge", "Solder mask aperture bridges items with different nets"},
     {"connection_width", "Copper connection too narrow"},
     {"track_on_post_machined_layer", "Track connected to post-machined or backdrilled layer", true},
     {"track_not_centered_on_via", "Track endpoint not centered on via", true},
     {"tuning_profile_track_geometries", "Tuning profile track geometries"},
-    {"duplicate_footprints", "Duplicate footprints", false, List::Parity},
-    {"missing_footprint", "Missing footprint", false, List::Parity},
-    {"extra_footprint", "Extra footprint", false, List::Parity},
-    {"footprint_symbol_mismatch", "Footprint attributes don't match symbol", false, List::Parity},
-    {"footprint_symbol_field_mismatch", "Footprint field does not match symbol field", false, List::Parity},
-    {"footprint_filters_mismatch", "Footprint doesn't match symbol's footprint filters", false, List::Parity},
-    {"net_conflict", "Pad net doesn't match schematic", false, List::Parity},
+    {"duplicate_footprints", "Duplicate footprints", true, List::Parity},
+    {"missing_footprint", "Missing footprint", true, List::Parity},
+    {"extra_footprint", "Extra footprint", true, List::Parity},
+    {"footprint_symbol_mismatch", "Footprint attributes don't match symbol", true, List::Parity},
+    {"footprint_symbol_field_mismatch", "Footprint field does not match symbol field", true, List::Parity},
+    {"footprint_filters_mismatch", "Footprint doesn't match symbol's footprint filters", true, List::Parity},
+    {"net_conflict", "Pad net doesn't match schematic", true, List::Parity},
     {"unconnected_items", "Missing connection between items", true, List::Unconnected},
     {"length_out_of_range", "Track length out of range", true},
     {"skew_out_of_range", "Skew between tracks out of range", true},
@@ -84,27 +84,29 @@ constexpr TypeInfo kTypes[] = {
     {"mirrored_text_on_front_layer", "Mirrored text on front layer", true},
     {"nonmirrored_text_on_back_layer", "Non-Mirrored text on back layer", true},
     {"items_not_allowed", "Items not allowed", true},
-    {"text_on_edge_cuts", "Text or graphic on Edge.Cuts layer"},
+    {"text_on_edge_cuts", "Text or graphic on Edge.Cuts layer", true},
     {"zones_intersect", "Copper zones intersect"},
     {"isolated_copper", "Isolated copper fill", true},
-    {"footprint", "Footprint is not valid"},
-    {"padstack", "Padstack is questionable"},
+    {"footprint", "Footprint is not valid", true},
+    {"padstack", "Padstack is questionable", true},
     {"pth_inside_courtyard", "PTH inside courtyard", true},
     {"npth_inside_courtyard", "NPTH inside courtyard", true},
-    {"item_on_disabled_layer", "Item on a disabled copper layer"},
+    {"item_on_disabled_layer", "Item on a disabled copper layer", true},
     {"unresolved_variable", "Unresolved text variable"},
-    {"footprint_type_mismatch", "Footprint component type doesn't match footprint pads"},
+    {"footprint_type_mismatch", "Footprint component type doesn't match footprint pads", true},
     {"lib_footprint_issues", "Footprint not found in libraries"},
     {"lib_footprint_mismatch", "Footprint doesn't match copy in library"},
-    {"through_hole_pad_without_hole", "Through hole pad has no hole"},
+    {"through_hole_pad_without_hole", "Through hole pad has no hole", true},
     {"missing_tuning_profile", "Missing tuning profile", true},
-    {"padstack_invalid", "Padstack is not valid"},
+    {"padstack_invalid", "Padstack is not valid", true},
 };
-// Not in that list, so KiCad never names it as an ignored check.
+// Not in that list, so KiCad never names them as ignored checks.
 constexpr TypeInfo kViaDiameter = {"via_diameter", "Via diameter", true};
+constexpr TypeInfo kAssertion = {"assertion_failure", "Assertion failure", true};
 
 const TypeInfo* type_info(std::string_view key) {
     if (key == kViaDiameter.key) return &kViaDiameter;
+    if (key == kAssertion.key) return &kAssertion;
     for (const TypeInfo& t : kTypes)
         if (key == t.key) return &t;
     return nullptr;
@@ -191,6 +193,25 @@ public:
                                    t.kind == Text::Dimension || t.kind == Text::Leader ? "Dimension" : "PCB text";
                 return std::string(kind) + " '" + t.value + "' on " + layer(t.layer);
             }
+            case ItemKind::Disabled: {
+                const DisabledItem& d = at(b_.disabled_items, r.index);
+                return kicad_item_desc(d.kind, d.text, d.field, d.footprint, d.net, layer(d.layer));
+            }
+            case ItemKind::Outline: {
+                const OutlineGraphic& g = at(b_.outline, r.index);
+                const std::string k = g.kind_name.size() > 3 ? g.kind_name.substr(3) : g.kind_name;
+                std::string s = k == "arc" ? "Arc" : k == "circle" ? "Circle" : k == "rect" ? "Rectangle" :
+                                k == "poly" ? "Polygon" : k == "curve" ? "Curve" : "Segment";
+                if (k == "rect" && g.footprint >= 0 && std::fmod(at(b_.footprints, g.footprint).angle, 90.0) != 0) s = "Polygon";
+                if (g.footprint >= 0) s += " of " + at(b_.footprints, g.footprint).reference;
+                return s + " on " + (b_.edge_user_name.empty() ? "Edge.Cuts" : b_.edge_user_name);
+            }
+            case ItemKind::EdgeText: {
+                const EdgeText& t = at(b_.edge_texts, r.index);
+                return kicad_item_desc(t.kind, t.text, t.field, t.footprint, 0,
+                                       b_.edge_user_name.empty() ? std::string("Edge.Cuts") : b_.edge_user_name);
+            }
+            case ItemKind::Board: return "Board";
             case ItemKind::Footprint: break;
         }
         const std::string& ref = at(b_.footprints, r.index).reference;
@@ -215,6 +236,10 @@ public:
                 return graphic_position(at(b_.graphics, r.index).geom);
             }
             case ItemKind::Text: return at(b_.texts, r.index).at;
+            case ItemKind::Disabled: return at(b_.disabled_items, r.index).at;
+            case ItemKind::Outline: return at(b_.outline, r.index).report_pos;
+            case ItemKind::EdgeText: return at(b_.edge_texts, r.index).at;
+            case ItemKind::Board: return {};
             case ItemKind::Footprint: break;
         }
         return at(b_.footprints, r.index).at;
@@ -229,6 +254,13 @@ public:
             case ItemKind::Zone: return at(b_.zones, r.index).uuid;
             case ItemKind::Graphic: return at(b_.graphics, r.index).uuid;
             case ItemKind::Text: return at(b_.texts, r.index).uuid;
+            case ItemKind::Disabled: return at(b_.disabled_items, r.index).uuid;
+            case ItemKind::Outline: return at(b_.outline, r.index).uuid;
+            case ItemKind::EdgeText: return at(b_.edge_texts, r.index).uuid;
+            case ItemKind::Board: {
+                static const std::string kNil = "00000000-0000-0000-0000-000000000000";
+                return kNil;
+            }
             case ItemKind::Footprint: break;
         }
         return at(b_.footprints, r.index).uuid;
@@ -246,6 +278,10 @@ public:
             case ItemKind::Graphic: return at(b_.graphics, r.index).net;
             case ItemKind::Text:
             case ItemKind::Edge:
+            case ItemKind::Disabled:
+            case ItemKind::Outline:
+            case ItemKind::EdgeText:
+            case ItemKind::Board:
             case ItemKind::Footprint: break;
         }
         return 0;
@@ -260,7 +296,7 @@ public:
         auto limit = [&](const char* what) { return limit_text(s.name, what, v.required, actual); };
         std::string text;
         if (v.type == vt::kShorting) {
-            if (!v.rule_label.empty()) return {};  // net-tie pad groups
+            if (!v.rule_label.empty() || !v.message.empty()) return {};  // net-tie pad groups
             text = "(nets " + (v.items.empty() ? "" : raw_net(net_of(v, 0))) + " and " + (v.items.size() < 2 ? "" : raw_net(net_of(v, 1))) + ")";
         } else if (v.type == vt::kNotAllowed) {
             // KiCad tests tracks against keepouts apart from the rules, and names no area.
@@ -323,8 +359,16 @@ public:
             text = limit("creepage");
         } else if (v.type == vt::kCourtyardsOverlap) {
             if (v.required > 0) text = limit("clearance");
-        } else if (v.type == vt::kMalformedCourtyard) {
-            if (!v.detail.empty()) text = "(" + v.detail + ")";
+        } else if (v.type == vt::kMalformedCourtyard || v.type == vt::kInvalidOutline) {
+            if (!v.detail.empty()) text = v.detail[0] == '(' ? v.detail : "(" + v.detail + ")";
+        } else if (v.type == vt::kAssertion) {
+            if (!s.name.empty()) text = "(" + s.name + ")";
+        } else if (v.type == vt::kDisabledLayer) {
+            const std::string l = layer(v.layer);
+            if (!l.empty()) text = "(layer " + l + ")";
+        } else if (v.type == vt::kPadstack || v.type == vt::kPadstackInvalid || v.type == vt::kPadWithoutHole ||
+                   v.type == vt::kFootprint || v.type == vt::kFootprintTypeMismatch) {
+            if (!v.message.empty()) text = v.message[0] == '(' ? v.message : "(" + v.message + ")";
         }
         return {text, s.rule, s.has_rule};
     }
@@ -343,14 +387,15 @@ private:
     std::string net_text(int net) const { return "[" + (raw_name(net).empty() ? "<no net>" : kicad_unescape(raw_name(net))) + "]"; }
 
     std::string layer(int l) const {
-        const auto i = static_cast<std::size_t>(l);
         if (l < 0) return "";
-        if (i >= b_.copper_layers.size()) {
-            const auto other = i - b_.copper_layers.size();
-            if (other >= b_.other_layers.size()) return "";
-            const auto& [name, user] = b_.other_layers[other];
+        if (l >= kTechLayer) {
+            const auto other = static_cast<std::size_t>(l - kTechLayer);
+            if (other >= b_.tech_layers.size()) return "";
+            const auto& [name, user] = b_.tech_layers[other];
             return user.empty() ? name : user;
         }
+        const auto i = static_cast<std::size_t>(l);
+        if (i >= b_.copper_layers.size()) return std::string(b_.layer_name(l));
         return i < b_.copper_user_names.size() && !b_.copper_user_names[i].empty() ? b_.copper_user_names[i] : b_.copper_layers[i];
     }
 
@@ -406,22 +451,45 @@ private:
         return "P" + name + " on " + (on.empty() ? "no layers" : layer(on[0]) + (on.size() > 1 ? " and others" : ""));
     }
 
-    std::string zone(const Zone& z, int net) const {
-        std::vector<int> on = layers_of(z.layers);
-        if (z.other_layers) {
-            for (std::size_t i = 0; i < b_.other_layers.size(); ++i) {
-                const int bit = non_copper_layer_index(b_.other_layers[i].first);
-                if (bit >= 0 && (z.other_layers >> bit & 1u)) on.push_back(static_cast<int>(b_.copper_layers.size() + i));
-            }
+    std::string kicad_item_desc(const std::string& kind, const std::string& text, const std::string& field,
+                                int footprint, int net, const std::string& lay) const {
+        const std::string ref = footprint >= 0 ? at(b_.footprints, footprint).reference : std::string{};
+        if (kind == "target") return "Target";
+        if (kind == "table") return (field.empty() ? std::string("0") : field) + " column table";
+        if (kind == "gr_text") return "PCB text '" + text + "' on " + lay;
+        if (kind == "gr_text_box" || kind == "fp_text_box") return "PCB text box '" + text + "' on " + lay;
+        if (kind == "dimension") return "Dimension '" + text + "' on " + lay;
+        if (kind == "barcode") return "Barcode '" + text + "' on " + lay;
+        if (kind == "property") return field + " field of " + ref + " (" + text + ")";
+        if (kind == "fp_text") return "Footprint text of " + ref + " (" + text + ")";
+        if (kind.rfind("gr_", 0) == 0 || kind.rfind("fp_", 0) == 0) {
+            const std::string k = kind.substr(3);
+            std::string s = k == "arc" ? "Arc" : k == "circle" ? "Circle" : k == "rect" ? "Rectangle" :
+                            k == "poly" ? "Polygon" : k == "curve" ? "Curve" : "Segment";
+            s += " " + net_text(net);
+            if (footprint >= 0) s += " of " + ref;
+            return s + " on " + lay;
         }
+        return kind + " on " + lay;
+    }
+
+    std::string zone(const Zone& z, int net) const {
+        std::vector<std::string> names;
+        for (int l : layers_of(z.layers)) names.push_back(layer(l));
+        const int n_cu = static_cast<int>(b_.copper_layers.size());
+        const int n_all = std::min(static_cast<int>(b_.copper_layers.size() + b_.disabled_layers.size()), 64);
+        for (int l = n_cu; l < n_all; ++l)
+            if (z.layers >> l & 1u) names.push_back(layer(l));
+        for (int tl : z.tech_layers) names.push_back(layer(kTechLayer + tl));
         std::string where;
-        if (!on.empty()) where = "on " + layer(on[0]);
-        if (on.size() == 2) where += " and " + layer(on[1]);
-        if (on.size() == 3) where += ", " + layer(on[1]) + " and " + layer(on[2]);
-        if (on.size() > 3) where += ", " + layer(on[1]) + " and " + std::to_string(on.size() - 2) + " more";
+        if (!names.empty()) where = "on " + names[0];
+        if (names.size() == 2) where += " and " + names[1];
+        if (names.size() == 3) where += ", " + names[1] + " and " + names[2];
+        if (names.size() > 3) where += ", " + names[1] + " and " + std::to_string(names.size() - 2) + " more";
         if (z.rule_area) return z.name.empty() ? "Rule Area " + where : "Rule area '" + z.name + "' " + where;
-        if (z.teardrop) return "Teardrop " + net_text(net) + " " + where;
-        return "Zone " + (z.name.empty() ? "" : "'" + z.name + "' ") + net_text(net) + " " + where + ", priority " + std::to_string(z.priority);
+        const int znet = z.layers == 0 ? 0 : net;  // non-copper zones have no net in KiCad
+        if (z.teardrop) return "Teardrop " + net_text(znet) + " " + where;
+        return "Zone " + (z.name.empty() ? "" : "'" + z.name + "' ") + net_text(znet) + " " + where + ", priority " + std::to_string(z.priority);
     }
 
     bool is_custom_rule(const Violation& v) const {
@@ -458,7 +526,13 @@ private:
         // KiCad decides these two by the clearance, but its finding has no more to say.
         if (v.type == vt::kShorting || v.type == vt::kHolesColocated || v.type == vt::kCourtyardsOverlap ||
             v.type == vt::kMissingCourtyard || v.type == vt::kMalformedCourtyard || v.type == vt::kPthInCourtyard ||
-            v.type == vt::kNpthInCourtyard || v.type == vt::kPostMachined || v.type == vt::kViaCentre)
+            v.type == vt::kNpthInCourtyard || v.type == vt::kPostMachined || v.type == vt::kViaCentre ||
+            v.type == vt::kInvalidOutline || v.type == vt::kTextOnEdge || v.type == vt::kDisabledLayer ||
+            v.type == vt::kPadstack || v.type == vt::kPadstackInvalid || v.type == vt::kPadWithoutHole ||
+            v.type == vt::kFootprint || v.type == vt::kFootprintTypeMismatch ||
+            v.type == vt::kDuplicateFootprints || v.type == vt::kMissingFootprint || v.type == vt::kExtraFootprint ||
+            v.type == vt::kNetConflict || v.type == vt::kSymbolMismatch || v.type == vt::kFieldMismatch ||
+            v.type == vt::kFiltersMismatch)
             return {};
         if (v.type == vt::kTracksCrossing) {
             const Source s = class_source(v).second;
@@ -589,7 +663,7 @@ Violation in_kicad_order(const Violation& v, const Describer& d) {
     bool swap = v.outline == 1 || v.hole_first;
     // Footprint net-tie checks name the graphic before the pad. Two pads keep
     // the order in which the footprint check found them.
-    if (v.type == vt::kShorting && !v.rule_label.empty()) swap = v.items[1].kind == ItemKind::Graphic;
+    if (v.type == vt::kShorting && (!v.rule_label.empty() || !v.message.empty())) swap = v.items[1].kind == ItemKind::Graphic;
     else if (by_id && zones) swap = v.items[0].kind == ItemKind::Zone && v.items[1].kind != ItemKind::Zone;
     else if (by_id) swap = kicad_uuid(d.uuid(v.items[1])) < kicad_uuid(d.uuid(v.items[0]));
     if (swap) {
@@ -717,18 +791,21 @@ KicadReport make_kicad_report(const Board& b, const Rules& rules, const DrcResul
         if (f.severity != "warning") f.severity = "error";
         if (f.excluded ? !opt.exclusions : f.severity == "error" ? !opt.errors : !opt.warnings) continue;
         const TypeInfo* type = type_info(v.type);
+        const List list = type ? type->list : List::Violations;
         const Source detail = d.detail(v);
         f.description = type ? type->title : v.type;
         if (v.type == vt::kViaCount) f.description = v.actual > v.required ? "Too many vias on a connection" : "Too few vias on a connection";
         if (v.type == vt::kMissingProfile) f.description = v.rule_label;
+        if (list == List::Parity && !v.message.empty()) f.description = v.message;
         if (!detail.name.empty()) f.description += " " + detail.name;
         f.rule = detail.rule;
         f.has_rule = detail.has_rule;
         // The native via count report keeps the full selection. KiCad names one witness.
         const std::size_t witnesses = v.type == vt::kViaCount ? 1 : 2;
-        for (std::size_t k = 0; k < v.items.size() && k < witnesses; ++k)
+        for (std::size_t k = 0; k < v.items.size() && k < witnesses; ++k) {
+            if (v.items[k].kind == ItemKind::Disabled && at(b.disabled_items, v.items[k].index).kicad_unnamed) continue;
             f.items.push_back({kicad_uuid(d.uuid(v.items[k])), d.item(v.items[k], d.net_of(v, k)), d.position(v.items[k])});
-        const List list = type ? type->list : List::Violations;
+        }
         (list == List::Unconnected ? out.unconnected_items : list == List::Parity ? out.schematic_parity : out.violations).push_back(std::move(f));
     }
     for (auto* list : {&out.violations, &out.unconnected_items, &out.schematic_parity})

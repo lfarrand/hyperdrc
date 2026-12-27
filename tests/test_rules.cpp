@@ -34,6 +34,26 @@ TEST_CASE("net class patterns use character boundaries and KiCad anchors", "[rul
     CHECK_FALSE(matches("A|B", "XXB"));
     CHECK_FALSE(matches("(A|B)", "AXX"));
     CHECK(matches("^A|B$", "B"));
+    // The wildcard misses. The regex can skip the literal prefix or its last character.
+    CHECK(matches("A|B", "B"));
+    CHECK(matches("AB|AC", "AC"));
+    CHECK(matches("AB?C", "AC"));
+    CHECK(matches("AB*C", "AC"));
+    CHECK(matches("^AB", "AB"));
+    CHECK(matches(R"(A\?)", "A?"));
+    // The wildcard treats the anchor and backslash as literal characters.
+    CHECK(matches("^AB", "^AB"));
+    CHECK(matches(R"(A\?)", R"(A\B)"));
+    CHECK(matches("prefix|B", "B"));
+    CHECK(matches("/bus.DQ", "/bus-DQ"));
+    CHECK_FALSE(matches("/bus.DQ", "/aux-DQ"));
+    CHECK(matches("name?", "nam"));
+    CHECK(matches("name*", "nam"));
+    CHECK(matches("name{", "name{"));
+    CHECK(matches("name?", "name1"));
+    CHECK(matches("A*B", "B"));
+    CHECK(matches("AX[BC]", "AXB"));
+    CHECK(matches("A\xc3\xa9?", "A"));
     for (const auto& net : {"AX", "A\xc3\xa9", "A\xe4\xb8\xad", "A\xf0\x9f\x9a\x80"}) {
         CHECK(matches("A?", net));
         CHECK(matches("A.", net));
@@ -505,7 +525,14 @@ TEST_CASE("the pattern selects the via drill in whole characters", "[class_drill
     CHECK(drill(R"(A\351)", "A\xc3\xa9") == 390000);
     CHECK(drill("A+", std::string(257, 'A')) == 390000);
     CHECK(drill("A+", std::string(256, 'A') + "X") == 220000);
-    CHECK_FALSE(drill("A.+", std::string(257, 'A')));
+    CHECK(drill("AB+", "A" + std::string(257, 'B')) == 390000);
+    CHECK(drill("AB+", "Z" + std::string(257, 'B')) == 220000);
+    CHECK(drill("AB(CD)+", "AB" + std::string(130, 'C')) == 220000);
+    CHECK(drill("AB+[12]", "A" + std::string(256, 'B') + "2") == 390000);
+    CHECK(drill("AB+[12]", "Z" + std::string(256, 'B') + "2") == 220000);
+    CHECK(drill("N|A|B", "A" + std::string(257, 'X')) == 390000);
+    CHECK(drill("A.+", std::string(257, 'A')) == std::nullopt);
+    CHECK_FALSE(drill("A.+", "Z" + std::string(256, 'A')));
     CHECK(drill("A*", std::string(257, 'A')) == 390000);
     CHECK(drill(R"(A\xE9)", "A\xc3\xa9") == 390000);
     CHECK(drill(R"(A\u0100)", "A\xc3\xa9") == 220000);

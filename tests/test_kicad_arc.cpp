@@ -296,7 +296,7 @@ TEST_CASE("KiCad tests for a straight arc before it turns a graphic", "[board][k
           "(fp_arc " + arc + " (layer Edge.Cuts)) "
           "(pad 1 smd custom (at 0 0 90) (size 0.2 0.2) (layers F.Cu) (options (anchor circle)) "
           "(primitives (gr_arc " + arc + " (width 0.2)))))");
-    const Board b = read_board(p.str());
+    const Board b = read_board(p.bare());  // The footprint already supplies the only edge.
     CHECK_FALSE(b.incomplete_geometry);
     REQUIRE(b.edges.size() == 1);
     CHECK_FALSE(b.edges.front().curved);

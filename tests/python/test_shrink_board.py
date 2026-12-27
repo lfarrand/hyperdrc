@@ -843,6 +843,7 @@ class CliAndModesTests(unittest.TestCase):
                     "board": {
                         "design_settings": {
                             "rule_severities": {
+                                "invalid_outline": "ignore",
                                 "track_dangling": "ignore",
                                 "via_dangling": "ignore",
                                 "unconnected_items": "ignore",

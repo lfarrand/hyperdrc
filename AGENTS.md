@@ -205,6 +205,12 @@ edit. This file holds the standing rules. What to build next is in
   compared by those names. The report therefore names each item's net as checked
   (`Violation::nets`), not as in the file: a via re-netted by propagation once showed as a
   missed and an extra creepage finding with the same distance (`tests/kicad/creep_renet`).
+- KiCad gives a new random uuid to each item of a board file that has none (files from KiCad 5),
+  and pads a short `tstamp` to a full uuid. Findings on such a file cannot be matched by uuid. For
+  a fixture of an old format, use a version that writes full uuids (20210108: `schematic_parity_old`).
+- KiCad's schematic parity messages are part of the comparison. One has the wrong arguments in
+  KiCad (`Value (R5) doesn't match symbol value (2k2)`: the reference and the footprint's value).
+  HyperDRC keeps the text as KiCad writes it. Do not correct it.
 - KiCad's creepage check runs out of memory on the MPS board; `bench.py --no-creepage` takes
   those constraints out for the comparison (hyperdrc's creepage findings are then counted
   apart, not compared).
@@ -238,6 +244,8 @@ edit. This file holds the standing rules. What to build next is in
   included: `tests/test_kicad_creep.cpp` works each function by hand, and
   `tests/kicad/creep_kicad_arcs` pins KiCad's answers. Lee's decision (PLAN section 3).
   An arc against a curved wall makes the report incomplete (PLAN item 15).
+  For a full ring by a round wall, check KiCad's outer circle and end cap.
+  If neither gives a path, there is no missing connection for that pair.
   For an arc against a track, KiCad 10.0.9 keeps the shortest path by value
   (`creep_arc_ends`). Item 25 lists the limits for backdrilled copper.
 - In the physical creepage model the gap between two nets bounds nothing, because a path

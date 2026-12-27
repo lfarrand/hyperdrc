@@ -13,6 +13,9 @@ add_executable(hd_tests
   test_board.cpp
   test_item_kinds.cpp
   test_rules.cpp
+  test_kicad_text.cpp
+  test_netlist.cpp
+  test_schematic_parity.cpp
   test_json.cpp
   test_project.cpp
   test_dru.cpp
@@ -29,17 +32,22 @@ add_executable(hd_tests
   test_kicad_arc.cpp
   test_kicad_collide.cpp
   test_exclusions.cpp
+  test_kicad_poly.cpp
+  test_padstack.cpp
   test_kicad_arc_collide.cpp
-  test_kicad_int.cpp
   test_drc_zones.cpp
   test_areas.cpp
   test_courtyard.cpp
   test_drc_areas.cpp
+  test_drc_assertions.cpp
+  test_disabled_layers.cpp
   test_drc_courtyards.cpp
   test_drc_creepage.cpp
   test_kicad_creep.cpp
   test_kicad_ties.cpp
   test_track_checks.cpp
+  test_kicad_shapes.cpp
+  test_outline.cpp
   test_via_count.cpp
   test_diffpair.cpp
   test_text.cpp

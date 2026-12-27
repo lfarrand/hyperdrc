@@ -92,6 +92,59 @@ TEST_CASE("which parameters a net class sets", "[project]") {
     CHECK(r.default_tuning_profile);
 }
 
+TEST_CASE("the microvia diameter of a net's classes replaces the board minimum", "[project]") {
+    auto project = [](const std::string& default_class) {
+        return R"({"board": {"design_settings": {"rules": {"min_microvia_diameter": 0.2, "min_microvia_drill": 0.1}}},
+          "net_settings": {"classes": [)" + default_class + R"(
+            {"name": "Large", "microvia_diameter": 0.35, "microvia_drill": 0.15, "priority": 0},
+            {"name": "Small", "microvia_diameter": 0.15, "microvia_drill": 0.05, "priority": 1},
+            {"name": "Plain", "clearance": 0.1, "priority": 2}],
+          "netclass_assignments": {"BOTH": ["Small", "Large"], "PLAIN_SMALL": ["Plain", "Small"], "GHOST": ["Ghost"],
+                                   "PLAIN": ["Plain"], "DEF": ["Default"], "DEF_SMALL": ["Default", "Small"]},
+          "netclass_patterns": [{"netclass": "Large", "pattern": "L*"}, {"netclass": "Small", "pattern": "S*"}]}})";
+    };
+    auto minimum = [](const Rules& r, const char* net) { return r.min_microvia_diameter_in(r.classes_by_priority(net)); };
+    auto load = [&](const std::string& default_class) {
+        Rules r;
+        std::vector<std::string> notes;
+        apply_project(parse_json(project(default_class)), r, notes);
+        // The classes that set a value are the same whatever Default says.
+        CHECK(minimum(r, "L1") == 350000);
+        CHECK(minimum(r, "S1") == 150000);  // below the board minimum
+        CHECK(minimum(r, "BOTH") == 350000);  // the higher priority, not the larger or the first
+        CHECK(minimum(r, "PLAIN_SMALL") == 150000);
+        CHECK(minimum(r, "DEF_SMALL") == 150000);
+        CHECK(r.min_microvia_diameter == 200000);
+        CHECK(r.min_microvia_drill == 100000);  // a class's drill is only a preferred size
+        return r;
+    };
+    SECTION("Default's value, for nets without a class and classes without a value") {
+        Rules r = load(R"({"name": "Default", "microvia_diameter": 0.25},)");
+        for (const char* net : {"", "X", "PLAIN", "GHOST", "DEF"}) CHECK(minimum(r, net) == 250000);
+    }
+    SECTION("a Default of 0 is a value") {
+        Rules r = load(R"({"name": "Default", "microvia_diameter": 0},)");
+        for (const char* net : {"", "X", "PLAIN", "GHOST", "DEF"}) CHECK(minimum(r, net) == 0);
+    }
+    SECTION("Default without a value: the board minimum without a class, none with one") {
+        Rules r = load(R"({"name": "Default", "clearance": 0.2},)");
+        for (const char* net : {"", "X"}) CHECK(minimum(r, net) == 200000);
+        for (const char* net : {"PLAIN", "GHOST", "DEF"}) CHECK(minimum(r, net) == 0);
+    }
+    SECTION("no Default class in the file: KiCad's own, 0.3 mm") {
+        Rules r = load("");
+        for (const char* net : {"", "X", "PLAIN", "GHOST", "DEF"}) CHECK(minimum(r, net) == 300000);
+    }
+    SECTION("no net settings: KiCad's own Default class; no project: the board minimum") {
+        Rules r;
+        r.min_microvia_diameter = 120000;
+        CHECK(minimum(r, "X") == 120000);
+        std::vector<std::string> notes;
+        apply_project(parse_json("{}"), r, notes);
+        CHECK(minimum(r, "X") == 300000);
+    }
+}
+
 TEST_CASE("KiCad 6/7 projects list members inside each class", "[project]") {
     const char* kicad6 = R"({"net_settings": {"meta": {"version": 2}, "classes": [
         {"name": "Default", "clearance": 0.2, "nets": ["GND"]},
@@ -373,7 +426,7 @@ std::string expression(const std::string& conditions, const std::string& op = "A
 }
 
 // Why HyperDRC can't tell what one assignment does.
-std::string unknown(const std::string& assignment) {
+std::string unknown_reason(const std::string& assignment) {
     auto a = assignments(R"({"assignments": [)" + assignment + "]}");
     REQUIRE(a);
     return a->unknown;
@@ -407,17 +460,17 @@ TEST_CASE("component class assignments become KiCad's rule expressions", "[proje
 
 TEST_CASE("component class assignments HyperDRC can't settle", "[project]") {
     auto with = [](const std::string& conditions) {
-        return unknown(R"({"component_class": "c", "conditions_operator": "ALL", "conditions": )" + conditions + "}");
+        return unknown_reason(R"({"component_class": "c", "conditions_operator": "ALL", "conditions": )" + conditions + "}");
     };
     for (const char* bad : {"{}", "5", R"({"component_class": "c"})", R"({"component_class": 1, "conditions_operator": "ALL", "conditions": null})",
                             R"({"component_class": "c", "conditions_operator": 1, "conditions": null})"})
-        CHECK_THAT(unknown(bad), ContainsSubstring("is malformed"));
+        CHECK_THAT(unknown_reason(bad), ContainsSubstring("is malformed"));
     for (const char* bad : {"5", "[]", R"({"SIDE": 5})", R"({"SIDE": {"primary": 5}})", R"({"SIDE": {"secondary": null}})"})
         CHECK_THAT(with(bad), ContainsSubstring("component class 'c' is malformed"));
     CHECK_THAT(with(R"({"SIZE": {"primary": "x"}})"), ContainsSubstring("unknown condition type SIZE"));
     for (const char* text : {R"(a\"b)", R"(a\\b)", R"(a\nb)", R"(a\u0000b)", "${x}"})
         CHECK_THAT(with(std::string(R"({"REFERENCE": {"primary": ")") + text + "\"}}"), ContainsSubstring("special characters"));
-    CHECK_THAT(unknown(R"({"component_class": "${x}", "conditions_operator": "ALL", "conditions": null})"), ContainsSubstring("special characters"));
+    CHECK_THAT(unknown_reason(R"({"component_class": "${x}", "conditions_operator": "ALL", "conditions": null})"), ContainsSubstring("special characters"));
     CHECK_THAT(with(R"({"CUSTOM": {"primary": "A.Type =="}})"), ContainsSubstring("can't read"));
     CHECK_THAT(with(R"({"CUSTOM": {"primary": "A.Orientation == 90"}})"), ContainsSubstring("missing units"));
     CHECK_THAT(with(R"j({"CUSTOM": {"primary": "A.hasComponentClass('x')"}})j"), ContainsSubstring("hasComponentClass()"));

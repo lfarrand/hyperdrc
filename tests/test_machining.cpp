@@ -741,12 +741,11 @@ TEST_CASE("a via keeps the drill pair set at the layers field", "[machining][boa
     CHECK(read("(layers F.Cu In1.Cu) blind").vias.at(0).layer_to == 3);
     CHECK(read("blind (layers F.Cu In1.Cu) (layers In2.Cu F.Cu)").vias.at(0).layer_to == 2);
     const auto stale = read("blind (layers F.Cu In3.Cu)");
-    CHECK_FALSE(stale.incomplete_geometry);
-    CHECK(stale.items_not_checked == 0);
-    REQUIRE(stale.vias.size() == 1);
-    CHECK(stale.vias[0].disabled_endpoints);
-    CHECK(stale.vias[0].enabled_layers == 0b1111u);
-    CHECK(stale.vias[0].conn_layers == 0b0111u);
+    REQUIRE_FALSE(stale.incomplete_geometry);
+    CHECK(stale.vias.at(0).layer_to == stale.layer_index("In3.Cu"));
+    CHECK(stale.vias.at(0).drill_end == stale.layer_index("In3.Cu"));
+    CHECK(stale.vias.at(0).layers == 0b1111);
+    CHECK(stale.vias.at(0).span == 0b10111);
     CHECK(read("(layers F.Cu F.Mask)").incomplete_geometry);
     CHECK(read("(layers F.Cu B.Cu) (drill 0)").vias.at(0).drill == 0);
     CHECK_FALSE(read("(layers F.Cu B.Cu) (drill 0) (drill 0.3)").incomplete_geometry);

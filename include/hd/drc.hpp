@@ -6,14 +6,17 @@
 // is identical for any thread count.
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "hd/board.hpp"
 #include "hd/checks.hpp"
 #include "hd/geometry.hpp"
+#include "hd/netlist.hpp"
 #include "hd/rules.hpp"
 
 namespace hd {
@@ -42,6 +45,23 @@ inline constexpr const char* kDiffPairUncoupled = "diff_pair_uncoupled_length_to
 inline constexpr const char* kDiffPairGap = "diff_pair_gap_out_of_range";
 inline constexpr const char* kTrackAngle = "track_angle";
 inline constexpr const char* kTrackSegmentLength = "track_segment_length";
+inline constexpr const char* kDisabledLayer = "item_on_disabled_layer";
+inline constexpr const char* kInvalidOutline = "invalid_outline";
+inline constexpr const char* kTextOnEdge = "text_on_edge_cuts";
+inline constexpr const char* kFootprint = "footprint";
+inline constexpr const char* kFootprintTypeMismatch = "footprint_type_mismatch";
+inline constexpr const char* kPadstack = "padstack";
+inline constexpr const char* kPadstackInvalid = "padstack_invalid";
+inline constexpr const char* kPadWithoutHole = "through_hole_pad_without_hole";
+// Schematic parity: only checked with a netlist (DrcOptions::netlist).
+inline constexpr const char* kDuplicateFootprints = "duplicate_footprints";
+inline constexpr const char* kMissingFootprint = "missing_footprint";
+inline constexpr const char* kExtraFootprint = "extra_footprint";
+inline constexpr const char* kNetConflict = "net_conflict";
+inline constexpr const char* kSymbolMismatch = "footprint_symbol_mismatch";
+inline constexpr const char* kFiltersMismatch = "footprint_filters_mismatch";
+inline constexpr const char* kFieldMismatch = "footprint_symbol_field_mismatch";
+inline constexpr const char* kAssertion = "assertion_failure";
 inline constexpr const char* kTrackDangling = "track_dangling";
 inline constexpr const char* kIsolated = "isolated_copper";
 inline constexpr const char* kStarved = "starved_thermal";
@@ -71,11 +91,14 @@ inline constexpr unsigned kError = 1, kWarning = 2, kExclusion = 4;
 inline constexpr unsigned kAll = kError | kWarning | kExclusion;
 }  // namespace sev
 
-enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint, Graphic, Text };  // Graphic: on a copper layer
+enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint, Disabled, Outline, EdgeText, Board, Graphic, Text };
 
 struct ItemRef {
     ItemKind kind = ItemKind::Track;
-    int index = 0;  // into Board::tracks, vias, edges (first piece of the item), pads, zones, footprints, graphics or texts
+    // Into Board::tracks, Board::vias, Board::edges (first piece of the item), Board::pads,
+    // Board::zones, Board::footprints, Board::disabled_items, Board::outline, Board::edge_texts,
+    // Board::graphics or Board::texts; 0 for the board.
+    int index = 0;
 };
 
 struct Violation {
@@ -107,14 +130,21 @@ struct Violation {
     bool hole_first = false;  // hole_clearance: reverse the pair for KiCad's copper-first report
     std::string severity = "error";  // from the rules: "error" or "warning"
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
-    std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")
+    // Else the implicit rule's name, when it has one ("keepout area 'x'"). An assertion failure:
+    // the rule and its expression.
+    std::string rule_label;
     std::string rule_severity;       // that rule's severity, if it sets one
-    std::string detail;              // malformed_courtyard: what is wrong, in KiCad's words
     std::vector<Vec> path;           // creepage: the path found, as the points it runs through
+    std::string detail;              // a finding that is not a distance: what is wrong, as KiCad says it
     // Per item: the net it was checked with where that can differ from the file's (a track's,
     // via's or graphic's net after propagation), else -1. The report names these; empty: the
     // file's nets.
     std::vector<int> nets;
+    // Schematic parity, padstack, footprint or net-tie findings (actual and required are 0):
+    // what differs or is wrong, in KiCad's words. "" for all others. A finding about a footprint
+    // not on the board has no items and no position.
+    std::string message;
+    int part = 0;                    // counts the findings with the same items and type, from 1
     int ignored_spokes = 0;  // spokes to a fill connected to this pad alone
     // Inside run_drc only: two parts that meet where a net tie allows it. It decides for the pair
     // when nothing of the pair is closer; never in the result.
@@ -160,6 +190,8 @@ struct DrcOptions {
     // The severities to report (sev:: bits). DrcResult::by_severity counts the others too.
     // Empty: report all of them.
     std::optional<unsigned> severities;
+    // The schematic's netlist, for the schematic parity checks (null: they are not run).
+    const Netlist* netlist = nullptr;
 };
 
 // Items in one cluster in a split net. KiCad can display a zone that
@@ -216,6 +248,13 @@ struct DrcResult {
     std::size_t via_drills_unchecked = 0;  // No usable drill in the effective net class.
     std::size_t annular_widths_unchecked = 0;  // Same-number pads outside the polygon calculation.
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
+    // Schematic parity: footprints whose pads HyperDRC doesn't read, so their nets are not checked.
+    std::size_t parity_unchecked = 0;
+    // Custom rules (by index) that were applied but not to every item they can be about, and why:
+    // the board isn't proven clean.
+    std::vector<std::pair<int, std::string>> partial_rules;
+    std::vector<std::string> outline_not_checked;  // parts of the outline test not evaluated, and why
+    std::size_t pads_unchecked = 0;      // pads whose shape is too large or too complex for the padstack check
     // Net-tie footprints whose combined copper outlines or zone fills need further checks.
     std::size_t net_ties_unchecked = 0;
     std::size_t text_thickness_unchecked = 0;

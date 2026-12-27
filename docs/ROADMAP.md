@@ -11,7 +11,7 @@ CI also fails on any extra finding.
       demo boards of KiCad 6 to 9 give the same findings as their upgraded copies
       (`tools/old_formats.py`). Of an older file, what HyperDRC doesn't read is reported.
 - [x] `.kicad_pro` rules: constraints, net classes with assignments, wildcard and regex
-      patterns, KiCad 9 priorities, diff pair gaps, severities.
+      patterns, KiCad 9 priorities, diff pair gaps, microvia diameters, severities.
 - [x] Tracks, exact arcs, vias and the board outline: clearance, shorts, crossings, hole
       clearance, hole to hole, co-located holes, copper to edge, track width, via diameter,
       via drill, annular ring. KiCad's epsilon and same-net rules. Item 26 adds integer tests for arc
@@ -86,7 +86,8 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
 
 - **I. Parity upkeep** (21 to 28 and 123). CI checks every seed in
   [the regression list](../tools/parity_seeds.json). On 2026-12-27 the list had
-  107 seeds. These included the first 53 from issue #22 and six later cases from that issue.
+  122 seeds. These included the first 53 from issue #22, six later cases from that issue,
+  and 15 cases from Group L.
   Item 24 still needs three consecutive successful runs on the nightly schedule.
   Item 25 records the review of the KiCad 10.0.9 changes and the regression tests.
   Items 26 to 28 cover exact limits for arcs, turned polygons, holes and creepage.
@@ -104,10 +105,14 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   protocol, incremental connectivity and creepage, the live board through KiCad's IPC API,
   the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
   and Content Manager.
-- **L. Board and item checks** (52 to 63): a map of all 67 KiCad finding types (see below), then track
-  angle and segment length (done), outline validity, disabled layers, unresolved variables,
-  assertions, padstacks, footprint types, schematic parity from a netlist, physical
-  clearance.
+- **L. Board and item checks** (52 to 63): scope map of all 67 KiCad finding types (see below),
+  track angle and segment length (done), outline validity (`invalid_outline`, `text_on_edge_cuts`, done),
+  disabled layers (`item_on_disabled_layer`, done), assertions (`assertion_failure`, done),
+  padstacks and net-tie copper (`padstack`, `padstack_invalid`, `through_hole_pad_without_hole`, done),
+  footprint definitions (`footprint`, `footprint_type_mismatch`, done), schematic parity from a netlist
+  (all seven types, done), net-class microvia sizes (done), and fail-closed scaled footprints (done;
+  full scaled geometry waits for KiCad 11 in items 87 and 88). Unresolved variables (56) and physical
+  clearance (61) wait for Group D.
 - **M. The rule language** (64 to 71): `fromTo()` (in progress; the report is incomplete if
   changing the neighbour order changes the answer to a `fromTo()` call that a rule evaluates),
   groups and sheets (done), `getField()` (done), component classes (done), the `'A'` and `'B'`
@@ -149,14 +154,14 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 38 checked, 26 planned, 3 out of scope.
+KiCad 10.0.9 has 67 finding types: 54 checked, 10 planned, 3 out of scope.
 
 | KiCad type | Status |
 |---|---|
 | `unconnected_items` | checked |
 | `shorting_items` | checked |
 | `items_not_allowed` | checked |
-| `text_on_edge_cuts` | item 54 |
+| `text_on_edge_cuts` | checked |
 | `clearance` | checked |
 | `creepage` | checked |
 | `tracks_crossing` | checked |
@@ -176,27 +181,27 @@ KiCad 10.0.9 has 67 finding types: 38 checked, 26 planned, 3 out of scope.
 | `annular_width` | checked |
 | `drill_out_of_range` | checked |
 | `via_diameter` | checked |
-| `padstack` | item 58 |
-| `padstack_invalid` | item 58 |
+| `padstack` | checked |
+| `padstack_invalid` | checked |
 | `microvia_drill_out_of_range` | checked |
 | `courtyards_overlap` | checked |
 | `missing_courtyard` | checked |
 | `malformed_courtyard` | checked |
 | `pth_inside_courtyard` | checked |
 | `npth_inside_courtyard` | checked |
-| `item_on_disabled_layer` | item 55 |
-| `invalid_outline` | item 54 |
-| `duplicate_footprints` | item 60 |
-| `missing_footprint` | item 60 |
-| `extra_footprint` | item 60 |
-| `net_conflict` | item 60 |
-| `footprint_symbol_mismatch` | item 60 |
-| `footprint_filters_mismatch` | item 60 |
-| `footprint_symbol_field_mismatch` | item 60 |
+| `item_on_disabled_layer` | checked |
+| `invalid_outline` | checked |
+| `duplicate_footprints` | checked |
+| `missing_footprint` | checked |
+| `extra_footprint` | checked |
+| `net_conflict` | checked |
+| `footprint_symbol_mismatch` | checked |
+| `footprint_filters_mismatch` | checked |
+| `footprint_symbol_field_mismatch` | checked |
 | `lib_footprint_issues` | out of scope: the check needs the footprint libraries |
 | `lib_footprint_mismatch` | out of scope: the check needs the footprint libraries |
 | `unresolved_variable` | item 56 |
-| `assertion_failure` | item 57 |
+| `assertion_failure` | checked |
 | `generic_warning` | item 56 |
 | `generic_error` | item 56 |
 | `copper_sliver` | item 80 |
@@ -211,9 +216,9 @@ KiCad 10.0.9 has 67 finding types: 38 checked, 26 planned, 3 out of scope.
 | `too_many_vias` | checked |
 | `diff_pair_gap_out_of_range` | checked |
 | `diff_pair_uncoupled_length_too_long` | checked |
-| `footprint` | item 59 |
-| `footprint_type_mismatch` | item 59 |
-| `through_hole_pad_without_hole` | item 58 |
+| `footprint` | checked |
+| `footprint_type_mismatch` | checked |
+| `through_hole_pad_without_hole` | checked |
 | `mirrored_text_on_front_layer` | checked |
 | `nonmirrored_text_on_back_layer` | checked |
 | `missing_tuning_profile` | checked |

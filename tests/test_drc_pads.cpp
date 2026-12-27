@@ -14,6 +14,7 @@
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
 #include "hd/report.hpp"
+#include "../src/padstack.hpp"
 #include "../src/track_checks.hpp"
 
 using namespace hd;
@@ -131,7 +132,8 @@ TEST_CASE("pads against pads: nets, logical pads, net ties", "[drc][pads]") {
     CHECK(count(r, vt::kClearance) == 3);  // R1, R2, R5
     CHECK(count(r, vt::kShorting) == 1);   // R4
 
-    // One logical pad (same number) on two nets: a short, if both are real nets.
+    // One logical pad (same number) on two nets: a short, if the pad with the lower uuid has a
+    // net (in U2 it has none; below, in U5 and U6, the uuids are given).
     Pcb l;
     l.raw(fp("U1", 0, 0, smd("5", 0, 0, "GND") + smd("5", 1.15, 0, "+5V")));
     l.raw(fp("U2", 0, 10, smd("5", 0, 0, "GND") + smd("5", 1.15, 0, "")));
@@ -143,6 +145,41 @@ TEST_CASE("pads against pads: nets, logical pads, net ties", "[drc][pads]") {
     Rules no_shorts = rules0();
     no_shorts.severities["shorting_items"] = "ignore";
     CHECK(check(read_board(l.str()), no_shorts).violations.empty());
+    auto logical = [](const std::string& with_net, const std::string& without) {
+        auto pad = [](double x, const std::string& net, const std::string& uuid) {
+            return "(pad \"5\" smd rect (at " + std::to_string(x) + " 0) (size 1 1) (layers \"F.Cu\")" + net + " (uuid \"" + uuid + "\"))";
+        };
+        Pcb u;
+        u.raw(fp("U5", 0, 0, pad(0, " (net \"GND\")", with_net) + pad(1.15, "", without)));
+        u.raw(fp("U6", 0, 10, pad(0, "", without + "b") + pad(1.15, " (net \"GND\")", with_net + "b")));
+        return count(check(read_board(u.str()), rules0()), vt::kShorting);
+    };
+    CHECK(logical("a", "b") == 2);
+    CHECK(logical("b", "a") == 0);
+    // KiCad looks 1 mm far, or as far as the largest clearance of the board, whatever its kind.
+    auto apart = [](double gap, const std::string& extra = "", const std::string& rule = "") {
+        Pcb u;
+        u.raw(fp("U7", 0, 0, smd("5", 0, 0, "GND", 1, 1, extra) + smd("5", 1 + gap, 0, "+5V")));
+        const Board board = read_board(u.str());
+        Rules rules = rules0();
+        if (!rule.empty()) rules.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule x (constraint " + rule + "))", names(board)));
+        return count(check(board, rules), vt::kShorting);
+    };
+    CHECK(apart(0.9) == 1);
+    CHECK(apart(0.999999) == 1);
+    CHECK(apart(1) == 0);
+    CHECK(apart(2.4) == 0);
+    CHECK(apart(2.4, "(clearance 2.5)") == 1);
+    CHECK(apart(2.4, "", "physical_clearance (min 2.5mm)") == 1);
+    CHECK(apart(2.4, "", "physical_hole_clearance (min 2.5mm)") == 1);
+    // Not in a net-tie group: its pads may be on more than one net.
+    Pcb group;
+    group.raw(fp("U9", 0, 0, smd("5", 0, 0, "GND") + smd("5", 1.9, 0, "+5V") + smd("6", 0, 3, "GND"), "(net_tie_pad_groups \"5,6\")"));
+    CHECK(check(read_board(group.str()), rules0()).violations.empty());
+    // Only neighbours: of two pads on each net, the two in the middle.
+    Pcb row;
+    row.raw(fp("U8", 0, 0, smd("5", 0, 0, "GND") + smd("5", 1.9, 0, "GND") + smd("5", 3.8, 0, "+5V") + smd("5", 5.7, 0, "+5V")));
+    CHECK(count(check(read_board(row.str()), rules0()), vt::kShorting) == 1);
 
     // Net-tie pads may touch.
     Pcb t;
@@ -496,7 +533,7 @@ TEST_CASE("round the size of an odd pad before turning its annular ring", "[drc]
                  (layers "*.Cu") (net "GND") )" + extra + ")"));
         const Board b = read_board(p.str());
         REQUIRE(b.pads.size() == 1);
-        CHECK(pad_annulus(b.pads[0], 0, 5000) == width);
+        CHECK(pad_annulus(b.pads[0], b.pads[0].geoms[0], 5000) == width);
         CHECK(combined_pad_annulus(b.pads[0], 0, {}, 5000) == width);
     };
     ring("rect", "", 328887);
@@ -633,6 +670,41 @@ TEST_CASE("pad annular rings", "[drc][pads][holes]") {
     CHECK(flagged == std::vector<std::string>{"A1-1", "A1-2", "A1-4", "A1-6", "A1-7", "A2-1", "A2-1", "A2-3"});
 }
 
+// Every width here is from kicad-cli 10.0.9's report for the same pad.
+TEST_CASE("pad annular rings: KiCad's polygons, and layers that the board does not have", "[drc][pads][holes]") {
+    auto width = [](const std::string& pad, const std::string& rule = "annular_width (min 2mm)") {
+        Pcb p;
+        p.raw(fp("A", 0, 0, pad));
+        const Board b = read_board(p.str());
+        Rules r = rules0();
+        r.min_annular = 0;
+        r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule x " + (rule[0] == '(' ? rule : "(constraint " + rule + ")") + ")", names(b)));
+        for (const auto& v : check(b, r).violations)
+            if (v.type == std::string(vt::kAnnular)) return v.actual;
+        return -1.0;
+    };
+    auto pad = [](const std::string& shape, const std::string& size, const std::string& drill, const std::string& extra = "") {
+        return "(pad \"1\" thru_hole " + shape + " (at 0 0) (size " + size + ") (drill " + drill + ") (layers \"*.Cu\") " + extra + ")";
+    };
+    const std::string bar = "(options (clearance outline) (anchor circle)) (primitives (gr_poly (pts (xy 0 -0.4) (xy 1.2 -0.4)"
+                            " (xy 1.2 0.4) (xy 0 0.4)) (width 0) (fill yes)))";
+    CHECK(width(pad("custom", "1 1", "0.6", bar)) == Approx(195700).margin(50));
+    // The hole comes out of the copper: KiCad's width is not 0.
+    CHECK(width(pad("custom", "0.2 0.2", "0.6 (offset 0.05 0)", bar)) == Approx(103100).margin(50));
+    CHECK(width(pad("oval", "2 1", "oval 0.4 1.4 (offset 0.1 0)")) == 0);
+    // The copper goes round an empty part. KiCad joins that hole to the outline with a cut, and
+    // the cut is a side of the copper too (seed 411 of the parity generator).
+    const std::string loop = "(options (clearance outline) (anchor circle)) (primitives (gr_poly (pts (xy 1.3 0.4) (xy -0.8 0.6)"
+                             " (xy -0.8 -0.5) (xy -1.3 0.194592) (xy 0.3 -0.89) (xy -0.7 -1.1) (xy -0.59 -0.09)) (width 0.3) (fill no)))";
+    CHECK(width(pad("custom", "1 1.59", "0.6", loop)) == Approx(38600).margin(50));
+    // A trapezoid that crosses itself keeps its long sides (seed 489).
+    CHECK(width(pad("trapezoid", "1.53 0.5", "1", "(rect_delta 0.99 0)")) == Approx(265000).margin(50));
+    // In7.Cu is a layer of the padstack, though not of the board: a rule for F.Cu is not for it.
+    const std::string in7 = pad("circle", "1 1", "0.5", "(padstack (mode custom) (layer \"In7.Cu\" (shape circle) (size 0.6 0.6) (offset 0.01 0)))");
+    CHECK(width(in7) == Approx(37400).margin(50));
+    CHECK(width(in7, "(layer \"F.Cu\") (constraint annular_width (min 2mm))") == Approx(250000));
+}
+
 TEST_CASE("a filled circle's stroke is part of the annular ring", "[drc][pads][holes]") {
     // A custom pad's filled circle with a stroke is a disc and a ring. KiCad 10.0.9 measures the
     // ring's outer edge: 0.6966 mm for a 0.2 mm stroke on a 1 mm circle with a 0.8 mm hole.
@@ -653,10 +725,10 @@ TEST_CASE("a filled circle's stroke is part of the annular ring", "[drc][pads][h
     std::vector<double> width(4, -1);
     for (const auto& v : check(b, r).violations)
         if (v.type == std::string(vt::kAnnular)) width.at(static_cast<std::size_t>(v.items[0].index)) = v.actual;
-    CHECK(width[0] == Approx(700000).margin(1000));
-    CHECK(width[1] == Approx(640000).margin(1000));
-    CHECK(width[2] == Approx(600000).margin(1000));
-    CHECK(width[3] == Approx(500000).margin(1000));
+    CHECK(width[0] == 696608);
+    CHECK(width[1] == 634992);
+    CHECK(width[2] == 595184);
+    CHECK(width[3] == 496609);
 
     // Only a ring about the disc's own centre that touches the disc makes the disc larger.
     PadCopper c = b.pads[0].copper_on(0);
@@ -700,24 +772,24 @@ TEST_CASE("pad_annulus matches KiCad 10.0.9 slow-path integer arithmetic", "[drc
              "(pad \"1\" thru_hole trapezoid (at 0 0 103.2) (size 1 0.7) (drill 0.2) (rect_delta 0 0.2) (layers \"*.Cu\") (net \"GND\"))"
              "(pad \"1\" smd rect (at 10 0) (size 1 1) (layers \"F.Cu\") (net \"GND\"))"));
     Board b = read_board(p.str());
-    CHECK(pad_annulus(b.pads[0], 0, 5000) == 249999.0);
-    CHECK(pad_annulus(b.pads[1], 0, 5000) == 150000.0);
-    CHECK(pad_annulus(b.pads[2], 0, 5000).value() == Approx(236533).margin(2));
-    CHECK(pad_annulus(b.pads[3], 0, 5000) == 100000.0);  // KiCad overshoots ptB when hole protrudes
-    CHECK(pad_annulus(b.pads[4], 0, 5000) == 0.0);       // hole centre outside pad
-    CHECK(pad_annulus(b.pads[5], 0, 5000) == 0.0);       // hole centre on pad left edge
+    CHECK(pad_annulus(b.pads[0], b.pads[0].geoms[0], 5000) == 249999.0);
+    CHECK(pad_annulus(b.pads[1], b.pads[1].geoms[0], 5000) == 150000.0);
+    CHECK(pad_annulus(b.pads[2], b.pads[2].geoms[0], 5000).value() == Approx(236533).margin(2));
+    CHECK(pad_annulus(b.pads[3], b.pads[3].geoms[0], 5000) == 100000.0);  // KiCad overshoots ptB when hole protrudes
+    CHECK(pad_annulus(b.pads[4], b.pads[4].geoms[0], 5000) == 0.0);       // hole centre outside pad
+    CHECK(pad_annulus(b.pads[5], b.pads[5].geoms[0], 5000) == 0.0);       // hole centre on pad left edge
     Pad right_edge = b.pads[5];
-    right_edge.copper[0].offset.x = -right_edge.copper[0].offset.x;
-    CHECK(pad_annulus(right_edge, 0, 5000) == 0.0);      // hole centre on pad right edge
-    CHECK(pad_annulus(b.pads[6], 0, 5000).value() == Approx(324264).margin(2));
-    CHECK_FALSE(pad_annulus(b.pads[7], 0, 5000).has_value());  // no hole
-    CHECK_FALSE(pad_annulus(b.pads[8], 0, 5000).has_value());  // custom pad falls back
+    right_edge.geoms[0].offset.x = -right_edge.geoms[0].offset.x;
+    CHECK(pad_annulus(right_edge, right_edge.geoms[0], 5000) == 0.0);      // hole centre on pad right edge
+    CHECK(pad_annulus(b.pads[6], b.pads[6].geoms[0], 5000).value() == Approx(324264).margin(2));
+    CHECK_FALSE(pad_annulus(b.pads[7], b.pads[7].geoms[0], 5000).has_value());  // no hole
+    CHECK(pad_annulus(b.pads[8], b.pads[8].geoms[0], 5000).value() > 0);  // custom anchor also has a polygon
     Pad far = b.pads[0];
     far.at.x = 2e9;
-    CHECK_FALSE(pad_annulus(far, 0, 5000).has_value());        // position out of KiCad range
+    CHECK_FALSE(pad_annulus(far, far.geoms[0], 5000).has_value());        // position out of KiCad range
     Pad huge = b.pads[0];
-    huge.copper[0].size.x = 6e8;
-    CHECK_FALSE(pad_annulus(huge, 0, 5000).has_value());       // size out of KiCad range
+    huge.geoms[0].size.x = 1.1e9;
+    CHECK_FALSE(pad_annulus(huge, huge.geoms[0], 5000).has_value());       // size out of KiCad range
 
     Rules r = rules0();
     r.min_annular = 250000;

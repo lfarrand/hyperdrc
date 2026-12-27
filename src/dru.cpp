@@ -3,6 +3,7 @@
 #include "hd/dru.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <climits>
 #include <cmath>
@@ -38,6 +39,7 @@ const char* constraint_name(Constraint c) {
         case Constraint::Skew: return "skew";
         case Constraint::TrackAngle: return "track_angle";
         case Constraint::TrackSegmentLength: return "track_segment_length";
+        case Constraint::Assertion: return "assertion";
         case Constraint::ZoneConnection: return "zone_connection";
         case Constraint::ThermalGap: return "thermal_relief_gap";
         case Constraint::MinSpokes: return "min_resolved_spokes";
@@ -237,6 +239,26 @@ int match_dp_suffix(std::string_view net, std::string& complement, std::string& 
 
 // ---------------------------------------------------------------------------------------------
 // Expressions
+
+std::string_view item_type_name(const RuleItem& it) {
+    if (!it.type_name.empty()) return it.type_name;
+    switch (it.type) {
+        case RuleItemType::Track:
+        case RuleItemType::Arc: return "Track";
+        case RuleItemType::Via: return "Via";
+        case RuleItemType::Pad: return "Pad";
+        case RuleItemType::Zone: return "Zone";
+        case RuleItemType::Footprint: return "Footprint";
+        case RuleItemType::Graphic: return "Graphic";
+        case RuleItemType::Text: return "Text";
+        case RuleItemType::TextBox: return "Text Box";
+        case RuleItemType::Dimension: return "Dimension";
+        case RuleItemType::Leader: return "Leader";
+        case RuleItemType::TableCell: return "Table Cell";
+        case RuleItemType::Other: break;
+    }
+    return {};
+}
 
 namespace {
 
@@ -1055,7 +1077,8 @@ private:
 
 // --- evaluation ---
 
-enum class VK : std::uint8_t { Undefined, Failed, Unknown, Null, Num, Str, ComponentClass, NetClass, NetClassName, PinType, Net, Layer };
+// Unknown: HyperDRC does not know the value (indeterminate area/courtyard or holds()).
+enum class VK : std::uint8_t { Undefined, Failed, Null, Num, Str, ComponentClass, NetClass, NetClassName, PinType, Net, Layer, Unknown };
 
 struct Value {
     VK k = VK::Undefined;
@@ -1074,25 +1097,13 @@ struct Ctx {
     const RuleBindings* bindings = nullptr;
     const BoundRule* rule = nullptr;
     bool matching = false;  // exclude speculative binding and partial evaluation
+    bool three_valued = false;  // holds(): what isn't known makes the answer unknown, not false
 };
 
-const char* type_name(RuleItemType t) {
-    switch (t) {
-        case RuleItemType::Track:
-        case RuleItemType::Arc: return "Track";
-        case RuleItemType::Via: return "Via";
-        case RuleItemType::Pad: return "Pad";
-        case RuleItemType::Zone: return "Zone";
-        case RuleItemType::Footprint: return "Footprint";
-        case RuleItemType::Graphic: return "Graphic";
-        case RuleItemType::Text: return "Text";
-        case RuleItemType::TextBox: return "Text Box";
-        case RuleItemType::Dimension: return "Dimension";
-        case RuleItemType::Leader: return "Leader";
-        case RuleItemType::TableCell: return "Table Cell";
-        case RuleItemType::Other: break;
-    }
-    return "";
+Value unknown_value() {
+    Value v;
+    v.k = VK::Unknown;
+    return v;
 }
 
 const char* via_type_name(int t) {
@@ -1224,12 +1235,6 @@ bool not_equal(const Ctx& c, const Value& a, const Value& b) {
     }
     if (a.k == VK::Undefined || b.k == VK::Undefined) return false;
     return !equal(c, a, b);
-}
-
-Value unknown_value() {
-    Value v;
-    v.k = VK::Unknown;
-    return v;
 }
 
 Value number(double v) {
@@ -1438,7 +1443,7 @@ Value shape_property(const GraphicGeom& g, Prop p) {
 
 // Resolve on the source item first. Only a missing property can use the parent
 // footprint. An empty optional on a pad is null and stops the lookup.
-Value source_property(const RuleItem& it, Prop p) {
+Value source_property(const RuleItem& it, Prop p, Constraint constraint) {
     if (!it.board) return {};
     const Board& board = *it.board;
     const auto i = it.index;
@@ -1505,8 +1510,10 @@ Value source_property(const RuleItem& it, Prop p) {
         if (p == Prop::Locked) return locked(g.locked, edge ? edge->group : board.graphics[i].group);
         // DRC_TEST_PROVIDER_EDGE_CLEARANCE uses clones with zero stroke width.
         // Each side of an unfilled rectangle or polygon is a separate segment.
-        if (edge && p == Prop::LineWidth) return number(0);
-        if (edge && g.fill != "Solid" && (g.shape == GraphicShape::Rect || g.shape == GraphicShape::Poly)) {
+        // Assertions use the original item in DRC_TEST_PROVIDER_MISC.
+        const bool clone = edge && constraint != Constraint::Assertion;
+        if (clone && p == Prop::LineWidth) return number(0);
+        if (clone && g.fill != "Solid" && (g.shape == GraphicShape::Rect || g.shape == GraphicShape::Poly)) {
             Vec a = edge->a, b = edge->b;
             if (g.shape == GraphicShape::Rect && (a.x > b.x || a.y > b.y)) std::swap(a, b);
             if (pos) return position(a);
@@ -1549,26 +1556,33 @@ Value property(const Ctx& c, const Operand& e) {
     const RuleItem* it = c.items[e.item];
     Value v;
     if (!it) return v;
+    // unread_items() has no source geometry or text. A missing value on
+    // such an item cannot prove that the assertion condition is false.
+    if (c.constraint == Constraint::Assertion && !it->board && !it->text &&
+        e.prop >= Prop::Height && e.prop != Prop::NetClassName) return unknown_value();
+    const bool net_unknown = it->connected && (it->unknown & unknown::kNet);
     switch (e.prop) {
         case Prop::NetName:
             if (!it->connected && !it->net_props) return v;
+            if (net_unknown) return unknown_value();
             v.k = VK::Net;
             v.item = it;
             return v;
         case Prop::NetClassName:
         case Prop::NetClass:
             if (!it->connected && !it->net_props) return v;
+            if (net_unknown) return unknown_value();
             v.k = e.prop == Prop::NetClassName ? VK::NetClassName : VK::NetClass;
             v.item = it;
             return v;
-        case Prop::Type: return string_value(type_name(it->type));
+        case Prop::Type: return string_value(item_type_name(*it));
         case Prop::Layer:
-            if (it->layer < 0) return v;  // vias hide Layer
+            if (it->layer == kNoLayerProperty) return v;
             v.k = VK::Layer;
             v.layer = it->layer;
             return v;
         case Prop::ViaType: return it->type == RuleItemType::Via ? string_value(via_type_name(it->via_type)) : v;
-        case Prop::Height: return it->text ? number(it->text->height) : source_property(*it, e.prop);
+        case Prop::Height: return it->text ? number(it->text->height) : source_property(*it, e.prop, c.constraint);
         case Prop::Thickness:
             if (!it->text) return v;
             return number(it->text->pen == 0 ? it->text->thickness : it->text->pen);
@@ -1578,6 +1592,7 @@ Value property(const Ctx& c, const Operand& e) {
         case Prop::Mirrored: return it->text ? number(it->text->mirrored) : v;
         case Prop::Knockout: return it->text ? number(it->text->knockout) : v;
         case Prop::Width:
+            if (it->unknown & unknown::kWidth) return unknown_value();
             // A footprint rectangle can have a signed width of exactly -1 nm.
             return it->type == RuleItemType::Graphic || it->width != -1 ? number(it->width) : v;
         case Prop::Diameter: return it->diameter >= 0 ? number(it->diameter) : v;
@@ -1587,18 +1602,22 @@ Value property(const Ctx& c, const Operand& e) {
         case Prop::PadShape: return it->type == RuleItemType::Pad ? string_value(pad_shape_name(it->pad_shape)) : v;
         case Prop::PadNumber: return it->type == RuleItemType::Pad ? field_value(it->pad_number) : v;
         case Prop::Reference:
+            if (it->unknown & unknown::kFootprint) return unknown_value();
             return it->footprint >= 0 ? field_value(c.w.footprint_reference(it->footprint)) : v;
         case Prop::ComponentClass:
+            if (it->unknown & unknown::kFootprint) return unknown_value();
             if (it->footprint < 0) return v;
             v.k = VK::ComponentClass;
             v.item = it;
             return v;
         case Prop::LibraryLink:
         case Prop::Orientation:
-            if (it->board || it->footprint < 0) return source_property(*it, e.prop);
+            if (it->unknown & unknown::kFootprint) return unknown_value();
+            if (it->board || it->footprint < 0) return source_property(*it, e.prop, c.constraint);
             return e.prop == Prop::LibraryLink ? string_value(c.w.footprint_lib_id(it->footprint))
                                                : number(c.w.footprint_angle(it->footprint));
         case Prop::Net:  // the net's number: compare it with another item's (equal nets, equal numbers)
+            if (net_unknown) return unknown_value();
             return it->connected || it->net_props ? number(it->net) : v;
         case Prop::FabProperty: {
             static const char* const kNames[] = {"None", "BGA pad", "Fiducial, global to board", "Fiducial, local to footprint",
@@ -1606,7 +1625,7 @@ Value property(const Ctx& c, const Operand& e) {
             if (it->type != RuleItemType::Pad || it->fab_property < 0 || it->fab_property > 8) return v;
             return string_value(kNames[it->fab_property]);
         }
-        default: return source_property(*it, e.prop);
+        default: return source_property(*it, e.prop, c.constraint);
     }
 }
 
@@ -1663,6 +1682,10 @@ bool in_sheet(const Ctx& c, int fp, std::string_view pattern, bool children) {
 
 Value call(const Ctx& c, const Operand& e) {
     const RuleItem* it = e.item == 2 ? c.items[0] : c.items[e.item];
+    const bool net_unknown = it && it->connected && (it->unknown & unknown::kNet);
+    if (net_unknown && (e.fn == Fn::InDiffPair || e.fn == Fn::IsCoupledDiffPair || e.fn == Fn::HasNetclass || e.fn == Fn::HasExactNetclass))
+        return unknown_value();
+    const bool parent_unknown = it && (it->unknown & unknown::kFootprint);
     switch (e.fn) {
         case Fn::FromToPath:
             if (c.matching && it && it->path_changes) {
@@ -1699,25 +1722,28 @@ Value call(const Ctx& c, const Operand& e) {
         case Fn::ExistsOnLayer: {
             if (!it || e.str.empty()) return number(0);
             if (it->text) return number(layer_matches(c, it->layer, e.str));
-            for (int l = 0; l < c.w.copper_layers() && l < 64; ++l)
-                if ((it->layers >> l & 1u) && layer_matches(c, l, e.str)) return number(1);
-            if (it->layer >= c.w.copper_layers() && layer_matches(c, it->layer, e.str)) return number(1);
-            for (std::uint32_t m = it->all_copper; m; m &= m - 1)
-                if (kicad_matches(e.str, kCanonicalCopper[static_cast<std::size_t>(std::countr_zero(m))])) return number(1);
+            for (std::uint64_t m = it->layers; m; m &= m - 1)
+                if (layer_matches(c, std::countr_zero(m), e.str)) return number(1);
+            for (std::uint32_t m = it->absent_inner; m; m &= m - 1)
+                if (kicad_matches(e.str, "In" + std::to_string(std::countr_zero(m)) + ".Cu")) return number(1);
             return number(0);
         }
         // A footprint is not a member of itself (KiCad asks for the item's parent footprint only), but
         // it has its own component classes.
         case Fn::MemberOfFootprint:
+            if (parent_unknown) return unknown_value();
             return number(it && it->type != RuleItemType::Footprint && footprint_selected(c.w, it->footprint, e.str));
-        case Fn::MemberOfGroup: return number(it && in_group(c, it->group, e.str));
-        case Fn::MemberOfSheet: return number(it && in_sheet(c, it->footprint, e.str, false));
-        case Fn::MemberOfSheetOrChildren: return number(it && in_sheet(c, it->footprint, e.str, true));
+        case Fn::MemberOfGroup: return parent_unknown ? unknown_value() : number(it && in_group(c, it->group, e.str));
+        case Fn::MemberOfSheet: return parent_unknown ? unknown_value() : number(it && in_sheet(c, it->footprint, e.str, false));
+        case Fn::MemberOfSheetOrChildren: return parent_unknown ? unknown_value() : number(it && in_sheet(c, it->footprint, e.str, true));
         // Only a footprint has fields. For all else, an item in a footprint too, KiCad gives an
         // empty string (not an undefined value, so != is true).
         case Fn::GetField:
+            if (parent_unknown) return unknown_value();
             return string_value(it && it->type == RuleItemType::Footprint ? c.w.footprint_field(it->footprint, e.str) : std::string_view());
-        case Fn::HasComponentClass: return number(it && it->footprint >= 0 && has_class(c.w, it->footprint, e.str));
+        case Fn::HasComponentClass:
+            if (parent_unknown) return unknown_value();
+            return number(it && it->footprint >= 0 && has_class(c.w, it->footprint, e.str));
         case Fn::Area: {
             if (!it) return number(0);
             std::optional<bool> r;
@@ -1730,6 +1756,11 @@ Value call(const Ctx& c, const Operand& e) {
                 r = c.w.area_of(e.area, *target, *it, c.layer);
             } else {
                 r = c.w.area(e.area, e.str, *it, c.layer);
+            }
+            if (c.three_valued) {
+                const bool courtyard = e.area >= AreaFn::IntersectsCourtyard;
+                if (courtyard && (it->unknown & unknown::kCourtyards) && !r.value_or(false)) r = std::nullopt;
+                if (e.area == AreaFn::EnclosedByArea && (it->unknown & unknown::kEnclosed)) r = std::nullopt;
             }
             if (!r) return unknown_value();
             return number(*r);
@@ -1760,11 +1791,11 @@ public:
 private:
     std::vector<std::string> none_;
 };
-enum class Tri : std::uint8_t { No, Yes, Maybe };
+enum class PartialTri : std::uint8_t { No, Yes, Maybe };
 
-Tri tri_of(const Value& v) {
-    if (v.k == VK::Unknown) return Tri::Maybe;
-    return as_double(v) != 0.0 ? Tri::Yes : Tri::No;
+PartialTri tri_of(const Value& v) {
+    if (v.k == VK::Unknown) return PartialTri::Maybe;
+    return as_double(v) != 0.0 ? PartialTri::Yes : PartialTri::No;
 }
 
 #ifdef HD_RULE_REFERENCE
@@ -1785,36 +1816,42 @@ Value eval(const Ctx& c, const Expr& e) {
         }
         case Op::Prop: return property(c, e);
         case Op::LayerL: {
-            Value v;
-            if (c.layer < 0) return v;
+            Value v;  // with no particular layer: equal to none, so unequal to each
             v.k = VK::Layer;
             v.layer = c.layer;
             return v;
         }
         case Op::Call: return call(c, e);
         case Op::Unsupported: return Value{};
+        case Op::Not: {
+            const Value a = eval(c, *e.kids[0]);
+            if (a.k == VK::Failed || a.k == VK::Unknown) return a;
+            return number(as_double(a) == 0.0);
+        }
+        // Conditions have no side effects: stop as soon as the answer is known.
+        case Op::And:
+        case Op::Or: {
+            const bool decides = e.op == Op::Or;  // the operand that settles the answer alone
+            const Value a = eval(c, *e.kids[0]);
+            if (a.k == VK::Failed) return a;
+            if (a.k != VK::Unknown && (as_double(a) != 0.0) == decides) return number(decides);
+            const Value b = eval(c, *e.kids[1]);
+            if (b.k == VK::Failed) return b;
+            if (b.k != VK::Unknown && (as_double(b) != 0.0) == decides) return number(decides);
+            return a.k == VK::Unknown || b.k == VK::Unknown ? unknown_value() : number(!decides);
+        }
         default: break;
     }
-    // A failed property read aborts this operand order, even inside
-    // arithmetic or negation. Only evaluate a branch if it is reached.
+    // A failed property read aborts this operand order, even inside arithmetic.
     const Value a = eval(c, *e.kids[0]);
     if (a.k == VK::Failed) return a;
-    if (e.op == Op::Not) return a.k == VK::Unknown ? a : number(as_double(a) == 0);
-    if (e.op == Op::And && a.k != VK::Unknown && as_double(a) == 0) return number(0);
-    if (e.op == Op::Or && a.k != VK::Unknown && as_double(a) != 0) return number(1);
     const Value b = eval(c, *e.kids[1]);
     if (b.k == VK::Failed) return b;
-    if (e.op == Op::And) {
-        if (b.k != VK::Unknown && as_double(b) == 0) return number(0);
-        if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
-        return number(1);
+    if (a.k == VK::Unknown || b.k == VK::Unknown) {
+        // Undefined equals nothing and differs from nothing, whatever the other side is.
+        const bool undefined = a.k == VK::Undefined || b.k == VK::Undefined;
+        return undefined && (e.op == Op::Eq || e.op == Op::NotEq) ? number(0) : unknown_value();
     }
-    if (e.op == Op::Or) {
-        if (b.k != VK::Unknown && as_double(b) != 0) return number(1);
-        if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
-        return number(0);
-    }
-    if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
     switch (e.op) {
         case Op::Add: return number(as_double(a) + as_double(b));
         case Op::Sub: return number(as_double(a) - as_double(b));
@@ -1843,32 +1880,32 @@ bool looks_at(const Expr& e, int side) {
 }
 
 // eval() as a truth value when the item on side `unknown` isn't known (Kleene's logic).
-Tri truth(const Ctx& c, const Expr& e, int unknown) {
+PartialTri truth(const Ctx& c, const Expr& e, int unknown) {
     if (!looks_at(e, unknown)) return tri_of(eval(c, e));
     switch (e.op) {
         case Op::Not: {
-            const Tri t = truth(c, *e.kids[0], unknown);
-            return t == Tri::Maybe ? t : t == Tri::Yes ? Tri::No : Tri::Yes;
+            const PartialTri t = truth(c, *e.kids[0], unknown);
+            return t == PartialTri::Maybe ? t : t == PartialTri::Yes ? PartialTri::No : PartialTri::Yes;
         }
         case Op::And: {
-            const Tri a = truth(c, *e.kids[0], unknown), b = truth(c, *e.kids[1], unknown);
-            if (a == Tri::No || b == Tri::No) return Tri::No;
-            return a == Tri::Yes && b == Tri::Yes ? Tri::Yes : Tri::Maybe;
+            const PartialTri a = truth(c, *e.kids[0], unknown), b = truth(c, *e.kids[1], unknown);
+            if (a == PartialTri::No || b == PartialTri::No) return PartialTri::No;
+            return a == PartialTri::Yes && b == PartialTri::Yes ? PartialTri::Yes : PartialTri::Maybe;
         }
         case Op::Or: {
-            const Tri a = truth(c, *e.kids[0], unknown), b = truth(c, *e.kids[1], unknown);
-            if (a == Tri::Yes || b == Tri::Yes) return Tri::Yes;
-            return a == Tri::No && b == Tri::No ? Tri::No : Tri::Maybe;
+            const PartialTri a = truth(c, *e.kids[0], unknown), b = truth(c, *e.kids[1], unknown);
+            if (a == PartialTri::Yes || b == PartialTri::Yes) return PartialTri::Yes;
+            return a == PartialTri::No && b == PartialTri::No ? PartialTri::No : PartialTri::Maybe;
         }
         case Op::Call:
             // A net that no diff pair name matches is coupled with nothing.
             if (e.fn == Fn::IsCoupledDiffPair && unknown == 1) {
                 const RuleItem* a = c.items[0];
                 std::string comp, base;
-                if (!a->connected || a->net == 0 || match_dp_suffix(c.w.net_name(a->net), comp, base) == 0) return Tri::No;
+                if (!a->connected || a->net == 0 || match_dp_suffix(c.w.net_name(a->net), comp, base) == 0) return PartialTri::No;
             }
-            return Tri::Maybe;
-        default: return Tri::Maybe;
+            return PartialTri::Maybe;
+        default: return PartialTri::Maybe;
     }
 }
 #endif
@@ -1888,8 +1925,7 @@ Value leaf(const Ctx& c, const Operand& e) {
         }
         case Op::Prop: return property(c, e);
         case Op::LayerL: {
-            Value v;
-            if (c.layer < 0) return v;
+            Value v;  // with no particular layer: equal to none, so unequal to each
             v.k = VK::Layer;
             v.layer = c.layer;
             return v;
@@ -1901,18 +1937,20 @@ Value leaf(const Ctx& c, const Operand& e) {
 }
 
 Value binary(const Ctx& c, Op op, const Value& a, const Value& b) {
-    if (op == Op::And) {
-        if ((a.k != VK::Unknown && as_double(a) == 0) || (b.k != VK::Unknown && as_double(b) == 0)) return number(0);
-        if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
-        return number(1);
+    if (a.k == VK::Unknown || b.k == VK::Unknown) {
+        if (op == Op::And || op == Op::Or) {
+            const bool decides = op == Op::Or;
+            if (a.k != VK::Unknown && (as_double(a) != 0.0) == decides) return number(decides);
+            if (b.k != VK::Unknown && (as_double(b) != 0.0) == decides) return number(decides);
+            return unknown_value();
+        }
+        // Undefined equals nothing and differs from nothing, whatever the other side is.
+        const bool undefined = a.k == VK::Undefined || b.k == VK::Undefined;
+        return undefined && (op == Op::Eq || op == Op::NotEq) ? number(0) : unknown_value();
     }
-    if (op == Op::Or) {
-        if ((a.k != VK::Unknown && as_double(a) != 0) || (b.k != VK::Unknown && as_double(b) != 0)) return number(1);
-        if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
-        return number(0);
-    }
-    if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
     switch (op) {
+        case Op::And: return number(as_double(a) != 0 && as_double(b) != 0);
+        case Op::Or: return number(as_double(a) != 0 || as_double(b) != 0);
         case Op::Add: return number(as_double(a) + as_double(b));
         case Op::Sub: return number(as_double(a) - as_double(b));
         case Op::Mul: return number(as_double(a) * as_double(b));
@@ -2026,27 +2064,27 @@ Value execute(const Ctx& c, const Program& p, std::size_t last) {
 // For margins the other item is unknown. Each instruction records which
 // items its complete expression reads. Only logical operators can decide
 // an answer with an unknown operand.
-Tri partial(const Ctx& c, const Program& p, std::size_t last, unsigned unknown) {
+PartialTri partial(const Ctx& c, const Program& p, std::size_t last, unsigned unknown) {
     const Instruction& ins = p.code[last];
     if (!(ins.inputs & unknown)) return tri_of(execute(c, p, last));
     if (ins.op == Op::Not) {
-        const Tri t = partial(c, p, last - 1, unknown);
-        return t == Tri::Maybe ? t : t == Tri::Yes ? Tri::No : Tri::Yes;
+        const PartialTri t = partial(c, p, last - 1, unknown);
+        return t == PartialTri::Maybe ? t : t == PartialTri::Yes ? PartialTri::No : PartialTri::Yes;
     }
     if (ins.op == Op::And || ins.op == Op::Or) {
-        const Tri decisive = ins.op == Op::And ? Tri::No : Tri::Yes;
+        const PartialTri decisive = ins.op == Op::And ? PartialTri::No : PartialTri::Yes;
         // The branch instruction is between the two operands.
-        const Tri a = partial(c, p, p.code[last - 1].begin - 2, unknown);
+        const PartialTri a = partial(c, p, p.code[last - 1].begin - 2, unknown);
         if (a == decisive) return decisive;
-        const Tri b = partial(c, p, last - 1, unknown);
-        return b == decisive || a == b ? b : Tri::Maybe;
+        const PartialTri b = partial(c, p, last - 1, unknown);
+        return b == decisive || a == b ? b : PartialTri::Maybe;
     }
     if (ins.op == Op::Call && ins.fn == Fn::IsCoupledDiffPair && unknown == kB) {
         const RuleItem& a = *c.items[0];
         std::string comp, base;
-        if (!a.connected || !a.net || !match_dp_suffix(c.w.net_name(a.net), comp, base)) return Tri::No;
+        if (!a.connected || !a.net || !match_dp_suffix(c.w.net_name(a.net), comp, base)) return PartialTri::No;
     }
-    return Tri::Maybe;
+    return PartialTri::Maybe;
 }
 
 }  // namespace
@@ -2060,7 +2098,7 @@ bool reference_condition(std::string_view text, const RuleWorld& w, const RuleIt
     if (known_side >= 0) {
         c.items[known_side] = &a;
         c.items[1 - known_side] = nullptr;
-        return truth(c, *tree, 1 - known_side) != Tri::No;
+        return truth(c, *tree, 1 - known_side) != PartialTri::No;
     }
     if (as_double(eval(c, *tree)) != 0) return true;
     return b && as_double(eval({w, {b, &a}, layer, constraint}, *tree)) != 0;
@@ -2284,11 +2322,20 @@ bool possible(const RuleBindings* bindings, std::size_t index, const Condition& 
     }
     Ctx c{w, {side == 0 ? &x : nullptr, side == 0 ? nullptr : &x}, layer, constraint, bindings,
           bindings ? &bindings->rules[index] : nullptr};
-    return partial(c, *cond.root, cond.root->code.size() - 1, side == 0 ? kB : kA) != Tri::No;
+    return partial(c, *cond.root, cond.root->code.size() - 1, side == 0 ? kB : kA) != PartialTri::No;
 }
 
 bool may_hold(const Condition& cond, const RuleWorld& w, const RuleItem& x, int side, int layer, Constraint constraint) {
     return possible(nullptr, 0, cond, w, x, side, layer, constraint);
+}
+
+Tri holds(const Condition& cond, const RuleWorld& w, const RuleItem& a, int layer, Constraint constraint) {
+    if (!cond.root || cond.root->code.empty()) return cond.error.empty() ? Tri::True : Tri::Unknown;
+    Ctx c{w, {&a, nullptr}, layer, constraint};
+    c.three_valued = true;
+    const Value v = execute(c, *cond.root, cond.root->code.size() - 1);
+    if (v.k == VK::Unknown) return Tri::Unknown;
+    return as_double(v) != 0.0 ? Tri::True : Tri::False;
 }
 
 static std::optional<double> evaluate_limit(std::string_view text, Constraint type) {
@@ -2332,6 +2379,11 @@ bool DruRule::physical_area_query() const {
 
 bool DruRule::checked() const {
     return std::any_of(constraints.begin(), constraints.end(), [](const RuleConstraint& c) { return constraint_checked(c.type); });
+}
+
+bool DruRule::only_assertions() const {
+    return !constraints.empty() &&
+           std::all_of(constraints.begin(), constraints.end(), [](const RuleConstraint& c) { return c.type == Constraint::Assertion; });
 }
 
 namespace {
@@ -2383,6 +2435,7 @@ Constraint constraint_of(const std::string& name) {
         {"creepage", Constraint::Creepage},
         {"track_angle", Constraint::TrackAngle},
         {"track_segment_length", Constraint::TrackSegmentLength},
+        {"assertion", Constraint::Assertion},
         {"length", Constraint::Length},
         {"skew", Constraint::Skew},
         {"via_count", Constraint::ViaCount},
@@ -2460,7 +2513,8 @@ int dsn_integer(const SNode& token) {
 class RuleReader {
 public:
     RuleReader(RuleFile& f, const std::vector<std::vector<std::string>>& layers, const ClassAssignments* assignments,
-               const std::vector<std::pair<std::string, std::string>>& other) : f_(f), layers_(layers), other_(other), assignments_(assignments) {}
+               const std::vector<std::string>& disabled, const std::vector<std::pair<std::string, std::string>>& other)
+        : f_(f), layers_(layers), disabled_(disabled), other_(other), assignments_(assignments) {}
 
     void read(const SNode& root) {
         bool have_version = false;
@@ -2492,6 +2546,7 @@ public:
 private:
     RuleFile& f_;
     const std::vector<std::vector<std::string>>& layers_;
+    const std::vector<std::string>& disabled_;
     const std::vector<std::pair<std::string, std::string>>& other_;
     const ClassAssignments* assignments_;
 
@@ -2565,14 +2620,29 @@ private:
                 break;
             }
         }
-        if (r.condition && has_text_variable(r.condition->text))
-            r.not_applied.push_back("condition uses text variables, which HyperDRC doesn't expand");
-        if (r.condition) {
-            for (const auto& u : r.condition->unsupported) r.not_applied.push_back("condition uses " + u + ", which HyperDRC doesn't evaluate yet");
-            if (r.condition->uses_component_class && assignments_ && !assignments_->unknown.empty())
-                r.not_applied.push_back("condition uses component classes, and " + assignments_->unknown);
+        auto evaluated = [&](const Condition& c, const std::string& what) {
+            if (has_text_variable(c.text)) r.not_applied.push_back(what + " uses text variables, which HyperDRC doesn't expand");
+            for (const auto& u : c.unsupported) r.not_applied.push_back(what + " uses " + u + ", which HyperDRC doesn't evaluate yet");
+            if (c.uses_component_class && assignments_ && !assignments_->unknown.empty())
+                r.not_applied.push_back(what + " uses component classes, and " + assignments_->unknown);
+        };
+        if (r.condition) evaluated(*r.condition, "condition");
+        for (const auto& k : r.constraints) {
+            if (!k.test) continue;
+            evaluated(*k.test, "assertion");
+            // KiCad takes the file, and then every item fails: say so instead.
+            if (!k.test->error.empty()) r.not_applied.push_back("assertion '" + k.test->text + "' can't be parsed: " + k.test->error);
         }
         f_.rules.push_back(std::move(r));
+    }
+
+    // The bits of the disabled layers whose name passes: they follow those of the enabled ones.
+    template <class F>
+    std::uint64_t disabled_layers(F passes) const {
+        std::uint64_t m = 0;
+        for (std::size_t i = 0; i < disabled_.size() && layers_.size() + i < 64; ++i)
+            if (passes(disabled_[i])) m |= std::uint64_t{1} << (layers_.size() + i);
+        return m;
     }
 
     void read_layer(DruRule& r, const SNode& c) {
@@ -2592,6 +2662,7 @@ private:
         }
         if (!c.items[1].quoted && name == "inner") {
             for (int l = 1; l + 1 < n && l < 64; ++l) r.layers.copper |= std::uint64_t{1} << l;
+            r.layers.disabled = disabled_layers([](const std::string&) { return true; });
             return;
         }
         bool any = false;
@@ -2601,6 +2672,7 @@ private:
                     r.layers.copper |= std::uint64_t{1} << l;
                     any = true;
                 }
+        r.layers.disabled = disabled_layers([&](const std::string& ln) { return kicad_matches(name, ln); });
         for (const char* nc : kNonCopper)
             if (kicad_matches(name, nc)) any = r.layers.non_copper = true;
         for (const auto& [layer, alias] : other_)
@@ -2636,6 +2708,18 @@ private:
                 if (!f) error(w.line, "rule '" + r.name + "': unrecognized disallow item");
                 k.disallow |= f;
             }
+            r.constraints.push_back(std::move(k));
+            return;
+        }
+        if (k.type == Constraint::Assertion) {
+            if (c.size() != 3 || c.items[2].is_list) {
+                error(c.line, "rule '" + r.name + "': expected one assertion expression");
+                return;
+            }
+            const std::string& text = c.items[2].atom;
+            const bool blank = std::all_of(text.begin(), text.end(), [](char ch) { return std::isspace(static_cast<unsigned char>(ch)); });
+            if (blank) k.test.emplace().text = text;
+            else k.test = compile_condition(text);
             r.constraints.push_back(std::move(k));
             return;
         }
@@ -2715,7 +2799,7 @@ private:
 }  // namespace
 
 RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<std::string>>& copper_layer_names,
-                         const ClassAssignments* assignments,
+                         const ClassAssignments* assignments, const std::vector<std::string>& disabled_layer_names,
                          const std::vector<std::pair<std::string, std::string>>& other_layers) {
     RuleFile f;
     std::string body = "(kicad_dru " + strip_comments(text) + "\n)";
@@ -2726,7 +2810,7 @@ RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<st
         f.errors.push_back(e.what());
         return f;
     }
-    RuleReader(f, copper_layer_names, assignments, other_layers).read(root);
+    RuleReader(f, copper_layer_names, assignments, disabled_layer_names, other_layers).read(root);
     return f;
 }
 
@@ -2744,7 +2828,7 @@ RuleFile parse_board_rules(std::string_view text, const Board& b, const ClassAss
         names.push_back({b.copper_layers[l]});
         if (l < b.copper_user_names.size() && !b.copper_user_names[l].empty()) names.back().push_back(b.copper_user_names[l]);
     }
-    RuleFile file = parse_rule_file(text, names, assignments, b.other_layers);
+    RuleFile file = parse_rule_file(text, names, assignments, b.disabled_layers, b.tech_layers);
     if (std::none_of(b.texts.begin(), b.texts.end(), [](const Text& t) {
             return t.kind == Text::Dimension || t.kind == Text::Leader;
         })) return file;

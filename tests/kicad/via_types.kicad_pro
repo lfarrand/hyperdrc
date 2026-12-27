@@ -30,12 +30,43 @@
         "diff_pair_gap": 0.25,
         "diff_pair_width": 0.2,
         "priority": 2147483647,
-        "microvia_diameter": 0.2,
+        "microvia_diameter": 0.25,
         "microvia_drill": 0.1
+      },
+      {
+        "name": "ULARGE",
+        "priority": 0,
+        "microvia_diameter": 0.35,
+        "microvia_drill": 0.15
+      },
+      {
+        "name": "USMALL",
+        "priority": 1,
+        "microvia_diameter": 0.15,
+        "microvia_drill": 0.05
+      },
+      {
+        "name": "PLAIN",
+        "priority": 2,
+        "clearance": 0.2
       }
     ],
     "meta": {
       "version": 4
-    }
+    },
+    "netclass_patterns": [
+      {
+        "netclass": "ULARGE",
+        "pattern": "UL*"
+      },
+      {
+        "netclass": "USMALL",
+        "pattern": "U*S*"
+      },
+      {
+        "netclass": "PLAIN",
+        "pattern": "PL*"
+      }
+    ]
   }
 }
