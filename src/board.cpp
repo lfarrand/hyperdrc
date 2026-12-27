@@ -834,14 +834,30 @@ private:
         return value;
     }
 
+    int intern_disabled_copper(std::string_view name) {
+        auto& other = b_.other_layers;
+        auto it = std::find_if(other.begin() + static_cast<std::ptrdiff_t>(b_.enabled_other_layers), other.end(),
+                               [&](const auto& pair) { return pair.first == name; });
+        const int idx = static_cast<int>(b_.copper_layers.size() + static_cast<std::size_t>(it - other.begin()));
+        if (it == other.end()) other.emplace_back(std::string(name), "");
+        return idx;
+    }
+
     int copper_layer(const SNode& n, std::string_view what) {
-        if (const auto* layers = n.find("layers"))
+        int key = 0;
+        if (const auto* layers = n.find("layers")) {
             for (const auto& l : layers->items)
                 if (int i = b_.copper_index(l.atom); i >= 0) return i;
+            for (const auto& l : layers->items)
+                if (copper_order_key(l.atom, key)) return intern_disabled_copper(l.atom);
+        }
         const std::string& name = req(n, "layer").atom_at(1);
         int l = b_.copper_index(name);
-        if (l < 0) notes_.add(std::string(what) + " on a layer that is not copper (" + name + ") skipped", n.line);
-        return l;
+        if (l >= 0) return l;
+        if (copper_order_key(name, key)) return intern_disabled_copper(name);
+        notes_.add(std::string(what) + " on a layer that is not copper (" + name + ") skipped", n.line);
+        ++b_.items_not_checked;
+        return -1;
     }
 
     void read_segment(const SNode& n) {

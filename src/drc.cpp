@@ -662,7 +662,7 @@ struct Checker {
             it.connected = true;
             it.net = flash.track_net[track_key.size()];
             it.layer = t.layer;
-            it.layers = span_mask(t.layer, t.layer);
+            it.layers = span_mask(t.layer, t.layer) & all_layers();
             it.width = t.width;
             it.group = t.group;
             it.index = track_key.size();
@@ -994,7 +994,7 @@ struct Checker {
             s.curved = t.curved;
             s.arc = t.geom;
             s.r = t.width / 2;
-            s.layers = span_mask(t.layer, t.layer);
+            s.layers = span_mask(t.layer, t.layer) & all_layers;
             s.net = flash.track_net[i];
             s.chord = chord_track(t);
             s.straight = !t.arc;
@@ -1153,15 +1153,15 @@ struct Checker {
                         add_parts(c, s, shapes);
                         continue;
                     }
-                    std::vector<Shape> parts;
-                    add_parts(c, s, parts);
+                    std::vector<Shape> pad_parts;
+                    add_parts(c, s, pad_parts);
                     const double reach = far_reach(c, p.at);
-                    for (const Shape& part : parts) add_copper(part, p.bores, reach, edge_bored);
+                    for (const Shape& part : pad_parts) add_copper(part, p.bores, reach, edge_bored);
                 }
             }
             if (p.bores.layers) {
-                const bool drilled = p.attr == PadAttr::PTH || p.attr == PadAttr::NPTH;
-                add_bores(base, bore_core(p), p.bores, on & cu, drilled ? on & ~cu : 0, edge_bored ? on : 0);
+                const bool has_hole = p.attr == PadAttr::PTH || p.attr == PadAttr::NPTH;
+                add_bores(base, bore_core(p), p.bores, on & cu, has_hole ? on & ~cu : 0, edge_bored ? on : 0);
             }
             if (edge_variant != -2 && !variants.count(edge_variant)) {
                 Shape s = base;
@@ -1334,13 +1334,13 @@ struct Checker {
                 one_group = group_of(p) == first_group;
             if (one_group) continue;
             bool unsure = false;
-            TieOutlines outlines{own.empty() ? 0 : own.front(), std::vector<Polygon>(own.size())};
+            TieOutlines tie_outlines{own.empty() ? 0 : own.front(), std::vector<Polygon>(own.size())};
             for (int layer : std::set<int>{0, std::min(1, back), back}) {
                 std::vector<std::size_t> drawings;
                 for (std::size_t g : own) {
                     if (board.graphics[g].layer != layer) continue;
                     const auto& geom = board.graphics[g].geom;
-                    auto& outline = outlines.polygons[g - outlines.first];
+                    auto& outline = tie_outlines.polygons[g - tie_outlines.first];
                     if (geom.shape == GraphicShape::Line) {
                         outline = line_outline(geom, rules.max_error);
                         if (outline.empty()) {
@@ -1363,15 +1363,15 @@ struct Checker {
                 // with an unsupported shape cannot certify a clean board.
                 std::vector<std::vector<std::size_t>> pieces;
                 for (std::size_t g : drawings) {
-                    if (drawings.size() > 1 && outlines[g].empty()) {
+                    if (drawings.size() > 1 && tie_outlines[g].empty()) {
                         if (std::any_of(drawings.begin(), drawings.end(), [&](std::size_t other) {
-                                return enclosed_drawing(board.graphics[g].geom, outlines[other]);
+                                return enclosed_drawing(board.graphics[g].geom, tie_outlines[other]);
                             })) continue;
                         unsure = true;
                     }
                     std::vector<std::size_t> piece{g};
                     std::erase_if(pieces, [&](const std::vector<std::size_t>& other) {
-                        const bool meets = std::any_of(other.begin(), other.end(), [&](std::size_t o) { return graphics_meet(g, o, outlines); });
+                        const bool meets = std::any_of(other.begin(), other.end(), [&](std::size_t o) { return graphics_meet(g, o, tie_outlines); });
                         if (meets) piece.insert(piece.end(), other.begin(), other.end());
                         return meets;
                     });
@@ -1404,7 +1404,7 @@ struct Checker {
                         net_tie_zone(f, layer, zone, fill->poly, own, unsure, out);
                     continue;
                 }
-                for (const auto& piece : pieces) net_tie_piece(f, layer, piece, own, outlines, unsure, out);
+                for (const auto& piece : pieces) net_tie_piece(f, layer, piece, own, tie_outlines, unsure, out);
             }
             unchecked += unsure;
         }
@@ -1469,8 +1469,8 @@ struct Checker {
         }
     }
 
-    bool graphics_meet(std::size_t x, std::size_t y, const TieOutlines& outlines) const {
-        if (!outlines[x].empty() && !outlines[y].empty()) return convex_outlines_meet(outlines[x], outlines[y]);
+    bool graphics_meet(std::size_t x, std::size_t y, const TieOutlines& tie_outlines) const {
+        if (!tie_outlines[x].empty() && !tie_outlines[y].empty()) return convex_outlines_meet(tie_outlines[x], tie_outlines[y]);
         const PadCopper& a = board.graphics[x].copper;
         const PadCopper& b = board.graphics[y].copper;
         for (const auto& p : a.parts)
@@ -1536,13 +1536,13 @@ struct Checker {
     // A polygon inside another convex polygon does not change the boundary.
     // Keep the first copy of coincident strokes. All drawings still take
     // part in the final hit test, including the enclosed ones.
-    static std::vector<std::size_t> outer_graphics(const std::vector<std::size_t>& piece, const TieOutlines& outlines) {
+    static std::vector<std::size_t> outer_graphics(const std::vector<std::size_t>& piece, const TieOutlines& tie_outlines) {
         std::vector<std::size_t> outer;
         for (auto g : piece) {
-            const auto& line = outlines[g];
+            const auto& line = tie_outlines[g];
             const auto inside = [&](std::size_t other) {
                 if (g == other) return false;
-                const auto& container = outlines[other];
+                const auto& container = tie_outlines[other];
                 const auto covered = [](const Polygon& a, const Polygon& b) {
                     const auto& ring = a.rings()[0];
                     return std::all_of(ring.begin(), ring.end(), [&](Vec v) { return b.contains(v); });
@@ -1556,16 +1556,16 @@ struct Checker {
     }
 
     void net_tie_piece(const Footprint& f, int layer, const std::vector<std::size_t>& piece, const std::vector<std::size_t>& graphics,
-                       const TieOutlines& outlines, bool& unsure, std::vector<Violation>& out) const {
+                       const TieOutlines& tie_outlines, bool& unsure, std::vector<Violation>& out) const {
         BBox box = board.graphics[piece[0]].copper.box;
         for (std::size_t g : piece) {
             const BBox& b = board.graphics[g].copper.box;
             box = {std::min(box.minx, b.minx), std::min(box.miny, b.miny), std::max(box.maxx, b.maxx), std::max(box.maxy, b.maxy)};
         }
-        const bool all_convex = std::all_of(piece.begin(), piece.end(), [&](std::size_t g) { return !outlines[g].empty(); });
+        const bool all_convex = std::all_of(piece.begin(), piece.end(), [&](std::size_t g) { return !tie_outlines[g].empty(); });
         auto boundary = piece;
-        std::erase_if(boundary, [&](std::size_t g) { return outlines[g].empty(); });
-        if (boundary.size() > 2) boundary = outer_graphics(boundary, outlines);
+        std::erase_if(boundary, [&](std::size_t g) { return tie_outlines[g].empty(); });
+        if (boundary.size() > 2) boundary = outer_graphics(boundary, tie_outlines);
         int first = -1, group = -1;
         for (int p = f.first_pad; p < f.first_pad + f.pad_count; ++p) {
             bool joined = false, surrounded = false;
@@ -1575,12 +1575,12 @@ struct Checker {
                 const Vec at = core.a;  // a polygon's first point
                 for (std::size_t g : piece) {
                     const CopperGraphic& graphic = board.graphics[g];
-                    if (!outlines[g].empty()) {
+                    if (!tie_outlines[g].empty()) {
                         // FOOTPRINT::CheckNetTies tests pads against the same
                         // corrected polygons that determine the pieces.
-                        if (!core_box(core, 0).overlaps(outlines[g].box())) continue;
+                        if (!core_box(core, 0).overlaps(tie_outlines[g].box())) continue;
                         CoreShape stroke;
-                        stroke.poly = &outlines[g];
+                        stroke.poly = &tie_outlines[g];
                         const double gap = closest_cores(core, stroke).dist - core.r;
                         joined = joined || gap < -kTouch || (gap <= kTouch && !adds_radius(core));
                         continue;
@@ -1628,19 +1628,19 @@ struct Checker {
             // An unsupported drawing keeps the check incomplete. If it
             // lies beyond the nearest exposed edge of two joined strokes,
             // it cannot change the point that identifies the short.
-            if (all_convex || (boundary.size() == 2 && convex_outlines_meet(outlines[boundary[0]], outlines[boundary[1]]))) {
+            if (all_convex || (boundary.size() == 2 && convex_outlines_meet(tie_outlines[boundary[0]], tie_outlines[boundary[1]]))) {
                 std::vector<Vec> points;
                 if (boundary.size() == 1) {
-                    points = outline_witnesses(outlines[boundary.front()].rings()[0], middle);
+                    points = outline_witnesses(tie_outlines[boundary.front()].rings()[0], middle);
                 } else if (boundary.size() == 2) {
                     const auto x = boundary[0], y = boundary[1];
-                    points = union_witnesses(board.graphics[x].geom, board.graphics[y].geom, middle, outlines[x], outlines[y]);
+                    points = union_witnesses(board.graphics[x].geom, board.graphics[y].geom, middle, tie_outlines[x], tie_outlines[y]);
                 }
                 if (!all_convex && !points.empty()) {
                     const double reach = length(points.front() - middle) + rules.max_error + 4;
                     const BBox near = segment_box(middle, middle, reach);
                     for (auto g : piece)
-                        if (outlines[g].empty() && near.overlaps(board.graphics[g].copper.box)) points.clear();
+                        if (tie_outlines[g].empty() && near.overlaps(board.graphics[g].copper.box)) points.clear();
                 }
                 const auto chosen = select_witness(graphics, points, {ItemKind::Pad, p});
                 if (!chosen) {
@@ -2198,7 +2198,7 @@ struct Checker {
         }
         std::uint64_t common = a->layers & b->layers;
         const bool pad_holes = a->kind == SKind::Hole && b->kind == SKind::Hole && (a->src == ItemKind::Pad || b->src == ItemKind::Pad);
-        if (!common && !pad_holes) return;  // a pad's hole goes through every layer
+        if (!common && !pad_holes && b->kind != SKind::Edge) return;  // a pad's hole goes through every layer; edges test disabled copper too
         auto limit = [&](double required) { return std::max(0.0, required - rules.epsilon); };
         const Pad* pa = pad_of(*a);
         const Pad* pb = pad_of(*b);
@@ -2458,7 +2458,9 @@ struct Checker {
         v.actual = rc_actual ? *rc_actual : integer_actual.value_or(std::max(0.0, gap));
         v.gap = gap;
         v.required = req.value;
-        v.layer = std::popcount(common) == 1 ? lowest_layer(common) : -1;
+        v.layer = std::popcount(common) == 1
+                      ? lowest_layer(common)
+                      : (b->kind == SKind::Edge && a->src == ItemKind::Track ? board.tracks[static_cast<std::size_t>(a->src_index)].layer : -1);
         v.layer_mask = common;
         v.pos = (c.pa + c.pb) * 0.5;
         ItemRef ra = ref_of(*a, first_edge), rb = ref_of(*b, first_edge);
@@ -2750,7 +2752,7 @@ struct Checker {
     std::uint64_t item_layers(ItemKind k, int idx) const {
         const std::size_t i = static_cast<std::size_t>(idx);
         switch (k) {
-            case ItemKind::Track: return layer_bit(board.tracks[i].layer);
+            case ItemKind::Track: return layer_bit(board.tracks[i].layer) & all_layers();
             case ItemKind::Via: return span_mask(board.vias[i].layer_from, board.vias[i].layer_to) & all_layers();
             case ItemKind::Pad: return board.pads[i].layers & all_layers();
             case ItemKind::Zone: return board.zones[i].layers & all_layers();
@@ -3537,17 +3539,17 @@ struct Checker {
         // Net numbers follow the order of items in the file. In the physical model a
         // change of search direction or graph node order can pick another face for a
         // tied shortest path. Use net names for both orders. Net zero stays first.
-        std::vector<std::size_t> order(nn);
-        std::iota(order.begin(), order.end(), 0);
+        std::vector<std::size_t> net_order(nn);
+        std::iota(net_order.begin(), net_order.end(), 0);
         if (!kicad_mode)
-            std::sort(order.begin() + 1, order.end(), [&](auto a, auto b) { return board.nets[a] < board.nets[b]; });
+            std::sort(net_order.begin() + 1, net_order.end(), [&](auto a, auto b) { return board.nets[a] < board.nets[b]; });
         std::vector<std::size_t> node(nn);
-        for (std::size_t i = 0; i < nn; ++i) node[order[i]] = i;
+        for (std::size_t i = 0; i < nn; ++i) node[net_order[i]] = i;
         for (std::size_t i = 0; i < nn; ++i) {
-            const std::size_t na = order[i];
+            const std::size_t na = net_order[i];
             if (!has[na]) continue;
             for (std::size_t j = i + 1; j < nn; ++j) {
-                const std::size_t nb = order[j];
+                const std::size_t nb = net_order[j];
                 if (!has[nb]) continue;
                 if (kicad_mode) {
                     if (box_gap(net_box[na], net_box[nb]) > worst) continue;
@@ -3944,8 +3946,8 @@ struct Checker {
                 ZoneIntersections query(*this, zi, layer);
                 if (thermal) query_thermals(query);
                 query_clearances(query);
-                if (const auto it = paths.find({zi, layer}); it != paths.end()) {
-                    for (const auto& call : it->second) {
+                if (const auto path_it = paths.find({zi, layer}); path_it != paths.end()) {
+                    for (const auto& call : path_it->second) {
                         const auto& other = rule_items.at(static_cast<std::size_t>(call.other_key));
                         if (call.zone_first) query_rules(query, Constraint::Creepage, query.pour, &other);
                         else query_rules(query, Constraint::Creepage, other, &query.pour);

@@ -489,11 +489,11 @@ std::vector<std::string> Rules::classes_of(const std::string& net) const {
     std::vector<std::string> members;
     if (netclass_bus::expand(net, members) != netclass_bus::Kind::Bus) return {};
     for (const auto& member : members) {
-        auto classes = direct_classes(*this, member);
-        if (classes.empty()) return {};
-        std::sort(classes.begin(), classes.end());
-        if (result.empty()) result = std::move(classes);
-        else if (classes != result) return {};
+        auto member_classes = direct_classes(*this, member);
+        if (member_classes.empty()) return {};
+        std::sort(member_classes.begin(), member_classes.end());
+        if (result.empty()) result = std::move(member_classes);
+        else if (member_classes != result) return {};
     }
     return result;
 }

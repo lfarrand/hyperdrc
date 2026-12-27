@@ -1037,7 +1037,8 @@ RatsnestResult find_unconnected(const Board& b, const CopperGraph& g) {
     std::map<int, std::vector<int>> nets;
     for (std::uint32_t i = 0; i < g.nodes.size(); ++i) {
         const auto& n = g.nodes[i];
-        if (n.cluster < 0 || n.kind == Kind::Island || (!n.layers && n.kind != Kind::Graphic)) continue;
+        if (n.cluster < 0 || n.kind == Kind::Island) continue;
+        if (!n.layers && n.kind != Kind::Graphic && n.kind != Kind::Track && n.kind != Kind::Via) continue;
         auto& c = members[n.cluster];
         if (c.empty()) nets[n.net].push_back(n.cluster);
         c.push_back(i);

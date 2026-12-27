@@ -412,35 +412,56 @@ TEST_CASE("missing default diff_pair_gap suppresses uncoupled checks unless a na
 }
 
 TEST_CASE("diff_pair_checks skips tracks and vias on disabled copper layers (seed 4975)", "[diffpair]") {
-    // Reproduces fuzz4975.kicad_pcb: two parallel D_N/D_P tracks on disabled layer In3.Cu of a
-    // 2-layer board (F.Cu, B.Cu). KiCad's DRC_TEST_PROVIDER_DIFF_PAIR_COUPLING filters with
-    // forEachGeometryItem(..., LSET::AllCuMask(GetCopperLayerCount()), ...), so disabled layers
-    // never produce diff_pair_gap_out_of_range or diff_pair_uncoupled_length_too_long findings.
-    Pcb p(false);
-    p.edge_rect(0, 0, 80, 60);
-    p.segment(66.673536, 35.0, 63.326464, 35.0, 0.25, "F.Cu", "D_N", "n1");
-    p.segment(66.673536, 34.6996, 62.909352, 34.6996, 0.25, "F.Cu", "D_P", "p1");
-    Board b = read_board(p.str());
+    // Reproduces pr57-4975.zip / fuzz4975.kicad_pcb directly from parsed board text (no post-parse
+    // mutation): two parallel D_N/D_P tracks on disabled layer In3.Cu of a 2-layer board (F.Cu, B.Cu).
+    // KiCad 10.0.9 reports 2 track_dangling warnings on In3.Cu and 0 diff_pair_gap_out_of_range
+    // (forEachGeometryItem(..., LSET::AllCuMask(GetCopperLayerCount()), ...) skips disabled layers).
+    const std::string pcb = R"pcb((kicad_pcb
+        (version 20260206)
+        (generator "pcbnew")
+        (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+        (gr_rect (start 0 0) (end 80 60) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "20f155db-0afe-5b68-a0af-7442df671156"))
+        (segment (start 66.673536 35) (end 63.326464 35) (width 0.25) (layer "In3.Cu") (net "D_N") (uuid "da883e81-db42-5164-b253-5da07b4e29b4"))
+        (segment (start 66.673536 34.6996) (end 62.909352 34.6996) (width 0.25) (layer "In3.Cu") (net "D_P") (uuid "2eeeeccf-1b4e-5c30-ac93-e401733ccc2c"))
+    ))pcb";
+    const Board b = read_board(pcb);
     REQUIRE(b.copper_layers.size() == 2);
     REQUIRE(b.tracks.size() == 2);
+    CHECK(b.items_not_checked == 0);
+    CHECK(b.tracks[0].layer >= 2);
+    CHECK(b.tracks[1].layer == b.tracks[0].layer);
 
     Rules r;
     r.min_clearance = 100000;
     r.default_diff_pair_gap = 100000;
     r.default_has_diff_pair_gap = true;
+    r.severities[vt::kTrackDangling] = "warning";
 
-    // Sanity check: on enabled F.Cu (layer 0), gap 0.0504 mm < 0.100 mm reports 1 violation.
+    const DrcResult full = run_drc(b, r);
+    int dangling = 0, dp_gap = 0;
+    for (const auto& v : full.violations) {
+        if (v.type == vt::kTrackDangling) ++dangling;
+        if (v.type == vt::kDiffPairGap) ++dp_gap;
+    }
+    CHECK(dangling == 2);
+    CHECK(dp_gap == 0);
+
+    // Sanity check: on enabled F.Cu, the same geometry triggers 1 diff_pair_gap_out_of_range.
+    Board enabled = b;
+    enabled.tracks[0].layer = 0;
+    enabled.tracks[1].layer = 0;
     DrcOptions only_dp;
     only_dp.checks = CheckSet::none();
     only_dp.checks.add(vt::kDiffPairGap);
     only_dp.checks.add(vt::kDiffPairUncoupled);
-    CHECK(run_drc(b, r, only_dp).violations.size() == 1);
+    CHECK(run_drc(enabled, r, only_dp).violations.size() == 1);
 
-    // Move both tracks to disabled copper layer index 2 (In3.Cu on a 2-layer board):
-    // must produce 0 diff_pair_gap_out_of_range findings.
-    b.tracks[0].layer = 2;
-    b.tracks[1].layer = 2;
-    CHECK(run_drc(b, r, only_dp).violations.empty());
+    // A track on a non-copper layer fails closed (items_not_checked > 0).
+    const Board bad = read_board(
+        "(kicad_pcb (version 20260206) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)) "
+        "(segment (start 0 0) (end 5 0) (width 0.2) (layer \"F.SilkS\") (net \"N\")))");
+    CHECK(bad.tracks.empty());
+    CHECK(bad.items_not_checked == 1);
 
     // A via whose layer_from is on a disabled layer is also skipped and does not select a rule.
     Pcb pv(false);

@@ -1177,8 +1177,8 @@ Value pad_property(const Pad& pad, Prop p) {
                 "Front, back and connected layers", "Start and end layers only"};
             return string_value(names[static_cast<int>(pad.unused)]);
         }
-        case Prop::PadToDieLength: return number(pad.die_length);
-        case Prop::PadToDieDelay: return number(pad.die_delay);
+        case Prop::PadToDieLength: return number(static_cast<double>(pad.die_length));
+        case Prop::PadToDieDelay: return number(static_cast<double>(pad.die_delay));
         case Prop::ClearanceOverride: return optional_number(pad.clearance);
         case Prop::SoldermaskMarginOverride: return optional_number(pad.mask_margin);
         case Prop::SolderpasteMarginOverride: return optional_number(pad.paste_margin);

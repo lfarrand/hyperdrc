@@ -369,7 +369,7 @@ TEST_CASE("courtyards too thin for KiCad's triangles", "[courtyard]") {
         for (const auto& [r, edge] : {std::pair{&ring, 4 * mm - 5000}, std::pair{&tie, 4 * mm}}) {
             CHECK(hit(*r));
             // A square that goes `in` nm into it.
-            auto from_right = [&, r = r, edge = edge](double in) { return overlap_of(*r, region({rect(edge - 5000 - in, mm, 6 * mm, 2 * mm)}), 0); };
+            auto from_right = [&, reg = r, lim = edge](double in) { return overlap_of(*reg, region({rect(lim - 5000 - in, mm, 6 * mm, 2 * mm)}), 0); };
             CHECK(from_right(-250).known);
             CHECK_FALSE(from_right(-250).d2);
             CHECK_FALSE(from_right(50).known);
