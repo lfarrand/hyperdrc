@@ -576,6 +576,52 @@ TEST_CASE("circular/oval pads require triangles and multi-outline courtyards dro
     CHECK(disallow("A.intersectsBackCourtyard('M5')", "track") == std::vector<std::string>{"trk-m5"});
 }
 
+TEST_CASE("hole in one courtyard outline does not restore a separate thin outline or a thin frame", "[drc][areas]") {
+    // Reproducers: invholemixedrect5005, holemixedrect5005, holemixedcircle5005, plus 10 nm wall frame around a hole.
+    Board b = read_board(R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+        (net 0 "") (net 1 "N1")
+        (gr_rect (start -5 -5) (end 55 20) (layer "Edge.Cuts"))
+        (footprint "L:H1" (layer "F.Cu") (at 15 5) (uuid "fp-h1") (property "Reference" "H1") (attr allow_missing_courtyard)
+            (fp_rect (start 3 -1) (end 5 1) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_rect (start 3.4 -0.6) (end 4.6 0.6) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_rect (start -1.5 -0.005005) (end 1.5 0.005005) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:X1" (layer "F.Cu") (at 15 5) (uuid "fp-x1") (property "Reference" "X1") (attr allow_missing_courtyard)
+            (pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu") (uuid "pad-sliver"))
+            (pad "2" smd circle (at 4 0) (size 0.4 0.4) (layers "F.Cu") (uuid "pad-in-hole"))
+            (pad "3" smd rect (at 4.8 0) (size 0.2 0.2) (layers "F.Cu") (uuid "pad-on-rim")))
+        (footprint "L:F1" (layer "F.Cu") (at 35 5) (uuid "fp-f1") (property "Reference" "F1") (attr allow_missing_courtyard)
+            (fp_rect (start -1.01001 -1.01001) (end 1.01001 1.01001) (stroke (width 0.05)) (fill no) (layer "B.CrtYd"))
+            (fp_rect (start -1.00000 -1.00000) (end 1.00000 1.00000) (stroke (width 0.05)) (fill no) (layer "B.CrtYd")))
+        (footprint "L:X2" (layer "F.Cu") (at 36.005 5) (uuid "fp-x2") (property "Reference" "X2") (attr allow_missing_courtyard)
+            (pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu") (uuid "pad-thin-frame")))
+        (segment (start 14 5) (end 16 5) (width 0.2) (layer "F.Cu") (net 1) (uuid "trk-sliver"))
+    ))");
+    auto disallow = [&](const std::string& cond, const std::string& what) {
+        Rules r;
+        r.custom = std::make_shared<RuleFile>(parse_rule_file(
+            "(version 1) (rule p (condition \"" + cond + "\") (constraint disallow " + what + "))", {{"F.Cu"}, {"B.Cu"}}));
+        std::vector<std::string> uuids;
+        for (const Violation& v : run_drc(b, r).violations) {
+            if (v.type != vt::kNotAllowed) continue;
+            const auto& it = v.items.front();
+            if (it.kind == ItemKind::Pad) uuids.push_back(b.pads[static_cast<std::size_t>(it.index)].uuid);
+            else if (it.kind == ItemKind::Track) uuids.push_back(b.tracks[static_cast<std::size_t>(it.index)].uuid);
+        }
+        return uuids;
+    };
+    // Only pad-on-rim hits H1: pad-sliver misses the discarded 10.01 um outline, and pad-in-hole sits in the hole.
+    CHECK(disallow("A.memberOfFootprint('X1') && A.intersectsBackCourtyard('H1')", "pad") ==
+          std::vector<std::string>{"pad-on-rim"});
+    CHECK(disallow("A.memberOfFootprint('X1') && !A.intersectsBackCourtyard('H1')", "pad") ==
+          std::vector<std::string>{"pad-sliver", "pad-in-hole"});
+    // Straight track (SH_SEGMENT) still hits the 10 nm shrunk sliver of H1.
+    CHECK(disallow("A.intersectsBackCourtyard('H1')", "track") == std::vector<std::string>{"trk-sliver"});
+    // 10 nm wall frame around a hole produces zero triangles, so pad-thin-frame does not hit F1.
+    CHECK(disallow("A.memberOfFootprint('X2') && A.intersectsBackCourtyard('F1')", "pad").empty());
+    CHECK(disallow("A.memberOfFootprint('X2') && !A.intersectsBackCourtyard('F1')", "pad") ==
+          std::vector<std::string>{"pad-thin-frame"});
+}
+
 TEST_CASE("area conditions are evaluated on every layer of a pair", "[drc][dru][area]") {
     // Two through vias inside an area on B.Cu only: the rule holds on B.Cu, not F.Cu.
     Pcb p(false);

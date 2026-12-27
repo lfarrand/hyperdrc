@@ -123,6 +123,7 @@ private:
     void set_pieces(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces);
     static CourtyardRegion inside(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces, double by);
     static std::optional<CourtyardRegion> triangles_of(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces);
+    static std::shared_ptr<const CourtyardRegion> build_tri_region(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces);
     void find_triangles(const std::vector<std::pair<kicad_int::P, kicad_int::P>>& pieces);
     const CourtyardRegion& active(bool triangulated) const;
     bool collides_here(const CoreShape& s) const;
@@ -138,6 +139,9 @@ private:
     bool near_corners_ = false;
     bool outline_too_ = false;
     std::vector<CourtyardRegion> triangles_;
+    // Per-outline filtered region for collides(..., true) when outline_too_ is set (e.g. a
+    // courtyard has both an outline with a hole and a separate thin outline).
+    std::shared_ptr<const CourtyardRegion> tri_region_;
 };
 
 CourtyardOverlap overlap_of(const CourtyardRegion& a, const CourtyardRegion& b, std::int64_t limit);

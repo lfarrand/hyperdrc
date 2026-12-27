@@ -6821,16 +6821,20 @@ def thin_courtyards():
 
 
 def thin_courtyards_multi():
-    """Circular/oval pads on zero-triangle courtyards and multi-outline courtyards where one
-    outline survives while another collapses (8 um) or has zero triangles (10.01 um)."""
+    """Circular/oval pads on zero-triangle courtyards and multi-outline courtyards (with and
+    without holes) where one outline survives while another collapses (8 um) or has zero
+    triangles (10.01 um), plus a 10 nm-wall frame around a hole."""
     b = Board("thin_courtyards_multi", dru="""(version 1)
 (rule pad_inv (condition "A.memberOfFootprint('P1') && !A.intersectsBackCourtyard('S1')") (constraint disallow pad))
 (rule m4_trk (condition "A.intersectsBackCourtyard('M4')") (constraint disallow track))
 (rule m4_via (condition "A.intersectsBackCourtyard('M4')") (constraint disallow via))
 (rule m5_pad (condition "A.intersectsBackCourtyard('M5')") (constraint disallow pad))
 (rule m5_trk (condition "A.intersectsBackCourtyard('M5')") (constraint disallow track))
+(rule h1_pad (condition "A.memberOfFootprint('HX') && A.intersectsBackCourtyard('H1')") (constraint disallow pad))
+(rule h1_inv (condition "A.memberOfFootprint('HX') && !A.intersectsBackCourtyard('H1')") (constraint disallow pad))
+(rule f1_pad (condition "A.memberOfFootprint('FX') && A.intersectsBackCourtyard('F1')") (constraint disallow pad))
 """)
-    b.outline(-5, -5, 55, 20)
+    b.outline(-5, -5, 85, 20)
     b.raw('\t(footprint "hyperdrc:S1" (layer "F.Cu") (uuid "%s") (at 10 5 0)\n'
           '\t\t(property "Reference" "S1" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
           '\t\t(attr allow_missing_courtyard)\n'
@@ -6863,7 +6867,34 @@ def thin_courtyards_multi():
           '\t\t(pad "2" smd circle (at 4 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
           '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid()))
     b.track(39, 5, 41, 5, 0.2, "F.Cu", "N2")
-    b.arc((39, 6), (40, 5), (41, 6), 0.2, "F.Cu", "N3")
+    b.arc((39, 6), (40, 5), (41, 6), 0.2, "F.Cu", "N2")
+    # H1: separate outline with a hole + 10.01 um sliver.
+    b.raw('\t(footprint "hyperdrc:H1" (layer "F.Cu") (uuid "%s") (at 55 5 0)\n'
+          '\t\t(property "Reference" "H1" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(fp_rect (start 3 -1) (end 5 1) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t\t(fp_rect (start 3.4 -0.6) (end 4.6 0.6) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t\t(fp_rect (start -1.5 -0.005005) (end 1.5 0.005005) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    b.raw('\t(footprint "hyperdrc:HX" (layer "F.Cu") (uuid "%s") (at 55 5 0)\n'
+          '\t\t(property "Reference" "HX" (at 0 3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
+          '\t\t(pad "2" smd circle (at 4 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
+          '\t\t(pad "3" smd rect (at 4.8 0) (size 0.2 0.2) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    # F1: 10 nm wall frame around a hole -> zero triangles after fracturing.
+    b.raw('\t(footprint "hyperdrc:F1" (layer "F.Cu") (uuid "%s") (at 72 5 0)\n'
+          '\t\t(property "Reference" "F1" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(fp_rect (start -1.01001 -1.01001) (end 1.01001 1.01001) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t\t(fp_rect (start -1.00000 -1.00000) (end 1.00000 1.00000) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    b.raw('\t(footprint "hyperdrc:FX" (layer "F.Cu") (uuid "%s") (at 73.005 5 0)\n'
+          '\t\t(property "Reference" "FX" (at 0 3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid()))
     return b
 
 
