@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 import threading
 
-from .findings import active_violations
+from .findings import active_violations, is_excluded_violation
 
 PROTOCOL_VERSION = 1
 MAX_BOARD_BYTES = 256 * 1024 * 1024
@@ -261,6 +261,30 @@ class ServeClient:
             listed_excluded = len(violations) - len(active)
             if exclusions is not None and exclusions["excluded"] < listed_excluded:
                 raise ProtocolError("exclusions contradict the HyperDRC report")
+            if exclusions is not None and severity_counts is not None:
+                if exclusions["excluded"] != severity_counts.get("exclusion", 0):
+                    raise ProtocolError("exclusions contradict severity_counts in HyperDRC report")
+            if severity_counts is not None or included is not None:
+                listed_by_severity = {}
+                for item in violations:
+                    if is_excluded_violation(item):
+                        bucket = "exclusion"
+                    else:
+                        sev = str(item.get("severity", "error")).lower()
+                        bucket = sev if sev in ("warning", "exclusion") else "error"
+                    listed_by_severity[bucket] = listed_by_severity.get(bucket, 0) + 1
+                if included is not None:
+                    allowed = set(included)
+                    if any(s not in allowed for s in listed_by_severity):
+                        raise ProtocolError("violations contradict included_severities in HyperDRC report")
+                if severity_counts is not None:
+                    for bucket, n in listed_by_severity.items():
+                        if severity_counts.get(bucket, 0) < n:
+                            raise ProtocolError("severity_counts contradict the HyperDRC report")
+                    if included is not None and not removed:
+                        for s in set(included):
+                            if listed_by_severity.get(s, 0) != severity_counts.get(s, 0):
+                                raise ProtocolError("severity_counts contradict the HyperDRC report")
             counts_include_excluded = isinstance(included, list) and "exclusion" in included
             counted = violations if counts_include_excluded else active
             if removed or max_per_type is not None:

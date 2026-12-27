@@ -89,6 +89,22 @@ def board_line_source(source):
     return "the live board text" if source == "-" else "the temporary copy"
 
 
+def counts_include_excluded(report):
+    """Return True when --severity-exclusions or --severity-all counts excluded findings."""
+    included = report.get("included_severities")
+    return isinstance(included, list) and "exclusion" in included
+
+
+def counted_violations(report):
+    """Return listed findings that count toward exit status and report counts."""
+    items = report.get("violations")
+    if not isinstance(items, list):
+        return []
+    if counts_include_excluded(report):
+        return [v for v in items if isinstance(v, dict)]
+    return [v for v in items if isinstance(v, dict) and not is_excluded_violation(v)]
+
+
 def removed_violation_count(report):
     """Return the count of findings omitted by --max-per-type."""
     removed = report.get("removed")
@@ -98,31 +114,41 @@ def removed_violation_count(report):
 
 
 def violation_count(report):
-    """Return the total counted violations, including findings omitted by --max-per-type."""
-    v = active_violations(report)
-    removed = removed_violation_count(report)
-    if removed > 0:
-        raw_counts = report.get("counts")
-        if isinstance(raw_counts, dict):
-            return sum(n for n in raw_counts.values() if type(n) is int and n > 0)
-        return len(v) + removed
-    return len(v)
+    """Return the effective violation count matching HyperDRC's exit status."""
+    baseline = report.get("baseline")
+    if isinstance(baseline, dict) and type(baseline.get("new")) is int and baseline["new"] >= 0:
+        return baseline["new"]
+    raw_counts = report.get("counts")
+    if isinstance(raw_counts, dict):
+        return sum(n for n in raw_counts.values() if type(n) is int and n > 0)
+    return len(counted_violations(report)) + removed_violation_count(report)
 
 
 def summary(report, limit=MAX_LISTED, include_violations=True):
     """Human summary of a hyperdrc report."""
-    v = active_violations(report)
+    v = counted_violations(report)
     excluded = excluded_violation_count(report)
     removed = removed_violation_count(report)
+    baseline = report.get("baseline")
+    has_baseline = isinstance(baseline, dict) and type(baseline.get("new")) is int and baseline["new"] >= 0
     total = violation_count(report)
     raw_counts = report.get("counts", {})
-    if removed > 0 and isinstance(raw_counts, dict):
-        counts = {k: n for k, n in raw_counts.items() if type(n) is int and n > 0}
+    counts = (
+        {k: n for k, n in raw_counts.items() if type(n) is int and n > 0}
+        if isinstance(raw_counts, dict) and total > 0
+        else {}
+    )
+    if has_baseline:
+        head = "%d new violation%s" % (total, "" if total == 1 else "s")
+        known = baseline.get("known")
+        if counts and not known:
+            head += " (" + ", ".join("%s: %d" % kv for kv in sorted(counts.items())) + ")"
+        if type(known) is int and known > 0:
+            head += ", %d known" % known
     else:
-        counts = raw_counts if v else {}
-    head = "%d violation%s" % (total, "" if total == 1 else "s")
-    if counts:
-        head += " (" + ", ".join("%s: %d" % kv for kv in sorted(counts.items())) + ")"
+        head = "%d violation%s" % (total, "" if total == 1 else "s")
+        if counts:
+            head += " (" + ", ".join("%s: %d" % kv for kv in sorted(counts.items())) + ")"
     if excluded:
         head += ", %d excluded" % excluded
     lines = []

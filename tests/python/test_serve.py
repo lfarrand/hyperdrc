@@ -1283,6 +1283,85 @@ class Serve(unittest.TestCase):
                 finally:
                     client.close()
 
+    def test_serve_client_rejects_exclusions_and_severity_counts_contradictions(self):
+        import copy
+        import io
+        from unittest import mock
+        from hyperdrc import ipc_action
+        from hyperdrc.findings import summary, violation_count
+
+        sev_excl = ROOT / "tests" / "kicad" / "severity_exclusion.kicad_pcb"
+        exclusions_board = ROOT / "tests" / "kicad" / "exclusions.kicad_pcb"
+
+        # 1. --severity-exclusions with --max-per-type 0 and 1: both count as 1 violation and IPC exits 2.
+        for cap in ("0", "1"):
+            client = ServeClient(BIN, extra_args=("--severity-exclusions", "--max-per-type", cap))
+            try:
+                reply = client._exchange({"op": "check", "input": str(sev_excl)})
+                self.assertEqual(reply["exit_code"], 2)
+                rep = client._report(reply, "check")
+                self.assertEqual(violation_count(rep), 1)
+                self.assertIn("1 violation (clearance: 1), 1 excluded", summary(rep).splitlines()[0])
+                out = io.StringIO()
+                with mock.patch.object(ipc_action, "connect_kicad"), \
+                        mock.patch.object(ipc_action, "open_board"), \
+                        mock.patch.object(ipc_action, "_BoardSession"), \
+                        mock.patch.object(ipc_action, "check_ipc_board", return_value=rep):
+                    rc = ipc_action.run_ipc_action(
+                        binary=BIN, kipy_mod=object(), show_ui=False, inject_markers=False, out=out,
+                    )
+                self.assertEqual(rc, 2)
+                self.assertIn("1 violation (clearance: 1), 1 excluded", out.getvalue().splitlines()[0])
+
+                if cap == "0":
+                    # mismatch: exclusions.excluded=0 vs severity_counts.exclusion=1
+                    bad_mismatch = copy.deepcopy(reply)
+                    bad_mismatch["report"]["exclusions"]["excluded"] = 0
+                    with self.assertRaises(ProtocolError):
+                        ServeClient._report(bad_mismatch, "check")
+
+                    # contradictory-clean: exclusions.excluded=1 vs severity_counts.exclusion=0, exit 0
+                    bad_clean = copy.deepcopy(reply)
+                    bad_clean["report"]["removed"] = {}
+                    bad_clean["report"]["counts"] = {}
+                    bad_clean["report"]["severity_counts"]["exclusion"] = 0
+                    bad_clean["exit_code"] = 0
+                    with self.assertRaises(ProtocolError):
+                        ServeClient._report(bad_clean, "check")
+            finally:
+                client.close()
+
+        # 2. zero-warnings: severity_counts.warning=0 contradicts a listed warning violation.
+        client = ServeClient(BIN, extra_args=("--severity-all", "--max-per-type", "1"))
+        try:
+            reply = client._exchange({"op": "check", "input": str(exclusions_board)})
+            self.assertEqual(reply["exit_code"], 2)
+            ServeClient._report(reply, "check")
+            bad_warn = copy.deepcopy(reply)
+            bad_warn["report"]["severity_counts"]["error"] += bad_warn["report"]["severity_counts"]["warning"]
+            bad_warn["report"]["severity_counts"]["warning"] = 0
+            with self.assertRaises(ProtocolError):
+                ServeClient._report(bad_warn, "check")
+        finally:
+            client.close()
+
+        # 3. Synthetic listed violation outside included_severities or uncapped severity_counts mismatch.
+        for bad in (
+            {"complete": True, "included_severities": ["error"], "severity_counts": {"error": 1},
+             "counts": {"clearance": 1}, "violations": [{"type": "clearance", "severity": "warning"}]},
+            {"complete": True, "included_severities": ["error", "warning"],
+             "severity_counts": {"error": 1, "warning": 0},
+             "counts": {"clearance": 1}, "violations": [{"type": "clearance", "severity": "warning"}]},
+            {"complete": True, "included_severities": ["error", "warning"],
+             "severity_counts": {"error": 0, "warning": 2},
+             "counts": {"clearance": 2}, "violations": [
+                 {"type": "clearance", "severity": "error"},
+                 {"type": "clearance", "severity": "warning"},
+             ]},
+        ):
+            with self.assertRaises(ProtocolError, msg=repr(bad)):
+                ServeClient._report({"ok": True, "op": "check", "exit_code": 2, "report": bad}, "check")
+
 
 if __name__ == "__main__":
     unittest.main()

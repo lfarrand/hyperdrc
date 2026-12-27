@@ -1549,6 +1549,45 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(findings.violation_count(capped_no_limit), 3)
         self.assertIn("2 findings omitted by --max-per-type.", findings.summary(capped_no_limit))
 
+        # --severity-exclusions uncapped (removed == 0) still counts excluded findings.
+        sev_excl_uncapped = {
+            "seconds": 0.001, "complete": True, "max_per_type": 1, "removed": {},
+            "counts": {"clearance": 1}, "included_severities": ["exclusion"],
+            "exclusions": {"in_project": 0, "excluded": 1, "unconfirmed": 0},
+            "violations": [excluded_rule],
+        }
+        self.assertEqual(findings.violation_count(sev_excl_uncapped), 1)
+        self.assertEqual(findings.counted_violations(sev_excl_uncapped), [excluded_rule])
+        self.assertTrue(findings.summary(sev_excl_uncapped).startswith("1 violation (clearance: 1), 1 excluded in 0.001 s."))
+
+        # --baseline reports show new vs known counts accurately (both 0 new and partial new).
+        base_clean = {
+            "seconds": 0.001, "complete": True,
+            "counts": {"clearance": 2},
+            "baseline": {"file": "b.json", "new": 0, "known": 2},
+            "violations": [dict(active_err, known=True), dict(active_err, known=True)],
+        }
+        self.assertEqual(findings.violation_count(base_clean), 0)
+        self.assertTrue(findings.summary(base_clean).startswith("0 new violations, 2 known in 0.001 s."))
+
+        base_partial = {
+            "seconds": 0.001, "complete": True, "max_per_type": 0,
+            "counts": {"clearance": 5}, "removed": {"clearance": 5},
+            "baseline": {"file": "b.json", "new": 3, "known": 2},
+            "violations": [],
+        }
+        self.assertEqual(findings.violation_count(base_partial), 3)
+        self.assertTrue(findings.summary(base_partial).startswith("3 new violations, 2 known in 0.001 s."))
+
+        base_all_new = {
+            "seconds": 0.001, "complete": True,
+            "counts": {"clearance": 1},
+            "baseline": {"file": "b.json", "new": 1, "known": 0},
+            "violations": [dict(active_err, known=False)],
+        }
+        self.assertTrue(findings.summary(base_all_new).startswith("1 new violation (clearance: 1) in 0.001 s."))
+        self.assertEqual(findings.counted_violations({"violations": None}), [])
+
         messages, dialogs = [], []
         action = load_action(with_kicad=True, messages=messages, dialogs=dialogs, board_file=self.board)
         dlg = action.make_swig_findings_dialog(None, action.pcbnew.GetBoard(), clean_excl)
