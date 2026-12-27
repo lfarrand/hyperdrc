@@ -300,6 +300,11 @@
     "cause": "A pair on several layers has an error on one layer and a warning on a different one."
   },
   {
+    "seed": 104056793,
+    "date": "2026-12-24",
+    "cause": "KiCad 10.0.9 keeps the 2.2986 mm track-to-arc path. The earlier extra finding did not recur with either HyperDRC build."
+  },
+  {
     "seed": 104056804,
     "date": "2026-12-24",
     "cause": "A step passed 0.2 nm from a track's end, and KiCad has no tolerance there."
@@ -313,6 +318,16 @@
     "seed": 104058206,
     "date": "2026-12-24",
     "cause": "A pair on several layers has an error on one layer and a warning on a different one."
+  },
+  {
+    "seed": 104058521,
+    "date": "2026-12-24",
+    "cause": "A conditional creepage rule uses the largest limit on the board. The smaller pair limit omitted a path from a track to a custom pad."
+  },
+  {
+    "seed": 104058549,
+    "date": "2026-12-24",
+    "cause": "A conditional creepage rule uses the largest limit on the board. The smaller pair limit omitted a path from a track to a custom pad."
   },
   {
     "seed": 104058601,

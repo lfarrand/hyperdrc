@@ -1969,7 +1969,7 @@ beyond the limit.
 
 #### 24. Failed seeds become a permanent list (in progress)
 
-The list contains 76 seeds. Issue #22 gave 53 of them. The first seed, 103893554, is in the
+The list contains 79 seeds. The first 53 came from issue #22. The first seed, 103893554, is in the
 edit history. The other 52 are in the comments. The nightly runs of pull requests #25 and #26 on
 2026-12-24 gave 14 more. In 12 of them, KiCad reported one pair as an error on one layer
 and as a warning on a different layer. The comparison kept the last severity in KiCad's report.
@@ -1979,7 +1979,19 @@ the error (`severities` in `tools/bench.py`, `most_severe` in `src/drc.cpp`). Th
 mismatches within 1 nm of a track (item 21, `creep_track_ends`). Both are corrected and in the
 list.
 
-Pull request #30 adds nine seeds. Two cover the track angle calculation (item 27).
+The [scheduled run on 2026-12-24](https://github.com/lfarrand/hyperdrc/actions/runs/51553883212)
+also found three cases outside that list. We used the generator from `7193157` and
+KiCad 10.0.9 to check them again. All 46 findings in scope agreed on `d1eaa161`.
+
+- For 104058521 and 104058549, the old checker missed a path from a track to a custom pad.
+  KiCad uses the largest creepage limit when a rule has a condition (item 21).
+  When we reduced the 1 mm limit to 0.45 mm and 0.1 mm respectively, both tools
+  dropped the same paths.
+- For 104056793, both versions of HyperDRC agreed with KiCad 10.0.9.
+  Both found a 2.2986 mm path from a track to an arc. The earlier extra finding
+  could be related to the KiCad defect in item 21, cause 4. We could not confirm this.
+
+Pull request #30 covers nine more seeds. Two cover the track angle calculation (item 27).
 Five test the order of the arcs in the connectivity check. Seed 104061373 tests
 the annular width of a turned pad. Seed 104064934 tests a buried via next to a
 circular cutout. The `round_edge_via` board keeps the original geometry when
