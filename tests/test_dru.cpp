@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <climits>
 #include <map>
 #include <random>
 #include <string>
@@ -565,6 +566,14 @@ TEST_CASE("rule files: errors are reported, never thrown", "[dru]") {
     CHECK(errors("").empty());
     CHECK_THAT(errors("(rule a (constraint clearance (min 1mm)))")[0], ContainsSubstring("missing version"));
     CHECK_THAT(errors("(version)")[0], ContainsSubstring("missing version number"));
+    CHECK_THAT(errors("(version 1e29)")[0], ContainsSubstring("invalid version number"));
+    CHECK_THAT(errors("(version -1e29)")[0], ContainsSubstring("invalid version number"));
+    CHECK_THAT(errors("(version 2147483648)")[0], ContainsSubstring("invalid version number"));
+    CHECK_THAT(errors("(version -2147483649)")[0], ContainsSubstring("invalid version number"));
+    CHECK_THAT(errors("(version 1.5)")[0], ContainsSubstring("invalid version number"));
+    CHECK(parse_rule_file("(version 2147483647)", kLayers).version == INT_MAX);
+    CHECK(parse_rule_file("(version -2147483648)", kLayers).version == INT_MIN);
+    CHECK(parse_rule_file("(version 2)", kLayers).version == 2);
     CHECK_THAT(errors("(version 1) stray")[0], ContainsSubstring("unexpected 'stray'"));
     CHECK_THAT(errors("(version 1) (frob)")[0], ContainsSubstring("expected rule or version"));
     CHECK_THAT(errors("(version 1) (rule)")[0], ContainsSubstring("missing rule name"));

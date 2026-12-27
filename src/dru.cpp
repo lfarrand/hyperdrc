@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <map>
 #include <mutex>
@@ -1653,6 +1654,7 @@ public:
                 have_version = true;
                 double v = 0;
                 if (n.size() < 2 || n.items[1].is_list || !parse_number(n.items[1].atom, v)) error(n.line, "missing version number");
+                else if (!std::isfinite(v) || std::trunc(v) != v || v < static_cast<double>(INT_MIN) || v > static_cast<double>(INT_MAX)) error(n.line, "invalid version number");
                 else f_.version = static_cast<int>(v);
             } else if (h == "rule") {
                 if (!have_version) {
