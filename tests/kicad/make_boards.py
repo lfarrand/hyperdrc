@@ -3928,6 +3928,10 @@ def via_count_limits():
 (rule overflow (condition "A.NetName == 'NEG'") (constraint via_count (opt 2 / 0 / 0) (max -99999999999)))
 (rule width (constraint track_width (min 0.3mm)))
 (rule route (condition "A.NetName == 'LINE'") (constraint length (max 3mm)))
+(rule nanlen (condition "A.NetName == 'LOW'") (constraint length (max 0mm / 0 / 0)))
+(rule inflen (condition "A.NetName == 'HIGH'") (constraint length (max 2mm / 0)))
+(rule hugelen (condition "A.NetName == 'NAN'") (constraint length (min 3000mm)))
+(rule infty (condition "A.NetName == 'NEG'") (constraint skew (max 1mm / 0)))
 """)
     b.outline(0, 0, 28, 10)
     b.via(4, 5, 0.6, 0.3, "LOW").via(8, 5, 0.6, 0.3, "HIGH")
@@ -3965,6 +3969,11 @@ def tuning(severity="warning", fast=False):
         b.profiles.append(dict(profile_name=n, type=kind, target_impedance=90 if kind else 50,
                                enable_time_domain_tuning=True, via_prop_delay=7500000, via_overrides=[], layer_entries=[layer]))
     if mixed:
+        b.dru = """(version 1)
+(rule inactive (condition "A.inDiffPair('USB1')") (constraint diff_pair_gap (min 1mm / 0) (max 3000mm)))
+(rule tails (condition "A.inDiffPair('USB0')") (constraint diff_pair_uncoupled (max 0mm / 0)))
+(rule bounds (condition "A.inDiffPair('USB2')") (constraint diff_pair_uncoupled (max 3000mm)))
+"""
         # The last class in name order sets the clearance for both pairs.
         # Only the first pair fails the initial gap test on its positive track.
         b.profiles.append(dict(b.profiles[-1], profile_name="Wide", layer_entries=[dict(layer, diff_pair_gap=220000)]))
@@ -6134,6 +6143,24 @@ def from_to_missing():
     return b
 
 
+def from_to_cap():
+    """Nine routes exceed the search limit. The independent route has a fixed length."""
+    b = Board("from_to_cap", dru="""(version 1)
+(rule paths (condition "A.fromTo('J?-1', 'U?-1')") (constraint length (max 25mm)) (constraint skew (max 25mm)))
+(rule absent (condition "A.fromTo('X', 'Y') && A.fromTo('J1', 'U1')") (constraint length (max 0mm)))
+(rule fixed (condition "A.fromTo('J2-1', 'U2-1')") (constraint length (max 9mm)))
+""")
+    b.outline(-5, -12, 25, 20)
+    for ref, x in [("U1", 0), ("J1", 20)]:
+        smd_pad(b, ref, x, 0, 1, 20, "FORK")
+    for y in range(-8, 9, 2):
+        b.track(0, y, 20, y, 0.2, "F.Cu", "FORK")
+    for ref, x in [("U2", 0), ("J2", 10)]:
+        smd_pad(b, ref, x, 15, 1, 1, "FIXED")
+    b.track(0, 15, 10, 15, 0.2, "F.Cu", "FIXED")
+    return b
+
+
 def from_to():
     """Item 64. Select a branch, a path through a via and a path through a zone."""
     b = Board("from_to", dru="""(version 1)
@@ -6500,7 +6527,7 @@ ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search
 BOARDS = ARC_BOARDS + [
     disabled_copper_checks, arc_short_and_glyphs, creep_pad_removed, legacy_overbars,
     rule_arc_legacy, rule_arc_properties, rule_edge_properties, rule_properties, text_dims, text_properties, roundrect_ties, polygon_ties,
-    zone_ties, lengths, skews, from_to, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,
+    zone_ties, lengths, skews, from_to, from_to_cap, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,
     netclass_priority_schema4, netclass_priority_schema3, long_net_patterns, via_over_via, arc_touch, colocated, custom_rules, pad_shapes,
     padstacks, footprint_faults, pad_rules, pad_holes, annular_max, annular_odd, annular_ovals, annular_sides, via_types, uvia_default_unset,
     uvia_no_classes, zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,

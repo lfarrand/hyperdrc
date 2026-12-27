@@ -241,7 +241,9 @@ TEST_CASE("length and gap rules can be ignored independently", "[diffpair]") {
     for (auto opt : {"(severity ignore) (constraint diff_pair_uncoupled (max 0mm))",
                      "(constraint diff_pair_uncoupled (min 1mm))", "(constraint diff_pair_uncoupled (max -1mm))"})
         CHECK(lengths(pair_board(), rules_for(std::string("(rule r ") + opt + ")")).empty());
-    CHECK_FALSE(parse_rule_file("(version 1)(rule r (constraint diff_pair_uncoupled (max 2200mm)))", {}).errors.empty());
+    const auto large = rules_for("(rule r (constraint diff_pair_uncoupled (max 2200mm)))");
+    CHECK(large.custom->rules.front().constraints.front().max == 2147483647);
+    CHECK(lengths(pair_board(), large).empty());
 }
 
 TEST_CASE("a one-sided pair keeps the first two items and marks the first", "[diffpair]") {

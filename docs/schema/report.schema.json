@@ -36,6 +36,10 @@
     "complete": {
       "type": "boolean"
     },
+    "ambiguous_paths": {
+      "type": "boolean",
+      "description": "An evaluated fromTo() call can depend on the order of connected items."
+    },
     "seconds": {
       "type": "number",
       "minimum": 0

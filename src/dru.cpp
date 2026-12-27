@@ -1238,6 +1238,14 @@ bool not_equal(const Ctx& c, const Value& a, const Value& b) {
     return !equal(c, a, b);
 }
 
+// Match KiCad's floating-point division without raising a divide-by-zero
+// exception. In particular, dividing NaN by zero must still give NaN.
+double quotient(double x, double y) {
+    if (y != 0.0) return x / y;
+    if (x == 0.0 || std::isnan(x)) return std::numeric_limits<double>::quiet_NaN();
+    return std::copysign(std::numeric_limits<double>::infinity(), std::signbit(y) ? -x : x);
+}
+
 Value number(double v) {
     Value r;
     r.k = VK::Num;
@@ -1852,7 +1860,7 @@ Value eval(const Ctx& c, const Expr& e) {
         case Op::Add: return number(as_double(a) + as_double(b));
         case Op::Sub: return number(as_double(a) - as_double(b));
         case Op::Mul: return number(as_double(a) * as_double(b));
-        case Op::Div: return number(as_double(a) / as_double(b));
+        case Op::Div: return number(quotient(as_double(a), as_double(b)));
         case Op::Less: return number(as_double(a) < as_double(b));
         case Op::Greater: return number(as_double(a) > as_double(b));
         case Op::LessEq: return number(as_double(a) <= as_double(b));
@@ -1950,7 +1958,7 @@ Value binary(const Ctx& c, Op op, const Value& a, const Value& b) {
         case Op::Add: return number(as_double(a) + as_double(b));
         case Op::Sub: return number(as_double(a) - as_double(b));
         case Op::Mul: return number(as_double(a) * as_double(b));
-        case Op::Div: return number(as_double(a) / as_double(b));
+        case Op::Div: return number(quotient(as_double(a), as_double(b)));
         case Op::Less: return number(as_double(a) < as_double(b));
         case Op::Greater: return number(as_double(a) > as_double(b));
         case Op::LessEq: return number(as_double(a) <= as_double(b));
@@ -2337,7 +2345,8 @@ static std::optional<double> evaluate_limit(std::string_view text, Constraint ty
     Ctx ctx{w, {&none, nullptr}, -1, Constraint::Other};
     Value v = execute(ctx, *c.root, c.root->code.size() - 1);
     if (v.k != VK::Num) return std::nullopt;
-    if (type == Constraint::ViaCount) {
+    if (type == Constraint::ViaCount || type == Constraint::Length || type == Constraint::Skew ||
+        type == Constraint::DiffPairGap || type == Constraint::DiffPairUncoupled) {
         // KiCad 10.0.9 KiROUND calls llround before clamping to int. On Linux
         // x86-64 an invalid conversion gives LLONG_MIN. Keep that result on
         // every platform without invoking an out-of-range conversion.
@@ -2772,15 +2781,10 @@ private:
                 const bool delay = text.find("ps") != std::string::npos || text.find("fs") != std::string::npos;
                 if (time && *time != delay) error(v.line, "rule '" + r.name + "': mixed units for " + k.name);
                 time = delay;
-                if (text.find("deg") != std::string::npos || *val < -2147483648.0 || *val > 2147483647.0)
+                if (text.find("deg") != std::string::npos)
                     r.not_applied.push_back(k.name + " limit outside the supported range");
             }
             const double value = std::round(*val);
-            if (k.type == Constraint::DiffPairUncoupled &&
-                !(value >= std::numeric_limits<int>::min() && value <= std::numeric_limits<int>::max())) {
-                error(v.line, "rule '" + r.name + "': uncoupled length outside the signed 32-bit range");
-                continue;
-            }
             (h == "min" ? k.min : h == "max" ? k.max : k.opt) = value;
         }
         if (time.value_or(false)) r.not_applied.push_back(k.name + " in time units needs propagation delay");

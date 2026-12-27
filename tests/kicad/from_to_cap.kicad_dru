@@ -1,0 +1,4 @@
+(version 1)
+(rule paths (condition "A.fromTo('J?-1', 'U?-1')") (constraint length (max 25mm)) (constraint skew (max 25mm)))
+(rule absent (condition "A.fromTo('X', 'Y') && A.fromTo('J1', 'U1')") (constraint length (max 0mm)))
+(rule fixed (condition "A.fromTo('J2-1', 'U2-1')") (constraint length (max 9mm)))

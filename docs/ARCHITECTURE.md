@@ -774,6 +774,10 @@ heights and pad-to-die lengths, and checks min/max bounds (`length_out_of_range`
 `skew_out_of_range` for groups or `within_diff_pairs`). Unsupported geometry increments
 `DrcResult::net_lengths_unchecked` and marks the run incomplete; time-domain (`ps`/`fs`) length
 and skew rules are marked not applied.
+For these three constraints and both differential pair constraints, the
+parser uses KiCad 10.0.9's Linux x86-64 conversion. It converts nonfinite
+values and values outside the signed 64-bit range to the signed 32-bit
+minimum. It limits other results to the signed 32-bit range.
 
 **Differential pairs and tuning profiles** (`DRC_TEST_PROVIDER_DIFF_PAIR_COUPLING`,
 `Checker::diff_pair_checks`). Tracks, arcs and vias of differential pairs (`+`/`-`, `P`/`N`,
@@ -807,10 +811,11 @@ and pad pairs in that component share one order. The components include
 zone islands and contacts between different nets. Disconnected components
 can use independent orders. A zone always selected by one component stays
 selected even if a path in another component changes.
-If a search finds a new competing node, the
-checker starts the comparison again with the larger set. The limit of four
-bounds the final set to 24 orders. With more nodes, the two initial orders
-still apply.
+Each trial orders up to eight competing nodes. The search records which
+siblings must come first and tries other choices in up to 24 trials per
+component. If either limit stops the search, all reachable items in that
+component are uncertain except the endpoints and zones that another
+component always selects. A partial trial cannot prove a change.
 
 The checker combines the items that differ from graph order across all
 the orders that it tests. It records each item once, with the calls that
@@ -821,8 +826,8 @@ read a via. A hole size check does not read a pad without a drill.
 Preparing the cache, checking possible margins and skipping a branch of
 a condition do not count. If another path could select the item, the
 margin includes the rule distance. This keeps the pair available for the
-full check. The findings still use graph order. Larger sets can have other
-paths that the comparison misses.
+full check. An evaluated call on a changed or uncertain item gives
+`ambiguous_paths: true` and exit code 3. The findings still use graph order.
 
 Physical clearance rules can cause an area query that affects a keepout.
 The path check applies when that query evaluates the call. It does not
@@ -831,6 +836,9 @@ add a check of the physical distance.
 On `vme-wren`, this can change which items the length rule selects
 on `/DDR4-PS.DM1`. The [length test](../tests/length/check.py) fixes the items on
 each of three paths to test the length calculation separately from path selection.
+It also checks the printed lengths from two runs of KiCad 10.0.9 on the
+original demo. Graph order reproduces 34 lengths from one run. Reverse
+order reproduces 35 from the other. Only the test probe can force reverse order.
 
 **Copper slivers.** KiCad 10.0.9 uses a 20 µm chord error with the error inside the
 copper. For custom pads, it first joins the primitives and anchor in the pad frame

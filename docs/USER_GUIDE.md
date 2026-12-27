@@ -79,7 +79,8 @@ folder. With kicad-python available and the PCB editor open, run
 `python3 hyperdrc/ipc_action.py`. This checks the current board again.
 The terminal summary lists up to 40 findings. The exit code is 0
 for a clean check, 2 for findings, 3 for an incomplete check
-without findings and 1 for an error.
+without findings and 1 for an error. An ambiguous `fromTo()` call gives 3
+even with findings.
 
 Both the SWIG plugin (`action.py`) and the IPC plugin
 (`ipc_action.py`) share `serve_client.py`, `background.py`, and `findings.py` (including the
@@ -163,6 +164,8 @@ if copper is too close to a bore where KiCad does not look, if a KiCad 5 file ha
 unread rules, if the checker lacks verified glyphs for a minimum text thickness,
 if it cannot read an item or the copper geometry of text, if HyperDRC skipped a footprint
 because of its scale, or if you omitted a check.
+An ambiguous `fromTo()` call gives exit code 3 even with findings and even
+with `--exit-code-violations`. Look for `"ambiguous_paths": true` in the JSON report.
 
 HyperDRC accepts one `(scale 1 1)` inside a single footprint transform. It skips the
 footprint pads and graphics if the scale is different, repeated or outside the transform.
@@ -670,8 +673,9 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   heights and pad-to-die lengths; time-domain limits (`ps`, `fs`) are marked not applied.
   `too_many_vias` counts selected vias per net when `use_height_for_length_calcs` is enabled
   (zero when disabled). Use finite, unitless count limits. For `via_count`,
-  KiCad 10.0.9 accepts division by zero. HyperDRC uses the Linux x86-64 result
-  of −2147483648. KiCad on macOS arm64 gives 2147483647 for `2 / 0` and zero
+  `length`, `skew`, `diff_pair_gap` and `diff_pair_uncoupled`, KiCad 10.0.9
+  accepts division by zero. HyperDRC uses the Linux x86-64 result of
+  −2147483648 counts or nm. KiCad on macOS arm64 gives 2147483647 for `2 / 0` and zero
   for `0 / 0`. The other rules still apply.
 - `fromTo()` selects items on paths between matching pads. You can use it in a rule
   condition or an assertion.
@@ -680,9 +684,10 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   on successive runs. HyperDRC uses a fixed order. It marks the report
   incomplete if changing the neighbour order changes the answer to a
   `fromTo()` call that a rule evaluates. A skipped branch does not cause
-  this warning. HyperDRC tries the reverse order
-  and all orders of up to four competing nodes in each connected component.
-  It can miss other paths in larger sets.
+  this warning. HyperDRC tries the reverse order and up to 24 trials per
+  connected component. Each trial can order up to eight competing items.
+  If a limit stops the search, a call on an item whose membership is still
+  uncertain also gives this warning and exit code 3.
   On `vme-wren`, HyperDRC can miss
   a [length finding on `/DDR4-PS.DM1`](BENCHMARKS.md#path-selection-on-vme-wren).
 - Mixed `intersectsArea()` and `intersectsKeepout()` rules on the same area can

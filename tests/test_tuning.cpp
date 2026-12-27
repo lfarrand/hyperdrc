@@ -119,6 +119,17 @@ TEST_CASE("a differential profile needs both nets and a positive gap", "[tuning]
     auto out = findings(pcb, r, vt::kDiffPairGap);
     REQUIRE(out.size() == 1);
     CHECK(out.front().rule_label == "tuning profile 'Bus'");
+    for (const std::string limit : {"0mm / 0", "3000mm"}) {
+        r.custom = std::make_shared<RuleFile>(parse_rule_file(
+            "(version 1) (rule tails (constraint diff_pair_uncoupled (max " + limit + ")))", {}));
+        REQUIRE(r.custom->errors.empty());
+        CHECK(findings(pcb, r, vt::kDiffPairUncoupled).empty());
+        const auto gaps = findings(pcb, r, vt::kDiffPairGap);
+        REQUIRE(gaps.size() == 1);
+        CHECK(gaps.front().rule_label == "tuning profile 'Bus'");
+        CHECK(gaps.front().severity == "warning");
+    }
+    r.custom.reset();
     out = findings(pcb, r, vt::kClearance);
     REQUIRE(out.size() == 1);
     CHECK(out.front().severity == "error");

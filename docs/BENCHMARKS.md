@@ -515,6 +515,28 @@ on vme-wren (−0.78%), from 301.83 to 300.38 ms on Jetson (−0.48%)
 and from 47.32 to 46.15 ms on video (−2.47%). The measurements include
 process startup. Other jobs ran on the same host.
 
+A further KiCad 10.0.9 run on macOS gave 35 length findings. In 29,
+the rule, net and printed length matched graph order. Five lengths differed
+on the paths from IC13 to IC5 (A3, A7, A13, BA1 and WEN). KiCad also
+reported DM1 at 32.0021 mm. The length probe reproduced all 35 printed
+lengths in reverse neighbour order. The strict comparison checks the rule,
+net, bound and number of witnesses. It counts the missing DM1 finding
+but cannot show the other five differences. HyperDRC now returns 3 on
+the original board and keeps the findings in graph order.
+
+On 2026-12-27, KiCad 10.0.9 on Ubuntu x86-64 gave 34 length findings
+on the original vme-wren board. All 34 printed lengths matched graph order.
+The 254 fixtures and 13 demos gave 7,835 matching findings in scope, with
+no misses, extras or differences in severity. A further 233 findings were
+beyond KiCad's limits. This run used fresh reports and netlists from the
+same KiCad installation. It did not test synthetic exclusions.
+
+For the changes to path selection and rule checks, we ran
+`tools/bench.py --no-kicad` with one thread on a shared macOS arm64 host.
+We alternated the order of two Release builds in four pairs. The median
+elapsed time on vme-wren decreased from 7.514 s at `8cc2bb4b` to 7.426 s
+(1.18%). The host was busy. These times do not establish a speed gain.
+
 ## KiCad 10.0.9 comparison for item 25
 
 On 2026-12-25, `tools/bench.py` compared HyperDRC with KiCad 10.0.9 on macOS.

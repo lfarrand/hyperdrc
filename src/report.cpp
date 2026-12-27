@@ -506,6 +506,7 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
     os << "  \"source\": " << json_string(source) << ",\n";
     os << "  \"file_version\": " << json_string(b.version) << ",\n";
     os << "  \"units\": \"mm\",\n";
+    if (r.ambiguous_paths) os << "  \"ambiguous_paths\": true,\n";
     if (complete.has_value()) os << "  \"complete\": " << (*complete ? "true" : "false") << ",\n";
     os << "  \"seconds\": " << r.seconds << ",\n";
     os << "  \"threads\": " << r.threads_used << ",\n";

@@ -147,11 +147,13 @@ Every reply is a JSON object with a boolean `"ok"` field and no extra fields. Sc
 |---|---|---|
 | `ok` | boolean | `true`. |
 | `op` | string | `"check"`. |
-| `exit_code` | integer | `0` clean, `2` violations found (`5` with `--exit-code-violations`), `3` no violations but check incomplete. |
+| `exit_code` | integer | `0` clean, `2` violations found (`5` with `--exit-code-violations`), `3` incomplete with no violations or an ambiguous path. |
 | `report` | object | Full HyperDRC JSON report ([report.schema.json](schema/report.schema.json)). |
 
 For both check operations, exit code 3 means the check is incomplete even
-if an older report omits `complete`. Excluded findings (`excluded: true`
+if an older report omits `complete`. An ambiguous `fromTo()` call gives
+`ambiguous_paths: true`, `complete: false` and exit code 3 even with active
+findings. The report keeps the findings from graph order. Excluded findings (`excluded: true`
 or `severity: "exclusion"`) do not count as active violations and do not
 cause exit code 2 (or 5) unless `--severity-exclusions` or `--severity-all`
 includes `"exclusion"` in `included_severities`. With `--baseline`, only

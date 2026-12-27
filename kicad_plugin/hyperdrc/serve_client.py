@@ -374,11 +374,14 @@ class ServeClient:
             code = reply.get("exit_code")
             if code is not None and (type(code) is not int or code not in (0, 2, 3, 5)):
                 raise ProtocolError("invalid exit_code in HyperDRC reply")
+            ambiguous = report.get("ambiguous_paths", False)
+            if type(ambiguous) is not bool or (ambiguous and (code != 3 or report.get("complete") is not False)):
+                raise ProtocolError("ambiguous_paths contradicts the HyperDRC reply")
             if code in (2, 5) and effective == 0:
                 raise ProtocolError("exit %d contradicts the HyperDRC report" % code)
             # Older reports may omit complete. Exit 3 still means incomplete.
             if code == 3:
-                if report.get("complete", False) is not False or effective > 0:
+                if report.get("complete", False) is not False or (effective > 0 and not ambiguous):
                     raise ProtocolError("exit 3 contradicts the HyperDRC report")
                 if "complete" not in report:
                     return dict(report, complete=False)

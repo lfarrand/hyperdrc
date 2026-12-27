@@ -25,6 +25,19 @@ def report(board):
     return [v for v in data["violations"] if v["type"] == "length_out_of_range"]
 
 
+def check_reverse(binary, board, recorded):
+    """Reproduce the 35 printed lengths of a second run on the original demo."""
+    expected = recorded["lengths"] | recorded["reverse_changes"]
+    if len(expected) != 35:
+        raise ValueError(f"Expected 35 lengths in reverse order, got {len(expected)}")
+    lines = subprocess.check_output([binary, board, "--reverse"], text=True, input="\n".join(expected) + "\n")
+    for query, line in zip(expected, lines.splitlines(), strict=True):
+        nm = int(line.split()[0])
+        if f"{nm / 1e6:.4f}" != expected[query]:
+            raise ValueError(f"Reverse order for {query}: KiCad {expected[query]} mm, HyperDRC {nm} nm")
+    print(f"{board.stem} agrees on all 35 printed lengths in reverse order")
+
+
 def compare(binary, board, expected, count, cli_report=None):
     if len(expected) != count:
         raise ValueError(f"Expected {count} lengths, got {len(expected)}")
@@ -34,6 +47,8 @@ def compare(binary, board, expected, count, cli_report=None):
         # The CLI selects paths from the real rules. The probe selects them
         # by endpoint. Compare every measured nm before changing the board.
         data = json.loads(Path(cli_report).read_text(encoding="utf-8"))
+        if data["complete"] or not data["ambiguous_paths"]:
+            raise ValueError("The demo must report ambiguous paths")
         actual = sorted((v["items"][0]["net"], round(v["actual"] * 1e6)) for v in data["violations"]
                         if v["type"] == "length_out_of_range")
         wanted = sorted((q.split()[0], int(line.split()[0]))
@@ -78,7 +93,23 @@ def compare(binary, board, expected, count, cli_report=None):
         actual = sorted(re.search(r"rule '([^']+)'", v["description"])[1] for v in findings)
         if actual != (sorted(tests) if delta else []):
             raise ValueError(f"Unexpected findings at {delta} nm offset: {findings}")
-    print(f"{board.stem} agrees on all {count} lengths and 1 nm limits")
+        # KiCad prints more digits if four decimal places hide the violation.
+        # Compare each printed value on the identical selection, including
+        # different paths on the same net. A count alone cannot verify this.
+        for finding in findings:
+            desc = finding["description"]
+            name = re.search(r"rule '([^']+)'", desc)[1]
+            shown = re.search(r"actual ([0-9.eE+-]+) mm", desc)[1]
+            nm = tests[name][1]
+            actual_mm = nm / 1e6
+            rounded = f"{actual_mm:.4f}"
+            if rounded == f"{(nm + delta) / 1e6:.4f}":
+                if float(shown) == actual_mm:
+                    continue
+            elif shown == rounded:
+                continue
+            raise ValueError(f"{name} KiCad printed {shown} mm, HyperDRC measured {nm} nm")
+    print(f"{board.stem} agrees on all {count} printed lengths and 1 nm limits")
 
 
 def dm1_board(source, board):
@@ -115,15 +146,14 @@ def check_dm1(probe, source, board, paths):
     checker = probe.with_name("hyperdrc" + probe.suffix)
     output = board.with_suffix(".hyperdrc.json")
     # The original rule can miss a length violation on this net. Keep the
-    # graph-order findings, but do not call the check complete. The project
-    # can also give drill findings, so accept the violations exit code.
+    # graph-order findings and require exit 3 even with drill findings.
     board.with_suffix(".kicad_dru").write_text(
         """(version 1)
 (rule route (condition "A.fromTo('IC14-*', 'IC13-*')") (constraint length (min 31mm) (max 32mm)))
 """, encoding="utf-8")
     run = subprocess.run([checker, "--input", board, "--report", output, "-q"])
     data = json.loads(output.read_text(encoding="utf-8"))
-    if (run.returncode not in (2, 3) or data["complete"]
+    if (run.returncode != 3 or data["complete"] or not data["ambiguous_paths"]
             or not any("fromTo() selected different items" in note for note in data["notes"])):
         raise ValueError("DM1 path ambiguity was not reported")
     condition = "A.memberOfGroup('route') || A.memberOfFootprint('IC13') || A.memberOfFootprint('IC14')"
@@ -175,5 +205,6 @@ if __name__ == "__main__":
         compare(sys.argv[1], probe, values, 9)
         demo = copy_board(Path(sys.argv[2]), Path(tmp))
         recorded = json.loads((HERE / "vme-wren.json").read_text(encoding="utf-8"))
+        check_reverse(sys.argv[1], demo, recorded)
         compare(sys.argv[1], demo, recorded["lengths"], 34, sys.argv[3])
         check_dm1(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp) / "dm1.kicad_pcb", recorded["dm1_omitted"])

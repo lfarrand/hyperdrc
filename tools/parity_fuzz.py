@@ -3073,8 +3073,8 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
     scope = bench.checked_uuids(board_text)
     cmp = bench.compare_reports(kicad, ours, scope, board_text=board_text, given=given)
     out = {"compare": cmp, "signature": [list(s) for s in signature(cmp)], "exit": p.returncode}
-    # Not fully checked: exit 3 says so only when nothing was found (with findings hyperdrc exits
-    # 2), so the report's own fields decide too.
+    # An ambiguous path gives exit 3 even with findings. Other incomplete checks
+    # can give exit 2 with findings, so check the report fields too.
     stats = ours.get("stats") or {}
     unchecked = any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked",
                                                   "net_lengths_unchecked", "pair_gaps_unchecked", "pair_lengths_unchecked",

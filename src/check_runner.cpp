@@ -166,7 +166,7 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
 
     if (r.ambiguous_paths) {
         out.incomplete = true;
-        b.notes.push_back("fromTo() selected different items in another search order. "
+        b.notes.push_back("fromTo() selected different items in another search order or reached the search limit. "
                           "KiCad can select a different path. HyperDRC used graph order.");
     }
     if (r.parity_unchecked) {
@@ -342,7 +342,10 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
     out.known = count_known(r);
     out.fresh = count_severities(r, in.severities.value_or(sev::kError | sev::kWarning)) - out.known;
     if (stages) stages->merge(r.times);
-    if (out.fresh) out.exit_code = in.exit_code_violations ? kExitKicadViolations : kExitViolations;
+    // A different route can create or remove a finding. Keep graph-order
+    // findings in the report, but do not return a verdict for that route.
+    if (r.ambiguous_paths) out.exit_code = kExitIncomplete;
+    else if (out.fresh) out.exit_code = in.exit_code_violations ? kExitKicadViolations : kExitViolations;
     else out.exit_code = out.incomplete ? kExitIncomplete : kExitClean;
     return out;
 }

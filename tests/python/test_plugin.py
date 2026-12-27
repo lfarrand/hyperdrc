@@ -1414,7 +1414,16 @@ class PluginTests(unittest.TestCase):
             got_old = sc.ServeClient._report({"ok": True, "op": "check", "exit_code": 3, "report": rep_old}, "check")
             self.assertIs(got_old["complete"], False)
 
-        # ServeClient._report still rejects exit 3 when an active or unconfirmed-exclusion finding exists.
+        # An ambiguous path can change a finding. Keep the graph-order findings on exit 3.
+        route = {"complete": False, "ambiguous_paths": True, "counts": {"clearance": 1}, "violations": [active_err]}
+        for op in ("check", "check_text"):
+            reply = {"ok": True, "op": op, "exit_code": 3, "report": route}
+            self.assertIs(sc.ServeClient._report(reply, op), route)
+            for bad in (dict(reply, exit_code=2), dict(reply, report=dict(route, complete=True)),
+                        dict(reply, report=dict(route, ambiguous_paths=1))):
+                with self.assertRaises(sc.ProtocolError):
+                    sc.ServeClient._report(bad, op)
+        # Other exit 3 reports cannot have active or unconfirmed-exclusion findings.
         for active in (active_err, unconfirmed):
             with self.assertRaises(sc.ProtocolError):
                 sc.ServeClient._report(

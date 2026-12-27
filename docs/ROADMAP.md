@@ -114,7 +114,7 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   full scaled geometry waits for KiCad 11 in items 87 and 88). Unresolved variables (56) and physical
   clearance (61) wait for Group D.
 - **M. The rule language** (64 to 71): `fromTo()` (in progress; the report is incomplete if
-  changing the neighbour order changes the answer to a `fromTo()` call that a rule evaluates),
+  the neighbour order can change an evaluated call or the search limit prevents a decision),
   groups and sheets (done), `getField()` (done), component classes (done), the `'A'` and `'B'`
   forms and old names (done), [rule properties](../tools/kicad_properties.json) (in progress).
   Item 69 depends on items 10 and 11.

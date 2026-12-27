@@ -34,7 +34,7 @@ extern "C" {
 typedef enum hd_status {
     HD_OK = 0,            /* Success; for check, no violations and check is complete. */
     HD_VIOLATIONS = 2,    /* Check succeeded and found one or more violations. */
-    HD_INCOMPLETE = 3,    /* Check found no violations, but the board is not proven clean. */
+    HD_INCOMPLETE = 3,    /* Check incomplete. An ambiguous path can also leave findings in the report. */
     HD_ERR_INVALID = -1,  /* NULL handle, NULL required pointer, or out-of-range option. */
     HD_ERR_PARSE = -2,    /* Malformed board text or project JSON text. */
     HD_ERR_INTERNAL = -3  /* Allocation failure or unexpected internal error. */

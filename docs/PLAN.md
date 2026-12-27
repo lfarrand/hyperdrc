@@ -3063,7 +3063,9 @@ are several paths, the selected items can differ. HyperDRC marks the check
 incomplete if changing the order of the neighbours changes the answer
 to a call that the rule evaluates. Pad pairs in each connected component
 share one order. Disconnected components are checked independently.
-Other orders can still give different results. See item 73.
+A search that reaches its limit also marks evaluated calls on uncertain
+items incomplete. The report keeps the findings and gives exit code 3.
+See item 73.
 
 **Do:**
 - Read that file at the tag.
@@ -3301,7 +3303,8 @@ KiCad visits connected items in memory address order. HyperDRC uses graph order.
 temporary copy of that net. The path in graph order measures 31.904442 mm.
 Two other paths measure 32.002112 mm and 32.002059 mm. Each rounds to the
 length in KiCad's finding. Both programs check the demo limits, the exact
-length and limits 1 nm above and below it. The test also checks the warning
+length and limits 1 nm above and below it. The probe reproduces 34 printed
+lengths in graph order and 35 in reverse order. The test checks the warning
 when the rule selects a different path in another neighbour order. The live
 comparison still requires zero missed findings.
 
@@ -3331,7 +3334,8 @@ two nets of a differential pair.
 
 **Why:** The `via_count` constraint sets limits on the number of vias on a net.
 HyperDRC now checks those limits. The `via_count_limits` fixture also checks
-that division by zero does not suppress the other rules.
+that division by zero in a count, length or skew limit does not suppress
+the other rules.
 
 **Do:**
 - Count the vias of each net that a rule selects.

@@ -38,6 +38,15 @@
     "/DDR4-PS.DQS_N3 IC14 IC5": "34.2151",
     "/DDR4-PS.DQS_P3 IC14 IC5": "31.6919"
   },
+  "reverse_why": "On 2026-12-27 KiCad 10.0.9 on macOS arm64 printed 35 lengths on the original board. Reverse neighbour order reproduces all 35. These five changes and one addition apply to the 34 lengths above.",
+  "reverse_changes": {
+    "/DDR4-PS.A13 IC13 IC5": "17.6510",
+    "/DDR4-PS.A3 IC13 IC5": "17.6981",
+    "/DDR4-PS.A7 IC13 IC5": "18.3867",
+    "/DDR4-PS.BA1 IC13 IC5": "17.5136",
+    "/DDR4-PS.WEN IC13 IC5": "16.2388",
+    "/DDR4-PS.DM1 IC14 IC13": "32.0021"
+  },
   "dm1_why": "KiCad 10.0.9 reported 34 and 35 length findings on the same file. The extra finding was DM1 at 32.0021 mm against a maximum of 32 mm. Each key is a fixed length in nm. The five listed items are outside that path. Graph order gives 31904442 nm. Two other paths give the displayed violation.",
   "dm1_omitted": {
     "31904442": [

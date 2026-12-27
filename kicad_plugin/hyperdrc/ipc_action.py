@@ -761,6 +761,8 @@ def run_ipc_action(binary=None, kipy_mod=None, wx_mod=None, pool=None, env=None,
         print(summary(report), file=out)
         if status_text:
             print(status_text, file=out)
+    if report.get("ambiguous_paths"):
+        return 3
     if violation_count(report):
         return 2
     return 3 if report.get("complete") is False else 0

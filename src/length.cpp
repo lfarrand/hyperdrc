@@ -300,9 +300,12 @@ std::optional<NetLength> measure_length(const Board& b, const Connectivity& c, c
                 if (node.kind != CopperKind::Pad) continue;
                 const Pad& pad = b.pads[node.index];
                 if (!pad.layers) return std::nullopt;
-                const int layer = pad.attr == PadAttr::SMD || pad.attr == PadAttr::Connector
-                                      ? std::countr_zero(pad.layers)
-                                      : (b.footprints[pad.footprint].back ? static_cast<int>(b.copper_layers.size()) - 1 : 0);
+                int layer = std::countr_zero(pad.layers);
+                if (pad.attr != PadAttr::SMD && pad.attr != PadAttr::Connector) {
+                    if (pad.footprint < 0 || static_cast<std::size_t>(pad.footprint) >= b.footprints.size())
+                        return std::nullopt;
+                    layer = b.footprints[pad.footprint].back ? static_cast<int>(b.copper_layers.size()) - 1 : 0;
+                }
                 if (layer < 0 || layer >= 64 || (side >= 0 && side != layer)) return std::nullopt;
                 side = layer;
             }
@@ -366,7 +369,7 @@ std::vector<Id> length_path(const CopperGraph& g, std::size_t from, std::size_t 
     if (from == to || from >= g.pads || to >= g.pads) return {};
     const Id start = g.pad(from), end = g.pad(to);
     const int net = g.nodes[start].net;
-    if (!net || g.nodes[end].net != net) return {};
+    if (net <= 0 || g.nodes[end].net != net) return {};
     std::vector<bool> seen(g.nodes.size());
     std::vector<Id> queue{start};
     seen[start] = true;

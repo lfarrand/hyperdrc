@@ -276,7 +276,10 @@ class Serve(unittest.TestCase):
                     if direct:
                         report = self.compare_text(child, text.encode(), str(project), str(rules))
                     else:
-                        report = self.check_board(child)["report"]
+                        reply = self.check_board(child)
+                        self.assertEqual(reply["exit_code"], 3 if ambiguous else 0)
+                        report = reply["report"]
+                    self.assertEqual(report.get("ambiguous_paths", False), ambiguous)
                     self.assertEqual(report["complete"], not ambiguous)
                     self.assertEqual(sum(n.startswith("fromTo() selected different items")
                                          for n in report["notes"]), int(ambiguous))

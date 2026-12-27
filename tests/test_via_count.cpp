@@ -63,7 +63,7 @@ TEST_CASE("via_count converts the final result as KiCad 10.0.9 does on Linux x86
     REQUIRE(out.size() == 1);
     CHECK(out.front().required == low);
     CHECK(out.front().actual == 1);
-    for (const auto* expr : {"0 / 0 / 0", "2 / 0 / 0", "-99999999999"}) {
+    for (const auto* expr : {"0 / 0 / 0", "2 / 0 / 0", "-99999999999", "2 / -0", "-9999999999999999999"}) {
         CAPTURE(expr);
         const auto rule = counts(std::string("(rule n (constraint via_count (max ") + expr + ")))");
         const auto violations = findings(Pcb(false).via(1, 0, 0.6, 0.3, "A"), rule);

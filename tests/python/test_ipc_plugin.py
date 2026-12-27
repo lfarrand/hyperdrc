@@ -1639,6 +1639,12 @@ class IpcPluginTests(unittest.TestCase):
         self.assertIn("wxPython is unavailable. 1 violation, 1 excluded.", err_tb)
         self.assertEqual(len(marks_tb), 1)
 
+        route = dict(rep_mixed, complete=False, ambiguous_paths=True)
+        rc, out, _, marks = run_case(route, 3, inject_markers=True, toolbar=False)
+        self.assertEqual(rc, 3)
+        self.assertIn("The check is incomplete.", out)
+        self.assertEqual(len(marks), 1)
+
         # 4. Unconfirmed exclusion stays active: exit 2, 1 violation, injects marker.
         rep_unconf = {
             "complete": True, "seconds": 0.001, "counts": {"items_not_allowed": 1},

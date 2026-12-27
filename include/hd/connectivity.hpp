@@ -81,7 +81,7 @@ std::vector<std::vector<IslandState>> island_states(const Board& b, const Copper
 // distinct competing nodes. Pad pairs in one component share the same order.
 // Each changed item is represented by one graph node, including zones with several islands.
 // When a component hits the competitor or trial cap, `uncertain` receives all
-// items reachable in that component so callers can fail closed.
+// reachable items except the endpoint pads and zones always selected elsewhere.
 std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::string_view from, std::string_view to,
                                    std::vector<std::uint32_t>* changed = nullptr,
                                    std::vector<std::uint32_t>* uncertain = nullptr);

@@ -984,6 +984,12 @@
         "nonmirrored_text_on_back_layer/warning": 1
       }
     },
+    "from_to_cap": {
+      "why": "Nine parallel tracks exceed the search limit. All paths meet the length and skew limits. Only the separate 10 mm route exceeds its 9 mm limit. A missing route selects nothing.",
+      "kicad": {
+        "length_out_of_range/error": 1
+      }
+    },
     "from_to_missing": {
       "why": "The fromTo call has only one argument. KiCad rejects the rule file and skips the independent width rule.",
       "kicad": {
@@ -1751,7 +1757,7 @@
       }
     },
     "tuning": {
-      "why": "The warning profile sets a minimum and maximum width and gap. The gap also reduces clearance. Check a missing profile on a used and an unused class. Check different profiles on the two nets of a pair.",
+      "why": "The warning profile sets a minimum and maximum width and gap. The gap also reduces clearance. Check a missing profile on a used and an unused class. Check different profiles on the two nets of a pair. Negative and large uncoupled limits must leave the profile gap findings in place.",
       "kicad": {
         "clearance/warning": 3,
         "missing_tuning_profile/warning": 2,
@@ -1877,10 +1883,11 @@
       }
     },
     "via_count_limits": {
-      "why": "Division by zero must not suppress the length or width rules. The limits -2 / 0 and -99999999999 both give -2147483648. The minimum 2147483648 becomes 2147483647. After repeated division, NaN is neither positive nor negative, so the maximum on NAN is zero.",
+      "why": "Division by zero must not suppress the length or width rules. The limits -2 / 0 and -99999999999 both give -2147483648. The minimum 2147483648 becomes 2147483647. After repeated division, NaN is neither positive nor negative, so the maximum on NAN is zero. Infinite and NaN length and skew limits give -2147483648 nm. A 3000 mm minimum gives 2147483647 nm.",
       "kicad": {
         "too_many_vias/error": 4,
-        "length_out_of_range/error": 1,
+        "length_out_of_range/error": 4,
+        "skew_out_of_range/error": 1,
         "track_width/error": 1,
         "via_dangling/warning": 4,
         "track_dangling/warning": 1

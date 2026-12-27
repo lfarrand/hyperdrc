@@ -1537,7 +1537,9 @@ TEST_CASE("cli cannot call a board clean when fromTo depends on search order", "
     CHECK_THAT(clean.out, ContainsSubstring("fromTo() selected different items"));
     CHECK_THAT(clean.out, ContainsSubstring("\"complete\": false"));
     auto hit = check("0.5");
-    CHECK(hit.rc == kExitViolations);
+    CHECK(hit.rc == kExitIncomplete);
+    CHECK_THAT(hit.out, ContainsSubstring("\"ambiguous_paths\": true"));
+    CHECK(run({"--input", in.string(), "--exit-code-violations"}).rc == kExitIncomplete);
     CHECK_THAT(hit.out, ContainsSubstring("\"rule\": \"route\""));
     CHECK_THAT(hit.out, ContainsSubstring("\"complete\": false"));
 }
@@ -1608,7 +1610,7 @@ TEST_CASE("cli checks fromTo when a physical area query can affect a keepout", "
                 "(version 1) (rule route (layer In1.Cu) (condition \"" + condition +
                 "\") (constraint " + kind + " (min 0.12mm)))");
             auto r = run({"--input", in.string(), "--report", "-"});
-            CHECK(r.rc == (asked ? kExitViolations : kExitClean));
+            CHECK(r.rc == (asked ? kExitIncomplete : kExitClean));
             CHECK((r.out.find("fromTo() selected different items") != std::string::npos) == asked);
             CHECK((r.out.find("\"type\": \"items_not_allowed\"") != std::string::npos) == asked);
             CHECK_THAT(r.out, ContainsSubstring(asked ? "\"complete\": false" : "\"complete\": true"));
@@ -1687,7 +1689,7 @@ TEST_CASE("cli limits fromTo order warnings to the kinds a constraint checks", "
                       "annular_width (min 1mm)", "hole_to_hole (min 1mm)", "diff_pair_gap (min 1mm)",
                       "diff_pair_uncoupled (max 1mm)"})
         check(pads, kind, kExitClean);
-    check(pads, "disallow pad", kExitViolations);
+    check(pads, "disallow pad", kExitIncomplete);
 
     // Either through via connects the front pad to the back pad.
     Pcb vias;
@@ -1701,11 +1703,11 @@ TEST_CASE("cli limits fromTo order warnings to the kinds a constraint checks", "
         check(vias, kind, kExitClean);
     for (auto kind : {"disallow via", "disallow hole", "via_diameter (min 1mm)", "hole_size (min 1mm)",
                       "annular_width (min 1mm)"})
-        check(vias, kind, kExitViolations);
+        check(vias, kind, kExitIncomplete);
     // Both vias have the same net. The clearance check skips this pair.
     check(vias, "clearance (min 1mm)", kExitClean);
     // A condition used for track width can also apply to the via diameter.
-    check(vias, "via_diameter (min 1mm)", kExitViolations, "track_width (min 1mm)");
+    check(vias, "via_diameter (min 1mm)", kExitIncomplete, "track_width (min 1mm)");
 }
 
 TEST_CASE("cli marks ambiguous track order on shared zone queries incomplete", "[cli][area][keepout]") {
@@ -2009,6 +2011,29 @@ TEST_CASE("cli serve enforces protocol version handshake and error codes", "[cli
     CHECK(parse_json(ls[9]).get("code")->string == "invalid_request");
     CHECK(parse_json(ls[10]).get("ok")->boolean);
     CHECK(parse_json(ls[10]).get("op")->string == "quit");
+}
+
+TEST_CASE("cli reports ambiguous length and skew even with an independent finding", "[cli][length]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    const auto in = write_board("route_limits.kicad_pcb", hd::test::read_file(dir / "from_to_cap.kicad_pcb"));
+    hd::test::write_tmp("route_limits.kicad_pro", hd::test::read_file(dir / "from_to_cap.kicad_pro"));
+    for (const std::string constraint : {"length", "skew"}) {
+        const std::string call = "A.fromTo('J?-1', 'U?-1')";
+        auto check = [&](const std::string& expr, bool ambiguous) {
+            CAPTURE(expr, constraint);
+            hd::test::write_tmp("route_limits.kicad_dru",
+                "(version 1) (rule route (condition \"" + expr + "\") (constraint " + constraint + " (max 25mm)))"
+                " (rule fixed (condition \"A.fromTo('J2-1','U2-1')\") (constraint length (max 9mm)))");
+            auto result = run({"--input", in.string(), "--report", "-"});
+            CHECK(result.rc == (ambiguous ? kExitIncomplete : kExitViolations));
+            CHECK_THAT(result.out, ContainsSubstring("\"rule\": \"fixed\""));
+            CHECK_THAT(result.out, ContainsSubstring(ambiguous ? "\"complete\": false" : "\"complete\": true"));
+        };
+        check(call, true);
+        check("A.Type == 'Pad' && " + call, false);
+        check("A.NetName == 'FIXED' && " + call, false);
+        check("A.fromTo('X','Y') && " + call, false);
+    }
 }
 
 TEST_CASE("cli fails closed on five-track and nine-track fromTo forks", "[cli]") {

@@ -1671,7 +1671,8 @@ void compare_paths(const Board& b, const CopperGraph& g, const PadPairs& pairs, 
     for (std::size_t i = g.nodes.size(); i-- > 0;)
         if (g.nodes[i].kind == Kind::Island) first[g.nodes[i].index] = static_cast<std::uint32_t>(i);
     std::vector<bool> present(g.nodes.size()), possible(g.nodes.size()), required(g.nodes.size());
-    std::vector<bool> uncertain_seen;
+    std::vector<bool> uncertain_seen, endpoint;
+    std::vector<bool> fixed_zone(b.zones.size());
     std::vector<std::uint32_t> items, common, comp_queue;
     for (const auto& group : path_groups(g, pairs)) {
         PathOrder order;
@@ -1715,11 +1716,19 @@ void compare_paths(const Board& b, const CopperGraph& g, const PadPairs& pairs, 
         }
         // Islands of a zone can occur in disconnected components.
         // If any component always selects it, the whole call does too.
-        for (auto v : common) required[v] = true;
+        for (auto v : common) {
+            required[v] = true;
+            if (!group_capped && g.nodes[v].kind == Kind::Island) fixed_zone[g.nodes[v].index] = true;
+        }
         if (group_capped && uncertain) {
-            if (uncertain_seen.empty()) uncertain_seen.assign(g.nodes.size(), false);
+            if (uncertain_seen.empty()) {
+                uncertain_seen.assign(g.nodes.size(), false);
+                endpoint.assign(g.nodes.size(), false);
+            }
             for (const auto& [start, end] : group) {
-                (void)end;
+                // The candidate search proved connectivity without zones.
+                // Every route includes both pads, even in an untested order.
+                endpoint[start] = endpoint[end] = true;
                 if (uncertain_seen[start]) continue;
                 uncertain_seen[start] = true;
                 comp_queue.assign(1, start);
@@ -1739,6 +1748,11 @@ void compare_paths(const Board& b, const CopperGraph& g, const PadPairs& pairs, 
     for (std::uint32_t v = 0; v < g.nodes.size(); ++v)
         if (possible[v] && !required[v]) changed.push_back(v);
     if (uncertain && !uncertain->empty()) {
+        // Another component may always select this zone through a different island.
+        std::erase_if(*uncertain, [&](auto v) {
+            const auto& node = g.nodes[v];
+            return endpoint[v] || (node.kind == Kind::Island && fixed_zone[node.index]);
+        });
         std::sort(uncertain->begin(), uncertain->end());
         uncertain->erase(std::unique(uncertain->begin(), uncertain->end()), uncertain->end());
     }
@@ -1753,7 +1767,7 @@ std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::st
     std::vector<bool> seen(g.nodes.size()), selected(g.nodes.size());
     std::vector<PathNode> tree(g.nodes.size());
     std::vector<std::uint32_t> component, starts, ends;
-    for (std::size_t i = 0; i < b.pads.size(); ++i) {
+    for (std::size_t i = 0; i < g.pads; ++i) {
         const auto root = g.pad(i);
         const int net = g.nodes[root].net;
         if (seen[root] || net <= 0) continue;
@@ -1771,7 +1785,7 @@ std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::st
             }
             if (g.nodes[u].kind != Kind::Pad) continue;
             const auto& pad = b.pads[g.nodes[u].index];
-            if (pad.footprint < 0) continue;
+            if (pad.footprint < 0 || static_cast<std::size_t>(pad.footprint) >= b.footprints.size()) continue;
             const auto& ref = b.footprints[pad.footprint].reference;
             const auto name = ref + "-" + pad.number;
             if (kicad_matches(from, ref, false) || kicad_matches(from, name, false)) starts.push_back(u);
@@ -1791,15 +1805,16 @@ std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::st
                 end = v;
             }
             if (end == start) continue;
-            if (changed) pairs.emplace_back(start, end);
+            if (changed || uncertain) pairs.emplace_back(start, end);
             else
                 for (auto v : copper_path(g, start, end, tree, false, nullptr)) selected[v] = true;
         }
     }
     if (uncertain) uncertain->clear();
-    if (changed) {
-        changed->clear();
-        if (!pairs.empty()) compare_paths(b, g, pairs, tree, selected, *changed, uncertain);
+    if (changed) changed->clear();
+    if (!pairs.empty()) {
+        std::vector<std::uint32_t> ignored;
+        compare_paths(b, g, pairs, tree, selected, changed ? *changed : ignored, uncertain);
     }
     std::vector<std::uint32_t> result;
     for (std::uint32_t u = 0; u < selected.size(); ++u)

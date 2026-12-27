@@ -206,6 +206,7 @@ Other options:
 Exit codes (exclusions count only if requested, and with --baseline only new findings count):
 0 no violations, 2 violations found, 3 no violations but incomplete checks, 5 violations found
 with --exit-code-violations, 1 error, 64 bad command line.
+An ambiguous fromTo() call gives 3 even when the report contains violations.
 )";
 
 // The names of the checks, in lines of at most 90 characters.

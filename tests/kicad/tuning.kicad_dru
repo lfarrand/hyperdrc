@@ -1,0 +1,4 @@
+(version 1)
+(rule inactive (condition "A.inDiffPair('USB1')") (constraint diff_pair_gap (min 1mm / 0) (max 3000mm)))
+(rule tails (condition "A.inDiffPair('USB0')") (constraint diff_pair_uncoupled (max 0mm / 0)))
+(rule bounds (condition "A.inDiffPair('USB2')") (constraint diff_pair_uncoupled (max 3000mm)))
