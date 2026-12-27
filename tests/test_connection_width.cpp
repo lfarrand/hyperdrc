@@ -514,3 +514,71 @@ TEST_CASE("connection_width contributors include board and footprint copper grap
     const Board bfar = read_board(far.str());
     CHECK(necks(bfar, widths(bfar, 100000, rule)).empty());
 }
+
+TEST_CASE("connection_width graphic hit boundaries match KiCad 10.0.9 TestSegmentHit and Collide", "[connection_width]") {
+    auto zone_with = [](const char* neck_y) {
+        return std::string(
+            R"((zone (net 1) (net_name "N") (layer "F.Cu") (uuid "06895143-20b6-5881-b8b7-be81de4a0529")
+                 (hatch edge 0.5) (priority 0) (connect_pads (clearance 0.2)) (min_thickness 0.25)
+                 (filled_areas_thickness no) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))
+                 (polygon (pts (xy 5 10) (xy 7 10) (xy 7 11) (xy 9 11) (xy 9 10) (xy 11 10)
+                               (xy 11 13) (xy 9 13) (xy 9 )") +
+            neck_y + ") (xy 7 " + neck_y +
+            R"() (xy 7 13) (xy 5 13)))
+                 (filled_polygon (layer "F.Cu")
+                   (pts (xy 5 10) (xy 7 10) (xy 7 11) (xy 9 11) (xy 9 10) (xy 11 10)
+                        (xy 11 13) (xy 9 13) (xy 9 )" +
+            neck_y + ") (xy 7 " + neck_y + R"() (xy 7 13) (xy 5 13)))))";
+    };
+    const std::string neck_188 = zone_with("11.187999");
+    const std::string neck_150 = zone_with("11.150000");
+    const char* rule_200 = R"((rule graphic_min (condition "A.Type == 'Graphic' || B.Type == 'Graphic'") (constraint connection_width (min 0.2mm))))";
+    const char* rule_100 = R"((rule graphic_min (condition "A.Type == 'Graphic' || B.Type == 'Graphic'") (constraint connection_width (min 0.1mm))))";
+
+    // Segment TestSegmentHit boundaries (diag, near, segdiag, segdeep): distance < (maxdist + 1).
+    for (const char* line : {
+             R"((gr_line (start 9.22 11.0946) (end 9.8 12) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+             R"((gr_line (start 9.22 11.094099) (end 9.8 12) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+             R"((gr_line (start 9.155564 11.249563) (end 10 12) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+             R"((gr_line (start 9.155564 11.230564) (end 10 12) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+         }) {
+        CAPTURE(line);
+        test::Pcb p(false);
+        p.raw(neck_188).raw(line);
+        const Board b = read_board(p.str());
+        CHECK(necks(b, widths(b, 100000, rule_200)).size() == 1);
+    }
+
+    // Filled rect/poly Collide boundaries (rectedge, rectout, polyedge): exact dist == maxdist misses.
+    for (const char* shape : {
+             R"((gr_rect (start 9.22 10) (end 10 12) (fill yes) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+             R"((gr_rect (start 9.220001 10) (end 10 12) (fill yes) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+             R"((gr_poly (pts (xy 9.22 10) (xy 10 10) (xy 10 12) (xy 9.22 12)) (fill yes) (stroke (width 0.04) (type default)) (layer "F.Cu")))",
+         }) {
+        CAPTURE(shape);
+        test::Pcb p(false);
+        p.raw(neck_188).raw(shape);
+        const Board b = read_board(p.str());
+        CHECK(necks(b, widths(b, 100000, rule_200)).empty());
+    }
+
+    // rectdeep: filled rect at exact maxdist does not trigger graphic_min (0.1 mm), so board min (0.2 mm) reports.
+    {
+        test::Pcb p(false);
+        p.raw(neck_150).raw(R"((gr_rect (start 9.22 10) (end 10 12) (fill yes) (stroke (width 0.04) (type default)) (layer "F.Cu")))");
+        const Board b = read_board(p.str());
+        const auto hits = necks(b, widths(b, 200000, rule_100));
+        REQUIRE(hits.size() == 1);
+        CHECK(hits.front().required == 200000);
+    }
+
+    // Unfilled poly uses CollideEdge (<= maxdist), so exact dist == maxdist hits while maxdist + 1 nm misses.
+    {
+        test::Pcb hit_p(false), miss_p(false);
+        hit_p.raw(neck_188).raw(R"((gr_poly (pts (xy 9.22 10) (xy 10 10) (xy 10 12) (xy 9.22 12)) (fill no) (stroke (width 0.04) (type default)) (layer "F.Cu")))");
+        miss_p.raw(neck_188).raw(R"((gr_poly (pts (xy 9.220001 10) (xy 10 10) (xy 10 12) (xy 9.220001 12)) (fill no) (stroke (width 0.04) (type default)) (layer "F.Cu")))");
+        const Board bhit = read_board(hit_p.str()), bmiss = read_board(miss_p.str());
+        CHECK(necks(bhit, widths(bhit, 100000, rule_200)).size() == 1);
+        CHECK(necks(bmiss, widths(bmiss, 100000, rule_200)).empty());
+    }
+}

@@ -5822,12 +5822,60 @@ struct Checker {
         return false;
     }
 
-    static double point_distance2(Vec a, Vec b, Vec p) {
+    static std::int64_t point_distance2_i64(Vec a, Vec b, Vec p) {
         const auto coord = [](Vec q) { return kicad_int::P{std::llround(q.x), std::llround(q.y)}; };
         for (Vec d : {b - a, p - a, p - b})
             if (std::abs(d.x) > INT32_MAX || std::abs(d.y) > INT32_MAX)
                 throw std::overflow_error("connection width outside the KiCad coordinate range");
-        return static_cast<double>(kicad_int::squared_distance(coord(a), coord(b), coord(p)));
+        return kicad_int::squared_distance(coord(a), coord(b), coord(p));
+    }
+
+    static double point_distance2(Vec a, Vec b, Vec p) { return static_cast<double>(point_distance2_i64(a, b, p)); }
+
+    // KiCad 10.0.9 TestSegmentHit (libs/kimath/src/trigo.cpp:176): bbox test, exact axis-aligned
+    // interior check (<= aDist), and squared-distance < (aDist + 1)^2 otherwise.
+    static bool test_segment_hit(Vec p, Vec a, Vec b, double dist) {
+        const auto coord = [](Vec q) { return kicad_int::P{std::llround(q.x), std::llround(q.y)}; };
+        const kicad_int::P rp = coord(p), s = coord(a), e = coord(b);
+        const std::int64_t aDist = static_cast<std::int64_t>(std::trunc(dist));
+        if (aDist < 0) return false;
+        const std::int64_t xmin = std::min(s.x, e.x), xmax = std::max(s.x, e.x);
+        const std::int64_t ymin = std::min(s.y, e.y), ymax = std::max(s.y, e.y);
+        if ((ymin - rp.y > aDist) || (rp.y - ymax > aDist)) return false;
+        if ((xmin - rp.x > aDist) || (rp.x - xmax > aDist)) return false;
+        if (s.x == e.x && rp.y > ymin && rp.y < ymax) return std::abs(s.x - rp.x) <= aDist;
+        if (s.y == e.y && rp.x > xmin && rp.x < xmax) return std::abs(s.y - rp.y) <= aDist;
+        const std::int64_t limit = std::min<std::int64_t>(aDist, INT32_MAX) + 1;
+        return point_distance2_i64(a, b, p) < limit * limit;
+    }
+
+    // KiCad 10.0.9 SHAPE_POLY_SET::Collide(const VECTOR2I& aP, int aClearance):
+    // dist_sq == 0 || dist_sq < aClearance^2 (no +1 nm padding).
+    static bool poly_collide(const Polygon& poly, Vec p, double clearance) {
+        if (poly.contains(p)) return true;
+        const std::int64_t c = static_cast<std::int64_t>(std::trunc(clearance));
+        if (c < 0) return false;
+        const std::int64_t cc = std::min<std::int64_t>(c, INT32_MAX);
+        const std::int64_t c2 = cc * cc;
+        std::vector<std::uint32_t> edges;
+        poly.edges_near(segment_box(p, p, static_cast<double>(cc) + 1.0), edges);
+        for (auto i : edges) {
+            const std::int64_t d2 = point_distance2_i64(poly.edge_a(i), poly.edge_b(i), p);
+            if (d2 == 0 || d2 < c2) return true;
+        }
+        return false;
+    }
+
+    // KiCad 10.0.9 SHAPE_POLY_SET::CollideEdge(aPoint, nullptr, aClearance):
+    // dist_sq <= aClearance^2 (no +1 nm padding).
+    static bool poly_collide_edge(const std::vector<Vec>& pts, Vec p, double clearance) {
+        const std::int64_t c = static_cast<std::int64_t>(std::trunc(clearance));
+        if (c < 0) return false;
+        const std::int64_t cc = std::min<std::int64_t>(c, INT32_MAX);
+        const std::int64_t c2 = cc * cc;
+        for (std::size_t k = 0; k < pts.size(); ++k)
+            if (point_distance2_i64(pts[k], pts[k + 1 == pts.size() ? 0 : k + 1], p) <= c2) return true;
+        return false;
     }
 
     struct HitIndex {
@@ -5929,31 +5977,28 @@ struct Checker {
     bool graphic_hit(const CopperGraphic& g, Vec p, double minimum) const {
         const GraphicGeom& gm = g.geom;
         const double maxdist = minimum + (gm.width > 0 ? gm.width * 0.5 : 0.0);
-        const double maxdist2 = maxdist * maxdist;
-        auto seg_hit = [&](Vec a, Vec b) { return point_distance2(a, b, p) <= maxdist2; };
-        auto ring_edges_hit = [&](const std::vector<Vec>& pts) {
-            for (std::size_t k = 0; k < pts.size(); ++k)
-                if (seg_hit(pts[k], pts[k + 1 == pts.size() ? 0 : k + 1])) return true;
-            return false;
+        auto kicad_radius = [](Vec d) {
+            return std::max(1.0, std::round(std::min(kicad_norm(d), 2147483647.0 / 2.0)));
         };
         switch (gm.shape) {
             case GraphicShape::Line:
-                return gm.pts.size() >= 2 && seg_hit(gm.pts[0], gm.pts[1]);
+                return gm.pts.size() >= 2 && test_segment_hit(p, gm.pts[0], gm.pts[1], maxdist);
             case GraphicShape::Circle: {
                 if (gm.pts.size() < 2) return false;
-                const double r = length(gm.pts[1] - gm.pts[0]);
-                const double d = length(p - gm.pts[0]);
+                const double r = kicad_radius(gm.pts[1] - gm.pts[0]);
+                const double d = kicad_norm(p - gm.pts[0]);
                 return gm.filled ? d <= r + maxdist : std::abs(r - d) <= maxdist;
             }
             case GraphicShape::Arc: {
                 if (gm.pts.size() < 3) return false;
-                if (length(p - gm.pts[0]) <= maxdist || length(p - gm.pts[2]) <= maxdist) return true;
+                if (kicad_norm(p - gm.pts[0]) <= maxdist || kicad_norm(p - gm.pts[2]) <= maxdist) return true;
                 Arc arc;
-                if (!make_kicad_arc(gm.pts[0], gm.pts[1], gm.pts[2], arc)) return seg_hit(gm.pts[0], gm.pts[2]);
+                if (!make_kicad_arc(gm.pts[0], gm.pts[1], gm.pts[2], arc))
+                    return test_segment_hit(p, gm.pts[0], gm.pts[2], maxdist);
                 const Vec centre = gm.arc_centre ? *gm.arc_centre : arc.c;
-                const double r = length(gm.pts[0] - centre);
+                const double r = kicad_radius(gm.pts[0] - centre);
                 const Vec rel = p - centre;
-                const double d = length(rel);
+                const double d = kicad_norm(rel);
                 if (gm.filled) {
                     if (d > r + maxdist) return false;
                 } else if (std::abs(r - d) > maxdist) {
@@ -5973,21 +6018,24 @@ struct Checker {
                 if (gm.pts.size() < 2) return false;
                 const std::vector<Vec> corners = {
                     gm.pts[0], {gm.pts[1].x, gm.pts[0].y}, gm.pts[1], {gm.pts[0].x, gm.pts[1].y}};
-                if (gm.filled) return near_fill(Polygon({corners}), p, maxdist);
+                if (gm.filled) return poly_collide(Polygon({corners}), p, maxdist);
                 if (gm.corner_radius > 0) {
                     const auto outline = round_rect_outline(gm.pts[0], gm.pts[1], gm.corner_radius, rules.max_error);
-                    return !outline.empty() && ring_edges_hit(outline);
+                    return !outline.empty() && poly_collide_edge(outline, p, maxdist);
                 }
-                return ring_edges_hit(corners);
+                for (std::size_t k = 0; k < 4; ++k)
+                    if (test_segment_hit(p, corners[k], corners[(k + 1) % 4], maxdist)) return true;
+                return false;
             }
             case GraphicShape::Poly:
                 if (gm.pts.size() < 3) return false;
-                return gm.filled ? near_fill(Polygon({gm.pts}), p, maxdist) : ring_edges_hit(gm.pts);
+                return gm.filled ? poly_collide(Polygon({gm.pts}), p, maxdist)
+                                 : poly_collide_edge(gm.pts, p, maxdist);
             case GraphicShape::Curve: {
                 if (gm.pts.size() < 4) return false;
                 const auto pts = flatten_bezier(gm.pts[0], gm.pts[1], gm.pts[2], gm.pts[3], rules.max_error);
                 for (std::size_t k = 1; k < pts.size(); ++k)
-                    if (seg_hit(pts[k - 1], pts[k])) return true;
+                    if (test_segment_hit(p, pts[k - 1], pts[k], maxdist)) return true;
                 return false;
             }
         }
@@ -6029,8 +6077,7 @@ struct Checker {
                 if (t.curved) {
                     if (!kicad_arc_hit(t.a, t.mid, t.b, p, minimum + t.width / 2)) continue;
                 } else {
-                    if (!segment_box(t.a, t.b, reach).overlaps(segment_box(p, p, 0))) continue;
-                    if (point_distance2(t.a, t.b, p) >= (reach + 1) * (reach + 1)) continue;
+                    if (!test_segment_hit(p, t.a, t.b, reach)) continue;
                 }
                 add(ItemKind::Track, i, track_key[i]);
             }
