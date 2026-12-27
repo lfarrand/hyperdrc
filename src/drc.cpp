@@ -3006,29 +3006,34 @@ struct Checker {
         if (c.empty()) return false;
         const CourtyardRegion* reg = c.contours.unknown ? nullptr : &courtyard_region(fp, side);
         if (reg && reg->empty()) return false;
-        const bool tri_empty = reg && reg->triangulated_empty();
+        auto hit_shape = [&](const CoreShape& s, bool tri) {
+            return reg ? reg->collides(s, tri) : penetrates(s, c.poly, kCourtyardError);
+        };
         switch (k) {
             case ItemKind::Zone:
-                return !tri_empty && penetrates(outline(static_cast<std::size_t>(idx)), c.poly, kCourtyardError);
+                return reg ? reg->collides(outline(static_cast<std::size_t>(idx)), true)
+                           : penetrates(outline(static_cast<std::size_t>(idx)), c.poly, kCourtyardError);
             case ItemKind::Footprint: {
-                if (tri_empty) return false;
+                if (reg && reg->triangulated_empty()) return false;
                 const Footprint& f = board.footprints[static_cast<std::size_t>(idx)];
                 bool hit = false;
                 for (int p = f.first_pad; p < f.first_pad + f.pad_count && !hit; ++p)
-                    cores_on(ItemKind::Pad, p, -1, false, [&](const Shape& s) { return hit = penetrates(s, c.poly, kCourtyardError); });
+                    cores_on(ItemKind::Pad, p, -1, false, [&](const Shape& s) { return hit = hit_shape(s, true); });
                 // KiCad's shape of a footprint has its graphics too, on any layer; the lines of
                 // its courtyards are the ones HyperDRC reads.
                 for (const auto& graphics : f.courtyard)
-                    for (const FpGraphic& g : graphics) hit = hit || penetrates(g, c.poly, kCourtyardError);
+                    for (const FpGraphic& g : graphics)
+                        hit = hit || graphic_hits(g, [&](const CoreShape& s) { return hit_shape(s, true); });
                 return hit;
             }
             default: {
                 bool hit = false;
+                // SHAPE_POLY_SET::Collide uses triangulation for every shape except SH_SEGMENT
+                // (straight PCB_TRACK) and SH_CIRCLE (PCB_VIA). PAD::GetEffectiveShape always
+                // returns SHAPE_COMPOUND, so circular and oval pads also require triangles.
+                const bool needs_tri = k != ItemKind::Via && k != ItemKind::Track;
                 cores_on(k, idx, l, false, [&](const Shape& s) {
-                    // SHAPE_POLY_SET::Collide uses triangulation for every shape except SH_SEGMENT and SH_CIRCLE.
-                    if (tri_empty && (k == ItemKind::Graphic || k == ItemKind::Text || s.poly != nullptr || s.curved))
-                        return false;
-                    return hit = penetrates(s, c.poly, kCourtyardError);
+                    return hit = hit_shape(s, needs_tri || s.curved);
                 });
                 return hit;
             }

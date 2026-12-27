@@ -14,6 +14,7 @@
 #include <tuple>
 #include <utility>
 
+#include "core_shape.hpp"
 #include "kicad_creep.hpp"
 
 namespace hd {
@@ -1152,6 +1153,57 @@ bool CourtyardRegion::triangulated_empty() const {
                        std::all_of(triangles_.begin(), triangles_.end(), [](const CourtyardRegion& t) { return t.empty(); }));
 }
 
+const CourtyardRegion& CourtyardRegion::active(bool triangulated) const {
+    if (triangulated && near_corners_ && !outline_too_ && !triangles_.empty()) return triangles_.front();
+    return *this;
+}
+
+bool CourtyardRegion::collides_poly(const Polygon& p, double radius) const {
+    if (empty() || p.empty() || !grown(p.box(), radius).overlaps(box())) return false;
+    for (Vec v : samples_)
+        if (p.contains(v)) return true;
+    const BBox look = grown(box(), radius);
+    std::vector<std::uint32_t> p_edges, r_edges;
+    p.edges_near(look, p_edges);
+    for (std::uint32_t i : p_edges)
+        if (contains(p.edge_a(i))) return true;
+    const int64_t lim = std::min<int64_t>(static_cast<int64_t>(std::floor(radius)), kMaxLimit);
+    for (std::uint32_t i : p_edges) {
+        const Vec a = p.edge_a(i), b = p.edge_b(i);
+        r_edges.clear();
+        edges_.edges_near(segment_box(a, b, radius + 1), r_edges);
+        for (std::uint32_t j : r_edges) {
+            if (j % 2) continue;
+            const int64_t d2 = distance_squared(a, b, edges_.edge_a(j), edges_.edge_b(j), lim);
+            if (d2 == 0 || d2 < lim * lim) return true;
+        }
+    }
+    return false;
+}
+
+bool CourtyardRegion::collides_here(const CoreShape& s) const {
+    if (empty()) return false;
+    const BBox sb = core_box(s, 0);
+    if (!sb.overlaps(box())) return false;
+    if (s.poly) return collides_poly(*s.poly, s.r);
+    if (s.curved) {
+        if (contains(s.arc.s) || contains(s.arc.e)) return true;
+        std::vector<std::uint32_t> near;
+        edges_.edges_near(grown(sb, 1), near);
+        for (std::uint32_t e : near) {
+            if (e % 2) continue;
+            const double dist = closest_segment_arc(edges_.edge_a(e), edges_.edge_b(e), s.arc).dist;
+            if (dist == 0 || dist < s.r) return true;
+        }
+        return false;
+    }
+    return squared_distance(to_p(s.a), to_p(s.b), static_cast<int64_t>(std::floor(s.r))).has_value();
+}
+
+bool CourtyardRegion::collides(const CoreShape& s, bool triangulated) const { return active(triangulated).collides_here(s); }
+
+bool CourtyardRegion::collides(const Polygon& p, bool triangulated) const { return active(triangulated).collides_poly(p, 0); }
+
 bool CourtyardRegion::contains(Vec p) const {
     std::vector<std::uint32_t> near;
     return !empty() && filled(loops_, as_drawn_, p, near);
@@ -1179,7 +1231,7 @@ std::optional<int64_t> CourtyardRegion::squared_distance(P a, P b, int64_t limit
             if (d2 == 0 || d2 < limit * limit) take(d2, closest_segments(c, d, to_v(a), to_v(b)).pa);
         }
     };
-    if (as_drawn_) {
+    if (as_drawn_ && !drawn_.empty()) {
         for (const Polygon& outline : drawn_) {
             if (outline.contains(to_v(a))) take(0, to_v(a));
             edges_of(outline, 1);

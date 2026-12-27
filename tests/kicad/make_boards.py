@@ -6820,8 +6820,55 @@ def thin_courtyards():
     return b
 
 
+def thin_courtyards_multi():
+    """Circular/oval pads on zero-triangle courtyards and multi-outline courtyards where one
+    outline survives while another collapses (8 um) or has zero triangles (10.01 um)."""
+    b = Board("thin_courtyards_multi", dru="""(version 1)
+(rule pad_inv (condition "A.memberOfFootprint('P1') && !A.intersectsBackCourtyard('S1')") (constraint disallow pad))
+(rule m4_trk (condition "A.intersectsBackCourtyard('M4')") (constraint disallow track))
+(rule m4_via (condition "A.intersectsBackCourtyard('M4')") (constraint disallow via))
+(rule m5_pad (condition "A.intersectsBackCourtyard('M5')") (constraint disallow pad))
+(rule m5_trk (condition "A.intersectsBackCourtyard('M5')") (constraint disallow track))
+""")
+    b.outline(-5, -5, 55, 20)
+    b.raw('\t(footprint "hyperdrc:S1" (layer "F.Cu") (uuid "%s") (at 10 5 0)\n'
+          '\t\t(property "Reference" "S1" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(fp_rect (start -1.5 -0.005005) (end 1.5 0.005005) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid()))
+    b.raw('\t(footprint "hyperdrc:P1" (layer "F.Cu") (uuid "%s") (at 10 5 0)\n'
+          '\t\t(property "Reference" "P1" (at 0 3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(pad "1" smd circle (at -0.5 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
+          '\t\t(pad "2" smd oval (at 0.5 0) (size 0.6 0.4) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    b.raw('\t(footprint "hyperdrc:M4" (layer "F.Cu") (uuid "%s") (at 25 5 0)\n'
+          '\t\t(property "Reference" "M4" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(fp_rect (start 3 -1) (end 5 1) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t\t(fp_rect (start -1.5 -0.004) (end 1.5 0.004) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    b.track(24, 5, 26, 5, 0.2, "F.Cu", "N1")
+    b.via(25, 5, 0.6, 0.3, "N1")
+    b.raw('\t(footprint "hyperdrc:M5" (layer "F.Cu") (uuid "%s") (at 40 5 0)\n'
+          '\t\t(property "Reference" "M5" (at 0 -3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(fp_rect (start 3 -1) (end 5 1) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t\t(fp_rect (start -1.5 -0.005005) (end 1.5 0.005005) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    b.raw('\t(footprint "hyperdrc:MR" (layer "F.Cu") (uuid "%s") (at 40 5 0)\n'
+          '\t\t(property "Reference" "MR" (at 0 3 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1))))\n'
+          '\t\t(attr allow_missing_courtyard)\n'
+          '\t\t(pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
+          '\t\t(pad "2" smd circle (at 4 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (uuid "%s"))\n'
+          '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    b.track(39, 5, 41, 5, 0.2, "F.Cu", "N2")
+    b.arc((39, 6), (40, 5), (41, 6), 0.2, "F.Cu", "N3")
+    return b
+
+
 BOARDS += [area_courtyards, rounded_slots, area_hairlines, zone_query_order, zone_query_severity, zone_query_layers, zone_query_marker]
-BOARDS += [edge_markers, assembly_rules, arc_rect_limits, creep_arc_notch, empty_rule_name, field_overbars_old, field_overbars_at, thin_courtyards]
+BOARDS += [edge_markers, assembly_rules, arc_rect_limits, creep_arc_notch, empty_rule_name, field_overbars_old, field_overbars_at, thin_courtyards, thin_courtyards_multi]
 BOARDS += [length_terminals, legacy_net_ties, legacy_module, user_layer_zones]
 BOARDS += [legacy_nets, legacy_teardrop, copper_curves, rule_fields, rule_fields_old, component_classes, class_exclusions]
 

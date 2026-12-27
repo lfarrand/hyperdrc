@@ -9,6 +9,7 @@
 // tracks against a keepout that bars them use the outline as drawn, and an overlap of any
 // depth counts. A courtyard is the closed outline its graphics make, shrunk by 5 um.
 
+#include <functional>
 #include <vector>
 
 #include "core_shape.hpp"
@@ -41,6 +42,8 @@ bool penetrates(const CoreShape& s, const Polygon& area, double eps);
 // The same for a filled polygon.
 bool penetrates(const Polygon& p, const Polygon& area, double eps);
 
+// Tests a footprint graphic's stroke or filled shape with `hit` (returning on the first hit).
+bool graphic_hits(const FpGraphic& g, const std::function<bool(const CoreShape&)>& hit);
 // The same for a footprint graphic as drawn: its line, and its inside when it is filled.
 bool penetrates(const FpGraphic& g, const Polygon& area, double eps);
 
