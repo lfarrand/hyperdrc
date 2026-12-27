@@ -11,6 +11,7 @@
 #include "hd/geometry.hpp"
 #include "hd/pad.hpp"
 #include "hd/polygon.hpp"
+#include "hd/polyset.hpp"
 #include "kicad_arc.hpp"
 
 namespace hd {
@@ -62,12 +63,13 @@ std::vector<P> circle_polygon(std::int64_t radius, double max_error, bool outsid
 }
 
 // TransformOvalToPolygon: built along x from the origin, then turned and moved into place.
-std::vector<P> oval_polygon(P start, P end, std::int64_t radius, double max_error) {
+std::vector<P> oval_polygon(P start, P end, std::int64_t radius, double max_error, int minimum = 16) {
     if ((end - start).x < 0) std::swap(start, end);
     const Vec along = to_vec(end - start);
     const double turn = -kicad_angle_deg(along);
     const std::int64_t len = std::llround(kicad_norm(along));
-    const double delta = 360.0 / pad_circle_segments(static_cast<double>(radius), max_error);
+    const int count = std::max(minimum, circle_segments(static_cast<double>(radius), max_error));
+    const double delta = 360.0 / ((count + 7) / 8 * 8);
     std::vector<P> out{{len, radius}};
     for (double angle = delta / 2; angle < 180; angle += delta) out.push_back(rotate({0, radius}, angle) + P{len, 0});
     out.push_back({len, -radius});
@@ -332,6 +334,60 @@ std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error) {
         }
     }
     return std::round(kicad_norm(to_vec(best_a - best_b)));
+}
+
+// DRC_TEST_PROVIDER_ANNULAR_WIDTH::getPadAnnulusPts. KiCad draws this pad
+// inside its copper and the others outside, then subtracts their drill holes.
+std::optional<double> round_pad_annulus(const Pad& pad, int layer, const std::vector<const Pad*>& same, double max_error) {
+    if (!pad.has_hole() || pad.oblong) return std::nullopt;
+    const P pos = to_p(pad.at);
+    const auto radius = std::llround(pad.drill.x / 2);
+    PolySet copper, holes;
+    const auto add = [&](PolySet& set, const std::vector<P>& points, P centre) {
+        polyset::Ring ring;
+        for (P v : points) {
+            v = v + centre;
+            // Limit coordinate differences before the integer distance tests.
+            if (std::abs(v.x) > 500000000 || std::abs(v.y) > 500000000) return false;
+            ring.push_back({static_cast<std::int32_t>(v.x), static_cast<std::int32_t>(v.y)});
+        }
+        set.push_back({std::move(ring), {}});
+        return true;
+    };
+    const auto draw = [&](const Pad& p, bool other) {
+        const auto& c = p.copper_on(layer);
+        if (c.kind != PadShapeKind::Circle || p.oblong || c.size.x < 2 || c.size.x > 5e8 || p.drill.x > 5e8) return false;
+        const P at = to_p(p.at);
+        if (std::abs(at.x) > 500000000 || std::abs(at.y) > 500000000) return false;
+        const P centre = at + rotate(to_p(c.offset), p.angle);
+        if (!add(copper, circle_polygon(to_p({half_of(c.size.x), 0}).x, max_error, other), centre)) return false;
+        // TransformHoleToPolygon uses an oval with no minimum segment count.
+        return !other || !p.has_hole() || add(holes, oval_polygon({}, {}, std::llround(p.drill.x / 2), max_error, 0), at);
+    };
+    if (!draw(pad, false)) return std::nullopt;
+    for (const Pad* p : same)
+        if (!draw(*p, true)) return std::nullopt;
+    const auto outline = polyset::combine(polyset::Op::Difference, copper, holes);
+    bool inside = false, boundary = false;
+    double width = std::numeric_limits<double>::infinity();
+    // NearestPoints on a polygon set visits all edges, including the holes.
+    for (const auto& region : outline) {
+        const auto visit = [&](const polyset::Ring& ring) {
+            std::vector<P> points;
+            for (const auto& q : ring) points.push_back({q.x, q.y});
+            if (point_inside(points, pos)) inside = !inside;
+            for (std::size_t i = 0; i < points.size(); ++i) {
+                const P a = points[i], b = points[(i + 1) % points.size()];
+                const P delta = kicad_int::nearest_point(a, b, pos) - pos;
+                if (kicad_int::squared_distance(a, b, pos) == 0) boundary = true;
+                const P gap = delta - kicad_int::resize(delta, radius);
+                width = std::min(width, std::round(kicad_norm(to_vec(gap))));
+            }
+        };
+        visit(region.outline);
+        for (const auto& hole : region.holes) visit(hole);
+    }
+    return inside || boundary ? width : 0;
 }
 
 PadHit pad_hit(const Pad& pad, P p, double max_error) {

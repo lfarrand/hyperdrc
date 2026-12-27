@@ -143,7 +143,7 @@
     "annular_max": {
       "why": "A maximum alone checks the annular width of separate and overlapping offset pads with the same number. Compare a single pad, different numbers, a shared drill and rules with both limits.",
       "kicad": {
-        "annular_width/error": 11
+        "annular_width/error": 10
       }
     },
     "pad_holes": {

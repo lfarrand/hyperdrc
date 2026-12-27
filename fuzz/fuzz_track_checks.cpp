@@ -115,6 +115,13 @@ void pads(Bytes& b) {
         for (P p : hd::pad_polygon(pad.copper.front(), pad.at, turn, max_error))
             if (std::hypot(p.x - pad.at.x, p.y - pad.at.y) > *diameter / 2 + 1) std::abort();
     }
+    if (g.shape == hd::PadShapeKind::Circle) {
+        hd::Pad a = pad, other = pad;
+        a.drill = other.drill = {shorter / 2, shorter / 2};
+        other.at = a.at + Vec{b.coord(20), b.coord(20)};
+        const auto ring = hd::round_pad_annulus(a, 0, {&other}, max_error);
+        if (!ring || !std::isfinite(*ring) || *ring < 0) std::abort();
+    }
     const Vec v = pad.at + Vec{b.coord(50), b.coord(50)};
     if (v.x == pad.at.x && v.y == pad.at.y) return;  // always a hit
     const hd::PadHit hit = hd::pad_hit(pad, {std::llround(v.x), std::llround(v.y)}, max_error);

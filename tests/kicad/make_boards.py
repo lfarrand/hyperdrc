@@ -607,6 +607,7 @@ def annular_max():
     Overlapping pads change the ring. The last two pairs also have an explicit minimum."""
     b = Board("annular_max", severities={"holes_co_located": "error"}, dru="""(version 1)
 (rule maximum (constraint annular_width (max 0.05mm)))
+(rule overlap (condition "A.memberOfFootprint('J5')") (constraint annular_width (max 0.18mm)))
 (rule both (condition "A.NetName == 'B'") (constraint annular_width (min 0.02mm) (max 0.05mm)))
 """)
     b.outline(-5, -5, 75, 10)

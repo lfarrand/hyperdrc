@@ -1326,6 +1326,8 @@ struct Checker {
                 if (overlapping.empty()) {
                     if (const auto exact = pad_annulus(p, layer, rules.max_error)) width = *exact;
                     else width = general_annulus(p, layer, same);
+                } else if (const auto ring = round_pad_annulus(p, layer, same, rules.max_error)) {
+                    width = *ring;
                 } else {
                     width = general_annulus(p, layer, same);
                 }

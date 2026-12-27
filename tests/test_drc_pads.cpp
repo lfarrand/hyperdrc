@@ -417,6 +417,36 @@ TEST_CASE("a maximum annular width also applies to pads with the same number", "
     }
 }
 
+TEST_CASE("the annular width reaches the combined outline of offset round pads", "[drc][pads][holes]") {
+    Pcb p;
+    p.raw(fp("J5", 40, 0,
+             R"((pad 1 thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8 (offset 0.3 0)) (layers "*.Cu") (net "GND")))"
+             R"((pad 1 thru_hole circle (at 1.2 0) (size 1.6 1.6) (drill 0.8 (offset 0.3 0)) (layers "*.Cu") (net "GND")))"));
+    const Board b = read_board(p.str());
+    REQUIRE(b.pads.size() == 2);
+    // KiCad 10.0.9 reports each width at a maximum 1 nm lower, and accepts equality.
+    CHECK(round_pad_annulus(b.pads[0], 0, {&b.pads[1]}, 5000) == 96148);
+    CHECK(round_pad_annulus(b.pads[1], 0, {&b.pads[0]}, 5000) == 206499);
+    Rules r = rules0();
+    r.min_annular = 0;
+    r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1) (rule overlap (constraint annular_width (max 0.18mm)))", names(b)));
+    const auto result = check(b, r);
+    REQUIRE(count(result, vt::kAnnular) == 1);
+    for (const auto& v : result.violations) {
+        if (v.type != std::string(vt::kAnnular)) continue;
+        CHECK(v.items.at(0).index == 1);
+        CHECK(v.actual == 206499);
+        CHECK(v.required == 180000);
+    }
+    Pad other = b.pads[1];
+    other.at.x = 5e8;
+    CHECK_FALSE(round_pad_annulus(b.pads[0], 0, {&other}, 5000));
+    other = b.pads[1];
+    other.oblong = true;
+    CHECK_FALSE(round_pad_annulus(other, 0, {&b.pads[0]}, 5000));
+    CHECK_FALSE(round_pad_annulus(b.pads[0], 0, {&other}, 5000));
+}
+
 TEST_CASE("pad annular rings", "[drc][pads][holes]") {
     Rules r = rules0();
     r.min_annular = 150000;
