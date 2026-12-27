@@ -855,6 +855,56 @@ TEST_CASE("large multi-hole courtyards (>500 edges) triangulate cleanly and un-t
         CHECK(only.courtyards_unchecked == 1);
         CHECK(barred(only).empty());
     }
+    // Kleene 3-valued boolean symmetry when an unknown courtyard is the left or right operand
+    // (orleft/orright, notand/notandright, and either/eitherunknownfirst).
+    for (const auto& [cond, want] : std::vector<std::pair<const char*, std::size_t>>{
+             {"A.intersectsBackCourtyard('B1') || A.memberOfFootprint('X1')", 1},
+             {"A.memberOfFootprint('X1') || A.intersectsBackCourtyard('B1')", 1},
+             {"!(A.intersectsBackCourtyard('B1') && A.memberOfFootprint('Z9'))", 1},
+             {"!(A.memberOfFootprint('Z9') && A.intersectsBackCourtyard('B1'))", 1},
+             {"A.intersectsBackCourtyard('B1') && A.memberOfFootprint('Z9')", 0},
+             {"A.memberOfFootprint('Z9') && A.intersectsBackCourtyard('B1')", 0},
+             {"!(A.intersectsBackCourtyard('B1') || A.memberOfFootprint('Z9'))", 0},
+             {"!(A.memberOfFootprint('Z9') || A.intersectsBackCourtyard('B1'))", 0},
+             {"!(A.intersectsBackCourtyard('B1') && A.memberOfFootprint('X1'))", 0},
+             {"!(A.memberOfFootprint('X1') && A.intersectsBackCourtyard('B1'))", 0},
+         }) {
+        CAPTURE(cond);
+        Rules rr;
+        rr.custom = std::make_shared<RuleFile>(parse_rule_file(
+            std::string("(version 1) (rule p (condition \"") + cond + "\") (constraint disallow pad))", {{"F.Cu"}, {"B.Cu"}}));
+        CHECK(barred(run_drc(bow, rr)).size() == want);
+        CHECK(barred(run_drc(bow, rr, only_opt)).size() == want);
+    }
+    // One known hitting side + one unknown side on the same footprint (either vs eitherunknownfirst):
+    // both side orders yield 1 finding and 0 unchecked courtyards.
+    for (bool unknown_front : {false, true}) {
+        CAPTURE(unknown_front);
+        const std::string good_side = unknown_front ? "B.CrtYd" : "F.CrtYd";
+        const std::string bad_side = unknown_front ? "F.CrtYd" : "B.CrtYd";
+        const Board either = read_board(
+            "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)) (net 0 \"\")"
+            " (gr_rect (start -5 -5) (end 30 20) (layer \"Edge.Cuts\"))"
+            " (footprint \"L:B1\" (layer \"F.Cu\") (at 10 5) (uuid \"fp-b1\") (property \"Reference\" \"B1\") (attr allow_missing_courtyard)"
+            "  (fp_rect (start 0 0) (end 4 4) (stroke (width 0.05)) (fill no) (layer \"" + good_side + "\"))"
+            "  (fp_line (start 0 0) (end 4 4) (stroke (width 0.05)) (layer \"" + bad_side + "\"))"
+            "  (fp_line (start 4 4) (end 4 2.00002) (stroke (width 0.05)) (layer \"" + bad_side + "\"))"
+            "  (fp_line (start 4 2.00002) (end 4 2) (stroke (width 0.05)) (layer \"" + bad_side + "\"))"
+            "  (fp_line (start 4 2) (end 4 0) (stroke (width 0.05)) (layer \"" + bad_side + "\"))"
+            "  (fp_line (start 4 0) (end 0 4) (stroke (width 0.05)) (layer \"" + bad_side + "\"))"
+            "  (fp_line (start 0 4) (end 0 0) (stroke (width 0.05)) (layer \"" + bad_side + "\")))"
+            " (footprint \"L:X1\" (layer \"F.Cu\") (at 10 5) (uuid \"fp-x1\") (property \"Reference\" \"X1\") (attr allow_missing_courtyard)"
+            "  (pad \"1\" smd rect (at 1 2) (size 0.4 0.4) (layers \"F.Cu\") (uuid \"pad-both\"))))");
+        Rules er;
+        er.custom = std::make_shared<RuleFile>(parse_rule_file(
+            "(version 1) (rule p (condition \"A.intersectsCourtyard('B1')\") (constraint disallow pad))", {{"F.Cu"}, {"B.Cu"}}));
+        const DrcResult full = run_drc(either, er);
+        CHECK(full.courtyards_unchecked == 0);
+        CHECK(barred(full).size() == 1);
+        const DrcResult only = run_drc(either, er, only_opt);
+        CHECK(only.courtyards_unchecked == 0);
+        CHECK(barred(only).size() == 1);
+    }
 }
 
 TEST_CASE("area conditions are evaluated on every layer of a pair", "[drc][dru][area]") {

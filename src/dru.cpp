@@ -1055,7 +1055,7 @@ private:
 
 // --- evaluation ---
 
-enum class VK : std::uint8_t { Undefined, Failed, Null, Num, Str, ComponentClass, NetClass, NetClassName, PinType, Net, Layer };
+enum class VK : std::uint8_t { Undefined, Failed, Unknown, Null, Num, Str, ComponentClass, NetClass, NetClassName, PinType, Net, Layer };
 
 struct Value {
     VK k = VK::Undefined;
@@ -1224,6 +1224,12 @@ bool not_equal(const Ctx& c, const Value& a, const Value& b) {
     }
     if (a.k == VK::Undefined || b.k == VK::Undefined) return false;
     return !equal(c, a, b);
+}
+
+Value unknown_value() {
+    Value v;
+    v.k = VK::Unknown;
+    return v;
 }
 
 Value number(double v) {
@@ -1725,11 +1731,7 @@ Value call(const Ctx& c, const Operand& e) {
             } else {
                 r = c.w.area(e.area, e.str, *it, c.layer);
             }
-            if (!r) {
-                Value failed;
-                failed.k = VK::Failed;
-                return failed;
-            }
+            if (!r) return unknown_value();
             return number(*r);
         }
     }
@@ -1759,6 +1761,11 @@ private:
     std::vector<std::string> none_;
 };
 enum class Tri : std::uint8_t { No, Yes, Maybe };
+
+Tri tri_of(const Value& v) {
+    if (v.k == VK::Unknown) return Tri::Maybe;
+    return as_double(v) != 0.0 ? Tri::Yes : Tri::No;
+}
 
 #ifdef HD_RULE_REFERENCE
 // The item 4 evaluator. Keep this separate from the instruction interpreter
@@ -1792,14 +1799,23 @@ Value eval(const Ctx& c, const Expr& e) {
     // arithmetic or negation. Only evaluate a branch if it is reached.
     const Value a = eval(c, *e.kids[0]);
     if (a.k == VK::Failed) return a;
-    if (e.op == Op::Not) return number(as_double(a) == 0);
-    if (e.op == Op::And && as_double(a) == 0) return number(0);
-    if (e.op == Op::Or && as_double(a) != 0) return number(1);
+    if (e.op == Op::Not) return a.k == VK::Unknown ? a : number(as_double(a) == 0);
+    if (e.op == Op::And && a.k != VK::Unknown && as_double(a) == 0) return number(0);
+    if (e.op == Op::Or && a.k != VK::Unknown && as_double(a) != 0) return number(1);
     const Value b = eval(c, *e.kids[1]);
     if (b.k == VK::Failed) return b;
+    if (e.op == Op::And) {
+        if (b.k != VK::Unknown && as_double(b) == 0) return number(0);
+        if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
+        return number(1);
+    }
+    if (e.op == Op::Or) {
+        if (b.k != VK::Unknown && as_double(b) != 0) return number(1);
+        if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
+        return number(0);
+    }
+    if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
     switch (e.op) {
-        case Op::And:
-        case Op::Or: return number(as_double(b) != 0);
         case Op::Add: return number(as_double(a) + as_double(b));
         case Op::Sub: return number(as_double(a) - as_double(b));
         case Op::Mul: return number(as_double(a) * as_double(b));
@@ -1828,7 +1844,7 @@ bool looks_at(const Expr& e, int side) {
 
 // eval() as a truth value when the item on side `unknown` isn't known (Kleene's logic).
 Tri truth(const Ctx& c, const Expr& e, int unknown) {
-    if (!looks_at(e, unknown)) return as_double(eval(c, e)) != 0.0 ? Tri::Yes : Tri::No;
+    if (!looks_at(e, unknown)) return tri_of(eval(c, e));
     switch (e.op) {
         case Op::Not: {
             const Tri t = truth(c, *e.kids[0], unknown);
@@ -1885,9 +1901,18 @@ Value leaf(const Ctx& c, const Operand& e) {
 }
 
 Value binary(const Ctx& c, Op op, const Value& a, const Value& b) {
+    if (op == Op::And) {
+        if ((a.k != VK::Unknown && as_double(a) == 0) || (b.k != VK::Unknown && as_double(b) == 0)) return number(0);
+        if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
+        return number(1);
+    }
+    if (op == Op::Or) {
+        if ((a.k != VK::Unknown && as_double(a) != 0) || (b.k != VK::Unknown && as_double(b) != 0)) return number(1);
+        if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
+        return number(0);
+    }
+    if (a.k == VK::Unknown || b.k == VK::Unknown) return unknown_value();
     switch (op) {
-        case Op::And: return number(as_double(a) != 0 && as_double(b) != 0);
-        case Op::Or: return number(as_double(a) != 0 || as_double(b) != 0);
         case Op::Add: return number(as_double(a) + as_double(b));
         case Op::Sub: return number(as_double(a) - as_double(b));
         case Op::Mul: return number(as_double(a) * as_double(b));
@@ -1973,14 +1998,18 @@ Value execute(const Ctx& c, const Program& p, std::size_t last) {
         switch (ins.op) {
             case Op::JumpFalse:
             case Op::JumpTrue: {
-                const bool yes = as_double(stack[n - 1]) != 0;
-                if (yes == (ins.op == Op::JumpTrue)) {
-                    stack[n - 1] = number(yes);
-                    pc = ins.target;
+                if (stack[n - 1].k != VK::Unknown) {
+                    const bool yes = as_double(stack[n - 1]) != 0;
+                    if (yes == (ins.op == Op::JumpTrue)) {
+                        stack[n - 1] = number(yes);
+                        pc = ins.target;
+                    }
                 }
                 break;
             }
-            case Op::Not: stack[n - 1] = number(as_double(stack[n - 1]) == 0); break;
+            case Op::Not:
+                if (stack[n - 1].k != VK::Unknown) stack[n - 1] = number(as_double(stack[n - 1]) == 0);
+                break;
             case Op::Number: case Op::String: case Op::Null: case Op::Prop:
             case Op::LayerL: case Op::Call: case Op::Unsupported:
                 stack[n++] = leaf(c, ins);
@@ -1999,7 +2028,7 @@ Value execute(const Ctx& c, const Program& p, std::size_t last) {
 // an answer with an unknown operand.
 Tri partial(const Ctx& c, const Program& p, std::size_t last, unsigned unknown) {
     const Instruction& ins = p.code[last];
-    if (!(ins.inputs & unknown)) return as_double(execute(c, p, last)) != 0 ? Tri::Yes : Tri::No;
+    if (!(ins.inputs & unknown)) return tri_of(execute(c, p, last));
     if (ins.op == Op::Not) {
         const Tri t = partial(c, p, last - 1, unknown);
         return t == Tri::Maybe ? t : t == Tri::Yes ? Tri::No : Tri::Yes;
@@ -2126,7 +2155,7 @@ void bind_values(Slot& slot, const RuleWorld& w, const Program& p, std::size_t i
             const auto v = execute({w, {&it, &it}, layer, Constraint::Other}, p, i);
             // Do not cache a failed read as zero. The caller may negate it
             // or take another branch instead of stopping the expression.
-            if (v.k == VK::Failed) slot.end = 0;
+            if (v.k == VK::Failed || v.k == VK::Unknown) slot.end = 0;
             return v.num;
         };
         if (ins.op == Op::Call && (ins.fn == Fn::MemberOfSheet || ins.fn == Fn::MemberOfSheetOrChildren) && it.footprint >= 0) {
