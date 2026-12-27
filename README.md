@@ -81,7 +81,9 @@ The rules come from `board.kicad_pro` next to the board, as in KiCad: the board-
 constraints, net classes (explicit assignments and patterns, KiCad 6 to 10 formats, with
 KiCad 9's multiple classes per net and priorities), diff pair gaps, and rule severities
 (`ignore` drops a type, `warning` labels it); and the custom rules in `board.kicad_dru`.
-Any option overrides the project.
+Any option overrides the project. The table gives the defaults for `--no-project`.
+When a board has no project file and you omit `--no-project`, HyperDRC uses KiCad's
+[board setup defaults](docs/USER_GUIDE.md), including the minimum sizes.
 
 With `--input -`, HyperDRC reads the board from standard input. It then finds no file by name:
 

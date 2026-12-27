@@ -48,7 +48,7 @@ Missed: the Jetson board's 0.6 s target (0.66 s on the 2-core benchmark VM,
 
 ## Next
 
-The working plan is [PLAN.md](PLAN.md): 120 numbered items with what to do, the tests and
+The working plan is [PLAN.md](PLAN.md): 123 numbered items with what to do, the tests and
 what counts as done for each, kept current by the pull request that completes an item. It
 replaces the ten-item list that stood here. Its section 4 gives the order of work and a
 dependency graph of the items; the letters below are names, not the order.
@@ -81,12 +81,13 @@ Items 1 to 20 (planned 2026-11-18):
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
   solder mask bridges.
 
-See [the plan](PLAN.md) for the status of items 21 to 120.
+See [the plan](PLAN.md) for the status of items 21 to 123.
 
-- **I. Parity upkeep** (21 to 28). CI checks 67 regression seeds, including the
+- **I. Parity upkeep** (21 to 28 and 123). CI checks 75 regression seeds, including the
   53 from issue #22. Item 25 records the review of the KiCad 10.0.9 changes and the
   regression tests. The comparison job and a nightly run must pass. Items 26 to 28
-  cover exact limits for arcs, turned polygons, holes and creepage.
+  cover exact limits for arcs, turned polygons, holes and creepage. Item 123 covers
+  circles inside rectangular pads.
 - **J. Speed, second round** (29 to 39): a benchmark record and a gate for each commit
   (item 29), scan measurement keeping the item 5 scanner (item 30), integer coordinates
   (item 31), compiled rule conditions (item 32), batched narrow-phase tests (item 33),
@@ -116,7 +117,7 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
 - **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
-- **R. Creepage, second round** (98 to 103): KiCad's minimum groove width, the known limit at
+- **R. Creepage, second round** (98 to 103, 121 and 122): KiCad's minimum groove width, the known limit at
   walls, creepage with copper graphics and text, a creepage table for a design review.
 - **S. Reports and integration** (104 to 111): KiCad's DRC exclusions, KiCad's report formats,
   SARIF, a baseline of known findings, `kicad-cli`'s options and exit codes, a C interface,

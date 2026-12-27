@@ -1,4 +1,4 @@
-# HyperDRC: the plan (items 1 to 120)
+# HyperDRC: the plan (items 1 to 123)
 
 Items 1 to 20: planned 2026-11-18 against `main` at `d1eb284` (pull requests #1 to #5 merged,
 CI green). Items 21 to 120: planned 2026-12-22 against `main` at `e46b1e7` (pull requests #1 to
@@ -1980,7 +1980,7 @@ beyond the limit.
 
 #### 24. Failed seeds become a permanent list (in progress)
 
-The list contains 67 seeds. Issue #22 gave 53 of them. The first seed, 103893554, is in the
+The list contains 75 seeds. Issue #22 gave 53 of them. The first seed, 103893554, is in the
 edit history. The other 52 are in the comments. The nightly runs of pull requests #25 and #26 on
 2026-12-24 gave 14 more. In 12 of them, KiCad reported one pair as an error on one layer
 and as a warning on a different layer. The comparison kept the last severity in KiCad's report.
@@ -1988,7 +1988,8 @@ HyperDRC kept the rule with the largest minimum, also when it was only a warning
 the error (`severities` in `tools/bench.py`, `most_severe` in `src/drc.cpp`). The board
 `layer_severity` tests this. The other two seeds (104056804 and 104059010) were creepage
 mismatches within 1 nm of a track (item 21, `creep_track_ends`). Both are corrected and in the
-list. The nightly workflow now has one concurrency group for each pull request, because a
+list. The eight seeds from 2026-12-25 cover track angles, annular width and arc connectivity.
+The nightly workflow now has one concurrency group for each pull request, because a
 push to one pull request cancelled the run of a different one. The pull request job checks the list
 after seeds 0 to 199. Each failed nightly run adds JSON records to the issue.
 Confirm the cause before you add a record to the list. Three consecutive successful
