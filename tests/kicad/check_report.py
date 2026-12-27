@@ -61,19 +61,21 @@ def said(finding):
 def differences(kicad, ours):
     """(number of findings compared, [text of each difference])."""
     out = ["%s: KiCad has %r, HyperDRC %r" % (k, kicad.get(k), ours.get(k)) for k in HEADER if kicad.get(k) != ours.get(k)]
-    theirs, n = {}, 0
-    for f in kicad["violations"]:
-        theirs.setdefault(key(f), []).append(said(f))
-    for f in ours["violations"]:
-        candidates = theirs.get(key(f))
-        if not candidates:
-            continue            # tools/bench.py reports a finding that only one has
-        n += 1
-        mine = said(f)
-        if mine in candidates:
-            candidates.remove(mine)     # a pair can have a finding on each of several layers
-        else:
-            out.append("%s:\n    KiCad    %r\n    HyperDRC %r" % (f["type"], candidates[0], mine))
+    n = 0
+    for section in ("violations", "schematic_parity"):
+        theirs = {}
+        for f in kicad.get(section, []):
+            theirs.setdefault(key(f), []).append(said(f))
+        for f in ours.get(section, []):
+            candidates = theirs.get(key(f))
+            if not candidates:
+                continue            # tools/bench.py reports a finding that only one has
+            n += 1
+            mine = said(f)
+            if mine in candidates:
+                candidates.remove(mine)     # a pair can have a finding on each of several layers
+            else:
+                out.append("%s:\n    KiCad    %r\n    HyperDRC %r" % (f["type"], candidates[0], mine))
     return n, out
 
 
@@ -94,9 +96,13 @@ def main(argv=None, runner=subprocess.run):
         name = os.path.splitext(os.path.basename(board))[0]
         try:
             kicad = bench.read_report(os.path.join(a.reports, name + ".kicad.json"), kicad_board=board)
+            netlist = os.path.join(a.reports, name + ".net")
+            extra = ["--netlist", netlist] if os.path.exists(netlist) else []
+            if kicad.get("schematic_parity") and not extra:
+                raise RuntimeError("missing netlist %s for schematic parity" % netlist)
             with tempfile.TemporaryDirectory() as tmp:
                 report = os.path.join(tmp, "report.json")
-                p = runner([a.hyperdrc, "--input", board, "--report", report, "-q"] + bench.KICAD_REPORT_OPTIONS,
+                p = runner([a.hyperdrc, "--input", board, "--report", report, "-q"] + bench.KICAD_REPORT_OPTIONS + extra,
                            capture_output=True, text=True)
                 if p.returncode not in (0, 2, 3) or not os.path.exists(report):
                     raise RuntimeError("hyperdrc exit %s: %s" % (p.returncode, (p.stderr or "").strip()))

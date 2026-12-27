@@ -317,10 +317,45 @@ TEST_CASE("cli: each type alone gives the findings of a full run", "[checks][cli
     auto found = same_alone(in, opts);
     opts.insert(opts.end(), {"--all-track-errors", "--keep-nets", "--creepage-kicad"});
     found.merge(same_alone(in, opts));  // with --keep-nets, tracks of two nets can cross
-    // These checks need project settings, selected paths, differential pairs, courtyards, machining or thermal pads.
+    // These checks need project settings, selected paths, differential pairs, courtyards, machining,
+    // assertions, disabled layers, outline faults, padstacks, footprint faults, schematic parity or thermal pads.
     for (const char* fixture : {"tuning", "lengths", "skews", "diff_pairs", "via_counts", "thermals", "via_types",
-                                "courtyards", "post_machining", "via_centre"})
+                                "courtyards", "post_machining", "via_centre", "assertions", "disabled_layer",
+                                "outline_faults", "outline_none", "padstacks", "footprint_faults"})
         found.merge(same_alone(fs::path(HD_TEST_KICAD) / (std::string(fixture) + ".kicad_pcb"), {}));
+    const fs::path sp_pcb = hd::test::write_tmp(
+        "checks_parity.kicad_pcb",
+        "(kicad_pcb (version 20260206) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal))\n"
+        " (footprint \"Lib:Wrong\" (layer \"F.Cu\") (uuid \"fp1\") (at 10 5)\n"
+        "  (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\"))\n"
+        "  (property \"Value\" \"20k\" (at 0 0) (layer \"F.Fab\"))\n"
+        "  (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"/WRONG\")))\n"
+        " (footprint \"Lib:R\" (layer \"F.Cu\") (uuid \"fp2\") (at 20 5)\n"
+        "  (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\"))\n"
+        "  (property \"Value\" \"10k\" (at 0 0) (layer \"F.Fab\"))\n"
+        "  (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"/A\")))\n"
+        " (footprint \"Lib:R\" (layer \"F.Cu\") (uuid \"fp3\") (at 30 5)\n"
+        "  (property \"Reference\" \"R3\" (at 0 0) (layer \"F.SilkS\"))\n"
+        "  (property \"Value\" \"10k\" (at 0 0) (layer \"F.Fab\"))\n"
+        "  (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"/A\")))\n"
+        " (gr_rect (start 0 0) (end 40 20) (fill no) (layer \"Edge.Cuts\")))\n");
+    const fs::path sp_pro = hd::test::write_tmp(
+        "checks_parity.kicad_pro",
+        R"({"board":{"design_settings":{"rule_severities":{"footprint_filters_mismatch":"warning"}}}})");
+    const fs::path sp_net = hd::test::write_tmp(
+        "checks_parity.net",
+        "(export (version \"E\")\n"
+        " (components\n"
+        "  (comp (ref \"R1\") (value \"10k\") (footprint \"Lib:R\") (fields (field (name \"MPN\") \"A\")) (libsource (lib \"L\") (part \"R1\")))\n"
+        "  (comp (ref \"R2\") (value \"10k\") (footprint \"Lib:R\") (libsource (lib \"L\") (part \"R2\"))))\n"
+        " (libparts\n"
+        "  (libpart (lib \"L\") (part \"R1\") (footprints (fp \"R_*\")))\n"
+        "  (libpart (lib \"L\") (part \"R2\") (footprints (fp \"R_*\"))))\n"
+        " (nets (net (code \"1\") (name \"/A\") (node (ref \"R1\") (pin \"1\")))))\n");
+    found.merge(same_alone(sp_pcb, {"--project", sp_pro.string(), "--netlist", sp_net.string()}));
+    fs::remove(sp_pcb);
+    fs::remove(sp_pro);
+    fs::remove(sp_net);
     for (const Check& c : all_checks()) {
         INFO(c.type);
         CHECK(found.count(c.type) == 1);
@@ -366,7 +401,7 @@ TEST_CASE("cli: --only and --skip choose the checks", "[checks][cli]") {
     const Run width = with({"--only", "track_width"});
     CHECK(width.rc == kExitViolations);
     CHECK_THAT(width.out, ContainsSubstring("2 violations (track_width: 2)"));
-    CHECK_THAT(width.out, ContainsSubstring("not checked (not selected): annular_width clearance copper_edge_clearance courtyards_overlap "));
+    CHECK_THAT(width.out, ContainsSubstring("not checked (not selected): annular_width assertion_failure clearance copper_edge_clearance courtyards_overlap "));
     CHECK_THAT(with({"--skip", "track_width"}).out, ContainsSubstring("1 violation (clearance: 1)"));
     // Lists, repeated options, and the two together.
     CHECK_THAT(with({"--only", "track_width,clearance"}).out, ContainsSubstring("3 violations"));
@@ -380,7 +415,7 @@ TEST_CASE("cli: --only and --skip choose the checks", "[checks][cli]") {
     const Json j = parse_json(none.out);
     const Json* checks = j.get("checks");
     REQUIRE(checks);
-    CHECK_THAT(none.out, ContainsSubstring("\"checks\": {\"checked\": [\"creepage\"], \"not_checked\": [\"annular_width\", \"clearance\", "));
+    CHECK_THAT(none.out, ContainsSubstring("\"checks\": {\"checked\": [\"creepage\"], \"not_checked\": [\"annular_width\", \"assertion_failure\", \"clearance\", "));
     CHECK(with({"--only", "creepage", "-q"}).out.empty());
     // Every type by name is a full run.
     std::string every;

@@ -56,6 +56,7 @@ struct NetClass {
     std::optional<double> clearance;      // unset: inherited from Default
     int priority = -1;                    // lower number = higher priority (NETCLASS default -1)
     std::optional<double> diff_pair_gap;  // a smaller gap overrides clearance within a pair
+    std::optional<double> microvia_diameter;  // replaces the board's microvia minimum; unset: Default's
     unsigned parameters = 0;              // which of KiCad's parameters it sets, a bit each (below)
 };
 
@@ -77,6 +78,7 @@ struct NetClassPattern {
     std::string netclass;
     std::shared_ptr<const std::regex> re;  // compiled ASCII regex, if available
     bool unsupported_syntax = false;       // wxRE_ADVANCED syntax not matched by ECMAScript
+    std::size_t prefix = 0;  // leading bytes required by both the wildcard and the regex
 };
 
 struct Rules {
@@ -96,14 +98,13 @@ struct Rules {
     double edge_clearance = 500000;   // copper to board outline; 0 = only copper crossing it
     double epsilon = kKicadDrcEpsilonNm;
     bool use_height_for_length_calcs = true;  // KiCad counts vias only with this setting on
-    double max_error = 5000;          // chord error of the polygons KiCad makes of round shapes
     std::optional<double> default_diff_pair_gap;  // the Default class's diff pair gap
     bool default_tuning_profile = false;          // the Default class has a tuning profile
     bool default_has_diff_pair_gap = true;        // false only when project's Default class omits diff_pair_gap
+    double max_error = 5000;          // chord error of the polygons KiCad makes of round shapes and outline arcs
+    std::optional<double> default_microvia_diameter;  // the Default class's; unset: the board minimum
 
-    // Violation type -> "error", "warning" or "ignore" (KiCad's rule_severities). A type not
-    // listed gets KiCad's default: a warning for hole_to_hole and holes_co_located, ignore for
-    // track_not_centered_on_via, otherwise an error. Ignored types are not reported.
+    // Project severities override the defaults in Rules::severity.
     std::map<std::string, std::string> severities;
 
     std::map<std::string, NetClass> classes;                      // excluding Default
@@ -157,6 +158,13 @@ struct Rules {
     // The classes of a net in KiCad's order for a composite class: by priority, then name, and
     // Default last when the others leave a parameter unset. Empty: in no class (Default).
     std::vector<std::string> classes_by_priority(const std::string& net) const;
+    // The minimum microvia diameter of a net in `names` (classes_by_priority of the net; empty: in
+    // no class). KiCad's net class rule replaces the board's minimum, also with a smaller value:
+    // the first class that sets a microvia diameter, otherwise Default's. When Default sets none
+    // either, a net without a class keeps the board's minimum, and a net with a class has no
+    // minimum (0). A class's microvia drill is only KiCad's preferred size: the board's drill
+    // minimum stays.
+    double min_microvia_diameter_in(const std::vector<std::string>& names) const;
     // KiCad's implicit-rule order for an effective netclass: bucket 0 = Default,
     // bucket 1 = single complete netclass, bucket 2 = composite netclass (including
     // ",Default" when any parameter is inherited from Default).

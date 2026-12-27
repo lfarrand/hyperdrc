@@ -315,7 +315,7 @@ TEST_CASE("courtyard functions in rule conditions", "[drc][dru][area]") {
     };
     CHECK(count("A.intersectsCourtyard('U1')") == 1);
     CHECK(count("A.intersectsCourtyard('U*')") == 2);
-    // The front courtyard is the footprint's own front: B.CrtYd for U2, which is on the back.
+    // A footprint's front courtyard is the one on its own side (KiCad: IsFlipped() ? B_Cu : F_Cu).
     CHECK(count("A.intersectsFrontCourtyard('U*')") == 2);
     CHECK(count("A.intersectsFrontCourtyard('U2')") == 1);
     CHECK(count("A.intersectsBackCourtyard('U*')") == 0);

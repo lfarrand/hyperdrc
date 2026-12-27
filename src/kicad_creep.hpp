@@ -42,6 +42,10 @@ double angle_of_deg(Vec v);
 // [start, end + 360]; within the arc when below `end`.
 double angle_in_arc(const KicadArc& a, Vec p);
 
+// KiCad's centre of the circle through three points (CalcArcCenter): as computed, and clamped
+// and rounded to whole nm (its VECTOR2I overload).
+Vec calc_arc_center_exact(Vec start, Vec mid, Vec end);
+Vec calc_arc_center(Vec start, Vec mid, Vec end);
 // VECTOR2I::Resize: v with a length of `length`, truncated to a whole number, both coordinates
 // rounded.
 Vec resized(Vec v, double length);

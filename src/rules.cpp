@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <locale>
+#include <set>
 #include <tuple>
 #include <utility>
 
@@ -238,10 +239,17 @@ bool unsupported_regex_syntax(std::string_view pattern) {
 }
 
 NetClassPattern compile_pattern(const std::string& pattern, const std::string& netclass) {
-    NetClassPattern p{pattern, netclass, nullptr, false};
+    NetClassPattern p{pattern, netclass, nullptr, false, 0};
     if (unsupported_regex_syntax(pattern)) {
         p.unsupported_syntax = true;
         return p;
+    }
+    // Both matchers start at the first character. An alternative can
+    // bypass the entire prefix. A quantifier can omit its last character.
+    if (ascii(pattern) && pattern.find('|') == pattern.npos) {
+        const auto i = pattern.find_first_of(".^$()[]{}*+?\\");
+        p.prefix = i == pattern.npos ? pattern.size() : i;
+        if (i != pattern.npos && i && (pattern[i] == '*' || pattern[i] == '?' || pattern[i] == '{')) --p.prefix;
     }
     // std::regex recurses per character; keep hostile project files from exhausting the stack.
     if (literal(pattern) || too_long(pattern) || wide_pattern(pattern)) return p;
@@ -421,6 +429,7 @@ std::optional<bool> long_match(std::string_view pattern, std::string_view net) {
 }
 
 bool matches(const NetClassPattern& p, const std::string& net) {
+    if (p.prefix && !net.starts_with(std::string_view(p.pattern).substr(0, p.prefix))) return false;
     if (wildcard_match(p.pattern, net)) return true;
     if (p.unsupported_syntax) return false;
     if (too_long(net) || too_long(p.pattern)) return long_match(p.pattern, net).value_or(false);
@@ -572,6 +581,15 @@ std::vector<std::string> Rules::classes_by_priority(const std::string& net) cons
     return cls;
 }
 
+double Rules::min_microvia_diameter_in(const std::vector<std::string>& names) const {
+    if (names.empty()) return default_microvia_diameter.value_or(min_microvia_diameter);
+    for (const auto& name : names)
+        if (auto it = classes.find(name); it != classes.end() && it->second.microvia_diameter) return *it->second.microvia_diameter;
+    // KiCad completes the net's class from Default (NET_SETTINGS::addMissingDefaults). A value
+    // that Default doesn't have is copied as -1 there, which no via is smaller than.
+    return default_microvia_diameter.value_or(0.0);
+}
+
 std::pair<int, std::string> Rules::effective_netclass_order(const std::vector<std::string>& ordered_classes) const {
     if (ordered_classes.empty() || (ordered_classes.size() == 1 && ordered_classes[0] == "Default"))
         return {0, "Default"};
@@ -650,15 +668,15 @@ const std::string& Rules::severity(const std::string& type) const {
     auto it = severities.find(type);
     if (it != severities.end()) return it->second;
     // KiCad's defaults (BOARD_DESIGN_SETTINGS) for a type the project doesn't list.
-    if (type == "tuning_profile_track_geometries") {
-        static const std::string ignore = "ignore";
-        return ignore;
-    }
-    if (type == "missing_tuning_profile") return kWarning;
-    if (type == "hole_to_hole" || type == "holes_co_located" || type == "track_dangling" || type == "via_dangling" ||
-        type == "isolated_copper" || type == "text_height" || type == "text_thickness" ||
-        type == "mirrored_text_on_front_layer" || type == "nonmirrored_text_on_back_layer") return kWarning;
-    if (type == "missing_courtyard" || type == "track_not_centered_on_via") return kIgnore;
+    static const std::set<std::string, std::less<>> kWarnings = {
+        "track_dangling", "via_dangling", "isolated_copper", "missing_tuning_profile",
+        "hole_to_hole", "holes_co_located", "padstack", "text_height", "text_thickness",
+        "mirrored_text_on_front_layer", "nonmirrored_text_on_back_layer",
+        "duplicate_footprints", "missing_footprint", "extra_footprint", "net_conflict",
+        "footprint_symbol_mismatch", "footprint_symbol_field_mismatch"};
+    if (kWarnings.count(type)) return kWarning;
+    if (type == "tuning_profile_track_geometries" || type == "missing_courtyard" || type == "track_not_centered_on_via") return kIgnore;
+    if (type == "footprint_filters_mismatch" || type == "footprint_type_mismatch") return kIgnore;
     return kError;
 }
 

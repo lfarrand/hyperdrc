@@ -10,3 +10,7 @@
 (rule "edge8" (condition "A.Start_X == 45mm && B.Shape == 'Rectangle'") (constraint edge_clearance (min 0.5mm)))
 (rule "edge9" (condition "A.Start_X == 50mm && B.Line_Width == 0.05mm") (constraint edge_clearance (min 0.5mm)))
 (rule "bottom" (condition "A.Start_X == 70mm && B.Start_Y == 50mm && B.End_X == 100mm") (constraint edge_clearance (min 0.5mm)))
+(rule "narrow" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Width == -0.000001mm") (constraint assertion "1 == 2"))
+(rule "turned" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Polygon' && A.Start_X == 1mm && A.End_Y == 3mm && A.Corner_Radius == 0.2mm && A.Position_Y == 20.141421mm") (constraint assertion "1 == 2"))
+(rule "clamped" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Corner_Radius == 0.999999mm") (constraint assertion "1 == 2"))
+(rule "ends" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Start_X > A.End_X") (constraint assertion "1 == 2"))

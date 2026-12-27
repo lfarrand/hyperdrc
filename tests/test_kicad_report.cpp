@@ -256,7 +256,7 @@ TEST_CASE("kicad report: ignored checks name what the project ignores and what H
     };
     CHECK(title("track_width") == "Track width");
     CHECK(title("silk_overlap") == "Silkscreen clearance");
-    CHECK(title("invalid_outline") == "Board has malformed outline (not checked by HyperDRC)");
+    CHECK(title("solder_mask_bridge") == "Solder mask aperture bridges items with different nets (not checked by HyperDRC)");
     CHECK(title("courtyards_overlap").empty());
     CHECK(title("creepage") == "Creepage violation (not checked by HyperDRC)");
     CHECK(title("clearance").empty());
@@ -560,7 +560,7 @@ TEST_CASE("kicad report: zones and rule areas", "[kicad_report]") {
 }
 
 TEST_CASE("kicad report: a straight arc is a segment at its start", "[kicad_report]") {
-    Pcb p;
+    Pcb p(false);
     p.raw("(gr_arc (start 0 0) (mid 10 -0.01) (end 20 0) (layer Edge.Cuts))");
     p.raw("(footprint F (layer F.Cu) (at 50 20 90) (property Reference E1)"
           " (fp_arc (start 1 2) (mid 2 2) (end 3 2) (layer Edge.Cuts)))");
@@ -616,7 +616,7 @@ TEST_CASE("kicad report: the board outline", "[kicad_report]") {
 }
 
 TEST_CASE("kicad report: a Bezier and rounded rectangles use the position of the graphic", "[kicad_report]") {
-    Pcb p;
+    Pcb p(false);
     p.raw("(gr_curve (pts (xy 5 10) (xy 5 18) (xy 15 18) (xy 15 10)) (layer Edge.Cuts))");
     p.raw("(gr_rect (start 20 10) (end 0 0) (radius 2) (fill no) (layer Edge.Cuts))");
     p.raw("(footprint F (layer F.Cu) (at 50 20 30) (fp_rect (start 0 0) (end 10 5) (radius 1) (fill no) (layer Edge.Cuts)))");
@@ -625,7 +625,7 @@ TEST_CASE("kicad report: a Bezier and rounded rectangles use the position of the
     CHECK(item(b, {ItemKind::Edge, 0}) == "Curve on Edge.Cuts");
     CHECK(place(b, {ItemKind::Edge, 0}).y == 10e6);
     CHECK(length(place(b, {ItemKind::Edge, 4}) - Vec{20e6, 10e6}) == 0);
-    CHECK(length(place(b, {ItemKind::Edge, 10}) - b.edges[9].a) < 100);
+    CHECK(length(place(b, {ItemKind::Edge, 10}) - b.edges[16].a) < 100);
 }
 
 TEST_CASE("kicad report: the board's own layer names", "[kicad_report]") {
@@ -657,4 +657,40 @@ TEST_CASE("kicad report: courtyards_overlap orders footprints by UUID", "[kicad_
     REQUIRE(r.violations[0].items.size() == 2);
     CHECK(r.violations[0].items[0].uuid == "00000001-0000-4000-8000-000000000002");
     CHECK(r.violations[0].items[1].uuid == "ffffffff-0000-4000-8000-000000000001");
+}
+
+TEST_CASE("kicad report: schematic parity descriptions use KiCad's message verbatim", "[kicad_report]") {
+    Pcb p;
+    p.raw("(footprint \"L:R\" (layer \"F.Cu\") (at 10 20) (uuid \"" + kId + "01\")"
+          " (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\"))"
+          " (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 1 \"A\") (uuid \"" + kId + "02\")))");
+    const Board b = read_board(p.str());
+    const std::vector<std::tuple<std::string, std::string, std::vector<ItemRef>>> cases = {
+        {vt::kMissingFootprint, "Missing footprint R3 (3k3)", {}},
+        {vt::kDuplicateFootprints, "Duplicate footprints", {{ItemKind::Footprint, 0}, {ItemKind::Footprint, 0}}},
+        {vt::kExtraFootprint, "Extra footprint", {{ItemKind::Footprint, 0}}},
+        {vt::kNetConflict, "Pad net (B) doesn't match net given by schematic (A)", {{ItemKind::Pad, 0}}},
+        {vt::kSymbolMismatch, "Value (R5) doesn't match symbol value (2k2)", {{ItemKind::Footprint, 0}}},
+        {vt::kFieldMismatch, "Missing symbol field 'MPN' in footprint", {{ItemKind::Footprint, 0}}},
+        {vt::kFiltersMismatch, "hyperdrc:R doesn't match symbol's footprint filters (C_*)", {{ItemKind::Footprint, 0}}},
+    };
+    std::vector<Violation> found;
+    for (const auto& [type, msg, items] : cases) {
+        Violation v = finding(type, items, 0, 0);
+        v.message = msg;
+        v.severity = type == vt::kMissingFootprint ? "error" : "warning";
+        found.push_back(std::move(v));
+    }
+    const KicadReport r = report_on(b, quiet_rules(), found);
+    REQUIRE(r.violations.empty());
+    REQUIRE(r.schematic_parity.size() == cases.size());
+    for (const auto& [type, msg, _] : cases) {
+        const auto it = std::find_if(r.schematic_parity.begin(), r.schematic_parity.end(),
+                                     [&](const KicadFinding& f) { return f.type == type; });
+        REQUIRE(it != r.schematic_parity.end());
+        CHECK(it->description == msg);
+    }
+    const std::string text = text_of(r);
+    CHECK_THAT(text, ContainsSubstring("[missing_footprint]: Missing footprint R3 (3k3)\n"));
+    CHECK_THAT(text, ContainsSubstring("[net_conflict]: Pad net (B) doesn't match net given by schematic (A)\n"));
 }

@@ -46,6 +46,9 @@ add_library(hd_core ${hd_core_type}
   src/input.cpp
   src/item_kinds.cpp
   src/rules.cpp
+  src/kicad_text.cpp
+  src/netlist.cpp
+  src/schematic_parity.cpp
   src/json.cpp
   src/project.cpp
   src/polygon.cpp
@@ -53,6 +56,7 @@ add_library(hd_core ${hd_core_type}
   src/pad.cpp
   src/graphic.cpp
   src/areas.cpp
+  src/assertions.cpp
   src/courtyard.cpp
   src/connectivity.cpp
   src/thermal.cpp
@@ -67,6 +71,8 @@ add_library(hd_core ${hd_core_type}
   src/exclusions.cpp
   src/kicad_arc_collide.cpp
   src/track_checks.cpp
+  src/kicad_poly.cpp
+  src/padstack.cpp
   src/dru.cpp
   src/constraints.cpp
   src/margins.cpp
@@ -74,6 +80,8 @@ add_library(hd_core ${hd_core_type}
   src/creepage_board.cpp
   src/kicad_arc.cpp
   src/kicad_creep.cpp
+  src/kicad_shapes.cpp
+  src/outline.cpp
   src/drc.cpp
   src/creepage.cpp
   src/report.cpp

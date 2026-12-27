@@ -244,8 +244,22 @@ TEST_CASE("via padstack entries select the layers for diameter and ring rules", 
     CHECK(changed.widest() == 700000);
     CHECK_FALSE(custom.incomplete_geometry);
     const auto outside = with_via("", "(padstack (mode custom) (layer In30.Cu (size 1)))");
-    CHECK(outside.incomplete_geometry);
+    CHECK_FALSE(outside.incomplete_geometry);
     CHECK(outside.vias.at(0).widest() == 1000000);
+    const auto disabled = with_via("", "(padstack (mode custom) (layer In3.Cu (size 0.4)))");
+    const int off = disabled.layer_index("In3.Cu");
+    REQUIRE(disabled.disabled(off));
+    CHECK_FALSE(disabled.incomplete_geometry);
+    CHECK(disabled.vias.at(0).layers == 0xF);
+    CHECK(disabled.vias.at(0).size_on(off) == 400000);
+    rings.clear();
+    diameters.clear();
+    for (const auto& f : run_drc(disabled, r).violations) {
+        if (f.type == vt::kViaDiameter) diameters.push_back(f.layer);
+        if (f.type == vt::kAnnular) rings.push_back(f.layer);
+    }
+    CHECK(rings == std::vector<int>{off});
+    CHECK(diameters == rings);
     CHECK(with_via("", "(padstack (mode other))").incomplete_geometry);
     CHECK_THROWS_WITH(with_via("", "(padstack (mode custom) (layer Inner (size 1)))"),
                       ContainsSubstring("invalid via padstack layer"));

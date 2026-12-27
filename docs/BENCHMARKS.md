@@ -15,7 +15,6 @@ detected an injected +5.02% slowdown on `video`.
 | video | 664,796,292 | 729,641,082 | −8.89% | ok |
 | vme-wren | 6,569,466,931 | 6,566,395,545 | +0.05% | ok |
 | jetson-agx-thor-baseboard | 4,391,086,688 | 6,083,579,883 | −27.82% | ok |
-
 ## Long net class patterns
 
 We compared the Release build of tree `57420a41` with the same source
@@ -239,6 +238,7 @@ had the stdin and corpus checks. The second also had the latest arc search, copp
 graphics, text and property checks. Other jobs used the machine. The totals ranged
 from 729 to 1,259 ms and from 468 to 1,440 ms respectively. An idle machine is
 necessary to tell how much of the change is repeatable.
+
 ## Zone queries and keepouts on 2026-12-27
 
 We ran the Release build with one checker thread on Ubuntu 24.04 for x86-64
@@ -260,6 +260,91 @@ between builds do not establish a change in elapsed time.
 | vme-wren | 6,435,186,897 | 6,413,853,660 | −0.33% | −2.32% |
 | jetson-agx-thor-baseboard | 4,281,668,003 | 4,273,629,665 | −0.19% | −29.75% |
 
+## Group L with net-class patterns
+
+The matcher checks the initial text that both the wildcard and regular
+expression require. It skips that check for alternatives and non-ASCII
+patterns. This matters on `vme-wren`, which has 72 net-class patterns.
+
+The x86-64 Linux test used the same boards and tools as the via padstack
+test below. Before the prefix check, tree `670e3a2b` exceeded the instruction
+budget on `vme-wren` by 3.50%. Net-class lookup used 105.8 million more
+instructions than on `914315ee`. The whole run used 104.7 million more.
+The prefix check saved 358.6 million instructions on this board.
+
+| Board | Before (`670e3a2b`) | With prefix check (`8ccb796b`) | Change from budget |
+|---|---:|---:|---:|
+| video | 692,919,430 | 692,948,252 | −5.03% |
+| vme-wren | 6,796,241,875 | 6,437,611,548 | −1.96% |
+| jetson-agx-thor-baseboard | 4,619,833,425 | 4,619,846,162 | −24.06% |
+
+All three boards passed the 2% gate. The self-test detected the deliberate
+5.01% increase on video. With netlists, the same three boards matched
+698 KiCad findings before and after the change.
+
+On macOS the Release build from tree `97a21059` matched 5,035 findings on
+165 fixtures and 1,301 on 13 demos with KiCad 10.0.9. We used saved reports
+for unchanged boards and 15 netlists. There were no missed or extra
+findings or severity differences. KiCad's limits prevented comparison
+of 233 more findings. Both summary checks counted 163 complete and
+15 incomplete reports. All 17 original nightly boards were complete
+and matched 1,917 findings. Three needed a KiCad rerun.
+
+We repeated the five-demo test below for ten alternating pairs. Median
+process CPU time rose from 150.86 ms on `0f51f0b6` to 175.00 ms on
+`97a21059` (+16.0%). The median change within a pair was +24.47 ms.
+The largest change in elapsed time was for connectivity. Its median
+rose from 7.81 to 24.58 ms. Other jobs ran on the same host.
+
+## Group L with copper graphics and via padstacks
+
+On 2026-12-27 the Release build from tree `914315ee` matched 4,977 findings on
+160 fixtures and 1,301 on 13 demos. We used KiCad 10.0.9, with saved reports
+for unchanged boards and 15 netlists for schematic parity. There were
+no missed or extra findings or severity differences. KiCad's limits
+prevented comparison of 233 more findings. The two summary checks agreed
+on 158 complete and 15 incomplete reports.
+
+HyperDRC checked all 101 custom rules on the 17 original nightly boards.
+All reports were complete and 1,917 findings matched. On three boards,
+copper of different nets touched in a group with no pad. We kept each
+HyperDRC report fixed and ran KiCad again to get a matching report.
+All 116 pinned seeds matched. Of these, 11 needed a KiCad rerun.
+
+In a separate test without a netlist, two of three KiCad reports for
+`vme-wren` had one more length finding on `/DDR4-PS.DM1`. KiCad measured
+32.0021 mm against a 32 mm limit. HyperDRC missed that finding. The
+nine probe paths and 34 fixed demo paths matched at the limit and 1 nm
+on either side.
+
+### Process CPU time on macOS
+
+We repeated the five-demo test in the section on routing, courtyards
+and machining. We alternated the order for ten pairs of runs. Median
+process CPU time rose from 162.59 ms at `0f51f0b6` to 192.17 ms
+with routing, courtyards, machining, graphics and via padstacks
+(+18.2%). The median change within a pair was +26.04 ms.
+
+Across the five boards, median elapsed time for connectivity rose
+from 8.97 to 27.42 ms. This stage includes the links
+between copper items and the checks for missing connections.
+Other jobs ran on the same host.
+
+### Linux instruction counts
+
+We used one checker thread in an x86-64 Ubuntu 24.04 container with
+GCC 13.3.0, Valgrind 3.22.0 and glibc 2.39. Callgrind ran without
+netlists. With netlists the same three demos matched 698 findings.
+
+| Board | Instructions | Budget | Change |
+|---|---:|---:|---:|
+| video | 691,652,190 | 729,641,082 | −5.21% |
+| vme-wren | 6,691,516,944 | 6,566,395,545 | +1.91% |
+| jetson-agx-thor-baseboard | 4,618,373,476 | 6,083,579,883 | −24.08% |
+
+All three counts passed the 2% gate. The self-test detected the
+deliberate +5.02% increase on video.
+
 ## Copper graphics, route checks, courtyards and machining
 
 We compared the combined Release build at `ec3cce92` with each parent on
@@ -275,6 +360,74 @@ input and output. Other jobs ran on the host during these two tests.
 | vme-wren | `b4d07cde` | Copper graphics | 345.55 | 408.95 | +18.3% |
 | jetson-agx-thor-baseboard | `b4d07cde` | Copper graphics | 256.66 | 284.77 | +11.0% |
 
+## Group L with routing, courtyards and machining
+
+On 2026-12-27 the combined Release build matched 3,975 findings on 141 fixtures
+and 1,223 on 13 demos. There were no missed or extra findings or differences
+in severity. KiCad's limits prevented comparison of 233 more findings.
+We used saved KiCad 10.0.9 reports for unchanged inputs. We ran KiCad again
+on `from_to` after adding two assertions.
+
+Six fixtures reported incomplete checks. KiCad rejects the rules in
+`group_number`, `group_property`, `rule_stack` and `from_to_missing`.
+The `assertions` board has unfilled zones. On `backdrill`, seven pairs
+are too close to a bore where KiCad does not check all the remaining copper.
+The `vme-wren` demo has copper graphics and text that can affect
+differential pair gaps and uncoupled lengths.
+
+All 17 original nightly boards had complete reports. All 101 custom rules
+applied. The comparison matched 1,871 findings. For three boards with
+touching copper of different nets, we kept the HyperDRC report and reran
+only KiCad until one of its reports matched in full.
+
+### Process CPU time on macOS
+
+We compared the Release build at `0f51f0b6` with the combined checker at
+`ca094d15`. The checker source stayed the same at `a23f89d9`. We used video,
+CM5_MINIMA_3, RoyalBlue54L-Feather, One-Air-Max and tinytapeout-demo.
+Each run checked the same five boards and netlists with one thread,
+`--all-track-errors`, `--creepage-kicad` and `--timing`. We summed user
+and system CPU time for the five processes and reversed the build order
+after each pair. Other jobs ran on the host.
+
+The second build adds routing, courtyard and machining checks. The
+increase varied between the two series.
+
+| Pairs | Before (median ms) | Combined (median ms) | Change |
+|---:|---:|---:|---:|
+| 5 | 166.0 | 185.9 | +12.0% |
+| 10 | 165.7 | 193.6 | +16.8% |
+
+To locate the increase, we ran nine more sets. We rotated the order of
+the two builds and a copy of the combined checker with process CPU timers
+around individual checks. Median times were 166.2, 191.5 and 190.2 ms,
+respectively. The median difference within a pair was 25.9 ms. The timed
+copy gave the same exit codes and report data as the combined checker
+on all 45 board runs, apart from the run fields.
+
+The new connectivity work took 17.7 ms across the five boards. The
+largest part was finding which items and fill islands touch (12.9 ms).
+The checker needs those links to find missing connections, isolated
+copper and starved thermals. Courtyard checks took 4.5 ms, differential
+pair checks 2.1 ms and dangling track and via checks 1.5 ms. These are
+medians from the timed copy.
+
+### Linux instruction counts
+
+We ran `tools/bench_history.py` on `a23f89d9` in an x86-64 Ubuntu 24.04
+container on the Mac. GCC 13.3.0, Valgrind 3.22.0, glibc 2.39 and the
+three sets of KiCad 10.0.9 input files matched the budget. Callgrind
+ran one board at a time with one checker thread and no netlist.
+
+| Board | Instructions | Budget | Change |
+|---|---:|---:|---:|
+| video | 643,473,190 | 729,641,082 | −11.81% |
+| vme-wren | 5,458,806,616 | 6,566,395,545 | −16.87% |
+| jetson-agx-thor-baseboard | 4,201,588,733 | 6,083,579,883 | −30.94% |
+
+All three counts passed the 2% gate. The self-test detected the deliberate
+5.02% increase on video. The Linux comparison with the saved KiCad reports
+and netlists matched 688 findings with no misses, extras or severity changes.
 ## KiCad 10.0.9 comparison for items 13, 84 and 85
 
 On 2026-12-27 we added the large arc searches and the `bore_routes` board.
@@ -421,18 +574,18 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 
 ## Findings before the text checks
 
-*Both*, *missed* and *extra* count findings of the types hyperdrc checks (`clearance`,
-`shorting_items`, `tracks_crossing`, `hole_clearance`, `hole_to_hole`, `holes_co_located`,
-`copper_edge_clearance`, `track_width`, `via_diameter`, `drill_out_of_range`,
-`microvia_drill_out_of_range`, `annular_width`, `items_not_allowed`, `creepage`, and since
-2026-12-24 `track_angle`, `track_segment_length`, `track_dangling` and `via_dangling`, plus
-`unconnected_items`, `isolated_copper` and `starved_thermal` from 2026-12-25) whose
-items are all items hyperdrc reads (tracks, arcs, vias, pads, zones, footprints, outline graphics), matched
-by type and item UUIDs (`tools/bench.py`). Uppercase and lowercase letters in a UUID
-identify the same item. For track angles the comparison keeps both directions and the
-number of occurrences. It checks the angle at the precision that KiCad prints. For
-`track_not_centered_on_via`, KiCad names an arbitrary touching via by heap order, so the
-comparison matches by the track and counts different via names under `other_via`.
+*Both*, *missed* and *extra* count findings in the scope of
+[`tools/bench.py`](../tools/bench.py). The [roadmap](ROADMAP.md) lists all
+54 checked types. The comparison uses the type and item UUIDs. UUIDs are
+case-insensitive. For track angles the comparison keeps both directions and
+the number of occurrences. It checks the angle at the precision that KiCad
+prints. For outline findings, it also checks the position where KiCad can
+record an exclusion. It checks messages for pad and footprint definitions
+and schematic parity.
+
+For `track_not_centered_on_via`, KiCad can name any touching via, depending
+on heap order. The comparison matches by track and counts different via
+names under `other_via`.
 
 For `isolated_copper`, the KiCad JSON gives the zone UUID for each island.
 The comparison keeps repeated occurrences. For `starved_thermal`, it checks
@@ -449,26 +602,6 @@ On fixtures and demos, `check_kicad.py --clusters bench.json bench-out` also
 uses KiCad's Python module. It checks the net and the full list of item UUIDs
 for every reported cluster. It checks the total edge count before KiCad's limit.
 This run compared filled board rectangles for missing connections only.
-
-The demo rows are from 2026-12-25 against KiCad 10.0.9. The MPS_Switching_Cell row is from
-2026-11-17 against KiCad 10.0.8, before the four types of 2026-12-24 were in scope.
-
-For `isolated_copper`, the KiCad JSON gives the zone UUID for each island.
-The comparison keeps repeated occurrences. For `starved_thermal`, it checks
-the zone and pad UUIDs, the layer and the counts that KiCad gives. These are the required
-and actual spoke counts or the number of spokes to an isolated island.
-
-For `unconnected_items`, KiCad reports the edges of its ratsnest in a separate list.
-It can select different items when distances are equal. The comparison checks each
-edge against the clusters of its net. It rejects cycles and compares the count and
-severity per net. A zone can stand for more than one island. For a pair of zones the
-comparison also checks which clusters they touch. At 499 edges the comparison checks
-the reported part of the tree. The CLI does not list the full cluster membership.
-On fixtures and demos, `check_kicad.py --clusters bench.json bench-out` also
-uses KiCad's Python module. It checks the net and the full list of item UUIDs
-for every reported cluster. It checks the total edge count before KiCad's limit.
-This run compared filled board rectangles for missing connections only.
-
 The demo rows are from 2026-12-25 against KiCad 10.0.9. The MPS_Switching_Cell row is from
 2026-11-17 against KiCad 10.0.8, before the four types of 2026-12-24 were in scope.
 
@@ -503,7 +636,6 @@ Other tests ran on the same Mac. Wall times varied too much for a speed comparis
 
 The first series preceded the fixes for default field styles and visibility.
 The second series includes those fixes. The base for both was `a3b8c67`.
-
 | Board | First change | Second base, ms | Second with item 11, ms | Second change |
 |---|---:|---:|---:|---:|
 | text_dims | −2.3% | 3.316 | 3.462 | +4.4% |
@@ -542,7 +674,6 @@ The base was `7fec60f3` with routing and pad checks. The build at `4353103f`
 added copper graphics, text and the associated rule checks. At `75a44250`,
 the geometry code reserves space for up to nine pieces of a rounded rectangle.
 The last two columns compare this last build with the base and the budget.
-
 | Board | `7fec60f3` | `4353103f` | `75a44250` | Change from base | Change from budget |
 |---|---:|---:|---:|---:|---:|
 | video | 588,477,743 | 632,816,398 | 632,822,331 | +7.54% | −13.27% |
@@ -611,7 +742,6 @@ messages on 54 tests of whitespace, comments, arcs and malformed input.
 The saved KiCad 10.0.9 reports matched 3,582 fixture findings and 1,062 demo
 findings. No findings in scope were missing, extra or different in severity.
 KiCad stopped before it could confirm 233 more findings.
-
 ## Item 69 on macOS
 
 On 2026-12-25, the Release build matched 984 findings on 77 test boards and 890
@@ -716,6 +846,12 @@ pairs with each build first in ten pairs.
 
 The test boards in `tests/kicad` include the following cases.
 
+- `arc_rect_overlap` checks a circular stroke that goes past a pad edge.
+  KiCad measures the distance from the adjusted point to the edge.
+- `tie_compounds` checks that the contact of a polygon's closing side
+  exempts the whole drawing when another drawing reaches a pad hole.
+- `graphic_tie_positions` checks the point that exempts a pad and a footprint drawing
+  from a clearance violation. The cases cover an arc, a ring and both UUID orders for a line near an oval or a rounded rectangle.
 - `netclass_patterns` checks clearance for regular expressions with alternatives,
   octal and hexadecimal escapes, a character range and a backreference.
   One name has 180 characters in 270 UTF-8 bytes. Another has 256 characters.
@@ -743,9 +879,6 @@ The test boards in `tests/kicad` include the following cases.
 - `graphic_bores` checks clearance between a via and a graphic in both UUID
   orders. It also checks connections on each side of a backdrill stop layer,
   a layer rule for graphics and copper that remains around a narrow bore.
-
-The 180 test boards in `tests/kicad` include the following cases.
-
 - `flex_edges` puts tracks on each side of a board near two curves. One
   curve has one inflection. The other has two. Only the front tracks fail.
 - `area_courtyards` compares a footprint's pads and graphics against a rule area
@@ -768,17 +901,21 @@ The 180 test boards in `tests/kicad` include the following cases.
   lines untested on 131 boards and 13 demos, down from 2,623 before adding
   these three boards.
 - `rule_properties` has one rule for each answered property name. It tests
-  117 findings, including a pad with no clearance override on a footprint that
+  118 rules, including a pad with no clearance override on a footprint that
   has one. The zones have no fill. The rules test the zone settings.
-- `rule_edge_properties` tests nine findings on a rectangular board outline.
-  The rules use the layer, endpoints, line width and shape of each side.
+- `rule_edge_properties` checks nine clearance findings on the sides of
+  an outline rectangle. Four assertions check a width of −1 nm, a rotated
+  rectangle, a corner radius at its limit and the order of arc endpoints.
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types
 - The operators and functions of a rule’s condition, and nets with incomplete or several classes
 - Arc centres, turned pads, ties at pad and zone edges, net assignment, severity of shorts,
   severity of a pair on several layers and hole spacing at a limit
+- Outline faults, text on Edge.Cuts, disabled copper layers and microvia classes
+- Pad definitions, net ties, footprint types and schematic parity
 - Text height, effective pen width, mirroring, layer conditions and custom limits
 - Track angles in each direction, segment lengths, group membership and sheet membership
+- Assertions on tracks and vias selected by `fromTo()`
 - Courtyards (overlaps, PTH/NPTH holes inside courtyards, malformed and missing courtyards,
   and custom `courtyard_clearance` rules), backdrills and post-machined layers
   (`track_on_post_machined_layer`), and tracks not centred on a via (`track_not_centered_on_via`)
@@ -788,7 +925,7 @@ The 180 test boards in `tests/kicad` include the following cases.
 - Missing connections on split planes, stacked pads, free pads and inner layers
 - Isolated fills on outer and inner layers, thermal spokes, overrides and a manual spoke
 - Copper graphics: each shape, net ties, groups and sheets; circles in custom pads; layer names with escapes
-- 36 creepage cases, including ties, rotated slots and four project tolerances for curved walls
+- 39 creepage cases, including ties, rotated slots and four project tolerances for curved walls
 
 On 2026-12-27, the PR #56 build matched 895 findings on the 108 test
 boards and 812 on the 13 public demos. There were no missed findings, extra findings or
@@ -966,6 +1103,33 @@ The median CPU time in three alternating runs with one thread changed from
 item 9. These small differences are within the spread of the measurements.
 The host was busy. These are process CPU times, including file input and output.
 
+On 2026-12-25, the Group L build (items 54, 55, 57, 58, 59, 60, 62 and 63) matched 1,134
+findings on all 82 test boards in `tests/kicad` and 1,001 findings on all 13 public demos
+(schematic parity included), for 2,135 matched findings in total. There were 0 missed
+findings, 0 extra findings and 0 severity differences on these boards. KiCad's limits
+prevented comparison of 222 further findings (11 on `kicad_limits`, 211 on `One-Air-Max`).
+This macOS test ran live `kicad-cli` 10.0.9 on every test board and every demo board. It
+did not include the private MPS board. The `custom_rules` test deliberately uses an
+unsupported `fromTo` rule, so HyperDRC reports that check as incomplete.
+
+On 2026-12-27 we added two trapezoid pads with odd drill diameters to `pad_holes`.
+KiCad 10.0.9 reported one more annular width error. We compared the corrected Group L
+build with saved KiCad reports for the same boards. The 82 test boards matched 1,135 findings
+and the 13 demos matched 1,001. No findings were missed or extra, and all severities
+agreed. All 15 original Group L nightly boards also matched (764 findings).
+
+After we combined Group L with the changes in #30, the 111 test boards matched
+1,264 findings and the 13 demos matched 1,001. We used saved KiCad 10.0.9 reports
+for the same inputs. There were no missed or extra findings and no differences in
+severity. KiCad's limits prevented comparison of 222 more findings. Six fixtures
+reported incomplete checks. Three have rule files that KiCad rejects (`group_number`,
+`group_property`, `rule_stack`). The others use `fromTo` (`custom_rules`), unfilled
+zones (`assertions`) or machining (`creep_backdrill`).
+
+We also checked the original 15 Group L boards and two boards from #30 (seeds
+104061373 and 104064934). All 17 reports were complete. HyperDRC applied all 101
+rules and matched all 890 findings.
+
 In a separate test, 230 pairs of pads on different nets overlapped. HyperDRC reported
 230 shorts. In five runs, KiCad 10.0.9 reported 199 shorts and 29 to 31 clearances with
 a gap of zero. The number depends on when each thread checks the limit. The comparison
@@ -1044,6 +1208,38 @@ include the effect of the other work on the Mac.
 | jetson-agx-thor-baseboard | 222.241 | 225.824 | +1.6% |
 | creep_round_walls | 0.745 | 0.793 | +6.4% |
 | creep_slot_limits | 0.955 | 1.010 | +5.8% |
+
+## Schematic parity
+
+The seven schematic parity types on the 13 demo boards, all of which have a schematic. Compared
+on 2026-12-24 with KiCad 10.0.9 (`kicad-cli pcb drc --schematic-parity`, macOS, arm64) by type,
+items and full message:
+
+| Board | Both | Missed | Extra | Types |
+|---|---:|---:|---:|---|
+| jetson-agx-thor-baseboard | 113 | 0 | 0 | `footprint_symbol_field_mismatch` 113 |
+| interf_u | 22 | 0 | 0 | `footprint_symbol_mismatch` 22 |
+| vme-wren | 21 | 0 | 0 | `net_conflict` 19, `extra_footprint` 1, `footprint_symbol_field_mismatch` 1 |
+| ecc83-pp | 6 | 0 | 0 | `footprint_symbol_mismatch` 6 |
+| CM5_MINIMA_3 | 5 | 0 | 0 | `net_conflict` 4, `extra_footprint` 1 |
+| One-Air-Max | 4 | 0 | 0 | `footprint_symbol_mismatch` 2, `net_conflict` 1, `footprint_symbol_field_mismatch` 1 |
+| tinytapeout-demo | 1 | 0 | 0 | `footprint_symbol_field_mismatch` 1 |
+| pic_programmer, StickHub, complex_hierarchy, kit-dev-coldfire-xilinx_5213, video, RoyalBlue54L-Feather | 0 | 0 | 0 | |
+
+Some projects set types to *ignore*; neither checker reports those. The fixture
+`schematic_parity` has findings of all seven types (30), and `schematic_parity_old` is a board
+file from before KiCad 6 (4). Both match exactly.
+
+The cost, as the processor time of a whole run with one thread (macOS, arm64, smallest of 3 runs on
+vme-wren and of 5 on jetson). Other work was running on the computer, so these are not wall times:
+
+| Board | Netlist | Before item 60 | Without `--netlist` | With `--netlist` |
+|---|---:|---:|---:|---:|
+| vme-wren | 9.8 MB | 0.53 s | 0.54 s | 0.76 s |
+| jetson-agx-thor-baseboard | 3.1 MB | 0.48 s | 0.48 s | 0.53 s |
+
+Almost all of the added time is the reading of the netlist and of the footprints' fields. The time that
+`kicad-cli` needs to write the netlist is not included.
 
 ## Item 26 on macOS
 
@@ -1145,6 +1341,9 @@ It agrees with the count made by hand for [PLAN.md](PLAN.md) section 1.1 and add
 `clearance` findings on One-Air-Max that the hand count missed: F2's pads against a copper
 segment drawn inside that footprint on B.Cu, a footprint graphic on a copper layer. HyperDRC
 finds these two since item 10 (2026-12-24).
+This table is from before item 58 (2026-12-24). HyperDRC now checks `padstack`,
+`padstack_invalid` and `through_hole_pad_without_hole`, so new tables do not count them, and the
+family is `Footprint`.
 
 ## Stage times
 

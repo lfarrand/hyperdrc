@@ -330,6 +330,60 @@ TEST_CASE("kicad_int: a ring inside a closed line chain touches the fill", "[kic
     CHECK_FALSE(collision(ring, pad, 0, 2000)->hit);
 }
 
+TEST_CASE("kicad_int: a net tie uses the point on the arc that decided the collision", "[kicad_int]") {
+    const auto arc = semicircle(0, 10000, 100);
+    auto line = stroke({0, 10400}, {0, 10400}, 200);
+    CHECK(arc_pad_position(arc, line, 100) == P{0, 10000});
+    CHECK_FALSE(arc_pad_position(arc, line, 99));
+    line = stroke({10200, -100}, {10200, -100}, 0);
+    CHECK(arc_pad_position(arc, line, 200) == P{10000, 0});
+    line = stroke({-10200, -100}, {-10200, -100}, 0);
+    CHECK(arc_pad_position(arc, line, 200) == P{-10000, 0});
+
+    hd::CoreShape pad;
+    const auto inside = hd::rect_polygon({10000, 0}, 1000, 1000, 0);
+    pad.poly = &inside;
+    CHECK(arc_pad_position(arc, pad, 200) == P{10000, 0});
+    const hd::Polygon wedge({{{0, 9000}, {0, 11000}, {2000, 11000}}});
+    pad.poly = &wedge;
+    CHECK(arc_pad_position(arc, pad, 200) == P{0, 10000});
+    pad.rect = true;
+    CHECK_FALSE(arc_pad_position(arc, pad, 200));
+    CHECK_FALSE(arc_pad_position(arc, line, 1e10));
+    CHECK_FALSE(arc_pad_position(arc, stroke({2e9, 0}, {}, 0), 200));
+    auto ring = arc;
+    ring.arc = hd::full_circle({}, 10000);
+    CHECK_FALSE(arc_pad_position(ring, line, 200));
+}
+
+TEST_CASE("kicad_int: a stroke can go past the first side of a rectangle", "[kicad_int]") {
+    auto ring = semicircle(0, 200000, 200000);
+    ring.arc = hd::full_circle({}, 200000);
+    ring.a = ring.b = ring.arc.s;
+    const auto box = hd::rect_polygon({858837, 0}, 1000000, 1000000, 0);
+    hd::CoreShape pad;
+    pad.poly = &box;
+    pad.rect = true;
+    // The stroke passes the left edge by 41163 nm. KiCad uses this
+    // distance for the clearance test, even with a negative surface gap.
+    const auto equal = collision(ring, pad, -41163, 41163);
+    REQUIRE(equal);
+    CHECK_FALSE(equal->hit);
+    const auto hit = collision(pad, ring, -41163, 41164);
+    REQUIRE(hit);
+    CHECK(hit->hit);
+    CHECK(hit->actual == 41163);
+
+    // The stroke overlaps the top side and its centre line crosses the
+    // right side. SHAPE_RECT tests the top side first.
+    const auto corner = hd::rect_polygon({-400000, 200000}, 1000000, 1000000, 0);
+    pad.poly = &corner;
+    const auto first = collision(pad, ring, -200000, 110000);
+    REQUIRE(first);
+    CHECK(first->hit);
+    CHECK(first->actual == 100000);
+}
+
 TEST_CASE("kicad_int: an arc at the side of a polygon", "[kicad_int]") {
     const auto arc = semicircle(0, 10000, 100);
     const auto box = hd::rect_polygon({0, 10700}, 2000, 1000, 0);
