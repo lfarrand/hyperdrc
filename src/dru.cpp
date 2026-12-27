@@ -6,6 +6,7 @@
 #include <cctype>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -1637,6 +1638,23 @@ std::uint32_t disallow_flag(const std::string& w) {
     return 0;
 }
 
+// Matches KiCad 10.0.9 DSNLEXER::isNumber: optional sign, digits with optional decimal point,
+// and optional exponent with at least one digit.
+bool is_dsn_number(std::string_view s) {
+    std::size_t i = 0, n = s.size();
+    if (i < n && (s[i] == '+' || s[i] == '-')) ++i;
+    bool digits = false;
+    while (i < n && std::isdigit(static_cast<unsigned char>(s[i]))) { ++i; digits = true; }
+    if (i < n && s[i] == '.') { ++i; while (i < n && std::isdigit(static_cast<unsigned char>(s[i]))) { ++i; digits = true; } }
+    if (!digits) return false;
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < n && (s[i] == '+' || s[i] == '-')) ++i;
+        digits = false; while (i < n && std::isdigit(static_cast<unsigned char>(s[i]))) { ++i; digits = true; }
+    }
+    return digits && i == n;
+}
+
 class RuleReader {
 public:
     RuleReader(RuleFile& f, const std::vector<std::vector<std::string>>& layers) : f_(f), layers_(layers) {}
@@ -1652,10 +1670,10 @@ public:
             const std::string& h = n.head();
             if (h == "version") {
                 have_version = true;
-                double v = 0;
-                if (n.size() < 2 || n.items[1].is_list || !parse_number(n.items[1].atom, v)) error(n.line, "missing version number");
-                else if (!std::isfinite(v) || std::trunc(v) != v || v < static_cast<double>(INT_MIN) || v > static_cast<double>(INT_MAX)) error(n.line, "invalid version number");
-                else f_.version = static_cast<int>(v);
+                if (n.size() != 2 || n.items[1].is_list || n.items[1].quoted || !is_dsn_number(n.items[1].atom))
+                    error(n.line, "missing version number");
+                else
+                    f_.version = static_cast<int>(std::clamp<long long>(std::strtoll(n.items[1].atom.c_str(), nullptr, 10), INT_MIN, INT_MAX));
             } else if (h == "rule") {
                 if (!have_version) {
                     error(n.line, "missing version statement");
