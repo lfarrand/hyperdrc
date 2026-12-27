@@ -57,6 +57,8 @@ struct PadPart {
     Arc geom;
     int poly = -1;            // >= 0: the core is PadCopper::polys[poly]
     double radius = 0;
+    bool circle = false;      // KiCad holds this part as a SHAPE_CIRCLE
+    bool axis_rect = false;   // KiCad holds this polygon (or round-rect inner rect) as a SHAPE_RECT
 };
 
 struct PadCopper {

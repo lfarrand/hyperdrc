@@ -7,6 +7,7 @@ import io
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -75,6 +76,48 @@ class ScanTests(unittest.TestCase):
         broken = '(kicad_pcb (footprint "R" (pad "1" smd rect (teardrops (curved_edges no)filter_ratio 0.9) (enabled yes)) (uuid "p1"))) (via (uuid "v")))'
         self.assertEqual(bench.checked_uuids(broken), {"p1", "v"})
         self.assertEqual(bench.parse_sexpr('(a (b)"filter_ratio" (c)max_width 1))'), ["a", ["b"], "filter_ratio", ["c"], ["max_width", "1"]])
+
+    def test_edge_clearance_roles_and_non_track_matching(self):
+        board = (
+            '(kicad_pcb '
+            '(segment (uuid "t1")) '
+            '(arc (uuid "a1")) '
+            '(via (uuid "v1")) '
+            '(gr_line (layer "Edge.Cuts") (uuid "e1")) '
+            '(gr_line (layer "Edge.Cuts") (uuid "e2")) '
+            '(gr_line (layer "F.SilkS") (uuid "s1")) '
+            '(footprint "F" (uuid "fp1") '
+            '  (pad "1" thru_hole circle (drill 0.6) (uuid "p1")) '
+            '  (pad "" np_thru_hole oval (drill oval 1.0 2.0) (uuid "slot1")) '
+            '  (pad "" np_thru_hole circle (drill 1.0) (uuid "round1")) '
+            '  (pad "" np_thru_hole oval (drill oval bad 2.0) (uuid "bad1")) '
+            '  (pad "" np_thru_hole oval (uuid "nodrill")) '
+            '  (fp_line (layer "Edge.Cuts") (uuid "fe1"))) '
+            '(zone (uuid "z1")))'
+        )
+        tracks, edges = bench.edge_clearance_roles(board)
+        self.assertEqual(tracks, {"t1", "a1"})
+        self.assertEqual(edges, {"e1", "e2", "fe1", "slot1"})
+        scope = bench.checked_uuids(board)
+
+        # Pad matched by copper item UUID even when KiCad and HyperDRC pick different Edge.Cuts segments.
+        # Track still requires exact (edge, track) pair match.
+        kicad = {"violations": [
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "e1"}, {"uuid": "p1"}]},
+            {"type": "copper_edge_clearance", "severity": "warning", "items": [{"uuid": "e1"}, {"uuid": "z1"}]},
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "e1"}, {"uuid": "t1"}]},
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "slot1"}, {"uuid": "slot1"}]},
+        ]}
+        ours = {"violations": [
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "e2", "kind": "edge"}, {"uuid": "p1", "kind": "pad"}]},
+            {"type": "copper_edge_clearance", "severity": "warning", "items": [{"uuid": "e2", "kind": "edge"}, {"uuid": "z1", "kind": "zone"}]},
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "e2", "kind": "edge"}, {"uuid": "t1", "kind": "track"}]},
+            {"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": "slot1", "kind": "edge"}, {"uuid": "slot1", "kind": "pad"}]},
+        ]}
+        cmp = bench.compare_reports(kicad, ours, scope, creepage=False, board_text=board)
+        self.assertEqual((cmp["both"], cmp["missed"], cmp["extra"], cmp["severity_diff"]), (3, 1, 1, 0))
+        self.assertEqual(cmp["missed_items"], [("copper_edge_clearance", ("e1", "t1"))])
+        self.assertEqual(cmp["extra_items"], [("copper_edge_clearance", ("e2", "t1"))])
 
 
 DRU = """(version 1)
@@ -214,6 +257,17 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(c["severity_diff"], 1)
         self.assertEqual(c["severity_diff_items"], [["clearance", ["t1", "t2"], "warning", "error"]])
         self.assertEqual(bench.compare(k, ours, frozenset(), ksev, ksev)["severity_diff"], 0)
+
+    def test_types_are_the_table_of_checks(self):
+        # docs/ARCHITECTURE.md, "Add a check": a type that HyperDRC reports is compared with KiCad.
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        with open(os.path.join(root, "include", "hd", "drc.hpp"), encoding="utf-8") as f:
+            names = dict(re.findall(r'constexpr const char\* (k\w+) = "(\w+)";', f.read()))
+        with open(os.path.join(root, "src", "checks.cpp"), encoding="utf-8") as f:
+            rows = re.findall(r"^ *\{vt::(k\w+),", f.read(), re.M)
+        self.assertGreater(len(rows), 1)
+        self.assertEqual(sorted(names[r] for r in rows), sorted(bench.TYPES))
+        self.assertEqual(sorted(names), sorted(rows))  # each type has its row
 
     def test_overlaps_kicad_does_not_report(self):
         rep = {"violations": [
@@ -1137,6 +1191,33 @@ class RunTests(unittest.TestCase):
                     finding, = [v for v in data["violations"] if v["type"] == kind]
                     self.assertEqual({i["net"] for i in finding["items"]}, nets)
                     self.assertAlmostEqual(finding["actual"], gap)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_board_on_standard_input_with_real_hyperdrc(self):
+        # Through a real pipe: the binary's own standard input. CR LF and a control-Z must
+        # arrive unchanged on Windows too, and the text is larger than a pipe's buffer.
+        with open(self.board, "rb") as f:
+            text = f.read().replace(b"\r\n", b"\n").rstrip()
+        self.assertTrue(text.endswith(b")"))
+        text = text[:-1] + b'(gr_text "\x1a' + b"x" * 300000 + b'" (at 0 0) (layer "F.SilkS")))\n'
+        text = text.replace(b"\n", b"\r\n")
+        board = os.path.join(self.tmp, "piped.kicad_pcb")
+        with open(board, "wb") as f:
+            f.write(text)
+        reports = []
+        for name, data in ((board, None), ("-", text)):
+            report = os.path.join(self.tmp, "piped%d.json" % len(reports))
+            p = subprocess.run([os.environ["HD_BIN"], "--input", name, "--no-project", "--report", report, "-q"],
+                               input=data, capture_output=True, timeout=120)
+            self.assertEqual((p.returncode, p.stderr), (2, b""))
+            with open(report, "rb") as f:
+                reports.append([line for line in f.read().split(b"\n")
+                                if not line.startswith((b'  "source": ', b'  "seconds": '))])
+        self.assertEqual(reports[0], reports[1])
+        for data in (b"", text[:-5]):
+            p = subprocess.run([os.environ["HD_BIN"], "--input", "-", "--no-project"], input=data, capture_output=True, timeout=120)
+            self.assertEqual((p.returncode, p.stdout), (1, b""))
+            self.assertIn(b"standard input: ", p.stderr)
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_end_to_end_with_real_hyperdrc(self):

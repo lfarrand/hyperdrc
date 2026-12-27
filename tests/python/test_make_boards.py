@@ -213,6 +213,12 @@ class BoardTests(Folder):
         self.assertEqual(sorted(os.listdir(self.tmp)), ["x.kicad_pcb", "x.kicad_pro"])
         b.write(self.tmp)  # and there is nothing to remove
         self.assertEqual(sorted(os.listdir(self.tmp)), ["x.kicad_pcb", "x.kicad_pro"])
+        # write_project=False removes an old project file and omits it on subsequent writes.
+        b.write_project = False
+        b.write(self.tmp)
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["x.kicad_pcb"])
+        b.write(self.tmp)
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["x.kicad_pcb"])
 
 
 class HelperTests(unittest.TestCase):
@@ -320,8 +326,18 @@ class CommittedBoardTests(Folder):
         self.assertEqual(len(names), len(set(names)))
         on_disk = [os.path.basename(p)[:-len(".kicad_pcb")] for p in glob.glob(os.path.join(KICAD, "*.kicad_pcb"))]
         self.assertEqual(sorted(names), sorted(on_disk))
+
+        # A merge can add the same board twice. The default JSON decoder keeps only the last entry.
+        def unique_keys(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    self.fail("Duplicate key in expect.json: %r" % key)
+                result[key] = value
+            return result
+
         with open(os.path.join(KICAD, "expect.json"), encoding="utf-8") as f:
-            expect = json.load(f)["boards"]
+            expect = json.load(f, object_pairs_hook=unique_keys)["boards"]
         self.assertEqual(sorted(expect), sorted(on_disk))  # KiCad's answer is recorded for each one
         self.assertEqual([b for b, e in expect.items() if not e["why"].strip()], [])
         # A project or a rule file belongs to a board.

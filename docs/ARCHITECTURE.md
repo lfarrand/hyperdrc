@@ -17,11 +17,12 @@ nanometre, and every value read from a file is rounded to one).
 | `file_text.hpp/.cpp` (internal) | A private copy of the board file, made with checks for a change to the file meanwhile. |
 | `parallel.hpp` (internal) | Runs a few pieces of work on a thread each; the error of the lowest-numbered piece is thrown. |
 | `board.hpp/.cpp` | The board model: copper stack, nets (KiCad ≤ 9 net table or KiCad 10 names), tracks, exact arcs, vias, Edge.Cuts graphics, footprints (placement, attributes, net ties, overrides, courtyard graphics), pads (shape, padstack layers, holes and slots, overrides) and zones (outline, fills, rule-area flags). |
+| `input.hpp/.cpp` | The text of a board from a stream (`--input -`), given to the same `read_board` as the text of a file. |
 | `pad.hpp/.cpp` | Pad copper and holes as exact shapes in board coordinates: circles and ovals as segments with a radius, rectangles, round-rects, chamfered rects, trapezoids and custom pads as polygons (with a radius where rounded). |
 | `polygon.hpp/.cpp` | Polygons with holes (even-odd), with a grid index of edges and a banded point-in-polygon test for large ones; exact distances from points, segments, arcs and other polygons. |
 | `polyset.hpp/.cpp` | `hd::PolySet` stores outlines and holes as signed 32-bit points in nm. The functions in `hd::polyset` use KiCad 10.0.9's Clipper2 for union, difference, intersection, offset and simplification. |
 | `geometry.hpp/.cpp` | Exact distances between points, segments and circular arcs, with the closest points. |
-| `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.9's integer distances between segments, circles, polygons and arcs. An arc against a segment tests candidate points. Against a circle or another arc, it compares the squared distance after it adjusts the nearest points for the arc widths. |
+| `kicad_int.hpp/.cpp` (internal) | KiCad 10.0.9's integer distances between segments, circles, polygons and arcs. An arc against a segment uses the last candidate that hits, stopping early on contact with the centre line. This can differ from the minimum distance even away from a tie. Against a circle or another arc, it compares the squared distance after it adjusts the nearest points for the arc widths. |
 | `kicad_arc.hpp/.cpp` (internal) | KiCad's `CalcArcCenter` rounds the centre. The radius comes from the start point. The reader keeps all three points for large arcs and builds the chords of outline polygons. The checker divides Bezier edges into segments with the project tolerance. |
 | `track_checks.hpp/.cpp` (internal) | What KiCad 10.0.9 measures for `track_angle` and `track_segment_length`: the joint of two tracks and its angle, a track's length, the polygon KiCad draws for a pad, and whether a point is in a pad. |
 | `connectivity.hpp/.cpp` | KiCad's net propagation and flashing: which items touch, the nets tracks and vias take from the pads they touch, and on which layers vias and pads have copper (`remove_unused_layers`). |
@@ -32,11 +33,12 @@ nanometre, and every value read from a file is rounded to one).
 | `margins.hpp/.cpp` (internal) | How far each kind of item's bounding box is grown, so that the broad phase misses no pair a rule can apply to. |
 | `resolve_cache.hpp` (internal) | The cache of resolved constraints: a flat table with a hash map behind it. |
 | `json.hpp/.cpp`, `rules.hpp/.cpp`, `project.hpp/.cpp` | The `.kicad_pro` reader: constraints, net classes, assignments, patterns, priorities, diff pair gaps, severities. |
+| `checks.hpp/.cpp` | The table of checks: each finding type and the item kinds that its check reads. A selection of checks (`CheckSet`). |
 | `drc.hpp/.cpp` | The checker. |
 | `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a tangent visibility graph and Dijkstra; a `Network` of many conductors for many searches. |
 | `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops and unplated holes as the body, copper as pieces, curves chorded on the side that shortens a path. |
 | `kicad_creep.hpp/.cpp` (internal) | KiCad 10.0.9's candidate connections between copper shapes (segments, circles, arcs), board-edge points and round holes, ported step for step for `--creepage-kicad`, quirks included. |
-| `report.hpp/.cpp` | Text lines and the JSON report (with `--timing`, its `timing` object). |
+| `report.hpp/.cpp` | Text lines and the JSON report (with `--timing`, its `timing` object). The report goes to the file finding by finding; its text is never in memory as a whole. |
 | `timing.hpp` | The stages of a run and a scoped timer. The reader, `run_drc` and the report each add their own stages; the CLI merges them for `--timing` and `-v`. |
 | `cli.hpp/.cpp` | Options, project and rule file discovery, overrides, atomic report writing, exit codes. |
 
@@ -56,8 +58,9 @@ On large boards the file, not the check, is the cost: 77% of the 85 MB Jetson de
 footprints and 16% zone fills. The reader builds only what it uses: top-level `segment`,
 `arc`, `via`, `gr_*`, `footprint` and `zone` items, and inside footprints only pads, zones,
 Edge.Cuts and courtyard graphics and copper-layer items (others are skipped by counting
-parentheses, respecting quoted strings and counting lines). A scan uses a bit mask for each
-64 bytes to find parentheses, quotes and newlines.
+parentheses, respecting quoted strings and counting lines). The reader also skips each item
+kind that no selected check reads (see [Select the checks](#select-the-checks)). A scan uses a
+bit mask for each 64 bytes to find parentheses, quotes and newlines.
 
 For a footprint, the reader checks the full text of each simple placement, layer, UUID and
 surface-mount pad. If the field has the expected form, the reader keeps its position in
@@ -111,10 +114,10 @@ it starts, and keeps only the lists at the lowest level that it reaches, because
 start is not known yet. Then the parts are joined in order. If one part ends in a string, the
 next one started wrong, and the file is scanned again as one part. After the scan, each thread
 builds a run of the items. It jumps over an item that is not kept, and it checks that each item
-it builds ends where the scan says. If the text is malformed, or has a quote in an unquoted word
-(KiCad writes none), the plain reader reads the file from the start, and reports the error and
-its line. `tests/test_scan.cpp` and `fuzz/fuzz_scan.cpp` hold the scan to a byte at a time
-reference, and the parallel reader to the plain one.
+it builds ends where the scan says. If the text is malformed, the plain reader reads the file
+from the start, and reports the error and its line. `tests/test_scan.cpp` and
+`fuzz/fuzz_scan.cpp` hold the scan to a byte at a time reference, and the parallel reader to
+the plain one.
 
 ## Connectivity
 
@@ -170,9 +173,9 @@ shapes are too far apart.
 
 | Pair | Skipped when | Rule | Finding |
 |---|---|---|---|
-| copper / copper | same net (tracks and vias: no net too; pads: a nonzero net), same item, pads of one net tie or one logical pad (those within the larger clearance are shorts) | clearance from the rules, raised by a pad's or footprint's override, a zone's own clearance; diff pair gap within a pair | `tracks_crossing`, `shorting_items` (touching copper; two pads only when both have a net), else `clearance` |
-| copper / hole | same net, the item's own hole, a pad's unflashed layer | hole clearance (above 0) | `hole_clearance` |
-| copper / outline | connector and castellated pads; an NPTH slot counts as outline | copper to edge clearance; touching counts | `copper_edge_clearance` (one per via, pad or zone and layer) |
+| copper / copper | same net (tracks and vias: no net too; pads: a nonzero net), same item, pads of one net tie or one logical pad (those within the larger clearance are shorts) | clearance from the rules, raised by a pad's or footprint's override when the other item is on a copper layer, a zone's own clearance; diff pair gap within a pair | `tracks_crossing` (checked first with KiCad integer segment intersection in UUID order within `m_DRCMaxClearance`), `shorting_items` (touching copper; two pads only when both have a net), else `clearance` (a `SHAPE_CIRCLE` strictly inside an axis-aligned `SHAPE_RECT` pad reports `clearance`, matching KiCad 10.0.9) |
+| copper / hole | same net, the item's own hole, a pad's unflashed layer | hole clearance (above 0), raised by a pad's or footprint's override when the other item is on a copper layer | `hole_clearance` |
+| copper / outline | non-copper NPTH pads (no annular ring), connector pads and castellated pads; an NPTH slot counts as outline | copper to edge clearance; touching counts | `copper_edge_clearance` (one per via, pad or zone and layer) |
 | hole / hole | layers don't overlap; two microvias; slots | hole to hole | `holes_co_located`, else `hole_to_hole` |
 
 The effective limit is `max(0, rule - epsilon)`. KiCad's `DRCEpsilon` is 0.5 µm.
@@ -246,15 +249,84 @@ layers, and the sort for the fills of a zone). A `hole_clearance` finding is dro
 the board's for a finding that has a rule. A short uses the board severity. If the board
 ignores shorts, KiCad and HyperDRC test ordinary copper contacts for clearance. The track
 check runs if copper clearance or hole clearance is enabled. The crossing test also needs
-copper clearance or shorts. The output is identical for any thread count.
+copper clearance or shorts. Types that were not selected are dropped last. The output is
+identical for any thread count.
+
+**Large reports.** `--max-per-type N` (`DrcOptions::max_per_type`) keeps the first N findings of
+each type after the sort and counts the others (`DrcResult::removed`). The creepage check
+gives the most findings, so it applies the limit while it runs: it holds at most about 2N
+findings. It also judges each search when the search ends, and keeps a path only if it is a
+finding. The other checks hold all their findings until the sort, because the sort drops
+duplicates. The `timing` object comes before the findings and contains the time to format
+them. Thus, with `--timing` or `-v`, the report is formatted two times: one time for the clock,
+with no output, and one time for the file.
+
+## Select the checks
+
+One table, `all_checks()` in `src/checks.cpp`, has one row for each finding type. A row gives
+the type and the item kinds that can change a finding of that type (`reads::` in
+`checks.hpp`). Three parts of the program use the table:
+
+- **The command line.** `--only` and `--skip` make a `CheckSet`. `--help`, the error for an
+  unknown type and the `checks` object of the report take their types from the table.
+- **The reader.** `read_board(text, times, threads, what)` builds only the item kinds in `what`.
+  `keep_item` and `keep_in_footprint` in `board.cpp` give the item kinds that each keyword can
+  hold. `Board::read` records what was read.
+- **The checker.** `Parts` in `drc.cpp` gives the parts of the checker that a selection needs.
+  The other parts do not run.
+
+The findings of a selected type are the same as in a full run. Thus a row also has the items that
+change a finding indirectly:
+
+- **Nets.** A pad gives its net to the tracks that touch it, and rule conditions can see nets.
+  Thus each current row has `reads::kNetItems`.
+- **Other types.** `clearance`, `shorting_items` and `tracks_crossing` are found together, because
+  the worst finding of a pair decides its type. `hole_clearance` is dropped for a pair that has a
+  copper finding, so its row has the items that `clearance` reads.
+- **Custom rules.** A condition with a courtyard function needs the courtyards, whatever the
+  check. `rule_reads` finds these conditions before the board is read.
+
+Types that were not selected are removed at the end, after they had their effect on the selected
+types. The checker fails closed. `run_drc` throws when the board was read without an item kind that
+a selected check needs, and when a finding has a type that is not in the table.
+
+### Add a check
+
+Do these steps in one change. Steps 1 and 2 are always necessary.
+
+1. Add the type to `vt::` in `include/hd/drc.hpp`. Use KiCad's name.
+2. Add one row to the table in `src/checks.cpp`, in alphabetical order. Give each item kind that
+   can change a finding of the type, the indirect ones above included. If you are not sure, use
+   `reads::kAll`: a missing kind loses findings, but an unnecessary kind only costs time.
+3. If the check reads a new item kind (silkscreen, for example):
+   1. Add a constant to `reads::` in `checks.hpp` and increase the bit count in `kAll`.
+   2. Add the keywords to `keep_item` or `keep_in_footprint` in `board.cpp`. Put the test for the
+      kind at each place that builds the item.
+   3. Add the kind to the reader test in `tests/test_checks.cpp`.
+4. Add a member to `Parts` in `drc.cpp` and run the new code only when it is true. If the check
+   uses pairs of shapes, add the member to `Parts::pairs()` or `Parts::zones()`.
+5. If the new check can remove or change a finding of a different type, add its items to the row of
+   that type. Also add the type to the `Parts` member of that type.
+6. Add the type to `TYPES` in `tools/bench.py`. A test compares it with the table.
+7. Add an item that breaks the rule to `full_board()` in `tests/test_checks.cpp`. The tests then
+   compare the type alone with the full run.
+8. Do the parity steps of the brief (`AGENTS.md`, "Gates"): `checked_uuids`, a fixture board
+   and the generator.
+
+Two changes that each add a check touch the same lines only when their rows are adjacent. Keep both
+rows. No list of types in the command line, the report or the help needs an edit.
 
 ## Rules
 
 `Rules::classes_of(net)` is a net's set of classes: explicit assignments plus every matching
 pattern (whole-name wildcard or anchored regular expression, case-sensitive). The clearance is
 that of the highest-priority class that sets one, else Default's, never below the board
-minimum. The class name sets the order for equal priorities. A diff pair's class gap
-replaces the clearance between partners.
+minimum. The diff pair gap comes from the highest-priority class that sets one, else Default's.
+When it is smaller than the clearance, it replaces the clearance between partners. Of two
+classes with the same priority, the first by name comes first. `Rules::values_for` finds the
+two values with one search for the classes. Rule
+conditions see the classes in KiCad's order (`Rules::classes_by_priority`): by priority, then
+name, and Default last when the others leave one of KiCad's parameters unset.
 
 **Custom rules.** The reader compiles each condition once. It checks the full expression
 before it folds constant operations. The program has a flat array of instructions, with a
@@ -507,6 +579,12 @@ gives a note, and the board is not fully checked (exit 3):
 - `parity_fuzz.py` lets KiCad fill the zones and save the board, and then compares the two
   checkers on the saved file. KiCad's report from the run that saves is not used: it is for the
   board in memory, where a pad of a turned footprint can be 1 nm from its place in the file.
+- Tests by transformation: `tools/metamorphic.py` moves, turns and mirrors the generated boards,
+  changes the sequence of their items and cuts a track into two. The findings must stay the same,
+  at the place that moved with the board. `ctest` runs 200 seeds, without KiCad. The head of the
+  tool lists which findings stay in each transformation. The exceptions are counted and printed:
+  equal nearest points, small changes for arcs (KiCad rounds the centre of an arc in board
+  coordinates), and the length, angle and second finding of a track that was cut.
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
   kernel, polygon sets and area tests, the creepage engine (determinism, the limit, continuous paths whose
@@ -520,4 +598,7 @@ gives a note, and the board is not fully checked (exit 3):
   inputs that add coverage in a cache, and the next run starts from them.
   Inputs a fuzz run once failed on are kept in `fuzz/corpus*` and replayed first on every run:
   `fuzz/corpus_geometry/near-straight-arc` is an arc whose centre is hundreds of metres away,
-  where the witness points once missed the distance by 61 fm.
+  where the witness points once missed the distance by 61 fm. `fuzz/corpus/quote-in-skipped-atom` has
+  a quote inside an atom. The scan that skips text once took it for the start of a string.
+- The board harness and the mutation test also compare one check alone, on the items that it reads,
+  with the full run.

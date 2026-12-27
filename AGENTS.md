@@ -32,6 +32,10 @@ edit. This file holds the standing rules. What to build next is in
   `parity-nightly` runs 5,000 new seeds a night and keeps one issue
   open while any differ. A new check also extends the generator in the same pull request, so
   the fuzzer produces what the check reads.
+- **The table of checks.** Each finding type has one row in `src/checks.cpp`, with every item kind
+  that can change its findings. The steps are in
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#add-a-check). A type alone (`--only`) must give the
+  findings of a full run.
 - **KiCad's behaviour is the specification.** Read it from KiCad's source at the tag CI
   compares against (10.0.9), not from `master` and not from the
   documentation. A review finding that KiCad's behaviour contradicts is closed by a fixture
@@ -46,7 +50,10 @@ edit. This file holds the standing rules. What to build next is in
   round a field to hide it.
 - **Coverage.** CI fails under 90% line coverage (C++ and Python). New code is tested to 90%
   or more, and the totals on `main` must not drop. New parsers and geometry get a fuzz target
-  or join an existing one. The ASan/UBSan, TSan and fuzz jobs stay green.
+  or join an existing one. The ASan/UBSan, TSan and fuzz jobs stay green. The coverage job also
+  counts the lines of `src` that no board compared with KiCad runs
+  (`tools/compared_coverage.py`), and fails when the number increases. Add a board to
+  `tests/kicad` that runs the new code. Use `--update --cause` only when no compared board can.
 - **Speed.** The `kicad-compare` job counts hyperdrc's instructions on three demo boards. It
   fails when a count is more than 2% above `tools/perf_budget.json` (`tools/bench_history.py`,
   [docs/BENCHMARKS.md](docs/BENCHMARKS.md)). Do not increase a budget to make the job green. A

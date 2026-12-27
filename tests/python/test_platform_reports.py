@@ -328,14 +328,36 @@ class CompareTests(Tmp):
         self.assertLess(len(out), 3000)
         self.assertIn("7 different files", err)
 
+    def test_same_platform_build_variants(self):
+        self.assertEqual(
+            self.main("write", "--hyperdrc", self.program("linux-x86-64"), "--out", self.path("linux-lto"),
+                      "--fixtures", self.fixtures, "--seeds", "1")[0], 0)
+        rc, out, err = self.main(
+            "compare",
+            "linux-x86-64:release=" + self.path("linux-x86-64"),
+            "linux-x86-64:lto=" + self.path("linux-lto"),
+            "--fixtures", self.fixtures, "--seeds", "1",
+        )
+        self.assertEqual((rc, out, err), (0, "The 7 files are the same on linux-x86-64:release, linux-x86-64:lto.\n", ""))
+        # Mismatched platform still fails when a :label is used.
+        rc, out, _ = self.main(
+            "compare",
+            "linux-x86-64:release=" + self.path("linux-x86-64"),
+            "linux-x86-64:lto=" + self.path("macos-arm64"),
+            "--fixtures", self.fixtures, "--seeds", "1",
+        )
+        self.assertEqual((rc, out), (1, "linux-x86-64:lto: the bundle is from hyperdrc for macos-arm64\n"))
+
     def test_the_command_needs_different_platforms(self):
         one = "linux-x86-64=" + self.path("linux-x86-64")
-        for args in ([], [one], [one, one], [one, "macos-arm64"], [one, "=x"], [one, "macos-arm64="]):
+        for args in ([], [one], [one, one], [one, "macos-arm64"], [one, "=x"], [one, "macos-arm64="],
+                     [one, ":lto=" + self.path("linux-x86-64")], [one, "linux-x86-64:=" + self.path("linux-x86-64")]):
             with self.assertRaises(SystemExit, msg=args), redirect_stderr(io.StringIO()):
                 pr.main(["compare"] + args)
         self.assertEqual(self.main("compare", one, "macos-arm64=" + self.path("macos-arm64"), "--fixtures", self.path("none"))[0], 1)
-        with self.assertRaises(argparse.ArgumentTypeError):
-            pr.named_bundle("x")
+        for bad in ("x", ":lto=dir", "linux-x86-64:=dir"):
+            with self.assertRaises(argparse.ArgumentTypeError, msg=bad):
+                pr.named_bundle(bad)
 
 
 class DifferenceTests(unittest.TestCase):
@@ -394,6 +416,18 @@ class WorkflowTests(unittest.TestCase):
 
     def test_one_version_of_python_makes_the_boards(self):
         self.assertEqual(len(re.findall(r'^ +python-version: "3\.\d+"$', self.build, re.M)), 1)
+
+    def test_lto_reports_job_compares_release_and_lto(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            ci = f.read()
+        self.assertIn("\n  lto-reports:\n", ci)
+        lto = re.split(r"\n  (?=[a-z-]+:\n)", ci.split("\n  lto-reports:\n", 1)[1], maxsplit=1)[0]
+        self.assertIn("-DHD_LTO=ON", lto)
+        self.assertIn("tools/platform_reports.py compare", lto)
+        self.assertIn("linux-x86-64:release=", lto)
+        self.assertIn("linux-x86-64:lto=", lto)
+        self.assertNotIn("continue-on-error", lto)
+        self.assertNotIn("|| true", lto)
 
 
 @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")

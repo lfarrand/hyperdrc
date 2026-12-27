@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "hd/checks.hpp"
 #include "hd/geometry.hpp"
 #include "hd/pad.hpp"
 #include "hd/timing.hpp"
@@ -168,7 +169,8 @@ struct ZoneFill {
 // rule area (keepout).
 struct Zone {
     int net = 0;
-    std::uint64_t layers = 0;     // copper layers
+    std::uint64_t layers = 0;        // copper layers
+    std::uint64_t other_layers = 0;  // non-copper layers (indexed by non_copper_layer_index)
     std::string name;
     std::string uuid;
     int priority = 0;
@@ -181,6 +183,7 @@ struct Zone {
     bool no_tracks = false, no_vias = false, no_pads = false, no_pours = false, no_footprints = false;
     std::vector<std::vector<Vec>> outline;  // the zone's outline rings, board coordinates
     std::vector<ZoneFill> fills;
+    std::vector<ZoneFill> other_fills;  // filled polygons on non-copper layers (keepouts)
     int footprint = -1;           // a footprint's own zone
     int group = -1;               // index into Board::groups, -1 = in no group
     int line = 0;
@@ -224,6 +227,8 @@ struct Board {
     // read yet (docs/PLAN.md, items 10 to 12). They are copper all the same: a check that
     // depends on all the copper being there (creepage) is not complete while any exist.
     std::size_t unread_copper = 0;
+    // The item kinds that were read. The others are empty here, whatever the file has.
+    Reads read = reads::kAll;
 
     int copper_index(std::string_view name) const;  // -1 if not a copper layer of this board
     int net_id(const std::string& name);             // interns; "" -> 0
@@ -234,14 +239,19 @@ private:
 
 // Parse the text of a .kicad_pcb file. Throws ParseError on malformed input. With `times`,
 // adds the time of each reading stage to it. Large files are read on up to `threads` threads
-// (0: as parse_sexpr chooses); the board is the same for any number.
-Board read_board(std::string_view text, StageTimes* times = nullptr, unsigned threads = 0);
+// (0: as parse_sexpr chooses); the board is the same for any number. Item kinds that are not in
+// `what` are skipped: they are not built, and an error inside one is not found.
+Board read_board(std::string_view text, StageTimes* times = nullptr, unsigned threads = 0, Reads what = reads::kAll);
 // Read and parse a file. Throws std::runtime_error if it can't be read, or if it is written to
 // while it is being read.
-Board load_board(const std::filesystem::path& path, StageTimes* times = nullptr, unsigned threads = 0);
+Board load_board(const std::filesystem::path& path, StageTimes* times = nullptr, unsigned threads = 0, Reads what = reads::kAll);
 
 // Stack order of KiCad copper layer names: F.Cu first, In1.Cu.. by number, B.Cu last.
 // Returns false for names that aren't copper layers.
 bool copper_order_key(std::string_view name, int& key);
+
+// Canonical index (0..62) of a KiCad non-copper layer name (e.g. B.SilkS, B.Silkscreen,
+// F.Mask, User.1..User.45), or -1 if not a known non-copper layer.
+int non_copper_layer_index(std::string_view name);
 
 }  // namespace hd

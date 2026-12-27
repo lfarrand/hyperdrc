@@ -48,7 +48,7 @@ Missed: the Jetson board's 0.6 s target (0.66 s on the 2-core benchmark VM,
 
 ## Next
 
-The working plan is [PLAN.md](PLAN.md): 120 numbered items with what to do, the tests and
+The working plan is [PLAN.md](PLAN.md): 123 numbered items with what to do, the tests and
 what counts as done for each, kept current by the pull request that completes an item. It
 replaces the ten-item list that stood here. Its section 4 gives the order of work and a
 dependency graph of the items; the letters below are names, not the order.
@@ -81,21 +81,24 @@ Items 1 to 20 (planned 2026-11-18):
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
   solder mask bridges.
 
-See [the plan](PLAN.md) for the status of items 21 to 120.
+See [the plan](PLAN.md) for the status of items 21 to 123.
 
-- **I. Parity upkeep** (21 to 28). CI checks every seed in
+- **I. Parity upkeep** (21 to 28 and 123). CI checks every seed in
   [the regression list](../tools/parity_seeds.json). On 2026-12-27 the list had
   80 seeds. These included the first 53 from issue #22 and six later cases from that issue.
   Item 24 still needs three consecutive successful runs on the nightly schedule.
   Item 25 records the review of the KiCad 10.0.9 changes and the regression tests.
   Items 26 to 28 cover exact limits for arcs, turned polygons, holes and creepage.
-- **J. Speed, second round** (29 to 39): a benchmark record and a gate for each commit, a
-  measurement of scan time (item 30; keeps the item 5 scanner), integer conversion of
-  coordinates (item 31), compiled rule conditions (item 32), batched narrow-phase tests
-  (item 33), peak memory measurement and limits (item 35), and a measured go or no-go on
-  a GPU broad phase.
-  The benchmark measures peak resident memory on Linux and macOS and can check each
-  result against a limit. See [BENCHMARKS.md](BENCHMARKS.md).
+  Item 123 covers circles inside rectangular pads.
+- **J. Speed, second round** (29 to 39): a benchmark record and a gate for each commit
+  (item 29), scan measurement keeping the item 5 scanner (item 30), integer coordinates
+  (item 31), compiled rule conditions (item 32), batched narrow-phase tests (item 33),
+  thread scaling (`tools/thread_sweep.py`, item 34 in progress), peak memory measurement and limits
+  (item 35), opt-in LTO with measured LTO/PGO decision and CI report comparison (item 36; LTO
+  and PGO stay off by default under the 5% Jetson gate), `--max-per-type` and low-memory
+  large reports (item 37), `--only`/`--skip` check selection reading only required item kinds
+  (item 38), and a measured no-go on a GPU broad phase (item 39). See
+  [BENCHMARKS.md](BENCHMARKS.md).
 - **K. The edit loop, second round** (40 to 51): a board from standard input, a written serve
   protocol, incremental connectivity and creepage, the live board through KiCad's IPC API,
   the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
@@ -116,14 +119,15 @@ See [the plan](PLAN.md) for the status of items 21 to 120.
 - **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
-- **R. Creepage, second round** (98 to 103): KiCad's minimum groove width, the known limit at
+- **R. Creepage, second round** (98 to 103, 121 and 122): KiCad's minimum groove width, the known limit at
   walls, creepage with copper graphics and text, a creepage table for a design review.
 - **S. Reports and integration** (104 to 111): KiCad's DRC exclusions, KiCad's report formats,
   SARIF, a baseline of known findings, `kicad-cli`'s options and exit codes, a C interface,
   a `pre-commit` hook, release v0.2.0.
 - **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
-  the same report on each platform, older file formats, a second corpus of open-hardware
-  boards, reader fuzzing, MSVC warnings as errors.
+  the same report on each platform, older file formats, a second corpus of 37 open-hardware
+  boards (`tools/corpus.json`, `tools/corpus.py`, `corpus-weekly.yml`), reader fuzzing, MSVC
+  warnings as errors, and a shrinker for real boards (`tools/shrink_board.py`).
 
 ## KiCad's finding types
 

@@ -1,0 +1,4 @@
+(version 1)
+(rule small_warn (severity warning) (condition "A.Reference == 'R_WARN' || B.Reference == 'R_WARN'") (constraint clearance (min 0.05mm)))
+(rule rr_big (condition "A.Reference == 'RR_BIG' || B.Reference == 'RR_BIG'") (constraint clearance (min 1.2mm)))
+(rule rr_tan0 (condition "A.Reference == 'RR_TAN0' || B.Reference == 'RR_TAN0'") (constraint clearance (min 0.0005mm)))

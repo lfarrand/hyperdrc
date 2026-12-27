@@ -6,16 +6,20 @@
 // is identical for any thread count.
 
 #include <cstddef>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "hd/board.hpp"
+#include "hd/checks.hpp"
 #include "hd/geometry.hpp"
 #include "hd/rules.hpp"
 
 namespace hd {
 
 // Violation types, named as in `kicad-cli pcb drc --format json` so reports can be compared.
+// Each one has its row in the table of checks (src/checks.cpp).
 namespace vt {
 inline constexpr const char* kClearance = "clearance";
 inline constexpr const char* kShorting = "shorting_items";
@@ -49,6 +53,7 @@ struct Violation {
     double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
     int layer = -1;       // copper layer index, or -1 when it applies to several
+    std::uint64_t layer_mask = 0;  // internal: copper layers where this finding applies
     Vec pos;              // where to look, nm
     std::vector<ItemRef> items;
     int outline = -1;     // copper_edge_clearance: which of `items` is the outline piece (an
@@ -86,10 +91,19 @@ struct DrcOptions {
     // grown by half of the largest distance any rule can require, and no pair is refused by its
     // boxes. Slower, with the same findings; only `pairs_tested` differs.
     bool uniform_margins = false;
+    // Keep only the first N findings of each type, in the result's order (0: none, only their
+    // number). DrcResult::removed counts the rest. Empty: keep all of them.
+    std::optional<std::size_t> max_per_type;
+    // The finding types to report. Work that only the other types need is not done. The findings
+    // of a selected type are the same as in a run with every type.
+    CheckSet checks = CheckSet::all();
 };
 
 struct DrcResult {
     std::vector<Violation> violations;
+    std::optional<std::size_t> max_per_type;     // DrcOptions::max_per_type, as asked
+    std::map<std::string, std::size_t> removed;  // per type, the findings that limit left out
+    CheckSet checks = CheckSet::all();           // the types that were checked
     std::size_t shapes = 0;        // shapes in the broad phase
     std::size_t pairs_tested = 0;  // narrow-phase tests run
     int threads_used = 1;
@@ -108,6 +122,8 @@ struct DrcResult {
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
 };
 
+// Throws std::logic_error when `board` was read without an item kind that a selected check or a
+// custom rule reads (Board::read).
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});
 
 const char* kind_name(ItemKind k);

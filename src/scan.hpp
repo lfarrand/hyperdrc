@@ -25,6 +25,13 @@ namespace hd::scan {
 
 inline bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; }
 
+// Is the '"' at `at` the start of a quoted string? Only at the start of a token, as in KiCad's
+// lexer: in ab"c it is a part of the atom. `string_end` is the position after the last string.
+// The scans that skip text must agree with read_atom, or they lose their place in the file.
+inline bool starts_string(const char* d, std::size_t at, std::size_t string_end) {
+    return at == 0 || at == string_end || is_space(d[at - 1]) || d[at - 1] == '(' || d[at - 1] == ')';
+}
+
 // The bytes the scan must look at. Everything else is passed over.
 inline bool is_structural(char c) { return c == '(' || c == ')' || c == '"' || c == '\n'; }
 

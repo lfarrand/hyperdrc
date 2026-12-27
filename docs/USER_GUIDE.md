@@ -46,8 +46,9 @@ Each line gives the type (KiCad's name for it), the actual distance or size agai
 rule (or, for a barred item, the keepout or rule that bars it), the layer, where to look, and
 the items with their nets and their line in the board file. The exit code is 0 when clean, 2
 when there are violations, and 3 when there are none but the board isn't proven clean (a
-custom rule HyperDRC can't apply or can't fully check, a zone KiCad hasn't filled, or a part of a
-KiCad 5 file that it doesn't read), so it drops into scripts and pre-commit hooks:
+custom rule HyperDRC can't apply or can't fully check, a zone KiCad hasn't filled, a part of a
+KiCad 5 file that it doesn't read, or a check that you did not select), so it drops into scripts
+and pre-commit hooks:
 
 ```bash
 hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
@@ -56,6 +57,39 @@ hyperdrc --input board.kicad_pcb -q || echo "DRC failed"
 `-v` adds notes (which project and rule files were read, what was skipped or read
 approximately) and the time of each stage on stderr. `--timing` puts the same stage times in
 the JSON report (section 6).
+
+A program that has the board as text can send it to standard input, with no temporary file:
+
+```bash
+hyperdrc --input - --project my_board.kicad_pro --rules my_board.kicad_dru --report - < my_board.kicad_pcb
+```
+
+HyperDRC then finds no file by name. Give the project with `--project`, or use `--no-project`.
+Without one of these options the exit code is 64. Give the custom rules with `--rules`. Without
+`--rules`, no custom rule is applied, and `custom_rules` in the report is `null`. Empty input
+and input that is cut off are errors (exit code 1). With the same project
+and rules, the report is the same as the report for the file, but `source` is `-`.
+
+### Select the checks
+
+Use `--only` or `--skip` for a faster run after an edit:
+
+```bash
+hyperdrc --input board.kicad_pcb --only clearance,shorting_items   # only these two types
+hyperdrc --input board.kicad_pcb --skip creepage                   # all types but this one
+```
+
+- Give the types as a list with commas and no spaces. You can repeat each option.
+- With the two options together, HyperDRC checks the types of `--only` that are not in `--skip`.
+- `hyperdrc --help` lists the types. An unknown type, or a selection with no type, is an error
+  (exit code 64).
+- The findings of a selected type are the same as in a full run.
+- HyperDRC does not read the items that no selected check uses. Thus it does not find an error in
+  the file inside such an item.
+
+A type that is not selected is not checked. The summary and the report list these types
+(`checks`, section 6), and the exit code is 3 when there are no violations. Do a full run before
+you call the board clean.
 
 ## 4. Rules
 
@@ -69,6 +103,7 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   the whole net name). With KiCad 9's multiple classes per net, the highest-priority class
   that sets a clearance wins. For equal priorities, the first class in alphabetical
   order wins. If no class sets a clearance, HyperDRC uses Default.
+  HyperDRC uses the same method to find the diff pair gap.
 - **Diff pair gaps**: within a differential pair (nets named like `USB_DP`/`USB_DN`,
   `CLK+`/`CLK-`, `TX_P_1`/`TX_N_1`), a class's diff pair gap replaces its clearance when it
   is smaller, as KiCad does.
@@ -78,7 +113,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   the board minimum, as in KiCad; a zone's own clearance raises the clearance around it.
 - **Custom rules** in `my_board.kicad_dru` (Board Setup > Custom Rules): applied to every item
   HyperDRC checks, in file order, each match overriding the ones before it. Conditions can use
-  net names and classes (`A.NetName == 'USB_*'`, `A.NetClass == 'HV'`, `hasNetclass()`), item
+  net names and classes (`A.NetName == 'USB_*'`, `A.NetClass == 'HV'`, `hasNetclass()`,
+  `hasExactNetclass()`), item
   types and properties (`A.Type == 'Via'`, `A.Pad_Type`, `A.Via_Type`, `A.Width`,
   `A.Fabrication_Property`, `A.Net != B.Net`), layers (`(layer outer)`, `A.existsOnLayer()`),
   footprints (`A.memberOfFootprint('U1')`, `A.Reference`), groups (`A.memberOfGroup('Buck*')`),
@@ -93,13 +129,17 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   Use a nonempty string for a group or sheet name. An empty name, a missing name,
   a property such as `A.Reference` or a single number without units can invalidate the file.
   A function call with more than 100 arguments invalidates the file.
-  `--no-custom-rules` ignores the file.
+  `--rules FILE` reads a different file, and `--no-custom-rules` ignores the file.
 - **Rule areas** (keepouts): tracks, vias, pads, copper pours and footprints they bar.
 
 Any rule can be overridden on the command line (`--clearance-um 150`, `--netclass HV=2000`,
-...; see `hyperdrc --help`), or the project ignored with `--no-project`. Without a project
+...; see `hyperdrc --help`), or the project ignored with `--no-project`. If no `.kicad_pro`
+file exists next to the board (and `--no-project` is not given), HyperDRC uses KiCad's
+default board setup rules (0.2 mm clearance, 0.2 mm track width, 0.5 mm via diameter,
+0.3 mm via drill, 0.1 mm annular width, 0.2 mm microvia diameter, 0.1 mm microvia drill,
+0.25 mm hole to hole, 0.25 mm hole clearance and 0.5 mm edge clearance). With `--no-project`,
 the defaults are 0.2 mm clearance, 0.25 mm hole to hole, 0.25 mm hole clearance and 0.5 mm
-edge clearance, and the size checks are off.
+edge clearance, and the size checks are off unless set on the command line.
 
 ## 5. How it decides, compared with KiCad
 
@@ -111,10 +151,15 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   and vias with no net. Hole spacing applies even on the same net.
 - Touching or overlapping copper of different nets is a `shorting_items` finding (whichever
   side has no net; two pads only when both have one), or `tracks_crossing` when two straight
-  tracks' centre lines meet, rather than a clearance one. As in KiCad, a gap under 1 nm counts
-  as touching. If you set shorts to *ignore*, a copper contact can still cause a
-  `clearance` finding. If you ignore both copper and hole clearance, the track check does
-  not run. The crossing test also requires copper clearance or shorts.
+  tracks' centre lines meet, rather than a clearance one. As in KiCad 10.0.9, a gap under 1 nm
+  counts as touching. One KiCad exception applies: when a circular copper shape (a flashed or
+  bare-hole via, a round pad, or a square oval pad) lies strictly inside an axis-aligned
+  rectangular pad (or inside the inner rectangle of an axis-aligned round-rect pad without
+  touching its rounded border), KiCad reports a `clearance` finding instead of
+  `shorting_items`, even if the distance to the rectangle edge exceeds the required clearance.
+  If you set shorts to *ignore*, a copper contact can still cause a `clearance` finding. If you
+  ignore both copper and hole clearance, the track check does not run. The crossing test also
+  requires copper clearance or shorts.
 - At a required distance of 0 (an edge or hole clearance of 0), copper exactly touching the
   outline or a hole is a finding only where KiCad's geometry says so: a rectangular or
   polygonal pad or an arc touching the outline is; a track, via or round pad touching it, or
@@ -233,7 +278,9 @@ starts and ends on. Of equally short paths, the witnesses are the items with the
 uuids. One item pair is reported once, on the first layer where it fails. The report adds the
 path to each creepage finding (`path`: its points, mm) and the counts `creepage_pairs` and
 `creepage_searches` to `stats`. `--no-creepage` skips creepage: its rules are then listed as
-not applied and the exit code is 3.
+not applied and the exit code is 3. When the rule file has no creepage rule, `--no-creepage` does
+not change the exit code. `--skip creepage` also skips creepage, but it does not change the rules:
+a rule with a clearance and a creepage constraint still applies its clearance.
 
 Creepage depends on all the copper being there, because other copper bridges a path.
 Graphics and text on copper layers are not read yet, so on a board that has any (on the board
@@ -283,6 +330,7 @@ Known differences from KiCad, by design or KiCad's:
   "rules": {"clearance": 0.1, "min_clearance": 0.1, "...": 0},
   "custom_rules": {"file": "board.kicad_dru", "complete": true, "errors": [],
                    "rules": [{"name": "85_ohm_inner", "line": 4, "status": "applied", "why": []}]},
+  "checks": {"checked": ["annular_width", "clearance", "..."], "not_checked": []},
   "counts": {"clearance": 357},
   "notes": ["rules from board.kicad_pro", "custom rules in board.kicad_dru: 5 applied, 0 not applied, ..."],
   "violations": [
@@ -304,12 +352,16 @@ via, its net after net propagation, as KiCad names it in its own findings. A via
 on `HV2` that touches `N1`'s copper with no pad in the group is reported on `N1`. With
 `--keep-nets` it is the net in the file.
 
+`checks` lists the finding types that the run checked, and the types that it did not check because
+of `--only`, `--skip` or `--no-creepage`. A type with the severity *ignore* in the project stays in
+`checked`, but its findings are not reported. `stats` counts only the items that were read.
+
 With `--timing` the report also has a `timing` object, right after `threads`: the run's
 wall time in seconds (`total`), and the seconds spent in each stage, in this order:
 
 | Key | Stage |
 |---|---|
-| `map_file` | reading the file into memory, and releasing it |
+| `map_file` | reading the file into memory, and releasing it (with `--input -`, this includes the wait for the program that writes the board) |
 | `scan` | the scan for top-level items, on files of 4 MiB and more read on several threads (0 otherwise: there it is part of `parse`) |
 | `parse` | building the S-expression tree, and freeing it once the board is built |
 | `build_board` | turning the tree into tracks, vias, pads, footprints and zones, fills excepted |
@@ -333,6 +385,22 @@ list (single-item checks and keepouts run before the broad phase). Like `seconds
 `threads`, `timing` describes the run, not the board: leave all three out when comparing two
 reports. Without `--timing` the report has no `timing` object.
 
+`--max-per-type N` limits the size of a report. The report then lists only the first N
+findings of each type. These are the same findings, in the same order, as the first N of a run
+with no limit. Two more fields come after `counts`:
+
+```json
+  "counts": {"clearance": 357, "creepage": 803482},
+  "max_per_type": 199,
+  "removed": {"clearance": 158, "creepage": 803283},
+```
+
+`removed` gives the number of findings that are not in the list, for each type (`{}` when the
+limit removed none). `counts` always gives all the findings, so the list has `counts` minus
+`removed` findings of a type. The exit code does not change: it is 2 when there are findings,
+also with `--max-per-type 0`, which lists none. A report without the option does not have these
+two fields.
+
 Distances and positions are in mm; for `track_angle`, `actual`, `gap` and `required` are in
 degrees. `actual` is more than `required` when a maximum is exceeded. `actual` is clamped at 0
 for overlapping items, as in KiCad's reports. `rule` names the custom rule (or keepout) behind a finding, when there is
@@ -353,4 +421,23 @@ order is fixed: sorted by type and then by item, identical for any thread count.
   `'A'`/`'B'` forms of the area functions. A rule using one is reported as not applied.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the
-order these are coming in.
+order these are coming in. Beyond KiCad's bundled demos, `tools/corpus.py` also checks a weekly
+corpus of 37 open-hardware boards (`tools/corpus.json`) against KiCad 10.0.9 to catch real-world
+format and rule edge cases.
+
+## 7. Shrinking a board to isolate a bug
+
+If HyperDRC disagrees with KiCad or crashes on a real board, `tools/shrink_board.py` reduces
+the board to a small reproducing case:
+
+```bash
+python3 tools/shrink_board.py --hyperdrc build/hyperdrc --out shrunk board.kicad_pcb
+python3 tools/shrink_board.py --mode crash --hyperdrc build/hyperdrc --out shrunk board.kicad_pcb
+```
+
+The tool removes top-level board items, `Edge.Cuts` pieces, children inside remaining
+footprints, custom rules in the sidecar `.kicad_dru` file, and unused net declarations while
+the difference or crash remains. Use `--finding-type TYPE` to isolate one finding type in
+parity mode, or `--refill-zones` if the input board has unfilled zones. A shrunk copy of a
+private board is still private: the tool writes a warning to stderr for every board that is
+not listed in `tools/corpus.json`.
