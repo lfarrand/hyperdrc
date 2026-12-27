@@ -708,6 +708,87 @@ TEST_CASE("courtyard hole bridging matches KiCad horizontal leftward fracture", 
     CHECK(hits("A.memberOfFootprint('XDIA10') && A.intersectsBackCourtyard('DIA10')").empty());
 }
 
+TEST_CASE("large multi-hole courtyards (>500 edges) triangulate cleanly and un-triangulable courtyards fail closed", "[drc][areas]") {
+    // Reproducers: inverse500, inverse501, direct501, bridge124, bridge125, plus a 600-edge outline.
+    auto make_many_holes = [](int extra_holes, bool clip_last_corner) {
+        std::string rects =
+            " (fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05)) (fill no) (layer \"B.CrtYd\"))"
+            " (fp_rect (start -1.989990 -1.989990) (end 1 1) (stroke (width 0.05)) (fill no) (layer \"B.CrtYd\"))";
+        int added = 0;
+        for (int j = 0; j < 32 && added < extra_holes; ++j) {
+            for (int i = 0; i < 5 && added < extra_holes; ++i) {
+                const double x = 1.12 + i * 0.16;
+                const double y = -1.9 + j * 0.115;
+                ++added;
+                if (clip_last_corner && added == extra_holes) {
+                    rects += " (fp_poly (pts (xy " + std::to_string(x) + " " + std::to_string(y) + ") (xy " +
+                             std::to_string(x + 0.08) + " " + std::to_string(y) + ") (xy " + std::to_string(x + 0.08) +
+                             " " + std::to_string(y + 0.06) + ") (xy " + std::to_string(x + 0.06) + " " +
+                             std::to_string(y + 0.08) + ") (xy " + std::to_string(x) + " " + std::to_string(y + 0.08) +
+                             ")) (stroke (width 0.05)) (fill no) (layer \"B.CrtYd\"))";
+                } else {
+                    rects += " (fp_rect (start " + std::to_string(x) + " " + std::to_string(y) + ") (end " +
+                             std::to_string(x + 0.08) + " " + std::to_string(y + 0.08) +
+                             ") (stroke (width 0.05)) (fill no) (layer \"B.CrtYd\"))";
+                }
+            }
+        }
+        return read_board(
+            "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal)) (net 0 \"\")"
+            " (gr_rect (start -5 -5) (end 30 20) (layer \"Edge.Cuts\"))"
+            " (footprint \"L:C1\" (layer \"F.Cu\") (at 15 5) (uuid \"fp-c1\") (property \"Reference\" \"C1\")"
+            "  (attr allow_missing_courtyard)" +
+            rects +
+            ")"
+            " (footprint \"L:X1\" (layer \"F.Cu\") (at 15 5) (uuid \"fp-x1\") (property \"Reference\" \"X1\")"
+            "  (attr allow_missing_courtyard)"
+            "  (pad \"1\" smd rect (at -1.995 0) (size 0.12 0.12) (layers \"F.Cu\") (uuid \"pad-left\"))))");
+    };
+    // 123 extra holes = 500 edges (inverse500), clipped = 501 edges (inverse501), 150 extra holes = 608 edges.
+    for (auto [n_holes, clip] : {std::pair{123, false}, std::pair{123, true}, std::pair{125, false}, std::pair{150, false}}) {
+        CAPTURE(n_holes, clip);
+        const Board b = make_many_holes(n_holes, clip);
+        Rules inv_rules;
+        inv_rules.custom = std::make_shared<RuleFile>(parse_rule_file(
+            "(version 1) (rule p (condition \"A.memberOfFootprint('X1') && !A.intersectsBackCourtyard('C1')\") (constraint disallow pad))",
+            {{"F.Cu"}, {"B.Cu"}}));
+        const DrcResult inv = run_drc(b, inv_rules);
+        CHECK(inv.courtyards_unchecked == 0);
+        CHECK(barred(inv).size() == 1);
+
+        Rules dir_rules;
+        dir_rules.custom = std::make_shared<RuleFile>(parse_rule_file(
+            "(version 1) (rule p (condition \"A.memberOfFootprint('X1') && A.intersectsBackCourtyard('C1')\") (constraint disallow pad))",
+            {{"F.Cu"}, {"B.Cu"}}));
+        const DrcResult dir = run_drc(b, dir_rules);
+        CHECK(dir.courtyards_unchecked == 0);
+        CHECK(barred(dir).empty());
+    }
+    // Fail-closed: a self-crossing bow-tie courtyard with near corners cannot be triangulated safely,
+    // so querying it with a pad sets courtyards_unchecked in both full runs and --only items_not_allowed.
+    const Board bow = read_board(R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (net 0 "")
+        (gr_rect (start -5 -5) (end 30 20) (layer "Edge.Cuts"))
+        (footprint "L:B1" (layer "F.Cu") (at 10 5) (uuid "fp-b1") (property "Reference" "B1") (attr allow_missing_courtyard)
+            (fp_line (start 0 0) (end 4 4) (stroke (width 0.05)) (layer "B.CrtYd"))
+            (fp_line (start 4 4) (end 4 2.00002) (stroke (width 0.05)) (layer "B.CrtYd"))
+            (fp_line (start 4 2.00002) (end 4 2) (stroke (width 0.05)) (layer "B.CrtYd"))
+            (fp_line (start 4 2) (end 4 0) (stroke (width 0.05)) (layer "B.CrtYd"))
+            (fp_line (start 4 0) (end 0 4) (stroke (width 0.05)) (layer "B.CrtYd"))
+            (fp_line (start 0 4) (end 0 0) (stroke (width 0.05)) (layer "B.CrtYd")))
+        (footprint "L:X1" (layer "F.Cu") (at 10 5) (uuid "fp-x1") (property "Reference" "X1") (attr allow_missing_courtyard)
+            (pad "1" smd rect (at 1 2) (size 0.4 0.4) (layers "F.Cu") (uuid "pad-bow")))
+    ))");
+    Rules bow_rules;
+    bow_rules.custom = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1) (rule p (condition \"A.memberOfFootprint('X1') && A.intersectsBackCourtyard('B1')\") (constraint disallow pad))",
+        {{"F.Cu"}, {"B.Cu"}}));
+    CHECK(run_drc(bow, bow_rules).courtyards_unchecked >= 1);
+    DrcOptions only_opt;
+    only_opt.checks = CheckSet::none();
+    only_opt.checks.add(vt::kNotAllowed);
+    CHECK(run_drc(bow, bow_rules, only_opt).courtyards_unchecked >= 1);
+}
+
 TEST_CASE("area conditions are evaluated on every layer of a pair", "[drc][dru][area]") {
     // Two through vias inside an area on B.Cu only: the rule holds on B.Cu, not F.Cu.
     Pcb p(false);

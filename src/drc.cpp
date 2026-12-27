@@ -2779,6 +2779,14 @@ struct Checker {
     std::vector<std::unique_ptr<Polygon>> outline_cache;
     std::vector<std::unique_ptr<Courtyard>> courtyard_cache[2];
     std::vector<std::unique_ptr<CourtyardRegion>> courtyard_region_cache[2];
+    std::vector<char> area_courtyards_unchecked;
+    void mark_area_courtyard_unchecked(std::size_t fp) {
+        if (area_courtyards_unchecked.size() < board.footprints.size()) area_courtyards_unchecked.resize(board.footprints.size(), 0);
+        area_courtyards_unchecked[fp] = 1;
+    }
+    std::size_t unchecked_area_courtyards() const {
+        return static_cast<std::size_t>(std::count(area_courtyards_unchecked.begin(), area_courtyards_unchecked.end(), 1));
+    }
 
     int nlayers() const { return static_cast<int>(board.copper_layers.size()); }
     std::uint64_t layer_bit(int l) const { return l >= 0 && l < 64 ? std::uint64_t{1} << l : 0; }
@@ -3007,13 +3015,16 @@ struct Checker {
         const CourtyardRegion* reg = c.contours.unknown ? nullptr : &courtyard_region(fp, side);
         if (reg && reg->empty()) return false;
         auto hit_shape = [&](const CoreShape& s, bool tri) {
+            if (tri && reg && reg->triangulation_unknown()) mark_area_courtyard_unchecked(fp);
             return reg ? reg->collides(s, tri) : penetrates(s, c.poly, kCourtyardError);
         };
         switch (k) {
             case ItemKind::Zone:
+                if (reg && reg->triangulation_unknown()) mark_area_courtyard_unchecked(fp);
                 return reg ? reg->collides(outline(static_cast<std::size_t>(idx)), true)
                            : penetrates(outline(static_cast<std::size_t>(idx)), c.poly, kCourtyardError);
             case ItemKind::Footprint: {
+                if (reg && reg->triangulation_unknown()) mark_area_courtyard_unchecked(fp);
                 if (reg && reg->triangulated_empty()) return false;
                 const Footprint& f = board.footprints[static_cast<std::size_t>(idx)];
                 bool hit = false;
@@ -4467,9 +4478,10 @@ struct Checker {
         const bool overlap = wanted(vt::kCourtyardsOverlap);
         const bool pth = wanted(vt::kPthInCourtyard), npth = wanted(vt::kNpthInCourtyard);
         const std::size_t nf = board.footprints.size();
-        if (nf == 0 || !(malformed || missing || overlap || pth || npth)) return 0;
+        if (nf == 0 || !(malformed || missing || overlap || pth || npth)) return unchecked_area_courtyards();
 
-        std::vector<char> unchecked(nf, 0);
+        std::vector<char> unchecked = area_courtyards_unchecked;
+        unchecked.resize(nf, 0);
         std::vector<CourtyardRegion> region[2];
         for (int side = 0; side < 2; ++side) region[side].resize(nf);
         for (std::size_t f = 0; f < nf; ++f) {
@@ -6175,6 +6187,8 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
     if (parts.courtyards) {
         StageTimer t(times, Stage::Courtyards);
         res.courtyards_unchecked = ck.courtyard_checks(res.violations);
+    } else {
+        res.courtyards_unchecked = ck.unchecked_area_courtyards();
     }
     if (parts.creepage) {
         StageTimer t(times, Stage::Creepage);
