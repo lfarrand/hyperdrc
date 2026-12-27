@@ -637,6 +637,27 @@ def annular_sides():
     return b
 
 
+def annular_odd():
+    """The first column exceeds the maximum by 1 nm. The second is at the limit."""
+    b = Board("annular_odd", dru="""(version 1)
+(rule low (condition "A.NetName == 'L*'") (constraint annular_width (max 0.328886mm)))
+(rule middle (condition "A.NetName == 'M*'") (constraint annular_width (max 0.328887mm)))
+(rule high (condition "A.NetName == 'H*'") (constraint annular_width (max 0.328888mm)))
+""")
+    b.outline(0, 0, 20, 40)
+    rounded = "(roundrect_rratio 0.25)"
+    shapes = [("rect", ""), ("trapezoid", "(rect_delta 0.04 0)"),
+              ("roundrect", rounded), ("roundrect", rounded + " (chamfer_ratio 0.35) (chamfer top_left bottom_right)")]
+    for i, (shape, extra) in enumerate(shapes):
+        for j, prefix in enumerate("LM" if i < 2 else "MH"):
+            net = prefix + str(i)
+            body = ('(size 1.600001 1.899999) (drill 0.531735 (offset -0.205246 -0.021692))'
+                    ' (layers "*.Cu" "*.Mask") %s (net %d "%s")' % (extra, b.net(net), net))
+            b.footprint("J%d" % (2 * i + j + 1), 5 + 10 * j, 5 + 10 * i, 0,
+                        [("1", "thru_hole", shape, (0, 0), 43, body)])
+    return b
+
+
 def annular_ovals():
     """Only the second ring in each pair exceeds 0.18 mm."""
     b = Board("annular_ovals", dru="""(version 1)
@@ -2280,7 +2301,7 @@ CREEPAGE_BOARDS = [creep_ties, creep_gap, creep_conditional, creep_slot, creep_n
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge,
               full_polygon, full_graphic, full_track, full_pad, full_circle]
 
-BOARDS = ARC_BOARDS + [roundrect_ties, polygon_ties, zone_ties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, annular_max, annular_ovals, annular_sides, via_types,
+BOARDS = ARC_BOARDS + [roundrect_ties, polygon_ties, zone_ties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, annular_max, annular_odd, annular_ovals, annular_sides, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit, hole_ties,
           zone_islands, straight_graphics, literal_classes, numeric_pad_net, rule_stack,

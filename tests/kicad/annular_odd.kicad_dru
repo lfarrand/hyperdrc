@@ -1,0 +1,4 @@
+(version 1)
+(rule low (condition "A.NetName == 'L*'") (constraint annular_width (max 0.328886mm)))
+(rule middle (condition "A.NetName == 'M*'") (constraint annular_width (max 0.328887mm)))
+(rule high (condition "A.NetName == 'H*'") (constraint annular_width (max 0.328888mm)))

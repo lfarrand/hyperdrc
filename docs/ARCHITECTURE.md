@@ -467,7 +467,10 @@ gives a note, and the board is not fully checked (exit 3):
   measured from their outline, so exactly touching shapes collide only when neither adds a
   radius (`collides` in `drc.cpp`); KiCad truncates the gap to whole nm, so under 1 nm is a
   short; it measures a turned pad's annular ring between rounded turned points
-  (`kicad_rotated_distance`). Ties within a nanometre on turned geometry depend on KiCad's
+  (`kicad_rotated_distance`). For the annular ring, KiCad rounds half the size
+  of a rectangle or trapezoid before rotation. This includes rounded and chamfered
+  corners. It truncates half the size of a circle or oval. See `annular_odd`.
+  Ties within a nanometre on turned geometry depend on KiCad's
   integer arithmetic: turned points are rounded to whole nm as `RotatePoint` rounds them
   (`rotate_board`), and between straight shapes (tracks, vias, round and oval pads, holes) the
   checker and the connectivity pass decide such a tie with KiCad's own `SEG` and circle

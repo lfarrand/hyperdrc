@@ -273,21 +273,30 @@ double track_length(const Track& t) {
     return std::trunc(t.arc ? kicad_arc_length(t.a, t.mid, t.b) : kicad_norm(t.b - t.a));
 }
 
-std::vector<P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_error) {
-    const std::int64_t hx = to_p({half_of(c.size.x), 0}).x, hy = to_p({half_of(c.size.y), 0}).x;
+namespace {
+enum class PadOutline { HitTest, Annulus, Neighbour };
+
+std::vector<P> pad_outline(const PadCopper& c, Vec at, double angle, double max_error, PadOutline use) {
+    // For the annular ring, PAD::TransformShapeToPolygon halves a VECTOR2I
+    // for rectangles and trapezoids. It rounds both components. Circle and
+    // oval radii and trapezoid deltas use integer division instead.
+    const bool truncate = use == PadOutline::HitTest || c.kind == PadShapeKind::Circle || c.kind == PadShapeKind::Oval;
+    const auto half_size = [truncate](double size) { return std::llround(truncate ? half_of(size) : size / 2); };
+    const std::int64_t hx = half_size(c.size.x), hy = half_size(c.size.y);
+    const bool outside = use == PadOutline::Neighbour;
     const P centre = to_p(at) + rotate(to_p(c.offset), angle);  // PAD::ShapePos
     std::vector<P> out;
     switch (c.kind) {
         case PadShapeKind::Circle:
         case PadShapeKind::Oval: {
             if (hx == hy || c.kind == PadShapeKind::Circle) {
-                out = circle_polygon(hx, max_error);
+                out = circle_polygon(hx, max_error, outside);
                 for (P& p : out) p = p + centre;
                 return out;
             }
             const std::int64_t r = std::min(hx, hy);
             const P half = rotate({hx - r, hy - r}, angle);
-            return oval_polygon(centre - half, centre + half, r, max_error);
+            return oval_polygon(centre - half, centre + half, r, max_error, 16, outside);
         }
         case PadShapeKind::Rect:
         case PadShapeKind::Trapezoid: {
@@ -298,13 +307,19 @@ std::vector<P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_
         }
         case PadShapeKind::RoundRect:
         case PadShapeKind::ChamferedRect: {
-            out = rounded_polygon(c, hx, hy, max_error, false);
+            out = rounded_polygon(c, hx, hy, max_error, outside);
             break;
         }
         case PadShapeKind::Custom: return {};
     }
     for (P& p : out) p = rotate(p, angle) + centre;
     return out;
+}
+
+}  // namespace
+
+std::vector<P> pad_polygon(const PadCopper& c, Vec at, double angle, double max_error) {
+    return pad_outline(c, at, angle, max_error, PadOutline::HitTest);
 }
 
 // PAD::BuildEffectivePolygon(ERROR_OUTSIDE) measures every layer from the hole centre.
@@ -396,7 +411,7 @@ std::optional<double> pad_annulus(const Pad& pad, int layer, double max_error) {
         std::max({std::abs(c.offset.x), std::abs(c.offset.y), c.size.x, c.size.y,
                   std::abs(c.delta.x), std::abs(c.delta.y), pad.drill.x, pad.drill.y}) > kSizeReach)
         return std::nullopt;
-    const std::vector<P> poly = pad_polygon(c, pad.at, pad.angle, max_error);
+    const std::vector<P> poly = pad_outline(c, pad.at, pad.angle, max_error, PadOutline::Annulus);
     if (poly.size() < 3) return std::nullopt;
     const P pos = to_p(pad.at);
     // SHAPE_POLY_SET::Collide(pos, 0): inside or on an outline edge.
@@ -415,10 +430,9 @@ std::optional<double> combined_pad_annulus(const Pad& pad, int layer, const std:
     const P pos = to_p(pad.at);
     const DrillSlot slot = drill_slot(pad);
     PolySet copper, holes;
-    const auto add = [&](PolySet& set, const std::vector<P>& points, P centre) {
+    const auto add = [&](PolySet& set, const std::vector<P>& points) {
         polyset::Ring ring;
         for (P v : points) {
-            v = v + centre;
             // Limit coordinate differences before the integer distance tests.
             if (std::abs(v.x) > 500000000 || std::abs(v.y) > 500000000) return false;
             ring.push_back({static_cast<std::int32_t>(v.x), static_cast<std::int32_t>(v.y)});
@@ -431,36 +445,12 @@ std::optional<double> combined_pad_annulus(const Pad& pad, int layer, const std:
         if (c.size.x < 2 || c.size.y < 2 || std::max({c.size.x, c.size.y, p.drill.x, p.drill.y}) > 5e8) return false;
         const P at = to_p(p.at);
         if (std::abs(at.x) > 500000000 || std::abs(at.y) > 500000000) return false;
-        const P centre = at + rotate(to_p(c.offset), p.angle);
-        if (c.kind == PadShapeKind::Circle || c.kind == PadShapeKind::Oval) {
-            const auto hx = to_p({half_of(c.size.x), 0}).x, hy = to_p({half_of(c.size.y), 0}).x;
-            if (c.kind == PadShapeKind::Circle || hx == hy) {
-                if (!add(copper, circle_polygon(hx, max_error, other), centre)) return false;
-            } else {
-                const auto r = std::min(hx, hy);
-                const P half = rotate({hx - r, hy - r}, p.angle);
-                const auto oval = oval_polygon(centre - half, centre + half, r, max_error, 16, other);
-                if (oval.empty() || !add(copper, oval, {})) return false;
-            }
-        } else if (c.kind == PadShapeKind::Rect || c.kind == PadShapeKind::Trapezoid) {
-            // TransformTrapezoidToPolygon halves the size vector with rounding.
-            const auto hx = std::llround(c.size.x / 2), hy = std::llround(c.size.y / 2);
-            const auto dx = c.kind == PadShapeKind::Trapezoid ? std::llround(half_of(c.delta.x)) : 0;
-            const auto dy = c.kind == PadShapeKind::Trapezoid ? std::llround(half_of(c.delta.y)) : 0;
-            std::vector<P> corners{{-hx + dy, -hy - dx}, {hx - dy, -hy + dx}, {hx + dy, hy - dx}, {-hx - dy, hy + dx}};
-            for (P& v : corners) v = rotate(v, p.angle);
-            if (!add(copper, corners, centre)) return false;
-        } else if (c.kind == PadShapeKind::RoundRect || c.kind == PadShapeKind::ChamferedRect) {
-            auto corners = rounded_polygon(c, std::llround(c.size.x / 2), std::llround(c.size.y / 2), max_error, other);
-            if (corners.empty()) return false;
-            for (P& v : corners) v = rotate(v, p.angle);
-            if (!add(copper, corners, centre)) return false;
-        } else {
-            return false;
-        }
+        const auto use = other ? PadOutline::Neighbour : PadOutline::Annulus;
+        const auto points = pad_outline(c, p.at, p.angle, max_error, use);
+        if (points.empty() || !add(copper, points)) return false;
         if (!other || !p.has_hole()) return true;
         const DrillSlot hole = drill_slot(p);
-        return add(holes, oval_polygon(hole.a, hole.b, hole.radius, max_error, 0), {});
+        return add(holes, oval_polygon(hole.a, hole.b, hole.radius, max_error, 0));
     };
     if (!draw(pad, false)) return std::nullopt;
     for (const Pad* p : same)

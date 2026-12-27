@@ -152,6 +152,12 @@
         "annular_width/error": 6
       }
     },
+    "annular_odd": {
+      "why": "KiCad rounds half the pad size before it turns the corners. With an offset drill, the rectangle and trapezoid have a ring of 328887 nm. The rounded and chamfered rectangles have a ring of 328888 nm. Each shape exceeds one maximum by 1 nm and meets the other.",
+      "kicad": {
+        "annular_width/error": 4
+      }
+    },
     "annular_ovals": {
       "why": "Two overlapping pads share a number. Only the second ring exceeds 0.18 mm, both for a circle and an oval with round drills and for two ovals with slots.",
       "kicad": {

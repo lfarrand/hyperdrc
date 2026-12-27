@@ -487,6 +487,24 @@ TEST_CASE("a distant rectangle does not change the ring of two overlapping pads"
     }
 }
 
+TEST_CASE("round the size of an odd pad before turning its annular ring", "[drc][pads][holes]") {
+    // annular_odd. The offsets and the drill also have to turn about the same point.
+    const auto ring = [](const std::string& shape, const std::string& extra, int width) {
+        Pcb p;
+        p.raw(fp("J1", 0, 0, "(pad 1 thru_hole " + shape +
+                 R"( (at 0 0 43) (size 1.600001 1.899999) (drill 0.531735 (offset -0.205246 -0.021692))
+                 (layers "*.Cu") (net "GND") )" + extra + ")"));
+        const Board b = read_board(p.str());
+        REQUIRE(b.pads.size() == 1);
+        CHECK(pad_annulus(b.pads[0], 0, 5000) == width);
+        CHECK(combined_pad_annulus(b.pads[0], 0, {}, 5000) == width);
+    };
+    ring("rect", "", 328887);
+    ring("trapezoid", "(rect_delta 0.04 0)", 328887);
+    ring("roundrect", "(roundrect_rratio 0.25)", 328888);
+    ring("roundrect", "(roundrect_rratio 0.25) (chamfer_ratio 0.35) (chamfer top_left bottom_right)", 328888);
+}
+
 TEST_CASE("combined pad outlines clip rounded corners and keep chamfers", "[drc][pads][holes]") {
     // KiCad 10.0.9 accepts these maxima and reports each ring 1 nm below.
     for (const bool chamfer : {false, true}) {
