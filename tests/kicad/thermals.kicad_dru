@@ -1,4 +1,5 @@
 (version 1)
+(rule decimal (condition "A.NetName == 'N2'") (constraint min_resolved_spokes +4.5e+0))
 (rule four (condition "A.NetName == 'N3'") (constraint min_resolved_spokes 4294967300))
 (rule solid (condition "A.NetName == 'N6'") (constraint zone_connection solid))
 (rule gap (condition "A.NetName == 'N7'") (constraint thermal_relief_gap (min 0.4mm)) (severity warning))

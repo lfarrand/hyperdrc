@@ -100,7 +100,7 @@ class HelperTests(unittest.TestCase):
         note = "fromTo() selected different items in another search order."
         report = {"violations": [], "complete": False, "notes": [note]}
         text = self.action.summary(report)
-        self.assertIn("The check is incomplete. Run KiCad's DRC.", text)
+        self.assertIn("The check is incomplete.", text)
         self.assertIn(note, text)
         self.assertNotIn("incomplete", self.action.summary({"complete": True}))
 
@@ -128,11 +128,23 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn("Not checked", self.action.summary({"violations": [], "stats": {"pads_not_checked": 0}}))
         self.assertEqual(self.action.summary({"violations": [{"description": "x"}], "seconds": 1}), "1 violation in 1.000 s.\n  x")
 
+    def test_excluded_findings_are_not_violations(self):
+        report = {"seconds": 1, "counts": {"clearance": 1}, "violations": [
+            {"description": "hidden", "excluded": True, "comment": "why"}, {"description": "shown", "exclusion_unconfirmed": True}]}
+        s = self.action.summary(report)
+        self.assertIn("1 violation (clearance: 1), 1 excluded in 1.000 s.\n  shown", s)
+        self.assertNotIn("hidden", s)
+
     def test_unchecked_tracks(self):
         stats = {"track_joints_unchecked": 2, "track_lengths_unchecked": 1, "net_lengths_unchecked": 3}
         self.assertIn("Not checked yet: 2 track joint(s), 1 track length(s), 3 net length(s).",
                       self.action.summary({"stats": stats}))
         self.assertNotIn("Not checked", self.action.summary({"stats": dict.fromkeys(stats, 0)}))
+
+    def test_incomplete_check(self):
+        self.assertTrue(self.action.summary({"complete": False}).startswith("The check is incomplete."))
+        for report in ({}, {"complete": True, "stats": {"annular_widths_unchecked": 0}}):
+            self.assertEqual(self.action.summary(report), "0 violations in 0.000 s.")
 
     def test_run_check_failures(self):
         with self.assertRaises(RuntimeError) as e:
@@ -257,6 +269,24 @@ class PluginTests(unittest.TestCase):
                     self.assertIn(part, text)
                 with open(base + ".kicad_dru") as f:
                     self.assertEqual(f.read(), "(version 1)\n" + rules)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_unchecked_annular_width(self):
+        os.environ["HYPERDRC"] = os.environ["HD_BIN"]
+        with open(self.board, "w") as board:
+            board.write("""(kicad_pcb (version 20241229) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+ (footprint "L:J" (layer "F.Cu") (at 0 0)
+  (pad "1" thru_hole custom (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu") (net "GND") (options (anchor circle)))
+  (pad "1" thru_hole circle (at 1.2 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu") (net "GND"))))""")
+        with open(os.path.splitext(self.board)[0] + ".kicad_dru", "w") as rules:
+            rules.write("(version 1) (rule ring (constraint annular_width (max 2mm)))")
+        messages = []
+        _, plugin = self.plugin(messages)
+        plugin.Run()
+        text = messages[-1][0]
+        self.assertTrue(text.startswith("The check is incomplete."), text)
+        self.assertIn("0 violations", text)
+        self.assertIn("annular width on 2 pad layer(s)", text)
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_run_end_to_end(self):

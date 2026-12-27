@@ -10,7 +10,29 @@
         "min_track_width": 0.0,
         "min_via_annular_width": 0.0,
         "min_via_diameter": 0.0
-      }
+      },
+      "drc_exclusions": [
+        [
+          "items_not_allowed|4007796|15999985|d0f948b4-ccc2-57d6-a936-1244092f4dd1|00000000-0000-0000-0000-000000000000",
+          "Rotated line start"
+        ],
+        [
+          "items_not_allowed|12007795|15999985|f7339e61-7028-56dd-b5af-80b299bd1090|00000000-0000-0000-0000-000000000000",
+          "Rotated line start"
+        ],
+        [
+          "items_not_allowed|8010380|15999973|1efbe42f-51a5-52ba-9f34-f3dbd320756f|00000000-0000-0000-0000-000000000000",
+          "Line start at half a nanometre"
+        ],
+        [
+          "items_not_allowed|14000000|6000000|cf13c2ca-9daf-528f-8c32-e4a90ec95728|00000000-0000-0000-0000-000000000000",
+          "Arc centre"
+        ],
+        [
+          "clearance|12267948|7000000|8c79a591-f0bf-5294-bb8d-45a46c5a8d98|cf13c2ca-9daf-528f-8c32-e4a90ec95728",
+          "Arc with a turned end"
+        ]
+      ]
     }
   },
   "meta": {

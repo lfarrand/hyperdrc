@@ -1,0 +1,2 @@
+(version 1)
+(rule force (condition "A.intersectsArea('cut') && !A.intersectsKeepout('cut')") (constraint disallow zone))

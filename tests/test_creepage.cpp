@@ -4,9 +4,11 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
-#include <numbers>
+#include <cstdlib>
 #include <limits>
+#include <numbers>
 #include <random>
 #include <stdexcept>
 
@@ -805,6 +807,35 @@ TEST_CASE("creepage: the witness is on the face the path runs on", "[creepage][r
     CHECK(over.distance == Approx(4.5 * MM).margin(kExact));
     CHECK(over.path.front().face == kWall);
     CHECK(over.source_piece == 0);
+    // Copper at the rim on both faces: the wall is all of the path. The witnesses are on
+    // opposite faces; the source has the same copper on the target's face, which does not touch
+    // the path's end there, further along the rim.
+    Piece along = rect(-1, 25, 1, 28), under = rect(-1, 10, 1, 20);
+    along.face = under.face = 1;
+    w.source = {along, rim_front};
+    w.target = {under};
+    Result straight = shortest(w, 1.5 * MM);
+    REQUIRE(straight.found);
+    CHECK(straight.distance == Approx(1 * MM).margin(kExact));
+    CHECK(straight.path.size() == 1);
+    CHECK(straight.source_piece == 1);
+    CHECK(straight.target_piece == 0);
+    for (Piece* p : {&w.source[0], &w.source[1], &w.target[0]}) p->face = 1 - p->face;
+    straight = shortest(w, 1.5 * MM);
+    REQUIRE(straight.found);
+    CHECK(straight.source_piece == 1);
+    CHECK(straight.target_piece == 0);
+    // Over the wall to other copper at the rim, and on from there: 1 + 2.
+    w.source = {rim_front};
+    w.target = {disc(3.5, 15, 0.5)};
+    w.target[0].face = 1;
+    w.bridges = {{under}};
+    Result by_bridge = shortest(w, 10 * MM);
+    REQUIRE(by_bridge.found);
+    CHECK(by_bridge.distance == Approx(3 * MM).margin(kExact));
+    CHECK(by_bridge.path.front().face == kWall);
+    CHECK(by_bridge.source_piece == 0);
+    CHECK(by_bridge.target_piece == 0);
 }
 
 TEST_CASE("creepage: over a wall, a conductor of several pieces is as near as its nearest pair", "[creepage][walls][review]") {
@@ -883,6 +914,393 @@ TEST_CASE("creepage: over a wall, a conductor of several pieces is as near as it
     }
     CHECK(found > 100);       // the cases do reach each other,
     CHECK(over_wall > 100);   // and across a wall
+}
+
+TEST_CASE("creepage: over a wall, copper behind a slot does not hide copper that can be reached", "[creepage][walls][review]") {
+    // The bottom edge has a short piece, x = 20.52 to 20.92. The source's disc at (20.72, 4.8) is
+    // its nearest copper to all of that piece, but a slot from x = 4 to 36 is between them. The
+    // way goes from the disc at (26, 2.2) over that piece to the target at (14, 1.8). Unfolded
+    // over the edge it is a straight line: 12 along, 2.2 + 1 + 1.8 = 5 across, so 13 between the
+    // centres and 13 - 0.3 - 0.2 = 12.5 between the discs. Over the slot's own wall it is more:
+    // 1.9 + 1 + 2.3 = 5.2 across.
+    Surface s;
+    s.outline = {{0, 0}, {20.52 * MM, 0}, {20.92 * MM, 0}, {40 * MM, 0}, {40 * MM, 30 * MM}, {0, 30 * MM}};
+    s.thickness = 1 * MM;
+    Obstacle cut;
+    cut.poly = rect(4, 4.1, 36, 4.2).poly;
+    s.obstacles = {cut};
+    const Piece behind = disc(20.72, 4.8, 0.5), reached = disc(26, 2.2, 0.3);
+    Piece target = disc(14, 1.8, 0.2);
+    target.face = 1;
+    s.target = {target};
+    for (bool first : {true, false}) {
+        s.source = first ? std::vector<Piece>{behind, reached} : std::vector<Piece>{reached, behind};
+        Result r = shortest(s, 40 * MM);
+        REQUIRE(r.found);
+        CHECK(std::abs(r.distance - 12.5 * MM) < 1);
+        CHECK(r.source_piece == (first ? 1 : 0));
+        // The crossing is in the short piece: 12 * 2.2 / 5 = 5.28 from the source's centre.
+        REQUIRE(r.path.size() == 3);
+        CHECK(r.path[1].face == kWall);
+        CHECK(r.path[1].from.x == Approx(20.72 * MM).margin(1000));
+        // The other way round, from the target's face.
+        std::swap(s.source, s.target);
+        for (auto* g : {&s.source, &s.target})
+            for (Piece& p : *g) p.face = 1 - p.face;
+        Result back = shortest(s, 40 * MM);
+        REQUIRE(back.found);
+        CHECK(std::abs(back.distance - 12.5 * MM) < 1);
+        std::swap(s.source, s.target);
+        for (auto* g : {&s.source, &s.target})
+            for (Piece& p : *g) p.face = 1 - p.face;
+    }
+    // The reachable disc alone: the same length.
+    s.source = {reached};
+    Result alone = shortest(s, 40 * MM);
+    REQUIRE(alone.found);
+    CHECK(std::abs(alone.distance - 12.5 * MM) < 1);
+    // The disc behind the slot alone: no way within 13 mm.
+    s.source = {behind};
+    CHECK_FALSE(shortest(s, 13 * MM).found);
+}
+
+TEST_CASE("creepage: over a wall, copper fully in a hole does not hide copper on the board", "[creepage][walls][review]") {
+    // A hole of radius 2 with a disc of the source inside it, not touching its wall: no way over
+    // the surface goes there. The source's other disc and the target are on one line from the
+    // hole's centre, 8 and 6 away: (8 - 2 - 0.5) + 1 + (6 - 2 - 0.5) = 10.
+    Surface s;
+    s.outline = {{0, 0}, {40 * MM, 0}, {40 * MM, 40 * MM}, {0, 40 * MM}};
+    s.thickness = 1 * MM;
+    s.obstacles = {hole(20, 20, 2)};
+    Piece target = disc(20, 26, 0.5);
+    target.face = 1;
+    s.source = {disc(20, 20, 1.5), disc(20, 28, 0.5)};
+    s.target = {target};
+    Result r = shortest(s, 40 * MM);
+    REQUIRE(r.found);
+    CHECK(std::abs(r.distance - 10 * MM) < 1);
+    CHECK(r.source_piece == 1);
+    // The same in a square cutout, in line with the middle of a side.
+    Obstacle square;
+    square.poly = rect(18, 18, 22, 22).poly;
+    s.obstacles = {square};
+    r = shortest(s, 40 * MM);
+    REQUIRE(r.found);
+    CHECK(std::abs(r.distance - 10 * MM) < 1);
+    // Copper that reaches over the wall is on it: 0 + 1 + 3.5.
+    for (double x : {20.0, 20.3}) {
+        s.source = {disc(x, 21.8, 0.5), disc(20, 28, 0.5)};
+        s.target[0].a = s.target[0].b = {x * MM, 26 * MM};
+        r = shortest(s, 40 * MM);
+        REQUIRE(r.found);
+        CHECK(std::abs(r.distance - 4.5 * MM) < 1);
+        CHECK(r.source_piece == 0);
+    }
+    // Copper only in the hole: no way.
+    s.source = {disc(20, 20, 1.5)};
+    CHECK_FALSE(shortest(s, 40 * MM).found);
+}
+
+TEST_CASE("creepage: over a wall, copper that is partly over a void", "[creepage][walls][review]") {
+    // A track that crosses the board's edge at (20, 0), 45 degrees from below left to above
+    // right, with no width. The target on the other face is at (10, 3), left of the crossing.
+    // Left of it the track is behind the edge: the nearest way from there to the track is through
+    // the air. The path starts at the crossing: unfolded, 10 along and 1 + 3 across.
+    Surface s;
+    s.outline = {{0, 0}, {40 * MM, 0}, {40 * MM, 30 * MM}, {0, 30 * MM}};
+    s.thickness = 1 * MM;
+    Piece target = disc(10, 3, 0.2);
+    target.face = 1;
+    s.target = {target};
+    Piece track;
+    track.a = {15 * MM, -5 * MM};
+    track.b = {25 * MM, 5 * MM};
+    s.source = {track};
+    Result r = shortest(s, 40 * MM);
+    REQUIRE(r.found);
+    CHECK(std::abs(r.distance - (std::hypot(10.0, 4.0) - 0.2) * MM) < 1);
+    // With a width of 0.6 the edge is on the track from x = 20 - 0.3 * sqrt(2).
+    s.source[0].r = 0.3 * MM;
+    r = shortest(s, 40 * MM);
+    REQUIRE(r.found);
+    CHECK(std::abs(r.distance - (std::hypot(10.0 - 0.3 * std::numbers::sqrt2, 4.0) - 0.2) * MM) < 1);
+    // The track the other way, from below right to above left: from the edge at x the track is
+    // (20 - x) / sqrt(2) away, on the board.
+    s.source[0].a = {25 * MM, -5 * MM};
+    s.source[0].b = {15 * MM, 5 * MM};
+    r = shortest(s, 40 * MM);
+    REQUIRE(r.found);
+    double want = std::numeric_limits<double>::infinity();
+    for (int i = 0; i <= 10000; ++i) {
+        const double x = 10 + i / 1000.0;
+        want = std::min(want, std::max(0.0, (20 - x) / std::numbers::sqrt2 - 0.3) + std::hypot(x - 10, 4.0) - 0.2);
+    }
+    CHECK(r.distance == Approx(want * MM).margin(100));
+    CHECK(r.distance <= want * MM + 1);
+}
+
+TEST_CASE("creepage: over the wall of a thin board, the two crossing points are searched together", "[creepage][walls][review]") {
+    // On a thin board the least length is where the points on the two edges are nearly opposite.
+    // Unfolded: 7 along and 2 + 0.05 + 1.3 across.
+    Surface s;
+    s.outline = {{0, 0}, {13.7 * MM, 0}, {40 * MM, 0}, {40 * MM, 30 * MM}, {0, 30 * MM}};
+    s.thickness = 0.05 * MM;
+    Piece target = disc(17, 1.3, 0.1);
+    target.face = 1;
+    for (double x : {10.0, 10.4, 11.1, 12.9}) {
+        s.source = {disc(x, 2, 0.1)};
+        s.target = {target};
+        Result r = shortest(s, 40 * MM);
+        REQUIRE(r.found);
+        CHECK(std::abs(r.distance - (std::hypot(17 - x, 3.35) - 0.2) * MM) < 1);
+    }
+}
+
+namespace {
+// A slow search over the walls that knows nothing of the engine: every wall is sampled, each
+// sample's straight way to each piece of copper is tested, and every pair of samples is tried.
+// Its paths are real, so its answer is never shorter than the shortest path (but it does not
+// turn corners on a face, and it is a little long between samples).
+struct SlowWalls {
+    const Surface& s;
+    double limit, step;
+    struct Core {
+        Vec a, b;
+        double r;
+    };
+
+    static bool inside(const std::vector<Vec>& poly, Vec p) {
+        bool in = false;
+        for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+            if ((poly[i].y > p.y) != (poly[j].y > p.y) &&
+                p.x < (poly[j].x - poly[i].x) * (p.y - poly[i].y) / (poly[j].y - poly[i].y) + poly[i].x)
+                in = !in;
+        return in;
+    }
+    static double rim(const std::vector<Vec>& poly, Vec p) {
+        double d = std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) d = std::min(d, closest_point_segment(p, poly[j], poly[i]).dist);
+        return d;
+    }
+    // Not more than 1 nm into any void, tested halfway between the places it meets an edge.
+    bool clear(Vec u, Vec v) const {
+        const Vec d = v - u;
+        if (length(d) < 2) return true;
+        std::vector<double> ts{0, 1};
+        auto ring = [&](const std::vector<Vec>& poly) {
+            for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+                const Vec e = poly[i] - poly[j];
+                const double den = cross(d, e);
+                if (den == 0) continue;
+                const double t = cross(poly[j] - u, e) / den, w = cross(poly[j] - u, d) / den;
+                if (t > 0 && t < 1 && w >= -1e-9 && w <= 1 + 1e-9) ts.push_back(t);
+            }
+        };
+        ring(s.outline);
+        for (const Obstacle& o : s.obstacles) {
+            if (!o.poly.empty()) ring(o.poly);
+            else if (closest_segments(u, v, o.a, o.b).dist < o.r - 1) return false;
+        }
+        std::sort(ts.begin(), ts.end());
+        for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
+            const Vec m = u + d * ((ts[i] + ts[i + 1]) / 2);
+            if (!inside(s.outline, m) && rim(s.outline, m) > 1) return false;
+            for (const Obstacle& o : s.obstacles)
+                if (!o.poly.empty() && inside(o.poly, m) && rim(o.poly, m) > 1) return false;
+        }
+        return true;
+    }
+    // Is x more than 1 nm into a void? A wall that a second hole cuts away is no place to be.
+    bool gone(Vec x) const {
+        if (!inside(s.outline, x) && rim(s.outline, x) > 1) return true;
+        for (const Obstacle& o : s.obstacles)
+            if (o.poly.empty() ? closest_point_segment(x, o.a, o.b).dist < o.r - 1 : inside(o.poly, x) && rim(o.poly, x) > 1) return true;
+        return false;
+    }
+    static std::vector<Core> cores(const std::vector<Piece>& ps) {
+        std::vector<Core> out;
+        for (const Piece& p : ps) {
+            if (p.poly.empty()) out.push_back({p.a, p.b, p.r});
+            for (std::size_t i = 0, j = p.poly.size() - 1; i < p.poly.size(); j = i++) out.push_back({p.poly[j], p.poly[i], 0});
+        }
+        return out;
+    }
+    double leg(const std::vector<Piece>& ps, const std::vector<Core>& cs, Vec x) const {
+        if (gone(x)) return limit;
+        for (const Piece& p : ps)
+            if (!p.poly.empty() && inside(p.poly, x)) return 0;
+        double best = limit;
+        for (const Core& c : cs) {
+            const Closest k = closest_point_segment(x, c.a, c.b);
+            const double len = std::max(0.0, k.dist - c.r);
+            if (len < best && (len == 0 || clear(k.pb + (x - k.pb) * (c.r / k.dist), x))) best = len;
+        }
+        return best;
+    }
+    // Infinite: none within the limit.
+    double operator()() const {
+        const std::vector<Core> from = cores(s.source), to = cores(s.target);
+        double best = std::numeric_limits<double>::infinity();
+        auto wall = [&](const std::vector<Vec>& at, const std::vector<double>& next) {  // next: arclength to the next sample
+            const std::size_t n = at.size();
+            std::vector<double> pos(n + 1, 0), f0(n), f1(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                pos[i + 1] = pos[i] + next[i];
+                f0[i] = leg(s.source, from, at[i]);
+                f1[i] = leg(s.target, to, at[i]);
+            }
+            for (std::size_t i = 0; i < n; ++i)
+                for (std::size_t j = 0; j < n && f0[i] < limit; ++j) {
+                    if (f1[j] >= limit) continue;
+                    const double ds = std::abs(pos[i] - pos[j]);
+                    best = std::min(best, f0[i] + std::hypot(std::min(ds, pos[n] - ds), s.thickness) + f1[j]);
+                }
+        };
+        std::vector<Vec> at;
+        std::vector<double> next;
+        auto line = [&](Vec a, Vec b) {
+            const int n = std::max(1, static_cast<int>(std::ceil(length(b - a) / step)));
+            for (int k = 0; k < n; ++k) {
+                at.push_back(a + (b - a) * (static_cast<double>(k) / n));
+                next.push_back(length(b - a) / n);
+            }
+        };
+        auto half = [&](Vec c, double r, double a0) {
+            const int n = std::max(8, static_cast<int>(std::ceil(std::numbers::pi * r / step)));
+            for (int k = 0; k < n; ++k) {
+                const double a = a0 + std::numbers::pi * k / n;
+                at.push_back(c + Vec{std::cos(a), std::sin(a)} * r);
+                next.push_back(std::numbers::pi * r / n);
+            }
+        };
+        auto ring = [&](const std::vector<Vec>& poly) {
+            for (std::size_t i = 0; i < poly.size(); ++i) line(poly[i], poly[(i + 1) % poly.size()]);
+        };
+        ring(s.outline);
+        wall(at, next);
+        for (const Obstacle& o : s.obstacles) {
+            at.clear();
+            next.clear();
+            if (!o.poly.empty()) {
+                ring(o.poly);
+            } else {
+                const Vec d = o.b - o.a;
+                const double a0 = std::atan2(d.y, d.x), len = length(d);
+                const Vec n = len > 0 ? Vec{-d.y, d.x} * (o.r / len) : Vec{};
+                half(o.b, o.r, a0 - std::numbers::pi / 2);
+                if (len > 0) line(o.b + n, o.a + n);
+                half(o.a, o.r, a0 + std::numbers::pi / 2);
+                if (len > 0) line(o.a - n, o.b - n);
+            }
+            wall(at, next);
+        }
+        return best <= limit ? best : std::numeric_limits<double>::infinity();
+    }
+};
+}  // namespace
+
+TEST_CASE("creepage: over walls, random boards against a slow search of all pieces", "[creepage][walls][review]") {
+    // Boards of 6 x 6 mm with copper anywhere: in holes, over edges, behind slots and cutouts.
+    // The answer is that of the nearest pair of single pieces, and no path of the sampled search
+    // is shorter. 600 boards; HD_CREEPAGE_CASES=4000 in the environment gives the 4,000 of
+    // docs/PLAN.md, item 100, of which these are the first.
+    constexpr double W = 6 * MM;
+    const char* asked = std::getenv("HD_CREEPAGE_CASES");
+    const int cases = asked ? std::atoi(asked) : 600;
+    REQUIRE(cases > 0);
+    int found = 0, over_wall = 0, sampled = 0, differ = 0;
+    for (unsigned it = 0; it < static_cast<unsigned>(cases); ++it) {
+        std::mt19937 rng(1000003u * it + 7);
+        auto u = [&](double a, double b) { return a + (b - a) * (rng() / 4294967296.0); };
+        auto pick = [&](unsigned n) { return static_cast<int>(rng() % n); };
+        Surface s;
+        switch (pick(4)) {
+        case 0: s.outline = {{0, 0}, {W, 0}, {W, W}, {0, W}}; break;
+        case 1:  // nearly round: many short pieces
+            for (int i = 0, n = 7 + pick(6); i < n; ++i) {
+                const double a = 2 * std::numbers::pi * i / n;
+                s.outline.push_back({W / 2 + W / 2 * std::cos(a), W / 2 + W / 2 * std::sin(a)});
+            }
+            break;
+        case 2:  // the bottom edge in short pieces
+            for (int i = 0, n = 3 + pick(4); i <= n; ++i) s.outline.push_back({W * i / n, 0});
+            s.outline.push_back({W, W});
+            s.outline.push_back({0, W});
+            break;
+        default:  // a notch
+            s.outline = {{0, 0}, {W, 0}, {W, W}, {W * .6, W}, {W * .6, W * .5}, {W * .4, W * .5}, {W * .4, W}, {0, W}};
+        }
+        const double thick[] = {0.2, 0.8, 1.6};
+        s.thickness = thick[pick(3)] * MM;
+        for (int n = 1 + pick(2); n > 0; --n) {
+            Obstacle o;
+            Vec p{u(0, W), u(0, W)};
+            const int kind = pick(4);
+            if (kind == 0) {
+                o.a = o.b = p;
+                o.r = u(.2, 1) * MM;
+            } else if (kind < 3) {  // a slot, often along the bottom edge
+                double a = u(0, 2 * std::numbers::pi);
+                if (pick(2)) {
+                    a = 0;
+                    p.y = u(.3, 1.5) * MM;
+                }
+                o.a = p;
+                o.b = p + Vec{std::cos(a), std::sin(a)} * (u(.5, 5) * MM);
+                o.r = u(.05, .4) * MM;
+            } else {
+                const double a = pick(2) ? 0 : u(0, 1.5);
+                const Vec e{std::cos(a), std::sin(a)}, x = e * (u(.3, 3) * MM), y = Vec{-e.y, e.x} * (u(.1, 1.5) * MM);
+                o.poly = {p, p + x, p + x + y, p + y};
+            }
+            s.obstacles.push_back(o);
+        }
+        auto piece = [&](int face) {
+            Piece p;
+            p.face = face;
+            Vec q{u(0, W), u(0, W)};
+            if (pick(4) == 0) {  // in or near a hole
+                const Obstacle& o = s.obstacles[static_cast<std::size_t>(pick(static_cast<unsigned>(s.obstacles.size())))];
+                q = (o.poly.empty() ? o.a : (o.poly[0] + o.poly[2]) * .5) + Vec{u(-1, 1) * MM, u(-1, 1) * MM};
+            }
+            const int kind = pick(6);
+            if (kind == 5) {
+                const double w = u(.3, 2) * MM;
+                p.poly = {q, q + Vec{w, .2 * w}, q + Vec{.3 * w, w}};
+            } else {
+                p.a = p.b = q;
+                if (kind > 2) p.b = q + Vec{u(-2, 2) * MM, u(-2, 2) * MM};
+                p.r = u(.05, .4) * MM;
+            }
+            return p;
+        };
+        for (int n = 1 + pick(3); n > 0; --n) s.source.push_back(piece(0));
+        for (int n = 1 + pick(3); n > 0; --n) s.target.push_back(piece(1));
+        const double limit = u(1, 3) * MM, none = std::numeric_limits<double>::infinity();
+        const Result r = shortest(s, limit);
+        const double mine = r.found ? r.distance : none;
+        double pairs = none;
+        for (const Piece& a : s.source)
+            for (const Piece& b : s.target) {
+                Surface t = s;
+                t.source = {a};
+                t.target = {b};
+                if (const Result q = shortest(t, limit); q.found) pairs = std::min(pairs, q.distance);
+            }
+        const double slow = SlowWalls{s, limit, 0.2 * MM}();
+        INFO("case " << it << ": " << mine << ", pairs of pieces " << pairs << ", sampled " << slow);
+        const bool same = (mine == none && pairs == none) || std::abs(mine - pairs) <= 2;
+        CHECK(same);
+        CHECK(mine <= slow + 5);
+        differ += !same || mine > slow + 5;
+        found += r.found;
+        sampled += slow < none;
+        for (const auto& st : r.path) over_wall += st.face == kWall;
+    }
+    CHECK(differ == 0);
+    CHECK(found > cases / 3);      // the cases do reach each other,
+    CHECK(over_wall > cases / 3);  // across a wall,
+    CHECK(sampled > cases / 3);    // and the slow search too
 }
 
 TEST_CASE("creepage: over a wall into copper that reaches the rim", "[creepage][walls][review]") {

@@ -1,0 +1,5 @@
+(version 1)
+(rule forward (condition "A.NetName == 'Forward'") (constraint length (min 9.421014mm) (max 9.421014mm)))
+(rule reverse (condition "A.NetName == 'Reverse'") (constraint length (min 9.420128mm) (max 9.420128mm)))
+(rule span (condition "A.NetName == 'Span'") (constraint length (min 8.08mm) (max 8.08mm)))
+(rule delay (condition "A.Type == 'Pad' && A.Pad_To_Die_Delay == 2mm") (constraint disallow pad))

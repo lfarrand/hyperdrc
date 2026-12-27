@@ -223,6 +223,35 @@ TEST_CASE("custom disallow rules: kinds, layers, severities, holes", "[drc][dru]
     CHECK_THAT(describe(b, v[0]), ContainsSubstring("barred by rule 'b'"));
 }
 
+TEST_CASE("a rule on the fields of a footprint", "[drc][dru]") {
+    Pcb p(false);
+    auto part = [&](const std::string& ref, int x, const std::string& voltage) {
+        p.raw("(footprint \"L:X\" (layer \"F.Cu\") (at " + std::to_string(x) + " 10) (property \"Reference\" \"" + ref + "\")" + voltage +
+              " (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"N\")))");
+    };
+    part("R1", 10, "(property \"Voltage\" \"230V\")");
+    part("R2", 20, "(property \"Voltage\" \"12V\")");
+    part("R3", 30, "");
+    part("R4", 40, "(property \"Voltage\" \"230V\")");
+    Board b = read_board(p.str());
+    auto found = [&](const std::string& condition, const std::string& what) {
+        Rules r = with_rules(b, "(version 1)\n(rule x (condition \"" + condition + "\") (constraint disallow " + what + "))\n");
+        std::vector<int> out;
+        for (int threads : {1, 4}) {
+            DrcResult res = check(b, r, threads);
+            std::vector<int> now;
+            for (const Violation& v : barred(res)) now.push_back(v.items[0].index);
+            if (threads == 1) out = now;
+            else CHECK(now == out);
+        }
+        return out;
+    };
+    CHECK(found("A.getField('Voltage') == '230V'", "footprint") == std::vector<int>{0, 3});
+    CHECK(found("A.getField('Voltage') != '230V'", "footprint") == std::vector<int>{1, 2});
+    CHECK(found("A.getField('Voltage') == '230V'", "pad").empty());        // a pad has no fields
+    CHECK(found("A.getField('Voltage') == ''", "pad").size() == 4);
+}
+
 TEST_CASE("area functions in rule conditions", "[drc][dru][area]") {
     Pcb p(false);
     p.raw(area("fast", "\"F.Cu\" \"B.Cu\"", 5, 5, 25, 25, "", "0000aaaa-0000-4000-8000-000000000001"));
@@ -253,6 +282,24 @@ TEST_CASE("area functions in rule conditions", "[drc][dru][area]") {
     CHECK(count(check(b, keep), "track_width") == 3);
 }
 
+TEST_CASE("enclosedByArea needs a nonempty track polygon", "[drc][dru][area]") {
+    Pcb p(false);
+    p.raw(area("assembly", "\"F.Cu\"", 3, 3, 35, 26));
+    p.segment(8, 6, 18, 6, 0.000001, "F.Cu", "thin");
+    p.segment(8, 8, 18, 8, 0.000002, "F.Cu", "wide");
+    p.arc(8, 16, 13, 11, 18, 16, 0.000001, "F.Cu", "curve");
+    Board b = read_board(p.str());
+    Rules r = with_rules(b, "(version 1)\n(rule fine (condition \"A.enclosedByArea('assembly')\") (constraint track_width (min 0.1mm)))\n");
+    std::vector<int> tracks;
+    for (const auto& v : check(b, r).violations) {
+        if (v.type != "track_width") continue;
+        REQUIRE(v.items.size() == 1);
+        tracks.push_back(v.items.front().index);
+    }
+    std::sort(tracks.begin(), tracks.end());
+    CHECK(tracks == std::vector<int>{1, 2});
+}
+
 TEST_CASE("courtyard functions in rule conditions", "[drc][dru][area]") {
     Pcb p(false);
     p.raw(fp("U1", 50, 15, -5, -3, 5, 3));
@@ -268,8 +315,10 @@ TEST_CASE("courtyard functions in rule conditions", "[drc][dru][area]") {
     };
     CHECK(count("A.intersectsCourtyard('U1')") == 1);
     CHECK(count("A.intersectsCourtyard('U*')") == 2);
-    CHECK(count("A.intersectsFrontCourtyard('U*')") == 1);
-    CHECK(count("A.intersectsBackCourtyard('U*')") == 1);
+    // The front courtyard is the footprint's own front: B.CrtYd for U2, which is on the back.
+    CHECK(count("A.intersectsFrontCourtyard('U*')") == 2);
+    CHECK(count("A.intersectsFrontCourtyard('U2')") == 1);
+    CHECK(count("A.intersectsBackCourtyard('U*')") == 0);
     CHECK(count("A.intersectsBackCourtyard('U1')") == 0);
     CHECK(count("A.intersectsCourtyard('L:U2')") == 1);  // by library id
     CHECK(count("A.intersectsCourtyard('X9')") == 0);
@@ -324,14 +373,118 @@ TEST_CASE("enclosedByArea: an area on one layer, an item on several", "[drc][dru
     CHECK(check(b, i).violations.empty());  // intersectsArea needs the area on the layer under test
 }
 
-TEST_CASE("area functions the checker can't answer leave the rule not applied", "[dru][area]") {
-    RuleFile f = parse_rule_file("(version 1)\n(rule a (condition \"A.intersectsArea('A')\") (constraint clearance (min 1mm)))\n"
-                                 "(rule b (condition \"A.intersectsCourtyard('B')\") (constraint clearance (min 1mm)))\n",
-                                 {{"F.Cu"}, {"B.Cu"}});
-    REQUIRE(f.rules.size() == 2);
-    CHECK_FALSE(f.rules[0].applied());
-    CHECK_THAT(f.rules[0].not_applied[0], ContainsSubstring("intersectsArea('A')"));
-    CHECK_FALSE(f.rules[1].applied());
+namespace {
+
+// A pour whose fill is given apart from its outline.
+std::string pour(const std::string& net, const std::string& layer, const std::string& outline, const std::string& fill,
+                 const std::string& id) {
+    return "(zone (net \"" + net + "\") (layer \"" + layer + "\") (uuid \"" + id + "\") (fill yes) (polygon " + outline +
+           ") (filled_polygon (layer \"" + layer + "\") " + fill + "))";
+}
+
+// The uuids of the items of each finding of a type, under one rule.
+std::vector<std::string> found(const Board& b, const std::string& rule, const std::string& type, int threads = 1) {
+    std::vector<std::string> out;
+    for (const Violation& v : check(b, with_rules(b, "(version 1)\n" + rule + "\n"), threads).violations) {
+        if (v.type != type) continue;
+        std::string s;
+        for (const ItemRef& r : v.items) {
+            const std::size_t i = static_cast<std::size_t>(r.index);
+            const std::string id = r.kind == ItemKind::Track ? b.tracks[i].uuid : r.kind == ItemKind::Via ? b.vias[i].uuid
+                                   : r.kind == ItemKind::Zone ? b.zones[i].uuid : r.kind == ItemKind::Pad ? b.pads[i].uuid
+                                   : r.kind == ItemKind::Edge ? b.edges[i].uuid : b.footprints[i].uuid;
+            s += (s.empty() ? "" : "+") + id;
+        }
+        out.push_back(s);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+using Found = std::vector<std::string>;
+
+}  // namespace
+
+TEST_CASE("'A' and 'B' as an area: a pour of the pair", "[drc][dru][area]") {
+    // Three pours with the same fill, a track 0.4 mm left of each: inside the outline, crossing
+    // it, and outside it.
+    Pcb p(false, 2);
+    p.raw(pour("P", "F.Cu", pts(0, 0, 8, 10), pts(2, 2, 6, 8), "in"));
+    p.segment(1.5, 3, 1.5, 7, 0.2, "F.Cu", "T1", "t-in");
+    p.raw(pour("P", "F.Cu", pts(11.5, 0, 18, 10), pts(12, 2, 16, 8), "cross"));
+    p.segment(11.5, 3, 11.5, 7, 0.2, "F.Cu", "T2", "t-cross");
+    p.raw(pour("P", "F.Cu", pts(22, 0, 28, 10), pts(22, 2, 26, 8), "out"));
+    p.segment(21.5, 3, 21.5, 7, 0.2, "F.Cu", "T3", "t-out");
+    Board b = read_board(p.str());
+    auto under = [&](const std::string& cond, int threads = 1) {
+        return found(b, "(rule x (condition \"" + cond + "\") (constraint clearance (min 0.5mm)))", "clearance", threads);
+    };
+    const Found meets{"t-cross+cross", "t-in+in"}, inside{"t-in+in"};
+    for (int threads : {1, 4}) {
+        CHECK(under("A.intersectsArea('B')", threads) == meets);
+        CHECK(under("B.intersectsArea('A')", threads) == meets);
+        CHECK(under("A.intersectsKeepout('B')", threads) == meets);
+        CHECK(under("A.insideArea('B')", threads) == meets);
+        CHECK(under("A.enclosedByArea('B')", threads) == inside);
+    }
+    CHECK(under("A.intersectsArea('A')").empty());
+    CHECK(under("B.enclosedByArea('B')").empty());
+    CHECK(under("A.intersectsCourtyard('B')").empty());
+    CHECK(under("A.intersectsArea('B') && A.NetName == 'P'").empty());  // the pour isn't in the track
+    CHECK(under("A.intersectsArea('B') && B.NetName == 'P'") == meets);
+    CHECK(found(b, "(rule x (condition \"A.intersectsArea('A') || A.intersectsArea('B')\") (constraint disallow track zone))",
+                "items_not_allowed").empty());  // one item: no pair
+}
+
+TEST_CASE("'A' and 'B' as an area: on the layer under test, and between pours", "[drc][dru][area]") {
+    Pcb p(false, 2);
+    p.raw("(via (at 5 5) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net \"V\") (uuid \"via\"))");
+    p.raw(pour("P", "In1.Cu", pts(4, 0, 12, 10), pts(5.7, 2, 11, 8), "over"));
+    p.raw(pour("P", "In2.Cu", pts(5.7, 2, 11, 8), pts(5.7, 2, 11, 8), "beside"));
+    // Two pours, one in the corner of the other's L, 0.3 mm apart; outlines overlapping or not.
+    auto ell = [](double x) {
+        std::ostringstream s;
+        s << "(pts (xy " << x << " 20) (xy " << x + 10 << " 20) (xy " << x + 10 << " 21) (xy " << x + 1 << " 21) (xy " << x + 1
+          << " 30) (xy " << x << " 30))";
+        return s.str();
+    };
+    p.raw(pour("Q", "F.Cu", pts(0, 20, 10, 30), ell(0), "l1"));
+    p.raw(pour("R", "F.Cu", pts(3, 23, 7, 27), pts(1.3, 21.3, 6, 26), "s1"));
+    p.raw(pour("Q", "F.Cu", ell(20), ell(20), "l2"));
+    p.raw(pour("R", "F.Cu", pts(23, 23, 27, 27), pts(21.3, 21.3, 26, 26), "s2"));
+    p.raw("(zone (net 0) (net_name \"\") (layers \"F.Cu\") (uuid \"none\") (name \"none\") (fill yes))");  // no outline
+    Board b = read_board(p.str());
+    auto under = [&](const std::string& cond) {
+        return found(b, "(rule x (condition \"" + cond + "\") (constraint clearance (min 0.5mm)))", "clearance");
+    };
+    CHECK(under("A.intersectsArea('B') && A.NetName == 'V'") == Found{"via+over"});
+    CHECK(under("A.intersectsArea('B') && A.NetName == 'R'") == Found{"l1+s1"});
+    CHECK(under("A.intersectsKeepout('B') && A.NetName == 'R'") == Found{"l1+s1"});
+    CHECK(under("A.enclosedByArea('B') && A.NetName == 'R'") == Found{"l1+s1"});
+    CHECK(under("A.enclosedByArea('B') && A.NetName == 'Q'").empty());
+}
+
+TEST_CASE("'A' as a courtyard: a footprint's own", "[drc][dru][area]") {
+    Pcb p(false);
+    p.raw(fp("F", 5, 5, -2, -2, 2, 2));
+    p.raw(fp("B", 15, 5, -2, -2, 2, 2, true));
+    p.raw("(footprint \"L:X\" (layer \"F.Cu\") (uuid \"fp-X\") (at 25 5) (property \"Reference\" \"X\") (fp_rect (start -2 -2) (end 2 2) "
+          "(stroke (width 0.05)) (layer \"B.CrtYd\")))");   // on the front, a courtyard on the back only, no pads
+    p.raw("(footprint \"L:N\" (layer \"F.Cu\") (uuid \"fp-N\") (at 35 5) (property \"Reference\" \"N\") "
+          "(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"pad-N\")))");  // no courtyard
+    Board b = read_board(p.str());
+    auto under = [&](const std::string& cond) {
+        return found(b, "(rule x (condition \"" + cond + "\") (constraint disallow footprint pad))", "items_not_allowed");
+    };
+    CHECK(under("A.intersectsCourtyard('A')") == Found{"fp-B", "fp-F", "fp-X"});
+    CHECK(under("A.insideCourtyard('A')") == Found{"fp-B", "fp-F", "fp-X"});
+    // The front courtyard is the footprint's own front: the back of the board for one placed there.
+    CHECK(under("A.intersectsFrontCourtyard('A')") == Found{"fp-B", "fp-F"});
+    CHECK(under("A.insideFrontCourtyard('A')") == Found{"fp-B", "fp-F"});
+    CHECK(under("A.intersectsBackCourtyard('A')") == Found{"fp-X"});
+    CHECK(under("A.insideBackCourtyard('A')") == Found{"fp-X"});
+    CHECK(under("A.intersectsCourtyard('B')").empty());  // no other item, and not the footprint B
+    CHECK(under("A.intersectsArea('A')").empty());
 }
 
 TEST_CASE("area conditions are evaluated on every layer of a pair", "[drc][dru][area]") {
@@ -376,6 +529,99 @@ TEST_CASE("NPTH slots as outline: one finding per pad, whatever the pad order", 
                                      [](const Violation& v) { return v.type == "copper_edge_clearance"; });
         INFO("slot first: " << slot_first);
         CHECK(n == 2);
+    }
+}
+
+TEST_CASE("custom rules see the component classes of footprints", "[drc][classes]") {
+    auto cls = [](const std::string& names) { return "(component_classes " + names + ")"; };
+    Pcb p(false);
+    p.raw(fp("N1", 10, 10, -2, -2, 2, 2));
+    p.raw(fp("C1", 20, 10, -2, -2, 2, 2, false, cls("(class \"one\")")));
+    p.raw(fp("C2", 30, 10, -2, -2, 2, 2, false, cls("(class \"two\") (class \"one\")")));
+    p.raw(fp("B1", 40, 10, -2, -2, 2, 2, true, cls("(class) (class (x)) (other \"one\")")));
+    p.via(21.5, 10, 0.6, 0.3, "V").via(11.5, 10, 0.6, 0.3, "V");
+    Board b = read_board(p.str());
+    REQUIRE(b.footprints.size() == 4);
+    CHECK(b.footprints[0].component_classes.empty());
+    CHECK(b.footprints[1].component_classes == std::vector<std::string>{"one"});
+    CHECK(b.footprints[2].component_classes == std::vector<std::string>{"two", "one"});
+    CHECK(b.footprints[3].component_classes.empty());
+
+    auto found = [&](const std::string& condition, const std::string& what, std::shared_ptr<const ClassAssignments> a = nullptr) {
+        Rules r = with_rules(b, "(version 1) (rule x (condition \"" + condition + "\") (constraint disallow " + what + "))");
+        r.class_assignments = std::move(a);
+        const std::size_t n = barred(check(b, r)).size();
+        CHECK(barred(check(b, r, 4)).size() == n);
+        return n;
+    };
+    CHECK(found("A.hasComponentClass('one')", "pad") == 2);
+    CHECK(found("A.ComponentClass == 'one,two'", "pad") == 1);
+    CHECK(found("A.ComponentClass == ''", "pad") == 2);
+    CHECK(found("A.hasComponentClass('two')", "footprint") == 1);
+    CHECK(found("A.memberOfFootprint('C1')", "footprint") == 0);  // KiCad: a footprint isn't in itself
+    CHECK(found("A.intersectsCourtyard('${Class:one}')", "via") == 1);
+    CHECK(found("A.intersectsCourtyard('${Class:two}')", "via") == 0);
+
+    auto a = std::make_shared<ClassAssignments>();
+    a->list.push_back({"back", compile_condition("A.Layer == 'B.Cu'", ConditionFor::Assignment)});
+    a->list.push_back({"two", compile_condition("A.Reference == '*1' && A.Orientation == 0 deg", ConditionFor::Assignment)});
+    CHECK(found("A.hasComponentClass('back')", "pad", a) == 1);
+    CHECK(found("A.hasComponentClass('two')", "pad", a) == 4);
+    CHECK(found("A.ComponentClass == 'back,two'", "pad", a) == 1);
+}
+
+TEST_CASE("KiCad's footprint angles run from -180 to 180", "[drc][classes]") {
+    for (const auto& [at, angle] : {std::pair{"0", "0"}, {"90", "90"}, {"180", "180"}, {"-180", "180"}, {"270", "-90"}, {"-270", "90"}, {"450", "90"}}) {
+        Pcb p(false);
+        p.raw(std::string("(footprint \"L:R\" (layer \"F.Cu\") (at 0 0 ") + at +
+              ") (property \"Reference\" \"R1\") (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\")))");
+        Board b = read_board(p.str());
+        Rules r = with_rules(b, "(version 1) (rule x (condition \"A.hasComponentClass('t')\") (constraint disallow pad))");
+        auto a = std::make_shared<ClassAssignments>();
+        a->list.push_back({"t", compile_condition(std::string("A.Orientation == ") + angle + " deg", ConditionFor::Assignment)});
+        r.class_assignments = a;
+        INFO(at);
+        CHECK(barred(check(b, r)).size() == 1);
+    }
+}
+
+TEST_CASE("the outline graphics and slots of a footprint know its component classes", "[drc][classes]") {
+    Pcb p(false);
+    auto cutout = [](const std::string& ref, double x, const std::string& extra) {
+        std::ostringstream o;
+        o << "(footprint \"L:" << ref << "\" (layer \"F.Cu\") (at " << x << " 0) (property \"Reference\" \"" << ref << "\") " << extra
+          << " (fp_circle (center 0 0) (end 1 0) (layer \"Edge.Cuts\") (uuid \"c" << ref << "\"))"
+          << " (pad \"\" np_thru_hole oval (at 5 0) (size 1 2) (drill oval 1 2) (layers \"*.Cu\") (uuid \"s" << ref << "\")))";
+        return o.str();
+    };
+    p.raw(cutout("E1", 0, "(component_classes (class \"cutout\"))"));
+    p.raw(cutout("E2", 20, ""));
+    for (double x : {0.0, 5.0, 20.0, 25.0}) p.segment(x - 0.5, 1.7, x + 0.5, 1.7, 0.2, "F.Cu", "T");  // 0.6 away
+    p.edge_rect(-10, -10, 40, 10);
+    Board b = read_board(p.str());
+    const auto of = [&](int f) { return std::count_if(b.edges.begin(), b.edges.end(), [&](const EdgeSeg& e) { return e.footprint == f; }); };
+    CHECK(of(0) > 0);
+    CHECK(of(1) == of(0));
+    CHECK(of(-1) == 4);
+    Rules r = with_rules(b, "(version 1) (rule c (condition \"A.hasComponentClass('cutout')\") (constraint edge_clearance (min 1mm)))");
+    for (int threads : {1, 4}) {
+        const DrcResult res = check(b, r, threads);
+        REQUIRE(res.violations.size() == 2);
+        for (const auto& v : res.violations) {
+            CHECK(v.type == "copper_edge_clearance");
+            CHECK(v.actual == Approx(600000).margin(30000));
+            CHECK(v.pos.x < to_nm(12));
+        }
+    }
+    // To a rule, a milled slot is its pad, not a graphic (checked with KiCad 10.0.9).
+    for (const auto& [type, n] : {std::pair{"Pad", 2}, {"Graphic", 2}}) {
+        INFO(type);
+        const DrcResult res = check(b, with_rules(b, std::string("(version 1) (rule t (condition \"A.Type == '") + type + "'\") (constraint edge_clearance (min 1mm)))"));
+        CHECK(res.violations.size() == static_cast<std::size_t>(n));
+        for (const auto& v : res.violations) {
+            REQUIRE(v.outline >= 0);
+            CHECK((v.items[static_cast<std::size_t>(v.outline)].kind == ItemKind::Pad) == (std::string(type) == "Pad"));
+        }
     }
 }
 
@@ -441,11 +687,14 @@ TEST_CASE("group and sheet membership in the checker", "[drc][dru][groups]") {
         std::sort(out.begin(), out.end());
         return out;
     };
-    using Found = std::vector<std::string>;
     // a pad is in its footprint's group, unless a group inside the footprint has it
     CHECK(found("A.memberOfGroup('in')") == Found{"footprint U1", "footprint U3", "pad U1", "track 0", "via 0"});
     CHECK(found("A.memberOfGroup('out')") == found("A.memberOfGroup('in')"));
     CHECK(found("A.memberOfGroup('pins')") == Found{"pad U3"});
+    for (const std::string name : {"in", "out", "pins", "p?ns", "IN", "none"}) {  // KiCad's old name for it
+        INFO(name);
+        CHECK(found("A.memberOf('" + name + "')") == found("A.memberOfGroup('" + name + "')"));
+    }
     CHECK(found("A.memberOfSheet('/power')") == Found{"footprint U1", "pad U1"});
     CHECK(found("A.memberOfSheetOrChildren('/power')") == Found{"footprint U1", "footprint U2", "pad U1", "pad U2"});
     CHECK(found("A.memberOfSheet('/')") == Found{"footprint U3", "pad U3"});
@@ -555,6 +804,12 @@ TEST_CASE("Only evaluated thermal and creepage calls can prime a later disallow"
         opt.creepage = creep;
         opt.threads = 1;
         const auto count = barred(run_drc(board, rules, opt)).size();
+        opt.checks = CheckSet::none();
+        opt.checks.add(vt::kNotAllowed);
+        const auto only = run_drc(board, rules, opt);
+        CHECK(barred(only).size() == count);
+        CHECK(only.creepage_searches == 0);
+        CHECK(only.violations.size() == count);
         return count;
     };
     CHECK(hits("Area", "Keepout", false) == 2);
@@ -744,14 +999,27 @@ TEST_CASE("Keepouts reuse only the zone queries made by enabled checks", "[drc][
     const auto board = load_board(dir / "zone_query_providers.kicad_pcb");
     auto rules = with_rules(board, hd::test::read_file(dir / "zone_query_providers.kicad_dru"));
     rules.severities.erase("starved_thermal");  // undo the default in ignore_dangling
-    const auto hits = [&](const std::string& disabled) {
+    const auto hits = [&](const std::string& disabled, bool only = false, bool creepage = true) {
         auto r = rules;
         if (!disabled.empty()) r.severities[disabled] = "ignore";
         DrcOptions opt;
         opt.creepage_kicad = true;
         opt.threads = 1;
+        opt.creepage = creepage;
+        if (only) {
+            opt.checks = CheckSet::none();
+            opt.checks.add(vt::kNotAllowed);
+        }
+        const auto result = run_drc(board, r, opt);
+        if (only) {
+            CHECK(result.creepage_pairs == 0);
+            CHECK(result.creepage_searches == 0);
+            CHECK(result.removed.empty());
+            CHECK_FALSE(result.thermals_unchecked);
+            CHECK(result.violations.size() == barred(result).size());
+        }
         std::vector<int> found;
-        for (const auto& v : barred(run_drc(board, r, opt))) {
+        for (const auto& v : barred(result)) {
             REQUIRE(v.items.size() == 1);
             REQUIRE(v.items.front().kind == ItemKind::Zone);
             found.push_back(v.items.front().index);
@@ -761,6 +1029,9 @@ TEST_CASE("Keepouts reuse only the zone queries made by enabled checks", "[drc][
     };
     // Each pour precedes its keepout. The first three pads are on the
     // pour's net. Only the fourth pad has a creepage path to its pour.
+    for (const auto* disabled : {"", "starved_thermal", "creepage", "copper_edge_clearance"})
+        CHECK(hits(disabled, true) == hits(disabled));
+    CHECK(hits("", true, false) == std::vector<int>{0, 2, 4, 8});
     CHECK(hits("") == std::vector<int>{0, 2, 4, 6, 8});
     CHECK(hits("starved_thermal") == std::vector<int>{6, 8});
     CHECK(hits("creepage") == std::vector<int>{0, 2, 4, 8});

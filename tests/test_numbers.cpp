@@ -116,7 +116,15 @@ TEST_CASE("each number in the fixture boards matches strtod", "[numbers]") {
         INFO(entry.path().string());
         std::ifstream file(entry.path());
         REQUIRE(file);
-        const std::string text{std::istreambuf_iterator<char>(file), {}};
+        std::string text{std::istreambuf_iterator<char>(file), {}};
+        if (entry.path().filename() == "legacy_teardrop.kicad_pcb") {
+            // The board reader repairs KiCad 9's missing bracket. The raw S-expression reader must reject it.
+            CHECK_THROWS_AS(parse_sexpr(text), ParseError);
+            CHECK(read_board(text).tracks.size() == 2);
+            const auto at = text.find(")filter_ratio ");
+            REQUIRE(at != std::string::npos);
+            text.insert(at + 1, "(");
+        }
         count += compare_atoms(parse_sexpr(text));
     }
     CHECK(count > 1000);

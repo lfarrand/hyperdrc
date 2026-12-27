@@ -1,0 +1,51 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.3,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0
+      },
+      "drc_exclusions": [
+        [
+          "copper_edge_clearance|9700000|0|17251653-c965-54aa-a2ee-81f887871f93|c622972a-b151-5787-a4c0-4607a1e59ceb",
+          "panel tab"
+        ],
+        [
+          "copper_edge_clearance|20300000|0|17251653-c965-54aa-a2ee-81f887871f93|7a75127d-2f4a-5bfe-bda6-df2ab079eac9",
+          "panel tab"
+        ],
+        [
+          "copper_edge_clearance|30000000|0|17251653-c965-54aa-a2ee-81f887871f93|251308b4-d31a-56e2-a1ae-59a4b70410a6",
+          "panel tab"
+        ]
+      ]
+    }
+  },
+  "meta": {
+    "filename": "edge_markers.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      }
+    ],
+    "meta": {
+      "version": 4
+    }
+  }
+}

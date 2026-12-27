@@ -1,0 +1,155 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0
+      }
+    }
+  },
+  "meta": {
+    "filename": "component_classes.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      }
+    ],
+    "meta": {
+      "version": 4
+    }
+  },
+  "component_class_settings": {
+    "assignments": [
+      {
+        "component_class": "byref",
+        "conditions_operator": "ALL",
+        "conditions": {
+          "REFERENCE": {
+            "primary": " R1, R2,R3 "
+          }
+        }
+      },
+      {
+        "component_class": "byfp",
+        "conditions_operator": "ALL",
+        "conditions": {
+          "FOOTPRINT": {
+            "primary": "hyperdrc:R2"
+          }
+        }
+      },
+      {
+        "component_class": "back",
+        "conditions_operator": "ALL",
+        "conditions": {
+          "SIDE": {
+            "primary": "Back"
+          }
+        }
+      },
+      {
+        "component_class": "turned",
+        "conditions_operator": "ALL",
+        "conditions": {
+          "SIDE": {
+            "primary": "Front"
+          },
+          "ROTATION": {
+            "primary": "90"
+          }
+        }
+      },
+      {
+        "component_class": "rot270",
+        "conditions_operator": "ALL",
+        "conditions": {
+          "ROTATION": {
+            "primary": "270"
+          }
+        }
+      },
+      {
+        "component_class": "rotm90",
+        "conditions_operator": "ALL",
+        "conditions": {
+          "ROTATION": {
+            "primary": "-90"
+          }
+        }
+      },
+      {
+        "component_class": "custom",
+        "conditions_operator": "ALL",
+        "conditions": {
+          "CUSTOM": {
+            "primary": "A.Reference == '*4' && A.Type == 'Footprint'"
+          }
+        }
+      },
+      {
+        "component_class": "either",
+        "conditions_operator": "ANY",
+        "conditions": {
+          "REFERENCE": {
+            "primary": "R1"
+          },
+          "ROTATION": {
+            "primary": "Any"
+          },
+          "SIDE": {
+            "primary": "Back"
+          }
+        }
+      },
+      {
+        "component_class": "one",
+        "conditions_operator": "ALL",
+        "conditions": {
+          "REFERENCE": {
+            "primary": "C3,R3"
+          }
+        }
+      },
+      {
+        "component_class": "sheet",
+        "conditions_operator": "ALL",
+        "conditions": {
+          "SHEET_NAME": {
+            "primary": "/power/"
+          }
+        }
+      },
+      {
+        "component_class": "group",
+        "conditions_operator": "ALL",
+        "conditions": {
+          "CUSTOM": {
+            "primary": "A.memberOfGroup('G*')"
+          }
+        }
+      }
+    ],
+    "meta": {
+      "version": 0
+    },
+    "sheet_component_classes": {
+      "enabled": false
+    }
+  }
+}

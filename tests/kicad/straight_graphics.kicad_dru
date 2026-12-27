@@ -1,0 +1,2 @@
+(version 1)
+(rule deny (layer outer) (constraint disallow graphic))

@@ -197,6 +197,23 @@ TEST_CASE("kicad_int: arcs accept equality against a segment but exclude it agai
     CHECK_FALSE(arc_collision(end, end, 0, 0));
 }
 
+TEST_CASE("kicad_int: one track end faces the arc at the exact clearance limit", "[kicad_int]") {
+    auto arc = semicircle(0, 10000, 100);
+    auto line = stroke({0, 10400}, {0, 11000}, 200);
+    const P expected{0, 10000};
+    CHECK(arc_segment_marker(arc, line, 100, 100) == expected);
+    std::swap(line.a, line.b);
+    CHECK(arc_segment_marker(arc, line, 100, 100) == expected);
+    CHECK_FALSE(arc_segment_marker(arc, line, 99, 100));
+    CHECK_FALSE(arc_segment_marker(arc, line, 100, 99));
+    CHECK_FALSE(arc_segment_marker(arc, arc, 100, 100));
+    CHECK_FALSE(arc_segment_marker(semicircle(0, 10000, 100, true), line, 100, 100));
+    CHECK_FALSE(arc_segment_marker(arc, stroke({10400, 0}, {11000, 0}, 200), 100, 100));
+    CHECK_FALSE(arc_segment_marker(arc, stroke({0, 10300}, {0, 11000}, 200), 100, 0));
+    line.a.y = 1000000001;
+    CHECK_FALSE(arc_segment_marker(arc, line, 100, 100));
+}
+
 TEST_CASE("kicad_int: arc pairs adjust both witnesses in order", "[kicad_int]") {
     const auto a = semicircle(0, 10000, 100);
     const auto b = semicircle(0, 10400, 200);

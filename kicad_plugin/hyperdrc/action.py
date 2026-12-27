@@ -56,14 +56,17 @@ def run_check(binary, board, project, run=subprocess.run):
 
 def summary(report, limit=MAX_LISTED):
     """Human summary of a hyperdrc report."""
-    v = report.get("violations", [])
+    found = report.get("violations", [])
+    v = [item for item in found if not item.get("excluded")]  # excluded in KiCad: not a violation
     counts = report.get("counts", {})
     head = "%d violation%s" % (len(v), "" if len(v) == 1 else "s")
     if counts:
         head += " (" + ", ".join("%s: %d" % kv for kv in sorted(counts.items())) + ")"
+    if len(found) > len(v):
+        head += ", %d excluded" % (len(found) - len(v))
     lines = [head + " in %.3f s." % report.get("seconds", 0.0)]
     if report.get("complete") is False:
-        lines.append("The check is incomplete. Run KiCad's DRC.")
+        lines.insert(0, "The check is incomplete.")
     for item in v[:limit]:
         lines.append("  " + item.get("description", item.get("type", "?")))
     if len(v) > limit:
@@ -84,6 +87,8 @@ def summary(report, limit=MAX_LISTED):
         unchecked.append("%d net length(s)" % stats["net_lengths_unchecked"])
     if stats.get("items_not_checked"):
         unchecked.append("%d items of a kind HyperDRC does not check" % stats["items_not_checked"])
+    if stats.get("annular_widths_unchecked"):
+        unchecked.append("annular width on %d pad layer(s)" % stats["annular_widths_unchecked"])
     if unchecked:
         lines.append("")
         lines.append("Not checked yet: %s. Run KiCad's DRC for those." % ", ".join(unchecked))

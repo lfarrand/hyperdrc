@@ -27,10 +27,11 @@ const std::vector<Check>& all_checks() {
         {vt::kHoleClearance, kNetItems | kZoneFills},
         {vt::kHoleToHole, kNetItems},
         {vt::kHolesColocated, kNetItems},
-        {vt::kIsolated, kNetItems | kZoneFills},
+        {vt::kIsolated, kNetItems | kZoneFills | kText},
         // A footprint is in a keepout by its courtyard, a zone by its fill.
-        {vt::kNotAllowed, kNetItems | kZoneFills | kCourtyards},
-        {vt::kLength, kNetItems},
+        // A zone can reuse earlier edge, thermal and creepage rule queries.
+        {vt::kNotAllowed, kNetItems | kZoneFills | kCourtyards | kOutline | kText},
+        {vt::kLength, kNetItems | kText},
         {vt::kMalformedCourtyard, kNetItems | kCourtyards},
         {vt::kMicroviaDrill, kNetItems},
         {vt::kMirroredFront, kNetItems | kText},
@@ -39,21 +40,22 @@ const std::vector<Check>& all_checks() {
         {vt::kNonmirroredBack, kNetItems | kText},
         {vt::kNpthInCourtyard, kNetItems | kCourtyards},
         {vt::kPthInCourtyard, kNetItems | kCourtyards},
+        // A footprint zone fill can join pads in different net-tie groups.
         {vt::kShorting, kNetItems},
-        {vt::kSkew, kNetItems},
-        {vt::kStarved, kNetItems},
+        {vt::kSkew, kNetItems | kText},
+        {vt::kStarved, kNetItems | kText},
         {vt::kTextHeight, kNetItems | kText},
         {vt::kTextThickness, kNetItems | kText},
-        {vt::kViaCount, kNetItems | kZoneFills},
+        {vt::kViaCount, kNetItems | kZoneFills | kText},
         {vt::kTrackAngle, kNetItems},
-        {vt::kTrackDangling, kNetItems | kZoneFills},
+        {vt::kTrackDangling, kNetItems | kZoneFills | kText},
         {vt::kViaCentre, kNetItems},
         {vt::kPostMachined, kNetItems},
         {vt::kTrackSegmentLength, kNetItems},
         {vt::kTrackWidth, kNetItems},
         {vt::kTracksCrossing, kNetItems},
-        {vt::kUnconnected, kNetItems | kZoneFills},
-        {vt::kViaDangling, kNetItems | kZoneFills},
+        {vt::kUnconnected, kNetItems | kZoneFills | kText},
+        {vt::kViaDangling, kNetItems | kZoneFills | kText},
         {vt::kViaDiameter, kNetItems},
     };
     return table;
@@ -112,12 +114,23 @@ Reads rule_reads(const RuleFile& f) {
     Reads r = 0;
     for (const auto& rule : f.rules) {
         if (!rule.condition) continue;
-        for (const auto& call : rule.condition->area_calls)
+        if (!rule.condition->path_calls.empty()) r |= reads::kNetItems | reads::kText;
+        for (const auto& call : rule.condition->area_calls) {
             if (call.first >= AreaFn::IntersectsCourtyard) r |= reads::kCourtyards;
+            if (call.first != AreaFn::IntersectsArea && call.first != AreaFn::IntersectsKeepout) continue;
+            // Even an unselected provider can set the first intersection
+            // answer for a later constraint on the same pour and layer.
+            for (const auto& k : rule.constraints) {
+                if (k.type == Constraint::Creepage) r |= reads::kOutline | reads::kText;
+                if (k.type == Constraint::EdgeClearance) r |= reads::kOutline;
+            }
+        }
         if (!rule.condition->area_calls.empty()) {
             for (const auto& c : rule.constraints)
                 if (c.type == Constraint::Creepage || c.type == Constraint::EdgeClearance) r |= reads::kOutline;
         }
+        for (AreaFn fn : rule.condition->area_item_calls)
+            if (fn >= AreaFn::IntersectsCourtyard) r |= reads::kCourtyards;
     }
     return r;
 }

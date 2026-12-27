@@ -26,8 +26,9 @@ add_executable(hd_tests
   test_drc.cpp
   test_drc_pads.cpp
   test_via_centre.cpp
-  test_kicad_int.cpp
   test_kicad_arc.cpp
+  test_kicad_collide.cpp
+  test_exclusions.cpp
   test_kicad_arc_collide.cpp
   test_kicad_int.cpp
   test_drc_zones.cpp
@@ -45,7 +46,11 @@ add_executable(hd_tests
   test_creepage.cpp
   test_report.cpp
   test_limits.cpp
+  test_sarif.cpp
+  test_kicad_report.cpp
   test_cli.cpp
+  test_severity.cpp
+  test_baseline.cpp
   test_timing.cpp
   test_fuzz.cpp
   test_sexpr_mutator.cpp
@@ -68,6 +73,7 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME python_kicad_union COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_kicad_union.py)
   add_test(NAME python_tools COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_tools.py)
   set_tests_properties(python_tools PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_check_severity COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_check_severity.py)
   add_test(NAME python_plugin COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_plugin.py)
   set_tests_properties(python_plugin PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
   add_test(NAME python_release_gate COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_release_gate.py)
@@ -102,6 +108,14 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME python_corpus COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_corpus.py)
   add_test(NAME python_shrink_board COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_shrink_board.py)
   set_tests_properties(python_shrink_board PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_sarif COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_sarif.py)
+  set_tests_properties(python_sarif PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_baseline COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_baseline.py)
+  set_tests_properties(python_baseline PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_kicad_report COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_kicad_report.py)
+  set_tests_properties(python_kicad_report PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_ci COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci.py)
+  set_tests_properties(python_ci PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
   add_test(NAME python_docs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_docs.py)
   add_test(NAME python_plan_graph COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_plan_graph.py)
   # The scripts of tests/kicad. These tests do not run KiCad.

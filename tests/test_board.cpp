@@ -5,6 +5,9 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
 
 #include "fixtures.hpp"
 #include "hd/board.hpp"
@@ -181,6 +184,96 @@ TEST_CASE("reads every kind of board outline", "[board]") {
     CHECK(b.edges.front().item == 0);
     CHECK(b.edges[3].item == 0);
     CHECK(it->item == 1);
+}
+
+TEST_CASE("an outline rectangle with rounded corners", "[board][footprint]") {
+    // Sides and arcs as KiCad divides it, in a ring: each piece ends where the next one starts.
+    auto ring = [](const Board& b) {
+        for (std::size_t i = 0; i < b.edges.size(); ++i) {
+            const Vec end = b.edges[i].b, next = b.edges[(i + 1) % b.edges.size()].a;
+            CHECK(length(end - next) == 0);
+        }
+        CHECK(b.edge_items == 1);
+    };
+    auto rect = [](const std::string& body) {
+        Pcb p;
+        p.raw("(gr_rect " + body + " (layer \"Edge.Cuts\") (uuid \"r\"))");
+        return read_board(p.str());
+    };
+    // The arcs: centre and radius (to 10 nm: the three points are whole nanometres) and the
+    // direction of the middle of each.
+    auto arcs = [](const Board& b) {
+        std::vector<std::array<double, 5>> out;
+        for (const auto& e : b.edges) {
+            if (!e.curved) continue;
+            const double t = e.geom.a0 + e.geom.sweep / 2;
+            auto to = [](double v, double unit) { return std::round(v / unit) * unit; };
+            const Arc& g = e.geom;
+            out.push_back({to(g.c.x, 10) / 1e6, to(g.c.y, 10) / 1e6, to(g.r, 10) / 1e6, std::round(std::cos(t) * 100) / 100, std::round(std::sin(t) * 100) / 100});
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    using Arcs = std::vector<std::array<double, 5>>;
+    const Arcs quarters = {{2, 3, 1, -0.71, -0.71}, {2, 6, 1, -0.71, 0.71}, {10, 3, 1, 0.71, -0.71}, {10, 6, 1, 0.71, 0.71}};
+    for (const char* ends : {"(start 1 2) (end 11 7)", "(start 11 7) (end 1 2)", "(start 1 7) (end 11 2)"}) {
+        INFO(ends);
+        const Board b = rect(std::string(ends) + " (radius 1) (fill no)");
+        ring(b);
+        CHECK(b.edges.size() == 8);
+        CHECK(arcs(b) == quarters);
+        CHECK_FALSE(b.incomplete_geometry);
+        for (const auto& e : b.edges)
+            if (e.curved) CHECK(e.geom.sweep == Approx(std::numbers::pi / 2));
+    }
+    // Two half circles when a side has no straight part. The radius is at most half a side.
+    for (const char* radius : {"2", "9"}) {
+        const Board wide = rect(std::string("(start 0 0) (end 10 4) (fill no) (radius ") + radius + ")");
+        ring(wide);
+        CHECK(wide.edges.size() == 4);
+        CHECK(arcs(wide) == Arcs{{2, 2, 2, -1, 0}, {8, 2, 2, 1, 0}});
+        const Board tall = rect(std::string("(start 0 0) (end 4 10) (fill no) (radius ") + radius + ")");
+        ring(tall);
+        CHECK(tall.edges.size() == 4);
+        CHECK(arcs(tall) == Arcs{{2, 2, 2, 0, -1}, {2, 8, 2, 0, 1}});
+        const Board round = rect(std::string("(start 0 0) (end 4 4) (fill no) (radius ") + radius + ")");
+        ring(round);
+        CHECK(round.edges.size() == 2);
+        CHECK(arcs(round) == Arcs{{2, 2, 2, -1, 0}, {2, 2, 2, 1, 0}});
+    }
+    // An odd width in nanometres: KiCad cuts half of it down, and a side of 1 nm stays.
+    const Board odd = rect("(start 0 0) (end 4.000001 10) (radius 3) (fill no)");
+    ring(odd);
+    CHECK(odd.edges.size() == 8);
+    // No rounding: the plain rectangle.
+    for (const char* radius : {"", "(radius 0)", "(radius -1)", "(radius 0.0000001)"}) {
+        const Board b = rect(std::string("(start 0 0) (end 4 10) ") + radius);
+        ring(b);
+        CHECK(b.edges.size() == 4);
+        CHECK(arcs(b).empty());
+    }
+    // In a footprint. Turned by 90 degrees, KiCad turns the corners and divides the result.
+    auto in_footprint = [](const char* at) {
+        Pcb p;
+        p.raw(std::string("(footprint \"F\" (layer \"F.Cu\") (at ") + at +
+              ") (fp_rect (start 0 0) (end 10 5) (radius 1) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\")))");
+        return read_board(p.str());
+    };
+    const Board turned = in_footprint("20 30 90");  // x 20 to 25, y 20 to 30
+    ring(turned);
+    CHECK(arcs(turned) == Arcs{{21, 21, 1, -0.71, -0.71}, {21, 29, 1, -0.71, 0.71}, {24, 21, 1, 0.71, -0.71}, {24, 29, 1, 0.71, 0.71}});
+    CHECK_FALSE(turned.incomplete_geometry);
+    // At another angle KiCad makes a polygon, and a filled rectangle is measured as one: the arcs
+    // stay, but the board is not certified.
+    const Board askew = in_footprint("20 30 30");
+    ring(askew);
+    CHECK(arcs(askew).size() == 4);
+    const Board filled = rect("(start 1 2) (end 11 7) (radius 1) (stroke (width 0.05) (type solid)) (fill yes)");
+    CHECK(arcs(filled) == quarters);
+    for (const Board* b : {&askew, &filled}) {
+        CHECK(b->incomplete_geometry);
+        CHECK(has_note(*b, "rounded Edge.Cuts rectangle not fully checked"));
+    }
 }
 
 TEST_CASE("board-level errors", "[board]") {
@@ -1204,4 +1297,83 @@ TEST_CASE("filled_polygon falls back to full parsing on whitespace after '(' or 
     CHECK(bad.incomplete_geometry);
     CHECK(has_note(bad, "zone fill with a vertex other than xy not checked"));
     CHECK(bad.zones.at(0).fills.empty());
+}
+
+namespace {
+// The one footprint of a board of this version, with this content.
+Footprint footprint_with(const std::string& body, const std::string& version = "20241229") {
+    Pcb p;
+    p.raw("(footprint \"L:F\" (layer \"F.Cu\") (at 1 1)\n" + body + ")");
+    Board b = read_board(with_version(p.str(), version));
+    REQUIRE(b.footprints.size() == 1);
+    return b.footprints[0];
+}
+std::vector<std::string> field_names(const Footprint& f) {
+    std::vector<std::string> out;
+    for (const auto& x : f.fields) out.push_back(x.name);
+    return out;
+}
+using Names = std::vector<std::string>;
+}  // namespace
+
+TEST_CASE("footprint fields", "[board][footprint]") {
+    Footprint f = footprint_with(R"X(
+        (property "Reference" "U3" (at 0 0) (layer "F.SilkS"))
+        (property "Value" "10µF \"x\" (a)" (at 0 0) (layer "F.Fab") (hide yes))
+        (property "Voltage" "230V" (at 0 0) (layer "F.Fab") (hide yes) (effects (font (size 1 1))))
+        (property "Empty" "")
+        (property "On copper" "c" (at 0 0) (layer "F.Cu"))
+        (property "Voltage" "400V")
+        (property "voltage" "12V")
+        (property "ki_fp_filters" "C_*") (property "Footprint" "L:F")
+        (property "Sheetname" "kept") (property "No text")
+        (property Bare text))X");
+    CHECK(f.reference == "U3");
+    CHECK(field_names(f) == Names{"Reference", "Value", "Datasheet", "Description", "Voltage", "Empty", "On copper", "voltage", "Sheetname", "Bare"});
+    CHECK(f.field("Reference") == "U3");
+    CHECK(f.field("Value") == "10µF \"x\" (a)");
+    CHECK(f.field("Voltage") == "400V");  // the last one of that name
+    CHECK(f.field("voltage") == "12V");
+    CHECK(f.field("On copper") == "c");
+    CHECK(f.field("Bare") == "text");
+    CHECK(f.field("Empty").empty());
+    CHECK(f.field("Datasheet").empty());
+    CHECK(f.field("VOLTAGE").empty());
+    CHECK(f.field("Footprint").empty());
+    CHECK(f.field("").empty());
+    CHECK(field_names(footprint_with("")) == Names{"Reference", "Value", "Datasheet", "Description"});
+}
+
+TEST_CASE("footprint fields without a name are numbered from 42", "[board][footprint]") {
+    Footprint f = footprint_with(R"X((property "A" "a") (property "" "b") (property "" "c") (property "Field43" "d"))X");
+    CHECK(field_names(f) == Names{"Reference", "Value", "Datasheet", "Description", "A", "Field43", "Field44"});
+    CHECK(f.field("Field43") == "d");
+    CHECK(f.field("Field44") == "c");
+}
+
+TEST_CASE("footprint fields of older files", "[board][footprint]") {
+    const std::string body = R"X(
+        (property "Sheetfile" "a.kicad_sch") (property "Sheet file" "a") (property "Sheetname" "n") (property "Sheet name" "n")
+        (property "ki_keywords" "k") (property "ki_locked" "") (property "ki_description" "A part") (property "Tol" "1%")
+        (fp_text reference "R1" (at 0 0) (layer "F.SilkS"))
+        (fp_text value locked "%R 4k7 %V%V" (at 0 0) (layer "F.Fab"))
+        (fp_text user "shown, does not hide" (at 0 0) (layer "F.Fab"))
+        (fp_text user "h1" (at 0 0) (layer "F.Fab") hide)
+        (fp_text user locked "h2" (at 0 0) (layer "F.Cu") (hide yes))
+        (fp_text user "h3" (at 0 0) (layer "F.Fab") (effects (font (size 1 1)) hide))
+        (fp_text user "h4" (at 0 0) (layer "F.Fab") (hide no)))X";
+    Footprint f = footprint_with(body, "20221018");
+    CHECK(f.reference == "R1");
+    CHECK(f.field("Value") == "${REFERENCE} 4k7 ${VALUE}${VALUE}");
+    CHECK(f.field("Description") == "A part");
+    CHECK(field_names(f) == Names{"Reference", "Value", "Datasheet", "Description", "Tol", "Field5", "Field6", "Field7"});
+    CHECK(f.field("Field5") == "h1");
+    CHECK(f.field("Field6") == "h2");
+    CHECK(f.field("Field7") == "h3");
+    // from KiCad 8 on, those properties are fields
+    f = footprint_with(body, "20240108");
+    CHECK(f.field("ki_description") == "A part");
+    CHECK(f.field("Sheet file") == "a");
+    CHECK(f.field("Description").empty());
+    CHECK(f.fields.size() == 4 + 8 + 3);
 }

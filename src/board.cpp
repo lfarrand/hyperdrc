@@ -14,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -34,6 +35,12 @@
 #include "sexpr_parallel.hpp"
 
 namespace hd {
+
+std::string_view Footprint::field(std::string_view name) const {
+    for (const FootprintField& f : fields)
+        if (f.name == name) return f.text;
+    return {};
+}
 
 bool Footprint::has_attribute(std::string_view a) const {
     return std::find(attributes.begin(), attributes.end(), a) != attributes.end();
@@ -435,9 +442,9 @@ public:
             if (h == "segment" || h == "arc") ++tracks;
             else if (h == "via") ++vias;
             else if (h == "net" && n.size() >= 3) {
-                const std::string name = version_ < 20210606 ? new_overbar(n.atom_at(2)) : n.atom_at(2);
-                net_table_[n.atom_at(1)] = name;
-                b_.net_id(name);  // the nets in the table's order, as KiCad numbers them
+                net_table_[n.atom_at(1)] = b_.declared_nets.size();
+                b_.declared_nets.push_back(version_ < 20210606 ? new_overbar(n.atom_at(2)) : n.atom_at(2));
+                b_.net_id(b_.declared_nets.back());  // the nets in the table's order, as KiCad numbers them
             }
         }
         b_.tracks.reserve(tracks);
@@ -453,10 +460,10 @@ public:
             else if (h == "via") read_via(c);
             else if (h == "gr_line" || h == "gr_arc" || h == "gr_circle" || h == "gr_rect" || h == "gr_poly" || h == "gr_curve") read_graphic(c);
             else if (h == "gr_text" || h == "gr_text_box") {
-                if ((b_.read & reads::kCopperGraphics) && own_layer_is_copper(c, true)) unread("text", c.line);
+                if ((b_.read & reads::kText) && own_layer_is_copper(c, true)) unread("text", c.line);
                 if (b_.read & reads::kText) read_text(c, -1, Placement{});
             } else if (unchecked_kind(h)) {
-                if (b_.read & reads::kCopperGraphics) read_unchecked(c, "");
+                if (b_.read & reads::kText) read_unchecked(c, "");
                 if (b_.read & reads::kText) {
                     if (h == "dimension") {
                         read_dimension(c, -1, Placement{});
@@ -484,7 +491,7 @@ private:
     std::string_view text_;
     StageTimes* times_ = nullptr;  // fills are timed on their own
     Notes notes_;
-    std::map<std::string, std::string> net_table_;
+    std::map<std::string, std::size_t> net_table_;
     std::set<std::string> layer_names_;  // every layer the board has, copper or not
     Stackup stackup_;                    // for the depth of counterbores and countersinks
     int next_edge_item_ = 0;
@@ -610,6 +617,7 @@ private:
                 if (copper_order_key(name, key)) {
                     cu.emplace_back(key, name, user);
                 } else {
+                    if (name == "Edge.Cuts") b_.edge_user_name = user;
                     b_.other_layers.emplace_back(name, user);
                     if (version_ < 20200922 && l.size() > 2 && !l.items[2].is_list) {
                         // KiCad 5 let the user rename a copper layer, and wrote only the new name.
@@ -804,7 +812,7 @@ private:
     int net_value(const std::string& name, bool quoted, int line) {
         if (!quoted && !net_table_.empty()) {
             auto it = net_table_.find(name);
-            if (it != net_table_.end()) return b_.net_id(it->second);
+            if (it != net_table_.end()) return b_.net_id(b_.declared_nets[it->second]);
             if (is_unsigned_int(name)) notes_.add("net number not in the net table, treated as its own net", line);
         }
         if (!quoted && name == "0") return 0;  // KiCad's "no net" code
@@ -1446,7 +1454,34 @@ private:
             t.kind = Text::Dimension;
             if (const auto* type = parent->find("type"); type && type->atom_at(1) == "leader") t.kind = Text::Leader;
             if (t.uuid.empty()) t.uuid = uuid_of(*parent);
-            if (const auto* pts = parent->find("pts")) at = pts->find("xy");
+            if (const auto* pts = parent->find("pts")) {
+                at = pts->find("xy");
+                // PCB_DIM_ALIGNED measures between the two points, even when the saved
+                // label has fewer decimal places. The report uses the displayed label.
+                const auto* type = parent->find("type");
+                const auto* format = parent->find("format");
+                if (type && type->atom_at(1) == "aligned" && format && format->find("units") &&
+                    format->find("units")->atom_at(1) == "2" && !format->find("override_value")) {
+                    const auto ends = pts->find_all("xy");
+                    const auto* digits = format->find("precision");
+                    const auto places = digits ? digits->number_at(1) : 4;
+                    if (ends.size() == 2 && places >= 0 && places <= 5) {
+                        std::ostringstream label;
+                        label.precision(static_cast<int>(places));
+                        label << std::fixed << std::round(length(point(*ends[1]) - point(*ends[0]))) / 1e6;
+                        t.value = label.str();
+                        if (flag(format->find("suppress_zeroes")) && places > 0) {
+                            while (t.value.back() == '0') t.value.pop_back();
+                            if (t.value.back() == '.') t.value.pop_back();
+                        }
+                        const auto* suffix = format->find("units_format");
+                        if (!suffix || suffix->atom_at(1) == "1") t.value += " mm";
+                        else if (suffix->atom_at(1) == "2") t.value += " (mm)";
+                        if (const auto* prefix = format->find("prefix")) t.value = prefix->atom_at(1) + t.value;
+                        if (const auto* end = format->find("suffix")) t.value += end->atom_at(1);
+                    }
+                }
+            }
         } else if (parent) {
             t.kind = Text::Cell;
             layer = parent->find("layer");
@@ -1525,10 +1560,83 @@ private:
         b_.texts.push_back(std::move(t));
     }
 
+    // An arc of the outline as KiCad places it: the centre is found in the footprint's own frame,
+    // then turned.
+    void add_drawn_arc(const SNode& n, int item, Vec s, Vec m, Vec e, const Placement& place) {
+        Arc a;
+        bool curved = false;
+        const bool straight = kicad_straight_arc(s, m, e);
+        if (!straight && (make_arc(s, m, e, a) || (s.x == e.x && s.y == e.y))) {
+            const DrawnArc d = drawn_arc(s, m, e);
+            const ArcPoints q = shape_arc_points({place(d.centre), place(d.start), place(d.end)});
+            curved = make_kicad_arc(q.start, q.mid, q.end, a);
+        }
+        add_edge(n, item, place(s), place(e), curved ? &a : nullptr);
+        b_.edges.back().straight_arc = straight;
+    }
+
+    // EDA_SHAPE::SetCornerRadius: at most half of the shorter side, in whole nm.
+    static double corner_radius(double r, Vec a, Vec b) {
+        return std::clamp(r, 0.0, std::floor(std::min(std::abs(b.x - a.x), std::abs(b.y - a.y)) / 2));
+    }
+
+    // A rectangle with rounded corners (r > 0), as KiCad divides it (ROUNDRECT::TransformToPolygon):
+    // sides and quarter circles, or two half circles when a side has no straight part. The pieces
+    // go round in one direction, each from the end of the one before.
+    void add_round_rect(const SNode& n, int item, Vec a, Vec b, double r, const Placement& place) {
+        // KiCad turns the two corners by a multiple of 90 degrees and divides the result. At
+        // other angles it makes a polygon first, and then turns that. A filled rectangle is
+        // measured as a polygon too.
+        const bool square = std::fmod(place.angle, 90.0) == 0;
+        const bool polygon = !square || fill_of(n, "rect", stroke_width(n), true);
+        if (polygon) {
+            b_.incomplete_geometry = true;
+            notes_.add("rounded Edge.Cuts rectangle not fully checked: KiCad measures a polygon", n.line);
+        }
+        if (square) {
+            a = place(a);
+            b = place(b);
+        }
+        const Placement last = square ? Placement{} : place;
+        const Vec lo{std::min(a.x, b.x), std::min(a.y, b.y)}, hi{std::max(a.x, b.x), std::max(a.y, b.y)};
+        auto side = [&](Vec from, Vec to) {
+            if (from.x == to.x && from.y == to.y) return;  // a circle has no sides
+            add_edge(n, item, last(from), last(to));
+        };
+        auto arc = [&](Vec c, Vec from, Vec to, Vec out) {  // `out`: the direction of its middle
+            const Vec mid{std::round(c.x + out.x * r), std::round(c.y + out.y * r)};
+            add_drawn_arc(n, item, from, mid, to, last);
+        };
+        constexpr double h = 0.70710678118654752440;  // M_SQRT1_2
+        const double x0 = lo.x + r, x1 = hi.x - r, y0 = lo.y + r, y1 = hi.y - r;  // the arcs' centres
+        if (y0 == y1) {
+            side({x0, lo.y}, {x1, lo.y});
+            arc({x1, y0}, {x1, lo.y}, {x1, hi.y}, {1, 0});
+            side({x1, hi.y}, {x0, hi.y});
+            arc({x0, y0}, {x0, hi.y}, {x0, lo.y}, {-1, 0});
+        } else if (x0 == x1) {
+            arc({x0, y0}, {lo.x, y0}, {hi.x, y0}, {0, -1});
+            side({hi.x, y0}, {hi.x, y1});
+            arc({x0, y1}, {hi.x, y1}, {lo.x, y1}, {0, 1});
+            side({lo.x, y1}, {lo.x, y0});
+        } else {
+            side({x0, lo.y}, {x1, lo.y});
+            arc({x1, y0}, {x1, lo.y}, {hi.x, y0}, {h, -h});
+            side({hi.x, y0}, {hi.x, y1});
+            arc({x1, y1}, {hi.x, y1}, {x1, hi.y}, {h, h});
+            side({x1, hi.y}, {x0, hi.y});
+            arc({x0, y1}, {x0, hi.y}, {lo.x, y1}, {-h, h});
+            side({lo.x, y1}, {lo.x, y0});
+            arc({x0, y0}, {lo.x, y0}, {x0, lo.y}, {-h, -h});
+        }
+    }
+
     // An outline graphic (gr_* or fp_* on Edge.Cuts), placed.
     void add_outline(const SNode& n, const Placement& place) {
         const std::string h = n.head().substr(3);  // gr_ or fp_
         int item = next_edge_item_;
+        const std::size_t first_piece = b_.edges.size();
+        std::optional<Vec> rect_position;
         if (h == "line") {
             add_edge(n, item, place(point(req(n, "start"))), place(point(req(n, "end"))));
         } else if (h == "arc") {
@@ -1537,16 +1645,8 @@ private:
                 notes_.add("outline arc in the pre-KiCad-6 format (no mid point) skipped: checks against the board outline are not complete", n.line);
                 return;
             }
-            // As KiCad places it: the centre is found in the footprint's own frame, then turned.
             const Vec s = point(req(n, "start")), m = point(req(n, "mid")), e = point(req(n, "end"));
-            Arc a;
-            bool curved = false;
-            if (!kicad_straight_arc(s, m, e) && (make_arc(s, m, e, a) || (s.x == e.x && s.y == e.y))) {
-                const DrawnArc d = drawn_arc(s, m, e);
-                const ArcPoints q = shape_arc_points({place(d.centre), place(d.start), place(d.end)});
-                curved = make_kicad_arc(q.start, q.mid, q.end, a);
-            }
-            add_edge(n, item, place(s), place(e), curved ? &a : nullptr);
+            add_drawn_arc(n, item, s, m, e, place);
         } else if (h == "circle") {
             Vec c = place(point(req(n, "center")));
             const Vec end = place(point(req(n, "end")));
@@ -1568,8 +1668,18 @@ private:
             b_.edges.back().controls = std::pair{points[1], points[2]};
         } else if (h == "rect") {
             Vec a = point(req(n, "start")), b = point(req(n, "end"));
-            Vec pts[] = {place(a), place({b.x, a.y}), place(b), place({a.x, b.y}), place(a)};
-            for (int i = 0; i < 4; ++i) add_edge(n, item, pts[i], pts[i + 1]);
+            const SNode* radius = n.find("radius");
+            const double r = radius ? corner_radius(coord(*radius, 1), a, b) : 0;
+            // EDA_SHAPE::getPosition returns the start of a rectangle. Rotation
+            // by a non-cardinal angle makes a polygon, which uses its first vertex.
+            if (std::fmod(place.angle, 90.0) == 0) rect_position = place(a);
+            else if (r == 0) rect_position = place({std::min(a.x, b.x), std::min(a.y, b.y)});
+            if (r > 0) {
+                add_round_rect(n, item, a, b, r, place);
+            } else {
+                Vec pts[] = {place(a), place({b.x, a.y}), place(b), place({a.x, b.y}), place(a)};
+                for (int i = 0; i < 4; ++i) add_edge(n, item, pts[i], pts[i + 1]);
+            }
         } else if (h == "poly") {  // straight runs between points, arcs where given; closed
             Vec first{}, last{};
             bool any = false;
@@ -1606,6 +1716,14 @@ private:
             return;
         }
         b_.edge_shapes.push_back(graphic_shape(n, edge_footprint_, place, true));
+        if (first_piece < b_.edges.size()) {
+            Vec at = b_.edges[first_piece].a;
+            if (h == "circle") at = b_.edges[first_piece].geom.c;
+            else if (h == "arc" && !b_.edges[first_piece].straight_arc)
+                at = place(drawn_arc(point(req(n, "start")), point(req(n, "mid")), point(req(n, "end"))).centre);
+            else if (rect_position) at = *rect_position;
+            for (std::size_t i = first_piece; i < b_.edges.size(); ++i) b_.edges[i].at = at;
+        }
         ++next_edge_item_;
         ++b_.edge_items;
     }
@@ -2463,8 +2581,64 @@ private:
         b_.zones.push_back(std::move(z));
     }
 
+    // A footprint's (property NAME TEXT ...) or (fp_text KIND TEXT ...), put in its fields as
+    // KiCad 10.0.9 does (pcb_io_kicad_sexpr_parser.cpp). `own` counts the fields it added.
+    void read_field(const SNode& n, Footprint& fp, int& own) {
+        SNode raw_atoms[4];
+        std::span<const SNode> atoms = n.items;
+        std::string_view raw;
+        if (n.skipped) {
+            raw = text_.substr(n.raw_begin, n.raw_end - n.raw_begin);
+            atoms = {raw_atoms, leading_atoms(raw, raw_atoms)};
+        }
+        const bool property = n.head() == "property";
+        std::size_t at = 2;
+        // KiCad 7 and older: (fp_text user locked "text" ...).
+        if (!property && atoms.size() > 2 && !atoms[2].is_list && !atoms[2].quoted && atoms[2].atom == "locked") at = 3;
+        if (atoms.size() <= at || atoms[1].is_list || atoms[at].is_list) return;
+        std::string name = n.skipped ? std::move(raw_atoms[1].atom) : atoms[1].atom;
+        std::string text = n.skipped ? std::move(raw_atoms[at].atom) : atoms[at].atom;
+        auto set = [&](std::string_view field) {
+            for (FootprintField& f : fp.fields)
+                if (f.name == field) {
+                    f.text = std::move(text);
+                    return true;
+                }
+            return false;
+        };
+        if (property) {
+            if (version_ < 20230620) {  // before fields, properties held other things too
+                if (name == "ki_keywords" || name == "ki_locked" || name == "Sheetfile" || name == "Sheet file") return;
+                if (name == "Sheetname" || name == "Sheet name") {
+                    fp.sheet = std::move(text);
+                    return;
+                }
+                if (name == "ki_description") {
+                    set("Description");
+                    return;
+                }
+            }
+            if (name == "ki_fp_filters" || name == "Footprint" || set(name)) return;
+            // Its ordinal, which names a field that has no name: from 42 up.
+            const int ordinal = 42 + own++;
+            if (name.empty()) name = "Field" + std::to_string(ordinal);
+            fp.fields.push_back({std::move(name), std::move(text)});
+            return;
+        }
+        for (const auto& [code, variable] : {std::pair{"%V", "${VALUE}"}, std::pair{"%R", "${REFERENCE}"}})
+            for (std::size_t p = text.find(code); p != std::string::npos; p = text.find(code, p)) text.replace(p, 2, variable);
+        if (name == "reference") set("Reference");
+        else if (name == "value") set("Value");
+        // Hidden text is a field to KiCad 10, named by how many there are already. A field with
+        // that name can be there: the first one counts.
+        else if (name == "user" && (n.skipped ? raw.find("hide") != std::string_view::npos && hidden(parse_sexpr(raw)) : hidden(n)))
+            fp.fields.push_back({"Field" + std::to_string(fp.fields.size()), std::move(text)});
+    }
+
     void read_footprint(const SNode& n) {
         Footprint fp;
+        fp.fields.reserve(16);
+        for (const char* always : {"Reference", "Value", "Datasheet", "Description"}) fp.fields.push_back({always, ""});
         fp.line = n.line;
         fp.locked = locked(n);
         if (const auto* d = n.find("descr")) fp.description = d->atom_at(1);
@@ -2509,6 +2683,9 @@ private:
         if (const SNode* a = n.find("attr"))
             for (std::size_t i = 1; i < a->size(); ++i)
                 if (!a->items[i].is_list) fp.attributes.push_back(a->items[i].atom);
+        if (const SNode* cc = n.find("component_classes"))
+            for (const SNode* c : cc->find_all("class"))
+                if (c->size() > 1 && !c->items[1].is_list) fp.component_classes.push_back(c->items[1].atom);
         // FOOTPRINT::MapPadNumbersToNetTieGroups. Empty entries keep
         // their index. The last group naming a pad sets its membership.
         auto add_group = [&](const std::string& text) {
@@ -2543,6 +2720,7 @@ private:
         const bool expand_pth = !n.find("stackup");
         const int index = static_cast<int>(b_.footprints.size());
         fp.first_pad = static_cast<int>(b_.pads.size());
+        int own_fields = 0;
         std::size_t copper_graphics = 0, copper_text = 0;
         for (const auto& c : n.items) {
             if (!c.is_list) continue;
@@ -2558,11 +2736,9 @@ private:
             } else if (h == "tags") {
                 legacy_tie = c.size() > 1 && !c.items[1].is_list && c.items[1].atom.starts_with("net tie");
             } else if (h == "property" || h == "fp_text") {
-                bool ref = c.size() > 2 && !c.items[1].is_list &&
-                           ((h == "property" && c.items[1].atom == "Reference") || (h == "fp_text" && c.items[1].atom == "reference"));
-                if (ref && !c.items[2].is_list) fp.reference = c.items[2].atom;
-                if (usable && (b_.read & (reads::kText | reads::kCopperGraphics))) read_text(c, index, place, nullptr, fp.back);
-                if ((b_.read & reads::kCopperGraphics) && own_layer_is_copper(c, false) && !hidden(c)) ++copper_text;
+                read_field(c, fp, own_fields);
+                if (usable && (b_.read & reads::kText)) read_text(c, index, place, nullptr, fp.back);
+                if ((b_.read & reads::kText) && own_layer_is_copper(c, false) && !hidden(c)) ++copper_text;
                 // Before KiCad 8 the sheet of a footprint was a property.
                 if (version_ < 20230620 && h == "property" && c.size() > 2 && !c.items[1].is_list && !c.items[2].is_list &&
                     (c.items[1].atom == "Sheetname" || c.items[1].atom == "Sheet name"))
@@ -2578,12 +2754,12 @@ private:
                 if (usable && (b_.read & (reads::kZones | reads::kZoneFills)))
                     read_zone(c, index, version_ < 20260616 ? Placement{} : place);
             } else if (unchecked_kind(h)) {
-                if (b_.read & (reads::kText | reads::kCopperGraphics)) read_unchecked(c, "footprint ");
-                if (usable && h == "dimension" && (b_.read & (reads::kText | reads::kCopperGraphics)))
+                if (b_.read & reads::kText) read_unchecked(c, "footprint ");
+                if (usable && h == "dimension" && (b_.read & reads::kText))
                     read_dimension(c, index, place);
             } else if (h == "fp_text_box") {
-                if (usable && (b_.read & (reads::kText | reads::kCopperGraphics))) read_text(c, index, place);
-                if ((b_.read & reads::kCopperGraphics) && own_layer_is_copper(c, true)) ++copper_text;
+                if (usable && (b_.read & reads::kText)) read_text(c, index, place);
+                if ((b_.read & reads::kText) && own_layer_is_copper(c, true)) ++copper_text;
             } else if (h.rfind("fp_", 0) == 0) {
                 const auto layer = graphic_layer(c);
                 if (const int cu = b_.copper_index(layer); cu >= 0) {
@@ -2614,6 +2790,7 @@ private:
                 }
             }
         }
+        fp.reference = fp.fields[0].text;
         // For legacy files KiCad appends one group after all explicit
         // groups. It joins the numbers before parsing them, so an empty
         // number is not assigned and a comma can separate two numbers.
@@ -2647,14 +2824,13 @@ bool keep_item(std::string_view kw, Reads what) {
         kw == "setup" || kw == "group" || kw == "generated")
         return true;
     static constexpr Reads kGraphic = kOutline | kCopperGraphics;
-    static constexpr Reads kTextRead = kText | kCopperGraphics;
     static constexpr std::pair<std::string_view, Reads> kKeep[] = {
         {"segment", kTracks},    {"arc", kTracks},      {"via", kVias},
         {"footprint", kAll & ~(kTracks | kVias)},       {"module", kAll & ~(kTracks | kVias)},
         {"zone", kZones | kZoneFills},
         {"gr_line", kGraphic},   {"gr_arc", kGraphic},  {"gr_circle", kGraphic}, {"gr_rect", kGraphic},
         {"gr_poly", kGraphic},   {"gr_curve", kGraphic},
-        {"gr_text", kTextRead},  {"gr_text_box", kTextRead}, {"dimension", kTextRead}, {"table", kTextRead}};
+        {"gr_text", kText},      {"gr_text_box", kText}, {"dimension", kText}, {"table", kText}};
     for (const auto& [k, holds] : kKeep)
         if (kw == k) return (holds & what) != 0;
     return true;
@@ -2670,7 +2846,7 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
     if (kw == "zone") return (what & (reads::kZones | reads::kZoneFills)) != 0;
     if (kw == "property" || kw == "fp_text") return true;
     if (kw == "fp_text_box" || kw == "dimension" || kw == "table")
-        return (what & (reads::kText | reads::kCopperGraphics)) != 0;
+        return (what & reads::kText) != 0;
     // Only skip a graphic when its single layer is unambiguous. Text boxes
     // can contain a literal layer expression. Tables can omit the layer.
     if (kw.substr(0, 3) == "fp_") {

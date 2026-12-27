@@ -1,0 +1,6 @@
+{"component_class_settings": {"assignments": [
+   {"component_class": "a", "conditions_operator": "ANY", "conditions": {"REFERENCE": {"primary": "R1, R2"}, "SIDE": {"primary": "Back"}}},
+   {"component_class": "b", "conditions_operator": "ALL", "conditions": {"ROTATION": {"primary": "-90"}, "FOOTPRINT": {"primary": "L:*"}}},
+   {"component_class": "c", "conditions_operator": "ALL", "conditions": {"CUSTOM": {"primary": "A.Reference == 'R*'"}, "CUSTOM-1": {}}},
+   {"component_class": "d", "conditions_operator": "ALL", "conditions": null}],
+  "sheet_component_classes": {"enabled": false}}}

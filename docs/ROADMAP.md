@@ -18,7 +18,7 @@ CI also fails on any extra finding.
       tracks and curved edges. It includes polygon chords, Bezier curves and full circles.
       Item 27 adds integer tests for turned pads and zone fills.
 - [x] Multithreaded uniform-grid broad phase; identical output for any thread count.
-- [x] JSON report, KiCad action plugin, benchmark harness, CI (Linux, Windows, macOS,
+- [x] JSON and SARIF reports, KiCad action plugin, benchmark harness, CI (Linux, Windows, macOS,
       coverage, sanitizers, fuzzing).
 
 ## The next ten (done)
@@ -111,12 +111,11 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   angle and segment length (done), outline validity, disabled layers, unresolved variables,
   assertions, padstacks, footprint types, schematic parity from a netlist, physical
   clearance.
-- **M. The rule language** (64 to 71). HyperDRC checks group and sheet membership.
-  Work continues on `fromTo()` and [rule properties](../tools/kicad_properties.json).
-  The report is incomplete if changing the neighbour order changes
-  the answer to a `fromTo()` call that a rule evaluates.
-  Item 69 depends on items 10 and 11. Other items cover `getField()`, component
-  classes and the `'A'` and `'B'` forms.
+- **M. The rule language** (64 to 71): `fromTo()` (in progress; the report is incomplete if
+  changing the neighbour order changes the answer to a `fromTo()` call that a rule evaluates),
+  groups and sheets (done), `getField()` (done), component classes (done), the `'A'` and `'B'`
+  forms and old names (done), [rule properties](../tools/kicad_properties.json) (in progress).
+  Item 69 depends on items 10 and 11.
 - **N. Length and differential pairs** (72 to 78, in progress): net length as KiCad measures it,
   `length_out_of_range`, `skew_out_of_range`, `too_many_vias`, `diff_pair_gap_out_of_range`,
   `diff_pair_uncoupled_length_too_long`, and tuning profiles.
@@ -131,10 +130,12 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
 - **R. Creepage, second round** (98 to 103, 121 and 122): KiCad's minimum groove width, the known limit at
-  walls, creepage with copper graphics and text, a creepage table for a design review.
-- **S. Reports and integration** (104 to 111): KiCad's DRC exclusions, KiCad's report formats,
-  SARIF, a baseline of known findings, `kicad-cli`'s options and exit codes, a C interface,
-  a `pre-commit` hook, release v0.2.0.
+  walls (item 100, done), KiCad's reported slot cases (item 101, done), creepage with copper graphics and text, a creepage table for a design review.
+- **S. Reports and integration** (104 to 111): KiCad's report formats,
+  SARIF, a baseline of known findings, `kicad-cli` options and exit codes, and the
+  [pre-commit hook and CI example](CI.md) are available. Support for KiCad's DRC
+  exclusions is partial. See the [limits](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad).
+  A C interface and release v0.2.0 are planned.
 - **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
   the same report on each platform, older file formats, a second corpus of 37 open-hardware
   boards (`tools/corpus.json`, `tools/corpus.py`, `corpus-weekly.yml`), reader fuzzing, MSVC

@@ -15,7 +15,21 @@
       },
       "rule_severities": {
         "nonmirrored_text_on_back_layer": "error"
-      }
+      },
+      "drc_exclusions": [
+        [
+          "text_thickness|23000000|53000000|9b1eb9b9-5a34-5faf-a7dd-19a3bfa8ced0|00000000-0000-0000-0000-000000000000",
+          "saved glyph"
+        ],
+        [
+          "text_thickness|31000001|53000000|39d65279-ff40-5cea-adda-b11be24e05a0|00000000-0000-0000-0000-000000000000",
+          "saved glyph"
+        ],
+        [
+          "text_thickness|39000000|53000000|00000000-0000-0000-0000-000000000000|da46c947-d5af-5a51-a088-6aec99278b94",
+          "saved glyph"
+        ]
+      ]
     }
   },
   "meta": {
