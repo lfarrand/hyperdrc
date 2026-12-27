@@ -43,10 +43,7 @@ def files_of(folder, name):
 
 def every_board():
     """Each board that the script can make without KiCad, those that are not committed included."""
-    boards = [make() for make in mb.BOARDS] + [mb.area_rules(), mb.many_shorts()]
-    boards += list(mb.incomplete_arcs())
-    boards += [mb.full_circle_arc(k) for k in ("polygon", "graphic", "track", "pad", "circle")]
-    return boards
+    return [make() for make in mb.BOARDS] + [mb.area_rules(), mb.many_shorts()]
 
 
 def parse(text):
@@ -344,8 +341,9 @@ class CommittedBoardTests(Folder):
                 for node in walk(root):
                     if node and node[0] == "net" and node[1].isdigit():
                         self.assertLess(int(node[1]), len(b.nets))
-                        if len(node) == 3:  # with its name, as in a pad
-                            self.assertEqual(node[2], '"%s"' % b.nets[int(node[1])])
+                        if len(node) == 3:  # with its name, as in a pad (quoted or unquoted legacy atom)
+                            expected = b.nets[int(node[1])]
+                            self.assertIn(node[2], (expected, '"%s"' % expected))
                     if node and node[0] in ("segment", "arc", "via"):
                         for part in node:
                             if part[0] in ("layer", "layers"):
@@ -357,8 +355,8 @@ class CommittedBoardTests(Folder):
 class OtherBoardTests(unittest.TestCase):
     """Boards that only the Python tests use. They are not in tests/kicad."""
 
-    def test_incomplete_arcs(self):
-        edge, large = mb.incomplete_arcs()
+    def test_arc_boards(self):
+        edge, large = mb.polygon_arc(), mb.large_arc()
         self.assertEqual((edge.name, large.name), ("polygon_arc", "large_arc"))
         self.assertIn("(start 81.918927 2.851193)", edge.pcb())  # to the nanometre
         self.assertIn("(mid 30 10.1)", large.pcb())

@@ -35,6 +35,9 @@ struct Arc {
     double r = 0;
     double a0 = 0, sweep = 0;
     Vec s, e;
+    Vec mid{};  // Keep the original chords and their order for KiCad collisions.
+    bool reversed = false;
+    bool line = false;  // SHAPE_ARC::IsEffectiveLine
 };
 
 // The arc from `start` through `mid` to `end`; false if the points are (nearly) collinear,

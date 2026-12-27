@@ -292,6 +292,17 @@ TEST_CASE("pours of two nets: compared by their edges, only when their boxes mee
     CHECK(count(run(square(5, 5, 15, 15)), "clearance") == 1);      // edges cross
 }
 
+TEST_CASE("pours round the distance between the projections before comparison", "[drc][zone]") {
+    // At the middle point the projections differ by (100000, 173205) nm.
+    // The length is 199999.930 nm. Rounding gives the full clearance.
+    for (int delta : {-1, 0, 1}) {
+        Pcb p(false);
+        p.raw(zone("GND", "F.Cu", pts({{-0.616025, 0.933013}, {1.116025, -0.066987}, {0, -1}}), "", "a"));
+        p.raw(zone("+5V", "F.Cu", pts({{0.300001, 0.635085 + delta * 1e-6}, {1, 1}, {0, 2}}), "", "b"));
+        CHECK(count(check(read_board(p.str()), rules0()), "clearance") == (delta < 0 ? 1 : 0));
+    }
+}
+
 TEST_CASE("teardrops are tested like items against pours", "[drc][zone]") {
     auto run = [](const std::string& pour_net, const std::string& drop_net) {
         Pcb p(false);

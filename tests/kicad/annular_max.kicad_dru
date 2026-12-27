@@ -1,0 +1,8 @@
+(version 1)
+(rule maximum (condition "A.NetName == 'A'") (constraint annular_width (max 0.05mm)))
+(rule minimum (condition "A.NetName == 'C'") (constraint annular_width (min 0.401mm)))
+(rule equality (condition "A.NetName == 'D'") (constraint annular_width (min 0.4mm)))
+(rule mixed (condition "A.NetName == 'E'") (constraint annular_width (max 0.098mm)))
+(rule rounding (condition "A.NetName == 'F'") (constraint annular_width (max 0.096147mm)))
+(rule overlap (condition "A.memberOfFootprint('J5') || A.memberOfFootprint('J18')") (constraint annular_width (max 0.18mm)))
+(rule both (condition "A.NetName == 'B'") (constraint annular_width (min 0.02mm) (max 0.05mm)))

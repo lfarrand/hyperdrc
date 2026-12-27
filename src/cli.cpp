@@ -39,10 +39,11 @@ Checks tracks, arcs, vias, pads and zone fills against each other, the board out
 rule areas (keepouts), with KiCad's rules and semantics. Graphics and text on copper layers
 are not checked yet (a creepage check then says it is not complete), nor zones KiCad hasn't
 filled (the report says how many were skipped). The report marks a check incomplete
-for arcs in Edge.Cuts polygons, arcs with equal ends, large-radius arcs that KiCad
-measures as two chords, Edge.Cuts graphics that are not read (Bezier curves and
-pre-KiCad-6 arcs), and parts of a file older than KiCad 6 that it does not read (some
-arcs, zone fills and layer names, and the rules in the board file).
+for unsupported pad shapes in a combined annular width check,
+for an outline arc in the format before KiCad 6, for a backdrill, tertiary drill or
+post-machining on a pad or via, and for parts of a file older than KiCad 6 that it does not
+read (some arcs, zone fills and layer names, and the rules in the board file). Edge.Cuts
+polygons and Bezier curves use KiCad's chords. The project sets the tolerance for Bezier curves.
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. A custom rule HyperDRC can't apply yet is listed in the
@@ -92,8 +93,7 @@ Other options:
   -h, --help                this text
   --version                 print version
 
-Exit codes: 0 no violations, 2 violations found, 3 no violations but some custom rules
-not applied or not fully checked, or some zones not filled (the board isn't proven clean),
+Exit codes: 0 no violations, 2 violations found, 3 no violations but incomplete checks,
 1 error, 64 bad command line.
 )";
 
@@ -379,6 +379,11 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
             b.notes.push_back("creepage not fully checked: " + std::to_string(r.creepage_arcs_unchecked) +
                               " arc(s) within reach of a curved board edge or hole, which KiCad's model joins in a way "
                               "--creepage-kicad doesn't reproduce (a path round that edge from the arc isn't searched)");
+        }
+        if (r.annular_widths_unchecked) {
+            incomplete = true;
+            b.notes.push_back("annular_width not fully checked: " + std::to_string(r.annular_widths_unchecked) +
+                              " pad layer(s) outside the supported shapes or coordinate range");
         }
         if (r.track_lengths_unchecked) {
             incomplete = true;

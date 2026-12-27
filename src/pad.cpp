@@ -41,15 +41,14 @@ public:
         const ArcPoints q = shape_arc_points(drawn_arc(s, m, e));
         const Vec a = place(q.start), b = place(q.end);
         Arc g;
-        if (make_arc(s, m, e, g) && make_kicad_arc(a, place(q.mid), b, g, &out_.large_arc)) add({a, b, true, g, -1, r});
+        if ((make_arc(s, m, e, g) || (s.x == e.x && s.y == e.y)) && make_kicad_arc(a, place(q.mid), b, g)) add({a, b, true, g, -1, r});
         else segment(place(s), place(e), r);
     }
-    void note_circle(double r) { out_.large_arc = out_.large_arc || kicad_large_circle(r); }
     // A whole ring starting at `start` (KiCad's SHAPE_ARC(centre, end point, 360 degrees): its
     // ends, where creepage tests the end caps, are the circle's end point).
     void full_circle_ring(Vec c, Vec start, double r) {
         Arc g = full_circle(c, length(start - c));
-        note_circle(g.r);
+        g.mid = c * 2 - start;
         g.a0 = std::atan2(start.y - c.y, start.x - c.x);
         g.s = g.e = start;
         add({g.s, g.e, true, g, -1, r});
@@ -171,6 +170,12 @@ void basic_shape(Builder& out, PadShapeKind shape, const PadGeom& g) {
                 td = {std::trunc(g.delta.x / 2), std::trunc(g.delta.y / 2)};
             }
             std::vector<Vec> pts = rect_corners(hx, hy, td);
+            // PAD::buildEffectiveShape appends corners to SHAPE_LINE_CHAIN before
+            // rotation. Append skips consecutive duplicates. CPoint wraps the
+            // remaining points to draw four strokes. A zero-length stroke uses
+            // a different distance calculation at a clearance limit (104070890).
+            if (r > 0 && hx == 0) pts = {pts[0], pts[2], pts[0], pts[2]};
+            if (r > 0 && hy == 0) pts = {pts[0], pts[1], pts[0], pts[0]};
             for (auto& p : pts) p = out.place(p);
             out.polygon(std::move(pts), r);
             return;
@@ -196,7 +201,7 @@ void primitive(Builder& out, const PadPrimitive& p) {
             const double radius = length(p.b - p.a);
             if (p.filled) {
                 out.point(out.place(p.a), radius + hw);
-                if (hw > 0) out.note_circle(radius);  // KiCad adds the ring of the line's width
+                if (hw > 0 && kicad_large_circle(radius)) out.full_circle_ring(out.place(p.a), out.place(p.b), hw);
             } else out.full_circle_ring(out.place(p.a), out.place(p.b), hw);
             return;
         }

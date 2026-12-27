@@ -4,11 +4,13 @@
 // are those of nightly seed 103902843, where kicad-cli itself gives the answer.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <random>
 
 #include "../src/kicad_arc.hpp"
+#include "../src/creepage_board.hpp"
 #include "fixtures.hpp"
 #include "hd/board.hpp"
 #include "hd/polygon.hpp"
@@ -42,6 +44,7 @@ TEST_CASE("kicad arc: witnesses at the rounded centre use the measured radius", 
     Arc arc;
     REQUIRE(make_kicad_arc({0, 0}, {0, -1}, {-1, 0}, arc));
     REQUIRE(arc.r == 0);
+    CHECK(arc_box(arc, 0).miny == -1);
     REQUIRE(same(arc.s, {-1, 0}));
     const Polygon edge({{{2047, 56}, {0, 0}}});
     for (const auto& hit : {closest_point_arc(arc.c, arc), closest_arc_polygon(arc, edge)}) {
@@ -88,13 +91,14 @@ TEST_CASE("kicad arc: ends and direction stay as make_arc gives them", "[kicad_a
     CHECK(moved > 10);  // the snap was seen
 }
 
-TEST_CASE("kicad arc: lines and very large circles keep the exact arc", "[kicad_arc]") {
+TEST_CASE("kicad arc: effective lines, very large radii and coincident ends", "[kicad_arc]") {
     Arc x, k;
     CHECK_FALSE(make_kicad_arc({0, 0}, {1e6, 0}, {2e6, 0}, k));  // no circle: the caller's segment
     // 1 nm off the line: SHAPE_ARC::IsEffectiveLine, with the longer chord first and second.
-    for (const Vec m : {Vec{3e6, 1}, Vec{1e6, 1}}) {
+    for (const Vec m : {Vec{3.5e6, 1}, Vec{0.5e6, 1}}) {
         REQUIRE(make_arc({0, 0}, m, {4e6, 0}, x));
         REQUIRE(make_kicad_arc({0, 0}, m, {4e6, 0}, k));
+        CHECK(k.line);
         CHECK(same(k.c, x.c));
         CHECK(k.r == x.r);
     }
@@ -107,13 +111,16 @@ TEST_CASE("kicad arc: lines and very large circles keep the exact arc", "[kicad_
     CHECK(same(k.c, {20e6, -499.8e6}));
     CHECK(k.r == length(k.c));
     // The ends together and a chord back on itself are not a line.
-    CHECK_FALSE(make_kicad_arc({0, 0}, {5, 5}, {0, 0}, k));
+    REQUIRE(make_kicad_arc({0, 0}, {6, 8}, {0, 0}, k));
+    CHECK(k.r == 5);
+    CHECK(same(k.c, {3, 4}));
+    CHECK(same(k.s, k.e));
 }
 
-TEST_CASE("kicad arc: a very large circle is not fully checked", "[kicad_arc][board]") {
-    // INT_MAX / 2 = 1073741823.5 nm. A margin of 2 nm is for KiCad's rounding of placed points.
-    CHECK_FALSE(kicad_large_circle(1073741821));
-    CHECK(kicad_large_circle(1073741822));
+TEST_CASE("kicad arc: the diameter test starts at INT_MAX / 2", "[kicad_arc][board]") {
+    // INT_MAX / 2 = 1073741823.5 nm.
+    CHECK_FALSE(kicad_large_circle(1073741823));
+    CHECK(kicad_large_circle(1073741824));
     const std::string pad = "(footprint \"a\" (layer \"F.Cu\") (at 0 0) (pad \"1\" smd custom (at 0 0) (size 0.1 0.1) "
                             "(layers \"F.Cu\") (options (anchor circle)) (primitives (gr_circle (center 0 0) ";
     for (const bool large : {false, true}) {
@@ -125,7 +132,7 @@ TEST_CASE("kicad arc: a very large circle is not fully checked", "[kicad_arc][bo
             test::Pcb p;
             p.raw(item);
             INFO(item);
-            CHECK(read_board(p.str()).incomplete_geometry == large);
+            CHECK_FALSE(read_board(p.str()).incomplete_geometry);
         }
         // Without a line KiCad has the disc only (SHAPE_CIRCLE).
         test::Pcb p;
@@ -134,7 +141,7 @@ TEST_CASE("kicad arc: a very large circle is not fully checked", "[kicad_arc][bo
     }
 }
 
-TEST_CASE("kicad arc: the board records unsupported arc geometry", "[kicad_arc][board]") {
+TEST_CASE("kicad arc: the board reads rings and large arcs", "[kicad_arc][board]") {
     const std::string whole = "(start 1 0) (mid -1 0) (end 1 0)";
     const std::string large = "(start 10 10) (mid 30 10.1) (end 50 10)";
     for (const std::string& item : {
@@ -149,7 +156,7 @@ TEST_CASE("kicad arc: the board records unsupported arc geometry", "[kicad_arc][
         test::Pcb p;
         p.raw(item);
         INFO(item);
-        CHECK(read_board(p.str()).incomplete_geometry);
+        CHECK_FALSE(read_board(p.str()).incomplete_geometry);
     }
     test::Pcb p;
     p.raw("(gr_poly (pts (xy 0 0) (arc (start 0 0) (mid 1 0) (end 2 0)) (xy 1 1)) (layer \"Edge.Cuts\"))");
@@ -220,4 +227,83 @@ TEST_CASE("kicad arc: the board reader uses it for tracks, outlines and pads", "
             CHECK(same(part.geom.c, {14237100, 14766100}));
         }
     CHECK(arcs == 1);
+}
+
+TEST_CASE("kicad arc: the polygon starts and ends with half steps", "[kicad_arc]") {
+    // Radius 1000 nm. The maximum step of 45 degrees gives eight steps per turn.
+    // The radial correction is round(1000 * (sec(22.5) - 1)) / 2 = 41 nm.
+    const auto ring = polygon_arc_points({1000, 0}, {-1000, 0}, {1000, 0});
+    REQUIRE(ring.size() == 10);
+    CHECK(same(ring.front(), ring.back()));
+    CHECK(same(ring[1], {962, 398}));
+    CHECK(same(ring[8], {962, -398}));
+    const auto reversed = polygon_arc_points({1000, 0}, {0, -1000}, {-1000, 0});
+    REQUIRE(reversed.size() == 6);
+    CHECK(same(reversed[1], {962, -398}));
+    CHECK(polygon_arc_points({100, 0}, {0, 100}, {-100, 0}).size() == 2);
+    CHECK(polygon_arc_points({0, 0}, {10000, 0}, {20000, 0}).size() == 2);
+}
+
+TEST_CASE("kicad arc: Bezier chords follow the project tolerance", "[kicad_arc]") {
+    // The control points are 10000 nm above the baseline. The flatness test
+    // uses 3/4 of that distance. A smaller tolerance splits the curve.
+    const Vec a{0, 0}, b{0, 10000}, c{10000, 10000}, d{10000, 0};
+    CHECK(bezier_points(a, b, c, d, 7500).size() == 2);
+    const auto pts = bezier_points(a, b, c, d, 1875);
+    REQUIRE(pts.size() >= 3);
+    CHECK(same(pts.front(), a));
+    // The split at 2 sqrt(1875 / 30000) = 1/2 needs one further half step.
+    CHECK(same(pts[1], {1563, 5625}));
+    CHECK(same(pts[2], {5000, 7500}));
+    CHECK(same(pts.back(), d));
+    // The first derivative vanishes. KiCad halves the curve.
+    CHECK(bezier_points(a, a, c, d, 100).size() > 2);
+    CHECK(bezier_points(a, a, a, a, 100).size() == 2);
+    // Two inflections at the roots of -576t^2 + 261t - 27.
+    const auto bends = bezier_points(a, {-10000, 8000}, {6000, -6000}, d, 100);
+    REQUIRE(bends.size() > 3);
+    CHECK(same(bends.back(), d));
+    // Other directions of the control polygon.
+    for (const Vec v : {Vec{8000, -10000}, Vec{-20000, -10000}, Vec{-20000, 2000}}) {
+        const auto points = bezier_points(a, {30000, 10000}, v, d, 100);
+        REQUIRE(points.size() > 2);
+        CHECK(same(points.front(), a));
+        CHECK(same(points.back(), d));
+    }
+}
+
+TEST_CASE("Bezier edges join the board outline in either direction", "[kicad_arc][board]") {
+    test::Pcb pcb;
+    pcb.raw("(gr_line (start 0 0) (end 10 0) (layer \"Edge.Cuts\"))");
+    pcb.raw("(gr_curve (pts (xy 0 0) (xy 0 8) (xy 10 8) (xy 10 0)) (layer \"Edge.Cuts\"))");
+    Board board = read_board(pcb.str());
+    const auto coarse = creep_body(board, 50000);
+    REQUIRE(coarse.outlines.size() == 1);
+    CHECK(coarse.open_pieces == 0);
+    CHECK(outline_around(coarse, {5e6, 3e6}));
+    std::reverse(board.edges.begin(), board.edges.end());
+    const auto fine = creep_body(board, 1000);
+    REQUIRE(fine.outlines.size() == 1);
+    CHECK(fine.outlines[0].size() > coarse.outlines[0].size());
+    CHECK(outline_around(fine, {5e6, 3e6}));
+}
+
+TEST_CASE("KiCad tests for a straight arc before it turns a graphic", "[board][kicad_arc]") {
+    const std::string arc = "(start 0 0) (mid 5 -0.004) (end 10 0)";
+    test::Pcb p;
+    p.raw("(footprint F (layer F.Cu) (at 5 5 90) (fp_arc " + arc + " (layer F.CrtYd)) "
+          "(fp_arc " + arc + " (layer Edge.Cuts)) "
+          "(pad 1 smd custom (at 0 0 90) (size 0.2 0.2) (layers F.Cu) (options (anchor circle)) "
+          "(primitives (gr_arc " + arc + " (width 0.2)))))");
+    const Board b = read_board(p.str());
+    CHECK_FALSE(b.incomplete_geometry);
+    REQUIRE(b.edges.size() == 1);
+    CHECK_FALSE(b.edges.front().curved);
+    CHECK(same(b.edges.front().b, {5e6, -5e6}));
+    REQUIRE(b.footprints.at(0).courtyard[0].size() == 1);
+    CHECK_FALSE(b.footprints[0].courtyard[0].front().curved);
+    const auto& parts = b.pads.at(0).copper_on(0).parts;
+    REQUIRE(parts.size() == 2);
+    CHECK_FALSE(parts.back().curved);
+    CHECK(same(parts.back().b, {5e6, -5e6}));
 }

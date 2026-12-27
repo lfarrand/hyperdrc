@@ -81,15 +81,12 @@ std::vector<std::string> Rules::classes_of(const std::string& net) const {
 }
 
 double Rules::class_clearance_for(const std::string& net) const {
-    double c = clearance;
-    const NetClass* best = nullptr;
-    for (const auto& name : classes_of(net)) {
+    // KiCad sorts classes of equal priority by name, including literal matches.
+    for (const auto& name : classes_by_priority(net)) {
         auto it = classes.find(name);
-        if (it == classes.end() || !it->second.clearance) continue;
-        if (!best || it->second.priority < best->priority) best = &it->second;
+        if (it != classes.end() && it->second.clearance) return *it->second.clearance;
     }
-    if (best) c = *best->clearance;
-    return c;
+    return clearance;
 }
 
 double Rules::clearance_for(const std::string& net) const { return std::max(class_clearance_for(net), min_clearance); }

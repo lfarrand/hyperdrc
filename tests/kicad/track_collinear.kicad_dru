@@ -1,0 +1,2 @@
+(version 1)
+(rule ang (constraint track_angle (min 95) (max 175)))

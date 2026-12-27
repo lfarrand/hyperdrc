@@ -1,17 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #pragma once
-// Internal: KiCad 10.0.8's integer distances between straight shapes (libs/kimath SEG,
-// SHAPE_CIRCLE and SHAPE_SEGMENT), ported step for step. KiCad decides whether two shapes
-// collide from these squared distances, so at a tie within a nanometre on turned geometry
-// (a nearest point rounded to whole nm, a squared distance rounded from a double) its answer
-// can differ from the exact distance. The checker and the connectivity pass use them only
-// there. Coordinates are whole nanometres.
+// Internal: KiCad 10.0.9's integer distances for segments, circles, polygons and arcs.
+// KiCad rounds nearest points and distances to whole nm. At a tie, the result can
+// differ from the geometric distance. Arc pairs, rings and large radii can also
+// select different points away from a tie.
 
 #include <cstdint>
 #include <optional>
 
+namespace hd {
+struct CoreShape;
+}
 namespace hd::kicad_int {
+
+// KiCad returns the collision decision and the distance in whole nm together.
+// The distance can depend on the clearance. A missing result uses the geometric gap.
+struct Hit {
+    bool hit = false;
+    std::int64_t actual = 0;
+};
+std::optional<Hit> arc_collision(const CoreShape& a, const CoreShape& b, double gap, double clearance);
+
+// Also handle polygons, including the stroked sides of a round rectangle.
+std::optional<Hit> collision(const CoreShape& a, const CoreShape& b, double gap, double clearance);
+
+// KiCad checks only round drills. Each radius is a whole number of nm.
+std::int64_t hole_gap(const CoreShape& a, const CoreShape& b);
 
 struct P {
     std::int64_t x = 0, y = 0;
@@ -27,6 +42,10 @@ std::uint64_t mul_add_div_portable(std::uint64_t a, std::uint64_t b, std::uint64
 
 // The floor of the square root (isqrt).
 std::int64_t isqrt(std::int64_t v);
+
+// VECTOR2I::Resize: scales v to length |new_len| (reversed when new_len < 0), rounded half away
+// from zero, with the 45-degree shortcut and rescale(new_len^2, x^2, x^2+y^2) as in KiCad.
+P resize(P v, std::int64_t new_len);
 
 // SEG::NearestPoint: the point of a-b nearest p, the projection rounded to whole nm.
 P nearest_point(P a, P b, P p);

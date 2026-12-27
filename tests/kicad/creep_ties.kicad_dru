@@ -1,0 +1,3 @@
+(version 1)
+(rule all (constraint creepage (min 0.4mm)))
+(rule far (condition "A.NetName == 'UNUSED'") (constraint creepage (min 1mm)))

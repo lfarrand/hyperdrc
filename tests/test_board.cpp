@@ -173,8 +173,8 @@ TEST_CASE("reads every kind of board outline", "[board]") {
     CHECK(line == 1);
     CHECK(arc == 2);
     CHECK(circle == 1);
-    CHECK(poly == 4 + 2 + 2);  // 3 lines + arc + closing; arc + closing; two lines
-    CHECK(curved == 1 + 1 + 1 + 1);
+    CHECK(poly == 3 + 26 + 36 + 1 + 2);  // Half circles of 0.5 and 1 mm give 26 and 36 chords.
+    CHECK(curved == 2);
     auto it = std::find_if(b.edges.begin(), b.edges.end(), [](const EdgeSeg& e) { return e.kind == "gr_line"; });
     CHECK(it->uuid == "old-style");
     // edge items get distinct ids, the pieces of one item share theirs
@@ -311,7 +311,7 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     CHECK(f.courtyard[0][2].geom.r == Approx(0.5e6));
     CHECK(f.courtyard[0][3].pts.size() > 3);  // the arc as chords
     // The footprint's outline graphic joins the board outline, placed.
-    REQUIRE(b.edges.size() == 1);
+    REQUIRE(b.edges.size() == 2);
     CHECK(b.edges[0].a.x == Approx(10e6));
     CHECK(b.edges[0].a.y == Approx(17e6));
     CHECK(b.edges[0].kind == "fp_line");
@@ -333,8 +333,10 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     CHECK(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(has_note(b, "footprint arc in the pre-KiCad-6 format"));
     CHECK(has_note(b, "footprint graphic 'fp_curve' skipped"));
-    CHECK(has_note(b, "outline graphic 'fp_curve' skipped"));
-    CHECK(b.incomplete_geometry);
+    CHECK_FALSE(has_note(b, "outline graphic 'fp_curve' skipped"));
+    REQUIRE(b.edges[1].controls);
+    CHECK(b.edges[1].controls->first.y == Approx(19e6));
+    CHECK(b.incomplete_geometry);  // the pre-KiCad-6 fp_arc on F.CrtYd was skipped
     CHECK(has_note(b, "arc in a footprint polygon read as short chords"));
 }
 
@@ -429,6 +431,7 @@ TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
     CHECK(rr.copper[0].parts.size() == 1);
     CHECK(rr.copper[0].parts[0].radius == 500000);  // the ratio is capped at 0.5
     CHECK(pad_numbered(b, "11").copper[0].kind == PadShapeKind::ChamferedRect);
+    CHECK(pad_numbered(b, "11").copper[0].rratio == 0.25);
     CHECK(pad_numbered(b, "12").copper[0].kind == PadShapeKind::RoundRect);
     CHECK(pad_numbered(b, "13").copper[0].kind == PadShapeKind::Trapezoid);
     CHECK(has_note(b, "non-component pad read as an SMD pad"));
@@ -437,7 +440,7 @@ TEST_CASE("pad types, drills, layer sets and options", "[board][footprint]") {
     CHECK(has_note(b, "arc in a custom pad polygon read as short chords"));
     CHECK(has_note(b, "custom pad Bezier curve read as its control points"));
     CHECK(has_note(b, "custom pad primitive 'gr_text' skipped"));
-    CHECK(has_note(b, "pad backdrill ignored"));
+    CHECK(has_note(b, "pad backdrill not fully checked"));
     CHECK(has_note(b, "pad on no copper layer of this board"));
 }
 
@@ -551,12 +554,15 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
     Board clean = read_board(q.str());
     CHECK(clean.unread_copper == 0);
     CHECK_FALSE(has_note(clean, "not checked yet"));
-    // A Bezier on the outline layer is said to be skipped, as it is in a footprint.
+    // Read the four control points. An invalid curve makes the check incomplete.
     Pcb e(false);
     e.raw("(gr_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 2 1)) (layer \"Edge.Cuts\") (uuid \"c1\"))");
     Board curve = read_board(e.str());
-    CHECK(has_note(curve, "outline graphic 'gr_curve' skipped"));
-    CHECK(curve.incomplete_geometry);  // the outline is not whole: the board can't be clean
+    REQUIRE(curve.edges.size() == 1);
+    REQUIRE(curve.edges.front().controls);
+    CHECK_FALSE(curve.incomplete_geometry);
+    e.raw("(gr_curve (pts (xy 0 0) (xy 1 0)) (layer \"Edge.Cuts\"))");
+    CHECK(read_board(e.str()).incomplete_geometry);
     CHECK_FALSE(clean.incomplete_geometry);
     CHECK(curve.unread_copper == 0);
 }
@@ -951,9 +957,19 @@ TEST_CASE("zone indexes use the right points after the reader releases the file"
             const Polygon& poly = fills[0].poly;
             REQUIRE(poly.edge_count() == 63);
             CHECK(poly.contains({30e6, 15e6}));
-            CHECK(closest_point_polygon({30e6, 0}, poly).dist == i * 1e6);
+            CHECK(closest_point_polygon({30e6, 0}, poly).dist == static_cast<double>(i) * 1e6);
             CHECK(fills[1].layer == 1);
             CHECK(fills[1].poly.edge_count() == 3);
         }
     }
+}
+
+TEST_CASE("unused drill spans do not affect the next via", "[board]") {
+    hd::test::Pcb p;
+    p.raw("(via (at 1 2) (size 1) (drill 0.4) (layers F.Cu Bad) (backdrill (size 1) (layers F.Cu B.Cu)))");
+    p.raw("(via (at 3 4) (size 1) (drill 0.4) (layers F.Cu B.Cu) (backdrill (size 1) (layers In1.Cu B.Cu)))");
+    const Board b = read_board(p.str());
+    CHECK(b.vias.size() == 1);
+    CHECK(b.backdrills.empty());
+    CHECK(b.incomplete_geometry);
 }

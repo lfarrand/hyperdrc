@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Lee Farrand
 #include "creepage_board.hpp"
 #include "kicad_creep.hpp"
+#include "kicad_arc.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -124,7 +125,16 @@ CreepBody creep_body(const Board& b, double max_error) {
             continue;
         }
         Loop l;
-        l.runs.push_back(run_of(e, false));
+        auto append = [&](const EdgeSeg& edge, bool reverse) {
+            if (!edge.controls) {
+                l.runs.push_back(run_of(edge, reverse));
+                return;
+            }
+            auto pts = bezier_points(edge.a, edge.controls->first, edge.controls->second, edge.b, max_error);
+            if (reverse) std::reverse(pts.begin(), pts.end());
+            for (std::size_t k = 1; k < pts.size(); ++k) l.runs.push_back({false, pts[k - 1], pts[k], {}});
+        };
+        append(e, false);
         const Vec start = l.runs.front().a;
         bool closed = false;
         while (true) {
@@ -154,7 +164,7 @@ CreepBody creep_body(const Board& b, double max_error) {
             }
             if (best == n) break;
             used[best] = true;
-            l.runs.push_back(run_of(b.edges[best], rev));
+            append(b.edges[best], rev);
         }
         if (closed && l.runs.size() >= 2) loops.push_back(std::move(l));
         else body.open_pieces += static_cast<int>(l.runs.size());

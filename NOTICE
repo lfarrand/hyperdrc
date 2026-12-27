@@ -13,3 +13,9 @@ more details.
 
 Source code: https://github.com/lfarrand/hyperdrc
 SPDX-License-Identifier: AGPL-3.0-or-later
+
+Clipper2 2.0.1, from thirdparty/clipper2 in KiCad 10.0.9
+Copyright (C) 2010-2026 Angus Johnson
+https://gitlab.com/kicad/code/kicad/-/tree/10.0.9/thirdparty/clipper2
+Boost Software License 1.0 (see third_party/clipper2/LICENSE)
+SPDX-License-Identifier: BSL-1.0

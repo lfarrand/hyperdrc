@@ -126,3 +126,16 @@ TEST_CASE("diff pair gap override", "[rules]") {
     r.assignments["USB_DP"] = {"USB", "Other"};  // composite class: not "exactly" USB
     CHECK_FALSE(r.diff_pair_gap_for("USB_DP").has_value());
 }
+
+TEST_CASE("equal priorities use the class name for literal and wildcard patterns", "[rules]") {
+    Rules r;
+    r.classes["Alpha"] = {500000, 0};
+    r.classes["Bus"] = {300000, 1};
+    r.classes["Narrow"] = {100000, 0};
+    r.add_pattern("CLK", "Narrow");
+    r.add_pattern("CLK*", "Bus");
+    r.add_pattern("CLK", "Alpha");
+    CHECK(r.clearance_for("CLK") == 500000);
+    CHECK(r.clearance_for("CLK1") == 300000);
+    CHECK(r.clearance_for("clk") == 200000);
+}

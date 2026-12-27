@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "hd/geometry.hpp"
@@ -64,8 +65,8 @@ struct Via {
     int line = 0;
 };
 
-// One piece of the board outline (Edge.Cuts): a straight segment or an exact arc. A
-// rectangle or polygon is several pieces sharing `item`.
+// One piece of the board outline (Edge.Cuts): a segment, an arc or a cubic Bezier.
+// All pieces of a rectangle or polygon share `item`.
 struct EdgeSeg {
     Vec a, b;
     bool curved = false;
@@ -73,9 +74,10 @@ struct EdgeSeg {
     int item = 0;
     int footprint = -1;   // a footprint's own outline graphic: index into Board::footprints
     int group = -1;       // index into Board::groups, -1 = in no group
-    std::string kind;     // gr_line, gr_arc, gr_circle, gr_rect, gr_poly
+    std::string kind;     // gr_line, gr_arc, gr_circle, gr_rect, gr_poly, gr_curve
     std::string uuid;
     int line = 0;
+    std::optional<std::pair<Vec, Vec>> controls;  // Bezier inner points. The project sets the chord error.
 };
 
 // A pad, in board coordinates. Its copper is the same on every copper layer it is on unless
@@ -192,6 +194,14 @@ struct Group {
     int footprint = -1;           // a group inside a footprint: index into Board::footprints
 };
 
+// Secondary and tertiary drills. Layer indices follow the stack from front to back.
+struct Backdrill {
+    bool via;
+    std::size_t index;  // in Board::vias or Board::pads
+    int first, last;
+    double diameter;
+};
+
 struct Board {
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
@@ -206,8 +216,9 @@ struct Board {
     std::vector<Pad> pads;
     std::vector<Zone> zones;
     std::vector<Group> groups;
+    std::vector<Backdrill> backdrills;
     std::vector<std::string> notes;         // things read approximately or skipped
-    bool incomplete_geometry = false;      // geometry that is not read as KiCad's collision check has it
+    bool incomplete_geometry = false;      // some geometry is not fully checked
     bool unread_rules = false;             // rules in the board file (KiCad 5), which KiCad uses
     // Graphics and visible text on copper layers, on the board or in footprints, that are not
     // read yet (docs/PLAN.md, items 10 to 12). They are copper all the same: a check that

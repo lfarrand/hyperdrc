@@ -104,6 +104,7 @@ struct DrcResult {
     // Track joints at a wrong angle that HyperDRC can't tell to be in a pad or out of it, as KiCad
     // does (it reports none in a pad): the track_angle rules are not fully checked.
     std::size_t track_joints_unchecked = 0;
+    std::size_t annular_widths_unchecked = 0;  // Same-number pads outside the polygon calculation.
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
 };
 

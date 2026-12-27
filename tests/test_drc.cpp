@@ -198,6 +198,33 @@ TEST_CASE("clearance uses the larger of the two net classes and the floor", "[dr
     CHECK(check(p.str(), floor).violations.size() == 1);
 }
 
+TEST_CASE("KiCad rounds drill spacing after the co-location test", "[drc][kicad-ties]") {
+    Rules rules = quiet_rules();
+    rules.hole_to_hole = 300000;
+    for (int step : {-1, 0, 1}) {
+        CAPTURE(step);
+        Pcb p;
+        p.via(0, 0, 0.4, 0.300001, "GND").via((599499 + step) / 1e6, 0.0009, 0.4, 0.300001, "GND");
+        const auto r = check(p.str(), rules);
+        REQUIRE(r.violations.size() == (step < 0 ? 1 : 0));
+        if (step < 0) {
+            CHECK(r.violations[0].type == vt::kHoleToHole);
+            CHECK(r.violations[0].actual == 299499);
+            CHECK(r.violations[0].required == 300000);
+        }
+        Pcb close;
+        close.via(0, 0, 0.4, 0.3, "GND").via((500 + step) / 1e6, 0, 0.4, 0.3, "GND");
+        const auto pair = check(close.str(), rules);
+        REQUIRE(pair.violations.size() == 1);
+        CHECK(pair.violations[0].type == (step < 0 ? vt::kHolesColocated : vt::kHoleToHole));
+        CHECK(pair.violations[0].actual == 0);
+    }
+    // The distance is less than 500 nm, but rounds to 500 nm.
+    Pcb turned;
+    turned.via(0, 0, 0.4, 0.3, "GND").via(0.000499, 0.000025, 0.4, 0.3, "GND");
+    CHECK(count(check(turned.str(), rules), vt::kHolesColocated) == 1);
+}
+
 TEST_CASE("via clearance, hole clearance and hole to hole", "[drc]") {
     Rules rules = quiet_rules();
     // Via of another net next to a track: copper clearance.

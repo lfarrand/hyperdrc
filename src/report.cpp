@@ -234,6 +234,7 @@ void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcR
     os << "  \"stats\": {\"track_items\": " << b.tracks.size() << ", \"vias\": " << b.vias.size()
        << ", \"track_joints_unchecked\": " << r.track_joints_unchecked
        << ", \"track_lengths_unchecked\": " << r.track_lengths_unchecked
+       << ", \"annular_widths_unchecked\": " << r.annular_widths_unchecked
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
        << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)

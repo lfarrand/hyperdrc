@@ -34,6 +34,9 @@ public:
     std::size_t edge_count() const { return edges_.size(); }
     bool empty() const { return edges_.empty(); }
 
+    // Four corners with alternate horizontal and vertical sides.
+    bool axis_rectangle() const;
+
     // Inside (an odd number of boundary crossings) or on the boundary.
     bool contains(Vec p) const;
 

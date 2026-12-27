@@ -14,6 +14,20 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+# KiCad 10.0.9 has its own copy of Clipper2 2.0.1. Only use paths with straight edges.
+set(clipper_dir third_party/clipper2/Clipper2Lib)
+add_library(hd_clipper2 STATIC
+  ${clipper_dir}/src/clipper.engine.cpp
+  ${clipper_dir}/src/clipper.offset.cpp
+)
+target_include_directories(hd_clipper2 SYSTEM PUBLIC ${clipper_dir}/include)
+# clipper.core.h uses std::back_inserter without including <iterator> (libc++ 23).
+if(MSVC)
+  target_compile_options(hd_clipper2 PRIVATE /FIiterator /fp:precise /W4 /WX)
+else()
+  target_compile_options(hd_clipper2 PRIVATE -include iterator -ffp-contract=off)
+endif()
+
 add_library(hd_core STATIC
   src/file_text.cpp
   src/scan.cpp
@@ -24,6 +38,7 @@ add_library(hd_core STATIC
   src/json.cpp
   src/project.cpp
   src/polygon.cpp
+  src/polyset.cpp
   src/pad.cpp
   src/areas.cpp
   src/connectivity.cpp
@@ -42,10 +57,12 @@ add_library(hd_core STATIC
 )
 target_include_directories(hd_core PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
-target_link_libraries(hd_core PUBLIC Threads::Threads)
+target_link_libraries(hd_core PUBLIC Threads::Threads PRIVATE hd_clipper2)
 
 if(MSVC)
   target_compile_options(hd_core PRIVATE /W4 /permissive- /utf-8)
+  # Keep the new module strict even while item 119 tracks older MSVC warnings.
+  set_source_files_properties(src/polyset.cpp PROPERTIES COMPILE_OPTIONS "/WX;/fp:precise")
   target_compile_definitions(hd_core PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
   if(HD_WERROR)
     target_compile_options(hd_core PRIVATE /WX)
@@ -74,6 +91,11 @@ install(TARGETS hyperdrc RUNTIME DESTINATION bin)
 add_executable(hd_dump_pads tools/dump_pads.cpp)
 target_link_libraries(hd_dump_pads PRIVATE hd_core)
 
+# The comparison tool uses the same implementation as the checker.
+add_executable(polyset_compare tools/polyset/polyset_compare.cpp tools/polyset/compare.cpp)
+target_link_libraries(polyset_compare PRIVATE hd_core)
+target_include_directories(polyset_compare PRIVATE tests)
+
 if(HD_BUILD_TESTS)
   target_compile_definitions(hd_core PRIVATE HD_RULE_REFERENCE)
   enable_testing()
@@ -91,6 +113,7 @@ if(HD_FUZZ)
     message(FATAL_ERROR "HD_FUZZ needs Clang (libFuzzer)")
   endif()
   # The library must be instrumented too, for coverage-guided fuzzing and the sanitizers.
+  target_compile_options(hd_clipper2 PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
   target_compile_options(hd_core PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
   target_link_options(hd_core PUBLIC -fsanitize=address,undefined)
   add_subdirectory(fuzz)
