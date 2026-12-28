@@ -4290,8 +4290,18 @@ The limit in `tools/compared_coverage.json` was 1,930 lines. PR #57 included
 the default physical run. At `271cac2c`, `physical_creepage_options` selects
 42 of the 183 fixtures for that run.
 
-**Remaining work.** Keep the report and severity tests from Batch 3. Measure
-the new Group L checks in Batch 4. In Batch 5, test a width of 250 µm on
+**Batch 4 on 2026-12-28.** GCC 13.3.0 on Ubuntu 24.04 x86-64 in Docker
+measured 3,290 lines of `src` that 250 boards did not run. Exporting the
+15 schematic netlists for both report formats and adding `drawn_net_ties`
+covered 327 more lines. The 251 boards left 2,963 of 25,281 lines (11.7%)
+uncovered. This is the new limit, up from 2,219. Of the 2,963 lines, 392
+handle net-tie groups added through the C++ API after loading a board and
+93 belong to the reference rule evaluator used by unit tests. KiCad expands
+stacked pin ranges before writing its netlists. Those exports therefore
+leave the reader's support for compact ranges to unit tests.
+
+**Remaining work.** Keep the report, severity and schematic comparisons.
+In Batch 5, test a width of 250 µm on
 `creep_slot` and `creep_notch`. Also test pollution degree 2 on `creep_slot`.
 Keep these runs in Batch 6. Exclude the counters from unit tests of the APIs.
 Verify the job summary and the measured limit after each batch.

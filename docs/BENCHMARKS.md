@@ -21,6 +21,22 @@ per build, median check times changed from 20.3 to 20.1 ms on video, 221.1 to
 (one-minute load average 9.05 to 14.78 on 12 logical CPUs), so the timings
 cannot isolate the cost of the changes.
 
+## Batch 4 on the Batch 3 branch, 2026-12-28
+
+We ran the Release build of `6280474` with GCC 13.3.0 on Ubuntu 24.04 x86-64
+in Docker on Apple silicon. KiCad 10.0.9 and HyperDRC matched 7,496 findings
+on 13 demos and 238 fixtures, with zero missed, extra or severity differences.
+KiCad's limits prevented comparison of 233 more findings. HyperDRC kept eight
+findings active because it could not confirm the position of an exclusion.
+The run included 15 schematic comparisons and five shorts in `drawn_net_ties`.
+The JSON report check matched 6,170 findings. All 14 severity runs agreed,
+and the connectivity check matched 1,486 clusters on split nets.
+
+All 200 fixed seeds and 122 regression seeds ran. Two fixed seeds and six
+regression seeds matched a different result from KiCad on a repeat run.
+There were no remaining differences. Other jobs shared the machine, so
+we did not use the elapsed times to compare speed.
+
 ## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
 
 We built the combined Release binary (`42269e9e`) on Ubuntu 24.04.5 for x86-64
