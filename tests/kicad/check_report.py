@@ -36,14 +36,13 @@ SCHEMA = os.path.join(ROOT, "tests", "schemas", "drc.v1.json")
 
 HEADER = ("$schema", "coordinate_units", "kicad_version", "source")
 ACTUAL = re.compile(r"; actual [^()]*\)$")
-NET = re.compile(r"\[[^\]]*\]")
 
 
 def key(finding):
     """What identifies a finding in both reports."""
     if finding["type"] == "creepage":
         return ("creepage", ACTUAL.sub("", finding["description"]),
-                tuple(sorted("".join(NET.findall(i["description"])[:1]) for i in finding["items"])))
+                tuple(sorted(bench.creepage_net(i["description"]) for i in finding["items"])))
     return (finding["type"], tuple(sorted(i["uuid"] for i in finding["items"])))
 
 
@@ -105,10 +104,10 @@ def main(argv=None, runner=subprocess.run):
                 wrong = json_schema.errors(data, schema)
                 if wrong:
                     raise ValueError("%s's report does not agree with KiCad's schema: %s" % (who, wrong[0]))
+            n, diffs = differences(kicad, ours)
         except (OSError, RuntimeError, ValueError) as e:
             print("%s: %s" % (name, e), file=sys.stderr)
             return 2
-        n, diffs = differences(kicad, ours)
         total += n
         bad += len(diffs)
         for d in diffs:

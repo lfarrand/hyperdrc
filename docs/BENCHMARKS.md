@@ -78,6 +78,30 @@ Only `build_board` exceeded 15% without scaling (16.4% and 19.8%).
 `Loader::load` walks top-level items on one thread. The parallel work
 on fills is timed separately. Item 34 remains open for board construction.
 
+## Creepage on public fixtures
+
+On 2026-12-28 we ran the Release checker from `e53e08c` with GCC 15.2 on
+Ubuntu 26.04 x86-64 against KiCad 10.0.9. The comparison used
+`--creepage-kicad` and the same 1 µm tolerance for every distance, including
+zero. Across all 48 fixtures with a creepage rule, 580 findings matched,
+including 109 for creepage. There were no misses, extras or severity differences.
+
+We also ran both models with one and four threads. On every fixture the
+creepage findings agreed across thread counts and with `--only creepage`.
+
+| Model | Net pairs | Searches | Creepage findings | Complete reports |
+|---|---:|---:|---:|---:|
+| KiCad | 217 | 171 | 109 | 47 of 48 |
+| Physical | 218 | 284 | 120 | 46 of 48 |
+
+The full report for `backdrill` flags copper near machined holes in both
+models. Physical creepage also flags possible paths down bores on that board
+and on `creep_backdrill`. Only KiCad's model is compared with KiCad.
+
+The pinned MPS snapshot still needs a complete physical run against both
+references and measurements of elapsed time and peak memory on the two-core
+benchmark VM. The target is under 5 s.
+
 ## Physical creepage at a blocked corner on 2026-12-28
 
 We replayed the 114-byte `fuzz_creepage` input `6525b9a5` on macOS arm64

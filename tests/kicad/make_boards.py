@@ -2957,7 +2957,8 @@ def creep_gap():
     """One rule with no condition (KiCad then resolves each pair with placeholder tracks): tracks
     4.8 mm apart (short of 5 mm), 7.8 mm apart (not)."""
     b = creep_board("creep_gap", "(rule all (constraint creepage (min 5mm)))\n")
-    b.track(5, 5, 15, 5, 0.2, "F.Cu", "A").track(5, 10, 15, 10, 0.2, "F.Cu", "B")
+    # KiCad displays the slash and encloses the entire indexed name in brackets.
+    b.track(5, 5, 15, 5, 0.2, "F.Cu", "DATA[0]{slash}EN").track(5, 10, 15, 10, 0.2, "F.Cu", "DATA[0]{slash}CLK")
     b.track(25, 5, 35, 5, 0.2, "F.Cu", "C").track(25, 13, 35, 13, 0.2, "F.Cu", "D")
     return b
 

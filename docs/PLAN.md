@@ -1523,8 +1523,9 @@ none.
 
 Design constraints are in
 [research/mps-switching-cell/README.md](research/mps-switching-cell/README.md). That code is
-reference only and is not reused. Read `drc_creepage_engine.cpp`, `drc_creepage_utils.cpp`
-and `drc_test_provider_creepage.cpp` at the 10.0.9 tag before changing the creepage checks.
+reference only and is not reused. Read `drc_creepage_utils.cpp` (including
+`CREEPAGE_GRAPH::GeneratePaths` and `CREEPAGE_GRAPH::Solve`) and
+`drc_test_provider_creepage.cpp` at the 10.0.9 tag before changing the creepage checks.
 
 #### 14. Creepage engine (done 2026-11-19)
 
@@ -1752,8 +1753,9 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
       copper is 0.149 mm apart. **Not matched.** Boards with creepage rules are generated
       without arc tracks until it is (a decision for Lee, section 3).
     - Touching copper (four seeds). Where two nets' copper touches or overlaps, KiCad reports
-      1 nm, 5 nm or, between overlapping rounded pads, 0.0315 mm; HyperDRC reports 0. The
-      comparison pairs our finding at exactly 0 with KiCad's of the same rule and nets.
+      1 nm, 5 nm or, between overlapping rounded pads, 0.0315 mm. HyperDRC
+      then reported 0. The comparison temporarily paired our zero with any
+      distance under the same rule and nets. See the public checks below.
 
     After that, seeds 0 to 399 all pass (119 of them with creepage rules; 87 creepage
     findings matched on the first 60 of those).
@@ -1838,8 +1840,10 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
         4.95 mm.
     - KiCad's order for a pair of arc tracks (by heap address); this takes the earlier
       conductor's first.
-    - KiCad's per-pair limit. A network uses the largest limit it serves, which can only add
-      candidates over a pair's own limit.
+  - *Search limit (item 21).* The original port used a per-pair limit for
+    conditional rules. For KiCad 10.0.9 the graph uses the largest minimum
+    across all rules when any creepage rule has a condition (`creep_target`).
+    Without conditions, the layer's placeholder constraint supplies the limit.
 - **Private board check (2026-12-27).** Item 4 supplies the per-item margins.
   The [job on pull request #30](https://github.com/lfarrand/hyperdrc/actions/runs/51839424098/job/160298909275)
   completed the comparison without creepage. The separate creepage command
@@ -1852,11 +1856,23 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
   demos. In each model, both commands accepted 128 complete reports. They
   rejected six incomplete reports from the test boards and seven from the
   demos. This test did not use the private board.
+- **Public checks (2026-12-28).** KiCad 10.0.9 and HyperDRC matched all 109
+  creepage findings on the 48 fixtures with creepage rules. The 1 µm tolerance
+  includes its endpoints and applies at zero too. The earlier exception for
+  touching copper could hide any distance difference after the arc port.
+  Both report comparisons now keep the whole displayed net name, including
+  the index and suffix in `DATA[0]/EN` and `DATA[0]/CLK` (`creep_gap`).
+  In both models, `--only creepage` gave the same creepage findings as a full
+  run. See [the measurements](BENCHMARKS.md#creepage-on-public-fixtures).
 - **Still to do.**
-  - Check the pinned board in the physical model against both references.
-    An incomplete check cannot establish agreement.
-  - Record the elapsed time and peak memory in [BENCHMARKS.md](BENCHMARKS.md)
-    on the benchmark VM.
+  - Complete the physical check of `05f48ec` in the report-only `mps-board`
+    job and compare it with the sharded KiCad result and raster lower bounds.
+    Only summary numbers may leave the job. The pinned row now requires an
+    applied rule, a net pair and a search in each model. A missing rules file
+    or incomplete check cannot establish agreement.
+  - Record elapsed time and peak memory on the two-core benchmark VM in
+    [BENCHMARKS.md](BENCHMARKS.md). The 5 s figure is a target. Item 4
+    also remains open.
 - **Settled from item 14.**
   - Chorded arcs on walls: chords stay within 0.1 um of the arc (`kChordError`), so a wall's
     excess is negligible.

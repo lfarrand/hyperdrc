@@ -373,7 +373,7 @@
       }
     },
     "creep_gap": {
-      "why": "a rule with no condition: KiCad resolves each net pair with placeholder tracks; 4.8 mm < 5 mm reported, 7.8 mm not",
+      "why": "a rule with no condition: KiCad resolves each net pair with placeholder tracks; 4.8 mm < 5 mm reported between DATA[0]/EN and DATA[0]/CLK, 7.8 mm not",
       "kicad": {
         "creepage/error": 1,
         "track_dangling/warning": 4

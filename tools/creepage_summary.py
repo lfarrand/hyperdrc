@@ -217,7 +217,7 @@ def complete(report, code):
             and (code == 2) == bool(active) and {k: n for k, n in counts.items() if n} == dict(active))
 
 
-def checked_row(label, mode, code, report, seconds, peak, *, show_resources=False):
+def checked_row(label, mode, code, report, seconds, peak, *, show_resources=False, require_search=False):
     """Return success and a row. Both entry points require the same complete report."""
     def failed(reason):
         return False, "| %s | %s | %s | | | | | | |" % (label, mode, reason)
@@ -251,9 +251,12 @@ def checked_row(label, mode, code, report, seconds, peak, *, show_resources=Fals
             return failed("check failed")
         rules = report["custom_rules"]
         applied = sum(r["status"] == "applied" for r in rules["rules"]) if rules else 0
-        return True, "| %s | %s | %d | %d | %d | %.2f | %.2f | %.0f | %d applied, 0 not applied |" % (
-            label, mode, report["counts"].get("creepage", 0), stats["creepage_pairs"], stats["creepage_searches"],
-            timing["creepage"], seconds, peak, applied)
+        if require_search and not (applied and stats["creepage_pairs"] and stats["creepage_searches"]):
+            reason = "incomplete (no creepage search confirmed)"
+        else:
+            return True, "| %s | %s | %d | %d | %d | %.2f | %.2f | %.0f | %d applied, 0 not applied |" % (
+                label, mode, report["counts"].get("creepage", 0), stats["creepage_pairs"], stats["creepage_searches"],
+                timing["creepage"], seconds, peak, applied)
     if not show_resources:
         return failed(reason)
     # Only show process measurements on failure. The wrapper can time out before it reads RSS.

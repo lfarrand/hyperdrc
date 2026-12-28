@@ -47,7 +47,9 @@ def comparison(board):
 def creepage_result(label, model, board, args):
     """Return a success flag and a row. Never copy diagnostic text into the row."""
     result = creepage_summary.run("build/hyperdrc", str(board), args, timeout=900, max_mb=5000)
-    return creepage_summary.checked_row(label, model, *result, show_resources=True)
+    # The pinned snapshot has applicable rules and nearby pairs. Losing the
+    # rule file must not look like agreement with its zero-finding reference.
+    return creepage_summary.checked_row(label, model, *result, show_resources=True, require_search=label == "Pinned")
 
 
 def main(mode):
