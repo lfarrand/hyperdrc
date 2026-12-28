@@ -125,6 +125,7 @@ TEST_CASE("skips and notes what it can't use", "[board]") {
     p.raw("(module old (fp_line (start 0 0) (end 1 0) (layer \"F.SilkS\")) (fp_circle (center 0 0) (end 1 0)))");
     p.raw("(zone (net 1) (layer \"F.Cu\"))");
     p.raw("(gr_arc (start 0 0) (end 1 0) (angle 90) (layer \"Edge.Cuts\"))");
+    p.raw("(footprint \"C\" (layer \"F.Cu\") (fp_arc (start 0 0) (end 1 0) (angle 90) (layer \"F.CrtYd\")))");
     p.raw("(gr_line (start 0 0) (end 1 0) (layer \"F.SilkS\"))");
     p.raw("(gr_text \"x\" (layer \"Edge.Cuts\"))");
     p.raw("stray-atom");
@@ -133,13 +134,13 @@ TEST_CASE("skips and notes what it can't use", "[board]") {
     REQUIRE(b.vias.size() == 2);
     CHECK(b.vias[0].layer_from == 0);
     CHECK(b.vias[0].layer_to == 1);
-    REQUIRE(b.footprints.size() == 2);
+    REQUIRE(b.footprints.size() == 3);
     CHECK(b.footprints[0].reference == "R1");
     CHECK(b.pads.size() == 1);
     REQUIRE(b.zones.size() == 1);
     CHECK(b.zones[0].net == b.net_id("GND"));
-    CHECK(b.edges.size() == 1);  // the footprint's Edge.Cuts line
-    CHECK(b.incomplete_geometry);  // the outline arc without a mid point is not read
+    CHECK(b.edges.size() == 2);  // the footprint's Edge.Cuts line and the legacy Edge.Cuts arc
+    CHECK(b.incomplete_geometry);  // the courtyard arc without a mid point is not read
     CHECK(has_note(b, "track on a layer that is not copper (F.SilkS) skipped (2 times, first at line"));
     CHECK(has_note(b, "arc track on a layer that is not copper (F.Mask)"));
     CHECK(has_note(b, "via with a layer that is not copper skipped"));
@@ -152,6 +153,117 @@ TEST_CASE("skips and notes what it can't use", "[board]") {
     CHECK_FALSE(has_note(b, "pads in"));
     CHECK(has_note(b, "1 zones not filled: not checked (fill them in KiCad, then check again)"));
     CHECK(has_note(b, "pre-KiCad-6 format"));
+}
+
+TEST_CASE("reads pre-KiCad-6 Edge.Cuts gr_arc and fp_arc", "[board]") {
+    Pcb p(false);
+    p.raw("(gr_arc (start 20 20) (end 30 20) (angle 90) (layer \"Edge.Cuts\") (width 0.05))");
+    p.raw("(gr_arc (start 20 20) (end 30 20) (angle -90) (layer \"Edge.Cuts\") (width 0.05))");
+    p.raw("(gr_arc (start 20 20) (end 30 20) (angle 360) (layer \"Edge.Cuts\") (width 0.05))");
+    p.raw("(gr_arc (start 20 20) (end 30 20) (angle -360) (layer \"Edge.Cuts\") (width 0.05))");
+    p.raw("(gr_arc (start 20 20) (end 30 20) (angle 0) (layer \"Edge.Cuts\") (width 0.05))");
+    p.raw("(gr_arc (start 20 20) (end 30 20) (angle 720) (layer \"Edge.Cuts\") (width 0.05))");
+    p.raw("(gr_arc (start 20 20) (end 30 20) (angle -720) (layer \"Edge.Cuts\") (width 0.05))");
+    p.raw("(gr_arc (start 20 20) (end 30 20) (angle 359.5) (layer \"Edge.Cuts\") (width 0.05))");
+    p.raw("(gr_arc (start 20 20) (end 30 20) (angle -359.5) (layer \"Edge.Cuts\") (width 0.05))");
+    p.raw("(gr_arc (start 20 20) (end 30 20) (angle 450) (layer \"Edge.Cuts\") (width 0.05))");
+    p.raw("(gr_arc (start 20 20) (end 30 20) (angle -450) (layer \"Edge.Cuts\") (width 0.05))");
+    p.raw("(gr_arc (start 20 20) (end 25 20) (angle 0.01) (layer \"Edge.Cuts\") (width 0.05))");       // collinear: segment
+    p.raw("(gr_arc (start 20 20) (end 23 20) (angle 0.000001) (layer \"Edge.Cuts\") (width 0.05))");   // rounds to full circle
+    p.raw("(gr_arc (start 20 20) (end 20 20) (angle 90) (layer \"Edge.Cuts\") (width 0.05))");         // zero radius: full circle r=0
+    p.raw("(footprint \"U1\" (layer \"F.Cu\") (at 50 40 90)"
+          " (fp_arc (start 0 0) (end 2 0) (angle -90) (layer \"Edge.Cuts\") (width 0.1)))");
+    const Board b = read_board(p.str());
+    CHECK_FALSE(b.incomplete_geometry);
+    CHECK(b.skipped_items == 0);
+    REQUIRE(b.edges.size() == 15);
+    REQUIRE(b.edge_shapes.size() == 15);
+    // +90: start (30, 20) -> end (20, 30)
+    CHECK(b.edges[0].curved);
+    CHECK(b.edges[0].a.x == Catch::Approx(30e6));
+    CHECK(b.edges[0].b.y == Catch::Approx(30e6));
+    // -90: endpoints swapped -> start (20, 10), end (30, 20)
+    CHECK(b.edges[1].curved);
+    CHECK(b.edges[1].a.x == Catch::Approx(20e6));
+    CHECK(b.edges[1].a.y == Catch::Approx(10e6));
+    CHECK(b.edges[1].b.x == Catch::Approx(30e6));
+    CHECK(b.edges[1].b.y == Catch::Approx(20e6));
+    // 360, -360, 0, 720, -720, 0.000001: full circles
+    for (std::size_t idx : {2u, 3u, 4u, 5u, 6u, 12u}) {
+        CHECK(b.edges[idx].curved);
+        CHECK(b.edges[idx].geom.sweep == Catch::Approx(2 * std::numbers::pi));
+    }
+    // 359.5 and -359.5: near-360 arcs
+    CHECK(b.edges[7].curved);
+    CHECK(b.edges[7].geom.sweep > std::numbers::pi);
+    CHECK(b.edges[8].curved);
+    CHECK(b.edges[8].geom.sweep > std::numbers::pi);
+    // 450 matches +90; -450 matches -90
+    CHECK(b.edges[9].a.x == Catch::Approx(b.edges[0].a.x));
+    CHECK(b.edges[9].b.y == Catch::Approx(b.edges[0].b.y));
+    CHECK(b.edges[10].a.y == Catch::Approx(b.edges[1].a.y));
+    CHECK(b.edges[10].b.x == Catch::Approx(b.edges[1].b.x));
+    // 0.01 deg on r=5 mm: collinear rounded points -> straight segment
+    CHECK_FALSE(b.edges[11].curved);
+    // zero radius: full circle of radius 0
+    CHECK(b.edges[13].curved);
+    CHECK(b.edges[13].geom.r == 0.0);
+    CHECK(b.edges[13].geom.sweep == Catch::Approx(2 * std::numbers::pi));
+    // rotated fp_arc: centre (50, 40), start (48, 40), end (50, 38)
+    CHECK(b.edges[14].curved);
+    CHECK(b.edges[14].a.x == Catch::Approx(48e6));
+    CHECK(b.edges[14].a.y == Catch::Approx(40e6));
+    CHECK(b.edges[14].b.x == Catch::Approx(50e6));
+    CHECK(b.edges[14].b.y == Catch::Approx(38e6));
+    CHECK(b.edges[14].drawn_centre.x == 50e6);
+    CHECK(b.edges[14].drawn_centre.y == 40e6);
+    CHECK(b.edges[14].drawn_start.x == 48e6);
+    CHECK(b.edges[14].drawn_end.y == 38e6);
+    CHECK(b.edge_shapes[14].legacy_arc);
+    REQUIRE(b.edge_shapes[14].arc_centre.has_value());
+    CHECK(b.edge_shapes[14].arc_centre->x == Catch::Approx(50e6));
+    CHECK(b.edge_shapes[14].arc_centre->y == Catch::Approx(40e6));
+
+    // Large finite angles normalize in O(1) via std::fmod (on both Edge.Cuts and copper graphics).
+    {
+        Pcb big(false);
+        big.raw("(gr_arc (start 20 20) (end 30 20) (angle 721) (layer \"Edge.Cuts\"))");
+        big.raw("(gr_arc (start 20 20) (end 30 20) (angle -721) (layer \"Edge.Cuts\"))");
+        big.raw("(gr_arc (start 20 20) (end 30 20) (angle 1080) (layer \"Edge.Cuts\"))");
+        big.raw("(gr_arc (start 20 20) (end 30 20) (angle -1080) (layer \"Edge.Cuts\"))");
+        big.raw("(gr_arc (start 20 20) (end 30 20) (angle 810) (layer \"Edge.Cuts\"))");
+        big.raw("(gr_arc (start 20 20) (end 30 20) (angle -810) (layer \"Edge.Cuts\"))");
+        big.raw("(gr_arc (start 20 20) (end 30 20) (angle 1e12) (layer \"Edge.Cuts\"))");
+        big.raw("(gr_arc (start 20 20) (end 30 20) (angle 1e300) (layer \"Edge.Cuts\"))");
+        big.raw("(gr_arc (start 20 20) (end 30 20) (angle -1e300) (layer \"Edge.Cuts\"))");
+        big.raw("(gr_arc (start 20 20) (end 30 20) (angle 721) (layer \"F.Cu\") (width 0.2))");
+        big.raw("(gr_arc (start 20 20) (end 30 20) (angle 1e300) (layer \"F.Cu\") (width 0.2))");
+        const Board bb = read_board(big.str());
+        CHECK_FALSE(bb.incomplete_geometry);
+        REQUIRE(bb.edges.size() == 9);
+        REQUIRE(bb.graphics.size() == 2);
+        // 1080 and -1080 normalize to full circles.
+        CHECK(bb.edges[2].geom.sweep == Catch::Approx(2 * std::numbers::pi));
+        CHECK(bb.edges[3].geom.sweep == Catch::Approx(2 * std::numbers::pi));
+        // 810 matches +90; -810 matches -90.
+        CHECK(bb.edges[4].a.x == Catch::Approx(b.edges[0].a.x));
+        CHECK(bb.edges[4].b.y == Catch::Approx(b.edges[0].b.y));
+        CHECK(bb.edges[5].a.y == Catch::Approx(b.edges[1].a.y));
+        CHECK(bb.edges[5].b.x == Catch::Approx(b.edges[1].b.x));
+        // 721 starts at (30, 20) and sweeps +1 deg; -721 swaps ends.
+        CHECK(bb.edges[0].a.x == Catch::Approx(30e6));
+        CHECK(bb.edges[0].b.y > 20e6);
+        CHECK(bb.edges[1].b.x == Catch::Approx(30e6));
+        CHECK(bb.edges[1].a.y < 20e6);
+        // 1e12 and +-1e300 remain finite and normalized without hanging.
+        for (std::size_t idx : {6u, 7u, 8u}) {
+            CHECK(std::isfinite(bb.edges[idx].a.x));
+            CHECK(std::isfinite(bb.edges[idx].b.y));
+        }
+    }
+    Pcb missing(false);
+    missing.raw("(gr_arc (start 20 20) (end 30 20) (layer \"Edge.Cuts\"))");
+    CHECK_THROWS(read_board(missing.str()));
 }
 
 TEST_CASE("reads every kind of board outline", "[board]") {
@@ -1089,9 +1201,12 @@ TEST_CASE("old formats: fills without a layer, and fills that KiCad makes larger
 
 TEST_CASE("old formats: what is not read is not proven clean", "[board][formats]") {
     CHECK_FALSE(read_board(old_board(20211014, "")).incomplete_geometry);
-    // Arcs given by their centre and an angle.
+    // Arcs given by their centre and an angle: read on Edge.Cuts, skipped on courtyards and custom pads.
     const std::string arc = "arc (start 0 0) (end 1 0) (angle 90) (layer ";
-    CHECK(read_board(old_board(20171130, "(gr_" + arc + "Edge.Cuts))")).incomplete_geometry);
+    const Board edge_arc = read_board(old_board(20171130, "(gr_" + arc + "Edge.Cuts))"));
+    CHECK_FALSE(edge_arc.incomplete_geometry);
+    REQUIRE(edge_arc.edges.size() == 1);
+    CHECK(edge_arc.edges[0].curved);
     CHECK(read_board(old_board(20171130, "(module M (layer F.Cu) (at 0 0) (fp_" + arc + "F.CrtYd)))")).incomplete_geometry);
     CHECK_FALSE(read_board(old_board(20171130, "(module M (layer F.Cu) (at 0 0) (fp_" + arc + "F.SilkS)))")).incomplete_geometry);
     CHECK(read_board(old_board(20171130, "(module M (layer F.Cu) (at 0 0) (pad 1 smd custom (at 0 0) (size 1 1) (layers F.Cu)"
@@ -1472,4 +1587,50 @@ TEST_CASE("footprint fields of older files", "[board][footprint]") {
     CHECK(f.field("Sheet file") == "a");
     CHECK(f.field("Description").empty());
     CHECK(f.fields.size() == 4 + 8 + 3);
+}
+
+TEST_CASE("rounded Edge.Cuts corner arcs round midpoints to whole nm like KiCad", "[board][edge]") {
+    hd::test::Pcb p;
+    p.raw(R"((gr_rect (start 0 0) (end 80 60) (radius 2) (stroke (width 0.05)) (fill no) (layer "Edge.Cuts")))");
+    const Board b = read_board(p.str());
+    // Four straight sides and four corner arcs; each corner arc's midpoint is KiROUNDed before CalcArcCenter.
+    int arcs = 0;
+    for (const auto& e : b.edges) {
+        if (!e.curved) continue;
+        ++arcs;
+        CHECK(e.geom.mid.x == std::round(e.geom.mid.x));
+        CHECK(e.geom.mid.y == std::round(e.geom.mid.y));
+    }
+    CHECK(arcs == 4);
+}
+
+TEST_CASE("non-cardinally rotated zero-size fp_rect is empty copper, while empty fp_poly stays unread", "[board][graphic]") {
+    {
+        hd::test::Pcb p;
+        p.raw(R"((footprint "t:NT" (layer "F.Cu") (at 20 20 30)
+            (net_tie_pad_groups "1" "2")
+            (fp_rect (start -1.8 -0.5) (end -0.63 -0.5) (stroke (width 0.2)) (fill no) (layer "F.Cu"))
+            (fp_rect (start 1.7 -0.7) (end 1.7 1.5) (stroke (width 0.2)) (fill yes) (layer "B.Cu"))
+            (pad "1" smd rect (at -1 0 30) (size 0.8 0.8) (layers "F.Cu"))
+            (pad "2" smd rect (at 1 0 30) (size 0.8 0.8) (layers "F.Cu"))))");
+        const Board b = read_board(p.str());
+        CHECK(b.graphics.empty());
+        CHECK(b.unread_copper == 0);
+        CHECK(b.items_not_checked == 0);
+        REQUIRE(b.footprints.size() == 1);
+        CHECK_FALSE(b.footprints[0].tie_unread);
+    }
+    {
+        hd::test::Pcb p;
+        p.raw(R"((footprint "t:E" (layer "F.Cu") (at 20 20 30)
+            (net_tie_pad_groups "1" "2")
+            (fp_poly (pts) (stroke (width 0.2)) (fill yes) (layer "F.Cu"))
+            (pad "1" smd rect (at -1 0 30) (size 0.8 0.8) (layers "F.Cu"))
+            (pad "2" smd rect (at 1 0 30) (size 0.8 0.8) (layers "F.Cu"))))");
+        const Board b = read_board(p.str());
+        CHECK(b.unread_copper == 1);
+        CHECK(b.items_not_checked == 1);
+        REQUIRE(b.footprints.size() == 1);
+        CHECK(b.footprints[0].tie_unread);
+    }
 }

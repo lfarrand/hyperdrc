@@ -239,14 +239,27 @@ TEST_CASE("cli checks long clearance patterns or reports an incomplete check", "
     clearance(check("AA[1..2]", R"(A\101[1..2])"));
 }
 
-TEST_CASE("cli marks a pre-KiCad-6 Edge.Cuts arc incomplete and exits 3", "[cli][outline]") {
+TEST_CASE("cli checks a pre-KiCad-6 Edge.Cuts arc cleanly and reports edge clearance", "[cli][outline]") {
     Pcb pcb(false);
     pcb.raw("(gr_arc (start 20 20) (end 30 20) (angle 360) (stroke (width 0.05) (type solid)) (layer \"Edge.Cuts\") (uuid \"1\"))");
-    const auto in = write_board("legacy_edge_arc_probe.kicad_pcb", pcb.str());
-    const Run r = run({"--input", in.string(), "--report", "-"});
-    CHECK(r.rc == kExitIncomplete);
-    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
-    CHECK_THAT(r.out, ContainsSubstring("outline arc in the pre-KiCad-6 format (no mid point) skipped"));
+    const auto in = write_board("legacy_edge_arc_clean.kicad_pcb", pcb.str());
+    const Run clean = run({"--input", in.string(), "--report", "-"});
+    CHECK(clean.rc == kExitClean);
+    CHECK_THAT(clean.out, ContainsSubstring("\"complete\": true"));
+    CHECK_THAT(clean.out, !ContainsSubstring("pre-KiCad-6"));
+
+    // Add a track near the arc and a custom assertion on the legacy arc item.
+    pcb.segment(29.7, 19, 29.7, 21, 0.2, "F.Cu", "N1");
+    const auto hit_in = write_board("legacy_edge_arc_hit.kicad_pcb", pcb.str());
+    hd::test::write_tmp("legacy_edge_arc_hit.kicad_dru",
+                        "(version 1)\n"
+                        "(rule \"arc\" (condition \"A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Radius == 10mm\")"
+                        " (constraint assertion \"A.Position_X == 21mm\"))\n");
+    const Run hit = run({"--input", hit_in.string(), "--edge-clearance-um", "500", "--report", "-"});
+    CHECK(hit.rc == kExitViolations);
+    CHECK_THAT(hit.out, ContainsSubstring("\"complete\": true"));
+    CHECK_THAT(hit.out, ContainsSubstring("\"type\": \"copper_edge_clearance\""));
+    CHECK_THAT(hit.out, ContainsSubstring("\"type\": \"assertion_failure\""));
 }
 
 TEST_CASE("cli net class options feed the rules", "[cli]") {

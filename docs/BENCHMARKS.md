@@ -1,5 +1,26 @@
 # Benchmarks
 
+## Arc and polygon limits on Batch 5 (items 26 and 27)
+
+On 2026-12-27, we compared the port with `d1b274fe` on macOS arm64.
+We used Release builds and ran each board three times per build. We changed
+the order of the builds after each pair. The table gives median CPU time in
+ms (user and system time) with `--threads 1 --all-track-errors --creepage-kicad`.
+Other builds ran at the same time. On each board, the ranges of the two
+sets of times overlap.
+
+| Board | Batch 5 | With the port | Change |
+|---|---:|---:|---:|
+| video | 58.271 | 59.432 | +1.99% |
+| vme-wren | 491.165 | 491.350 | +0.04% |
+| jetson-agx-thor-baseboard | 380.859 | 393.022 | +3.19% |
+
+The two new boards matched all 12 findings with KiCad 10.0.9 on macOS
+and Ubuntu. The comparison with saved KiCad reports for 13 demo boards
+matched 1,129 findings. Another 211 were above KiCad's reporting limit.
+The saved reports had no netlists. This comparison did not check schematic
+parity.
+
 ## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
 
 We built the combined Release binary (`42269e9e`) on Ubuntu 24.04.5 for x86-64
@@ -800,6 +821,26 @@ gives median times in milliseconds.
 | video | 47.464 | 47.386 | −0.16% | 50.646 | 50.787 | +0.28% |
 | vme-wren | 404.340 | 412.259 | +1.96% | 502.842 | 553.766 | +10.13% |
 | jetson-agx-thor-baseboard | 286.414 | 280.154 | −2.19% | 325.298 | 306.268 | −5.85% |
+
+### Legacy arcs on Edge.Cuts
+
+On 2026-12-27, KiCad 10.0.9 on macOS reported four outline errors and
+eight assertion failures on the original Batch 4 probe. The Batch 5 base
+(`d1b274fe`) missed all 12. The updated reader and outline check matched
+all 12. The four fixtures `legacy_edge_arc_probe`, `legacy_edge_arcs`,
+`legacy_edge_chords` and `outline_old` matched 106 findings in total,
+with no misses, extra findings or severity differences.
+
+We compared one-thread Release builds on a busy macOS arm64 host. We used
+ten existing fixtures (`outline_cross`, `outline_faults`, `outline_curve`,
+`edge_areas`, `filled_edge_cuts`, `rule_edge_properties`, `bezier_edge`,
+`rule_arc_legacy`, `legacy_arc_copper` and `round_edge_via`). In six pairs
+of runs with alternating order, the median sum of the internal elapsed
+times from `tools/bench.py` increased from 2.564 to 4.293 ms (+67.4%).
+The new build ranged from 2.085 to 309.744 ms. To measure CPU time, we
+called `run_cli` in one process with the report in memory. Each run
+included one warm-up and ten measured passes. In 12 pairs with alternating
+order, median CPU time per pass changed from 3.146 to 3.139 ms (−0.2%).
 
 ### Legacy arc copper
 

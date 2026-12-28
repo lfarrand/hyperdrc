@@ -116,6 +116,7 @@ struct Shape : CoreShape {
     bool bored = false;
     bool cut = false;
     bool gone = false;
+    int sub_order = 0;      // part index within PadCopper::parts (SHAPE_COMPOUND sub-shape order)
     int rkey = 0;           // what rule conditions see of its item (an interned RuleItem)
     std::optional<double> own;  // a pad's own clearance override, or its footprint's
     double margin = 0;      // how far `box` is grown beyond the shape
@@ -1034,9 +1035,10 @@ struct Checker {
                 return;
             }
         }
-        for (const auto& part : c.parts) {
+        for (std::size_t idx = 0; idx < c.parts.size(); ++idx) {
             Shape s = base;
-            static_cast<CoreShape&>(s) = core_of(c, part);
+            static_cast<CoreShape&>(s) = core_of(c, c.parts[idx]);
+            s.sub_order = static_cast<int>(idx);
             out.push_back(s);
         }
     }
@@ -1439,6 +1441,11 @@ struct Checker {
         for (auto& s : shapes) {  // set_margins() grows them for the broad phase
             s.margin = kSlack;
             s.box = core_box(s, kSlack);
+            if (s.src == ItemKind::Graphic && s.poly) {
+                const GraphicGeom& g = board.graphics[static_cast<std::size_t>(s.src_index)].geom;
+                if (g.shape == GraphicShape::Rect && g.corner_radius > 0)
+                    grow(s.box, segment_box(g.pts[0], g.pts[1], kSlack));
+            }
             if (s.bored) {
                 any_bored = true;
                 if (s.bare_hole) grow(s.box, core_box(hole_of(s), kSlack));  // tested as either
@@ -2327,16 +2334,111 @@ struct Checker {
         }
     }
 
-    // The collision point KiCad's SHAPE::Collide returns as `pos` for IsNetTieExclusion
-    // (libs/kimath shape_collisions.cpp): midpoint of centres for two circles, else the
-    // nearest point on the non-circle core (or on `first`'s core, except segment vs pure
-    // polygon/rect which KiCad swaps to the polygon outline).
-    static Vec kicad_collision_pos(const Shape& first, const Shape& second, Vec p1, Vec p2) {
-        if (first.circle && second.circle) return (p1 + p2) * 0.5;
-        if (first.circle) return p2;
-        if (second.circle) return p1;
-        if (!first.poly && second.poly && second.r == 0) return p2;
-        return p1;
+    bool is_in_net_tie(const Shape& s) const {
+        int parent = -1;
+        if (const Pad* cp = pad_of(s)) parent = cp->footprint;
+        else if (s.src == ItemKind::Graphic) parent = board.graphics[static_cast<std::size_t>(s.src_index)].footprint;
+        return parent >= 0 && board.footprints[static_cast<std::size_t>(parent)].is_net_tie();
+    }
+
+    // KiCad's aLocation from shape_collisions.cpp for IsNetTieExclusion.
+    Vec kicad_collision_pos(const Shape& a, const Shape& b, const Closest& c, double lim) const {
+        enum class KKind { Circle, Rect, Poly, Arc, Seg };
+        auto kind_of = [&](const Shape& s, const Shape& o) -> KKind {
+            // PAD_SHAPE::ROUNDRECT builds inner SHAPE_RECT/SHAPE_SIMPLE + 4 SHAPE_SEGMENT strokes
+            // of width 2*r (pad.cpp:1138). When the other shape misses the inner body, a stroke wins.
+            // Against a SHAPE_ARC, SHAPE_ARC::NearestPoints(SHAPE_RECT) recomputes distSq after
+            // shifting ptA by arc.r, so any non-zero overshoot gives actual > 0 and the stroke
+            // segments (with actual == 0) win instead (shape_arc.cpp:648).
+            const bool arc_overshoot =
+                o.curved && !o.arc.line && s.rect && c.dist > 0 && std::round(std::abs(c.dist - o.r)) > 0;
+            if (s.poly && s.r > 0 && (c.dist > o.r || arc_overshoot)) return KKind::Seg;
+            if (s.circle) return KKind::Circle;
+            if (s.curved && !s.arc.line) return KKind::Arc;
+            if (s.rect) return KKind::Rect;
+            if (s.poly) return KKind::Poly;
+            return KKind::Seg;
+        };
+        auto pt_of = [&](const Shape& s) { return &s == &a ? c.pa : c.pb; };
+        auto in_box = [](const BBox& box, Vec p) {
+            return p.x >= box.minx && p.x <= box.maxx && p.y >= box.miny && p.y <= box.maxy;
+        };
+        KKind ka = kind_of(a, b), kb = kind_of(b, a);
+        const Shape* x = &a;
+        const Shape* y = &b;
+        // Handle Arc vs anything first.
+        if (ka == KKind::Arc || kb == KKind::Arc) {
+            if (kb == KKind::Arc && ka != KKind::Arc) {
+                std::swap(x, y);
+                std::swap(ka, kb);
+            }
+            const bool ring = x->arc.s.x == x->arc.e.x && x->arc.s.y == x->arc.e.y;
+            if (kb == KKind::Arc) return (c.pa + c.pb) * 0.5;
+            if (ring && kb != KKind::Circle && kb != KKind::Rect) return pt_of(*y);
+            if (!ring && x->mid && kicad_effective_line(x->a, *x->mid, x->b)) {
+                ka = KKind::Seg;  // Collide(SHAPE_ARC, ...) delegates effective lines to SHAPE_SEGMENT
+            } else if (kb == KKind::Circle) {
+                if (x->mid) {
+                    const kicad_arc::ArcShape as(x->a, *x->mid, x->b, 2 * x->r);
+                    if (!as.large()) return as.circle_collision_point(y->a, y->r);
+                }
+                return (c.pa + c.pb) * 0.5;
+            } else if (kb == KKind::Rect) {
+                if (x->mid) {
+                    const kicad_arc::ArcShape as(x->a, *x->mid, x->b, 2 * x->r);
+                    if (!as.large()) return as.rect_collision_point(y->poly->box());
+                }
+                return (c.pa + c.pb) * 0.5;
+            } else {
+                if (auto point = kicad_int::arc_pad_position(*x, *y, lim))
+                    return {static_cast<double>(point->x), static_cast<double>(point->y)};
+                return (c.pa + c.pb) * 0.5;
+            }
+        }
+        // Circle vs non-Arc: SHAPE_CIRCLE::Collide puts aLocation on the other shape.
+        if (ka == KKind::Circle || kb == KKind::Circle) {
+            if (ka == kb) return (c.pa + c.pb) * 0.5;
+            return ka == KKind::Circle ? pt_of(*y) : pt_of(*x);
+        }
+        // Unrounded SHAPE_RECT vs Seg or Poly.
+        if ((ka == KKind::Rect) != (kb == KKind::Rect)) {
+            if (kb == KKind::Rect) {
+                std::swap(x, y);
+                std::swap(ka, kb);
+            }
+            const BBox& box = x->poly->box();
+            if (kb == KKind::Seg) {
+                if (!y->poly && in_box(box, y->a)) return y->a;
+                if (!y->poly && in_box(box, y->b)) return y->b;
+                return pt_of(*x);
+            }
+            // SHAPE_RECT vs SHAPE_LINE_CHAIN_BASE (shape_collisions.cpp:430)
+            const Vec centre{std::trunc((box.minx + box.maxx) / 2), std::trunc((box.miny + box.maxy) / 2)};
+            if (y->poly->contains(centre)) return centre;
+            return pt_of(*x);
+        }
+        // SHAPE_LINE_CHAIN_BASE vs SHAPE_SEGMENT (shape_line_chain.cpp:768).
+        if ((ka == KKind::Poly && kb == KKind::Seg) || (kb == KKind::Poly && ka == KKind::Seg)) {
+            if (kb == KKind::Poly) {
+                std::swap(x, y);
+                std::swap(ka, kb);
+            }
+            if (!y->poly && x->poly->contains(y->a)) return y->a;
+            return pt_of(*x);
+        }
+        // Symmetric pairs: Poly/Poly, Rect/Rect (delegates to Outline/Outline), Seg/Seg.
+        // KiCad orders items by KIID and places aLocation on the first operand.
+        const Shape* first = kiid(uuid_of(*x)) < kiid(uuid_of(*y)) ? x : y;
+        const Shape* second = first == x ? y : x;
+        if (ka != KKind::Seg) {
+            if (!first->poly->rings().empty() && !first->poly->rings()[0].empty() &&
+                second->poly->contains(first->poly->rings()[0][0]))
+                return first->poly->rings()[0][0];
+            if (!second->poly->rings().empty() && !second->poly->rings()[0].empty() &&
+                first->poly->contains(second->poly->rings()[0][0]))
+                return second->poly->rings()[0][0];
+        }
+        return pt_of(*first);
     }
 
     // KiCad's DRC_ENGINE::IsNetTieExclusion: a collision at `pos` with an item of a net-tie
@@ -2413,6 +2515,34 @@ struct Checker {
                 item_copper_cores(b, l, [&](const CoreShape& y) {
                     if (!hit && pair_hits(x, y)) hit = true;
                 });
+            });
+            if (hit) return false;
+        }
+        return true;
+    }
+
+    // Same DRC_RTREE::QueryColliding rejection for DRC_TEST_PROVIDER_EDGE_CLEARANCE,
+    // which queries m_edgesTree at m_largestEdgeClearance (edge_look_margin).
+    bool edge_rtree_rejects(const Shape& a, const Shape& b) const {
+        if (!kicad_ring_rtree_misses(a, b, edge_look_margin)) return false;
+        auto pair_hits = [&](const CoreShape& x) {
+            if (kicad_ring_rtree_misses(x, b, edge_look_margin)) return false;
+            if (const auto rg = kicad_ring_gap(x, b, edge_look_margin)) return rg->gap < edge_look_margin;
+            return closest_cores(x, b, x.r + b.r + edge_look_margin + 1).dist - x.r - b.r < edge_look_margin;
+        };
+        if (a.src == ItemKind::Graphic) {
+            bool hit = false;
+            item_copper_cores(a, 0, [&](const CoreShape& x) {
+                if (!hit && pair_hits(x)) hit = true;
+            });
+            return !hit;
+        }
+        if (a.src != ItemKind::Pad) return true;
+        for (std::uint64_t m = a.layers; m; m &= m - 1) {
+            const int l = std::countr_zero(m);
+            bool hit = false;
+            item_copper_cores(a, l, [&](const CoreShape& x) {
+                if (!hit && pair_hits(x)) hit = true;
             });
             if (hit) return false;
         }
@@ -2575,44 +2705,16 @@ struct Checker {
                     // KiCad tests IsNetTieExclusion with the collision point from SHAPE::Collide,
                     // in UUID order: both directions in testSingleLayerItemAgainstItem, and only
                     // the lower-UUID pad against the higher-UUID pad in testPadAgainstItem.
-                    if (graphics) {
-                        Vec pos = (c.pa + c.pb) * 0.5;
-                        // Where KiCad's Collide puts a disc against anything else: on the other shape.
-                        if (a->circle != b->circle) pos = a->circle ? c.pb : c.pa;
-                        // SHAPE_RECT::Collide reports the point on the rectangle
-                        // for a segment. A midpoint can lie outside the tie pad.
-                        if (lone && other->rect && !lone->poly && !lone->curved && !lone->circle)
-                            pos = other == a ? c.pa : c.pb;
-                        if (const Pad* pad = lone ? pad_of(*other) : nullptr) {
-                            // KiCad orders the two shapes by UUID. SHAPE_SEGMENT reports a point
-                            // on the first segment (an oval pad is a segment too). For a ring,
-                            // SHAPE_CIRCLE::Collide uses the projection on the pad edge.
-                            // A round rectangle also has four segment strokes. When
-                            // the drawing misses the inner polygon, a stroke wins.
-                            const bool stroke = other->poly && other->r > 0 && c.dist > lone->r;
-                            const bool segments = (!other->poly || stroke) && !other->circle && !lone->poly && !lone->circle && !lone->curved;
-                            const bool ring = lone->curved && lone->arc.s.x == lone->arc.e.x && lone->arc.s.y == lone->arc.e.y;
-                            if (segments || (ring && !other->circle && !other->rect)) {
-                                const Shape* source = segments && kiid(uuid_of(*lone)) < kiid(uuid_of(*other)) ? lone : other;
-                                pos = source == a ? c.pa : c.pb;
-                            } else if (lone->curved && !ring && pad->footprint >= 0 &&
-                                       board.footprints[static_cast<std::size_t>(pad->footprint)].is_net_tie()) {
-                                if (auto point = kicad_int::arc_pad_position(*lone, *other, limit(req.value)))
-                                    pos = {static_cast<double>(point->x), static_cast<double>(point->y)};
-                            }
-                        }
-                        exempt = ((a->net || !a->unconnected) && net_tie_exempt(a->net, common, pos, *b)) ||
-                                 ((b->net || !b->unconnected) && net_tie_exempt(b->net, common, pos, *a));
-                    } else if (pa || pb) {
-                        const bool flip = shape_uuid(*a) > shape_uuid(*b);
-                        const Shape* first = flip ? b : a;
-                        const Shape* second = flip ? a : b;
-                        const Vec pos = kicad_collision_pos(*first, *second, flip ? c.pb : c.pa, flip ? c.pa : c.pb);
+                    if (is_in_net_tie(*a) || is_in_net_tie(*b)) {
+                        const Vec pos = kicad_collision_pos(*a, *b, c, limit(req.value));
                         if (both_pads) {
+                            const bool flip = shape_uuid(*a) > shape_uuid(*b);
+                            const Shape* first = flip ? b : a;
+                            const Shape* second = flip ? a : b;
                             exempt = first->net && net_tie_exempt(first->net, common, pos, *second);
                         } else {
-                            exempt = (first->net && net_tie_exempt(first->net, common, pos, *second)) ||
-                                     (second->net && net_tie_exempt(second->net, common, pos, *first));
+                            exempt = ((a->net || (graphics && !a->unconnected)) && net_tie_exempt(a->net, common, pos, *b)) ||
+                                     ((b->net || (graphics && !b->unconnected)) && net_tie_exempt(b->net, common, pos, *a));
                         }
                     }
                     rc_actual = kicad_rect_circle_actual(*a, *b, limit(req.value));
@@ -2690,6 +2792,7 @@ struct Checker {
             // a rule's (layer ...) clause doesn't limit it (DRC_ENGINE::EvalRules).
             req = requirement(Constraint::EdgeClearance, *a, b, 0, cache, [&] { return rules.edge_clearance; });
             if (req.skip || out_of_reach()) return;
+            if (edge_rtree_rejects(*a, *b)) return;
             measure(limit(req.value));
             if (!collides(gap, limit(req.value), *a, *b, &integer_actual)) return;
             // Tracks may run off the board inside the holes of castellated pads.
@@ -2741,6 +2844,11 @@ struct Checker {
         if (v.type == vt::kHoleClearance) v.hole_first = swapped;
         if (b->kind == SKind::Edge) v.outline = swapped ? 0 : 1;
         v.exempt = exempt;
+        if ((a->sub_order || b->sub_order) && (is_in_net_tie(*a) || is_in_net_tie(*b))) {
+            const bool a_first = kiid(uuid_of(*a)) < kiid(uuid_of(*b));
+            v.tie_ord1 = a_first ? a->sub_order : b->sub_order;
+            v.tie_ord2 = a_first ? b->sub_order : a->sub_order;
+        }
         // KiCad 10.0.9 tests the clearance rule before it reports a short, but
         // only attaches that rule to clearance and track crossing findings.
         if (v.type != vt::kShorting) tag(v, req);
@@ -6866,23 +6974,37 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
     }
     StageTimer sort_timer(times, Stage::Sort);
 
-    // Where a net tie allows the closest parts of a pair to meet, KiCad looks no further on that
-    // layer: the pair's other parts are not reported.
+    // Where a net tie allows the closest parts of a pair to meet, KiCad's SHAPE_COMPOUND::Collide
+    // keeps the earliest sub-shape pair at the minimum integer distance; the pair's other parts on
+    // that layer are not reported.
     {
         auto layer_key = [](const Violation& v) { return std::make_pair(violation_key(v), v.layer); };
-        std::map<decltype(layer_key(Violation{})), double> allowed;
+        struct BestPart {
+            double actual;
+            int ord1;
+            int ord2;
+            bool exempt;
+        };
+        std::map<decltype(layer_key(Violation{})), BestPart> best;
         for (const Violation& v : res.violations) {
             if (!v.exempt) continue;
-            auto [pos, added] = allowed.emplace(layer_key(v), std::trunc(v.actual));
-            if (!added) pos->second = std::min(pos->second, std::trunc(v.actual));
+            best.try_emplace(layer_key(v), BestPart{std::trunc(v.actual), v.tie_ord1, v.tie_ord2, true});
         }
-        if (!allowed.empty()) {
+        if (!best.empty()) {
+            for (const Violation& v : res.violations) {
+                const auto it = best.find(layer_key(v));
+                if (it == best.end()) continue;
+                const auto cur = std::make_tuple(std::trunc(v.actual), v.tie_ord1, v.tie_ord2);
+                const auto win = std::make_tuple(it->second.actual, it->second.ord1, it->second.ord2);
+                if (cur < win || (cur == win && v.exempt))
+                    it->second = {std::trunc(v.actual), v.tie_ord1, v.tie_ord2, v.exempt};
+            }
             // The keys hold views of the violation types. Finish the lookups
             // before erase_if moves the strings that those views refer to.
             for (Violation& v : res.violations) {
                 if (v.exempt) continue;
-                const auto it = allowed.find(layer_key(v));
-                if (it != allowed.end() && std::trunc(v.actual) > it->second) v.exempt = true;
+                const auto it = best.find(layer_key(v));
+                if (it != best.end() && it->second.exempt) v.exempt = true;
             }
             std::erase_if(res.violations, [](const Violation& v) { return v.exempt; });
         }

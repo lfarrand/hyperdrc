@@ -567,8 +567,9 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   For a radius of about 1.074 m or more, KiCad can use two chords against a segment.
   HyperDRC uses these chords too. For polygon arcs, it uses KiCad's polygon segments.
   For Bezier curves on Edge.Cuts, it uses the project setting `max_error`.
-  An outline arc in the format before KiCad 6 makes the check incomplete.
-  A rounded rectangle on Edge.Cuts also makes the check incomplete if it has a fill
+  HyperDRC reads arcs on Edge.Cuts in the format before KiCad 6. These arcs
+  specify a centre, a start point and a signed angle.
+  A rounded rectangle on Edge.Cuts makes the check incomplete if it has a fill
   or if its footprint angle is not a multiple of 90 degrees.
   If the selected model uses a positive groove width, a rounded rectangle also makes
   the creepage check incomplete.

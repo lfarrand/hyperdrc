@@ -73,10 +73,10 @@ it cannot apply. The report also marks a check incomplete
 when changing the search order changes the answer to a fromTo() call that a rule evaluates,
 when track order changes a finding through a shared zone intersection,
 for unsupported pad shapes in a combined annular width check,
-for an outline arc in the format before KiCad 6, for machining or courtyards that
-it cannot evaluate, and for parts of a file older than KiCad 6 that it does not read
-(some arcs, zone fills and layer names, and the rules in the board file). Edge.Cuts
-polygons and Bezier curves use KiCad's chords. The project sets the tolerance for Bezier curves.
+for machining or courtyards that it cannot evaluate, and for parts of a file older than
+KiCad 6 that it does not read (some arcs, zone fills and layer names, and the rules in
+the board file). Edge.Cuts arcs (including the pre-KiCad-6 format), polygons and
+Bezier curves use KiCad's geometry and chords. The project sets the tolerance for Bezier curves.
 A rounded rectangle on Edge.Cuts makes the check incomplete if it has a fill or if its
 footprint angle is not a multiple of 90 degrees.
 

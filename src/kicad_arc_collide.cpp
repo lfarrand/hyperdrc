@@ -170,6 +170,28 @@ bool ArcShape::meets_circle(Vec c, double r) const {
     return best < half_ * half_ || same(pa + resized(pb - pa, half_), pb);
 }
 
+// SHAPE_ARC::NearestPoints(SHAPE_CIRCLE) -> (ptA + ptB) / 2 (integer truncation).
+Vec ArcShape::circle_collision_point(Vec c, double r) const {
+    if (same(centre_, c) && radius_ == r) return start_;
+    std::array<Vec, 2> cross;
+    const int n = intersect(centre_, whole_, c, r, cross);
+    for (int i = 0; i < n; ++i)
+        if (in_slice(cross[static_cast<std::size_t>(i)])) return cross[static_cast<std::size_t>(i)];
+    double best = kFar;
+    Vec pa = start_, pb = on_circle(c, r, start_);
+    for (Vec p : {start_, end_, on_circle(centre_, whole_, c)}) {
+        if (!in_slice(p)) continue;
+        const Vec q = on_circle(c, r, p);
+        const double d = norm2(p - q);
+        if (d >= best) continue;
+        best = d;
+        pa = p;
+        pb = q;
+    }
+    pa = pa + resized(pb - pa, half_);
+    return {std::trunc((pa.x + pb.x) / 2), std::trunc((pa.y + pb.y) / 2)};
+}
+
 // SHAPE_ARC::Collide(VECTOR2I).
 bool ArcShape::within(Vec p, double reach) const {
     double d = std::round(std::abs(whole_ - length(p - centre_)));
@@ -231,6 +253,16 @@ bool ArcShape::meets_rect(const BBox& r) const {
         if (n.d2 < best.d2) best = n;
     }
     return same(best.a, best.b);
+}
+
+Vec ArcShape::rect_collision_point(const BBox& r) const {
+    const Vec c[4] = {{r.minx, r.miny}, {r.maxx, r.miny}, {r.maxx, r.maxy}, {r.minx, r.maxy}};
+    Near best{{}, {}, kFar};
+    for (std::size_t i = 0; i < 4; ++i) {
+        const Near n = nearest(c[i], c[(i + 1) % 4]);
+        if (n.d2 < best.d2) best = n;
+    }
+    return {std::trunc((best.a.x + best.b.x) / 2), std::trunc((best.a.y + best.b.y) / 2)};
 }
 
 double ArcShape::arc_length() const {

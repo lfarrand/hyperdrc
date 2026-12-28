@@ -308,15 +308,25 @@ TEST_CASE("outline findings in the report", "[outline]") {
     CHECK(describe(none, run_drc(none, Rules{}).violations.at(0)) == "invalid_outline: (no edges found on Edge.Cuts layer) at (0.000, 0.000) mm: board");
 }
 
-TEST_CASE("outline: legacy arc angles validate range and normalize full turns", "[outline]") {
-    for (double angle : {360.0, -360.0, 720.0, -720.0}) {
+TEST_CASE("outline: a legacy arc can have its midpoint on the chord", "[outline]") {
+    const auto items = Edge().rect(0, 0, 80, 10)
+        .raw(R"((gr_arc (start 25 5) (end 27 5) (angle 0.01) (layer "Edge.Cuts") (width 0.2) (uuid "2")))")
+        .raw(R"((gr_arc (start 35 5) (end 37 5) (angle -0.01) (layer "Edge.Cuts") (width 0.2) (uuid "3")))")
+        .text();
+    CHECK(found(items) == Found{"(arc has null or very small size: 349 nm) @27.000,5.000 2",
+                                "(arc has null or very small size: 349 nm) @37.000,5.000 3",
+                                kCross + " @27.000,5.000 2 2", kCross + " @37.000,5.000 3 3"});
+}
+
+TEST_CASE("outline: legacy arc angles normalize arbitrary finite turns and reject non-finite", "[outline]") {
+    for (double angle : {360.0, -360.0, 720.0, -720.0, 1080.0, -1080.0}) {
         CAPTURE(angle);
         const std::string item =
             "(gr_arc (start 20 20) (end 30 20) (angle " + std::to_string(angle) +
             ") (stroke (width 0.05) (type solid)) (layer \"Edge.Cuts\") (uuid \"1\"))";
         CHECK(found(item).empty());
     }
-    for (double angle : {90.0, 450.0}) {
+    for (double angle : {90.0, 450.0, 810.0}) {
         CAPTURE(angle);
         const std::string item =
             "(gr_arc (start 20 20) (end 30 20) (angle " + std::to_string(angle) +
@@ -324,7 +334,7 @@ TEST_CASE("outline: legacy arc angles validate range and normalize full turns", 
             Edge("gr", 2).line(20, 30, 20, 20).line(20, 20, 30, 20).text();
         CHECK(found(item).empty());
     }
-    for (double angle : {-90.0, -450.0}) {
+    for (double angle : {-90.0, -450.0, -810.0}) {
         CAPTURE(angle);
         const std::string item =
             "(gr_arc (start 20 20) (end 30 20) (angle " + std::to_string(angle) +
@@ -332,15 +342,17 @@ TEST_CASE("outline: legacy arc angles validate range and normalize full turns", 
             Edge("gr", 2).line(20, 10, 20, 20).line(20, 20, 30, 20).text();
         CHECK(found(item).empty());
     }
-    for (const auto* bad : {"721", "-721", "1e300", "-1e300"}) {
-        CAPTURE(bad);
+    // Extreme finite angles (721, -721, 1e12, +-1e300) normalize in O(1) without hanging or throwing.
+    for (const auto* large : {"721", "-721", "1e12", "1e300", "-1e300"}) {
+        CAPTURE(large);
         const std::string item =
-            std::string("(gr_arc (start 20 20) (end 30 20) (angle ") + bad +
+            std::string("(gr_arc (start 20 20) (end 30 20) (angle ") + large +
             ") (stroke (width 0.05) (type solid)) (layer \"Edge.Cuts\") (uuid \"1\"))";
-        CHECK_THROWS_AS(board(item), ParseError);
+        const DrcResult r = run_drc(board(item), Rules{});
+        CHECK(r.outline_not_checked.empty());
     }
-    for (double bad : {721.0, -721.0, 1e300, -1e300, std::numeric_limits<double>::infinity(),
-                       -std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+    for (double bad : {std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+                       std::numeric_limits<double>::quiet_NaN()}) {
         CAPTURE(bad);
         Board b = board("");
         OutlineGraphic g;

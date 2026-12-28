@@ -130,6 +130,8 @@ struct Violation {
     bool hole_first = false;  // hole_clearance: reverse the pair for KiCad's copper-first report
     std::string severity = "error";  // from the rules: "error" or "warning"
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
+    // Keep the two net-tie part indices in existing alignment gaps. See exempt below.
+    int tie_ord1 = 0;
     // Else the implicit rule's name, when it has one ("keepout area 'x'"). An assertion failure:
     // the rule and its expression.
     std::string rule_label;
@@ -147,11 +149,13 @@ struct Violation {
     int part = 0;                    // counts the findings with the same items and type, from 1
     int ignored_spokes = 0;  // spokes to a fill connected to this pad alone
     // Inside run_drc only: two parts that meet where a net tie allows it. It decides for the pair
-    // when nothing of the pair is closer; never in the result.
+    // when nothing of the pair is closer (or earlier in SHAPE_COMPOUND order at equal distance);
+    // never in the result.
     bool exempt = false;
     // Only while checking: near a bore, where KiCad doesn't look (see DrcResult), and the copper
     // layers it is on (bit i is Board::copper_layers[i]).
     bool unreported = false;
+    int tie_ord2 = 0;
     std::uint64_t layers = 0;
     // Excluded in the project file, or by a custom rule with (severity exclusion). Such a finding
     // is not a violation: KiCad does not count it and does not fail for it.

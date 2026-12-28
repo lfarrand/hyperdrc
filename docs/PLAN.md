@@ -2286,6 +2286,21 @@ board and footprint drawings before it builds the copper.
 The other boards in `ARC_BOARDS` test circular cutouts, polygon chords,
 Bezier edges, large radii and full circles. The run for seeds 0 to 3,599 must include these ties.
 
+**Regression tests for items 26 and 27.** On Ubuntu, KiCad 10.0.9 and
+`0ad9d2df` agreed on 3,555 of the first 3,600 seeds. KiCad gave different
+answers on repeated runs for 74 of these seeds. Of the remaining 45 seeds,
+37 showed errors in the checker. One more seed (335) gave different KiCad
+answers. Seven checks stayed incomplete because an arc was near a curved
+edge or a hole (item 15).
+
+The `seed_gate_shapes` board tests the rounded corner of an outline, the
+bounds of arcs in custom pads and the bounds of rounded rectangles on
+copper. It also tests a turned rectangle that has no height. The
+`net_tie_collisions` board tests the order of parts at equal distances and
+the collision points for arcs and rings. It also tests a polygon that
+crosses itself. The generator still selects exact limits. Items 26 and 27
+stay in progress while item 24 waits for its third scheduled nightly run.
+
 #### 27. KiCad's integer ties: turned polygons (in progress)
 
 **Why:** At a limit, rounding the squared distance can give a different answer from
@@ -2870,13 +2885,14 @@ self-crossing outline.
 
 **Done when:** 0 missed and 0 extra for the two types.
 
-**Legacy follow-up (pre-KiCad-6 `Edge.Cuts` arcs).** Pre-KiCad-6 `(angle ...)` arcs without
-`(mid ...)` on `Edge.Cuts` are read into `Board::outline` for `invalid_outline`, while
-edge-clearance and custom-rule checks skip them in `Loader::add_outline` (`src/board.cpp`)
-and fail closed (`complete: false`, exit 3 when no findings are reported; 12 missed KiCad
-findings on the temporary `legacy_edge_arc_probe` board, distinct from the `F.Cu`
-`rule_arc_legacy` fixture). Reading pre-KiCad-6 `Edge.Cuts` arcs into edge checks stays a
-separate legacy follow-up.
+**Legacy arcs on Edge.Cuts (done 2026-12-27).** HyperDRC reads board and footprint
+arcs that specify a centre, a start point and a signed angle. The outline, edge
+clearance and custom rule checks use these arcs. The `legacy_edge_arc_probe`
+fixture checks the four outline errors and eight assertion failures that the
+earlier reader missed. The `legacy_edge_chords` fixture checks the two short
+arcs for self-intersections. The `outline_old` fixture has three closed contours
+and four copper clearance errors. The `legacy_edge_arcs` fixture also tests angles
+of more than two turns, a zero radius and the clearance rule for a small ring.
 
 #### 55. `item_on_disabled_layer` (done 2026-12-25)
 
@@ -4632,10 +4648,6 @@ Added on 2026-12-22:
   in one process.
 - For `lfarrand/mps-switching-cell`: look at the minimum groove width in the board setup.
   The physical model and `--creepage-kicad-groove` use that setting (items 98 and 99).
-- Separate legacy follow-up: pre-KiCad-6 `(angle ...)` arcs without `(mid ...)` on `Edge.Cuts`
-  are skipped by `Loader::add_outline` (`src/board.cpp`; 12 missed KiCad findings on the
-  temporary `legacy_edge_arc_probe` board, distinct from the `F.Cu` `rule_arc_legacy` fixture)
-  and fail closed with `complete: false` (exit 3 when no findings are reported).
 
 ## 7. What this plan rests on, and what was not checked
 

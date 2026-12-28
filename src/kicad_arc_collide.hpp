@@ -46,6 +46,9 @@ public:
     bool meets_circle(Vec c, double r) const;
     bool meets_segment(Vec a, Vec b, double r) const;  // of half width r; touching counts
     bool meets_rect(const BBox& r) const;              // with a width and a height
+    // KiCad's Collide(SHAPE_ARC, SHAPE_CIRCLE/SHAPE_RECT) aLocation: (ptA + ptB) / 2 in whole nm.
+    Vec circle_collision_point(Vec c, double r) const;
+    Vec rect_collision_point(const BBox& r) const;
     // KiCad's answer can depend on the order: *this is the shape whose Collide it calls.
     double squared_distance(const ArcShape& o) const;
     bool meets_arc(const ArcShape& o) const { return squared_distance(o) == 0; }

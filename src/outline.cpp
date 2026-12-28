@@ -99,7 +99,7 @@ struct Shape {
     }
 
     void set_legacy_arc(P c, P s, double angle) {  // SetArcAngleAndEnd
-        if (!std::isfinite(angle) || std::abs(angle) > 720.0) throw ks::Unsupported{"an arc angle out of range"};
+        if (!std::isfinite(angle)) throw ks::Unsupported{"an arc angle out of range"};
         kind = Kind::Arc;
         centre = c;
         start = s;
@@ -420,13 +420,18 @@ private:
             if (a < 0) at = {};
         }
         if (a >= 0 && b >= 0) {
-            const Effective &ea = effective(a), &eb = effective(b);
-            const Box &x = ea.box, &y = eb.box;
+            // Overlapping boxes decide the marker without a nearest-point test.
+            const auto box = [&](int i) {
+                const Shape& s = shape(i);
+                if (s.kind == Shape::Kind::Arc) return ks::arc_box(s.centre, s.start, s.arc_angle(), s.width);
+                return effective(i).box;
+            };
+            const Box x = box(a), y = a == b ? x : box(b);
             const P lo{std::max(x.lo.x, y.lo.x), std::max(x.lo.y, y.lo.y)}, hi{std::min(x.hi.x, y.hi.x), std::min(x.hi.y, y.hi.y)};
             P pa, pb;
             if (x.valid && y.valid && lo.x < hi.x && lo.y < hi.y) {
                 at = {lo.x + (hi.x - lo.x) / 2, lo.y + (hi.y - lo.y) / 2};
-            } else if (ks::nearest_points(ea.parts, eb.parts, pa, pb)) {
+            } else if (ks::nearest_points(effective(a).parts, effective(b).parts, pa, pb)) {
                 f.gap = static_cast<double>(ks::norm_int({pa.x - pb.x, pa.y - pb.y}));
                 at = ks::half_way(pa, pb);
             }
@@ -485,8 +490,16 @@ private:
             if (!close_enough(prev, s.start) && !close_enough(prev, s.end)) return;
             const P next = closer_to_first(prev, s.end, s.start) ? s.start : s.end;
             Chain c;
-            c.append(ks::ShapeArc::through(prev, s.arc_mid(), next, 0), max_error);
-            c.clear_arcs();
+            const P mid = s.arc_mid();
+            // SHAPE_ARC::ConvertToPolyline uses one chord when the middle
+            // point rounds onto it. No circle centre is needed in this case.
+            if (kicad_int::intersects(prev, next, mid, mid)) {
+                c.append(prev);
+                c.append(next);
+            } else {
+                c.append(ks::ShapeArc::through(prev, mid, next, 0), max_error);
+                c.clear_arcs();
+            }
             own_chain(c.points(), i, owners);
             contour.append(c);
             prev = next;

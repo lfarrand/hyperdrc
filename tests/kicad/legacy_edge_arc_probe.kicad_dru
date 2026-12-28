@@ -1,0 +1,4 @@
+(version 1)
+(rule plus (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Start_X == 7mm && A.End_Y == 7mm") (constraint assertion "1 == 2"))
+(rule minus (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Start_Y == 3mm && A.End_X == 17mm") (constraint assertion "1 == 2"))
+(rule arc (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X > 20mm && A.Radius == 2mm") (constraint assertion "1 == 2"))
