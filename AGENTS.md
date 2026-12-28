@@ -292,8 +292,8 @@ edit. This file holds the standing rules. What to build next is in
   thing in it, or the tests after it never run there (they did in `test_tools.py`).
 - The `mps-board` job once ended green for a day without a token, having checked nothing.
   Since item 2 of the plan it runs only when `mps-token` finds `MPS_REPO_TOKEN` (otherwise it
-  shows as skipped). A rejected token fails the job. Its comparison and creepage
-  steps use `continue-on-error`. Check both results. A skipped or incomplete check
+  shows as skipped). A rejected token fails the job. Its comparison, creepage and
+  one-track edit steps use `continue-on-error`. Check all three results. A skipped or incomplete check
   does not count as a pass.
 - On 2026-11-17 Actions failed to start for an hour (`startup_failure`) and commits were
   merged without a verdict. If runs do not start, stop and say so.

@@ -167,7 +167,7 @@ def _fill_target(text, start, end):
     return None
 
 
-def scan_board(text, max_footprints):
+def scan_board(text, max_footprints, *, track_only=False):
     """Locate the top-level spans needed by the four deterministic edit types."""
     text = _mask_comments(text)
     open_pos = text.find("(")
@@ -216,6 +216,8 @@ def scan_board(text, max_footprints):
                     track_x[field] = _x_span(text, a, b)
             if len(track_x) == 2:
                 segment = (item_start, item_end)
+                if track_only:
+                    return {"track_x": sorted(track_x.values())}
         elif head == "via" and via_layers is None:
             layers = _field(text, item_start, item_end, "layers")
             if layers:

@@ -445,7 +445,7 @@ jobs:
     # or kind of geometry is a signal to act on. KiCad runs without the creepage rules, which run
     # it out of memory there. Runs only when MPS_REPO_TOKEN is set (mps-token). A token that is
     # set but rejected (expired, or without access) fails this job and the run: only the
-    # comparison step may fail without failing the job.
+    # report steps may fail without failing the job.
     needs: mps-token
     if: needs.mps-token.outputs.have == 'yes'
     runs-on: ubuntu-24.04
@@ -473,7 +473,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
           cmake --build build --parallel 4
-      # Keep the reports and all diagnostic text inside this job. Both commands
+      # Keep the reports and all diagnostic text inside this job. All three commands
       # write fixed labels and numeric fields only. A failed check stays visible.
       - name: Compare (report only)
         continue-on-error: true
@@ -481,3 +481,7 @@ jobs:
       - name: Creepage (report only)
         continue-on-error: true
         run: python3 tools/private_summary.py creepage >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+      - name: One-track edit on the pinned board (report only)
+        timeout-minutes: 30
+        continue-on-error: true
+        run: python3 tools/private_summary.py edit >> "$GITHUB_STEP_SUMMARY" 2>/dev/null

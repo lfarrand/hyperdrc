@@ -416,7 +416,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | done 2026-12-25 |
 | 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | done 2026-12-25 |
 | 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | done 2026-12-25 |
-| 44 | Incremental creepage | agent | `src/creepage_board.cpp`, `src/drc.cpp` | 16, 15 | not started |
+| 44 | Incremental creepage | agent | `src/creepage_board.cpp`, `src/drc.cpp` | 16, 15 | in progress |
 | 45 | A zone refill as an edit | agent | `src/board.cpp`, `src/drc.cpp` | 16 | done 2026-12-25 |
 | 46 | The live board through the IPC API, with no save | agent, Lee's machine | `tools/ipc_board_timing.py`, `kicad_plugin/hyperdrc/ipc_action.py`, `docs/BENCHMARKS.md` | 17, 40 | in progress |
 | 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/plugin.json`, `kicad_plugin/hyperdrc/ipc_action.py`, `README.md` | 46 | in progress |
@@ -562,7 +562,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 64 done, 32 in progress, 1 ready, 26 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 18, 24, 26, 27, 34, 46, 47, 48, 49, 64, 69, 72, 73, 74, 75, 76, 77, 78, 80, 83, 84, 85, 99, 104, 113. Ready now: 87.
+123 items: 64 done, 33 in progress, 1 ready, 25 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 18, 24, 26, 27, 34, 44, 46, 47, 48, 49, 64, 69, 72, 73, 74, 75, 76, 77, 78, 80, 83, 84, 85, 99, 104, 113. Ready now: 87.
 
 ```mermaid
 flowchart LR
@@ -635,7 +635,7 @@ flowchart LR
     i41["41 The serve protocol: a specification and..."]:::done
     i42["42 Each check declares its reach"]:::done
     i43["43 Incremental connectivity"]:::done
-    i44["44 Incremental creepage"]:::waiting
+    i44["44 Incremental creepage"]:::busy
     i45["45 A zone refill as an edit"]:::done
     i46["46 The live board through the IPC API, with no..."]:::busy
     i47["47 The plugin as an IPC plugin"]:::busy
@@ -2667,7 +2667,13 @@ step.
 **Done when:** The differential test is green, and the connectivity time for one moved track on
 Jetson is recorded.
 
-#### 44. Incremental creepage
+#### 44. Incremental creepage (in progress)
+
+The session caches the surface, the network data and the results for each
+pair. Tests compare each edit with a fresh run in both models, with and
+without a minimum groove width. The private CI job checks a move of one
+track on the pinned board. Keep this item in progress until the job records
+the times in [BENCHMARKS.md](BENCHMARKS.md#incremental-creepage-item-44).
 
 **Why:** Creepage is the slowest check: 49 s on the MPS board in KiCad's model (item 15). An
 edit far from the high-voltage nets changes no path.

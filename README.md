@@ -93,7 +93,9 @@ row gives its status instead of a finding count. Both the CI job and
 [`creepage_summary.py`](tools/creepage_summary.py) reject missing or invalid
 reports and measurements. The summary counts active findings, including those
 with an unconfirmed exclusion. A complete check with only confirmed exclusions
-has zero active findings. These results do not affect the comparison gate.
+has zero active findings. The job also moves one track on a temporary copy of
+the pinned board. It reports the times only if the warm check matches a fresh
+check. These results do not affect the comparison gate.
 
 The [original speed measurements](docs/BENCHMARKS.md) used KiCad 10.0.8 before the connection width check. On the same machine,
 HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson board took

@@ -742,8 +742,14 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
         const Rules& rules = checked.rules;
         const DrcResult& r = checked.drc;
         const bool incomplete = checked.incomplete;
-        if (session && o.verbose)
+        if (session && o.verbose) {
             err << (was_local ? "local" : "full") << " check, " << parsed_elements << " elements parsed\n";
+            if (r.creepage_searches) {
+                const auto stats = creep_cache_stats(session->reader);
+                err << "creepage " << (stats.full ? "full" : "local") << ", " << stats.reused
+                    << " reused, " << stats.searched << " searched\n";
+            }
+        }
         timing.total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
         // Formatting the report is timed when the times are wanted (in the report or on stderr).
         ReportTiming* report_timing = (o.timing || o.verbose) ? &timing : nullptr;

@@ -104,7 +104,8 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
 - **K. The edit loop, second round** (40 to 51): a board from standard input, a written serve
   protocol, incremental connectivity and creepage, the live board through KiCad's IPC API,
   the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
-  and Content Manager.
+  and Content Manager. The checker now reuses creepage paths after local edits
+  in both models. Item 44 still needs the private one-track timing from CI.
 - **L. Board and item checks** (52 to 63): scope map of all 67 KiCad finding types (see below),
   track angle and segment length (done), outline validity (`invalid_outline`, `text_on_edge_cuts`, done),
   disabled layers (`item_on_disabled_layer`, done), assertions (`assertion_failure`, done),

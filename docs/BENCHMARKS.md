@@ -2710,6 +2710,32 @@ cold pass). Average process CPU time (`ru_utime + ru_stime`) per warm edit decre
 2.35 ms on 1 thread and 3.26 ms on 8 threads. Cold `connectivity` increased by 1.7 to 3.0 ms
 to build the cache.
 
+### Incremental creepage (item 44)
+
+The private CI job runs `python3 tools/private_summary.py edit`. For each model,
+it copies the pinned board, project and rules to a temporary directory. It
+starts a server, checks the board, moves both ends of the first straight track
+by 0.125 mm in X and checks the copy again. A separate process checks the
+edited copy. The reports must match byte for byte after removal of the line
+breaks for the serve protocol and the run fields `seconds`, `threads` and
+`timing`. The job checks that the second pass used the cache and that all
+three checks ran creepage. It reports only counts and times. The first private
+measurement is pending.
+
+On 2026-12-27 the same helper checked four public boards in each model on
+macOS arm64 with an Apple Clang 21 Release build. All eight edited reports
+matched a fresh run. On `creep_zones`, KiCad's model reused one of two searches
+and took 0.301 ms for the warm creepage stage. The physical model reused two
+of four and took 0.436 ms. These are single samples on a busy machine.
+
+We also used `bench.py` on all 57 `creep_*` boards before and after this change.
+The cold reports matched Batch 7 (`8cc2bb4b`). The first separate runs took
+4.034 s and 7.837 s in total. The host load varied during the runs. We then
+alternated the order of the two builds and took the median of five runs per
+board. The sum of these medians fell from 5.914 s to 4.667 s of elapsed time.
+The sum for process CPU time increased from 369.033 ms to 371.513 ms (+0.67%).
+Do not use these elapsed times to predict a speed change on an idle machine.
+
 ## KiCad 10.0.9 IPC API spike (item 17)
 
 On 2026-12-27 we ran the KiCad 10.0.9 PCB editor on a disposable copy of the

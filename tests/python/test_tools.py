@@ -2684,6 +2684,79 @@ CHECKED = {"zones_not_checked": 0, "net_lengths_unchecked": 0, "pair_gaps_unchec
 
 
 class PrivateSummaryTests(unittest.TestCase):
+    def test_one_track_only_moves_two_endpoints(self):
+        text = '# (segment (start 90 91) (end 92 93))\r\n' + BOARD
+        scan = private_summary.edit_bench.scan_board(text, 0, track_only=True)
+        moved = private_summary.edit_bench.edit_move_track(text, scan, 0)
+        self.assertEqual(moved, text.replace("(start 0 0) (end 10 0)", "(start 0.125 0) (end 10.125 0)"))
+        with self.assertRaises(ValueError):
+            private_summary.edit_bench.scan_board("(kicad_pcb)", 0, track_only=True)
+
+    def test_edit_report_preserves_all_other_bytes(self):
+        example = CreepageSummaryTests.REPORT
+        def raw(**changes):
+            report = dict(seconds=0.1, threads=1, timing={"creepage": 0.01, "total": 1},
+                          stats=example["stats"], **{k: v for k, v in example.items()
+                                                   if k not in ("seconds", "timing", "stats")})
+            report.update(changes)
+            return "{\n" + ",\n".join("  " + json.dumps(k) + ": " + json.dumps(v)
+                                        for k, v in report.items()) + "\n}"
+        sample = private_summary.edit_sample
+        stable, counts, times = sample(raw(), 2)
+        self.assertEqual((counts, times), ((12, 20), (0.01, 1)))
+        self.assertEqual(sample(raw(seconds=3, threads=8, timing={"creepage": 0, "total": 3}), 2)[0], stable)
+        self.assertNotEqual(sample(raw(distance=1.0), 2)[0], sample(raw(distance=1), 2)[0])
+        for bad in [raw(complete=False), raw(threads=True), raw(timing={"creepage": -1, "total": 2}),
+                    raw(stats=dict(example["stats"], creepage_searches=0)),
+                    raw(stats=dict(example["stats"], creepage_pairs=True)), raw().replace("  ", " ")]:
+            with self.assertRaises(ValueError):
+                sample(bad, 2)
+        for line in ['{"ok":false}', '{"ok":true,"op":"check"}']:
+            with self.assertRaises(ValueError):
+                private_summary.serve_sample(mock.Mock(stdout=io.StringIO(line)), "board")
+
+    def test_only_a_local_creepage_pass_counts_as_warm(self):
+        cold = b"creepage full, 0 reused, 2 searched\r\n"
+        warm = b"creepage local, 1 reused, 2 searched\r\n"
+        for log in [cold + warm, (cold + warm).replace(b"\r", b"")]:
+            self.assertEqual(private_summary.cache_counts(log, 3), (1, 2))
+        for log in [b"", cold, cold + cold, warm + warm, cold + warm + warm, cold + warm]:
+            with self.assertRaises(ValueError):
+                private_summary.cache_counts(log, 2)
+
+    def test_private_edit_never_prints_diagnostics(self):
+        secret = "private-path-net-id"
+        def error(*args):
+            print(secret)
+            print(secret, file=sys.stderr)
+            raise RuntimeError(secret)
+        for snapshot in ([private_summary.Path(secret)], []):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(private_summary.Path, "rglob", return_value=snapshot) as scan, \
+                    mock.patch.object(private_summary, "one_track", side_effect=error), \
+                    redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(private_summary.main("edit"), 1)
+                scan.assert_called_once()
+            self.assertIn("failed", out.getvalue())
+            self.assertNotIn(secret, out.getvalue() + err.getvalue())
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_private_edit_matches_a_fresh_check_without_writing_the_board(self):
+        path = private_summary.Path(ROOT, "tests", "kicad", "creep_block.kicad_pcb")
+        original = path.read_bytes()
+        for _, args in creepage_summary.MODES:
+            row = private_summary.one_track(os.environ["HD_BIN"], path, args)
+            self.assertRegex(row, r"Pairs [1-9]\d*, searches [1-9]\d*, reused \d+, repeated \d+")
+            self.assertNotIn(path.stem, row)
+            self.assertEqual(path.read_bytes(), original)
+        run = subprocess.run
+        def changed(*args, **kwargs):
+            result = run(*args, **kwargs)
+            result.stdout = result.stdout.replace('"units": "mm"', '"units": "inch"')
+            return result
+        with mock.patch.object(subprocess, "run", side_effect=changed), self.assertRaisesRegex(ValueError, "mismatch"):
+            private_summary.one_track(os.environ["HD_BIN"], path, [])
+
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_exclusion_reports_in_both_models(self):
         # No severity filter or baseline. The checker returns 2 only for active findings.
@@ -2829,7 +2902,7 @@ class PrivateSummaryTests(unittest.TestCase):
             rest = f.read().split("\n  mps-board:\n", 1)[1]
             job = re.split(r"\n  [\w-]+:", rest, maxsplit=1)[0]
         self.assertIn("if: needs.mps-token.outputs.have == 'yes'", job)
-        for mode in ("compare", "creepage"):
+        for mode in ("compare", "creepage", "edit"):
             command = 'python3 tools/private_summary.py %s >> "$GITHUB_STEP_SUMMARY" 2>/dev/null' % mode
             self.assertEqual(job.count(command), 1)
             self.assertIn("        continue-on-error: true\n        run: " + command + "\n", job)

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <sstream>
 #include "hd/dru.hpp"
 #include "hd/report.hpp"
@@ -301,6 +302,83 @@ struct ZoneEditSequence {
             case 11: track_net = 1 + (track_net % 2); via_net = 1 + (via_net % 2); break;
         }
         return render();
+    }
+
+    bool compare(const std::string& text, Edits edits) {
+        auto result = session.check(rules, options, std::move(edits));
+        const auto full = read_board(text);
+        auto one = options;
+        one.threads = 1;
+        return canonical(session.board, rules, std::move(result)) == canonical(full, rules, run_drc(full, rules, one));
+    }
+};
+
+// Edit sequence on a board with creepage rules, a slot/hole, multiple layers,
+// barriers, floating copper and arc tracks.
+struct CreepEditSequence {
+    BoardSession session;
+    Rules rules;
+    DrcOptions options;
+    std::array<std::string, 12> items;
+    bool slot_present = true;
+
+    CreepEditSequence(bool kicad_mode, bool conditional) {
+        options.threads = 1;
+        options.creepage = true;
+        options.creepage_kicad = kicad_mode;
+        const std::string dru = conditional
+                                    ? "(version 1)\n(rule all (constraint creepage (min 4mm)))\n"
+                                      "(rule hv (layer F.Cu) (condition \"A.NetName == 'HV*'\") (constraint creepage (min 6mm)))\n"
+                                    : "(version 1)\n(rule all (constraint creepage (min 5mm)))\n";
+        rules.custom = std::make_shared<RuleFile>(parse_rule_file(dru, {{"F.Cu"}, {"In1.Cu"}, {"B.Cu"}}));
+    }
+
+    std::string change(unsigned byte) {
+        if (byte == 254 || byte == 255) {
+            slot_present = (byte == 255);
+        } else {
+            const auto i = byte % items.size();
+            const double x = 4.0 + static_cast<double>((byte / 12) % 7) * 2.5;
+            const double y = 4.0 + static_cast<double>((byte / 24) % 4) * 2.5;
+            const int net = static_cast<int>((byte / 50) % 5);  // 0 = floating, 1..4 = HV1, HV2, LV1, LV2
+            const char* layer = (byte & 1u) ? "F.Cu" : ((byte & 2u) ? "B.Cu" : "In1.Cu");
+            std::ostringstream s;
+            if (byte < 224) {
+                if (i < 6) {
+                    s << "(segment (start " << x << " " << y << ") (end " << x + 2.0 << " " << y + 1.0
+                      << ") (width 0.25) (layer " << layer << ") (net " << net << ") (uuid \"cs" << i << "\"))";
+                } else if (i < 8) {
+                    s << "(via (at " << x << " " << y << ") (size 0.6) (drill 0.3) (layers F.Cu B.Cu) (net "
+                      << net << ") (uuid \"cv" << i << "\"))";
+                } else if (i < 10) {
+                    s << "(footprint \"Lib:P\" (layer \"F.Cu\") (at " << x << " " << y << ") (uuid \"cf" << i
+                      << "\") (pad \"1\" smd rect (at 0 0) (size 0.8 0.8) (layers \"" << layer << "\") (net "
+                      << net << ") (uuid \"cp" << i << "\")))";
+                } else if (i == 10) {
+                    s << "(arc (start " << x << " " << y << ") (mid " << x + 1.0 << " " << y - 0.5 << ") (end "
+                      << x + 2.0 << " " << y << ") (width 0.25) (layer " << layer << ") (net " << net
+                      << ") (uuid \"ca10\"))";
+                } else {
+                    // Barrier / bridge track spanning across the middle of the board.
+                    s << "(segment (start " << (x + 1.0) << " 2) (end " << (x + 1.0) << " 14) (width 0.2) (layer "
+                      << layer << ") (net " << net << ") (uuid \"cb11\"))";
+                }
+            }
+            items[i] = s.str();
+        }
+        std::string board =
+            "(kicad_pcb (general (thickness 1.6))\n"
+            " (layers (0 F.Cu signal) (1 In1.Cu signal) (2 B.Cu signal) (25 Edge.Cuts user))\n"
+            " (net 0 \"\") (net 1 HV1) (net 2 HV2) (net 3 LV1) (net 4 LV2)\n"
+            " (gr_rect (start 0 0) (end 45 20) (stroke (width 0.05)) (fill no) (layer Edge.Cuts) (uuid e0))\n"
+            " (segment (start 30 6) (end 34 6) (width 0.25) (layer F.Cu) (net 3) (uuid fixed_lv1))\n"
+            " (segment (start 30 9) (end 34 9) (width 0.25) (layer F.Cu) (net 4) (uuid fixed_lv2))\n";
+        if (slot_present)
+            board += " (footprint \"Lib:H\" (layer \"F.Cu\") (at 10 8) (uuid \"fh0\")"
+                     " (pad \"\" np_thru_hole oval (at 0 0) (size 1.2 3.0) (drill oval 1.2 3.0) (layers \"*.Cu\") (uuid \"ph0\")))\n";
+        for (const auto& item : items)
+            if (!item.empty()) board += " " + item + "\n";
+        return board + ")";
     }
 
     bool compare(const std::string& text, Edits edits) {

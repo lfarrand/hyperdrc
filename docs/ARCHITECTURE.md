@@ -1655,7 +1655,8 @@ with the board so that the checker sees the same inputs that the plugin hashed.
   `FullBoard` (any item on the board, or no incremental path yet). `BoardSession::check` uses
   only this table (via `group_reusable`, `reuse_cached_violation`, and `save_by_reach`) to
   decide which stages run incrementally and which cached findings to reuse or save. Any
-  `FullBoard` or unknown type is never cached or reused.
+  `FullBoard` or unknown type gets no cached findings. The creepage check can reuse
+  a path before it evaluates the rule and creates a finding.
   The checker runs the text, length, skew, via count, differential pair and missing
   profile checks on each request. A route can change the reference length of
   a group. Copper on another net can block a gap between two unchanged tracks.
@@ -1692,6 +1693,26 @@ with the board so that the checker sees the same inputs that the plugin hashed.
   dirty pairs, dirty shapes against unchanged fills, dirty fills against shapes in their
   expanded search boxes, and dirty fills against same-layer fills of other zones. The checker runs all
   `FullBoard` checks before it sorts and filters the findings.
+- **Incremental creepage (item 44).** The session keeps the board surface,
+  the KiCad groove edge graph, the copper and track barriers on each sheet,
+  the limits for the net pairs, the network diagnostics and each search result
+  in `DrcCache::creep`. A change to the outline, slots, holes, layers, net table,
+  project, rules, model or groove width starts a full check.
+  A local edit marks the conductors at both the old and the new positions.
+  A change to fill order also matters because it can select a different witness.
+  In KiCad's model a changed straight track can block a path between two
+  unchanged nets. Test both positions against both nets at the largest rule
+  distance. In the physical model, other copper can join the ends of a path
+  for free. Check the components that contain the edit before and after the
+  move. This includes floating conductors. A change to a network limit also
+  requires a new search.
+  A new network includes all the copper that a fresh check needs for its
+  diagnostics. The checker searches only the affected pairs, then releases
+  the search graph. It maps the witnesses of saved paths to the current items
+  and evaluates the rules again. Consecutive steps on one circle form one
+  arc in the path, so an unrelated tangent point does not split the arc.
+  With `-v`, the session reports the numbers of reused and repeated searches
+  on standard error. The JSON report always counts all searches.
 
 ## Robustness
 
