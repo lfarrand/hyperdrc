@@ -2656,6 +2656,16 @@ class RunTests(unittest.TestCase):
             self.assertEqual((p.returncode, p.stdout), (1, b""))
             self.assertIn(b"standard input: ", p.stderr)
 
+    @unittest.skipUnless(os.environ.get("HD_BIN") and os.name == "posix", "needs HD_BIN and POSIX pipes")
+    def test_creepage_table_reports_closed_pipe(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as pipe:
+            p = subprocess.run([os.environ["HD_BIN"], "--input", self.board, "--creepage-table", "-"],
+                               stdout=pipe, stderr=subprocess.PIPE, timeout=120)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn(b"cannot write --creepage-table to stdout", p.stderr)
+
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_end_to_end_with_real_hyperdrc(self):
         row = bench.bench_board(self.board, os.environ["HD_BIN"], self.out, None)

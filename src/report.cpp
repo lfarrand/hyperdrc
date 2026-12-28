@@ -848,7 +848,9 @@ void write_creepage_table(std::ostream& os, const Board& b, const DrcResult& r) 
         os << csv_field(row.rule_name) << ',' << csv_field(net(row.net_a)) << ',' << csv_field(net(row.net_b)) << ','
            << mm(row.required) << ',';
         if (row.found) {
-            os << mm(row.distance) << ',' << mm(row.distance - row.required) << ',';
+            // A shortfall can round to zero. Keep its sign even when mm() would drop it.
+            const double margin = row.distance - row.required;
+            os << mm(row.distance) << ',' << (margin < 0 ? "-" : "") << mm(std::abs(margin)) << ',';
         } else {
             os << "more than " << mm(row.limit) << ",more than " << mm(row.limit - row.required) << ',';
         }

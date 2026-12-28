@@ -970,8 +970,11 @@ rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer
 ```
 
 The margin is the measured distance minus the required distance, in millimetres.
-A negative margin means that the pair fails the rule. If the search finds no
-path within its limit, the table gives lower bounds for the distance and margin.
+A negative margin means that the pair fails the rule. A shortfall that rounds
+to zero is written as `-0.000000`. Check the leading minus sign before converting
+the field to a number, since a numeric comparison treats both zeros as equal.
+If the search finds no path within its limit, the table gives lower bounds for
+the distance and margin.
 For example, a 5 mm rule with an 8 mm search limit gives `more than 8.000000`
 and `more than 3.000000`. Check the report for incomplete checks before you use
 the table.

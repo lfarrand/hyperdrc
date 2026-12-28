@@ -12,6 +12,7 @@
 #include <regex>
 #include <sstream>
 #include <stdexcept>
+#include <streambuf>
 #include <tuple>
 
 #include "fixtures.hpp"
@@ -2132,6 +2133,47 @@ TEST_CASE("cli: --creepage-table writes deterministic CSV across thread counts a
     CHECK_THAT(run({"--help"}).out, ContainsSubstring("--creepage-table FILE"));
     fs::remove(csv_path);
     fs::remove(rep_path);
+}
+
+TEST_CASE("cli: creepage margins keep the sign of a sub-nm shortfall", "[cli][creepage_table]") {
+    const auto board = fs::path(HD_TEST_KICAD) / "creep_ties.kicad_pcb";
+    for (bool kicad : {false, true}) {
+        CAPTURE(kicad);
+        std::vector<std::string> args{"--input", board.string(), "--creepage-table", "-"};
+        if (kicad) args.push_back("--creepage-kicad");
+        const Run r = run(args);
+        REQUIRE(r.rc == kExitViolations);
+        // Only the KiCad model rounds the centre distance for circles and segment ends.
+        const std::string margin = kicad ? "0.000000" : "-0.000000";
+        CHECK_THAT(r.out, ContainsSubstring("all,A1,B1,0.400000,0.400000," + margin + ",B.Cu\n"));
+        CHECK_THAT(r.out, ContainsSubstring("all,C1,D1,0.400000,0.400000," + margin + ",F.Cu\n"));
+        CHECK_THAT(r.out, ContainsSubstring("all,E1,F1,0.400000,0.400000,-0.000000,F.Cu\n"));
+        CHECK_THAT(r.out, ContainsSubstring("all,E0,F0,0.400000,0.399999,-0.000001,F.Cu\n"));
+        args.insert(args.end(), {"--threads", "1"});
+        CHECK(run(args).out == r.out);
+    }
+}
+
+TEST_CASE("cli: --creepage-table - reports write and flush failures", "[cli][creepage_table]") {
+    const auto board = write_board("cli_table_clean.kicad_pcb", Pcb{}.str());
+    const std::vector<std::string> args{"--input", board.string(), "--creepage-table", "-"};
+    const Run clean = run(args);
+    REQUIRE(clean.rc == kExitClean);
+    struct FailedFlush : std::stringbuf {
+        int sync() override { return -1; }
+    } buffer;
+    std::ostream out(&buffer);
+    std::ostringstream err;
+    SECTION("buffered output fails only at flush") {
+        CHECK(run_cli(args, out, err) == kExitError);
+        CHECK(buffer.str() == clean.out);
+    }
+    SECTION("the first write fails") {
+        struct Blocked : std::streambuf {} blocked;
+        out.rdbuf(&blocked);
+        CHECK(run_cli(args, out, err) == kExitError);
+    }
+    CHECK_THAT(err.str(), ContainsSubstring("cannot write --creepage-table to stdout"));
 }
 
 TEST_CASE("cli: --creepage-table protects inputs, report, baseline and temporary files", "[cli][creepage_table]") {

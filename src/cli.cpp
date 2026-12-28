@@ -185,6 +185,7 @@ Other options:
   --creepage-table FILE     write one CSV row per searched rule and net pair ("-" = stdout)
                             Columns are rule, net_a, net_b, required_mm, distance_mm,
                             margin_mm, layer. Out-of-range paths give lower bounds.
+                            A margin of -0.000000 still fails the rule.
                             Use a separate output from --report. Both protect input files.
                             Cannot be used with --serve or --watch
   --no-creepage             don't check creepage (its custom rules are then not applied)
@@ -899,6 +900,7 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
             auto write_table = [&](std::ostream& os) { write_creepage_table(os, b, r); };
             if (o.creepage_table == "-") {
                 write_table(out);
+                if (!out.flush()) throw std::runtime_error("cannot write --creepage-table to stdout");
             } else {
                 // Creating the report can introduce an alias, such as a Windows short name.
                 if (!o.report.empty() && o.report != "-" && same_file(o.creepage_table, o.report))
