@@ -1,5 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
+// TSan supplies its own strong definitions of operator new and delete.
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define HD_TEST_TSAN
+#endif
+#endif
+
+#if defined(HD_TEST_TSAN) || defined(__SANITIZE_THREAD__)
+#include <cstdio>
+
+int main() {
+    std::puts("SKIP: TSan owns operator new and delete");
+}
+#else
 #include "hd/capi.h"
 
 #include <cstdlib>
@@ -63,3 +77,4 @@ int main() {
     CHECK(!*hd_session_last_error(s));
     hd_session_close(s);
 }
+#endif

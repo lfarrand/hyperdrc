@@ -82,6 +82,7 @@ add_executable(test_capi_alloc test_capi_alloc.cpp)
 target_link_libraries(test_capi_alloc PRIVATE hd_capi_static)
 hd_apply_warnings(test_capi_alloc)
 add_test(NAME capi_alloc COMMAND test_capi_alloc)
+set_tests_properties(capi_alloc PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP: TSan")
 
 # Pure C tests for include/hd/capi.h: C99 against static lib, C11 against shared lib.
 add_executable(test_capi_static test_capi.c)
