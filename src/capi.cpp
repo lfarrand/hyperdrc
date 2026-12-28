@@ -24,10 +24,9 @@
 #include "incremental.hpp"
 
 struct hd_session {
-    hd::BoardSession reader;
+    std::optional<hd::BoardSession> reader;
     std::vector<std::string> parse_notes;
     hd::Edits pending_edits;
-    bool has_board = false;
     bool has_pending_edits = false;
     bool rules_dirty = true;
 
@@ -46,7 +45,10 @@ struct hd_session {
     bool creepage_kicad = false;
     bool emit_timing = false;
 
-    std::string last_error;
+    // Validation errors point to literals, even if allocation has failed.
+    // Exception diagnostics need a copy that outlives the handler.
+    const char* last_error = "";
+    std::string error_detail;
 };
 
 namespace {
@@ -91,7 +93,7 @@ struct ParsedOptions {
     bool emit_timing = false;
 };
 
-hd_status decode_options(const hd_options* opt, ParsedOptions& out, std::string& err) {
+hd_status decode_options(const hd_options* opt, ParsedOptions& out, const char*& err) {
     hd_options def;
     hd_options_init(&def);
     const hd_options& o = opt ? *opt : def;
@@ -150,15 +152,14 @@ hd::IndexMap identity_map(std::size_t n) {
 }
 
 void clear_board(hd_session& s) noexcept {
-    s.reader = {};
+    // Constructing a fresh reader can allocate (e.g. std::map on MSVC).
+    s.reader.reset();
     s.parse_notes.clear();
-    s.pending_edits = {};
-    s.has_board = false;
     s.has_pending_edits = false;
     s.rules_dirty = true;
 }
 
-hd_status translate_exception(std::string* last_error, char** out_error) noexcept {
+hd_status translate_exception(hd_session* session, char** out_error) noexcept {
     hd_status code = HD_ERR_INTERNAL;
     const char* msg = "unknown internal error";
     try {
@@ -173,10 +174,12 @@ hd_status translate_exception(std::string* last_error, char** out_error) noexcep
         msg = e.what();
     } catch (...) {
     }
-    if (last_error) {
+    if (session) {
         try {
-            *last_error = msg;
+            session->error_detail = msg;
+            session->last_error = session->error_detail.c_str();
         } catch (...) {
+            session->last_error = "out of memory";
         }
     }
     set_out_error(out_error, msg);
@@ -187,16 +190,16 @@ hd_status translate_exception(std::string* last_error, char** out_error) noexcep
 
 extern "C" {
 
-HD_API const char* hd_version(void) { return hd::kVersion; }
+HD_API const char* hd_version(void) noexcept { return hd::kVersion; }
 
-HD_API void hd_options_init(hd_options* opt) {
+HD_API void hd_options_init(hd_options* opt) noexcept {
     if (!opt) return;
     std::memset(opt, 0, sizeof(*opt));
 }
 
 HD_API hd_status hd_session_open(const char* board_text, size_t board_len, const char* project_text, size_t project_len,
                                  const char* dru_text, size_t dru_len, const hd_options* opt, hd_session** out_session,
-                                 char** out_error) {
+                                 char** out_error) noexcept {
     if (out_error) *out_error = nullptr;
     if (out_session) *out_session = nullptr;
     if (!out_session) {
@@ -209,7 +212,7 @@ HD_API hd_status hd_session_open(const char* board_text, size_t board_len, const
     }
     try {
         ParsedOptions parsed;
-        std::string err;
+        const char* err = "";
         if (const hd_status st = decode_options(opt, parsed, err); st != HD_OK) {
             set_out_error(out_error, err);
             return st;
@@ -220,10 +223,10 @@ HD_API hd_status hd_session_open(const char* board_text, size_t board_len, const
         if (dru_text) s->dru_text.emplace(dru_text, dru_len);
         if (!s->no_project) validate_project_json(s->project_text, effective_project_name(s->project_name, s->source_name));
 
-        s->pending_edits = s->reader.read(std::string_view(board_text, board_len), nullptr, static_cast<unsigned>(s->threads));
+        auto& reader = s->reader.emplace();
+        s->pending_edits = reader.read(std::string_view(board_text, board_len), nullptr, static_cast<unsigned>(s->threads));
         s->pending_edits.local = false;
-        s->parse_notes = s->reader.board.notes;
-        s->has_board = true;
+        s->parse_notes = reader.board.notes;
         s->has_pending_edits = true;
         s->rules_dirty = true;
         *out_session = s.release();
@@ -233,35 +236,36 @@ HD_API hd_status hd_session_open(const char* board_text, size_t board_len, const
     }
 }
 
-HD_API hd_status hd_session_edit(hd_session* session, const char* board_text, size_t board_len) {
+HD_API hd_status hd_session_edit(hd_session* session, const char* board_text, size_t board_len) noexcept {
     if (!session) return HD_ERR_INVALID;
-    session->last_error.clear();
+    session->last_error = "";
     if (!board_text) {
         session->last_error = "board_text must not be NULL";
         return HD_ERR_INVALID;
     }
     try {
         const bool had_unchecked = session->has_pending_edits;
-        const bool had_board = session->has_board;
-        session->reader.board.notes = session->parse_notes;
-        hd::Edits edits = session->reader.read(std::string_view(board_text, board_len), nullptr, static_cast<unsigned>(session->threads));
+        const bool had_board = session->reader.has_value();
+        if (!had_board) session->reader.emplace();
+        session->reader->board.notes = session->parse_notes;
+        hd::Edits edits = session->reader->read(std::string_view(board_text, board_len), nullptr,
+                                                static_cast<unsigned>(session->threads));
         // A second edit before check() invalidates the index map against DrcCache.
         if (had_unchecked || !had_board) edits.local = false;
         session->pending_edits = std::move(edits);
-        session->parse_notes = session->reader.board.notes;
-        session->has_board = true;
+        session->parse_notes = session->reader->board.notes;
         session->has_pending_edits = true;
         return HD_OK;
     } catch (...) {
         clear_board(*session);
-        return translate_exception(&session->last_error, nullptr);
+        return translate_exception(session, nullptr);
     }
 }
 
 HD_API hd_status hd_session_set_rules(hd_session* session, const char* project_text, size_t project_len,
-                                      const char* dru_text, size_t dru_len) {
+                                      const char* dru_text, size_t dru_len) noexcept {
     if (!session) return HD_ERR_INVALID;
-    session->last_error.clear();
+    session->last_error = "";
     try {
         std::optional<std::string> next_proj;
         std::optional<std::string> next_dru;
@@ -276,13 +280,13 @@ HD_API hd_status hd_session_set_rules(hd_session* session, const char* project_t
         }
         return HD_OK;
     } catch (...) {
-        return translate_exception(&session->last_error, nullptr);
+        return translate_exception(session, nullptr);
     }
 }
 
-HD_API hd_status hd_session_set_options(hd_session* session, const hd_options* opt) {
+HD_API hd_status hd_session_set_options(hd_session* session, const hd_options* opt) noexcept {
     if (!session) return HD_ERR_INVALID;
-    session->last_error.clear();
+    session->last_error = "";
     try {
         ParsedOptions parsed;
         if (const hd_status st = decode_options(opt, parsed, session->last_error); st != HD_OK) return st;
@@ -291,23 +295,24 @@ HD_API hd_status hd_session_set_options(hd_session* session, const hd_options* o
         commit_options(*session, std::move(parsed));
         return HD_OK;
     } catch (...) {
-        return translate_exception(&session->last_error, nullptr);
+        return translate_exception(session, nullptr);
     }
 }
 
-HD_API hd_status hd_session_check(hd_session* session, char** out_json, size_t* out_len) {
+HD_API hd_status hd_session_check(hd_session* session, char** out_json, size_t* out_len) noexcept {
     if (out_json) *out_json = nullptr;
     if (out_len) *out_len = 0;
     if (!session) return HD_ERR_INVALID;
-    session->last_error.clear();
+    session->last_error = "";
     if (!out_json) {
         session->last_error = "out_json must not be NULL";
         return HD_ERR_INVALID;
     }
-    if (!session->has_board) {
+    if (!session->reader) {
         session->last_error = "session has no valid board loaded";
         return HD_ERR_INVALID;
     }
+    auto& reader = *session->reader;
     try {
         const auto t_start = std::chrono::steady_clock::now();
         hd::ReportTiming timing;
@@ -315,20 +320,20 @@ HD_API hd_status hd_session_check(hd_session* session, char** out_json, size_t* 
         if (session->has_pending_edits) {
             edits = std::move(session->pending_edits);
             session->pending_edits = {};
-        } else if (!session->rules_dirty && session->reader.cache) {
-            edits.tracks = identity_map(session->reader.board.tracks.size());
-            edits.vias = identity_map(session->reader.board.vias.size());
-            edits.pads = identity_map(session->reader.board.pads.size());
-            edits.zones = identity_map(session->reader.board.zones.size());
-            edits.fills.resize(session->reader.board.zones.size());
-            for (std::size_t zi = 0; zi < session->reader.board.zones.size(); ++zi)
-                edits.fills[zi] = identity_map(session->reader.board.zones[zi].fills.size());
+        } else if (!session->rules_dirty && reader.cache) {
+            edits.tracks = identity_map(reader.board.tracks.size());
+            edits.vias = identity_map(reader.board.vias.size());
+            edits.pads = identity_map(reader.board.pads.size());
+            edits.zones = identity_map(reader.board.zones.size());
+            edits.fills.resize(reader.board.zones.size());
+            for (std::size_t zi = 0; zi < reader.board.zones.size(); ++zi)
+                edits.fills[zi] = identity_map(reader.board.zones[zi].fills.size());
             edits.zones_changed = false;
             edits.local = true;
         }
         if (session->rules_dirty) edits.local = false;
 
-        session->reader.board.notes = session->parse_notes;
+        reader.board.notes = session->parse_notes;
         hd::CheckInput in;
         in.project_text = session->no_project ? nullptr : &session->project_text;
         in.custom_text = session->no_custom_rules ? nullptr : &session->dru_text;
@@ -341,14 +346,15 @@ HD_API hd_status hd_session_check(hd_session* session, char** out_json, size_t* 
         in.creepage_kicad = session->creepage_kicad;
         in.threads = session->threads;
 
-        hd::CheckOutput res = hd::run_checked_board(session->reader.board, in, &session->reader, &edits, &timing.stages);
+        hd::CheckOutput res = hd::run_checked_board(reader.board, in, &reader, &edits, &timing.stages);
         session->has_pending_edits = false;
         session->rules_dirty = false;
 
         timing.total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
         hd::ReportTiming* report_timing = session->emit_timing ? &timing : nullptr;
         std::ostringstream os;
-        hd::write_json(os, session->reader.board, res.rules, res.drc, session->source_name, report_timing,
+        os.exceptions(std::ios::badbit | std::ios::failbit);
+        hd::write_json(os, reader.board, res.rules, res.drc, session->source_name, report_timing,
                        session->emit_timing, !res.incomplete);
         const std::string json = os.str();
         char* buf = dup_cstr(json);
@@ -362,18 +368,18 @@ HD_API hd_status hd_session_check(hd_session* session, char** out_json, size_t* 
         if (res.exit_code == hd::kExitIncomplete) return HD_INCOMPLETE;
         return HD_OK;
     } catch (...) {
-        session->reader.cache.reset();
+        reader.cache.reset();
         session->rules_dirty = true;
-        return translate_exception(&session->last_error, nullptr);
+        return translate_exception(session, nullptr);
     }
 }
 
-HD_API const char* hd_session_last_error(const hd_session* session) {
-    return session ? session->last_error.c_str() : "";
+HD_API const char* hd_session_last_error(const hd_session* session) noexcept {
+    return session ? session->last_error : "";
 }
 
-HD_API void hd_session_close(hd_session* session) { delete session; }
+HD_API void hd_session_close(hd_session* session) noexcept { delete session; }
 
-HD_API void hd_free(void* ptr) { std::free(ptr); }
+HD_API void hd_free(void* ptr) noexcept { std::free(ptr); }
 
 }  // extern "C"

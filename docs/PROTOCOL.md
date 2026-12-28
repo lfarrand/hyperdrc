@@ -6,8 +6,8 @@ across board edits.
 
 ## 1. Transport and framing
 
-- **Encoding:** Request headers and replies use UTF-8 JSON Lines. Only `check_text`
-  also sends a body, after the server accepts the header.
+- **Encoding:** Request headers and replies use UTF-8 JSON Lines. Numbers follow
+  RFC 8259 section 6. Only `check_text` also sends a body, after the server accepts the header.
 - **Line endings:** Each request header ends with `\n` (`\r\n` is also accepted). Each reply ends
   with `\n` and contains no embedded newline characters.
 - **Channels:** Requests travel on `stdin`. Replies travel on `stdout`. Optional diagnostics
@@ -102,7 +102,9 @@ sending another header.
 
 An older version 1 server replies with `unknown_op` to the header. Send no
 body. The client can then use `check` on a file containing the same bytes.
-The IPC plugin also uses a file if either size limit would be exceeded.
+The IPC plugin also uses a file if either size limit would be exceeded or
+the project is absent. A file check applies KiCad's defaults in that case,
+whereas a null `project` in `check_text` disables them.
 After the server accepts a body, discard the session if the transfer fails.
 Never send a new header or `quit` into an unfinished body. The plugin retries
 a broken connection once in a new process, starting with `hello`.
@@ -150,7 +152,8 @@ Every reply is a JSON object with a boolean `"ok"` field and no extra fields. Sc
 | `exit_code` | integer | `0` clean, `2` violations found (`5` with `--exit-code-violations`), `3` no violations but check incomplete. |
 | `report` | object | Full HyperDRC JSON report ([report.schema.json](schema/report.schema.json)). |
 
-For both check operations, exit code 3 means the check is incomplete even
+Both check operations require an integer `exit_code` in the result.
+Exit code 3 means the check is incomplete even
 if an older report omits `complete`. Excluded findings (`excluded: true`
 or `severity: "exclusion"`) do not count as active violations and do not
 cause exit code 2 (or 5) unless `--severity-exclusions` or `--severity-all`

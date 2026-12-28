@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 
 from .findings import active_violations, is_excluded_violation
 
@@ -87,6 +88,13 @@ class ServeClient:
                         self._stderr_lines.extend(text.splitlines(keepends=True))
         except (OSError, ValueError):
             pass
+        finally:
+            # Closing a buffered pipe from another thread can wait on its
+            # read lock if a descendant of the server still holds stderr.
+            try:
+                stream.close()
+            except OSError:
+                pass
 
     def _start(self, popen):
         cmd = serve_command(self.binary, self.project, self.extra_args)
@@ -372,7 +380,7 @@ class ServeClient:
             else:
                 effective = total_counted
             code = reply.get("exit_code")
-            if code is not None and (type(code) is not int or code not in (0, 2, 3, 5)):
+            if type(code) is not int or code not in (0, 2, 3, 5):
                 raise ProtocolError("invalid exit_code in HyperDRC reply")
             if code in (2, 5) and effective == 0:
                 raise ProtocolError("exit %d contradicts the HyperDRC report" % code)
@@ -397,27 +405,33 @@ class ServeClient:
         self._proc = None
         if proc is None:
             return
+        # One deadline for all phases. Reserve time for terminate and kill
+        # even if the server neither replies to quit nor closes stdout.
+        start = time.monotonic()
+
+        def remaining(fraction=1.0):
+            return max(0.0, start + fraction * QUIT_TIMEOUT_SECONDS - time.monotonic())
+
         if send_quit and proc.poll() is None:
             try:
                 if proc.stdin is not None:
                     proc.stdin.write('{"op":"quit"}\n')
                     proc.stdin.flush()
-                if proc.stdout is not None:
-                    proc.stdout.readline()
-                proc.wait(timeout=QUIT_TIMEOUT_SECONDS)
+                # The single quit acknowledgement fits in the empty pipe.
+                proc.wait(timeout=remaining(0.5))
             except Exception:
                 pass
         if proc.poll() is None:
             try:
                 proc.terminate()
-                proc.wait(timeout=QUIT_TIMEOUT_SECONDS)
+                proc.wait(timeout=remaining(0.75))
             except Exception:
                 try:
                     proc.kill()
-                    proc.wait(timeout=QUIT_TIMEOUT_SECONDS)
+                    proc.wait(timeout=remaining())
                 except Exception:
                     pass
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
+        for stream in (proc.stdin, proc.stdout):
             if stream is not None:
                 try:
                     stream.close()
@@ -426,7 +440,7 @@ class ServeClient:
         t = self._stderr_thread
         self._stderr_thread = None
         if t is not None and t is not threading.current_thread():
-            t.join(timeout=STDERR_JOIN_TIMEOUT_SECONDS)
+            t.join(timeout=min(STDERR_JOIN_TIMEOUT_SECONDS, remaining()))
 
 
 class _BoardEntry:

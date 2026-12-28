@@ -93,12 +93,14 @@ def make_serve_runner(pool, board_key, binary, board_name="board.kicad_pcb", loc
             if cancel_event is not None and cancel_event.is_set():
                 return None
             work_dir = pool.work_dir_for(board_key)
-            if direct:
+            # Protocol v1's null project disables KiCad defaults. Only a file
+            # check can express a missing project while keeping those defaults.
+            if direct and project_bytes is not None:
                 # Keep the hashed sidecars stable even if the user saves during
                 # the check. No board file is needed for a direct transfer.
                 copy = write_snapshot(work_dir, board_name, None, dru_bytes, project_bytes)
                 base = os.path.splitext(copy)[0]
-                project = base + ".kicad_pro" if project_bytes is not None else None
+                project = base + ".kicad_pro"
                 rules = base + ".kicad_dru" if dru_bytes is not None else None
                 digest = hash_snapshot(board_bytes, dru_bytes, project_bytes)
                 report = pool.check_text(board_key, binary, board_bytes, project, rules, digest)

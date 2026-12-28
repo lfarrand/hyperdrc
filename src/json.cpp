@@ -57,6 +57,29 @@ private:
         return true;
     }
 
+    void digits() {
+        const auto start = p_;
+        while (p_ < t_.size() && t_[p_] >= '0' && t_[p_] <= '9') ++p_;
+        if (p_ == start) fail("invalid value: expected a digit");
+    }
+
+    double number() {
+        // RFC 8259 section 6. Unlike S-expressions, JSON requires an integer
+        // part, forbids leading + and zero padding, and requires digits after
+        // a decimal point. The enclosing value must end at a delimiter or EOF.
+        const auto start = p_;
+        literal("-");
+        if (!literal("0")) digits();
+        if (literal(".")) digits();
+        if (literal("e") || literal("E")) {
+            if (!literal("+")) literal("-");
+            digits();
+        }
+        double result;
+        if (!parse_number(t_.substr(start, p_ - start), result)) fail("invalid value: number out of range");
+        return result;
+    }
+
     Json value() {
         ws();
         if (p_ >= t_.size()) fail("unexpected end of input");
@@ -97,13 +120,8 @@ private:
             v.type = Json::Type::Bool;
         } else if (literal("null")) {
         } else {
-            std::size_t s = p_;
-            while (p_ < t_.size() && (std::string_view("+-0123456789.eE").find(t_[p_]) != std::string_view::npos)) ++p_;
-            if (s == p_ || !parse_number(t_.substr(s, p_ - s), v.number)) {
-                p_ = s;
-                fail("invalid value");
-            }
             v.type = Json::Type::Number;
+            v.number = number();
         }
         return v;
     }

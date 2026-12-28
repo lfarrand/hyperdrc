@@ -31,6 +31,19 @@ TEST_CASE("json parses every value type", "[json]") {
     CHECK(b->get("x") == nullptr);  // not an object
 }
 
+TEST_CASE("json numbers follow RFC 8259", "[json]") {
+    for (const auto* text : {"0", "-0", "12", "-12", "0.1", "-0.125", "1e0", "0E+2", "-1.2e-3"}) {
+        CAPTURE(text);
+        CHECK(parse_json(text).is_number());
+    }
+    for (const auto* text : {"+1", "01", "-01", "00.5", ".5", "-.5", "1.", "1.e2", "1e", "1E+", "1e-",
+                             "--1", "- 1", "1. 2", "1e 2", "1e+-2", "1e2.3", "1.0x", "1 2", "NaN", "Infinity",
+                             "0x1", "1e9999"}) {
+        CAPTURE(text);
+        CHECK_THROWS_AS(parse_json(text), JsonError);
+    }
+}
+
 TEST_CASE("json string escapes", "[json]") {
     Json j = parse_json(R"q(["a\"b\\c\/d\b\f\n\r\t", "\u00b5m", "\ud83d\ude00", "\u20AC"])q");
     CHECK(j.array[0].string == "a\"b\\c/d\b\f\n\r\t");

@@ -655,9 +655,32 @@ class IpcPluginTests(unittest.TestCase):
             self.assertEqual([r["op"] for r in proc.requests], ["hello", "check_text"])
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN is not set")
+    def test_direct_without_project_matches_file_width_findings(self):
+        # A closed triangle has no dangling ends. Each track is narrower
+        # than KiCad's default minimum, even with no saved project settings.
+        text = """(kicad_pcb (version 20241229) (generator test)
+(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+(net 1 "N")
+(gr_rect (start 0 0) (end 40 20) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "edge"))
+(segment (start 10 5) (end 15 5) (width 0.1) (layer "F.Cu") (net 1) (uuid "a"))
+(segment (start 15 5) (end 12 9) (width 0.1) (layer "F.Cu") (net 1) (uuid "b"))
+(segment (start 12 9) (end 10 5) (width 0.1) (layer "F.Cu") (net 1) (uuid "c")))"""
+        board = FakeIpcBoard(text=text, project_path=self.tmp)
+        pool = self.sc.ServePool()
+        self.addCleanup(pool.close_all)
+        file_report, direct = (self.ipc.check_ipc_board(board, os.environ["HD_BIN"], pool, mode)
+                               for mode in ("get_as_string", "direct"))
+        self.assertTrue(file_report["complete"] and direct["complete"])
+        self.assertEqual(file_report["counts"], {"track_width": 3})
+        self.assertCountEqual([v["items"][0]["uuid"] for v in file_report["violations"]], ["a", "b", "c"])
+        self.assertEqual(direct["violations"], file_report["violations"])
+        self.assertEqual(direct["counts"], file_report["counts"])
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN is not set")
     def test_direct_reuses_one_checker_and_matches_fresh_stdin_after_unsaved_edits(self):
         binary = os.environ["HD_BIN"]
         board = FakeIpcBoard(filename="open.kicad_pcb", project_path=self.tmp)
+        Path(self.tmp, "open.kicad_pro").write_bytes(b"{}")
         children = []
 
         def popen(cmd, **kw):
@@ -675,8 +698,10 @@ class IpcPluginTests(unittest.TestCase):
                 board._text = text
                 report = self.ipc.check_ipc_board(board, binary, pool, "direct")
                 self.assertFalse(copy.exists())
-                self.assertEqual(self.ipc.current_ipc_board_hash(board, pool), self.ipc.hash_snapshot(text.encode()))
-                fresh = subprocess.run([binary, "--input", "-", "--no-project", "--report", "-", "--threads", "1"],
+                self.assertEqual(self.ipc.current_ipc_board_hash(board, pool),
+                                 self.ipc.hash_snapshot(text.encode(), None, b"{}"))
+                fresh = subprocess.run([binary, "--input", "-", "--project", str(copy.with_suffix(".kicad_pro")),
+                                        "--report", "-", "--threads", "1"],
                                        input=text.encode(), capture_output=True, timeout=30)
                 self.assertIn(fresh.returncode, (0, 2, 3))
                 expected = json.loads(fresh.stdout)

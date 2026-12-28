@@ -116,8 +116,9 @@ It allows up to 120 seconds for an IPC reply on large boards.
 To send the live board text to the running checker without writing a board file,
 use `--board-transport direct` or set `HYPERDRC_IPC_TRANSPORT=direct`. This option
 requires `Board.get_as_string()`. The plugin still copies the settings and rules
-to its temporary directory. It uses a temporary board file for older checkers or
-when the board exceeds 256 MiB or the request header exceeds 65,536 bytes.
+to its temporary directory. Without a project file, the plugin uses a temporary
+board file so KiCad's default rules apply. It also uses a temporary board file
+for older checkers, boards over 256 MiB or request headers over 65,536 bytes.
 When the checker receives the board over the pipe, the report names the
 input `-`. Board lines refer to the text in memory. This mode was slower
 in the [Jetson replay](BENCHMARKS.md).

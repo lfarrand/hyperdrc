@@ -967,6 +967,8 @@ class Serve(unittest.TestCase):
             ('', "invalid_request"),
             ('x' * 70000, "invalid_request"),
         ]
+        for number in ("+1", "01", "-01", ".1e1", "1.", "1.e0", "1e", "1e+", "1e-", "1x", "1 0"):
+            cases.append(('{"op":"hello","version":%s}' % number, "invalid_request"))
         for line, expected_code in cases:
             child = self.start("--serve")
             reply = self.validate_reply(self.send_raw(child, line))
@@ -990,6 +992,7 @@ class Serve(unittest.TestCase):
         self.hello(child)
         self.check_board(child)
         bad_requests = [
+            ('{"op":"check_text","bytes":01,"project":null,"rules":null}', "invalid_request"),
             ('', "invalid_request"),
             ('{', "invalid_request"),
             ('[]', "invalid_request"),

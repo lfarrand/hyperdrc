@@ -778,7 +778,8 @@ def main(argv=None):
         "--board-transport",
         choices=VALID_BOARD_TRANSPORTS,
         default=None,
-        help="Use get_as_string by default. direct sends the text to the checker over the pipe. "
+        help="Use get_as_string by default. direct sends the text over the pipe when a project file exists. "
+             "Without a project file it uses a temporary board so KiCad defaults apply. "
              "save_copy uses save_as and requires a safe project directory.",
     )
     args = ap.parse_args(argv)

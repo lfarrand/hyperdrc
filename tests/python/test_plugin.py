@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -687,15 +688,47 @@ class ServeClientAndPoolTests(unittest.TestCase):
         with self.assertRaises(self.sc.ServeCrashedError):
             c.check("b.kicad_pcb")
 
+    def test_client_requires_integer_exit_code_even_for_empty_reports(self):
+        for op in ("check", "check_text"):
+            for fields in ({}, {"exit_code": None}, {"exit_code": False}, {"exit_code": 0.0},
+                           {"exit_code": "0"}, {"exit_code": []}, {"exit_code": {}}):
+                with self.subTest(op=op, fields=fields), self.assertRaisesRegex(self.sc.ProtocolError, "exit_code"):
+                    self.sc.ServeClient._report(
+                        {"ok": True, "op": op, "report": {"violations": []}, **fields}, op)
+
+    def test_client_close_reaps_server_that_never_replies_to_quit(self):
+        script = """
+import signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+sys.stdin.readline()
+print('{"ok":true,"op":"hello","version":1}', flush=True)
+sys.stdin.readline()
+time.sleep(5)
+"""
+        def popen(cmd, **kwargs):
+            return subprocess.Popen([sys.executable, "-c", script], **kwargs)
+
+        client = self.sc.ServeClient("hd", popen=popen)
+        proc = client._proc
+        with mock.patch.object(self.sc, "QUIT_TIMEOUT_SECONDS", 1.0):
+            start = time.monotonic()
+            client.close()
+            elapsed = time.monotonic() - start
+            self.assertIsNotNone(proc.returncode)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertLess(elapsed, self.sc.QUIT_TIMEOUT_SECONDS)
+
     def test_client_close_fallback_to_terminate_and_kill(self):
         # Unresponsive to quit -> terminate; fail_close on stdin is ignored.
         p1 = FakeServeProcess(["hd", "--serve"], fail_close=True)
+        p1.stderr.close = mock.Mock(side_effect=OSError("close failed"))
         p1._handler = lambda p, r: p._default_reply(r) if r["op"] == "hello" else None
         c1 = self.sc.ServeClient("hd", popen=lambda cmd, **kw: p1)
         p1.returncode = None  # stays alive after quit
         p1._handler = lambda p, r: (_ for _ in ()).throw(OSError("hung"))
         c1.close()
         self.assertTrue(p1.terminated)
+        p1.stderr.close.assert_called_once_with()
 
         # Unresponsive to terminate too -> kill.
         p2 = FakeServeProcess(["hd", "--serve"], fail_wait=True, fail_terminate=True)

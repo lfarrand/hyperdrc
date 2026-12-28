@@ -77,6 +77,12 @@ set_source_files_properties(test_dru.cpp PROPERTIES COMPILE_DEFINITIONS HD_ROOT=
 include(Catch)
 catch_discover_tests(hd_tests)
 
+# Isolate the replacement operator new from Catch2 and the other tests.
+add_executable(test_capi_alloc test_capi_alloc.cpp)
+target_link_libraries(test_capi_alloc PRIVATE hd_capi_static)
+hd_apply_warnings(test_capi_alloc)
+add_test(NAME capi_alloc COMMAND test_capi_alloc)
+
 # Pure C tests for include/hd/capi.h: C99 against static lib, C11 against shared lib.
 add_executable(test_capi_static test_capi.c)
 target_link_libraries(test_capi_static PRIVATE hd_capi_static Threads::Threads)

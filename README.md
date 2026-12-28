@@ -229,7 +229,8 @@ folder from the source tree as described above.
 
 The IPC plugin reads the live board with `get_as_string()` by default. Set
 `HYPERDRC_IPC_TRANSPORT=direct` to send that text through the checker pipe.
-Older checkers use a temporary board file. Board line numbers refer to the
+The plugin uses a temporary board file with older checkers or when there is
+no project file, so KiCad's default rules still apply. Board line numbers refer to the
 live text for a direct check and the temporary copy for a file check. KiCad can format the saved
 file differently. See the [user guide](docs/USER_GUIDE.md) for copy options and
 the [Jetson measurements](docs/BENCHMARKS.md) for the report comparison.

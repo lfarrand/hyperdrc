@@ -24,7 +24,10 @@
 #endif
 
 #ifdef __cplusplus
+#  define HD_NOEXCEPT noexcept
 extern "C" {
+#else
+#  define HD_NOEXCEPT
 #endif
 
 /* Status codes returned by the HyperDRC C API.
@@ -64,10 +67,10 @@ typedef struct hd_options {
 typedef struct hd_session hd_session;
 
 /* Return the HyperDRC version string (static lifetime, never NULL). */
-HD_API const char* hd_version(void);
+HD_API const char* hd_version(void) HD_NOEXCEPT;
 
 /* Fill *opt with default option values. NULL-safe (no-op if opt is NULL). */
-HD_API void hd_options_init(hd_options* opt);
+HD_API void hd_options_init(hd_options* opt) HD_NOEXCEPT;
 
 /* Open a board session from in-memory text.
  *
@@ -78,6 +81,7 @@ HD_API void hd_options_init(hd_options* opt);
  * out_session: required; receives the new handle on HD_OK, or NULL on error.
  * out_error: optional; if non-NULL, set to NULL on success or to a newly allocated
  *            NUL-terminated error message on error (free with hd_free).
+ *            Remains NULL if the message cannot be allocated.
  *
  * Returns HD_OK on success, or a negative hd_status on error.
  */
@@ -90,7 +94,7 @@ HD_API hd_status hd_session_open(
     size_t dru_len,
     const hd_options* opt,
     hd_session** out_session,
-    char** out_error);
+    char** out_error) HD_NOEXCEPT;
 
 /* Apply an edit by supplying updated .kicad_pcb text for an open session.
  * Unchanged parsed elements and DRC state are reused where possible.
@@ -102,7 +106,7 @@ HD_API hd_status hd_session_open(
 HD_API hd_status hd_session_edit(
     hd_session* session,
     const char* board_text,
-    size_t board_len);
+    size_t board_len) HD_NOEXCEPT;
 
 /* Replace the optional .kicad_pro and .kicad_dru texts on an open session.
  * Pass NULL to clear either text. If project JSON parsing fails, the previous
@@ -113,14 +117,14 @@ HD_API hd_status hd_session_set_rules(
     const char* project_text,
     size_t project_len,
     const char* dru_text,
-    size_t dru_len);
+    size_t dru_len) HD_NOEXCEPT;
 
 /* Update options on an open session (pass NULL to reset to defaults).
  * If validation fails, the previous options remain intact.
  */
 HD_API hd_status hd_session_set_options(
     hd_session* session,
-    const hd_options* opt);
+    const hd_options* opt) HD_NOEXCEPT;
 
 /* Check the session's current board and produce the JSON report.
  *
@@ -134,24 +138,25 @@ HD_API hd_status hd_session_set_options(
 HD_API hd_status hd_session_check(
     hd_session* session,
     char** out_json,
-    size_t* out_len);
+    size_t* out_len) HD_NOEXCEPT;
 
 /* Return the last error message recorded on session, or "" if none or session is NULL.
  * Valid until the next call on the same session or hd_session_close(session).
  */
-HD_API const char* hd_session_last_error(const hd_session* session);
+HD_API const char* hd_session_last_error(const hd_session* session) HD_NOEXCEPT;
 
 /* Close a session and release all resources. NULL-safe. */
-HD_API void hd_session_close(hd_session* session);
+HD_API void hd_session_close(hd_session* session) HD_NOEXCEPT;
 
 /* Free a heap buffer returned by hd_session_open (out_error) or hd_session_check
  * (out_json). Always use hd_free rather than free() so cross-DLL heaps stay safe.
  * NULL-safe.
  */
-HD_API void hd_free(void* ptr);
+HD_API void hd_free(void* ptr) HD_NOEXCEPT;
 
 #ifdef __cplusplus
 }
 #endif
+#undef HD_NOEXCEPT
 
 #endif /* HD_CAPI_H */
