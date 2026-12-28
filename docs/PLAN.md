@@ -4321,12 +4321,17 @@ seeds 0 to 199 in four parts (`python_metamorphic_seeds_*`).
 
 #### 113. Code that no compared board runs (in progress)
 
-The tool, the baseline, the job step and the fixtures are complete and pass locally.
+The tool, the baseline, the job step and the fixtures are in place.
 The local measurement includes the JSON reports from both formats, the severity options
 that CI compares with KiCad, and physical-mode creepage runs on creepage fixtures (Lee's
 2026-12-27 decision). The item stays open until the GitHub `coverage` job reports the
 number for this set of checks in its summary and passes.
 
+- *W6 on Batch 7 (2026-12-28).* On Ubuntu 24.04 x86-64 with GCC 13.3.0,
+  Batch 7 (`8cc2bb4b`) left 5,936 of 33,340 lines untested on 266 boards.
+  W6 (`ea54f20`) left 5,934 of 34,644 lines untested on 291 boards. Both
+  exceed the 1,930-line limit. The file comparisons cannot exercise the C API,
+  incremental sessions or the server loop. The limit remains unchanged.
 - *The number.* On `ba539fc`, the 13 demo boards and 57 test boards did not run 1,406 of 8,026
   lines of `src` (17.5%); with three more boards the number was 1,298 of 8,020 (16.2%). Rebased
   onto `5593b38` (PRs #26, #28, #32) with item 40 (`src/input.cpp`), the 13 demo boards and 72
