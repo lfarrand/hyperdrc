@@ -14,6 +14,7 @@
 #include <tuple>
 #include <utility>
 
+#include "core_shape.hpp"
 #include "kicad_creep.hpp"
 
 namespace hd {
@@ -801,11 +802,16 @@ using Triangle = std::array<P, 3>;
 // The triangles KiCad cuts a ring into, added to `out`: createList and earcutList, up to the point
 // where KiCad finds no ear and adds corners. Then the result is not known, and this is false. The
 // ring starts at KiCad's first corner.
+constexpr std::size_t kMostTriCorners = 20000;
+
 bool add_triangles(const std::vector<P>& ring, std::vector<Triangle>& out) {
+    constexpr std::size_t kNone = static_cast<std::size_t>(-1);
     struct Corner {
         double x, y;
         P p;
         std::size_t prev, next;
+        std::uint32_t z = 0;
+        std::size_t prev_z = kNone, next_z = kNone;
     };
     const std::size_t n = ring.size();
     double sum = 0;
@@ -819,9 +825,38 @@ bool add_triangles(const std::vector<P>& ring, std::vector<Triangle>& out) {
         if (!v.empty() && square(p - v.back().p) <= kNearCorner * kNearCorner) continue;
         v.push_back({static_cast<double>(p.x), static_cast<double>(p.y), p, 0, 0});
     }
+    if (v.size() > 1 && v.back().p == v.front().p) v.erase(v.begin());
+    if (v.size() < 3) return true;
+    double minx = v[0].x, maxx = v[0].x, miny = v[0].y, maxy = v[0].y;
     for (std::size_t i = 0; i < v.size(); ++i) {
         v[i].prev = (i + v.size() - 1) % v.size();
         v[i].next = (i + 1) % v.size();
+        minx = std::min(minx, v[i].x);
+        maxx = std::max(maxx, v[i].x);
+        miny = std::min(miny, v[i].y);
+        maxy = std::max(maxy, v[i].y);
+    }
+    auto z_code = [&](double x, double y) -> std::uint32_t {
+        const double lx = maxx > minx ? std::clamp((x - minx) / (maxx - minx), 0.0, 1.0) : 0.0;
+        const double ly = maxy > miny ? std::clamp((y - miny) / (maxy - miny), 0.0, 1.0) : 0.0;
+        auto spread = [](std::uint32_t k) {
+            k = (k | (k << 8)) & 0x00FF00FFu;
+            k = (k | (k << 4)) & 0x0F0F0F0Fu;
+            k = (k | (k << 2)) & 0x33333333u;
+            k = (k | (k << 1)) & 0x55555555u;
+            return k;
+        };
+        return spread(static_cast<std::uint32_t>(lx * 32767.0)) | (spread(static_cast<std::uint32_t>(ly * 32767.0)) << 1);
+    };
+    std::vector<std::size_t> z_order(v.size());
+    std::iota(z_order.begin(), z_order.end(), 0);
+    for (std::size_t i = 0; i < v.size(); ++i) v[i].z = z_code(v[i].x, v[i].y);
+    std::sort(z_order.begin(), z_order.end(), [&](std::size_t a, std::size_t b) {
+        return std::tie(v[a].z, v[a].x, v[a].y, a) < std::tie(v[b].z, v[b].x, v[b].y, b);
+    });
+    for (std::size_t k = 0; k < z_order.size(); ++k) {
+        if (k > 0) v[z_order[k]].prev_z = z_order[k - 1];
+        if (k + 1 < z_order.size()) v[z_order[k]].next_z = z_order[k + 1];
     }
     auto area = [&](std::size_t p, std::size_t q, std::size_t r) {
         return (v[q].y - v[p].y) * (v[r].x - v[q].x) - (v[q].x - v[p].x) * (v[r].y - v[q].y);
@@ -833,8 +868,16 @@ bool add_triangles(const std::vector<P>& ring, std::vector<Triangle>& out) {
     auto is_ear = [&](std::size_t b) {
         const std::size_t a = v[b].prev, c = v[b].next;
         if (area(a, b, c) >= 0) return false;
-        for (std::size_t p = v[c].next; p != a; p = v[p].next)
-            if (in_triangle(p, a, b, c) && area(v[p].prev, p, v[p].next) >= 0) return false;
+        const double tx0 = std::min({v[a].x, v[b].x, v[c].x}), ty0 = std::min({v[a].y, v[b].y, v[c].y});
+        const double tx1 = std::max({v[a].x, v[b].x, v[c].x}), ty1 = std::max({v[a].y, v[b].y, v[c].y});
+        const std::uint32_t min_z = z_code(tx0, ty0), max_z = z_code(tx1, ty1);
+        auto blocks = [&](std::size_t p) {
+            return p != a && p != c && in_triangle(p, a, b, c) && area(v[p].prev, p, v[p].next) >= 0;
+        };
+        for (std::size_t p = v[b].prev_z; p != kNone && v[p].z >= min_z; p = v[p].prev_z)
+            if (blocks(p)) return false;
+        for (std::size_t p = v[b].next_z; p != kNone && v[p].z <= max_z; p = v[p].next_z)
+            if (blocks(p)) return false;
         return true;
     };
     auto sign = [](double a) { return (a > 0) - (a < 0); };
@@ -854,6 +897,8 @@ bool add_triangles(const std::vector<P>& ring, std::vector<Triangle>& out) {
     auto remove = [&](std::size_t i) {
         v[v[i].prev].next = v[i].next;
         v[v[i].next].prev = v[i].prev;
+        if (v[i].prev_z != kNone) v[v[i].prev_z].next_z = v[i].next_z;
+        if (v[i].next_z != kNone) v[v[i].next_z].prev_z = v[i].prev_z;
     };
     std::size_t at = v.size() - 1, stop = at;
     while (v[at].prev != v[at].next) {
@@ -1111,8 +1156,7 @@ CourtyardRegion CourtyardRegion::inside(const std::vector<std::pair<P, P>>& piec
 // and are no holes. Clipper2 gives each ring so that its area is over 0 and its last corner is the
 // one with the lowest y (then the highest x): true for 3,822 of 3,822 random outlines in KiCad.
 std::optional<CourtyardRegion> CourtyardRegion::triangles_of(const std::vector<std::pair<P, P>>& pieces) {
-    constexpr std::size_t kMostCorners = 500;  // the time is their number squared or more
-    if (pieces.size() > kMostCorners) return std::nullopt;
+    if (pieces.size() > kMostTriCorners) return std::nullopt;
     bool touching = false;
     std::vector<std::vector<P>> rings = rings_of(pieces, touching);
     if (touching || (rings.empty() && !pieces.empty())) return std::nullopt;
@@ -1124,6 +1168,189 @@ std::optional<CourtyardRegion> CourtyardRegion::triangles_of(const std::vector<s
         if (!add_triangles(ring, triangles)) return std::nullopt;
     }
     return CourtyardRegion(triangles);
+}
+
+// KiCad 10.0.9 rescale(int, int, int) (libs/kimath/src/math/util.cpp:66).
+static int64_t rescale_int(int64_t num, int64_t val, int64_t den) {
+    const int64_t prod = num * val;
+    return ((prod < 0) != (den < 0)) ? (prod - den / 2) / den : (prod + den / 2) / den;
+}
+
+// KiCad 10.0.9 SHAPE_POLY_SET::fractureSingleCacheFriendly (shape_poly_set.cpp:1235):
+// bridge each hole horizontally left from its leftmost vertex and split the nearest edge.
+static bool fracture_holes(const std::vector<P>& outer, const std::vector<std::vector<P>>& holes, std::vector<P>& out) {
+    if (holes.empty()) {
+        out = outer;
+        return true;
+    }
+    struct Edge {
+        P p1, p2;
+        int next = 0;
+        bool matches(int64_t y) const { return (y >= p1.y || y >= p2.y) && (y <= p1.y || y <= p2.y); }
+    };
+    struct PathInfo {
+        int index = 0;
+        int leftmost = 0;
+        int64_t x = 0;
+        int64_t y_or_bridge = 0;
+    };
+    std::vector<const std::vector<P>*> paths;
+    paths.reserve(1 + holes.size());
+    paths.push_back(&outer);
+    for (const auto& h : holes) paths.push_back(&h);
+    std::size_t total = 0;
+    for (const auto* p : paths) total += p->size();
+    std::vector<Edge> edges;
+    edges.reserve(total + paths.size() * 3);
+    std::vector<PathInfo> info;
+    info.reserve(paths.size());
+    for (int pi = 0; pi < static_cast<int>(paths.size()); ++pi) {
+        const auto& pts = *paths[static_cast<std::size_t>(pi)];
+        int64_t x_min = std::numeric_limits<int64_t>::max(), y_min = x_min;
+        int leftmost = 0;
+        for (int i = 0; i < static_cast<int>(pts.size()); ++i) {
+            const P pt = pts[static_cast<std::size_t>(i)];
+            if (pt.x < x_min) {
+                x_min = pt.x;
+                leftmost = i;
+            }
+            if (pt.y < y_min) y_min = pt.y;
+        }
+        info.push_back({pi, leftmost, x_min, y_min});
+    }
+    std::sort(info.begin() + 1, info.end(), [](const PathInfo& a, const PathInfo& b) {
+        return a.x != b.x ? a.x < b.x : a.y_or_bridge < b.y_or_bridge;
+    });
+    int edge_index = 0;
+    for (std::size_t k = 0; k < info.size(); ++k) {
+        const auto& pts = *paths[static_cast<std::size_t>(info[k].index)];
+        const int provoking = edge_index;
+        for (std::size_t i = 0; i + 1 < pts.size(); ++i) edges.push_back({pts[i], pts[i + 1], ++edge_index});
+        edges.push_back({pts.back(), pts.front(), provoking});
+        ++edge_index;
+        if (k > 0) {
+            info[k].index = provoking;
+            info[k].y_or_bridge = edge_index;
+            edge_index += 3;
+            edges.resize(static_cast<std::size_t>(edge_index));
+        }
+    }
+    for (std::size_t k = 1; k < info.size(); ++k) {
+        const int provoking = info[k].index, hole_edge = provoking + info[k].leftmost;
+        const int bridge = static_cast<int>(info[k].y_or_bridge);
+        const P m = edges[static_cast<std::size_t>(hole_edge)].p1;
+        int64_t min_dist = std::numeric_limits<int64_t>::max(), x_nearest = 0;
+        int nearest = -1;
+        for (int i = 0; i < provoking; ++i) {
+            const Edge& e = edges[static_cast<std::size_t>(i)];
+            if (!e.matches(m.y)) continue;
+            const int64_t xi = e.p1.y == e.p2.y ? std::max(e.p1.x, e.p2.x)
+                                                : e.p1.x + rescale_int(e.p2.x - e.p1.x, m.y - e.p1.y, e.p2.y - e.p1.y);
+            const int64_t dist = m.x - xi;
+            if (dist >= 0 && dist < min_dist) {
+                min_dist = dist;
+                x_nearest = xi;
+                nearest = i;
+            }
+        }
+        if (nearest < 0) return false;
+        const P split{x_nearest, m.y};
+        edges[static_cast<std::size_t>(bridge)] = {split, m, hole_edge};
+        edges[static_cast<std::size_t>(bridge + 1)] = {m, split, bridge + 2};
+        edges[static_cast<std::size_t>(bridge + 2)] = {split, edges[static_cast<std::size_t>(nearest)].p2,
+                                                       edges[static_cast<std::size_t>(nearest)].next};
+        edges[static_cast<std::size_t>(nearest)].p2 = split;
+        edges[static_cast<std::size_t>(nearest)].next = bridge;
+        int last = hole_edge;
+        while (edges[static_cast<std::size_t>(last)].next != hole_edge) last = edges[static_cast<std::size_t>(last)].next;
+        edges[static_cast<std::size_t>(last)].next = bridge + 1;
+    }
+    out.clear();
+    out.reserve(edges.size());
+    for (int idx = 0;;) {
+        out.push_back(edges[static_cast<std::size_t>(idx)].p1);
+        idx = edges[static_cast<std::size_t>(idx)].next;
+        if (idx == 0) break;
+    }
+    return true;
+}
+
+std::shared_ptr<const CourtyardRegion> CourtyardRegion::build_tri_region(const std::vector<std::pair<P, P>>& pieces, bool& unknown) {
+    unknown = false;
+    bool touching = false;
+    std::vector<std::vector<P>> rings = rings_of(pieces, touching);
+    if (touching || rings.empty()) {
+        unknown = true;
+        return nullptr;
+    }
+    struct Group {
+        std::vector<P> outer;
+        double area = 0;
+        Polygon poly;
+        std::vector<std::vector<P>> holes;
+    };
+    std::vector<Group> groups;
+    std::vector<std::vector<P>> holes;
+    for (std::vector<P>& r : rings) {
+        const double a = area_of(r);
+        if (a > 0) {
+            Polygon poly({ring_of(r)});
+            groups.push_back({std::move(r), a, std::move(poly), {}});
+        } else if (a < 0) {
+            holes.push_back(std::move(r));
+        }
+    }
+    for (std::vector<P>& h : holes) {
+        const Vec pt = to_v(h.front());
+        Group* owner = nullptr;
+        for (Group& g : groups)
+            if (g.poly.contains(pt) && (!owner || g.area < owner->area)) owner = &g;
+        if (owner) owner->holes.push_back(std::move(h));
+    }
+    std::vector<std::vector<Vec>> kept_rings;
+    std::vector<std::pair<P, P>> kept_pieces;
+    auto push_ring = [&](const std::vector<P>& r) {
+        kept_rings.push_back(ring_of(r));
+        for (std::size_t i = 0; i < r.size(); ++i) kept_pieces.push_back({r[i], r[(i + 1) % r.size()]});
+    };
+    auto push_tri = [&](Triangle t) {
+        if (cross_of(t[1] - t[0], t[2] - t[0]) < 0) std::swap(t[1], t[2]);
+        kept_rings.push_back({to_v(t[0]), to_v(t[1]), to_v(t[2])});
+        for (int i = 0; i < 3; ++i) kept_pieces.push_back({t[i], t[(i + 1) % 3]});
+    };
+    for (Group& g : groups) {
+        std::vector<std::pair<P, P>> gp;
+        auto add_edges = [&](const std::vector<P>& r) {
+            for (std::size_t i = 0; i < r.size(); ++i) gp.push_back({r[i], r[(i + 1) % r.size()]});
+        };
+        add_edges(g.outer);
+        for (const auto& h : g.holes) add_edges(h);
+        if (!has_near_corners(gp)) {
+            push_ring(g.outer);
+            for (const auto& h : g.holes) push_ring(h);
+            continue;
+        }
+        if (gp.size() <= kMostTriCorners) {
+            const auto o_last = std::min_element(g.outer.begin(), g.outer.end(), [](P a, P b) { return a.y != b.y ? a.y < b.y : a.x > b.x; });
+            std::rotate(g.outer.begin(), o_last + 1, g.outer.end());
+            for (std::vector<P>& h : g.holes) {
+                const auto h_last = std::min_element(h.begin(), h.end(), [](P a, P b) { return a.y != b.y ? a.y < b.y : a.x < b.x; });
+                std::rotate(h.begin(), h_last + 1, h.end());
+            }
+            std::vector<P> combined;
+            std::vector<Triangle> tris;
+            if (fracture_holes(g.outer, g.holes, combined) && add_triangles(combined, tris)) {
+                for (const Triangle& t : tris) push_tri(t);
+                continue;
+            }
+        }
+        unknown = true;
+        return nullptr;
+    }
+    auto out = std::make_shared<CourtyardRegion>();
+    out->loops_ = Polygon(std::move(kept_rings));
+    out->set_pieces(kept_pieces);
+    return out;
 }
 
 void CourtyardRegion::find_triangles(const std::vector<std::pair<P, P>>& pieces) {
@@ -1145,7 +1372,64 @@ void CourtyardRegion::find_triangles(const std::vector<std::pair<P, P>>& pieces)
     // Not known: between the outline and the area the triangles cover for certain.
     outline_too_ = true;
     triangles_.push_back(inside(pieces, kTriangleError));
+    tri_region_ = build_tri_region(pieces, tri_unknown_);
 }
+
+bool CourtyardRegion::triangulated_empty() const { return active(true).empty(); }
+
+const CourtyardRegion& CourtyardRegion::active(bool triangulated) const {
+    if (triangulated && near_corners_) {
+        if (!outline_too_ && !triangles_.empty()) return triangles_.front();
+        if (tri_region_) return *tri_region_;
+    }
+    return *this;
+}
+
+bool CourtyardRegion::collides_poly(const Polygon& p, double radius) const {
+    if (empty() || p.empty() || !grown(p.box(), radius).overlaps(box())) return false;
+    for (Vec v : samples_)
+        if (p.contains(v)) return true;
+    const BBox look = grown(box(), radius);
+    std::vector<std::uint32_t> p_edges, r_edges;
+    p.edges_near(look, p_edges);
+    for (std::uint32_t i : p_edges)
+        if (contains(p.edge_a(i))) return true;
+    const int64_t lim = std::min<int64_t>(static_cast<int64_t>(std::floor(radius)), kMaxLimit);
+    for (std::uint32_t i : p_edges) {
+        const Vec a = p.edge_a(i), b = p.edge_b(i);
+        r_edges.clear();
+        edges_.edges_near(segment_box(a, b, radius + 1), r_edges);
+        for (std::uint32_t j : r_edges) {
+            if (j % 2) continue;
+            const int64_t d2 = distance_squared(a, b, edges_.edge_a(j), edges_.edge_b(j), lim);
+            if (d2 == 0 || d2 < lim * lim) return true;
+        }
+    }
+    return false;
+}
+
+bool CourtyardRegion::collides_here(const CoreShape& s) const {
+    if (empty()) return false;
+    const BBox sb = core_box(s, 0);
+    if (!sb.overlaps(box())) return false;
+    if (s.poly) return collides_poly(*s.poly, s.r);
+    if (s.curved) {
+        if (contains(s.arc.s) || contains(s.arc.e)) return true;
+        std::vector<std::uint32_t> near;
+        edges_.edges_near(grown(sb, 1), near);
+        for (std::uint32_t e : near) {
+            if (e % 2) continue;
+            const double dist = closest_segment_arc(edges_.edge_a(e), edges_.edge_b(e), s.arc).dist;
+            if (dist == 0 || dist < s.r) return true;
+        }
+        return false;
+    }
+    return squared_distance(to_p(s.a), to_p(s.b), static_cast<int64_t>(std::floor(s.r))).has_value();
+}
+
+bool CourtyardRegion::collides(const CoreShape& s, bool triangulated) const { return active(triangulated).collides_here(s); }
+
+bool CourtyardRegion::collides(const Polygon& p, bool triangulated) const { return active(triangulated).collides_poly(p, 0); }
 
 bool CourtyardRegion::contains(Vec p) const {
     std::vector<std::uint32_t> near;
@@ -1174,7 +1458,7 @@ std::optional<int64_t> CourtyardRegion::squared_distance(P a, P b, int64_t limit
             if (d2 == 0 || d2 < limit * limit) take(d2, closest_segments(c, d, to_v(a), to_v(b)).pa);
         }
     };
-    if (as_drawn_) {
+    if (as_drawn_ && !drawn_.empty()) {
         for (const Polygon& outline : drawn_) {
             if (outline.contains(to_v(a))) take(0, to_v(a));
             edges_of(outline, 1);

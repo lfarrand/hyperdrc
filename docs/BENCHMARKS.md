@@ -1,5 +1,26 @@
 # Benchmarks
 
+## Four nightly parity fixes on 2026-12-28
+
+We compared `79650246` with the fixes for four seeds from run 52239740761.
+Callgrind counted one checker thread on Ubuntu 24.04 for x86-64 in Docker
+on Apple silicon. Both Release builds used GCC 13.3.0. The instruction
+budgets stayed unchanged.
+
+| Board | Base instructions | With fixes | Change from base | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 674,518,914 | 676,163,305 | +0.24% | −7.33% |
+| vme-wren | 6,659,052,689 | 6,669,274,946 | +0.15% | +1.57% |
+| jetson-agx-thor-baseboard | 5,397,579,352 | 5,402,103,925 | +0.08% | −11.20% |
+
+On macOS the three boards gave identical findings before and after the fixes.
+Testing unflashed NPTH pads against via drills added eight shapes and 18 pairs
+on vme-wren and 33 shapes and 75 pairs on Jetson. In 15 alternating runs
+per build, median check times changed from 20.3 to 20.1 ms on video, 221.1 to
+232.8 ms on vme-wren and 144.0 to 151.2 ms on Jetson. Other jobs ran throughout
+(one-minute load average 9.05 to 14.78 on 12 logical CPUs), so the timings
+cannot isolate the cost of the changes.
+
 ## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
 
 We built the combined Release binary (`42269e9e`) on Ubuntu 24.04.5 for x86-64
@@ -73,6 +94,172 @@ host. Median process CPU time fell from 45.60 to 45.23 ms on video
 279.73 to 288.66 ms on Jetson (+3.19%). Median instruction counts changed
 by −0.12%, −0.12% and +0.15% respectively. These times include startup.
 
+
+## Rotation ties on footprint graphics
+
+On 2026-12-27 the macOS arm64 Release build matched 5,596 findings on 180
+fixtures and 13 demos with the same zone and path choices as below.
+KiCad 10.0.9 capped 233 more findings. All 4,477 descriptions and item
+positions in the report comparison agreed. The comparison counted 66
+matched exclusions. The native reports confirmed 69 markers, including
+one length marker and two thermal markers outside that count.
+It kept five named findings active. Two were on `large_arc`, one was a
+creepage tie and two were rotation ties on `straight_graphics`.
+
+Linux amd64 and macOS arm64 gave identical native reports on 27 additional
+boards with 7,064 findings after removal of the run fields. The guard is
+conservative. On 22 boards with many odd radii, it kept 125 more findings
+active than the previous build. KiCad accepted their exclusions. Neither
+build of HyperDRC with the guard excluded a finding that KiCad kept active.
+
+With GCC 13.3, glibc 2.39 and Valgrind 3.22 on Ubuntu amd64 under emulation,
+Callgrind counted 645,383,668 instructions on `video`, 6,389,847,192 on
+`vme-wren` and 4,381,865,352 on `jetson-agx-thor-baseboard`. These were
+11.55%, 2.69% and 27.97% below the budgets. The previous build with the
+same arc checks used 645,379,715, 6,389,847,399 and 4,381,867,715. We
+did not change a budget.
+
+## Zone queries and selection
+
+On 2026-12-27 we compared the macOS arm64 Release build with 180 test
+boards and 13 public demos. We regenerated KiCad 10.0.9 reports for all
+14 test boards with new or changed inputs. The other reports used identical
+board, project and rule files.
+
+The five `zone_query_*` boards depend on which check KiCad runs first.
+Using the Ubuntu 24.04 reports for those five, all 5,582 findings in scope
+matched, including severity. KiCad stopped before we could compare another
+233 findings. All 4,463 descriptions and item positions compared by
+`check_report.py` agreed. Using the macOS reports for those same boards,
+HyperDRC missed one clearance finding and reported 17 extra findings.
+Neither comparison changed the scope. Both used the 34-length report for
+`vme-wren`. The [35-length reports](#path-selection-on-vme-wren) still
+fail the same comparison.
+
+The first two line markers in `straight_graphics` check the rounded
+coordinate and a stale coordinate 1 nm away. A third line checks a
+rotation tie. In a separate test at 3.38113823989054 degrees, KiCad
+10.0.9 rotated a point 2 mm from the origin to an X offset of 117,955 nm
+on Ubuntu amd64 and 117,956 nm on macOS arm64. HyperDRC reports
+117,955 nm and keeps either marker active with a warning.
+
+Six alternating pairs on the same Mac measured the effect of changing
+the rotation. The median total CPU time for the 13 demos rose from
+938.80 to 941.02 ms (+0.24%). The median sum of the internal run times
+rose from 500.36 to 522.25 ms (+4.37%). The range was 422 to 889 ms.
+
+An earlier comparison used the Release build before the geometry changes (`b470802c`)
+with the build after them. We ran all 13 demos with one thread and reversed
+the order after each pair. The median total CPU time over six runs rose
+from 1,029.39 to 1,031.14 ms (+0.17%). The median sum of the internal run
+times rose from 915.87 to 951.91 ms (+3.94%). Other jobs ran on this Mac.
+The elapsed times ranged from 483 to 1,431 ms.
+
+## Routing, reports and all 31 checks on macOS
+
+On 2026-12-27 the arm64 Release build matched 4,312 findings on 169 test
+boards and 1,062 on 13 demos. There were no missed findings, extras or
+severity differences in scope. KiCad 10.0.9 stopped before we could compare
+233 further findings. We reused KiCad reports only where the board, project
+and rule files were unchanged. All 4,255 descriptions compared by
+`check_report.py` matched. HyperDRC confirmed 61 exclusions and left one
+tied creepage finding active. In each creepage model the summary accepted
+169 complete reports and rejected 13 incomplete reports.
+
+We ran each of the six orders of three Release builds on the 13 demos.
+The table gives the median and range of the total process CPU time with
+one thread, in milliseconds. Other jobs ran on this Mac during the test.
+
+| Build | Median | Range |
+|---|---:|---:|
+| Before routing (`00f3df91`) | 867.4 | 846.2 to 894.1 |
+| Routing and report descriptions | 932.7 | 901.6 to 993.7 |
+| With profile identities and route and thermal markers | 928.9 | 905.7 to 947.7 |
+
+The last build used 7.1% more CPU time than the first. The instruction
+budget is measured separately on Linux.
+
+## Annular widths, class assignments and exclusions on macOS
+
+On 2026-12-27 the Release build at `00f3df91` matched 1,429 findings on 128
+test boards and 890 on 13 demo boards. KiCad 10.0.9 and HyperDRC had no
+missed findings, extra findings or differences in severity. KiCad stopped
+before we could compare 222 more findings. The KiCad JSON comparison matched
+2,321 descriptions. All 14 severity and exit code comparisons matched.
+
+HyperDRC confirmed 51 exclusions. It kept one creepage error active on
+`exclusion_creepage_tie` because two paths have the same length. On
+`class_exclusions`, all eight saved markers matched. Moving the graphic and
+text markers by 1 nm in the test made those two findings active again.
+
+We repeated the six orders of the three builds on the 13 demos with
+`00f3df91` as the third build. Each process used one thread. The table gives
+the median and range of the sums in milliseconds.
+
+| Build | CPU median | CPU range | Check median | Check range |
+|---|---:|---:|---:|---:|
+| `4a97e949` | 748.3 | 725.3 to 783.5 | 407.4 | 362.2 to 630.7 |
+| `4a2d3ecb` | 847.1 | 800.6 to 862.3 | 410.7 | 356.3 to 469.3 |
+| `00f3df91` | 843.0 | 834.1 to 871.5 | 391.4 | 346.5 to 462.1 |
+
+Median CPU time rose 13.2% from the first build to the second. It fell
+0.5% from the second to the third. In the latter comparison the largest
+relative increase was on StickHub (11.4 to 12.1 ms, 5.8%). On vme-wren
+the median rose from 374.8 to 381.0 ms (1.6%).
+
+## CPU time for the combined checks on macOS
+
+On 2026-12-27 we ran three Release builds with one thread on the same 13 demo
+boards. We ran each build once in each of the six possible orders. Each row
+gives the median sum for the 13 boards in milliseconds and the range of the
+six sums. CPU time is the user and system time of the HyperDRC processes,
+including input and output. Check time is the elapsed time from `seconds`
+in the reports.
+
+| Build | CPU median | CPU range | Check median | Check range |
+|---|---:|---:|---:|---:|
+| `4a97e949` | 825.6 | 798.0 to 840.8 | 948.7 | 517.1 to 1,223.4 |
+| `4a2d3ecb` | 930.3 | 919.0 to 949.8 | 743.7 | 540.4 to 1,108.6 |
+| `88932556` | 941.2 | 907.3 to 960.2 | 676.7 | 615.1 to 877.9 |
+
+The arc, graphics, text and property changes increased median CPU time by
+12.7%. On vme-wren it rose from 337.8 to 406.4 ms (20.3%). The next build,
+with saved glyphs, reports, classes and rule areas, took 1.2% more CPU time
+across the 13 boards. Its range overlaps that of the second build. Other jobs
+used the machine. The elapsed times varied too much to show this distinction.
+
+## Reports, rule areas and classes on macOS
+
+On 2026-12-27 the Release build at `2cde4483` matched 1,383 findings on 121 test
+boards and 890 on the 13 demo boards with KiCad 10.0.9. There were no missed
+findings, extra findings or differences in severity. KiCad stopped before we
+could compare 222 more findings. HyperDRC confirmed 42 exclusions and kept one
+finding active because it could not confirm the marker. The separate comparison
+of KiCad JSON reports matched 2,275 descriptions. All 14 comparisons of severity
+options and exit codes matched.
+
+We alternated five runs of each build with one thread on the 13 demo boards.
+The median sum of the check times rose from 724 ms at `4a2d3ecb` to 896 ms
+at `2cde4483` (23.8%). The largest increase in milliseconds was on
+jetson-agx-thor-baseboard, from 224 to 341 ms (52.0%). The largest relative
+increase was on tinytapeout-demo, from 10.1 to 20.1 ms (98.5%). Other jobs
+used the Mac. The sums ranged from 480 to 1,071 ms and from 651 to 1,108 ms.
+These measurements do not establish a repeatable slowdown.
+
+## Combined checks on macOS
+
+On 2026-12-27 the Release build at `f78c33c0` matched 1,204 findings on 111 test
+boards and 890 on 13 demo boards. We used KiCad 10.0.9 reports for the same boards,
+projects and rule files. There were no missed findings, extra findings or differences
+in severity. KiCad stopped before we could compare 222 more findings.
+
+We ran each build five times on the 13 demo boards, with one thread. We changed the
+order of the builds on each run. The median sum of the reported check times rose
+from 891 ms at `4a97e949` to 1,027 ms at `f78c33c0` (15.3%). The first build
+had the stdin and corpus checks. The second also had the latest arc search, copper
+graphics, text and property checks. Other jobs used the machine. The totals ranged
+from 729 to 1,259 ms and from 468 to 1,440 ms respectively. An idle machine is
+necessary to tell how much of the change is repeatable.
 ## Zone queries and keepouts on 2026-12-27
 
 We ran the Release build with one checker thread on Ubuntu 24.04 for x86-64
@@ -558,6 +745,30 @@ The test boards in `tests/kicad` include the following cases.
 - `graphic_bores` checks clearance between a via and a graphic in both UUID
   orders. It also checks connections on each side of a backdrill stop layer,
   a layer rule for graphics and copper that remains around a narrow bore.
+
+The 180 test boards in `tests/kicad` include the following cases.
+
+- `flex_edges` puts tracks on each side of a board near two curves. One
+  curve has one inflection. The other has two. Only the front tracks fail.
+- `area_courtyards` compares a footprint's pads and graphics against a rule area
+  and a courtyard. It also tests the area UUID, a pour and thin tracks.
+- `rounded_slots` checks slots and circles drawn as rounded rectangles on
+  Edge.Cuts and F.Cu.
+- `glyph_stroke` checks when a narrow crossbar splits a saved letter H.
+- `area_hairlines` compares the polygons of 1 nm and 2 nm tracks for `enclosedByArea`.
+- `edge_markers` checks which point on a via rim KiCad uses for an exclusion.
+- `assembly_rules` tests footprint overrides and units in pad numbers.
+- `arc_rect_limits` tests clearance from an arc to a rectangular pad at the limit
+  and 1 nm either side. `creep_arc_notch` puts a notch between an arc and a pad.
+- `length_terminals` tests pad delays, an arc clipped at either end and a via
+  inside a pad. `legacy_net_ties` and `legacy_module` test older net ties, arcs
+  and hole severity settings. `user_layer_zones` tests the first and last user layers.
+- `legacy_nets`, `legacy_teardrop` and `copper_curves` added eight findings in the Group S comparison.
+  They test overbars in net names, a missing opening bracket in KiCad 9
+  and Bezier strokes in graphics and a custom pad. With GCC 13.3 on Ubuntu
+  24.04, the Debug coverage build with tests enabled left 2,516 of 15,430
+  lines untested on 131 boards and 13 demos, down from 2,623 before adding
+  these three boards.
 - `rule_properties` has one rule for each answered property name. It tests
   117 findings, including a pad with no clearance override on a footprint that
   has one. The zones have no fill. The rules test the zone settings.
@@ -591,6 +802,142 @@ that check as incomplete.
 
 On 2026-12-24, the combined build for items 52, 53 and 65 matched 650 findings on the 69 test
 boards and 812 on the 13 public demos. The 650 matches include all eight findings on
+
+- DRC exclusions in the project, with and without comments, at KiCad's marker and 1 nm away,
+  for tracks, vias, pads and holes. Two boards test creepage exclusions. One has a direct
+  path between two pads. The other has two paths of equal length to different pads.
+- `class_exclusions` checks saved markers for a footprint class set by a field, a pad,
+  a graphic, mirrored text, a track and three vias.
+- One finding of each severity, for the `--severity` options
+- 41 other creepage boards, including ties, rotated and rounded slots and four project tolerances for curved walls
+
+### Summary checks with all 20 types
+
+On 2026-12-27, we combined `ab131b71` and `279253cb` on macOS arm64.
+We compared the Release build with saved KiCad 10.0.9 reports. We checked
+the board, project and rule files against the inputs for each report.
+The 128 test boards gave 1,429 matches. The 13 public demos gave 890.
+There were no missed findings, extra findings or differences in severity.
+KiCad stopped at its limits before we could compare 222 more findings.
+
+HyperDRC confirmed 51 exclusions. On `exclusion_creepage_tie` it left one
+finding active. Both summary commands accepted 128 complete reports per
+model and rejected 13 incomplete reports. This test used only public boards.
+
+We also measured CPU time with one thread on the Mac. Each build ran twice
+before the measurements. The test used 32 pairs in random order, with each
+build first in 16 pairs. The table gives the two medians and their relative
+change. The last column gives the median relative change within each pair.
+
+| Board | `ab131b71` (ms) | Combined (ms) | Change | Within pairs |
+|---|---:|---:|---:|---:|
+| video | 44.288 | 44.505 | +0.49% | +1.12% |
+| One-Air-Max | 23.673 | 23.843 | +0.72% | -0.47% |
+| vme-wren | 386.691 | 387.191 | +0.13% | -0.13% |
+| jetson-agx-thor-baseboard | 284.839 | 283.935 | -0.32% | +0.11% |
+
+### Odd pad sizes and moved markers
+
+On 2026-12-27, the macOS arm64 Release build at `6e1b00f5` matched 952 findings
+on 110 test boards and 812 on 13 public demos. There were no missed findings,
+extra findings or differences in severity. KiCad 10.0.9 stopped at its limits
+before we could compare 222 more findings. We checked the inputs for 122 saved
+reports and ran KiCad on `annular_odd`. Its four findings each exceeded the
+maximum width by 1 nm. On a separate board with 180 pads, all 76 annular width
+findings matched.
+
+HyperDRC confirmed 43 exclusions. The equal paths on `exclusion_creepage_tie`
+gave the only unconfirmed exclusion. We added the first pad from `annular_odd`
+to a copy of that board. Both checkers excluded its ring at the original position
+and counted it after a move of 1 nm. With the first report as the baseline,
+HyperDRC counted one new error and kept the known creepage warning unconfirmed.
+
+We compared `26880dc0` and `6e1b00f5` on One-Air-Max with one checker thread.
+Each series used two warm-up runs per build and 32 pairs in random order.
+Each build ran first in 16 pairs. The first increase in median CPU time did
+not repeat.
+
+| Series | Base CPU (ms) | New CPU (ms) | Change | Median change within pairs | Elapsed time change |
+|---|---:|---:|---:|---:|---:|
+| 1 | 20.153 | 20.558 | +2.01% | +0.62% | +0.48% |
+| 2 | 20.352 | 20.303 | −0.24% | −0.19% | +0.17% |
+
+### Annular widths and creepage exclusions
+
+On 2026-12-27, the macOS arm64 Release build at `362d875c` matched 948 findings
+on 109 test boards and 812 on 13 public demos. We checked the files for the
+boards, projects and rules before we used 121 saved KiCad 10.0.9 reports.
+We ran KiCad for the new board `exclusion_creepage_tie`. There were no missed
+findings, extra findings or differences in severity. KiCad stopped at its limits
+before we could compare 222 more findings.
+
+HyperDRC confirmed 43 exclusions, including all 15 on `exclusions`. On the new
+board, KiCad can select either of two 3 mm paths. The project excludes both
+markers. HyperDRC kept the finding active and marked the exclusion as
+unconfirmed. This was the only unconfirmed exclusion in the comparison.
+
+We compared `b0c87ec5` and `362d875c` on One-Air-Max with one checker thread.
+After two warm-up runs per build, we ran 32 pairs in random order. Each build
+ran first in 16 pairs. The median process CPU time rose from 21.428 to 21.788 ms
+(+1.68%). The median elapsed time rose from 25.522 to 25.658 ms (+0.53%).
+The median CPU change within each pair was −0.55%. The middle half of the
+changes ranged from −2.73% to +1.57%.
+
+### Combined checks for groups M, R and S
+
+On 2026-12-27, `tools/bench.py` compared the local build at `f63a65c9` with KiCad
+10.0.9 on macOS arm64. The 104 test boards and 13 public demos gave 1,726
+matches. There were no missed findings, extra findings or differences in severity.
+KiCad stopped at its limits before we could compare 222 more findings.
+HyperDRC confirmed all 43 exclusions in the comparison. The board `exclusions`
+had 15 excluded findings and six active findings. The KiCad report comparison
+found no differences in the fields it checks.
+
+We used 116 saved KiCad reports after we checked that the board, project and
+custom rule files were identical. We ran KiCad again for `large_arc_search`.
+
+We measured One-Air-Max with Release builds and one checker thread. The table
+gives median CPU time for the process, including user and system time.
+Each run of `bench.run_hyperdrc` wrote the default JSON report.
+The first series alternated the order of the two builds after one warm-up.
+Each repeat series used two warm-ups and 32 pairs in random order, with
+each build first in 16 pairs.
+
+| Base | Combined build | Pairs | Base CPU (ms) | Combined CPU (ms) | Change |
+|---|---|---:|---:|---:|---:|
+| `d1eaa161` | `dbc4250f` | 7 | 21.468 | 22.946 | +6.88% |
+| `d1eaa161` | `dbc4250f` | 32 | 20.651 | 20.779 | +0.62% |
+| `a661eeff` | `f63a65c9` | 32 | 20.572 | 20.741 | +0.82% |
+
+For the last series the median change within each pair was +0.96%. The middle
+half of the changes ranged from −1.63% to +3.75%. The median elapsed time
+for board construction rose from 1.339 to 1.505 ms. Other jobs ran on the
+same machine. The 6.88% increase did not repeat.
+
+### Earlier comparisons
+
+On 2026-12-25, the Group S build matched 701 findings on 73 test boards and 812 on
+13 public demos. The macOS test used fresh KiCad 10.0.9 reports for the test boards
+and saved 10.0.9 reports for the demos. There were no missed findings, extra findings
+or severity differences. KiCad's limits prevented comparison of 222 more findings.
+HyperDRC confirmed 42 exclusions. It kept one more finding active on `exclusions`
+because it could not confirm the marker position. The report comparison found no
+differences in the descriptions or item order that it checks.
+
+The table compares the Group S Release build with `1771e2a0` on the same Mac.
+Each value is the median of ten runs after one warm-up. The builds alternated
+with one checker thread and the default JSON format (`bench.run_hyperdrc`).
+The machine ran other builds at the same time. CPU time includes user and system
+time for the child process. Elapsed times varied widely with the load.
+
+| Demo | Base CPU (ms) | Group S CPU (ms) | CPU change | Base elapsed (ms) | Group S elapsed (ms) |
+|---|---:|---:|---:|---:|---:|
+| video | 66.52 | 68.98 | +3.70% | 1440 | 1463 |
+| RoyalBlue54L-Feather | 39.22 | 39.80 | +1.49% | 827 | 1106 |
+| One-Air-Max | 27.27 | 26.47 | −2.96% | 568 | 1028 |
+
+On 2026-12-25, this build matched 694 findings on the 72 test
+boards and 812 on the 13 public demos. The 694 matches include all eight findings on
 `hole_spacing_limit`. There were no missed findings, extra findings or severity differences
 on these boards. KiCad's limits prevented comparison of 222 further findings. This
 macOS test used fresh KiCad 10.0.9 reports on the test boards and saved 10.0.9 reports on

@@ -62,6 +62,9 @@ add_library(hd_core ${hd_core_type}
 
   src/via_centre.cpp
   src/kicad_int.cpp
+  src/kicad_collide.cpp
+  src/kicad_marker.cpp
+  src/exclusions.cpp
   src/kicad_arc_collide.cpp
   src/track_checks.cpp
   src/dru.cpp
@@ -74,6 +77,7 @@ add_library(hd_core ${hd_core_type}
   src/drc.cpp
   src/creepage.cpp
   src/report.cpp
+  src/kicad_report.cpp
   src/cli.cpp
 )
 target_include_directories(hd_core PUBLIC include PRIVATE src)

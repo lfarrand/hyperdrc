@@ -8,6 +8,8 @@
 
 #include "fixtures.hpp"
 #include "hd/drc.hpp"
+#include "hd/dru.hpp"
+#include "hd/json.hpp"
 #include "hd/report.hpp"
 
 using namespace hd;
@@ -99,6 +101,17 @@ TEST_CASE("negative zero is printed as zero", "[report]") {
     CHECK(describe(b, v) == "clearance (warning): 0.000 mm < 0.000 mm at (0.000, 0.000) mm:");
 }
 
+TEST_CASE("a difference of one nm is visible on either side of a limit", "[report]") {
+    Board b = read_board(Pcb().str());
+    Violation v;
+    v.type = vt::kAnnular;
+    v.actual = 328887;
+    v.required = 328886;
+    CHECK_THAT(describe(b, v), ContainsSubstring("0.328887 mm > 0.328886 mm"));
+    v.required = 328888;
+    CHECK_THAT(describe(b, v), ContainsSubstring("0.328887 mm < 0.328888 mm"));
+}
+
 TEST_CASE("track_angle has the same text on each platform", "[report]") {
     const Board b = read_board(Pcb().str());
     auto text = [&](double angle) {
@@ -183,4 +196,45 @@ TEST_CASE("report names each item's net as checked: after propagation, or as wri
     CHECK_THAT(describe(b, hand), ContainsSubstring("track +5V (line"));
     hand.nets = {0};  // propagated to no net: no net named
     CHECK_THAT(describe(b, hand), ContainsSubstring(": track (line"));
+}
+
+TEST_CASE("native json distinguishes empty custom rule names and emits diff pair unchecked stats", "[report]") {
+    Pcb p;
+    p.edge_rect(0, 0, 30, 20)
+        .segment(2, 5, 10, 5, 0.25, "F.Cu", "GND", "trk-thin")
+        .segment(2, 10, 10, 10, 0.15, "F.Cu", "+5V", "trk-board");
+    const Board b = read_board(p.str());
+    Rules rules;
+    hd::test::ignore_dangling(rules);
+    rules.min_track_width = 200000;
+    rules.custom = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1)\n(rule \"\" (condition \"A.NetName == 'GND'\") (constraint track_width (min 0.3mm)))\n",
+        {{"F.Cu"}, {"B.Cu"}}));
+    REQUIRE(custom_rules_complete(rules));
+
+    DrcResult r = run_drc(b, rules);
+    r.pair_gaps_unchecked = 2;
+    r.pair_lengths_unchecked = 3;
+    std::ostringstream js;
+    write_json(js, b, rules, r, "x");
+    const std::string out = js.str();
+    CHECK_THAT(out, ContainsSubstring("\"pair_gaps_unchecked\": 2, \"pair_lengths_unchecked\": 3"));
+
+    const Json doc = parse_json(out);
+    const auto& vs = doc.get("violations")->array;
+    REQUIRE(vs.size() == 2);
+    const Json* thin = nullptr;
+    const Json* board = nullptr;
+    for (const Json& v : vs) {
+        const std::string& id = v.get("items")->array.at(0).get("uuid")->string;
+        if (id == "trk-thin") thin = &v;
+        else if (id == "trk-board") board = &v;
+    }
+    REQUIRE(thin != nullptr);
+    REQUIRE(board != nullptr);
+    CHECK(thin->get("rule")->string.empty());
+    REQUIRE(thin->get("rule_index") != nullptr);
+    CHECK(thin->get("rule_index")->number == 0);
+    CHECK(board->get("rule")->string.empty());
+    CHECK(board->get("rule_index") == nullptr);
 }

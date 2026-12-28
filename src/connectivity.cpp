@@ -346,11 +346,15 @@ private:
         }
     }
 
-    static bool touch(const std::vector<CoreShape>& x, const std::vector<CoreShape>& y) {
-        for (const auto& p : x)
-            for (const auto& q : y)
-                if (overlap(p, q)) return true;
-        return false;
+    bool touch(const Item& a, const CoreShape& p, const Item& b, const CoreShape& q) const {
+        if (p.poly || q.poly) {
+            const Item& item = p.poly ? a : b;
+            if (item.kind == Kind::Graphic) {
+                const auto& g = b_.graphics[static_cast<std::size_t>(item.index)].geom;
+                if (auto hit = kicad_int::graphic_chain_hit(g, p.poly ? p : q, p.poly ? q : p, 0, false)) return hit->hit;
+            }
+        }
+        return overlap(p, q);
     }
 
     // Do x and y touch on a copper layer both are on? Each is its copper, or its bare hole
@@ -370,7 +374,9 @@ private:
             tried.emplace_back(vx, vy);
             shapes(ix, vx, sx);
             shapes(iy, vy, sy);
-            if (touch(sx, sy)) return true;
+            for (const auto& p : sx)
+                for (const auto& q : sy)
+                    if (touch(ix, p, iy, q)) return true;
         }
         return false;
     }

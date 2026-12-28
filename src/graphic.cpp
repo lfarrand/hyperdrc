@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <utility>
 
 #include "copper_builder.hpp"
+#include "core_shape.hpp"
 #include "graphic_outline.hpp"
 #include "kicad_arc.hpp"
 #include "kicad_int.hpp"
@@ -497,6 +499,7 @@ void GraphicOutline::arc(Vec start, Vec mid, Vec end, double error) {
     append_outline_arc(points, start, mid, end, error);
     // SHAPE_LINE_CHAIN::Append keeps arc indices only for more than two points.
     const bool curved = points.size() > first + 2;
+    if (curved) arcs.push_back({first, points.size() - first - 1, mid});
     if (first == 0 && curved) starts_with_arc = true;
     if (points.size() < 2 || !same(points.front(), points.back())) return;
     points.pop_back();
@@ -504,11 +507,12 @@ void GraphicOutline::arc(Vec start, Vec mid, Vec end, double error) {
     // A vertex shared with the first arc is already an arc start.
     if (curved && !starts_with_arc) {
         std::rotate(points.begin(), points.begin() + static_cast<std::ptrdiff_t>(first), points.end());
+        for (auto& a : arcs) a.first = (a.first + points.size() - first) % points.size();
         starts_with_arc = true;
     }
 }
 
-std::vector<Vec> round_rect_outline(Vec corner, Vec opposite, double radius, double max_error) {
+static GraphicOutline rect_chain(Vec corner, Vec opposite, double radius, double max_error) {
     GraphicOutline outline;
     const double error = to_int(max_error / 5);  // KiCad draws rounded rectangles finer
     for (const RectPiece& p : round_rect_pieces(corner, opposite, radius)) {
@@ -516,10 +520,74 @@ std::vector<Vec> round_rect_outline(Vec corner, Vec opposite, double radius, dou
         else append_outline_point(outline.points, p.p);
     }
     close_outline(outline.points);
-    return std::move(outline.points);
+    return outline;
 }
 
+std::vector<Vec> round_rect_outline(Vec corner, Vec opposite, double radius, double max_error) {
+    return rect_chain(corner, opposite, radius, max_error).points;
+}
+
+namespace {
+// The sine of a rotation can differ by one double between KiCad builds.
+// At a half nm, compute the two doubles that bracket each function. Use
+// the nearest for geometry. Keep the marker active if the other can move it.
+// Retain the residual in a second double. long double varies by platform.
+struct RotationTerm {
+    double value = 0, residual = 0;
+
+    void add(double x, double tail) {
+        const double sum = value + x, part = sum - value;
+        const double error = ((value - (sum - part)) + (x - part)) + (residual + tail);
+        value = sum + error;
+        residual = (sum - value) + error;
+    }
+
+    // Advance x^(n-1)/(n-1)! to x^n/n!, keeping both rounding errors.
+    RotationTerm next(double x, int n) const {
+        const double p = value * x, q = p / n;
+        const double error = std::fma(value, x, -p) + residual * x + std::fma(-q, n, p);
+        RotationTerm result{q};
+        result.add(error / n, 0);
+        return result;
+    }
+
+    double other() const { return std::nextafter(value, residual < 0 ? -1.0 : 1.0); }
+};
+
+Vec placement_tie(Vec p, double angle, bool& uncertain) {
+    double a = std::fmod(angle, 360.0);
+    if (a < 0) a += 360.0;
+    const double x = a * (std::numbers::pi / 180.0);
+    RotationTerm term{1}, sine, cosine{1};
+    // For 0 <= x <= 2 pi the first omitted term is below 1e-38.
+    for (int n = 1; n <= 64; ++n) {
+        term = term.next(x, n);
+        auto& sum = (n % 2) ? sine : cosine;
+        const int sign = n % 4 < 2 ? 1 : -1;
+        sum.add(sign * term.value, sign * term.residual);
+    }
+    auto turn = [&](double s, double c) { return rounded({p.y * s + p.x * c, p.y * c - p.x * s}); };
+    const Vec point = turn(sine.value, cosine.value);
+    for (double s : {sine.value, sine.other()})
+        for (double c : {cosine.value, cosine.other()})
+            if (!same(point, turn(s, c))) uncertain = true;
+    return point;
+}
+}  // namespace
+
 void place_graphic(GraphicGeom& g, Vec at, double angle) {
+    const bool exact = std::fmod(angle, 45.0) == 0;
+    const double s = exact ? 0 : kicad_sin(angle), c = exact ? 0 : kicad_cos(angle);
+    auto place = [&](Vec p, bool& uncertain) {
+        if (exact) return rotate_board(p, angle) + at;
+        const Vec raw{p.y * s + p.x * c, p.y * c - p.x * s};
+        const Vec point = rounded(raw);
+        // Allow for the two products and the sum before integer rounding.
+        const double margin = 4 * std::numeric_limits<double>::epsilon() * (std::abs(p.x) + std::abs(p.y));
+        if (std::max(std::abs(raw.x - point.x), std::abs(raw.y - point.y)) >= 0.5 - margin)
+            return placement_tie(p, angle, uncertain) + at;
+        return point + at;
+    };
     // Only the three-point format uses SetArcOrSegment. A legacy arc
     // already has a centre, even when its rounded points lie on a line.
     if (g.shape == GraphicShape::Arc && !g.arc_centre && is_straight_arc(g.pts[0], g.pts[1], g.pts[2])) {
@@ -534,7 +602,7 @@ void place_graphic(GraphicGeom& g, Vec at, double angle) {
             g.arc_centre = arc.centre;
             g.arc_reversed = !same(arc.start, g.pts[0]);
         }
-        g.arc_centre = rotate_board(*g.arc_centre, angle) + at;
+        g.arc_centre = place(*g.arc_centre, g.position_uncertain);
     }
     if (g.shape == GraphicShape::Rect && std::fmod(angle, 90.0) != 0.0) {
         // KiCad does this while it reads the board, before it has the project's max error.
@@ -542,10 +610,21 @@ void place_graphic(GraphicGeom& g, Vec at, double angle) {
         // stay in footprint coordinates, and GetCornerRadius keeps its value.
         g.poly_start = g.pts[0];
         g.poly_end = g.pts[1];
-        g.pts = round_rect_outline(g.pts[0], g.pts[1], g.corner_radius, kDefaultMaxError);
+        auto outline = rect_chain(g.pts[0], g.pts[1], g.corner_radius, kDefaultMaxError);
+        g.pts = std::move(outline.points);
+        g.outline_arcs = std::move(outline.arcs);
         g.shape = GraphicShape::Poly;
     }
-    for (Vec& p : g.pts) p = rotate_board(p, angle) + at;
+    for (auto& arc : g.outline_arcs) arc.mid = place(arc.mid, g.arc_end_uncertain);
+    for (std::size_t i = 0; i < g.pts.size(); ++i) {
+        bool uncertain = false;
+        g.pts[i] = place(g.pts[i], uncertain);
+        if (g.shape == GraphicShape::Arc) {
+            if (i != 1 && uncertain) g.arc_end_uncertain = true;
+        } else if (i == 0) {
+            g.position_uncertain = uncertain;
+        }
+    }
 }
 
 Vec graphic_position(const GraphicGeom& g) {
@@ -581,6 +660,60 @@ std::vector<Vec> graphic_anchors(const GraphicGeom& g) {
         case GraphicShape::Poly: return p;
         default: return {p.front(), p.back()};
     }
+}
+
+// A polygon's stroke follows the chords, but SHAPE_SIMPLE::Collide(SEG)
+// delegates to the original chain. Replace each run of chords by its arc.
+static PadCopper chain_boundary(const GraphicGeom& g) {
+    if (g.shape == GraphicShape::Rect) {
+        GraphicGeom outline = g;
+        outline.filled = false;
+        outline.width = 0;
+        return build_graphic_copper(outline);
+    }
+    CopperBuilder out;
+    const auto& pts = g.pts;
+    std::vector<bool> curved(pts.size());
+    for (const auto& arc : g.outline_arcs) {
+        add_arc(out, {pts[arc.first], arc.mid, pts[(arc.first + arc.segments) % pts.size()]}, 0);
+        for (std::size_t i = 0; i < arc.segments; ++i) curved[(arc.first + i) % pts.size()] = true;
+    }
+    for (std::size_t i = 0; i < pts.size(); ++i)
+        if (!curved[i] && !same(pts[i], pts[(i + 1) % pts.size()])) out.stroke(pts[i], pts[(i + 1) % pts.size()], 0);
+    return out.take(PadShapeKind::Custom);
+}
+
+// SHAPE_LINE_CHAIN::Collide tests the straight sides first, then the arcs.
+// Only a caller asking for the distance compares the arc result again.
+std::optional<kicad_int::Hit> kicad_int::graphic_chain_hit(const GraphicGeom& g, const CoreShape& poly,
+                                                           const CoreShape& line, double lim, bool need_actual) {
+    if (line.poly || line.circle || line.curved) return std::nullopt;
+    if (g.outline_arcs.empty() && !(g.shape == GraphicShape::Rect && g.corner_radius > 0)) return std::nullopt;
+    if (poly.poly->contains(line.a)) return Hit{true, 0};
+    if (!(lim >= 0 && lim + line.r <= 1e9)) return std::nullopt;
+    const auto half = kicad_half(line.r);
+    const auto reach = std::llround(lim) + half;
+    const PadCopper boundary = chain_boundary(g);
+    CoreShape seg = line;
+    seg.r = 0;
+    std::int64_t best = std::numeric_limits<std::int64_t>::max();
+    for (const PadPart& part : boundary.parts) {
+        if (part.curved) continue;
+        const auto d = kicad_tie(core_of(boundary, part), seg, 0);
+        if (!d) return std::nullopt;
+        best = std::min(best, kicad_int::isqrt(*d));
+    }
+    if (best && best >= reach) {
+        for (const PadPart& part : boundary.parts) {
+            if (!part.curved) continue;
+            const auto hit = kicad_int::arc_collision(core_of(boundary, part), seg, 0, static_cast<double>(reach));
+            if (!hit) return std::nullopt;
+            // With no distance requested, the arc's inclusive test is final.
+            if (hit->hit && !need_actual) return hit;
+            if (hit->hit) best = std::min(best, hit->actual);
+        }
+    }
+    return kicad_int::Hit{best == 0 || best < reach, std::max<std::int64_t>(0, best - half)};
 }
 
 bool uses_max_error(const GraphicGeom& g) {

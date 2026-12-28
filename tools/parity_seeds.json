@@ -533,5 +533,25 @@
     "seed": 104072316,
     "date": "2026-12-27",
     "cause": "KiCad's connectivity R-tree indexes a rounded rectangle using its rectangle corners plus half stroke width before CalcArcCenter shifts corner arcs."
+  },
+  {
+    "seed": 104075687,
+    "date": "2026-12-28",
+    "cause": "KiCad keeps the arcs of a turned filled polygon for segment clearance. See graphic_chain_limits."
+  },
+  {
+    "seed": 104076049,
+    "date": "2026-12-28",
+    "cause": "The largest edge rule makes KiCad search with the circle disc alone before it tests the stroke at zero clearance. See graphic_chain_limits."
+  },
+  {
+    "seed": 104076777,
+    "date": "2026-12-28",
+    "cause": "Connectivity accepts a tangent arc of a filled rounded rectangle without comparing the distance again. See graphic_chain_limits."
+  },
+  {
+    "seed": 104078831,
+    "date": "2026-12-28",
+    "cause": "The pad check compares even an unflashed NPTH pad with a via drill on each shared layer. See npth_via_clearance."
   }
 ]

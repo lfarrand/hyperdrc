@@ -89,7 +89,7 @@ constexpr FileItemKind kFootprint[] = {
     {"duplicate_pad_numbers_are_jumpers", NotCopper},
     {"jumper_pad_groups", NotCopper},
     {"units", NotCopper},
-    {"component_classes", NotCopper},
+    {"component_classes", Read},
     {"embedded_files", NotCopper},
     {"solder_mask_margin", NotCopper},
     {"solder_paste_margin", Read},

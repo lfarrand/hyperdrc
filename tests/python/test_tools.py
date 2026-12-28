@@ -542,6 +542,77 @@ class CompareTests(unittest.TestCase):
         short = ("shorting_items", "error", "f1", "f2")
         self.assertEqual(compared(report(short, short), report(short)), (1, 0, 0, 0))
 
+    def test_exclusions(self):
+        def finding(a, b, excluded=None, kind="clearance", severity="error", **more):
+            v = {"type": kind, "severity": severity, "items": [{"uuid": a}, {"uuid": b}], **more}
+            return v if excluded is None else dict(v, excluded=True, comment=excluded)
+
+        def compare(k, o):
+            c = bench.compare_reports({"violations": k}, {"violations": o}, {"a", "b"})
+            self.assertEqual((c["missed"], c["extra"]), (0, 0))
+            return c["severity_diff"], c["excluded"], c["exclusion_unconfirmed"]
+
+        plain, one, two = finding("a", "b"), finding("b", "a", "one"), finding("a", "b", "two")
+        unsure = dict(plain, exclusion_unconfirmed=True)
+        self.assertEqual(bench.severity_label(plain), "error")
+        self.assertEqual(bench.severity_label(one), "error (excluded): one")
+        self.assertEqual(bench.severity_label(finding("a", "b", "", severity="warning")), "warning (excluded)")
+        self.assertEqual(compare([plain], [plain]), (0, 0, 0))
+        self.assertEqual(compare([one], [one]), (0, 1, 0))
+        self.assertEqual(compare([one], [two]), (1, 1, 0))      # another comment
+        self.assertEqual(compare([one], [plain]), (1, 1, 0))    # hyperdrc reports it as new
+        self.assertEqual(compare([plain], [one]), (1, 0, 0))    # hyperdrc hides a finding
+        self.assertEqual(compare([one], [unsure]), (0, 0, 1))   # a known limit, still visible
+        self.assertEqual(compare([plain], [unsure]), (0, 0, 0))
+        self.assertEqual(compare([one], [dict(unsure, severity="warning")]), (1, 1, 0))
+        # KiCad reports the pair twice: excluded only if both are, with either comment.
+        self.assertEqual(compare([one, two], [one]), (0, 1, 0))
+        self.assertEqual(compare([one, two], [two]), (0, 1, 0))
+        for pair in ([one, plain], [plain, one]):
+            self.assertEqual(compare(pair, [plain]), (0, 0, 0))
+            self.assertEqual(compare(pair, [one]), (1, 0, 0))
+
+        warning = dict(plain, severity="warning")
+        for layers in itertools.permutations([one, plain, warning]):
+            self.assertEqual(compare(layers, [plain]), (0, 0, 0))
+            self.assertEqual(compare(layers, [warning]), (1, 0, 0))
+        for layers in ([one, warning], [warning, one]):
+            self.assertEqual(compare(layers, [warning]), (0, 0, 0))
+
+        # The confirmation flag stays with its path when the distances are sorted.
+        creep = {"type": "creepage", "severity": "error", "items": [{"uuid": "a", "description": "Track [HV]"}, {"uuid": "b", "description": "Track [LV]"}],
+                 "description": "Creepage violation (rule 'hv' creepage 6.0000 mm; actual 4.8000 mm)", "excluded": True, "comment": "c"}
+        ours = {"type": "creepage", "rule": "hv", "actual": 4.8, "severity": "error", "items": [{"uuid": "a", "net": "HV"}, {"uuid": "b", "net": "LV"}]}
+        self.assertEqual(compare([creep], [ours]), (1, 1, 0))
+        self.assertEqual(compare([creep], [dict(ours, excluded=True, comment="c")]), (0, 1, 0))
+        self.assertEqual(compare([creep], [dict(ours, excluded=True, comment="d")]), (1, 1, 0))
+        uncertain = dict(ours, exclusion_unconfirmed=True)
+        self.assertEqual(compare([creep], [uncertain]), (0, 0, 1))
+        other = dict(creep, description=creep["description"].replace("4.8000", "3.0000"))
+        self.assertEqual(compare([creep, other], [uncertain, dict(ours, actual=3.0)]), (1, 1, 1))
+        self.assertEqual(compare([dict(creep, excluded=False)], [dict(ours, excluded=True, comment="c")]), (1, 0, 0))
+
+        row = {"board": "a", "hyperdrc_s": 1, "compare": {"both": 5, "missed": 0, "extra": 0, "excluded": 3, "exclusion_unconfirmed": 2}}
+        self.assertIn("a: 3 matched findings are excluded in the project. KiCad excludes 2 more", bench.table([row]))
+        row["compare"]["exclusion_unconfirmed"] = 0
+        self.assertNotIn("KiCad excludes", bench.table([row]))
+
+    def test_exclusions_fixture(self):
+        """The fixture has each state, and the generator writes the project that is in the folder."""
+        with open(os.path.join(ROOT, "tests", "kicad", "exclusions.kicad_pro"), encoding="utf-8") as f:
+            entries = json.load(f)["board"]["design_settings"]["drc_exclusions"]
+        self.assertEqual({type(e) for e in entries}, {str, list})
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        import make_boards
+        self.assertEqual(make_boards.exclusions().project()["board"]["design_settings"]["drc_exclusions"], entries)
+        tie = make_boards.exclusion_creepage_tie()
+        with open(os.path.join(ROOT, "tests", "kicad", tie.name + ".kicad_pro"), encoding="utf-8") as f:
+            self.assertEqual(tie.project(), json.load(f))
+        mixed = make_boards.class_exclusions()
+        for suffix, data in (("pcb", mixed.pcb()), ("pro", json.dumps(mixed.project(), indent=2) + "\n"), ("dru", mixed.dru)):
+            with open(os.path.join(ROOT, "tests", "kicad", mixed.name + ".kicad_" + suffix), encoding="utf-8") as f:
+                self.assertEqual(data, f.read())
+
     def test_overlaps_kicad_does_not_report(self):
         rep = {"violations": [
             {"type": "shorting_items", "gap": -0.1, "items": [{"kind": "via", "uuid": "v"}, {"kind": "track", "uuid": "t"}]},
@@ -881,6 +952,85 @@ class CompareTests(unittest.TestCase):
         self.assertIn("| e | 0.500 | 1.00 | 2x | 0 | 0 | 0 | 7 | 0 |", t)
 
 
+class SeverityTests(unittest.TestCase):
+    """HyperDRC's --severity options and --exit-code-violations (PLAN item 108)."""
+
+    def test_comparison_needs_every_severity(self):
+        v = {"type": "clearance", "severity": "warning", "items": [{"uuid": "a"}, {"uuid": "b"}]}
+        ours = {"violations": [], "counts": {}, "included_severities": ["error"], "severity_counts": {"warning": 1}}
+        with self.assertRaisesRegex(ValueError, "needs all HyperDRC findings"):
+            bench.compare_reports({"violations": []}, ours, {"a", "b"})
+        ours = {"violations": [v], "counts": {"clearance": 1}, "included_severities": ["error", "warning"],
+                "severity_counts": {"warning": 1}}
+        c = bench.compare_reports({"violations": [v]}, ours, {"a", "b"})
+        self.assertEqual((c["both"], c["missed"], c["extra"], c["severity_diff"]), (1, 0, 0, 0))
+
+    def test_only_one_checker_excludes_a_finding(self):
+        kicad = {"type": "clearance", "severity": "error", "excluded": True, "items": [{"uuid": "a"}, {"uuid": "b"}]}
+        ours = dict(kicad, comment="")
+        self.assertEqual(bench.compare_reports({"violations": [kicad]}, {"violations": [ours]}, {"a", "b"})["severity_diff"], 0)
+        del ours["excluded"]
+        self.assertEqual(bench.compare_reports({"violations": [kicad]}, {"violations": [ours]}, {"a", "b"})["severity_diff"], 1)
+
+    def test_run_hyperdrc_accepts_exit_code_5(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, "r.json")
+
+            def run(rc):
+                def runner(cmd, **kw):
+                    with open(report, "w") as f:
+                        f.write("{}")
+                    return Proc(rc)
+                return bench.run_hyperdrc("hd", "b", report, ["--exit-code-violations"], runner)
+            self.assertGreaterEqual(run(5), 0)
+            with self.assertRaises(RuntimeError):
+                run(4)
+
+    def check_severity(self):
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        import check_severity
+        return check_severity
+
+    def test_check_severity(self):
+        cs = self.check_severity()
+        finding = {"type": "clearance", "items": [{"uuid": "a"}, {"uuid": "b"}]}
+        other = {"type": "silk_overlap", "items": [{"uuid": "a"}]}
+
+        def runner(kicad, ours):
+            """A runner that answers with (exit code, severities, findings) for each checker."""
+            def run(cmd, **kw):
+                rc, included, found = kicad if cmd[0] == "kicad-cli" else ours
+                if found is not None:
+                    with open(cmd[cmd.index("--output" if cmd[0] == "kicad-cli" else "--report") + 1], "w") as f:
+                        json.dump({"included_severities": included, "violations": found}, f)
+                return Proc(rc, err="no board")
+            return run
+        with tempfile.TemporaryDirectory() as tmp:
+            def check(options, kicad, ours):
+                return cs.check("severities", options, "hd", "kicad-cli", tmp, runner(kicad, ours))
+            error = ["--severity-error"]
+            same = (5, ["error"], [finding, other])
+            self.assertEqual(check(error, same, (5, ["error"], [finding])), [])
+            self.assertEqual(len(check(error, same, (2, ["error"], [finding]))), 1)
+            self.assertEqual(len(check(error, same, (5, ["error", "warning"], []))), 2)
+            # Without a --severity option only the exit codes are compared.
+            self.assertEqual(check([], same, (5, None, [])), [])
+            self.assertEqual(len(check([], same, (0, None, []))), 1)
+            with self.assertRaisesRegex(RuntimeError, "no board"):
+                check(error, same, (1, None, None))
+
+    def test_check_severity_main(self):
+        cs = self.check_severity()
+        with mock.patch.object(cs.bench, "find_kicad_cli", return_value=None), redirect_stderr(io.StringIO()):
+            self.assertEqual(cs.main(["--hyperdrc", "hd"]), 1)
+        for found, rc in (([], 0), (["x: exit code 2, KiCad 5"], 1)):
+            out = io.StringIO()
+            with mock.patch.object(cs.bench, "find_kicad_cli", return_value="kicad-cli"), \
+                    mock.patch.object(cs, "check", return_value=found), redirect_stdout(out):
+                self.assertEqual(cs.main(["--hyperdrc", "hd"]), rc)
+            self.assertIn("14 runs compared, %d differences" % (14 * len(found)), out.getvalue())
+
+
 class CheckKicadTests(unittest.TestCase):
     def test_check_kicad(self):
         sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
@@ -892,6 +1042,8 @@ class CheckKicadTests(unittest.TestCase):
                                           {"type": "connection_width", "severity": "warning"}]}, f)
             self.assertEqual(check_kicad.counts({"violations": [{"type": "clearance", "severity": "error"}]}),
                              {"clearance/error": 1})
+            self.assertEqual(check_kicad.counts({"violations": [{"type": "clearance", "severity": "error", "excluded": True, "comment": "c"}]}),
+                             {"clearance/error (excluded)": 1})
             ok = {"a": {"why": "w", "kicad": {"clearance/error": 1}}}
             self.assertEqual(check_kicad.check(tmp, ok), [])
             bad = {"a": {"why": "w", "kicad": {}}, "b": {"why": "x", "kicad": {}}}
@@ -1809,6 +1961,8 @@ class RunTests(unittest.TestCase):
 
 
 # The checker writes every counter even when all checks ran.
+ALL_CHECKS = {"checked": sorted(bench.TYPES), "not_checked": []}
+NO_EXCLUSIONS = {"in_project": 0, "excluded": 0, "unconfirmed": 0}
 CHECKED = {"zones_not_checked": 0, "net_lengths_unchecked": 0, "pair_gaps_unchecked": 0,
            "pair_lengths_unchecked": 0, "track_lengths_unchecked": 0,
            "track_joints_unchecked": 0, "annular_widths_unchecked": 0,
@@ -1816,6 +1970,147 @@ CHECKED = {"zones_not_checked": 0, "net_lengths_unchecked": 0, "pair_gaps_unchec
 
 
 class PrivateSummaryTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_exclusion_reports_in_both_models(self):
+        # No severity filter or baseline. The checker returns 2 only for active findings.
+        for name, code, excluded, uncertain, active, creepage in [
+                ("class_exclusions", 2, 8, 0, 5, 0),
+                ("empty_rule_name", 2, 0, 0, 16, 0),
+                ("tuning", 2, 0, 0, 10, 0),
+                ("zone_query_severity", 2, 0, 1, 4, 0), ("zone_query_layers", 2, 0, 1, 5, 0),
+                ("zone_query_order", 2, 0, 1, 4, 0), ("zone_query_marker", 2, 0, 1, 2, 0),
+                ("exclusion_pads", 2, 24, 0, 50, 0), ("severity_exclusion", 0, 1, 0, 0, 0),
+                ("exclusions", 2, 15, 0, 41, 0), ("severities", 2, 1, 0, 2, 0),
+                ("exclusion_creepage_tie", 2, 0, 1, 2, 1)]:
+            board = os.path.join(ROOT, "tests", "kicad", name + ".kicad_pcb")
+            for model, args in creepage_summary.MODES:
+                with self.subTest(board=name, model=model):
+                    proc = subprocess.run([os.environ["HD_BIN"], "--input", board, "--report", "-", "-q", "--timing", *args],
+                                          capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, code)
+                    report = json.loads(proc.stdout)
+                    self.assertEqual(report["exclusions"]["excluded"], excluded)
+                    self.assertEqual(report["exclusions"]["unconfirmed"], uncertain)
+                    self.assertEqual(sum(report["counts"].values()), active)
+                    self.assertTrue(private_summary.complete(report, code))
+                    self.assertFalse(private_summary.complete(report, 2 - code))
+                    ok, line = creepage_summary.checked_row("Public", model, code, report, 1, 2)
+                    self.assertTrue(ok)
+                    self.assertEqual(line.split("|")[3].strip(), str(creepage))
+                    self.assertNotIn(name, line)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_summary_requires_every_check_even_if_no_finding_was_removed(self):
+        board = os.path.join(ROOT, "tests", "kicad", "text_dims.kicad_pcb")
+        for options in ([], ["--skip", "creepage"], ["--max-per-type", "100"], ["--severity-all"]):
+            with self.subTest(options=options):
+                proc = subprocess.run([os.environ["HD_BIN"], "--input", board, "--report", "-", "-q", *options],
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 2)
+                report = json.loads(proc.stdout)
+                self.assertEqual(report["complete"], "--skip" not in options)
+                self.assertEqual(report["counts"]["text_thickness"], 11 if "--severity-all" in options else 10)
+                self.assertEqual(private_summary.complete(report, proc.returncode), not options)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_project_marker_and_unconfirmed_zone_rule(self):
+        board = private_summary.Path(ROOT, "tests", "kicad", "zone_query_severity.kicad_pcb")
+        project = json.loads(board.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+        track = "15984483-e590-5bc1-a0e5-dc915f32a682"
+        nil = "00000000-0000-0000-0000-000000000000"
+        with tempfile.TemporaryDirectory() as folder:
+            path = private_summary.Path(folder, "test.kicad_pro")
+            for shift in (0, 1):  # Move the track marker by one nm. The zone must stay active.
+                marker = f"track_dangling|{14000000 + shift}|7220500|{track}|{nil}"
+                project["board"]["design_settings"]["drc_exclusions"] = [[marker, "test"]]
+                path.write_text(json.dumps(project), encoding="utf-8")
+                proc = subprocess.run([os.environ["HD_BIN"], "--input", board, "--project", path, "--report", "-", "-q"],
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 2)
+                report = json.loads(proc.stdout)
+                self.assertTrue(private_summary.complete(report, 2))
+                self.assertEqual(report["exclusions"], dict(in_project=1, excluded=1 - shift, unconfirmed=1))
+                self.assertEqual(report["counts"].get("track_dangling", 0), shift)
+                self.assertEqual(report["counts"]["items_not_allowed"], 1)
+                zone, = [v for v in report["violations"] if v.get("exclusion_unconfirmed")]
+                self.assertEqual(zone["exclusion_rule_index"], 1)
+                self.assertEqual(report["custom_rules"]["rules"][1]["severity"], "exclusion")
+                self.assertFalse(zone.get("excluded"))
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_zone_rule_index_distinguishes_repeated_and_empty_names(self):
+        board = private_summary.Path(ROOT, "tests", "kicad", "zone_query_severity.kicad_pcb")
+        version, query, deny = board.with_suffix(".kicad_dru").read_text(encoding="utf-8").splitlines()
+        with tempfile.TemporaryDirectory() as folder:
+            path = private_summary.Path(folder, "names.kicad_dru")
+            for name, index in (("force", 1), ('""', 0)):
+                rules = [query.replace("rule q ", f"rule {name} ")]
+                rules.insert(index, deny.replace("rule force ", f"rule {name} "))
+                path.write_text("\n".join([version, *rules]) + "\n", encoding="utf-8")
+                proc = subprocess.run([os.environ["HD_BIN"], "--input", board, "--rules", path, "--report", "-", "-q"],
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 2)
+                report = json.loads(proc.stdout)
+                zone, = [v for v in report["violations"] if v.get("exclusion_unconfirmed")]
+                self.assertEqual(zone["exclusion_rule_index"], index)
+                self.assertEqual(zone["rule"], name.strip('"'))
+                self.assertTrue(private_summary.complete(report, 2))
+                zone["exclusion_rule_index"] = 1 - index
+                self.assertFalse(private_summary.complete(report, 2))
+                zone["exclusion_rule_index"] = index
+                del zone["rule"]
+                self.assertFalse(private_summary.complete(report, 2))
+
+    def test_unconfirmed_rule_needs_its_own_evidence(self):
+        secret = "synthetic-private-text"
+        rule = dict(name=secret, status="applied", severity="exclusion", why=[])
+        # The other rule has the same name. Its severity cannot justify an exclusion.
+        rules = dict(complete=True, errors=[], rules=[rule, dict(rule, severity="warning")])
+        zone = dict(type="items_not_allowed", severity="error", items=[dict(kind="zone", uuid=secret)],
+                    rule=secret, exclusion_unconfirmed=True, exclusion_rule_index=0)
+        report = dict(complete=True, custom_rules=rules, checks=ALL_CHECKS, seconds=0, threads=1,
+                      stats=dict(CHECKED, pairs_tested=0, creepage_pairs=0, creepage_searches=0), timing={"creepage": 0},
+                      exclusions=dict(NO_EXCLUSIONS, unconfirmed=1), violations=[zone], counts={"items_not_allowed": 1})
+        row = dict(hyperdrc_exit_code=2, hyperdrc_s=0, kicad_s=0,
+                   compare=dict(both=1, missed=0, extra=0, severity_diff=0, capped=0, overlap=0, creepage_unchecked=0))
+
+        def check(rep, valid=False):
+            out = io.StringIO()
+            with mock.patch.object(private_summary.Path, "rglob", return_value=[private_summary.Path(secret)]), \
+                    mock.patch.object(bench, "bench_board", return_value=row), \
+                    mock.patch.object(bench, "read_report", return_value=rep), \
+                    mock.patch.object(creepage_summary, "run", return_value=(2, rep, 0, 0)), \
+                    redirect_stdout(out), redirect_stderr(out):
+                self.assertEqual(private_summary.main("compare"), int(not valid))
+                self.assertEqual(private_summary.main("creepage"), int(not valid))
+                self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "public=" + secret]), int(not valid))
+            self.assertNotIn(secret, out.getvalue())
+            self.assertEqual(out.getvalue().count("Matched 1"), 2 if valid else 0)
+            self.assertEqual(out.getvalue().count("2 applied"), 6 if valid else 0)
+
+        check(report, valid=True)
+        check(dict(report, custom_rules=None))
+        check(dict(report, violations=[{k: v for k, v in zone.items() if k != "exclusion_rule_index"}]))
+        check(dict(report, exclusions=NO_EXCLUSIONS, violations=[dict(zone, exclusion_unconfirmed=False)]))
+        for entries in ([], [dict(rule, name="unknown")], [dict(rule, severity="error")],
+                        [{k: v for k, v in rule.items() if k != "severity"}],
+                        [{k: v for k, v in rule.items() if k != "name"}], [dict(rule, name=None)],
+                        [dict(rule, status="not checked")], [dict(rule, why=[secret])], [{}]):
+            check(dict(report, custom_rules=dict(rules, rules=entries)))
+        for index in (False, True, -1, 1, 2, 0.0, None, "0"):
+            check(dict(report, violations=[dict(zone, exclusion_rule_index=index)]))
+        for change in (dict(rule=""), dict(items=[dict(kind="track", uuid=secret)])):
+            check(dict(report, violations=[dict(zone, **change)]))
+        project = dict(type="track_dangling", severity="warning", items=[dict(uuid=secret)], exclusion_unconfirmed=True)
+        mixed = dict(report, violations=[zone, project], counts=dict(report["counts"], track_dangling=1),
+                     exclusions=dict(NO_EXCLUSIONS, in_project=1, unconfirmed=2))
+        check(mixed, valid=True)
+        check(dict(mixed, exclusions=dict(mixed["exclusions"], in_project=0)))
+        check(dict(mixed, violations=[dict(zone, exclusion_rule_index=-1), project]))
+        check(dict(mixed, violations=[zone, dict(project, rule=secret, exclusion_rule_index=0)]))
+        check(dict(mixed, exclusions=dict(mixed["exclusions"], unconfirmed=1)))
+        check(dict(mixed, counts={"track_dangling": 1}))
+
     def test_private_workflow_reports_each_command(self):
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
             rest = f.read().split("\n  mps-board:\n", 1)[1]
@@ -1837,24 +2132,65 @@ class PrivateSummaryTests(unittest.TestCase):
             for n in range(4):
                 items = [{"uuid": str(i)} for i in range(n)]
                 finding = {"type": kind, "severity": "warning", "items": items}
+                if kind == "missing_tuning_profile":
+                    finding.update(net_class="Ghost", tuning_profile="Ghost")
                 report = {"complete": True, "custom_rules": None, "stats": CHECKED,
+                          "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS,
                           "counts": {kind: 1}, "violations": [finding]}
                 self.assertEqual(private_summary.complete(report, 2), n in valid, (kind, n))
         # Every unchecked stat counter, including diff-pair and courtyard counters, must be integer 0.
         for key in ("pair_gaps_unchecked", "pair_lengths_unchecked", "courtyards_not_checked"):
             for bad in (1, False, None):
                 stats = dict(CHECKED, **{key: bad})
-                report = {"complete": True, "custom_rules": None, "stats": stats, "counts": {}, "violations": []}
+                report = {"complete": True, "custom_rules": None, "stats": stats,
+                          "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS, "counts": {}, "violations": []}
                 self.assertFalse(creepage_summary.complete(report, 0), (key, bad))
                 self.assertFalse(private_summary.complete(report, 0), (key, bad))
             missing = {k: v for k, v in CHECKED.items() if k != key}
-            report = {"complete": True, "custom_rules": None, "stats": missing, "counts": {}, "violations": []}
+            report = {"complete": True, "custom_rules": None, "stats": missing,
+                      "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS, "counts": {}, "violations": []}
             self.assertFalse(creepage_summary.complete(report, 0), (key, "missing"))
+
+    def test_missing_tuning_profile_requires_names_and_pair_stats(self):
+        secret = "synthetic-private-text"
+        finding = {"type": "missing_tuning_profile", "severity": "warning", "items": [],
+                   "net_class": secret, "tuning_profile": secret}
+        report = {"complete": True, "custom_rules": None, "checks": ALL_CHECKS, "seconds": 0, "threads": 1,
+                  "stats": dict(CHECKED, pairs_tested=0, creepage_pairs=0, creepage_searches=0), "timing": {"creepage": 0},
+                  "exclusions": NO_EXCLUSIONS, "counts": {"missing_tuning_profile": 1}, "violations": [finding]}
+        row = dict(hyperdrc_exit_code=2, hyperdrc_s=0, kicad_s=0,
+                   compare=dict(both=1, missed=0, extra=0, severity_diff=0, capped=0, overlap=0, creepage_unchecked=0))
+
+        def check(rep, valid=False):
+            out = io.StringIO()
+            with mock.patch.object(private_summary.Path, "rglob", return_value=[private_summary.Path(secret)]), \
+                    mock.patch.object(bench, "bench_board", return_value=row), \
+                    mock.patch.object(bench, "read_report", return_value=rep), \
+                    mock.patch.object(creepage_summary, "run", return_value=(2, rep, 0, 0)), \
+                    redirect_stdout(out), redirect_stderr(out):
+                self.assertEqual(private_summary.main("compare"), int(not valid))
+                self.assertEqual(private_summary.main("creepage"), int(not valid))
+                self.assertEqual(creepage_summary.main(["--hyperdrc", "hd", "public=" + secret]), int(not valid))
+            self.assertNotIn(secret, out.getvalue())
+
+        check(report, valid=True)
+        for bad in ({"type": "missing_tuning_profile", "severity": "warning", "items": []},
+                    {k: v for k, v in finding.items() if k != "net_class"},
+                    {k: v for k, v in finding.items() if k != "tuning_profile"},
+                    dict(finding, net_class=""), dict(finding, tuning_profile=""),
+                    dict(finding, net_class=None), dict(finding, tuning_profile=1)):
+            check(dict(report, violations=[bad]))
+        spurious = {"type": "track_dangling", "severity": "warning", "items": [{"uuid": secret}], "net_class": secret}
+        check(dict(report, counts={"track_dangling": 1}, violations=[spurious]))
+        for key in ("pair_gaps_unchecked", "pair_lengths_unchecked"):
+            for value in (1, -1, False, None, "0"):
+                check(dict(report, stats=dict(report["stats"], **{key: value})))
+            check(dict(report, stats={k: v for k, v in report["stats"].items() if k != key}))
 
     def test_comparison_rejects_bad_results_and_keeps_the_next_row(self):
         secret = "synthetic-private-text"
         report = {"complete": True, "counts": {}, "violations": [], "custom_rules": None,
-                  "stats": dict(CHECKED, pairs_tested=0), "threads": 1, "seconds": 0}
+                  "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS, "stats": dict(CHECKED, pairs_tested=0), "threads": 1, "seconds": 0}
         counts = dict(both=0, missed=0, extra=0, severity_diff=0, capped=0, overlap=0, creepage_unchecked=0)
         row = dict(compare=counts, hyperdrc_s=0, kicad_s=0, hyperdrc_exit_code=0)
         for bad, partial in ([(dict(row, hyperdrc_exit_code=c), report) for c in (False, None, 2, 3, -9)] +
@@ -1961,6 +2297,7 @@ class PrivateSummaryTests(unittest.TestCase):
         report = {"seconds": 0.015, "threads": 2, "complete": True,
                   "counts": {"creepage": 1},
                   "violations": [{"type": "creepage", "severity": "error", "items": [{"uuid": "a"}, {"uuid": "b"}]}],
+                  "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS,
                   "stats": dict(CHECKED, pairs_tested=17, creepage_pairs=0, creepage_searches=0),
                   "timing": {"creepage": 0.0},
                   "notes": [secret], "custom_rules": {"complete": True, "errors": [],
@@ -1998,6 +2335,14 @@ class PrivateSummaryTests(unittest.TestCase):
                 with mock.patch.dict(report, custom_rules=rules):
                     self.assertIn("incomplete", check("creepage", 1))
             finding = report["violations"][0]
+            # The comparison still includes a matched exclusion. The checker has no active finding.
+            excluded_row = dict(compare=counts, hyperdrc_s=0.2, kicad_s=1.2, hyperdrc_exit_code=0)
+            with mock.patch.dict(finding, excluded=True, comment=secret), \
+                    mock.patch.dict(report, counts={}, exclusions=dict(NO_EXCLUSIONS, excluded=1)), \
+                    mock.patch.object(bench, "bench_board", return_value=excluded_row):
+                self.assertIn("Matched 3", check("compare", 0))
+                excluded_row["hyperdrc_exit_code"] = 2
+                self.assertIn("incomplete", check("compare", 1))
             for change in (dict(type=None), dict(type=secret), dict(severity=secret), dict(items=[]),
                            dict(items=[{"uuid": "a"}]), dict(items=None), dict(items=[{"uuid": "a"}, {}]),
                            dict(items=[{"uuid": ""}, {"uuid": "b"}])):
@@ -2042,7 +2387,7 @@ class PrivateSummaryTests(unittest.TestCase):
 class CreepageSummaryTests(unittest.TestCase):
     REPORT = {"complete": True, "seconds": 0.5, "counts": {"creepage": 3},
               "violations": [{"type": "creepage", "severity": "error", "items": [{"uuid": "a"}, {"uuid": "b"}]}] * 3,
-              "stats": dict(CHECKED, creepage_pairs=12, creepage_searches=20),
+              "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS, "stats": dict(CHECKED, creepage_pairs=12, creepage_searches=20),
               "timing": {"creepage": 0.25}, "custom_rules": {"complete": True, "errors": [],
                                                              "rules": [{"status": "applied"}, {"status": "not checked"}]}}
 
@@ -2096,10 +2441,10 @@ class CreepageSummaryTests(unittest.TestCase):
     def test_both_summaries_require_complete_measurements(self):
         secret = "synthetic-private-text"
         clean = {"complete": True, "counts": {}, "violations": [], "seconds": 0, "custom_rules": None,
-                 "stats": dict(CHECKED, creepage_pairs=0, creepage_searches=0),
+                 "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS, "stats": dict(CHECKED, creepage_pairs=0, creepage_searches=0),
                  "timing": {"creepage": 0.0}, "notes": [secret]}
 
-        def check(result, valid=False):
+        def check(result, valid=False, active=0):
             out = io.StringIO()
             with mock.patch.object(creepage_summary, "run", return_value=result), \
                     mock.patch.object(private_summary.Path, "rglob", return_value=[private_summary.Path(secret)]), \
@@ -2112,7 +2457,7 @@ class CreepageSummaryTests(unittest.TestCase):
             for line in rows:
                 self.assertEqual(line.count("|"), 10)
                 if valid:
-                    self.assertIn("| 0 | 0 | 0 | 0.00 | 0.00 | 0 | 0 applied, 0 not applied |", line)
+                    self.assertIn("| %d | 0 | 0 | 0.00 | 0.00 | 0 | 0 applied, 0 not applied |" % active, line)
                 else:
                     self.assertNotIn("applied", line)
                     self.assertFalse(line.split("|")[3].strip().isdigit())
@@ -2121,7 +2466,32 @@ class CreepageSummaryTests(unittest.TestCase):
         check((0, dict(clean, counts={"creepage": 0}), 0, 0), valid=True)
         excluded = dict(self.REPORT["violations"][0], excluded=True, comment=secret)
         check((0, dict(clean, violations=[excluded]), 0, 0))
-        for key in ("complete", "stats", "timing", "counts", "seconds", "custom_rules", "violations"):
+        only = dict(clean, violations=[excluded], exclusions=dict(NO_EXCLUSIONS, excluded=1))
+        check((0, only, 0, 0), valid=True)
+        check((2, only, 0, 0))
+        check((2, dict(only, counts={"creepage": 1}), 0, 0))
+        uncertain = dict(self.REPORT["violations"][0], exclusion_unconfirmed=True)
+        mixed = dict(clean, violations=[excluded, uncertain], counts={"creepage": 1},
+                     exclusions={"in_project": 1, "excluded": 1, "unconfirmed": 1})
+        check((2, mixed, 0, 0), valid=True, active=1)
+        check((0, mixed, 0, 0))
+        for change in (dict(counts={"creepage": 2}), dict(counts={"clearance": 1}), dict(exclusions=None),
+                       dict(exclusions=NO_EXCLUSIONS), dict(exclusions=dict(mixed["exclusions"], in_project=0)),
+                       dict(included_severities=["error"]), dict(severity_counts={}), dict(baseline={}),
+                       dict(max_per_type=1), dict(removed={})):
+            check((2, dict(mixed, **change), 0, 0))
+        for checks in (None, {}, {"checked": bench.TYPES}, dict(ALL_CHECKS, not_checked=["creepage"]),
+                       dict(ALL_CHECKS, checked=None), dict(ALL_CHECKS, checked=bench.TYPES[:-1]),
+                       dict(ALL_CHECKS, checked=bench.TYPES + ["creepage"]), dict(ALL_CHECKS, checked=[{}, 1])):
+            check((0, dict(clean, checks=checks), 0, 0))
+        for key in NO_EXCLUSIONS:
+            for value in (False, -1, 0.5, secret, None):
+                check((0, dict(clean, exclusions=dict(NO_EXCLUSIONS, **{key: value})), 0, 0))
+        for bad in (dict(excluded, excluded=1), dict(excluded, comment=None), dict(excluded, exclusion_unconfirmed=True),
+                    dict(uncertain, exclusion_unconfirmed=1), dict(uncertain, known=False), dict(uncertain, comment=secret)):
+            cases = [bad, uncertain] if bad.get("excluded") else [excluded, bad]
+            check((2, dict(mixed, violations=cases), 0, 0))
+        for key in ("complete", "stats", "timing", "counts", "seconds", "custom_rules", "violations", "exclusions", "checks"):
             check((0, {k: v for k, v in clean.items() if k != key}, 0, 0))
         for report in ({}, None, [], secret, {"complete": True}, dict(clean, complete=1), dict(clean, complete=False, notes=None),
                        dict(clean, counts={"creepage": 1}), dict(clean, counts={"creepage": False}), dict(clean, counts={secret: 0}),

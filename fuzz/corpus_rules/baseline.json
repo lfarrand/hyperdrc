@@ -1,0 +1,1 @@
+{"hyperdrc_version": "0.1.0", "violations": [{"type": "clearance", "layer": "F.Cu", "pos": [1.5, -2], "items": [{"uuid": "Z"}, {"uuid": "0000aaaa-0000-4000-8000-000000000001"}]}]}

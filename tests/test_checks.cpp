@@ -75,10 +75,23 @@ std::set<std::string> same_alone(const fs::path& board, std::vector<std::string>
         const Run r = run(alone);
         const auto want = findings(full.out, c.type);
         CHECK(findings(r.out, c.type) == want);
-        CHECK(r.rc == (want.empty() ? kExitIncomplete : kExitViolations));
+        // The JSON list includes exclusions. Only active findings cause exit 2.
+        const bool active = std::any_of(want.begin(), want.end(), [](const std::string& row) {
+            return !parse_json(row).get("excluded");
+        });
+        CHECK(r.rc == (active ? kExitViolations : kExitIncomplete));
         for (const Check& other : all_checks())
             if (std::strcmp(other.type, c.type) != 0) CHECK(findings(r.out, other.type).empty());
         if (!want.empty()) found.insert(c.type);
+        std::vector<std::string> skip = args;
+        skip.insert(skip.end(), {"--skip", c.type});
+        const Run rest = run(skip);
+        REQUIRE(rest.rc != kExitError);
+        REQUIRE(rest.rc != kExitUsage);
+        for (const Check& other : all_checks()) {
+            const auto expected = std::strcmp(other.type, c.type) ? findings(full.out, other.type) : std::vector<std::string>{};
+            CHECK(findings(rest.out, other.type) == expected);
+        }
     }
     return found;
 }
@@ -115,7 +128,12 @@ std::string full_board() {
     p.segment(25, 13, 27.5, 13, 0.2, "B.Cu", "SIG", "barred");
     p.raw("(gr_text \"copper\" (at 35 25) (layer \"F.Cu\") (uuid \"txt\"))");
     p.raw("(gr_line (start 35 26) (end 36 26) (stroke (width 0.2)) (layer \"B.Cu\") (uuid \"cl\"))");
-    return p.str();
+    p.raw(R"((gr_text "front" (at 35 27) (layer "F.SilkS") (effects (font (size 0.5 0.5) (thickness 0.05)) (justify mirror))))");
+    p.raw(R"((gr_text "back" (at 35 28) (layer "B.SilkS")))");
+    // KiCad checks mirroring only on enabled layers.
+    std::string text = p.str();
+    text.insert(text.find("(25 \"Edge.Cuts\""), "(5 F.SilkS user) (7 B.SilkS user) ");
+    return text;
 }
 
 const char* const kSizes[] = {"--min-track-width-um", "150", "--min-via-diameter-um", "550", "--min-drill-um", "350", "--min-annular-um", "100"};
@@ -136,6 +154,26 @@ TEST_CASE("the table of checks is in order and covers every item kind", "[checks
         CHECK((c.reads & reads::kNetItems) == reads::kNetItems);
     }
     CHECK(CheckSet::all().reads() == reads::kAll);  // a full run reads everything; no kind is unused
+}
+
+TEST_CASE("cli: track width uses the net that a pad gives a track through copper graphics", "[checks][cli]") {
+    Pcb p(false);
+    p.raw(R"((footprint "L:F" (layer "F.Cu") (at 0 0)
+               (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "A") (uuid "p"))))");
+    p.raw(R"((gr_line (start 0 0) (end 3 0) (stroke (width 0.2) (type solid)) (layer "F.Cu") (net "B") (uuid "g")))");
+    p.segment(3, 0, 5, 0, 0.2, "F.Cu", "C", "track");
+    auto in = hd::test::write_tmp("graphic_width.kicad_pcb", p.str());
+    auto dru = hd::test::write_tmp("graphic_width.kicad_dru",
+                                   R"((version 1) (rule wide (condition "A.NetName == 'A'") (constraint track_width (min 0.3mm))))");
+    const Run full = run({"--input", in.string(), "--no-project", "--report", "-"});
+    const Run width = run({"--input", in.string(), "--no-project", "--report", "-", "--only", "track_width"});
+    const Run kept = run({"--input", in.string(), "--no-project", "--report", "-", "--only", "track_width", "--keep-nets"});
+    fs::remove(dru);
+    REQUIRE(findings(full.out, vt::kTrackWidth).size() == 1);
+    CHECK(width.rc == kExitViolations);
+    CHECK(findings(width.out, vt::kTrackWidth) == findings(full.out, vt::kTrackWidth));
+    CHECK(kept.rc == kExitIncomplete);
+    CHECK(findings(kept.out, vt::kTrackWidth).empty());
 }
 
 TEST_CASE("a selection of checks", "[checks]") {
@@ -173,15 +211,16 @@ TEST_CASE("the reader skips the item kinds that are not asked for", "[checks]") 
         REQUIRE(all.zones.size() == 3);
         REQUIRE(all.footprints.size() == 1);
         REQUIRE(all.footprints[0].courtyard[0].size() == 1);
-        REQUIRE(all.graphics.size() == 2);
         REQUIRE(all.unread_copper == 3);
+        REQUIRE(all.graphics.size() == 2);
+        REQUIRE_FALSE(all.texts.empty());
         auto fills = [](const Board& b) {
             std::size_t n = 0;
             for (const Zone& z : b.zones) n += z.fills.size();
             return n;
         };
         REQUIRE(fills(all) == 1);
-        for (int k = 0; k < 9; ++k) {
+        for (int k = 0; (Reads{1} << k) <= reads::kAll; ++k) {
             const Reads kind = Reads{1} << k;
             for (const Reads what : {kind, reads::kAll & ~kind}) {
                 INFO("kind " << k << (what == kind ? " alone" : " left out"));
@@ -194,8 +233,9 @@ TEST_CASE("the reader skips the item kinds that are not asked for", "[checks]") 
                 CHECK(b.edges.size() == count(reads::kOutline, all.edges.size()));
                 CHECK(b.zones.size() == count(reads::kZones | reads::kZoneFills, 3));
                 CHECK(fills(b) == count(reads::kZoneFills, 1));
-                CHECK(b.graphics.size() == count(reads::kCopperGraphics, 2));
-                CHECK(b.unread_copper == count(reads::kCopperGraphics, 3));
+                CHECK(b.unread_copper == count(reads::kText, all.unread_copper));
+                CHECK(b.texts.size() == count(reads::kText, all.texts.size()));
+                CHECK(b.graphics.size() == count(reads::kCopperGraphics, all.graphics.size()));
                 CHECK(b.copper_layers == all.copper_layers);
                 if (b.footprints.empty()) continue;
                 CHECK(b.footprints[0].reference == "U1");
@@ -210,8 +250,9 @@ TEST_CASE("a quote inside a skipped atom does not hide the items after it", "[ch
     // A quote starts a string only at the start of a token (KiCad's lexer). A scan that takes the
     // one in ab"c for a string goes past the segment, up to the next quote.
     Pcb p;
-    p.raw("(gr_line ab\"c (layer F.SilkS))").segment(0, 0, 10, 0, 0.1, "F.Cu", "GND", "after").raw("(gr_line (layer \"F.SilkS\"))");
-    p.raw("(gr_line \"a(\"b\"c (layer \"F.SilkS\"))").segment(0, 5, 10, 5, 0.1, "F.Cu", "GND", "last");
+    p.raw("(gr_line ab\"c (start 0 1) (end 1 1) (layer F.Cu))").segment(0, 0, 10, 0, 0.1, "F.Cu", "GND", "after");
+    p.raw("(gr_line (start 0 2) (end 1 2) (layer \"F.Cu\"))");
+    p.raw("(gr_line \"a(\"b\"c (start 0 3) (end 1 3) (layer \"F.Cu\"))").segment(0, 5, 10, 5, 0.1, "F.Cu", "GND", "last");
     std::string large = p.str();  // and on the path for large files
     large.insert(large.rfind(')'), "(generated \"" + std::string(std::size_t{5} << 20, 'x') + "\")");
     for (const std::string& t : {p.str(), large})
@@ -248,7 +289,14 @@ TEST_CASE("what the conditions of a rule file read", "[checks]") {
         // Without layer names, as the command line calls it before it reads the board.
         return rule_reads(parse_rule_file("(version 1)\n(rule r (layer \"Top\") (condition \"" + condition + "\") (constraint clearance (min 1mm)))\n", {}));
     };
+    CHECK(of("A.fromTo('U1-1', 'J1-1')") == (reads::kNetItems | reads::kText));
     CHECK(of("A.NetName == 'GND'") == 0);
+    const auto zone_reads = [](const std::string& type) {
+        return rule_reads(parse_rule_file("(version 1) (rule r (condition \"A.intersectsKeepout('x')\") (constraint " +
+                                          type + " (min 1mm)))", {}));
+    };
+    CHECK(zone_reads("creepage") == (reads::kOutline | reads::kText));
+    CHECK(zone_reads("edge_clearance") == reads::kOutline);
     CHECK(of("A.intersectsArea('x') || A.enclosedByArea('y') || A.insideArea('z')") == 0);
     for (const char* f : {"intersectsCourtyard", "insideCourtyard", "intersectsFrontCourtyard", "INTERSECTSBACKCOURTYARD"})
         CHECK(of("A.Type == 'Via' && B." + std::string(f) + "('U1')") == reads::kCourtyards);
@@ -269,13 +317,13 @@ TEST_CASE("cli: each type alone gives the findings of a full run", "[checks][cli
     auto found = same_alone(in, opts);
     opts.insert(opts.end(), {"--all-track-errors", "--keep-nets", "--creepage-kicad"});
     found.merge(same_alone(in, opts));  // with --keep-nets, tracks of two nets can cross
-    // The board is only a proof for the types that it makes; the KiCad fixture tests cover the rest.
-    for (const char* t : {vt::kAnnular, vt::kClearance, vt::kEdgeClearance, vt::kCreepage, vt::kDrill,
-                          vt::kHoleClearance, vt::kHoleToHole, vt::kHolesColocated, vt::kNotAllowed,
-                          vt::kShorting, vt::kTrackAngle, vt::kTrackSegmentLength, vt::kTrackWidth,
-                          vt::kTracksCrossing, vt::kViaDiameter}) {
-        INFO(t);
-        CHECK(found.count(t) == 1);
+    // These checks need project settings, selected paths, differential pairs, courtyards, machining or thermal pads.
+    for (const char* fixture : {"tuning", "lengths", "skews", "diff_pairs", "via_counts", "thermals", "via_types",
+                                "courtyards", "post_machining", "via_centre"})
+        found.merge(same_alone(fs::path(HD_TEST_KICAD) / (std::string(fixture) + ".kicad_pcb"), {}));
+    for (const Check& c : all_checks()) {
+        INFO(c.type);
+        CHECK(found.count(c.type) == 1);
     }
     fs::remove(dru);
 }
@@ -576,4 +624,35 @@ TEST_CASE("footprint reference with leading spaces is kept under --only", "[chec
     const auto only_v = collect(only_json, true);
     CHECK(full_v.size() == 2);
     CHECK(only_v == full_v);
+}
+
+TEST_CASE("net-tie exemption filtering stays identical across selective checks", "[checks]") {
+    const std::string pcb =
+        "(kicad_pcb (version 20241229) (generator \"pcbnew\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (net 0 \"\") (net 1 \"GND\")\n"
+        "  (footprint \"L:X\" (layer \"B.Cu\") (at 1 2 33) (clearance 0.2) (net_tie_pad_groups \"1,2\")\n"
+        "    (fp_line (start 3 0) (end 4 0) (layer \"Edge.Cuts\"))\n"
+        "    (pad \"1\" thru_hole oval (at -1 0 33) (size 1.6 0.9) (drill oval 1 0.5 (offset 0.1 0)) (layers \"*.Cu\" \"*.Mask\") (net 1 \"GND\"))\n"
+        "    (pad \"2\" smd roundrect (at 1 0 123) (size 1.4 1) (layers \"B.Cu\") (roundrect_rratio 0.2) (chamfer_ratio 0.2) (chamfer top_left))\n"
+        "    (pad \"4\" smd custom (size 0.5 0.5) (layers \"B.Cu\") (options (anchor rect))\n"
+        "      (primitives (gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (layers \"B.Cu\")) (gr_arc (start 0 0) (mid 0.5 0.5) (end 1 0))))\n"
+        "    (pad \"5\" thru_hole circle (at 4 0 33) (size 1.4 1.4) (drill 0.7) (layers \"*.Cu\"))))\n";
+    const Board full_board = read_board(pcb);
+    DrcOptions opt;
+    opt.threads = 1;
+    const DrcResult full = run_drc(full_board, Rules{}, opt);
+    for (const char* type : {vt::kClearance, vt::kHoleClearance}) {
+        INFO(type);
+        std::vector<std::string> want, got;
+        for (const auto& v : full.violations)
+            if (v.type == type) want.push_back(describe(full_board, v));
+        DrcOptions one = opt;
+        one.checks = CheckSet::none();
+        one.checks.add(type);
+        const Board part = read_board(pcb, nullptr, 0, one.checks.reads());
+        for (const auto& v : run_drc(part, Rules{}, one).violations) got.push_back(describe(part, v));
+        CHECK(want.size() == 1);
+        CHECK(got == want);
+    }
 }

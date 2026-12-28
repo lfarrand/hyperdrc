@@ -1,0 +1,5 @@
+(version 1)
+(rule q (condition "A.intersectsArea('cut') && A.Type == 'Via'") (constraint clearance (min 0.12mm)))
+(rule force (severity exclusion)
+  (condition "A.intersectsArea('cut') || !(A.intersectsKeepout('top') && A.intersectsKeepout('right'))")
+  (constraint disallow zone))

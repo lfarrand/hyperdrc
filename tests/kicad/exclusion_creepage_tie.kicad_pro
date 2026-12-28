@@ -1,0 +1,47 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0
+      },
+      "drc_exclusions": [
+        [
+          "creepage|19500000|15000000|f2594f77-357d-58b8-b2b3-eb73e13c2025|63299c0a-0a5c-55c4-acfa-82bdaf87e56f",
+          "coated"
+        ],
+        [
+          "creepage|20500000|15000000|f2594f77-357d-58b8-b2b3-eb73e13c2025|773097e8-2a91-5fe4-b2ad-3ff3a7fa7e33",
+          "coated"
+        ]
+      ]
+    }
+  },
+  "meta": {
+    "filename": "exclusion_creepage_tie.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      }
+    ],
+    "meta": {
+      "version": 4
+    }
+  }
+}

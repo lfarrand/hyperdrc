@@ -1262,3 +1262,68 @@ TEST_CASE("graphic: rules that ask for its group, sheet or footprint", "[graphic
     CHECK(found("A.memberOfSheetOrChildren('/')") == 2);  // the board's own graphic is on no sheet
     CHECK(found("A.memberOfFootprint('U1')") == 2);
 }
+
+TEST_CASE("graphic: a segment sees the placed polygon arcs, not the chords of the fill", "[graphic][drc]") {
+    // Seed 104075687. The nearest chord is 599487 nm away, inside the effective 599500 nm limit.
+    auto board = [](const std::string& line, double stroke) {
+        Pcb p(false);
+        p.raw(footprint("(fp_poly (pts (arc (start -1.26232 -0.155418) (mid 0 -1.417738) (end 1.26232 -0.155418))"
+                        " (arc (start 1.26232 0.155418) (mid 0 1.417738) (end -1.26232 0.155418)))"
+                        " (stroke (width " + std::to_string(stroke) + ")) (fill yes) (layer \"F.Cu\") (uuid \"poly\"))", "75 25 45"));
+        p.raw(gr("line", line, 0.2, "A"));
+        Rules r = quiet_rules();
+        r.clearance = 600000;
+        return check(p.str(), r);
+    };
+    const std::string clear = "(start 76.266811 26.728123) (end 76.728123 26.266811)";
+    CHECK(count(board(clear, 0), "clearance") == 0);
+    CHECK(count(board(clear, 0.000002), "clearance") == 1);  // the stroke still follows the chords
+    CHECK(count(board("(start 76.265811 26.727123) (end 76.727123 26.265811)", 0), "clearance") == 1);
+}
+
+TEST_CASE("graphic: connectivity accepts a tangent arc in a filled chain", "[graphic][connectivity]") {
+    // Seed 104076777. The line meets the ends of both semicircles.
+    auto missing = [](const std::string& x, bool reverse) {
+        const auto rect = gr("rect", "(start 33.964667 23.962282) (end 36.035333 26.037718) (radius 1.035333)", 0, "N", "yes");
+        const auto line = "(gr_line (start " + x + " 25.145602) (end " + x + " 24.854398)"
+                          " (stroke (width 0.2)) (layer \"F.Cu\") (net \"N\") (uuid \"line\"))";
+        Pcb p(false);
+        p.raw(reverse ? line : rect).raw(reverse ? rect : line);
+        return count(check(p.str(), Rules{}, true), "unconnected_items");
+    };
+    for (bool reverse : {false, true}) {
+        CHECK(missing("36.135332", reverse) == 0);
+        CHECK(missing("36.135333", reverse) == 0);
+        CHECK(missing("36.135334", reverse) == 1);
+    }
+}
+
+TEST_CASE("graphic: the largest edge rule selects the circle search", "[graphic][drc]") {
+    // Seed 104076049. The ring crosses the edge by 1 nm, the disc clears it by 99999 nm.
+    Pcb p(false);
+    p.edge_rect(0, 0, 80, 60).raw(footprint("(fp_circle (center 0 0) (end 0.974261 0) (stroke (width 0.2))"
+                                             " (fill yes) (layer \"B.Cu\") (uuid \"circle\"))", "27.898364 1.07426 180"));
+    const Board b = read_board(p.str());
+    auto hits = [&](const std::string& limit) {
+        const auto r = with_custom("(rule pads (layer outer) (condition \"A.Pad_Type == 'Through-hole'\")"
+                                   " (constraint edge_clearance (min " + limit + "mm)))", b);
+        return count(run_drc(b, r), "copper_edge_clearance");
+    };
+    CHECK(hits("0") == 1);
+    CHECK(hits("0.05") == 0);
+    CHECK(hits("0.099999") == 0);
+    CHECK(hits("0.1") == 1);
+
+    auto anchor = [](const std::string& size) {
+        Pcb board(false);
+        board.edge_rect(0, 0, 80, 40).raw(footprint(
+                "(pad \"1\" smd custom (at 0 0) (size " + size + " " + size + ") (layers \"F.Cu\")"
+                " (options (clearance outline) (anchor circle)) (primitives (gr_circle (center 0 0) (end 1.01 0)"
+                " (width 0.2) (fill yes))) (uuid \"pad\"))", "10 1.1"));
+        const Board pad = read_board(board.str());
+        const auto r = with_custom("(rule pads (condition \"A.Pad_Type == 'Through-hole'\") (constraint edge_clearance (min 0.05mm)))", pad);
+        return count(run_drc(pad, r), "copper_edge_clearance");
+    };
+    CHECK(anchor("0.2") == 0);
+    CHECK(anchor("2.12") == 1);
+}

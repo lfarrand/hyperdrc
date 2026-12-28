@@ -11,7 +11,33 @@
         "min_via_annular_width": 0.0,
         "min_via_diameter": 0.0,
         "min_resolved_spokes": 3
-      }
+      },
+      "drc_exclusions": [
+        [
+          "starved_thermal|0|0|2cd216af-9f1b-5efa-a230-809a566afe9b|b2199f70-eca6-5b18-aa01-3cd3bd3f74e9|F.Cu",
+          "front"
+        ],
+        [
+          "starved_thermal|10000000|0|06568469-de5e-514c-ae3a-d76608f32521|e7a1ab7e-e055-5cc9-a273-3da0dfc5a624|B.Cu",
+          "wrong layer"
+        ],
+        [
+          "starved_thermal|30000000|0|b1deb1e6-df59-5604-9bcd-f94d33d14a52|4f93adb4-6d90-5125-9ab2-8d2a85181e33|F.Cu",
+          "reverse order"
+        ],
+        [
+          "starved_thermal|70000001|0|a906b628-72d5-5f84-a196-b0ffa14a5964|0d61740d-cddb-5558-92c5-90032bf443d3|F.Cu",
+          "one nm away"
+        ],
+        [
+          "starved_thermal|78750000|0|5a6ccc67-c817-5ba8-9d1b-d60bb7d813b6|4e323563-c2ee-5ddc-8287-41a9e6659219|Other",
+          "unknown layer"
+        ],
+        [
+          "starved_thermal|98600000|0|a8adfde1-b8ac-5829-b208-0eb82d459166|154cbeda-2bcb-58f3-b6c2-3fcabad3b9ed|F.Mask",
+          "mask layer"
+        ]
+      ]
     }
   },
   "meta": {

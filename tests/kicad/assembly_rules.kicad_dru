@@ -1,0 +1,6 @@
+(version 1)
+(rule pick0 (condition "A.Type == 'Footprint' && A.Reference == 'J0*' && A.Clearance_Override == 0.3mm") (constraint disallow footprint))
+(rule pick1 (condition "A.Type == 'Footprint' && A.Reference == 'J1*' && A.Solderpaste_Margin_Override == -0.1mm") (constraint disallow footprint))
+(rule pick2 (condition "A.Type == 'Footprint' && A.Reference == 'J2*' && A.Solderpaste_Margin_Ratio_Override == 15 / 100") (constraint disallow footprint))
+(rule pick3 (condition "A.Type == 'Footprint' && A.Reference == 'J3*' && A.Zone_Connection_Style == 'Solid'") (constraint disallow footprint))
+(rule size (condition "A.memberOfFootprint('hyperdrc:P*') && A.Pad_Number == 1.5mm") (constraint disallow pad))

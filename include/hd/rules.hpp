@@ -17,9 +17,12 @@
 #include <utility>
 #include <vector>
 
+#include "hd/exclusions.hpp"
+
 namespace hd {
 
 struct RuleFile;
+struct ClassAssignments;
 
 // KiCad's DRC epsilon (its advanced-config DRCEpsilon, 0.5 um): distance rules are relaxed
 // by this much, so geometry that misses a rule by less is not a violation.
@@ -175,6 +178,10 @@ struct Rules {
     // KiCad 10.0.9 BOARD_DESIGN_SETTINGS defaults (used when no .kicad_pro exists, and as the
     // starting point for any key a project file omits).
     static Rules kicad_defaults();
+    // The findings that the user excluded in KiCad, from the project file: sorted, each one once.
+    std::vector<Exclusion> exclusions;
+    // The project's component class assignments (null: none).
+    std::shared_ptr<const ClassAssignments> class_assignments;
 };
 
 // KiCad-style wildcard over the whole text: '*' any run, '?' one character, case-sensitive.

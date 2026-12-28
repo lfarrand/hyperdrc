@@ -184,7 +184,7 @@ These parts of the first plan were not items. Each one is now an item, so that n
 | GPU broad phase | Section 6 | Item 39 |
 | Unit tests for `tests/kicad/*.py` | Section 1.5, "not planned" | Item 118 |
 | MSVC warnings as errors | Section 1.5, "not planned" | Item 119 |
-| Creepage across a wall: the known limit | Item 15, "known limit, not fixed" | Item 100 |
+| Creepage across a wall: the known limit | Item 15, "known limit, not fixed" (text removed) | Item 100, done |
 | Integer ties on turned polygons, arcs, curved edges, hole to hole and creepage | [AGENTS.md](../AGENTS.md), "At exact ties" | Items 26, 27 and 28 |
 | The PPA moves past KiCad 10.0.8 | Section 3 | Item 25 |
 
@@ -434,9 +434,9 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | 88 | not started |
 | 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | in progress |
 | 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | done 2026-12-27 |
-| 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | not started |
-| 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | not started |
-| 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | not started |
+| 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | done 2026-12-25 |
+| 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | done 2026-12-25 |
+| 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | done 2026-12-25 |
 | 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` | 10, 11 | in progress |
 | 70 | Rule files: compare what KiCad accepts | agent, CI | `tools/parity_fuzz.py`, `src/dru.cpp` | 69 | not started |
 | 71 | `disallow` for text and graphics | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10, 11 | not started |
@@ -468,17 +468,17 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 97 | Clipper2 3.0.0 for the KiCad 11 baseline | agent, CI | `third_party`, `src/polyset.cpp` | 79, 88, 18, 20, 80 | not started |
 | 98 | The minimum groove width in KiCad's model | agent, CI | `src/project.cpp`, `src/kicad_creep.cpp`, `tests/kicad` | none | not started |
 | 99 | The groove width in the physical model | agent | `src/creepage.cpp`, `src/cli.cpp` | 98 | not started |
-| 100 | Creepage across a wall: the known limit | agent | `src/creepage.cpp`, `fuzz/fuzz_creepage.cpp` | none | not started |
-| 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad` | none | not started |
+| 100 | Creepage across a wall: the known limit | agent | `src/creepage.cpp`, `fuzz/fuzz_creepage.cpp` | none | done 2026-12-25 |
+| 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad`, `src/board.cpp`, `src/creepage_board.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-25 |
 | 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | not started |
 | 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `README.md` | 15 | not started |
-| 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | not started |
-| 105 | A report in KiCad's formats | agent, CI | `src/report.cpp`, `src/cli.cpp` | none | not started |
-| 106 | A SARIF report | agent | `src/report.cpp`, `src/cli.cpp` | none | not started |
-| 107 | A baseline: only the new findings | agent | `src/cli.cpp`, `src/report.cpp` | none | not started |
-| 108 | The options and exit codes of `kicad-cli` | agent | `src/cli.cpp`, `README.md` | none | not started |
+| 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | in progress |
+| 105 | A report in KiCad's formats | agent, CI | `src/kicad_report.cpp`, `src/cli.cpp` | none | done 2026-12-25 |
+| 106 | A SARIF report | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tests/sarif` (new) | none | done 2026-12-25 |
+| 107 | A baseline: only the new findings | agent | `src/cli.cpp`, `src/report.cpp` | none | done 2026-12-25 |
+| 108 | The options and exit codes of `kicad-cli` | agent, CI | `src/cli.cpp`, `src/drc.cpp`, `src/report.cpp`, `README.md` | none | done 2026-12-25 |
 | 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | not started |
-| 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | not started |
+| 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | done 2026-12-25 |
 | 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
 | 112 | Tests by transformation | agent | `tools/metamorphic.py`, `tests/python`, `tests/CMakeLists.txt`, `src/drc.cpp` | none | done 2026-12-25 |
 | 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new), `src/dru.cpp`, `src/rules.cpp`, `src/project.cpp`, `tests/kicad` | none | in progress |
@@ -623,7 +623,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 35 done, 25 in progress, 20 ready, 43 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 113. Ready now: 18, 54, 55, 57, 58, 60, 62, 66, 67, 68, 80, 87, 98, 100, 101, 104, 105, 106, 107, 108.
+123 items: 45 done, 26 in progress, 10 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 104, 113. Ready now: 18, 54, 55, 57, 58, 60, 62, 80, 87, 98.
 
 ```mermaid
 flowchart LR
@@ -722,9 +722,9 @@ flowchart LR
   subgraph gM ["M: The rule language"]
     i64["64 fromTo()"]:::busy
     i65["65 memberOfGroup(), memberOfSheet() and..."]:::done
-    i66["66 getField() and footprint fields"]:::ready
-    i67["67 Component classes"]:::ready
-    i68["68 The 'A' and 'B' forms, and the old function..."]:::ready
+    i66["66 getField() and footprint fields"]:::done
+    i67["67 Component classes"]:::done
+    i68["68 The 'A' and 'B' forms, and the old function..."]:::done
     i69["69 Each property of the rule language"]:::busy
     i70["70 Rule files: compare what KiCad accepts"]:::waiting
     i71["71 disallow for text and graphics"]:::waiting
@@ -766,21 +766,21 @@ flowchart LR
   subgraph gR ["R: Creepage, second round"]
     i98["98 The minimum groove width in KiCad's model"]:::ready
     i99["99 The groove width in the physical model"]:::waiting
-    i100["100 Creepage across a wall: the known limit"]:::ready
-    i101["101 Pin KiCad's reported slot cases"]:::ready
+    i100["100 Creepage across a wall: the known limit"]:::done
+    i101["101 Pin KiCad's reported slot cases"]:::done
     i102["102 Creepage with copper graphics and text"]:::waiting
     i103["103 A creepage table for a design review"]:::waiting
     i121["121 Overlapping cutouts in creepage"]:::waiting
     i122["122 Physical creepage speed near rounded edges..."]:::waiting
   end
   subgraph gS ["S: Reports and integration"]
-    i104["104 DRC exclusions from the project file"]:::ready
-    i105["105 A report in KiCad's formats"]:::ready
-    i106["106 A SARIF report"]:::ready
-    i107["107 A baseline: only the new findings"]:::ready
-    i108["108 The options and exit codes of kicad-cli"]:::ready
+    i104["104 DRC exclusions from the project file"]:::busy
+    i105["105 A report in KiCad's formats"]:::done
+    i106["106 A SARIF report"]:::done
+    i107["107 A baseline: only the new findings"]:::done
+    i108["108 The options and exit codes of kicad-cli"]:::done
     i109["109 A C interface for callers in one process"]:::waiting
-    i110["110 A pre-commit hook and a CI recipe"]:::waiting
+    i110["110 A pre-commit hook and a CI recipe"]:::done
     i111["111 Release v0.2.0"]:::waiting
   end
   subgraph gT ["T: Test depth"]
@@ -1749,10 +1749,6 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
 
     The findings added are ones the direct-gap test had dropped. A rule on every pair of a
     dense board is the worst case: nearly every pair is joined through a pour.
-  - *Known limit, not fixed:* over a wall, a piece of a conductor that is never its nearest
-    copper to a wall piece is left out even where everything nearer is cut off from that wall
-    by a slot or cutout (see `Graph::Local` in `creepage.cpp`). Copper lying wholly inside a
-    hole does the same. The distance can then come out too long.
 - **Arc tracks in KiCad's model** (Lee's decision, 2026-11-19: match KiCad).
   - *How.* `src/kicad_creep.cpp` ports KiCad 10.0.8's `CU_SHAPE_SEGMENT`, `CU_SHAPE_CIRCLE`
     and `CU_SHAPE_ARC::Paths` functions step for step. That includes integer rounding,
@@ -1831,6 +1827,12 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
   returned 1. That code alone does not identify the cause or the model.
   The job now reports each model separately. If a check fails or is incomplete,
   it gives a fixed status and only the available process measurements.
+- **Summary checks (2026-12-27).** Each model has a separate row. If a check
+  fails or is incomplete, the row gives a fixed status and the available
+  process measurements. We ran both models on 128 public test boards and 13
+  demos. In each model, both commands accepted 128 complete reports. They
+  rejected six incomplete reports from the test boards and seven from the
+  demos. This test did not use the private board.
 - **Still to do.**
   - Check the pinned board in the physical model against both references.
     An incomplete check cannot establish agreement.
@@ -2200,7 +2202,9 @@ beyond the limit.
 
 #### 24. Failed seeds become a permanent list (in progress)
 
-At `271cac2c` on 2026-12-27 the list had 107 seeds. The first 53 came from issue #22.
+The list reached 111 seeds on 2026-12-28. Run 52239740761 added four cases
+covered by `graphic_chain_limits` and `npth_via_clearance`.
+The first 53 came from issue #22.
 The edit history has seed 103893554. The comments have the other 52.
 The six later cases from that issue are in the groups below.
 
@@ -2233,7 +2237,8 @@ Pull request #30 covers ten more seeds. Two cover the track angle calculation (i
 Five test the order of the arcs in the connectivity check. Seed 104061373 tests
 the annular width of a turned pad. Seed 104064934 tests a buried via next to a
 circular cutout. The `round_edge_via` board keeps the original geometry when
-the generator changes.
+the generator changes. Six more seeds cover the copper graphics and geometry checks
+of pull request #31.
 
 Seed 1571 keeps a track 1 nm from a fully rounded pad on B.Cu.
 On `55966121`, an extra stroke of zero length at the right end of the pad
@@ -3161,7 +3166,7 @@ HyperDRC can evaluate the outer call.
   (`drc_rule_parser.cpp`). HyperDRC applied it to through vias only, as for a keepout. The generated
   board of seed 60 showed it. It is corrected, and `rule_members` has one via of each kind for it.
 
-#### 66. `getField()` and footprint fields
+#### 66. `getField()` and footprint fields (done 2026-12-25)
 
 **Why:** A rule with `getField()` is not applied.
 
@@ -3174,7 +3179,26 @@ HyperDRC can evaluate the outer call.
 
 **Done when:** The fixture matches KiCad.
 
-#### 67. Component classes
+**Done (2026-12-25).** `rule_fields` has 27 findings in the two checkers and
+`rule_fields_old` has 25, none missed and none extra.
+
+- *Only a footprint has fields.* For a pad, a track or an absent `B`, `getFieldFunc`
+  (`pcbexpr_functions.cpp`) gives an empty text, also if the item is part of a footprint. It does not
+  give the field of that footprint. The text is a value, so `!=` can be true.
+- *Fixtures.* The cases are in two boards of their own and not in `rule_members`. One board has the
+  file version of KiCad 7, in which some properties are not fields. `rule_members` cannot show this.
+- *Names.* The name must agree exactly. If a name occurs again, the last text counts. `Footprint` and
+  `ki_fp_filters` are not fields. A field with no name gets the name `Field42`, `Field43`, and so on.
+  Hidden `fp_text user` becomes a field.
+- *Letters that are not ASCII.* Values contain letters such as `µ` and `Ω`. In `==`, KiCad compares
+  such letters in any case, and `?` is one character, not one byte. HyperDRC now does the same for
+  Latin-1, Greek and Cyrillic letters. This also applies to the names of nets and classes.
+  Letters of other alphabets must have the same case.
+- *Randomised parity.* About a third of the generated boards have fields and rules that ask for
+  them (`Gen.fields` in `tools/parity_fuzz.py`). The other boards did not change.
+- *Speed.* The reader needs 1% to 2% more instructions on the two largest demo boards.
+
+#### 67. Component classes (done 2026-12-25)
 
 **Why:** A rule with `hasComponentClass()` or `A.ComponentClass` is not applied.
 
@@ -3188,7 +3212,22 @@ HyperDRC can evaluate the outer call.
 
 **Done when:** The fixture matches KiCad.
 
-#### 68. The `'A'` and `'B'` forms, and the old function names
+**Done (2026-12-25, KiCad 10.0.9).** The classes come from both files. The board file gives
+the classes of each footprint. The project file gives assignments, and KiCad makes one rule
+condition from each of them.
+
+- *Names.* `hasComponentClass()` takes the exact name of one class. `A.ComponentClass` is equal to
+  one class, or to all of them in name order. It ignores case and accepts wildcards.
+- *Selector.* `'${Class:name}'` selects footprints in `memberOfFootprint()` and in the courtyard
+  functions.
+- *Assignments.* HyperDRC evaluates the reference, footprint, footprint field, side, rotation,
+  sheet name and custom conditions. KiCad compiles the assignments together. If one is not valid, KiCad applies none.
+- *Not evaluated.* HyperDRC cannot assign a class to each sheet. If the project uses this
+  option, HyperDRC skips rules that use component classes. Without findings, the exit code is 3.
+- *Randomised parity.* About a third of the generated boards have component classes
+  (`Gen.component_class_rules` in `tools/parity_fuzz.py`).
+
+#### 68. The `'A'` and `'B'` forms, and the old function names (done 2026-12-25)
 
 **Why:** The area functions accept `'A'` and `'B'` as their argument in KiCad. KiCad also
 accepts names that it marks as deprecated: `memberOf`, `insideCourtyard`, `insideFrontCourtyard`
@@ -3203,6 +3242,21 @@ and `insideBackCourtyard`.
 
 **Done when:** The fixture matches KiCad, and the list of unknown functions in `USER_GUIDE.md`
 is empty.
+
+**Done (2026-12-25).** Added the `'A'` and `'B'` forms and the four old function names
+(`memberOf`, `insideCourtyard`, `insideFrontCourtyard`, `insideBackCourtyard`), with unit tests,
+cases in `area_rules`, and generator support in `tools/parity_fuzz.py`. `USER_GUIDE.md`
+still lists `fromTo()` (item 64).
+
+- *The area of `'B'`.* It is the outline of the zone, also when the zone is a pour.
+- *Front courtyard.* The front courtyard is the front of the footprint (`B.CrtYd` for a
+  footprint on the back).
+- *Footprint courtyard test.* The courtyard lines of a footprint count when KiCad tests the
+  footprint against a courtyard.
+- *Missing name argument.* KiCad rejects the rule file if an area or courtyard function or
+  `memberOfFootprint()` has no name, an empty name, or a property as its name. HyperDRC does
+  the same.
+- *`memberOf`.* Runs the code of `memberOfGroup` (item 65), matching KiCad.
 
 #### 69. Each property of the rule language (in progress)
 
@@ -3741,7 +3795,7 @@ permits. Lee confirmed the three widths and the V-groove rule on 2026-12-24.
 
 **Done when:** The cases are exact to 1 nm, and `USER_GUIDE.md` gives the rule and its source.
 
-#### 100. Creepage across a wall: the known limit
+#### 100. Creepage across a wall: the known limit (done 2026-12-25)
 
 **Why:** A piece of a conductor is left out when it is not the conductor's nearest copper to a
 wall piece. It is left out also when a slot cuts off all nearer copper (`Graph::Local`; found in
@@ -3757,7 +3811,39 @@ item 15, not corrected). The distance can then be too long, and a finding can be
 
 **Done when:** 0 of the 4,000 cases differ, and the limit is removed from item 15's text.
 
-#### 101. Pin KiCad's reported slot cases
+**Done (2026-12-25).** This changes the physical model only. KiCad's model has no walls.
+
+- *The boards that show the fault* are in `tests/test_creepage.cpp`, with the distance calculated
+  by hand. HyperDRC now gives each distance to 1 nm:
+
+  | Board | By hand | Before |
+  |---|---:|---:|
+  | Nearer copper behind a slot; the way goes over a short piece of the board edge | 12.5 mm | 12.500918 mm |
+  | Copper fully in a round hole, and other copper of the same net on the board | 10 mm | 26 mm |
+  | A track with no width that crosses the board edge | 10.570330 mm | no path |
+
+- *Selection.* The search first uses the copper that can be nearest to the wall piece. If each
+  crossing it needs is clear, the answer is exact and the search stops. If something is in the
+  way, a second search uses all copper within the limit. A piece is left out of that search only
+  on proof: at the two ends of a part of the wall, the same hole or edge is in the way.
+- *Copper in a hole or over an edge.* From a point on the wall, the way to copper behind the
+  wall goes through the air. These parts of the wall are now left out for that copper. Before,
+  they hid the other copper, and also the place where the copper itself meets the wall.
+- *More faults found in the same search:*
+  - The search stopped after 32 blocked crossings. It now continues.
+  - The two points on the edges of the wall were searched from the best point of a coarse grid.
+    One disc to one disc over the edge was 645 nm too long. The search now uses the full range.
+  - When a path went over a wall from copper at the rim, directly to the other net or to other
+    copper at the rim, the result named no piece for that end. It now names one.
+- *Random boards.* The test makes boards with copper anywhere, and compares the answer with each
+  pair of single pieces and with a sampled search of the walls that does not use the engine.
+  0 of 4,000 cases differ; before, 66 did. The unit test runs the first 600.
+  `HD_CREEPAGE_CASES=4000` runs them all. `fuzz_creepage` now also compares with the pairs of
+  pieces.
+- *Not in this item:* where two holes overlap, or a hole cuts the board edge, a wall is searched
+  as if it were complete.
+
+#### 101. Pin KiCad's reported slot cases (done 2026-12-25)
 
 **Why:** KiCad's issues #23578 and #24523 report creepage paths round slots that KiCad's
 development builds missed. A generated research report gives the issues; they were not read. It
@@ -3772,6 +3858,31 @@ is not known what KiCad 10.0.x answers.
 **Tests:** The two fixtures, and a unit test of the physical distance for each.
 
 **Done when:** The two boards are in `kicad-compare`.
+
+**Done (2026-12-25, KiCad 10.0.9).** KiCad corrected both cases in 10.0.4, so 10.0.9 finds both
+paths. HyperDRC already had the correct answer for #24523. It had a wrong one for #23578.
+
+- *Issue #23578, `creep_rounded_slot`.* The slot is a rectangle with rounded corners on
+  `Edge.Cuts`. The reader ignored the corner radius and gave no note. The path round a slot was
+  then too long (13.0416 mm, not 12.8583 mm), in both models, and a finding could be missed.
+  Copper near a rounded corner of the outline was measured to the square corner, which also
+  missed findings.
+- *Issue #24523, `creep_two_slots`.* The path goes between the ends of two parallel NPTH slots:
+  4.3478 mm.
+- *The correction.* `add_round_rect` in `src/board.cpp` divides the rectangle as KiCad does:
+  sides and quarter circles, or two half circles, with the radius cut to half of the shorter
+  side. KiCad measures a filled rectangle, or one in a footprint turned by an angle that is not
+  a multiple of 90 degrees, as a polygon. HyperDRC then keeps the arcs and sets `complete` to
+  false.
+- *A second fault, `creep_joined_slots`.* KiCad's own test for issue #24875 has two rounded
+  slots that overlap, with an arc end of each at one point. `creep_body` joined the pieces of the
+  two slots into one loop, and the path went through the joint (1.87 mm; KiCad: 3.90 mm). A
+  piece of the same graphic now goes first.
+- *Tests.* The three fixtures (`creep_rounded_slot`, `creep_two_slots`, `creep_joined_slots`).
+  Unit tests compare both models with distances calculated by hand, and test the division of the
+  rectangle.
+- *Generator.* `parity_fuzz.py` writes half of its rounded outlines as one rectangle with a
+  corner radius.
 
 #### 102. Creepage with copper graphics and text
 
@@ -3810,7 +3921,7 @@ report.
 Lee's KiCad projects call HyperDRC from continuous integration (CI). These items let other tools
 read its results.
 
-#### 104. DRC exclusions from the project file
+#### 104. DRC exclusions from the project file (in progress)
 
 **Why:** A user can exclude a finding in KiCad. The project file keeps the exclusions in
 `drc_exclusions`. HyperDRC reports each excluded finding as a new one.
@@ -3826,7 +3937,100 @@ a comment.
 
 **Done when:** The fixture matches KiCad's excluded and not excluded findings.
 
-#### 105. A report in KiCad's formats
+**In progress.** `src/exclusions.cpp` reads the list.
+`src/kicad_marker.cpp` and `src/kicad_collide.cpp` find the position of KiCad's marker.
+`ExclusionPass` in `src/drc.cpp` compares each finding with the list. The checks in CI must still
+pass. The facts below were read in the source at the tag. `kicad-cli` confirmed the comparison, the
+marker positions and the severity.
+
+- *Comparison.* KiCad writes a text for each excluded finding: the type, the position of the marker
+  in nm, and the uuids of the two items. A finding is excluded only when its own text is the same
+  (`BOARD::ResolveDRCExclusions`). A marker that moved 1 nm is a new finding. The same two items in
+  the opposite order are also a new finding, except for missing connections.
+- *Missing connections.* For `unconnected_items`, KiCad uses only the type and position.
+  Each stored exclusion applies to one connection. A different tree of connections can
+  change which end supplies the marker. HyperDRC keeps an exclusion at the same position
+  or with the same two items unconfirmed.
+- *Routes.* The marker for a length, skew or via count is at the selected item.
+  For an arc, this is the centre. For uncoupled length, KiCad uses the negative side
+  of the pair if available. When KiCad can select different items in memory order,
+  HyperDRC keeps a finding active if an exclusion names a candidate.
+- *Fills.* An isolated fill uses the first vertex. A thermal marker needs the zone,
+  pad, position and copper layer. A marker from before KiCad 7 uses `F.Cu`.
+- *Position.* KiCad's marker is not at the position in HyperDRC's report. HyperDRC thus calculates
+  the marker again, with KiCad's integer collision functions and in KiCad's order of the items. It
+  checks the marker position only for a finding whose items are in an exclusion. For a hole
+  clearance between two drilled items, the report also needs the order of the first collision.
+- *Creepage.* In `exclusions`, KiCad puts the marker on the pad whose net comes later in the
+  net table. Its path goes directly between two round pads. HyperDRC checks that these pads are
+  the only copper on their nets and that the path and its endpoints agree with KiCad's calculation.
+  On 2026-12-27 the comparison with KiCad 10.0.9 matched 15 excluded and six active findings.
+  In both models, moving the marker 1 nm or changing the order of its items made the finding active.
+  Changing the order of the pads in the file had no effect. Changing the order of the nets
+  moved the marker to the other pad.
+- *Equal paths.* In `exclusion_creepage_tie`, either HV pad gives a 3 mm path to the LV pad.
+  KiCad 10.0.9 can select either pair. The project excludes both markers. KiCad excludes its
+  one finding. HyperDRC keeps the finding active and marks the exclusion as unconfirmed.
+  The same applies if only the other pair has an exclusion at its exact marker position
+  and in KiCad's item order.
+- *Text and graphics.* KiCad 10.0.9 puts a size or mirror marker at the anchor of
+  the text, field or text box. This includes the three saved glyph findings on
+  `text_dims`. A custom disallow rule marks a footprint line at its start and a
+  polygon at its first vertex. For a three-point footprint arc the marker is
+  at the placed centre. In `rule_arc_properties` two exclusions match. A third
+  marker is 1 nm away and the finding stays active.
+  Other footprint graphics, dimensions and table cells still need separate tests.
+- *Arc clearance.* For a straight track that ends near a routed or drawn arc,
+  HyperDRC can confirm a marker at the near end of the track or on the arc.
+  In `arc_ties`, the two rotated footprints put one marker on each. Four
+  exclusions match. A marker 1 nm away leaves the finding active.
+- *Not confirmed.* For other collisions with graphics or arcs, and for collisions
+  with zones, Bezier curves, rounded outlines,
+  chamfered pads and custom pads, HyperDRC does not calculate the marker. It also keeps
+  other creepage findings active.
+  KiCad can select one of several paths of equal length in the order of its graph.
+  Such a finding stays in the report and in the count, with `"exclusion_unconfirmed": true` and a
+  note. HyperDRC can thus count a finding that KiCad excludes.
+- *Rotated lines.* In `straight_graphics` the first point of a line has an
+  X offset of 7,796 nm after rotation. A marker at 7,795 nm must leave
+  the finding active. At a [rotation tie](BENCHMARKS.md#zone-queries-and-selection)
+  that can move the marker, HyperDRC keeps the finding active and
+  marks the exclusion as unconfirmed.
+- *Closing arcs.* If an arc closes a polygon, KiCad can change its first vertex.
+  The old vertex caused four incorrect exclusions on two rotated rectangles
+  and two polygons. The tests check the corrected vertex, the old vertex,
+  a marker 1 nm away and the two item IDs in the opposite order.
+- *Board edge.* KiCad stops at the first outline graphic that it finds near an item. The order of
+  its search tree sets which one. The finding is excluded only when there is an exclusion for each
+  outline graphic that is too near.
+- *Types.* KiCad drops an exclusion for `via_diameter` when it loads the project, because the type
+  is not in `DRC_ITEM::allItemTypes`. HyperDRC does the same and writes a note.
+- *Severity.* An excluded finding has the severity of its type on the board, not the severity of its
+  custom rule. Generated seed 17 showed this. The exit code and the counts do not include the
+  finding. A custom rule with `(severity exclusion)` also excludes its findings.
+- *Summary commands.* Both commands require all 20 checks and all findings, without a
+  severity filter, a limit or a baseline. They require zero for each count of items or
+  measurements not checked, including text thickness. They check the excluded and
+  unconfirmed totals against the findings. Confirmed exclusions remain in the report.
+  Only active findings contribute to the type counts and the exit code. An unconfirmed
+  finding is active. A complete report with only exclusions has exit code 0.
+- *Comparison tool.* `kicad-cli --severity-all` includes the excluded findings, so
+  `tools/bench.py` does not need `--severity-exclusions`. A difference in an exclusion or its
+  comment is a severity difference. The table gives the number that HyperDRC cannot confirm.
+  For creepage, the comparison keeps that status with the path when it sorts by distance.
+- *Randomised parity.* Each generated project has exclusions for its tracks and vias. A third of
+  them are 1 nm from the marker. The generated boards did not change.
+- *Fixtures.* `exclusions` has the cases that match and the cases that do not. `exclusion_pads` has
+  the five pad shapes that HyperDRC can calculate, and each type of hole. On 100 generated boards,
+  HyperDRC made an exclusion for each finding whose marker it can calculate. KiCad agreed on all
+  1,204 findings that HyperDRC then excluded. When each second
+  marker moved 1 nm, there was also no difference.
+- *Cost.* Two runs on three demo boards with no matching exclusion changed the number of
+  instructions by between -0.03% and +0.86%. On a synthetic board with 30,000 findings and an
+  exclusion for each, it increased by 60%, and the memory by 6% and 14%. The size of a finding in
+  memory did not change.
+
+#### 105. A report in KiCad's formats (done 2026-12-25)
 
 **Why:** Tools that read KiCad's DRC report (KiBot is one) cannot read HyperDRC's report.
 
@@ -3840,7 +4044,27 @@ a comment.
 **Done when:** `tools/bench.py` can read HyperDRC's `kicad-json` report with the function that
 reads KiCad's.
 
-#### 106. A SARIF report
+**Done (2026-12-25).** `--format kicad-json` and `--format kicad-report`
+(`src/kicad_report.cpp`). The texts come from `drc_report.cpp`, `drc_item.cpp`, the
+`GetItemDescription` functions of the board items and the test providers at the tag.
+
+- *The reader.* `read_report` and `kicad_findings` of `tools/bench.py` read the report and give the
+  same findings as HyperDRC's own format (`tests/python/test_kicad_report.py`). With `kicad_board`
+  the reader needs all three severities. The default report has errors and warnings only, as in
+  KiCad. The comparison uses `--severity-all`.
+- *The schema.* `tests/schemas/drc.v1.json` is a copy from the tag. KiCad's packages do not contain
+  the file. The reports of all the boards in `tests/kicad` agree with it.
+- *Compared with KiCad's reports.* `tests/kicad/check_report.py` compares the severity, the
+  description and the text, position and order of the items of each finding that both have. It
+  runs in `kicad-compare`. The local comparison on macOS with KiCad 10.0.9 found no differences
+  in these fields for 701 findings on 73 test boards and 812 findings on 13 demo boards.
+- *Not the same as KiCad.* The user guide, section 6b, lists the limits. The one that a later item
+  can remove: the text report names the board setup, not the net class, for a via's diameter and
+  hole, because HyperDRC does not read those net class values.
+- *Exclusions.* Both formats use the project comment and the selected severities. If HyperDRC
+  cannot confirm an exclusion, it sends a warning to stderr and keeps the original severity.
+
+#### 106. A SARIF report (done 2026-12-25)
 
 **Why:** GitHub's code scanning shows a SARIF 2.1.0 file on a pull request. KiCad writes no
 SARIF.
@@ -3856,7 +4080,19 @@ when an item that is not related moves.
 
 **Done when:** The SARIF file of a fixture board agrees with the schema.
 
-#### 107. A baseline: only the new findings
+**Done (2026-12-25).** `--format sarif` writes the report as SARIF 2.1.0. The files of all the
+boards in `tests/kicad` agree with the schema of OASIS, and their results are the findings of the
+JSON report (`tests/python/test_sarif.py`, in the coverage job of CI).
+- *Fingerprint:* a hash of the type and the sorted item ids, then a number for findings with the
+  same type and items. Its name is `primaryLocationLineHash`, because GitHub reads no other name.
+- *Not complete:* a check that is not complete gives `executionSuccessful: false` and an
+  `error` notification. SARIF then does not let a reader assume that the results are complete.
+- *Schema:* `tests/sarif` has an exact copy, with the notice that OASIS asks for.
+- *Not tested:* an upload to GitHub. See the [CI example](CI.md).
+- *With items 104 and 107:* an excluded finding has its comment as the `justification` of the entry
+  in `suppressions`. With `--baseline`, each result has the `baselineState` `new` or `unchanged`.
+
+#### 107. A baseline: only the new findings (done 2026-12-25)
 
 **Why:** A board with known findings fails CI on each run. A user wants to know only what a
 change added.
@@ -3870,7 +4106,23 @@ change added.
 
 **Done when:** The tests pass, and `README.md` describes the option.
 
-#### 108. The options and exit codes of `kicad-cli`
+**As built:**
+- *The comparison.* `read_baseline` and `mark_known` in `src/report.cpp`. The key is the type and the
+  UUIDs of the items, in any order and in either letter case.
+- *One for one.* Each finding in the baseline makes one finding known. Item 53 can give two
+  `track_angle` findings for the same two items, so a new second joint must not be hidden.
+- *Fail closed.* A finding with an item that has no UUID is new. A baseline that can't be read, or that
+  is not a HyperDRC report, is an error. `--report` can't replace the baseline.
+- *With item 104.* `Violation::known` is separate from an exclusion. An excluded finding is not in the
+  numbers of new and known findings. A finding whose exclusion was removed is new.
+- *With item 108.* The baseline is compared with all the findings, then the severities are selected.
+  In the other order, a finding that is left out could make a new one with the same items known. Of
+  two findings at one place, the one with the severity of the baseline is known. The exit code counts
+  the findings that are selected and not known.
+- *KiCad reports.* KiCad has no field for known findings. With either KiCad output format,
+  `--baseline` gives exit code 64. Only a HyperDRC JSON report can be a baseline.
+
+#### 108. The options and exit codes of `kicad-cli` (done 2026-12-25)
 
 **Why:** A CI script that calls `kicad-cli pcb drc` cannot call HyperDRC with the same options.
 
@@ -3883,6 +4135,21 @@ change added.
 **Tests:** CLI tests for each option.
 
 **Done when:** The tests pass, and `--help` and `README.md` describe the options.
+
+**Done (2026-12-25).** The five options work as in KiCad 10.0.9. HyperDRC counts the findings by
+severity, then removes the severities that are not selected. The exit code comes from these
+counts, not from the list. A run without the options gives the same report as before.
+- *KiCad's rule:* without a `--severity` option, `kicad-cli` selects errors and warnings. It
+  counts an exclusion only with `--severity-exclusions` or `--severity-all`. A finding of a rule
+  with `(severity exclusion)` is an exclusion. In KiCad's JSON its severity is `error` and
+  `excluded` is true.
+- *CI:* `tests/kicad/check_severity.py` compares the exit codes, the severities and the findings
+  with `kicad-cli` in 14 runs on two new boards, `severities` and `severity_exclusion`.
+- *Kept different:* a check that is not complete still gives exit code 3 when it has no selected
+  finding.
+- *With item 104:* an excluded finding of the project is an exclusion too. It counts only when
+  exclusions are asked for. If a run asks for exclusions and leaves out a finding whose exclusion is
+  not confirmed, the run is not complete.
 
 #### 109. A C interface for callers in one process
 
@@ -3898,7 +4165,7 @@ mode of item 16 keeps a board in memory, but a caller in the same process needs 
 
 **Done when:** The test program gives the same report as the CLI for each fixture board.
 
-#### 110. A `pre-commit` hook and a CI recipe
+#### 110. A `pre-commit` hook and a CI recipe (done 2026-12-25)
 
 **Why:** Each user writes the CI call again.
 
@@ -3911,6 +4178,10 @@ mode of item 16 keeps a board in memory, but a caller in the same process needs 
 **Tests:** A test that runs the hook command on a fixture board.
 
 **Done when:** The documents test of `tests/python/test_docs.py` covers `docs/CI.md`.
+
+**Done (2026-12-25).** The [hook](../.pre-commit-hooks.yaml) checks each staged board.
+The [CI guide](CI.md) gives the three tiers and a GitHub Actions workflow.
+The tests run the hook and the example commands on fixture boards. CI must still pass.
 
 #### 111. Release v0.2.0
 

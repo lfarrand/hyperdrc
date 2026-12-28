@@ -1,0 +1,2 @@
+(version 1)
+(rule narrow (layer "F.Fab") (condition "A.Type == 'Text Box'") (constraint text_thickness (min 0.1mm)))

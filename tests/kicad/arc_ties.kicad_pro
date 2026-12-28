@@ -10,7 +10,29 @@
         "min_track_width": 0.0,
         "min_via_annular_width": 0.0,
         "min_via_diameter": 0.0
-      }
+      },
+      "drc_exclusions": [
+        [
+          "clearance|57999994|5000000|94b85c99-9997-50bd-bb18-dd4437fb33fd|94c7057c-dcff-5b27-b4c3-d84f08b0dea7",
+          "Arc at the chord limit"
+        ],
+        [
+          "clearance|57999994|15000000|11dabe08-f701-5206-b0ab-74979f157b72|5e2b2a35-bf32-568a-80ae-db594c3eed73",
+          "Arc at the chord limit"
+        ],
+        [
+          "clearance|57999995|25000000|54c32a6f-82a4-5f5d-ba8c-f4b658d47052|b1cb99ae-cc65-523f-8ee4-f4170c3f2b61",
+          "Arc at the chord limit"
+        ],
+        [
+          "clearance|8000000|46250000|7f91bf79-5f60-5b13-a434-68fda2150949|86aa3788-fbc8-59c1-84d6-2ca5c792a18b",
+          "Rotated footprint arc"
+        ],
+        [
+          "clearance|20000000|45999999|44d07017-1509-52a7-96f5-0e6c98d7fc0b|e9191a96-478c-5340-b4f6-26f8ac4bff79",
+          "Rotated footprint arc"
+        ]
+      ]
     }
   },
   "meta": {

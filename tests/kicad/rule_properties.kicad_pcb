@@ -324,4 +324,8 @@
 	(gr_text "ABC" (at 50 75) (layer "B.SilkS" knockout) (uuid "937fbea6-fd6d-5bee-83b5-27a09acf59f4") (effects (font (size 1 1) (thickness 0.12) (bold yes) (italic yes)) (justify left top mirror)))
 	(gr_text "ABC" (at 55 75) (layer "B.SilkS" knockout) (uuid "e9d78e52-4154-5f56-a806-03a1bf7d0304") (effects (font (size 1 1) (thickness 0.12) (bold yes) (italic yes)) (justify left top mirror)))
 	(gr_text "ABC" (at 60 75) (layer "B.SilkS" knockout) (uuid "a2c2f9b7-8f0b-54d8-8eb2-1317b58a7c5d") (effects (font (size 1 1) (thickness 0.12) (bold yes) (italic yes)) (justify left top mirror)))
+	(footprint "hyperdrc:CLASS" (layer "F.Cu") (uuid "0412ab11-32d9-55a3-b668-8693f3c14cad") (at 235 35 0)
+		(property "Reference" "CLASS" (at 0 -3 0) (layer "F.SilkS") (uuid "8aab39a0-802a-5a13-bc1d-de404530a806") (effects (font (size 1 1))))
+		(component_classes (class "sensor"))
+	)
 )

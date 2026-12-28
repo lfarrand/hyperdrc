@@ -8,6 +8,7 @@
 #include "creepage_board.hpp"
 #include "kicad_creep.hpp"
 #include "kicad_arc.hpp"
+#include "kicad_marker.hpp"
 #include "kicad_track_box.hpp"
 #include "margins.hpp"
 #include "resolve_cache.hpp"
@@ -83,7 +84,8 @@ constexpr double kSlack = 2.0;
 // Copper and holes are tested against each other; a probe is the copper KiCad tests against
 // the board outline when that isn't one of the item's copper shapes (KiCad tests a via or pad
 // against the outline with its shape on its first padstack layer only).
-enum class SKind : std::uint8_t { Copper, Hole, Probe, Edge };
+// An unflashed NPTH pad still has a shape for the pad-to-via hole test only.
+enum class SKind : std::uint8_t { Copper, ViaHoleProbe, Hole, Probe, Edge };
 
 struct Shape : CoreShape {
     SKind kind = SKind::Copper;
@@ -287,19 +289,56 @@ private:
 
 // The checker's answers to the area and courtyard functions the custom rules call: for each
 // kind of item (RuleItem::area_class), a layer mask per call, bit 63 for "no particular layer".
+// After them come the answers to the functions called with 'A' or 'B', against one zone or
+// footprint each: a key (item_key) and a mask, for the targets the item is in only (an item is
+// in few of a board's zones, so a mask for each would be nearly all zeros).
 struct AreaTable {
     std::vector<std::pair<AreaFn, std::string>> calls;
+    std::vector<AreaFn> item_calls;
     std::vector<std::vector<std::uint64_t>> classes;
-    std::map<std::vector<std::uint64_t>, int> index;
+    std::vector<std::vector<std::uint64_t>> unknowns;
+    std::map<std::pair<std::vector<std::uint64_t>, std::vector<std::uint64_t>>, int> index;
 
     int call(AreaFn fn, std::string_view arg) const {
         for (std::size_t i = 0; i < calls.size(); ++i)
             if (calls[i].first == fn && calls[i].second == arg) return static_cast<int>(i);
         return -1;
     }
-    int intern(std::vector<std::uint64_t> masks) {
-        auto [pos, added] = index.emplace(std::move(masks), static_cast<int>(classes.size()));
-        if (added) classes.push_back(pos->first);
+    bool empty() const { return calls.empty() && item_calls.empty(); }
+    static std::uint64_t item_key(AreaFn fn, int target) {
+        return static_cast<std::uint64_t>(fn) << 32 | static_cast<std::uint32_t>(target);
+    }
+    std::uint64_t unk_call(std::size_t cls, std::size_t c) const {
+        return c < unknowns[cls].size() ? unknowns[cls][c] : 0;
+    }
+    std::uint64_t lookup_item(const std::vector<std::uint64_t>& c, AreaFn fn, int target) const {
+        const std::uint64_t key = item_key(fn, target);
+        for (std::size_t i = calls.size(); i + 1 < c.size(); i += 2)
+            if (c[i] == key) return c[i + 1];
+        return 0;
+    }
+    std::uint64_t item_mask(int cls, AreaFn fn, int target) const {
+        return lookup_item(classes[static_cast<std::size_t>(cls)], fn, target);
+    }
+    std::uint64_t item_unk_mask(int cls, AreaFn fn, int target) const {
+        return lookup_item(unknowns[static_cast<std::size_t>(cls)], fn, target);
+    }
+    template <class F>
+    void each_mask(int cls, F f) const {
+        auto visit = [&](const std::vector<std::uint64_t>& c) {
+            for (std::size_t i = 0; i < calls.size() && i < c.size(); ++i) f(c[i]);
+            for (std::size_t i = calls.size() + 1; i < c.size(); i += 2) f(c[i]);
+        };
+        visit(classes[static_cast<std::size_t>(cls)]);
+        visit(unknowns[static_cast<std::size_t>(cls)]);
+    }
+    int intern(std::vector<std::uint64_t> masks, std::vector<std::uint64_t> unk = {}) {
+        if (std::all_of(unk.begin(), unk.end(), [](std::uint64_t m) { return m == 0; })) unk.clear();
+        auto [pos, added] = index.emplace(std::pair{std::move(masks), std::move(unk)}, static_cast<int>(classes.size()));
+        if (added) {
+            classes.push_back(pos->first.first);
+            unknowns.push_back(pos->first.second);
+        }
         return pos->second;
     }
 };
@@ -316,6 +355,7 @@ public:
             if (classes_[n].size() == 1 && classes_[n][0] == "Default") classes_[n].clear();
             names_.emplace(b.nets[n], static_cast<int>(n));
         }
+        set_footprint_classes(r);
     }
     std::string_view net_name(int n) const override {
         return n >= 0 && static_cast<std::size_t>(n) < b_.nets.size() ? std::string_view(b_.nets[static_cast<std::size_t>(n)]) : std::string_view();
@@ -368,22 +408,71 @@ public:
     int group_parent(int g) const override {
         return g >= 0 && static_cast<std::size_t>(g) < b_.groups.size() ? b_.groups[static_cast<std::size_t>(g)].parent : -1;
     }
+    std::string_view footprint_field(int fp, std::string_view name) const override {
+        return fp >= 0 && static_cast<std::size_t>(fp) < b_.footprints.size() ? b_.footprints[static_cast<std::size_t>(fp)].field(name)
+                                                                             : std::string_view();
+    }
+    const std::vector<std::string>& footprint_classes(int fp) const override {
+        return fp >= 0 && static_cast<std::size_t>(fp) < footprint_classes_.size() ? footprint_classes_[static_cast<std::size_t>(fp)] : none_;
+    }
+    // KiCad's EDA_ANGLE::Normalize180.
+    double footprint_angle(int fp) const override {
+        if (fp < 0 || static_cast<std::size_t>(fp) >= b_.footprints.size()) return 0;
+        double a = std::fmod(b_.footprints[static_cast<std::size_t>(fp)].angle, 360.0);
+        if (a <= -180.0) a += 360.0;
+        if (a > 180.0) a -= 360.0;
+        return a;
+    }
     std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int layer) const override {
         if (!areas_) return std::nullopt;
         const int c = areas_->call(fn, arg);
         if (c < 0) return std::nullopt;
         if (item.area_class < 0) return false;  // an outline graphic: in no area
-        const std::uint64_t m = areas_->classes[static_cast<std::size_t>(item.area_class)][static_cast<std::size_t>(c)];
-        const int bit = layer < 0 || layer >= kAnyLayerBit ? kAnyLayerBit : layer;
-        return (m >> bit & 1u) != 0;
+        const auto cls = static_cast<std::size_t>(item.area_class);
+        if (on_layer(areas_->classes[cls][static_cast<std::size_t>(c)], layer)) return true;
+        if (on_layer(areas_->unk_call(cls, static_cast<std::size_t>(c)), layer)) return std::nullopt;
+        return false;
+    }
+    std::optional<bool> area_of(AreaFn fn, const RuleItem& target, const RuleItem& item, int layer) const override {
+        if (!areas_) return std::nullopt;
+        if (item.area_class < 0) return false;
+        const int t = target.type == RuleItemType::Zone ? target.zone : target.footprint;
+        if (on_layer(areas_->item_mask(item.area_class, fn, t), layer)) return true;
+        if (on_layer(areas_->item_unk_mask(item.area_class, fn, t), layer)) return std::nullopt;
+        return false;
     }
     void set_areas(const AreaTable* t) { areas_ = t; }
 
 private:
+    static bool on_layer(std::uint64_t mask, int layer) {
+        const int bit = layer < 0 || layer >= kAnyLayerBit ? kAnyLayerBit : layer;
+        return (mask >> bit & 1u) != 0;
+    }
+
     const Board& b_;
     const AreaTable* areas_ = nullptr;
     std::vector<std::vector<std::string>> classes_;
+    std::vector<std::vector<std::string>> footprint_classes_;  // empty when no rule asks
+    const std::vector<std::string> none_;
     std::map<std::string, int> names_;
+
+    void set_footprint_classes(const Rules& r) {
+        if (!r.custom || std::none_of(r.custom->rules.begin(), r.custom->rules.end(),
+                                      [](const DruRule& d) { return d.condition && d.condition->uses_component_class; }))
+            return;
+        footprint_classes_.reserve(b_.footprints.size());
+        const int back = b_.copper_index("B.Cu");
+        for (std::size_t f = 0; f < b_.footprints.size(); ++f) {
+            RuleItem it;
+            it.type = RuleItemType::Footprint;
+            it.board = &b_;
+            it.index = f;
+            it.footprint = static_cast<int>(f);
+            it.layer = b_.footprints[f].back ? back : 0;
+            it.group = b_.footprints[f].group;
+            footprint_classes_.push_back(component_classes_of(b_.footprints[f].component_classes, r.class_assignments.get(), *this, it));
+        }
+    }
 };
 
 // The value a distance rule requires between two shapes, and the custom rule behind it.
@@ -502,7 +591,7 @@ struct Checker {
     BoardWorld world;
     ConstraintResolver resolver;
     std::vector<RuleItem> rule_items;            // interned: what conditions see of an item
-    std::map<std::tuple<int, bool, int, int, std::uint64_t, std::uint32_t, int, double, double, double, int, int, int, std::string, double, int, int, bool, int, std::vector<FromTo>>, int> rule_index;
+    std::map<std::tuple<int, bool, int, int, std::uint64_t, std::uint32_t, int, double, double, double, int, int, int, std::string, double, int, int, bool, int, int, std::vector<FromTo>>, int> rule_index;
     std::vector<int> track_key, via_key, pad_key, zone_key, graphic_key, edge_key;
     PadOutlines outlines;
     Connectivity flash;                          // propagated nets; where vias and pads have copper
@@ -514,6 +603,13 @@ struct Checker {
     const bool test_tracks = test_clearance || rules.severity(vt::kHoleClearance) != "ignore";
     bool hole_to_hole_tested = rules.hole_to_hole_tested();  // KiCad's hole to hole test runs at all
     bool custom[static_cast<int>(Constraint::Other) + 1] = {};
+    // KiCad selects the reported items of a connection in pointer order.
+    // An exclusion can name a different member from the one in our report.
+    std::set<std::pair<std::string_view, std::string_view>> route_markers;
+
+    bool names_route_item(std::string_view type, ItemRef item) const {
+        return !route_markers.empty() && route_markers.contains({type, item_uuid(board, item)});
+    }
 
     Connectivity timed_connectivity(bool propagate, bool track_links, unsigned threads, StageTimes* times) const {
         StageTimer t(times, Stage::Connectivity);
@@ -548,6 +644,11 @@ struct Checker {
             }
         }
         for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) custom[c] = resolver.has_custom(static_cast<Constraint>(c));
+        for (const auto& e : r.exclusions) {
+            if (e.type != vt::kLength && e.type != vt::kSkew && e.type != vt::kViaCount && e.type != vt::kDiffPairUncoupled) continue;
+            route_markers.emplace(e.type, e.main);
+            if (e.aux != kNilUuid) route_markers.emplace(e.type, e.aux);
+        }
         if (!r.profiles.empty()) {
             custom[static_cast<int>(Constraint::TrackWidth)] = true;
             custom[static_cast<int>(Constraint::Clearance)] = true;
@@ -585,6 +686,7 @@ struct Checker {
     bool footprints_matter = true;
     bool groups_matter = true;
     bool source_matters = false;
+    bool zones_matter = false;   // a condition asks about the zone of the pair itself
     int intern(const RuleItem& it) {
         if (source_matters || it.path_changes) {
             rule_items.push_back(it);
@@ -595,7 +697,7 @@ struct Checker {
                                    sizes_matter ? it.width : 0.0, sizes_matter ? it.diameter : 0.0, sizes_matter ? it.hole : 0.0,
                                    footprints_matter ? it.footprint : -1, it.pad_type, it.pad_shape,
                                    footprints_matter ? std::string(it.pad_number) : std::string(), it.local_clearance, it.area_class,
-                                   it.fab_property, it.net_props, groups_matter ? it.group : -1, it.paths);
+                                   it.fab_property, it.net_props, groups_matter ? it.group : -1, zones_matter ? it.zone : -1, it.paths);
         auto [pos, added] = rule_index.emplace(key, static_cast<int>(rule_items.size()));
         if (added) rule_items.push_back(it);
         return pos->second;
@@ -625,6 +727,7 @@ struct Checker {
                 if (r.condition && r.condition->uses_sizes) sizes_matter = true;
                 if (r.condition && r.condition->uses_footprint) footprints_matter = true;
                 if (r.condition && r.condition->uses_group) groups_matter = true;
+                if (r.condition && !r.condition->area_item_calls.empty()) zones_matter = true;
                 if (evaluate && r.condition)
                     calls.insert(r.condition->path_calls.begin(), r.condition->path_calls.end());
             }
@@ -715,6 +818,7 @@ struct Checker {
             it.footprint = z.footprint;
             it.group = group_of(z.group, z.footprint);
             it.index = zone_key.size();
+            it.zone = static_cast<int>(i);
             zone_key.push_back(key(it, graph.nodes.size() + i));
         }
         for (std::size_t i = 0; i < board.graphics.size(); ++i) {
@@ -943,7 +1047,7 @@ struct Checker {
             in.clearance[i] = std::max({net_clearance[net], pair_gap[net].value_or(0.0), it.local_clearance});
         }
         for (const Shape& s : shapes) {
-            if (s.kind == SKind::Copper) ++in.copper[static_cast<std::size_t>(s.rkey)];
+            if (s.kind == SKind::Copper || s.kind == SKind::ViaHoleProbe) ++in.copper[static_cast<std::size_t>(s.rkey)];
             else if (s.kind == SKind::Hole) ++in.holes[static_cast<std::size_t>(s.rkey)];
         }
         double widest = largest;
@@ -965,7 +1069,7 @@ struct Checker {
             double g = 0;  // a probe: the outline has all of it
             if (s.kind == SKind::Edge) g = m.edge;
             else if (s.kind == SKind::Hole) g = s.own ? m.pad_hole(k, *s.own) : m.hole[k];
-            else if (s.kind == SKind::Copper) g = s.own ? m.pad_copper(k, *s.own) : m.copper[k];
+            else if (s.kind == SKind::Copper || s.kind == SKind::ViaHoleProbe) g = s.own ? m.pad_copper(k, *s.own) : m.copper[k];
             if (s.kind == SKind::Copper && s.src == ItemKind::Pad && split[static_cast<std::size_t>(s.src_index)]) g = std::max(g, largest / 2);
             grow_box(s, g);
         }
@@ -1115,10 +1219,14 @@ struct Checker {
             const std::uint64_t cu = flash.pad[i];
             // Copper by variant: each distinct shape where it has copper (-1: the bare hole of a
             // plated pad where it has no pad).
+            // testPadAgainstItem also tests the via drill against an unflashed
+            // NPTH pad. GetEffectiveShape uses its padstack shape except on
+            // bored layers, which add_bores handles below.
+            const bool probe = p.attr == PadAttr::NPTH && parts.hole_clearance && !board.vias.empty();
             std::map<int, std::uint64_t> variants;
             for (std::uint64_t m = on; m; m &= m - 1) {
                 int l = std::countr_zero(m);
-                if (cu >> l & 1u) {
+                if ((cu >> l & 1u) || (probe && !p.bores.on(l))) {
                     int v = p.layer_shape.empty() || static_cast<std::size_t>(l) >= p.layer_shape.size() ? 0 : p.layer_shape[static_cast<std::size_t>(l)];
                     variants[v] |= std::uint64_t{1} << l;
                 } else if (p.attr == PadAttr::PTH) {
@@ -1153,6 +1261,8 @@ struct Checker {
                     add_copper(s, p.bores, length(p.hole.b - p.at) + p.hole.radius, edge_bored);
                 } else {
                     const PadCopper& c = p.copper[static_cast<std::size_t>(v)];
+                    // NPTH flashing depends only on this padstack variant.
+                    if (!(mask & cu)) s.kind = SKind::ViaHoleProbe;
                     if (!(mask & p.bores.layers)) {
                         add_parts(c, s, shapes);
                         continue;
@@ -1973,47 +2083,15 @@ struct Checker {
         return (a.curved && is_point(b)) || (b.curved && is_point(a));
     }
 
-    // SHAPE_SIMPLE delegates a segment to SHAPE_LINE_CHAIN::Collide. The chain
-    // keeps the corner arcs of a filled round rectangle. It checks the straight
-    // sides first, then the arcs, and compares their minimum with the limit again.
-    std::optional<kicad_int::Hit> round_rect_hit(const Shape& poly, const Shape& line, double lim) const {
-        if (poly.src != ItemKind::Graphic || line.poly || line.circle || line.curved) return std::nullopt;
-        const GraphicGeom& g = board.graphics[static_cast<std::size_t>(poly.src_index)].geom;
-        if (g.shape != GraphicShape::Rect || g.corner_radius <= 0) return std::nullopt;
-        if (poly.poly->contains(line.a)) return kicad_int::Hit{true, 0};
-        if (!(lim >= 0 && lim + line.r <= 1e9)) return std::nullopt;
-        const auto half = kicad_half(line.r);
-        const auto reach = std::llround(lim) + half;
-        GraphicGeom outline = g;
-        outline.filled = false;
-        outline.width = 0;
-        const PadCopper boundary = build_graphic_copper(outline);
-        CoreShape seg = line;
-        seg.r = 0;
-        std::int64_t best = std::numeric_limits<std::int64_t>::max();
-        for (const PadPart& part : boundary.parts) {
-            if (part.curved) continue;
-            const auto d = kicad_tie(core_of(boundary, part), seg, 0);
-            if (!d) return std::nullopt;
-            best = std::min(best, kicad_int::isqrt(*d));
-        }
-        if (best && best >= reach) {
-            for (const PadPart& part : boundary.parts) {
-                if (!part.curved) continue;
-                const auto hit = kicad_int::arc_collision(core_of(boundary, part), seg, 0, static_cast<double>(reach));
-                if (!hit) return std::nullopt;
-                if (hit->hit) best = std::min(best, hit->actual);
-            }
-        }
-        return kicad_int::Hit{best == 0 || best < reach, std::max<std::int64_t>(0, best - half)};
-    }
-
     // Whether a gap (core distance minus the radii) collides against a limit (the required
     // distance less the epsilon, never below 0), as KiCad's Collide decides it.
     bool collides(double gap, double lim, const Shape& a, const Shape& b, std::optional<double>* actual = nullptr) const {
         if (a.curved || b.curved || a.poly || b.poly) {
             std::optional<kicad_int::Hit> hit;
-            if (a.poly || b.poly) hit = a.poly ? round_rect_hit(a, b, lim) : round_rect_hit(b, a, lim);
+            const Shape& poly = a.poly ? a : b;
+            if (poly.poly && poly.src == ItemKind::Graphic)
+                hit = kicad_int::graphic_chain_hit(board.graphics[static_cast<std::size_t>(poly.src_index)].geom,
+                                                   poly, a.poly ? b : a, lim, true);
             if (!hit) hit = kicad_int::collision(a, b, gap, lim);
             if (hit) {
                 if (actual) *actual = static_cast<double>(hit->actual);
@@ -2027,7 +2105,9 @@ struct Checker {
     }
     // Include the segments KiCad uses for polygon and Bezier edges.
     static std::optional<std::int64_t> tie(const Shape& a, const Shape& b, double gap, double at) {
-        auto ours = [](const Shape& s) { return s.kind == SKind::Copper || s.kind == SKind::Hole || s.src == ItemKind::Edge; };
+        auto ours = [](const Shape& s) {
+            return s.kind == SKind::Copper || s.kind == SKind::ViaHoleProbe || s.kind == SKind::Hole || s.src == ItemKind::Edge;
+        };
         if (!ours(a) || !ours(b)) return std::nullopt;
         return kicad_tie(a, b, gap, at);
     }
@@ -2401,7 +2481,7 @@ struct Checker {
                     if (hits) common = hits;
                 }
             }
-        } else if (a->kind == SKind::Copper && b->kind == SKind::Hole) {
+        } else if ((a->kind == SKind::Copper || (a->kind == SKind::ViaHoleProbe && b->src == ItemKind::Via)) && b->kind == SKind::Hole) {
             // Copper of one item against the hole of another.
             if (!parts.hole_clearance) return;
             // KiCad tests a graphic against a pad with its graphics, where no net is not a net,
@@ -2416,7 +2496,8 @@ struct Checker {
             if (req.skip) return;
             // KiCad's pad test (a pad's copper against a pad's hole, or a via's hole of the
             // same no net) only runs with a clearance to keep.
-            if (pa && (both_pads || a->net == b->net) && req.value <= 0) return;
+            const bool pad_test_only = pa && (both_pads || a->net == b->net || a->kind == SKind::ViaHoleProbe);
+            if (pad_test_only && req.value <= 0) return;
             if (out_of_reach()) return;
             // KiCad's pad test also looks from a pad at a via's hole, and there the pad is its bore.
             if (pa && !pb && a->bored && a->bare_hole && req.value > 0) {
@@ -2429,7 +2510,7 @@ struct Checker {
             if (!both_pads && b->net && net_tie_exempt(b->net, common, (b->a + b->b) * 0.5, *a)) return;
             type = vt::kHoleClearance;
             req = most_severe(Constraint::HoleClearance, type, *a, *b, common, req, cache, [&](double v) {
-                return (v > 0 || !(pa && (both_pads || a->net == b->net))) && collides(gap, limit(v), *a, *b);
+                return (v > 0 || !pad_test_only) && collides(gap, limit(v), *a, *b);
             }, &common);
         } else if ((a->kind == SKind::Copper && a->edge_test) || a->kind == SKind::Probe) {
             if (b->kind != SKind::Edge || !parts.edge) return;
@@ -2439,6 +2520,23 @@ struct Checker {
             if (req.skip || out_of_reach()) return;
             measure(limit(req.value));
             if (!collides(gap, limit(req.value), *a, *b, &integer_actual)) return;
+            // QueryColliding uses the largest edge rule before EvalRules.
+            // At a positive search distance a full circle against a segment
+            // switches to the disc test, which drops the stroke width.
+            if (a->curved && !b->curved && edge_look_margin > 0 && kicad_ring_sweep(a->arc) &&
+                length(a->arc.s - a->arc.e) < edge_look_margin + b->r) {
+                // The query admits the entire item if any part reaches the edge,
+                // including the anchor of a custom pad (graphic_chain_limits).
+                bool found = false;
+                item_copper_cores(*a, 0, [&](const CoreShape& core) {
+                    if (found) return;
+                    Shape part = *a;
+                    static_cast<CoreShape&>(part) = core;
+                    const double distance = closest(part, *b).dist - part.r - b->r;
+                    found = collides(distance, edge_look_margin, part, *b);
+                });
+                if (!found) return;
+            }
             // Tracks may run off the board inside the holes of castellated pads.
             if (a->src == ItemKind::Track)
                 for (int ci : castellated) {
@@ -2469,7 +2567,7 @@ struct Checker {
                 type = vt::kHoleToHole;
             }
         } else {
-            return;  // hole-edge, edge-edge, and probes against anything but the outline
+            return;  // hole-edge, edge-edge, and probes outside their specific test
         }
         Violation v;
         v.type = type;
@@ -2485,6 +2583,7 @@ struct Checker {
         const bool swapped = ref_key(rb) < ref_key(ra);
         if (swapped) std::swap(ra, rb);
         v.items = {ra, rb};
+        if (v.type == vt::kHoleClearance) v.hole_first = swapped;
         if (b->kind == SKind::Edge) v.outline = swapped ? 0 : 1;
         v.exempt = exempt;
         // KiCad 10.0.9 tests the clearance rule before it reports a short, but
@@ -2696,6 +2795,15 @@ struct Checker {
     bool shapes_indexed = false;
     std::vector<std::unique_ptr<Polygon>> outline_cache;
     std::vector<std::unique_ptr<Courtyard>> courtyard_cache[2];
+    std::vector<std::unique_ptr<CourtyardRegion>> courtyard_region_cache[2];
+    std::vector<char> area_courtyards_unchecked;
+    void mark_area_courtyard_unchecked(std::size_t fp) {
+        if (area_courtyards_unchecked.size() < board.footprints.size()) area_courtyards_unchecked.resize(board.footprints.size(), 0);
+        area_courtyards_unchecked[fp] = 1;
+    }
+    std::size_t unchecked_area_courtyards() const {
+        return static_cast<std::size_t>(std::count(area_courtyards_unchecked.begin(), area_courtyards_unchecked.end(), 1));
+    }
 
     int nlayers() const { return static_cast<int>(board.copper_layers.size()); }
     std::uint64_t layer_bit(int l) const { return l >= 0 && l < 64 ? std::uint64_t{1} << l : 0; }
@@ -2714,6 +2822,14 @@ struct Checker {
         auto& c = cache[fp];
         if (!c) c = std::make_unique<Courtyard>(build_courtyard(board.footprints[fp].courtyard[side]));
         return *c;
+    }
+
+    const CourtyardRegion& courtyard_region(std::size_t fp, int side) {
+        auto& cache = courtyard_region_cache[side];
+        if (cache.size() != board.footprints.size()) cache.resize(board.footprints.size());
+        auto& r = cache[fp];
+        if (!r) r = std::make_unique<CourtyardRegion>(courtyard(fp, side).contours);
+        return *r;
     }
 
     void index_item_shapes() {
@@ -2854,6 +2970,7 @@ struct Checker {
                 for (int side = 0; side < 2; ++side) {
                     if (!sides[side]) continue;
                     const Courtyard& c = courtyard(static_cast<std::size_t>(idx), side);
+                    if (!c.contours.unknown && courtyard_region(static_cast<std::size_t>(idx), side).empty()) continue;
                     if (penetrates(c.first, A, eps + kCourtyardError)) return true;
                 }
                 return false;
@@ -2895,6 +3012,9 @@ struct Checker {
             default: {
                 bool any = false, all = true;
                 cores_on(k, idx, l, false, [&](const Shape& s) {
+                    // TransformOvalToPolygon clips a straight track to its integer half-width.
+                    // Below 2 nm the polygon is empty, so KiCad's enclosedByArea returns false.
+                    if (s.straight && s.r < 1) return false;
                     any = true;
                     if (!enclosed(s, A)) all = false;
                     return !all;
@@ -2905,23 +3025,55 @@ struct Checker {
     }
 
     // KiCad's collidesWithCourtyard: the item (its shape on layer l; a zone by its outline)
-    // against a footprint's courtyard on one side.
-    bool hits_courtyard(ItemKind k, int idx, int l, std::size_t fp, int side) {
+    // against a footprint's courtyard on one side. Returns nullopt when triangulation is unknown
+    // (fail closed without testing the untriangulated outline).
+    std::optional<bool> hits_courtyard(ItemKind k, int idx, int l, std::size_t fp, int side) {
         const Courtyard& c = courtyard(fp, side);
         if (c.empty()) return false;
+        const CourtyardRegion* reg = c.contours.unknown ? nullptr : &courtyard_region(fp, side);
+        if (reg && reg->empty()) return false;
+        bool unknown = false;
+        auto hit_shape = [&](const CoreShape& s, bool tri) {
+            if (tri && reg && reg->triangulation_unknown()) {
+                if (core_box(s, 0).overlaps(reg->box())) unknown = true;
+                return false;
+            }
+            return reg ? reg->collides(s, tri) : penetrates(s, c.poly, kCourtyardError);
+        };
         switch (k) {
-            case ItemKind::Zone: return penetrates(outline(static_cast<std::size_t>(idx)), c.poly, kCourtyardError);
+            case ItemKind::Zone:
+                if (reg && reg->triangulation_unknown()) {
+                    if (outline(static_cast<std::size_t>(idx)).box().overlaps(reg->box())) return std::nullopt;
+                    return false;
+                }
+                return reg ? reg->collides(outline(static_cast<std::size_t>(idx)), true)
+                           : penetrates(outline(static_cast<std::size_t>(idx)), c.poly, kCourtyardError);
             case ItemKind::Footprint: {
+                if (reg && reg->triangulation_unknown()) return std::nullopt;
+                if (reg && reg->triangulated_empty()) return false;
                 const Footprint& f = board.footprints[static_cast<std::size_t>(idx)];
                 bool hit = false;
                 for (int p = f.first_pad; p < f.first_pad + f.pad_count && !hit; ++p)
-                    cores_on(ItemKind::Pad, p, -1, false, [&](const Shape& s) { return hit = penetrates(s, c.poly, kCourtyardError); });
+                    cores_on(ItemKind::Pad, p, -1, false, [&](const Shape& s) { return hit = hit_shape(s, true); });
+                // KiCad's shape of a footprint has its graphics too, on any layer; the lines of
+                // its courtyards are the ones HyperDRC reads.
+                for (const auto& graphics : f.courtyard)
+                    for (const FpGraphic& g : graphics)
+                        hit = hit || graphic_hits(g, [&](const CoreShape& s) { return hit_shape(s, true); });
                 return hit;
             }
             default: {
                 bool hit = false;
-                cores_on(k, idx, l, false, [&](const Shape& s) { return hit = penetrates(s, c.poly, kCourtyardError); });
-                return hit;
+                // SHAPE_POLY_SET::Collide uses triangulation for every shape except SH_SEGMENT
+                // (straight PCB_TRACK) and SH_CIRCLE (PCB_VIA). PAD::GetEffectiveShape always
+                // returns SHAPE_COMPOUND, so circular and oval pads also require triangles.
+                const bool needs_tri = k != ItemKind::Via && k != ItemKind::Track;
+                cores_on(k, idx, l, false, [&](const Shape& s) {
+                    return hit = hit_shape(s, needs_tri || s.curved);
+                });
+                if (hit) return true;
+                if (unknown) return std::nullopt;
+                return false;
             }
         }
     }
@@ -2947,11 +3099,8 @@ struct Checker {
             const auto& [fn, arg] = areas.calls[c];
             auto& out = call_targets[c];
             if (fn >= AreaFn::IntersectsCourtyard) {
-                for (std::size_t f = 0; f < board.footprints.size(); ++f) {
-                    const Footprint& fp = board.footprints[f];
-                    if (kicad_matches(arg, fp.reference) || (arg.find(':') != std::string::npos && kicad_matches(arg, fp.lib_id)))
-                        out.push_back(static_cast<int>(f));
-                }
+                for (std::size_t f = 0; f < board.footprints.size(); ++f)
+                    if (footprint_selected(world, static_cast<int>(f), arg)) out.push_back(static_cast<int>(f));
             } else if (looks_like_uuid(arg)) {
                 for (int z : zone_order)
                     if (board.zones[static_cast<std::size_t>(z)].uuid == arg) {
@@ -2965,68 +3114,147 @@ struct Checker {
         }
     }
 
-    // Layer mask of where `call` holds for the item (bit 63: with no particular layer).
-    std::uint64_t membership(std::size_t call, ItemKind k, int idx) {
+    // An item as the area functions test it.
+    struct AreaItem {
+        ItemKind kind;
+        int index;
+        std::uint64_t layers;
+        BBox box;
+        bool layerless() const { return kind == ItemKind::Zone || kind == ItemKind::Footprint; }
+        bool nowhere() const { return box.minx > box.maxx; }
+    };
+    static constexpr std::uint64_t kAnyLayer = std::uint64_t{1} << kAnyLayerBit;
+
+    // Adds to m/u the layers (and bit 63: no particular layer) on which the item meets (or
+    // cannot be decided against) the courtyard of footprint fp, or its front or back one.
+    void add_courtyard(AreaFn fn, const AreaItem& it, std::size_t fp, std::uint64_t& m, std::uint64_t& u,
+                       std::vector<std::size_t>& unk_fps) {
+        const int front = board.footprints[fp].back ? 1 : 0;
+        std::uint64_t fp_u = 0;
+        for (int side = 0; side < 2; ++side) {
+            if ((fn == AreaFn::IntersectsFrontCourtyard && side != front) || (fn == AreaFn::IntersectsBackCourtyard && side == front)) continue;
+            const Courtyard& c = courtyard(fp, side);
+            if (c.empty() || !c.poly.box().overlaps(it.box)) continue;
+            if (it.layerless()) {
+                const auto h = hits_courtyard(it.kind, it.index, -1, fp, side);
+                if (!h) fp_u |= all_layers() | kAnyLayer;
+                else if (*h) m |= all_layers() | kAnyLayer;
+                continue;
+            }
+            for (std::uint64_t r = it.layers & ~m; r; r &= r - 1) {
+                const auto h = hits_courtyard(it.kind, it.index, std::countr_zero(r), fp, side);
+                if (!h) fp_u |= lowest_bit(r) | kAnyLayer;
+                else if (*h) m |= lowest_bit(r) | kAnyLayer;
+            }
+        }
+        if (fp_u & ~m) {
+            u |= fp_u;
+            unk_fps.push_back(fp);
+        }
+    }
+
+    // The same for the area of zone za: intersectsArea, intersectsKeepout or enclosedByArea.
+    void add_area(AreaFn fn, const AreaItem& it, std::size_t za, std::uint64_t& m) {
+        const Zone& a = board.zones[za];
+        if (it.kind == ItemKind::Zone && za == static_cast<std::size_t>(it.index)) return;
+        if (it.kind == ItemKind::Footprint && a.footprint == it.index) return;
+        const std::uint64_t common = a.layers & it.layers;
+        if (!common && (it.kind != ItemKind::Footprint || fn != AreaFn::EnclosedByArea)) return;
+        if (outline(za).empty() || !outline(za).box().overlaps(it.box)) return;
+        if (fn == AreaFn::EnclosedByArea) {
+            if (it.layerless()) {
+                if (enclosed_by(it.kind, it.index, -1, za)) m |= all_layers() | kAnyLayer;
+                return;
+            }
+            // KiCad asks only that the area share a layer with the item; then the item's
+            // shape on the layer under test must lie inside the outline, on whatever layer.
+            bool every = true;
+            for (std::uint64_t r = it.layers; r; r &= r - 1) {
+                if (enclosed_by(it.kind, it.index, std::countr_zero(r), za)) m |= lowest_bit(r);
+                else every = false;
+            }
+            if (every) m |= kAnyLayer;
+            return;
+        }
+        const bool keepout = fn == AreaFn::IntersectsKeepout;
+        if (it.kind == ItemKind::Footprint || (it.kind == ItemKind::Zone && !keepout)) {
+            if (collides_area(it.kind, it.index, -1, za, keepout)) m |= all_layers() | kAnyLayer;
+            return;
+        }
+        const std::uint64_t check = it.kind == ItemKind::Zone ? it.layers : common;
+        for (std::uint64_t r = check; r; r &= r - 1) {
+            const std::uint64_t bit = lowest_bit(r);
+            const bool on_common = (bit & common) != 0;
+            if ((!(m & bit) || (on_common && !(m & kAnyLayer))) && collides_area(it.kind, it.index, std::countr_zero(r), za, keepout))
+                m |= bit | (on_common ? kAnyLayer : 0);
+        }
+    }
+
+    // Layer mask of where `call` holds (or is unknown) for the item (bit 63: no particular layer).
+    std::pair<std::uint64_t, std::uint64_t> membership(std::size_t call, const AreaItem& it) {
         const AreaFn fn = areas.calls[call].first;
-        const std::uint64_t any = std::uint64_t{1} << kAnyLayerBit;
-        const std::uint64_t mine = item_layers(k, idx);
-        const bool layerless = k == ItemKind::Zone || k == ItemKind::Footprint;
-        const BBox box = item_box(k, idx);
-        if (box.minx > box.maxx) return 0;
-        std::uint64_t m = 0;
-        if (fn >= AreaFn::IntersectsCourtyard) {
-            for (int fp : call_targets[call])
-                for (int side = 0; side < 2; ++side) {
-                    if ((fn == AreaFn::IntersectsFrontCourtyard && side == 1) || (fn == AreaFn::IntersectsBackCourtyard && side == 0)) continue;
-                    const Courtyard& c = courtyard(static_cast<std::size_t>(fp), side);
-                    if (c.empty() || !c.poly.box().overlaps(box)) continue;
-                    if (layerless) {
-                        if (hits_courtyard(k, idx, -1, static_cast<std::size_t>(fp), side)) return all_layers() | any;
-                        continue;
-                    }
-                    for (std::uint64_t r = mine & ~m; r; r &= r - 1)
-                        if (hits_courtyard(k, idx, std::countr_zero(r), static_cast<std::size_t>(fp), side)) m |= lowest_bit(r);
-                }
-            return m ? m | any : 0;
+        std::uint64_t m = 0, u = 0;
+        if (it.nowhere()) return {m, u};
+        std::vector<std::size_t> unk_fps;
+        for (int t : call_targets[call]) {
+            if (fn >= AreaFn::IntersectsCourtyard) add_courtyard(fn, it, static_cast<std::size_t>(t), m, u, unk_fps);
+            else add_area(fn, it, static_cast<std::size_t>(t), m);
         }
-        for (int zt : call_targets[call]) {
-            const std::size_t za = static_cast<std::size_t>(zt);
-            const Zone& a = board.zones[za];
-            if (k == ItemKind::Zone && za == static_cast<std::size_t>(idx)) continue;
-            if (k == ItemKind::Footprint && a.footprint == idx) continue;
-            const std::uint64_t common = a.layers & mine;
-            if (k != ItemKind::Footprint || fn != AreaFn::EnclosedByArea)
-                if (!common) continue;
-            if (outline(za).empty() || !outline(za).box().overlaps(box)) continue;
-            if (fn == AreaFn::EnclosedByArea) {
-                if (layerless) {
-                    if (enclosed_by(k, idx, -1, za)) m |= all_layers() | any;
-                    continue;
-                }
-                // KiCad asks only that the area share a layer with the item; then the item's
-                // shape on the layer under test must lie inside the outline, on whatever layer.
-                bool every = true;
-                for (std::uint64_t r = mine; r; r &= r - 1) {
-                    if (enclosed_by(k, idx, std::countr_zero(r), za)) m |= lowest_bit(r);
-                    else every = false;
-                }
-                if (every) m |= any;
+        u &= ~m;
+        if (u)
+            for (std::size_t fp : unk_fps) mark_area_courtyard_unchecked(fp);
+        return {m, u};
+    }
+
+    // The zones that can be the other item of a pair (not rule areas), by where they are.
+    std::vector<Shape> item_zones;
+    std::optional<Grid> item_zone_grid;
+
+    void index_item_zones() {
+        std::vector<std::uint32_t> ids;
+        for (std::size_t z = 0; z < board.zones.size(); ++z) {
+            if (board.zones[z].rule_area || !(board.zones[z].layers & all_layers()) || outline(z).empty()) continue;
+            Shape s;
+            s.src_index = static_cast<int>(z);
+            s.box = outline(z).box();
+            ids.push_back(static_cast<std::uint32_t>(item_zones.size()));
+            item_zones.push_back(s);
+        }
+        if (!item_zones.empty()) item_zone_grid.emplace(item_zones, ids);
+    }
+
+    // The answers to the functions called with 'A' or 'B', as AreaTable keeps them. A pair is
+    // two copper items, one of them the zone; a footprint is only ever tested alone, so the
+    // one courtyard it can be asked about is its own.
+    void add_item_answers(const AreaItem& it, std::vector<std::uint64_t>& out, std::vector<std::uint64_t>& unk) {
+        if (it.nowhere()) return;
+        std::vector<int> zones;
+        if (item_zone_grid && it.kind != ItemKind::Footprint) {
+            item_zone_grid->each_near(it.box, [&](std::uint32_t idx) { zones.push_back(item_zones[idx].src_index); });
+            std::sort(zones.begin(), zones.end());
+        }
+        for (AreaFn fn : areas.item_calls) {
+            auto add = [](std::vector<std::uint64_t>& dst, AreaFn f, int target, std::uint64_t mask) {
+                if (mask) dst.insert(dst.end(), {AreaTable::item_key(f, target), mask});
+            };
+            std::uint64_t m = 0, u = 0;
+            if (fn >= AreaFn::IntersectsCourtyard) {
+                if (it.kind != ItemKind::Footprint) continue;
+                std::vector<std::size_t> unk_fps;
+                add_courtyard(fn, it, static_cast<std::size_t>(it.index), m, u, unk_fps);
+                u &= ~m;
+                if (u)
+                    for (std::size_t fp : unk_fps) mark_area_courtyard_unchecked(fp);
+                add(out, fn, it.index, m);
+                add(unk, fn, it.index, u);
                 continue;
             }
-            const bool keepout = fn == AreaFn::IntersectsKeepout;
-            if (k == ItemKind::Footprint || (k == ItemKind::Zone && !keepout)) {
-                if (collides_area(k, idx, -1, za, keepout)) m |= all_layers() | any;
-                continue;
-            }
-            const std::uint64_t check = k == ItemKind::Zone ? mine : common;
-            for (std::uint64_t r = check; r; r &= r - 1) {
-                const std::uint64_t bit = lowest_bit(r);
-                const bool on_common = (bit & common) != 0;
-                if ((!(m & bit) || (on_common && !(m & any))) && collides_area(k, idx, std::countr_zero(r), za, keepout))
-                    m |= bit | (on_common ? any : 0);
+            for (int z : zones) {
+                m = 0;
+                add_area(fn, it, static_cast<std::size_t>(z), m);
+                add(out, fn, z, m);
             }
         }
-        return m;
     }
 
     // Rule keys whose area answers differ from layer to layer of the item: rules must then be
@@ -3035,9 +3263,11 @@ struct Checker {
     bool area_varies(int key) const { return key >= 0 && static_cast<std::size_t>(key) < key_varies.size() && key_varies[static_cast<std::size_t>(key)]; }
 
     int area_class_of(ItemKind k, int idx) {
-        std::vector<std::uint64_t> masks(areas.calls.size());
-        for (std::size_t c = 0; c < masks.size(); ++c) masks[c] = membership(c, k, idx);
-        return areas.intern(std::move(masks));
+        std::vector<std::uint64_t> masks(areas.calls.size()), unk(areas.calls.size());
+        const AreaItem it{k, idx, item_layers(k, idx), item_box(k, idx)};
+        for (std::size_t c = 0; c < masks.size(); ++c) std::tie(masks[c], unk[c]) = membership(c, it);
+        add_item_answers(it, masks, unk);
+        return areas.intern(std::move(masks), std::move(unk));
     }
 
     // Custom rules calling area or courtyard functions: answer them for every item, once, and
@@ -3045,12 +3275,16 @@ struct Checker {
     void prepare_areas(const DrcOptions& opt) {
         if (rules.custom && rules.custom->errors.empty())
             for (const auto& r : rules.custom->rules)
-                if (r.not_applied.empty() && (r.checked() || r.physical_area_query()) && r.condition)
+                if (r.not_applied.empty() && (r.checked() || r.physical_area_query()) && r.condition) {
                     for (const auto& c : r.condition->area_calls)
                         if (std::find(areas.calls.begin(), areas.calls.end(), c) == areas.calls.end()) areas.calls.push_back(c);
-        if (areas.calls.empty()) return;
+                    for (AreaFn fn : r.condition->area_item_calls)
+                        if (std::find(areas.item_calls.begin(), areas.item_calls.end(), fn) == areas.item_calls.end()) areas.item_calls.push_back(fn);
+                }
+        if (areas.empty()) return;
         index_item_shapes();
         resolve_targets();
+        if (!areas.item_calls.empty()) index_item_zones();
         world.set_areas(&areas);
         auto reclass = [&](ItemKind k, std::size_t i, int& key) {
             RuleItem it = rule_items[static_cast<std::size_t>(key)];
@@ -3080,10 +3314,10 @@ struct Checker {
         for (std::size_t k = 0; k < rule_items.size(); ++k) {
             const RuleItem& it = rule_items[k];
             if (it.area_class < 0) continue;
-            for (std::uint64_t m : areas.classes[static_cast<std::size_t>(it.area_class)]) {
+            areas.each_mask(it.area_class, [&](std::uint64_t m) {
                 const std::uint64_t on = m & it.layers;
                 if (on != 0 && on != it.layers) key_varies[k] = 1;
-            }
+            });
         }
     }
 
@@ -3876,6 +4110,10 @@ struct Checker {
         return stats;
     }
 
+    // Every items_not_allowed finding: the item and the keepout area, or -1 for a custom rule. KiCad
+    // makes a marker for each one; the report has one finding for the item. For the exclusions.
+    std::vector<std::pair<ItemRef, int>> barred;
+
     int footprint_key(int f) {
         RuleItem it;
         it.type = RuleItemType::Footprint;
@@ -3883,7 +4121,7 @@ struct Checker {
         it.group = board.footprints[f].group;
         it.layers = item_layers(ItemKind::Footprint, f);
         it.layer = lowest_layer(it.layers);
-        if (!areas.calls.empty()) it.area_class = area_class_of(ItemKind::Footprint, f);
+        if (!areas.empty()) it.area_class = area_class_of(ItemKind::Footprint, f);
         return intern(it);
     }
 
@@ -3918,16 +4156,26 @@ struct Checker {
 
         bool hit(std::size_t z, bool keepout, bool remember) const {
             if (auto found = answers.find(z); found != answers.end()) return found->second;
-            const bool result = checker.collides_area(ItemKind::Zone, static_cast<int>(zi), layer, z, keepout);
+            // Disallow has no specific layer. KiCad combines all common
+            // layers for each area before it evaluates the next operand.
+            const auto collides = [&](int l) { return checker.collides_area(ItemKind::Zone, static_cast<int>(zi), l, z, keepout); };
+            bool result = false;
+            if (layer >= 0) {
+                result = collides(layer);
+            } else {
+                for (auto common = checker.board.zones[z].layers & pour.layers; common && !result; common &= common - 1)
+                    result = collides(std::countr_zero(common));
+            }
             if (remember) answers.emplace(z, result);
             return result;
         }
 
         bool lookup(std::size_t call, bool remember, bool on_layer = false) const {
             const bool keepout = checker.areas.calls[call].first == AreaFn::IntersectsKeepout;
+            const std::uint64_t mask = (on_layer && layer >= 0) ? checker.layer_bit(layer) : pour.layers;
             for (int target : checker.call_targets[call]) {
                 const auto z = static_cast<std::size_t>(target);
-                if (z == zi || !(checker.board.zones[z].layers & (on_layer ? checker.layer_bit(layer) : pour.layers))) continue;
+                if (z == zi || !(checker.board.zones[z].layers & mask)) continue;
                 if (hit(z, keepout, remember)) return true;  // stop at the first matching area
             }
             return false;
@@ -4060,7 +4308,8 @@ struct Checker {
                 }
             }
             if (masks == areas.classes[static_cast<std::size_t>(it.area_class)]) continue;
-            it.area_class = areas.intern(std::move(masks));
+            auto unk = areas.unknowns[static_cast<std::size_t>(it.area_class)];
+            it.area_class = areas.intern(std::move(masks), std::move(unk));
             zone_key[zi] = intern(it);
         }
     }
@@ -4276,9 +4525,10 @@ struct Checker {
         const bool overlap = wanted(vt::kCourtyardsOverlap);
         const bool pth = wanted(vt::kPthInCourtyard), npth = wanted(vt::kNpthInCourtyard);
         const std::size_t nf = board.footprints.size();
-        if (nf == 0 || !(malformed || missing || overlap || pth || npth)) return 0;
+        if (nf == 0 || !(malformed || missing || overlap || pth || npth)) return unchecked_area_courtyards();
 
-        std::vector<char> unchecked(nf, 0);
+        std::vector<char> unchecked = area_courtyards_unchecked;
+        unchecked.resize(nf, 0);
         std::vector<CourtyardRegion> region[2];
         for (int side = 0; side < 2; ++side) region[side].resize(nf);
         for (std::size_t f = 0; f < nf; ++f) {
@@ -4407,6 +4657,30 @@ struct Checker {
             });
     }
 
+    // Ubuntu KiCad 10.0.9 checks copper before disallow. On macOS the
+    // implicit keepouts can cache the fill result first. A custom rule
+    // marks the zone origin, but a keepout marks the collision instead.
+    bool zone_origin_confirmed(const Violation& v) {
+        const auto& condition = rules.custom->rules.at(static_cast<std::size_t>(v.rule)).condition;
+        const bool project = v.exclusion >= 0;
+        if (areas.calls.empty() || (project && (!condition || !condition->geometry))) return true;
+        const auto zi = static_cast<std::size_t>(v.items.front().index);
+        const auto& zone = board.zones[zi];
+        const auto mask = zone.teardrop ? disallow::kTracks : disallow::kZones;
+        ZoneIntersections query(*this, zi, -1);
+        for (std::size_t z = 0; z < board.zones.size(); ++z) {
+            const auto& area = board.zones[z];
+            if (area.rule_area && (zone.teardrop ? area.no_tracks : area.no_pours) && (area.layers & zone.layers))
+                query.hit(z, true, true);
+        }
+        // Evaluate the rules without the bindings from the copper pass.
+        ConstraintResolver early(rules, rules.custom.get(), query);
+        const auto other = early.disallowed(query.pour, mask, zone.layers, nlayers());
+        if (!other || other->severity == "ignore") return false;
+        // With no matching project marker, the rule itself must exclude the finding in both orders.
+        return project || other->severity == "exclusion";
+    }
+
     void keepout_checks(std::vector<Violation>& out) {
         std::vector<std::size_t> keepouts;  // board rule areas first, then footprints', as KiCad
         for (int pass = 0; pass < 2; ++pass)
@@ -4420,7 +4694,8 @@ struct Checker {
         index_item_shapes();
         const int nl = nlayers();
 
-        auto report = [&](ItemKind k, int idx, Vec pos, int rule, const std::string& severity, std::string label) {
+        auto report = [&](ItemKind k, int idx, Vec pos, int rule, const std::string& severity, std::string label, int zone = -1) {
+            if (!rules.exclusions.empty()) barred.push_back({{k, idx}, zone});
             Violation v;
             v.type = vt::kNotAllowed;
             v.layer = -1;
@@ -4445,7 +4720,7 @@ struct Checker {
                 const Shape& s = shapes[i];
                 if (!((k.layers & s.layers) || (k.all_copper & board.tracks[i].all_copper)) || !s.box.overlaps(A.box())) continue;
                 Closest where;
-                if (track_overlaps(s, A, &where)) report(ItemKind::Track, static_cast<int>(i), where.pa, -1, "", keepout_name(kz));
+                if (track_overlaps(s, A, &where)) report(ItemKind::Track, static_cast<int>(i), where.pa, -1, "", keepout_name(kz), static_cast<int>(kz));
             }
         }
 
@@ -4481,11 +4756,15 @@ struct Checker {
             std::uint64_t rule_layers = layers;  // a footprint's courtyards put it on their side
             std::uint64_t custom_layers = layers;
             if (k == ItemKind::Footprint) {
-                if (!courtyard(static_cast<std::size_t>(idx), 0).empty()) {
+                auto has_courtyard = [&](int side) {
+                    const Courtyard& c = courtyard(static_cast<std::size_t>(idx), side);
+                    return !c.empty() && (c.contours.unknown || !courtyard_region(static_cast<std::size_t>(idx), side).empty());
+                };
+                if (has_courtyard(0)) {
                     rule_layers |= layer_bit(0);
                     custom_layers |= ConstraintResolver::kFront;
                 }
-                if (!courtyard(static_cast<std::size_t>(idx), 1).empty()) {
+                if (has_courtyard(1)) {
                     rule_layers |= layer_bit(nl - 1);
                     custom_layers |= ConstraintResolver::kBack;
                 }
@@ -4541,7 +4820,7 @@ struct Checker {
                 }
                 missed = missed || (hit && !seen) || (!hit && ring_in_area(k, idx, common, A));
                 if (hit && seen) {
-                    report(k, idx, item_pos(k, idx), -1, "", keepout_name(*kz));
+                    report(k, idx, item_pos(k, idx), -1, "", keepout_name(*kz), static_cast<int>(*kz));
                     return;
                 }
             }
@@ -4803,6 +5082,7 @@ struct Checker {
                 v.type = vt::kTrackAngle;
                 v.actual = v.gap = joint->angle;
                 v.required = required;
+                v.under_min = joint->angle > required && r.min && joint->angle < *r.min;
                 v.layer = a.layer;
                 v.pos = {static_cast<double>(joint->at.x), static_cast<double>(joint->at.y)};
                 v.items = {{ItemKind::Track, first}, {ItemKind::Track, second}};
@@ -4867,6 +5147,7 @@ struct Checker {
         struct Side {
             std::vector<int> tracks;
             std::vector<ItemRef> witnesses;
+            bool named = false;
         };
         struct Set {
             Resolved gap, uncoupled;
@@ -4900,7 +5181,10 @@ struct Checker {
                 Side& side = positive ? set.positive : set.negative;
                 // Vias and tuning patterns can select a rule and serve as
                 // witnesses. Only other tracks and arcs add to the length.
-                if (set.uncoupled.max && side.witnesses.size() < 2) side.witnesses.push_back(ref);
+                if (set.uncoupled.max) {
+                    if (side.witnesses.size() < 2) side.witnesses.push_back(ref);
+                    side.named |= names_route_item(vt::kDiffPairUncoupled, ref);
+                }
                 if (ref.kind == ItemKind::Track) {
                     const int group = board.tracks[ref.index].group;
                     if (group < 0 || !board.groups[group].tuning) side.tracks.push_back(ref.index);
@@ -5011,6 +5295,8 @@ struct Checker {
             const auto& n = set.negative.witnesses;
             if (p.empty() || n.empty()) v.items = p.empty() ? n : p;
             else v.items = {p.front(), n.front()};
+            if ((p.size() > 1 || n.size() > 1) && (set.positive.named || set.negative.named))
+                v.exclusion = Violation::kUnconfirmed;
             const ItemRef marker = n.empty() ? p.front() : n.front();
             if (marker.kind == ItemKind::Via) {
                 v.pos = board.vias[marker.index].at;
@@ -5054,6 +5340,7 @@ struct Checker {
             };
             for (auto c : {Constraint::TextHeight, Constraint::TextThickness}) {
                 const char* type = constraint_name(c);
+                if (!result.checks.has(type)) continue;
                 const Resolved rule = resolver.resolve(c, item, nullptr, t.layer);
                 if (rule.severity == "ignore" || rules.severity(type) == "ignore") continue;
                 if (c == Constraint::TextThickness && t.outline) {
@@ -5126,6 +5413,7 @@ struct Checker {
             v.actual = actual;
             v.gap = actual;
             v.required = required;
+            v.under_min = actual > required && minimum && *minimum > 0 && actual < *minimum;
             v.layer = vlayer;
             v.pos = pos;
             v.items = {ref};
@@ -5221,8 +5509,8 @@ struct Checker {
     }
 
     void zone_connections(DrcResult& res) {
-        const bool isolated = rules.severity(vt::kIsolated) != "ignore";
-        const bool thermal = rules.severity(vt::kStarved) != "ignore";
+        const bool isolated = res.checks.has(vt::kIsolated) && rules.severity(vt::kIsolated) != "ignore";
+        const bool thermal = res.checks.has(vt::kStarved) && rules.severity(vt::kStarved) != "ignore";
         if (board.zones.empty() || (!isolated && !thermal)) return;
         const auto states = island_states(board, flash.graph);
         ResolveCache cache = make_cache();
@@ -5277,6 +5565,14 @@ struct Checker {
             return {n.kind == CopperKind::Track ? ItemKind::Track :
                     n.kind == CopperKind::Via ? ItemKind::Via : ItemKind::Pad, n.index};
         };
+        auto check_marker = [&](Violation& v, const std::vector<std::uint32_t>& ids) {
+            if (ids.size() < 2 || route_markers.empty()) return;
+            for (const auto id : ids)
+                if (names_route_item(v.type, node_ref(graph.nodes[id]))) {
+                    v.exclusion = Violation::kUnconfirmed;
+                    return;
+                }
+        };
         auto node_pos = [&](const CopperNode& n) -> Vec {
             return n.kind == CopperKind::Track ? board.tracks[n.index].a :
                    n.kind == CopperKind::Via ? board.vias[n.index].at : board.pads[n.index].at;
@@ -5318,9 +5614,9 @@ struct Checker {
                 else if (k.type == Constraint::Skew) skew_c = &k;
                 else if (k.type == Constraint::ViaCount) via_c = &k;
             }
-            const bool want_len = len_c && rules.severity(vt::kLength) != "ignore" && (len_c->min || len_c->max);
-            const bool want_skew = skew_c && rules.severity(vt::kSkew) != "ignore" && (skew_c->min || skew_c->max);
-            const bool want_via = via_c && rules.severity(vt::kViaCount) != "ignore" && (via_c->min || via_c->max);
+            const bool want_len = res.checks.has(vt::kLength) && len_c && rules.severity(vt::kLength) != "ignore" && (len_c->min || len_c->max);
+            const bool want_skew = res.checks.has(vt::kSkew) && skew_c && rules.severity(vt::kSkew) != "ignore" && (skew_c->min || skew_c->max);
+            const bool want_via = res.checks.has(vt::kViaCount) && via_c && rules.severity(vt::kViaCount) != "ignore" && (via_c->min || via_c->max);
             if (!want_len && !want_skew && !want_via) continue;
             if (want_via) {
                 for (const auto& [net, ids] : by_net) {
@@ -5332,6 +5628,7 @@ struct Checker {
                     else if (via_c->min && count < *via_c->min) v.required = *via_c->min;
                     else continue;
                     v.type = vt::kViaCount;
+                    check_marker(v, ids);
                     v.actual = v.gap = count;
                     v.rule = rule_idx;
                     v.rule_severity = rule.severity;
@@ -5365,6 +5662,7 @@ struct Checker {
                     else if (len_c->max && v.actual > *len_c->max) v.required = *len_c->max;
                     else continue;
                     v.type = vt::kLength;
+                    check_marker(v, *m.ids);
                     v.rule = rule_idx;
                     v.rule_severity = rule.severity;
                     // RC_ITEM writes the first two IDs from a set of pointers.
@@ -5406,6 +5704,9 @@ struct Checker {
                         if (!req) continue;
                         Violation v;
                         v.type = vt::kSkew;
+                        v.nets = {e->net};
+                        res.skew_targets[{rule_idx, e->net}] = {ref->net, max_len};
+                        check_marker(v, *e->ids);
                         v.actual = v.gap = static_cast<double>(diff);
                         v.required = *req;
                         v.rule = rule_idx;
@@ -5505,7 +5806,7 @@ struct Checker {
 // Clearance, short and crossing are one finding per item pair: group them so only the worst
 // survives (an outline is several pieces, which may land in different ones).
 std::string_view type_group(const std::string& t) {
-    if (t == vt::kShorting || t == vt::kTracksCrossing) return vt::kClearance;
+    if (t == vt::kClearance || t == vt::kShorting || t == vt::kTracksCrossing) return vt::kClearance;
     return t;
 }
 
@@ -5530,8 +5831,313 @@ void append_found(std::vector<Violation>& to, std::vector<std::vector<Violation>
     }
 }
 
+// The checker's rules, for the markers of KiCad's own tests.
+class CheckerRules : public MarkerRules {
+public:
+    CheckerRules(const Checker& ck, bool all_errors) : ck_(ck), cache_(ck.make_cache()) {
+        epsilon = std::llround(ck.rules.epsilon);
+        shorts = ck.test_shorts;
+        clearances = ck.test_clearance;
+        holes = ck.rules.severity(vt::kHoleClearance) != "ignore";
+        all_track_errors = all_errors;
+    }
+    std::optional<std::int64_t> clearance(ItemRef a, ItemRef b, int layer) const override {
+        const Shape sa = shape_of(a), sb = shape_of(b);
+        return value(ck_.requirement(Constraint::Clearance, sa, &sb, std::uint64_t{1} << layer, cache_,
+                                     [&] { return ck_.copper_clearance(sa.net, sb.net); }));
+    }
+    std::optional<std::int64_t> hole_clearance(ItemRef a, ItemRef b, int layer) const override {
+        const Shape sa = shape_of(a), sb = shape_of(b);
+        return value(ck_.requirement(Constraint::HoleClearance, sa, &sb, std::uint64_t{1} << layer, cache_, [&] { return ck_.rules.hole_clearance; }));
+    }
+    std::optional<std::int64_t> edge_clearance(ItemRef item, ItemRef edge) const override {
+        const Shape sa = shape_of(item), sb = shape_of(edge);
+        return value(ck_.requirement(Constraint::EdgeClearance, sa, &sb, 0, cache_, [&] { return ck_.rules.edge_clearance; }));
+    }
+    bool net_tie(int net, int layer, kicad_int::P at, ItemRef colliding) const override {
+        return net && ck_.net_tie_exempt(net, std::uint64_t{1} << layer, {static_cast<double>(at.x), static_cast<double>(at.y)}, shape_of(colliding));
+    }
+
+private:
+    const Checker& ck_;
+    mutable ResolveCache cache_;
+
+    static std::optional<std::int64_t> value(const Requirement& q) {
+        return q.skip ? std::nullopt : std::optional<std::int64_t>(std::llround(q.value));
+    }
+    // What the rules see of an item: its kind, its net and its rule key.
+    Shape shape_of(ItemRef r) const {
+        const auto i = static_cast<std::size_t>(r.index);
+        Shape s;
+        s.src = r.kind;
+        s.src_index = r.index;
+        if (r.kind == ItemKind::Track) s.net = ck_.flash.track_net[i], s.rkey = ck_.track_key[i];
+        else if (r.kind == ItemKind::Via) s.net = ck_.flash.via_net[i], s.rkey = ck_.via_key[i];
+        else if (r.kind == ItemKind::Pad) s.net = ck_.board.pads[i].net, s.rkey = ck_.pad_key[i];
+        else s.rkey = ck_.edge_key[i];
+        return s;
+    }
+};
+
+// Compares the findings with the project's exclusions, as BOARD::ResolveDRCExclusions does: a
+// marker is excluded when its type, position and items are those of an exclusion. A finding here can
+// stand for more than one marker of KiCad; it is excluded when each of them is.
+class ExclusionPass {
+public:
+    ExclusionPass(const Checker& ck, bool all_track_errors)
+        : board_(ck.board), list_(ck.rules.exclusions), barred_(ck.barred), rules_(ck, all_track_errors), find_(ck.board, ck.flash, rules_) {
+        for (std::size_t i = 0; i < list_.size(); ++i) {
+            if (list_[i].type == vt::kUnconnected) open_positions_.emplace(list_[i].x, list_[i].y);
+            by_item_[list_[i].main].push_back(static_cast<int>(i));
+            if (list_[i].aux != list_[i].main && list_[i].aux != kNilUuid) by_item_[list_[i].aux].push_back(static_cast<int>(i));
+        }
+        if (std::any_of(list_.begin(), list_.end(), [](const Exclusion& e) { return e.type == vt::kCreepage; })) index_pad_paths();
+        for (std::size_t i = 0; i < barred_.size(); ++i) barred_by_[ref_key(barred_[i].first)].push_back(i);
+    }
+
+    // An index into the exclusions, Violation::kNotExcluded or Violation::kUnconfirmed.
+    int match(const Violation& v) {
+        if (v.exclusion == Violation::kUnconfirmed) return v.exclusion;
+        if (v.items.empty()) {
+            // DRC_TEST_PROVIDER_MISC marks every missing profile at the origin
+            // with two nil IDs. One such marker covers all missing profiles.
+            if (v.type == vt::kMissingProfile) {
+                const auto it = by_item_.find(std::string(kNilUuid));
+                if (it != by_item_.end())
+                    for (int i : it->second) {
+                        const auto& e = list_[static_cast<std::size_t>(i)];
+                        if (e.type == v.type && e.x == 0 && e.y == 0 && e.main == kNilUuid && e.aux == kNilUuid) return i;
+                    }
+            }
+            return Violation::kNotExcluded;
+        }
+        if (v.type == vt::kEdgeClearance) return match_edge(v);
+        const std::string a = item_uuid(board_, v.items[0]);
+        const std::string b = v.items.size() > 1 ? item_uuid(board_, v.items[1]) : std::string(kNilUuid);
+        std::vector<int> named;  // the exclusions for these items that can be for this finding
+        if (const auto it = by_item_.find(a); it != by_item_.end() && !b.empty())
+            for (int i : it->second) {
+                const Exclusion& e = list_[static_cast<std::size_t>(i)];
+                if (v.type == vt::kStarved && e.layer != board_.copper_layers.at(static_cast<std::size_t>(v.layer))) continue;
+                if (((e.main == a && e.aux == b) || (e.main == b && e.aux == a)) && covers(v, e.type)) named.push_back(i);
+            }
+        if (v.type == vt::kUnconnected) {
+            // BOARD::ResolveDRCExclusions consumes one marker at the source
+            // position, regardless of the IDs. A different tree or direction
+            // can change that position and which edge consumes the marker.
+            const auto pos = whole(v.pos);
+            return !named.empty() || open_positions_.contains({pos.x, pos.y}) ? Violation::kUnconfirmed : Violation::kNotExcluded;
+        }
+        if (!named.empty()) {
+            if (v.items.size() > 2) return Violation::kUnconfirmed;
+            if (v.type == vt::kClearance) {
+                if (const auto marker = find_.arc_clearance(v)) return exact(*marker, named);
+            }
+            // DRC_TEST_PROVIDER_DISALLOW uses GetPosition() for a custom rule.
+            // A footprint line uses its start and a polygon its first vertex.
+            // A three-point arc uses the centre placed with the footprint.
+            // A collision has a separate marker, even on the same graphic.
+            for (const auto& item : v.items) {
+                if (item.kind == ItemKind::Graphic) {
+                    const auto& g = board_.graphics[static_cast<std::size_t>(item.index)];
+                    if (v.type != vt::kNotAllowed || g.geom.position_uncertain) return Violation::kUnconfirmed;
+                    const bool placed_arc = g.geom.shape == GraphicShape::Arc && g.geom.arc_centre && !g.geom.legacy_arc;
+                    if (g.footprint >= 0 && g.geom.shape != GraphicShape::Line && g.geom.shape != GraphicShape::Poly && !placed_arc)
+                        return Violation::kUnconfirmed;
+                }
+                if (item.kind == ItemKind::Text) {
+                    const auto& t = board_.texts[static_cast<std::size_t>(item.index)];
+                    // TEXT_DIMS and TEXT_MIRRORING mark the text or box anchor,
+                    // even when a saved glyph supplied the thickness test.
+                    if (t.kind != Text::Plain && t.kind != Text::Box) return Violation::kUnconfirmed;
+                }
+            }
+            return decide(markers(v), named);
+        }
+        // KiCad can select the other pair at a tie. Never exclude a different pair of items.
+        if (v.type == vt::kCreepage && !pad_paths_.empty()) {
+            const auto path = find_.pad_path(v);
+            if (path && pad_paths_.contains(path_key(*path))) return Violation::kUnconfirmed;
+        }
+        return Violation::kNotExcluded;
+    }
+
+private:
+    const Board& board_;
+    const std::vector<Exclusion>& list_;
+    const std::vector<std::pair<ItemRef, int>>& barred_;
+    CheckerRules rules_;
+    MarkerFinder find_;
+    std::unordered_map<std::string, std::vector<int>> by_item_;
+    std::map<std::tuple<int, int>, std::vector<std::size_t>> barred_by_;
+    std::vector<ItemRef> outline_;
+    using PathKey = std::tuple<int, int, std::uint64_t, double>;  // nets in KiCad order, layer mask, distance
+    std::set<PathKey> pad_paths_;
+    std::set<std::pair<std::int64_t, std::int64_t>> open_positions_;
+
+    PathKey path_key(const MarkerFinder::PadPath& path) const {
+        const Pad& x = board_.pads[static_cast<std::size_t>(path.marker.main.index)];
+        const Pad& y = board_.pads[static_cast<std::size_t>(path.marker.aux.index)];
+        return {x.net, y.net, x.layers, path.distance};
+    }
+
+    // Index only direct paths whose marker has the position and item order in the project.
+    void index_pad_paths() {
+        std::unordered_map<std::string, ItemRef> pads;
+        for (std::size_t i = 0; i < board_.pads.size(); ++i) {
+            const ItemRef ref{ItemKind::Pad, static_cast<int>(i)};
+            const auto id = item_uuid(board_, ref);
+            if (by_item_.contains(id)) pads.emplace(id, ref);
+        }
+        for (const Exclusion& e : list_) {
+            if (e.type != vt::kCreepage) continue;
+            const auto a = pads.find(e.main), b = pads.find(e.aux);
+            if (a == pads.end() || b == pads.end()) continue;
+            const auto path = find_.pad_path(a->second, b->second);
+            if (!path || path->marker.main.index != a->second.index || path->marker.at != kicad_int::P{e.x, e.y}) continue;
+            pad_paths_.insert(path_key(*path));
+        }
+    }
+
+    static bool is(const Violation& v, ItemKind k) { return v.items[0].kind == k || v.items[1].kind == k; }
+    static bool hole_type(std::string_view t) { return t == vt::kHoleClearance; }
+    static bool copper_type(std::string_view t) { return t == vt::kClearance || t == vt::kShorting || t == vt::kTracksCrossing; }
+    // Whether copper and hole clearance are two findings for this pair, not one.
+    bool separate(const Violation& v) const {
+        if (is(v, ItemKind::Zone)) return true;
+        return rules_.all_track_errors && (is(v, ItemKind::Track) || is(v, ItemKind::Via));
+    }
+    bool covers(const Violation& v, std::string_view type) const {
+        const bool copper = copper_type(v.type), hole = hole_type(v.type);
+        if (!copper && !hole) return v.type == type;
+        if (separate(v)) return copper ? copper_type(type) : hole_type(type);
+        return copper_type(type) || hole_type(type);
+    }
+
+    // The exclusion whose text is this marker's, or -1.
+    int exact(const Marker& m, const std::vector<int>& named) const {
+        const std::string main = item_uuid(board_, m.main);
+        const std::string aux = m.aux.index < 0 ? std::string(kNilUuid) : item_uuid(board_, m.aux);
+        for (int i : named) {
+            const Exclusion& e = list_[static_cast<std::size_t>(i)];
+            if (e.type == m.type && e.x == m.at.x && e.y == m.at.y && e.main == main && e.aux == aux) return i;
+        }
+        return -1;
+    }
+    // The one to name in the report: the first with a comment, else the first.
+    int better(int a, int b) const { return a < 0 || (list_[static_cast<std::size_t>(a)].comment.empty() && !list_[static_cast<std::size_t>(b)].comment.empty()) ? b : a; }
+
+    int decide(const Markers& m, const std::vector<int>& named) const {
+        int best = Violation::kNotExcluded;
+        for (const Marker& k : m.list) {
+            const int i = exact(k, named);
+            if (i < 0) return Violation::kNotExcluded;  // a marker with no exclusion: a new finding
+            best = better(best, i);
+        }
+        return m.complete && !m.list.empty() ? best : Violation::kUnconfirmed;
+    }
+
+    static kicad_int::P whole(Vec p) { return {std::llround(p.x), std::llround(p.y)}; }
+
+    Markers markers(const Violation& v) const {
+        Markers m;
+        if (copper_type(v.type) || hole_type(v.type)) {
+            if (is(v, ItemKind::Zone)) {
+                m.complete = false;
+                return m;
+            }
+            m = find_.copper(v.items[0], v.items[1]);
+            if (separate(v)) std::erase_if(m.list, [&](const Marker& k) { return hole_type(k.type) != hole_type(v.type); });
+        } else if (v.type == vt::kHoleToHole) {
+            m = find_.holes(v.items[0], v.items[1], vt::kHoleToHole);
+        } else if (v.type == vt::kHolesColocated) {
+            m = find_.holes(v.items[0], v.items[1], vt::kHolesColocated);
+        } else if (v.type == vt::kNotAllowed) {
+            const auto it = barred_by_.find(ref_key(v.items[0]));
+            if (it != barred_by_.end())
+                for (std::size_t i : it->second) {
+                    if (barred_[i].second < 0) {
+                        m.list.push_back({vt::kNotAllowed, find_.position(v.items[0]), v.items[0], kNoItem});
+                        continue;
+                    }
+                    const Markers k = find_.keepout(v.items[0], static_cast<std::size_t>(barred_[i].second));
+                    m.list.insert(m.list.end(), k.list.begin(), k.list.end());
+                    m.complete = m.complete && k.complete && !k.list.empty();
+                }
+        } else if (v.type == vt::kCreepage) {
+            m = find_.creepage(v);
+        } else if (v.type == vt::kCourtyardsOverlap || v.type == vt::kPthInCourtyard || v.type == vt::kNpthInCourtyard ||
+                   v.type == vt::kMalformedCourtyard || v.type == vt::kMissingCourtyard ||
+                   v.type == vt::kPostMachined || v.type == vt::kViaCentre) {
+            // Marker positions for courtyard, post-machined and via-centre findings are not yet confirmed.
+            m.complete = false;
+        } else if (v.type == vt::kLength || v.type == vt::kSkew || v.type == vt::kViaCount || v.type == vt::kDiffPairUncoupled) {
+            // A unique connection uses GetPosition(), the centre for an arc.
+            // For a differential pair KiCad marks the negative side if present.
+            const auto item = v.type == vt::kDiffPairUncoupled ? v.items.back() : v.items.front();
+            m.list.push_back({v.type.c_str(), find_.position(item), v.items[0], v.items.size() == 2 ? v.items[1] : kNoItem});
+        } else {
+            // One item at a position that the check gives, or two tracks at their joint.
+            m.list.push_back({v.type.c_str(), whole(v.pos), v.items[0], v.items.size() > 1 ? v.items[1] : kNoItem});
+        }
+        return m;
+    }
+
+    // KiCad stops at the first outline piece that it finds near an item; which one depends on its
+    // search tree. The report has the nearest one for a via, a pad or a zone, and one for each graphic
+    // for a track. So the finding is excluded only if every piece that is too near is. (With
+    // --all-track-errors KiCad does not stop for a track: then only the finding's own graphic counts.)
+    int match_edge(const Violation& v) {
+        const std::size_t o = v.outline >= 0 ? static_cast<std::size_t>(v.outline) : (v.items[0].kind == ItemKind::Edge ? 0 : 1);
+        const ItemRef own = v.items[o], item = v.items[1 - o];
+        const bool track = item.kind == ItemKind::Track;
+        const std::string item_id = item_uuid(board_, item), own_id = item_uuid(board_, own);
+        const auto it = by_item_.find(item_id);
+        if (it == by_item_.end()) return Violation::kNotExcluded;
+        std::vector<int> named, for_own;
+        for (int i : it->second) {
+            const Exclusion& e = list_[static_cast<std::size_t>(i)];
+            if (e.type != vt::kEdgeClearance || e.aux != item_id) continue;
+            named.push_back(i);
+            if (e.main == own_id) for_own.push_back(i);
+        }
+        if (track ? for_own.empty() : named.empty()) return Violation::kNotExcluded;
+        if (item.kind == ItemKind::Zone || item.kind == ItemKind::Graphic || item.kind == ItemKind::Text) return Violation::kUnconfirmed;
+        const Markers mine = find_.edge(item, own);
+        if (track && rules_.all_track_errors) return decide(mine, for_own);
+        int best = Violation::kNotExcluded;
+        bool all = mine.complete && !mine.list.empty();
+        for (const ItemRef& edge : outline()) {
+            const Markers m = find_.edge(item, edge);
+            all = all && m.complete;
+            for (const Marker& k : m.list) {
+                if (const int i = exact(k, named); i >= 0) best = better(best, i);
+                else all = false;
+            }
+        }
+        if (best >= 0) return all ? best : Violation::kUnconfirmed;
+        return mine.complete && !mine.list.empty() ? Violation::kNotExcluded : Violation::kUnconfirmed;
+    }
+
+    // The outline graphics (the first piece of each) and the NPTH slots, which KiCad tests as edges.
+    const std::vector<ItemRef>& outline() {
+        if (outline_.empty()) {
+            for (std::size_t i = 0; i < board_.edges.size(); ++i)
+                if (i == 0 || board_.edges[i].item != board_.edges[i - 1].item) outline_.push_back({ItemKind::Edge, static_cast<int>(i)});
+            for (std::size_t i = 0; i < board_.pads.size(); ++i) {
+                const Pad& p = board_.pads[i];
+                if (p.attr == PadAttr::NPTH && p.has_hole() && p.drill.x != p.drill.y) outline_.push_back({ItemKind::Pad, static_cast<int>(i)});
+            }
+        }
+        return outline_;
+    }
+};
+
+}  // namespace
+
 // Keeps the first `n` findings of each type (they are sorted by type) and counts the others.
 void limit_per_type(DrcResult& res, std::size_t n) {
+    res.max_per_type = n;
     std::string type;
     std::size_t seen = 0, o = 0;
     for (auto& v : res.violations) {
@@ -5541,6 +6147,8 @@ void limit_per_type(DrcResult& res, std::size_t n) {
         }
         if (seen++ >= n) {
             ++res.removed[type];
+            if (!v.excluded() || (res.severities.value_or(0) & sev::kExclusion))
+                ++(v.known ? res.removed_known : res.removed_new)[type];
             continue;
         }
         if (&v != &res.violations[o]) res.violations[o] = std::move(v);
@@ -5548,6 +6156,28 @@ void limit_per_type(DrcResult& res, std::size_t n) {
     }
     res.violations.resize(o);
 }
+
+unsigned severity_bit(const std::string& severity) {
+    if (severity == "warning") return sev::kWarning;
+    if (severity == "exclusion") return sev::kExclusion;
+    return sev::kError;
+}
+
+unsigned severity_bit(const Violation& v) { return v.excluded() ? sev::kExclusion : severity_bit(v.severity); }
+
+void select_severities(DrcResult& r, unsigned severities) {
+    r.severities = severities;
+    std::erase_if(r.violations, [&](const Violation& v) { return !(severity_bit(v) & severities); });
+}
+
+std::size_t count_severities(const DrcResult& r, unsigned severities) {
+    std::size_t n = 0;
+    for (const auto& [severity, k] : r.by_severity)
+        if (severity_bit(severity) & severities) n += k;
+    return n;
+}
+
+namespace {
 
 DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& opt, TrackOrder& order) {
     auto t0 = std::chrono::steady_clock::now();
@@ -5579,6 +6209,8 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
                 if (name == "Default" || rules.profile_for({name})) continue;
                 Violation v;
                 v.type = vt::kMissingProfile;
+                v.missing_profile = res.missing_profiles.size();
+                res.missing_profiles.push_back({name, profile});
                 v.rule_label = "Missing tuning profile (Net Class: " + name + ", Tuning Profile: " + profile + ")";
                 res.violations.push_back(std::move(v));
             }
@@ -5602,12 +6234,23 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
     if (parts.courtyards) {
         StageTimer t(times, Stage::Courtyards);
         res.courtyards_unchecked = ck.courtyard_checks(res.violations);
+    } else {
+        res.courtyards_unchecked = ck.unchecked_area_courtyards();
     }
     if (parts.creepage) {
         StageTimer t(times, Stage::Creepage);
-        const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad, opt.max_per_type);
+        // Early trimming needs one severity for every retained and discarded path.
+        auto keep = opt.max_per_type;
+        if (keep && (opt.severities || !rules.exclusions.empty() ||
+                     (rules.custom && std::any_of(rules.custom->rules.begin(), rules.custom->rules.end(),
+                                                  [](const DruRule& r) { return !r.severity.empty(); }))))
+            keep.reset();
+        const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad, keep);
         // An ignored type is never reported, so nothing of it is removed by the limit.
-        if (st.removed && rules.severity(vt::kCreepage) != "ignore") res.removed[vt::kCreepage] = st.removed;
+        if (st.removed && rules.severity(vt::kCreepage) != "ignore") {
+            res.removed[vt::kCreepage] = res.removed_new[vt::kCreepage] = st.removed;
+            res.by_severity[rules.severity(vt::kCreepage)] += st.removed;
+        }
         res.creepage_pairs = st.pairs;
         res.creepage_searches = st.searches;
         res.creepage_arcs_unchecked = st.arcs_unreached;
@@ -5745,7 +6388,12 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
     // Where a net tie allows the closest parts of a pair to meet, KiCad looks no further on that
     // layer: the pair's other parts are not reported.
     {
-        auto layer_key = [](const Violation& v) { return std::make_pair(violation_key(v), v.layer); };
+        // Own the type group string: std::erase_if moves later violations into erased slots.
+        auto layer_key = [](const Violation& v) {
+            auto k = violation_key(v);
+            return std::make_tuple(std::string(std::get<0>(k)), std::get<1>(k), std::get<2>(k),
+                                   std::get<3>(k), std::get<4>(k), std::get<5>(k), v.layer);
+        };
         std::map<decltype(layer_key(Violation{})), double> allowed;
         for (const Violation& v : res.violations) {
             if (!v.exempt) continue;
@@ -5816,15 +6464,18 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
     std::sort(res.violations.begin(), res.violations.end(), [](const Violation& x, const Violation& y) {
         auto kx = violation_key(x), ky = violation_key(y);
         if (kx != ky) return kx < ky;
-        if (x.type == vt::kMissingProfile) return x.rule_label < y.rule_label;
+        // The two names can contain the separator in the displayed label.
+        // Break such ties by the net class order in tuning_by_class.
+        if (x.type == vt::kMissingProfile)
+            return std::tie(x.rule_label, x.missing_profile) < std::tie(y.rule_label, y.missing_profile);
         if (x.actual != y.actual) return x.actual < y.actual;
         // Two that overlap both have 0 there (the hole of each via in the copper of the other).
         if (x.gap != y.gap) return x.gap < y.gap;
         // A bored pair has a shape per set of layers, often at the same distance and place: the
         // largest requirement first. A keepout and a custom rule can both bar the same track;
         // choose the rule before the position so turning the board does not change it.
-        return std::tie(y.required, x.type, x.layer, x.layers, x.rule, x.rule_label, x.rule_severity, x.detail, x.pos.x, x.pos.y) <
-               std::tie(x.required, y.type, y.layer, y.layers, y.rule, y.rule_label, y.rule_severity, y.detail, y.pos.x, y.pos.y);
+        return std::tie(y.required, x.type, x.layer, x.layers, x.rule, x.rule_label, x.rule_severity, x.detail, x.pos.x, x.pos.y, x.hole_first) <
+               std::tie(x.required, y.type, y.layer, y.layers, y.rule, y.rule_label, y.rule_severity, y.detail, y.pos.x, y.pos.y, y.hole_first);
     });
     // KiCad looks at each layer, so a pair that is a short on one layer is a clearance finding too
     // where it is only too close on another (a bore, a padstack or an unused pad makes the copper
@@ -5958,7 +6609,44 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
                                             return !it->second;
                                         }),
                          res.violations.end());
-    for (auto& v : res.violations) v.severity = v.rule_severity.empty() ? rules.severity(v.type) : v.rule_severity;
+    if (!rules.exclusions.empty()) {
+        ExclusionPass pass(ck, opt.all_track_errors);
+        for (auto& v : res.violations) {
+            v.exclusion = pass.match(v);
+            if (v.exclusion == Violation::kUnconfirmed && v.excluded()) v.exclusion = Violation::kNotExcluded;  // by its rule
+        }
+    }
+    // KiCad lists copper before the hole. When both items have a hole it tests the
+    // smaller UUID's copper first and stops at the first hit, even if the other gap is
+    // smaller. Keep the native item order and the measured direction as a fallback.
+    const auto drilled = [&](ItemRef r) {
+        return r.kind == ItemKind::Via || (r.kind == ItemKind::Pad && board.pads[static_cast<std::size_t>(r.index)].has_hole());
+    };
+    const CheckerRules marker_rules(ck, opt.all_track_errors);
+    const MarkerFinder markers(board, ck.flash, marker_rules);
+    for (auto& v : res.violations) {
+        if (v.type != vt::kHoleClearance || !drilled(v.items[0]) || !drilled(v.items[1])) continue;
+        for (const Marker& m : markers.copper(v.items[0], v.items[1]).list) {
+            if (v.type != m.type) continue;
+            v.hole_first = ref_key(m.aux) == ref_key(v.items[0]);
+            break;
+        }
+    }
+    // An excluded finding has the board's severity, not its rule's (DRC_REPORT::WriteJsonReport).
+    for (auto& v : res.violations) {
+        if (v.type == vt::kNotAllowed && v.rule >= 0 && v.excluded() &&
+            v.items.front().kind == ItemKind::Zone && !ck.zone_origin_confirmed(v)) {
+            if (v.rule_severity == "exclusion") v.rule_severity.clear();
+            v.exclusion = Violation::kUnconfirmed;
+        }
+        if (v.exclusion == Violation::kUnconfirmed) ++res.exclusions_unconfirmed;
+        v.severity = v.rule_severity.empty() || v.excluded() ? rules.severity(v.type) : v.rule_severity;
+        res.excluded += v.excluded();
+    }
+
+    // Count every finding, then leave out the severities that are not wanted.
+    for (const auto& v : res.violations) ++res.by_severity[v.excluded() ? "exclusion" : v.severity];
+    if (opt.severities) select_severities(res, *opt.severities);
 
     if (opt.max_per_type) limit_per_type(res, *opt.max_per_type);
 
@@ -5999,8 +6687,8 @@ bool same_finding(const Violation& a, const Violation& b) {
            std::equal(a.items.begin(), a.items.end(), b.items.begin(),
                       [](ItemRef x, ItemRef y) { return ref_key(x) == ref_key(y); }) &&
            std::equal(a.path.begin(), a.path.end(), b.path.begin(), b.path.end(), same_vec) &&
-           std::tie(a.type, a.layer, a.rule, a.rule_label, a.severity, a.detail, a.ignored_spokes) ==
-           std::tie(b.type, b.layer, b.rule, b.rule_label, b.severity, b.detail, b.ignored_spokes) &&
+           std::tie(a.type, a.layer, a.rule, a.rule_label, a.severity, a.rule_severity, a.exclusion, a.under_min, a.hole_first, a.detail, a.ignored_spokes) ==
+           std::tie(b.type, b.layer, b.rule, b.rule_label, b.severity, b.rule_severity, b.exclusion, b.under_min, b.hole_first, b.detail, b.ignored_spokes) &&
            same_double(a.actual, b.actual) && same_double(a.gap, b.gap) &&
            same_double(a.required, b.required) && same_vec(a.pos, b.pos);
 }
@@ -6021,6 +6709,9 @@ bool same_result(const DrcResult& a, const DrcResult& b) {
            a.courtyards_unchecked == b.courtyards_unchecked &&
            a.bores_unreported == b.bores_unreported &&
            a.creepage_bores_unchecked == b.creepage_bores_unchecked &&
+           a.excluded == b.excluded &&
+           a.exclusions_unconfirmed == b.exclusions_unconfirmed &&
+           a.by_severity == b.by_severity &&
            std::equal(a.violations.begin(), a.violations.end(),
                       b.violations.begin(), b.violations.end(), same_finding);
 }
