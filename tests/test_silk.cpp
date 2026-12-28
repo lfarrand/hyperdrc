@@ -78,6 +78,20 @@ TEST_CASE("the first edge at a silk label can be an arc or a line", "[silk]") {
     }
 }
 
+TEST_CASE("an open edge prevents a closed cutout from clipping the silk check", "[silk]") {
+    const auto b = read_board(fixture("silk_open_outline.kicad_pcb"));
+    Rules r;
+    std::vector<std::string> notes;
+    apply_project(parse_json(fixture("silk_open_outline.kicad_pro")), r, notes);
+    const auto counts = count_by_type(run_drc(b, r));
+    REQUIRE(counts.size() == 4);
+    CHECK(counts.at(vt::kInvalidOutline) == 1);
+    CHECK(counts.at(vt::kDisabledLayer) == 1);
+    CHECK(counts.at(vt::kEdgeClearance) == 1);
+    CHECK(counts.at(vt::kSilkMask) == 1);
+    CHECK(count_by_type(check_sample(b, r)).at(vt::kSilkMask) == 1);
+}
+
 TEST_CASE("KiCad silk fixture checks fields, boxes, graphics, apertures and milled edges", "[silk]") {
     const auto b = read_board(fixture("silk.kicad_pcb"));
     Rules r;
@@ -257,6 +271,20 @@ TEST_CASE("A mask hit takes precedence over the same copper target", "[silk]") {
     const auto result = run_drc(b, r);
     CHECK(count_by_type(result).at(vt::kSilkMask) == 1);
     CHECK(count_by_type(result).at(vt::kSilkOverlap) == 1);
+}
+
+TEST_CASE("An ignored mask silk_clearance rule emits no violation", "[silk]") {
+    const auto b = silk_board(R"(
+        (footprint P1 (layer F.Cu) (at 10 10)
+          (pad 1 smd rect (size 2 2) (at 0 0) (layers F.Cu F.Mask)))
+        (gr_line (start 9 10) (end 11 10) (width 0.2) (layer F.SilkS))
+        (footprint P2 (layer B.Cu) (at 20 10)
+          (pad 1 smd rect (size 2 2) (at 0 0) (layers B.Cu B.Mask)))
+        (gr_line (start 19 10) (end 21 10) (width 0.2) (layer B.SilkS)))");
+    const auto r = silk_rules(R"(
+        (rule ign_f (layer F.Mask) (severity ignore) (constraint silk_clearance (min 0.2mm)))
+        (rule ign_b (layer B.Mask) (severity ignore) (constraint silk_clearance (min 0.2mm))))");
+    CHECK(check_sample(b, r).violations.empty());
 }
 
 TEST_CASE("An ignored mask silk_clearance rule blocks overlapping outer-copper silk hits without blocking non-overlapping gaps", "[silk]") {

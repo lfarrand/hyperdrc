@@ -223,16 +223,12 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         mm_member(*r, "min_copper_edge_clearance", rules.edge_clearance);
         if (const Json* n = r->get("min_resolved_spokes"); n && n->is_number() && n->number >= 0 && n->number <= 99)
             rules.min_resolved_spokes = static_cast<int>(n->number);
-        if (const Json* h = r->get("use_height_for_length_calcs"); h && h->type == Json::Type::Bool)
-            rules.use_height_for_length_calcs = h->boolean;
         // KiCad keeps its default for a value outside 0.1 um to 1 mm.
         if (double err = 0; mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
         // KiCad: from 0 to 25 mm, and a value out of that range is not used.
         double groove = 0;
         if (mm_member(*r, "min_groove_width", groove) && groove <= 25e6) rules.min_groove_width = groove;
         if (mm_member(*r, "solder_mask_to_copper_clearance", value) && value <= 25000000) rules.mask_to_copper = value;
-        double err = 0;
-        if (mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
     }
     if (const Json* sv = ds ? ds->get("rule_severities") : nullptr; sv && sv->is_object()) {
         for (const auto& [type, v] : sv->object)
