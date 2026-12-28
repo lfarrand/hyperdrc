@@ -76,8 +76,10 @@ narrow bore. HyperDRC marks the check incomplete if other copper is too close.
 CI checks the demo boards, the test boards, 200 fixed seeds and all previous failed seeds in
 [the regression list](tools/parity_seeds.json). A missed or extra
 finding fails the comparison. CI reports the results for the private MPS Switching Cell
-board separately. The job publishes only fixed labels and summary numbers. Each
-creepage model has its own row. If a run fails, times out or is incomplete, the
+board separately. The job publishes only fixed labels and summary numbers.
+The comparison reports how many copper graphics the reader skipped on each
+snapshot, even when other items make the check incomplete.
+Each creepage model has its own row. If a run fails, times out or is incomplete, the
 row gives its status instead of a finding count. Both the CI job and
 [`creepage_summary.py`](tools/creepage_summary.py) reject missing or invalid
 reports and measurements. The summary counts active findings, including those

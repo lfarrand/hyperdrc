@@ -1406,10 +1406,12 @@ order that KiCad selects before it places a footprint. In the old format,
 the rule still sees an arc when its rounded points lie on a line.
 
 **Review on 2026-12-27.** The combined comparison passed in run 52145053580.
-The `mps-board` summary does not give a count of unchecked copper graphics.
-Use a complete comparison of the private board (`complete: true` in the report).
-Alternatively, add a dedicated counter to `tools/private_summary.py` and verify
-that it reports 0 unchecked copper graphics. Publish only the total.
+That run's `mps-board` summary did not count unchecked copper graphics.
+
+**Private board verification pending.** The comparison in `tools/private_summary.py`
+now reports the total from `stats.copper_graphics_not_checked` for each snapshot.
+Verify a complete comparison (`complete: true`) or an explicit total of 0 unchecked
+copper graphics in `mps-board`. A missing count gives no evidence. Publish only the total.
 The creepage note belongs to item 102.
 
 Found in KiCad's code and reproduced: a ring is not measured exactly (`SHAPE_ARC::Collide`), a

@@ -1966,7 +1966,8 @@ NO_EXCLUSIONS = {"in_project": 0, "excluded": 0, "unconfirmed": 0}
 CHECKED = {"zones_not_checked": 0, "net_lengths_unchecked": 0, "pair_gaps_unchecked": 0,
            "pair_lengths_unchecked": 0, "track_lengths_unchecked": 0,
            "track_joints_unchecked": 0, "annular_widths_unchecked": 0,
-           "items_not_checked": 0, "text_thickness_unchecked": 0, "courtyards_not_checked": 0}
+           "items_not_checked": 0, "copper_graphics_not_checked": 0,
+           "text_thickness_unchecked": 0, "courtyards_not_checked": 0}
 
 
 class PrivateSummaryTests(unittest.TestCase):
@@ -2187,6 +2188,80 @@ class PrivateSummaryTests(unittest.TestCase):
                 check(dict(report, stats=dict(report["stats"], **{key: value})))
             check(dict(report, stats={k: v for k, v in report["stats"].items() if k != key}))
 
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_unchecked_copper_graphics_count_items_even_when_notes_are_grouped(self):
+        # One supported line, two empty polygons, two unsupported fills and
+        # two copper lines in one scaled footprint. Neither text counts.
+        board = """(kicad_pcb (version 20241229)
+          (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+          (gr_text "private" (at 0 0) (layer "F.Cu"))
+          (gr_line (start 0 0) (end 1 0) (layer "F.Cu"))
+          (gr_poly (pts) (layer "F.Cu"))
+          (gr_rect (start 0 0) (end 2 2) (fill) (layer "B.Cu"))
+          (footprint "F" (layer "F.Cu") (at 0 0)
+            (fp_poly (pts) (layer "B.Cu"))
+            (fp_rect (start 0 0) (end 2 2) (fill (solid)) (layer "F.Cu")))
+          (footprint "S" (layer "F.Cu") (transform (translate 1 1) (scale 2 2))
+            (fp_line (start 0 0) (end 1 0) (layer "F.Cu"))
+            (fp_line (start 0 0) (end 1 0) (layer "B.Cu"))
+            (fp_line (start 0 0) (end 1 0) (layer "F.CrtYd"))
+            (fp_text user "private" (at 0 0) (layer "F.Cu"))))"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = private_summary.Path(folder, "graphics.kicad_pcb")
+            path.write_text(board, encoding="utf-8")
+            proc = subprocess.run([os.environ["HD_BIN"], "--input", path, "--report", "-", "-q"],
+                                  capture_output=True, text=True)
+        self.assertIn(proc.returncode, (2, 3))
+        report = json.loads(proc.stdout)
+        self.assertIs(report["complete"], False)
+        self.assertEqual(report["stats"]["graphics"], 1)
+        self.assertEqual(report["stats"]["items_not_checked"], 9)
+        self.assertEqual(report["stats"]["copper_graphics_not_checked"], 6)
+        with mock.patch.object(bench, "bench_board", return_value=dict(hyperdrc_exit_code=proc.returncode)), \
+                mock.patch.object(bench, "read_report", return_value=report):
+            self.assertEqual(private_summary.comparison(path),
+                             (False, "Comparison incomplete. Unchecked copper graphics 6."))
+
+    def test_partial_comparisons_publish_only_valid_graphics_totals(self):
+        secret = "synthetic-private-text"
+        stats = dict(items_not_checked=5, copper_graphics_not_checked=0)
+        report = dict(complete=False, checks=ALL_CHECKS, stats=stats, source=secret,
+                      notes=["footprint graphics on copper layers not checked yet " + secret,
+                             "creepage not fully checked: 42 graphics or text item(s) on copper layers " + secret],
+                      custom_rules=dict(rules=[dict(name=secret)]), violations=[])
+        finding = dict(type="track_dangling", severity="warning", pos=[123, 456],
+                       items=[dict(net=secret, uuid=secret)], rule=secret)
+        live = dict(report, stats=dict(stats, copper_graphics_not_checked=5), violations=[finding])
+        row = dict(hyperdrc_exit_code=3)
+
+        def compare(first, pinned):
+            out = io.StringIO()
+            with mock.patch.object(private_summary.Path, "rglob", return_value=[private_summary.Path(secret)]), \
+                    mock.patch.object(bench, "bench_board", side_effect=[first, dict(hyperdrc_exit_code=2)]), \
+                    mock.patch.object(bench, "read_report", side_effect=[pinned, live]), \
+                    redirect_stdout(out), redirect_stderr(out):
+                self.assertEqual(private_summary.main("compare"), 1)
+            self.assertNotIn(secret, out.getvalue())
+            return out.getvalue().splitlines()
+
+        self.assertEqual(compare(row, report), [
+            "### Pinned", "Comparison incomplete. Unchecked copper graphics 0.",
+            "### Live", "Comparison incomplete. Unchecked copper graphics 5."])
+        for key in stats:
+            for bad in (None, False, -1, 1.5, secret, 2**64):
+                invalid = dict(report, stats=dict(stats, **{key: bad}))
+                self.assertEqual(compare(row, invalid)[0], "Pinned check failed.")
+            missing = dict(report, stats={k: v for k, v in stats.items() if k != key})
+            self.assertEqual(compare(row, missing)[0], "Pinned check failed.")
+        inconsistent = dict(report, stats=dict(stats, copper_graphics_not_checked=6))
+        self.assertEqual(compare(row, inconsistent)[0], "Pinned check failed.")
+        for bad in (dict(row, error=secret), *(dict(hyperdrc_exit_code=c) for c in (0, 1, 2.0, 5, False, None))):
+            self.assertEqual(compare(bad, report)[1], "Comparison incomplete.")
+        for invalid in (dict(report, complete=0), dict(report, checks=None), dict(report, baseline={}),
+                        dict(report, checks=dict(ALL_CHECKS, not_checked=[secret])),
+                        dict(report, checks=dict(ALL_CHECKS, checked=["track_width"]))):
+            self.assertEqual(compare(row, invalid)[1], "Comparison incomplete.")
+
     def test_comparison_rejects_bad_results_and_keeps_the_next_row(self):
         secret = "synthetic-private-text"
         report = {"complete": True, "counts": {}, "violations": [], "custom_rules": None,
@@ -2207,6 +2282,7 @@ class PrivateSummaryTests(unittest.TestCase):
             text = out.getvalue()
             self.assertNotIn(secret, text)
             self.assertEqual(text.count("Matched 0"), 1)
+            self.assertEqual(text.count("Unchecked copper graphics 0."), 1)
             self.assertIn("### Live\nMatched 0", text)
         with mock.patch.object(private_summary.Path, "rglob") as scan:
             self.assertEqual(private_summary.main(secret), 1)
@@ -2321,7 +2397,9 @@ class PrivateSummaryTests(unittest.TestCase):
                 mock.patch.object(bench, "bench_board", side_effect=compare), \
                 mock.patch.object(bench, "read_report", return_value=report), \
                 mock.patch.object(creepage_summary, "run", return_value=(2, report, 1.0, 2.0)):
-            self.assertIn("pairs tested 17", check("compare", 0))
+            comparison = check("compare", 0)
+            self.assertIn("pairs tested 17", comparison)
+            self.assertEqual(comparison.count("Unchecked copper graphics 0."), 2)
             self.assertIn("1 applied", check("creepage", 0))
             for result, status in [((1, None, 1, 1), "failed (exit 1)"), ((secret, None, 1, 1), "check failed"),
                                    ((None, None, -1, 1), "check failed"), ((2, report, 1, float("nan")), "check failed")]:

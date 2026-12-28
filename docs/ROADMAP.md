@@ -72,8 +72,8 @@ Items 1 to 20 (planned 2026-11-18):
   isolated copper and starved thermals. CI passed on `271cac2c`. Items 7 to 9
   stay open for the checks in [the plan](PLAN.md).
 - **D. Copper graphics and text** (10 to 12). Item 10 needs a complete comparison
-  of the private board (`complete: true`). Alternatively, add a dedicated counter
-  to `tools/private_summary.py` and verify that it reports 0 unchecked copper graphics.
+  of the private board (`complete: true`) or a verified total of 0 unchecked copper
+  graphics in the `mps-board` comparison summary.
   HyperDRC checks text height, mirroring and stroke thickness. Item 11 remains
   open for outline fonts when KiCad regenerates the glyphs. Copper text
   geometry awaits item 11.

@@ -444,6 +444,7 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
        << ", \"graphics\": " << b.graphics.size() << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
        << ", \"items_not_checked\": " << b.items_not_checked
+       << ", \"copper_graphics_not_checked\": " << b.copper_graphics_not_checked
        << ", \"courtyards_not_checked\": " << r.courtyards_unchecked
        << ", \"creepage_pairs\": " << r.creepage_pairs << ", \"creepage_searches\": " << r.creepage_searches << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
