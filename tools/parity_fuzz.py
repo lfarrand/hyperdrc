@@ -2971,11 +2971,14 @@ def write_corpus(folder, cli, runner=subprocess.run):
 # answer can hold for many lengths (seed 125 on macOS), for all lengths with default fastbins
 # (seed 104061128 on Linux when tcache_count=0 leaves LIFO fastbins active), or for all lengths
 # tried with the normal allocator (seed 103941488 on Linux, 1 to 15), so all three vary together.
-VARIANTS = list(zip(
-    [1, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110],
-    [0, 2, None, 1] * 3,
-    [0, None, None, None, None, None, None, None, 0, None, None, None],
-))
+# On Ubuntu 24.04, seed 0 has eight padless groups. KiCad 10.0.9 gave the
+# matching net assignment at lengths 58 to 60 with tcache_count=128.
+VARIANTS = [
+    # folder length, tcache_count, mxfast
+    (1, 0, 0), (3, 2, None), (6, None, None), (10, 1, None),
+    (15, 0, None), (21, 2, None), (28, None, None), (36, 1, None),
+    (45, 0, 0), (59, 128, None), (60, 2, None), (80, None, None), (110, 1, None),
+]
 
 
 def load_ignore(path=IGNORE_FILE):
