@@ -1292,6 +1292,31 @@ TEST_CASE("creepage: KiCad's model counts an unplated pad with no copper left as
     CHECK(distances(1.0) == std::vector<double>{0.67});
 }
 
+TEST_CASE("creepage: disabled copper extends the net box without adding a path", "[creepage][drc][groove]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 40, 30).segment(20.8, 14, 20.8, 16, 0.2, "B.Cu", "HV");
+    p.raw(R"((footprint "L:H1" (layer "F.Cu") (at 20 15) (pad "" np_thru_hole circle (at 0 0)
+              (size 0.5 0.5) (drill 0.5) (layers "*.Cu" "*.Mask"))))");
+    // The hole alone does not extend the box of net zero. Both distant items must count.
+    auto paths = [&] { return creepage(grooves(read_board(p.str()), 0.5, 1)); };
+    CHECK(paths().empty());
+    SECTION("board graphic and pad on a disabled layer") {
+        p.raw(R"((gr_circle (center 5 5) (end 6 5) (stroke (width 0.2)) (fill yes) (layer "In6.Cu")))");
+        CHECK(paths().empty());
+        p.raw(pad("P1", 35, 25, 1, 1, "", "\"In6.Cu\""));
+    }
+    SECTION("track and via on disabled layers") {
+        p.segment(5, 5, 6, 5, 0.2, "In6.Cu", "");
+        CHECK(paths().empty());
+        p.via(35, 25, 0.6, 0.3, "", "In6.Cu", "In8.Cu", "buried");
+    }
+    const auto found = paths();
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].actual == Approx(0.45 * MM).margin(1));
+    const Board b = read_board(p.str());
+    CHECK(creepage(check(b, with_rules(b, kHv), false)).empty());
+}
+
 TEST_CASE("creepage: a custom rule for the board edge sees the pad of an unplated slot", "[drc][groove]") {
     // The slot is an edge, and the item is a pad (KiCad's A.Type).
     Pcb p(false);
