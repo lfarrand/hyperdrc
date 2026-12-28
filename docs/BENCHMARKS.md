@@ -1,5 +1,39 @@
 # Benchmarks
 
+## Physical creepage at a blocked corner on 2026-12-28
+
+We replayed the 114-byte `fuzz_creepage` input `6525b9a5` on macOS arm64
+with Apple Clang 21, Release. A repeated corner lies on two point barriers.
+The solver used to probe the same blocked intervals for each crossing to
+the other face. It now reuses the ranges visible from each corner and
+tests boxes directly on small surfaces.
+
+We alternated five runs of each build. The table gives median process CPU
+time (user plus system) in ms. Other builds ran throughout.
+
+| Case | `e53e08c` | With changes |
+|---|---:|---:|
+| Narrow board unit test, one search and one network | 804 | 58 |
+| Full input through the Release fuzz harness, without sanitizers | 2,480 | 165 |
+
+On the 44 existing `tests/kicad/*creep*.kicad_pcb` boards with `--threads 1 --timing`,
+median total elapsed time in the physical creepage stage fell from 159.4 to
+106.4 ms over five runs. System load made individual timings variable.
+The sum of median whole-process instruction counts from five runs per board
+with macOS `/usr/bin/time -l` fell 12.0%. Four counts rose, on `creep_round`
+(0.50%), `creep_arcs` (0.83%), `creep_rounded_slot` (1.01%) and
+`creep_joined_slots` (1.08%). These counts are separate from the CI budgets.
+After removing run details, the reports matched between builds on all 44
+boards in each model.
+
+The new `creep_wall_visibility` board places two pads on opposite faces with
+two staggered slots between them. Both builds measured 7.296074 mm in the
+physical model. KiCad checks each face separately and found no creepage
+violation. In KiCad's model, the macOS build matched 331 findings on all
+45 boards against KiCad 10.0.9 reports from Linux. There were no missed or
+extra findings or severity differences. The existing unconfirmed exclusion
+on `exclusion_creepage_tie` remained. We did not run the private board.
+
 ## Four nightly parity fixes on 2026-12-28
 
 We compared `79650246` with the fixes for four seeds from run 52239740761.

@@ -2981,6 +2981,17 @@ def creep_slot():
     return b
 
 
+def creep_wall_visibility():
+    """Opposite faces, with two staggered slots blocking straight paths to the wall.
+    The physical model probes the same corner from several candidate crossings."""
+    b = creep_board("creep_wall_visibility", HV_RULE.replace("6mm", "15mm"), outline=(0, 0, 10, 8))
+    smd_pad(b, "P1", 2, 3, 1, 1, "HV", shape="circle")
+    smd_pad(b, "P2", 8, 4, 1, 1, "LV", shape="circle", layer="B")
+    edge_rect(b, 4, 1.5, 5, 6.5)
+    edge_rect(b, 6, 3, 7, 7)
+    return b
+
+
 def creep_npth():
     """An unplated hole between two pads: round it."""
     b = creep_board("creep_npth", HV_RULE)
@@ -4629,7 +4640,7 @@ REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_r
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
                           creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks,
-                          creep_rounded_slot, creep_two_slots, creep_joined_slots]
+                          creep_rounded_slot, creep_two_slots, creep_joined_slots, creep_wall_visibility]
 
 CREEPAGE_BOARDS = [creep_ties, creep_gap, creep_conditional, creep_slot, creep_npth, creep_npth_slot, creep_notch, creep_arcs,
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,

@@ -587,6 +587,12 @@
         "via_dangling/warning": 1
       }
     },
+    "creep_wall_visibility": {
+      "why": "The pads are on opposite faces, so KiCad finds no creepage violation. In the physical model two staggered slots block straight paths from corners to the wall.",
+      "kicad": {
+        "nonmirrored_text_on_back_layer/warning": 1
+      }
+    },
     "creep_zero_tracks": {
       "why": "tracks of no length: KiCad holds one as a segment, not as a circle, and a segment's connections to round walls, slots and arcs are others: no path past a round cutout, 1.2797 mm round a hole, 2.9474 mm round a slot, no path to an arc 0.5 mm away",
       "kicad": {

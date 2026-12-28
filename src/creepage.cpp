@@ -396,8 +396,10 @@ public:
                 add(kRound, oi, 0, ob.a, ob.b, ob.r + kReach + ob.kicad_error);
             }
         }
+        // On small surfaces a single probe can walk hundreds of cells to
+        // find a handful of edges. Test their boxes directly instead.
+        if (items_.empty() || (!s.kicad && items_.size() <= 16)) return;
         seen_.assign(items_.size(), 0);
-        if (items_.empty()) return;
         double x0 = kInf, y0 = kInf, x1 = -kInf, y1 = -kInf;
         for (const Box& b : boxes) {
             x0 = std::min(x0, b.x0);
@@ -427,18 +429,22 @@ public:
     template <class F>
     void near(Vec u, Vec v, F&& fn) const {
         if (items_.empty()) return;
+        const double x0 = std::min(u.x, v.x), y0 = std::min(u.y, v.y), x1 = std::max(u.x, v.x), y1 = std::max(u.y, v.y);
+        auto overlaps = [&](const Box& b) { return b.x0 <= x1 && b.x1 >= x0 && b.y0 <= y1 && b.y1 >= y0; };
+        if (cells_.empty()) {
+            for (std::size_t i = 0; i < items_.size(); ++i)
+                if (overlaps(boxes_[i])) fn(items_[i]);
+            return;
+        }
         if (++epoch_ == 0) {  // wrapped: forget every mark
             std::fill(seen_.begin(), seen_.end(), 0);
             epoch_ = 1;
         }
-        const double x0 = std::min(u.x, v.x), y0 = std::min(u.y, v.y), x1 = std::max(u.x, v.x), y1 = std::max(u.y, v.y);
         along(u, v, 1, [&](std::size_t k) {
             for (std::uint32_t i : cells_[k]) {
                 if (seen_[i] == epoch_) continue;
                 seen_[i] = epoch_;
-                const Box& b = boxes_[i];
-                if (b.x0 > x1 || b.x1 < x0 || b.y0 > y1 || b.y1 < y0) continue;
-                hits_.push_back(i);
+                if (overlaps(boxes_[i])) hits_.push_back(i);
             }
         });
         std::vector<std::uint32_t> hits;
@@ -1369,6 +1375,11 @@ private:
         double c0 = kInf, c1 = -kInf;
     };
 
+    // Both faces have the same obstacles. A corner's reachable ranges on one
+    // wall piece depend only on its position and the interval searched (the
+    // whole piece or a fixed end). Cache the ranges, never the graph nodes.
+    using PointRanges = std::map<std::tuple<double, double, double, double>, std::vector<WallCand>>;
+
     // A group's copper on one face near a wall piece.
     //   cores: those that can be nearest to some point of the piece within the limit: their
     //   distance to the piece is at most both the limit and the most any core is from all of it.
@@ -1580,6 +1591,7 @@ private:
                 far[i] = network_ ? 2 * bridge > limit_ + kTol
                                   : std::min(gap_to(0), bridge) + std::min(gap_to(1), bridge) > limit_ + kTol;
             }
+            std::vector<PointRanges> point_ranges(np);
             // Each group end's copper near each piece, made when first needed.
             std::vector<std::unique_ptr<Local>> near[2] = {std::vector<std::unique_ptr<Local>>(ends[0].size() * np),
                                                            std::vector<std::unique_ptr<Local>>(ends[1].size() * np)};
@@ -1613,7 +1625,8 @@ private:
                                     for (int fb = 0; fb < 2; ++fb) {
                                         double lo1, hi1, lo2, hi2;
                                         if (!end_range(ea, loop, L, i, fa, lo1, hi1) || !end_range(eb, loop, L, j, fb, lo2, hi2)) continue;
-                                        cross_wall(ea, eb, A, B, base, lo1, hi1, lo2, hi2, local(0, a, i), local(1, b, j));
+                                        cross_wall(ea, eb, A, B, base, lo1, hi1, lo2, hi2, local(0, a, i), local(1, b, j),
+                                                   point_ranges[i], point_ranges[j]);
                                     }
                             }
                         }
@@ -1868,7 +1881,7 @@ private:
     // A path that only just gets past the thing in the way touches its corner or its side, and
     // is found from there too.
     void reachable(const End& e, const WallPiece& W, const WallCand& k, std::vector<WallCand>& out) const {
-        if (k.kind == WallCand::kInside || (k.kind == WallCand::kWhole && e.kind != End::kPoint)) {
+        if (k.kind == WallCand::kInside) {
             out.push_back(k);
             return;
         }
@@ -1922,6 +1935,7 @@ private:
                 any = false;
                 return;
             }
+            if (p.s == q.s) return keep(p, q);  // subdividing a fixed end repeats this probe
             const Probe m = probe((p.s + q.s) / 2);
             self(self, p, m, depth - 1);
             self(self, m, q, depth - 1);
@@ -1931,7 +1945,7 @@ private:
     }
 
     void cross_wall(const End& ea, const End& eb, const WallPiece& A, const WallPiece& B, double base, double lo1,
-                    double hi1, double lo2, double hi2, Local* na, Local* nb) {
+                    double hi1, double lo2, double hi2, Local* na, Local* nb, PointRanges& points_a, PointRanges& points_b) {
         const double T = surface_.thickness;
         // The crossing from A.at(s1) to B.at(s2) as graph edges, with each end's straight legs
         // that are clear; `ka` and `kb` are the parts of the ends it was found for. Returns the
@@ -2048,19 +2062,26 @@ private:
         const double rest = std::min((na ? na->omitted : kInf) + least_b, least_a + (nb ? nb->omitted : kInf)) + T;
         if (lost >= best - kTol && ((wa && wb) || rest >= best)) return;
         // Then with all copper within the limit that can be reached.
-        auto all = [&](const End& e, int f, const WallPiece& W, double lo, double hi, Local* n, std::vector<WallCand>& own) -> const std::vector<WallCand>& {
-            if (n && n->all) return *n->all;
-            std::vector<WallCand> found;
-            wall_cands(e, f, W, lo, hi, n ? &groups_[static_cast<std::size_t>(e.id)].cores[f] : nullptr, n ? &n->polys : nullptr, found);
-            for (const WallCand& k : found) reachable(e, W, k, own);
-            if (!n) return own;
-            n->all = std::make_unique<std::vector<WallCand>>(std::move(own));
+        auto all = [&](const End& e, int f, const WallPiece& W, double lo, double hi, Local* n, PointRanges& points,
+                       const std::vector<WallCand>& candidates) -> const std::vector<WallCand>& {
+            if (e.kind == End::kCircle) return candidates;
+            if (e.kind == End::kPoint) {
+                auto [it, fresh] = points.try_emplace({e.p.x, e.p.y, lo, hi});
+                if (fresh)
+                    for (const WallCand& k : candidates) reachable(e, W, k, it->second);
+                return it->second;
+            }
+            if (!n->all) {
+                n->all = std::make_unique<std::vector<WallCand>>();
+                std::vector<WallCand> found;
+                wall_cands(e, f, W, lo, hi, &groups_[static_cast<std::size_t>(e.id)].cores[f], &n->polys, found);
+                for (const WallCand& k : found) reachable(e, W, k, *n->all);
+            }
             return *n->all;
         };
-        std::vector<WallCand> oa, ob;
-        const std::vector<WallCand>& ra = all(ea, 0, A, lo1, hi1, na, oa);
+        const std::vector<WallCand>& ra = all(ea, 0, A, lo1, hi1, na, points_a, ca);
         if (ra.empty()) return;
-        const std::vector<WallCand>& rb = all(eb, 1, B, lo2, hi2, nb, ob);
+        const std::vector<WallCand>& rb = all(eb, 1, B, lo2, hi2, nb, points_b, cb);
         search(ra, rb, true, std::numeric_limits<int>::max());
     }
 

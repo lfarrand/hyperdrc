@@ -1064,7 +1064,9 @@ is never built: cores further than the limit from every other conductor's box, a
 lower bound (to the source or a bridge, and to the target or a bridge) is over it, wall pieces
 no path can reach. Cores sit on a grid as wide as the limit, so every query sees only those
 that can matter; big polygons get a banded point-in-polygon index. Barriers, outline edges
-and obstacles sit on a grid too, so testing a straight step looks only at those near it. A
+and obstacles sit on a grid too. For up to 16 entries in the physical model, the engine
+tests their boxes directly. Both faces share the same obstacles, so each wall piece reuses
+the ranges visible from a corner at the same position over the same interval. A
 wall crossing whose end is a conductor sees only the conductor's cores that can be nearest to
 that wall piece, and is skipped when the conductor's nearest core (from the grid) is out of
 reach. Barriers (zero-width lines

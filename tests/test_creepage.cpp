@@ -558,6 +558,42 @@ TEST_CASE("creepage: round a hole on one face, then over the edge, or down its w
     CHECK(std::abs(shortest(s, 20 * MM).distance - std::min(edge4, helix4)) < kExact);
 }
 
+TEST_CASE("creepage: coincident conductors and blocked corners on a narrow board", "[creepage][walls]") {
+    // fuzz_creepage 6525b9a5. The repeated tip is also a point barrier. The bridges
+    // activate both faces, so every crossing has to respect that barrier.
+    Surface s;
+    const Vec tip{-5655000, -5655000}, base{-12594000, -12594000};
+    s.outline = {tip, tip, {-12567000, base.y}, base};
+    s.thickness = 400000;
+    s.obstacles = {{base, base, 701000, {}}};
+    s.source = s.target = {{base, base, 700000, {}}};
+    const Vec side{base.x, tip.y};
+    s.bridges = {{{side, side, 2050000, {}}}, {{tip, tip, 2050000, {}, 1}}};
+    s.barriers = {{tip, tip}, {tip, tip}};
+    constexpr double limit = 16500000;
+    const Result r = shortest(s, limit);
+    REQUIRE(r.found);
+    CHECK(r.distance == 0);
+    const Network net(s, {s.source, s.target, s.bridges[0], s.bridges[1]}, limit);
+    const Result across = net.shortest(0, 3, limit);
+    REQUIRE(across.found);
+    CHECK(crosses_wall(across));
+    CHECK(std::abs(across.distance - 7074545.109) < kExact);
+}
+
+TEST_CASE("creepage: a point barrier blocks at half a nanometre with or without the grid", "[creepage]") {
+    Surface s;
+    s.source = {disc(0, 0, 0.5)};
+    s.target = {disc(10, 0, 0.5)};
+    for (std::size_t count : {16u, 17u}) {
+        const Vec on{5 * MM, 0.5}, off{5 * MM, 0.501};
+        s.barriers.assign(count, {on, on});
+        CHECK_FALSE(shortest(s, 10 * MM).found);
+        s.barriers.assign(count, {off, off});
+        CHECK(shortest(s, 10 * MM).distance == 9 * MM);
+    }
+}
+
 TEST_CASE("creepage: barriers block paths and aren't turned round", "[creepage]") {
     // KiCad's model: a track's centre line between the conductors may not be crossed or touched,
     // and the path may not bend round its ends.
