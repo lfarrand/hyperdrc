@@ -57,8 +57,9 @@ def said(finding):
     items = [] if finding["type"] == "creepage" else [
         (i["uuid"], i["description"], i["pos"]["x"], i["pos"]["y"]) for i in finding["items"]]
     # KiCad collects length, skew, via-count and connection-width items in std::set/unordered_set,
-    # so their order depends on heap addresses. Compare the exact items independent of order.
-    if finding["type"] in ("length_out_of_range", "skew_out_of_range", "too_many_vias", "connection_width"):
+    # so their order depends on heap addresses. KiCad can visit either mask aperture first.
+    # Compare all item descriptions and positions independent of that order.
+    if finding["type"] in ("length_out_of_range", "skew_out_of_range", "too_many_vias", "connection_width", "solder_mask_bridge"):
         items.sort()
     return (finding["severity"], ACTUAL.sub("", finding["description"]), items)
 

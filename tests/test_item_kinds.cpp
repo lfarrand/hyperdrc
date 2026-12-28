@@ -66,7 +66,6 @@ const std::string kDimension =
     " (effects (font (size 1 1) (thickness 0.15)))))";
 
 const std::vector<Sample>& board_samples() {
-    static const std::string text = "text on copper layers not checked yet";
     static const std::vector<Sample> s = {
         {"segment", "(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (net \"A\"))", ""},
         {"via", "(via (at 5 5) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net \"A\"))", ""},
@@ -81,8 +80,8 @@ const std::vector<Sample>& board_samples() {
         {"gr_poly", "(gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (stroke (width 0.2) (type solid)) (fill yes) (layer \"L\"))", ""},
         {"gr_rect", "(gr_rect (start 0 0) (end 1 1) (stroke (width 0.2) (type solid)) (fill no) (layer \"L\"))", ""},
         {"gr_curve", "(gr_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 2 1)) (stroke (width 0.2) (type solid)) (layer \"L\"))", ""},
-        {"gr_text", "(gr_text \"x\" (at 0 0 0) (layer \"L\") (effects (font (size 1 1))))", text},
-        {"gr_text_box", "(gr_text_box \"x\" (start 0 0) (end 4 2) (layer \"L\"))", text},
+        {"gr_text", "(gr_text \"x\" (at 0 0 0) (layer \"L\") (effects (font (size 1 1))))", ""},
+        {"gr_text_box", "(gr_text_box \"x\" (start 0 0) (end 4 2) (layer \"L\"))", ""},
         {"dimension", kDimension, "dimensions on copper layers not checked yet"},
         {"table", kTable, "tables on copper layers not checked yet"},
         {"barcode", kBarcode, "barcodes on copper layers not checked yet"},
@@ -111,7 +110,6 @@ const std::vector<Sample>& board_samples() {
 }
 
 const std::vector<Sample>& footprint_samples() {
-    static const std::string text = "footprint text on copper layers not checked yet";
     static const std::vector<Sample> s = {
         {"fp_line", "(fp_line (start 0 0) (end 1 0) (stroke (width 0.2) (type solid)) (layer \"L\"))", ""},
         {"fp_rect", "(fp_rect (start 0 0) (end 1 1) (stroke (width 0.2) (type solid)) (fill no) (layer \"L\"))", ""},
@@ -119,9 +117,9 @@ const std::vector<Sample>& footprint_samples() {
         {"fp_arc", "(fp_arc (start 0 0) (mid 1 1) (end 2 0) (stroke (width 0.2) (type solid)) (layer \"L\"))", ""},
         {"fp_poly", "(fp_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (stroke (width 0.2) (type solid)) (fill yes) (layer \"L\"))", ""},
         {"fp_curve", "(fp_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 2 1)) (stroke (width 0.2) (type solid)) (layer \"L\"))", ""},
-        {"fp_text_box", "(fp_text_box \"x\" (start 0 0) (end 4 2) (layer \"L\"))", "footprint text on copper layers not checked yet"},
-        {"property", "(property \"Value\" \"1k\" (at 0 0 0) (layer \"L\"))", text},
-        {"fp_text", "(fp_text user \"x\" (at 0 0 0) (layer \"L\"))", text},
+        {"fp_text_box", "(fp_text_box \"x\" (start 0 0) (end 4 2) (layer \"L\"))", ""},
+        {"property", "(property \"Value\" \"1k\" (at 0 0 0) (layer \"L\"))", ""},
+        {"fp_text", "(fp_text user \"x\" (at 0 0 0) (layer \"L\"))", ""},
         {"dimension", kDimension, "footprint dimensions on copper layers not checked yet"},
         {"table", kTable, "footprint tables on copper layers not checked yet"},
         {"barcode", kBarcode, "footprint barcodes on copper layers not checked yet"},
@@ -196,7 +194,7 @@ void check_samples(const std::vector<Sample>& samples, std::span<const FileItemK
         const Board silk = read_board(wrap(on_layer(s.text, "F.SilkS")));
         CHECK_FALSE(has_note(silk, "unknown item kind"));
         CHECK_FALSE(has_note(silk, "on copper layers not checked yet"));
-        CHECK(silk.items_not_checked == 0);
+        CHECK(silk.items_not_checked == counted);
         CHECK(silk.unread_copper == 0);
     }
     for (const FileItemKind& k : kinds) {
@@ -296,8 +294,8 @@ TEST_CASE("cli: an item that is not checked on copper keeps the board from being
             CHECK_THAT(copper.err, ContainsSubstring("note: " + s.note));
             CHECK_THAT(copper.out, ContainsSubstring("not checked yet: 1 items"));
             const Run silk = check("kind_silk.kicad_pcb", wrap(on_layer(s.text, "B.SilkS")), {"-v"});
-            CHECK(silk.rc == kExitClean);
-            CHECK_THAT(silk.out, !ContainsSubstring("not checked yet"));
+            CHECK(silk.rc == kExitIncomplete);
+            CHECK_THAT(silk.err, ContainsSubstring("silkscreen clearance not fully checked"));
             // A violation has priority: exit code 2, and the report still has the count.
             std::string text = wrap(on_layer(s.text, "B.Cu"));
             text.insert(text.rfind(')'), "(segment (start 0 0) (end 10 0) (width 0.25) (layer \"F.Cu\") (net \"A\"))"
@@ -312,12 +310,12 @@ TEST_CASE("cli: an item that is not checked on copper keeps the board from being
     const Run back = check("kind_back.kicad_pcb", in_board(R"((gr_text "X" (layer B.Cu)))"), {"--report", "-"});
     CHECK(back.rc == kExitViolations);
     CHECK_THAT(back.out, ContainsSubstring("nonmirrored_text_on_back_layer"));
-    CHECK_THAT(back.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(back.out, ContainsSubstring("\"complete\": true"));
 }
 
 TEST_CASE("footprint layers use the parsed item", "[item_kinds]") {
     for (const char* body : {"(table (column_count 1))", "(barcode (layer F.Cu))", "(dimension (layer F.Cu))",
-                             "(fp_text_box \"text (layer F.SilkS)\" (start 0 0) (end 1 1))"}) {
+                             "(fp_text_box \"text (layer F.SilkS)\" (start 0 0) (end 1 1) (knockout yes))"}) {
         INFO(body);
         const Run r = check("unread_footprint.kicad_pcb", in_footprint(body), {"--report", "-"});
         CHECK(r.rc == kExitIncomplete);
@@ -388,11 +386,12 @@ TEST_CASE("copper graphics and text: the forms of the layer", "[item_kinds]") {
         INFO(l);
         const std::size_t count = std::string(l) == "(layers \"*.Cu\")" ? 0 : 1;
         CHECK(read_board(in_board(std::string("(gr_rect (start 0 0) (end 1 1) ") + l + ")")).graphics.size() == 1);
-        CHECK(on_board(std::string("(gr_text \"x\" (at 0 0) ") + l + ")") == 1);
+        const auto unchecked = std::string_view(l) == "(layer F.Cu)" ? 0u : 1u;
+        CHECK(on_board(std::string("(gr_text \"x\" (at 0 0) ") + l + ")") == unchecked);
         CHECK(on_board(std::string("(barcode (at 0 0) ") + l + ")") == 1);
         CHECK(read_board(in_footprint(std::string("(fp_rect (start 0 0) (end 1 1) ") + l + ")")).graphics.size() == count);
-        CHECK(in_fp(std::string("(fp_text user \"x\" (at 0 0) ") + l + ")") == 1);
-        CHECK(in_fp(std::string("(property \"Reference\" \"R1\" (at 0 0) ") + l + ")") == 1);
+        CHECK(in_fp(std::string("(fp_text user \"x\" (at 0 0) ") + l + ")") == unchecked);
+        CHECK(in_fp(std::string("(property \"Reference\" \"R1\" (at 0 0) ") + l + ")") == unchecked);
     }
     for (const char* l : {"(layers \"F.Mask\" \"F.Paste\")", "(layers)", "(layer)", "(layers (x \"F.Cu\"))", "(layer \"In7.Cu\")"}) {
         INFO(l);
@@ -402,21 +401,22 @@ TEST_CASE("copper graphics and text: the forms of the layer", "[item_kinds]") {
     }
     // No layer: kicad-cli 10.0.9 tests graphics and board text on F.Cu, and footprint text not.
     CHECK(read_board(in_board("(gr_line (start 0 0) (end 1 0))")).graphics.size() == 1);
-    CHECK(on_board("(gr_text \"x\" (at 0 0))") == 1);
+    CHECK(on_board("(gr_text \"x\" (at 0 0))") == 0);
     CHECK(read_board(in_footprint("(fp_line (start 0 0) (end 1 0))")).graphics.size() == 1);
     CHECK(in_fp("(fp_text user \"x\" (at 0 0))") == 0);
     // Hidden text: KiCad 10 shows and tests all board text; only a footprint's text can be hidden.
-    CHECK(on_board("(gr_text \"x\" (at 0 0) (layer \"F.Cu\") (effects (hide yes)))") == 1);
+    CHECK(on_board("(gr_text \"x\" (at 0 0) (layer \"F.Cu\") (effects (hide yes)))") == 0);
     const Board hidden = read_board(in_footprint("(fp_text user \"x\" (at 0 0) (layer \"F.Cu\") (hide yes))"));
     CHECK(hidden.items_not_checked == 0);
     CHECK_FALSE(has_note(hidden, "not checked yet"));
-    // Only the unread text counts.
+    // Rendered strokes enter the checks. Creepage still needs a count of them.
     const Board many = read_board(in_footprint("(fp_line (start 0 0) (end 1 0) (layer \"F.Cu\")) (fp_line (start 0 0) (end 1 0) (layer \"B.Cu\"))"
                                                " (fp_text user \"x\" (at 0 0) (layer \"F.Cu\"))"));
-    CHECK(many.items_not_checked == 1);
+    CHECK(many.items_not_checked == 0);
+    CHECK(many.copper_texts == 1);
     CHECK(many.graphics.size() == 2);
     CHECK_FALSE(has_note(many, "footprint graphics on copper layers not checked yet (at line"));
-    CHECK(has_note(many, "footprint text on copper layers not checked yet (at line"));
+    CHECK_FALSE(has_note(many, "footprint text on copper layers not checked yet (at line"));
 }
 
 TEST_CASE("a layer name with escapes is the layer that KiCad reads", "[item_kinds]") {
@@ -430,10 +430,10 @@ TEST_CASE("a layer name with escapes is the layer that KiCad reads", "[item_kind
                                         "(fp_text_box \"x\" (start 0 0) (end 1 1) " + layer + ")"}) {
             INFO(item);
             const Board b = read_board(in_footprint(item));
-            CHECK(b.items_not_checked == (copper ? 1 : 0));
-            CHECK(has_note(b, "footprint text on copper layers not checked yet") == copper);
+            CHECK(b.copper_texts == (copper ? 1 : 0));
+            CHECK(b.items_not_checked == 0);
         }
-        CHECK(read_board(in_board("(gr_text \"x\" (at 0 0) " + layer + ")")).items_not_checked == (copper ? 1 : 0));
+        CHECK(read_board(in_board("(gr_text \"x\" (at 0 0) " + layer + ")")).copper_texts == (copper ? 1 : 0));
         for (const Board& b : {read_board(in_board("(gr_line (start 0 0) (end 1 0) " + layer + ")")),
                                read_board(in_footprint("(fp_line (start 0 0) (end 1 0) " + layer + ")"))}) {
             REQUIRE(b.graphics.size() == (copper ? 1 : 0));
@@ -449,10 +449,10 @@ TEST_CASE("a layer name with escapes is the layer that KiCad reads", "[item_kind
             CHECK(b.zones[0].fills[0].poly.rings()[0].size() == 3);
         }
     }
-    // Text on copper, spelled in this way, keeps the board from being clean.
+    // An escaped layer name also enables the stroke checks.
     const Run r = check("escaped_text.kicad_pcb", in_footprint("(fp_text user \"x\" (at 0 0) (layer \"F\\x2eCu\"))"), {"--report", "-"});
-    CHECK(r.rc == kExitIncomplete);
-    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK(r.rc == 0);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": true"));
 }
 
 TEST_CASE("a zone fill's layer: other forms of the field, and none", "[item_kinds]") {

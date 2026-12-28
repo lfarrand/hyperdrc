@@ -384,15 +384,15 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | in progress |
 | 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/graphic.cpp`, `src/drc.cpp` | none | in progress |
 | 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | in progress |
-| 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
+| 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | in progress |
 | 13 | Courtyard checks | agent, CI | `src/courtyard.cpp`, `src/areas.cpp`, `src/drc.cpp` | none | in progress |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14 | in progress |
 | 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | done 2026-12-25 |
 | 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py`, `kicad_plugin/hyperdrc/serve_client.py`, `docs/BENCHMARKS.md` | 16, 1 | done 2026-12-27 |
 | 18 | Connection width, intersecting zones | agent, CI | `src/drc.cpp`, `src/connection_width.cpp`, `src/polyset.cpp`, `src/zone_outline.cpp`, `tools/bench.py` | 79 | in progress |
-| 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
-| 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
+| 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | in progress |
+| 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | in progress |
 | 21 | Nightly parity: the creepage differences | agent, CI | `src/kicad_creep.cpp`, `src/creepage.cpp`, `src/creepage_board.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-24 |
 | 22 | Nightly parity: the extra `hole_to_hole` findings | agent, CI | `src/drc.cpp`, `src/kicad_int.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-23 |
 | 23 | Nightly parity: the five single seeds | agent, CI | `src/kicad_arc.cpp`, `src/board.cpp`, `src/pad.cpp`, `tools/parity_fuzz.py`, `tests/kicad` | none | done 2026-12-24 |
@@ -453,8 +453,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 78 | Tuning profiles | agent, CI | `src/project.cpp`, `src/length.cpp`, `src/drc.cpp` | 72 | in progress |
 | 79 | A polygon union: the options, measured | agent, CI | `src/polyset.cpp` (new), `third_party` (new), `NOTICE` | none | done 2026-12-25 |
 | 80 | `copper_sliver` | agent, CI | `src/polyset.cpp`, `src/drc.cpp` | 79 | in progress |
-| 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | not started |
-| 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | not started |
+| 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | in progress |
+| 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | in progress |
 | 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79 | in progress |
 | 84 | Backdrills and post-machined layers | agent, CI | `src/machining.cpp`, `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | in progress |
 | 85 | `track_not_centered_on_via` | agent, CI | `src/via_centre.cpp`, `src/connectivity.cpp`, `src/drc.cpp` | none | in progress |
@@ -562,7 +562,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 64 done, 32 in progress, 1 ready, 26 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 18, 24, 26, 27, 34, 46, 47, 48, 49, 64, 69, 72, 73, 74, 75, 76, 77, 78, 80, 83, 84, 85, 99, 104, 113. Ready now: 87.
+123 items: 64 done, 37 in progress, 1 ready, 21 waiting. In progress: 7, 8, 9, 10, 11, 12, 13, 15, 18, 19, 20, 24, 26, 27, 34, 46, 47, 48, 49, 64, 69, 72, 73, 74, 75, 76, 77, 78, 80, 81, 82, 83, 84, 85, 99, 104, 113. Ready now: 87.
 
 ```mermaid
 flowchart LR
@@ -588,7 +588,7 @@ flowchart LR
   subgraph gD ["D: Copper graphics and text"]
     i10["10 Copper graphics"]:::busy
     i11["11 Text items: sizes and mirroring"]:::busy
-    i12["12 Copper text geometry"]:::waiting
+    i12["12 Copper text geometry"]:::busy
   end
   subgraph gE ["E: Courtyards"]
     i13["13 Courtyard checks"]:::busy
@@ -603,8 +603,8 @@ flowchart LR
   end
   subgraph gH ["H: Neck width, silkscreen, solder mask"]
     i18["18 Connection width, intersecting zones"]:::busy
-    i19["19 Silkscreen"]:::waiting
-    i20["20 Solder mask bridges"]:::waiting
+    i19["19 Silkscreen"]:::busy
+    i20["20 Solder mask bridges"]:::busy
   end
   subgraph gI ["I: Parity upkeep"]
     i21["21 Nightly parity: the creepage differences"]:::done
@@ -680,8 +680,8 @@ flowchart LR
   subgraph gO ["O: Polygon sets"]
     i79["79 A polygon union: the options, measured"]:::done
     i80["80 copper_sliver"]:::busy
-    i81["81 Solder mask constraints in rules"]:::waiting
-    i82["82 silk_clearance in rules"]:::waiting
+    i81["81 Solder mask constraints in rules"]:::busy
+    i82["82 silk_clearance in rules"]:::busy
     i83["83 Curves as polygons, as KiCad makes them"]:::busy
   end
   subgraph gP ["P: Item kinds of KiCad 9 and 10"]
@@ -1370,7 +1370,7 @@ Item 12 covers copper text geometry. Keep this item open for the remaining work 
 
 **Done when:** 0 missed and 0 extra for the four types.
 
-#### 12. Copper text geometry
+#### 12. Copper text geometry (in progress)
 
 **Why:** the remaining "not checked" note. Lee approved including KiCad's stroke-font glyph
 data (2026-11-17).
@@ -1393,6 +1393,11 @@ test that the generated glyph data matches its source hash.
 
 **Done when:** 0 missed and 0 extra with text in scope, and any feature left unchecked is
 named in `ROADMAP.md`.
+
+**Implementation (2026-12-27).** The reader places KiCad stroke glyphs for board and footprint
+text. The pair checks use the strokes. The reader reports missing outline geometry, knockout
+text and unsupported layouts. Copper text still makes a sliver layer incomplete. CI must confirm
+parity.
 
 ### Group E: courtyards
 
@@ -1861,7 +1866,7 @@ It has 11 findings in KiCad 10.0.9. The comparison counts each neck separately.
 The check is incomplete for unsupported curves in custom pads, failed polygon operations
 and a choice of contributors that can change the rule. Item 18 stays in progress until CI confirms parity.
 
-#### 19. Silkscreen
+#### 19. Silkscreen (in progress)
 
 **Why:** 751 findings on 7 boards, the largest checkable family by count, all warnings.
 
@@ -1876,7 +1881,11 @@ and a choice of contributors that can change the rule. Item 18 stays in progress
 
 **Done when:** 0 missed and 0 extra for the three types.
 
-#### 20. Solder mask bridges
+**Implementation (2026-12-27).** The checker compares silk items with the board edge, other silk
+items and mask openings on each face. It reports the three finding types in the native and KiCad
+formats. CI must confirm parity.
+
+#### 20. Solder mask bridges (in progress)
 
 **Why:** 79 findings on 5 boards; errors on three of them (One-Air-Max and two fixtures).
 
@@ -1891,6 +1900,10 @@ and a choice of contributors that can change the rule. Item 18 stays in progress
 **Tests:** unit tests of expansion resolution and of each bridge case.
 
 **Done when:** 0 missed and 0 extra for `solder_mask_bridge`.
+
+**Implementation (2026-12-27).** The checker resolves aperture margins, applies the minimum web
+width and tests which nets each opening exposes. The mask union uses the curve functions in item
+83. The report identifies unsupported custom pad geometry. CI must confirm parity.
 
 ### Group I: parity upkeep
 
@@ -3434,10 +3447,10 @@ CI must confirm parity.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 81. Solder mask constraints in rules
+#### 81. Solder mask constraints in rules (in progress)
 
-**Why:** The constraints `solder_mask_expansion`, `bridged_mask` and `solder_mask_sliver` are
-parsed and not checked. KiCad 10.0.9 applies a mask expansion rule to vias.
+**Why:** KiCad 10.0.9 applies a mask expansion rule to vias. The board can also have
+custom rules for the other openings.
 
 **Do:**
 - Add the three constraints to the mask check of item 20.
@@ -3448,9 +3461,15 @@ parsed and not checked. KiCad 10.0.9 applies a mask expansion rule to vias.
 **Done when:** The fixture matches KiCad, and no rule with these constraints is reported as not
 applied.
 
-#### 82. `silk_clearance` in rules
+**Implementation (2026-12-27).** The checker resolves `solder_mask_expansion` and applies
+`bridged_mask`. A pad override takes priority over its footprint. A rule takes priority over
+board setup. An area condition on a mask constraint makes the check incomplete. KiCad 10.0.9 has
+no `solder_mask_sliver` provider. The parser validates the distance. No finding comes from this
+constraint. CI must confirm parity.
 
-**Why:** The `silk_clearance` constraint is parsed and not checked. With a mask web minimum
+#### 82. `silk_clearance` in rules (in progress)
+
+**Why:** With a mask web minimum
 above 0, KiCad tests silk against the mask shape after it is healed.
 
 **Do:**
@@ -3461,6 +3480,10 @@ above 0, KiCad tests silk against the mask shape after it is healed.
 **Tests:** Unit tests with the mask web minimum at 0 and above 0.
 
 **Done when:** The fixture matches KiCad.
+
+**Implementation (2026-12-27).** The checker evaluates `silk_clearance` on the target layer. A
+positive minimum mask web width selects the healed mask. An unsupported target makes the check
+incomplete. CI must confirm parity.
 
 #### 83. Curves as polygons, as KiCad makes them (in progress)
 
@@ -3481,9 +3504,9 @@ of ten sizes.
 
 **In progress (2026-12-25).** The polygon set module converts circles, ovals, arcs,
 rounded rectangles and cubic Bezier curves. The tests compare 100 cases with the
-vertices from KiCad 10.0.9 on x86-64. CI must confirm the results. Items 18 and 80 use
+vertices from KiCad 10.0.9 on x86-64. CI must confirm the results. Items 18, 20 and 80 use
 the [conversion for each check](ARCHITECTURE.md#curves-for-polygon-sets).
-Item 20 must also use it for the solder mask check before item 83 is complete.
+Pair checks retain the exact arcs.
 
 ### Group P: item kinds of KiCad 9 and 10
 

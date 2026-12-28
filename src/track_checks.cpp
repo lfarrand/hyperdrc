@@ -3,6 +3,7 @@
 // KiCad 10.0.9's track angle and track length, step for step. See track_checks.hpp.
 #include "track_checks.hpp"
 #include "connection_width.hpp"
+#include "curve_utils.hpp"
 #include <stdexcept>
 #include <utility>
 
@@ -483,8 +484,6 @@ std::optional<double> combined_pad_annulus(const Pad& pad, int layer, const std:
 
 namespace {
 
-constexpr double high_def = 5000;  // ARC_HIGH_DEF, independent of the project setting
-
 polyset::Point checked(P p) {
     if (!std::in_range<std::int32_t>(p.x) || !std::in_range<std::int32_t>(p.y))
         throw std::overflow_error("copper outside the KiCad coordinate range");
@@ -501,60 +500,25 @@ polyset::Ring ring_of(const std::vector<P>& points, P offset = {}) {
     return ring;
 }
 
-// TransformArcToPolygon and ConvertArcToPolyline. The centre comes from the
-// chord and sagitta here. It need not be the centre used in a clearance test.
-polyset::Ring arc_polygon(Vec a, Vec mid, Vec b, double width) {
-    if (cross(mid - a, b - a) < 0) std::swap(a, b);
-    const double chord = length(b - a);
-    const double rise = chord ? cross(mid - a, b - a) / chord : 0;
-    const double distance = std::round(closest_segments(mid, mid, a, b).dist);
-    if (distance <= 1 || rise <= 0)
-        return ring_of(oval_polygon(to_p(a), to_p(b), std::llround(half_of(width + (distance <= 1 ? distance : 0))),
-                                    high_def, 0, true));
-    const Vec u{(b.x - a.x) / chord, (b.y - a.y) / chord}, normal{-u.y, u.x};
-    const double half = chord / 2, radius = (half * half + rise * rise) / (2 * rise);
-    const double offset = radius - rise, r = half_of(width);
-    const double base = 2 * std::asin(std::min(half / radius, 1.0));
-    const double angle = rise > radius ? 2 * std::numbers::pi - base : base;
-    const double degrees = angle / kDegree;
+polyset::Ring stroke_ring(PolySet set) {
+    if (set.empty()) return {};
+    if (set.size() != 1 || !set[0].holes.empty()) throw std::overflow_error("invalid stroke outline");
+    return std::move(set[0].outline);
+}
+
+// A polygon set closes a ring implicitly. Drop the repeated endpoint
+// before caching or scanning the outline for necks.
+polyset::Ring disc(polyset::Point centre, int radius, polyset::CurveOptions options, int minimum = 0) {
+    auto path = polyset::circle(centre, radius, options, minimum);
+    if (path.size() > 1 && path.back() == path.front()) path.pop_back();
+    return path;
+}
+
+std::vector<P> template_points(const polyset::Ring& path) {
     std::vector<P> points;
-    auto append = [&](Vec p) {
-        if (!(std::abs(p.x) <= INT32_MAX && std::abs(p.y) <= INT32_MAX))
-            throw std::overflow_error("arc outside the KiCad coordinate range");
-        points.push_back(to_p(p));
-    };
-    auto cap = [&](Vec at, double start) {
-        const int n = r >= high_def ? arc_segments(r, high_def, 180) + 1 : 2;
-        const double delta = 180.0 / n, outer = r + correction(r, n * 2);
-        auto put = [&](double t, double size) { append(at + Vec{kicad_cos(t), kicad_sin(t)} * size); };
-        put(start, r);
-        double t = start + delta / 2;
-        for (int i = 0; i < n; ++i, t += delta) put(t, outer);
-        put(start + 180, r);
-    };
-    auto side = [&](bool outside) {
-        const double size = outside ? radius + r : radius - r;
-        const double rounded = std::round(std::min(size, static_cast<double>(INT32_MAX)));
-        const int n = rounded >= high_def ? arc_segments(rounded, high_def, degrees) + 1 : 2;
-        const double delta = angle / n;
-        auto put = [&](double t, double effective) {
-            const double along = effective * std::sin(t) * (outside ? 1 : -1);
-            append((a + b) * 0.5 + u * along + normal * (offset - effective * std::cos(t)));
-        };
-        if (outside) {
-            const double outer = size + correction(rounded, std::round(n * 360.0 / degrees));
-            put(-angle / 2, size);
-            for (int i = 0; i < n; ++i) put(-angle / 2 + delta * (i + 0.5), outer);
-            put(angle / 2, size);
-        } else {
-            for (int i = 0; i <= n; ++i) put(-angle / 2 + delta * i, size);
-        }
-    };
-    cap(a, kicad_angle_deg(u * (-half / radius) - normal * (offset / radius)) - 180);
-    side(true);
-    cap(b, kicad_angle_deg(u * (half / radius) - normal * (offset / radius)));
-    if (radius > r) side(false);
-    return ring_of(points);
+    points.reserve(path.size());
+    for (auto p : path) points.push_back({p.x, p.y});
+    return points;
 }
 
 }  // namespace
@@ -566,11 +530,13 @@ polyset::Ring copper_ring(const std::vector<Vec>& points) {
     return ring;
 }
 
-polyset::Ring track_outline(const Track& t, OutlineCache* cache) {
-    if (t.arc) return arc_polygon(t.a, t.mid, t.b, t.width);
-    const std::int64_t radius = std::llround(half_of(t.width));
-    if (!cache || radius <= 0)
-        return ring_of(oval_polygon(to_p(t.a), to_p(t.b), radius, high_def, 0, true));
+polyset::Ring track_outline(const Track& t, OutlineCache* cache, polyset::CurveOptions options) {
+    using namespace polyset::curve;
+    const int width = integer(t.width);
+    if (t.arc) return stroke_ring(polyset::stroke_arc(point(t.a), point(t.mid), point(t.b), width, options));
+    const int radius = width / 2;
+    if (!cache || radius <= 0) return stroke_ring(polyset::oval(point(t.a), point(t.b), width, options));
+    const auto make = [&](int len) { return template_points(stroke_ring(polyset::oval({}, {len, 0}, width, options))); };
     P start = to_p(t.a), end = to_p(t.b);
     if (end.x < start.x) std::swap(start, end);
     const Vec along = to_vec(end - start);
@@ -579,7 +545,7 @@ polyset::Ring track_outline(const Track& t, OutlineCache* cache) {
     if (len == 0) {
         auto it = cache->tracks_zero.find(radius);
         if (it == cache->tracks_zero.end())
-            it = cache->tracks_zero.emplace(radius, local_oval(0, radius, high_def, 0, true)).first;
+            it = cache->tracks_zero.emplace(radius, make(0)).first;
         polyset::Ring ring;
         ring.reserve(it->second.size());
         for (P p : it->second) {
@@ -590,11 +556,11 @@ polyset::Ring track_outline(const Track& t, OutlineCache* cache) {
     }
     auto it = cache->tracks.find(radius);
     if (it == cache->tracks.end()) {
-        const int count = circle_segments(static_cast<double>(radius), high_def, 0);
-        const std::int64_t expanded = radius + std::llround(correction(static_cast<double>(radius), count));
+        const int count = circle_segments(static_cast<double>(radius), options.max_error, 0);
+        const std::int64_t expanded = radius + (options.side == polyset::ErrorSide::Outside ? std::int64_t{polyset::curve::correction(radius, count)} : 0);
         if (expanded > INT32_MAX - 2) throw std::overflow_error("oval too wide for KiCad");
         if (len + expanded + 2 > INT32_MAX) throw std::overflow_error("track too long for KiCad");
-        it = cache->tracks.emplace(radius, OutlineCache::TrackTemplate{local_oval(1, radius, high_def, 0, true), expanded}).first;
+        it = cache->tracks.emplace(radius, OutlineCache::TrackTemplate{make(1), expanded}).first;
     } else if (len + it->second.expanded + 2 > INT32_MAX) {
         throw std::overflow_error("track too long for KiCad");
     }
@@ -611,11 +577,11 @@ polyset::Ring track_outline(const Track& t, OutlineCache* cache) {
 
 polyset::Ring via_outline(const Via& v, int layer, OutlineCache* cache) {
     const double size = layer >= 0 ? v.size_on(layer) : v.size;
-    const auto radius = std::llround(half_of(size));
-    if (!cache) return ring_of(circle_polygon(radius, high_def, 0, true), to_p(v.at));
+    const auto radius = polyset::curve::integer(half_of(size));
+    if (!cache) return disc(checked(to_p(v.at)), radius, polyset::connection_width);
     auto it = cache->vias.find(radius);
     if (it == cache->vias.end())
-        it = cache->vias.emplace(radius, circle_polygon(radius, high_def, 0, true)).first;
+        it = cache->vias.emplace(radius, template_points(disc({}, radius, polyset::connection_width))).first;
     return ring_of(it->second, to_p(v.at));
 }
 
@@ -626,7 +592,8 @@ std::vector<polyset::Ring> custom_outlines(const PadCopper& c, Vec at, double an
     const auto hx = half_of(g.size.x), hy = half_of(g.size.y);
     PolySet anchor, parts;
     auto circle = [&](Vec centre, double radius, bool outer) {
-        return ring_of(circle_polygon(std::llround(radius), error, 0, outer), to_p(centre));
+        return disc(checked(to_p(centre)), polyset::curve::integer(radius),
+                    {polyset::curve::integer(error), outer ? polyset::ErrorSide::Outside : polyset::ErrorSide::Inside});
     };
     if (g.anchor == PadShapeKind::Rect) {
         const auto x = g.size.x - hx, y = g.size.y - hy;
@@ -635,7 +602,9 @@ std::vector<polyset::Ring> custom_outlines(const PadCopper& c, Vec at, double an
         anchor.push_back({circle({}, hx, outside), {}});
     }
     auto stroke = [&](Vec a, Vec b, double w) {
-        parts.push_back({ring_of(oval_polygon(to_p(a), to_p(b), std::llround(half_of(w)), error, 0, outside)), {}});
+        const polyset::CurveOptions opt{polyset::curve::integer(error), outside ? polyset::ErrorSide::Outside : polyset::ErrorSide::Inside};
+        for (auto& part : polyset::oval(checked(to_p(a)), checked(to_p(b)), polyset::curve::integer(w), opt))
+            parts.push_back(std::move(part));
     };
     for (const auto& p : g.primitives) {
         if (p.proxy) continue;
@@ -678,10 +647,27 @@ std::vector<polyset::Ring> custom_outlines(const PadCopper& c, Vec at, double an
     return polyset::fracture(std::move(placed));
 }
 
+polyset::Ring union_pad_outline(const PadCopper& c, const Pad& pad, polyset::CurveOptions options) {
+    using namespace polyset::curve;
+    const Vec centre = pad.at + kicad_rotate(c.offset, pad.angle);
+    if (c.kind == PadShapeKind::RoundRect) {
+        const int radius = integer(std::min(c.size.x, c.size.y) * c.rratio);
+        return polyset::round_rect(point(centre), point(c.size), radius, pad.angle, options);
+    }
+    if (c.kind == PadShapeKind::Circle || c.kind == PadShapeKind::Oval) {
+        const int x = integer(c.size.x) / 2, y = integer(c.size.y) / 2;
+        if (x == y || c.kind == PadShapeKind::Circle) return disc(point(centre), x, options, 16);
+        const int radius = std::min(x, y);
+        const Vec d = kicad_rotate({double(x - radius), double(y - radius)}, pad.angle);
+        return stroke_ring(polyset::oval(point(centre - d), point(centre + d), 2 * radius, options, 16));
+    }
+    return ring_of(pad_polygon(c, pad.at, pad.angle, options.max_error, options.side == polyset::ErrorSide::Outside));
+}
+
 std::vector<polyset::Ring> pad_outlines(const Pad& pad, int layer, double error) {
     const auto& c = pad.copper_on(layer);
     if (c.custom) return custom_outlines(c, pad.at, pad.angle, error, true);
-    auto r = ring_of(pad_polygon(c, pad.at, pad.angle, high_def, true));
+    auto r = union_pad_outline(c, pad, polyset::connection_width);
     if (r.empty()) throw std::runtime_error("invalid pad outline");
     return {std::move(r)};
 }

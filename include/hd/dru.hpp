@@ -54,6 +54,10 @@ enum class Constraint : std::uint8_t {
     TextHeight,
     TextThickness,
     CourtyardClearance,
+    SilkClearance,
+    SolderMaskExpansion,
+    BridgedMask,
+    SolderMaskSliver,
     Other,
 };
 const char* constraint_name(Constraint c);
@@ -84,7 +88,7 @@ inline constexpr std::uint32_t kAnyVia = kThroughVias | kMicroVias | kBlindVias 
 enum class RuleItemType : std::uint8_t { Track, Arc, Via, Pad, Zone, Footprint, Graphic, Text, TextBox, Dimension, Leader, TableCell, Other };
 
 struct Text;
-struct Board;
+struct CopperGraphic;
 struct Board;
 
 inline constexpr int kNoLayerProperty = -1;
@@ -108,6 +112,7 @@ struct RuleItem {
     const Board* board = nullptr;
     std::size_t index = 0;
     bool edge = false;
+    const CopperGraphic* drawing = nullptr;  // surface and mask items have their own arrays
     const Text* text = nullptr;  // set only for text constraints
     RuleItemType type = RuleItemType::Other;
     bool connected = false;  // tracks, vias, pads, copper zones, the board's copper graphics (a net, possibly "no net")
@@ -183,6 +188,10 @@ public:
     // zone (any zone, not only a rule area) for the area functions, a footprint for the
     // courtyard functions.
     virtual std::optional<bool> area_of(AreaFn fn, const RuleItem& target, const RuleItem& item, int layer) const = 0;
+    virtual std::optional<bool> area_for(AreaFn fn, std::string_view arg, const RuleItem& item, int layer,
+                                         Constraint) const {
+        return area(fn, arg, item, layer);
+    }
 };
 
 // One compiled condition expression.

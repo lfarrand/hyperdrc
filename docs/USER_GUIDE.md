@@ -4,9 +4,8 @@ HyperDRC checks a KiCad board against its design rules in a fraction of the time
 full DRC takes, so you can re-check after every change. It checks the copper of tracks, arcs,
 vias, pads and zone fills against each other, the board outline and rule areas, with the
 board's net classes and custom rules (creepage included), and finds exactly what KiCad's DRC
-finds for those checks on every board it has been compared on. It is a fast first pass, not
-yet a replacement. Leave silkscreen and solder mask to
-KiCad (see [What it doesn't check yet](#what-it-doesnt-check-yet)).
+finds for those checks on every board it has been compared on. Use it after each edit. Run KiCad for the final check.
+See [What it doesn't check yet](#what-it-doesnt-check-yet).
 
 ## 1. Get it
 
@@ -703,6 +702,11 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - Tuning profiles check named net classes for `missing_tuning_profile` (reported with no board
   items) and apply layer width, differential pair gap and clearance rules with the
   `tuning_profile_track_geometries` severity.
+- `silk_overlap` checks the gap between silkscreen items. `silk_edge_clearance`
+  checks the board edge. `silk_over_copper` checks for mask openings that clip the
+  silk. A positive minimum web width joins nearby openings before this check.
+- `solder_mask_bridge` identifies openings that expose different nets. The checker
+  applies the local margins, `solder_mask_expansion` and `bridged_mask` rules.
 - `text_height` and `text_thickness` check visible text. The default silkscreen
   limits are 0.8 mm and 0.08 mm. Set `min_text_height` and `min_text_thickness`
   in the project or use custom minimum and maximum rules. A minimum of zero is valid.
@@ -1284,11 +1288,12 @@ Read these limits before you use one of these reports as a sign-off:
 
 ## What it doesn't check yet
 
-- **Copper geometry of text**, on the board or inside footprints. This includes text boxes,
-  tables, dimensions, targets and barcodes. The report lists these items.
+- **Text geometry.** The pair checks use KiCad stroke text on copper. The report
+  identifies unsupported layouts, knockout text and missing outline geometry.
+  Copper text also makes the sliver check incomplete on its layer.
 - **Creepage along copper graphics and text**: the report says that creepage is not fully
   checked.
-- Custom `disallow text` rules, and `disallow graphic` rules that are not limited to copper
+- Custom `disallow graphic` rules that are not limited to copper
   layers (`(layer "F.Cu")`, for example). The report lists them as not applied.
 - An assertion that can fail on text or graphics that the checker cannot
   evaluate is partly applied (section 5b).
@@ -1301,7 +1306,9 @@ Read these limits before you use one of these reports as a sign-off:
 - **Items of an unknown kind.** A newer KiCad can write item kinds that HyperDRC does not
   know. Each one gives the note "unknown item kind" with its name, and the exit code is 3 when
   there is no violation.
-- Silkscreen overlap and clearance and solder mask bridges.
+- Mask constraints with area conditions and custom mask openings that the checker
+  cannot construct. The report gives the number of incomplete mask faces in
+  `stats.mask_faces_unchecked`.
 
 `items_not_checked` in the report's `stats` counts unread items on copper layers, the scaled
 footprints and the items of an unknown kind.

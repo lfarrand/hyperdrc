@@ -61,6 +61,7 @@ The issue command needs GITHUB_TOKEN.
 """
 import argparse
 import concurrent.futures
+import copy
 from datetime import date, datetime, timezone
 import json
 import math
@@ -129,6 +130,7 @@ class Case:
         self.nets = [""]
         self.items = []
         self.dru = []                 # custom rules, one string each
+        self.mask_min_width = 0
         self.n = 0
         self.rules = {}
         self.classes = []
@@ -171,11 +173,16 @@ class Case:
                    '\n\t\t(35 "F.Fab" user)\n\t\t(33 "B.Fab" user)')
         if self.paste:
             layers += '\n\t\t(13 "F.Paste" user)\n\t\t(15 "B.Paste" user)'
+        if any("render_cache" in item for item in items):
+            layers += '\n\t\t(39 "User.1" user)'
         nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(self.nets))
+        setup = "\t\t(pad_to_mask_clearance 0)"
+        if self.mask_min_width > 0:
+            setup += "\n\t\t(solder_mask_min_width %s)" % mm(self.mask_min_width)
         return ('(kicad_pcb\n\t(version 20241229)\n\t(generator "hyperdrc-parity-fuzz")\n\t(generator_version "9.0")\n'
                 '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")\n'
-                '\t(layers\n%s\n\t)\n\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t)\n%s\n%s\n)\n') % (
-                    layers, nets, "\n".join(items))
+                '\t(layers\n%s\n\t)\n\t(setup\n%s\n\t)\n%s\n%s\n)\n') % (
+                    layers, setup, nets, "\n".join(items))
 
     def project(self):
         default = {"name": "Default", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
@@ -430,6 +437,10 @@ class Gen:
             ref, side, self.c.uuid(), mm(p[0]), mm(p[1]), fmt_angle(angle_deg)),
                '\t\t(property "Reference" "%s" (at 0 -3 0) (layer "%s.SilkS") (uuid "%s") (effects (font (size 1 1))))'
                % (ref, side, self.c.uuid())]
+        # Keep-upright labels do not turn or mirror with the board. The
+        # transformation suite hides the automatic reference on each part.
+        if not self.extended:
+            out[-1] = out[-1][:-1] + " (hide yes))"
         if self.class_r:
             names = self.class_r.sample(self.CLASS_NAMES, self.class_r.choice([0, 1, 1, 2]))
             if names:
@@ -1406,8 +1417,9 @@ class Gen:
         """Add a narrow track between pads after all earlier random choices.
         The two sides of a neck have a total allowance of 12 um."""
         r = random.Random(self.c.seed * 2654435761 + 180)
-        # Custom pads here have stroked arcs. Their copper polygon is not yet supported.
-        if r.random() >= 0.3 or any(" smd custom " in item for item in self.c.items):
+        # Stroked arcs in custom pads can also occur on a padstack layer.
+        # The connection width check cannot make those polygons yet.
+        if r.random() >= 0.3 or any("(primitives " in item for item in self.c.items):
             return
         x, y = self.cell()
         width = r.choice([100000, 150000, 200000])
@@ -2416,7 +2428,7 @@ class Gen:
                        "A.Type == 'Graphic' && !A.memberOfGroup('drawn')"]), body))
 
     def texts(self):
-        """Add text last. Keep the copper and its UUIDs the same for old seeds."""
+        """Append text probes so earlier items keep their UUIDs."""
         c = self.c
         r = random.Random(c.seed * 2654435761 + 11)
         if r.random() < 0.5:
@@ -2442,13 +2454,174 @@ class Gen:
         if r.choice([False, True]):
             c.dru.append('(rule text (layer "B.Fab") (severity error) (constraint text_height (min 0.8mm)) '
                          '(constraint text_thickness (max 0.1mm)))')
+        # Turning or reflecting strokes changes their justification and
+        # upright orientation. Exercise those layouts in KiCad parity runs.
+        if not self.extended:
+            return
+        # Keep the stroke and mask geometry and UUIDs of existing regression seeds.
+        self.glyph_rng = copy.copy(r)
+
+        if self.creepage or self.groove_rng() is not None or len(self.cells) < 3:
+            return  # item 102
+        for fp in (False, True):
+            x, y = self.cell()
+            layer = r.choice(["F.Cu", "B.Cu"])
+            angle = r.choice([0, 30, 90, 135, 180])
+            value = r.choice(["I", "g", "~{X}", "A\\nB", "1.0", "R_{1}"])
+            align = r.choice(["left top", "right bottom", "", "mirror", "left mirror"])
+            weight = r.choice(["(bold yes)", "(italic yes)", "(thickness 0.12)"])
+            effects = f'(effects (font (size 1.2 1) {weight}) (justify {align}))'
+            attrs = f'(layer "{layer}") (uuid "{c.uuid()}") {effects}'
+            if fp:
+                c.add(f'\t(footprint "test:Stroke" (layer "F.Cu") (uuid "{c.uuid()}") (at {mm(x)} {mm(y)} 90) '
+                      '(property "Reference" "STROKE" (at 0 0) (layer "F.Fab") (hide yes)) '
+                      f'(fp_text user "{value}" (at 0 0 {angle}) {attrs}))')
+            else:
+                c.add(f'\t(gr_text "{value}" (at {mm(x)} {mm(y)} {angle}) {attrs})')
+            x += r.choice([-850000, -400000, 0, 250000, 550000])
+            self.track((x, y - 1800000), (x, y + 1800000), 150000, layer, self.netnames[0])
+
+        self.silk()
+
+    def saved_glyph(self, r):
+        c = self.c
         if r.random() < 0.25:
             # A saved outline glyph on either side of the 0.1 mm minimum.
-            # KiCad does not wrap a single word.
+            # The check needs only thickness. On silk, copper or mask the
+            # missing outline contact geometry would make the run incomplete.
+            c.dru.append('(rule text_glyph (layer "User.1") (severity warning) (constraint text_thickness (min 0.1mm)))')
             right = mm(31100000 + r.choice([-1, 0, 1, 10000]))
-            c.add(f'\t(gr_text_box "I" (start 30 4) (end 33 7) (layer "F.SilkS") (uuid "{c.uuid()}") '
+            uid = uuid.uuid5(NAMESPACE, f"{c.seed}/glyph")
+            c.add(f'\t(gr_text_box "I" (start 30 4) (end 33 7) (layer "User.1") (uuid "{uid}") '
                   '(effects (font (face "FreeMono") (size 1 1))) '
                   f'(render_cache "I" 0 (polygon (pts (xy 31 5) (xy {right} 5) (xy {right} 6) (xy 31 6)))))')
+
+    def silk(self):
+        """Check the silk gap at a stroke, a mask opening (at 0 and positive web width),
+        extra target layers, area conditions and the top edge."""
+        c = self.c
+        r = random.Random(c.seed * 2654435761 + 19)
+        face = r.choice(["F", "B"])
+        layer = face + ".SilkS"
+        gap = r.choice([0, 100000, 150000])
+        c.rules["min_silk_clearance"] = gap / 1000000
+        x, y = self.cell()
+        offset = mm(gap + 100000 + r.choice([-1, 0, 1]))
+        stroke = '(stroke (width 0.1) (type solid))'
+        c.add(f'\t(gr_text "I" (at {mm(x)} {mm(y)}) (layer "{layer}") (uuid "{c.uuid()}") '
+              '(effects (font (size 1 1) (thickness 0.1))))')
+        c.add(f'\t(footprint "test:Silk" (layer "F.Cu") (uuid "{c.uuid()}") (at {mm(x)} {mm(y)}) '
+              '(property "Reference" "SILK" (at 0 0) (layer "F.Fab") (hide yes)) '
+              f'(fp_line (start {offset} -1) (end {offset} 1) {stroke} (layer "{layer}") (uuid "{c.uuid()}")) '
+              f'(fp_line (start -1.5 -1) (end -1.5 1) {stroke} (layer "{face}.Fab") (uuid "{c.uuid()}")) '
+              f'(fp_rect (start -2.2 -1.2) (end -0.8 1.2) (stroke (width 0.05) (type solid)) (fill no) '
+              f'(layer "{face}.CrtYd") (uuid "{c.uuid()}")))')
+        c.add(f'\t(gr_rect (start {mm(x-500000)} {mm(y-500000)}) (end {mm(x+500000)} {mm(y+500000)}) '
+              f'{stroke} (fill yes) (layer "{face}.Mask") (uuid "{c.uuid()}"))')
+        near = mm(50000 + r.choice([-10000, 0, gap - 10000, gap + 10000]))
+        c.add(f'\t(gr_line (start 18 {near}) (end 21 {near}) {stroke} (layer "{layer}") (uuid "{c.uuid()}"))')
+        c.add(f'\t(gr_line (start {mm(x-1350000)} {mm(y-1000000)}) (end {mm(x-1350000)} {mm(y+1000000)}) '
+              f'{stroke} (layer "{layer}") (uuid "{c.uuid()}"))')
+        web = r.choice([0, 0, 250000, 350000])
+        # Faulty custom padstacks can have no usable mask polygon. Keep
+        # those pad checks on unhealed masks and test healing on other boards.
+        if web > 0 and self.cells and not self.reserve_for_pads:
+            c.mask_min_width = web
+            hx, hy = self.cell()
+            net = self.netnames[0]
+            # Two same-net SMD pads separated by web - 100 um: the mask web heals into one opening.
+            pitch = 1000000 + web - 100000
+            pbody = self.pad_body("rect", (1000000, 1000000), face, net)
+            self.footprint("SHEAL", (hx, hy), 0, face == "B", [
+                ("1", "smd", "rect", (0, 0), 0, pbody),
+                ("2", "smd", "rect", (pitch, 0), 0, pbody),
+            ])
+            mx = hx + pitch // 2
+            c.add(f'\t(gr_line (start {mm(mx)} {mm(hy-1500000)}) (end {mm(mx)} {mm(hy+1500000)}) '
+                  f'(stroke (width 0.05) (type solid)) (layer "{layer}") (uuid "{c.uuid()}"))')
+        mode = r.choice(["none", "silk", "mask", "fab", "crtyd", "area"])
+        if mode == "silk":
+            c.dru.append(f'(rule silk (layer "{layer}") (severity error) (constraint silk_clearance (min 0.1mm)))')
+        elif mode == "mask":
+            c.dru.append(f'(rule silk_mask (layer "{face}.Mask") (severity error) (constraint silk_clearance (min 0.15mm)))')
+        elif mode == "fab":
+            c.dru.append(f'(rule silk_fab (layer "{face}.Fab") (constraint silk_clearance (min 0.25mm)))')
+        elif mode == "crtyd":
+            c.dru.append(f'(rule silk_crtyd (layer "{face}.CrtYd") (constraint silk_clearance (min 0.25mm)))')
+        elif mode == "area":
+            # Place a silk rule area around the silk cell and gate a custom mask clearance rule on it.
+            c.add(f'\t(zone (net 0) (net_name "") (layer "{layer}") (name "SILK_Z") (uuid "{c.uuid()}") (hatch edge 0.5) '
+                  '(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) '
+                  f'(polygon (pts (xy {mm(x-1200000)} {mm(y-1200000)}) (xy {mm(x+1200000)} {mm(y-1200000)}) '
+                  f'(xy {mm(x+1200000)} {mm(y+1200000)}) (xy {mm(x-1200000)} {mm(y+1200000)}))))')
+            c.dru.append(f'(rule silk_area (layer "{face}.Mask") (condition "A.intersectsArea(\'SILK_Z\')") '
+                         '(severity error) (constraint silk_clearance (min 0.2mm)))')
+
+    def mask(self):
+        # Keep all earlier motifs and their UUIDs. Use an empty cell on either face.
+        if self.creepage or not self.cells:
+            return
+        c = self.c
+        x, y = self.cell()
+        side = self.pick(["F", "B"])
+        a, b = self.nets2()
+        margin = self.pick([50000, 100000, 150000])
+        body = self.pad_body("circle", (1000000, 1000000), side, a, extra=f"(solder_mask_margin {mm(margin)})")
+        self.footprint("MASK", (x, y), 0, side == "B", [("1", "smd", "circle", (0, 0), 0, body)])
+        vx = x + 900000 + margin + self.pick([-1, 0, 1])
+        tent = self.pick(["yes", "no"])
+        c.add(f'\t(via (at {mm(vx)} {mm(y)}) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") '
+              f'(tenting (front {tent}) (back {tent})) (net {c.net(b)}) (uuid "{c.uuid()}"))')
+        c.add(f'\t(gr_line (start {mm(x)} {mm(y)}) (end {mm(vx)} {mm(y)}) '
+              f'(stroke (width 0.1) (type default)) (layer "{side}.Mask") (uuid "{c.uuid()}"))')
+        if not self.cells:
+            return
+        nx, ny = self.cell()
+        nside = self.pick(["F", "B"])
+        na, nb = self.nets2()
+        neg = self.pick([-200000, -150000, -100000])
+        shape = self.pick(["rect", "roundrect", "circle"])
+        rot = self.pick([0, 45]) if shape == "rect" else 0
+        extra = f"(solder_mask_margin {mm(neg)})"
+        if shape == "roundrect":
+            extra = "(roundrect_rratio 0.25) " + extra
+        dx, dy = self.pick([(1000000, 0), (100000, 0), (100000, 100000), (650000, 0)])
+        p1 = self.pad_body(shape, (1000000, 1000000), nside, na, extra=extra)
+        p2 = self.pad_body(shape, (1000000, 1000000), nside, nb, extra=extra)
+        self.footprint("MASKNEG", (nx, ny), 0, nside == "B", [
+            ("1", "smd", shape, (0, 0), rot, p1),
+            ("2", "smd", shape, (dx, dy), rot, p2),
+        ])
+        self.mask_rules()
+
+    def mask_rules(self):
+        # Custom solder mask constraints (item 81), with their own RNG stream so earlier seeds stay stable.
+        if not self.cells:
+            return
+        c = self.c
+        r = random.Random(c.seed * 2654435761 + 12)
+        rx, ry = self.cell()
+        side = r.choice(["F", "B"])
+        a, b = self.nets2()
+        fp_margin = r.choice(["", "(solder_mask_margin 0.05)"])
+        p2_margin = r.choice(["", "(solder_mask_margin 0)"])
+        gap = r.choice([1050000, 1200000, 1350000])
+        p1 = self.pad_body("rect", (1000000, 1000000), side, a)
+        p2 = self.pad_body("rect", (1000000, 1000000), side, b, extra=p2_margin)
+        self.footprint("MASKRULE", (rx, ry), 0, side == "B", [
+            ("1", "smd", "rect", (0, 0), 0, p1),
+            ("2", "smd", "rect", (gap, 0), 0, p2),
+        ], extra=fp_margin)
+        layer = r.choice(["", f'(layer "{side}.Mask") ', '(layer "*.Mask") ', f'(layer "{side}.Cu") '])
+        conds = ("A.memberOfFootprint('MASKRULE')", "A.Type == 'Footprint' && A.Reference == 'MASKRULE'", "A.Type == 'Via'")
+        cond = r.choice(conds)
+        val = r.choice(["(opt 0.25mm)", "(opt -0.15mm)", "(min 0.05mm)"])
+        c.dru.append(f'(rule mask_exp {layer}(condition "{cond}") (constraint solder_mask_expansion {val}))')
+        sev = r.choice(["ignore", "warning", "error"])
+        bcond = r.choice(["A.memberOfFootprint('MASKRULE')", "A.memberOfFootprint('MASKRULE') && A.Pad_Number == '1'"])
+        c.dru.append(f'(rule mask_bridge {layer}(condition "{bcond}") (severity {sev}) (constraint bridged_mask))')
+        if r.choice([False, True]):
+            c.dru.append('(rule mask_sliver (constraint solder_mask_sliver (min 0.5mm)))')
 
     def property_rules(self):
         """Vary a property without changing the old stream of board geometry."""
@@ -2551,6 +2724,10 @@ class Gen:
         if not self.reserve_for_pads:
             self.zone_pairs()
         self.connection_width()
+        if self.extended:
+            self.mask()
+        if hasattr(self, "glyph_rng"):
+            self.saved_glyph(self.glyph_rng)
         return self.c
 
     # -- the minimum groove width --
@@ -3078,7 +3255,7 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
     stats = ours.get("stats") or {}
     unchecked = any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked",
                                                   "net_lengths_unchecked", "pair_gaps_unchecked", "pair_lengths_unchecked",
-                                                  "text_thickness_unchecked",
+                                                  "text_thickness_unchecked", "mask_faces_unchecked",
                                                   "track_joints_unchecked", "track_lengths_unchecked",
                                                   "annular_widths_unchecked",
                                                   "connection_width_unchecked", "zone_pairs_unchecked",

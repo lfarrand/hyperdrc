@@ -84,6 +84,7 @@ struct NetClassPattern {
 struct Rules {
     double clearance = 200000;        // the Default net class's clearance
     double min_clearance = 0;         // board-wide floor under every class clearance
+    double silk_clearance = 0;  // min_silk_clearance, nm. A negative value disables the check.
     double min_text_height = 800000;   // silkscreen only
     double min_text_thickness = 80000;
     double min_connection = 0;        // minimum width of a copper neck
@@ -100,6 +101,7 @@ struct Rules {
     // In nm. The physical model and creepage_kicad_groove use this value.
     // At zero the path must go around every groove.
     double min_groove_width = 0;
+    double mask_to_copper = 0;   // solder mask opening to other copper, nm
     double epsilon = kKicadDrcEpsilonNm;
     bool use_height_for_length_calcs = true;  // KiCad counts vias only with this setting on
     std::optional<double> default_diff_pair_gap;  // the Default class's diff pair gap

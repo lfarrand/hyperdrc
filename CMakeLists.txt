@@ -78,7 +78,9 @@ add_library(hd_core_obj OBJECT
   src/sliver.cpp
   src/connection_width.cpp
   src/pad.cpp
+  src/mask_curves.cpp
   src/graphic.cpp
+  src/text.cpp
   src/areas.cpp
   src/assertions.cpp
   src/courtyard.cpp

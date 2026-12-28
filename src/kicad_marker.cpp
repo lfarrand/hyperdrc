@@ -49,7 +49,8 @@ std::string item_uuid(const Board& b, ItemRef r) {
         case ItemKind::Edge: return canonical_uuid(b.edges[at(r.index)].uuid);
         case ItemKind::Pad: return canonical_uuid(b.pads[at(r.index)].uuid);
         case ItemKind::Zone: return canonical_uuid(b.zones[at(r.index)].uuid);
-        case ItemKind::Graphic: return canonical_uuid(b.graphics[at(r.index)].uuid);
+        case ItemKind::MaskGraphic: return canonical_uuid(b.mask_graphics[at(r.index)].uuid);
+        case ItemKind::Graphic: return canonical_uuid(b.graphic(at(r.index)).uuid);
         case ItemKind::Text: return canonical_uuid(b.texts[at(r.index)].uuid);
         case ItemKind::Disabled: return canonical_uuid(b.disabled_items[at(r.index)].uuid);
         case ItemKind::Outline: return canonical_uuid(b.outline[at(r.index)].uuid);
@@ -550,7 +551,8 @@ P MarkerFinder::position(ItemRef r) const {
         }
         case ItemKind::Via: return to_p(b_.vias[at(r.index)].at);
         case ItemKind::Pad: return to_p(b_.pads[at(r.index)].at);
-        case ItemKind::Graphic: return to_p(graphic_position(b_.graphics[at(r.index)].geom));
+        case ItemKind::MaskGraphic: return to_p(graphic_position(b_.mask_graphics[at(r.index)].geom));
+        case ItemKind::Graphic: return to_p(graphic_position(b_.graphic(at(r.index)).geom));
         case ItemKind::Text: return to_p(b_.texts[at(r.index)].at);
         case ItemKind::Disabled: return to_p(b_.disabled_items[at(r.index)].at);
         case ItemKind::Outline: return to_p(b_.outline[at(r.index)].a);

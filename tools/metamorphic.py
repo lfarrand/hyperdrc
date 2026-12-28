@@ -36,6 +36,8 @@ value, limit and gap, at the same place on the board. There is one exception. A 
 for two nets, and of two equal paths either one can be reported, so its items and place are not
 compared. The place of a finding of a cut track is not compared either: a width finding is at the
 middle of its track, and of two parallel tracks every point is a nearest point.
+A turn or reflection can select another point in two overlapping mask openings.
+Compare their items, gap and rule, and compare positions for separated openings.
 
 For these transformations the generator keeps arc gaps 2 micrometres from contact and
 the nominal clearance. At a tie, rounding a centre can change contact, which can also
@@ -164,7 +166,7 @@ POINTS = {"at", "start", "mid", "end", "center", "xy"}
 ITEMS = {"segment", "arc", "via", "footprint", "zone", "gr_line", "gr_rect", "gr_circle", "gr_arc",
          "gr_poly", "gr_curve", "gr_text", "gr_text_box", "dimension", "table", "barcode", "group"}
 IN_FOOTPRINT = {"layer", "uuid", "at", "property", "pad", "sheetname", "group", "attr", "net_tie_pad_groups",
-                "component_classes",
+                "component_classes", "solder_mask_margin",
                 "fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve", "fp_text", "fp_text_box"}
 FP_GRAPHICS = {"fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve"}
 LEFT_RIGHT = {"top_left": "top_right", "top_right": "top_left", "bottom_left": "bottom_right", "bottom_right": "bottom_left"}
@@ -932,6 +934,7 @@ def compare(before, after, change):
         has_curve = any(u in curves for u, _ in key[4])
         left = pair_off(*left, lambda x, y: same(x, y, tol, False) and (
             x[4] == 2 or (key[0] in COPPER and (x[2] < -VALUE_TOL_MM or has_graphic))
+            or (key[0] == "solder_mask_bridge" and (change.place.mirror or change.place.quarters) and x[2] <= 0 and y[2] <= 0)
             or (key[0] == EDGE and has_graphic)
             or (key[0] in COPPER and change.case is not None and not change.placed
                 and along_an_edge(x[3], y[3], {u for u, _ in key[4]}, change.case, include_segments=True))

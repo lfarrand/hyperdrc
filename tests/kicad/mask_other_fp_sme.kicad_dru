@@ -1,0 +1,2 @@
+(version 1)
+(rule "big" (layer "F.SilkS") (constraint solder_mask_expansion (opt 1mm)))

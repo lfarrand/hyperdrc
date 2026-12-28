@@ -201,6 +201,8 @@ def summary(report, limit=MAX_LISTED, include_violations=True):
         unchecked.append("annular width on %d pad layer(s)" % stats["annular_widths_unchecked"])
     if stats.get("items_not_checked"):
         unchecked.append("%d items of a kind HyperDRC does not check" % stats["items_not_checked"])
+    if stats.get("mask_faces_unchecked"):
+        unchecked.append("%d mask face(s)" % stats["mask_faces_unchecked"])
     if stats.get("text_thickness_unchecked"):
         unchecked.append("stroke thickness on %d text item(s)" % stats["text_thickness_unchecked"])
     if unchecked:

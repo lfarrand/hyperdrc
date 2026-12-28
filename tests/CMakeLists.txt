@@ -56,6 +56,7 @@ add_executable(hd_tests
   test_via_count.cpp
   test_diffpair.cpp
   test_text.cpp
+  test_silk.cpp
   test_creepage.cpp
   test_report.cpp
   test_limits.cpp

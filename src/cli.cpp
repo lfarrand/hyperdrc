@@ -70,7 +70,10 @@ Usage:
 writing one JSON line per result with exit_code and report or error.
 
 Checks project tuning profiles for missing names, track width, pair gap and clearance.
-Checks tracks, arcs, vias, pads, copper graphics and zone fills against each other,
+Checks silkscreen overlap, edge clearance, mask openings and solder mask bridges.
+Uses custom silk and mask rules. Knockouts, missing glyphs and unsupported layouts
+or mask shapes can make the check incomplete.
+Checks tracks, arcs, vias, pads, copper graphics, stroke text and zone fills against each other,
 the board outline and rule areas (keepouts). Checks copper slivers (layer union including
 supported copper graphics), zone intersections (outlines on shared enabled layers) and
 minimum copper connection width (saved fills, tracks, vias and pads of the same net and layer).

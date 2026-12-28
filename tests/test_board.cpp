@@ -488,7 +488,7 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     REQUIRE(b.pads[1].clearance);
     CHECK(*b.pads[1].clearance == 150000);
     CHECK(b.pads[1].zone_connect == 0);
-    CHECK(has_note(b, "footprint text on copper layers not checked yet"));
+    CHECK_FALSE(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(has_note(b, "footprint arc in the pre-KiCad-6 format"));
     CHECK(has_note(b, "footprint graphic 'fp_curve' skipped"));
     CHECK_FALSE(has_note(b, "outline graphic 'fp_curve' skipped"));
@@ -789,14 +789,15 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
           " (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer \"F.SilkS\") (uuid \"l2\")))");
     Board b = read_board(p.bare());
     CHECK(b.graphics.size() == 4);
-    CHECK(b.sliver_graphics.size() == 4);
+    CHECK(b.sliver_graphics.size() == 13);  // Four drawings and nine text bounds.
     CHECK_FALSE(has_note(b, "graphics on copper layers"));
     // Board: 6 texts, 1 text box, 1 dimension. Footprint: 2 visible texts.
-    CHECK(b.unread_copper == 10);
-    CHECK(b.items_not_checked == 10);
-    CHECK(has_note(b, "text on copper layers not checked yet (7 times"));
+    CHECK(b.unread_copper == 1);
+    CHECK(b.copper_texts == 9);
+    CHECK(b.items_not_checked == 1);
+    CHECK_FALSE(has_note(b, "text on copper layers not checked yet"));
     CHECK(has_note(b, "dimensions on copper layers not checked yet (at line"));
-    CHECK(has_note(b, "footprint text on copper layers not checked yet"));
+    CHECK_FALSE(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(b.edges.empty());
     // None: nothing to say.
     Pcb q(false);

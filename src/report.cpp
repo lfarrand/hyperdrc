@@ -144,8 +144,11 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
             i = {"text", "", t.uuid, layer_name(b, t.layer), t.line, ""};
             break;
         }
-        case ItemKind::Graphic: {
-            const CopperGraphic& g = b.graphics[static_cast<std::size_t>(r.index)];
+        case ItemKind::Graphic:
+        case ItemKind::MaskGraphic: {
+            const CopperGraphic& g =
+                r.kind == ItemKind::Graphic ? b.graphic(static_cast<std::size_t>(r.index))
+                                            : b.mask_graphics[static_cast<std::size_t>(r.index)];
             std::string label = "graphic";
             if (g.footprint >= 0) {
                 const std::string& ref = b.footprints[static_cast<std::size_t>(g.footprint)].reference;
@@ -396,6 +399,9 @@ std::string describe(const Board& b, const Violation& v) {
     if (v.type == vt::kMissingProfile) return s.str() + v.rule_label;
     if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
     else if (v.type == vt::kZonesIntersect) s << "zones of one net with the same priority overlap or touch";
+    else if (v.required == 0 && (v.type == vt::kSilkOverlap || v.type == vt::kSilkMask || v.type == vt::kSilkEdge))
+        s << "silkscreen overlaps";
+    else if (v.type == vt::kMaskBridge) s << "solder mask opening bridges items on different nets";
     else if (v.type == vt::kMirroredFront) s << "mirrored text";
     else if (v.type == vt::kNonmirroredBack) s << "text is not mirrored";
     else if (v.type == vt::kTextThickness && !v.items.empty() && v.items.front().kind == ItemKind::Text &&
@@ -515,7 +521,9 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"net_lengths_unchecked\": " << r.net_lengths_unchecked
        << ", \"pair_gaps_unchecked\": " << r.pair_gaps_unchecked
        << ", \"pair_lengths_unchecked\": " << r.pair_lengths_unchecked
-       << ", \"texts\": " << b.texts.size() << ", \"text_thickness_unchecked\": " << r.text_thickness_unchecked
+       << ", \"mask_faces_unchecked\": " << r.mask_faces_unchecked
+       << ", \"texts\": " << std::count_if(b.texts.begin(), b.texts.end(), [](const Text& t) { return !t.hidden; })
+       << ", \"text_thickness_unchecked\": " << r.text_thickness_unchecked
        << ", \"track_lengths_unchecked\": " << r.track_lengths_unchecked
        << ", \"annular_widths_unchecked\": " << r.annular_widths_unchecked
        << ", \"connection_width_unchecked\": " << (r.connection_width_unchecked ? 1 : 0)
@@ -530,6 +538,7 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"courtyards_not_checked\": " << r.courtyards_unchecked
        << ", \"creepage_pairs\": " << r.creepage_pairs << ", \"creepage_searches\": " << r.creepage_searches << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
+       << ", \"min_silk_clearance\": " << mm(rules.silk_clearance)
        << ", \"min_text_height\": " << mm(rules.min_text_height) << ", \"min_text_thickness\": " << mm(rules.min_text_thickness)
        << ", \"min_connection\": " << mm(rules.min_connection)
        << ", \"min_track_width\": " << mm(rules.min_track_width) << ", \"min_via_diameter\": " << mm(rules.min_via_diameter)

@@ -31,7 +31,9 @@ struct OutlineCache {
     std::map<std::int64_t, std::vector<kicad_int::P>> vias;
 };
 
-polyset::Ring track_outline(const Track& t, OutlineCache* cache = nullptr);
+polyset::Ring track_outline(const Track& t, OutlineCache* cache = nullptr,
+                            polyset::CurveOptions options = polyset::connection_width);
+polyset::Ring union_pad_outline(const PadCopper& c, const Pad& pad, polyset::CurveOptions options);
 polyset::Ring via_outline(const Via& v, int layer = -1, OutlineCache* cache = nullptr);
 inline polyset::Ring via_outline(const Via& v, OutlineCache* cache) { return via_outline(v, -1, cache); }
 std::vector<polyset::Ring> pad_outlines(const Pad& pad, int layer, double error);

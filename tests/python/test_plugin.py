@@ -472,6 +472,10 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn("Not checked", self.action.summary({"violations": [], "stats": {"pads_not_checked": 0}}))
         self.assertEqual(self.action.summary({"violations": [{"description": "x"}], "seconds": 1}), "1 violation in 1.000 s.\n  x")
 
+    def test_unchecked_mask(self):
+        self.assertIn("Not checked yet: 1 mask face(s).",
+                      self.action.summary({"stats": {"mask_faces_unchecked": 1}}))
+
     def test_unchecked_tracks(self):
         stats = {"track_joints_unchecked": 2, "track_lengths_unchecked": 1, "net_lengths_unchecked": 3, "zone_pairs_unchecked": 4}
         self.assertIn("Not checked yet: 2 track joint(s), 1 track length(s), 3 net length(s), 4 zone pair(s).",

@@ -627,6 +627,22 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK_THAT(ok.err, ContainsSubstring("custom rules in dru_board.kicad_dru: 2 applied, 0 not applied, 0 only with constraints"));
     CHECK(run({"--input", in.string(), "--no-custom-rules"}).rc == kExitViolations);
 
+    // Solder mask constraints are applied without leaving the check incomplete.
+    for (const std::string mask : {"bridged_mask", "solder_mask_expansion (opt 0.2mm)", "solder_mask_sliver (min 0.1mm)"}) {
+        rules("(version 1) (rule mixed (constraint clearance (min 0.1mm)) (constraint " + mask + "))");
+        Run ok_mask = run({"--input", in.string(), "--report", "-"});
+        CHECK(ok_mask.rc == kExitClean);
+        CHECK_THAT(ok_mask.out, ContainsSubstring("\"status\": \"applied\""));
+        CHECK_THAT(ok_mask.out, ContainsSubstring("\"complete\": true"));
+    }
+    // Area conditions on solder mask constraints still fail closed.
+    rules("(version 1) (rule relax (constraint clearance (min 0.1mm)))"
+          " (rule mask_area (condition \"A.intersectsArea('Z')\") (constraint solder_mask_expansion (opt 0.2mm)))");
+    Run area_mask = run({"--input", in.string(), "--report", "-"});
+    CHECK(area_mask.rc == kExitIncomplete);
+    CHECK_THAT(area_mask.out, ContainsSubstring("\"status\": \"not applied\""));
+    CHECK_THAT(area_mask.out, ContainsSubstring("\"complete\": false"));
+
     // a rule tightening it: the violation names the rule, with the rule's severity
     rules("(version 1)\n(rule tight (severity warning) (constraint clearance (min 0.3mm)))\n");
     Run tight = run({"--input", in.string(), "--report", "-"});
@@ -652,7 +668,7 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK(ban.rc == kExitViolations);
     CHECK_THAT(ban.out, ContainsSubstring("2 violations (items_not_allowed: 2)"));
     CHECK_THAT(ban.out, ContainsSubstring("items_not_allowed: barred by rule 'ban'"));
-    // ... but texts aren't read, so a rule barring them isn't applied
+    // A text ban on every layer also needs the non-copper layers.
     rules("(version 1)\n(rule ban (constraint disallow text))\n");
     Run txt = run({"--input", in.string(), "--clearance-um", "100", "-v"});
     CHECK(txt.rc == kExitIncomplete);
@@ -1052,6 +1068,13 @@ TEST_CASE("cli: creepage is not fully checked while it leaves out copper graphic
     auto clean = hd::test::write_tmp("creep_read.kicad_pcb", board(false));
     hd::test::write_tmp("creep_read.kicad_dru", hv);
     CHECK(run({"--input", clean.string(), "--no-project"}).rc == kExitClean);
+    // The copper checks have the strokes. The creepage search still omits them.
+    auto label = board(false);
+    label.insert(label.rfind(')'), R"((gr_text "I" (at 15 15) (layer F.Cu)))");
+    hd::test::write_tmp("creep_read.kicad_pcb", label);
+    const Run text = run({"--input", clean.string(), "--no-project", "-v"});
+    CHECK(text.rc == kExitIncomplete);
+    CHECK_THAT(text.err, ContainsSubstring("creepage not fully checked: 1 graphics or text item(s)"));
 }
 
 TEST_CASE("cli protects the netlist and other inputs from both report paths", "[cli]") {
@@ -2044,11 +2067,97 @@ TEST_CASE("cli fails closed on five-track and nine-track fromTo forks", "[cli]")
     }
 }
 
-TEST_CASE("cli: sliver check cannot clear a layer with copper text", "[cli][sliver]") {
+TEST_CASE("cli: sliver check cannot clear a layer with knockout text", "[cli][sliver]") {
     Pcb p(false);
-    p.raw(R"((gr_text "RF" (layer "B.Cu")))");
+    p.raw(R"((gr_text "RF" (layer "B.Cu" knockout)))");
     auto in = hd::test::write_tmp("sliver_text.kicad_pcb", p.str());
     Run r = run({"--input", in.string(), "--no-project", "--only", "copper_sliver", "-v"});
     CHECK(r.rc == kExitIncomplete);
     CHECK_THAT(r.err, ContainsSubstring("copper_sliver not fully checked"));
+}
+
+TEST_CASE("cli applies silk rules for extra target layers and fails closed on unsupported targets", "[cli][silk]") {
+    const auto in = hd::test::write_tmp("silk_rule.kicad_pcb", R"((kicad_pcb
+        (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (35 F.Fab user))
+        (gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05))
+          (gr_line (start 0 0) (end 1 1) (width 0.1) (layer F.SilkS))
+        (footprint X (layer F.Cu) (at 5 0)
+            (fp_line (start 0 0) (end 1 0) (width 0.1) (layer F.Fab)))))");
+    hd::test::write_tmp("silk_rule.kicad_dru", "(version 1)(rule fab (layer F.Fab) (constraint silk_clearance (min 0.2mm)))");
+    CHECK(run({"--input", in.string(), "--no-project"}).rc == kExitClean);
+    const auto bad = hd::test::write_tmp("silk_rule_bad.kicad_pcb", R"((kicad_pcb
+        (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (35 F.Fab user))
+        (gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05))
+          (gr_line (start 0 0) (end 1 1) (width 0.1) (layer F.SilkS))
+        (gr_text "A" (at 5 0) (layer F.Fab) (effects (font (face "outline"))))))");
+    hd::test::write_tmp("silk_rule_bad.kicad_dru", "(version 1)(rule fab (layer F.Fab) (constraint silk_clearance (min 0.2mm)))");
+    const Run report = run({"--input", bad.string(), "--no-project", "-v"});
+    CHECK(report.rc == kExitIncomplete);
+    CHECK_THAT(report.err, ContainsSubstring("silk overlap with unsupported items on F.Fab not fully checked"));
+    hd::test::write_tmp("silk_rule_bad.kicad_dru", "(version 1)(rule front (layer F.SilkS) (constraint silk_clearance (min 0.2mm)))");
+    CHECK(run({"--input", bad.string(), "--no-project"}).rc == kExitClean);
+}
+
+TEST_CASE("The shared arc converter completes a healed mask without a contact", "[cli][silk][mask]") {
+    const auto input = hd::test::write_tmp("cli_mask_arcs.kicad_pcb", R"(
+        (kicad_pcb (version 20241229)
+          (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (1 F.Mask user))
+          (setup (solder_mask_min_width 0.2))
+          (gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05))
+          (gr_line (start 1 1) (end 2 1) (width 0.2) (layer F.SilkS))
+          (gr_arc (start 10 0) (mid 11 1) (end 12 0) (width 0.2) (layer F.Mask))
+          (gr_arc (start 14 0) (mid 15 1) (end 16 0) (width 0.2) (layer F.Mask))))");
+    const auto r = run({"--input", input.string(), "--report", "-", "-q"});
+    CHECK(r.rc == kExitClean);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": true"));
+    CHECK_THAT(r.out, ContainsSubstring("\"mask_faces_unchecked\": 0"));
+    CHECK(r.out.find("outside KiCad's coordinate range") == std::string::npos);
+}
+
+TEST_CASE("A custom cubic without a silk contact still needs a geometry check", "[cli][silk][mask]") {
+    const auto input = hd::test::write_tmp("cli_mask_cubic.kicad_pcb", R"(
+        (kicad_pcb (version 20241229)
+          (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (1 F.Mask user))
+          (setup (solder_mask_min_width 0.2))
+          (gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05))
+          (gr_line (start 1 1) (end 2 1) (width 0.2) (layer F.SilkS))
+          (footprint X (layer F.Cu) (at 10 10)
+            (pad 1 smd custom (at 0 0) (size 0.4 0.4) (layers F.Cu F.Mask)
+              (options (anchor circle))
+              (primitives (gr_curve (pts (xy 0 0) (xy 1 1) (xy 1 2) (xy 2 1)) (width 0.1)))))))");
+    const auto r = run({"--input", input.string(), "--report", "-", "-q"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.out, ContainsSubstring("\"mask_faces_unchecked\": 1"));
+    CHECK_THAT(r.out, ContainsSubstring("custom pad Bezier curve read as its control points"));
+}
+
+TEST_CASE("An out-of-range mask opening keeps the report incomplete", "[cli][silk][mask]") {
+    const auto in = hd::test::write_tmp("cli_mask_range.kicad_pcb", R"(
+        (kicad_pcb (version 20241229)
+          (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (1 F.Mask user))
+          (setup (solder_mask_min_width 0.2))
+          (gr_line (start 1 1) (end 2 1) (width 0.2) (layer F.SilkS))
+          (gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05))
+          (gr_line (start 2146 1) (end 2147.4 1) (width 0.2) (layer F.Mask))))");
+    const auto r = run({"--input", in.string(), "--report", "-", "-q"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.out, ContainsSubstring("\"mask_faces_unchecked\": 1"));
+    CHECK_THAT(r.out, ContainsSubstring("silk_over_copper not fully checked"));
+}
+
+TEST_CASE("cli reports missing copper text geometry as incomplete", "[cli][text]") {
+    for (const auto& item : {
+             R"((gr_text "A" (at 5 5) (layer F.Cu knockout)))",
+             R"((gr_text "A" (at 5 5) (layer F.Cu) (effects (font (face "outline") (size 1 1)))))",
+             R"((gr_text_box "A" (start 1 1) (end 6 6) (angle 30) (layer F.Cu)))"}) {
+        Pcb p(false);
+        p.raw(R"((gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05)))");
+        p.raw(item);
+        const auto in = hd::test::write_tmp("incomplete_text.kicad_pcb", p.str());
+        const auto r = run({"--input", in.string(), "--no-project", "--report", "-", "-q"});
+        CHECK(r.rc == kExitIncomplete);
+        CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    }
 }

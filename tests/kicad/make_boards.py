@@ -54,6 +54,8 @@ class Board:
         self.paste = False     # list the paste layers (KiCad then reads the pads' paste layers)
         self.profiles = []
         self.stackup = ""
+        self.mask_setup = "(pad_to_mask_clearance 0)"
+        self.extra_layers = ""
 
     def uuid(self, fixed=None):
         if fixed:
@@ -124,6 +126,7 @@ class Board:
                    '\n\t\t(31 "F.CrtYd" user "F.Courtyard")\n\t\t(29 "B.CrtYd" user "B.Courtyard")'
                    '\n\t\t(35 "F.Fab" user)\n\t\t(33 "B.Fab" user)')
         # KiCad numbers User.1 to User.45 with the odd integers from 39 to 127.
+        layers += self.extra_layers
         for i in self.user_layers:
             layers += f'\n\t\t({37 + 2 * i} "User.{i}" user)'
         if self.paste:
@@ -131,8 +134,8 @@ class Board:
         nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(self.nets))
         return (f'(kicad_pcb\n\t(version {self.version})\n\t(generator "hyperdrc-tests")\n\t(generator_version "9.0")\n'
                 '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")\n'
-                '\t(layers\n%s\n\t)\n\t(setup\n%s\t\t(pad_to_mask_clearance 0)\n\t)\n%s\n%s\n)\n') % (
-                    layers, self.stackup, nets, "\n".join(self.items))
+                '\t(layers\n%s\n\t)\n\t(setup\n%s\t\t%s\n\t)\n%s\n%s\n)\n') % (
+                    layers, self.stackup, self.mask_setup, nets, "\n".join(self.items))
 
     def project(self):
         ds = {"rules": self.rules}
@@ -4489,6 +4492,921 @@ def rule_properties():
     return b
 
 
+def silk_corner_arc(line_first=False):
+    """Seed 104035599. The same reference crosses both edges at the joint."""
+    b = Board("silk_corner_arc")
+    edges = ["arc (start 0 3) (mid 0.87868 0.87868) (end 3 0)", "line (start 3 0) (end 15 0)",
+             "line (start 15 0) (end 15 10)", "line (start 15 10) (end 0 10)", "line (start 0 10) (end 0 3)"]
+    for edge in edges:
+        b.raw(f'\t(gr_{edge} (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    b.footprint("S0", 3, 3, 0, [])
+    if line_first:
+        # Change only the drawing order. Keep both IDs and the label.
+        b.name = "silk_corner_line"
+        b.items[0], b.items[1] = b.items[1], b.items[0]
+    return b
+
+
+def silk_corner_line():
+    return silk_corner_arc(line_first=True)
+
+
+def silk_open_outline():
+    """An open chain stops KiCad from clipping silk to the closed circle."""
+    b = Board("silk_open_outline", rules={"min_copper_edge_clearance": 0.2})
+    for edge in ("line (start 0 0) (end 20 0)", "circle (center 4 4) (end 5 4)"):
+        b.raw(f'\t(gr_{edge} (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_text "I" (at 12 6) (layer "F.SilkS") (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.1))))')
+    b.raw(f'\t(gr_rect (start 11 5) (end 13 7) (stroke (width 0.1) (type default)) (fill yes) (layer "F.Mask") (uuid "{b.uuid()}"))')
+    b.footprint("D1", 8, -1, 0, [], extra=f'(fp_text_box "T" (start 1 1) (end 5 3) (layer "In16.Cu") (uuid "{b.uuid()}") '
+                '(effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.1) (type solid)))')
+    return b
+
+
+def silk_edges():
+    """KiCad tests the copper edge search radius before the silk clearance."""
+    b = Board("silk_edges", rules={"min_silk_clearance": 0.1, "min_copper_edge_clearance": 0},
+              dru="""(version 1)
+(rule "Track gap" (layer "F.Cu") (condition "A.Type == 'Text' && B.Type == 'Track'")
+  (severity error) (constraint silk_clearance (min 0.2mm)))
+(rule "Ignore mask" (layer "F.Mask") (condition "B.Type == 'Pad'")
+  (severity ignore) (constraint silk_clearance (min 0.5mm)))
+(rule "Pad gap" (layer "F.Cu") (condition "B.Type == 'Pad'")
+  (severity error) (constraint silk_clearance (min 0.3mm)))
+(rule "Tented via" (layer "F.Cu") (condition "B.Type == 'Via'")
+  (severity error) (constraint silk_clearance (min 0.2mm)))
+""").outline(0, 0, 40, 20)
+    for x, y in ((3, 0.04), (6, 0.05), (9, 0.06)):
+        b.raw(f'\t(gr_line (start {x} {y}) (end {x+1} {y}) (stroke (width 0.1) (type solid)) '
+              f'(layer "F.SilkS") (uuid "{b.uuid()}"))')
+    for x, y, angle, label in ((15, 0, 90, "I I"), (25, 3, 0, "I\\nI\\n"), (30, 10, 0, "I")):
+        b.raw(f'\t(gr_text "{label}" (at {x} {y} {angle}) (layer "F.SilkS") (uuid "{b.uuid()}") '
+              '(effects (font (size 1 1) (thickness 0.1))))')
+    b.track(30.25, 9, 30.25, 11, 0.1, "F.Cu", "A")
+    # Only the first line touches the knockout frame. The other is in the cutout.
+    b.raw(f'\t(gr_text "I" (at 10 10) (layer "F.SilkS" knockout) (uuid "{b.uuid()}") '
+          '(effects (font (size 2.1 2.1) (thickness 0.4))))')
+    for x, end in ((10.25, 11), (10, 10)):
+        b.raw(f'\t(gr_line (start {x} 10) (end {end} 10.2) (stroke (width 0.1) (type solid)) '
+              f'(layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # An ignored F.Mask rule suppresses silk_over_copper for the overlapping line (y=15) and
+    # blocks the F.Cu Pad gap rule on it; the non-overlapping line (y=16.25, gap 0.15 < 0.3)
+    # still reports silk_overlap under Pad gap.
+    b.footprint("M1", 5, 15, 0, [("1", "smd", "rect", (0, 0), 0, '(size 2 2) (layers "F.Cu" "F.Mask")')])
+    b.raw(f'\t(gr_line (start 4 15) (end 6 15) (stroke (width 0.2) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 4 16.25) (end 6 16.25) (stroke (width 0.2) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # A tented via uses its hole diameter under a custom outer-copper rule:
+    # y=15.65 is inside copper+0.2 (0 findings); y=15.35 is inside drill+0.2 (1 finding).
+    b.raw(f'\t(via (at 20 15) (size 2.0) (drill 0.4) (layers "F.Cu" "B.Cu") '
+          f'(tenting (front yes) (back yes)) (net 1) (uuid "{b.uuid()}"))')
+    for y in (15.65, 15.35):
+        b.raw(f'\t(gr_line (start 18 {y}) (end 22 {y}) (stroke (width 0.1) (type solid)) '
+              f'(layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def silk_mask_ignored():
+    """Project-level silk_over_copper ignore skips mask collisions before collidingCompounds."""
+    b = Board("silk_mask_ignored", severities={"silk_over_copper": "ignore"},
+              dru="""(version 1)
+(rule "Front copper silk" (layer "F.Cu") (constraint silk_clearance (min 0.3mm)))
+(rule "Back copper silk" (layer "B.Cu") (constraint silk_clearance (min 0.3mm)))
+""").outline(0, 0, 30, 20)
+    b.net("A")
+    b.footprint("P1", 15, 10, 0, [
+        ("1", "thru_hole", "rect", (0, 0), 0, '(size 1 1) (drill 0.4) (layers "*.Cu" "*.Mask") (net 1 "A")')])
+    for y, layer in ((10.55, "F.SilkS"), (10.70, "F.SilkS"), (10.55, "B.SilkS")):
+        b.raw(f'\t(gr_line (start 15 {y}) (end 20 {y}) (stroke (width 0.15) (type solid)) '
+              f'(layer "{layer}") (uuid "{b.uuid()}"))')
+    return b
+
+
+def silk():
+    """Silkscreen geometry, parent groups, exposed mask layers, extra target layers and area rules."""
+    b = Board("silk", rules={"min_silk_clearance": 0.1, "min_copper_edge_clearance": 0.5},
+              dru="""(version 1)
+(rule "Separate labels" (layer "F.SilkS") (condition "A.Type == 'Text' && B.Type == 'Text'")
+  (severity error) (constraint silk_clearance (min 0.3mm)))
+(rule "Mask gap" (layer "B.Mask") (constraint silk_clearance (min 0.15mm)))
+(rule "Fab gap" (layer "F.Fab") (constraint silk_clearance (min 0.2mm)))
+(rule "CrtYd gap" (layer "F.CrtYd") (constraint silk_clearance (min 0.2mm)))
+(rule "Paste gap" (layer "F.Paste") (constraint silk_clearance (min 0.25mm)))
+(rule "Adhes gap" (layer "F.Adhes") (constraint silk_clearance (min 0.25mm)))
+(rule "Silk area mask" (layer "F.Mask") (condition "A.Type == 'Graphic' && A.intersectsArea('Z_SILK')")
+  (severity error) (constraint silk_clearance (min 0.45mm)))
+(rule "Courtyard mask" (layer "F.Mask") (condition "A.Type == 'Graphic' && A.intersectsCourtyard('CY')")
+  (constraint silk_clearance (min 0.45mm)))
+""").outline(0, 0, 100, 60)
+    b.extra_layers = '\n\t\t(9 "F.Adhes" user)\n\t\t(11 "B.Adhes" user)\n\t\t(13 "F.Paste" user)\n\t\t(15 "B.Paste" user)'
+    stroke = '(stroke (width 0.2) (type solid))'
+
+    def line(x, y, layer="F.SilkS"):
+        b.raw(f'\t(gr_line (start {x-1} {y}) (end {x+1} {y}) {stroke} (layer "{layer}") (uuid "{b.uuid()}"))')
+
+    def label(x, y):
+        b.raw(f'\t(gr_text "I" (at {x} {y}) (layer "F.SilkS") (uuid "{b.uuid()}") '
+              '(effects (font (size 2.1 2.1) (thickness 0.2))))')
+
+    label(10, 10)
+    label(10.45, 10)  # the custom text rule
+    label(20, 10)
+    line(20, 10)
+    line(20, 10, "B.SilkS")
+    line(30, 10)
+    line(30, 10.25)  # two board graphics have the same parent
+    for ref, x in (("A", 40), ("B", 40.5)):
+        b.footprint(ref, x, 10, 0, [], extra=(
+            f'(fp_circle (center 0 0) (end 1 0) {stroke} (fill no) (layer "F.SilkS") (uuid "{b.uuid()}"))\n'
+            f'\t\t(fp_line (start 0 -1) (end 0 1) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))'))
+    line(50, 0.17)
+    line(55, 0.21)
+    b.raw(f'\t(gr_circle (center 65 10) (end 67 10) {stroke} (fill no) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    line(67, 10)
+    line(78, 10)
+    b.raw(f'\t(gr_line (start 78 9) (end 78 11) {stroke} (layer "Margin") (uuid "{b.uuid()}"))')
+    b.footprint("Slot", 90, 10, 0, [("", "np_thru_hole", "oval", (0, 0), 0,
+                 '(size 2 1) (drill oval 2 1) (layers "*.Cu" "*.Mask")')])
+    line(90, 10)
+    # The individual pad aperture uses its outer pad shape despite the margin.
+    b.footprint("P", 10, 30, 0, [("1", "smd", "rect", (0, 0), 0,
+                 '(size 1 1) (layers "F.Cu" "F.Mask") (solder_mask_margin 0.4)'),
+                 ("2", "smd", "rect", (10, 0), 0, '(size 1 1) (layers "F.Cu")')])
+    line(10, 30)
+    line(10, 30.75)
+    line(20, 30)
+    b.raw(f'\t(via (at 30 30) (size 1) (drill 0.3) (layers "F.Cu" "B.Cu") (tenting (front no) (back yes)) '
+          f'(net 0) (uuid "{b.uuid()}"))')
+    line(30, 30)
+    line(30, 30, "B.SilkS")
+    b.raw(f'\t(gr_rect (start 39 29) (end 41 31) {stroke} (fill yes) (layer "F.Mask") (uuid "{b.uuid()}"))')
+    label(40, 30)
+    line(40, 30)
+    b.raw(f'\t(segment (start 49 30) (end 51 30) (width 0.2) (layers "F.Cu" "F.Mask") '
+          f'(solder_mask_margin 0.3) (net 0) (uuid "{b.uuid()}"))')
+    line(50, 30.4)
+    b.footprint("Q", 60, 30, 0, [("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "B.Cu" "B.Mask")')])
+    line(60, 30.7, "B.SilkS")
+    b.raw(f'\t(gr_text_box "I" (start 68 28) (end 72 32) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}") '
+          '(effects (font (size 1.2 1.2))))')
+    line(68, 30)
+    line(70, 30)
+    # Extra target layers (F.Fab, F.CrtYd, F.Paste, F.Adhes) and area/courtyard rules.
+    b.footprint("T", 10, 46, 0, [
+        ("1", "smd", "rect", (14, 0), 0, '(size 1 1) (layers "F.Cu" "F.Paste") (solder_paste_margin -0.2)'),
+        ("2", "smd", "rect", (22, 0), 0, '(size 1 1) (layers "F.Cu" "F.Adhes")'),
+    ], extra=(
+        f'(property "Value" "I" (at 0 0) (layer "F.Fab") (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.15))))\n'
+        f'\t\t(property "Hid" "I" (at 0 3) (layer "F.Fab") (hide yes) (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.15))))\n'
+        f'\t\t(fp_line (start 4 0) (end 6 0) (stroke (width 0.1) (type solid)) (layer "F.Fab") (uuid "{b.uuid()}"))\n'
+        f'\t\t(fp_rect (start 8 -1) (end 10 1) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd") (uuid "{b.uuid()}"))'))
+    line(10, 46)
+    line(10, 49)
+    b.raw(f'\t(gr_line (start 14 46.25) (end 16 46.25) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 18 47.2) (end 20 47.2) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 24.65 45) (end 24.65 47) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 32.65 45) (end 32.65 47) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # Area condition on F.SilkS matching across to F.Mask, and courtyard condition on CY.
+    b.raw(f'\t(zone (net 0) (layer "F.SilkS") (name "Z_SILK") (uuid "{b.uuid()}") (hatch edge 0.5) '
+          '(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) '
+          '(polygon (pts (xy 48 42) (xy 54 42) (xy 54 50) (xy 48 50))))')
+    b.footprint("AR", 50, 46, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask")')])
+    b.raw(f'\t(gr_line (start 50.85 45) (end 50.85 47) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.footprint("CY", 64, 46, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask")')], extra=(
+        f'(fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd") (uuid "{b.uuid()}"))'))
+    b.raw(f'\t(gr_line (start 64.85 45) (end 64.85 47) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # Rule areas have no physical silk. A pair wholly outside the outline is also skipped.
+    b.raw(f'\t(zone (net 0) (layer "F.SilkS") (uuid "{b.uuid()}") (hatch edge 0.5) '
+          '(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) '
+          '(polygon (pts (xy 18 8) (xy 22 8) (xy 22 12) (xy 18 12))))')
+    line(110, 20)
+    label(110, 20)
+    return b
+
+
+def silk_healed():
+    """Positive minimum solder mask web width heals narrow webs before testing silkscreen."""
+    b = Board("silk_healed", rules={"min_silk_clearance": 0.1, "min_copper_edge_clearance": 0.5},
+              dru="""(version 1)
+(rule "Custom front mask" (layer "F.Mask") (condition "A.intersectsArea('Z_HEAL')")
+  (severity error) (constraint silk_clearance (min 0.25mm)))
+(rule "Ignore back mask" (layer "B.Mask") (severity ignore) (constraint silk_clearance (min 0mm)))
+""").outline(0, 0, 80, 40)
+    b.mask_setup = "(pad_to_mask_clearance 0.05) (solder_mask_min_width 0.3)"
+    stroke = '(stroke (width 0.05) (type solid))'
+    # Narrow gap (0.15 mm mask web <= 0.3 mm) heals; wide gap (0.4 mm) stays open.
+    b.net("A")
+    b.footprint("P", 10, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")'),
+        ("2", "smd", "rect", (1.25, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")'),
+        ("3", "smd", "rect", (5, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")'),
+        ("4", "smd", "rect", (6.5, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")'),
+    ])
+    b.raw(f'\t(gr_line (start 10.625 8) (end 10.625 12) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 15.75 8) (end 15.75 12) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # Untented vias heal; tented via has no front mask opening.
+    b.raw(f'\t(via (at 24 10) (size 1) (drill 0.4) (layers "F.Cu" "B.Cu") (tenting (front no) (back yes)) (net 1) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(via (at 25.25 10) (size 1) (drill 0.4) (layers "F.Cu" "B.Cu") (tenting (front no) (back yes)) (net 1) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 24.625 8) (end 24.625 12) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(via (at 30 10) (size 1) (drill 0.4) (layers "F.Cu" "B.Cu") (tenting (front yes) (back yes)) (net 1) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 30 8) (end 30 12) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # Exposed mask tracks and mask graphics heal; negative pad margin shrinks opening.
+    b.raw(f'\t(segment (start 36 9) (end 36 11) (width 0.4) (layers "F.Cu" "F.Mask") (net 1) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(segment (start 36.65 9) (end 36.65 11) (width 0.4) (layers "F.Cu" "F.Mask") (net 1) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 36.325 8) (end 36.325 12) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_rect (start 42 9) (end 43 11) (stroke (width 0.1)) (fill yes) (layer "F.Mask") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_rect (start 43.25 9) (end 44.25 11) (stroke (width 0.1)) (fill yes) (layer "F.Mask") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 43.125 8) (end 43.125 12) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.footprint("NEG", 52, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.3) (net 1 "A")'),
+    ])
+    b.raw(f'\t(gr_line (start 52.25 8) (end 52.25 12) (stroke (width 0.02)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 52.15 8) (end 52.15 12) (stroke (width 0.02)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # Hidden mask text and mask text box contribute to the healed mask polygon.
+    b.raw(f'\t(gr_text "H" (at 60 10) (layer "F.Mask") (uuid "{b.uuid()}") (effects (font (size 2 2) (thickness 0.3)) (hide yes)))')
+    b.raw(f'\t(gr_line (start 60 8) (end 60 12) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_text_box "T" (start 66 9) (end 69 11) (layer "F.Mask") (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.2))))')
+    b.raw(f'\t(gr_line (start 67 8) (end 67 12) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # Custom area rule on F.Mask produces both 1-item healed and 2-item individual findings.
+    b.raw(f'\t(zone (net 0) (layer "F.SilkS") (name "Z_HEAL") (uuid "{b.uuid()}") (hatch edge 0.5) '
+          '(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) '
+          '(polygon (pts (xy 8 24) (xy 16 24) (xy 16 32) (xy 8 32))))')
+    b.footprint("C", 12, 28, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")')])
+    b.raw(f'\t(gr_line (start 12.7 26) (end 12.7 30) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # Back face has an ignored B.Mask rule: no silk_over_copper despite healed openings.
+    b.footprint("B", 30, 28, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "B.Cu" "B.Mask") (net 1 "A")'),
+        ("2", "smd", "rect", (1.25, 0), 0, '(size 1 1) (layers "B.Cu" "B.Mask") (net 1 "A")'),
+    ], back=True)
+    b.raw(f'\t(gr_line (start 30.625 26) (end 30.625 30) {stroke} (layer "B.SilkS") (uuid "{b.uuid()}"))')
+    # Negative pad mask margin past -min(w, h)/2 clamps before healing: pad 1 (-0.8 -> -0.5) still
+    # bridges with pad 2 across the 0.3 mm web, catching the silk line between them.
+    b.footprint("CLAMP", 50, 28, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.8) (net 1 "A")'),
+        ("2", "smd", "rect", (0.7, 0), 0, '(size 1 2) (layers "F.Cu" "F.Mask") (solder_mask_margin 0) (net 1 "A")'),
+    ])
+    b.raw(f'\t(gr_line (start 50.1 27.8) (end 50.1 28.2) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # Filled sharp rect/poly keep their unshrunk interior under negative mask margin (deflated
+    # top edge at 27.15); filled circle and rounded rect shrink first (deflated top edge at 27.30).
+    b.raw(f'\t(gr_rect (start 56 27) (end 58 29) (stroke (width 0)) (fill yes) (layer "F.Mask") (solder_mask_margin -0.3) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 56.5 27.2) (end 57.5 27.2) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_poly (pts (xy 60 27) (xy 62 27) (xy 62 29) (xy 60 29)) (stroke (width 0)) (fill yes) (layer "F.Mask") (solder_mask_margin -0.3) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 60.5 27.2) (end 61.5 27.2) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_rect (start 64 27) (end 66 29) (stroke (width 0)) (fill yes) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.3) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 64.5 27.2) (end 65.5 27.2) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_circle (center 70 28) (end 71 28) (stroke (width 0)) (fill yes) (layer "F.Mask") (solder_mask_margin -0.3) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 69.5 27.2) (end 70.5 27.2) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_rect (start 73 27) (end 75 29) (radius 0.3) (stroke (width 0)) (fill yes) (layer "F.Mask") (solder_mask_margin -0.3) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 73.5 27.2) (end 74.5 27.2) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # Hidden footprint text, property and text box on F.Mask contribute to the healed mask.
+    b.footprint("HID", 20, 35, 0, [], extra="\n\t\t".join([
+        f'(fp_text user "MASK" (at 0 0) (layer "F.Mask") (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.2)) (hide yes)))',
+        f'(property "UserMask" "MASK" (at 10 0) (layer "F.Mask") (hide yes) (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.2))))',
+        f'(fp_text_box "BOX" (start 18 -1) (end 22 1) (layer "F.Mask") (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.2)) (hide yes)))',
+    ]))
+    b.raw(f'\t(gr_line (start 17 35) (end 23 35) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 27 35) (end 33 35) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 37 35) (end 43 35) {stroke} (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # Filled mask circle whose shrunk radius goes negative (r + half_w = -0.4 mm):
+    # KiCad's TransformCircleToPolygon rotates (-0.367 mm, 0) into a positive-area octagon
+    # whose deflated flat edge sits at 0.189 mm from the centre (60.15 hits, 60.35 clears).
+    b.raw(f'\t(gr_circle (center 60 35) (end 61 35) (stroke (width 0.1) (type solid)) (fill yes) (layer "F.Mask") (solder_mask_margin -1.6) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 60.15 34.95) (end 60.15 35.05) (stroke (width 0.02) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 60.35 34.95) (end 60.35 35.05) (stroke (width 0.02) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def silk_custom_arcs():
+    """Silk 1 nm inside, on and 1 nm outside a healed custom opening."""
+    b = Board("silk_custom_arcs", rules={"min_silk_clearance": 0.0, "min_copper_edge_clearance": 0.5,
+                                         "max_error": 0.005}).outline(0, 0, 40, 30)
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0.25)"
+    # Maximum x after KiCad 10.0.9 combines the pad, applies the offset
+    # and removes half the web. Use a different arc direction on each face.
+    for side, y, angle, anchor, edge in [("F", 10, 0, "circle", 1278880), ("B", 20, 53.9, "rect", 1183391)]:
+        start, end = ("0.3 0.3", "1.2 0.4") if side == "F" else ("1.2 0.4", "0.3 0.3")
+        body = ('(size 0.4 0.4) (layers "$S.Cu" "$S.Mask") '
+                f'(options (clearance outline) (anchor {anchor})) '
+                '(primitives (gr_poly (pts (xy -0.5 0.4) (xy 0.5 0.4) '
+                '(arc (start 0.5 -0.3) (mid 0 -0.6) (end -0.5 -0.3))) (width 0) (fill yes)) '
+                f'(gr_arc (start {start}) (mid 0.8 0.7) (end {end}) (width 0.15)))')
+        for i, delta in enumerate((-1, 0, 1), 1):
+            x = 10 * i
+            b.footprint(f"P{y + i}", x, y, 0, [("1", "smd", "custom", (0, 0), angle, body)], back=side == "B")
+            line = x + (edge + 50000 + delta) / 1000000
+            b.raw(f'\t(gr_line (start {line:.6f} {y - 2}) (end {line:.6f} {y + 2}) '
+                  f'(stroke (width 0.1) (type solid)) (layer "{side}.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def silk_custom_bezier():
+    """A silk line crosses the control polygon but misses the cubic."""
+    b = Board("silk_custom_bezier", rules={"min_silk_clearance": 0.0, "max_error": 0.005}).outline(0, 0, 40, 30)
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0.25)"
+    polygon = ('(gr_poly (pts (xy -0.5 0.4) (xy 0.5 0.4) '
+               '(arc (start 0.5 -0.3) (mid 0 -0.6) (end -0.5 -0.3))) (width 0) (fill yes)) ')
+    for y, extra in [(10, ""), (20, polygon)]:
+        body = ('(size 0.4 0.4) (layers "F.Cu" "F.Mask") (options (anchor circle)) '
+                f'(primitives {extra}(gr_curve (pts (xy 0 0) (xy 1 1) (xy 1 2) (xy 2 1)) (width 0.1)))')
+        for i, offset in enumerate((1.25, 1.75, 1.85), 1):
+            x = 10 * i
+            b.footprint(f"P{y + i}", x, y, 0, [("1", "smd", "custom", (0, 0), 0, body)])
+            b.raw(f'\t(gr_line (start {x + 0.75} {y + offset}) (end {x + 1.5} {y + offset}) '
+                  f'(stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def silk_healed_1nm():
+    """A 1 nm minimum solder mask web width still runs the healed mask check (half_web == 0,
+    no deflation)."""
+    b = Board("silk_healed_1nm", rules={"min_silk_clearance": 0.0, "min_copper_edge_clearance": 0.5}).outline(0, 0, 20, 20)
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0.000001)"
+    b.net("A")
+    b.footprint("P1", 10, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 2 2) (layers "F.Cu" "F.Mask") (net 1 "A")'),
+    ])
+    b.raw(f'\t(gr_line (start 9 10) (end 11 10) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def silk_ignore_fallback():
+    """Project-ignored silk_over_copper skips F.Mask without blocking a custom silk_clearance
+    rule on F.Cu (emits silk_overlap on F.Cu)."""
+    b = Board("silk_ignore_fallback",
+              rules={"min_silk_clearance": 0.0, "min_copper_edge_clearance": 0.5},
+              severities={"silk_over_copper": "ignore", "silk_overlap": "warning"},
+              dru='(version 1)\n(rule "Custom silk" (severity error) (constraint silk_clearance (min 0.3mm)))\n'
+              ).outline(0, 0, 25, 20)
+    b.net("A")
+    b.footprint("P1", 10, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")'),
+    ])
+    b.raw(f'\t(gr_line (start 10.65 9.5) (end 10.65 10.5) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def silk_mask_hidden():
+    """At solder_mask_min_width = 0, KiCad's isInvisibleText skips hidden property and fp_text
+    items on F.Mask, but checks hidden fp_text_box, gr_text_box and gr_text items."""
+    b = Board("silk_mask_hidden",
+              rules={"min_silk_clearance": 0.0, "min_copper_edge_clearance": 0.5}
+              ).outline(0, 0, 50, 25)
+    b.footprint("HID", 5, 10, 0, [], extra="\n\t\t".join([
+        f'(property "UserProp" "P1" (at 0 0) (layer "F.Mask") (hide yes) (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.15))))',
+        f'(fp_text user "T1" (at 8 0) (layer "F.Mask") hide (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.15))))',
+        f'(fp_text_box "B1" (start 15 -1) (end 17 1) (layer "F.Mask") (border yes) (stroke (width 0.1) (type solid)) (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.15)) (hide yes)))',
+    ]))
+    b.raw(f'\t(gr_text "G1" (at 29 10) (layer "F.Mask") (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.15)) (hide yes)))')
+    b.raw(f'\t(gr_text_box "GB1" (start 36 9) (end 38 11) (layer "F.Mask") (border no) (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.15)) (hide yes)))')
+    for x in (5, 13, 21, 29, 37):
+        b.raw(f'\t(gr_line (start {x - 1} 10) (end {x + 1} 10) (stroke (width 0.2) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def mask_hidden_text():
+    """Hidden property and fp_text items on F.Mask do not form solder_mask_bridge findings at
+    mw = 0.2 (DRC_RTREE::Insert skips invisible PCB_FIELD_T), while hidden fp_text_box,
+    gr_text_box and gr_text items do."""
+    b = Board("mask_hidden_text",
+              rules={"min_clearance": 0.0, "min_silk_clearance": 0.0, "min_copper_edge_clearance": 0.5}
+              ).outline(0, 0, 60, 25)
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0.2)"
+    for x in (10, 20, 30, 40, 50):
+        b.track(x - 2, 9.7, x + 2, 9.7, 0.2, "F.Cu", "A")
+        b.track(x - 2, 10.3, x + 2, 10.3, 0.2, "F.Cu", "B")
+    b.footprint("HID", 10, 10, 0, [], extra="\n\t\t".join([
+        f'(property "UserProp" "I" (at 0 0) (layer "F.Mask") (hide yes) (uuid "{b.uuid()}") (effects (font (size 2 2) (thickness 0.3))))',
+        f'(fp_text user "I" (at 10 0) (layer "F.Mask") hide (uuid "{b.uuid()}") (effects (font (size 2 2) (thickness 0.3))))',
+        f'(fp_text_box "I" (start 19 -1) (end 21 1) (layer "F.Mask") (border yes) (stroke (width 0.2) (type solid)) (uuid "{b.uuid()}") (effects (font (size 1.5 1.5) (thickness 0.2)) (hide yes)))',
+    ]))
+    b.raw(f'\t(gr_text "I" (at 40 10) (layer "F.Mask") (uuid "{b.uuid()}") (effects (font (size 2 2) (thickness 0.3)) (hide yes)))')
+    b.raw(f'\t(gr_text_box "I" (start 49 9) (end 51 11) (layer "F.Mask") (border no) (uuid "{b.uuid()}") (effects (font (size 1.5 1.5) (thickness 0.2)) (hide yes)))')
+    return b
+
+
+def silk_healed_rotbox():
+    """Rotated fp_text_box and polygon (pts ...) gr_text_box on F.Mask contribute their rotated
+    4-corner polygons (and borders when stroke width >= 0) to the healed solder mask polygon."""
+    b = Board("silk_healed_rotbox",
+              rules={"min_silk_clearance": 0.0, "min_copper_edge_clearance": 0.5}
+              ).outline(0, 0, 60, 30)
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0.2)"
+    b.footprint("R45", 15, 15, 45, [], extra=(
+        f'(fp_text_box "R" (start -2 -1) (end 2 1) (layer "F.Mask") (border no) (uuid "{b.uuid()}") '
+        '(effects (font (size 1 1) (thickness 0.15))))'))
+    b.raw(f'\t(gr_line (start 15 15) (end 15.1 15) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 16.0 14.0) (end 16.1 14.0) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 16.5 16.5) (end 16.6 16.5) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_text_box "P" (pts (xy 30 13) (xy 33 16) (xy 31 18) (xy 28 15)) (layer "F.Mask") '
+          f'(border yes) (stroke (width 0.2) (type solid)) (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.15))))')
+    b.raw(f'\t(gr_line (start 30.5 15.5) (end 30.6 15.5) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 32.0 13.0) (end 32.1 13.0) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_text_box "NB" (start 45 14) (end 49 16) (layer "F.Mask") (border yes) (uuid "{b.uuid()}") '
+          '(effects (font (size 1 1) (thickness 0.4))))')
+    b.raw(f'\t(gr_line (start 47 13.92) (end 47.1 13.92) (stroke (width 0.02) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def silk_mask_sme():
+    """Combined cross-feature board: custom solder_mask_expansion expands all mask openings for
+    healed silk_over_copper (mw = 0.2), bridged_mask ignore suppresses a pad bridge without
+    removing its mask opening from silkscreen, hidden mask fields/textboxes and copper text
+    coexist cleanly."""
+    dru = """(version 1)
+(rule "Expand mask" (constraint solder_mask_expansion (opt 0.4mm)))
+(rule "Ignore bridge" (condition "A.memberOfFootprint('BR')") (severity ignore) (constraint bridged_mask))
+(rule "Silk cu" (layer "F.Cu") (condition "B.Type == 'Text'") (severity error) (constraint silk_clearance (min 0.2mm)))
+"""
+    b = Board("silk_mask_sme", rules={"min_silk_clearance": 0.0, "min_copper_edge_clearance": 0.5},
+              default_class={"clearance": 0}, dru=dru).outline(0, 0, 70, 40)
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0.2)"
+    # 1. Pad, via, open track, mask graphic, copper+mask graphic expanded by +0.4 mm.
+    b.net("A")
+    b.net("B")
+    b.footprint("P", 10, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")')])
+    b.raw(f'\t(gr_line (start 10.8 9.5) (end 10.8 10.5) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.via(20, 10, 1.0, 0.4, "A", extra=" (tenting (front no) (back yes))")
+    b.raw(f'\t(gr_line (start 20.8 9.5) (end 20.8 10.5) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(segment (start 30 9.5) (end 30 10.5) (width 0.4) (layers "F.Cu" "F.Mask") (net 1) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 30.5 9.5) (end 30.5 10.5) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_rect (start 39.5 9.5) (end 40.5 10.5) (stroke (width 0.1) (type solid)) (fill yes) (layer "F.Mask") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 40.8 9.5) (end 40.8 10.5) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_rect (start 49.5 9.5) (end 50.5 10.5) (stroke (width 0.1) (type solid)) (fill yes) (layers "F.Cu" "F.Mask") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 50.8 9.5) (end 50.8 10.5) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # 2. Bridged pads suppressed by bridged_mask ignore still contribute to healed mask for silkscreen.
+    b.footprint("BR", 10, 26, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")'),
+        ("2", "smd", "rect", (1.6, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B")'),
+    ])
+    b.raw(f'\t(gr_line (start 10.8 25.5) (end 10.8 26.5) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # 3. Copper text checked by custom F.Cu silk_clearance rule.
+    b.raw(f'\t(gr_text "I" (at 30 26) (layer "F.Cu") (uuid "{b.uuid()}") (effects (font (size 2 2) (thickness 0.2))))')
+    b.raw(f'\t(gr_line (start 30.25 25) (end 30.25 27) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def text_comb():
+    """A comb of probes crosses each printable ASCII character at two sizes.
+    The other probes run just outside the strokes of aligned and marked text."""
+    b = Board("text_comb").outline(0, 0, 124, 108)
+    for i in range(95):
+        for row, size in enumerate((1, 1.6)):
+            x, y = 5 + (i % 15) * 8, 5 + (i // 15) * 11 + row * 5
+            angle, layer, justify = (0, "F.Cu", "") if not row else (30, "B.Cu", "(justify mirror)")
+            char = json.dumps(chr(i + 32))
+            b.raw(f'\t(gr_text {char} (at {x} {y} {angle}) (layer "{layer}") (uuid "{b.uuid()}") '
+                  f'(effects (font (size {size} {size}) (thickness 0.12)) {justify}))')
+            for dx in (0, 0.61 * size):
+                b.track(x + dx, y - 1.4, x + dx, y + 1.4, 0.1, layer, "probe")
+    for i, h in enumerate(("left", "", "right")):
+        for j, v in enumerate(("top", "", "bottom")):
+            x, y = 18 + 39 * i, 84 + 9 * j
+            b.raw(f'\t(gr_text "~{{IO}}\\nAΩ" (at {x} {y} {i * 45}) (layer "F.Cu") (uuid "{b.uuid()}") '
+                  f'(effects (font (size 1.4 1.1) (line_spacing 1.18) (bold yes) (italic yes)) (justify {h} {v})))')
+            for dx in (-2.2, -1.1, 0, 1.1, 2.2):
+                b.track(x + dx, y - 3.9, x + dx, y + 3.9, 0.12, "F.Cu", "probe")
+    return b
+
+
+def text_copper():
+    """Different copper tests start from tracks, pads, zones or graphics."""
+    b = Board("text_copper", rules={"min_copper_edge_clearance": 0.4, "min_hole_clearance": 0.5},
+              dru="""(version 1)
+(rule "No back labels" (layer "B.Cu") (constraint disallow text))
+(rule "Label gap" (layer "F.Cu") (condition "A.Type == 'Text'") (constraint clearance (min 0.38mm)))
+(rule "Label area" (layer "F.Cu") (condition "A.intersectsArea('no labels')") (constraint disallow text))
+""").outline(0, 0, 94, 50)
+    style = '(effects (font (size 2.1 2.1) (thickness 0.2)))'
+    for x in (0.3, 10, 20, 30, 40, 50, 60, 70, 80):
+        b.raw(f'\t(gr_text "I" (at {x} 10) (layer "F.Cu") (uuid "{b.uuid()}") {style})')
+    b.track(9, 10, 11, 10, 0.2, "F.Cu", "A").track(20.5, 9, 20.5, 11, 0.2, "F.Cu", "A")
+    b.via(30, 10, 0.8, 0.4, "B").via(40.7, 10, 0.6, 0.3, "B")
+    b.footprint("P1", 50, 10, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu") (net 1 "A")')])
+    b.raw(f'\t(gr_line (start 59 10) (end 61 10) (stroke (width 0.2) (type solid)) (layer "F.Cu") (uuid "{b.uuid()}"))')
+    pts = "(pts (xy 69 9) (xy 71 9) (xy 71 11) (xy 69 11))"
+    b.raw(f'\t(zone (net 1) (net_name "A") (layer "F.Cu") (uuid "{b.uuid()}") (hatch edge 0.5) (connect_pads (clearance 0.2)) '
+          f'(min_thickness 0.1) (filled_areas_thickness no) (fill yes) (polygon {pts}) (filled_polygon (layer "F.Cu") {pts}))')
+    b.raw(f'\t(zone (net 0) (layer "F.Cu") (name "no labels") (uuid "{b.uuid()}") (hatch edge 0.5) '
+          '(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) '
+          '(polygon (pts (xy 79 9) (xy 81 9) (xy 81 11) (xy 79 11))))')
+    b.footprint("T1", 10, 30, 90, [], extra=(
+        f'(property "Value" "I" (at 0 0 180) (layer "F.Cu") (uuid "{b.uuid()}") {style})\n'
+        f'\t\t(fp_text user "I" (at 0 10 90) (layer "F.Cu") (uuid "{b.uuid()}") {style})\n'
+        f'\t\t(fp_text user "I" (at 0 20) (layer "F.Cu") (hide yes) (uuid "{b.uuid()}") {style})'))
+    for x in (10, 20, 30, 40, 50, 60):
+        b.track(x - 0.4, 30, x + 0.4, 30, 0.2, "F.Cu", "A")
+    for x in (40, 50):
+        body = (f'"I" (start {x - 3} 28) (end {x + 3} 32) (layer "F.Cu") (uuid "{b.uuid()}") '
+                f'(stroke (width 0.2) (type solid)) (margins 0.4 0.4 0.4 0.4) {style}')
+        if x == 40:
+            b.raw(f'\t(gr_text_box {body})')
+        else:
+            b.footprint("T2", 0, 0, 0, [], extra=f'(fp_text_box {body})')
+        b.track(x - 3, 29, x - 3, 31, 0.2, "F.Cu", "A")
+    b.raw(f'\t(gr_text "I" (at 60 30) (layer "B.Cu") (uuid "{b.uuid()}") (effects (font (size 1 1)) (justify mirror)))')
+    # Hidden copper text items have no mirror check. The ban still applies.
+    b.footprint("T3", 72, 30, 0, [], extra=(
+        f'(property "Value" "Hidden" (at 0 0) (layer "B.Cu") (hide yes) (uuid "{b.uuid()}") {style})'))
+    b.track(70, 30, 74, 30, 0.2, "B.Cu", "B")
+    # An empty overbar discards its node and emits no stroke across the track.
+    b.raw(f'\t(gr_text "~{{}}" (at 10 42) (layer "F.Cu") (uuid "{b.uuid()}") {style})')
+    b.track(10, 39, 10, 43, 0.2, "F.Cu", "A")
+    b.footprint("T4", 24, 42, 0, [], extra=(
+        f'(fp_text value "HiddenFp" (at 0 0) (layer "B.Cu") hide (uuid "{b.uuid()}") {style})'))
+    b.track(22, 42, 26, 42, 0.2, "B.Cu", "B")
+    b.footprint("T5", 36, 42, 0, [], extra=(
+        f'(fp_text_box "HiddenFpBox" (start -2 -1) (end 2 1) (layer "B.Cu") (uuid "{b.uuid()}") '
+        f'(effects (font (size 1 1) (thickness 0.15)) (hide yes)))'))
+    b.raw(f'\t(gr_text_box "HiddenBoardBox" (start 46 41) (end 52 43) (layer "B.Cu") (uuid "{b.uuid()}") '
+          f'(effects (font (size 1 1) (thickness 0.15)) (hide yes)))')
+    # Hidden text boxes still have copper geometry in KiCad (isInvisibleText checks PCB_FIELD only).
+    b.footprint("T6", 62, 42, 0, [], extra=(
+        f'(fp_text_box "T" (start -3 -2) (end 3 2) (layer "F.Cu") (border yes) '
+        f'(stroke (width 0.2) (type solid)) (margins 0.2 0.2 0.2 0.2) (uuid "{b.uuid()}") '
+        f'(effects (font (size 2 2) (thickness 0.2)) (hide yes)))'))
+    b.track(60, 42, 64, 42, 0.2, "F.Cu", "A")
+    # Two extra spaces each start a blank line in this narrow box.
+    b.raw(f'\t(gr_text_box "I   I" (start 82.5 21) (end 85.5 41) (layer "F.Cu") (uuid "{b.uuid()}") '
+          f'(stroke (width 0.2) (type solid)) (margins 0.4 0.4 0.4 0.4) {style})')
+    for y in (26, 29, 33, 36):
+        b.track(83.7, y, 84.3, y, 0.2, "F.Cu", "A")
+    return b
+
+
+def silk_mask_text_error():
+    """A mask stroke grows by the project error before KiCad heals the web."""
+    b = Board("silk_mask_text_error",
+              rules={"min_silk_clearance": 0.0, "min_copper_edge_clearance": 0.5,
+                     "max_error": 0.01}).outline(0, 0, 50, 20)
+    b.mask_setup += " (solder_mask_min_width 0.2)"
+    for x, gap in [(10, 0.001), (20, 0.006), (30, 0.011), (40, 0.02)]:
+        b.raw(f'\t(gr_text "I" (at {x} 10) (layer "F.Mask") (uuid "{b.uuid()}") '
+              '(effects (font (size 2 2) (thickness 0.2))))')
+        line = x + 0.15 + gap
+        b.raw(f'\t(gr_line (start {line:g} 9.7) (end {line:g} 10.3) (stroke (width 0.1) (type solid)) '
+              f'(layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def text_mixed(healed=False):
+    """Keep outline thickness separate from stroke contacts and filled mask boxes."""
+    b = Board("text_mixed_healed" if healed else "text_mixed",
+              rules={"min_silk_clearance": 0.0, "min_copper_edge_clearance": 0.5},
+              dru="""(version 1)
+(rule "Box weight" (condition "A.Type == 'Text Box'") (severity warning)
+ (constraint text_thickness (min 0.09mm)))
+(rule "No copper labels" (layer "F.Cu") (constraint disallow text))
+(rule "Label gap" (layer "F.Cu") (condition "B.Type == 'Text Box'") (severity error)
+ (constraint silk_clearance (min 0.2mm)))
+""").outline(0, 0, 70, 20)
+    if healed:
+        b.mask_setup += " (solder_mask_min_width 0.2)"
+    # In each pair the first box has a thin saved glyph and the second uses strokes.
+    for i, layer in enumerate(["F.SilkS", "F.Mask", "F.Cu"]):
+        for outline in (True, False):
+            x = 10 + i * 20 + (0 if outline else 10)
+            face = '(face "FreeMono") ' if outline else ''
+            cache = (f' (render_cache "I" 0 (polygon (pts (xy {x} 9) (xy {x}.04 9) '
+                     f'(xy {x}.04 11) (xy {x} 11))))') if outline else ''
+            b.raw(f'\t(gr_text_box "I" (start {x-2} 8) (end {x+2} 12) (layer "{layer}") '
+                  f'(border no) (uuid "{b.uuid()}") (effects (font {face}(size 1 1) (thickness 0.15))){cache})')
+            b.raw(f'\t(gr_line (start {x-1} 10) (end {x+1} 10) (stroke (width 0.1) (type solid)) '
+                  f'(layer "F.SilkS") (uuid "{b.uuid()}"))')
+            if layer == "F.Mask":
+                for y, net in [(9.7, "A"), (10.3, "B")]:
+                    b.track(x - 1, y, x + 1, y, 0.2, "F.Cu", net)
+                # Only the healed mask fills the box outside the glyph.
+                b.raw(f'\t(gr_text "I" (at {x+1.5} 10) (layer "F.SilkS") (uuid "{b.uuid()}") '
+                      '(effects (font (size 1 1) (thickness 0.15))))')
+    return b
+
+
+def text_mixed_healed():
+    return text_mixed(True)
+
+
+def mask():
+    dru = """(version 1)
+(rule "exp_pad" (layer "F.Mask") (condition "A.memberOfFootprint('R0')") (constraint solder_mask_expansion (opt 0.25mm)))
+(rule "exp_fp" (layer "*.Mask") (condition "A.Type == 'Footprint' && A.Reference == 'R1'") (constraint solder_mask_expansion (opt 0.25mm)))
+(rule "exp_fp_r2" (layer "F.Mask") (condition "A.Type == 'Footprint' && A.Reference == 'R2'") (constraint solder_mask_expansion (opt 0.25mm)))
+(rule "exp_pad_r2" (layer "F.Mask") (condition "A.memberOfFootprint('R2')") (constraint solder_mask_expansion (opt 0.05mm)))
+(rule "exp_r3" (layer "F.Mask") (condition "A.memberOfFootprint('R3')") (constraint solder_mask_expansion (opt 0.25mm)))
+(rule "exp_r4" (layer "F.Mask") (condition "A.memberOfFootprint('R4')") (constraint solder_mask_expansion (opt 0.25mm)))
+(rule "exp_cu_only" (layer "F.Cu") (condition "A.memberOfFootprint('R5')") (constraint solder_mask_expansion (opt 0.25mm)))
+(rule "exp_min_only" (condition "A.memberOfFootprint('R6')") (constraint solder_mask_expansion (min 0.01mm)))
+(rule "exp_via" (layer "F.Cu") (condition "A.Type == 'Via' && (A.NetName == 'VA' || A.NetName == 'VB')") (constraint solder_mask_expansion (opt 0.25mm)))
+(rule "exp_via_mask" (layer "F.Mask") (condition "A.Type == 'Via' && (A.NetName == 'VC' || A.NetName == 'VD')") (constraint solder_mask_expansion (opt 0.25mm)))
+(rule "exp_trk" (layer "F.Cu") (condition "A.Type == 'Track' && (A.NetName == 'TA' || A.NetName == 'TB')") (constraint solder_mask_expansion (opt 0.25mm)))
+(rule "exp_mg" (layer "F.Mask") (condition "A.Type == 'Graphic' && A.Width == 0.4mm") (constraint solder_mask_expansion (opt 0.25mm)))
+(rule "exp_neg" (condition "A.memberOfFootprint('R8')") (constraint solder_mask_expansion (opt -0.2mm)))
+(rule "bm_both" (layer "F.Mask") (condition "A.memberOfFootprint('B0')") (severity ignore) (constraint bridged_mask))
+(rule "bm_one" (layer "F.Mask") (condition "A.memberOfFootprint('B1') && A.Pad_Number == '1'") (severity ignore) (constraint bridged_mask))
+(rule "bm_warn" (layer "F.Mask") (condition "A.memberOfFootprint('B2')") (severity warning) (constraint bridged_mask))
+(rule "bm_front_only" (layer "F.Mask") (condition "A.memberOfFootprint('B3')") (severity ignore) (constraint bridged_mask))
+(rule "bm_aperture" (layer "F.Mask") (condition "A.Type == 'Graphic' && A.Width == 0.6mm") (severity ignore) (constraint bridged_mask))
+(rule "bm_zone" (condition "A.memberOfFootprint('B5')") (severity ignore) (constraint bridged_mask))
+(rule "sliver_noop" (constraint solder_mask_sliver (min 1mm)))
+(rule "exp_b6" (layer "B.Mask") (condition "A.memberOfFootprint('B6')") (constraint solder_mask_expansion (opt 0.8mm)))
+(rule "exp_b7" (layer "B.Mask") (condition "A.memberOfFootprint('B7')") (constraint solder_mask_expansion (opt 0.8mm)))
+(rule "silk_cap" (severity ignore) (constraint silk_clearance (min 0.75mm)))
+"""
+    b = Board("mask", rules={"solder_mask_to_copper_clearance": 0.05}, default_class={"clearance": 0}, dru=dru)
+    b.mask_setup = "(pad_to_mask_clearance 0.05) (solder_mask_min_width 0.1) (tenting front back)"
+    b.outline(0, 0, 42, 76)
+
+    def pad(number, x, net, margin="", shape="circle", y=0, rot=0):
+        body = f'(size 1 1) (layers "$S.Cu" "$S.Mask") (net {b.net(net)} "{net}") {margin}'
+        return number, "smd", shape, (x, y), rot, body
+
+    # At the limit, 10 nm below it, same net, and local exemptions.
+    for i, gap in enumerate((1.2, 1.19999, 1.1, 1.1, 1.1)):
+        b.footprint(f"P{i}", 4 + 6*i, 5, 0, [pad("1", 0, "A"), pad("2", gap, "A" if i == 2 else "B")],
+                    extra=("", "", "", "(attr allow_soldermask_bridges)", '(net_tie_pad_groups "1,2")')[i])
+    b.footprint("P5", 4, 11, 0, [pad("1", 0, "A"), pad("2", 1.25, "B", "(solder_mask_margin 0)")],
+                back=True, extra="(solder_mask_margin 0.2)")
+    b.footprint("P6", 10, 11, 0, [pad("1", 0, "A")])
+    b.via(11, 11, 0.8, 0.4, "B", extra=" (tenting (front no) (back yes))")
+    b.footprint("P7", 16, 11, 0, [pad("1", 0, "A")])
+    b.via(17, 11, 0.8, 0.4, "B")
+    b.track(21, 10, 21, 12, 0.2, "F.Cu", "B")
+    b.footprint("P8", 21.69, 11, 0, [pad("1", 0, "A")])
+    # The opening exposes two nets on its own face. The opposite face has no effect.
+    for x, side in ((4, "F"), (12, "B")):
+        b.track(x, 17, x, 19, 0.2, side + ".Cu", "A")
+        b.track(x+2, 17, x+2, 19, 0.2, side + ".Cu", "B")
+        b.raw(f'\t(gr_rect (start {x-1} 17) (end {x+3} 19) (stroke (width 0) (type default)) '
+              f'(fill yes) (layer "F.Mask") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_text "I" (at 22 18) (layer "B.Mask") (uuid "{b.uuid()}") '
+          '(effects (font (size 3 3) (thickness 0.3)) (justify mirror)))')
+    for y, net in ((17, "A"), (19, "B")):
+        b.track(20, y, 24, y, 0.2, "B.Cu", net)
+
+    # Negative solder-mask margins (limit < 0): rect, rotated rect, roundrect and zones.
+    neg = "(solder_mask_margin -0.2)"
+    # Touching rects (lim -0.3 -> 0), mixed margins (+0.1/-0.25, lim -0.05 -> 0),
+    # X-aligned overlapping rects (0), vertex-0 inside overlapping rects (1).
+    b.footprint("N0", 4, 24, 0, [pad("1", 0, "A", neg, "rect"), pad("2", 1, "B", neg, "rect")])
+    b.footprint("N1", 10, 24, 0, [pad("1", 0, "A", "(solder_mask_margin 0.1)", "rect"),
+                                  pad("2", 1, "B", "(solder_mask_margin -0.25)", "rect")])
+    b.footprint("N2", 16, 24, 0, [pad("1", 0, "A", neg, "rect"), pad("2", 0.1, "B", neg, "rect")])
+    b.footprint("N3", 22, 24, 0, [pad("1", 0, "A", neg, "rect"), pad("2", 0.1, "B", neg, "rect", y=0.1)])
+    # 45-degree rotated rects: touching (0) and vertex-0 inside (1).
+    b.footprint("N4", 28, 24, 0, [pad("1", 0, "A", neg, "rect", rot=45),
+                                  pad("2", 1.414213, "B", neg, "rect", rot=45)])
+    b.footprint("N5", 35, 24, 0, [pad("1", 0, "A", neg, "rect", rot=45),
+                                  pad("2", 0, "B", neg, "rect", y=0.2, rot=45)])
+    # Roundrect pads (r = 0.25 mm): touching (0) and overlapping past |limit| (1).
+    rr = "(roundrect_rratio 0.25) " + neg
+    b.footprint("N6", 4, 32, 0, [pad("1", 0, "A", rr, "roundrect"), pad("2", 1, "B", rr, "roundrect")])
+    b.footprint("N7", 10, 32, 0, [pad("1", 0, "A", rr, "roundrect"), pad("2", 0.69, "B", rr, "roundrect")])
+    # Rect pad (margin -0.25, mask-to-copper 0.05 -> limit -0.2, shrunk box [x-0.3, x+0.3])
+    # overlapping a filled zone outside (0) and inside (1) the shrunk box.
+    for ref, px, dx in (("N8", 18, 0.45), ("N9", 28, 0.25)):
+        b.footprint(ref, px, 32, 0, [pad("1", 0, "A", "(solder_mask_margin -0.25)", "rect")])
+        x1, x2, y1, y2 = px + dx, px + 3.5, 31, 33
+        pts = f"(xy {x1} {y1}) (xy {x2} {y1}) (xy {x2} {y2}) (xy {x1} {y2})"
+        b.raw(f'\t(zone (net {b.net("B")}) (net_name "B") (layer "F.Cu") (uuid "{b.uuid()}") '
+              f'(connect_pads (clearance 0)) (min_thickness 0.1) (filled_areas_thickness no) (fill yes) '
+              f'(polygon (pts {pts})) (filled_polygon (layer "F.Cu") (pts {pts})))')
+
+    # Custom solder_mask_expansion rules (item 81): precedence, layers, vias, tracks, mask graphics, negative opt.
+    b.footprint("R0", 4, 42, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.35, "B", shape="rect")])
+    b.footprint("R1", 10, 42, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.35, "B", shape="rect")])
+    b.footprint("R2", 16, 42, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.35, "B", shape="rect")])
+    b.footprint("R3", 22, 42, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.35, "B", shape="rect")],
+                extra="(solder_mask_margin 0.05)")
+    b.footprint("R4", 28, 42, 0, [pad("1", 0, "A", "(solder_mask_margin 0)", "rect"),
+                                  pad("2", 1.35, "B", "(solder_mask_margin 0)", "rect")],
+                extra="(solder_mask_margin 0.25)")
+    b.footprint("R5", 34, 42, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.35, "B", shape="rect")])
+    b.footprint("R6", 4, 49, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.15, "B", shape="rect")])
+    b.via(10, 49, 1.0, 0.5, "VA", extra=" (tenting (front no) (back yes))")
+    b.via(11.35, 49, 1.0, 0.5, "VB", extra=" (tenting (front no) (back yes))")
+    b.via(16, 49, 1.0, 0.5, "VC", extra=" (tenting (front no) (back yes))")
+    b.via(17.35, 49, 1.0, 0.5, "VD", extra=" (tenting (front no) (back yes))")
+    b.raw(f'\t(segment (start 22 48) (end 22 50) (width 0.5) (layers "F.Cu" "F.Mask") (net {b.net("TA")}) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(segment (start 22.85 48) (end 22.85 50) (width 0.5) (layers "F.Cu" "F.Mask") (net {b.net("TB")}) (uuid "{b.uuid()}"))')
+    b.footprint("R7", 27, 49, 0, [pad("1", 0, "A", shape="rect"), pad("2", 2.0, "B", shape="rect")])
+    b.raw(f'\t(gr_rect (start 27.8 48.5) (end 28.2 49.5) (stroke (width 0) (type default)) '
+          f'(fill yes) (layer "F.Mask") (uuid "{b.uuid()}"))')
+    b.footprint("R8", 34, 49, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.0, "B", shape="rect")])
+
+    # Custom bridged_mask rules: both ignored (0), one ignored (1), warning (1 error),
+    # wrong face (1), mask aperture ignored alone (0), pad vs zone not ignored (1).
+    b.footprint("B0", 4, 58, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.1, "B", shape="rect")])
+    b.footprint("B1", 10, 58, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.1, "B", shape="rect")])
+    b.footprint("B2", 16, 58, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.1, "B", shape="rect")])
+    b.footprint("B3", 22, 58, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.1, "B", shape="rect")], back=True)
+    b.footprint("B4", 27, 58, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.5, "B", shape="rect")])
+    b.raw(f'\t(gr_rect (start 27.45 57.5) (end 28.05 58.5) (stroke (width 0) (type default)) '
+          f'(fill yes) (layer "F.Mask") (uuid "{b.uuid()}"))')
+    b.footprint("B5", 34, 58, 0, [pad("1", 0, "A", shape="rect")])
+    pts = "(xy 34.52 57) (xy 38 57) (xy 38 59) (xy 34.52 59)"
+    b.raw(f'\t(zone (net {b.net("B")}) (net_name "B") (layer "F.Cu") (uuid "{b.uuid()}") '
+          f'(connect_pads (clearance 0)) (min_thickness 0.1) (filled_areas_thickness no) (fill yes) '
+          f'(polygon (pts {pts})) (filled_polygon (layer "F.Cu") (pts {pts})))')
+    # B.Mask-only solder_mask_expansion with silk_clearance raising m_largestClearance to 0.75 mm:
+    # B6 diagonal bbox gap 0.60 < 0.75 but Euclidean gap 0.8485 > 0.75 (0 findings);
+    # B7 horizontal gap 0.70 > 0.60 (without silk_cap) and < 0.75 (with silk_cap) -> 1 finding.
+    b.footprint("B6", 4, 66, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.6, "B", shape="rect", y=1.6)], back=True)
+    b.footprint("B7", 14, 66, 0, [pad("1", 0, "A", shape="rect"), pad("2", 1.7, "B", shape="rect")], back=True)
+    return b
+
+
+def mask_silk_pro():
+    """Project min_silk_clearance raises m_largestClearance for B.Mask-only expansion rules."""
+    dru = '(version 1)\n(rule "bmask_exp" (layer "B.Mask") (constraint solder_mask_expansion (opt 0.6mm)))\n'
+    b = Board("mask_silk_pro", rules={"solder_mask_to_copper_clearance": 0.0, "min_silk_clearance": 0.5},
+              default_class={"clearance": 0}, dru=dru)
+    b.mask_setup = "(pad_to_mask_clearance 0.05) (solder_mask_min_width 0.1)"
+    b.outline(0, 0, 30, 20)
+
+    def pad(number, x, net, y=0):
+        return number, "smd", "rect", (x, y), 0, f'(size 1 1) (layers "$S.Cu" "$S.Mask") (net {b.net(net)} "{net}")'
+
+    # S0: horizontal gap 0.40 < 0.50 (min_silk_clearance) -> 1 bridge (0 without min_silk_clearance).
+    b.footprint("S0", 6, 8, 0, [pad("1", 0, "A"), pad("2", 1.4, "B")], back=True)
+    # S1: diagonal bbox gap 0.40 < 0.50, Euclidean gap 0.5657 > 0.50 -> 0 bridges (QueryColliding).
+    b.footprint("S1", 18, 8, 0, [pad("1", 0, "A"), pad("2", 1.4, "B", y=1.4)], back=True)
+    return b
+
+
+def mask_neg_and_text():
+    """Negative-margin broad phase bound (m_largestClearance) and hidden mask text boxes."""
+    b = Board("mask_neg_and_text", rules={"min_silk_clearance": 0.2}, default_class={"clearance": 0})
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0)"
+    b.outline(0, 0, 50, 30)
+    # Negative-margin rect (-0.9) vs circle (-0.2): limit -1.1 mm, |limit+r| = 0.9 mm.
+    # m_largestClearance = 0.2 mm from min_silk_clearance:
+    # - M0: gap 0.15 mm < 0.2 mm -> collides (1 finding).
+    # - M1: diagonal bbox dx=dy=0.1 <= 0.2 mm but Euclidean gap 0.2243 mm > 0.2 mm -> 0 findings.
+    b.footprint("M0", 8, 8, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net {b.net("A")} "A")'),
+        ("2", "smd", "circle", (1.35, 0), 0, f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net {b.net("B")} "B")'),
+    ])
+    b.footprint("M1", 22, 8, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net {b.net("A")} "A")'),
+        ("2", "smd", "circle", (1.3, 1.3), 0, f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net {b.net("B")} "B")'),
+    ])
+    # Hidden fp_text_box on F.Mask bridges two copper-only pads (1 finding).
+    b.footprint("H0", 8, 20, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("A")} "A")'),
+        ("2", "smd", "rect", (4, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("B")} "B")'),
+    ], extra=(f'(fp_text_box "M" (start 0 -0.5) (end 4 0.5) (layer "F.Mask") (border yes) '
+              f'(stroke (width 0.3) (type solid)) (margins 0.2 0.2 0.2 0.2) (uuid "{b.uuid()}") '
+              f'(effects (font (size 1 1) (thickness 0.2)) (hide yes)))'))
+    # Hidden gr_text_box on F.Mask bridges two copper-only pads (1 finding).
+    b.footprint("H1", 22, 20, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("A")} "A")'),
+        ("2", "smd", "rect", (4, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("B")} "B")'),
+    ])
+    b.raw(f'\t(gr_text_box "M" (start 22 19.5) (end 26 20.5) (layer "F.Mask") (border yes) '
+          f'(stroke (width 0.3) (type solid)) (margins 0.2 0.2 0.2 0.2) (uuid "{b.uuid()}") '
+          f'(effects (font (size 1 1) (thickness 0.2)) (hide yes)))')
+    # Hidden property (PCB_FIELD) on F.Mask is skipped by KiCad (0 findings).
+    b.footprint("H2", 36, 20, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("A")} "A")'),
+        ("2", "smd", "rect", (4, 0), 0, f'(size 2 2) (layers "F.Cu") (net {b.net("B")} "B")'),
+    ], extra=(f'(property "Value" "MMMMM" (at 2 0 0) (layer "F.Mask") (hide yes) (uuid "{b.uuid()}") '
+              f'(effects (font (size 1.5 1.5) (thickness 0.3))))'))
+    return b
+
+
+def mask_ignored_silk_dru():
+    """An ignored custom silk_clearance rule still expands KiCad's m_largestClearance via QueryWorstConstraint."""
+    dru = '(version 1)\n(rule "ign_silk" (severity ignore) (constraint silk_clearance (min 2mm)))\n'
+    b = Board("mask_ignored_silk_dru", rules={"min_silk_clearance": 0}, default_class={"clearance": 0}, dru=dru)
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0)"
+    b.outline(0, 0, 40, 20)
+    b.footprint("M1", 15, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net {b.net("A")} "A")'),
+        ("2", "smd", "circle", (1.3, 1.3), 0, f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net {b.net("B")} "B")'),
+    ])
+    return b
+
+
+def mask_noncopper_shape():
+    """Non-copper gr_line/fp_line shapes fold pad_to_mask_clearance into KiCad's m_largestClearance."""
+    b = Board("mask_noncopper_shape", rules={"min_silk_clearance": 0}, default_class={"clearance": 0})
+    b.mask_setup = "(pad_to_mask_clearance 0.8) (solder_mask_min_width 0)"
+    b.raw(f'\t(gr_line (start 0 0) (end 5 0) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.footprint("M1", 15, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net {b.net("A")} "A")'),
+        ("2", "smd", "circle", (1.3, 1.3), 0, f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net {b.net("B")} "B")'),
+    ], extra=(f'(fp_line (start -5 -5) (end 5 -5) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))'))
+    return b
+
+
+def mask_track_margin():
+    """A single-layer B.Cu track with (solder_mask_margin ...) expands KiCad's m_largestClearance on F.Mask."""
+    b = Board("mask_track_margin", rules={"min_silk_clearance": 0}, default_class={"clearance": 0})
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0)"
+    b.raw(f'\t(segment (start 25 10) (end 30 10) (width 0.2) (layer "B.Cu") (solder_mask_margin 1.0) (net 0) (uuid "{b.uuid()}"))')
+    b.footprint("M1", 15, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net {b.net("A")} "A")'),
+        ("2", "smd", "circle", (1.3, 1.3), 0, f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net {b.net("B")} "B")'),
+    ])
+    return b
+
+
+def mask_arc_margin():
+    """A single-layer F.Cu arc with (solder_mask_margin ...) expands KiCad's m_largestClearance."""
+    b = Board("mask_arc_margin", rules={"min_silk_clearance": 0}, default_class={"clearance": 0})
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0)"
+    b.raw(f'\t(arc (start 25 10) (mid 27 12) (end 29 10) (width 0.2) (layer "F.Cu") (solder_mask_margin 1.0) (net 0) (uuid "{b.uuid()}"))')
+    b.footprint("M1", 15, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net {b.net("A")} "A")'),
+        ("2", "smd", "circle", (1.3, 1.3), 0, f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net {b.net("B")} "B")'),
+    ])
+    return b
+
+
+def _mask_sme_pair(b):
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0)"
+    b.footprint("M1", 10, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net {b.net("A")} "A")'),
+        ("2", "smd", "circle", (1.55, 1.55), 0, f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net {b.net("B")} "B")'),
+    ])
+
+
+def mask_other_gr_sme():
+    """A custom solder_mask_expansion rule matching a gr_line on F.Fab widens KiCad's m_largestClearance."""
+    dru = '(version 1)\n(rule "big" (layer "F.Fab") (constraint solder_mask_expansion (opt 1mm)))\n'
+    b = Board("mask_other_gr_sme", rules={"min_silk_clearance": 0}, default_class={"clearance": 0}, dru=dru)
+    _mask_sme_pair(b)
+    b.raw(f'\t(gr_line (start 20 20) (end 22 20) (stroke (width 0.1) (type solid)) (layer "F.Fab") (uuid "{b.uuid()}"))')
+    return b
+
+
+def mask_other_fp_sme():
+    """A custom solder_mask_expansion rule matching a footprint fp_line on F.SilkS widens KiCad's m_largestClearance."""
+    dru = '(version 1)\n(rule "big" (layer "F.SilkS") (constraint solder_mask_expansion (opt 1mm)))\n'
+    b = Board("mask_other_fp_sme", rules={"min_silk_clearance": 0}, default_class={"clearance": 0}, dru=dru)
+    _mask_sme_pair(b)
+    b.footprint("S1", 20, 20, 0, [],
+                extra=f'(fp_line (start 0 0) (end 2 0) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def mask_user_group():
+    """Only the grouped drawing on User.1 increases the mask search distance."""
+    b = Board("mask_user_group", rules={"min_silk_clearance": 0}, default_class={"clearance": 0},
+              dru="""(version 1)
+(rule "wide" (layer "User.1") (condition "A.memberOfGroup('wide') && A.Shape == 'Segment' && A.Width == 0mm") (constraint solder_mask_expansion (opt 1mm)))
+""")
+    b.extra_layers = '\n\t\t(39 "User.1" user)'
+    _mask_sme_pair(b)
+    first, second = b.uuid(), b.uuid()
+    b.footprint("S1", 20, 20, 0, [], extra="\n\t\t".join([
+        f'(fp_line (start 0 0) (end 2 0) (stroke (width 0.1) (type solid)) (layer "User.1") (uuid "{first}"))',
+        f'(fp_line (start 0 1) (end 2 1) (stroke (width 0.1) (type solid)) (layer "User.1") (uuid "{second}"))',
+        f'(group "wide" (uuid "{b.uuid()}") (members "{second}"))']))
+    return b
+
+
+def mask_user_turn():
+    """A footprint rectangle at 45 degrees becomes a polygon with zero Width."""
+    b = Board("mask_user_turn", rules={"min_silk_clearance": 0}, default_class={"clearance": 0},
+              dru="""(version 1)
+(rule "turn" (layer "User.1") (condition "A.Shape == 'Polygon' && A.Width == 0mm") (constraint solder_mask_expansion (opt 1mm)))
+""")
+    b.extra_layers = '\n\t\t(39 "User.1" user)'
+    _mask_sme_pair(b)
+    b.footprint("S1", 20, 20, 45, [],
+                extra=f'(fp_rect (start 1 1) (end 3 3) (stroke (width 0.1) (type solid)) (fill no) (layer "User.1") (uuid "{b.uuid()}"))')
+    return b
+
+
+def mask_edge_sme():
+    """A custom solder_mask_expansion rule matching an Edge.Cuts gr_line widens KiCad's m_largestClearance."""
+    dru = '(version 1)\n(rule "big" (layer "Edge.Cuts") (constraint solder_mask_expansion (opt 1mm)))\n'
+    b = Board("mask_edge_sme", rules={"min_silk_clearance": 0}, default_class={"clearance": 0}, dru=dru)
+    _mask_sme_pair(b)
+    b.raw(f'\t(gr_line (start 0 0) (end 30 0) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    return b
+
+
+def mask_local_beats_sme():
+    """Explicit local solder_mask_margin overrides on gr_line, track and arc beat custom solder_mask_expansion rules."""
+    dru = '(version 1)\n(rule "big" (constraint solder_mask_expansion (opt 1mm)))\n'
+    b = Board("mask_local_beats_sme", rules={"min_silk_clearance": 0}, default_class={"clearance": 0}, dru=dru)
+    _mask_sme_pair(b)
+    b.raw(f'\t(gr_line (start 20 20) (end 22 20) (stroke (width 0.1) (type solid)) (layer "F.Fab") (solder_mask_margin -0.5) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(segment (start 25 10) (end 30 10) (width 0.2) (layer "B.Cu") (solder_mask_margin -0.5) (net 0) (uuid "{b.uuid()}"))')
+    b.raw(f'\t(arc (start 25 15) (mid 27 17) (end 29 15) (width 0.2) (layer "F.Cu") (solder_mask_margin -0.5) (net 0) (uuid "{b.uuid()}"))')
+    return b
+
+
+def mask_track_arc_sme():
+    """A custom solder_mask_expansion rule on a single-layer B.Cu track widens KiCad's m_largestClearance."""
+    dru = '(version 1)\n(rule "big" (layer "B.Cu") (condition "A.Type == \'Track\'") (constraint solder_mask_expansion (opt 1mm)))\n'
+    b = Board("mask_track_arc_sme", rules={"min_silk_clearance": 0}, default_class={"clearance": 0}, dru=dru)
+    _mask_sme_pair(b)
+    b.raw(f'\t(segment (start 25 10) (end 30 10) (width 0.2) (layer "B.Cu") (net 0) (uuid "{b.uuid()}"))')
+    return b
+
+
 def text_properties():
     """Both bounds can fail. A rule that names only a disabled layer cannot apply."""
     b = Board("text_properties", dru="""(version 1)
@@ -4945,21 +5863,21 @@ def corpus_parity_1():
           ' (filled_polygon (layer "B.Cu") (pts (xy 10.75 8) (xy 13 8) (xy 13 12) (xy 10.75 12))))'
           % (b.net("GND"), b.uuid()))
     # 2a. Shrunk moteus-x1 R16/NT6: roundrect pad (lower UUID) vs net-tie circle pad -> clearance.
-    b.raw('\t(footprint "T:R16" (layer "F.Cu") (at 25 10 180) (uuid "%s") (property "Reference" "R16" (at 0 0) (layer "F.SilkS"))'
+    b.raw('\t(footprint "T:R16" (layer "F.Cu") (at 25 10 180) (uuid "%s") (property "Reference" "R16" (at 0 0) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-000000000901"))'
           ' (pad "1" smd roundrect (at -2.9625 0 180) (size 1.225 3.35) (layers "F.Cu" "F.Mask") (roundrect_rratio 0.204082)'
           ' (net %d "SPX_Q") (uuid "00000000-0000-4000-8000-000000000101")))' % (b.uuid(), b.net("SPX_Q")))
-    b.raw('\t(footprint "T:NT6" (layer "F.Cu") (at 27.3375 10.425) (uuid "%s") (property "Reference" "NT6" (at 0 0) (layer "F.SilkS"))'
+    b.raw('\t(footprint "T:NT6" (layer "F.Cu") (at 27.3375 10.425) (uuid "%s") (property "Reference" "NT6" (at 0 0) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-000000000902"))'
           ' (net_tie_pad_groups "1, 2")'
           ' (pad "1" smd circle (at -0.127 0) (size 0.254 0.254) (layers "F.Cu") (net %d "SXX_P") (uuid "00000000-0000-4000-8000-000000000102"))'
           ' (pad "2" smd circle (at 0.127 0) (size 0.254 0.254) (layers "F.Cu") (net %d "SPX_Q") (uuid "00000000-0000-4000-8000-000000000103")))'
           % (b.uuid(), b.net("SXX_P"), b.net("SPX_Q")))
     # 2b. Shrunk moteus-x1 NT5/R15: net-tie circle pad (lower UUID) touching unrelated roundrect -> short.
-    b.raw('\t(footprint "T:NT5" (layer "F.Cu") (at 42.35 10.3) (uuid "%s") (property "Reference" "NT5" (at 0 0) (layer "F.SilkS"))'
+    b.raw('\t(footprint "T:NT5" (layer "F.Cu") (at 42.35 10.3) (uuid "%s") (property "Reference" "NT5" (at 0 0) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-000000000903"))'
           ' (net_tie_pad_groups "1, 2")'
           ' (pad "1" smd circle (at -0.127 0) (size 0.254 0.254) (layers "F.Cu") (net %d "SXX_N") (uuid "00000000-0000-4000-8000-000000000201"))'
           ' (pad "2" smd circle (at 0.127 0) (size 0.254 0.254) (layers "F.Cu") (net %d "GNDPWR") (uuid "00000000-0000-4000-8000-000000000202")))'
           % (b.uuid(), b.net("SXX_N"), b.net("GNDPWR")))
-    b.raw('\t(footprint "T:R15" (layer "F.Cu") (at 40 10) (uuid "%s") (property "Reference" "R15" (at 0 0) (layer "F.SilkS"))'
+    b.raw('\t(footprint "T:R15" (layer "F.Cu") (at 40 10) (uuid "%s") (property "Reference" "R15" (at 0 0) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-000000000904"))'
           ' (pad "2" smd roundrect (at 2.9625 0) (size 1.225 3.35) (layers "F.Cu" "F.Mask") (roundrect_rratio 0.204082)'
           ' (net %d "GNDPWR") (uuid "00000000-0000-4000-8000-000000000203")))' % (b.uuid(), b.net("GNDPWR")))
     # 3. Pad clearance override vs NPTH hole_clearance.
@@ -6498,6 +7416,13 @@ def legacy_overbars():
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge, flex_edges,
               full_polygon, full_graphic, full_track, full_pad, full_circle, legacy_arc_copper, copper_bezier_inflection]
 BOARDS = ARC_BOARDS + [
+    silk_corner_arc, silk_corner_line, silk_open_outline, silk_edges, silk_mask_ignored, silk,
+    silk_healed, silk_custom_arcs, silk_custom_bezier, silk_healed_1nm, silk_ignore_fallback,
+    silk_mask_hidden, mask_hidden_text, silk_healed_rotbox, silk_mask_sme, text_comb,
+    text_copper, silk_mask_text_error, text_mixed, text_mixed_healed, mask,
+    mask_silk_pro, mask_neg_and_text, mask_ignored_silk_dru, mask_noncopper_shape, mask_track_margin,
+    mask_arc_margin, mask_other_gr_sme, mask_other_fp_sme, mask_user_group, mask_user_turn,
+    mask_edge_sme, mask_local_beats_sme, mask_track_arc_sme,
     disabled_copper_checks, arc_short_and_glyphs, creep_pad_removed, legacy_overbars,
     rule_arc_legacy, rule_arc_properties, rule_edge_properties, rule_properties, text_dims, text_properties, roundrect_ties, polygon_ties,
     zone_ties, lengths, skews, from_to, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,

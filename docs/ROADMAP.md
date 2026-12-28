@@ -73,7 +73,9 @@ Items 1 to 20 (planned 2026-11-18):
 - **D. Copper graphics and text** (10 to 12). Item 10 awaits CI and the
   `mps-board` summary. HyperDRC checks text
   height, mirroring and stroke thickness. Item 11 remains open for outline
-  fonts when KiCad regenerates the glyphs. Copper text geometry awaits item 11.
+  fonts when KiCad regenerates the glyphs. The pair checks use stroke text on copper.
+  Knockout text, outline fonts without usable geometry and unsupported layouts
+  make the check incomplete.
 - **E. Courtyards** (13, in progress): `courtyards_overlap`, `pth_inside_courtyard`,
   `npth_inside_courtyard`, `malformed_courtyard`, `missing_courtyard`, and the
   `courtyard_clearance` custom rule constraint.
@@ -126,7 +128,9 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
 - **O. Polygon sets** (79 to 83). Lee approved [Clipper2](research/polygon-union/README.md)
   on 2026-12-24. The polygon set operations are complete. The copper sliver check and
   [curve conversions](ARCHITECTURE.md#curves-for-polygon-sets) are in progress.
-  The solder mask check (item 20) must also use the conversions.
+  The mask, sliver and connection width checks use the same curve functions.
+  The checker applies silk and mask rules. Area conditions on mask rules and
+  unsupported custom mask openings make the check incomplete.
   The sliver check uses the saved copper fills and
   marks a layer incomplete if copper text or another unsupported shape prevents a full union.
 - **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills and post-machined layers (84, in progress),
@@ -158,7 +162,7 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
+KiCad 10.0.9 has 67 finding types: 61 checked, 3 planned, 3 out of scope.
 
 | KiCad type | Status |
 |---|---|
@@ -209,10 +213,10 @@ KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
 | `generic_warning` | item 56 |
 | `generic_error` | item 56 |
 | `copper_sliver` | checked |
-| `solder_mask_bridge` | item 20 |
-| `silk_over_copper` | item 19 |
-| `silk_edge_clearance` | item 19 |
-| `silk_overlap` | item 19 |
+| `solder_mask_bridge` | checked |
+| `silk_over_copper` | checked |
+| `silk_edge_clearance` | checked |
+| `silk_overlap` | checked |
 | `text_height` | checked |
 | `text_thickness` | checked (Stroke fonts and verified saved glyphs in board text boxes. A positive minimum with unresolved glyphs makes the check incomplete.) |
 | `length_out_of_range` | checked |

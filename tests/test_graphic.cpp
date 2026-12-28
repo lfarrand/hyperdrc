@@ -448,16 +448,17 @@ TEST_CASE("graphic: arcs before KiCad 6, and what can't be read", "[graphic][boa
     CHECK_THROWS_AS(read_board(Pcb(false).raw(gr("curve", "(pts (xy 0 0) (xy 1 0) (xy 1 1))", 0.2)).str()), ParseError);
     CHECK_THROWS_AS(read_board(Pcb(false).raw(gr("poly", "", 0.2)).str()), ParseError);
 
-    // Copper that is still not read: barcodes, tables, dimensions and text boxes.
+    // Copper that is still not read: barcodes, tables and dimensions.
     Pcb p(false);
     p.raw("(barcode (at 0 0) (layer \"F.Cu\") (uuid \"b\"))").raw("(table (column_count 1) (layer \"F.Cu\") (uuid \"t\"))");
     p.raw(footprint("(fp_text_box \"x\" (start 0 0) (end 1 1) (layer \"F.Cu\")) (barcode (at 0 0) (layer \"B.Cu\")) (dimension (layer \"F.Cu\"))"
                     "(dimension (layer \"F.SilkS\"))"));
     Board u = read_board(p.str());
     CHECK(u.graphics.empty());
-    CHECK(u.unread_copper == 5);
+    CHECK(u.unread_copper == 4);
+    CHECK(u.copper_texts == 1);
     CHECK(has_note(u, "barcodes on copper layers not checked yet"));
-    CHECK(has_note(u, "text on copper layers not checked yet"));
+    CHECK_FALSE(has_note(u, "text on copper layers not checked yet"));
 }
 
 // ---- checking ----

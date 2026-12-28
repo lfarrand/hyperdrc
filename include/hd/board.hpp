@@ -54,12 +54,17 @@ inline std::uint32_t canonical_copper_bit(std::string_view name) {
     const int idx = canonical_copper_index(name);
     return idx >= 0 ? (std::uint32_t{1} << idx) : 0u;
 }
+// The two entries refer to the front and back faces, in that order.
+using MaskSides = std::array<bool, 2>;
 
 // One copper track: a straight segment a-b, or (arc == true) the exact arc `geom` from a to b.
 // An (arc ...) whose three points are collinear, or so near it that KiCad 10.0.9 reads it as a
 // straight track, is the straight segment a-b here too.
 struct Track {
     Vec a, b;
+    bool mask = false;
+    double mask_margin = 0;
+    std::optional<double> local_mask_margin;
     bool arc = false;     // an arc in KiCad (a PCB_ARC)
     bool curved = false;  // geom holds the arc (false: straight segment a-b)
     Arc geom;
@@ -70,8 +75,7 @@ struct Track {
     int group = -1;       // index into Board::groups, -1 = in no group
     std::string uuid;
     int line = 0;
-    bool locked = false, soldermask = false;
-    std::optional<double> mask_margin;
+    bool locked = false;
 };
 
 enum class ViaType { Through, Blind, Buried, Micro };
@@ -99,6 +103,7 @@ struct Via {
     Vec at;
     double size = 0;      // copper diameter, nm
     double drill = 0;     // hole diameter, nm. Zero selects the effective net class in run_drc.
+    MaskSides tented{true, true};
     ViaType type = ViaType::Through;
     // Its first and last copper layer in stack order ("keep end layers" keeps the pad there):
     // F.Cu and B.Cu for a through via, as in KiCad, whatever layer pair the file gives. An end
@@ -175,10 +180,51 @@ struct EdgeArea {
     Vec centre;
     double radius = 0;
 };
+// Non-copper layers that silk_clearance and area conditions can target.
+namespace surface_bit {
+inline constexpr std::uint16_t kSilkF = 1u << 0;
+inline constexpr std::uint16_t kSilkB = 1u << 1;
+inline constexpr std::uint16_t kMaskF = 1u << 2;
+inline constexpr std::uint16_t kMaskB = 1u << 3;
+inline constexpr std::uint16_t kAdhesF = 1u << 4;
+inline constexpr std::uint16_t kAdhesB = 1u << 5;
+inline constexpr std::uint16_t kPasteF = 1u << 6;
+inline constexpr std::uint16_t kPasteB = 1u << 7;
+inline constexpr std::uint16_t kCrtYdF = 1u << 8;
+inline constexpr std::uint16_t kCrtYdB = 1u << 9;
+inline constexpr std::uint16_t kFabF = 1u << 10;
+inline constexpr std::uint16_t kFabB = 1u << 11;
+inline constexpr std::uint16_t kEdgeCuts = 1u << 12;
+inline constexpr std::uint16_t kMargin = 1u << 13;
+inline constexpr std::uint16_t kFront = kSilkF | kMaskF | kAdhesF | kPasteF | kCrtYdF | kFabF;
+inline constexpr std::uint16_t kBack = kSilkB | kMaskB | kAdhesB | kPasteB | kCrtYdB | kFabB;
+inline constexpr std::uint16_t kExtraTargets =
+    kAdhesF | kAdhesB | kPasteF | kPasteB | kCrtYdF | kCrtYdB | kFabF | kFabB;
+}  // namespace surface_bit
+
+inline std::uint16_t surface_layer_bit(std::string_view layer) {
+    if (layer == "F.SilkS") return surface_bit::kSilkF;
+    if (layer == "B.SilkS") return surface_bit::kSilkB;
+    if (layer == "F.Mask") return surface_bit::kMaskF;
+    if (layer == "B.Mask") return surface_bit::kMaskB;
+    if (layer == "F.Adhes") return surface_bit::kAdhesF;
+    if (layer == "B.Adhes") return surface_bit::kAdhesB;
+    if (layer == "F.Paste") return surface_bit::kPasteF;
+    if (layer == "B.Paste") return surface_bit::kPasteB;
+    if (layer == "F.CrtYd") return surface_bit::kCrtYdF;
+    if (layer == "B.CrtYd") return surface_bit::kCrtYdB;
+    if (layer == "F.Fab") return surface_bit::kFabF;
+    if (layer == "B.Fab") return surface_bit::kFabB;
+    if (layer == "Edge.Cuts") return surface_bit::kEdgeCuts;
+    if (layer == "Margin") return surface_bit::kMargin;
+    return 0;
+}
 
 // A pad, in board coordinates. Its copper is the same on every copper layer it is on unless
 // the file gives a padstack with per-layer shapes.
 struct Pad {
+    unsigned silk = 0;            // outer silkscreen layers, bit 0 front, bit 1 back
+    std::uint16_t tech_layers = 0;  // surface_bit bits for Adhes, Paste, CrtYd, Fab
     int footprint = -1;           // index into Board::footprints
     std::string number;
     PadAttr attr = PadAttr::SMD;
@@ -188,6 +234,9 @@ struct Pad {
     std::uint64_t disabled = 0;   // disabled copper layers it names ("*.Cu" names them all): only
                                   // existsOnLayer() sees these
     std::uint32_t absent_inner = 0;  // see Zone::absent_inner
+    MaskSides mask{};
+    double effective_mask_margin = 0;     // pad, footprint or board value, before the size limit
+    std::optional<double> local_mask_margin;
     std::vector<PadCopper> copper;            // copper[0] unless layer_shape says otherwise
     std::vector<std::uint8_t> layer_shape;    // per copper layer, an index into copper (empty: 0)
     std::vector<PadGeom> geoms;               // what each entry of copper was built from
@@ -228,6 +277,7 @@ struct Pad {
     std::optional<double> mask_margin, paste_margin, paste_ratio, thermal_width, thermal_gap;
     double thermal_angle = 90, corner_ratio = 0.25;
 
+    double mask_expansion(int layer) const;
     bool has_hole() const { return drill.x > 0 && drill.y > 0; }
     bool on_layer(int layer) const { return layer >= 0 && layer < 64 && ((layers >> layer) & 1u); }
     const PadCopper& copper_on(int layer) const {
@@ -296,6 +346,9 @@ struct NetTieCopper {
 struct CopperGraphic {
     std::string kind;             // gr_line, gr_arc, ..., fp_curve
     GraphicGeom geom;
+    bool mask = false;
+    double mask_margin = 0;
+    std::optional<double> local_mask_margin;
     PadCopper copper;             // built from geom (build_graphic_copper)
     int layer = 0;                // index into Board::copper_layers, -1 if disabled
     std::string disabled_layer;   // retained for the ratsnest
@@ -342,6 +395,7 @@ struct Footprint {
     bool back = false;            // placed on the back side (flipped)
     std::optional<double> clearance;  // footprint-level clearance override, nm
     int zone_connect = -1;
+    std::optional<double> mask_margin;
     // (attr ...): smd, through_hole, board_only, exclude_from_pos_files, exclude_from_bom,
     // allow_missing_courtyard, dnp, allow_soldermask_bridges
     std::vector<std::string> attributes;
@@ -394,6 +448,7 @@ struct Zone {
     std::uint64_t other_layers = 0;  // non-copper layers (indexed by non_copper_layer_index)
     std::uint32_t absent_inner = 0;
     std::vector<int> tech_layers; // its other layers: indices into Board::tech_layers
+    std::uint16_t surface_layers = 0;  // surface_bit bits for non-copper layers
     std::string name;
     std::string uuid;
     int priority = 0;
@@ -450,7 +505,14 @@ struct DisabledItem {
 };
 
 // Text metrics are independent of the copper geometry of the characters.
+struct TextStroke {
+    Vec a, b;
+    double radius;
+};
 struct Text {
+    std::vector<TextStroke> strokes;  // on copper, silkscreen, mask and silk target layers
+    std::vector<Vec> mask_box;        // filled box corners for text boxes on mask layers
+    double mask_box_border = 0;       // border stroke width for text boxes on mask layers
     enum Kind { Plain, Box, Dimension, Leader, Cell } kind = Plain;
     int layer = -1;  // copper layer or kTechLayer + index into Board::tech_layers
     int footprint = -1, group = -1, line = 0;
@@ -465,6 +527,8 @@ struct Text {
     // parseRenderCache makes a separate outline glyph from each polygon.
     // Empty if KiCad would render the text again or the cache cannot be verified.
     PolySet glyphs;
+    bool hidden = false;  // hidden copper fields can still violate a disallow rule
+    bool unsupported_silk_target = false;  // geometry unavailable on a non-silk target layer
 };
 
 // A board or footprint drawing used only in the copper sliver check.
@@ -476,7 +540,7 @@ struct SliverGraphic {
 };
 
 struct Board {
-    std::vector<Text> texts;  // visible text only
+    std::vector<Text> texts;  // visible text and hidden fields on copper
     std::size_t enabled_other_layers = 0;  // the file can also refer to disabled layers
     std::vector<SliverGraphic> sliver_graphics;
     std::uint64_t sliver_unread = 0;  // copper layers with missing shapes
@@ -502,6 +566,12 @@ struct Board {
     };
     std::vector<Foil> stackup;
     int mask_layers = 0;
+    double mask_margin = 0, mask_min_width = 0;
+    double shape_mask_margin = 0;        // max non-negative solder_mask_margin across all gr_*/fp_* shapes
+    double local_shape_mask_margin = 0;  // max non-negative explicit local solder_mask_margin on non-copper/non-mask shapes
+    std::vector<CopperGraphic> other_graphics;  // non-copper/non-mask shapes without local override
+    bool allow_mask_bridges_in_footprints = false;
+    std::vector<CopperGraphic> mask_graphics;  // graphics on mask alone
     std::vector<Track> tracks;
     std::vector<Via> vias;
     std::vector<EdgeSeg> edges;
@@ -517,6 +587,13 @@ struct Board {
     std::vector<Group> groups;
     std::vector<NetTieCopper> net_tie_copper;
     std::vector<CopperGraphic> graphics;    // on copper layers
+    // Graphic item indices continue here after graphics. Keep these shapes
+    // out of copper connectivity, clearance and creepage.
+    std::vector<CopperGraphic> surface;    // silkscreen, Margin, Edge.Cuts and tech layers
+    std::uint16_t unsupported_target_zones = 0;  // non-rule-area zones on extra silk targets
+    const CopperGraphic& graphic(std::size_t i) const {
+        return i < graphics.size() ? graphics[i] : surface[i - graphics.size()];
+    }
     std::vector<std::string> notes;         // things read approximately or skipped
     bool incomplete_geometry = false;      // some geometry is not fully checked
     bool unread_rules = false;             // rules in the board file (KiCad 5), which KiCad uses
@@ -536,6 +613,7 @@ struct Board {
     // scaled footprint.
     std::size_t skipped_items = 0;
     bool unread_connections = false;  // board graphics absent from the connectivity graph
+    std::size_t copper_texts = 0;  // rendered items omitted from creepage until item 102
     // All of unread_copper, the items of an unknown kind and the scaled footprints. A note names
     // each kind. A board that has any is not proven clean.
     std::size_t items_not_checked = 0;

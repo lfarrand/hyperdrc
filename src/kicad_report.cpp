@@ -12,6 +12,7 @@
 #include <optional>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #include "hd/dru.hpp"
@@ -58,7 +59,7 @@ constexpr TypeInfo kTypes[] = {
     {"malformed_courtyard", "Footprint has malformed courtyard", true},
     {"invalid_outline", "Board has malformed outline", true},
     {"copper_sliver", "Copper sliver", true},
-    {"solder_mask_bridge", "Solder mask aperture bridges items with different nets"},
+    {"solder_mask_bridge", "Solder mask aperture bridges items with different nets", true},
     {"connection_width", "Copper connection too narrow", true},
     {"track_on_post_machined_layer", "Track connected to post-machined or backdrilled layer", true},
     {"track_not_centered_on_via", "Track endpoint not centered on via", true},
@@ -76,9 +77,9 @@ constexpr TypeInfo kTypes[] = {
     {"too_many_vias", "Too many or too few vias on a connection", true},
     {"diff_pair_gap_out_of_range", "Differential pair gap out of range", true},
     {"diff_pair_uncoupled_length_too_long", "Differential uncoupled length too long", true},
-    {"silk_overlap", "Silkscreen clearance"},
-    {"silk_over_copper", "Silkscreen clipped by solder mask"},
-    {"silk_edge_clearance", "Silkscreen clipped by board edge"},
+    {"silk_overlap", "Silkscreen clearance", true},
+    {"silk_over_copper", "Silkscreen clipped by solder mask", true},
+    {"silk_edge_clearance", "Silkscreen clipped by board edge", true},
     {"text_height", "Text height out of range", true},
     {"text_thickness", "Text thickness out of range", true},
     {"mirrored_text_on_front_layer", "Mirrored text on front layer", true},
@@ -173,12 +174,14 @@ public:
             case ItemKind::Edge: return edge(at(b_.edges, r.index));
             case ItemKind::Pad: return pad(at(b_.pads, r.index), net);
             case ItemKind::Zone: return zone(at(b_.zones, r.index), net);
+            case ItemKind::MaskGraphic:
             case ItemKind::Graphic: {
-                const auto& g = at(b_.graphics, r.index);
+                const auto& g = graphic(r);
                 const char* name = g.geom.shape == GraphicShape::Line ? "Segment" : g.geom.shape == GraphicShape::Arc ? "Arc"
                                    : g.geom.shape == GraphicShape::Circle ? "Circle" : g.geom.shape == GraphicShape::Rect ? "Rectangle"
                                    : g.geom.shape == GraphicShape::Poly ? "Polygon" : "Curve";
-                std::string label = std::string(name) + " " + net_text(net);
+                std::string label = name;
+                if (g.layer < kTechLayer) label += " " + net_text(net);
                 if (g.footprint >= 0) label += " of " + at(b_.footprints, g.footprint).reference;
                 return label + " on " + layer(g.layer);
             }
@@ -219,6 +222,11 @@ public:
     }
 
     // The item's position (EDA_ITEM::GetPosition): not the place of the finding.
+    const CopperGraphic& graphic(const ItemRef& r) const {
+        return r.kind == ItemKind::MaskGraphic ? at(b_.mask_graphics, r.index)
+                                               : b_.graphic(static_cast<std::size_t>(r.index));
+    }
+
     Vec position(const ItemRef& r) const {
         switch (r.kind) {
             case ItemKind::Track: {
@@ -232,8 +240,9 @@ public:
                 const auto& outline = at(b_.zones, r.index).outline;
                 return outline.empty() || outline[0].empty() ? Vec{} : outline[0][0];
             }
+            case ItemKind::MaskGraphic:
             case ItemKind::Graphic: {
-                return graphic_position(at(b_.graphics, r.index).geom);
+                return graphic_position(graphic(r).geom);
             }
             case ItemKind::Text: return at(b_.texts, r.index).at;
             case ItemKind::Disabled: return at(b_.disabled_items, r.index).at;
@@ -252,7 +261,8 @@ public:
             case ItemKind::Edge: return at(b_.edges, r.index).uuid;
             case ItemKind::Pad: return at(b_.pads, r.index).uuid;
             case ItemKind::Zone: return at(b_.zones, r.index).uuid;
-            case ItemKind::Graphic: return at(b_.graphics, r.index).uuid;
+            case ItemKind::MaskGraphic:
+            case ItemKind::Graphic: return graphic(r).uuid;
             case ItemKind::Text: return at(b_.texts, r.index).uuid;
             case ItemKind::Disabled: return at(b_.disabled_items, r.index).uuid;
             case ItemKind::Outline: return at(b_.outline, r.index).uuid;
@@ -275,7 +285,8 @@ public:
             case ItemKind::Via: return at(b_.vias, r.index).net;
             case ItemKind::Pad: return at(b_.pads, r.index).net;
             case ItemKind::Zone: return at(b_.zones, r.index).net;
-            case ItemKind::Graphic: return at(b_.graphics, r.index).net;
+            case ItemKind::MaskGraphic:
+            case ItemKind::Graphic: return graphic(r).net;
             case ItemKind::Text:
             case ItemKind::Edge:
             case ItemKind::Disabled:
@@ -307,7 +318,7 @@ public:
             text = limit("clearance");
         } else if (v.type == vt::kHoleClearance) {
             text = v.required > 0 ? limit("clearance") : "(" + s.name + " clearance " + exact_length(0) + "; actual < 0)";
-        } else if (v.type == vt::kEdgeClearance) {
+        } else if (v.type == vt::kEdgeClearance || v.type == vt::kSilkEdge || v.type == vt::kSilkMask || v.type == vt::kSilkOverlap) {
             if (v.required > 0) text = limit("clearance");  // else the copper crosses the edge
         } else if (v.type == vt::kHoleToHole) {
             text = limit("min");
@@ -520,6 +531,10 @@ private:
             const std::string name = rule_name(rules_, v);
             return {"rule '" + name + "'", name, true};
         }
+        if (v.type == vt::kMaskBridge) return {"", "board setup solder mask min width", true};
+        if (v.type == vt::kSilkEdge || v.type == vt::kSilkOverlap)
+            return {"board setup constraints silk", "board setup constraints silk", true};
+        if (v.type == vt::kSilkMask) return {};
         if (v.type == vt::kTextHeight) return {"board setup constraints silk text height", "board setup constraints silk text height", true};
         if (v.type == vt::kTextThickness) return {"board setup constraints silk text thickness", "board setup constraints silk text thickness", true};
         if (v.type == vt::kNotAllowed) return {v.rule_label, v.rule_label, !v.rule_label.empty()};
@@ -672,6 +687,9 @@ Violation in_kicad_order(const Violation& v, const Describer& d) {
     // Footprint net-tie checks name the graphic before the pad. Two pads keep
     // the order in which the footprint check found them.
     if (v.type == vt::kShorting && (!v.rule_label.empty() || !v.message.empty())) swap = v.items[1].kind == ItemKind::Graphic;
+    else if (v.type == vt::kClearance && ((v.items[0].kind == ItemKind::Text && v.items[1].kind == ItemKind::Pad) ||
+                                        (v.items[1].kind == ItemKind::Text && v.items[0].kind == ItemKind::Pad)))
+        swap = v.items[1].kind == ItemKind::Pad;
     else if (by_id && zones) swap = v.items[0].kind == ItemKind::Zone && v.items[1].kind != ItemKind::Zone;
     else if (by_id) swap = kicad_uuid(d.uuid(v.items[1])) < kicad_uuid(d.uuid(v.items[0]));
     if (swap) {
@@ -787,6 +805,11 @@ KicadReport make_kicad_report(const Board& b, const Rules& rules, const DrcResul
     if (opt.exclusions) out.included_severities.push_back("exclusion");
 
     Describer d(b, rules, r);
+    // BOARD::FillItemMap assigns pads in footprint order. For a repeated
+    // UUID the report names the last pad, even when the first pad collided.
+    std::unordered_map<std::string, int> last_pad;
+    for (std::size_t i = 0; i < b.pads.size(); ++i)
+        if (!b.pads[i].uuid.empty()) last_pad[canonical_uuid(b.pads[i].uuid)] = static_cast<int>(i);
     for (const Violation& found : r.violations) {
         const Violation v = in_kicad_order(found, d);
         KicadFinding f;
@@ -802,6 +825,11 @@ KicadReport make_kicad_report(const Board& b, const Rules& rules, const DrcResul
         const List list = type ? type->list : List::Violations;
         const Source detail = d.detail(v);
         f.description = type ? type->title : v.type;
+        if (v.type == vt::kMaskBridge) {
+            const bool rear = v.layer >= kTechLayer ? b.tech_layers[static_cast<std::size_t>(v.layer - kTechLayer)].first == "B.Mask"
+                                                    : v.layer > 0;
+            f.description = std::string(rear ? "Rear" : "Front") + " solder mask aperture bridges items with different nets";
+        }
         if (v.type == vt::kViaCount) f.description = v.actual > v.required ? "Too many vias on a connection" : "Too few vias on a connection";
         if (v.type == vt::kMissingProfile) f.description = v.rule_label;
         if (list == List::Parity && !v.message.empty()) f.description = v.message;
@@ -814,7 +842,17 @@ KicadReport make_kicad_report(const Board& b, const Rules& rules, const DrcResul
             if (v.items[k].kind == ItemKind::Disabled && at(b.disabled_items, v.items[k].index).kicad_unnamed) continue;
             // BOARD::FillItemMap indexes board Zones() only, never footprint->Zones().
             if (v.items[k].kind == ItemKind::Zone && at(b.zones, v.items[k].index).footprint >= 0) continue;
-            f.items.push_back({kicad_uuid(d.uuid(v.items[k])), d.item(v.items[k], d.net_of(v, k)), d.position(v.items[k])});
+            ItemRef item = v.items[k];
+            const auto id = kicad_uuid(d.uuid(item));
+            int net = d.net_of(v, k);
+            if (item.kind == ItemKind::Pad) {
+                const auto pad = last_pad.find(id);
+                if (pad != last_pad.end() && pad->second != item.index) {
+                    item.index = pad->second;
+                    net = at(b.pads, item.index).net;
+                }
+            }
+            f.items.push_back({id, d.item(item, net), d.position(item)});
         }
         (list == List::Unconnected ? out.unconnected_items : list == List::Parity ? out.schematic_parity : out.violations).push_back(std::move(f));
     }

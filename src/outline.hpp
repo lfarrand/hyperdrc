@@ -25,6 +25,7 @@ struct OutlineFault {
 
 struct OutlineResult {
     std::vector<OutlineFault> faults;
+    bool open_contour = false;  // no board polygon for silk clipping
     bool no_outline = false;      // nothing on Edge.Cuts: the finding is about the board
     std::vector<std::string> not_checked;  // parts of the test not evaluated, and why
 };

@@ -86,7 +86,7 @@ TEST_CASE("slivers join the anchor and primitives before pad rotation", "[sliver
 
 TEST_CASE("slivers skip layers with missing geometry and check the other layers", "[sliver]") {
     test::Pcb p(false);
-    p.raw(R"((gr_text "F" (layer "F.Cu")))");
+    p.raw(R"((gr_text "F" (layer "F.Cu" knockout)))");
     p.raw(R"((gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 5 1.5) (xy 1 2) (xy 1 3) (xy 0 3))
               (stroke (width 0)) (fill yes) (layer "B.Cu")))");
     Board b = read_board(p.str());
@@ -306,4 +306,44 @@ TEST_CASE("copper_sliver project exclusions match position and copper layer", "[
     const auto wrong_pos = run_drc(b, shifted, opt);
     REQUIRE(wrong_pos.violations.size() == 1);
     CHECK_FALSE(wrong_pos.violations[0].excluded());
+}
+
+TEST_CASE("the sliver check bounds copper strokes in the text frame", "[sliver][text]") {
+    Text text;
+    text.at = {1000000, 2000000};
+    text.thickness = 100000;
+    text.keep_upright = true;
+    CHECK_FALSE(sliver_text_hull(text));
+    text.strokes.push_back({text.at, {2000000, 1000000}, 50000});
+    for (const double angle : {45.0, -135.0, 225.0}) {
+        text.angle = angle;
+        const auto hull = sliver_text_hull(text);
+        REQUIRE(hull);
+        CHECK(hull->filled);
+        REQUIRE(hull->pts.size() == 4);
+        const auto along = hull->pts[1] - hull->pts[0];
+        const auto across = hull->pts[2] - hull->pts[1];
+        CHECK(along.x > 1000000);
+        CHECK(along.x == Catch::Approx(-along.y).margin(1));
+        CHECK(across.x > 0);
+        CHECK(across.x < 100000);
+        CHECK(across.x == Catch::Approx(across.y).margin(1));
+    }
+    text.strokes[0].a.x = 1e12;
+    CHECK_FALSE(sliver_text_hull(text));
+}
+
+TEST_CASE("sliver layers include rendered text and the filled text box with its border", "[sliver][text]") {
+    test::Pcb p(false);
+    p.raw(R"((gr_text "I" (at 10 10 90) (layer F.Cu) (effects (font (size 1 1) (thickness 0.15))))
+             (gr_text_box "I" (start 0 0) (end 5 5) (layer F.Cu) (border yes)
+                (stroke (width 0.2) (type solid)) (effects (font (size 1 1) (thickness 0.15)))))");
+    const Board b = read_board(p.str());
+    REQUIRE(b.sliver_graphics.size() == 2);
+    CHECK(b.sliver_graphics[0].shape.pts.size() == 4);
+    CHECK(b.sliver_graphics[1].shape.filled);
+    CHECK(b.sliver_graphics[1].shape.width == 200000);
+    const auto copper = layer_copper(b, 0, 5000);
+    REQUIRE(copper);
+    CHECK(copper->size() == 2);
 }

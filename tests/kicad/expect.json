@@ -53,6 +53,15 @@
         "unconnected_items/error": 5
       }
     },
+    "arc_short_and_glyphs": {
+      "why": "Arc-vs-segment shorting, rotated pad crossing enclosedByArea (any_proper_cross), and pinched dumbbell plus inscribed-diamond-hole render_cache text glyphs.",
+      "kicad": {
+        "items_not_allowed/error": 1,
+        "shorting_items/error": 5,
+        "silk_overlap/warning": 1,
+        "text_thickness/warning": 1
+      }
+    },
     "arc_ties": {
       "why": "At the effective limit, an arc collides with a segment. Two arcs or an arc and a circle need a smaller gap. Below a chord of 299500 nm, the disc test applies to the positive sweep and both directions of drawn arcs. A reversed routed arc keeps its width against a segment or a drill. The via copper touches in all six cases. Four clearance markers match, including two on rotated footprints. The marker 1 nm away leaves the finding active.",
       "kicad": {
@@ -76,13 +85,14 @@
     "area_courtyards": {
       "why": "Only P1 fits entirely in the area. Four graphics intersect T1 and the pour intersects T2. The rule that names the area by UUID selects only the inside via. A thin track enters T1 and only one of the 2 nm tracks stays inside the area.",
       "kicad": {
-        "items_not_allowed/error": 6,
         "courtyards_overlap/error": 4,
-        "track_width/error": 2,
-        "via_diameter/error": 1,
-        "via_dangling/warning": 2,
+        "isolated_copper/warning": 1,
+        "items_not_allowed/error": 6,
+        "silk_overlap/warning": 1,
         "track_dangling/warning": 3,
-        "isolated_copper/warning": 1
+        "track_width/error": 2,
+        "via_dangling/warning": 2,
+        "via_diameter/error": 1
       }
     },
     "area_hairlines": {
@@ -184,7 +194,8 @@
         "hole_clearance/error": 21,
         "padstack/warning": 16,
         "padstack_invalid/error": 1,
-        "shorting_items/error": 10
+        "shorting_items/error": 10,
+        "silk_overlap/warning": 4
       }
     },
     "class_exclusions": {
@@ -231,13 +242,14 @@
     "component_classes": {
       "why": "a footprint has the classes of the board file and those of the project's assignments; hasComponentClass takes one exact name, ComponentClass one name or all of them in name order (no case, wildcards); '${Class:x}' selects footprints; two footprints without a class are equal; outline graphics and slots have the classes of their footprint; a footprint is not a member of itself; an assignment can ask for the sheet and the group of the footprint; a name with a space after the comma of a reference list matches nothing, and no footprint has the rotation 270. The reference fields on the back layer are not mirrored.",
       "kicad": {
-        "items_not_allowed/error": 36,
         "clearance/error": 2,
         "copper_edge_clearance/error": 2,
-        "via_dangling/warning": 2,
-        "track_dangling/warning": 4,
+        "items_not_allowed/error": 36,
         "nonmirrored_text_on_back_layer/warning": 2,
-        "unconnected_items/error": 5
+        "silk_overlap/warning": 3,
+        "track_dangling/warning": 4,
+        "unconnected_items/error": 5,
+        "via_dangling/warning": 2
       }
     },
     "connection_width": {
@@ -275,7 +287,9 @@
         "via_dangling/warning": 1,
         "unconnected_items/error": 158,
         "item_on_disabled_layer/error": 2,
-        "footprint/error": 1
+        "footprint/error": 1,
+        "solder_mask_bridge/error": 4,
+        "silk_overlap/warning": 1
       }
     },
     "copper_graphics_parity": {
@@ -287,7 +301,9 @@
         "shorting_items/error": 3,
         "via_dangling/warning": 2,
         "track_dangling/warning": 4,
-        "unconnected_items/error": 14
+        "unconnected_items/error": 14,
+        "silk_overlap/warning": 2,
+        "solder_mask_bridge/error": 5
       }
     },
     "corpus_parity_1": {
@@ -298,6 +314,8 @@
         "hole_clearance/error": 1,
         "isolated_copper/warning": 1,
         "shorting_items/error": 1,
+        "silk_over_copper/warning": 3,
+        "silk_overlap/warning": 4,
         "track_dangling/warning": 6,
         "tracks_crossing/error": 1
       }
@@ -306,14 +324,17 @@
       "why": "courtyards are shrunk by 5 um and then overlap when they touch (10 um into each other as drawn, not 1 nm less); front ones meet front ones only, and a pair that overlaps on both sides is two findings; one inside the hole of a ring is apart from it; an open one gives a finding for each gap (two when a side is not there, and two for three lines apart) and takes no part in the other tests; one that crosses itself is not shrunk, gives a finding for each crossing (five for a star), and its middle counts against a courtyard but not against a hole; ends up to 20 um apart are joined; one that the shrink leaves nothing of is missing; allow_missing_courtyard exempts a footprint; a pad's hole in another footprint's courtyard on either side is one finding (none for a heat sink pad or a via); courtyard_clearance rules ask for more, and one below 0 or ignored turns off overlaps and holes; a malformed footprint is in no area; KiCad misses some crossings, and a bow tie with equal halves then keeps one of them, by the order of its lines; the overlap test uses triangles, so a courtyard that the shrink leaves 20 nm wide overlaps nothing, and one of 40 nm only if it is wide and not tall (by the order of its corners)",
       "kicad": {
         "clearance/error": 13,
-        "malformed_courtyard/error": 15,
         "courtyards_overlap/error": 16,
-        "pth_inside_courtyard/error": 6,
-        "npth_inside_courtyard/error": 1,
-        "via_dangling/warning": 1,
-        "missing_courtyard/warning": 2,
         "courtyards_overlap/warning": 1,
-        "nonmirrored_text_on_back_layer/warning": 4
+        "malformed_courtyard/error": 15,
+        "missing_courtyard/warning": 2,
+        "nonmirrored_text_on_back_layer/warning": 4,
+        "npth_inside_courtyard/error": 1,
+        "pth_inside_courtyard/error": 6,
+        "silk_over_copper/warning": 3,
+        "silk_overlap/warning": 18,
+        "solder_mask_bridge/error": 13,
+        "via_dangling/warning": 1
       }
     },
     "creep_arc_ends": {
@@ -401,7 +422,8 @@
         "hole_clearance/error": 1,
         "copper_edge_clearance/error": 3,
         "track_dangling/warning": 3,
-        "via_dangling/warning": 3
+        "via_dangling/warning": 3,
+        "silk_edge_clearance/warning": 1
       }
     },
     "creep_edge_track": {
@@ -419,7 +441,9 @@
         "hole_clearance/error": 4,
         "copper_edge_clearance/error": 6,
         "track_dangling/warning": 4,
-        "via_dangling/warning": 4
+        "via_dangling/warning": 4,
+        "solder_mask_bridge/error": 2,
+        "silk_overlap/warning": 2
       }
     },
     "creep_gap": {
@@ -503,7 +527,9 @@
         "padstack_invalid/error": 1,
         "shorting_items/error": 3,
         "track_dangling/warning": 8,
-        "via_dangling/warning": 1
+        "via_dangling/warning": 1,
+        "solder_mask_bridge/error": 3,
+        "silk_overlap/warning": 1
       }
     },
     "creep_layers": {
@@ -556,8 +582,15 @@
       "why": "Overlapping cutouts in creepage: two overlapping rectangular cutouts (second cutout starts inside the first, 35.3945 mm), a round cutout overlapped by a rectangular cutout where hugging the circle arc crosses the rectangle (31.0000 mm, tested at both 30 mm pass and 32 mm fail), and three overlapping unplated holes (24.7403 mm).",
       "kicad": {
         "creepage/error": 3,
-        "track_dangling/warning": 4,
-        "invalid_outline/error": 3
+        "invalid_outline/error": 3,
+        "silk_over_copper/warning": 5,
+        "track_dangling/warning": 4
+      }
+    },
+    "creep_pad_removed": {
+      "why": "Backdrilled oval and round PTH pads under creepage (Checker::pad_removed: below, above, and round-pad reach).",
+      "kicad": {
+        "creepage/error": 1
       }
     },
     "creep_pads": {
@@ -598,7 +631,9 @@
       "kicad": {
         "creepage/error": 11,
         "shorting_items/error": 13,
-        "clearance/error": 4
+        "clearance/error": 4,
+        "solder_mask_bridge/error": 13,
+        "silk_overlap/warning": 18
       }
     },
     "creep_round_slot": {
@@ -614,7 +649,9 @@
         "hole_clearance/error": 4,
         "copper_edge_clearance/error": 6,
         "track_dangling/warning": 4,
-        "via_dangling/warning": 4
+        "via_dangling/warning": 4,
+        "solder_mask_bridge/error": 2,
+        "silk_overlap/warning": 2
       }
     },
     "creep_rounded_slot": {
@@ -645,7 +682,8 @@
         "hole_clearance/error": 6,
         "copper_edge_clearance/error": 4,
         "track_dangling/warning": 1,
-        "via_dangling/warning": 4
+        "via_dangling/warning": 4,
+        "solder_mask_bridge/error": 1
       }
     },
     "creep_slot_sides": {
@@ -698,7 +736,9 @@
         "copper_edge_clearance/error": 2,
         "track_dangling/warning": 4,
         "via_dangling/warning": 1,
-        "nonmirrored_text_on_back_layer/warning": 1
+        "nonmirrored_text_on_back_layer/warning": 1,
+        "solder_mask_bridge/error": 5,
+        "silk_overlap/warning": 1
       }
     },
     "creep_two_slots": {
@@ -730,7 +770,10 @@
         "hole_clearance/error": 1,
         "copper_edge_clearance/error": 1,
         "track_dangling/warning": 5,
-        "via_dangling/warning": 2
+        "via_dangling/warning": 2,
+        "solder_mask_bridge/error": 1,
+        "silk_overlap/warning": 1,
+        "silk_over_copper/warning": 1
       }
     },
     "creep_zones": {
@@ -825,6 +868,19 @@
         "track_dangling/warning": 12
       }
     },
+    "disabled_copper_checks": {
+      "why": "Disabled copper layers (In3.Cu / In5.Cu on a 2-layer board): disabled-layer SMD pads stay in connectivity while F.Mask and no-annular-ring NPTH pads are skipped; existsOnLayer matches exact and wildcard names on disabled copper tracks and blind/buried vias; explicit In3.Cu and *In.Cu keepouts disallow disabled-layer tracks while *.Cu keepouts trim to enabled layers; blind and buried vias with disabled endpoints follow KiCad LAYER_RANGE for shapes and canonical [start, end] for connectivity; disabled-layer tracks and buried vias check edge clearance; disabled-layer diff pairs skip diff_pair_gap_out_of_range (seed 4975).",
+      "kicad": {
+        "copper_edge_clearance/error": 2,
+        "hole_clearance/error": 1,
+        "item_on_disabled_layer/error": 16,
+        "items_not_allowed/error": 6,
+        "padstack/warning": 2,
+        "track_dangling/warning": 15,
+        "unconnected_items/error": 5,
+        "via_dangling/warning": 4
+      }
+    },
     "disabled_layer": {
       "why": "items on In5.Cu of a board with four copper layers: one finding for each track, each via end (not for a through via), graphic, text, field, dimension, target, table, table cell and board barcode, and none for a pad, a zone or a footprint's table or barcode; what such tracks, vias, zones and rule areas do in the other checks; disallow via in a rule bars a blind via; creepage takes a via's pad on each layer between its ends, also where it is removed as unused",
       "kicad": {
@@ -849,9 +905,10 @@
       "kicad": {
         "copper_edge_clearance/error": 6,
         "isolated_copper/warning": 1,
-        "via_dangling/warning": 3,
+        "silk_edge_clearance/warning": 1,
         "track_dangling/warning": 2,
-        "unconnected_items/error": 6
+        "unconnected_items/error": 6,
+        "via_dangling/warning": 3
       }
     },
     "edge_markers": {
@@ -866,6 +923,8 @@
       "why": "corpus root cause #5 (sensor-watch, inkplate-6): copperless NPTH pads (circle+round, oval+round, circle+oblong with size <= drill on F&B.Cu) get no copper_edge_clearance (PAD::IsOnCopperLayer is false regardless of drill shape), NPTH pad with an annular ring gets one, PTH pad near a multi-segment Edge.Cuts corner gets one (KiCad stops at the first R-tree hit), and a track near two Edge.Cuts segments gets both under --all-track-errors",
       "kicad": {
         "copper_edge_clearance/error": 4,
+        "silk_edge_clearance/warning": 3,
+        "silk_over_copper/warning": 3,
         "track_dangling/warning": 1
       }
     },
@@ -913,25 +972,27 @@
     "exclusions": {
       "why": "KiCad excludes a finding only when the type, the position of its marker to 1 nm, and its two items in order are those of an entry in drc_exclusions. Not excluded: a marker 1 nm away, a pair in the other order, one of the two angles at a joint, the hole clearance of a pair whose clearance is excluded, and via_diameter, which KiCad drops when it reads the project",
       "kicad": {
-        "clearance/error": 1,
-        "hole_clearance/error": 1,
-        "track_angle/error": 1,
-        "track_width/error": 1,
-        "via_diameter/error": 1,
-        "track_dangling/warning": 15,
-        "via_dangling/warning": 6,
-        "track_width/warning": 1,
         "annular_width/error (excluded)": 1,
-        "items_not_allowed/error (excluded)": 1,
-        "creepage/error (excluded)": 1,
+        "clearance/error": 1,
         "clearance/error (excluded)": 2,
-        "shorting_items/error (excluded)": 1,
         "copper_edge_clearance/error (excluded)": 2,
-        "hole_to_hole/warning (excluded)": 1,
+        "creepage/error (excluded)": 1,
         "drill_out_of_range/error (excluded)": 1,
+        "hole_clearance/error": 1,
+        "hole_to_hole/warning (excluded)": 1,
+        "items_not_allowed/error (excluded)": 1,
+        "shorting_items/error (excluded)": 1,
+        "silk_overlap/warning": 1,
+        "solder_mask_bridge/error": 1,
+        "track_angle/error": 1,
         "track_angle/error (excluded)": 1,
+        "track_dangling/warning": 15,
+        "track_width/error": 1,
         "track_width/error (excluded)": 4,
-        "unconnected_items/error": 15
+        "track_width/warning": 1,
+        "unconnected_items/error": 15,
+        "via_dangling/warning": 6,
+        "via_diameter/error": 1
       }
     },
     "fill_layers": {
@@ -954,6 +1015,7 @@
       "why": "Filled Edge.Cuts graphics in copper_edge_clearance: solid gr_rect, legacy zero-width gr_rect, solid and hatched gr_circle, concave solid gr_poly, and rotated solid fp_rect, fp_circle, and fp_poly report interior copper at 0 mm (and outside near copper at 0.3 mm), while hatched gr_rect, hatched gr_poly, and copper in the concave bay report no violation.",
       "kicad": {
         "copper_edge_clearance/error": 9,
+        "silk_edge_clearance/warning": 1,
         "track_dangling/warning": 12
       }
     },
@@ -1008,7 +1070,8 @@
       "why": "The two ends of a custom pad arc coincide. The full circle gives a short.",
       "kicad": {
         "shorting_items/error": 1,
-        "track_dangling/warning": 1
+        "track_dangling/warning": 1,
+        "silk_over_copper/warning": 1
       }
     },
     "full_polygon": {
@@ -1034,7 +1097,8 @@
         "annular_width/error": 1,
         "track_dangling/warning": 2,
         "via_dangling/warning": 4,
-        "unconnected_items/error": 2
+        "unconnected_items/error": 2,
+        "solder_mask_bridge/error": 1
       }
     },
     "glyph_stroke": {
@@ -1077,7 +1141,8 @@
       "kicad": {
         "clearance/error": 5,
         "copper_sliver/warning": 1,
-        "shorting_items/error": 2
+        "shorting_items/error": 2,
+        "solder_mask_bridge/error": 1
       }
     },
     "group_literal": {
@@ -1218,6 +1283,12 @@
         "track_dangling/warning": 7
       }
     },
+    "legacy_overbars": {
+      "why": "Pre-20210606 net table overbar conversion (new_overbar): ~, ~{A}, ~~{A}, ~~X, ~RST~ -> ~{RST}, and ~EN ) -> ~{EN} ) matched by a clearance rule on ~{RST}.",
+      "kicad": {
+        "clearance/error": 2
+      }
+    },
     "legacy_teardrop": {
       "why": "KiCad 9 omitted a bracket before filter_ratio. The track after the pad still has a clearance error against the pad.",
       "kicad": {
@@ -1260,6 +1331,119 @@
       "why": "The pairs that start with A, C, D, E, H, J and M each have one match. KiCad uses 0.39 mm for these seven pairs on both copper layers. The other eight pairs use Default. Each gap is 0.31 mm. The H bus needs a match on every member.",
       "kicad": {
         "clearance/error": 14
+      }
+    },
+    "mask": {
+      "why": "The mask web passes at the minimum and fails 10 nm below it. KiCad uses a footprint margin, a zero pad override, via tenting and the project clearance to copper. It skips an allowed pair, a net tie and a same-net pair. Only the two tracks on the face of a graphic or text opening can form a bridge through it. Negative solder-mask margins produce a negative clearance: rect, rotated-rect and roundrect pairs follow KiCad's negative-clearance collision rules, and zone fills test against the shrunk opening bounding box. Custom solder_mask_expansion rules follow KiCad 10.0.9 precedence (pad, footprint, pad rule, footprint rule, board) and apply to vias, tracks and graphics on their rule layers. Custom silk_clearance rules (including ignore severity) raise KiCad's m_largestClearance bound, and B.Mask pairs use shape collision against that bound rather than bounding-box overlap alone. Custom bridged_mask ignore rules suppress non-zone bridges when both items or an aperture are ignored. Custom solder_mask_sliver rules apply and produce no findings in KiCad 10.0.9.",
+      "kicad": {
+        "solder_mask_bridge/error": 20,
+        "nonmirrored_text_on_back_layer/warning": 4,
+        "via_dangling/warning": 6,
+        "track_dangling/warning": 9,
+        "isolated_copper/warning": 3,
+        "unconnected_items/error": 73
+      }
+    },
+    "mask_arc_margin": {
+      "why": "A single-layer F.Cu arc with an explicit solder_mask_margin expands KiCad's m_largestClearance, so the diagonal negative-margin pair collides.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "solder_mask_bridge/error": 1,
+        "track_dangling/warning": 1
+      }
+    },
+    "mask_edge_sme": {
+      "why": "A custom solder_mask_expansion rule on Edge.Cuts matches a board outline gr_line without a local override and widens KiCad's m_largestClearance.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "solder_mask_bridge/error": 1
+      }
+    },
+    "mask_hidden_text": {
+      "why": "KiCad's DRC_RTREE::Insert skips hidden property and fp_text items (invisible PCB_FIELD_T), so they do not create solder_mask_bridge findings, whereas hidden fp_text_box, gr_text_box and gr_text items on F.Mask do.",
+      "kicad": {
+        "solder_mask_bridge/error": 3,
+        "track_dangling/warning": 10,
+        "unconnected_items/error": 8
+      }
+    },
+    "mask_ignored_silk_dru": {
+      "why": "An ignored custom silk_clearance rule still expands KiCad's m_largestClearance through QueryWorstConstraint, so the diagonal negative-margin pair collides.",
+      "kicad": {
+        "solder_mask_bridge/error": 1
+      }
+    },
+    "mask_local_beats_sme": {
+      "why": "Explicit local solder_mask_margin overrides on gr_line, single-layer segment and single-layer arc beat custom solder_mask_expansion rules, so m_largestClearance stays zero.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "track_dangling/warning": 2
+      }
+    },
+    "mask_neg_and_text": {
+      "why": "Negative solder-mask margins collide only within KiCad's m_largestClearance shape bound (rejecting diagonal bounding-box overlaps outside it). Hidden fp_text_box and gr_text_box items on F.Mask bridge copper pads while hidden fields on F.Mask are skipped.",
+      "kicad": {
+        "solder_mask_bridge/error": 3,
+        "unconnected_items/error": 8
+      }
+    },
+    "mask_noncopper_shape": {
+      "why": "Non-copper gr_line and fp_line shapes still contribute pad_to_mask_clearance to KiCad's m_largestClearance, so the diagonal negative-margin pair collides without Edge.Cuts.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "solder_mask_bridge/error": 1
+      }
+    },
+    "mask_other_fp_sme": {
+      "why": "A custom solder_mask_expansion rule on F.SilkS matches a footprint fp_line without a local override and widens KiCad's m_largestClearance.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "solder_mask_bridge/error": 1
+      }
+    },
+    "mask_other_gr_sme": {
+      "why": "A custom solder_mask_expansion rule on F.Fab matches a gr_line without a local override and widens KiCad's m_largestClearance.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "solder_mask_bridge/error": 1
+      }
+    },
+    "mask_silk_pro": {
+      "why": "Project min_silk_clearance raises KiCad's m_largestClearance bound for B.Mask-only solder_mask_expansion rules, admitting pairs whose Euclidean gap is below that bound and rejecting diagonal pairs whose bounding boxes overlap within it while their shape gap exceeds it.",
+      "kicad": {
+        "solder_mask_bridge/error": 1,
+        "nonmirrored_text_on_back_layer/warning": 2,
+        "unconnected_items/error": 2
+      }
+    },
+    "mask_track_arc_sme": {
+      "why": "A custom solder_mask_expansion rule on B.Cu matches a single-layer segment without a local override and widens KiCad's m_largestClearance.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "solder_mask_bridge/error": 1,
+        "track_dangling/warning": 1
+      }
+    },
+    "mask_track_margin": {
+      "why": "A single-layer B.Cu segment with an explicit solder_mask_margin expands KiCad's m_largestClearance across faces, so the F.Mask diagonal negative-margin pair collides.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "solder_mask_bridge/error": 1,
+        "track_dangling/warning": 1
+      }
+    },
+    "mask_user_group": {
+      "why": "The second footprint line on User.1 belongs to the group wide. It is a segment with zero Width. Its expansion increases the search distance and exposes a bridge between the two pads.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "solder_mask_bridge/error": 1
+      }
+    },
+    "mask_user_turn": {
+      "why": "KiCad converts a footprint rectangle at 45 degrees to a polygon with zero Width. The rule on User.1 increases the mask search distance and exposes one bridge.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "solder_mask_bridge/error": 1
       }
     },
     "net_of_group": {
@@ -1382,7 +1566,8 @@
         "holes_co_located/error": 1,
         "shorting_items/error": 10,
         "via_dangling/warning": 3,
-        "unconnected_items/error": 15
+        "unconnected_items/error": 15,
+        "solder_mask_bridge/error": 4
       }
     },
     "pad_rules": {
@@ -1396,7 +1581,9 @@
         "copper_edge_clearance/error": 2,
         "track_dangling/warning": 16,
         "via_dangling/warning": 1,
-        "unconnected_items/error": 35
+        "unconnected_items/error": 35,
+        "solder_mask_bridge/error": 4,
+        "silk_overlap/warning": 3
       }
     },
     "pad_shapes": {
@@ -1415,6 +1602,7 @@
         "padstack/warning": 28,
         "padstack_invalid/error": 11,
         "shorting_items/error": 7,
+        "silk_overlap/warning": 6,
         "through_hole_pad_without_hole/error": 3
       }
     },
@@ -1436,13 +1624,14 @@
     "post_machining": {
       "why": "counterbores and countersinks (item 84): the layers they reach follow the stackup's own thicknesses (all of an outer copper layer, half of an inner one), a countersink with no depth ends where its taper closes, a counterbore with no depth cuts nothing; the clearance uses the width at the surface on every layer reached; tracks at an unplated pad are found on its first copper layer only, and not at all where the pad is all hole",
       "kicad": {
-        "track_on_post_machined_layer/error": 23,
         "clearance/error": 2,
-        "shorting_items/error": 8,
         "hole_clearance/error": 12,
+        "shorting_items/error": 8,
+        "solder_mask_bridge/error": 4,
         "track_dangling/warning": 64,
-        "via_dangling/warning": 1,
-        "unconnected_items/error": 9
+        "track_on_post_machined_layer/error": 23,
+        "unconnected_items/error": 9,
+        "via_dangling/warning": 1
       }
     },
     "round_edge_via": {
@@ -1530,7 +1719,9 @@
         "track_dangling/warning": 68,
         "via_dangling/warning": 6,
         "unconnected_items/error": 61,
-        "isolated_copper/warning": 2
+        "isolated_copper/warning": 2,
+        "silk_overlap/warning": 40,
+        "silk_over_copper/warning": 102
       }
     },
     "rule_operators": {
@@ -1604,7 +1795,9 @@
       "kicad": {
         "clearance/warning": 3,
         "track_dangling/warning": 2,
-        "unconnected_items/error": 4
+        "unconnected_items/error": 4,
+        "solder_mask_bridge/error": 2,
+        "silk_overlap/warning": 1
       }
     },
     "short_severity": {
@@ -1613,7 +1806,122 @@
         "shorting_items/error": 2,
         "clearance/warning": 1,
         "track_dangling/warning": 2,
-        "unconnected_items/error": 4
+        "unconnected_items/error": 4,
+        "solder_mask_bridge/error": 2,
+        "silk_overlap/warning": 1
+      }
+    },
+    "silk": {
+      "why": "Silk uses the board minimum and the last matching custom rule. KiCad skips graphics with the same parent. It checks text, text boxes, holes, slots, margins, extra target layers (F.Fab, F.CrtYd, F.Paste, F.Adhes), and area and courtyard conditions. Pads use the outer shape. Tracks add the mask margin. Via tenting applies to each face separately.",
+      "kicad": {
+        "silk_overlap/error": 2,
+        "silk_edge_clearance/warning": 5,
+        "silk_overlap/warning": 12,
+        "silk_over_copper/error": 1,
+        "silk_over_copper/warning": 7,
+        "track_dangling/warning": 1
+      }
+    },
+    "silk_corner_arc": {
+      "why": "Seed 104035599. The S0 reference crosses an arc and a line. KiCad reports only the arc when the arc comes first in the drawing list.",
+      "kicad": {
+        "silk_edge_clearance/warning": 1
+      }
+    },
+    "silk_corner_line": {
+      "why": "The same label and edges as silk_corner_arc, with the first two drawings exchanged. KiCad reports only the line.",
+      "kicad": {
+        "silk_edge_clearance/warning": 1
+      }
+    },
+    "silk_open_outline": {
+      "why": "An open edge prevents KiCad from clipping silk to a closed cutout. A text box on a disabled copper layer still has an edge clearance check.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "item_on_disabled_layer/error": 1,
+        "copper_edge_clearance/error": 1,
+        "silk_over_copper/warning": 1
+      }
+    },
+    "silk_custom_arcs": {
+      "why": "A custom pad has an arc in its polygon and a separate arc stroke. On each face only the silk line 1 nm inside the healed opening gives a warning. The lines at the limit and 1 nm outside give none. The back references are not mirrored.",
+      "kicad": {
+        "silk_over_copper/warning": 2,
+        "nonmirrored_text_on_back_layer/warning": 3
+      }
+    },
+    "silk_custom_bezier": {
+      "why": "Each row has three custom pads. The first silk line crosses the cubic stroke. The other two cross only its control polygon. The second row adds an arc inside a filled polygon.",
+      "kicad": {
+        "silk_over_copper/warning": 2
+      }
+    },
+    "silk_edges": {
+      "why": "A zero copper edge search limit skips the silk lines at and beyond contact. KiCad still detects a label with strokes on both sides of the outline. A custom silk rule checks a track on F.Cu. A line inside the hole in a knockout label does not touch its frame. An ignored F.Mask rule blocks an F.Cu Pad gap rule on overlapping silk while keeping it on a non-overlapping gap. A tented via uses its hole diameter under a custom outer-copper rule.",
+      "kicad": {
+        "silk_overlap/error": 3,
+        "silk_edge_clearance/warning": 2,
+        "silk_overlap/warning": 1,
+        "track_dangling/warning": 1,
+        "via_dangling/warning": 1,
+        "unconnected_items/error": 1
+      }
+    },
+    "silk_healed": {
+      "why": "With a positive minimum solder mask web width, KiCad heals narrow mask webs into one polygon before testing silkscreen (one-item silk_over_copper findings). It combines pads (with negative margins clamped to half the smaller pad dimension), untented vias, mask tracks, mask graphics (filled sharp rectangles and polygons keep their unshrunk interior under negative margins while filled circles and rounded rectangles shrink, and a filled circle shrunk past zero radius mirrors KiCad's TransformCircleToPolygon negative-radius octagon), hidden mask text, properties and text boxes. A matching custom F.Mask silk_clearance rule with an area condition emits both the one-item healed finding and two-item individual findings. An ignored B.Mask rule suppresses the check on the back face.",
+      "kicad": {
+        "silk_over_copper/error": 2,
+        "silk_over_copper/warning": 16,
+        "nonmirrored_text_on_back_layer/warning": 1,
+        "via_dangling/warning": 3,
+        "track_dangling/warning": 2,
+        "unconnected_items/error": 13
+      }
+    },
+    "silk_healed_1nm": {
+      "why": "A 1 nm minimum solder mask web width (half_web == 0) still runs the healed solder mask check without deflating the united openings.",
+      "kicad": {
+        "silk_over_copper/warning": 1
+      }
+    },
+    "silk_healed_rotbox": {
+      "why": "With positive minimum solder mask web width, KiCad includes rotated fp_text_box and polygon (pts ...) gr_text_box openings (and borders when stroke width is nonnegative) in the healed solder mask polygon.",
+      "kicad": {
+        "silk_over_copper/warning": 3
+      }
+    },
+    "silk_ignore_fallback": {
+      "why": "Project-ignored silk_over_copper skips F.Mask without marking the pad pair reported, so a custom silk_clearance rule still evaluates F.Cu and reports silk_overlap.",
+      "kicad": {
+        "silk_overlap/error": 1
+      }
+    },
+    "silk_mask_hidden": {
+      "why": "At zero minimum solder mask web width, KiCad's isInvisibleText skips hidden property and fp_text items on F.Mask but checks hidden fp_text_box, gr_text_box and gr_text items.",
+      "kicad": {
+        "silk_over_copper/warning": 3
+      }
+    },
+    "silk_mask_ignored": {
+      "why": "Ignoring silk_over_copper in the project skips mask testing before KiCad records collidingCompounds, so overlapping silk on both faces still reports silk_overlap under custom outer-copper silk_clearance rules.",
+      "kicad": {
+        "silk_overlap/warning": 3
+      }
+    },
+    "silk_mask_sme": {
+      "why": "Combined cross-feature board: custom solder_mask_expansion expands pads, vias, open tracks, mask graphics and copper+mask graphics inside the healed solder mask polygon (mw = 0.2), bridged_mask ignore suppresses a pad bridge without removing its mask opening from silkscreen, and a custom F.Cu silk_clearance rule checks copper text.",
+      "kicad": {
+        "silk_overlap/error": 1,
+        "silk_over_copper/warning": 6,
+        "via_dangling/warning": 1,
+        "track_dangling/warning": 1,
+        "unconnected_items/error": 3
+      }
+    },
+    "silk_mask_text_error": {
+      "why": "KiCad adds the maximum polygon error to mask text before it heals the web. At 0.01 mm error, silk lines 0.001 and 0.006 mm from the strokes touch the opening. Lines 0.011 and 0.02 mm away do not.",
+      "kicad": {
+        "silk_over_copper/warning": 2
       }
     },
     "skews": {
@@ -1653,6 +1961,29 @@
         "track_dangling/warning": 3
       }
     },
+    "text_comb": {
+      "why": "KiCad tests each printable ASCII glyph at two sizes against a comb of tracks. The back row is mirrored and rotated. The last rows check all nine alignments, overbars, italic and bold strokes, Unicode and line spacing.",
+      "kicad": {
+        "clearance/error": 202,
+        "shorting_items/error": 84,
+        "track_dangling/warning": 199,
+        "unconnected_items/error": 424
+      }
+    },
+    "text_copper": {
+      "why": "Test copper labels against tracks, holes, pads, a graphic, a zone fill and Edge.Cuts. KiCad checks visible footprint fields, text box strokes and borders. A text ban can select a layer or a rule area. The ban also applies to hidden copper text items (property, fp_text, fp_text_box and gr_text_box). Tracks across hidden fields and an empty overbar (~{}) have no contact, while hidden text boxes keep their copper geometry. Two extra spaces in a narrow box each start a blank line.",
+      "kicad": {
+        "items_not_allowed/error": 6,
+        "shorting_items/error": 9,
+        "clearance/error": 7,
+        "hole_clearance/error": 2,
+        "copper_edge_clearance/error": 1,
+        "track_dangling/warning": 18,
+        "via_dangling/warning": 2,
+        "isolated_copper/warning": 1,
+        "unconnected_items/error": 19
+      }
+    },
     "text_dims": {
       "why": "KiCad checks empty visible text, hidden board text, knockout text, boxes and dimensions. It skips hidden fields. A later hide no makes the Value field visible. The board sets silkscreen minima. Custom rules set limits on boxes, fabrication and mask layers. The pen uses width for automatic bold and normal strokes and clips large pens. Check both mirror directions and a 1 nm difference. Five board text boxes have saved outline glyphs. KiCad reports a collapsed stroke, a change of more than 10% in area and a collapsed frame. The two wider strokes pass. The first saved exclusion is at the box anchor. Moving the next marker 1 nm and reversing the last pair of IDs leaves both findings active.",
       "kicad": {
@@ -1663,6 +1994,32 @@
         "text_height/warning": 5,
         "mirrored_text_on_front_layer/warning": 1,
         "text_thickness/warning (excluded)": 1
+      }
+    },
+    "text_mixed": {
+      "why": "KiCad checks thin saved glyphs on silk, mask and copper. Each box has a stroke font control. Both fonts give silk contacts and mask bridges. The copper ban applies to both boxes.",
+      "kicad": {
+        "items_not_allowed/error": 2,
+        "solder_mask_bridge/error": 2,
+        "silk_overlap/error": 2,
+        "text_thickness/warning": 3,
+        "silk_overlap/warning": 2,
+        "silk_over_copper/warning": 2,
+        "track_dangling/warning": 4,
+        "unconnected_items/error": 2
+      }
+    },
+    "text_mixed_healed": {
+      "why": "A 0.2 mm minimum mask web fills both mask boxes for silk clearance, even outside the glyphs. KiCad still uses the individual text shapes for mask bridges.",
+      "kicad": {
+        "items_not_allowed/error": 2,
+        "solder_mask_bridge/error": 2,
+        "silk_overlap/error": 2,
+        "text_thickness/warning": 3,
+        "silk_over_copper/warning": 4,
+        "silk_overlap/warning": 2,
+        "track_dangling/warning": 4,
+        "unconnected_items/error": 2
       }
     },
     "text_properties": {
@@ -1684,7 +2041,8 @@
       "kicad": {
         "starved_thermal/error": 5,
         "starved_thermal/warning": 1,
-        "starved_thermal/error (excluded)": 2
+        "starved_thermal/error (excluded)": 2,
+        "silk_overlap/warning": 1
       }
     },
     "tie_compounds": {
@@ -1713,7 +2071,9 @@
         "shorting_items/error": 2,
         "track_angle/error": 29,
         "track_dangling/warning": 38,
-        "unconnected_items/error": 1
+        "unconnected_items/error": 1,
+        "silk_overlap/warning": 1,
+        "solder_mask_bridge/error": 2
       }
     },
     "track_directed": {
@@ -1747,7 +2107,8 @@
         "hole_clearance/error": 2,
         "track_dangling/warning": 103,
         "via_dangling/warning": 1,
-        "unconnected_items/error": 5
+        "unconnected_items/error": 5,
+        "silk_overlap/warning": 13
       }
     },
     "tuning": {
@@ -1824,7 +2185,8 @@
         "via_dangling/warning": 3,
         "unconnected_items/warning": 8,
         "isolated_copper/warning": 2,
-        "nonmirrored_text_on_back_layer/warning": 1
+        "nonmirrored_text_on_back_layer/warning": 1,
+        "silk_over_copper/warning": 1
       }
     },
     "user_layer_zones": {
@@ -2112,39 +2474,6 @@
         "track_dangling/warning": 1,
         "unconnected_items/error": 1,
         "isolated_copper/warning": 6
-      }
-    },
-    "disabled_copper_checks": {
-      "why": "Disabled copper layers (In3.Cu / In5.Cu on a 2-layer board): disabled-layer SMD pads stay in connectivity while F.Mask and no-annular-ring NPTH pads are skipped; existsOnLayer matches exact and wildcard names on disabled copper tracks and blind/buried vias; explicit In3.Cu and *In.Cu keepouts disallow disabled-layer tracks while *.Cu keepouts trim to enabled layers; blind and buried vias with disabled endpoints follow KiCad LAYER_RANGE for shapes and canonical [start, end] for connectivity; disabled-layer tracks and buried vias check edge clearance; disabled-layer diff pairs skip diff_pair_gap_out_of_range (seed 4975).",
-      "kicad": {
-        "copper_edge_clearance/error": 2,
-        "hole_clearance/error": 1,
-        "item_on_disabled_layer/error": 16,
-        "items_not_allowed/error": 6,
-        "padstack/warning": 2,
-        "track_dangling/warning": 15,
-        "unconnected_items/error": 5,
-        "via_dangling/warning": 4
-      }
-    },
-    "arc_short_and_glyphs": {
-      "why": "Arc-vs-segment shorting, rotated pad crossing enclosedByArea (any_proper_cross), and pinched dumbbell plus inscribed-diamond-hole render_cache text glyphs.",
-      "kicad": {
-        "items_not_allowed/error": 1,
-        "shorting_items/error": 5,
-        "text_thickness/warning": 1
-      }
-    },
-    "creep_pad_removed": {
-      "why": "Backdrilled oval and round PTH pads under creepage (Checker::pad_removed: below, above, and round-pad reach).",
-      "kicad": {
-        "creepage/error": 1
-      }
-    },
-    "legacy_overbars": {
-      "why": "Pre-20210606 net table overbar conversion (new_overbar): ~, ~{A}, ~~{A}, ~~X, ~RST~ -> ~{RST}, and ~EN ) -> ~{EN} ) matched by a clearance rule on ~{RST}.",
-      "kicad": {
-        "clearance/error": 2
       }
     },
     "zones_intersect": {

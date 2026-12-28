@@ -45,6 +45,11 @@ For each stored zone fill, HyperDRC looks for a path to
 a pad and counts thermal spokes. It marks the check incomplete if a custom pad
 needs a polygon union that it cannot calculate.
 
+HyperDRC checks the copper strokes of board and footprint text. It checks silkscreen
+overlap, clearance to the board edge and clipping by mask openings. It also checks
+for solder mask bridges between different nets. Custom rules can set the silk
+clearance and mask expansion or allow a bridge.
+
 HyperDRC checks text height, stroke thickness and mirroring. Project limits apply to
 silkscreen text. Custom rules can specify limits on other layers. For outline fonts,
 HyperDRC checks the saved glyphs of board text boxes when it can verify the text
@@ -63,8 +68,8 @@ finding against the 32 mm limit. This still fails the [strict comparison](docs/B
 
 Work continues on connection width, intersecting zones, copper slivers and the
 conversion of curves to polygons. The [instruction counts](docs/BENCHMARKS.md#repeated-polygons-and-copper-planes)
-on vme-wren and Jetson exceed the budgets. The solder mask check still needs
-the curve conversions.
+on vme-wren and Jetson exceed the budgets. The mask, connection width and sliver
+checks use the same curve functions with different tolerances.
 
 At a clearance limit, HyperDRC uses KiCad's integer tests for turned pads and zone fills.
 For round drills it checks co-location first. It then rounds the centre distance to
@@ -99,7 +104,9 @@ The [original speed measurements](docs/BENCHMARKS.md) used KiCad 10.0.8 before t
 HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson board took
 0.66 s in HyperDRC and 48 s in KiCad. The 70 MB vme-wren board took 0.80 s and 114 s.
 
-KiCad must still check silkscreen, solder mask and the copper geometry of text.
+Use KiCad for knockout text, unsupported text layouts and outline text without
+usable glyphs. Area conditions on mask rules and unsupported mask pad geometry
+make the check incomplete.
 Copper graphics and text on the board or in footprints make creepage checks incomplete.
 The copper sliver check joins all copper on each layer using KiCad 10.0.9's default
 limits of 20 degrees and 80 µm, and marks a layer incomplete if it cannot read all its copper

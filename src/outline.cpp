@@ -636,6 +636,7 @@ private:
         std::vector<Chain> contours;
         const auto report_gap = [&](P at) {
             if (!report) return;
+            out_.open_contour = true;
             const auto [a, b] = ends.nearest_two(at);
             if (!reported.insert(std::minmax(a, b)).second) return;
             P pa, pb;

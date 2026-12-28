@@ -42,9 +42,37 @@ bool load_custom_rules(const std::string& label, const std::string& text, const 
                         (file->errors.size() > 1 ? ", and " + std::to_string(file->errors.size() - 1) + " more" : std::string()) + ")");
         incomplete = true;  // what KiCad would make of it is unknown: fail closed
     } else {
+        std::uint16_t bad_silk_targets = b.unsupported_target_zones;
+        for (const Text& t : b.texts) {
+            if ((t.hidden && t.kind != Text::Box) || t.layer < kTechLayer) continue;
+            const auto idx = static_cast<std::size_t>(t.layer - kTechLayer);
+            if (idx >= b.tech_layers.size()) continue;
+            const std::uint16_t bit = surface_layer_bit(b.tech_layers[idx].first);
+            if (!(bit & (surface_bit::kExtraTargets | surface_bit::kMargin | surface_bit::kEdgeCuts))) continue;
+            if (t.unsupported_silk_target || t.kind == Text::Dimension || t.kind == Text::Leader || t.kind == Text::Cell)
+                bad_silk_targets |= bit;
+        }
         std::size_t applied = 0, not_applied = 0, other = 0;
         for (const auto& r : file->rules) {
-            if (r.applied()) ++applied;
+            if (r.applied()) {
+                ++applied;
+                // Fail closed if a silk_clearance rule targets a non-copper layer
+                // that holds unsupported text or a non-rule-area zone.
+                if (bad_silk_targets) {
+                    for (const auto& k : r.constraints) {
+                        if (k.type != Constraint::SilkClearance) continue;
+                        for (const auto& [layer, alias] : b.tech_layers) {
+                            if (!(surface_layer_bit(layer) & bad_silk_targets)) continue;
+                            if (!r.layers.any && !kicad_matches(r.layers.source, layer) &&
+                                (alias.empty() || !kicad_matches(r.layers.source, alias))) continue;
+                            notes.push_back("custom rule '" + r.name + "': silk overlap with unsupported items on " + layer +
+                                            " not fully checked");
+                            incomplete = true;
+                            break;
+                        }
+                    }
+                }
+            }
             else if (r.incomplete()) ++not_applied;
             else ++other;
         }
@@ -132,7 +160,7 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
     if (b.items_not_checked) out.incomplete = true;
     // Creepage runs over all the copper there is, and other copper bridges a path: with
     // copper that it leaves out (graphics and text on copper layers) it isn't fully checked.
-    const std::size_t left_out = b.unread_copper + static_cast<std::size_t>(
+    const std::size_t left_out = b.unread_copper + b.copper_texts + static_cast<std::size_t>(
         std::count_if(b.graphics.begin(), b.graphics.end(), [](const CopperGraphic& g) { return g.layer >= 0; }));
     if (in.checks.has(vt::kCreepage) && !in.no_creepage && out.rules.custom) {
         bool asked = false;
@@ -178,6 +206,15 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
         b.notes.push_back(std::to_string(r.ambiguous_nets) +
                           " group(s) of touching copper of different nets with no pad: KiCad gives each the net of an "
                           "item it picks by memory layout (it can differ between runs); HyperDRC uses the first in the file");
+    if (r.mask_faces_unchecked) {
+        out.incomplete = true;
+        if (r.mask_faces_sampled)
+            b.notes.push_back("silk_over_copper not fully checked: the healed mask uses sampled arcs or uncertain custom pads on " +
+                              std::to_string(r.mask_faces_sampled) + " face(s)");
+        if (const auto outside = r.mask_faces_unchecked - r.mask_faces_sampled)
+            b.notes.push_back("silk_over_copper not fully checked: the healed mask is outside KiCad's coordinate range on " +
+                              std::to_string(outside) + " face(s)");
+    }
     if (r.text_thickness_unchecked) {
         out.incomplete = true;
         b.notes.push_back("text_thickness not fully checked for " + std::to_string(r.text_thickness_unchecked) +

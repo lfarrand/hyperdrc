@@ -666,9 +666,9 @@ class Serve(unittest.TestCase):
             self.board.write_text(board.format(glyph=glyph, layer=layer, w=width))
             for _ in range(2):
                 report = self.check_board(child)["report"]
-                self.assertEqual(report["stats"]["items_not_checked"], int(layer == "F.Cu"))
+                self.assertEqual(report["stats"]["items_not_checked"], 1)
                 self.assertEqual(report["stats"]["text_thickness_unchecked"], int(glyph != "I"))
-                self.assertEqual(report["complete"], glyph == "I" and layer == "F.SilkS")
+                self.assertFalse(report["complete"])  # Glyphs supply thickness only, not clearance geometry.
                 self.assertEqual(sum("text_thickness not fully checked" in n for n in report["notes"]), int(glyph != "I"))
                 self.assertEqual(report["counts"].get("text_thickness", 0), int(glyph == "I" and width < 0.08))
         self.quit_serve(child)

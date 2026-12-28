@@ -124,7 +124,7 @@ def before_footprint_checks(test):
                                assertion_rules=lambda self: None, disabled_layers=lambda self: None,
                                pad_checks=lambda self: None, grooves=lambda self: None,
                                m_sliver=lambda self: None, zone_pairs=lambda self: None,
-                               connection_width=lambda self: None)(test)
+                               connection_width=lambda self: None, mask=lambda self: None)(test)
 
 
 class GeneratorTests(Tmp):
@@ -221,6 +221,7 @@ class GeneratorTests(Tmp):
         self.assertTrue(min(gaps) < 349500 and max(gaps) > 650500)
         self.assertTrue({"0.999999mm", "1mm", "1.000001mm", "3.999999mm"} <= limits)
         self.assertNotIn("constraint diff_pair_gap", pf.generate(1).dru_text())
+
     def test_slivers(self):
         drawings = []
         for seed in range(100):
@@ -232,6 +233,29 @@ class GeneratorTests(Tmp):
         self.assertGreater(len(drawings), 10)
         self.assertTrue(any('layer "F.Cu"' in item for item in drawings))
         self.assertTrue(any('layer "B.Cu"' in item for item in drawings))
+
+    @mock.patch.object(pf.Gen, "saved_glyph", lambda self, r: None)
+    def test_mask(self):
+        seen = set()
+        for seed in range(40):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "mask", lambda self: None):
+                plain = pf.generate(seed)
+            self.assertEqual(case.items[:len(plain.items)], plain.items)
+            extra = " ".join(case.items[len(plain.items):])
+            if extra:
+                self.assertIn("(solder_mask_margin ", extra)
+                self.assertIn("(via ", extra)
+                self.assertIn("(gr_line ", extra)
+                seen.update(word for word in ("F.Mask", "B.Mask", "(front yes)", "(front no)",
+                                              "(solder_mask_margin -") if word in extra)
+            dru = case.dru_text() or ""
+            seen.update(word for word in ("solder_mask_expansion", "bridged_mask", "solder_mask_sliver") if word in dru)
+        self.assertEqual(len(seen), 8, seen)
+        g = pf.Gen(0)
+        g.cells.clear()
+        g.mask_rules()
+        self.assertEqual(g.c.dru, [])
 
     def test_deterministic_per_seed(self):
         for seed in (0, 1, 17, 123456):
@@ -326,6 +350,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.multiple(pf.Gen, mask=lambda self: None, saved_glyph=lambda self, r: None)
     def test_schematics(self):
         """About a third of the boards have a schematic. Its symbols, with the footprints, make
         every kind of difference the parity checks look for, and agree often enough to show that
@@ -399,6 +424,7 @@ class GeneratorTests(Tmp):
         self.assertEqual(seen, {(k, w) for k in ("segment", "arc") for w in ("centre", "1 nm", "edge", "outside")}
                          | {"(remove_unused_layers yes)", "(padstack (mode custom)", "(padstack (mode front_inner_back)"})
 
+    @mock.patch.multiple(pf.Gen, mask=lambda self: None, saved_glyph=lambda self, r: None)
     def test_groove_widths(self):
         # The board with and without the part that draws the grooves.
         def plain(seed):
@@ -443,6 +469,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.multiple(pf.Gen, mask=lambda self: None, saved_glyph=lambda self, r: None)
     def test_connection_width(self):
         deltas = set()
         for seed in range(150):
@@ -458,6 +485,7 @@ class GeneratorTests(Tmp):
 
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_generator", lambda self: None)
+    @mock.patch.multiple(pf.Gen, mask=lambda self: None, saved_glyph=lambda self, r: None)
     def test_zone_pairs(self):
         # About a third of the boards have pairs of zones whose outlines overlap, touch or just
         # miss: the last items, so the rest of the board does not depend on them.
@@ -548,6 +576,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
     @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
+    @mock.patch.object(pf.Gen, "mask", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item but the faulty pads: the rest of the board is as before.
@@ -605,6 +634,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
     @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
     @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
+    @mock.patch.object(pf.Gen, "mask", lambda self: None)
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
             before = [pf.generate(s) for s in range(60)]
@@ -646,6 +676,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "with_schematic", lambda self: None)
+    @mock.patch.multiple(pf.Gen, mask=lambda self: None, saved_glyph=lambda self, r: None)
     def test_microvia_classes(self):
         # Net classes with microvia sizes of their own, on boards that have microvias; Default at
         # times with another diameter than the board's minimum, or with none.
@@ -687,6 +718,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "with_schematic", lambda self: None)
+    @mock.patch.multiple(pf.Gen, mask=lambda self: None, saved_glyph=lambda self, r: None)
     def test_microvia_classes_leave_the_other_items_alone(self):
         # Seeds recorded as failing must keep their boards: the new items only follow the others.
         real = pf.Gen.microvia_classes
@@ -705,6 +737,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
+    @mock.patch.multiple(pf.Gen, mask=lambda self: None, saved_glyph=lambda self, r: None)
     def test_assertion_rules(self):
         # About two boards in five have assertions, after the other rules, about every type of
         # item and never about one that hyperdrc doesn't read (text).
@@ -751,6 +784,7 @@ class GeneratorTests(Tmp):
 
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
+    @mock.patch.multiple(pf.Gen, mask=lambda self: None, saved_glyph=lambda self, r: None)
     def test_items_on_disabled_layers(self):
         # About one board in seven has items on copper layers it does not use: every kind, and
         # rules that name such a layer. They come after everything else.
@@ -791,6 +825,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.multiple(pf.Gen, mask=lambda self: None, saved_glyph=lambda self, r: None)
     def test_faulty_pads_and_net_ties(self):
         # Most of the boards without zones. They come last and from a generator of their own, so
         # the other items of a seed stay as they were.
@@ -1014,6 +1049,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @before_footprint_checks
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "mask", lambda self: None)
     def test_texts(self):
         seen = set()
         for seed in range(40):
@@ -1024,9 +1060,29 @@ class GeneratorTests(Tmp):
             extra = " ".join(case.items[len(plain.items):] + case.dru[len(plain.dru):])
             seen.update(word for word in ("gr_text ", "gr_text_box", "fp_text ", "fp_text_box", "property ",
                                           "hide yes", "justify mirror", "bold yes", "text_height", "text_thickness",
+                                          "test:Stroke", "italic yes", "~{X}", "R_{1}", "test:Silk", "F.Mask", "B.Mask", "silk_clearance",
                                           "render_cache")
                         if word in extra)
-        self.assertEqual(len(seen), 11, seen)
+        self.assertEqual(len(seen), 19, seen)
+
+    def test_saved_glyph_keeps_other_probes(self):
+        seen = False
+        for seed in range(40):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "saved_glyph", lambda self, r: None):
+                old = pf.generate(seed)
+            items = [item for item in case.items if "render_cache" not in item]
+            seen |= len(items) < len(case.items)
+            self.assertEqual(case.pcb(items), old.pcb())
+            probes = [rule for rule in case.dru if rule.startswith("(rule text_glyph ")]
+            self.assertEqual(len(probes), len(case.items) - len(items))
+            if probes:
+                self.assertIn('(layer "User.1")', probes[0])
+                self.assertIn('(constraint text_thickness (min 0.1mm))', probes[0])
+                self.assertIn('(39 "User.1" user)', case.pcb())
+            self.assertEqual([rule for rule in case.dru if rule not in probes], old.dru)
+            self.assertEqual(case.project(), old.project())
+        self.assertTrue(seen)
 
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
@@ -1135,6 +1191,7 @@ class GeneratorTests(Tmp):
 
     @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
     @before_footprint_checks
+    @mock.patch.multiple(pf.Gen, mask=lambda self: None, saved_glyph=lambda self, r: None)
     def test_bores(self):
         # About a third of the boards have backdrilled or post-machined vias and pads. The other
         # items of those boards come first and are not changed by them.
@@ -1190,6 +1247,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "mask", lambda self: None)
     def test_pair_rules(self):
         # About a third of the boards have rules with the 'A' and 'B' forms and the old function
         # names, and the pours and courtyards they are about, after everything else.
@@ -1260,6 +1318,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "mask", lambda self: None)
     def test_fields(self):
         with mock.patch.object(pf.Gen, "fields", lambda self: None):
             before = [pf.generate(s) for s in range(100)]
@@ -1881,6 +1940,7 @@ class CheckBoardTests(Tmp):
         for report in ({"stats": {"zones_not_checked": 1}}, {"stats": {"courtyards_not_checked": 1}},
                        {"custom_rules": {"complete": False}},
                        {"stats": {"items_not_checked": 1}}, {"stats": {"parity_unchecked": 1}},
+                       {"stats": {"mask_faces_unchecked": 1}},
                        {"stats": {"track_joints_unchecked": 1}}, {"stats": {"track_lengths_unchecked": 1}},
                        {"stats": {"annular_widths_unchecked": 1}}, {"stats": {"net_lengths_unchecked": 1}},
                        {"stats": {"pads_not_checked": 1}}, {"stats": {"net_ties_not_checked": 1}},

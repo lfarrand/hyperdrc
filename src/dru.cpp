@@ -51,6 +51,10 @@ const char* constraint_name(Constraint c) {
         case Constraint::TextHeight: return "text_height";
         case Constraint::TextThickness: return "text_thickness";
         case Constraint::CourtyardClearance: return "courtyard_clearance";
+        case Constraint::SilkClearance: return "silk_clearance";
+        case Constraint::SolderMaskExpansion: return "solder_mask_expansion";
+        case Constraint::BridgedMask: return "bridged_mask";
+        case Constraint::SolderMaskSliver: return "solder_mask_sliver";
         case Constraint::Other: break;
     }
     return "other";
@@ -1341,7 +1345,7 @@ Value pad_property(const Pad& pad, Prop p) {
         case Prop::PadToDieLength: return number(static_cast<double>(pad.die_length));
         case Prop::PadToDieDelay: return number(static_cast<double>(pad.die_delay));
         case Prop::ClearanceOverride: return optional_number(pad.clearance);
-        case Prop::SoldermaskMarginOverride: return optional_number(pad.mask_margin);
+        case Prop::SoldermaskMarginOverride: return optional_number(pad.local_mask_margin);
         case Prop::SolderpasteMarginOverride: return optional_number(pad.paste_margin);
         case Prop::SolderpasteMarginRatioOverride: return optional_number(pad.paste_ratio);
         case Prop::ZoneConnectionStyle: return zone_connection(pad.zone_connect);
@@ -1481,8 +1485,8 @@ Value source_property(const RuleItem& it, Prop p, Constraint constraint) {
             case Prop::EndX: return number(track.b.x);
             case Prop::EndY: return number(track.b.y);
             case Prop::Locked: return locked(track.locked, track.group);
-            case Prop::Soldermask: return number(track.soldermask);
-            case Prop::SoldermaskMarginOverride: return optional_number(track.mask_margin);
+            case Prop::Soldermask: return number(track.mask);
+            case Prop::SoldermaskMarginOverride: return optional_number(track.local_mask_margin);
             default: return {};
         }
     }
@@ -1507,8 +1511,13 @@ Value source_property(const RuleItem& it, Prop p, Constraint constraint) {
         const EdgeSeg* edge = it.edge ? &board.edges[i] : nullptr;
         const auto source = edge ? static_cast<std::size_t>(edge->item) : i;
         if (edge && source >= board.edge_shapes.size()) return {};
-        const auto& g = edge ? board.edge_shapes[source] : board.graphics[i].geom;
-        if (p == Prop::Locked) return locked(g.locked, edge ? edge->group : board.graphics[i].group);
+        const auto* drawing = it.drawing;
+        if (!edge && !drawing) {
+            if (i >= board.graphics.size()) return {};
+            drawing = &board.graphics[i];
+        }
+        const auto& g = edge ? board.edge_shapes[source] : drawing->geom;
+        if (p == Prop::Locked) return locked(g.locked, edge ? edge->group : drawing->group);
         // DRC_TEST_PROVIDER_EDGE_CLEARANCE uses clones with zero stroke width.
         // Each side of an unfilled rectangle or polygon is a separate segment.
         // Assertions use the original item in DRC_TEST_PROVIDER_MISC.
@@ -1537,7 +1546,7 @@ Value source_property(const RuleItem& it, Prop p, Constraint constraint) {
         switch (p) {
             case Prop::Locked: return locked(t.locked, t.group);
             case Prop::Orientation: return number(t.angle);
-            case Prop::Visible: return number(1);  // the text checker only sees visible items
+            case Prop::Visible: return number(!t.hidden);
             case Prop::Text: return field_value(t.value);
             case Prop::Name: return t.field.empty() ? Value{} : field_value(t.field);
             case Prop::Font: return string_value(t.font);
@@ -1755,7 +1764,7 @@ Value call(const Ctx& c, const Operand& e) {
                 if (!target || target->type != wanted) return number(0);
                 return number(c.w.area_of(e.area, *target, *it, c.layer).value_or(false));
             }
-            std::optional<bool> r = c.w.area(e.area, e.str, *it, c.layer);
+            std::optional<bool> r = c.w.area_for(e.area, e.str, *it, c.layer, c.constraint);
             if (c.three_valued) {
                 const bool courtyard = e.area >= AreaFn::IntersectsCourtyard;
                 if (courtyard && (it->unknown & unknown::kCourtyards) && !r.value_or(false)) r = std::nullopt;
@@ -2215,6 +2224,11 @@ std::shared_ptr<RuleBindings> bind_rules(const RuleWorld& w, const std::vector<c
     for (const DruRule* r : rules) {
         if (!r->condition || !r->condition->root) continue;
         const Condition& cond = *r->condition;
+        // Silk uses the complete surface layer set and its own per-face area queries.
+        // The copper area masks above cannot answer those queries.
+        if (cond.geometry && std::any_of(r->constraints.begin(), r->constraints.end(),
+                                        [](const auto& k) { return k.type == Constraint::SilkClearance; }))
+            continue;
         const Program& p = *cond.root;
         BoundRule& bound = data->rules[r - first];
         if (!cond.per_item && p.code.back().inputs == (kA | kB)) {
@@ -2440,6 +2454,10 @@ Constraint constraint_of(const std::string& name) {
         {"text_height", Constraint::TextHeight},
         {"text_thickness", Constraint::TextThickness},
         {"courtyard_clearance", Constraint::CourtyardClearance},
+        {"silk_clearance", Constraint::SilkClearance},
+        {"solder_mask_expansion", Constraint::SolderMaskExpansion},
+        {"bridged_mask", Constraint::BridgedMask},
+        {"solder_mask_sliver", Constraint::SolderMaskSliver},
     };
     auto it = kTypes.find(name);
     return it == kTypes.end() ? Constraint::Other : it->second;
@@ -2565,7 +2583,8 @@ private:
         // A condition can come before its constraints.
         const auto constraints = n.find_all("constraint");
         const bool text_only = !constraints.empty() && std::all_of(constraints.begin(), constraints.end(), [](const SNode* k) {
-            return k->size() > 1 && (k->items[1].atom == "text_height" || k->items[1].atom == "text_thickness");
+            return k->size() > 1 && (k->items[1].atom == "text_height" || k->items[1].atom == "text_thickness" ||
+                (k->items[1].atom == "disallow" && k->size() == 3 && k->items[2].atom == "text"));
         });
         for (std::size_t i = 2; i < n.items.size(); ++i) {
             const SNode& c = n.items[i];
@@ -2596,15 +2615,21 @@ private:
                 error(c.line, "rule '" + r.name + "': unrecognized item '" + h + "'");
             }
         }
-        // Text geometry is not available for area conditions or disallow rules.
+        // Geometry and disallow checks for text apply only to copper layers.
         for (const auto& k : r.constraints) {
-            if ((k.type == Constraint::TextHeight || k.type == Constraint::TextThickness) && r.condition && r.condition->geometry) {
-                r.not_applied.push_back("area conditions need text geometry");
+            if ((k.type == Constraint::TextHeight || k.type == Constraint::TextThickness) && r.condition && r.condition->geometry &&
+                (r.layers.any || r.layers.non_copper)) {
+                r.not_applied.push_back("area conditions need text geometry on copper layers");
+                break;
+            }
+            if ((k.type == Constraint::SolderMaskExpansion || k.type == Constraint::BridgedMask ||
+                 k.type == Constraint::SolderMaskSliver) && r.condition && r.condition->geometry) {
+                r.not_applied.push_back("area conditions are not evaluated for solder mask constraints");
                 break;
             }
             if (k.type != Constraint::Disallow) continue;
-            if (k.disallow & disallow::kTexts) {
-                r.not_applied.push_back("disallow text: HyperDRC does not check text geometry");
+            if ((k.disallow & disallow::kTexts) && (r.layers.any || r.layers.non_copper)) {
+                r.not_applied.push_back("disallow text: the rule must specify copper layers (layer ...)");
                 break;
             }
             if ((k.disallow & disallow::kGraphics) && (r.layers.any || r.layers.non_copper)) {
@@ -2762,6 +2787,11 @@ private:
                 if (units) {
                     error(v.line, "rule '" + r.name + "': " + (k.type == Constraint::ViaCount ? "a count" : "an angle") +
                                   " takes no units: '" + text + "'");
+                    continue;
+                }
+            } else if (k.type == Constraint::BridgedMask) {
+                if (units) {
+                    error(v.line, "rule '" + r.name + "': bridged_mask takes no units: '" + text + "'");
                     continue;
                 }
             } else if (!units) {

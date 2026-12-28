@@ -12,6 +12,7 @@
 #include "copper_builder.hpp"
 #include "graphic_outline.hpp"
 #include "kicad_arc.hpp"
+#include "text.hpp"
 #include "kicad_int.hpp"
 #include "kicad_creep.hpp"
 
@@ -717,6 +718,44 @@ PadCopper build_graphic_copper(const GraphicGeom& g, double max_error) {
         }
     }
     return out.take(PadShapeKind::Custom);
+}
+
+// PCB_TEXT::buildBoundingHull for axis-aligned labels. Use the exact
+// ERROR_INSIDE polygon corners of TransformOvalToPolygon. The knockout
+// removes ink inside this frame. The frame itself is always present.
+std::vector<TextStroke> knockout_frame(const Text& text, double error) {
+    const double radius = std::trunc(text.thickness / 2);
+    if (radius < 1 || text.strokes.empty()) return {};
+    const int n = (arc_segments(radius, error, 360) + 7) / 8 * 8;
+    const Vec first = text.strokes.front().a;
+    BBox box{first.x, first.y, first.x, first.y};
+    for (const auto& stroke : text.strokes) {
+        Vec a = stroke.a, b = stroke.b;
+        if (a.x > b.x) std::swap(a, b);
+        const double angle = -std::atan2(b.y - a.y, b.x - a.x) * 180 / kPi;
+        const double len = std::round(length(b - a));
+        auto add = [&](Vec point) {
+            const Vec p = a + rotate_board(point, angle);
+            box.minx = std::min(box.minx, p.x);
+            box.maxx = std::max(box.maxx, p.x);
+            box.miny = std::min(box.miny, p.y);
+            box.maxy = std::max(box.maxy, p.y);
+        };
+        for (int sign : {1, -1}) {
+            add({0, sign * radius});
+            add({len, sign * radius});
+            for (int i = 0; i < n / 2; ++i) {
+                const double theta = (2 * i + 1) * kPi / n;
+                const double x = std::round(radius * std::sin(theta));
+                const double y = std::round(radius * std::cos(theta));
+                add({sign > 0 ? len + x : -x, sign * y});
+            }
+        }
+    }
+    const double margin = std::max(std::round(text.thickness / 2), std::round(text.height / 9));
+    const Vec a{box.minx - margin, box.miny - margin}, b{box.maxx + margin, box.maxy + margin};
+    const Vec c{a.x, b.y}, d{b.x, a.y};
+    return {{a, c, 0}, {c, b, 0}, {b, d, 0}, {d, a, 0}};
 }
 
 }  // namespace hd

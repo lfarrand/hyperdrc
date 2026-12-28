@@ -524,7 +524,7 @@ TEST_CASE("incremental edit sequences create and clear every checked finding typ
     const std::string header =
         "(kicad_pcb\n"
         "  (layers (0 \"F.Cu\" signal) (1 \"In1.Cu\" signal) (2 \"In2.Cu\" signal) (31 \"B.Cu\" signal)"
-        " (5 F.SilkS user) (7 B.SilkS user) (44 \"Edge.Cuts\" user))\n"
+        " (5 F.SilkS user) (7 B.SilkS user) (1 F.Mask user) (44 \"Edge.Cuts\" user))\n"
         "  (net 0 \"\") (net 1 \"A\") (net 2 \"B\") (net 3 \"ISO\") (net 4 \"TH\")\n"
         "  (net 5 \"ANG\") (net 6 \"SEG\") (net 7 \"CRP1\") (net 8 \"CRP2\")\n"
         "  (gr_rect (start 0 0) (end 100 100) (stroke (width 0.05)) (fill no) (layer \"Edge.Cuts\") (uuid \"e0\"))\n"
@@ -620,6 +620,16 @@ TEST_CASE("incremental edit sequences create and clear every checked finding typ
                    "  (gr_text front (layer F.SilkS) (uuid f) (effects (font (size 0.4 0.4) (thickness 0.04)) (justify mirror)))\n"
                    "  (gr_text back (layer B.SilkS) (uuid b) (effects (font (size 1 1) (thickness 0.1))))\n"),
         // 16: Clear all four text findings.
+        make_board(iso_pad_on, th_pad_solid, ""),
+        // 17: A mask opening bridges two nets. Two silk drawings cross it.
+        make_board(iso_pad_on, th_pad_solid, R"(
+          (footprint Legend (layer F.Cu) (at 22 50) (uuid legend-fp)
+            (fp_line (start -2 0) (end 2 0) (width 0.2) (layer F.Mask) (uuid opening))
+            (fp_line (start 0 -1) (end 0 1) (width 0.2) (layer F.SilkS) (uuid legend)))
+          (footprint P (layer F.Cu) (at 20 50) (uuid mp)
+            (fp_line (start 1 0) (end 3 0) (width 0.2) (layer F.SilkS) (uuid mark))
+            (pad 1 smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net 1 A) (uuid ma))
+            (pad 2 smd rect (at 4 0) (size 1 1) (layers F.Cu F.Mask) (net 2 B) (uuid mb))))"),
         make_board(iso_pad_on, th_pad_solid, ""),
     };
 

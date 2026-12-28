@@ -26,6 +26,7 @@ namespace hd {
 // Violation types, named as in `kicad-cli pcb drc --format json` so reports can be compared.
 // Each one has its row in the table of checks (src/checks.cpp).
 namespace vt {
+inline constexpr const char* kMaskBridge = "solder_mask_bridge";
 inline constexpr const char* kClearance = "clearance";
 inline constexpr const char* kShorting = "shorting_items";
 inline constexpr const char* kTracksCrossing = "tracks_crossing";
@@ -73,6 +74,9 @@ inline constexpr const char* kStarved = "starved_thermal";
 inline constexpr const char* kUnconnected = "unconnected_items";
 inline constexpr const char* kViaCount = "too_many_vias";
 inline constexpr const char* kViaDangling = "via_dangling";
+inline constexpr const char* kSilkOverlap = "silk_overlap";
+inline constexpr const char* kSilkMask = "silk_over_copper";
+inline constexpr const char* kSilkEdge = "silk_edge_clearance";
 inline constexpr const char* kTextHeight = "text_height";
 inline constexpr const char* kTextThickness = "text_thickness";
 inline constexpr const char* kMirroredFront = "mirrored_text_on_front_layer";
@@ -118,7 +122,7 @@ inline constexpr unsigned kError = 1, kWarning = 2, kExclusion = 4;
 inline constexpr unsigned kAll = kError | kWarning | kExclusion;
 }  // namespace sev
 
-enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint, Disabled, Outline, EdgeText, Board, Graphic, Text };
+enum class ItemKind { Track, Via, Edge, Pad, Zone, Footprint, Disabled, Outline, EdgeText, Board, Graphic, Text, MaskGraphic };
 
 struct ItemRef {
     ItemKind kind = ItemKind::Track;
@@ -281,6 +285,8 @@ struct DrcResult {
     std::size_t pair_gaps_unchecked = 0;  // Coordinates outside the integer range or a custom pad boundary.
     std::size_t via_drills_unchecked = 0;  // No usable drill in the effective net class.
     std::size_t annular_widths_unchecked = 0;  // Same-number pads outside the polygon calculation.
+    std::size_t mask_faces_unchecked = 0;  // Healed mask outside KiCad's range or with uncertain curves.
+    std::size_t mask_faces_sampled = 0;    // Subset with sampled arcs or uncertain custom pads.
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.
     // Schematic parity: footprints whose pads HyperDRC doesn't read, so their nets are not checked.
     std::size_t parity_unchecked = 0;

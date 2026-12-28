@@ -211,7 +211,8 @@ TEST_CASE("the reader skips the item kinds that are not asked for", "[checks]") 
         REQUIRE(all.zones.size() == 3);
         REQUIRE(all.footprints.size() == 1);
         REQUIRE(all.footprints[0].courtyard[0].size() == 1);
-        REQUIRE(all.unread_copper == 3);
+        REQUIRE(all.unread_copper == 0);
+        REQUIRE(all.copper_texts == 3);
         REQUIRE(all.graphics.size() == 2);
         REQUIRE_FALSE(all.texts.empty());
         auto fills = [](const Board& b) {
@@ -233,7 +234,8 @@ TEST_CASE("the reader skips the item kinds that are not asked for", "[checks]") 
                 CHECK(b.edges.size() == count(reads::kOutline, all.edges.size()));
                 CHECK(b.zones.size() == count(reads::kZones | reads::kZoneFills, 3));
                 CHECK(fills(b) == count(reads::kZoneFills, 1));
-                CHECK(b.unread_copper == count(reads::kText, all.unread_copper));
+                CHECK(b.unread_copper == 0);
+                CHECK(b.copper_texts == count(reads::kText, all.copper_texts));
                 CHECK(b.texts.size() == count(reads::kText, all.texts.size()));
                 CHECK(b.graphics.size() == count(reads::kCopperGraphics, all.graphics.size()));
                 CHECK(b.copper_layers == all.copper_layers);
@@ -322,7 +324,7 @@ TEST_CASE("cli: each type alone gives the findings of a full run", "[checks][cli
     for (const char* fixture : {"tuning", "lengths", "skews", "diff_pairs", "via_counts", "thermals", "via_types",
                                 "courtyards", "post_machining", "via_centre", "assertions", "disabled_layer",
                                 "outline_faults", "outline_none", "padstacks", "footprint_faults",
-                                "slivers", "connection_width", "zones_intersect"})
+                                "slivers", "connection_width", "zones_intersect", "silk", "mask"})
         found.merge(same_alone(fs::path(HD_TEST_KICAD) / (std::string(fixture) + ".kicad_pcb"), {}));
     const fs::path sp_pcb = hd::test::write_tmp(
         "checks_parity.kicad_pcb",
@@ -439,7 +441,7 @@ TEST_CASE("cli: --only and --skip choose the checks", "[checks][cli]") {
     usage({"--only", ""}, "empty type");
     usage({"--only", "clearance,,creepage"}, "empty type");
     usage({"--only", "clearance,"}, "empty type");
-    usage({"--only", "silk_overlap"}, "--only: 'silk_overlap' is not a type that HyperDRC checks");
+    usage({"--only", "solder_mask_sliver"}, "--only: 'solder_mask_sliver' is not a type that HyperDRC checks");
     usage({"--skip", "Clearance"}, "microvia_drill_out_of_range");  // the message lists the types
     usage({"--only", "clearance", "--skip", "clearance"}, "leave no check to run");
     usage({"--only", "creepage", "--no-creepage"}, "leave no check to run");

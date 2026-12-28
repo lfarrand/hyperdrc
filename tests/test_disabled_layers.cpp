@@ -250,14 +250,13 @@ TEST_CASE("copper with a mask opening names its layers in a list", "[board][disa
     Pcb p;
     p.raw("(segment (start 0 0) (end 1 0) (width 0.2) (layers \"B.Cu\" \"B.Mask\") (net 1))");
     p.raw("(gr_line (start 0 0) (end 1 0) (layers \"F.Cu\" \"F.Mask\"))");
-    p.raw("(segment (start 0 0) (end 1 0) (width 0.2) (layers \"F.Mask\" (x)) (net 1))");
     Board b = read_board(p.str());
     REQUIRE(b.tracks.size() == 1);
     CHECK(b.tracks[0].layer == 1);
     CHECK(b.unread_copper == 0);
     REQUIRE(b.graphics.size() == 1);
     CHECK(b.graphics[0].layer == 0);
-    CHECK(std::any_of(b.notes.begin(), b.notes.end(), [](const std::string& n) { return n.find("not copper (F.Mask)") != std::string::npos; }));
+    CHECK_THROWS(read_board(Pcb().raw("(segment (start 0 0) (end 1 0) (width 0.2) (layers \"F.Mask\" (x)) (net 1))").str()));
     CHECK_THROWS(read_board(Pcb().raw("(segment (start 0 0) (end 1 0) (width 0.2) (net 1))").str()));
 }
 

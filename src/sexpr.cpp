@@ -191,8 +191,10 @@ private:
                 int save_line = line_;
                 std::string_view kw = peek_keyword();
                 if (fast_skip_ && arena_ && parent_is_fp && node.size() >= 2 &&
-                    fast_skip_(parent_kw, kw, text_, pos_, line_))
+                    fast_skip_(parent_kw, kw, text_, pos_, line_)) {
+                    node.items.push_back(skipped_list(kw, save_line, save, pos_));
                     return;
+                }
                 const int quick = nested_kw_ ? nested_kw_(parent_kw, kw) : 0;
                 if (quick > 0) {
                     pos_ = save;
@@ -200,7 +202,7 @@ private:
                 } else {
                     skip_list(save_line);
                     if (quick < 0 || !nested_(parent_kw, kw, text_.substr(save, pos_ - save))) {
-                        // The board loader needs no placeholder for ignored graphics.
+                        // Solder mask expansion rules can select a skipped footprint graphic.
                         // Keep position 1 for the library name even on malformed input.
                         const bool keep_placeholder =
                             !arena_ || !parent_is_fp || node.size() < 2 ||
@@ -209,7 +211,7 @@ private:
                               (kw[0] == 'a' && kw == "at") ||
                               (kw[0] == 'l' && kw == "layer") ||
                               (kw[0] == 'u' && kw == "uuid") ||
-                              (kw[0] == 'f' && kw.size() == 7 && kw[3] == 't' && kw == "fp_text")));
+                              kw.starts_with("fp_")));
                         if (keep_placeholder)
                             node.items.push_back(skipped_list(kw, save_line, save, pos_));
                         return;

@@ -1847,3 +1847,52 @@ TEST_CASE("failed thermal property read on a zone aborts in both evaluators", "[
         CHECK_FALSE(reference_condition(text, w, zone_item, nullptr, 0, Constraint::Other, -1));
     }
 }
+
+TEST_CASE("solder mask constraints parse and validate units", "[dru][mask]") {
+    CHECK(std::string(constraint_name(Constraint::SolderMaskExpansion)) == "solder_mask_expansion");
+    CHECK(std::string(constraint_name(Constraint::BridgedMask)) == "bridged_mask");
+    CHECK(std::string(constraint_name(Constraint::SolderMaskSliver)) == "solder_mask_sliver");
+    CHECK(constraint_checked(Constraint::SolderMaskExpansion));
+    CHECK(constraint_checked(Constraint::BridgedMask));
+    CHECK(constraint_checked(Constraint::SolderMaskSliver));
+
+    const std::vector<std::pair<std::string, std::string>> other = {{"F.Mask", ""}, {"B.Mask", ""}};
+    RuleFile ok = parse_rule_file(
+        "(version 1)\n"
+        "(rule exp (layer \"F.Mask\") (constraint solder_mask_expansion (opt 0.15mm)))\n"
+        "(rule bm (layer \"*.Mask\") (severity ignore) (constraint bridged_mask))\n"
+        "(rule bm_num (constraint bridged_mask (min 1)))\n"
+        "(rule slv (constraint solder_mask_sliver (min 0.1mm)))\n",
+        kLayers, nullptr, {}, other);
+    REQUIRE(ok.errors.empty());
+    REQUIRE(ok.rules.size() == 4);
+    for (const auto& r : ok.rules) {
+        CHECK(r.checked());
+        CHECK(r.applied());
+    }
+    CHECK(ok.rules[0].constraints[0].type == Constraint::SolderMaskExpansion);
+    CHECK(ok.rules[0].constraints[0].opt == 150000);
+    CHECK(ok.rules[1].constraints[0].type == Constraint::BridgedMask);
+    CHECK(ok.rules[2].constraints[0].min == 1);
+    CHECK(ok.rules[3].constraints[0].type == Constraint::SolderMaskSliver);
+    CHECK(ok.rules[3].constraints[0].min == 100000);
+
+    // Distance constraints require units; bridged_mask rejects units.
+    CHECK_THAT(parse_rule_file("(version 1) (rule a (constraint solder_mask_expansion (opt 0.2)))", kLayers).errors.at(0),
+               ContainsSubstring("missing units"));
+    CHECK_THAT(parse_rule_file("(version 1) (rule a (constraint solder_mask_sliver (min 0.2)))", kLayers).errors.at(0),
+               ContainsSubstring("missing units"));
+    CHECK_THAT(parse_rule_file("(version 1) (rule a (constraint bridged_mask (min 1mm)))", kLayers).errors.at(0),
+               ContainsSubstring("bridged_mask takes no units"));
+
+    // Area conditions on solder mask rules fail closed (not applied).
+    RuleFile area = parse_rule_file(
+        "(version 1)\n"
+        "(rule a (condition \"A.intersectsArea('Z')\") (constraint solder_mask_expansion (opt 0.2mm)))\n"
+        "(rule b (condition \"A.intersectsArea('Z')\") (severity ignore) (constraint bridged_mask))\n",
+        kLayers, nullptr, {}, other);
+    REQUIRE(area.errors.empty());
+    REQUIRE(area.rules.size() == 2);
+    CHECK_FALSE(area.rules[0].applied());
+    CHECK_FALSE(area.rules[1].applied());
+}

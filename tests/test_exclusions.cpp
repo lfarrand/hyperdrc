@@ -708,16 +708,16 @@ TEST_CASE("exclusions: an equal path can end on a different pad", "[exclusions][
     }
 }
 
-TEST_CASE("exclusions: the fixture has fifteen excluded and forty-two active findings", "[exclusions][cli]") {
+TEST_CASE("exclusions: the fixture has fifteen excluded and forty-four active findings", "[exclusions][cli]") {
     const auto board = std::filesystem::path(HD_TEST_KICAD) / "exclusions.kicad_pcb";
     const auto result = cli({"--input", board.string(), "--all-track-errors", "--creepage-kicad", "--report", "-", "-q"});
     REQUIRE(result.rc == kExitViolations);
     CHECK_THAT(result.out, ContainsSubstring("\"excluded\": 15, \"unconfirmed\": 0"));
     CHECK_THAT(result.out, ContainsSubstring("\"comment\": \"coated\""));
     const auto report = parse_json(result.out);
-    REQUIRE(report.get("violations")->array.size() == 57);
+    REQUIRE(report.get("violations")->array.size() == 59);
     CHECK(std::count_if(report.get("violations")->array.begin(), report.get("violations")->array.end(),
-                        [](const Json& v) { return !v.get("excluded"); }) == 42);
+                        [](const Json& v) { return !v.get("excluded"); }) == 44);
 }
 
 TEST_CASE("exclusions: a custom rule with severity exclusion", "[exclusions]") {

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <memory>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,14 @@ struct PadPrimitive {
     bool proxy = false;       // gr_bbox, gr_vector: not copper, but KiCad's mask margin check sees it
     bool approximate = false; // read as another shape (a note says so): KiCad's own checks can't use it
     const std::vector<Vec>& corners() const { return chords.empty() ? pts : chords; }  // KiCad's
+    // The pair checks use the chords in pts. For the mask, replace each
+    // range [begin, end) with KiCad's outline at its own tolerance.
+    struct OutlineArc {
+        std::size_t begin, end;
+        Vec start, mid, finish;
+    };
+    std::vector<OutlineArc> arcs;
+    std::vector<Vec> controls;  // first chord of a cubic, for the mask union
 };
 
 // Everything that shapes a pad's copper on one layer, in the pad's own frame (as in the
@@ -57,6 +66,7 @@ struct PadGeom {
     int custom_spokes = 0;    // gr_vector proxies
     bool sliver_incomplete = false;  // unsupported custom pad primitive for copper_sliver
     std::vector<PadPrimitive> primitives;        // custom pads
+    bool incomplete_primitives = false;
 };
 
 struct PadPart {

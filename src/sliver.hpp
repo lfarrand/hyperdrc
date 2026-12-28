@@ -30,6 +30,10 @@ struct ZonePlaneIndex {
     }
 };
 
+// PCB_TEXT::TransformShapeToPolygon bounds the rendered strokes in the
+// text frame. An invalid coordinate leaves the layer incomplete.
+std::optional<PadPrimitive> sliver_text_hull(const Text& text);
+
 // The line chain KiCad reads for an arc in a polygon. False outside its coordinate range.
 bool append_polygon_arc(std::vector<Vec>& points, Vec start, Vec mid, Vec end);
 

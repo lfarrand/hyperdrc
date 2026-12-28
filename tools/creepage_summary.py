@@ -120,11 +120,11 @@ def witness_count(kind, n):
         return n >= 2  # One track can end on several bored vias and pads.
     if kind == "duplicate_footprints":
         return n == 2
-    if kind == "shorting_items":
+    if kind in ("shorting_items", "solder_mask_bridge"):
         return n in (2, 3)
     if kind == "zones_intersect":
         return n in (0, 1, 2)
-    if kind in ("invalid_outline", "length_out_of_range", bench.UNCOUPLED, "connection_width"):
+    if kind in ("invalid_outline", "length_out_of_range", bench.UNCOUPLED, "connection_width", "silk_over_copper"):
         return n in (1, 2)
     return n == (2 if kind in bench.PAIR_TYPES else 1)
 
@@ -193,7 +193,7 @@ def complete(report, code):
                              "track_lengths_unchecked", "track_joints_unchecked",
                              "annular_widths_unchecked", "parity_unchecked",
                              "pads_not_checked", "net_ties_not_checked",
-                             "items_not_checked", "text_thickness_unchecked",
+                             "items_not_checked", "text_thickness_unchecked", "mask_faces_unchecked",
                              "courtyards_not_checked",
                              "connection_width_unchecked", "zone_pairs_unchecked",
                              "sliver_layers_unchecked"))

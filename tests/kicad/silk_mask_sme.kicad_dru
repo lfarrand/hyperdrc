@@ -1,0 +1,4 @@
+(version 1)
+(rule "Expand mask" (constraint solder_mask_expansion (opt 0.4mm)))
+(rule "Ignore bridge" (condition "A.memberOfFootprint('BR')") (severity ignore) (constraint bridged_mask))
+(rule "Silk cu" (layer "F.Cu") (condition "B.Type == 'Text'") (severity error) (constraint silk_clearance (min 0.2mm)))

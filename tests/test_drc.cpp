@@ -829,3 +829,758 @@ TEST_CASE("a pad near two edges of one footprint takes the first edge in drawing
     CHECK(reported(a + b) == "first");
     CHECK(reported(b + a) == "second");
 }
+
+TEST_CASE("Fast and full pad readers keep the same mask layers and margins", "[drc][mask]") {
+    // Putting size before at selects the full parser.
+    const auto b = read_board(R"((kicad_pcb (version 20241229)
+        (setup (pad_to_mask_clearance 0.05))
+        (footprint "P" (solder_mask_margin 0.125)
+          (pad "1" smd rect (at 1 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask") (uuid "a"))
+          (pad "2" smd rect (size 1 1) (at 3 0 0) (layers "F.Cu" "F.Paste" "F.Mask") (uuid "b")))
+        (footprint "Q"
+          (pad "3" smd circle (at 5 0) (size 1 1) (layers "B.Cu" "B.Mask") (uuid "c"))
+          (pad "4" smd circle (size 1 1) (at 7 0 0) (layers "B.Cu" "B.Mask") (uuid "d")))))");
+    REQUIRE(b.pads.size() == 4);
+    for (int face : {0, 1}) {
+        const auto i = static_cast<std::size_t>(2 * face);
+        CHECK(b.pads[i].mask == MaskSides{face == 0, face == 1});
+        CHECK(b.pads[i].mask == b.pads[i + 1].mask);
+        CHECK(b.pads[i].tech_layers == b.pads[i + 1].tech_layers);
+        CHECK(b.pads[i].tech_layers == (face ? 0 : surface_bit::kPasteF));
+        CHECK(b.pads[i].mask_expansion(face) == (face ? 50000 : 125000));
+        CHECK(b.pads[i].mask_expansion(face) == b.pads[i + 1].mask_expansion(face));
+    }
+}
+
+TEST_CASE("Mask expansion follows pad, footprint and board settings", "[drc][mask]") {
+    const auto b = read_board(R"((kicad_pcb (version 20241229)
+        (setup (pad_to_mask_clearance 0.05) (solder_mask_min_width 0.1) (tenting front))
+        (footprint "P" (solder_mask_margin 0.125)
+          (pad "1" smd circle (size 1 1) (layers "F.Cu" "F.Mask"))
+          (pad "2" smd rect (size 1 2) (layers "B.Cu" "B.Mask") (solder_mask_margin 0))
+          (pad "3" smd rect (size 1 0.5) (layers "B.Cu" "B.Mask") (solder_mask_margin -1))
+          (pad "4" smd rect (size 1 1) (layers "*.Mask")))
+        (footprint "Q" (pad "1" smd circle (size 1 1) (layers "F.Cu" "F.Mask")))
+        (via (at 1 2) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu"))
+        (via (at 3 4) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (tenting (front no) (back yes)))))");
+    CHECK(b.mask_min_width == 100000);
+    CHECK(b.pads[0].mask_expansion(0) == 125000);
+    CHECK(b.pads[1].mask_expansion(1) == 0);
+    CHECK(b.pads[2].mask_expansion(1) == -250000);
+    CHECK(b.pads[3].mask_expansion(0) == 0);
+    CHECK(b.pads[3].mask == MaskSides{true, true});
+    CHECK(b.pads[4].mask_expansion(0) == 50000);
+    CHECK(b.vias[0].tented == MaskSides{true, false});
+    CHECK(b.vias[1].tented == MaskSides{false, true});
+    const auto old = read_board(R"((kicad_pcb (version 20240201) (setup (pad_to_mask_clearance 0.04))
+        (footprint "P" (solder_mask_margin 0) (pad "1" smd circle (size 1 1) (layers "F.Cu") (solder_mask_margin 0)))))");
+    CHECK(old.pads[0].mask_expansion(0) == 40000);
+}
+
+TEST_CASE("Mask web ties, net ties and footprint exceptions", "[drc][mask]") {
+    const auto pcb = [](std::string settings, std::string attr, std::string x) {
+        return "(kicad_pcb (setup (pad_to_mask_clearance 0.05) (solder_mask_min_width 0.1) " + settings +
+               ") (footprint P " + attr + R"( (pad "1" smd circle (size 1 1) (layers F.Cu F.Mask) (net A))
+                  (pad "2" smd circle (size 1 1) (at )" + x + " 0) (layers F.Cu F.Mask) (net B))))";
+    };
+    Rules r = quiet_rules();
+    r.severities[vt::kMaskBridge] = "warning";
+    auto result = check(pcb("", "", "1.199999"), r);
+    REQUIRE(count(result, vt::kMaskBridge) == 1);
+    CHECK(result.violations.back().severity == "warning");
+    CHECK(count(check(pcb("", "", "1.2"), r), vt::kMaskBridge) == 0);
+    CHECK(count(check(pcb("", "(attr allow_soldermask_bridges)", "1.1"), r), vt::kMaskBridge) == 0);
+    CHECK(count(check(pcb("(allow_soldermask_bridges_in_footprints yes)", "", "1.1"), r), vt::kMaskBridge) == 0);
+    CHECK(count(check(pcb("", "(net_tie_pad_groups \"1,2\")", "1.1"), r), vt::kMaskBridge) == 0);
+    r.severities[vt::kMaskBridge] = "ignore";
+    CHECK(count(check(pcb("", "", "1.1"), r), vt::kMaskBridge) == 0);
+}
+
+TEST_CASE("Mask-only graphics and text identify both exposed nets on one face", "[drc][mask]") {
+    const std::string tracks = R"(
+        (segment (start -2 -1) (end 2 -1) (width 0.2) (layer F.Cu) (net A))
+        (segment (start -2 1) (end 2 1) (width 0.2) (layer F.Cu) (net B))
+        (segment (start -2 0) (end 2 0) (width 0.2) (layer B.Cu) (net C)))";
+    for (const auto* opening : {
+             R"((gr_text "I" (at 0 0) (layer F.Mask) (effects (font (size 3 3) (thickness 0.3)))))",
+             R"((footprint P (fp_rect (start -1 -2) (end 1 2) (fill yes) (layer F.Mask))))",
+             R"((footprint P (pad "" smd rect (at 0 0) (size 2 4) (layers F.Mask))))",
+             R"pcb((footprint P (pad "1" smd rect (size 2 4) (layers F.Cu F.Mask) (pintype free) (net "unconnected-(P-Pad1)"))))pcb"}) {
+        const std::string pcb = "(kicad_pcb " + tracks + opening + ")";
+        auto result = check(pcb, quiet_rules());
+        REQUIRE(count(result, vt::kMaskBridge) == 1);
+        for (const auto& v : result.violations) {
+            if (v.type != vt::kMaskBridge) continue;
+            REQUIRE(v.items.size() == 3);
+            CHECK(v.items[1].index == 0);
+            CHECK(v.items[2].index == 1);
+        }
+    }
+    const auto b = read_board(R"((kicad_pcb (gr_text "X" (at 0 0) (layer B.Mask knockout))))");
+    CHECK(b.items_not_checked == 1);
+    const auto table = read_board("(kicad_pcb (table (layer F.Mask)))");
+    CHECK(table.items_not_checked == 1);
+    CHECK(table.unread_copper == 0);
+    CHECK_THROWS(read_board("(kicad_pcb (segment (start 0 0) (end 0 1) (width 1) (layers B.Mask)))"));
+    CHECK_THROWS(read_board("(kicad_pcb (segment (start 0 0) (end 0 1) (width 1) (layers F.Cu B.Mask)))"));
+}
+
+TEST_CASE("Open tracks, tented vias, bare holes and zone fills use the correct mask gap", "[drc][mask]") {
+    const std::string pad = R"((kicad_pcb (setup (solder_mask_min_width 0.2) (tenting none))
+        (footprint P (pad "1" smd circle (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))) )";
+    auto bridges = [&](const char* item, double clearance = 0) {
+        auto r = quiet_rules();
+        r.mask_to_copper = clearance;
+        return count(check(pad + item + ")", r), vt::kMaskBridge);
+    };
+    CHECK(bridges("(segment (start 0.85 -1) (end 0.85 1) (width 0.2) (layers F.Cu F.Mask) (solder_mask_margin 0.1) (net B))") == 1);
+    CHECK(bridges("(gr_line (start 0.85 -1) (end 0.85 1) (width 0.2) (layers F.Cu F.Mask) (solder_mask_margin 0.1) (net B))") == 1);
+    CHECK(bridges("(via (at 0.9 0) (size 0.6) (drill 0.3) (layers F.Cu B.Cu) (net B))") == 1);
+    CHECK(bridges("(via (at 0.9 0) (size 0.6) (drill 0.3) (layers F.Cu B.Cu) (tenting front) (net B))") == 0);
+    CHECK(bridges(R"((footprint H (pad "" np_thru_hole circle (at 0.7 0) (size 1 1) (drill 1) (layers *.Cu *.Mask))))") == 1);
+    const char* zone = R"((zone (net B) (layer F.Cu) (fill yes)
+        (filled_polygon (layer F.Cu) (pts (xy 0.55 -1) (xy 2 -1) (xy 2 1) (xy 0.55 1)))))";
+    CHECK(bridges(zone, 50000) == 0);
+    CHECK(bridges(zone, 50001) == 1);
+}
+
+TEST_CASE("Negative solder mask margins follow KiCad collision and shrunk-box rules", "[drc][mask]") {
+    auto run_pair = [](const std::string& setup, const std::string& pads, double mask_to_copper = 0) {
+        auto r = quiet_rules();
+        r.mask_to_copper = mask_to_copper;
+        return count(check("(kicad_pcb (setup " + setup + ") " + pads + ")", r), vt::kMaskBridge);
+    };
+    const std::string neg_setup = "(pad_to_mask_clearance -0.2) (solder_mask_min_width 0.1)";
+
+    // Rect vs rect (limit = -0.3): only PointInside(top-left vertex 0) collides.
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd rect (at 1 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 0);
+    CHECK(run_pair("(solder_mask_min_width 0.05)",
+                   R"((footprint P (pad "1" smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask) (solder_mask_margin 0.1) (net A))
+                      (pad "2" smd rect (at 1 0) (size 1 1) (layers F.Cu F.Mask) (solder_mask_margin -0.2) (net B))))") == 0);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd rect (at 0.1 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 0);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd rect (at 0.1 0.1) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 1);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd rect (at 0.1 -0.1) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 0);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd rect (at -0.1 -0.1) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 1);
+
+    // Rotated rect vs rotated rect, and upright rect vs rotated rect.
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd rect (at 0 0 45) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd rect (at 1.414213 0 45) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 0);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd rect (at 0 0 45) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd rect (at 0 0.2 45) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 1);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd rect (at 1.2 0 45) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 1);
+
+    // Roundrect vs roundrect, rect, and circle.
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd roundrect (at 0 0) (size 1 1) (roundrect_rratio 0.25) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd roundrect (at 1 0) (size 1 1) (roundrect_rratio 0.25) (layers F.Cu F.Mask) (net B))))") == 0);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd roundrect (at 0 0) (size 1 1) (roundrect_rratio 0.25) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd roundrect (at 0.69 0) (size 1 1) (roundrect_rratio 0.25) (layers F.Cu F.Mask) (net B))))") == 1);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd roundrect (at 0 0) (size 1 1) (roundrect_rratio 0.05) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd roundrect (at 1 0) (size 1 1) (roundrect_rratio 0.05) (layers F.Cu F.Mask) (net B))))") == 1);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd roundrect (at 0 0) (size 1 1) (roundrect_rratio 0.25) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd rect (at 1 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 0);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd roundrect (at 0 0) (size 1 1) (roundrect_rratio 0.25) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd rect (at 0.78 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 1);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd roundrect (at 0 0) (size 1 1) (roundrect_rratio 0.25) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd circle (at 1 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 0);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd roundrect (at 0 0) (size 1 1) (roundrect_rratio 0.25) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd circle (at 0.65 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 1);
+
+    // Circle vs circle, rect vs circle, and rotated rect vs circle.
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd circle (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd circle (at 1 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 0);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd circle (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd circle (at 0.65 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 1);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd circle (at 1 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 0);
+    CHECK(run_pair(neg_setup,
+                   R"((footprint P (pad "1" smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd circle (at 0.65 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 1);
+    CHECK(run_pair("(pad_to_mask_clearance -0.4) (solder_mask_min_width 0.1)",
+                   R"((footprint P (pad "1" smd rect (at 0 0 45) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd circle (at 1.207 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 0);
+    CHECK(run_pair("(pad_to_mask_clearance -0.4) (solder_mask_min_width 0.1)",
+                   R"((footprint P (pad "1" smd rect (at 0 0 45) (size 1 1) (layers F.Cu F.Mask) (net A))
+                      (pad "2" smd circle (at 0.807 0) (size 1 1) (layers F.Cu F.Mask) (net B))))") == 1);
+
+    // Zone shrunk-box filtering: normal, collapsed point, collapsed segment, and rotated rect.
+    const std::string z_setup = "(pad_to_mask_clearance -0.2) (solder_mask_min_width 0)";
+    auto zone = [](double x1, double y1, double x2, double y2) {
+        return "(zone (net B) (layer F.Cu) (fill yes) (filled_polygon (layer F.Cu) (pts "
+               "(xy " + std::to_string(x1) + " " + std::to_string(y1) + ") "
+               "(xy " + std::to_string(x2) + " " + std::to_string(y1) + ") "
+               "(xy " + std::to_string(x2) + " " + std::to_string(y2) + ") "
+               "(xy " + std::to_string(x1) + " " + std::to_string(y2) + "))))";
+    };
+    const std::string rpad = R"((footprint P (pad "1" smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask) (net A))))";
+    CHECK(run_pair(z_setup, rpad + zone(0.45, -1, 4, 1)) == 0);
+    CHECK(run_pair(z_setup, rpad + zone(0.301, -1, 4, 1)) == 0);
+    CHECK(run_pair(z_setup, rpad + zone(0.3, -1, 4, 1)) == 1);
+    CHECK(run_pair(z_setup, rpad + zone(0.25, -1, 4, 1)) == 1);
+    const std::string small_pad = R"((footprint P (pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers F.Cu F.Mask) (net A))))";
+    CHECK(run_pair(z_setup, small_pad + zone(0.01, -1, 4, 1)) == 0);
+    CHECK(run_pair(z_setup, small_pad + zone(0.0, -1, 4, 1)) == 1);
+    const std::string rot_pad = R"((footprint P (pad "1" smd rect (at 0 0 45) (size 1 1) (layers F.Cu F.Mask) (net A))))";
+    CHECK(run_pair(z_setup, rot_pad + zone(0.4, -1, 4, 1)) == 0);
+    CHECK(run_pair(z_setup, rot_pad + zone(-0.5, 0.2, 2, 2)) == 1);
+    CHECK(run_pair(z_setup, rot_pad + zone(0.1, -0.1, 3, 1)) == 1);
+
+    // Curved arc graphic against negative-margin pad.
+    CHECK(run_pair(z_setup,
+                   rpad + R"((gr_arc (start -1 0) (mid 0 0) (end 1 0.5) (stroke (width 0.2)) (layer F.Cu) (net B)))") == 1);
+
+    // Broad-phase negative clearance depends on KiCad's m_largestClearance and QueryColliding
+    // shape collision guard (drc_test_provider_solder_mask.cpp:912-947, drc_rtree.h:320):
+    // Rect 2x2 (margin -0.9) vs circle 0.4 (margin -0.2) has limit = -1.1 mm (|limit+r| = 0.9 mm).
+    // At center-to-center (1.5, 0), copper gap is 0.3 mm; at diagonal (1.25, 1.25), bbox dx=dy=0.05
+    // overlaps within 0.3 mm while Euclidean gap is ~0.1536 mm (and at (1.3, 1.3), gap is ~0.224 mm).
+    const std::string neg_pair = R"(
+        (footprint P
+            (pad "1" smd rect (at 0 0) (size 2 2) (layers F.Cu F.Mask) (solder_mask_margin -0.9) (net A))
+            (pad "2" smd circle (at 1.5 0) (size 0.4 0.4) (layers F.Cu F.Mask) (solder_mask_margin -0.2) (net B))))";
+    // Without positive m_largestClearance, KiCad's R-tree does not reach gap 0.3 mm -> 0 findings.
+    CHECK(run_pair("(pad_to_mask_clearance 0) (solder_mask_min_width 0)", neg_pair) == 0);
+    // A distant pad with +0.6 mm margin raises m_largestClearance to 1.2 mm -> 1 finding.
+    CHECK(run_pair("(pad_to_mask_clearance 0) (solder_mask_min_width 0)",
+                   neg_pair + R"((footprint Q (pad "1" smd rect (at 50 0) (size 1 1) (layers F.Cu F.Mask) (solder_mask_margin 0.6) (net C))))") == 1);
+    // min_silk_clearance and custom silk_clearance also raise m_largestClearance -> 1 finding.
+    {
+        auto r = quiet_rules();
+        r.silk_clearance = 400000;
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + neg_pair + ")", r),
+                    vt::kMaskBridge) == 1);
+    }
+    {
+        auto r = quiet_rules();
+        r.custom = std::make_shared<RuleFile>(parse_rule_file(
+            R"((version 1) (rule s (constraint silk_clearance (min 0.4mm))))", {{"F.Cu"}, {"B.Cu"}}));
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + neg_pair + ")", r),
+                    vt::kMaskBridge) == 1);
+    }
+    // Diagonal bbox overlap outside Euclidean m_largestClearance (0.2 mm) must NOT report an extra:
+    // Pad 1 rect [-1, 1] x [-1, 1], Pad 2 circle center (1.3, 1.3) r=0.2 -> Euclidean dist to corner (1, 1)
+    // is sqrt(0.09+0.09) = 0.4243 mm -> gap = 0.2243 mm > 0.2 mm, even though bbox gap dx=dy=0.1 <= 0.2 mm.
+    {
+        const std::string diag_pair = R"(
+            (footprint P
+                (pad "1" smd rect (at 0 0) (size 2 2) (layers F.Cu F.Mask) (solder_mask_margin -0.9) (net A))
+                (pad "2" smd circle (at 1.3 1.3) (size 0.4 0.4) (layers F.Cu F.Mask) (solder_mask_margin -0.2) (net B))))";
+        auto r = quiet_rules();
+        r.silk_clearance = 200000;  // m_largestClearance = 0.2 mm < 0.2243 mm
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + ")", r),
+                    vt::kMaskBridge) == 0);
+        r.silk_clearance = 250000;  // m_largestClearance = 0.25 mm > 0.2243 mm
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + ")", r),
+                    vt::kMaskBridge) == 1);
+        // An ignored custom silk_clearance rule still expands m_largestClearance via QueryWorstConstraint.
+        auto r_ign = quiet_rules();
+        r_ign.custom = std::make_shared<RuleFile>(parse_rule_file(
+            R"((version 1) (rule ign (severity ignore) (constraint silk_clearance (min 2mm))))", {{"F.Cu"}, {"B.Cu"}}));
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + ")", r_ign),
+                    vt::kMaskBridge) == 1);
+        // A rejected .kicad_dru with syntax errors does not expand m_largestClearance.
+        auto r_err = quiet_rules();
+        r_err.custom = std::make_shared<RuleFile>(parse_rule_file(
+            R"((version 1) (rule big (constraint silk_clearance (min 2mm))) (rule bad (bogus_token 1)))",
+            {{"F.Cu"}, {"B.Cu"}}));
+        REQUIRE_FALSE(r_err.custom->errors.empty());
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + ")", r_err),
+                    vt::kMaskBridge) == 0);
+        // Non-copper gr_line and fp_line shapes fold board.mask_margin (or explicit solder_mask_margin) into m_largestClearance.
+        const std::string gr_silk = R"((gr_line (start 0 0) (end 5 0) (stroke (width 0.15)) (layer "F.SilkS")))";
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0.8) (solder_mask_min_width 0)) " + diag_pair + gr_silk + ")",
+                          quiet_rules()),
+                    vt::kMaskBridge) == 1);
+        const std::string fp_silk = R"(
+            (footprint P
+                (pad "1" smd rect (at 0 0) (size 2 2) (layers F.Cu F.Mask) (solder_mask_margin -0.9) (net A))
+                (pad "2" smd circle (at 1.3 1.3) (size 0.4 0.4) (layers F.Cu F.Mask) (solder_mask_margin -0.2) (net B))
+                (fp_line (start -5 -5) (end 5 -5) (stroke (width 0.15)) (layer "F.SilkS"))))";
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0.8) (solder_mask_min_width 0)) " + fp_silk + ")",
+                          quiet_rules()),
+                    vt::kMaskBridge) == 1);
+        const std::string fp_silk_override = R"(
+            (footprint P
+                (pad "1" smd rect (at 0 0) (size 2 2) (layers F.Cu F.Mask) (solder_mask_margin -0.9) (net A))
+                (pad "2" smd circle (at 1.3 1.3) (size 0.4 0.4) (layers F.Cu F.Mask) (solder_mask_margin -0.2) (net B))
+                (fp_line (start -5 -5) (end 5 -5) (stroke (width 0.15)) (layer "F.SilkS") (solder_mask_margin 0.8))))";
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + fp_silk_override + ")",
+                          quiet_rules()),
+                    vt::kMaskBridge) == 1);
+        // Single-layer (layer ...) tracks and arcs with explicit (solder_mask_margin ...) also
+        // expand m_largestClearance on both front and back faces (PCB_TRACK::GetSolderMaskExpansion).
+        const std::string fcu_seg_margin =
+            R"((segment (start 20 0) (end 25 0) (width 0.2) (layer "F.Cu") (solder_mask_margin 1.0) (net 0)))";
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + fcu_seg_margin + ")",
+                          quiet_rules()),
+                    vt::kMaskBridge) == 1);
+        const std::string fcu_arc_margin =
+            R"((arc (start 20 0) (mid 22 2) (end 24 0) (width 0.2) (layer "F.Cu") (solder_mask_margin 1.0) (net 0)))";
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + fcu_arc_margin + ")",
+                          quiet_rules()),
+                    vt::kMaskBridge) == 1);
+        const std::string bcu_seg_margin =
+            R"((segment (start 20 0) (end 25 0) (width 0.2) (layer "B.Cu") (solder_mask_margin 1.0) (net 0)))";
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + bcu_seg_margin + ")",
+                          quiet_rules()),
+                    vt::kMaskBridge) == 1);
+    }
+}
+
+TEST_CASE("Hidden mask text boxes bridge copper items while hidden fields do not", "[drc][mask]") {
+    const std::string base = R"pcb((kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0))
+        (footprint P (layer F.Cu) (at 20 20)
+            (pad "1" smd rect (at 0 0) (size 2 2) (layers F.Cu) (net A))
+            (pad "2" smd rect (at 4 0) (size 2 2) (layers F.Cu) (net B))))pcb";
+    // Hidden fp_text_box on F.Mask bridges both pads -> 1 finding.
+    const std::string fp_box = R"pcb(
+        (footprint Q (layer F.Cu) (at 20 20)
+            (fp_text_box "M" (start 0 -0.5) (end 4 0.5) (layer F.Mask) (border yes) (stroke (width 0.3) (type solid))
+                (effects (font (size 1 1) (thickness 0.2)) (hide yes)))))pcb";
+    CHECK(count(check(base + fp_box + ")", quiet_rules()), vt::kMaskBridge) == 1);
+    // Hidden gr_text_box on F.Mask bridges both pads -> 1 finding.
+    const std::string gr_box = R"pcb(
+        (gr_text_box "M" (start 20 19.5) (end 24 20.5) (layer F.Mask) (border yes) (stroke (width 0.3) (type solid))
+            (effects (font (size 1 1) (thickness 0.2)) (hide yes))))pcb";
+    CHECK(count(check(base + gr_box + ")", quiet_rules()), vt::kMaskBridge) == 1);
+    // Hidden property (PCB_FIELD) on F.Mask is skipped by KiCad -> 0 findings.
+    const std::string hid_prop = R"pcb(
+        (footprint R (layer F.Cu) (at 20 20)
+            (property "Reference" "MMMMM" (at 2 0) (layer F.Mask) (hide yes)
+                (effects (font (size 1.5 1.5) (thickness 0.3))))))pcb";
+    CHECK(count(check(base + hid_prop + ")", quiet_rules()), vt::kMaskBridge) == 0);
+}
+
+TEST_CASE("Custom solder_mask_expansion precedence across board, footprint, pad, via, track and graphic", "[drc][mask]") {
+    auto run = [](const std::string& setup, const std::string& body, const std::string& dru, double mask_to_copper = 0,
+                  bool with_mask_layers = true) {
+        const std::string layers = with_mask_layers
+                                       ? R"((layers (0 "F.Cu" signal) (31 "B.Cu" signal) (38 "B.Mask" user) (39 "F.Mask" user)))"
+                                       : R"((layers (0 "F.Cu" signal) (31 "B.Cu" signal)))";
+        const std::string pcb = "(kicad_pcb (version 20241229) " + layers + " (setup " + setup + ") " + body + ")";
+        Board b = read_board(pcb);
+        Rules r;
+        r.clearance = 0;
+        r.mask_to_copper = mask_to_copper;
+        if (!dru.empty()) {
+            std::vector<std::vector<std::string>> names;
+            for (const auto& l : b.copper_layers) names.push_back({l});
+            auto f = std::make_shared<RuleFile>(parse_rule_file(dru, names, nullptr, {}, b.tech_layers));
+            INFO((f->errors.empty() ? std::string() : f->errors[0]));
+            REQUIRE(f->errors.empty());
+            r.custom = std::move(f);
+        }
+        return count(run_drc(b, r, {1}), vt::kMaskBridge);
+    };
+
+    // Two 1x1 mm pads 0.35 mm apart (at x=0 and x=1.35); web min width 0.1 mm.
+    // Board margin 0.05 -> limit = 0.1 + 0.05 + 0.05 = 0.2 < 0.35 (0 bridges).
+    // Custom opt 0.25 -> limit = 0.1 + 0.25 + 0.25 = 0.6 > 0.35 (1 bridge).
+    const std::string setup = "(pad_to_mask_clearance 0.05) (solder_mask_min_width 0.1)";
+    const std::string two_pads =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A"))
+             (pad "2" smd rect (at 1.35 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B"))))";
+
+    // 1. Board default alone -> 0; custom rule with (opt ...) beats board default -> 1.
+    CHECK(run(setup, two_pads, "") == 0);
+    CHECK(run(setup, two_pads, "(version 1) (rule e (constraint solder_mask_expansion (opt 0.25mm)))") == 1);
+    // 2. Severity ignore on solder_mask_expansion still applies opt.
+    CHECK(run(setup, two_pads, "(version 1) (rule e (severity ignore) (constraint solder_mask_expansion (opt 0.25mm)))") == 1);
+    // 3. Footprint rule (A.Type == 'Footprint') beats board default; pad rule beats footprint rule.
+    CHECK(run(setup, two_pads,
+              "(version 1) (rule fp (condition \"A.Type == 'Footprint' && A.Reference == 'U1'\") (constraint solder_mask_expansion (opt 0.25mm)))") == 1);
+    CHECK(run(setup, two_pads,
+              "(version 1)"
+              "(rule fp (condition \"A.Type == 'Footprint'\") (constraint solder_mask_expansion (opt 0.25mm)))"
+              "(rule pd (condition \"A.Type == 'Pad'\") (constraint solder_mask_expansion (opt 0.05mm)))") == 0);
+    // 4. Local footprint override beats custom rules; local pad override (including explicit 0) beats footprint override and rules.
+    const std::string fp_override =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1") (solder_mask_margin 0.05)
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A"))
+             (pad "2" smd rect (at 1.35 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B"))))";
+    CHECK(run(setup, fp_override, "(version 1) (rule e (constraint solder_mask_expansion (opt 0.25mm)))") == 0);
+    const std::string pad_zero =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1") (solder_mask_margin 0.25)
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (solder_mask_margin 0) (net 1 "A"))
+             (pad "2" smd rect (at 1.35 0) (size 1 1) (layers "F.Cu" "F.Mask") (solder_mask_margin 0) (net 2 "B"))))";
+    CHECK(run(setup, pad_zero, "(version 1) (rule e (constraint solder_mask_expansion (opt 0.25mm)))") == 0);
+    // 5. Rule matching pad (or footprint) with only (min ...) yields 0, not board default or footprint rule.
+    const std::string big_setup = "(pad_to_mask_clearance 0.25) (solder_mask_min_width 0.1)";
+    CHECK(run(big_setup, two_pads, "") == 1);
+    CHECK(run(big_setup, two_pads, "(version 1) (rule e (condition \"A.Type == 'Pad'\") (constraint solder_mask_expansion (min 0.01mm)))") == 0);
+    CHECK(run(big_setup, two_pads, "(version 1) (rule e (condition \"A.Type == 'Footprint'\") (constraint solder_mask_expansion (min 0.01mm)))") == 0);
+    // 6. Layer scoping for pads: F.Mask / *.Mask / L.Layer match; F.Cu / outer / B.Mask do not.
+    CHECK(run(setup, two_pads, "(version 1) (rule e (layer \"F.Mask\") (constraint solder_mask_expansion (opt 0.25mm)))") == 1);
+    CHECK(run(setup, two_pads, "(version 1) (rule e (layer \"*.Mask\") (constraint solder_mask_expansion (opt 0.25mm)))") == 1);
+    CHECK(run(setup, two_pads, "(version 1) (rule e (condition \"L.Layer == 'F.Mask'\") (constraint solder_mask_expansion (opt 0.25mm)))") == 1);
+    CHECK(run(setup, two_pads, "(version 1) (rule e (layer \"F.Cu\") (constraint solder_mask_expansion (opt 0.25mm)))") == 0);
+    CHECK(run(setup, two_pads, "(version 1) (rule e (layer outer) (constraint solder_mask_expansion (opt 0.25mm)))") == 0);
+    CHECK(run(setup, two_pads, "(version 1) (rule e (layer \"B.Mask\") (constraint solder_mask_expansion (opt 0.25mm)))") == 0);
+    // Absent F.Mask layer in (layers ...): unscoped rule still applies; layer-scoped rule does not match.
+    CHECK(run(setup, two_pads, "(version 1) (rule e (constraint solder_mask_expansion (opt 0.25mm)))", 0, false) == 1);
+    CHECK(run(setup, two_pads, "(version 1) (rule e (layer \"B.Mask\") (constraint solder_mask_expansion (opt 0.25mm)))", 0, false) == 0);
+    // 7. Negative rule expansion shrinks pad openings; mask-only pad always has 0 expansion.
+    CHECK(run(big_setup, two_pads, "(version 1) (rule e (constraint solder_mask_expansion (opt -0.25mm)))") == 0);
+    const std::string nonopen_vs_open =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "A"))
+             (pad "2" smd rect (at 1.35 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B"))))";
+    CHECK(run(setup, nonopen_vs_open, "(version 1) (rule e (constraint solder_mask_expansion (opt 0.25mm)))") == 1);
+
+    // 8. Vias: (layer "F.Cu") and unscoped rules apply; (layer "F.Mask") does not; min-only falls back to board default.
+    const std::string two_vias =
+        R"((via (at 0 0) (size 1) (drill 0.5) (layers "F.Cu" "B.Cu") (tenting (front no) (back yes)) (net 1))
+           (via (at 1.35 0) (size 1) (drill 0.5) (layers "F.Cu" "B.Cu") (tenting (front no) (back yes)) (net 2)))";
+    CHECK(run(setup, two_vias, "") == 0);
+    CHECK(run(setup, two_vias, "(version 1) (rule v (layer \"F.Cu\") (condition \"A.Type == 'Via'\") (constraint solder_mask_expansion (opt 0.25mm)))") == 1);
+    CHECK(run(setup, two_vias, "(version 1) (rule v (layer \"F.Mask\") (condition \"A.Type == 'Via'\") (constraint solder_mask_expansion (opt 0.25mm)))") == 0);
+    CHECK(run(big_setup, two_vias, "(version 1) (rule v (condition \"A.Type == 'Via'\") (constraint solder_mask_expansion (opt -0.1mm)))") == 0);
+    CHECK(run(big_setup, two_vias, "(version 1) (rule v (condition \"A.Type == 'Via'\") (constraint solder_mask_expansion (min 0.01mm)))") == 1);
+
+    // 9. Open tracks: (layer "F.Cu") applies; (layer "F.Mask") does not; local override beats rule; min-only falls back.
+    const std::string two_tracks =
+        R"((segment (start 0 -1) (end 0 1) (width 0.5) (layers "F.Cu" "F.Mask") (net 1))
+           (segment (start 0.85 -1) (end 0.85 1) (width 0.5) (layers "F.Cu" "F.Mask") (net 2)))";
+    CHECK(run(setup, two_tracks, "") == 0);
+    CHECK(run(setup, two_tracks, "(version 1) (rule t (layer \"F.Cu\") (condition \"A.Type == 'Track'\") (constraint solder_mask_expansion (opt 0.25mm)))") == 1);
+    CHECK(run(setup, two_tracks, "(version 1) (rule t (layer \"F.Mask\") (condition \"A.Type == 'Track'\") (constraint solder_mask_expansion (opt 0.25mm)))") == 0);
+    CHECK(run(big_setup, two_tracks, "(version 1) (rule t (condition \"A.Type == 'Track'\") (constraint solder_mask_expansion (min 0.01mm)))") == 1);
+    const std::string track_local =
+        R"((segment (start 0 -1) (end 0 1) (width 0.5) (layers "F.Cu" "F.Mask") (solder_mask_margin 0.05) (net 1))
+           (segment (start 0.85 -1) (end 0.85 1) (width 0.5) (layers "F.Cu" "F.Mask") (solder_mask_margin 0.05) (net 2)))";
+    CHECK(run(setup, track_local, "(version 1) (rule t (condition \"A.Type == 'Track'\") (constraint solder_mask_expansion (opt 0.25mm)))") == 0);
+
+    // 10. Copper graphics (F.Cu+F.Mask) and mask-only graphics (F.Mask).
+    const std::string cu_graphics =
+        R"((gr_rect (start -0.5 -0.5) (end 0.5 0.5) (stroke (width 0)) (fill yes) (layers "F.Cu" "F.Mask") (net 1))
+           (gr_rect (start 0.85 -0.5) (end 1.85 0.5) (stroke (width 0)) (fill yes) (layers "F.Cu" "F.Mask") (net 2)))";
+    CHECK(run(setup, cu_graphics, "") == 0);
+    CHECK(run(setup, cu_graphics, "(version 1) (rule g (layer \"F.Cu\") (condition \"A.Type == 'Graphic'\") (constraint solder_mask_expansion (opt 0.25mm)))") == 1);
+    const std::string mask_graphic =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A"))
+             (pad "2" smd rect (at 2 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B")))
+           (gr_rect (start 0.8 -0.5) (end 1.2 0.5) (stroke (width 0)) (fill yes) (layer "F.Mask")))";
+    CHECK(run(setup, mask_graphic, "") == 0);
+    CHECK(run(setup, mask_graphic, "(version 1) (rule g (layer \"F.Mask\") (condition \"A.Type == 'Graphic'\") (constraint solder_mask_expansion (opt 0.25mm)))") == 1);
+
+    // 11. B.Mask-only pad expansion rule: KiCad 10.0.9's m_largestClearance polls pads on F_Mask
+    // only, so a B.Mask pair outside that search box is skipped unless another item widens it.
+    const std::string back_pads =
+        R"((footprint "T:P" (layer "B.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu" "B.Mask") (net 1 "A"))
+             (pad "2" smd rect (at 1.35 0) (size 1 1) (layers "B.Cu" "B.Mask") (net 2 "B"))))";
+    const std::string back_rule =
+        "(version 1) (rule b (layer \"B.Mask\") (condition \"A.Type == 'Footprint' && A.Reference == 'U1'\") "
+        "(constraint solder_mask_expansion (opt 0.25mm)))";
+    CHECK(run("(pad_to_mask_clearance 0)", back_pads, back_rule) == 0);
+    const std::string far_front_pad =
+        R"((footprint "T:F" (layer "F.Cu") (at 50 50) (property "Reference" "U2")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (solder_mask_margin 0.25))))";
+    CHECK(run("(pad_to_mask_clearance 0)", back_pads + far_front_pad, back_rule) == 1);
+
+    // 12. SILK_CLEARANCE_CONSTRAINT (project min_silk_clearance and custom silk_clearance rules,
+    // including ignore severity and MAXIMUM_CLEARANCE clamping), all-layer graphic mask margins,
+    // and DRC_RTREE::QueryColliding shape collision on B.Mask-only expansion rules.
+    auto run_silk = [](const std::string& setup_str, const std::string& body, const std::string& dru, double pro_silk = 0) {
+        const std::string pcb =
+            "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (38 \"B.Mask\" user) (39 \"F.Mask\" user)) "
+            "(setup " + setup_str + ") " + body + ")";
+        Board b = read_board(pcb);
+        Rules r;
+        r.clearance = 0;
+        r.silk_clearance = pro_silk;
+        if (!dru.empty()) {
+            std::vector<std::vector<std::string>> names;
+            for (const auto& l : b.copper_layers) names.push_back({l});
+            r.custom = std::make_shared<RuleFile>(parse_rule_file(dru, names, nullptr, {}, b.tech_layers));
+        }
+        return count(run_drc(b, r, {1}), vt::kMaskBridge);
+    };
+    const std::string back_gap40 =
+        R"((footprint "T:P" (layer "B.Cu") (at 0 0) (property "Reference" "BM2")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu" "B.Mask") (net 1 "A"))
+             (pad "2" smd rect (at 1.4 0) (size 1 1) (layers "B.Cu" "B.Mask") (net 2 "B"))))";
+    const std::string bmask_exp60 =
+        "(version 1) (rule b (layer \"B.Mask\") (constraint solder_mask_expansion (opt 0.6mm)))";
+    // Without silk clearance: largest = 2*0.05 + 0.1 = 0.2 < 0.4 -> 0 findings.
+    CHECK(run_silk(setup, back_gap40, bmask_exp60) == 0);
+    // Project min_silk_clearance = 0.5 mm raises largest to 0.5 > 0.4 -> 1 finding.
+    CHECK(run_silk(setup, back_gap40, bmask_exp60, 500000) == 1);
+    // Custom silk_clearance (min 0.5mm) raises largest -> 1; (severity ignore) still raises it -> 1.
+    CHECK(run_silk(setup, back_gap40, bmask_exp60 + " (rule s (constraint silk_clearance (min 0.5mm)))") == 1);
+    CHECK(run_silk(setup, back_gap40, bmask_exp60 + " (rule s (severity ignore) (constraint silk_clearance (min 0.5mm)))") == 1);
+    // Custom silk_clearance with (opt ...) only or unitless (min ...) does not raise largest -> 0.
+    CHECK(run_silk(setup, back_gap40, bmask_exp60 + " (rule s (constraint silk_clearance (opt 0.5mm)))") == 0);
+    CHECK(run_silk(setup, back_gap40, bmask_exp60 + " (rule s (constraint silk_clearance (min 500000)))") == 0);
+    // Rejected .kicad_dru with parse errors does not contribute silk_clearance.
+    CHECK(run_silk(setup, back_gap40, bmask_exp60 + " (rule s (constraint silk_clearance (min 0.5mm))) (bad)", 0) == 0);
+    // Diagonal B.Mask pair: bbox gap 0.25 < 0.30 = largest, Euclidean gap 0.3536 > 0.30 -> 0 findings.
+    const std::string back_diag =
+        R"((footprint "T:P" (layer "B.Cu") (at 0 0) (property "Reference" "BM2")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu" "B.Mask") (net 1 "A"))
+             (pad "2" smd rect (at 1.25 1.25) (size 1 1) (layers "B.Cu" "B.Mask") (net 2 "B"))))";
+    const std::string setup_cap30 = "(pad_to_mask_clearance 0.05) (solder_mask_min_width 0.2)";
+    CHECK(run_silk(setup_cap30, back_diag, bmask_exp60) == 0);
+    // Raising largest above 0.3536 mm via silk_clearance admits the diagonal pair -> 1 finding.
+    CHECK(run_silk(setup_cap30, back_diag, bmask_exp60, 400000) == 1);
+    // Non-copper/non-mask graphics (gr_line and fp_line on F.SilkS, skipped or with local margin)
+    // fold their solder mask expansion into m_largestClearance.
+    const std::string gr_silk = R"((gr_line (start 20 20) (end 25 20) (stroke (width 0.1)) (layer "F.SilkS") (solder_mask_margin 0.25)))";
+    CHECK(run_silk("(pad_to_mask_clearance 0) (solder_mask_min_width 0)", back_gap40, bmask_exp60) == 0);
+    CHECK(run_silk("(pad_to_mask_clearance 0) (solder_mask_min_width 0)", back_gap40 + gr_silk, bmask_exp60) == 1);
+    const std::string fzero_b60 =
+        "(version 1) (rule f (layer \"F.Mask\") (constraint solder_mask_expansion (opt 0mm)))"
+        " (rule b (layer \"B.Mask\") (constraint solder_mask_expansion (opt 0.6mm)))";
+    const std::string fp_silk_skipped =
+        R"((footprint "T:S" (layer "F.Cu") (at 50 50) (property "Reference" "S1")
+             (fp_line (start 0 0) (end 1 0) (stroke (width 0.1)) (layer "F.SilkS"))))";
+    CHECK(run_silk("(pad_to_mask_clearance 0.25) (solder_mask_min_width 0)", back_gap40, fzero_b60) == 0);
+    CHECK(run_silk("(pad_to_mask_clearance 0.25) (solder_mask_min_width 0)", back_gap40 + fp_silk_skipped, fzero_b60) == 1);
+    const std::string fp_silk_local =
+        R"((footprint "T:S" (layer "F.Cu") (at 50 50) (property "Reference" "S1")
+             (fp_line (start 0 0) (end 1 0) (stroke (width 0.1)) (layer "F.SilkS") (solder_mask_margin 0.25))))";
+    CHECK(run_silk("(pad_to_mask_clearance 0) (solder_mask_min_width 0)", back_gap40 + fp_silk_local, bmask_exp60) == 1);
+
+    // 13. Non-copper/non-mask shapes (F.Fab, F.SilkS, Edge.Cuts) and single-layer tracks/arcs
+    // evaluate custom solder_mask_expansion rules into m_largestClearance unless a local
+    // solder_mask_margin override is present (KiCad 10.0.9 pcb_shape.cpp:209-233, drc_engine.cpp:1291).
+    auto run_other = [](const std::string& setup_str, const std::string& body, const std::string& dru) {
+        const std::string pcb =
+            "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (37 \"F.SilkS\" user) "
+            "(38 \"B.Mask\" user) (39 \"F.Mask\" user) (44 \"Edge.Cuts\" user) (49 \"F.Fab\" user)) "
+            "(setup " + setup_str + ") " + body + ")";
+        Board b = read_board(pcb);
+        Rules r;
+        r.clearance = 0;
+        if (!dru.empty()) {
+            std::vector<std::vector<std::string>> names;
+            for (const auto& l : b.copper_layers) names.push_back({l});
+            r.custom = std::make_shared<RuleFile>(parse_rule_file(dru, names, nullptr, {}, b.tech_layers));
+            REQUIRE(r.custom->errors.empty());
+        }
+        return count(run_drc(b, r, {1}), vt::kMaskBridge);
+    };
+    const std::string neg_diag_pads =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net 1 "A"))
+             (pad "2" smd circle (at 1.55 1.55) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net 2 "B"))))";
+    const std::string zero_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0)";
+    // AG1 reproducer 1: gr_line on F.Fab + custom rule on F.Fab.
+    const std::string fab_gr = R"((gr_line (start 20 20) (end 22 20) (stroke (width 0.1)) (layer "F.Fab")))";
+    CHECK(run_other(zero_setup, neg_diag_pads + fab_gr, "") == 0);
+    CHECK(run_other(zero_setup, neg_diag_pads + fab_gr,
+                    "(version 1) (rule big (layer \"F.Fab\") (constraint solder_mask_expansion (opt 1mm)))") == 1);
+    // AG1 reproducer 2: skipped fp_line on F.SilkS + custom rule (unscoped, layer, footprint condition, and group).
+    const std::string silk_fp =
+        R"((footprint "T:S" (layer "F.Cu") (at 20 20) (property "Reference" "S1")
+             (fp_line (start 0 0) (end 2 0) (stroke (width 0.1)) (layer "F.SilkS"))
+             (fp_line (start 0 1) (end 2 1) (stroke (width 0.1)) (layer "F.SilkS"))))";
+    CHECK(run_other(zero_setup, neg_diag_pads + silk_fp,
+                    "(version 1) (rule big (constraint solder_mask_expansion (opt 1mm)))") == 1);
+    CHECK(run_other(zero_setup, neg_diag_pads + silk_fp,
+                    "(version 1) (rule big (layer \"F.SilkS\") (condition \"A.memberOfFootprint('S1') && A.Type == 'Graphic'\") "
+                    "(constraint solder_mask_expansion (opt 1mm)))") == 1);
+    const std::string silk_fp_grp =
+        R"((footprint "T:S" (layer "F.Cu") (at 20 20) (property "Reference" "S1")
+             (fp_line (start 0 0) (end 2 0) (stroke (width 0.1)) (layer "F.SilkS") (uuid "11111111-1111-1111-1111-111111111111"))
+             (group "G1" (uuid "22222222-2222-2222-2222-222222222222") (members "11111111-1111-1111-1111-111111111111"))))";
+    CHECK(run_other(zero_setup, neg_diag_pads + silk_fp_grp,
+                    "(version 1) (rule big (condition \"A.memberOfGroup('G1')\") (constraint solder_mask_expansion (opt 1mm)))") == 1);
+    // AG1 reproducer 3: gr_line on Edge.Cuts + custom rule.
+    const std::string edge_gr = R"((gr_line (start 0 0) (end 30 0) (stroke (width 0.1)) (layer "Edge.Cuts")))";
+    CHECK(run_other(zero_setup, neg_diag_pads + edge_gr,
+                    "(version 1) (rule big (constraint solder_mask_expansion (opt 1mm)))") == 1);
+    // Rect width condition on F.Fab gr_rect and F.SilkS fp_rect.
+    const std::string fab_rect = R"((gr_rect (start 20 20) (end 25 22) (stroke (width 0.1)) (layer "F.Fab")))";
+    CHECK(run_other(zero_setup, neg_diag_pads + fab_rect,
+                    "(version 1) (rule big (layer \"F.Fab\") (condition \"A.Width == 5mm\") (constraint solder_mask_expansion (opt 1mm)))") == 1);
+    const std::string silk_fp_rect =
+        R"((footprint "T:S" (layer "F.Cu") (at 20 20) (property "Reference" "S1")
+             (fp_rect (start 0 0) (end 5 2) (stroke (width 0.1)) (layer "F.SilkS"))))";
+    CHECK(run_other(zero_setup, neg_diag_pads + silk_fp_rect,
+                    "(version 1) (rule big (layer \"F.SilkS\") (condition \"A.Width == 5mm\") (constraint solder_mask_expansion (opt 1mm)))") == 1);
+    // Local solder_mask_margin override on gr_line beats custom solder_mask_expansion rule (negative and zero).
+    const std::string fab_local_neg = R"((gr_line (start 20 20) (end 22 20) (stroke (width 0.1)) (layer "F.Fab") (solder_mask_margin -0.5)))";
+    CHECK(run_other(zero_setup, neg_diag_pads + fab_local_neg,
+                    "(version 1) (rule big (layer \"F.Fab\") (constraint solder_mask_expansion (opt 1mm)))") == 0);
+    const std::string fab_local_zero = R"((gr_line (start 20 20) (end 22 20) (stroke (width 0.1)) (layer "F.Fab") (solder_mask_margin 0)))";
+    CHECK(run_other(zero_setup, neg_diag_pads + fab_local_zero,
+                    "(version 1) (rule big (layer \"F.Fab\") (constraint solder_mask_expansion (opt 1mm)))") == 0);
+    // Custom rule shrinking F.Fab gr_line from positive pad_to_mask_clearance down to 0 prevents false widening.
+    CHECK(run_other("(pad_to_mask_clearance 0.5) (solder_mask_min_width 0)", neg_diag_pads + fab_gr,
+                    "(version 1) (rule shrink (layer \"F.Fab\") (constraint solder_mask_expansion (opt 0mm)))") == 0);
+    // Single-layer track and arc: local solder_mask_margin beats custom rule; without local override, custom rule applies.
+    const std::string trk_local_neg = R"((segment (start 25 10) (end 30 10) (width 0.2) (layer "B.Cu") (solder_mask_margin -0.5) (net 0)))";
+    const std::string arc_local_neg = R"((arc (start 25 15) (mid 27 17) (end 29 15) (width 0.2) (layer "F.Cu") (solder_mask_margin -0.5) (net 0)))";
+    CHECK(run_other(zero_setup, neg_diag_pads + trk_local_neg + arc_local_neg,
+                    "(version 1) (rule big (constraint solder_mask_expansion (opt 1mm)))") == 0);
+    const std::string trk_no_local = R"((segment (start 25 10) (end 30 10) (width 0.2) (layer "B.Cu") (net 0)))";
+    CHECK(run_other(zero_setup, neg_diag_pads + trk_no_local,
+                    "(version 1) (rule big (layer \"B.Cu\") (condition \"A.Type == 'Track'\") (constraint solder_mask_expansion (opt 1mm)))") == 1);
+    // Custom silk_clearance (min 600mm) is not clamped in QueryWorstConstraint (matches KiCad 10.0.9).
+    const std::string wide_back =
+        R"((footprint "T:P" (layer "B.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu" "B.Mask") (net 1 "A"))
+             (pad "2" smd rect (at 550 0) (size 1 1) (layers "B.Cu" "B.Mask") (net 2 "B"))))";
+    CHECK(run_other(zero_setup, wide_back,
+                    "(version 1) (rule b (layer \"B.Mask\") (constraint solder_mask_expansion (opt 300mm))) "
+                    "(rule s (constraint silk_clearance (min 600mm)))") == 1);
+}
+
+TEST_CASE("Custom bridged_mask and solder_mask_sliver constraints match KiCad 10.0.9", "[drc][mask]") {
+    auto run = [](const std::string& body, const std::string& dru, double mask_to_copper = 0) {
+        const std::string pcb =
+            "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (38 \"B.Mask\" user) (39 \"F.Mask\" user)) "
+            "(setup (pad_to_mask_clearance 0.05) (solder_mask_min_width 0.1)) " + body + ")";
+        Board b = read_board(pcb);
+        Rules r;
+        r.clearance = 0;
+        r.mask_to_copper = mask_to_copper;
+        if (!dru.empty()) {
+            std::vector<std::vector<std::string>> names;
+            for (const auto& l : b.copper_layers) names.push_back({l});
+            auto f = std::make_shared<RuleFile>(parse_rule_file(dru, names, nullptr, {}, b.tech_layers));
+            INFO((f->errors.empty() ? std::string() : f->errors[0]));
+            REQUIRE(f->errors.empty());
+            r.custom = std::move(f);
+        }
+        return run_drc(b, r, {1});
+    };
+
+    const std::string pair =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A"))
+             (pad "2" smd rect (at 1.1 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B"))))";
+
+    // Both ignored -> suppressed; only one ignored -> reported; warning/exclusion -> still error; later error wins.
+    CHECK(count(run(pair, ""), vt::kMaskBridge) == 1);
+    CHECK(count(run(pair, "(version 1) (rule b (severity ignore) (constraint bridged_mask))"), vt::kMaskBridge) == 0);
+    CHECK(count(run(pair, "(version 1) (rule b (condition \"A.Pad_Number == '1'\") (severity ignore) (constraint bridged_mask))"), vt::kMaskBridge) == 1);
+    DrcResult warn = run(pair, "(version 1) (rule b (severity warning) (constraint bridged_mask))");
+    REQUIRE(count(warn, vt::kMaskBridge) == 1);
+    const auto mb = std::find_if(warn.violations.begin(), warn.violations.end(),
+                                 [](const Violation& v) { return v.type == vt::kMaskBridge; });
+    REQUIRE(mb != warn.violations.end());
+    CHECK(mb->severity == "error");
+    CHECK(count(run(pair, "(version 1) (rule b (severity exclusion) (constraint bridged_mask))"), vt::kMaskBridge) == 1);
+    CHECK(count(run(pair, "(version 1) (rule b1 (severity ignore) (constraint bridged_mask)) (rule b2 (severity error) (constraint bridged_mask))"),
+                vt::kMaskBridge) == 1);
+    // Layer scoping and no footprint inheritance for bridged_mask.
+    CHECK(count(run(pair, "(version 1) (rule b (layer \"F.Mask\") (severity ignore) (constraint bridged_mask))"), vt::kMaskBridge) == 0);
+    CHECK(count(run(pair, "(version 1) (rule b (layer \"B.Mask\") (severity ignore) (constraint bridged_mask))"), vt::kMaskBridge) == 1);
+    CHECK(count(run(pair, "(version 1) (rule b (condition \"A.Type == 'Footprint'\") (severity ignore) (constraint bridged_mask))"), vt::kMaskBridge) == 1);
+
+    // Copper-to-aperture (covered track vs open pad): F.Mask alone does not ignore the track on F.Cu.
+    const std::string trk_pad =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
+           (segment (start 0.65 -1) (end 0.65 1) (width 0.2) (layer "F.Cu") (net 2)))";
+    // The pad expansion takes up the exact gap. Rule distances are in nm.
+    CHECK(count(run(trk_pad, "", 0), vt::kMaskBridge) == 0);
+    CHECK(count(run(trk_pad, "", 1), vt::kMaskBridge) == 1);
+    CHECK(count(run(trk_pad, "", 50000), vt::kMaskBridge) == 1);
+    CHECK(count(run(trk_pad, "(version 1) (rule b (layer \"F.Mask\") (severity ignore) (constraint bridged_mask))", 50000), vt::kMaskBridge) == 1);
+    CHECK(count(run(trk_pad, "(version 1) (rule b (severity ignore) (constraint bridged_mask))", 50000), vt::kMaskBridge) == 0);
+
+    // Mask-only apertures (graphic and text) are suppressed when ignored alone.
+    const std::string mask_ap =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A"))
+             (pad "2" smd rect (at 1.5 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B")))
+           (gr_rect (start 0.45 -0.5) (end 1.05 0.5) (stroke (width 0)) (fill yes) (layer "F.Mask")))";
+    CHECK(count(run(mask_ap, ""), vt::kMaskBridge) == 1);
+    CHECK(count(run(mask_ap, "(version 1) (rule b (condition \"A.Type == 'Graphic'\") (severity ignore) (constraint bridged_mask))"), vt::kMaskBridge) == 0);
+
+    const std::string mask_txt =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A"))
+             (pad "2" smd rect (at 1.4 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B")))
+           (gr_text "X" (at 0.7 0) (layer "F.Mask") (effects (font (size 1 1) (thickness 0.15)))))";
+    CHECK(count(run(mask_txt, ""), vt::kMaskBridge) == 1);
+    CHECK(count(run(mask_txt, "(version 1) (rule b (condition \"A.Type == 'Text'\") (severity ignore) (constraint bridged_mask))"), vt::kMaskBridge) == 0);
+
+    // Pad vs zone fill is NOT suppressed by bridged_mask (severity ignore).
+    const std::string pad_zone =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A")))
+           (zone (net 2) (layer "F.Cu") (fill yes) (filled_polygon (layer "F.Cu") (pts (xy 0.52 -1) (xy 3 -1) (xy 3 1) (xy 0.52 1)))))";
+    CHECK(count(run(pad_zone, "(version 1) (rule b (severity ignore) (constraint bridged_mask))", 50000), vt::kMaskBridge) == 1);
+
+    // Via and copper graphic pairs are also suppressed when both sides are ignored.
+    const std::string via_pair =
+        R"((via (at 0 0) (size 1) (drill 0.5) (layers "F.Cu" "B.Cu") (tenting (front no) (back yes)) (net 1))
+           (via (at 1.1 0) (size 1) (drill 0.5) (layers "F.Cu" "B.Cu") (tenting (front no) (back yes)) (net 2)))";
+    CHECK(count(run(via_pair, "(version 1) (rule b (severity ignore) (constraint bridged_mask))"), vt::kMaskBridge) == 0);
+    const std::string gr_pair =
+        R"((gr_rect (start -0.5 -0.5) (end 0.5 0.5) (stroke (width 0)) (fill yes) (layers "F.Cu" "F.Mask") (net 1))
+           (gr_rect (start 0.6 -0.5) (end 1.6 0.5) (stroke (width 0)) (fill yes) (layers "F.Cu" "F.Mask") (net 2)))";
+    CHECK(count(run(gr_pair, "(version 1) (rule b (severity ignore) (constraint bridged_mask))"), vt::kMaskBridge) == 0);
+
+    // solder_mask_sliver is parsed and applied, producing no extra findings in KiCad 10.0.9.
+    const std::string wide_pair =
+        R"((footprint "T:P" (layer "F.Cu") (at 0 0) (property "Reference" "U1")
+             (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A"))
+             (pad "2" smd rect (at 1.5 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 2 "B"))))";
+    CHECK(count(run(wide_pair, "(version 1) (rule s (constraint solder_mask_sliver (min 1mm)))"), vt::kMaskBridge) == 0);
+}
+
+TEST_CASE("Hidden mask fields do not form solder mask bridges, while text boxes and gr_text do", "[drc][mask]") {
+    for (const char* mw : {"0", "0.2"}) {
+        const auto b = read_board(std::string(R"((kicad_pcb (version 20241229)
+            (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (1 F.Mask user) (25 Edge.Cuts user))
+            (net 0 "") (net 1 A) (net 2 B)
+            (setup (pad_to_mask_clearance 0) (solder_mask_min_width )") + mw + R"())
+            (gr_rect (start 0 0) (end 60 30) (stroke (width 0.05) (type default)) (fill no) (layer Edge.Cuts))
+            (segment (start 8 9.7) (end 12 9.7) (width 0.2) (layer F.Cu) (net 1))
+            (segment (start 8 10.3) (end 12 10.3) (width 0.2) (layer F.Cu) (net 2))
+            (segment (start 18 9.7) (end 22 9.7) (width 0.2) (layer F.Cu) (net 1))
+            (segment (start 18 10.3) (end 22 10.3) (width 0.2) (layer F.Cu) (net 2))
+            (segment (start 28 9.7) (end 32 9.7) (width 0.2) (layer F.Cu) (net 1))
+            (segment (start 28 10.3) (end 32 10.3) (width 0.2) (layer F.Cu) (net 2))
+            (segment (start 38 9.7) (end 42 9.7) (width 0.2) (layer F.Cu) (net 1))
+            (segment (start 38 10.3) (end 42 10.3) (width 0.2) (layer F.Cu) (net 2))
+            (segment (start 48 9.7) (end 52 9.7) (width 0.2) (layer F.Cu) (net 1))
+            (segment (start 48 10.3) (end 52 10.3) (width 0.2) (layer F.Cu) (net 2))
+            (footprint F (layer F.Cu) (at 10 10)
+                (property "UserProp" "I" (at 0 0) (layer F.Mask) (hide yes) (effects (font (size 2 2) (thickness 0.3))))
+                (fp_text user "I" (at 10 0) (layer F.Mask) hide (effects (font (size 2 2) (thickness 0.3))))
+                (fp_text_box "I" (start 19 -1) (end 21 1) (layer F.Mask) (border yes) (stroke (width 0.2))
+                    (effects (font (size 1.5 1.5) (thickness 0.2)) (hide yes))))
+            (gr_text "I" (at 40 10) (layer F.Mask) (effects (font (size 2 2) (thickness 0.3)) (hide yes)))
+            (gr_text_box "I" (start 49 9) (end 51 11) (layer F.Mask) (border no)
+                (effects (font (size 1.5 1.5) (thickness 0.2)) (hide yes)))))");
+        Rules r;
+        r.clearance = 0;
+        const auto res = run_drc(b, r);
+        const auto bridges = std::count_if(res.violations.begin(), res.violations.end(),
+                                           [](const Violation& v) { return v.type == vt::kMaskBridge; });
+        // Only fp_text_box, gr_text and gr_text_box bridge the two tracks; hidden property
+        // and fp_text user are skipped as invisible PCB_FIELD_T items.
+        CHECK(bridges == 3);
+    }
+}
