@@ -8,11 +8,13 @@
 
 `--build` is a build folder with -DHD_COVERAGE=ON (GCC). The tool runs hyperdrc on the boards that
 the kicad-compare job compares with KiCad: the 13 demo boards (DEMOS in tools/bench.py) and each
-board in tests/kicad. It uses the options of tools/bench.py, tests/kicad/check_report.py and
-tests/kicad/check_severity.py on the same boards as each comparison, and also runs fixtures with a
-creepage rule in HyperDRC's physical creepage model (Lee's decision, 2026-12-27; KiCad comparison
-stays strictly in --creepage-kicad mode). Then it reads the counters with `gcov` and counts the
-lines of src/ that did not run. Only unit tests run those lines, or nothing does.
+board in tests/kicad. For boards with a schematic it uses kicad-cli (on PATH or $KICAD_CLI)
+to export a fresh .net file for both --netlist runs. It uses the options of tools/bench.py,
+tests/kicad/check_report.py and tests/kicad/check_severity.py on the same boards as each
+comparison, and also runs fixtures with a creepage rule in HyperDRC's physical creepage model
+(Lee's decision, 2026-12-27). The KiCad comparison stays in --creepage-kicad mode. The tool then
+reads the counters with `gcov` and counts the lines of src/ that did not run. Only unit tests
+run those lines, or nothing does.
 
 The counters go to a temporary folder. The unit tests that ran in the same build have no effect
 on the number, and this tool does not change their counters.
@@ -105,10 +107,23 @@ def run_boards(binary, boards, prefix, runner=subprocess.run, jobs=JOBS):
         return runner(cmd, env=env, **kw)
 
     def compare(board, report):
-        bench.run_hyperdrc(binary, board, report, runner=run)
+        parity = []
+        schematic = bench.schematic_of(board)
+        if schematic:
+            cli = bench.find_kicad_cli()
+            if not cli:
+                raise RuntimeError("kicad-cli is required to export the netlist of %s" % schematic)
+            # Use each job's own path, even if two boards have the same basename.
+            netlist = os.path.splitext(report)[0] + ".net"
+            original = bench.sheet_tree(board)
+            bench.export_netlist(cli, schematic, netlist, runner)
+            if original != bench.sheet_tree(board):
+                raise RuntimeError("schematic changed during netlist export for %s" % board)
+            parity = ["--netlist", netlist]
+        bench.run_hyperdrc(binary, board, report, parity, runner=run)
         # KiCad JSON does not accept --timing. The severity comparison uses
         # the default track and creepage options on its fixtures.
-        options = [bench.KICAD_REPORT_OPTIONS]
+        options = [bench.KICAD_REPORT_OPTIONS + parity]
         if os.path.splitext(os.path.basename(board))[0] in bench.SEVERITY_BOARDS:
             options.extend(args + ["--exit-code-violations"] for args in bench.SEVERITY_OPTIONS)
         options.extend(physical_creepage_options(board))
@@ -130,7 +145,7 @@ def run_boards(binary, boards, prefix, runner=subprocess.run, jobs=JOBS):
         try:
             for r in runs:
                 r.result()
-        except (OSError, RuntimeError) as e:
+        except (OSError, RuntimeError, ValueError) as e:
             for r in runs:
                 r.cancel()
             raise CoverageError(str(e))
@@ -253,7 +268,7 @@ def ranges(numbers):
     return ", ".join(str(a) if a == b else "%d-%d" % (a, b) for a, b in out)
 
 
-def measure(build, boards, root=ROOT, runner=subprocess.run):
+def measure(build, boards, root=ROOT, runner=subprocess.run, jobs=JOBS):
     """The result: the lines of src/ that `boards` do not run."""
     binary = os.path.join(build, "hyperdrc")
     sources = sorted(os.path.basename(p) for p in glob.glob(os.path.join(root, "src", "*.cpp")))
@@ -262,7 +277,7 @@ def measure(build, boards, root=ROOT, runner=subprocess.run):
     notes = notes_files(build, sources)
     with tempfile.TemporaryDirectory(prefix="hyperdrc-gcov-") as prefix:
         prefix = os.path.realpath(prefix)
-        run_boards(binary, boards, prefix, runner)
+        run_boards(binary, boards, prefix, runner, jobs)
         docs = [read_gcov(notes[s], prefix, runner) for s in sources]
     files = merge(docs, root)
     empty = [s for s in sources if not files.get(s, {}).get("lines")]
@@ -345,17 +360,20 @@ def write_json(path, data):
 def main(argv=None, runner=subprocess.run, root=ROOT):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", required=True, help="a build folder with -DHD_COVERAGE=ON (GCC)")
+    ap.add_argument("--jobs", type=int, default=JOBS, help="number of boards to run at once (default: %(default)s)")
     ap.add_argument("--demos", help="folder of KiCad's demo boards (default: where KiCad installs them)")
     ap.add_argument("--json", help="write the full result here: each file's lines, each function")
     ap.add_argument("--baseline", default=BASELINE)
     ap.add_argument("--update", action="store_true", help="write the number to the baseline")
     ap.add_argument("--cause", help="with --update: why the number increases")
     a = ap.parse_args(sys.argv[1:] if argv is None else argv)
+    if a.jobs < 1:
+        ap.error("--jobs must be positive")
     try:
         if a.json:
             bench.fresh(a.json)  # a failed run must not leave an older result
         baseline = None if a.update and not os.path.exists(a.baseline) else load_baseline(a.baseline)
-        result = measure(a.build, compared_boards(root, a.demos), root, runner)
+        result = measure(a.build, compared_boards(root, a.demos), root, runner, a.jobs)
         if a.json:
             write_json(a.json, result)
         print(markdown(result, baseline))

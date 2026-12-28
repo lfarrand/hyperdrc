@@ -34,7 +34,7 @@
 #include "item_kinds.hpp"
 #include "kicad_arc.hpp"
 #include "kicad_poly.hpp"
-#include "kicad_shapes.hpp" 
+#include "kicad_shapes.hpp"
 #include "parallel.hpp"
 #include "scan.hpp"
 #include "sexpr_parallel.hpp"

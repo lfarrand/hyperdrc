@@ -131,8 +131,8 @@ class WorkflowTests(unittest.TestCase):
 
     def test_each_job_installs_the_recorded_version(self):
         found = self.USES.findall(self.ci)
-        # coverage (the demo boards only), kicad-compare, mps-board
-        self.assertEqual([packages for _, _, packages in found], ["kicad-demos", "kicad kicad-demos", "kicad"])
+        # coverage (including netlist export), kicad-compare, mps-board
+        self.assertEqual([packages for _, _, packages in found], ["kicad kicad-demos", "kicad kicad-demos", "kicad"])
         for ref, version, _ in found:
             self.assertEqual(version, '"%s"' % kv.recorded())       # quoted: YAML would read 10.0 as a number
             self.assertRegex(ref, r"^[0-9a-f]{40}$")                # pinned by commit, not by a branch or tag

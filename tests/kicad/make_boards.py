@@ -2328,6 +2328,33 @@ def tie_compounds():
     return b
 
 
+def drawn_net_ties():
+    """CheckNetTies uses the outer contour even when both pads lie inside a hollow drawing."""
+    b = Board("drawn_net_ties", rules={"min_via_annular_width": 0.1}).outline(0, 0, 55, 20)
+    box = 'rect (start -2 -1) (end 2 1)'
+    # The notch makes an inside corner in the stroked, filled polygon.
+    notch = 'poly (pts (xy -2 -1) (xy -2 1) (xy 2 1) (xy 2 -1) (xy 0 -0.4))'
+    cases = [(box, "no"), (box, "yes"), (notch, "yes"), ('circle (center 0 0) (end 2 0)', "no")]
+    for i, (shape, fill) in enumerate(cases):
+        for row, groups in enumerate(('"1" "2"', '"1,2"')):
+            pads = [(n, "smd", "circle", (x, 0), 0, '(size 0.5 0.5) (layers "F.Cu" "F.Mask")')
+                    for n, x in (("1", -1), ("2", 1))]
+            drawing = f'(fp_{shape} (stroke (width 0.2) (type solid)) (fill {fill}) (layer "F.Cu") (uuid "{b.uuid()}"))'
+            b.footprint(f"T{row * len(cases) + i + 1}", 7 + 10 * i, 5 + 10 * row, 0, pads,
+                        extra=f'(net_tie_pad_groups {groups}) ' + drawing)
+    # The bridge meets the far side of the pad's hollow extension. The drill
+    # stays in the anchor, clear of both the cut in the polygon and the bridge.
+    custom = ('(size 1 1) (drill 0.4) (layers "*.Cu" "*.Mask") (options (clearance outline) (anchor rect)) '
+              '(primitives (gr_rect (start 0 -0.4) (end 1.5 0.4) (width 0.2) (fill no)))')
+    for ref, y, groups in (("T9", 5, '"1" "2"'), ("T10", 15, '"1,2"')):
+        drawing = ('(fp_rect (start -0.2 -0.2) (end 1.5 0.2) (stroke (width 0) (type solid)) '
+                   f'(fill yes) (layer "F.Cu") (uuid "{b.uuid()}"))')
+        b.footprint(ref, 47, y, 30, [("1", "thru_hole", "custom", (-1.5, 0), 0, custom),
+                                     ("2", "smd", "circle", (1.5, 0), 0, '(size 0.5 0.5) (layers "F.Cu" "F.Mask")')],
+                    extra=f'(net_tie_pad_groups {groups}) ' + drawing)
+    return b
+
+
 def graphic_tie_positions():
     """Net-tie clearance exemptions at KiCad's collision point (Group L nightly boards)."""
     b = Board("graphic_tie_positions").outline(0, 0, 180, 25)
@@ -6129,7 +6156,7 @@ BOARDS = ARC_BOARDS + [
     straight_graphics, literal_classes, numeric_pad_net, rule_stack, arc_rect_overlap, arc_centres, turned_pads, pad_circles, net_of_group,
     track_shape, track_collinear, track_directed, track_precision, track_half_turn, rule_members, group_number, group_property, group_literal,
     rule_operators, rule_functions, class_pairs, class_priorities, circle_in_rect, edge_npth_and_multi, no_project_defaults, noncopper_keepout,
-    corpus_parity_1, graphic_members, escaped_layers, fill_layers, fill_points, tie_compounds, graphic_tie_positions, graphic_routes,
+    corpus_parity_1, graphic_members, escaped_layers, fill_layers, fill_points, tie_compounds, drawn_net_ties, graphic_tie_positions, graphic_routes,
     schematic_parity, schematic_parity_old, outline_faults, outline_cross, outline_none, edge_areas, dangling, unconnected, isolated,
     thermal_properties, thermals, large_arc_links, via_counts, via_count_limits, via_counts_no_height, diff_pairs, diff_uncoupled,
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,
@@ -6493,344 +6520,6 @@ def copper_graphics_parity():
               ' (stroke (width 0) (type solid)) (fill hatch) (layer "F.Cu") (net %d) (uuid "%s"))'
               % (left, right, b.net("N1"), b.uuid()))
     return b
-    """A copper pour (unfilled: zones_board has KiCad fill it)."""
-    body = " ".join("(xy %g %g)" % p for p in pts)
-    b.items.append('\t(zone (net %d) (net_name "%s") (layer "%s") (uuid "%s")%s (hatch edge 0.5) (priority %d)'
-                   ' (connect_pads (clearance %g)) (min_thickness 0.25) (filled_areas_thickness no)'
-                   ' (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts %s)))' % (
-                       b.net(net), net, layer, b.uuid(), ' (name "%s")' % name if name else "", priority, clearance, body))
-
-
-def copper_graphics():
-    """Item 10: graphics on copper layers. Each shape, stroked and filled, on the board and in a
-    footprint, 0.1 mm from a track of another net (0.2 mm asked); then what KiCad does with them:
-    a graphic takes the net of the pads it touches, a footprint's graphic has none (it conflicts
-    with its own footprint's pads, and its short with a track is a short or a clearance finding
-    by the order of the two uuids), a net tie's graphic with neither of its nets, a graphic
-    against holes and the board outline, custom rules about graphics (a rule on their type, and
-    disallow), layers given as (layers "F.Cu" "F.Mask"), rings as KiCad measures them, and net-tie
-    footprints whose graphics join pads of different groups."""
-    import re
-    b = Board("copper_graphics", inner=2, rules={"min_hole_clearance": 0.25, "min_copper_edge_clearance": 0.5, "max_error": 0.01},
-              dru="""(version 1)
-(rule wide (condition "A.Type == 'Graphic' && B.NetName == 'WIDE'") (constraint clearance (min 0.5mm)))
-(rule bare_back (layer "B.Cu") (condition "A.NetName != 'OK'") (constraint disallow graphic))
-""")
-    b.outline(-5, -5, 95, 55)
-    smd = '(size 1 1) (layers "F.Cu" "F.Mask")'
-    def pad(num, at, net="", body=smd, kind="smd", shape="rect"):
-        return (num, kind, shape, at, 0, body + (' (net %d "%s")' % (b.net(net), net) if net else ""))
-    def shape(prefix, kind, body, x, y, w=0.2, fill=None, net="", layers='(layer "F.Cu")', uid=None):
-        """A graphic whose points are given about (x, y)."""
-        def at(m):
-            return "(%s %g %g)" % (m.group(1), float(m.group(2)) + x, float(m.group(3)) + y)
-        body = re.sub(r"\((start|mid|end|center|xy) ([-\d.]+) ([-\d.]+)\)", at, body)
-        return '(%s_%s %s (stroke (width %g) (type solid))%s %s%s (uuid "%s"))' % (
-            prefix, kind, body, w, " (fill %s)" % fill if fill else "", layers,
-            " (net %d)" % b.net(net) if net else "", b.uuid(uid))
-    def board(*args, **kw):
-        b.raw("\t" + shape("gr", *args, **kw))
-    def footprint(ref, x, y, angle, pads, *graphics, **kw):
-        b.footprint(ref, x, y, angle, pads, extra="\n\t\t".join(graphics), **kw)
-    box = "(start -1 -0.5) (end 1 0.5)"
-    poly = "(pts (xy -1 -0.5) (xy 1 -0.5) (xy 1 0.5) (xy -1 0.5))"
-    arched = "(pts (xy -1 0.5) (xy -1 -0.5) (arc (start -1 -0.5) (mid 0 -0.9) (end 1 -0.5)) (xy 1 0.5))"
-    # (kind, points, stroke, fill, how far down the copper reaches)
-    cases = [("line", "(start -1 0) (end 1 0)", 0.2, None, 0.1),
-             ("arc", "(start -1 0) (mid 0 1) (end 1 0)", 0.2, None, 1.1),
-             ("circle", "(center 0 0) (end 0.8 0)", 0.2, "no", 0.9),
-             ("circle", "(center 0 0) (end 0.8 0)", 0, "yes", 0.8),
-             ("rect", box, 0.2, "no", 0.6),
-             ("rect", box, 0.1, "yes", 0.55),
-             ("rect", box + " (radius 0.3)", 0, "yes", 0.5),
-             ("rect", box + " (radius 0.3)", 0.2, "no", 0.6),
-             ("poly", poly, 0.2, "no", 0.6),
-             ("poly", arched, 0.1, "hatch", 0.55),
-             ("curve", "(pts (xy -1 0) (xy -0.5 1) (xy 0.5 1) (xy 1 0))", 0.2, None, 0.85)]
-    for i, (kind, body, w, fill, reach) in enumerate(cases):
-        x = 5 * i
-        board(kind, body, x, 0, w, fill, "A")
-        b.track(x - 0.3, reach + 0.2, x + 0.3, reach + 0.2, 0.2, "F.Cu", "B")
-        # The same in a footprint, turned; and one far enough away.
-        footprint("F%d" % (i + 1), x, 6, 90, [], shape("fp", kind, body, 0, 0, w, fill))
-        b.track(x + reach + 0.2, 5.7, x + reach + 0.2, 6.3, 0.2, "F.Cu", "B")
-        b.track(x - 1.5, 7.6, x + 1.5, 7.6, 0.2, "F.Cu", "B")
-    # A stroked ring and an unfilled box are hollow: a track inside is clear of them.
-    b.track(9.8, 0, 10.2, 0, 0.2, "F.Cu", "B")
-    b.track(19.8, 0, 20.2, 0, 0.2, "F.Cu", "B")
-    # The net of a pad: the bar of net B joins pad P1 (net A), and a track of A may touch it.
-    b.footprint("P1", 0, 12, 0, [pad("1", (0, 0), "A")])
-    board("line", "(start 0 0) (end 3 0)", 0, 12, 0.3, net="B")
-    b.track(3, 12, 5, 12, 0.2, "F.Cu", "A")
-    b.track(1, 12.35, 5, 12.35, 0.2, "F.Cu", "B")          # 0.1 from the bar, which is A now
-    # Its own footprint's pad: a graphic with no net 0.1 from pad 1, over pad 2.
-    footprint("P2", 10, 12, 0, [pad("1", (0, 0), "A"), pad("2", (3, 0), "B")],
-              shape("fp", "line", "(start 0.7 0) (end 1.5 0)", 0, 0),
-              shape("fp", "line", "(start 3 0) (end 3 2)", 0, 0))
-    # A track over a footprint's graphic: a short when the track's uuid is the larger, else not.
-    low, high = "00000000-0000-4000-8000-00000000000%d", "ffffffff-0000-4000-8000-00000000000%d"
-    for k, (g, t) in enumerate(((low, high), (high, low))):
-        footprint("P%d" % (3 + k), 18 + 5 * k, 12, 0, [], shape("fp", "rect", box, 0, 0, 0, "yes", uid=g % k))
-        b.track(17 + 5 * k, 12, 19 + 5 * k, 12, 0.2, "F.Cu", "A", uid=t % (k + 2))
-    # A net tie: tracks of its two nets may run over its bar, one of a third may not be near it.
-    bar = shape("fp", "poly", "(pts (xy -1.5 -0.2) (xy 1.5 -0.2) (xy 1.5 0.2) (xy -1.5 0.2))", 0, 0, 0, "yes")
-    footprint("NT1", 30, 12, 0, [pad("1", (-1.5, 0), "A"), pad("2", (1.5, 0), "B")], '(net_tie_pad_groups "1, 2")', bar)
-    b.track(28.5, 12, 30.2, 13, 0.2, "F.Cu", "A")
-    b.track(31.5, 12, 29.8, 11, 0.2, "F.Cu", "B")
-    b.track(29.8, 11.6, 30.2, 11.6, 0.2, "F.Cu", "C")
-    # The same bar without the group is a graphic like any other: both its pads are too close.
-    bar = shape("fp", "poly", "(pts (xy -1.5 -0.2) (xy 1.5 -0.2) (xy 1.5 0.2) (xy -1.5 0.2))", 0, 0, 0, "yes")
-    footprint("NT2", 37, 12, 0, [pad("1", (-1.5, 0), "A"), pad("2", (1.5, 0), "B")], bar)
-    # Holes: a graphic of no net 0.2 from the hole of a via, a plated pad and an unplated one.
-    pth = '(size 0.9 0.9) (drill 0.8) (layers "*.Cu" "*.Mask")'
-    b.via(45, 12, 0.5, 0.4, "A")
-    board("line", "(start -0.5 0) (end 0.5 0)", 45, 12.5)
-    b.footprint("H1", 50, 12, 0, [pad("1", (0, 0), "A", pth, "thru_hole", "circle")])
-    board("line", "(start -0.5 0) (end 0.5 0)", 50, 12.7)
-    b.footprint("H2", 55, 12, 0, [pad("", (0, 0), "", '(size 0.8 0.8) (drill 0.8) (layers "*.Cu" "*.Mask")', "np_thru_hole", "circle")])
-    board("line", "(start -0.5 0) (end 0.5 0)", 55, 12.7)
-    # The outline: 0.3 from it, across it, and a footprint's.
-    board("rect", box, 5, -4.2, 0, "yes", "A")
-    board("line", "(start 0 0) (end 0 -2)", 10, -4, net="A")
-    footprint("E1", 15, -4.2, 0, [], shape("fp", "poly", poly, 0, 0, 0, "yes"))
-    # Custom rules: 0.4 from a track that asks 0.5 of graphics; barred from the back, but for net OK.
-    board("line", "(start -1 0) (end 1 0)", 60, 0, net="A")
-    b.track(59.5, 0.6, 60.5, 0.6, 0.2, "F.Cu", "WIDE")
-    board("line", "(start -1 0) (end 1 0)", 65, 0, net="A", layers='(layer "B.Cu")')
-    board("line", "(start -1 0) (end 1 0)", 70, 0, net="OK", layers='(layer "B.Cu")')
-    footprint("B1", 75, 0, 0, [], shape("fp", "circle", "(center 0 0) (end 0.5 0)", 0, 0, layers='(layer "B.Cu")', fill="yes"))
-    # With a solder mask opening the file lists the layers.
-    board("line", "(start -1 0) (end 1 0)", 80, 0, net="A", layers='(layers "F.Cu" "F.Mask")')
-    b.track(79.5, 0.3, 80.5, 0.3, 0.2, "F.Cu", "B")
-    footprint("M1", 85, 0, 0, [], shape("fp", "rect", box, 0, 0, 0, "yes", layers='(layers "F.Cu" "F.Mask")'))
-    b.track(84.5, 0.7, 85.5, 0.7, 0.2, "F.Cu", "B")
-    # Two graphics of the board; of two footprints; and of one footprint (never tested).
-    board("line", "(start -1 0) (end 1 0)", 60, 6, net="A")
-    board("line", "(start -1 0) (end 1 0)", 60, 6.3, net="B")
-    footprint("G1", 66, 6, 0, [], shape("fp", "line", "(start -1 0) (end 1 0)", 0, 0), shape("fp", "line", "(start -1 0.3) (end 1 0.3)", 0, 0))
-    footprint("G2", 66, 5.7, 0, [], shape("fp", "line", "(start -1 0) (end 1 0)", 0, 0))
-    board("line", "(start -1 0) (end 1 0)", 66, 6.6, net="A")
-    # Rings (radius 1, stroke 0.2). Straight copper is measured from the ring's centre line, and one
-    # that comes near it from inside is a short with the disc; a round pad and an upright rectangle
-    # are measured from the stroke, but only by their outline.
-    ring_body = "(center 0 0) (end 1 0)"
-    def ring(x):
-        board("circle", ring_body, x, 20, 0.2, "no", "A")
-    for i, y in enumerate((1.25, 1.31)):                    # 0.15 from the centre line: found; 0.21: not
-        ring(4 * i)
-        b.track(4 * i - 0.5, 20 + y, 4 * i + 0.5, 20 + y, 0.2, "F.Cu", "B")
-    for i, end in enumerate((0.6, 0.75)):                   # inside: clear, a short
-        ring(8 + 4 * i)
-        b.track(8 + 4 * i - 0.6, 20, 8 + 4 * i + end, 20, 0.2, "F.Cu", "B")
-    big = '(size 3 3) (layers "F.Cu" "F.Mask")'
-    for i, (kind, x, angle, size) in enumerate((
-            ("circle", 1.75, 0, smd), ("rect", 1.75, 0, smd),    # 0.15 from the stroke: found
-            ("rect", 1.957, 45, smd),                            # turned, 0.25 from the centre line: not found
-            ("circle", 0, 0, big), ("rect", 0, 0, big),          # the ring well inside: not found
-            ("rect", 0, 45, big))):                              # and inside a turned one: found
-        footprint("R%d" % (i + 1), 18 + 5 * i, 20, 0, [("1", "smd", kind, (x, 0), angle, size + ' (net %d "B")' % b.net("B"))],
-                  shape("fp", "circle", ring_body, 0, 0, 0.2, "no"))
-    # KiCad's check of net-tie footprints: pads that one piece of the footprint's graphics joins must
-    # be in one group. It names the graphic, or only the pads inside an arc's curve.
-    def small(num, x, net, size=0.6):
-        return pad(num, (x, 0), net, '(size %g %g) (layers "F.Cu" "F.Mask")' % (size, size))
-    two = [small("1", -1, "A"), small("2", 1, "B")]
-    line = ("line", "(start -1 0) (end 1 0)", 0.3, None)
-    for i, (groups, pads, items) in enumerate((
-            ('"1"', two, [line]),
-            ('"1"', two, [("arc", "(start -1 0) (mid 0 1) (end 1 0)", 0.3, None)]),
-            ('"1"', [small("1", -1, "A"), small("2", 0, "B", 0.3)], [("circle", ring_body, 0.2, "no")]),   # inside the ring
-            ('"1"', two, [("circle", ring_body, 0, "yes")]),
-            ('"1"', two, [("line", "(start 0 0) (end 1 0)", 0.3, None), ("line", "(start -1 0) (end 0 0)", 0.3, None)]),
-            ('"1"', two, [("line", "(start -1 0) (end -0.3 0)", 0.4, None), ("line", "(start 0.3 0) (end 1 0)", 0.4, None)]),
-            ('"1" "2"', two, [line]),
-            ('"1, 2"', [small("3", 0, "C")] + two, [line]),
-            ('"1, 2"', two, [line]),
-            ('"7"', two, [line]))):
-        footprint("T%d" % (i + 1), 6 * i, 26, 0, pads, "(net_tie_pad_groups %s)" % groups,
-                  *[shape("fp", kind, body, 0, 0, w, fill) for kind, body, w, fill in items])
-    # Both forms default to F.Cu. Each track has a gap of 0.1 mm.
-    board("line", "(start -1 0) (end 1 0)", 64, 36, net="A", layers="")
-    footprint("O1", 70, 36, 0, [], shape("fp", "line", "(start -1 0) (end 1 0)", 0, 0, layers=""))
-    for x in (64, 70):
-        b.track(x - 0.3, 36.3, x + 0.3, 36.3, 0.2, "F.Cu", "B")
-    # The second layer puts O2 on F.Cu. Both wildcard lists select the disabled In30.Cu.
-    line_body = "(start -1 0) (end 1 0)"
-    footprint("O2", 64, 40, 0, [], shape("fp", "line", line_body, 0, 0, layers='(layer "F.SilkS") ( layer F.Cu)'))
-    board("line", line_body, 70, 40, net="A", layers='(layers "*In.Cu")')
-    footprint("O3", 76, 40, 0, [], shape("fp", "line", line_body, 0, 0, layers='(layers "*.Cu")'))
-    for x, layer in ((64, "F.Cu"), (70, "F.Cu"), (76, "B.Cu")):
-        b.track(x - 0.3, 40.3, x + 0.3, 40.3, 0.2, layer, "B")
-    # KiCad reads the old name Inner14.Cu as In1.Cu. Only the inner track is too close.
-    footprint("O4", 64, 44, 0, [], shape("fp", "line", line_body, 0, 0, layers='(layers "F&B.Cu" "Inner14.Cu")'))
-    for layer in ("In1.Cu", "B.Cu"):
-        b.track(63.7, 44.3, 64.3, 44.3, 0.2, layer, "B")
-    # The rounded ends touch at the midpoint. KiCad names the pads in the short.
-    footprint("T11", 70, 44, 0, two, '(net_tie_pad_groups "1")',
-              shape("fp", "line", "(start -1 0) (end -0.2 0)", 0, 0, 0.4),
-              shape("fp", "line", "(start 0.2 0) (end 1 0)", 0, 0, 0.4))
-    # Rotation, a pad offset and overlapping end caps change the nearest boundary point.
-    for ref, x, angle, offset, end in (("T12", 76, 30, 0, 0.2), ("T13", 82, 0, 0.02, 0.2), ("T14", 88, 0, 0, 0.15)):
-        footprint(ref, x, 44, angle, [small("1", -1, "A"), small("2", 1 + offset, "B")], '(net_tie_pad_groups "1")',
-                  shape("fp", "line", "(start -1 0) (end -%g 0)" % end, 0, 0, 0.4),
-                  shape("fp", "line", "(start %g 0) (end 1 0)" % end, 0, 0, 0.4))
-    # A footprint zone joins pads on the same net but in different groups.
-    # KiCad reports the graphic on the other layer that crosses the fill boundary.
-    pts = "(pts (xy 63 48.8) (xy 65 48.8) (xy 65 49.2) (xy 63 49.2))"
-    def zone_fill(pts):
-        return ('(zone (net %d) (net_name "A") (layer "F.Cu") (uuid "%s") (hatch edge 0.5) '
-                '(connect_pads yes (clearance 0)) (min_thickness 0.1) (filled_areas_thickness no) '
-                '(fill yes) (polygon %s) (filled_polygon (layer "F.Cu") %s))' % (b.net("A"), b.uuid(), pts, pts))
-    fill = zone_fill(pts)
-    footprint("T15", 64, 49, 0, [small("1", -1, "A"), small("2", 1, "A")], '(net_tie_pad_groups "1")',
-              shape("fp", "line", "(start 0 -0.5) (end 0 0.5)", 0, 0, 0.1, layers='(layer "B.Cu")'), fill)
-    # The corrected end caps meet in T16. In T17 a further 0.012 mm separates them.
-    same_net = [small("1", -1, "A"), small("2", 1, "A")]
-    for ref, x, start in (("T16", 70, 0.198), ("T17", 76, 0.210)):
-        footprint(ref, x, 49, 0, [small("1", -1, "A"), pad("2", (1, 0.065), "A", '(size 0.6 0.6) (layers "F.Cu" "F.Mask")')],
-                  '(net_tie_pad_groups "1")', shape("fp", "line", "(start -1 0) (end -0.2 0)", 0, 0, 0.4),
-                  shape("fp", "line", "(start %g 0.065) (end 1 0.065)" % start, 0, 0, 0.4))
-    # Two equally close edges. Each has a different graphic on the back.
-    def marker(start, end, width):
-        return shape("fp", "line", "(start 0 %g) (end 0 %g)" % (start, end), 0, 0, width, layers='(layer "B.Cu")')
-    footprint("T18", 82, 49, 0, same_net, '(net_tie_pad_groups "1")',
-              shape("fp", "line", "(start -1 0) (end -0.2 0)", 0, 0, 0.4),
-              shape("fp", "line", "(start 0.2 0) (end 1 0)", 0, 0, 0.4),
-              marker(0.2, 0.025, 0.01), marker(-0.2, -0.025, 0.01))
-    other_pts = "(pts (xy 87 48.8) (xy 89 48.8) (xy 89 49.2) (xy 87 49.2))"
-    footprint("T19", 88, 49, 0, same_net, '(net_tie_pad_groups "1")',
-              marker(-0.5, -0.1, 0.1), marker(0.1, 0.5, 0.1), zone_fill(other_pts))
-    # Pad 2 meets the corrected polygon in T20. It is clear in T21.
-    def offset_lines():
-        return [shape("fp", "line", "(start -1 0) (end -0.2 0)", 0, 0, 0.4),
-                shape("fp", "line", "(start 0.198 0.065) (end 1 0.065)", 0, 0, 0.4)]
-    for ref, x, end in (("T20", 64, 1.209), ("T21", 70, 1.212)):
-        dot = pad("2", (end, 0.102), "A", '(size 0.02 0.02) (layers "F.Cu")', shape="circle")
-        footprint(ref, x, 53, 0, [small("1", -1, "A"), dot], '(net_tie_pad_groups "1")', *offset_lines())
-    # Vertical end caps select the left marker. An enclosed stroke does
-    # not change the boundary, but it remains in the list for HitTest.
-    for ref, x, angle in (("T22", 76, 90), ("T23", 82, 0)):
-        ends = [shape("fp", "line", "(start -1 0) (end -0.2 0)", 0, 0, 0.4),
-                shape("fp", "line", "(start 0.2 0) (end 1 0)", 0, 0, 0.4)]
-        if angle:
-            ends += [marker(0.2, 0.025, 0.01), marker(-0.2, -0.025, 0.01)]
-        else:
-            ends.append(shape("fp", "line", "(start -0.8 0) (end -0.6 0)", 0, 0, 0.1))
-        footprint(ref, x, 53, angle, same_net, '(net_tie_pad_groups "1")', *ends)
-    # The contact position is on the rectangular pad, inside its net-tie exclusion.
-    tiny = pad("1", (-1.209, 0.047), "A", '(size 0.02 0.02) (layers "F.Cu")')
-    other = pad("2", (1, 0.065), "A", '(size 0.6 0.6) (layers "F.Cu")')
-    footprint("T24", 88, 53, 0, [tiny, other], '(net_tie_pad_groups "1")', *offset_lines())
-    # T25 and T26 differ by 0.011 mm at the end of a corrected stroke.
-    for ref, x, start in (("T25", 4, -0.001), ("T26", 10, 0.010)):
-        footprint(ref, x, 49, 0, [small("1", -1, "A"), other], '(net_tie_pad_groups "1")',
-                  shape("fp", "line", "(start -1 0) (end -0.2 0)", 0, 0, 0.4),
-                  shape("fp", "rect", "(start %g 0.035) (end 1.05 0.095)" % start, 0, 0, 0, "yes"))
-    # Neither enclosed drawing changes the boundary of the two lines.
-    for ref, x, kind, body in (("T27", 16, "circle", "(center -0.7 0) (end -0.65 0)"),
-                               ("T28", 22, "rect", "(start -0.8 -0.05) (end -0.6 0.05)")):
-        footprint(ref, x, 49, 0, same_net, '(net_tie_pad_groups "1")',
-                  shape("fp", "line", "(start -1 0) (end -0.2 0)", 0, 0, 0.4),
-                  shape("fp", "line", "(start 0.2 0) (end 1 0)", 0, 0, 0.4),
-                  shape("fp", kind, body, 0, 0, 0.02, "yes"))
-    # Later group declarations change membership. A nonempty group
-    # string activates the check even if it assigns no pads.
-    for ref, x, groups in (("T29", 28, '(net_tie_pad_groups "1,2") (net_tie_pad_groups "2")'),
-                           ("T30", 34, '(net_tie_pad_groups "1") (net_tie_pad_groups "1,2")'),
-                           ("T31", 40, '(net_tie_pad_groups "   ")'),
-                           ("T32", 46, '(net_tie_pad_groups ",")'),
-                           ("T33", 52, r'(net_tie_pad_groups "1,2" "\x32")'),
-                           ("T34", 58, r'(net_tie_pad_groups "1,2" "\062")')):
-        footprint(ref, x, 49, 0, same_net, groups,
-                  shape("fp", "line", "(start -1 0) (end -0.2 0)", 0, 0, 0.4),
-                  shape("fp", "line", "(start 0.2 0) (end 1 0)", 0, 0, 0.4))
-    return b
-
-
-def copper_graphics_parity():
-    """Pins five KiCad 10.0.9 copper-graphics and collision behaviours found by parity tests:
-    (1) SHAPE_ARC::Collide(SEG) overwrites actual with the last colliding candidate, so a shallow
-        arc-to-segment overlap reports clearance while a crossing reports shorting_items;
-    (2) Collide(SHAPE_RECT, SHAPE_CIRCLE) computes edge distance when the circle lies inside an
-        upright unrounded rectangle, reporting clearance instead of shorting_items (while a 45 deg
-        rectangle reports shorting_items);
-    (3) DRC_RTREE::QueryColliding tests rings at m_DRCMaxClearance (>= 1.0 mm), dropping a small
-        unfilled circle against a short segment while keeping a filled circle or a long segment;
-    (4) A board gr_* without an explicit (net ...) stays on ORPHANED_ITEM, so it conflicts with
-        a no-net pad or an explicit (net 0) graphic, but not with another omitted-net graphic or
-        a no-net track.
-    (5) KiCad checks a segment against the corner arcs of a filled round rectangle. A shift
-        along the edge can change the result at an overlap of 1 nm (seed 104063546)."""
-    b = Board("copper_graphics_parity", rules={"min_hole_clearance": 0.25})
-    b.outline(0, 0, 80, 60)
-    # 1) Arc-to-segment last-candidate actual (y = 10):
-    #    a) gr_arc + fp_line overlapping by 0.6 um at mid -> clearance (not shorting_items)
-    b.footprint("A1", 11.945885, 10, 90, [], extra=(
-        '(fp_line (start -0.245074 0) (end 0.245074 0) (stroke (width 0.25) (type solid)) (layer "F.Cu") (uuid "%s"))' % b.uuid()))
-    b.raw('\t(gr_arc (start 11.55702 9.208863) (mid 11.746485 10) (end 11.55702 10.791137) (stroke (width 0.15) (type solid)) (layer "F.Cu") (net %d) (uuid "%s"))' % (b.net("N1"), b.uuid()))
-    #    b) fp_arc + oval pad overlapping by 0.5 um at mid -> clearance (not shorting_items)
-    b.footprint("A2", 25, 10, 90, [
-        ("1", "smd", "oval", (0, 2.075594), 0, '(size 0.650554 0.25) (layers "F.Cu" "F.Mask") (net %d "N2")' % b.net("N2")),
-    ], extra='(fp_arc (start 1.816925 0.182762) (mid 0 1.826094) (end -1.816925 0.182762) (stroke (width 0.25) (type solid)) (layer "F.Cu") (uuid "%s"))' % b.uuid())
-    #    c) gr_arc crossed by a segment (pads keep nets N1 and N2 distinct) -> shorting_items
-    b.footprint("A3", 41.55702, 9.208863, 0, [("1", "smd", "circle", (0, 0), 0, '(size 0.15 0.15) (layers "F.Cu" "F.Mask") (net %d "N1")' % b.net("N1"))])
-    b.footprint("A4", 42.5, 10, 0, [("1", "smd", "circle", (0, 0), 0, '(size 0.25 0.25) (layers "F.Cu" "F.Mask") (net %d "N2")' % b.net("N2"))])
-    b.raw('\t(gr_arc (start 41.55702 9.208863) (mid 41.746485 10) (end 41.55702 10.791137) (stroke (width 0.15) (type solid)) (layer "F.Cu") (net %d) (uuid "%s"))' % (b.net("N1"), b.uuid()))
-    b.track(41.6, 10, 42.5, 10, 0.25, "F.Cu", "N2")
-
-    # 2) Circle inside upright rect vs 45 deg rect (y = 25):
-    #    a) via centered inside upright rect pad -> clearance + hole_clearance (no shorting_items)
-    b.footprint("B1", 10, 25, 0, [("1", "smd", "rect", (0, 0), 0, '(size 0.6 0.6) (layers "F.Cu" "F.Mask")')])
-    b.via(10, 25, 0.45, 0.3, "N1")
-    #    b) via centered inside 45 deg rect pad -> shorting_items + hole_clearance
-    b.footprint("B2", 20, 25, 45, [("1", "smd", "rect", (0, 0), 0, '(size 0.6 0.6) (layers "F.Cu" "F.Mask")')])
-    b.via(20, 25, 0.45, 0.3, "N1")
-    #    c) round pad centered inside upright rect pad -> clearance (no shorting_items)
-    b.footprint("B3", 30, 25, 0, [("1", "smd", "rect", (0, 0), 0, '(size 0.6 0.6) (layers "F.Cu" "F.Mask") (net %d "N2")' % b.net("N2"))])
-    b.footprint("B4", 30, 25, 0, [("1", "smd", "circle", (0, 0), 0, '(size 0.45 0.45) (layers "F.Cu" "F.Mask") (net %d "N1")' % b.net("N1"))])
-
-    # 3) Small unfilled circle R-tree rejection at m_DRCMaxClearance >= 1.0 mm (y = 40):
-    #    a) unfilled r=0.35 mm + short segment inside in=0.80 mm -> 0 findings
-    b.raw('\t(gr_circle (center 10 40) (end 10.35 40) (stroke (width 0.12) (type solid)) (fill no) (layer "F.Cu") (net %d) (uuid "%s"))' % (b.net("N1"), b.uuid()))
-    b.track(9.7, 39.45, 10.3, 39.45, 0.3, "F.Cu", "N2")
-    #    b) filled r=0.35 mm + same short segment -> clearance
-    b.raw('\t(gr_circle (center 20 40) (end 20.35 40) (stroke (width 0.12) (type solid)) (fill yes) (layer "F.Cu") (net %d) (uuid "%s"))' % (b.net("N1"), b.uuid()))
-    b.track(19.7, 39.45, 20.3, 39.45, 0.3, "F.Cu", "N2")
-    #    c) unfilled r=0.35 mm + long segment reaching outside in=0.80 mm -> clearance
-    b.raw('\t(gr_circle (center 30 40) (end 30.35 40) (stroke (width 0.12) (type solid)) (fill no) (layer "F.Cu") (net %d) (uuid "%s"))' % (b.net("N1"), b.uuid()))
-    b.track(29.0, 39.45, 31.0, 39.45, 0.3, "F.Cu", "N2")
-
-    # 4) Board gr_* without explicit (net ...) vs no-net pad and explicit (net 0) (y = 50):
-    #    a) omitted net gr_line near no-net pad -> clearance
-    b.raw('\t(gr_line (start 9 50) (end 11 50) (stroke (width 0.2) (type solid)) (layer "F.Cu") (uuid "%s"))' % b.uuid())
-    b.footprint("D1", 10, 50.25, 0, [("1", "smd", "circle", (0, 0), 0, '(size 0.2 0.2) (layers "F.Cu" "F.Mask")')])
-    #    b) omitted net gr_circle overlapping no-net pad -> shorting_items
-    b.raw('\t(gr_circle (center 20 50) (end 20.2 50) (stroke (width 0.1) (type solid)) (fill yes) (layer "F.Cu") (uuid "%s"))' % b.uuid())
-    b.footprint("D2", 20, 50.1, 0, [("1", "smd", "circle", (0, 0), 0, '(size 0.2 0.2) (layers "F.Cu" "F.Mask")')])
-    #    c) explicit (net 0) gr_line near no-net pad -> 0 findings
-    b.raw('\t(gr_line (start 29 50) (end 31 50) (stroke (width 0.2) (type solid)) (layer "F.Cu") (net 0) (uuid "%s"))' % b.uuid())
-    b.footprint("D3", 30, 50.25, 0, [("1", "smd", "circle", (0, 0), 0, '(size 0.2 0.2) (layers "F.Cu" "F.Mask")')])
-    #    d) two omitted-net gr_lines -> 0 findings
-    b.raw('\t(gr_line (start 39 50) (end 41 50) (stroke (width 0.2) (type solid)) (layer "F.Cu") (uuid "%s"))' % b.uuid())
-    b.raw('\t(gr_line (start 39 50.25) (end 41 50.25) (stroke (width 0.2) (type solid)) (layer "F.Cu") (uuid "%s"))' % b.uuid())
-    #    e) omitted-net gr_line near explicit (net 0) gr_line -> clearance
-    b.raw('\t(gr_line (start 49 50) (end 51 50) (stroke (width 0.2) (type solid)) (layer "F.Cu") (uuid "%s"))' % b.uuid())
-    b.raw('\t(gr_line (start 49 50.25) (end 51 50.25) (stroke (width 0.2) (type solid)) (layer "F.Cu") (net 0) (uuid "%s"))' % b.uuid())
-    #    f) omitted-net gr_line near no-net track -> 0 findings
-    b.raw('\t(gr_line (start 59 50) (end 61 50) (stroke (width 0.2) (type solid)) (layer "F.Cu") (uuid "%s"))' % b.uuid())
-    b.track(59, 50.25, 61, 50.25, 0.2, "F.Cu", "")
-    # 5) The first rectangle clears the edge. The second gives one finding.
-    for left, right in (("20.670648", "22.067382"), ("11", "12.396734")):
-        b.raw('\t(gr_rect (start %s -0.000001) (end %s 1.947259) (radius 0.349183)'
-              ' (stroke (width 0) (type solid)) (fill hatch) (layer "F.Cu") (net %d) (uuid "%s"))'
-              % (left, right, b.net("N1"), b.uuid()))
-    return b
-    """A copper pour (unfilled: zones_board has KiCad fill it)."""
-    body = " ".join("(xy %g %g)" % p for p in pts)
-    b.items.append('\t(zone (net %d) (net_name "%s") (layer "%s") (uuid "%s")%s (hatch edge 0.5) (priority %d)'
-                   ' (connect_pads (clearance %g)) (min_thickness 0.25) (filled_areas_thickness no)'
-                   ' (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts %s)))' % (
-                       b.net(net), net, layer, b.uuid(), ' (name "%s")' % name if name else "", priority, clearance, body))
 
 
 def zones_board():

@@ -2046,6 +2046,12 @@
         "shorting_items/error": 1
       }
     },
+    "drawn_net_ties": {
+      "why": "KiCad checks both pads inside each outer contour, even inside the hollow rectangle and ring. The filled rectangle and the stroked concave polygon also join both pads. A rotated rectangle reaches the hollow extension of a custom plated pad. Separate groups give five shorts, and the same drawings with one shared group give none.",
+      "kicad": {
+        "shorting_items/error": 5
+      }
+    },
     "graphic_tie_positions": {
       "why": "Seeds 103913726, 104060704, 104062984 and 104063258. KiCad chooses the arc sweep from its calculated midpoint. The lower UUID decides whether the contact lies on the oval or on a rounded rectangle stroke. A ring projects its centre onto the pad even on net zero. For the two arcs against a turned rectangle and an oval, KiCad tests the point on the arc for the exemption (seeds 129 and 138).",
       "kicad": {

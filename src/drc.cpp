@@ -4,7 +4,7 @@
 
 #include "areas.hpp"
 #include "assertions.hpp"
-#include "disallow.hpp" 
+#include "disallow.hpp"
 #include "core_shape.hpp"
 #include "creepage_board.hpp"
 #include "kicad_creep.hpp"
@@ -15,7 +15,7 @@
 #include "outline.hpp"
 #include "resolve_cache.hpp"
 #include "rule_program.hpp"
-#include "schematic_parity.hpp" 
+#include "schematic_parity.hpp"
 #include "track_checks.hpp"
 #include "pad_outlines.hpp"
 #include "thermal.hpp"

@@ -577,7 +577,9 @@ any of them. See `tie_compounds`.
 
 For each layer, `check_net_tie` sends the original strokes and zone fills through
 `polyset::simplify`. KiCad checks the pads against each outer contour, including
-pads inside a closed loop. The first edge at the minimum whole-nanometre distance
+pads inside a closed loop. In `drawn_net_ties`, a hollow rectangle and a ring each
+join two pads inside the loop. Only the pairs in separate groups give shorts.
+The first edge at the minimum whole-nanometre distance
 from the pad midpoint determines the point of the short. The order from Clipper
 matters when two edges are equally near. KiCad tests the drawings on all copper
 layers at that point before it tries the zones. A finding names the drawing or

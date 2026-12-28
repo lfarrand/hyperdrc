@@ -17,7 +17,7 @@
 #include "hd/dru.hpp"
 #include "hd/json.hpp"
 #include "hd/netlist.hpp"
-#include "hd/report.hpp" 
+#include "hd/report.hpp"
 #include "hd/sexpr.hpp"
 
 using namespace hd;

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -119,6 +120,78 @@ class Tree(unittest.TestCase):
 
 
 class GateTests(Tree):
+    def test_export_once_per_schematic_for_both_comparisons(self):
+        boards = [os.path.join(self.tmp, folder, "same name.kicad_pcb") for folder in ("a", "b", "c")]
+        exports, checks = {}, []
+        for board in boards:
+            self.write(board)
+            self.write(os.path.splitext(board)[0] + ".net", "stale")
+        for board in boards[:2]:
+            self.write(os.path.splitext(board)[0] + ".kicad_sch", "(kicad_sch)")
+        self.write(os.path.splitext(boards[0])[0] + ".kicad_dru", "(rule r (constraint creepage (min 1mm)))")
+
+        def run(cmd, **kw):
+            if cmd[0] == "cli":
+                self.assertEqual(cmd[1:5], ["sch", "export", "netlist", "--output"])
+                board = os.path.splitext(cmd[-1])[0] + ".kicad_pcb"
+                self.assertNotIn(board, exports)
+                self.assertTrue(cmd[5].endswith(".net"))
+                self.assertFalse(os.path.exists(cmd[5]))
+                exports[board] = cmd[5]
+                self.write(cmd[5], "fresh")
+                return subprocess.CompletedProcess(cmd, 0)
+            board = cmd[cmd.index("--input") + 1]
+            if board in boards[:2] and "--creepage-kicad" in cmd:
+                self.assertEqual(cmd.count("--netlist"), 1)
+                self.assertEqual(cmd[cmd.index("--netlist") + 1], exports[board])
+                self.assertTrue(os.path.isfile(exports[board]))
+                checks.append((board, "--timing" in cmd))
+            else:
+                self.assertNotIn("--netlist", cmd)
+            return self.runner(cmd, **kw)
+
+        with mock.patch.dict(os.environ, KICAD_CLI="cli"):
+            cc.run_boards("hd", boards, self.tmp, run, jobs=2)
+        self.assertCountEqual(checks, [(b, timing) for b in boards[:2] for timing in (True, False)])
+        self.assertEqual(len(set(exports.values())), 2)
+        for path in exports.values():
+            self.assertFalse(os.path.exists(path))
+        for board in boards:
+            with open(os.path.splitext(board)[0] + ".net", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "stale")
+
+    def test_schematic_failure_cannot_give_a_partial_number(self):
+        self.set_baseline(7, a_cpp=7)
+        sheet = os.path.join(self.root, "tests/kicad/one.kicad_sch")
+        self.write(sheet, "(kicad_sch)")
+        with mock.patch.object(bench, "find_kicad_cli", return_value=None):
+            self.assertNoNumber("kicad-cli is required")
+        run = self.runner
+
+        def export(cmd, **kw):
+            if cmd[0] != "cli":
+                return run(cmd, **kw)
+            if change:
+                self.write(cmd[5], "netlist")
+                self.write(sheet, "(kicad_sch (version 1))")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        self.runner = export
+        with mock.patch.dict(os.environ, KICAD_CLI="cli"):
+            change = False
+            self.assertNoNumber("wrote no netlist", "--jobs", "1")
+            change = True
+            self.assertNoNumber("schematic changed")
+            self.write(sheet, '(kicad_sch (sheet (property "Sheetfile" "missing.kicad_sch")))')
+            self.assertNoNumber("missing.kicad_sch")
+            self.write(sheet, "(invalid)")
+            self.assertNoNumber("invalid schematic")
+
+    def test_jobs_must_be_positive(self):
+        with self.assertRaises(SystemExit) as error:
+            self.main("--jobs", "0")
+        self.assertEqual(error.exception.code, 2)
+
     def test_equal_to_the_baseline(self):
         self.set_baseline(7, a_cpp=6, h_hpp=1)
         rc, out, err = self.main()
@@ -410,8 +483,8 @@ class RepositoryTests(unittest.TestCase):
         for escape in ("continue-on-error", "|| true", "if:"):
             self.assertNotIn(escape, step)
 
-    def test_the_coverage_job_has_the_demo_boards(self):
-        self.assertIn("packages: kicad-demos", self.job)
+    def test_the_coverage_job_has_kicad_and_the_demo_boards(self):
+        self.assertIn("packages: kicad kicad-demos", self.job)
         self.assertIn("runs-on: ubuntu-24.04", self.job)     # one compiler: another can change the number
 
 
