@@ -131,7 +131,7 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   marks a layer incomplete if copper text or another unsupported shape prevents a full union.
 - **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills and post-machined layers (84, in progress),
   `track_not_centered_on_via` (85, in progress), and a note for each item kind that the reader skips (86, done).
-- **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
+- **Q. KiCad 11** (87 to 97): read RC1 board files and report unsupported fields (87, in progress), a second baseline in CI when
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
 - **R. Creepage, second round** (98 to 103, 121 and 122): KiCad's minimum groove width (item 98, done),

@@ -1,5 +1,17 @@
 # Benchmarks
 
+## KiCad 11 reader (item 87), 2026-12-27
+
+On macOS, we compared Release builds of `8cc2bb4b` and the item 87 changes
+on KiCad 10.0.9's `video` demo. We used one thread, the project settings,
+`--all-track-errors --creepage-kicad --timing` and a JSON report. We ran one
+warm-up per build, then 31 pairs. We alternated which build ran first.
+
+Median process CPU time (user plus system) rose from 50.961 to 51.555 ms
+(+1.17%). Median elapsed time in the report rose from 218.554 to 230.659 ms
+(+5.54%). Other builds and tests shared the machine. These measurements
+include scheduling and load effects.
+
 ## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
 
 We built the combined Release binary (`42269e9e`) on Ubuntu 24.04.5 for x86-64

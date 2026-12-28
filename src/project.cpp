@@ -357,6 +357,29 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         }
         for (const auto& u : undefined) check_defined(u);
     }
+    auto has_nonempty_value = [](const Json& v) {
+        if (v.is_string()) return !v.string.empty();
+        if (v.is_array()) return !v.array.empty();
+        if (v.is_object()) return !v.object.empty();
+        return false;
+    };
+    auto has_nonempty_entries = [&](const Json* node) {
+        if (!node) return false;
+        if (node->is_array()) return !node->array.empty();
+        if (!node->is_object()) return false;
+        // RC1 NET_SETTINGS tests the assigned value, even for an unnamed chain.
+        for (const auto& entry : node->object)
+            if (has_nonempty_value(entry.second)) return true;
+        return false;
+    };
+    if (has_nonempty_entries(ns->get("net_chain_netclasses"))) {
+        rules.incomplete = true;
+        notes.push_back("net chain netclass assignments are not applied yet");
+    }
+    if (has_nonempty_entries(ns->get("net_chain_classes"))) {
+        rules.incomplete = true;
+        notes.push_back("net chain classes are not applied yet");
+    }
 }
 
 void load_project(const std::filesystem::path& path, Rules& rules, std::vector<std::string>& notes) {

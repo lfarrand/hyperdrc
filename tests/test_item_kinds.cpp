@@ -43,7 +43,8 @@ Run check(const std::string& name, const std::string& text, std::vector<std::str
 // One item of a kind, as KiCad writes it. `L` stands for the layer.
 struct Sample {
     std::string kind, text;
-    std::string note;  // on F.Cu; empty for a kind that gives none
+    std::string note;  // on F.Cu (or always when !layer_based); empty for a kind that gives none
+    bool layer_based = true;
 };
 
 std::string on_layer(std::string text, const std::string& layer) {
@@ -65,6 +66,15 @@ const std::string kDimension =
     " (arrow_direction outward) (extension_height 0.5) (extension_offset 0)) (gr_text \"5\" (at 2.5 1 0) (layer \"L\") (uuid \"dt\")"
     " (effects (font (size 1 1) (thickness 0.15)))))";
 
+const std::string kDrillChart =
+    "(drill_chart (uuid \"dc\") (layer \"L\") (units mm) (precision 3) (column (id size) (heading \"Size\"))"
+    " (border (external yes) (header yes) (stroke (width 0.1) (type solid)))"
+    " (cells (table_cell \"0.3\" (start 0 0) (end 5 3) (layer \"L\") (uuid \"dcc\"))))";
+const std::string kStackupTable =
+    "(stackup_table (uuid \"st\") (layer \"L\") (units mm) (precision 3) (column (id name) (heading \"Layer\"))"
+    " (border (external yes) (header yes) (stroke (width 0.1) (type solid)))"
+    " (cells (table_cell \"F.Cu\" (start 0 0) (end 5 3) (layer \"L\") (uuid \"stc\"))))";
+
 const std::vector<Sample>& board_samples() {
     static const std::string text = "text on copper layers not checked yet";
     static const std::vector<Sample> s = {
@@ -81,12 +91,23 @@ const std::vector<Sample>& board_samples() {
         {"gr_poly", "(gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (stroke (width 0.2) (type solid)) (fill yes) (layer \"L\"))", ""},
         {"gr_rect", "(gr_rect (start 0 0) (end 1 1) (stroke (width 0.2) (type solid)) (fill no) (layer \"L\"))", ""},
         {"gr_curve", "(gr_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 2 1)) (stroke (width 0.2) (type solid)) (layer \"L\"))", ""},
+        {"gr_ellipse", "(gr_ellipse (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (stroke (width 0.2) (type solid)) (layer \"L\"))",
+         "ellipses on copper layers not checked yet"},
+        {"gr_ellipse_arc",
+         "(gr_ellipse_arc (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (start_angle 0) (end_angle 90) (stroke (width 0.2) (type solid)) (layer \"L\"))",
+         "elliptical arcs on copper layers not checked yet"},
         {"gr_text", "(gr_text \"x\" (at 0 0 0) (layer \"L\") (effects (font (size 1 1))))", text},
         {"gr_text_box", "(gr_text_box \"x\" (start 0 0) (end 4 2) (layer \"L\"))", text},
         {"dimension", kDimension, "dimensions on copper layers not checked yet"},
         {"table", kTable, "tables on copper layers not checked yet"},
+        {"drill_chart", kDrillChart, "drill charts on copper layers not checked yet"},
+        {"stackup_table", kStackupTable, "stackup tables on copper layers not checked yet"},
         {"barcode", kBarcode, "barcodes on copper layers not checked yet"},
         {"target", "(target plus (at 5 5) (size 5) (width 0.15) (layer \"L\") (uuid \"g\"))", "targets on copper layers not checked yet"},
+        {"net_chains", "(net_chains (net_chain (name \"C1\") (members (net \"A\") (net \"B\"))))", "net chains not checked yet", false},
+        {"drill_map", "(drill_map (uuid \"dm\") (layer \"User.Drawings\") (offset 0 0) (size 2) (span all))", ""},
+        {"grid_item", "(grid_item xy (at 0 0) (spacing 1 1) (extent 10 10) (uuid \"gi\"))", ""},
+        {"constraint", "(constraint (type coincident) (uuid \"c1\") (members (member \"a\" start)))", ""},
         {"image", "(image (at 5 5) (layer \"L\") (data \"iVBORw0KGgo=\") (uuid \"i\"))", ""},
         {"point", "(point (at 5 5) (size 1) (layer \"L\") (uuid \"p\"))", ""},
         {"group", "(group \"g\" (uuid \"g\") (members \"a\"))", ""},
@@ -119,6 +140,11 @@ const std::vector<Sample>& footprint_samples() {
         {"fp_arc", "(fp_arc (start 0 0) (mid 1 1) (end 2 0) (stroke (width 0.2) (type solid)) (layer \"L\"))", ""},
         {"fp_poly", "(fp_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (stroke (width 0.2) (type solid)) (fill yes) (layer \"L\"))", ""},
         {"fp_curve", "(fp_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 2 1)) (stroke (width 0.2) (type solid)) (layer \"L\"))", ""},
+        {"fp_ellipse", "(fp_ellipse (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (stroke (width 0.2) (type solid)) (layer \"L\"))",
+         "footprint ellipses on copper layers not checked yet"},
+        {"fp_ellipse_arc",
+         "(fp_ellipse_arc (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (start_angle 0) (end_angle 90) (stroke (width 0.2) (type solid)) (layer \"L\"))",
+         "footprint elliptical arcs on copper layers not checked yet"},
         {"fp_text_box", "(fp_text_box \"x\" (start 0 0) (end 4 2) (layer \"L\"))", "footprint text on copper layers not checked yet"},
         {"property", "(property \"Value\" \"1k\" (at 0 0 0) (layer \"L\"))", text},
         {"fp_text", "(fp_text user \"x\" (at 0 0 0) (layer \"L\"))", text},
@@ -136,6 +162,9 @@ const std::vector<Sample>& footprint_samples() {
         {"tedit", "(tedit 5F0A)", ""},
         {"at", "(at 1 2 90)", ""},
         {"transform", "(transform (translate 1 2) (rotate 90))", ""},
+        {"height", "(height 2.5)", ""},
+        {"constraint", "(constraint (type coincident) (uuid \"c2\") (members (member \"a\" start)))", ""},
+        {"custom_property", "(custom_property \"voltage\" \"400V\")", "custom properties not checked yet", false},
         {"attr", "(attr smd)", ""},
         {"path", "(path \"/a\")", ""},
         {"sheetfile", "(sheetfile \"a.kicad_sch\")", ""},
@@ -189,15 +218,21 @@ void check_samples(const std::vector<Sample>& samples, std::span<const FileItemK
         const Board copper = read_board(wrap(on_layer(s.text, "F.Cu")));
         CHECK_FALSE(has_note(copper, "unknown item kind"));
         CHECK(copper.items_not_checked == counted);
-        CHECK(has_note(copper, "on copper layers not checked yet") == !s.note.empty());
-        CHECK(copper.unread_copper == counted);
+        if (s.layer_based) {
+            CHECK(has_note(copper, "on copper layers not checked yet") == !s.note.empty());
+            CHECK(copper.unread_copper == counted);
+        } else {
+            CHECK(copper.unread_copper == 0);
+        }
         if (!s.note.empty()) CHECK(std::any_of(copper.notes.begin(), copper.notes.end(), [&](const std::string& n) { return n.rfind(s.note + " (at line", 0) == 0; }));
-        // The same item on a silkscreen layer is not copper.
-        const Board silk = read_board(wrap(on_layer(s.text, "F.SilkS")));
-        CHECK_FALSE(has_note(silk, "unknown item kind"));
-        CHECK_FALSE(has_note(silk, "on copper layers not checked yet"));
-        CHECK(silk.items_not_checked == 0);
-        CHECK(silk.unread_copper == 0);
+        if (s.layer_based) {
+            // The same item on a silkscreen layer is not copper.
+            const Board silk = read_board(wrap(on_layer(s.text, "F.SilkS")));
+            CHECK_FALSE(has_note(silk, "unknown item kind"));
+            CHECK_FALSE(has_note(silk, "on copper layers not checked yet"));
+            CHECK(silk.items_not_checked == 0);
+            CHECK(silk.unread_copper == 0);
+        }
     }
     for (const FileItemKind& k : kinds) {
         INFO(k.name);
@@ -295,9 +330,11 @@ TEST_CASE("cli: an item that is not checked on copper keeps the board from being
             CHECK(copper.rc == kExitIncomplete);
             CHECK_THAT(copper.err, ContainsSubstring("note: " + s.note));
             CHECK_THAT(copper.out, ContainsSubstring("not checked yet: 1 items"));
-            const Run silk = check("kind_silk.kicad_pcb", wrap(on_layer(s.text, "B.SilkS")), {"-v"});
-            CHECK(silk.rc == kExitClean);
-            CHECK_THAT(silk.out, !ContainsSubstring("not checked yet"));
+            if (s.layer_based) {
+                const Run silk = check("kind_silk.kicad_pcb", wrap(on_layer(s.text, "B.SilkS")), {"-v"});
+                CHECK(silk.rc == kExitClean);
+                CHECK_THAT(silk.out, !ContainsSubstring("not checked yet"));
+            }
             // A violation has priority: exit code 2, and the report still has the count.
             std::string text = wrap(on_layer(s.text, "B.Cu"));
             text.insert(text.rfind(')'), "(segment (start 0 0) (end 10 0) (width 0.25) (layer \"F.Cu\") (net \"A\"))"
@@ -482,4 +519,15 @@ TEST_CASE("a scaled footprint is not checked, and it counts", "[item_kinds]") {
     CHECK(b.unread_copper == 1);
     CHECK(b.pads.empty());
     CHECK(b.footprints.at(0).courtyard[0].empty());
+}
+
+TEST_CASE("KiCad 11 fields do not count an unknown parent twice", "[item_kinds][kicad11]") {
+    for (const auto& text : {in_board("(future (custom_property k v))"), in_footprint("(future (custom_property k v))")}) {
+        for (const Reads what : {reads::kAll, reads::kVias}) {
+            const Board b = read_board(text, nullptr, 1, what);
+            CHECK(b.items_not_checked == 1);
+            CHECK(has_note(b, "unknown item kind 'future'"));
+            CHECK_FALSE(has_note(b, "custom properties"));
+        }
+    }
 }

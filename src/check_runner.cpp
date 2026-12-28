@@ -95,7 +95,7 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
     }
     read_rules.stop();
 
-    if (b.incomplete_geometry || b.unread_rules) out.incomplete = true;
+    if (b.incomplete_geometry || b.unread_rules || out.rules.incomplete) out.incomplete = true;
     bool regex_limit = false;
     bool regex_syntax = false;
     bool unsupported_bus = out.rules.bus_patterns_unchecked;

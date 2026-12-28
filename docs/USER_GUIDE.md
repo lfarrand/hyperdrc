@@ -820,7 +820,7 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - For copper clearance to Edge.Cuts, KiCad and HyperDRC use the full area of
   solid rectangles and polygons. They use the full disc for solid and hatched
   circles. The fill does not change the creepage path.
-- Boards in the formats of KiCad 6 to 10 are read. In a file older than KiCad 6, HyperDRC does not
+- The reader accepts KiCad 6 to 10 and KiCad 11.0.0-rc1 files. In a file older than KiCad 6, HyperDRC does not
   read some arcs, zone fills, layer names and the rules in the board file. The notes give each, and
   `complete` is false. Make a copy, upgrade it with `kicad-cli pcb upgrade` and check the copy.
 - Copper keeps its edge clearance from the lines of a graphic on `Edge.Cuts`, and from the
@@ -1297,6 +1297,11 @@ Read these limits before you use one of these reports as a sign-off:
 - **A track near a ring** (the stroke of a circle on a copper layer): HyperDRC gives KiCad's
   answer, and KiCad does not subtract half of the ring's line width from the distance. Make the
   ring from two arcs if you must have the exact clearance.
+- **KiCad 11 fields.** The reader reports net chains, custom properties, microvia stacks,
+  via stitching, guard zones, copper thieving and non-component pads. It also reports
+  missing geometry such as an ellipse on copper or a line ending in a courtyard.
+  These notes apply with `--only` and `--serve` too. See the
+  [field list](ARCHITECTURE.md#kicad-11-board-fields).
 - **Scaled footprints.** A note says so, and the exit code is 3 when there is no violation.
 - **Items of an unknown kind.** A newer KiCad can write item kinds that HyperDRC does not
   know. Each one gives the note "unknown item kind" with its name, and the exit code is 3 when
@@ -1304,7 +1309,7 @@ Read these limits before you use one of these reports as a sign-off:
 - Silkscreen overlap and clearance and solder mask bridges.
 
 `items_not_checked` in the report's `stats` counts unread items on copper layers, the scaled
-footprints and the items of an unknown kind.
+footprints, items of an unknown kind and unchecked KiCad 11 board fields.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the
 order these are coming in. Beyond KiCad's bundled demos, `tools/corpus.py` also checks a weekly

@@ -75,7 +75,7 @@ inline std::string mutate_sexpr(std::string_view text, std::size_t max_size, std
     const std::vector<ListSpan> lists = nested_lists(text);
     if (lists.empty()) return {};
     std::minstd_rand rng(seed);
-    rng();  // the first number of near seeds is near too
+    rng.discard(1);  // Nearby seeds give similar first values.
     auto pick = [&] { return lists[rng() % lists.size()]; };
     // Some choices change nothing (two equal lists) or are not possible (a list and one in it).
     for (int attempt = 0; attempt < 16; ++attempt) {

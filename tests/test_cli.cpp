@@ -17,6 +17,7 @@
 #include "hd/cli.hpp"
 #include "hd/input.hpp"
 #include "hd/json.hpp"
+#include "hd/report.hpp"
 
 using namespace hd;
 using hd::test::Pcb;
@@ -2051,4 +2052,181 @@ TEST_CASE("cli: sliver check cannot clear a layer with copper text", "[cli][sliv
     Run r = run({"--input", in.string(), "--no-project", "--only", "copper_sliver", "-v"});
     CHECK(r.rc == kExitIncomplete);
     CHECK_THAT(r.err, ContainsSubstring("copper_sliver not fully checked"));
+}
+
+TEST_CASE("cli: KiCad 11 boards, projects and custom rules fail closed on unchecked features", "[cli][kicad11]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 20, 20);
+    p.segment(5, 5, 10, 5, 0.25, "F.Cu", "A", "t1")
+        .segment(10, 5, 5, 10, 0.25, "F.Cu", "A")
+        .segment(5, 10, 5, 5, 0.25, "F.Cu", "A");
+    p.raw("(grid_item xy (at 0 0) (spacing 1 1) (extent 10 10) (uuid \"gi\"))");
+    p.raw("(drill_map (uuid \"dm\") (layer \"User.Drawings\") (offset 0 0) (size 2) (span all))");
+    std::string text = p.str();
+    text.replace(text.find("20241229"), 8, "20261031");
+
+    auto clean_pcb = hd::test::write_tmp("k11_clean.kicad_pcb", text);
+    hd::test::write_tmp("k11_clean.kicad_pro", R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}], "net_chain_classes": {}, "net_chain_netclasses": {}}})");
+    const Run ok = run({"--input", clean_pcb.string(), "--report", "-"});
+    CHECK(ok.rc == kExitClean);
+    CHECK_THAT(ok.out, ContainsSubstring("\"complete\": true"));
+
+    // KiCad 11 project with net_chain_netclasses (string, array, or object) fails closed (exit 3),
+    // while empty arrays and empty objects stay complete (exit 0).
+    auto chain_pro = hd::test::write_tmp("k11_chain.kicad_pro",
+                                         R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}, {"name": "HV", "clearance": 1.0}], "net_chain_netclasses": {"CH1": "HV"}}})");
+    const Run proj_inc = run({"--input", clean_pcb.string(), "--project", chain_pro.string(), "--report", "-", "-v"});
+    CHECK(proj_inc.rc == kExitIncomplete);
+    CHECK_THAT(proj_inc.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(proj_inc.err, ContainsSubstring("net chain netclass assignments are not applied yet"));
+
+    auto chain_arr_pro = hd::test::write_tmp("k11_chain_arr.kicad_pro",
+                                             R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}], "net_chain_netclasses": {"CH1": ["HV"]}}})");
+    const Run proj_arr = run({"--input", clean_pcb.string(), "--project", chain_arr_pro.string(), "--report", "-"});
+    CHECK(proj_arr.rc == kExitIncomplete);
+    CHECK_THAT(proj_arr.out, ContainsSubstring("\"complete\": false"));
+
+    auto chain_obj_pro = hd::test::write_tmp("k11_chain_obj.kicad_pro",
+                                             R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}], "net_chain_classes": {"CH1": {"class": "HS"}}}})");
+    const Run proj_obj = run({"--input", clean_pcb.string(), "--project", chain_obj_pro.string(), "--report", "-"});
+    CHECK(proj_obj.rc == kExitIncomplete);
+    CHECK_THAT(proj_obj.out, ContainsSubstring("\"complete\": false"));
+
+    auto chain_empty_pro = hd::test::write_tmp("k11_chain_empty.kicad_pro",
+                                               R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}], "net_chain_classes": [], "net_chain_netclasses": {"CH1": []}}})");
+    const Run proj_empty = run({"--input", clean_pcb.string(), "--project", chain_empty_pro.string(), "--report", "-"});
+    CHECK(proj_empty.rc == kExitClean);
+    CHECK_THAT(proj_empty.out, ContainsSubstring("\"complete\": true"));
+
+    // KiCad 11 board whose only unchecked feature is a courtyard ellipse or elliptical arc fails closed (exit 3).
+    for (const char* crtyd_item : {
+             "(fp_ellipse (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (layer \"F.CrtYd\"))",
+             "(fp_ellipse_arc (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (start_angle 0) (end_angle 90) (layer \"B.CrtYd\"))"}) {
+        Pcb ce(false);
+        ce.edge_rect(0, 0, 20, 20);
+        ce.raw(std::string("(footprint \"L:CE\" (layer \"F.Cu\") (at 10 10) ") + crtyd_item + ")");
+        std::string ce_text = ce.str();
+        ce_text.replace(ce_text.find("20241229"), 8, "20261031");
+        auto ce_pcb = hd::test::write_tmp("k11_crtyd_ellipse.kicad_pcb", ce_text);
+        const Run cr = run({"--input", ce_pcb.string(), "--no-project", "--report", "-", "-v"});
+        CHECK(cr.rc == kExitIncomplete);
+        CHECK_THAT(cr.out, ContainsSubstring("\"complete\": false"));
+        CHECK_THAT(cr.out, ContainsSubstring("\"items_not_checked\": 1"));
+    }
+
+    // KiCad 11 board with unchecked feature (thieving zone + net_chains) fails closed, and is deterministic across thread counts.
+    Pcb inc(false);
+    inc.edge_rect(0, 0, 20, 20);
+    inc.segment(5, 5, 10, 5, 0.25, "F.Cu", "A", "t1")
+        .segment(10, 5, 5, 10, 0.25, "F.Cu", "A")
+        .segment(5, 10, 5, 5, 0.25, "F.Cu", "A");
+    inc.raw("(zone (net \"\") (layer \"F.Cu\") (uuid \"tz\") (fill yes (mode thieving) (thieving (type dots) (size 0.5) (gap 0.5))) (polygon (pts (xy 12 12) (xy 15 12) (xy 15 15))))");
+    inc.raw("(net_chains (net_chain (name \"CH1\") (members (net \"A\"))))");
+    std::string inc_text = inc.str();
+    inc_text.replace(inc_text.find("20241229"), 8, "20261031");
+    auto inc_pcb = hd::test::write_tmp("k11_inc.kicad_pcb", inc_text);
+    const Run r1 = run({"--input", inc_pcb.string(), "--no-project", "--report", "-", "--threads", "1"});
+    const Run r8 = run({"--input", inc_pcb.string(), "--no-project", "--report", "-", "--threads", "8"});
+    CHECK(r1.rc == kExitIncomplete);
+    CHECK(r8.rc == kExitIncomplete);
+    CHECK_THAT(r1.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r1.out, ContainsSubstring("\"items_not_checked\": 2"));
+
+    // KiCad 11 custom rule using customProperty() fails closed (not applied -> exit 3).
+    auto dru_pcb = hd::test::write_tmp("k11_dru.kicad_pcb", text);
+    hd::test::write_tmp("k11_dru.kicad_dru",
+                        "(version 1)\n(rule cp (condition \"A.hasCustomProperty('hv')\") (constraint clearance (min 1mm)))\n");
+    const Run dru_r = run({"--input", dru_pcb.string(), "--no-project", "--report", "-", "-v"});
+    CHECK(dru_r.rc == kExitIncomplete);
+    CHECK_THAT(dru_r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(dru_r.err, ContainsSubstring("hasCustomProperty"));
+
+    // KiCad 11 custom pad unsupported primitive, courtyard line endings, and custom pad line endings fail closed (exit 3).
+    for (const char* fp_body : {
+             "(pad \"1\" smd custom (at 0 0) (size 1 1) (layers \"F.Cu\") (options (clearance outline) (anchor rect)) "
+             "(primitives (gr_ellipse (center 0 0) (major_radius 1) (minor_radius 0.5) (rotation_angle 0))))",
+             "(fp_line (start -1 -1) (end 1 -1) (stroke (width 0.05)) (start_shape arrow (length 0.5) (width 0.5)) (layer \"F.CrtYd\"))"
+             "(fp_line (start 1 -1) (end 0 1) (stroke (width 0.05)) (layer \"F.CrtYd\"))"
+             "(fp_line (start 0 1) (end -1 -1) (stroke (width 0.05)) (layer \"F.CrtYd\"))",
+             "(pad \"1\" smd custom (at 0 0) (size 1 1) (layers \"F.Cu\") (options (clearance outline) (anchor rect)) "
+             "(primitives (gr_line (start 0 0) (end 2 0) (stroke (width 0.2)) (start_shape arrow (length 0.5) (width 0.5)))))"}) {
+        Pcb k11_fp(false);
+        k11_fp.edge_rect(0, 0, 20, 20);
+        k11_fp.raw(std::string("(footprint \"L:K11FC\" (layer \"F.Cu\") (at 10 10) ") + fp_body + ")");
+        std::string fc_text = k11_fp.str();
+        fc_text.replace(fc_text.find("20241229"), 8, "20261031");
+        auto fc_pcb = hd::test::write_tmp("k11_fail_closed.kicad_pcb", fc_text);
+        CAPTURE(fp_body);
+        const Run fc = run({"--input", fc_pcb.string(), "--no-project", "--report", "-", "-v"});
+        CHECK(fc.rc == kExitIncomplete);
+        CHECK_THAT(fc.out, ContainsSubstring("\"complete\": false"));
+        CHECK_THAT(fc.out, ContainsSubstring("\"items_not_checked\": 1"));
+    }
+}
+
+TEST_CASE("cli: KiCad 11 notes survive --only and repeated --serve checks", "[cli][incremental][kicad11]") {
+    const auto file = (fs::path(HD_SOURCE_DIR) / "fuzz/corpus/kicad11.kicad_pcb").string();
+    for (const bool selected : {false, true}) {
+        CAPTURE(selected);
+        std::vector<std::string> args{"--threads", "8", "--no-project"};
+        if (selected) args.insert(args.end(), {"--only", "track_width"});
+        auto once = args;
+        once.insert(once.end(), {"--input", file, "--report", "-"});
+        const Run checked = run(once);
+        REQUIRE(checked.rc == kExitIncomplete);
+        CHECK_THAT(checked.out, ContainsSubstring("\"complete\": false"));
+        CHECK_THAT(checked.out, ContainsSubstring("\"items_not_checked\": 9"));
+        args.push_back("--serve");
+        const auto request = "{\"op\":\"check\",\"input\":" + json_string(file) + "}\n";
+        const Run served = run_stdin(args, "{\"op\":\"hello\",\"version\":1}\n" + request + request + "{\"op\":\"quit\"}\n");
+        REQUIRE(served.rc == kExitClean);
+        std::istringstream lines(served.out);
+        std::string line;
+        REQUIRE(std::getline(lines, line));
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE(std::getline(lines, line));
+            const auto reply = parse_json(line);
+            REQUIRE(reply.get("exit_code"));
+            CHECK(reply.get("exit_code")->number == kExitIncomplete);
+            CHECK_THAT(line, ContainsSubstring("\"complete\": false"));
+            CHECK_THAT(line, ContainsSubstring("\"items_not_checked\": 9"));
+            CHECK_THAT(line, ContainsSubstring("custom properties not checked yet (2 times"));
+            CHECK_THAT(line, ContainsSubstring("guard zones not checked yet"));
+        }
+    }
+}
+
+TEST_CASE("cli: --serve updates KiCad 11 notes on single segment and zone edits", "[cli][incremental][kicad11]") {
+    auto text = [](const std::string& track, const std::string& zone) {
+        Pcb p(false);
+        p.raw("(segment (start 0 0) (end 2 0) (layer F.Cu) (net A) (width 0.25) (uuid a1) " + track + ")");
+        p.segment(2, 0, 0, 2, 0.25, "F.Cu", "A", "a2").segment(0, 2, 0, 0, 0.25, "F.Cu", "A", "a3");
+        p.raw("(zone (net A) (layer F.Cu) (uuid a4) (polygon (pts (xy 3 3) (xy 4 3) (xy 4 4))) " + zone + ")");
+        auto board = p.str();
+        board.replace(board.find("20241229"), 8, "20261031");
+        return board;
+    };
+    const auto plain = text("", "(fill yes)");
+    const auto property = text("(custom_property k v)", "(fill yes)");
+    const auto thieving = text("", "(fill yes (mode thieving))");
+    const auto zone_property = text("", "(fill yes) (custom_property k v)");
+    std::string requests = "{\"op\":\"hello\",\"version\":1}\n";
+    for (const auto& board : {plain, property, plain, thieving, zone_property, plain})
+        requests += "{\"op\":\"check_text\",\"project\":null,\"rules\":null,\"bytes\":" + std::to_string(board.size()) + "}\n" + board + "\n";
+    const auto served = run_stdin({"--serve", "--threads", "1"}, requests + "{\"op\":\"quit\"}\n");
+    REQUIRE(served.rc == kExitClean);
+    std::istringstream lines(served.out);
+    std::string line;
+    REQUIRE(std::getline(lines, line));
+    for (const std::string note : {"", "custom properties", "", "copper thieving zones", "custom properties", ""}) {
+        REQUIRE(std::getline(lines, line));
+        REQUIRE(std::getline(lines, line));
+        INFO(line);
+        const auto reply = parse_json(line);
+        REQUIRE(reply.get("exit_code"));
+        CHECK(reply.get("exit_code")->number == (note.empty() ? kExitClean : kExitIncomplete));
+        CHECK_THAT(line, ContainsSubstring(note.empty() ? "\"complete\": true" : "\"complete\": false"));
+        CHECK_THAT(line, ContainsSubstring(note.empty() ? "\"items_not_checked\": 0" : "\"items_not_checked\": 1"));
+        if (!note.empty()) CHECK_THAT(line, ContainsSubstring(note + " not checked yet"));
+    }
 }
