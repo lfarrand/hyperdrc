@@ -456,6 +456,16 @@ class GeneratorTests(Tmp):
         self.assertEqual(len(sides), 4)
         self.assertTrue(50 <= count <= 100, count)
 
+    def test_grooves_keep_net_tie_pads_without_drawn_copper(self):
+        for seed in (71, 76, 114):
+            case = pf.generate(seed)
+            self.assertIn("min_groove_width", case.rules)
+            ties = [item for item in case.items if "net_tie_pad_groups" in item]
+            self.assertTrue(ties)
+            for tie in ties:
+                self.assertIn("(pad ", tie)
+                self.assertNotRegex(tie, r"\(fp_(line|arc|circle|rect|poly) ")
+
     def test_seeds_of_earlier_nightly_runs_have_no_groove_width(self):
         with open(os.path.join(ROOT, "tools", "parity_seeds.json"), encoding="utf-8") as f:
             text = f.read()
@@ -471,6 +481,12 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    def test_neck_boards_keep_custom_pad_arcs_separate(self):
+        for seed in (42, 107, 104060953, 104064211):
+            case = pf.generate(seed)
+            self.assertTrue(any("(primitives " in item and "(gr_arc " in item for item in case.items))
+            self.assertNotIn("min_connection", case.rules)
+
     @before_drawing_checks
     def test_connection_width(self):
         deltas = set()

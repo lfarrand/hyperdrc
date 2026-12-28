@@ -25,12 +25,15 @@ struct OutlineFault {
 
 struct OutlineResult {
     std::vector<OutlineFault> faults;
+    // When requested for silk clipping, the board outlines followed by their holes.
+    std::vector<std::vector<Vec>> rings;
+    std::size_t outer_count = 0;
     bool no_outline = false;      // nothing on Edge.Cuts: the finding is about the board
     std::vector<std::string> not_checked;  // parts of the test not evaluated, and why
 };
 
 // max_error: the project's largest arc to chord error, nm (Rules::max_error).
-OutlineResult check_outline(const Board& board, int max_error);
+OutlineResult check_outline(const Board& board, int max_error, bool collect_rings = false);
 
 // nanoflann's k nearest points, as KiCad's outline build calls it (exposed for tests): equal
 // distances come in the order the search meets them, which picks the items of a finding.

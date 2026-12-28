@@ -2078,6 +2078,28 @@
         "track_dangling/warning": 1
       }
     },
+    "courtyard_strip": {
+      "why": "A footprint tested against its own back courtyard uses triangles. The 5 um inset leaves widths of 10, 50 and 52 nm. Only the last two have triangles.",
+      "kicad": {
+        "items_not_allowed/error": 2,
+        "nonmirrored_text_on_back_layer/warning": 3
+      }
+    },
+    "outline_cutouts": {
+      "why": "Two nested cutouts cross. KiCad reports their intersection once and combines the cutouts before checking the remaining outline, including an island inside a third cutout.",
+      "kicad": {
+        "invalid_outline/error": 1
+      }
+    },
+    "zone_query_assertion": {
+      "why": "The zone assertion asks about the outline before clearance and disallow ask about the saved fill. KiCad 10.0.9 reuses the outline answer in all three providers (seed 104063293).",
+      "kicad": {
+        "assertion_failure/error": 1,
+        "isolated_copper/warning": 1,
+        "items_not_allowed/error": 1,
+        "track_dangling/warning": 1
+      }
+    },
     "zone_query_track": {
       "why": "A track inside the pour outline makes KiCad 10.0.9 on Ubuntu test that outline for clearance. The keepout check uses the result although the saved fill stops at the boundary. At 0.1205 mm the track passes the 0.12 mm area rule. The 0.2 mm net class rule would give a clearance error. This preserves both results from seed 104063293 on PR #49.",
       "kicad": {

@@ -2974,6 +2974,32 @@ def zone_query(name, both, track=False):
     return b
 
 
+def courtyard_strip():
+    """Deflating the three courtyards leaves 10, 50 and 52 nm."""
+    b = Board("courtyard_strip", dru="""(version 1)
+(rule strip (condition "A.insideBackCourtyard('A')") (constraint disallow footprint))
+""").outline(0, 0, 40, 20)
+    for i, half in enumerate((0.005005, 0.005025, 0.005026)):
+        b.footprint(f"C{i}", 8 + 10*i, 10, 180, [], back=True, extra=courtyard(b, -2, -half, 2, half))
+    return b
+
+
+def outline_cutouts():
+    """Two crossing holes, and a separate island inside a third hole."""
+    b = Board("outline_cutouts").outline(0, 0, 50, 50)
+    return b.outline(2, 2, 8, 8).outline(5, 5, 10, 10).outline(20, 20, 40, 40).outline(22, 22, 25, 25)
+
+
+def zone_query_assertion():
+    """The assertion stores the outline answer before clearance and the implicit keepout."""
+    b = zone_query("zone_query_assertion", False, track=True)
+    b.dru = """(version 1)
+(rule q (condition "A.intersectsKeepout('cut')") (constraint clearance (min 0.12mm)))
+(rule a (condition "A.Type == 'Zone'") (constraint assertion "!A.intersectsArea('cut')"))
+"""
+    return b
+
+
 def zone_query_track():
     return zone_query("zone_query_track", False, track=True)
 
@@ -6982,7 +7008,7 @@ BOARDS = ARC_BOARDS + [
     zone_ties, lengths, skews, from_to, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,
     netclass_priority_schema4, netclass_priority_schema3, long_net_patterns, via_over_via, arc_touch, colocated, custom_rules, pad_shapes,
     padstacks, footprint_faults, pad_rules, pad_holes, annular_max, annular_odd, annular_ovals, annular_sides, via_types, uvia_default_unset,
-    uvia_no_classes, zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,
+    uvia_no_classes, courtyard_strip, outline_cutouts, zone_query_assertion, zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,
     zone_query_paths, zone_query_tracks, codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts,
     crossing_no_holes, fuzz_found, no_hole_to_hole, hole_spacing_limit, hole_ties, filled_edge_cuts, bus_clearances, rule_rect_properties,
     zone_islands, straight_graphics, literal_classes, numeric_pad_net, rule_stack, arc_rect_overlap, arc_centres, turned_pads, pad_circles,

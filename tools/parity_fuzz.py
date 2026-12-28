@@ -1407,8 +1407,9 @@ class Gen:
         """Add a narrow track between pads after all earlier random choices.
         The two sides of a neck have a total allowance of 12 um."""
         r = random.Random(self.c.seed * 2654435761 + 180)
-        # Custom pads here have stroked arcs. Their copper polygon is not yet supported.
-        if r.random() >= 0.3 or any(" smd custom " in item for item in self.c.items):
+        # Stroked arcs in any custom pad or padstack layer lack a connection
+        # width polygon. Keep testing the pads, and test necks on supported shapes.
+        if r.random() >= 0.3 or any("(primitives " in item and "(gr_arc " in item for item in self.c.items):
             return
         x, y = self.cell()
         width = r.choice([100000, 150000, 200000])
@@ -1782,6 +1783,10 @@ class Gen:
         if self.c.profiles or bench.UNCOUPLED in self.c.severities:
             layers = []
         graphics = [self.odd_graphic(r, "fp", ' (layer "%s") (uuid "%s")' % (layer, self.c.uuid()), reach=1900000) for layer in layers]
+        # The groove pass adds a creepage rule after pad_checks. Keep the pad
+        # groups and the same random draws, without unsupported drawn copper.
+        if self.groove_rng() is not None:
+            graphics = []
         pads = []
         for i, n in enumerate(numbers):
             shape = r.choice(["rect", "oval", "circle", "roundrect"])
