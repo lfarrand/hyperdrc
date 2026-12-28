@@ -119,6 +119,20 @@ class CheckReportTests(unittest.TestCase):
             lf = dict(f, type=kind, description="Track length out of range (rule 'r' max length 5.0000 mm; actual 6.0000 mm)")
             self.assertEqual(self.same([lf], [dict(lf, items=lf["items"][::-1])]), (1, []))
 
+    def test_uncoupled_witness_order_is_fixed_only_between_nets(self):
+        f = finding(bench.UNCOUPLED)
+        def reversed_items():
+            return dict(f, items=f["items"][::-1])
+        self.assertTrue(self.same([f], [reversed_items()])[1])
+        f["items"][0]["description"] = "Track [D[0]+] on F.Cu"
+        f["items"][1]["description"] = "Track [D[1]+] on F.Cu"
+        self.assertTrue(self.same([f], [reversed_items()])[1])
+        f["items"][1]["description"] = "Track [D[0]+] on B.Cu"
+        self.assertEqual(self.same([f], [reversed_items()]), (1, []))
+        moved = copy.deepcopy(reversed_items())
+        moved["items"][0]["pos"]["x"] += 1
+        self.assertTrue(self.same([f], [moved])[1])
+
     def test_different(self):
         f = finding()
         for change in (dict(severity="warning"), dict(description="Clearance violation (rule 'x' clearance 0.2000 mm; actual 0.1000 mm)"),

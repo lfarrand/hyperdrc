@@ -10,6 +10,8 @@ track errors). tools/bench.py compares which findings there are. This compares w
 about each finding that both have: the severity, the description, and the text, position and order
 of its items. The header must be the same too, but for the date and the list of ignored checks.
 Both reports must agree with KiCad's schema (tests/schemas/drc.v1.json).
+Items from pointer sets are compared independent of heap order. For uncoupled
+lengths only items on the same net can change order.
 
 Two things are not compared:
 - the distance after "actual". KiCad measures some shapes as polygons, and gives the overlap of two
@@ -60,6 +62,12 @@ def said(finding):
     # so their order depends on heap addresses. Compare the exact items independent of order.
     if finding["type"] in ("length_out_of_range", "skew_out_of_range", "too_many_vias", "connection_width"):
         items.sort()
+    elif finding["type"] == bench.UNCOUPLED and len(items) == 2:
+        # KiCad takes the first item from each of two pointer sets, positive
+        # then negative. With only one net both witnesses come from its set.
+        nets = [re.search(r"\[(.+)\] on ", item[1]) for item in items]
+        if all(nets) and nets[0][1] == nets[1][1]:
+            items.sort()
     return (finding["severity"], ACTUAL.sub("", finding["description"]), items)
 
 
