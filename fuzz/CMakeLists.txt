@@ -1,5 +1,6 @@
 add_executable(fuzz_board fuzz_board.cpp)
 target_link_libraries(fuzz_board PRIVATE hd_core)
+target_include_directories(fuzz_board PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(fuzz_board PRIVATE -fsanitize=fuzzer,address,undefined)
 target_link_options(fuzz_board PRIVATE -fsanitize=fuzzer,address,undefined)
 add_executable(fuzz_rules fuzz_rules.cpp)

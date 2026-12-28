@@ -461,7 +461,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `A.intersectsCourtyard('A')` for a footprint in its own courtyard. KiCad's old names
   `memberOf()`, `insideCourtyard()`, `insideFrontCourtyard()` and `insideBackCourtyard()` work too. The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
-  `track_width`, `connection_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
+  `physical_clearance`, `physical_hole_clearance`, `track_width`, `connection_width`,
+  `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
   `track_segment_length`, `length`, `skew` (group and `within_diff_pairs`), `via_count`,
   `diff_pair_gap`, `diff_pair_uncoupled`, `via_dangling` (its severity only), `zone_connection`,
   `min_resolved_spokes`, `thermal_relief_gap`, `text_height`, `text_thickness`, `courtyard_clearance`, `disallow` and `creepage`
@@ -480,12 +481,21 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `Orientation` unapplied. These properties need the dimension settings.
   Text rules can use `A.Width`, `A.Height`, `A.Thickness`, `A.Auto_Thickness`,
   `A.Bold`, `A.Italic`, `A.Mirrored` and `A.Knockout`. Area conditions on text
-  need the character shapes and make the check incomplete. A rule using
-  something HyperDRC can't evaluate yet (text variables, time-domain `length` or `skew` limits, ...)
-  is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
+  need the character shapes. A `disallow` rule can use the strokes of supported
+  characters or verified saved glyphs. The check is incomplete if the condition
+  needs geometry that HyperDRC cannot read. The report lists rules that HyperDRC
+  cannot apply, including time limits on `length` or `skew`. If there are no active
+  findings, an incomplete check gives exit code 3.
   Use a nonempty string for a group, sheet, component class, area, courtyard or footprint name. An empty name, a missing name,
   a property such as `A.Reference` or a single number without units can invalidate the file.
   A function call with more than 100 arguments invalidates the file.
+  A `physical_clearance` rule sets the gap between shapes on a common layer,
+  even on the same net. A `physical_hole_clearance` rule measures from a drill
+  to the other shape. Look for `clearance` and `hole_clearance` in the report.
+  Use `disallow text graphic` to prohibit both kinds. A layer pattern such as
+  `"*.SilkS"` restricts the rule to the two silkscreens. Use
+  `A.intersectsArea('legend')` to restrict the rule to a named area.
+  HyperDRC expands variables on each rule line before it reads the rule.
   `--rules FILE` reads a different file, and `--no-custom-rules` ignores the file.
   `getField()` gives the text of a field only if the item is a footprint, as in KiCad 10. Use it
   in a rule such as `disallow footprint`. For a pad, a track, a via or a zone it gives an empty
@@ -1138,7 +1148,10 @@ wall time in seconds (`total`), and the seconds spent in each stage, in this ord
 | `zones` | zone fills against the shapes, zone against zone, copper slivers and copper connection width |
 | `single_item_checks` | track widths, via diameters, drills, annular rings, hole sizes, track angles and lengths, bored track ends, off-centre via ends |
 | `dangling` | tracks and vias that connect to nothing |
-| `keepouts` | rule areas and `disallow` rules |
+| `keepouts`, `disallow_drawings`, `disallow_wildcards` | rule areas and `disallow` rules for text and graphics |
+| `physical`, `physical_inner`, `physical_zones` | physical clearance between shapes and from drills |
+| `text_variables`, `text_sheet`, `text_ignore` | unresolved variables and the messages from `${DRC_WARNING ...}` and `${DRC_ERROR ...}` |
+| `rule_file_accept`, `rule_file_reject` | rule selection and fallback to board limits |
 | `courtyards` | footprint courtyard building, overlaps, and holes inside courtyards |
 | `creepage` | creepage: the board as a surface, and the shortest paths between nets |
 | `sort` | ordering, de-duplication and severities |
@@ -1288,8 +1301,9 @@ Read these limits before you use one of these reports as a sign-off:
   tables, dimensions, targets and barcodes. The report lists these items.
 - **Creepage along copper graphics and text**: the report says that creepage is not fully
   checked.
-- Custom `disallow text` rules, and `disallow graphic` rules that are not limited to copper
-  layers (`(layer "F.Cu")`, for example). The report lists them as not applied.
+- Physical clearance on unread shapes, including text on a selected layer.
+  The report marks the check incomplete if the rule can use these shapes.
+- Text variables in a custom drawing sheet. HyperDRC checks the default sheet.
 - An assertion that can fail on text or graphics that the checker cannot
   evaluate is partly applied (section 5b).
 - **Net-tie footprints.** The report marks the check incomplete for unread

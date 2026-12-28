@@ -1,0 +1,33 @@
+(kicad_pcb
+	(version 20241229)
+	(generator "hyperdrc-tests")
+	(generator_version "9.0")
+	(general
+		(thickness 1.6)
+		(legacy_teardrops no)
+	)
+	(paper "A4")
+	(layers
+		(0 "F.Cu" signal)
+		(2 "B.Cu" signal)
+		(5 "F.SilkS" user "F.Silkscreen")
+		(7 "B.SilkS" user "B.Silkscreen")
+		(1 "F.Mask" user)
+		(3 "B.Mask" user)
+		(25 "Edge.Cuts" user)
+		(31 "F.CrtYd" user "F.Courtyard")
+		(29 "B.CrtYd" user "B.Courtyard")
+		(35 "F.Fab" user)
+		(33 "B.Fab" user)
+	)
+	(setup
+		(pad_to_mask_clearance 0)
+	)
+	(net 0 "")
+	(gr_rect (start 0 0) (end 90 40) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") (uuid "120ae213-dec1-50f6-8ff8-ebbecefc67dc"))
+	(title_block (title "${DRC_ERROR title}") (company "{dollar}{UNKNOWN}") (rev "${MISSING}") (comment 1 "${DRC_WARNING comment}") (comment 2 "\\${UNKNOWN}") (comment 3 "\\${${KEY}}") (comment 5 "${UNUSED}"))
+	(table (column_count 1) (uuid "23d80323-0f47-5747-a8f5-3cb7cd6ebee5") (layer "F.Fab") (border (external yes) (header no) (stroke (width 0.1) (type solid))) (separators (rows no) (cols no)) (column_widths 60) (row_heights 6 6 6) (cells
+		(table_cell "${ROW} ${COL} ${ADDR}" (start 10 8) (end 70 14) (margins 0 0 0 0) (span 1 1) (layer "F.Fab") (uuid "42d3c904-ee77-5749-8346-94e07d722197") (effects (font (size 1 1) (thickness 0.15))))
+		(table_cell "${BAD}" (start 10 14) (end 70 20) (margins 0 0 0 0) (span 1 1) (layer "F.Fab") (uuid "a865bc7c-262b-5302-8cd0-c586c49d36f4") (effects (font (size 1 1) (thickness 0.15))))
+		(table_cell "${DRC_WARNING cell}" (start 10 20) (end 70 26) (margins 0 0 0 0) (span 1 1) (layer "F.Fab") (uuid "c0f11a72-017d-5002-b625-a2e97dcb9e56") (effects (font (size 1 1) (thickness 0.15))))))
+)

@@ -57,7 +57,13 @@ enum class Constraint : std::uint8_t {
     Other,
 };
 const char* constraint_name(Constraint c);
-// Whether HyperDRC checks this constraint type (Other and the physical ones: not yet).
+// The board indexes drawings after the copper stack. Its layer list can
+// extend past 63. Use a separate range for the physical provider's mask.
+inline constexpr int kTechnicalBase = 128;
+int technical_layer(std::string_view name);
+std::string_view technical_name(int layer);
+
+// Whether HyperDRC checks this constraint type.
 bool constraint_checked(Constraint c);
 
 // Disallow flags, as KiCad's (DRC_DISALLOW_*).
@@ -81,7 +87,7 @@ inline constexpr std::uint32_t kAnyVia = kThroughVias | kMicroVias | kBlindVias 
 
 // What a condition can ask about one item. The checker fills one per item (or per kind of
 // item: conditions see nothing else, so items with equal RuleItems get equal answers).
-enum class RuleItemType : std::uint8_t { Track, Arc, Via, Pad, Zone, Footprint, Graphic, Text, TextBox, Dimension, Leader, TableCell, Other };
+enum class RuleItemType : std::uint8_t { Track, Arc, Via, Pad, Zone, Footprint, Graphic, Text, TextBox, Dimension, Leader, TableCell, Table, Barcode, Other };
 
 struct Text;
 struct Board;
@@ -108,7 +114,11 @@ struct RuleItem {
     const Board* board = nullptr;
     std::size_t index = 0;
     bool edge = false;
-    const Text* text = nullptr;  // set only for text constraints
+    const Text* text = nullptr;
+    int mask_layer = -1;  // a graphic can also have a solder mask opening
+    // One answer per area call. Only used while evaluating a drawing.
+    const std::vector<std::optional<bool>>* drawing_areas = nullptr;
+    bool* unknown_area = nullptr;
     RuleItemType type = RuleItemType::Other;
     bool connected = false;  // tracks, vias, pads, copper zones, the board's copper graphics (a net, possibly "no net")
     bool net_props = false;  // graphics: Net, NetName and NetClass are defined, connected or not
@@ -305,10 +315,9 @@ struct DruRule {
     std::optional<Condition> condition;
     // Why the rule can't be applied (empty: it can, or it has nothing HyperDRC checks).
     std::vector<std::string> not_applied;
-    // KiCad can reuse these conditions for a keepout. The physical distances
-    // themselves remain outside the scope of the checker.
     bool physical_area_query() const;
-    bool checked() const;             // has a constraint that affects a check
+    bool physical() const;
+    bool checked() const;             // has a constraint of a type HyperDRC checks
     bool applied() const { return checked() && not_applied.empty(); }
     bool incomplete() const { return !not_applied.empty() && (checked() || physical_area_query()); }
     // Only assertions: the rule sets no distance, size or keepout.

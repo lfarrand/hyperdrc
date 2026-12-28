@@ -463,6 +463,16 @@ static int test_edits_rules_options_and_determinism(void) {
     CHECK(strstr(j1, "\"track_width\"") != NULL);
     hd_free(j1);
 
+    /* The rule changed but the caller did not submit the board again. */
+    {
+        const char* ban = "(version 1) (rule edge (layer Edge.Cuts) (constraint disallow graphic))";
+        CHECK(hd_session_set_rules(s, kProject, strlen(kProject), ban, strlen(ban)) == HD_OK);
+        CHECK(hd_session_check(s, &j1, NULL) == HD_VIOLATIONS && j1 != NULL);
+        CHECK(strstr(j1, "\"type\": \"items_not_allowed\"") != NULL);
+        hd_free(j1);
+        CHECK(hd_session_set_rules(s, kProject, strlen(kProject), kStrictDru, strlen(kStrictDru)) == HD_OK);
+    }
+
     /* Timing option emits "timing" object; no_custom_rules disables strict rule */
     opt.emit_timing = 1;
     opt.no_custom_rules = 1;

@@ -79,6 +79,7 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench  # noqa: E402
 import schematic  # noqa: E402
+import rule_parity  # noqa: E402
 
 NAMESPACE = uuid.UUID("2b7d8a52-55f1-4d0c-9c1e-5a3f8f0d4e61")
 EPS_NM = 500                                   # KiCad's DRCEpsilon
@@ -2432,12 +2433,16 @@ class Gen:
             return (f'(layer "{layer}") (uuid "{c.uuid()}") '
                     f'(effects (font (size {height} {width}) {pen} {bold}) {mirror})')
 
+        # A separate UUID keeps all later copper IDs stable.
+        line_id = uuid.uuid5(NAMESPACE, "%d/drawing" % c.seed)
         c.add(f'\t(gr_text "A" (at 4 4) {style("B.SilkS")})')
         c.add(f'\t(gr_text_box "B" (start 10 4) (end 15 8) {style("F.SilkS")})')
         hide = r.choice(["", "(hide yes)"])
         c.add(f'\t(footprint "test:Text" (layer "F.Cu") (uuid "{c.uuid()}") (at 20 4 90)\n'
               f'\t\t(property "Reference" "TXT1" (at 0 0) {hide} {style("B.Fab")})\n'
               f'\t\t(fp_text user "C" (at 0 4) {style("F.SilkS")})\n'
+              f'\t\t(fp_line (start 0 6) (end 6 6) (stroke (width 0.1) (type default)) '
+              f'(layer "B.SilkS") (uuid "{line_id}"))\n'
               f'\t\t(fp_text_box "D" (start 0 8) (end 5 12) {style("B.SilkS")}))')
         if r.choice([False, True]):
             c.dru.append('(rule text (layer "B.Fab") (severity error) (constraint text_height (min 0.8mm)) '
@@ -2449,6 +2454,25 @@ class Gen:
             c.add(f'\t(gr_text_box "I" (start 30 4) (end 33 7) (layer "F.SilkS") (uuid "{c.uuid()}") '
                   '(effects (font (face "FreeMono") (size 1 1))) '
                   f'(render_cache "I" 0 (polygon (pts (xy 31 5) (xy {right} 5) (xy {right} 6) (xy 31 6)))))')
+
+        return True
+
+    def drawing_rules(self):
+        """Append variables and drawing rules after the older checks."""
+        c = self.c
+        r = random.Random(c.seed * 2654435761 + 71)
+        markers = ["${MISSING}", "${LAYER} ${TITLE} ${PROJECTNAME}", "${DRC_ERROR stop}",
+                   "${DRC_WARNING A}${DRC_WARNING A}", "${DRC_ERROR B}${DRC_WARNING C} ${MISSING}",
+                   r"\\${DRC_ERROR escaped}", "${TXT1:REFERENCE}", "${DRC_WARNING}"]
+        c.add(f'\t(gr_text "{r.choice(markers)}" (at 12 14) (layer "F.Fab") (uuid "{c.uuid()}"))')
+        layer = r.choice(["F.SilkS", "B.SilkS", "F.Fab"])
+        c.add(f'\t(gr_line (start 2 20) (end 8 20) (stroke (width 0.15) (type default)) '
+              f'(layer "{layer}") (uuid "{c.uuid()}"))')
+        severity = r.choice(["error", "warning", "ignore"])
+        c.dru.append(f'(rule text_draw (layer "{layer}") (severity {severity}) (constraint disallow graphic))')
+        target = r.choice(["B.SilkS", "B.Fab", "*.SilkS"])
+        cond = r.choice(["A.Type == 'Text Box'", "A.memberOfFootprint('TXT1')", "A.Layer == 'B.SilkS'"])
+        c.dru.append(f'(rule text_ban (layer "{target}") (condition "{cond}") (constraint disallow text))')
 
     def property_rules(self):
         """Vary a property without changing the old stream of board geometry."""
@@ -2488,6 +2512,19 @@ class Gen:
         self.c.add(f'\t(gr_poly (pts {pts}) (stroke (width 0) (type default)) (fill yes) '
                    f'(layer "{self.layer()}") (uuid "{self.c.uuid()}"))')
         self.r = saved_r
+
+    def physical(self):
+        """Put a track and a via on the same net. Both limits meet at the same offset."""
+        x, y = self.cell()
+        offset = 600000 + self.pick([-1, 0, 1, -1000, 1000])
+        layer = self.layer()
+        self.via((x, y), 600000, 300000, "PHYSICAL")
+        self.track((x - 1000000, y + offset), (x + 1000000, y + offset), 200000, layer, "PHYSICAL")
+        self.c.dru.append('(rule physical (layer "%s") (severity %s) '
+                          '(condition "A.NetName == \'PHYSICAL\' && B.NetName == \'PHYSICAL\'") '
+                          '(constraint physical_clearance (min 0.2mm)) '
+                          '(constraint physical_hole_clearance (min 0.35mm)))' % (layer, self.pick(["warning", "error"])))
+
     def build(self):
         self.outline()
         n_areas = self.r.randint(0, 2)
@@ -2522,7 +2559,7 @@ class Gen:
         self.tuning()
         self.skew_rule()
         self.graphics()
-        self.texts()
+        drawings = self.texts()
         self.property_rules()
 
         # Off-centre tracks on vias: drawn from a generator of their own after the rest.
@@ -2551,6 +2588,11 @@ class Gen:
         if not self.reserve_for_pads:
             self.zone_pairs()
         self.connection_width()
+        if drawings:
+            self.drawing_rules()
+        if self.extended:
+            self.r = random.Random(self.c.seed * 2654435761 + 61)
+            self.physical()
         return self.c
 
     # -- the minimum groove width --
@@ -2972,9 +3014,11 @@ def write_corpus(folder, cli, runner=subprocess.run):
 # (seed 104061128 on Linux when tcache_count=0 leaves LIFO fastbins active), or for all lengths
 # tried with the normal allocator (seed 103941488 on Linux, 1 to 15), so all three vary together.
 VARIANTS = list(zip(
-    [1, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110],
-    [0, 2, None, 1] * 3,
-    [0, None, None, None, None, None, None, None, 0, None, None, None],
+    # With physical rules, seed 0 also needs a larger tcache on Linux.
+    # The two vias in its cluster have no pad to set the net.
+    [1, 2, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110],
+    [0, 64, 2, None, 1] + [0, 2, None, 1] * 2,
+    [0, 0, None, None, None, None, None, None, None, 0, None, None, None],
 ))
 
 
@@ -3426,7 +3470,24 @@ def main(argv=None, runner=subprocess.run, api=None):
     i.add_argument("--summary", required=True)
     i.add_argument("--repo", required=True)
     i.add_argument("--run-url")
+    ru = sub.add_parser("rules", help="compare rule-file acceptance and rule selection with KiCad")
+    ru.add_argument("--hyperdrc", required=True)
+    ru.add_argument("--seeds", default="0:200", help="nonnegative seeds as start:stop or comma list (default 0:200)")
+    ru.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    ru.add_argument("--out", default="rule-parity-out", help="folder for failing seeds")
+    ru.add_argument("--json", help="write the summary here")
+    ru.add_argument("--markdown", help="write the summary as Markdown here")
+    ru.add_argument("--time-limit", type=float, help="stop starting seeds after this many seconds (and fail)")
     a = ap.parse_args(argv)
+    if a.cmd == "rules":
+        fwd = ["run", "--hyperdrc", a.hyperdrc, "--seeds", a.seeds, "--jobs", str(a.jobs), "--out", a.out]
+        if a.json:
+            fwd += ["--json", a.json]
+        if a.markdown:
+            fwd += ["--markdown", a.markdown]
+        if a.time_limit is not None:
+            fwd += ["--time-limit", str(a.time_limit)]
+        return rule_parity.main(fwd, runner=runner)
     if a.cmd == "gen":
         path = generate(a.seed).write(a.out)
         print(path)

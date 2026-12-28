@@ -652,11 +652,11 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK(ban.rc == kExitViolations);
     CHECK_THAT(ban.out, ContainsSubstring("2 violations (items_not_allowed: 2)"));
     CHECK_THAT(ban.out, ContainsSubstring("items_not_allowed: barred by rule 'ban'"));
-    // ... but texts aren't read, so a rule barring them isn't applied
+    // The board has no text.
     rules("(version 1)\n(rule ban (constraint disallow text))\n");
     Run txt = run({"--input", in.string(), "--clearance-um", "100", "-v"});
-    CHECK(txt.rc == kExitIncomplete);
-    CHECK_THAT(txt.err, ContainsSubstring("custom rule 'ban' (line 2) not applied: disallow text"));
+    CHECK(txt.rc == kExitClean);
+    CHECK_THAT(txt.err, ContainsSubstring("1 applied, 0 not applied"));
 
     // A rejected membership condition also disables the independent width rule.
     for (const std::string arg : {"1", "A.Reference", "''", ""}) {
@@ -711,8 +711,8 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK_THAT(nc.out, ContainsSubstring("\"complete\": false"));
     CHECK_THAT(run({"--help"}).out, ContainsSubstring("--creepage-kicad"));
 
-    // Physical distances are outside our scope, but a condition that can
-    // affect a keepout must not silently disappear.
+    // A physical rule can use an area condition. An unsupported selector
+    // must still prevent a clean report.
     rules("(version 1)\n(rule p (condition \"A.intersectsArea('A')\") (constraint physical_clearance (min 1mm)))\n");
     Run supported = run({"--input", in.string(), "--clearance-um", "100", "-v", "--report", "-"});
     CHECK(supported.rc == 0);
@@ -726,8 +726,8 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     rules("(version 1)\n(rule p (condition \"A.intersectsArea('cut')\") (constraint physical_clearance (min 1mm)))\n");
     Run distance = run({"--input", in.string(), "--clearance-um", "100", "-v", "--report", "-"});
     CHECK(distance.rc == kExitClean);
-    CHECK_THAT(distance.err, ContainsSubstring("0 applied, 0 not applied, 1 only with constraints"));
-    CHECK_THAT(distance.out, ContainsSubstring("\"status\": \"not checked\""));
+    CHECK_THAT(distance.err, ContainsSubstring("1 applied, 0 not applied, 0 only with constraints"));
+    CHECK_THAT(distance.out, ContainsSubstring("\"status\": \"applied\""));
     CHECK_THAT(distance.out, ContainsSubstring("\"complete\": true"));
     // an unreadable rule file is an error
     fs::remove(dru);
@@ -1185,6 +1185,74 @@ TEST_CASE("cli: a pad or a net tie that can't be fully checked keeps the exit co
     CHECK_THAT(both.err, ContainsSubstring("padstacks not fully checked"));
 }
 
+TEST_CASE("Custom rules can supply drawing keywords through text variables", "[cli][text]") {
+    const auto path = hd::test::write_tmp("cli_drawing_var.kicad_pcb", R"(
+         (kicad_pcb (version 20241229)
+             (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (35 "F.Fab" user))
+             (title_block (title "disallow"))
+             (gr_rect (start 0 0) (end 20 20) (layer Edge.Cuts))
+             (footprint "Lib:R" (at 10 10) (layer "F.Cu")
+               (property "Reference" "R1" (at 0 0) (layer "F.SilkS"))
+               (property "Value" "graphic" (at 0 1) (layer "F.Fab") (hide yes))
+               (fp_line (start 0 0) (end 1 0) (stroke (width 0.1)) (layer "F.Fab") (uuid "g1")))))");
+    hd::test::write_tmp("cli_drawing_var.kicad_pro", R"({"text_variables":{"BAN":"disallow","REST":"allow","TYPE":"graphic"}})");
+    auto check = [&](const std::string& type) {
+        hd::test::write_tmp("cli_drawing_var.kicad_dru", "(version 1)\n(rule ban (layer F.Fab) (constraint " + type + "))");
+        return run({"--input", path.string(), "--report", "-", "-q"});
+    };
+    for (const std::string syntax : {"disallow graphic", "disallow \"graphic\"", R"(disallow "graphi\143")",
+                                      "\n# comment\n disallow\tgraphic", "${BAN} graphic", "dis${REST} \"${TYPE}\"",
+                                      "${TITLE} graphic", "disallow ${R1:VALUE}", "dis@{}allow graphic",
+                                      "dis${}allow graphic", "dis${DRC_WARNING ignored}allow graphic"}) {
+        CAPTURE(syntax);
+        const auto r = check(syntax);
+        CHECK(r.rc == kExitViolations);
+        CHECK_THAT(r.out, ContainsSubstring("items_not_allowed"));
+        CHECK_THAT(r.out, ContainsSubstring("g1"));
+    }
+    for (const std::string syntax : {"Disallow graphic", "\"disallow\" graphic", "${UNKNOWN} graphic"})
+        CHECK(check(syntax).rc == kExitIncomplete);
+    const auto unsupported = check("${CURRENT_DATE} graphic");
+    CHECK(unsupported.rc == kExitIncomplete);
+    CHECK_THAT(unsupported.out, ContainsSubstring("custom rule text variables not fully checked"));
+}
+
+TEST_CASE("A project variable can override a saved board property with an empty value", "[cli][text]") {
+    const auto path = hd::test::write_tmp("cli_saved.kicad_pcb", R"(
+        (kicad_pcb (version 20241229)
+            (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (35 "F.Fab" user))
+            (gr_rect (start -2 -2) (end 5 5) (layer Edge.Cuts))
+            (property "TAIL" "allow") (property "KIND" "Graphic")
+            (gr_line (start 0 0) (end 1 0) (stroke (width 0.1)) (layer "F.Fab") (uuid "g1"))))");
+    hd::test::write_tmp("cli_saved.kicad_dru", R"((version 1)
+        (rule ban (layer F.Fab) (condition "A.Type == '${KIND}'") (constraint dis${TAIL} graphic)))");
+    for (const auto& value : {"Track", ""}) {
+        CAPTURE(value);
+        hd::test::write_tmp("cli_saved.kicad_pro", std::string(R"({"text_variables":{"KIND":")") + value + R"("}})");
+        CHECK(run({"--input", path.string()}).rc == kExitClean);
+        const auto r = run({"--input", path.string(), "--no-project", "--report", "-"});
+        CHECK(r.rc == kExitViolations);
+        CHECK_THAT(r.out, ContainsSubstring("items_not_allowed"));
+    }
+}
+
+TEST_CASE("Physical rules request technical graphics and fail closed on text", "[cli][physical]") {
+    Pcb p;
+    p.raw(R"((gr_line (start 0 0) (end 1 0) (stroke (width 0.1)) (layer "F.Fab") (uuid "g1"))
+             (gr_line (start 0 .2) (end 1 .2) (stroke (width 0.1)) (layer "F.Fab") (uuid "g2"))
+             (gr_text "note" (at 0 0) (layer "B.Fab")))");
+    auto path = hd::test::write_tmp("cli_physical.kicad_pcb", p.str());
+    hd::test::write_tmp("cli_physical.kicad_dru", "(version 1) (rule fab (layer F.Fab) (constraint physical_clearance (min 0.2mm)))");
+    Run r = run({"--input", path.string(), "--report", "-"});
+    REQUIRE(r.rc == 2);
+    CHECK_THAT(r.out, ContainsSubstring("F.Fab"));
+    CHECK_THAT(r.out, ContainsSubstring("g2"));
+    hd::test::write_tmp("cli_physical.kicad_dru", "(version 1) (rule fab (layer B.Fab) (constraint physical_clearance (min 0.2mm)))");
+    Run t = run({"--input", path.string(), "--report", "-"});
+    CHECK(t.rc == 3);
+    CHECK_THAT(t.out, ContainsSubstring("physical clearance not fully checked"));
+}
+
 TEST_CASE("cli: machining on a pad or via with no nearby copper is fully checked", "[cli]") {
     for (const std::string field : {"backdrill (size 1) (layers F.Cu B.Cu)", "tertiary_drill (size 1) (layers B.Cu F.Cu)",
                                     "front_post_machining counterbore (size 1) (depth 0.2)",
@@ -1576,7 +1644,8 @@ TEST_CASE("cli checks path order only when the rule reads the changed item", "[c
     // Only one of these tracks is on the graph-order path. Check both orders.
     CHECK(check("A.Width == 0.2mm && " + call, width, true) == kExitIncomplete);
     CHECK(check("A.Width == 0.4mm && " + call, width, true) == kExitIncomplete);
-    CHECK(check(call, "physical_clearance (min 0.8mm)", false) == kExitClean);
+    // Both routes touch the terminal pads. Physical clearance tests the same net.
+    CHECK(check(call, "physical_clearance (min 0.8mm)", true) == kExitViolations);
     // The other route can set a larger clearance. Only the narrow track
     // lies within 0.8 mm of the pad. Its gap exceeds the default clearance.
     const std::string clearance = "clearance (min 0.8mm)";
@@ -1601,17 +1670,17 @@ TEST_CASE("cli checks fromTo when a physical area query can affect a keepout", "
     auto in = write_board("path_area.kicad_pcb", p.str());
     const std::string a = "A.Type == 'Via' && A.fromTo('J1-1','J1-2')";
     const std::string query = a + " && B.intersectsArea('cut')";
-    auto check = [&](const std::string& condition, bool asked) {
+    auto check = [&](const std::string& condition, bool asked, bool distance = false) {
         for (const auto* kind : {"physical_clearance", "physical_hole_clearance"}) {
             CAPTURE(kind, condition);
             hd::test::write_tmp("path_area.kicad_dru",
                 "(version 1) (rule route (layer In1.Cu) (condition \"" + condition +
                 "\") (constraint " + kind + " (min 0.12mm)))");
             auto r = run({"--input", in.string(), "--report", "-"});
-            CHECK(r.rc == (asked ? kExitViolations : kExitClean));
-            CHECK((r.out.find("fromTo() selected different items") != std::string::npos) == asked);
+            CHECK(r.rc == (asked ? kExitViolations : distance ? kExitIncomplete : kExitClean));
+            CHECK((r.out.find("fromTo() selected different items") != std::string::npos) == (asked || distance));
             CHECK((r.out.find("\"type\": \"items_not_allowed\"") != std::string::npos) == asked);
-            CHECK_THAT(r.out, ContainsSubstring(asked ? "\"complete\": false" : "\"complete\": true"));
+            CHECK_THAT(r.out, ContainsSubstring((asked || distance) ? "\"complete\": false" : "\"complete\": true"));
         }
     };
     check(query, false);  // No saved pour.
@@ -1621,7 +1690,7 @@ TEST_CASE("cli checks fromTo when a physical area query can affect a keepout", "
                 (filled_polygon (layer "In1.Cu") (pts (xy 10 4) (xy 20 4) (xy 20 7) (xy 12 7)
                     (xy 12 13) (xy 20 13) (xy 20 16) (xy 10 16)))))");
     write_board("path_area.kicad_pcb", p.str());
-    check(a, false);  // Physical distances alone are outside the check.
+    check(a, false, true);  // The physical check reads the path even without an area call.
     check("A.Type == 'Track' && " + query, false);
     check(query, true);
     // A failed zone read stops both calls. A skipped read stops neither.

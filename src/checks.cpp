@@ -33,6 +33,8 @@ const std::vector<Check>& all_checks() {
         {vt::kFieldMismatch, kNetItems},
         {vt::kSymbolMismatch, kNetItems},
         {vt::kFootprintTypeMismatch, kNetItems},
+        {vt::kGenericError, kNetItems | kText},
+        {vt::kGenericWarning, kNetItems | kText},
         // Not reported for a pair that has a copper finding: it needs what clearance needs.
         {vt::kHoleClearance, kNetItems | kZoneFills},
         {vt::kHoleToHole, kNetItems},
@@ -73,6 +75,7 @@ const std::vector<Check>& all_checks() {
         {vt::kTrackWidth, kNetItems},
         {vt::kTracksCrossing, kNetItems},
         {vt::kUnconnected, kNetItems | kZoneFills | kText},
+        {vt::kUnresolved, kNetItems | kText},
         {vt::kViaDangling, kNetItems | kZoneFills | kText},
         {vt::kViaDiameter, kNetItems},
         {vt::kZonesIntersect, kNetItems},

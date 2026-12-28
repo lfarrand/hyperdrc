@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #include "hd/kicad_report.hpp"
+#include "text_vars.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -79,6 +80,9 @@ constexpr TypeInfo kTypes[] = {
     {"silk_overlap", "Silkscreen clearance"},
     {"silk_over_copper", "Silkscreen clipped by solder mask"},
     {"silk_edge_clearance", "Silkscreen clipped by board edge"},
+    {"unresolved_variable", "Unresolved text variable", true},
+    {"generic_warning", "Warning", true},
+    {"generic_error", "Error", true},
     {"text_height", "Text height out of range", true},
     {"text_thickness", "Text thickness out of range", true},
     {"mirrored_text_on_front_layer", "Mirrored text on front layer", true},
@@ -174,24 +178,28 @@ public:
             case ItemKind::Pad: return pad(at(b_.pads, r.index), net);
             case ItemKind::Zone: return zone(at(b_.zones, r.index), net);
             case ItemKind::Graphic: {
-                const auto& g = at(b_.graphics, r.index);
+                const auto& g = b_.graphic_item(static_cast<std::size_t>(r.index));
                 const char* name = g.geom.shape == GraphicShape::Line ? "Segment" : g.geom.shape == GraphicShape::Arc ? "Arc"
                                    : g.geom.shape == GraphicShape::Circle ? "Circle" : g.geom.shape == GraphicShape::Rect ? "Rectangle"
                                    : g.geom.shape == GraphicShape::Poly ? "Polygon" : "Curve";
-                std::string label = std::string(name) + " " + net_text(net);
+                if (g.kind == "barcode") return kicad_item_desc(g.kind, g.barcode_text, {}, g.footprint, net, layer(g.layer));
+                std::string label = name;
+                if (g.layer < kTechLayer) label += " " + net_text(net);
                 if (g.footprint >= 0) label += " of " + at(b_.footprints, g.footprint).reference;
                 return label + " on " + layer(g.layer);
             }
             case ItemKind::Text: {
-                const auto& t = at(b_.texts, r.index);
+                const auto& t = b_.text_item(static_cast<std::size_t>(r.index));
+                if (t.kind == Text::Table) return kicad_item_desc("table", {}, t.value, t.footprint, net, layer(t.layer));
+                const auto shown = displayed_text(t, b_, rules_);
                 if (t.footprint >= 0 && t.kind == Text::Plain) {
                     const auto& ref = at(b_.footprints, t.footprint).reference;
                     if (t.field == "Reference") return "Reference field of " + ref;
-                    return (t.field.empty() ? "Footprint text" : t.field + " field") + " of " + ref + " (" + t.value + ")";
+                    return (t.field.empty() ? "Footprint text" : t.field + " field") + " of " + ref + " (" + shown + ")";
                 }
                 const char* kind = t.kind == Text::Box ? "PCB text box" :
                                    t.kind == Text::Dimension || t.kind == Text::Leader ? "Dimension" : "PCB text";
-                return std::string(kind) + " '" + t.value + "' on " + layer(t.layer);
+                return std::string(kind) + " '" + shown + "' on " + layer(t.layer);
             }
             case ItemKind::Disabled: {
                 const DisabledItem& d = at(b_.disabled_items, r.index);
@@ -233,9 +241,9 @@ public:
                 return outline.empty() || outline[0].empty() ? Vec{} : outline[0][0];
             }
             case ItemKind::Graphic: {
-                return graphic_position(at(b_.graphics, r.index).geom);
+                return graphic_position(b_.graphic_item(static_cast<std::size_t>(r.index)).geom);
             }
-            case ItemKind::Text: return at(b_.texts, r.index).at;
+            case ItemKind::Text: return b_.text_item(static_cast<std::size_t>(r.index)).at;
             case ItemKind::Disabled: return at(b_.disabled_items, r.index).at;
             case ItemKind::Outline: return at(b_.outline, r.index).report_pos;
             case ItemKind::EdgeText: return at(b_.edge_texts, r.index).at;
@@ -252,8 +260,8 @@ public:
             case ItemKind::Edge: return at(b_.edges, r.index).uuid;
             case ItemKind::Pad: return at(b_.pads, r.index).uuid;
             case ItemKind::Zone: return at(b_.zones, r.index).uuid;
-            case ItemKind::Graphic: return at(b_.graphics, r.index).uuid;
-            case ItemKind::Text: return at(b_.texts, r.index).uuid;
+            case ItemKind::Graphic: return b_.graphic_item(static_cast<std::size_t>(r.index)).uuid;
+            case ItemKind::Text: return b_.text_item(static_cast<std::size_t>(r.index)).uuid;
             case ItemKind::Disabled: return at(b_.disabled_items, r.index).uuid;
             case ItemKind::Outline: return at(b_.outline, r.index).uuid;
             case ItemKind::EdgeText: return at(b_.edge_texts, r.index).uuid;
@@ -275,7 +283,7 @@ public:
             case ItemKind::Via: return at(b_.vias, r.index).net;
             case ItemKind::Pad: return at(b_.pads, r.index).net;
             case ItemKind::Zone: return at(b_.zones, r.index).net;
-            case ItemKind::Graphic: return at(b_.graphics, r.index).net;
+            case ItemKind::Graphic: return b_.graphic_item(static_cast<std::size_t>(r.index)).net;
             case ItemKind::Text:
             case ItemKind::Edge:
             case ItemKind::Disabled:
@@ -395,6 +403,12 @@ private:
 
     std::string layer(int l) const {
         if (l < 0) return "";
+        if (l >= kTechnicalBase) {
+            const auto name = technical_name(l);
+            for (const auto& [canonical, label] : b_.tech_layers)
+                if (canonical == name && !label.empty()) return label;
+            return std::string(name);
+        }
         if (l >= kTechLayer) {
             const auto other = static_cast<std::size_t>(l - kTechLayer);
             if (other >= b_.tech_layers.size()) return "";
@@ -802,7 +816,9 @@ KicadReport make_kicad_report(const Board& b, const Rules& rules, const DrcResul
         const List list = type ? type->list : List::Violations;
         const Source detail = d.detail(v);
         f.description = type ? type->title : v.type;
+        if (v.internal_clearance) f.description = "Internal clearance violation";
         if (v.type == vt::kViaCount) f.description = v.actual > v.required ? "Too many vias on a connection" : "Too few vias on a connection";
+        if (v.type == vt::kGenericError || v.type == vt::kGenericWarning) f.description = v.message;
         if (v.type == vt::kMissingProfile) f.description = v.rule_label;
         if (list == List::Parity && !v.message.empty()) f.description = v.message;
         if (!detail.name.empty()) f.description += " " + detail.name;
@@ -812,6 +828,11 @@ KicadReport make_kicad_report(const Board& b, const Rules& rules, const DrcResul
         const std::size_t witnesses = v.type == vt::kViaCount ? 1 : 2;
         for (std::size_t k = 0; k < v.items.size() && k < witnesses; ++k) {
             if (v.items[k].kind == ItemKind::Disabled && at(b.disabled_items, v.items[k].index).kicad_unnamed) continue;
+            if (v.items[k].kind == ItemKind::Text) {
+                const auto& t = b.text_item(static_cast<std::size_t>(v.items[k].index));
+                if (t.kind == Text::Cell || (!t.field.empty() && t.field != "Reference" && t.field != "Value") ||
+                    (t.hidden && t.field.empty())) continue;
+            }
             // BOARD::FillItemMap indexes board Zones() only, never footprint->Zones().
             if (v.items[k].kind == ItemKind::Zone && at(b.zones, v.items[k].index).footprint >= 0) continue;
             f.items.push_back({kicad_uuid(d.uuid(v.items[k])), d.item(v.items[k], d.net_of(v, k)), d.position(v.items[k])});

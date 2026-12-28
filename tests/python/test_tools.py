@@ -94,13 +94,13 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(bench.parse_sexpr('(net 1 #A)'), ["net", "1", "#A"])
 
     def test_checked_uuids(self):
-        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad", "fp", "old"})
+        self.assertEqual(bench.checked_uuids(BOARD), {"t1", "t2", "a1", "v1", "e1", "pad", "fp", "old", "silk"})
         self.assertEqual(bench.checked_uuids('(kicad_pcb x (segment (start 0 0)) (gr_line (layer)))'), set())
         self.assertEqual(bench.checked_uuids('(kicad_pcb (via (tstamp "old")))'), {"old"})
         curves = ('(kicad_pcb (gr_curve (layer "Edge.Cuts") (uuid "g")) (gr_curve (layer "F.Cu") (uuid "cu"))'
                   ' (gr_curve (layer "F.SilkS") (uuid "silk"))'
                   ' (footprint "C" (fp_curve (layer "Edge.Cuts") (uuid "f"))))')
-        self.assertEqual(bench.checked_uuids(curves), {"g", "f", "cu"})
+        self.assertEqual(bench.checked_uuids(curves), {"g", "f", "cu", "silk"})
         # empty lists, stray atoms, nested lists inside skipped and kept items, odd strings
         text = '(kicad_pcb () stray (zone (a (b "c)"))) (via blind (at 1 2) (net "x\\"y") (uuid "v2")) (gr_rect (uuid "r")))'
         self.assertEqual(bench.checked_uuids(text), {"v2", "r"})
@@ -108,8 +108,8 @@ class ScanTests(unittest.TestCase):
         fp = ('(kicad_pcb (footprint "R" (uuid "f") (property "Reference" "R1" (uuid "p0"))'
               ' (pad "1" smd rect (uuid "p1")) (fp_line (layer "Edge.Cuts") (uuid "e2"))'
               ' (fp_line (layer "F.SilkS") (uuid "s")) (fp_arc (uuid "nolayer")) (pad "2" (tstamp "p2")))) )')
-        self.assertEqual(bench.checked_uuids(fp), {"f", "p0", "p1", "e2", "p2", "nolayer"})
-        # graphics on copper layers, also with a solder mask opening, and text boxes
+        self.assertEqual(bench.checked_uuids(fp), {"f", "p0", "p1", "e2", "p2", "nolayer", "s"})
+        # graphics on all layers (copper, mask and silk), also with a solder mask opening, and text boxes
         cu = ('(kicad_pcb (gr_curve (layer "B.Cu") (uuid "c")) (gr_rect (layers "F.Cu" "F.Mask") (uuid "m"))'
               ' (gr_poly (layers "F.Mask") (uuid "x")) (gr_text_box "t" (layer "F.Cu") (uuid "y"))'
               ' (footprint "R" (fp_poly (layers "*.Cu") (uuid "q")) (fp_curve (layer "In1.Cu") (uuid "i"))'
@@ -138,7 +138,7 @@ class ScanTests(unittest.TestCase):
                     ' (gr_line (layers "B.Cu") (layer "F.SilkS") (uuid "c"))'
                     ' (gr_line (layer F.SilkS) (layers F.Mask) (uuid "d"))'
                     ' (gr_line (layer F.SilkS) (layers F.Cu) (uuid "e")))')
-        self.assertEqual(bench.checked_uuids(defaults), {"a", "b", "e"})
+        self.assertEqual(bench.checked_uuids(defaults), {"a", "b", "c", "d", "e"})
         self.assertEqual(list(bench.tokens('"open')), [("str", "open")])
         # KiCad 9 wrote some teardrop values without their "(". A text that says the same is a text.
         broken = '(kicad_pcb (footprint "R" (pad "1" smd rect (teardrops (curved_edges no)filter_ratio 0.9) (enabled yes)) (uuid "p1"))) (via (uuid "v")))'
@@ -501,6 +501,30 @@ class CompareTests(unittest.TestCase):
                                    {"uuid": "22222222-2222-2222-2222-222222222222"}])
                 ]), f)
             self.assertEqual(len(bench.read_report(p, kicad_board="b.kicad_pcb")["violations"]), 1)
+
+    def test_variable_messages_and_anonymous_fields(self):
+        scope = bench.checked_uuids('(kicad_pcb (gr_text "A" (uuid a)) (footprint "lib:X" '
+                                    '(property "Value" "V" (uuid v)) (property "Part" "P" (uuid p))) '
+                                    '(table (cells (table_cell "T" (uuid c)))))')
+        self.assertEqual(scope.anonymous_text, {"p", "c"})
+        self.assertTrue(bench.items_in_scope(scope, "generic_error", ["p", "a"]))
+        self.assertFalse(bench.items_in_scope(scope, "clearance", ["p"]))
+        marker = {"type": "generic_warning", "severity": "warning", "items": [{"uuid": "a"}],
+                  "description": "stop", "message": "stop"}
+        field = dict(marker, items=[{"uuid": "p"}])
+        cell = {"type": "unresolved_variable", "severity": "error", "items": [{"uuid": "c"}]}
+        ref = {"violations": [marker, marker, dict(field, items=[]), dict(cell, items=[]),
+                              dict(marker, items=[{"uuid": "outside"}])]}
+        ours = {"violations": [marker, marker, field, cell]}
+        self.assertEqual(bench.compare_reports(ref, ours, scope)["both"], 4)
+        self.assertEqual(bench.ledger(ref, scope)["total"], 1)
+        ours["violations"].pop(0)
+        self.assertEqual(bench.compare_reports(ref, ours, scope)["missed"], 1)
+        ours["violations"].append(dict(marker, severity="error"))
+        self.assertEqual(bench.compare_reports(ref, ours, scope)["severity_diff"], 1)
+        ours["violations"][-1]["message"] = "wrong"
+        result = bench.compare_reports(ref, ours, scope)
+        self.assertEqual((result["missed"], result["extra"]), (1, 1))
 
     def test_directed_angles(self):
         def angle(a, b, value, severity="error"):
@@ -1738,7 +1762,7 @@ class RunTests(unittest.TestCase):
         # The JSON reader checks the UUID format in KiCad reports.
         board = BOARD
         self.ids = {}
-        for i, name in enumerate(("t1", "t2", "v1", "a1", "silk", "e1"), 1):
+        for i, name in enumerate(("t1", "t2", "v1", "a1", "silk", "absent", "e1"), 1):
             self.ids[name] = "cd43282a-95c4-4790-848c-%012d" % i
             board = board.replace('"%s"' % name, '"%s"' % self.ids[name])
         with open(self.board, "w") as f:
@@ -1843,7 +1867,7 @@ class RunTests(unittest.TestCase):
         kicad = {"violations": [{"type": "clearance", "severity": "error", "items": self.items("t1", "t2")},
                                 {"type": "hole_clearance", "severity": "error", "items": self.items("v1", "t1")},
                                 {"type": "silk_overlap", "severity": "warning", "items": self.items("silk")}],
-                 "unconnected_items": [{"type": "unconnected_items", "severity": "error", "items": self.items("silk", "t1")}]}
+                 "unconnected_items": [{"type": "unconnected_items", "severity": "error", "items": self.items("absent", "t1")}]}
         row = bench.bench_board(self.board, "hd", self.out, "kicad-cli", ["-v"], self.fake_runner(ours, kicad))
         self.assertEqual(row["board"], "b")
         self.assertEqual(row["hyperdrc_counts"], {"clearance": 1})
@@ -1929,6 +1953,64 @@ class RunTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.dirname(seen["input"])))
         self.assertNotIn("kicad_rules", row)
 
+    def test_disallow_witnesses(self):
+        scope = bench.checked_uuids("""(kicad_pcb
+          (gr_line (layer F.Fab) (uuid line)) (barcode (uuid code)) (table (uuid tab))
+          (footprint x (uuid f) (property "Reference" "X1" (uuid ref))
+            (fp_rect (layer F.SilkS) (uuid rect)) (property "Hidden" "Y" (uuid h))))""")
+        for uid in ("line", "rect", "code", "tab", "h", "ref"):
+            self.assertTrue(bench.items_in_scope(scope, "items_not_allowed", [uid]))
+        for uid in ("line", "rect"):
+            self.assertTrue(bench.items_in_scope(scope, "clearance", [uid]))
+        for uid in ("code", "tab", "h", "ref"):
+            self.assertFalse(bench.items_in_scope(scope, "clearance", [uid]))
+        self.assertEqual(scope.unmapped_fields, {"h"})
+
+        def hit(uid="", desc=""):
+            return {"type": "items_not_allowed", "severity": "error", "rule": "ban",
+                    "description": "Items not allowed (rule 'ban')",
+                    "items": [{"uuid": uid, "description": desc}] if uid else []}
+
+        a = {"violations": [hit(), hit(), hit("random", "Value field of X1 (V)"), hit("ref"), hit("line")]}
+        b = {"violations": [hit("f/Description"), hit("h"), hit("f/Value"), hit("ref"), hit("line")]}
+        self.assertEqual(bench.compare_reports(a, b, scope)["both"], 5)
+        self.assertEqual(bench.ledger(a, scope)["total"], 0)
+        self.assertEqual(bench.ledger({"violations": [hit("unread")]}, scope)["total"], 1)
+        keepout = dict(hit("unread"), description="Items not allowed")
+        self.assertIsNone(bench.kicad_field(keepout, scope))
+        a["violations"].pop(0)
+        self.assertEqual(bench.compare_reports(a, b, scope)["extra"], 1)
+        a["violations"][0]["severity"] = "warning"
+        self.assertEqual(bench.compare_reports(a, b, scope)["severity_diff"], 1)
+        b["violations"][1]["rule"] = "another"
+        self.assertEqual(bench.compare_reports(a, b, scope)["extra"], 1)
+        self.assertEqual(bench.compare_reports({"violations": [hit()]}, {}, scope)["missed"], 1)
+
+    def test_hidden_fp_text_user_in_unmapped_fields(self):
+        scope = bench.checked_uuids("""(kicad_pcb
+          (footprint x (uuid f)
+            (fp_text user "A" (layer F.SilkS) (hide yes) (uuid h_direct))
+            (fp_text user "B" (layer F.SilkS) (uuid h_effects) (effects (font (size 1 1)) (hide yes)))
+            (fp_text user "C" (layer F.SilkS) hide (uuid h_bare))
+            (fp_text user "D" (layer F.SilkS) (uuid h_eff_bare) (effects (font (size 1 1)) hide))
+            (fp_text user "E" (layer F.SilkS) (hide) (uuid h_empty))
+            (fp_text user "F" (layer F.SilkS) (hide no) (uuid vis_no))
+            (fp_text user "G" (layer F.SilkS) (hide yes) (effects (hide no)) (uuid vis_override))
+            (fp_text user "hide" (layer F.SilkS) (uuid vis_word))
+            (fp_text reference "R1" (layer F.SilkS) (hide yes) (uuid ref_hid))
+            (fp_text value "10k" (layer F.SilkS) (hide yes) (uuid val_hid))))""")
+        self.assertEqual(scope.unmapped_fields, {"h_direct", "h_effects", "h_bare", "h_eff_bare", "h_empty"})
+
+        def hit(uid=""):
+            return {"type": "items_not_allowed", "severity": "warning", "rule": "silk",
+                    "description": "Items not allowed (rule 'silk')",
+                    "items": [{"uuid": uid}] if uid else []}
+
+        kicad = {"violations": [hit(), hit(), hit("vis_word"), hit("ref_hid")]}
+        ours = {"violations": [hit("h_direct"), hit("h_effects"), hit("vis_word"), hit("ref_hid")]}
+        res = bench.compare_reports(kicad, ours, scope)
+        self.assertEqual((res["both"], res["missed"], res["extra"], res["severity_diff"]), (4, 0, 0, 0))
+
     def test_kicad_report_requires_all_lists_and_the_right_board(self):
         path = os.path.join(self.out, "b.kicad.json")
 
@@ -1952,6 +2034,22 @@ class RunTests(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(ValueError, "item count"):
                     read(report)
+        anonymous = dict(valid, violations=[{"type": "generic_error", "severity": "error",
+                                             "description": "stop (in drawing sheet)", "items": []}])
+        self.assertEqual(read(anonymous), anonymous)
+        single = {"type": "clearance", "severity": "error", "items": [{"uuid": self.ids["t1"]}]}
+        with self.assertRaisesRegex(ValueError, "wrong item count"):
+            read(dict(valid, violations=[single]))
+        single["description"] = "Internal clearance violation (rule 'gap' clearance 0.2000 mm; actual 0.1000 mm)"
+        self.assertEqual(read(dict(valid, violations=[single]))["violations"], [single])
+        single["description"] = "Clearance violation (rule 'pour' clearance 0.2500 mm; actual 0.2000 mm)"
+        single["items"][0]["description"] = "Zone [S] on F.Cu, priority 0"
+        self.assertEqual(read(dict(valid, violations=[single]))["violations"], [single])
+        missing = {"type": "items_not_allowed", "items": [], "severity": "warning"}
+        with self.assertRaisesRegex(ValueError, "wrong item count"):
+            read(dict(valid, violations=[missing]))
+        missing["description"] = "Items not allowed (rule 'fields')"
+        self.assertEqual(read(dict(valid, violations=[missing]))["violations"], [missing])
         for key in valid:
             partial = valid.copy()
             del partial[key]
@@ -2064,6 +2162,11 @@ class RunTests(unittest.TestCase):
         time = "00000000-0000-0000-0000-00005a3bc0d1"
         self.assertEqual(bench.checked_uuids('(kicad_pcb (via (tstamp 5A3BC0D1)) (via (uuid "ABC")))'), {time, "ABC"})
         self.assertEqual(bench.checked_uuids('(kicad_pcb (module M (tstamp 5A3BC0D1)))'), {time})
+        for item in ('gr_text "x"', 'gr_line', 'table', 'barcode'):
+            old = bench.checked_uuids('(kicad_pcb (%s (tstamp 5A3BC0D1)))' % item)
+            self.assertEqual(old.disallow, {time})
+            if item.startswith("gr_text"):
+                self.assertEqual(old.text, {time})
         self.assertEqual(set(bench.board_pads('(kicad_pcb (module M (fp_text reference R1) (pad 1 smd rect (tstamp 5A3BC0D1))))')[0]), {time})
 
         def report(first, second, kicad=False):
@@ -2441,6 +2544,61 @@ class RunTests(unittest.TestCase):
         self.assertEqual(bench.demo_boards([os.path.join(self.tmp, "none")]), [])
         self.assertEqual(bench.find_kicad_cli({"KICAD_CLI": "/x/kicad-cli"}), "/x/kicad-cli")
         self.assertEqual(bench.find_kicad_cli({}, which=lambda n: "/usr/bin/" + n), "/usr/bin/kicad-cli")
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_glyph_cache_does_not_supply_physical_geometry(self):
+        with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
+            import make_boards
+        for cache in ("saved", "stale", "missing"):
+            b = make_boards.glyph_rules()
+            if cache == "stale":
+                b.items = [s.replace('render_cache "I"', 'render_cache "X"') for s in b.items]
+            if cache == "missing":
+                b.items = [s.split(" (render_cache")[0] + ")" if " (render_cache" in s else s for s in b.items]
+            b.write(self.tmp)
+            path = os.path.join(self.tmp, b.name + ".kicad_pcb")
+            result = subprocess.run([os.environ["HD_BIN"], "--input", path, "--report", "-", "-q"],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, (cache, result.stderr))
+            data = json.loads(result.stdout)
+            self.assertFalse(data["complete"])
+            self.assertTrue(data["custom_rules"]["complete"])
+            self.assertTrue(any("physical clearance not fully checked" in n for n in data["notes"]))
+            self.assertEqual(data["stats"]["text_thickness_unchecked"], int(cache != "saved"))
+            expected = {"generic_warning": 1, "items_not_allowed": 7, "clearance": 1}
+            if cache == "saved":
+                expected["text_thickness"] = 1
+            self.assertEqual(data["counts"], expected)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_physical_findings_keep_both_drill_directions_and_each_zone_segment(self):
+        # The normal comparison uses sets. Also check the number of reports
+        # for each pair and each single item, including repeated findings.
+        def findings(report):
+            return sorted((v["type"], v["severity"], sorted(i["uuid"] for i in v["items"]))
+                          for v in report["violations"] if v["type"] in bench.PHYSICAL_TYPES.values())
+
+        cli = bench.find_kicad_cli()
+        for name, count in (("physical", 18), ("physical_zones", 11), ("physical_ignore", 2),
+                            ("physical_inner", 21), ("physical_large_arc", 15), ("physical_search", 4)):
+            with self.subTest(name=name):
+                pcb = os.path.join(ROOT, "tests", "kicad", name + ".kicad_pcb")
+                bench.bench_board(pcb, os.environ["HD_BIN"], self.out, cli)
+                report = bench.read_report(os.path.join(self.out, name + ".hyperdrc.json"))
+                if name in ("physical_inner", "physical_large_arc"):
+                    # A rule selects the silk layer with the footprint reference text.
+                    self.assertFalse(report["complete"])
+                    self.assertTrue(any("physical clearance not fully checked" in note for note in report["notes"]))
+                else:
+                    self.assertTrue(report["complete"])
+                self.assertEqual(len(findings(report)), count)
+                if name == "physical_large_arc":
+                    # A short and a physical clearance can name the same two items.
+                    self.assertEqual(sum(v["type"] == "shorting_items" for v in report["violations"]), 7)
+                    self.assertEqual(sum(v.get("rule") == "test" for v in report["violations"]), 15)
+                if cli:
+                    oracle = bench.read_report(os.path.join(self.out, name + ".kicad.json"), kicad_board=pcb)
+                    self.assertEqual(findings(report), findings(oracle))
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_creepage_project_tolerance(self):

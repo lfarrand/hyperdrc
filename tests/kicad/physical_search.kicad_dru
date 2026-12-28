@@ -1,0 +1,4 @@
+(version 1)
+(rule little (layer F.Cu) (constraint physical_clearance (min 0.2mm)))
+(rule big (condition "A.Type == 'Track' || B.Type == 'Track'") (layer F.Cu) (constraint physical_clearance (min 1.5mm)))
+(rule holes (condition "A.Type == 'Via'") (layer F.Cu) (constraint physical_hole_clearance (min 1.5mm)))

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #include "check_runner.hpp"
+#include "text_vars.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -16,6 +17,21 @@
 #include "netclass_bus.hpp"
 
 namespace hd {
+
+// Variables can supply part or all of a constraint name.
+Reads custom_reads(const std::string& text, Reads what) {
+    if (text.find("${") != text.npos || text.find("@{") != text.npos || text.find("{dollar}") != text.npos)
+        return reads::kAll | reads::kPhysical | reads::kDrawings;
+    Reads extra = what == reads::kAll ? 0 : rule_reads(parse_rule_file(text, {}));
+    if (text.find("physical_") != text.npos || text.find("mechanical_") != text.npos)
+        extra |= reads::kAll | reads::kPhysical;
+    // Quoted item names can contain escapes. A copper-only disallow rule
+    // must still allow incremental reads after track edits.
+    if (text.find("disallow") != text.npos &&
+        (text.find("graphic") != text.npos || text.find("text") != text.npos || text.find('\\') != text.npos))
+        extra |= reads::kDrawings | reads::kOutline | reads::kText | reads::kCopperGraphics;
+    return extra;
+}
 
 namespace {
 
@@ -90,7 +106,16 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
     out.incomplete = in.selected && !in.checks.types(false).empty();
     if (in.custom_text && in.custom_text->has_value()) {
         const std::string name = in.custom_rules_name.empty() ? std::string("memory.kicad_dru") : in.custom_rules_name;
-        if (load_custom_rules(name, **in.custom_text, b, out.rules, rule_notes, !in.no_creepage)) out.incomplete = true;
+        const auto& raw = **in.custom_text;
+        std::optional<std::string> expanded;
+        if (raw.find("${") != raw.npos || raw.find("@{") != raw.npos || raw.find("{dollar}") != raw.npos) {
+            expanded = expand_rule_variables(raw, b, out.rules);
+            if (!expanded) {
+                out.incomplete = true;
+                rule_notes.push_back("custom rule text variables not fully checked");
+            }
+        }
+        if (load_custom_rules(name, expanded ? *expanded : raw, b, out.rules, rule_notes, !in.no_creepage)) out.incomplete = true;
         out.rules.custom_source = name;
     }
     read_rules.stop();
@@ -178,6 +203,20 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
         b.notes.push_back(std::to_string(r.ambiguous_nets) +
                           " group(s) of touching copper of different nets with no pad: KiCad gives each the net of an "
                           "item it picks by memory layout (it can differ between runs); HyperDRC uses the first in the file");
+    if (r.text_variables_unchecked) {
+        out.incomplete = true;
+        b.notes.push_back("text variables not fully checked for " + std::to_string(r.text_variables_unchecked) +
+                          " item(s), including any custom drawing sheet");
+    }
+    if (r.disallow_unchecked) {
+        out.incomplete = true;
+        b.notes.push_back("disallow not fully checked for " + std::to_string(r.disallow_unchecked) +
+                          " items: area conditions need unsupported text, table or barcode geometry");
+    }
+    if (r.physical_unchecked) {
+        out.incomplete = true;
+        b.notes.push_back("physical clearance not fully checked: unsupported geometry on a selected layer");
+    }
     if (r.text_thickness_unchecked) {
         out.incomplete = true;
         b.notes.push_back("text_thickness not fully checked for " + std::to_string(r.text_thickness_unchecked) +

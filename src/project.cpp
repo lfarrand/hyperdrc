@@ -199,6 +199,12 @@ constexpr double kDefaultMicroviaDiameterNm = 300000;
 }  // namespace
 
 void apply_project(const Json& project, Rules& rules, std::vector<std::string>& notes) {
+    if (const Json* vars = project.get("text_variables"); vars && vars->is_object())
+        for (const auto& [name, value] : vars->object)
+            if (value.is_string()) rules.text_variables[name] = value.string;
+    if (const Json* pcb = project.get("pcbnew"))
+        if (const Json* sheet = pcb->get("page_layout_descr_file"); sheet && sheet->is_string())
+            rules.custom_drawing_sheet = !sheet->string.empty();
     const Json* board = project.get("board");
     const Json* ds = board ? board->get("design_settings") : nullptr;
     if (const Json* r = ds ? ds->get("rules") : nullptr) {

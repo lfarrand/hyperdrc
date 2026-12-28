@@ -73,6 +73,9 @@ inline constexpr const char* kStarved = "starved_thermal";
 inline constexpr const char* kUnconnected = "unconnected_items";
 inline constexpr const char* kViaCount = "too_many_vias";
 inline constexpr const char* kViaDangling = "via_dangling";
+inline constexpr const char* kUnresolved = "unresolved_variable";
+inline constexpr const char* kGenericWarning = "generic_warning";
+inline constexpr const char* kGenericError = "generic_error";
 inline constexpr const char* kTextHeight = "text_height";
 inline constexpr const char* kTextThickness = "text_thickness";
 inline constexpr const char* kMirroredFront = "mirrored_text_on_front_layer";
@@ -154,12 +157,11 @@ struct Violation {
     // The value also fails the minimum, though `required` is the maximum: a rule set whose minimum
     // is above its maximum. KiCad's text then says "min" with the maximum's value.
     bool under_min = false;
+    bool internal_clearance = false;  // within a single outline, not between zone islands
     bool hole_first = false;  // hole_clearance: reverse the pair for KiCad's copper-first report
     std::string severity = "error";  // from the rules: "error" or "warning"
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
-    // Else the implicit rule's name, when it has one ("keepout area 'x'"). An assertion failure:
-    // the rule and its expression.
-    std::string rule_label;
+    std::string rule_label;          // else the implicit rule's name, when it has one ("keepout area 'x'")
     std::string rule_severity;       // that rule's severity, if it sets one
     std::vector<Vec> path;           // creepage path or the two ends of a copper neck
     std::string detail;              // a finding that is not a distance: what is wrong, as KiCad says it
@@ -291,6 +293,7 @@ struct DrcResult {
     std::size_t pads_unchecked = 0;      // pads whose shape is too large or too complex for the padstack check
     // Net-tie footprints whose combined copper outlines or zone fills need further checks.
     std::size_t net_ties_unchecked = 0;
+    std::size_t text_variables_unchecked = 0;
     std::size_t text_thickness_unchecked = 0;
     // Footprints with a courtyard that HyperDRC can't make as KiCad does: their courtyard
     // checks are not complete.
@@ -315,6 +318,8 @@ struct DrcResult {
     // KiCad can drop, or crosses itself within 1 nm of the other (same_in_kicad, zone_outline.hpp).
     std::size_t zone_pairs_unchecked = 0;
     std::optional<std::string> baseline;  // the report that mark_known compared the findings with
+    bool physical_unchecked = false;  // a physical rule can select geometry outside the reader's scope
+    std::size_t disallow_unchecked = 0;  // a condition needs geometry we cannot build
 };
 
 // Throws std::logic_error when `board` was read without an item kind that a selected check or a

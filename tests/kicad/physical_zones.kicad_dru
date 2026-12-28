@@ -1,0 +1,5 @@
+(version 1)
+(rule pour (layer "F.Cu") (constraint physical_clearance (min 0.25mm))
+    (constraint physical_hole_clearance (min 0.4mm)))
+(rule courtyard (layer "F.CrtYd") (condition "A.Type == 'Footprint'")
+    (constraint physical_clearance (min 0.2mm)))

@@ -46,6 +46,10 @@ struct hd_session {
     bool creepage_kicad = false;
     bool emit_timing = false;
 
+    hd::Reads reads() const {
+        return hd::reads::kAll | (no_custom_rules || !dru_text ? 0u : hd::custom_reads(*dru_text, hd::reads::kAll));
+    }
+
     std::string last_error;
 };
 
@@ -220,7 +224,7 @@ HD_API hd_status hd_session_open(const char* board_text, size_t board_len, const
         if (dru_text) s->dru_text.emplace(dru_text, dru_len);
         if (!s->no_project) validate_project_json(s->project_text, effective_project_name(s->project_name, s->source_name));
 
-        s->pending_edits = s->reader.read(std::string_view(board_text, board_len), nullptr, static_cast<unsigned>(s->threads));
+        s->pending_edits = s->reader.read(std::string_view(board_text, board_len), nullptr, static_cast<unsigned>(s->threads), s->reads());
         s->pending_edits.local = false;
         s->parse_notes = s->reader.board.notes;
         s->has_board = true;
@@ -244,7 +248,7 @@ HD_API hd_status hd_session_edit(hd_session* session, const char* board_text, si
         const bool had_unchecked = session->has_pending_edits;
         const bool had_board = session->has_board;
         session->reader.board.notes = session->parse_notes;
-        hd::Edits edits = session->reader.read(std::string_view(board_text, board_len), nullptr, static_cast<unsigned>(session->threads));
+        hd::Edits edits = session->reader.read(std::string_view(board_text, board_len), nullptr, static_cast<unsigned>(session->threads), session->reads());
         // A second edit before check() invalidates the index map against DrcCache.
         if (had_unchecked || !had_board) edits.local = false;
         session->pending_edits = std::move(edits);
@@ -312,7 +316,14 @@ HD_API hd_status hd_session_check(hd_session* session, char** out_json, size_t* 
         const auto t_start = std::chrono::steady_clock::now();
         hd::ReportTiming timing;
         hd::Edits edits;
-        if (session->has_pending_edits) {
+        // A new rule can require geometry that the previous board read skipped.
+        if (session->rules_dirty && session->reader.last_reads != session->reads()) {
+            hd::BoardSession next;
+            edits = next.read(session->reader.text, &timing.stages, static_cast<unsigned>(session->threads), session->reads());
+            session->reader = std::move(next);
+            session->parse_notes = session->reader.board.notes;
+            session->pending_edits = {};
+        } else if (session->has_pending_edits) {
             edits = std::move(session->pending_edits);
             session->pending_edits = {};
         } else if (!session->rules_dirty && session->reader.cache) {

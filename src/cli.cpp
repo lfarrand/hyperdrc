@@ -80,6 +80,8 @@ for isolated copper and starved thermal reliefs in stored fills, minimum and max
 counts for each net selected by a via_count rule, and for differential pairs checks the gap
 between coupled tracks or arcs and the maximum uncoupled length. Checks text height, stroke
 thickness and mirroring. Outline font thickness needs verified saved glyphs in a board text box.
+Checks unresolved text variables, DRC_WARNING and DRC_ERROR markers. Custom rules can
+set physical clearances or disallow text and graphics on selected layers.
 Checks the board outline for gaps, crossings and text, and checks footprint types and net-tie
 pad groups (enable footprint_type_mismatch in the project to check footprint types).
 The report marks the check incomplete for unread copper, missing glyphs when a positive
@@ -658,7 +660,7 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
                          ? std::nullopt
                          : read_optional_file(dru, !o.custom_rules.empty());
             Reads what = o.checks.reads();
-            if (custom && what != reads::kAll) what |= rule_reads(parse_rule_file(*custom, {}));
+            if (custom) what |= custom_reads(*custom, what);
             if (!o.netlist.empty() && what != reads::kAll) what |= reads::kNetItems;
             read_files.stop();
 
@@ -687,7 +689,7 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
             if (custom_rules) {
                 StageTimer t(&timing.stages, Stage::ReadRules);
                 custom = read_rule_text(dru);
-                if (what != reads::kAll) what |= rule_reads(parse_rule_file(*custom, {}));
+                what |= custom_reads(*custom, what);
             }
             if (!o.netlist.empty() && what != reads::kAll) what |= reads::kNetItems;
             once = o.from_stdin() ? load_board(input, &timing.stages, threads, what)

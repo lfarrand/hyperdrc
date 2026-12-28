@@ -386,12 +386,12 @@ class Serve(unittest.TestCase):
                     self.assertEqual(report["complete"], rule != unsupported)
                     self.assertEqual(report["custom_rules"]["complete"], rule != unsupported)
                     if rule == unsupported:
-                        self.assertTrue(any("custom rule 'q'" in note for note in report["notes"]))
+                        self.assertTrue(any("KiCad rejects the file" in note for note in report["notes"]))
                         self.assertEqual(report["custom_rules"]["rules"][0]["status"], "not applied")
-                        self.assertTrue(any("0 applied, 1 not applied, 0 only" in n for n in report["notes"]))
+                        self.assertTrue(any("unresolved text variable" in e for e in report["custom_rules"]["errors"]))
                     elif rule in (physical, bore):
-                        self.assertEqual(report["custom_rules"]["rules"][0]["status"], "not checked")
-                        self.assertTrue(any("0 applied, 0 not applied, 1 only" in n for n in report["notes"]))
+                        self.assertEqual(report["custom_rules"]["rules"][0]["status"], "applied")
+                        self.assertTrue(any("1 applied, 0 not applied, 0 only" in n for n in report["notes"]))
                     hits = [v["items"][0]["kind"] for v in report["violations"] if v["type"] == "items_not_allowed"]
                     self.assertEqual(hits, ["zone"] * expected)
         self.quit_serve(child)

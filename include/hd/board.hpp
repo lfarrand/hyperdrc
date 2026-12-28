@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Lee Farrand
 #pragma once
 // The subset of a KiCad board that HyperDRC reads: tracks (segments and arcs), vias, the board
-// outline, text, graphics on copper layers, and footprints with their pads and courtyards. Everything
+// outline, text, graphics on the selected layers, and footprints with their pads and courtyards. Everything
 // else in the file is counted and reported as not checked.
 
 #include <array>
@@ -72,6 +72,7 @@ struct Track {
     int line = 0;
     bool locked = false, soldermask = false;
     std::optional<double> mask_margin;
+    double mask_width = -1;  // exposed track width, nm, or -1 when covered
 };
 
 enum class ViaType { Through, Blind, Buried, Micro };
@@ -122,6 +123,7 @@ struct Via {
     int net = 0;
     bool free = false;    // (free yes): keeps its net whatever it touches
     bool complex_bore = false;  // per-layer sizes or machining need more than one via diameter
+    bool tented[2] = {true, true};  // front and back solder mask
     bool micro = false;   // microvia: the via size and drill rules don't apply to it
     int preceding_tracks = 0;  // restore file order for differential pair rules
     int group = -1;       // index into Board::groups, -1 = in no group
@@ -184,6 +186,7 @@ struct Pad {
     PadAttr attr = PadAttr::SMD;
     Vec at;                       // board position: the hole's centre
     double angle = 0;             // degrees, board frame (as in the file)
+    std::uint64_t technical = 0;  // bit i for technical_name(kTechnicalBase+i)
     std::uint64_t layers = 0;     // copper layers: bit i is Board::copper_layers[i]
     std::uint64_t disabled = 0;   // disabled copper layers it names ("*.Cu" names them all): only
                                   // existsOnLayer() sees these
@@ -291,13 +294,12 @@ struct NetTieCopper {
     std::string uuid;
     int line = 0;
 };
-// A graphic on a copper layer, on the board (gr_*) or in a footprint (fp_*), in board
-// coordinates. On the board it has a net, like a track; in a footprint it has none.
-struct CopperGraphic {
+// A board or footprint drawing, in board coordinates. Only copper enters the pair checks.
+struct Drawing {
     std::string kind;             // gr_line, gr_arc, ..., fp_curve
     GraphicGeom geom;
-    PadCopper copper;             // built from geom (build_graphic_copper)
-    int layer = 0;                // index into Board::copper_layers, -1 if disabled
+    int layer = 0;                // copper index, board drawing layer or canonical physical layer
+    int mask_layer = -1;          // solder mask opening on an outer copper layer
     std::string disabled_layer;   // retained for the ratsnest
     int net = 0;
     bool has_net = false;         // board gr_*: explicit (net ...) was present in the file
@@ -305,6 +307,12 @@ struct CopperGraphic {
     int group = -1;               // its own group (one inside the footprint for an fp_*), -1 = none
     std::string uuid;
     int line = 0;
+    bool mask_open = false;  // a graphic on outer copper can also be on the mask
+    std::string barcode_text;
+};
+
+struct CopperGraphic : Drawing {
+    PadCopper copper;             // built from geom (build_graphic_copper)
 };
 
 // A text, field, text box, table, barcode or dimension on Edge.Cuts: never part of the board's
@@ -394,6 +402,7 @@ struct Zone {
     std::uint64_t other_layers = 0;  // non-copper layers (indexed by non_copper_layer_index)
     std::uint32_t absent_inner = 0;
     std::vector<int> tech_layers; // its other layers: indices into Board::tech_layers
+    std::uint64_t technical = 0;  // bit i for technical_name(kTechnicalBase+i)
     std::string name;
     std::string uuid;
     int priority = 0;
@@ -451,11 +460,14 @@ struct DisabledItem {
 
 // Text metrics are independent of the copper geometry of the characters.
 struct Text {
-    enum Kind { Plain, Box, Dimension, Leader, Cell } kind = Plain;
+    enum Kind { Plain, Box, Dimension, Leader, Cell, Table } kind = Plain;
     int layer = -1;  // copper layer or kTechLayer + index into Board::tech_layers
     int footprint = -1, group = -1, line = 0;
     std::string uuid;
     Vec at;
+    std::string content;
+    bool hidden = false;
+    bool implicit = false;            // a built-in field absent from the file
     double height = 0, width = 0, thickness = 0, pen = 0;
     bool mirrored = false, outline = false, bold = false, knockout = false, italic = false;
     bool locked = false, keep_upright = false;
@@ -477,6 +489,18 @@ struct SliverGraphic {
 
 struct Board {
     std::vector<Text> texts;  // visible text only
+    std::vector<Text> extra_texts;  // hidden fields, implicit fields and tables for disallow / variables
+    std::vector<std::pair<std::string, std::string>> title_block;
+    std::unordered_map<std::string, std::string> cached_properties;  // board text variables saved with the board
+    std::vector<Drawing> drawings;  // non-copper graphics and board barcodes
+    // Report indices put the items used only by disallow last (after physical_graphics).
+    const Text& text_item(std::size_t i) const { return i < texts.size() ? texts[i] : extra_texts[i - texts.size()]; }
+    const Drawing& graphic_item(std::size_t i) const {
+        if (i < graphics.size()) return graphics[i];
+        i -= graphics.size();
+        if (i < physical_graphics.size()) return physical_graphics[i];
+        return drawings[i - physical_graphics.size()];
+    }
     std::size_t enabled_other_layers = 0;  // the file can also refer to disabled layers
     std::vector<SliverGraphic> sliver_graphics;
     std::uint64_t sliver_unread = 0;  // copper layers with missing shapes
@@ -517,6 +541,12 @@ struct Board {
     std::vector<Group> groups;
     std::vector<NetTieCopper> net_tie_copper;
     std::vector<CopperGraphic> graphics;    // on copper layers
+    std::vector<std::array<unsigned char, 16>> other_uuids;  // non-footprint item IDs not stored above
+    // With physical rules, also read the strokes on other layers, including Edge.Cuts.
+    // Their report indices follow those of the copper graphics.
+    std::vector<CopperGraphic> physical_graphics;
+    bool physical_geometry = false;
+    std::uint64_t unread_technical = 0;  // text, dimensions, tables and barcodes
     std::vector<std::string> notes;         // things read approximately or skipped
     bool incomplete_geometry = false;      // some geometry is not fully checked
     bool unread_rules = false;             // rules in the board file (KiCad 5), which KiCad uses
@@ -555,6 +585,13 @@ private:
     std::unordered_map<std::string, int> net_index_;
 };
 
+// Parse an item ID as KiCad compares KIID values (16 bytes, case-insensitive).
+// Returns nullopt for invalid IDs; returns zero bytes for the nil UUID.
+std::optional<std::array<unsigned char, 16>> parse_item_id(std::string_view s);
+
+// Parse the text of a .kicad_pcb file. Throws ParseError on malformed input. With `times`,
+// adds the time of each reading stage to it. Large files are read on up to `threads` threads
+// (0: as parse_sexpr chooses); the board is the same for any number.
 // Whether to read the footprints' values and fields. Only the schematic parity checks use them,
 // and they are much text, so the reader skips them by default.
 enum class ReadFields { No, Yes };

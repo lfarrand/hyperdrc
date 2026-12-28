@@ -51,6 +51,12 @@ HyperDRC checks the saved glyphs of board text boxes when it can verify the text
 and angle. A positive minimum with unresolved glyphs makes the check incomplete.
 HyperDRC does not select a substitute font.
 
+HyperDRC reports unresolved text variables and messages from `${DRC_WARNING ...}`
+and `${DRC_ERROR ...}`. A custom rule can prohibit text and graphics on selected
+layers. Physical rules check the gap between items, including items on the same
+net. They give `clearance` and `hole_clearance` findings. If a rule needs geometry
+that HyperDRC cannot read, the report shows that the check is incomplete.
+
 CI uses KiCad 10.0.9. See [the comparison results](docs/BENCHMARKS.md).
 The comparison used Ubuntu reports for five zone keepout boards. The
 [macOS package](docs/BENCHMARKS.md#zone-queries-and-selection) gives different results.

@@ -81,7 +81,31 @@ TEST_CASE("via_count converts the final result as KiCad 10.0.9 does on Linux x86
     CHECK(large.custom->rules.front().constraints.front().min == high);
     CHECK(large.custom->rules.front().constraints.front().max == low);
     CHECK_FALSE(evaluate_number("2 / 0"));
-    CHECK_FALSE(parse_rule_file("(version 1)(rule n (constraint track_angle (max 2 / 0)))", {}).errors.empty());
+    CHECK(parse_rule_file("(version 1)(rule n (constraint track_angle (max 2 / 0)))", {}).errors.empty());
+}
+
+TEST_CASE("via_count uses KiCad 10.0.9 Linux limits for division by zero", "[via_count]") {
+    Pcb p(false);
+    p.via(1, 0, 0.6, 0.3, "D");
+    for (const std::string expr : {"2 / 0", "-2 / 0", "0 / 0", "0 / 0 / 0", "2 / 0 / 0",
+                                   "-99999999999", "9223372036854775808", "-9999999999999999999"}) {
+        CAPTURE(expr);
+        for (const std::string minimum : {"", "(min 2)"}) {
+            CAPTURE(minimum);
+            const auto r = counts("(rule n (constraint via_count " + minimum + " (max " + expr + ")))");
+            const auto out = findings(p, r);
+            REQUIRE(out.size() == 1);
+            CHECK(out.front().actual == 1);
+            CHECK(out.front().required == std::numeric_limits<int>::min());
+        }
+    }
+    CHECK(findings(p, counts("(rule n (constraint via_count (min 2 / 0)))")).empty());
+    const auto edges = counts("(rule n (constraint via_count (min 9223372036854774784) (opt 0 / 0) (max 9223372036854775808)))");
+    const auto& bounds = edges.custom->rules.front().constraints.front();
+    CHECK(bounds.min == std::numeric_limits<int>::max());
+    CHECK(bounds.opt == std::numeric_limits<int>::min());
+    CHECK(bounds.max == std::numeric_limits<int>::min());
+    CHECK_FALSE(evaluate_number("2 / 0"));
 }
 
 TEST_CASE("via_count groups each selected net including disconnected vias", "[via_count]") {

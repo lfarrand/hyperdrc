@@ -619,7 +619,11 @@ TEST_CASE("incremental edit sequences create and clear every checked finding typ
         make_board(iso_pad_on, th_pad_solid,
                    "  (gr_text front (layer F.SilkS) (uuid f) (effects (font (size 0.4 0.4) (thickness 0.04)) (justify mirror)))\n"
                    "  (gr_text back (layer B.SilkS) (uuid b) (effects (font (size 1 1) (thickness 0.1))))\n"),
-        // 16: Clear all four text findings.
+        // 16: Markers suppress the unresolved variable check on the same item.
+        make_board(iso_pad_on, th_pad_solid,
+                   R"((gr_text "${DRC_WARNING caution} ${DRC_ERROR stop}" (layer F.SilkS) (uuid f))
+                      (gr_text "${HD_UNKNOWN_456}" (layer B.SilkS) (uuid b)))"),
+        // 17: Clear the text findings.
         make_board(iso_pad_on, th_pad_solid, ""),
     };
 

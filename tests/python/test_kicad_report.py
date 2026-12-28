@@ -70,8 +70,6 @@ class SchemaTests(unittest.TestCase):
             rows = re.findall(r'^(?:    |constexpr TypeInfo \w+ = )\{"(\w+)", "[^"]*"(?:, (true|false))?(?:, List::\w+)?\}', f.read(), re.M)
         with open(os.path.join(ROOT, "tools", "kicad_types.json"), encoding="utf-8") as f:
             types = json.load(f)["types"]
-        for general in ("generic_error", "generic_warning"):   # not checks: never in ignored_checks
-            self.assertNotEqual(types.pop(general)["status"], "checked")
         self.assertEqual({k for k, _ in rows}, set(types))
         self.assertEqual({k for k, checked in rows if checked == "true"}, {k for k, v in types.items() if v["status"] == "checked"})
 

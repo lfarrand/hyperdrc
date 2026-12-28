@@ -1,0 +1,3 @@
+(version 1)
+(rule body (layer "F.Cu") (constraint physical_clearance (min 0.25mm)))
+(rule drill (layer "B.Cu") (constraint physical_hole_clearance (min 0.4mm)))

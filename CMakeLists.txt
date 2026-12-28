@@ -108,6 +108,7 @@ add_library(hd_core_obj OBJECT
   src/outline.cpp
   src/zone_outline.cpp
   src/drc.cpp
+  src/text_vars.cpp
   src/creepage.cpp
   src/report.cpp
   src/kicad_report.cpp

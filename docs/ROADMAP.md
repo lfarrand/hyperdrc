@@ -111,13 +111,15 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   padstacks and net-tie copper (`padstack`, `padstack_invalid`, `through_hole_pad_without_hole`, done),
   footprint definitions (`footprint`, `footprint_type_mismatch`, done), schematic parity from a netlist
   (all seven types, done), net-class microvia sizes (done), and fail-closed scaled footprints (done;
-  full scaled geometry waits for KiCad 11 in items 87 and 88). Unresolved variables (56) and physical
-  clearance (61) wait for Group D.
+  full scaled geometry waits for KiCad 11 in items 87 and 88). The checker also reports unresolved variables and messages
+  in text (56). Physical rules use the clearance and hole clearance findings (61).
 - **M. The rule language** (64 to 71): `fromTo()` (in progress; the report is incomplete if
   changing the neighbour order changes the answer to a `fromTo()` call that a rule evaluates),
   groups and sheets (done), `getField()` (done), component classes (done), the `'A'` and `'B'`
   forms and old names (done), [rule properties](../tools/kicad_properties.json) (in progress).
-  Item 69 depends on items 10 and 11.
+  The [rule file comparison](../tools/rule_parity.py) checks acceptance and
+  rule selection (70). The `disallow` check includes text and graphics (71).
+  Items 69 and 71 depend on items 10 and 11.
 - **N. Length and differential pairs** (72 to 78, in progress): net length as KiCad measures it,
   `length_out_of_range`, `skew_out_of_range`, `too_many_vias`, `diff_pair_gap_out_of_range`,
   `diff_pair_uncoupled_length_too_long`, and tuning profiles.
@@ -158,7 +160,7 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
+KiCad 10.0.9 has 67 finding types: 60 checked, 4 planned, 3 out of scope.
 
 | KiCad type | Status |
 |---|---|
@@ -166,7 +168,7 @@ KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
 | `shorting_items` | checked |
 | `items_not_allowed` | checked |
 | `text_on_edge_cuts` | checked |
-| `clearance` | checked |
+| `clearance` | checked (includes `physical_clearance`) |
 | `creepage` | checked |
 | `tracks_crossing` | checked |
 | `copper_edge_clearance` | checked |
@@ -175,7 +177,7 @@ KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
 | `starved_thermal` | checked |
 | `via_dangling` | checked |
 | `track_dangling` | checked |
-| `hole_clearance` | checked |
+| `hole_clearance` | checked (includes `physical_hole_clearance`) |
 | `hole_to_hole` | checked |
 | `holes_co_located` | checked |
 | `connection_width` | checked |
@@ -204,10 +206,10 @@ KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
 | `footprint_symbol_field_mismatch` | checked |
 | `lib_footprint_issues` | out of scope: the check needs the footprint libraries |
 | `lib_footprint_mismatch` | out of scope: the check needs the footprint libraries |
-| `unresolved_variable` | item 56 |
+| `unresolved_variable` | checked |
 | `assertion_failure` | checked |
-| `generic_warning` | item 56 |
-| `generic_error` | item 56 |
+| `generic_warning` | checked |
+| `generic_error` | checked |
 | `copper_sliver` | checked |
 | `solder_mask_bridge` | item 20 |
 | `silk_over_copper` | item 19 |

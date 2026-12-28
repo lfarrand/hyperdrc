@@ -117,7 +117,7 @@ TEST_CASE("mutated rule files never crash the reader or the checker", "[fuzz]") 
     std::mt19937 rng(17112026);
     const std::string alphabet = "()\"' \n0123456789.-|&!=<>*?ABL_mminabc#";
     std::size_t clean = 0, errors = 0;
-    for (int iter = 0; iter < 2000; ++iter) {
+    for (int iter = 0; iter < 4000; ++iter) {
         std::string s = seed;
         int edits = 1 + static_cast<int>(rng() % 4);
         for (int e = 0; e < edits; ++e) {

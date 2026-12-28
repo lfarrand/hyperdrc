@@ -57,6 +57,7 @@ std::string value(const Violation& v, double x, int decimals = 6) {
 }
 
 std::string layer_name(const Board& b, int layer) {
+    if (b.physical_geometry && layer >= kTechnicalBase) return std::string(technical_name(layer));
     if (layer == kFrontCourtyard) return "F.CrtYd";
     if (layer == kBackCourtyard) return "B.CrtYd";
     if (layer >= kTechLayer && static_cast<std::size_t>(layer - kTechLayer) < b.tech_layers.size())
@@ -140,13 +141,21 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
             i.kind = "board";
             break;
         case ItemKind::Text: {
-            const Text& t = b.texts[static_cast<std::size_t>(r.index)];
+            const Text& t = b.text_item(static_cast<std::size_t>(r.index));
             i = {"text", "", t.uuid, layer_name(b, t.layer), t.line, ""};
+            if (t.kind == Text::Table) i.label = "table";
+            if (!t.field.empty()) {
+                i.label = t.field + " field";
+                if (t.implicit) {
+                    const auto& fp = b.footprints[static_cast<std::size_t>(t.footprint)];
+                    i.uuid = fp.uuid + "/" + t.field;
+                }
+            }
             break;
         }
         case ItemKind::Graphic: {
-            const CopperGraphic& g = b.graphics[static_cast<std::size_t>(r.index)];
-            std::string label = "graphic";
+            const Drawing& g = b.graphic_item(static_cast<std::size_t>(r.index));
+            std::string label = g.kind == "barcode" ? "barcode" : "graphic";
             if (g.footprint >= 0) {
                 const std::string& ref = b.footprints[static_cast<std::size_t>(g.footprint)].reference;
                 label = (ref.empty() ? std::string("?") : ref) + " graphic " + g.kind;
@@ -229,7 +238,8 @@ std::string custom_rules_json(const Rules& rules, const DrcResult* result) {
 
 std::string json_string(const std::string& s) {
     std::string o = "\"";
-    for (unsigned char c : s) {
+    for (char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         switch (c) {
             case '"': o += "\\\""; break;
             case '\\': o += "\\\\"; break;
@@ -311,6 +321,8 @@ Baseline read_baseline(std::string_view json, const std::string& file) {
             f.items = {"\x01sliver"};
         } else if (f.type == vt::kZonesIntersect && f.items.empty()) {
             f.items = {"\x01zones"};
+        } else if (f.items.empty() && (f.type == vt::kUnresolved || f.type == vt::kGenericWarning || f.type == vt::kGenericError)) {
+            f.items = {"\x01sheet", v.get("message") ? member(v, "message", Json::Type::String).string : ""};
         } else if (f.type == vt::kMissingFootprint && f.items.empty() && v.get("description")) {
             const std::string& desc = member(v, "description", Json::Type::String).string;
             const std::size_t sep = desc.find(": ");
@@ -345,6 +357,8 @@ std::size_t mark_known(const Board& b, DrcResult& r, const Baseline& base) {
             uuids = {"\x01sliver"};
         } else if (v.type == vt::kZonesIntersect && uuids.empty()) {
             uuids = {"\x01zones"};
+        } else if (uuids.empty() && (v.type == vt::kUnresolved || v.type == vt::kGenericWarning || v.type == vt::kGenericError)) {
+            uuids = {"\x01sheet", v.message};
         } else if (v.type == vt::kMissingFootprint && uuids.empty()) {
             std::string msg;
             msg.reserve(v.message.size());
@@ -396,6 +410,8 @@ std::string describe(const Board& b, const Violation& v) {
     if (v.type == vt::kMissingProfile) return s.str() + v.rule_label;
     if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
     else if (v.type == vt::kZonesIntersect) s << "zones of one net with the same priority overlap or touch";
+    else if (v.type == vt::kUnresolved) s << "unresolved text variable";
+    else if (v.type == vt::kGenericWarning || v.type == vt::kGenericError) s << v.message;
     else if (v.type == vt::kMirroredFront) s << "mirrored text";
     else if (v.type == vt::kNonmirroredBack) s << "text is not mirrored";
     else if (v.type == vt::kTextThickness && !v.items.empty() && v.items.front().kind == ItemKind::Text &&
@@ -455,6 +471,8 @@ std::string describe(const Board& b, const Violation& v) {
         }
         s << actual << unit << (v.actual > v.required ? " > " : " < ") << required << unit;
     }
+    if (v.items.empty() && v.type == vt::kUnresolved) return s.str() + " in drawing sheet";
+    if (v.items.empty() && !v.message.empty()) return s.str();
     if (std::string l = layer_name(b, v.layer); !l.empty()) s << (v.type == vt::kDisabledLayer ? ": " : " on ") << l;
     s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm";
     if (v.type != vt::kCopperSliver) s << ":";
@@ -664,6 +682,9 @@ const std::vector<SarifRule>& sarif_rules() {
         {vt::kTrackWidth, "Track width", "The width of a track is outside its limits."},
         {vt::kTrackAngle, "Track angle", "The angle between two connected tracks is outside its limits."},
         {vt::kTrackSegmentLength, "Track segment length", "The length of a track or arc is outside its limits."},
+        {vt::kGenericError, "Error", "A DRC_ERROR marker specifies an error."},
+        {vt::kGenericWarning, "Warning", "A DRC_WARNING marker specifies a warning."},
+        {vt::kUnresolved, "Unresolved text variable", "A text variable has no value."},
         {vt::kNotAllowed, "Items not allowed", "An item is in a rule area (keepout) that bars it, or a custom rule disallows it."},
         {vt::kViaDiameter, "Via diameter", "The diameter of a via is outside its limits."},
         {vt::kDrill, "Drill out of range", "The size of a hole is outside its limits."},

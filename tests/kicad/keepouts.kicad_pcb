@@ -738,4 +738,11 @@
 	(embedded_fonts no)
 
 	(zone (net "GND") (layer "In2.Cu") (uuid "00000000-0000-4000-8000-0000000000b1") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes) (polygon (pts (xy 15 45) (xy 25 45) (xy 25 52) (xy 15 52))) (filled_polygon (layer "In2.Cu") (pts (xy 15 45) (xy 25 45) (xy 25 52) (xy 15 52))))
+	(zone (net 0) (net_name "") (layers "F.SilkS") (uuid "e9f428f8-5dd8-5c6c-b80f-78c2a712a3c9") (name "legend") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no) (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (placement (enabled no) (sheetname "")) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 60 30) (xy 75 30) (xy 75 45) (xy 60 45))))
+	(gr_text "ABC" (at 65 34) (layer "F.SilkS") (uuid "e1de4a39-72fa-5f67-9890-d71c4721ff57") (effects (font (size 1 1) (thickness 0.15))))
+	(gr_line (start 65 37) (end 68 40) (stroke (width 0.2) (type default)) (layer "F.SilkS") (uuid "5f306b4a-5dbc-5987-93a0-aa24d19b5d93"))
+	(gr_text "ABC" (at 80 34) (layer "F.SilkS") (uuid "e74a8925-5bf8-5397-8443-0487aa88d74b") (effects (font (size 1 1) (thickness 0.15))))
+	(gr_line (start 80 37) (end 83 40) (stroke (width 0.2) (type default)) (layer "F.SilkS") (uuid "5b789e79-1d4a-52f6-b9f9-7b60a2cce7ed"))
+	(gr_text "A" (at 59.64 39) (layer "F.SilkS") (uuid "46c9c888-875b-51ad-9abe-597438470cc0") (effects (font (size 1 1) (thickness 0.1))))
+	(gr_text "I" (at 59.64 42) (layer "F.SilkS") (uuid "b6437210-8e7b-57fc-affd-8ef1ed6f7865") (effects (font (size 1 1) (thickness 0.1))))
 )

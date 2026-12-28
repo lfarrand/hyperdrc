@@ -665,6 +665,9 @@ const TuningProfile* Rules::profile_for(const std::vector<std::string>& ordered_
 
 const std::string& Rules::severity(const std::string& type) const {
     static const std::string kError = "error", kWarning = "warning", kIgnore = "ignore";
+    // PCB_MARKER fixes these two severities. They have no project setting.
+    if (type == "generic_warning") return kWarning;
+    if (type == "generic_error") return kError;
     auto it = severities.find(type);
     if (it != severities.end()) return it->second;
     // KiCad's defaults (BOARD_DESIGN_SETTINGS) for a type the project doesn't list.

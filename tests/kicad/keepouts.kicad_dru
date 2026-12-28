@@ -1,0 +1,2 @@
+(version 1)
+(rule legend (layer "F.SilkS") (condition "A.intersectsArea('legend')") (severity warning) (constraint disallow text graphic))

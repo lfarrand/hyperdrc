@@ -14,6 +14,7 @@ on:
       - tools/parity_fuzz.py
       - tools/parity_fuzz_ignore.json
       - tools/schematic.py
+      - tools/rule_parity.py
       - .github/workflows/parity-nightly.yml
   workflow_dispatch:
     inputs:

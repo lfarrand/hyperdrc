@@ -1,0 +1,8 @@
+(version 1)
+(rule bodies (layer "F.Cu") (severity warning) (constraint physical_clearance (min 0.25mm)))
+(rule holes (layer "F.Cu") (constraint physical_hole_clearance (min 0.4mm)))
+(rule back (layer "B.Cu") (constraint physical_clearance (min 0.3mm)))
+(rule fab (layer "F.Fab") (condition "A.Line_Width == 0.1mm && B.Line_Width == 0.1mm") (constraint physical_clearance (min 0.25mm)))
+(rule mask (layer "F.Mask") (constraint physical_hole_clearance (min 0.4mm)))
+(rule openings (layer "F.Mask") (constraint physical_clearance (min 0.2mm)))
+(rule relax (layer "F.Cu") (condition "A.NetName == 'RELAX'") (severity ignore) (constraint physical_clearance (min 1mm)))

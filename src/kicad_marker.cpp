@@ -49,8 +49,8 @@ std::string item_uuid(const Board& b, ItemRef r) {
         case ItemKind::Edge: return canonical_uuid(b.edges[at(r.index)].uuid);
         case ItemKind::Pad: return canonical_uuid(b.pads[at(r.index)].uuid);
         case ItemKind::Zone: return canonical_uuid(b.zones[at(r.index)].uuid);
-        case ItemKind::Graphic: return canonical_uuid(b.graphics[at(r.index)].uuid);
-        case ItemKind::Text: return canonical_uuid(b.texts[at(r.index)].uuid);
+        case ItemKind::Graphic: return canonical_uuid(b.graphic_item(at(r.index)).uuid);
+        case ItemKind::Text: return canonical_uuid(b.text_item(at(r.index)).uuid);
         case ItemKind::Disabled: return canonical_uuid(b.disabled_items[at(r.index)].uuid);
         case ItemKind::Outline: return canonical_uuid(b.outline[at(r.index)].uuid);
         case ItemKind::EdgeText: return canonical_uuid(b.edge_texts[at(r.index)].uuid);
@@ -374,6 +374,7 @@ std::optional<Marker> MarkerFinder::arc_clearance(const Violation& v) const {
     if (curve.kind == ItemKind::Track && b_.tracks[at(curve.index)].arc) {
         arc = track_shape(b_.tracks[at(curve.index)]);
     } else if (curve.kind == ItemKind::Graphic) {
+        if (at(curve.index) >= b_.graphics.size()) return std::nullopt;
         const auto& g = b_.graphics[at(curve.index)];
         if (g.geom.shape != GraphicShape::Arc || g.geom.legacy_arc || g.copper.parts.size() != 1) return std::nullopt;
         if (g.geom.position_uncertain || g.geom.arc_end_uncertain) return std::nullopt;
@@ -550,8 +551,8 @@ P MarkerFinder::position(ItemRef r) const {
         }
         case ItemKind::Via: return to_p(b_.vias[at(r.index)].at);
         case ItemKind::Pad: return to_p(b_.pads[at(r.index)].at);
-        case ItemKind::Graphic: return to_p(graphic_position(b_.graphics[at(r.index)].geom));
-        case ItemKind::Text: return to_p(b_.texts[at(r.index)].at);
+        case ItemKind::Graphic: return to_p(graphic_position(b_.graphic_item(at(r.index)).geom));
+        case ItemKind::Text: return to_p(b_.text_item(at(r.index)).at);
         case ItemKind::Disabled: return to_p(b_.disabled_items[at(r.index)].at);
         case ItemKind::Outline: return to_p(b_.outline[at(r.index)].a);
         case ItemKind::EdgeText: return to_p(b_.edge_texts[at(r.index)].at);

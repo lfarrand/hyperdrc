@@ -38,7 +38,7 @@ HEADER = ("$schema", "coordinate_units", "kicad_version", "source")
 ACTUAL = re.compile(r"; actual [^()]*\)$")
 NET = re.compile(r"\[[^\]]*\]")
 # Finding types whose item lists are deterministic and must not be skipped on item-count mismatch.
-STRICT_LEFTOVER_ITEMS = {"zones_intersect"}
+STRICT_LEFTOVER_ITEMS = {"zones_intersect", *bench.VARIABLE_TYPES}
 # KiCad collects contributors in std::unordered_set<BOARD_ITEM*> and truncates to 2 items in JSON
 # reports, so when more than 2 items contribute, compare leftover findings by severity and description.
 UNORDERED_SUBSET = {"connection_width"}

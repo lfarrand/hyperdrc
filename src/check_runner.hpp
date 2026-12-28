@@ -18,6 +18,9 @@
 
 namespace hd {
 
+// Extra board items that the rule file can use, before variable expansion.
+Reads custom_reads(const std::string& text, Reads what);
+
 struct CheckInput {
     const std::optional<std::string>* project_text = nullptr;
     const std::optional<std::string>* custom_text = nullptr;

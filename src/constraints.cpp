@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #include "hd/constraints.hpp"
+#include "hd/drc.hpp"
 
 #include "rule_program.hpp"
 
@@ -152,12 +153,17 @@ bool ConstraintResolver::on_layer(const DruRule& r, int layer) {
 }
 
 bool ConstraintResolver::applies(const DruRule& r, Constraint c, const RuleItem& a, const RuleItem* b, int layer) const {
-    if (!r.layers.any && layer >= world_.copper_layers() && (c == Constraint::TextHeight || c == Constraint::TextThickness)) {
-        if (!r.layers.non_copper || (!r.layers.copper && !world_.enabled_layer_matches(r.layers.source))) return false;
-        const auto names = world_.layer_names(layer);
-        if (std::none_of(names.begin(), names.end(), [&](auto name) { return kicad_matches(r.layers.source, name); })) return false;
-    } else if (!on_layer(r, layer)) {
-        return false;
+    // KiCad: a rule whose layers don't include the layer under test is skipped, and so is one
+    // naming no enabled layer at all.
+    if (!r.layers.any) {
+        if (layer >= kTechnicalBase) {
+            if (!r.layers.non_copper || !kicad_matches(r.layers.source, technical_name(layer))) return false;
+        } else if (layer >= world_.copper_layers() && (c == Constraint::TextHeight || c == Constraint::TextThickness)) {
+            if (!r.layers.non_copper || (!r.layers.copper && !world_.enabled_layer_matches(r.layers.source))) return false;
+            const auto names = world_.layer_names(layer);
+            if (std::none_of(names.begin(), names.end(), [&](auto name) { return kicad_matches(r.layers.source, name); })) return false;
+        } else if (!on_layer(r, layer)) return false;
+        if (r.layers.copper == 0 && !r.layers.non_copper) return false;
     }
     if (!r.condition) return true;
     return matches(bindings_.get(), &r - first_, *r.condition, world_, a, b, layer, c);
@@ -165,29 +171,39 @@ bool ConstraintResolver::applies(const DruRule& r, Constraint c, const RuleItem&
 
 std::optional<Resolved> ConstraintResolver::disallowed(const RuleItem& a, std::uint32_t mask, std::uint64_t layers,
                                                        int copper_layers) const {
-    const std::uint64_t front = copper_layers > 0 ? 1u : 0u;
-    const std::uint64_t back = copper_layers > 1 ? std::uint64_t{1} << (copper_layers - 1) : 0u;
-    // The last matching rule decides, including an explicit ignore.
-    // Do not evaluate a path in an earlier rule that cannot affect the result.
-    for (auto i = applied_.rbegin(); i != applied_.rend(); ++i) {
-        const DruRule* r = *i;
-        for (const auto& k : r->constraints) {
-            if (k.type != Constraint::Disallow || !(k.disallow & mask)) continue;
-            if (!r->layers.enabled()) break;
-            if (!r->layers.any) {
-                // KiCad: the rule's layers must meet the item's; a footprint with a courtyard
-                // is on that side's layers as well.
-                std::uint64_t mine = layers & ~(kFront | kBack);
-                if (layers & kFront) mine |= front;
-                if (layers & kBack) mine |= back;
-                if (!((r->layers.copper | r->layers.disabled) & mine) && !(r->layers.non_copper && (layers & (kFront | kBack)))) break;
+    // The last matching rule wins, including ignore. A later match can
+    // settle the answer even if an earlier rule needs unavailable geometry.
+    for (auto p = applied_.rbegin(); p != applied_.rend(); ++p) {
+        const DruRule& r = **p;
+        if (std::none_of(r.constraints.begin(), r.constraints.end(), [&](const auto& k) {
+                return k.type == Constraint::Disallow && (k.disallow & mask);
+            })) continue;
+        if (!r.layers.enabled()) continue;
+        if (!r.layers.any) {
+            std::uint64_t mine = layers & ~(kFront | kBack);
+            if ((layers & kFront) && copper_layers > 0) mine |= 1u;
+            if ((layers & kBack) && copper_layers > 1) mine |= std::uint64_t{1} << (copper_layers - 1);
+            if (!((r.layers.copper | r.layers.disabled) & mine)) {
+                if (!r.layers.non_copper || (!r.layers.copper && !world_.enabled_layer_matches(r.layers.source))) continue;
+                auto matches = [&](int layer) {
+                    if (layer < kTechLayer) return false;
+                    for (auto name : world_.layer_names(layer))
+                        if (kicad_matches(r.layers.source, name)) return true;
+                    return false;
+                };
+                if (!(layers & (kFront | kBack)) && !matches(a.layer) && !matches(a.mask_layer)) continue;
             }
-            if (r->condition && !matches(bindings_.get(), r - first_, *r->condition, world_, a, nullptr, -1, Constraint::Disallow)) break;
-            Resolved res;
-            res.rule = static_cast<int>(r - first_);
-            res.severity = r->severity;
-            return res;
         }
+        if (r.condition) {
+            // A drawing can have a mask opening absent from the cached copper item.
+            const bool match = matches(a.drawing_areas ? nullptr : bindings_.get(), &r - first_, *r.condition, world_, a, nullptr, -1, Constraint::Disallow);
+            if (a.unknown_area && *a.unknown_area) return std::nullopt;
+            if (!match) continue;
+        }
+        Resolved res;
+        res.rule = static_cast<int>(&r - first_);
+        res.severity = r.severity;
+        return res;
     }
     return std::nullopt;
 }
@@ -260,6 +276,10 @@ void ConstraintResolver::apply_profile(Resolved& res, Constraint c, const RuleIt
 
 Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const RuleItem* b, int layer) const {
     Resolved res;
+    // KiCad skips a disabled check before it marks a pair as reported.
+    // A different physical check can still apply on a later layer.
+    if ((c == Constraint::PhysicalClearance && rules_.severity(vt::kClearance) == "ignore") ||
+        (c == Constraint::PhysicalHoleClearance && rules_.severity(vt::kHoleClearance) == "ignore")) return res;
     // The implicit rules.
     switch (c) {
         case Constraint::Clearance: {
@@ -340,6 +360,9 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
             break;
         }
     }
+    // Physical constraints have no electrical floor or net class override.
+    if ((c == Constraint::PhysicalClearance || c == Constraint::PhysicalHoleClearance) && res.min)
+        res.min = std::min(*res.min, 500e6);  // KiCad's MAXIMUM_CLEARANCE
     if (res.rule >= 0) return res;  // a custom rule's value is final
     if (c == Constraint::Clearance) {
         // Local clearances (zones) raise the implicit value; then the board minimum.

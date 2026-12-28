@@ -510,7 +510,7 @@ TEST_CASE("rules that use component classes the project doesn't settle aren't ap
     ClassAssignments a;
     for (const ClassAssignments* known : {static_cast<const ClassAssignments*>(nullptr), static_cast<const ClassAssignments*>(&a)}) {
         RuleFile f = parse_rule_file(text, {{"F.Cu"}, {"B.Cu"}}, known);
-        REQUIRE(f.errors.empty());
+        REQUIRE(f.errors.size() == 2);  // Both remaining ${VAR} tokens are unresolved.
         REQUIRE(f.rules.size() == 5);
         CHECK(f.rules[0].not_applied.empty());
         CHECK(f.rules[1].not_applied.empty());
@@ -691,7 +691,7 @@ TEST_CASE("assertion constraints", "[dru]") {
     CHECK_FALSE(DruRule{}.only_assertions());
     // A blank expression holds. A symbol will do for a string.
     CHECK(file("(constraint assertion \" \")").rules.at(0).applied());
-    CHECK(file("(constraint assertion 1)").rules.at(0).applied());
+    CHECK(file("(constraint assertion 1)").errors.size() == 1);
     // One number without units is an error in a condition, but not here: KiCad compiles the rule
     // conditions again with an error check (DRC_ENGINE::compileRules), and not the assertions.
     CHECK(file("(constraint assertion \"A.Width > 1\")").errors.empty());
@@ -898,7 +898,7 @@ TEST_CASE("rule files: rules, layers, severities and constraints", "[dru]") {
 (rule absent (layer "In7.Cu") (constraint clearance (min 1mm)))
 (rule keepout (constraint disallow track via) (condition "A.insideArea('k')"))
 (rule lengths (constraint length (min 10mm) (max 20mm)) (condition "A.fromTo('a', 'b')"))
-(rule uses_vars (condition "A.NetName == '${NET}'") (constraint clearance (min 1mm)))
+(rule uses_vars (condition "A.NetName == '${PROJECTNAME}'") (constraint clearance (min 1mm)))
 )X";
     RuleFile f = parse_rule_file(text, kLayers);
     INFO((f.errors.empty() ? "" : f.errors[0]));
@@ -944,7 +944,8 @@ TEST_CASE("rule files: rules, layers, severities and constraints", "[dru]") {
     CHECK_THAT(f.rules[9].not_applied[0], ContainsSubstring("text variables"));
     CHECK(constraint_name(Constraint::HoleToHole) == std::string("hole_to_hole"));
     CHECK_FALSE(constraint_checked(Constraint::Other));
-    CHECK_FALSE(constraint_checked(Constraint::PhysicalClearance));
+    CHECK(constraint_checked(Constraint::PhysicalClearance));
+    CHECK(constraint_checked(Constraint::PhysicalHoleClearance));
     CHECK(constraint_checked(Constraint::Disallow));
     for (int c = 0; c <= static_cast<int>(Constraint::Other); ++c) CHECK(constraint_name(static_cast<Constraint>(c)) != nullptr);
 }
@@ -991,8 +992,8 @@ TEST_CASE("rule files: errors are reported, never thrown", "[dru]") {
              {"(version 1e500)", 1},
              {"(version 2147483647)", INT_MAX},
              {"(version -2147483648)", INT_MIN},
-             {"(version 99999999999999999999)", INT_MAX},
-             {"(version -99999999999999999999)", INT_MIN},
+             {"(version 99999999999999999999)", -1},
+             {"(version -99999999999999999999)", 0},
          }) {
         const RuleFile rf = parse_rule_file(txt, kLayers);
         INFO(txt);
@@ -1031,12 +1032,15 @@ TEST_CASE("rule files: errors are reported, never thrown", "[dru]") {
         "(version 1) (rule a (constraint disallow track via through_via blind_via buried_via micro_via pad zone text graphic hole footprint))",
         kLayers);
     CHECK(d.rules[0].constraints[0].disallow == 0x7FF);
-    // a '#' inside a string is not a comment, and a string may hold a newline
+    // KiCad's DSNLEXER reads one line at a time, so a literal newline inside a quoted string fails.
     RuleFile s = parse_rule_file("(version 1)\n(rule \"a\n# b\" (constraint clearance (min 1mm)))", kLayers);
-    CHECK(s.errors.empty());
-    CHECK(s.rules[0].name == "a\n# b");
+    CHECK_FALSE(s.errors.empty());
+    RuleFile esc_nl = parse_rule_file("(version 1)\n(rule \"a\\\nb\" (constraint clearance (min 1mm)))", kLayers);
+    CHECK_FALSE(esc_nl.errors.empty());
     RuleFile e = parse_rule_file("(version 1)\n(rule \"a\\\"#\" (constraint clearance (min 1mm)))", kLayers);
     CHECK(e.errors.empty());
+    REQUIRE(e.rules.size() == 1);
+    CHECK(e.rules[0].name == "a\"#");
 }
 
 TEST_CASE("the demo boards' rule files parse cleanly", "[dru]") {
@@ -1241,6 +1245,17 @@ TEST_CASE("short circuit skips calls but never hides invalid code", "[dru]") {
     CHECK_FALSE(evaluate_number("0 / 0"));
 }
 
+TEST_CASE("Both rule evaluators keep NaN and the sign of a zero divisor", "[dru]") {
+    World w;
+    const auto a = track(0, 0);
+    for (const auto* text : {"0 / 0 / 0 > 0", "0 / 0 / 0 < 0", "2 / (0 * -1) > 0", "-2 / 0 > 0"}) {
+        CAPTURE(text);
+        CHECK_FALSE(reference_condition(text, w, a, nullptr, 0, Constraint::Other, -1));
+        CHECK_FALSE(evaluate(compile_condition(text), w, a, nullptr, 0));
+        CHECK(evaluate_number(text) == 0);
+    }
+}
+
 TEST_CASE("bound conditions use the board and the complete set of inputs", "[dru]") {
     struct CountingWorld : World {
         mutable int names = 0;
@@ -1328,14 +1343,21 @@ TEST_CASE("The parser checks every registered property and alias", "[dru][proper
     std::set<std::string> answered;
     for (const auto& entry : entries)
         if (entry.object.at("status").string == "answered") answered.insert(entry.object.at("name").string);
+    REQUIRE(answered.size() == 118);
+    World world;
+    const RuleItem a = track(1, 0), b = via(2, 1);
     for (const auto& entry : entries) {
         std::string name = entry.object.at("name").string;
         CAPTURE(entry.object.at("class").string, name);
         const bool known = answered.count(name) != 0;
         std::replace(name.begin(), name.end(), ' ', '_');
         for (const auto* prefix : {"A.", "B."}) {
-            const auto condition = compile_condition(prefix + name + " == null");
+            const auto text = prefix + name + " == null";
+            const auto condition = compile_condition(text);
             CHECK((condition.error.empty() && condition.unsupported.empty()) == known);
+            if (known)
+                CHECK(evaluate(condition, world, a, &b, 0, Constraint::Clearance) ==
+                      reference_condition(text, world, a, &b, 0, Constraint::Clearance, -1));
         }
     }
     const auto file = parse_rule_file(R"((version 1)
@@ -1679,6 +1701,162 @@ TEST_CASE("Via protection defaults changed in KiCad 10", "[dru][properties]") {
     CHECK(eval("A.Capping == 'From board stackup' && A.Filling == 'From board stackup'", a));
     CHECK(eval("A.Front_covering == 'Not covered' && A.Back_covering == 'From board stackup'", a));
     CHECK(eval("A.Front_plugging == 'From board stackup' && A.Back_plugging == 'From board stackup'", a));
+}
+
+TEST_CASE("Rule file acceptance matches KiCad 10.0.9 parser and LIBEVAL", "[dru]") {
+    auto ok = [](const std::string& dru) {
+        return parse_rule_file(dru, kLayers, nullptr, {}, {{"F.SilkS", "F.Silkscreen"}, {"Rescue", ""}}).errors.empty();
+    };
+    auto rule_ok = [&](const std::string& body) {
+        return ok("(version 1)\n(rule t " + body + ")\n");
+    };
+
+    // Version statements: DSN_NUMBER (including signed and decimal), repeated versions.
+    CHECK(ok("(version 1) (version 2)"));
+    CHECK(ok("(version +1)"));
+    CHECK(ok("(version 1.5)"));
+    CHECK(ok("(version -1)"));
+    CHECK_FALSE(ok("(version \"1\")"));
+    CHECK_FALSE(ok("(version 1 2)"));
+    CHECK_FALSE(ok("(\"version\" 1)"));
+    CHECK_FALSE(ok("(version 1e)"));
+
+    // Quotes, bars, comments and names.
+    CHECK(ok("(version 1) (rule \"123\" (constraint clearance (min 1mm)))"));
+    CHECK(ok("(version 1) (rule \"a|b\" (constraint clearance (min 1mm)))"));
+    CHECK_FALSE(ok("(version 1) (rule 123 (constraint clearance (min 1mm)))"));
+    CHECK_FALSE(ok("(version 1) (rule a|b (constraint clearance (min 1mm)))"));
+    CHECK_FALSE(ok("(version 1) (\"rule\" a (constraint clearance (min 1mm)))"));
+    CHECK_FALSE(ok("(version 1) (rule \"open)"));
+    CHECK_FALSE(ok("(version 1) (rule a (constraint clearance (min 1mm))) # inline"));
+
+    // Layers: Rescue, aliases, all-layer wildcard resets allow a second (layer ...).
+    CHECK(rule_ok("(layer Rescue) (constraint clearance (min 1mm))"));
+    CHECK(rule_ok("(layer F.Silkscreen) (constraint clearance (min 1mm))"));
+    CHECK(rule_ok("(layer \"*\") (layer outer) (constraint clearance (min 1mm))"));
+    CHECK(rule_ok("(layer \"*?*\") (layer inner) (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(layer \"outer\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(layer outer inner) (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(layer F.Cu|B.Cu) (constraint clearance (min 1mm))"));
+
+    // Severities: unquoted keywords only; repeated severity keeps the last.
+    CHECK(rule_ok("(severity warning) (severity exclusion) (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(severity \"warning\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(severity error extra) (constraint clearance (min 1mm))"));
+
+    // Conditions: LIBEVAL tokenizer quirks, function preflight, text vars and repeats.
+    CHECK(rule_ok("(condition \"\") (constraint clearance (min 1mm))"));
+    CHECK(rule_ok("(condition \"A.Type == 'Track\") (constraint clearance (min 1mm))"));
+    CHECK(rule_ok("(condition \"A.Type == 'a\\\\'b'\") (constraint clearance (min 1mm))"));
+    CHECK(rule_ok("(condition \"A\") (constraint clearance (min 1mm))"));
+    CHECK(rule_ok("(condition \"L.Width == 0mm\") (constraint clearance (min 1mm))"));
+    CHECK(rule_ok("(condition \"A.existsOnLayer('')\") (constraint length (min 1mm))"));
+    CHECK(rule_ok("(condition \"A.existsOnLayer(A.Width)\") (constraint length (min 1mm))"));
+    CHECK(rule_ok("(condition \"A.fromTo('', '')\") (constraint length (min 1mm))"));
+    CHECK(rule_ok("(condition \"A.isPlated('x')\") (constraint length (min 1mm))"));
+    CHECK(rule_ok("(condition \"A.Parent == null\") (constraint length (min 1mm))"));
+    CHECK(rule_ok("(condition \"A.NetName == '${COMMENT1}'\") (constraint length (min 1mm))"));
+    CHECK(rule_ok("(condition \"A.NetName == '${FOO:BAR}'\") (constraint length (min 1mm))"));
+    CHECK(rule_ok("(condition \"A.Bad\") (condition \"A.Locked\") (constraint clearance (min 1mm))"));
+    CHECK(rule_ok("(condition \"A.Bad\") (condition \"\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.Width >\") (condition \"A.Locked\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"\") (condition \"A.Bad\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.Width\\t> 1mm\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.Width > 1mm;\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"true\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"isPlated()\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.Angle == 0deg\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.Priority == null\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.existsOnLayer()\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.fromTo()\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.fromTo('a')\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.hasNetclass()\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.intersectsArea()\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.NetName == '${COMMENT99}'\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition \"A.NetName == '${OPEN\") (constraint clearance (min 1mm))"));
+    CHECK_FALSE(rule_ok("(condition 1) (constraint clearance (min 1mm))"));
+
+    // Constraints: unchecked validation, aliases, units, domains, division by zero.
+    CHECK(rule_ok("(constraint disallow)"));
+    CHECK(rule_ok("(constraint disallow \"track\" via)"));
+    CHECK(rule_ok("(constraint zone_connection \"solid\")"));
+    CHECK(rule_ok("(constraint zone_connection thermal_reliefs)"));
+    CHECK(rule_ok("(constraint zone_connection none)"));
+    CHECK(rule_ok("(constraint min_resolved_spokes 3)"));
+    CHECK_FALSE(rule_ok("(constraint min_resolved_spokes \"3\")"));
+    const auto spokes = parse_rule_file("(version 1.5) (rule four (constraint min_resolved_spokes 4294967300))"
+                                        " (rule one (constraint min_resolved_spokes 1e2))", kLayers);
+    REQUIRE(spokes.errors.empty());
+    CHECK(spokes.version == 1);
+    REQUIRE(spokes.rules.size() == 2);
+    CHECK(spokes.rules[0].constraints.at(0).min == 4);
+    CHECK(spokes.rules[1].constraints.at(0).min == 1);
+    CHECK(rule_ok("(constraint assertion \"x +\")"));
+    CHECK(rule_ok("(constraint skew (within_diff_pairs) (max 2ps))"));
+    CHECK(rule_ok("(constraint length (min 3fs) (max 10ps))"));
+    CHECK(rule_ok("(constraint length (min 'text') (max 1mm))"));
+    CHECK(rule_ok("(constraint length (min !1mm) (max 1mm))"));
+    const auto mixed = parse_rule_file("(version 1) (rule a (constraint track_width (min 1fs + 0.1mm)))", kLayers);
+    REQUIRE(mixed.errors.empty());
+    CHECK(mixed.rules.at(0).constraints.at(0).min == 101000);
+    CHECK(rule_ok("(constraint track_width (min 1deg))"));
+    CHECK(rule_ok("(constraint track_width (min 2 * 3))"));
+    CHECK(rule_ok("(constraint track_width (min -1))"));
+    CHECK(rule_ok("(constraint track_width (min 1mm / 0))"));
+    CHECK(rule_ok("(constraint track_width (min 0mm / 0))"));
+    CHECK(rule_ok("(constraint track_width (min (0.1mm + 0.2mm) * 2))"));
+    CHECK(rule_ok("(constraint track_width (min \"0.42mm\"))"));
+    CHECK(rule_ok("(constraint via_count (max 3))"));
+    CHECK_FALSE(rule_ok("(constraint \"length\" (min 1mm))"));
+    CHECK_FALSE(rule_ok("(constraint line_width (min 1mm))"));
+    CHECK_FALSE(rule_ok("(constraint hole (min 0.2mm)) (constraint hole_size (min 0.3mm))"));
+    CHECK_FALSE(rule_ok("(constraint physical_clearance (min 0.1mm)) (constraint mechanical_clearance (min 0.2mm))"));
+    CHECK_FALSE(rule_ok("(constraint zone_connection thermal)"));
+    CHECK_FALSE(rule_ok("(constraint zone_connection solid extra)"));
+    CHECK_FALSE(rule_ok("(constraint min_resolved_spokes 2mm)"));
+    CHECK_FALSE(rule_ok("(constraint assertion 2)"));
+    CHECK_FALSE(rule_ok("(constraint length (within_diff_pairs))"));
+    CHECK_FALSE(rule_ok("(constraint length (min 1mm) (max 2ps))"));
+    CHECK_FALSE(rule_ok("(constraint length (min 1mm < 2mm) (max 1mm))"));
+    CHECK_FALSE(rule_ok("(constraint track_angle (min 'text') (max 90))"));
+    CHECK_FALSE(rule_ok("(constraint track_width (min 1fs))"));
+    CHECK_FALSE(rule_ok("(constraint track_width (min 0.1mm + 1fs))"));
+    CHECK_FALSE(rule_ok("(constraint track_width (min +1))"));
+    CHECK_FALSE(rule_ok("(constraint via_count (max 1mm))"));
+    CHECK_FALSE(rule_ok("(constraint track_width (min '${UNKNOWN}'))"));
+
+    // Verify numeric evaluation of division by zero and expression limits.
+    RuleFile f = parse_rule_file(
+        "(version 1) (rule a (constraint track_width (min (0.1mm + 0.2mm) * 2) (max 1mm / 0)))"
+        "(rule b (constraint track_width (min 0mm / 0)))"
+        "(rule c (constraint track_angle (max 2 / 0)))", kLayers);
+    REQUIRE(f.errors.empty());
+    CHECK(*f.rules[0].constraints[0].min == 600000);
+    CHECK(*f.rules[0].constraints[0].max == static_cast<double>(std::numeric_limits<int>::min()));
+    CHECK(*f.rules[1].constraints[0].min == static_cast<double>(std::numeric_limits<int>::min()));
+    CHECK(f.rules[2].constraints[0].max == std::numeric_limits<int>::min());
+
+    // (severity exclusion) falls back to the board default severity, and max wins over min for track_width.
+    Board b = read_board(R"((kicad_pcb (version 20241229) (layers (0 F.Cu signal) (2 B.Cu signal))
+        (net 0 "") (net 1 "N1")
+        (gr_rect (start 0 0) (end 20 20) (stroke (width 0.05)) (layer "Edge.Cuts"))
+        (segment (start 2 3) (end 6 3) (width 0.2) (layer "F.Cu") (net 1))))");
+    Rules r;
+    r.custom = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1)\n"
+        "(rule base (layer F.Cu) (constraint track_width (min 0.35mm)))\n"
+        "(rule excl (layer F.Cu) (severity exclusion) (constraint track_width (max 0.1mm)))\n",
+        {{"F.Cu"}, {"B.Cu"}}));
+    REQUIRE(r.custom->errors.empty());
+    const DrcResult res = run_drc(b, r, {1});
+    REQUIRE(res.violations.size() == 2);
+    CHECK(count_by_type(res).at(vt::kTrackDangling) == 1);
+    const auto width = std::find_if(res.violations.begin(), res.violations.end(),
+                                    [](const Violation& v) { return v.type == vt::kTrackWidth; });
+    REQUIRE(width != res.violations.end());
+    CHECK(width->severity == "error");
+    CHECK(width->excluded());
+    CHECK(width->required == 100000);
 }
 
 TEST_CASE("KiCad checks the argument stack for each call", "[dru]") {

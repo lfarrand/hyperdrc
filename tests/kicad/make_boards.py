@@ -25,7 +25,7 @@ NAMESPACE = uuid.UUID("6f0c6d3e-1c39-4a3c-9a49-6d1f0c2a7e11")
 
 class Board:
     def __init__(self, name, inner=0, rules=None, severities=None, classes=None, dru=None, default_class=None,
-                 write_project=True):
+                 write_project=True, extra_layers=()):
         self.name = name
         self.version = 20241229
         self.inner = inner
@@ -54,6 +54,8 @@ class Board:
         self.paste = False     # list the paste layers (KiCad then reads the pads' paste layers)
         self.profiles = []
         self.stackup = ""
+        self.text_variables = {}
+        self.extra_layers = tuple(extra_layers)
 
     def uuid(self, fixed=None):
         if fixed:
@@ -128,6 +130,8 @@ class Board:
             layers += f'\n\t\t({37 + 2 * i} "User.{i}" user)'
         if self.paste:
             layers += '\n\t\t(13 "F.Paste" user)\n\t\t(15 "B.Paste" user)'
+        for layer in self.extra_layers:
+            layers += "\n\t\t" + layer
         nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(self.nets))
         return (f'(kicad_pcb\n\t(version {self.version})\n\t(generator "hyperdrc-tests")\n\t(generator_version "9.0")\n'
                 '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")\n'
@@ -162,6 +166,8 @@ class Board:
         if self.profiles:
             ns["meta"]["version"] = 5
             project["tuning_profiles"] = {"meta": {"version": 0}, "tuning_profiles_impedance_geometric": self.profiles}
+        if self.text_variables:
+            project["text_variables"] = self.text_variables
         return project
 
     def write(self, folder=HERE):
@@ -2126,6 +2132,38 @@ def group_property():
 
 def group_literal():
     return membership_argument("group_literal", "'unused'")
+
+
+def rule_file_accept():
+    """Item 70 (plan): KiCad 10.0.9 rule-file acceptance and rule selection quirks.
+    Decimal version, missing closing single quote at EOF, repeated condition where the first
+    has a codegen error, repeated layer after '*', severity exclusion fallback, track_width
+    max overriding min when both fail, arithmetic unit domains, and unchecked syntax rules."""
+    dru = """(version 1.5)
+  # comment (with unclosed paren
+(rule syntax1 (layer In2.Cu) (condition "A.existsOnLayer('')") (constraint length (min 'text') (max 1mm)))
+(rule syntax2 (layer Rescue) (condition "A.fromTo('', '')") (constraint disallow))
+(rule base (layer F.Cu) (constraint track_width (min 0.35mm)))
+(rule "width #1" (layer "*") (layer outer) (severity exclusion) (condition "A.NetName == 'N1") (constraint track_width (max 0.15mm)))
+(rule "123" (layer F.Cu) (severity warning) (condition "A.Bad") (condition "A.NetName == 'N2'") (constraint track_width (min 1fs + 0.3mm)))
+(rule control (condition "A.NetName == 'CHECK'") (constraint track_width (min 0.5mm)))
+"""
+    b = Board("rule_file_accept", dru=dru)
+    b.outline(0, 0, 40, 30)
+    b.track(4, 5, 14, 5, 0.2, "F.Cu", "N1")
+    b.track(4, 10, 14, 10, 0.2, "F.Cu", "N2")
+    b.track(4, 15, 14, 15, 0.2, "B.Cu", "CHECK")
+    return b
+
+
+def rule_file_reject():
+    """Item 70 (plan): KiCad 10.0.9 rejects a rule file with a literal newline in a quoted string,
+    so the independent width rule does not apply."""
+    dru = '(version 1)\n(rule "a\nb" (constraint track_width (min 0.5mm)))\n(rule good (constraint track_width (min 0.4mm)))\n'
+    b = Board("rule_file_reject", dru=dru)
+    b.outline(0, 0, 40, 30)
+    b.track(4, 5, 14, 5, 0.2, "F.Cu", "N1")
+    return b
 
 
 def rule_members():
@@ -4510,6 +4548,210 @@ def text_properties():
     return b
 
 
+def text_variables():
+    """One finding per marker, or one for all missing variables in a text item."""
+    b = Board("text_variables", severities={"unresolved_variable": "warning"})
+    b.text_variables = {"LABEL": "${COMPANY}", "KEY": "LABEL", "OPEN": "${MISSING}", "EMPTY": "", "B.Cu": "BACK_OK"}
+    b.outline(0, 0, 160, 100)
+    b.raw('\t(title_block (title "Test") (company "HyperDRC") (comment 1 "First"))')
+    rect_uuid = b.uuid()
+    b.raw(f'\t(gr_rect (start 2 2) (end 6 6) (stroke (width 0.1) (type solid)) (fill none) (layer "F.Fab") (uuid "{rect_uuid}"))')
+    u2_uuid = b.uuid()
+    b.raw(f'\t(footprint "Test:B" (layer "B.Cu") (at 100 60) (uuid "{u2_uuid}")\n'
+          f'\t\t(property "Reference" "U2" (at 0 0) (layer "F.Fab") (uuid "{b.uuid()}"))\n'
+          f'\t\t(property "Value" "B" (at 0 2) (layer "F.Fab") (hide yes) (uuid "{b.uuid()}")))')
+    for i, value in enumerate([
+            "${TITLE} ${REVISION} ${ISSUE_DATE} ${COMMENT1} ${COMMENT9} ${LAYER} ${FILENAME} ${FILEPATH}",
+            "${PROJECTNAME} ${VARIANT} ${VARIANT_DESC} ${CURRENT_DATE} ${${KEY}} ${EMPTY}",
+            "${OPEN} ${MISSING}", "${U1:Part} ${U1:NotAField} ${Unknown:VALUE}",
+            "Before ${DRC_WARNING first}${DRC_WARNING second} ${DRC_ERROR stop} ${MISSING}",
+            r"\\${DRC_ERROR escaped}", "${DRC_ERROR}${DRC_ERROR}", "${DRC_WARNINGtext}",
+            r"\\${${KEY}} ${KEY}", r"\\@{${KEY}}",
+            "${${U2:LAYER}}", f"${{${{{u2_uuid}:LAYER}}}}", f"${{{rect_uuid}:FOO}}"]):
+        b.raw(f'\t(gr_text "{value}" (at 64 {5 + 5 * i}) (layer "F.Fab") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_text_box "${{BAD}}" (start 5 46) (end 40 52) (layer "F.Fab") (uuid "{b.uuid()}"))')
+    b.footprint("U1", 50, 60, 0, [], extra=(
+        f'(property "Value" "${{OPEN}}" (at 0 0) (layer "F.Fab") (hide yes) (uuid "{b.uuid()}"))\n'
+        f'\t\t(property "Part" "${{LABEL}}" (at 0 4) (layer "F.Fab") (hide yes) (uuid "{b.uuid()}"))\n'
+        f'\t\t(property "Hidden" "${{DRC_WARNING field}}" (at 0 8) (layer "F.Fab") (hide yes) (uuid "{b.uuid()}"))\n'
+        f'\t\t(fp_text user "${{REFERENCE}} ${{Part}} ${{FOOTPRINT_NAME}}" (at 0 12) (layer "F.Fab") (uuid "{b.uuid()}"))\n'
+        f'\t\t(fp_text user "${{VALUE}}" (at 0 16) (layer "F.Fab") (uuid "{b.uuid()}"))\n'
+        f'\t\t(fp_text user "${{NET_NAME(1}}" (at 0 26) (layer "F.Fab") (uuid "{b.uuid()}"))\n'
+        f'\t\t(fp_text_box "${{DRC_ERROR box}}" (start 0 20) (end 30 25) (layer "F.Fab") (uuid "{b.uuid()}"))'))
+    b.raw(f'\t(dimension (type aligned) (layer "F.Fab") (uuid "{b.uuid()}") '
+          '(pts (xy 110 42) (xy 135 42)) (height 4) (format (prefix "${DIM}") (units 2) (precision 2)) '
+          '(style (thickness 0.1) (arrow_length 1) (text_position_mode 0) (extension_height 0.5)) '
+          f'(gr_text "25" (at 122.5 46) (layer "F.Fab") (uuid "{b.uuid()}")))')
+    return b
+
+
+def text_sheet():
+    """KiCad omits the item IDs of drawing sheet text and table cells from the report."""
+    b = Board("text_sheet")
+    b.text_variables = {"KEY": "RESOLVED"}
+    b.outline(0, 0, 90, 40)
+    b.raw('\t(title_block (title "${DRC_ERROR title}") (company "{dollar}{UNKNOWN}") (rev "${MISSING}") '
+          r'(comment 1 "${DRC_WARNING comment}") (comment 2 "\\${UNKNOWN}") '
+          r'(comment 3 "\\${${KEY}}") (comment 5 "${UNUSED}"))')
+    b.raw(f'\t(table (column_count 1) (uuid "{b.uuid()}") (layer "F.Fab") '
+          '(border (external yes) (header no) (stroke (width 0.1) (type solid))) '
+          '(separators (rows no) (cols no)) (column_widths 60) (row_heights 6 6 6) (cells\n' +
+          "\n".join(f'\t\t(table_cell "{value}" (start 10 {y}) (end 70 {y + 6}) '
+                    f'(margins 0 0 0 0) (span 1 1) (layer "F.Fab") (uuid "{b.uuid()}") '
+                    '(effects (font (size 1 1) (thickness 0.15))))'
+                    for y, value in [(8, "${ROW} ${COL} ${ADDR}"), (14, "${BAD}"), (20, "${DRC_WARNING cell}")]) + '))')
+    return b
+
+
+def text_ignore():
+    """KiCad skips all three checks when the project ignores unresolved variables."""
+    b = Board("text_ignore", severities={"unresolved_variable": "ignore"})
+    b.outline(0, 0, 100, 40)
+    b.raw(f'\t(gr_text "${{DRC_ERROR stop}} ${{DRC_WARNING wait}}" (at 50 10) (layer "F.Fab") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_text "${{MISSING}}" (at 50 20) (layer "F.Fab") (uuid "{b.uuid()}"))')
+    return b
+
+
+def disallow_drawings():
+    """The table is one witness. A dimension is not a disallow text item."""
+    b = Board("disallow_drawings", dru="""(version 1)
+(rule board (constraint disallow text graphic))
+(rule silk (layer "*.SilkS") (severity warning) (constraint disallow text graphic))
+(rule fab (layer "F.Fab") (severity ignore) (constraint disallow text))
+(rule box (condition "A.Type == 'Text Box'") (severity ignore) (constraint disallow text))
+(rule table (condition "A.Type == 'Table'") (severity warning) (constraint disallow text))
+(rule code (condition "A.Type == 'Barcode'") (severity warning) (constraint disallow graphic))
+(rule mask (layer "F.Mask") (condition "A.existsOnLayer('F.Mask')") (severity warning) (constraint disallow graphic))
+(rule part (condition "A.memberOfFootprint('T1') && A.Type == 'Graphic'") (constraint disallow graphic))
+""")
+    b.outline(0, 0, 80, 60)
+    b.raw(f'\t(gr_line (start 5 5) (end 15 5) (stroke (width 0.2) (type default)) '
+          f'(layers "F.Cu" "F.Mask") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_text_box "Box" (start 5 10) (end 18 18) (layer "F.SilkS") (uuid "{b.uuid()}") '
+          '(effects (font (size 1 1) (thickness 0.15))))')
+    b.raw(f'\t(barcode (at 50 15 0) (size 8 8) (layer "F.Fab") (type qr) (text "ABC") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(table (column_count 1) (layer "F.Fab") (uuid "{b.uuid()}") (column_widths 12) (row_heights 6) '
+          f'(cells (table_cell "A" (start 10 30) (end 22 36) (span 1 1) (uuid "{b.uuid()}") '
+          '(effects (font (size 1 1) (thickness 0.15))))))')
+    b.footprint("T1", 30, 20, 90, [], extra=(
+        f'(property "Value" "V" (at 0 0) (layer "B.Fab") (uuid "{b.uuid()}") (hide yes))\n'
+        f'\t\t(property "Hidden" "H" (at 0 4) (layer "B.SilkS") (hide yes) (uuid "{b.uuid()}"))\n'
+        f'\t\t(fp_text user "Text" (at 0 8) (layer "F.SilkS") (uuid "{b.uuid()}") '
+        '(effects (font (size 1 1) (thickness 0.15))))\n'
+        f'\t\t(fp_text user "HidDirect" (at 0 10) (layer "F.SilkS") (hide yes) (uuid "{b.uuid()}") '
+        '(effects (font (size 1 1) (thickness 0.15))))\n'
+        f'\t\t(fp_text user "HidEffects" (at 0 12) (layer "B.SilkS") (uuid "{b.uuid()}") '
+        '(effects (font (size 1 1) (thickness 0.15)) (hide yes)))\n'
+        f'\t\t(fp_text user "hide" (at 0 14) (layer "F.SilkS") (uuid "{b.uuid()}") '
+        '(effects (font (size 1 1) (thickness 0.15))))\n'
+        f'\t\t(fp_line (start 0 2) (end 5 2) (stroke (width 0.1) (type default)) (layer "F.SilkS") (uuid "{b.uuid()}"))'))
+    b.raw(f'\t(dimension (type aligned) (layer "F.SilkS") (uuid "{b.uuid()}") '
+          '(pts (xy 30 42) (xy 55 42)) (height 4) (format (units 2) (precision 2)) '
+          '(style (thickness 0.1) (arrow_length 1) (text_position_mode 0) (extension_height 0.5)) '
+          f'(gr_text "25" (at 42.5 46) (layer "F.SilkS") (uuid "{b.uuid()}") '
+          '(effects (font (size 1 1) (thickness 0.15)))))')
+    return b
+
+
+def disallow_wildcards():
+    """Rule areas expand the six non-copper front-and-back wildcards, and not '*'."""
+    b = Board(
+        "disallow_wildcards",
+        extra_layers=('(9 "F.Adhes" user)', '(11 "B.Adhes" user)', '(13 "F.Paste" user)', '(15 "B.Paste" user)'),
+        dru="""(version 1)
+(rule wild (condition "A.intersectsArea('wild') || A.intersectsArea('star')") (severity warning) (constraint disallow graphic))
+""",
+    )
+    b.outline(0, 0, 70, 35)
+    rule_area(b, "wild", ["*.SilkS", "*.Fab", "*.Mask", "*.CrtYd", "*.Adhes", "*.Paste"],
+              [(5, 5), (25, 5), (25, 25), (5, 25)], keepout=False)
+    for layer in ("F.SilkS", "B.SilkS", "F.Fab", "B.Fab", "F.Mask", "B.Mask",
+                  "F.CrtYd", "B.CrtYd", "F.Adhes", "B.Adhes", "F.Paste", "B.Paste", "F.Cu"):
+        b.raw(f'\t(gr_line (start 10 10) (end 20 20) (stroke (width 0.2) (type default)) '
+              f'(layer "{layer}") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_line (start 28 10) (end 32 10) (stroke (width 0.2) (type default)) '
+          f'(layer "F.SilkS") (uuid "{b.uuid()}"))')
+    rule_area(b, "star", ["*"], [(35, 5), (55, 5), (55, 25), (35, 25)], keepout=False)
+    b.raw(f'\t(gr_line (start 40 10) (end 50 20) (stroke (width 0.2) (type default)) '
+          f'(layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
+def drawing_route():
+    """Check the route and its via when variables supply both drawing constraints."""
+    b = Board("drawing_route", dru="""(version 1)
+(rule count (condition "A.NetName == 'Route'")
+ (constraint via_count (max 0 / 0 / 0 > 0 || 0 / 0 / 0 < 0)))
+(rule spokes (constraint min_resolved_spokes 4294967300))
+(rule route (condition "A.fromTo('J1-1','J2-1')") (constraint length (max 9mm)))
+(rule ring (constraint annular_width (min 0.16mm)))
+(rule drawings (layer F.Fab) (constraint ${BAN} graphic))
+(rule body (layer F.Fab) (constraint ${GAP} (min 0.2mm)))
+""")
+    b.text_variables = {"BAN": "disallow", "GAP": "physical_clearance"}
+    b.outline(0, 0, 30, 20)
+    for ref, x, layer in (("J1", 5, "F.Cu"), ("J2", 20, "B.Cu")):
+        pad = '(size 0.5 0.5) (layers "%s") (net %d "Route")' % (layer, b.net("Route"))
+        b.footprint(ref, x, 10, 0, [("1", "smd", "circle", (0, 0), 0, pad)])
+    b.track(5, 10, 10, 10, 0.25, "F.Cu", "Route")
+    b.raw('\t(gr_line (start 10 10) (end 15 10) (stroke (width 0.2)) (layer "F.Cu") (net %d) (uuid "%s"))'
+          % (b.net("Route"), b.uuid()))
+    b.via(15, 10, 0.6, 0.3, "Route")
+    b.track(15, 10, 20, 10, 0.25, "B.Cu", "Route")
+    # KiCad reads four as the signed 32-bit value of 4294967300.
+    smd_pad(b, "T1", 25, 14, 2, 2, "Thermal")
+    fills = [(25.7, 13.8, 28, 14.2), (22, 13.8, 24.3, 14.2), (24.8, 14.7, 25.2, 17)]
+    b.raw(filled_zone(b, "Thermal", "F.Cu", fills, (21, 10, 29, 18)).replace("connect_pads yes", "connect_pads"))
+    for y in (5, 5.2):
+        b.raw('\t(gr_line (start 5 %g) (end 12 %g) (stroke (width 0.1)) (layer "F.Fab") (uuid "%s"))'
+              % (y, y, b.uuid()))
+    return b
+
+
+def cached_rules():
+    """Saved properties can supply parts of a rule when the project has no value."""
+    b = Board("cached_rules", dru="""(version 1)
+(rule ban (layer F.Fab) (condition "A.Type == '${KIND}' && A.Width == 0mm") (constraint dis${EMPTY}${TAIL} graphic))
+(rule back (layer B.Fab) (condition "A.Type == '${STALE}'") (constraint disallow graphic))
+(rule gap (layer F.Fab) (condition "A.Width == 0mm && B.Width == 0mm") (constraint ${GAP} (min 0.2mm)))
+""")
+    b.text_variables = {"EMPTY": "", "STALE": "Track"}
+    for key, value in [("KIND", "Graphic"), ("KIND", "Track"), ("TAIL", "allow"),
+                       ("EMPTY", "obsolete"), ("STALE", "Graphic"), ("GAP", "physical_clearance")]:
+        b.raw(f'\t(property "{key}" "{value}")')
+    b.outline(0, 0, 40, 20)
+    b.footprint("R1", 10, 10, 0, [], extra=(
+        f'(fp_line (start 0 1) (end 3 1) (stroke (width 0.1)) (layer "F.Fab") (uuid "{b.uuid()}"))'))
+    for layer in ("F.Fab", "B.Fab"):
+        b.raw(f'\t(gr_line (start 10 11.2) (end 13 11.2) (stroke (width 0.1)) (layer "{layer}") (uuid "{b.uuid()}"))')
+    b.raw('\t(gr_text "${KIND}" (at 10 5) (layer "B.Fab") (uuid "%s") (effects (font (size 1 1)) (justify mirror)))' % b.uuid())
+    return b
+
+
+def glyph_rules():
+    """One saved glyph, one hidden warning and a physical rule on the same layer."""
+    b = Board("glyph_rules", dru="""(version 1)
+(rule glyph (layer F.Fab) (constraint text_thickness (min 0.09mm)))
+(rule ban (layer F.Fab) (constraint
+ # A variable supplies part of the keyword.
+ dis${TAIL} "${KIND}" "graphic"))
+(rule fab (layer F.Fab) (constraint ${TITLE} (min 0.2mm)))
+""")
+    b.text_variables = {"TAIL": "allow", "KIND": "text"}
+    b.raw('\t(title_block (title "physical_clearance"))')
+    b.outline(0, 0, 60, 20)
+    b.raw('\t(gr_text_box "I" (start 23 4) (end 26 7) (layer "F.Fab") (uuid "%s") '
+          '(effects (font (face "FreeMono") (size 1 1))) '
+          '(render_cache "I" 0 (polygon (pts (xy 24 5) (xy 24.08 5) (xy 24.08 6) (xy 24 6)))))' % b.uuid())
+    b.footprint("R1", 10, 10, 0, [], extra=(
+        '(property "Hidden" "${DRC_WARNING hidden}" (at 0 4) (layer "F.Fab") (hide yes) '
+        '(uuid "%s") (effects (font (face "FreeMono") (size 1 1))))\n'
+        '\t\t(fp_line (start 0 1) (end 3 1) (stroke (width 0.1)) (layer "F.Fab") (uuid "%s"))'
+        % (b.uuid(), b.uuid())))
+    b.raw('\t(gr_line (start 10 11.2) (end 13 11.2) (stroke (width 0.1)) (layer "F.Fab") (uuid "%s"))' % b.uuid())
+    return b
+
+
 def glyph_stroke():
     """Check three saved outlines of the letter H against the same stroke limit."""
     b = Board("glyph_stroke", dru="""(version 1)
@@ -6494,6 +6736,208 @@ def legacy_overbars():
     b.track(20, 5.4, 30, 5.4, 0.2, "F.Cu", "~{A}")
     return b
 
+def physical():
+    """Physical clearance has no net exception. A drill can give a second finding."""
+    b = Board("physical", inner=2, dru="""(version 1)
+(rule bodies (layer "F.Cu") (severity warning) (constraint physical_clearance (min 0.25mm)))
+(rule holes (layer "F.Cu") (constraint physical_hole_clearance (min 0.4mm)))
+(rule back (layer "B.Cu") (constraint physical_clearance (min 0.3mm)))
+(rule fab (layer "F.Fab") (condition "A.Line_Width == 0.1mm && B.Line_Width == 0.1mm") (constraint physical_clearance (min 0.25mm)))
+(rule mask (layer "F.Mask") (constraint physical_hole_clearance (min 0.4mm)))
+(rule openings (layer "F.Mask") (constraint physical_clearance (min 0.2mm)))
+(rule relax (layer "F.Cu") (condition "A.NetName == 'RELAX'") (severity ignore) (constraint physical_clearance (min 1mm)))
+""")
+    b.outline(0, 0, 40, 30)
+    for x, net, other, gap in [(3, "S", "S", .24), (8, "S", "S", .25), (13, "S", "T", .22),
+                               (18, "RELAX", "RELAX", .1), (23, "", "", .1)]:
+        b.track(x, 3, x + 2, 3, .2, "F.Cu", net)
+        b.track(x, 3.2 + gap, x + 2, 3.2 + gap, .2, "F.Cu", other)
+    b.via(4, 10, .6, .3, "S").via(4.8, 10, .6, .3, "S")
+    b.footprint("P", 10, 10, 0, [("1", "thru_hole", "circle", (0, 0), 0,
+                '(size 1 1) (drill 0.7) (layers "*.Cu" "*.Mask") (net %d "S")' % b.net("S"))])
+    b.track(9, 10.8, 11, 10.8, .2, "F.Cu", "S")
+    b.track(15, .36, 18, .36, .2, "F.Cu", "T")  # 0.235 mm to the stroked edge
+    for x, y, layer in [(15, 10, "F.Fab"), (15, 10.3, "F.Fab"), (15, 10.2, "B.Fab"), (3, 10.5, "F.Mask")]:
+        b.raw('\t(gr_line (start %g %g) (end %g %g) (stroke (width 0.1) (type default)) '
+              '(layer "%s") (uuid "%s"))' % (x, y, x + 3, y, layer, b.uuid()))
+    b.raw('\t(gr_poly (pts (xy 20 10) (xy 23 10) (xy 23 10.2) (xy 20 10.2)) '
+          '(stroke (width 0.05) (type default)) (fill no) (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    # An exposed via and a covered via at the same distance from the mask.
+    b.raw('\t(via (at 4 20) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
+          '(tenting (front no) (back yes)) (net %d) (uuid "%s"))' % (b.net("S"), b.uuid()))
+    b.via(6, 20, .6, .3, "S")
+    b.raw('\t(gr_line (start 3 20.5) (end 7 20.5) (stroke (width 0.1) (type default)) '
+          '(layer "F.Mask") (uuid "%s"))' % b.uuid())
+    b.raw('\t(segment (start 10 20) (end 12 20) (width 0.2) (layers "F.Cu" "F.Mask") '
+          '(solder_mask_margin 0.05) (net %d) (uuid "%s"))' % (b.net("S"), b.uuid()))
+    b.raw('\t(gr_line (start 10 20.38) (end 12 20.38) (stroke (width 0.1) (type default)) '
+          '(layer "F.Mask") (uuid "%s"))' % b.uuid())
+    b.raw('\t(gr_rect (start 15 8) (end 18 9.8) (radius 0.3) (stroke (width 0.1) (type default)) '
+          '(fill yes) (layer "F.Fab") (uuid "%s"))' % b.uuid())
+    return b
+
+
+def physical_search():
+    """A conditional minimum does not enlarge an existing physical search."""
+    b = Board("physical_search", dru="""(version 1)
+(rule little (layer F.Cu) (constraint physical_clearance (min 0.2mm)))
+(rule big (condition "A.Type == 'Track' || B.Type == 'Track'") (layer F.Cu) (constraint physical_clearance (min 1.5mm)))
+(rule holes (condition "A.Type == 'Via'") (layer F.Cu) (constraint physical_hole_clearance (min 1.5mm)))
+""")
+    b.outline(0, 0, 60, 20)
+    # Retain the reduced case, including the 1 nm offset between tracks.
+    for x0, x1, y in ((35.99, 36.01, "10.400002"), (36.99, 38.01, "10.400003")):
+        b.raw('\t(segment (start %.2f %s) (end %.2f %s) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))'
+              % (x0, y, x1, y, b.net("B"), b.uuid()))
+    # The first pair of each kind qualifies. The second is at the search limit.
+    for y, gap in ((5, .19), (10, .2)):
+        b.track(5, y, 7, y, .2, "F.Cu", "B").track(5, y + .2 + gap, 7, y + .2 + gap, .2, "F.Cu", "B")
+        b.via(15, y, .6, .3, "B").via(15.6 + gap, y, .6, .3, "B")
+    return b
+
+
+def physical_large_arc():
+    """The physical provider searches from both items. Copper uses the lower UUID."""
+    b = Board("physical_large_arc", dru="(version 1)\n(rule test (constraint physical_clearance (min 1.5mm)))\n")
+    b.outline(0, 0, 60, 20)
+    b.arc((10, 10), (30, 10.1), (50, 10), 0.2, "F.Cu", "A", uid="80000000-1111-4222-8333-444444444444")
+    b.footprint("P1", 10, 10, 0, [("1", "smd", "circle", (0, 0), 0,
+                                 '(size 0.08 0.08) (layers "F.Cu") (net %d "A")' % b.net("A"))])
+    # At each boundary two tracks differ by 1 nm. Three extended tracks
+    # also give physical findings against a neighbour on the same net.
+    for x, y, first in [(20, "9.30", False),
+                        (14, "6.699999", False), (16, "6.699998", False),
+                        (18, "6.799998", True), (22, "6.799997", True),
+                        (24, "13.400002", False), (26, "13.400003", False),
+                        (28, "13.300001", True), (30, "13.300002", True),
+                        (32, "9.699998", False), (34, "9.699997", False),
+                        (36, "10.400002", True), (38, "10.400003", True)]:
+        uid = ("%08x" % (x if first else 0x90000000 + x)) + "-1111-4222-8333-444444444444"
+        start = x - (1.01 if x in (18, 28, 38) else 0.01)
+        b.raw('\t(segment (start %.2f %s) (end %.2f %s) (width 0.2) (layer "F.Cu") (net %d) (uuid "%s"))'
+              % (start, y, x + 0.01, y, b.net("B"), uid))
+    return b
+
+
+def physical_zones():
+    """The first fill has a slit to a narrow hole. A second island has a small gap."""
+    b = Board("physical_zones", dru="""(version 1)
+(rule pour (layer "F.Cu") (constraint physical_clearance (min 0.25mm))
+    (constraint physical_hole_clearance (min 0.4mm)))
+(rule courtyard (layer "F.CrtYd") (condition "A.Type == 'Footprint'")
+    (constraint physical_clearance (min 0.2mm)))
+""")
+    b.outline(0, 0, 25, 20)
+    b.via(4.5, 7, .6, .3, "S")
+    b.raw('\t(zone (net %d) (net_name "S") (layer "F.Cu") (uuid "%s") (hatch edge 0.5) '
+          '(connect_pads yes (clearance 0)) (min_thickness 0.1) (filled_areas_thickness no) '
+          '(fill yes) (polygon (pts (xy 5 5) (xy 15 5) (xy 15 10) (xy 5 10))) '
+          '(filled_polygon (layer "F.Cu") (pts (xy 5 5) (xy 10 5) (xy 10 10) (xy 5 10) (xy 5 8) '
+          '(xy 6 8) (xy 9 8) (xy 9 7.8) (xy 6 7.8) (xy 6 8) (xy 5 8))) '
+          '(filled_polygon (layer "F.Cu") (pts (xy 10.2 5) (xy 15 5) (xy 15 10) (xy 10.2 10))))'
+          % (b.net("S"), b.uuid()))
+    for x in (4, 6.1):
+        b.footprint("P%d" % int(x), x, 15, 0, [],
+                    extra='(fp_rect (start -1 -1) (end 1 1) (stroke (width 0.05) (type default)) '
+                          '(fill no) (layer "F.CrtYd") (uuid "%s"))' % b.uuid())
+    return b
+
+
+def physical_ignore():
+    """The project disables the first check for a pair that shares two layers."""
+    b = Board("physical_ignore", severities={"clearance": "ignore"}, dru="""(version 1)
+(rule body (layer "F.Cu") (constraint physical_clearance (min 0.25mm)))
+(rule drill (layer "B.Cu") (constraint physical_hole_clearance (min 0.4mm)))
+""")
+    return b.outline(0, 0, 30, 25).via(5, 5, .6, .3, "GND").via(5.8, 5, .6, .3, "GND")
+
+
+def physical_inner():
+    """Unflashed inner holes, expanded and custom-stackup PTH pads, piercing pads and a fractured second zone island."""
+    b = Board("physical_inner", inner=2, severities={"track_dangling": "ignore", "via_dangling": "ignore",
+                                                     "unconnected_items": "ignore"}, dru="""(version 1)
+(rule in1 (layer "In1.Cu") (constraint physical_clearance (min 0.5mm))
+    (constraint physical_hole_clearance (min 0.5mm)))
+(rule front (layer "F.Cu") (condition "A.Type == 'Track' || B.Type == 'Track'")
+    (constraint physical_clearance (min 0.5mm))
+    (constraint physical_hole_clearance (min 0.5mm)))
+(rule silk (layer "F.SilkS") (condition "A.Type == 'Graphic' || B.Type == 'Graphic'")
+    (constraint physical_clearance (min 0.5mm))
+    (constraint physical_hole_clearance (min 0.5mm)))
+(rule mask (layer "F.Mask") (condition "A.Type == 'Graphic' || B.Type == 'Graphic'")
+    (constraint physical_clearance (min 0.5mm))
+    (constraint physical_hole_clearance (min 0.5mm)))
+""")
+    b.outline(0, 0, 65, 40)
+    # Unflashed vias on In1.Cu: 0.35 mm to drill fails, 0.55 mm to drill passes.
+    for y, dx in [(10, 0.65), (16, 0.85)]:
+        b.raw('\t(via (at 10 %g) (size 1.0) (drill 0.4) (layers "F.Cu" "B.Cu") '
+              '(remove_unused_layers yes) (keep_end_layers yes) (net %d) (uuid "%s"))' % (y, b.net("S"), b.uuid()))
+        b.track(10 + dx, y - 1.5, 10 + dx, y + 1.5, 0.2, "In1.Cu", "S")
+    # Unflashed PTH pads on In1.Cu: 0.35 mm to drill fails, 0.55 mm to drill passes.
+    for i, (y, dx) in enumerate([(10, 0.75), (16, 0.95)]):
+        b.footprint("P%d" % i, 20, y, 0, [("1", "thru_hole", "circle", (0, 0), 0,
+                    '(size 1.2 1.2) (drill 0.6) (layers "*.Cu" "*.Mask") '
+                    '(remove_unused_layers yes) (keep_end_layers yes) (net %d "S")' % b.net("S"))])
+        b.track(20 + dx, y - 1.5, 20 + dx, y + 1.5, 0.2, "In1.Cu", "S")
+    # PTH pad on F.Cu and B.Cu with remove_unused_layers piercing In1.Cu.
+    b.footprint("PFB", 30, 10, 0, [("1", "thru_hole", "circle", (0, 0), 0,
+                '(size 1.2 1.2) (drill 0.6) (layers "F.Cu" "B.Cu" "*.Mask") '
+                '(remove_unused_layers yes) (keep_end_layers yes) (net %d "S")' % b.net("S"))])
+    b.track(30.75, 8.5, 30.75, 11.5, 0.2, "In1.Cu", "S")
+    # NPTH pads on F.Cu and B.Cu piercing In1.Cu: checked against track, skipped against zone.
+    b.footprint("NFB1", 40, 10, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
+                '(size 0.6 0.6) (drill 0.6) (layers "F.Cu" "B.Cu")')])
+    b.track(40.75, 8.5, 40.75, 11.5, 0.2, "In1.Cu", "S")
+    b.footprint("NFB2", 40, 16, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
+                '(size 0.6 0.6) (drill 0.6) (layers "F.Cu" "B.Cu")')])
+    b.raw('\t(zone (net %d) (net_name "S") (layer "In1.Cu") (uuid "%s") (hatch edge 0.5) '
+          '(connect_pads yes (clearance 0)) (min_thickness 0.1) (filled_areas_thickness no) '
+          '(fill yes) (polygon (pts (xy 40.65 14.5) (xy 43 14.5) (xy 43 17.5) (xy 40.65 17.5))) '
+          '(filled_polygon (layer "In1.Cu") (pts (xy 40.65 14.5) (xy 43 14.5) (xy 43 17.5) (xy 40.65 17.5))))'
+          % (b.net("S"), b.uuid()))
+    # Mask-only NPTH pad: skipped on copper and F.SilkS, checked on F.Mask.
+    b.footprint("NM", 50, 10, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
+                '(size 0.6 0.6) (drill 0.6) (layers "*.Mask")')])
+    b.track(50.75, 8.5, 50.75, 11.5, 0.2, "F.Cu", "S")
+    b.track(50.75, 8.5, 50.75, 11.5, 0.2, "In1.Cu", "S")
+    b.raw('\t(gr_line (start 49 10.7) (end 51 10.7) (stroke (width 0.1) (type default)) '
+          '(layer "F.SilkS") (uuid "%s"))' % b.uuid())
+    b.raw('\t(gr_line (start 49 9.3) (end 51 9.3) (stroke (width 0.1) (type default)) '
+          '(layer "F.Mask") (uuid "%s"))' % b.uuid())
+    # Second zone island with a slit and hole near the first island: only its outer loop counts.
+    b.raw('\t(zone (net %d) (net_name "S") (layer "In1.Cu") (uuid "%s") (hatch edge 0.5) '
+          '(connect_pads yes (clearance 0)) (min_thickness 0.1) (filled_areas_thickness no) '
+          '(fill yes) (polygon (pts (xy 10 24) (xy 26 24) (xy 26 34) (xy 10 34))) '
+          '(filled_polygon (layer "In1.Cu") (pts (xy 10 24) (xy 15 24) (xy 15 34) (xy 10 34))) '
+          '(filled_polygon (layer "In1.Cu") (pts (xy 15.3 24) (xy 25 24) (xy 25 29) (xy 23 29) '
+          '(xy 23 26) (xy 15.4 26) (xy 15.4 32) (xy 23 32) (xy 23 29) (xy 25 29) (xy 25 34) (xy 15.3 34))))'
+          % (b.net("S"), b.uuid()))
+    # PTH pads with (layers "F.Cu" "B.Cu") expand onto inner layers (FixUpPadsForBoard):
+    # with remove_unused_layers they report bare-hole clearance (0.30 mm); without it they
+    # overlap at 0.00 mm. NPTH pairs and custom-stackup PTH pairs are not native to In1.Cu.
+    for tag, x in [("PFBA", 32.0), ("PFBB", 32.9)]:
+        b.footprint(tag, x, 26, 0, [("1", "thru_hole", "circle", (0, 0), 0,
+                    '(size 1.2 1.2) (drill 0.6) (layers "F.Cu" "B.Cu" "*.Mask") '
+                    '(remove_unused_layers yes) (keep_end_layers yes) (net %d "S")' % b.net("S"))])
+    for tag, x in [("PP1", 40.0), ("PP2", 40.9)]:
+        b.footprint(tag, x, 26, 0, [("1", "thru_hole", "circle", (0, 0), 0,
+                    '(size 1.2 1.2) (drill 0.6) (layers "F.Cu" "B.Cu" "*.Mask") '
+                    '(net %d "S")' % b.net("S"))])
+    for tag, x in [("NFBA", 56.0), ("NFBB", 56.9)]:
+        b.footprint(tag, x, 16, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
+                    '(size 0.6 0.6) (drill 0.6) (layers "F.Cu" "B.Cu")')])
+    custom_stack = '(stackup (layer "F.Cu") (layer "B.Cu"))'
+    for tag, x in [("CS1", 48.0), ("CS2", 48.9)]:
+        b.footprint(tag, x, 26, 0, [("1", "thru_hole", "circle", (0, 0), 0,
+                    '(size 1.2 1.2) (drill 0.6) (layers "F.Cu" "B.Cu" "*.Mask") '
+                    '(net %d "S")' % b.net("S"))], extra=custom_stack)
+    b.footprint("CS3", 56.0, 26, 0, [("1", "thru_hole", "circle", (0, 0), 0,
+                '(size 1.2 1.2) (drill 0.6) (layers "F.Cu" "B.Cu" "*.Mask") '
+                '(net %d "S")' % b.net("S"))], extra=custom_stack)
+    b.track(56.75, 24.5, 56.75, 27.5, 0.2, "In1.Cu", "S")
+    return b
+
 
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge, flex_edges,
               full_polygon, full_graphic, full_track, full_pad, full_circle, legacy_arc_copper, copper_bezier_inflection]
@@ -6518,6 +6962,8 @@ BOARDS = ARC_BOARDS + [
     via_drill_limits, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_pads, severities, severity_exclusion,
     slivers, sliver_limits, zones_intersect, zone_footprints, zone_mixed, zone_tip, connection_width,
 ] + CREEPAGE_BOARDS
+
+BOARDS += [disallow_drawings, disallow_wildcards, physical, physical_ignore, physical_inner, physical_zones, physical_large_arc, physical_search, drawing_route, cached_rules, glyph_rules, text_variables, text_sheet, text_ignore, rule_file_accept, rule_file_reject]
 
 
 def stable_uuids(text, given, name):
@@ -7362,6 +7808,22 @@ def keepouts_board():
              '(connect_pads (clearance 0.2)) (min_thickness 0.25) (filled_areas_thickness no) (fill yes) '
              '(polygon (pts (xy 15 45) (xy 25 45) (xy 25 52) (xy 15 52))) '
              '(filled_polygon (layer "In2.Cu") (pts (xy 15 45) (xy 25 45) (xy 25 52) (xy 15 52))))']
+    # Keepout flags do not bar drawings. The custom rule tests the named area.
+    rule_area(b, "legend", ["F.SilkS"], [(60, 30), (75, 30), (75, 45), (60, 45)], keepout=False)
+    extra.append(b.items[-1])
+    for x in (65, 80):
+        extra.append(f'\t(gr_text "ABC" (at {x} 34) (layer "F.SilkS") (uuid "{b.uuid()}") '
+                     '(effects (font (size 1 1) (thickness 0.15))))')
+        extra.append(f'\t(gr_line (start {x} 37) (end {x + 3} 40) (stroke (width 0.2) (type default)) '
+                     f'(layer "F.SilkS") (uuid "{b.uuid()}"))')
+    # Both anchors are outside. Only the stroke of A enters the area.
+    for char, y in (("A", 39), ("I", 42)):
+        extra.append(f'\t(gr_text "{char}" (at 59.64 {y}) (layer "F.SilkS") (uuid "{b.uuid()}") '
+                     '(effects (font (size 1 1) (thickness 0.1))))')
+    with open(os.path.join(HERE, "keepouts.kicad_dru"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("""(version 1)
+(rule legend (layer "F.SilkS") (condition "A.intersectsArea('legend')") (severity warning) (constraint disallow text graphic))
+""")
     text = text.rstrip().rstrip(")") + "\n" + "\n".join(extra) + "\n)\n"
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)

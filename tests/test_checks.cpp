@@ -322,7 +322,7 @@ TEST_CASE("cli: each type alone gives the findings of a full run", "[checks][cli
     for (const char* fixture : {"tuning", "lengths", "skews", "diff_pairs", "via_counts", "thermals", "via_types",
                                 "courtyards", "post_machining", "via_centre", "assertions", "disabled_layer",
                                 "outline_faults", "outline_none", "padstacks", "footprint_faults",
-                                "slivers", "connection_width", "zones_intersect"})
+                                "slivers", "connection_width", "zones_intersect", "text_variables", "physical", "disallow_drawings"})
         found.merge(same_alone(fs::path(HD_TEST_KICAD) / (std::string(fixture) + ".kicad_pcb"), {}));
     const fs::path sp_pcb = hd::test::write_tmp(
         "checks_parity.kicad_pcb",

@@ -428,12 +428,12 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-27 |
 | 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-25 |
 | 55 | `item_on_disabled_layer` | agent, CI | `src/board.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
-| 56 | `unresolved_variable`, `generic_warning` and `generic_error` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 11 | not started |
+| 56 | `unresolved_variable`, `generic_warning` and `generic_error` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 11 | in progress |
 | 57 | `assertion_failure` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 58 | `padstack`, `padstack_invalid` and `through_hole_pad_without_hole` | agent, CI | `src/pad.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-25 |
 | 59 | `footprint` and `footprint_type_mismatch` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 58 | done 2026-12-25 |
 | 60 | Schematic parity from a netlist | agent, CI | `src/netlist.cpp` (new), `src/cli.cpp`, `tools/bench.py` | none | done 2026-12-25 |
-| 61 | `physical_clearance` and `physical_hole_clearance` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10 | not started |
+| 61 | `physical_clearance` and `physical_hole_clearance` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10 | in progress |
 | 62 | The microvia sizes of a net class | agent, CI | `src/project.cpp`, `src/constraints.cpp` | none | done 2026-12-25 |
 | 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | none | done 2026-12-25 |
 | 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | in progress |
@@ -442,8 +442,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | done 2026-12-25 |
 | 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | done 2026-12-25 |
 | 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` | 10, 11 | in progress |
-| 70 | Rule files: compare what KiCad accepts | agent, CI | `tools/parity_fuzz.py`, `src/dru.cpp` | 69 | not started |
-| 71 | `disallow` for text and graphics | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10, 11 | not started |
+| 70 | Rule files: compare what KiCad accepts | agent, CI | `tools/rule_parity.py`, `src/dru.cpp` | 69 | in progress |
+| 71 | `disallow` for text and graphics | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10, 11 | in progress |
 | 72 | The length of a net as KiCad measures it | agent, CI | `src/length.cpp` (new), `src/connectivity.cpp` | 8 | in progress |
 | 73 | `length_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 72 | in progress |
 | 74 | `skew_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 73, 76 | in progress |
@@ -562,7 +562,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 64 done, 32 in progress, 1 ready, 26 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 18, 24, 26, 27, 34, 46, 47, 48, 49, 64, 69, 72, 73, 74, 75, 76, 77, 78, 80, 83, 84, 85, 99, 104, 113. Ready now: 87.
+123 items: 64 done, 36 in progress, 1 ready, 22 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 18, 24, 26, 27, 34, 46, 47, 48, 49, 56, 61, 64, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 80, 83, 84, 85, 99, 104, 113. Ready now: 87.
 
 ```mermaid
 flowchart LR
@@ -649,12 +649,12 @@ flowchart LR
     i53["53 track_angle and track_segment_length"]:::done
     i54["54 invalid_outline and text_on_edge_cuts"]:::done
     i55["55 item_on_disabled_layer"]:::done
-    i56["56 unresolved_variable, generic_warning and..."]:::waiting
+    i56["56 unresolved_variable, generic_warning and..."]:::busy
     i57["57 assertion_failure"]:::done
     i58["58 padstack, padstack_invalid and..."]:::done
     i59["59 footprint and footprint_type_mismatch"]:::done
     i60["60 Schematic parity from a netlist"]:::done
-    i61["61 physical_clearance and physical_hole_clearance"]:::waiting
+    i61["61 physical_clearance and physical_hole_clearance"]:::busy
     i62["62 The microvia sizes of a net class"]:::done
     i63["63 Scaled footprints"]:::done
   end
@@ -665,8 +665,8 @@ flowchart LR
     i67["67 Component classes"]:::done
     i68["68 The 'A' and 'B' forms, and the old function..."]:::done
     i69["69 Each property of the rule language"]:::busy
-    i70["70 Rule files: compare what KiCad accepts"]:::waiting
-    i71["71 disallow for text and graphics"]:::waiting
+    i70["70 Rule files: compare what KiCad accepts"]:::busy
+    i71["71 disallow for text and graphics"]:::busy
   end
   subgraph gN ["N: Length and differential pairs"]
     i72["72 The length of a net as KiCad measures it"]:::busy
@@ -2924,7 +2924,10 @@ reports it.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 56. `unresolved_variable`, `generic_warning` and `generic_error`
+#### 56. `unresolved_variable`, `generic_warning` and `generic_error` (in progress)
+
+The checker expands board, project, sheet and field variables. It reports
+markers and unresolved variables. A custom drawing sheet makes the check incomplete.
 
 **Why:** A text item can hold `${DRC_ERROR ...}` or `${DRC_WARNING ...}`. KiCad makes a finding
 from it. Text that holds a variable with no value is also a finding.
@@ -2998,9 +3001,13 @@ from it. A schematic reader is not necessary: `kicad-cli sch export netlist` wri
 **Done when:** 0 missed and 0 extra for the seven types on the demo boards that have a
 schematic.
 
-#### 61. `physical_clearance` and `physical_hole_clearance`
+#### 61. `physical_clearance` and `physical_hole_clearance` (in progress)
 
-**Why:** The two constraints are parsed and not checked (`src/dru.cpp`). They apply between
+The physical provider checks a pair on each applicable layer. It reports
+`clearance` and `hole_clearance`. Unsupported selectors and unread shapes keep
+the check incomplete.
+
+**Why:** The two constraints apply between
 items on all layers, and to items that are not copper.
 
 **Do:**
@@ -3214,7 +3221,9 @@ still lists `fromTo()` (item 64).
 
 #### 69. Each property of the rule language (in progress)
 
-**In progress.** The property list, parser tests and fixtures are in place. Item 69
+**In progress.** The KiCad 10.0.9 source check covers all 263 entries.
+The evaluator answers 144 entries with 118 distinct names. Each of the other
+119 entries gives the cause. Item 69
 depends on items 10 and 11. Keep it open until both are complete.
 The `rule_arc_properties` fixture checks the endpoint order, centre and radius
 of graphic arcs on the board and in rotated footprints. `rule_arc_legacy`
@@ -3238,7 +3247,10 @@ the ones that its tests found. A property that it does not know makes the rule n
 
 **Done when:** The fixture matches KiCad, and the file shows no property without a status.
 
-#### 70. Rule files: compare what KiCad accepts
+#### 70. Rule files: compare what KiCad accepts (in progress)
+
+`tools/rule_parity.py` checks file acceptance, rule selection, severity,
+exclusions and the board limits after rejection. CI uses 200 fixed seeds.
 
 **Why:** HyperDRC must refuse a rule file when KiCad refuses it, and only then. The fixtures
 test a few errors.
@@ -3253,10 +3265,12 @@ in on purpose.
 
 **Done when:** 5,000 seeds give no difference in which files and rules are accepted.
 
-#### 71. `disallow` for text and graphics
+#### 71. `disallow` for text and graphics (in progress)
 
-**Why:** HyperDRC applies `disallow graphic` to copper graphics. It still reports
-`disallow text` as a rule that it cannot apply.
+The checker applies layer patterns and area conditions to text and graphics.
+If the check needs a shape that it cannot read, it reports the limitation.
+
+**Why:** A rule can prohibit text and graphics on copper and technical layers.
 
 **Do:**
 - Add text and graphics to the `disallow` check, in rule areas and in rules.

@@ -327,7 +327,7 @@
         "if": { "properties": { "type": { "enum": ["missing_tuning_profile", "missing_footprint", "copper_sliver"] } } },
         "then": { "properties": { "items": { "maxItems": 0 } } },
         "else": {
-          "if": { "properties": { "type": { "const": "invalid_outline" } } },
+          "if": { "properties": { "type": { "enum": ["invalid_outline", "unresolved_variable", "generic_error", "generic_warning"] } } },
           "then": {},
           "else": { "properties": { "items": { "minItems": 1 } } }
         },
@@ -479,6 +479,9 @@
         "shorting_items",
         "skew_out_of_range",
         "starved_thermal",
+        "generic_warning",
+        "generic_error",
+        "unresolved_variable",
         "text_height",
         "text_on_edge_cuts",
         "text_thickness",

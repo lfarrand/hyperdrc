@@ -211,9 +211,9 @@ Each kind has one status:
 
 | Status | On the board | In a footprint |
 |---|---|---|
-| Read | `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module`, `setup` | `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `descr`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `solder_paste_ratio`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `component_classes`, `stackup`, `tstamp`, `transform` |
+| Read | `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module`, `setup`, `title_block`, `property` | `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `descr`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `solder_paste_ratio`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `component_classes`, `stackup`, `tstamp`, `transform` |
 | Noted | `gr_text`, `gr_text_box`, `dimension`, `table`, `barcode`, `target` | `property`, `fp_text`, `fp_text_box`, `dimension`, `table`, `barcode` |
-| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `title_block`, `property`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
+| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
 
 <!-- item-kinds:end -->
 
@@ -316,9 +316,9 @@ Each kind has one status:
 
 | Status | On the board | In a footprint |
 |---|---|---|
-| Read | `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module`, `setup` | `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `descr`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `solder_paste_ratio`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `stackup`, `tstamp`, `transform` |
+| Read | `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module`, `setup`, `title_block`, `property` | `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `descr`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `solder_paste_ratio`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `stackup`, `tstamp`, `transform` |
 | Noted | `gr_text`, `gr_text_box`, `dimension`, `table`, `barcode`, `target` | `property`, `fp_text`, `fp_text_box`, `dimension`, `table`, `barcode` |
-| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `title_block`, `property`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `component_classes`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
+| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `component_classes`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
 
 <!-- item-kinds:end -->
 
@@ -889,6 +889,27 @@ epsilon (a footprint's own keepout never bars that footprint), unless a custom `
 rule matching it comes later. The `vias` of a keepout are through vias only; `via` in a `disallow`
 rule is every kind of via (KiCad 10.0.9).
 
+A `disallow text` or `disallow graphic` rule can also select technical layers.
+The reader keeps the extra drawings when the rule file can use them.
+The checker tests the item layer and its mask opening. For area conditions,
+`text_strokes.hpp` supplies the strokes or saved glyphs. If a condition needs
+unavailable geometry, the report marks the check incomplete.
+
+**Text variables.** `text_vars.cpp` uses the board properties, project variables,
+title block and footprint fields. The field lookup also serves `getField()`.
+The checker reads the original marker text for `generic_warning` and
+`generic_error`. It checks the displayed text for `unresolved_variable`.
+The default drawing sheet has no item UUID. Custom rule files use one expansion
+per line before the parser reads the tokens.
+
+**Physical clearance.** The checker builds a grid for each selected layer.
+It uses the largest unconditional physical minimum for the initial search.
+If there is none, it includes conditional limits and the implicit barcode limit.
+It checks both drill directions for a pair. The first layer with a finding
+takes precedence. The report uses `clearance` and `hole_clearance`.
+The physical provider uses canonical layer numbers for technical shapes.
+The drawing checks use the board's layer table, which also has the display names.
+
 **The outline** (`outline.cpp`). The reader keeps every `Edge.Cuts` graphic (`Board::outline`,
 separate from the clearance edges) and every text item on that layer (`Board::edge_texts`).
 `check_outline` chains graphics whose ends are at most 10 µm apart in KiCad's order and
@@ -1178,6 +1199,15 @@ registrations with a local KiCad source tree, run
 `python3 tools/kicad_properties.py --source /path/to/kicad-10.0.9`. Without the source
 tree, the test compares the answered names with `kProps` and the `rule_properties`
 fixture. A C++ test compiles each name with both receivers.
+The list has 263 entries. The evaluator answers 144 entries with 118 distinct
+names. Each of the other 119 entries gives a reason.
+
+**Rule file comparison.** `tools/rule_parity.py` writes a front track and a back
+track. A control rule on the back track shows that KiCad accepted the file.
+The front track tests rule selection, severity, exclusion and the width limit.
+If KiCad rejects the file, both tracks must fail the board minimum of 0.25 mm.
+The comparison reads the findings because KiCad can return success after a
+rule syntax error.
 
 A condition that needs the original item sets `uses_source`. The checker then keeps
 a separate cache entry for each item. Edge clearance uses a zero line width.
