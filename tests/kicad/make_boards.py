@@ -3269,6 +3269,18 @@ def creep_round_slot():
     return b
 
 
+def creep_disabled():
+    """Seeds 32 and 112. A board graphic and a pad on In6.Cu extend the box of net zero."""
+    b = creep_board("creep_disabled", "(rule gap (constraint creepage (min 1mm)))\n")
+    b.raw(f'\t(gr_circle (center 5 5) (end 6 5) (stroke (width 0.2) (type default)) '
+          f'(fill yes) (layer "In6.Cu") (uuid "{b.uuid()}"))')
+    b.footprint("P1", 35, 25, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "In6.Cu")')])
+    b.footprint("H1", 20, 15, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
+                                  '(size 0.5 0.5) (drill 0.5) (layers "*.Cu" "*.Mask")')])
+    b.track(20.8, 14, 20.8, 16, 0.2, "B.Cu", "HV")
+    return b
+
+
 def creep_npth():
     """An unplated hole between two pads: round it."""
     b = creep_board("creep_npth", HV_RULE)
@@ -6359,7 +6371,8 @@ REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_r
                           creep_overlap_cutouts,
                           creep_rounded_slot, creep_two_slots, creep_two_slots_all, creep_joined_slots]
 
-CREEPAGE_BOARDS = [creep_ties, creep_gap, creep_conditional, creep_slot, creep_round_slot, creep_npth, creep_npth_slot, creep_notch, creep_arcs,
+CREEPAGE_BOARDS = [creep_ties, creep_gap, creep_conditional, creep_slot, creep_round_slot, creep_disabled, creep_npth,
+                   creep_npth_slot, creep_notch, creep_arcs,
                    creep_pads, creep_layers, creep_vias, creep_block, creep_severity, creep_arc_tracks,
                    creep_no_net, creep_arc_ends, creep_backdrill] + REVIEW_CREEPAGE_BOARDS
 

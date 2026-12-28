@@ -1348,6 +1348,22 @@ struct Checker {
         s.box = {s.box.minx - by, s.box.miny - by, s.box.maxx + by, s.box.maxy + by};
     }
 
+    // KiCad's PAD::IsOnCopperLayer (pcbnew/pad.cpp): an NPTH pad has no plated barrel;
+    // if any unique shape is a circle or oval with zero offset whose size does not exceed
+    // the drill, it has no annular ring and is not on a copper layer.
+    static bool pad_on_copper(const Pad& p, std::uint64_t layers) {
+        if (!layers || p.copper.empty()) return false;
+        if (p.attr == PadAttr::NPTH) {
+            for (const PadCopper& c : p.copper) {
+                if (c.kind == PadShapeKind::Circle && c.offset.x == 0 && c.offset.y == 0 && c.size.x <= p.drill.x)
+                    return false;
+                if (c.kind == PadShapeKind::Oval && c.offset.x == 0 && c.offset.y == 0 && c.size.x <= p.drill.x && c.size.y <= p.drill.y)
+                    return false;
+            }
+        }
+        return true;
+    }
+
     void build_shapes() {
         largest = std::max(rules.max_distance(), max_override());
         drc_max_clearance = copper_tree_clearance();
@@ -1481,21 +1497,6 @@ struct Checker {
                 }
             } else shapes.push_back(s);
         }
-        // KiCad's PAD::IsOnCopperLayer (pcbnew/pad.cpp): an NPTH pad has no plated barrel;
-        // if any unique shape is a circle or oval with zero offset whose size does not exceed
-        // the drill, it has no annular ring and is not on a copper layer.
-        auto pad_on_copper = [&](const Pad& p) {
-            if (!(p.layers & all_layers) || p.copper.empty()) return false;
-            if (p.attr == PadAttr::NPTH) {
-                for (const PadCopper& c : p.copper) {
-                    if (c.kind == PadShapeKind::Circle && c.offset.x == 0 && c.offset.y == 0 && c.size.x <= p.drill.x)
-                        return false;
-                    if (c.kind == PadShapeKind::Oval && c.offset.x == 0 && c.offset.y == 0 && c.size.x <= p.drill.x && c.size.y <= p.drill.y)
-                        return false;
-                }
-            }
-            return true;
-        };
         // KiCad measures to the lines of an outline graphic, but to the whole of a solid one.
         for (const EdgeArea& area : board.edge_areas) {
             Shape s;
@@ -1517,7 +1518,7 @@ struct Checker {
         for (std::size_t i = 0; i < board.pads.size(); ++i) {
             const Pad& p = board.pads[i];
             if (p.castellated) castellated.push_back(static_cast<int>(i));
-            const bool on_cu = pad_on_copper(p);
+            const bool on_cu = pad_on_copper(p, p.layers & all_layers);
             Shape base;
             base.src = ItemKind::Pad;
             base.src_index = static_cast<int>(i);
@@ -4410,7 +4411,7 @@ struct Checker {
 
     // The sheets: KiCad's model has one per copper layer. The physical model has the two outer
     // faces joined, then (with `faces_alone`) each outer face by itself, then each inner layer.
-    std::vector<CreepSheet> creep_sheets(bool kicad_mode, bool faces_alone) const {
+    std::vector<CreepSheet> creep_sheets(bool kicad_mode, bool faces_alone, std::vector<BBox>& net_box) const {
         const int nl = static_cast<int>(board.copper_layers.size());
         std::vector<CreepSheet> sheets;
         std::vector<std::vector<std::pair<int, int>>> where(static_cast<std::size_t>(std::max(nl, 1)));  // layer -> (sheet, face)s
@@ -4478,6 +4479,25 @@ struct Checker {
                 default: return empty_box();
             }
         };
+        // NETINFO_ITEM::GetBoundingBox uses connectivity before AddNetElements selects a
+        // layer. Copper on a disabled layer can extend a net's box (seeds 32 and 112).
+        // Keep these items off the sheets. Footprint graphics never enter connectivity.
+        if (kicad_mode) {
+            for (std::size_t i = 0; i < board.graphics.size(); ++i) {
+                const CopperGraphic& g = board.graphics[i];
+                if (g.layer >= 0 || g.footprint >= 0) continue;
+                const bool rounded = g.geom.shape == GraphicShape::Rect && g.geom.corner_radius > 0 && g.geom.pts.size() >= 2;
+                grow(net_box[static_cast<std::size_t>(flash.graphic_net[i])], rounded ? round_rect_graphic_box(g.geom) : g.copper.box);
+            }
+            for (const Pad& p : board.pads)
+                if (!p.layers && pad_on_copper(p, p.disabled)) grow(net_box[static_cast<std::size_t>(p.net)], pad_box(p));
+            for (std::size_t i = 0; i < board.tracks.size(); ++i)
+                if (board.disabled(board.tracks[i].layer))
+                    grow(net_box[static_cast<std::size_t>(flash.track_net[i])], creep_parent_box({ItemKind::Track, static_cast<int>(i)}));
+            for (std::size_t i = 0; i < board.vias.size(); ++i)
+                if (!(board.vias[i].span & all_layers()))
+                    grow(net_box[static_cast<std::size_t>(flash.via_net[i])], creep_parent_box({ItemKind::Via, static_cast<int>(i)}));
+        }
         bool in_box = true;
         auto put = [&](int layer, const CoreShape& core, ItemRef ref, int net, int rkey) {
             const BBox pbox = kicad_mode ? creep_parent_box(ref) : empty_box();
@@ -4713,10 +4733,10 @@ struct Checker {
         }
         if ((groove || physical_width > 0) && std::any_of(board.edges.begin(), board.edges.end(), [](const EdgeSeg& e) { return e.corner_radius > 0; }))
             stats.groove_unchecked = "the groove width check does not support rectangles with round corners on Edge.Cuts";
-        const std::vector<CreepSheet> sheets = creep_sheets(kicad_mode, by_face);
         const std::size_t nn = std::max<std::size_t>(board.nets.size(), 1);
         // Each net's box over every sheet (KiCad: NETINFO_ITEM::GetBoundingBox).
         std::vector<BBox> net_box(nn, empty_box());
+        const std::vector<CreepSheet> sheets = creep_sheets(kicad_mode, by_face, net_box);
         std::vector<bool> has(nn, false);
         for (const auto& s : sheets)
             for (std::size_t n = 0; n < nn; ++n)
