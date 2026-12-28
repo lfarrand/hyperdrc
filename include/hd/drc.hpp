@@ -185,6 +185,18 @@ struct Violation {
     bool excluded() const { return exclusion >= 0 || rule_severity == "exclusion"; }
 };
 
+struct CreepageRow {
+    int rule = -1;          // custom rule index into Rules::custom->rules
+    std::string rule_name;  // custom rule name
+    int net_a = 0;          // net indices, ordered by net name
+    int net_b = 0;
+    double required = 0;    // necessary distance, nm
+    bool found = false;     // true if a path within `limit` was found
+    double distance = 0;    // shortest path found, nm (valid when `found` is true)
+    double limit = 0;       // search limit used, nm (used when `found` is false)
+    int layer = -1;         // copper layer index
+};
+
 struct DrcOptions {
     int threads = 0;      // 0 = all hardware threads
     // KiCad's "Report all errors for each track" (kicad-cli --all-track-errors): a pair with a
@@ -207,6 +219,8 @@ struct DrcOptions {
     // With creepage_kicad: use Rules::min_groove_width, as KiCad does only when its advanced option
     // EnableCreepageSlot is on.
     bool creepage_kicad_groove = false;
+    // Record one row per searched creepage rule and net pair in DrcResult::creepage_table.
+    bool creepage_table = false;
     // For the tests: the reference that the per-item margins are compared with. Every box is
     // grown by half of the largest distance any rule can require, and no pair is refused by its
     // boxes. Slower, with the same findings; only `pairs_tested` differs.
@@ -245,6 +259,7 @@ struct DrcResult {
     std::vector<MissingProfile> missing_profiles;
     std::vector<SplitCluster> split_clusters;
     std::vector<Violation> violations;  // the findings of the severities asked for, the excluded ones too
+    std::vector<CreepageRow> creepage_table;  // populated when DrcOptions::creepage_table is true
     std::optional<unsigned> severities;              // DrcOptions::severities, as asked
     // The next three are for all the findings, also those of the severities not asked for.
     std::map<std::string, std::size_t> by_severity;  // an excluded finding is an "exclusion"

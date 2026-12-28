@@ -25,6 +25,7 @@
 #include <sys/stat.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -181,6 +182,11 @@ Other options:
                             the insulating link across the tip counts.
   --pollution-degree 1|2|3  set X to 250, 1000 or 1500 micrometres (IEC 60664-1).
                             Use only one of these two physical model options.
+  --creepage-table FILE     write one CSV row per searched rule and net pair ("-" = stdout)
+                            Columns are rule, net_a, net_b, required_mm, distance_mm,
+                            margin_mm, layer. Out-of-range paths give lower bounds.
+                            Use a separate output from --report. Both protect input files.
+                            Cannot be used with --serve or --watch
   --no-creepage             don't check creepage (its custom rules are then not applied)
   --threads N               threads for reading and checking (default: all cores, up to 8 to
                             read; output is the same for any N)
@@ -257,7 +263,7 @@ std::optional<Format> format_named(const std::string& name) {
 }
 
 struct Options {
-    std::string input, report, project, custom_rules, baseline, netlist;
+    std::string input, report, project, custom_rules, baseline, netlist, creepage_table;
     std::optional<Format> format;  // not given: Json
     bool kicad_format() const { return format == Format::KicadJson || format == Format::KicadReport; }
     bool serve = false, watch = false;
@@ -357,6 +363,8 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             if (!value(o.input)) return usage_error("--input needs a file");
         } else if (a == "--report") {
             if (!value(o.report)) return usage_error("--report needs a file");
+        } else if (a == "--creepage-table") {
+            if (!value(o.creepage_table) || o.creepage_table.empty()) return usage_error("--creepage-table needs a file");
         } else if (a == "--format") {
             if (!value(v) || !(o.format = format_named(v)))
                 return usage_error("--format needs json, sarif, kicad-json or kicad-report");
@@ -448,6 +456,8 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             return usage_error("unknown option " + a);
         }
     }
+    if ((o.serve || o.watch) && !o.creepage_table.empty())
+        return usage_error("--creepage-table cannot be used with --serve or --watch");
     if (o.serve && !o.input.empty()) return usage_error("--serve reads the board name from each request");
     if ((o.serve || o.watch) && !o.report.empty()) return usage_error("--serve and --watch write to stdout");
     if (!o.serve && o.input.empty()) return usage_error("--input is required");
@@ -537,10 +547,118 @@ void write_kicad(std::ostream& os, const Options& o, const Board& b, const Rules
     os << text.str();
 }
 
-bool same_file(const std::string& a, const std::string& b) {
+std::FILE* open_exclusive(const fs::path& p) {
+#if defined(_WIN32)
+    return ::_wfopen(p.c_str(), L"wbx");
+#else
+    return std::fopen(p.c_str(), "wbx");
+#endif
+}
+
+bool same_link_entry(const fs::path& a, const fs::path& b) {
+#if !defined(_WIN32)
+    struct stat sa {}, sb {};
+    return ::lstat(a.c_str(), &sa) == 0 && ::lstat(b.c_str(), &sb) == 0 &&
+           sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#else
     std::error_code ec;
-    if (fs::exists(a, ec) && fs::exists(b, ec)) return fs::equivalent(a, b, ec);
-    return fs::weakly_canonical(a, ec) == fs::weakly_canonical(b, ec);
+    return fs::exists(a, ec) && !ec && fs::exists(b, ec) && !ec && fs::equivalent(a, b, ec) && !ec;
+#endif
+}
+
+bool is_missing_error(const std::error_code& ec) {
+    return ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory;
+}
+
+// Collect the normalized entry, every intermediate symlink, and the final target (bounded hops).
+// Throws on symlink loops or unexpected filesystem errors so checks fail closed.
+std::vector<fs::path> collect_chain(const fs::path& p) {
+    std::vector<fs::path> entries;
+    constexpr int kMaxHops = 40;
+    fs::path cur = p;
+    for (int hop = 0; hop <= kMaxHops; ++hop) {
+        auto strip_trailing = [](fs::path& path) {
+            while (!path.empty() && path.filename().empty() && path != path.root_path()) path = path.parent_path();
+        };
+        // Do not call lexically_normal() before resolving directory symlinks: alias/../f must follow alias first.
+        fs::path norm = fs::absolute(cur);
+        strip_trailing(norm);
+        const fs::path parent = norm.parent_path();
+        if (!parent.empty() && parent != norm) {
+            std::error_code ec;
+            const fs::path cparent = fs::weakly_canonical(parent, ec);
+            if (ec && ec != std::errc::not_a_directory) throw fs::filesystem_error("cannot check path", parent, ec);
+            if (!ec) {
+                norm = (cparent / norm.filename()).lexically_normal();
+                strip_trailing(norm);
+            }
+        }
+        entries.push_back(norm);
+        std::error_code ec;
+        const fs::file_status st = fs::symlink_status(norm, ec);
+        if (ec) {
+            if (is_missing_error(ec)) return entries;
+            throw fs::filesystem_error("cannot check path", norm, ec);
+        }
+        if (!fs::is_symlink(st)) return entries;
+        if (hop == kMaxHops) throw std::runtime_error("cannot resolve symbolic link " + p.string());
+        const fs::path target = fs::read_symlink(norm);
+        cur = target.is_absolute() ? target : (norm.parent_path() / target);
+    }
+    return entries;
+}
+
+// Probe whether two missing paths in equivalent directories alias on this filesystem
+// (such as APFS Unicode case-folding or NFD/NFC normalization, or NTFS case-insensitivity).
+bool probe_same_missing(const fs::path& create_path, const fs::path& other_path) {
+    errno = 0;
+    std::FILE* f = open_exclusive(create_path);
+    if (!f) {
+        const int err = errno;
+        if (err == EACCES || err == EROFS || err == EPERM || err == ENOENT || err == ENOTDIR) return false;
+        throw std::runtime_error("cannot check output path " + create_path.string());
+    }
+    std::fclose(f);
+    struct Guard {
+        fs::path path;
+        ~Guard() {
+            std::error_code ec;
+            fs::remove(path, ec);
+        }
+    } guard{create_path};
+    std::error_code ec;
+    const fs::file_status ost = fs::symlink_status(other_path, ec);
+    if (is_missing_error(ec) || ost.type() == fs::file_type::not_found) return false;
+    if (ec) throw fs::filesystem_error("cannot check path", other_path, ec);
+    return same_link_entry(create_path, other_path) || fs::equivalent(create_path, other_path);
+}
+
+bool same_entry(const fs::path& a, const fs::path& b) {
+    if (a == b) return true;
+    std::error_code eca, ecb;
+    const fs::file_status sa = fs::symlink_status(a, eca);
+    const fs::file_status sb = fs::symlink_status(b, ecb);
+    const bool a_missing = is_missing_error(eca) || sa.type() == fs::file_type::not_found;
+    const bool b_missing = is_missing_error(ecb) || sb.type() == fs::file_type::not_found;
+    if (eca && !a_missing) throw fs::filesystem_error("cannot check path", a, eca);
+    if (ecb && !b_missing) throw fs::filesystem_error("cannot check path", b, ecb);
+    if (!a_missing && !b_missing) {
+        if (same_link_entry(a, b)) return true;
+        return fs::exists(a) && fs::exists(b) && fs::equivalent(a, b);
+    }
+    if (a_missing != b_missing) return false;
+    const fs::path pa = a.parent_path(), pb = b.parent_path();
+    if (pa.empty() || pb.empty() || !fs::exists(pa) || !fs::exists(pb) || !fs::equivalent(pa, pb)) return false;
+    return probe_same_missing(a, b);
+}
+
+// Stop before writing if a path cannot be checked. The CLI catches filesystem errors.
+bool same_file(const fs::path& a, const fs::path& b) {
+    const auto ca = collect_chain(a), cb = collect_chain(b);
+    for (const fs::path& pa : ca)
+        for (const fs::path& pb : cb)
+            if (same_entry(pa, pb)) return true;
+    return false;
 }
 
 class FileBuf : public std::streambuf {
@@ -727,6 +845,7 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
         in.no_creepage = o.no_creepage;
         in.creepage_kicad = o.creepage_kicad;
         in.creepage_kicad_groove = o.creepage_kicad_groove;
+        in.creepage_table = !o.creepage_table.empty();
         in.threads = o.threads;
         in.checks = o.checks;
         in.selected = o.selected;
@@ -762,7 +881,7 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
             timing.stages[Stage::Write] += secs;
             timing.total += secs;
         };
-        const bool summary = !o.quiet && o.report != "-";
+        const bool summary = !o.quiet && o.report != "-" && o.creepage_table != "-";
         if ((summary || o.kicad_format()) && r.exclusions_unconfirmed)
             err << "hyperdrc: warning: " << r.exclusions_unconfirmed
                 << " unconfirmed DRC exclusion(s). These findings retain their error or warning severity.\n";
@@ -774,6 +893,17 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
                 write_report(out);
             } else {
                 write_report_atomic(o.report, inputs, [&](std::ostream& f) { write_report(f); });
+            }
+        }
+        if (!o.creepage_table.empty()) {
+            auto write_table = [&](std::ostream& os) { write_creepage_table(os, b, r); };
+            if (o.creepage_table == "-") {
+                write_table(out);
+            } else {
+                // Creating the report can introduce an alias, such as a Windows short name.
+                if (!o.report.empty() && o.report != "-" && same_file(o.creepage_table, o.report))
+                    throw std::runtime_error("--creepage-table must not name the same file as --report");
+                write_report_atomic(o.creepage_table, inputs, write_table);
             }
         }
         if (o.verbose) err << verbose_timing(timing);
@@ -1066,37 +1196,50 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         return serve_loop(o, in, out, err);
     }
     if (o.watch) return watch_loop(o, out, err);
-    // The files this run reads, or finds next to the board (a board on standard input has none).
-    std::vector<std::string> inputs;
-    if (!o.report.empty() && o.report != "-") {
-        if (!o.from_stdin()) {
-            inputs.push_back(o.input);
-            inputs.push_back(project_for(o.input).string());
-            inputs.push_back(rules_for(o.input).string());
-        }
-        if (!o.project.empty()) inputs.push_back(o.project);
-        if (!o.custom_rules.empty()) inputs.push_back(o.custom_rules);
-        for (const auto& f : inputs)
-            if (same_file(o.report, f)) {
-                err << "hyperdrc: --report must not name the input file, its project or its custom rules\n";
-                return kExitUsage;
-            }
-        if (!o.netlist.empty()) {
-            inputs.push_back(o.netlist);
-            if (same_file(o.report, o.netlist)) {
-                err << "hyperdrc: --report must not name the netlist\n";
-                return kExitUsage;
-            }
-        }
-        if (!o.baseline.empty()) {
-            inputs.push_back(o.baseline);
-            if (same_file(o.report, o.baseline)) {
-                err << "hyperdrc: --report must not name the baseline: its new findings would be known in the next run\n";
-                return kExitUsage;
-            }
-        }
+    if (o.report == "-" && o.creepage_table == "-") {
+        err << "hyperdrc: --report and --creepage-table cannot both write to stdout\n";
+        return kExitUsage;
     }
-    return check(o, out, err, inputs, nullptr, in);
+    // Protect all inputs and both output paths, including aliases of missing files.
+    std::vector<std::string> paths;
+    const auto file = [](const std::string& path) { return !path.empty() && path != "-"; };
+    if (file(o.report) || file(o.creepage_table)) {
+        if (!o.from_stdin()) {
+            paths.push_back(o.input);
+            paths.push_back(project_for(o.input).string());
+            paths.push_back(rules_for(o.input).string());
+        }
+        if (!o.project.empty()) paths.push_back(o.project);
+        if (!o.custom_rules.empty()) paths.push_back(o.custom_rules);
+        if (!o.netlist.empty()) paths.push_back(o.netlist);
+        if (!o.baseline.empty()) paths.push_back(o.baseline);
+        auto safe = [&](const char* flag, const std::string& dest) {
+            if (!file(dest)) return true;
+            for (const auto& path : paths) {
+                if (!same_file(dest, path)) continue;
+                err << "hyperdrc: " << flag << " must not name ";
+                if (path == o.netlist) err << "the netlist\n";
+                else if (path == o.baseline) err << "the baseline: its new findings would be known in the next run\n";
+                else err << "the input file, its project or its custom rules\n";
+                return false;
+            }
+            return true;
+        };
+        try {
+            if (!safe("--report", o.report) || !safe("--creepage-table", o.creepage_table)) return kExitUsage;
+            if (file(o.report) && file(o.creepage_table) && same_file(o.creepage_table, o.report)) {
+                err << "hyperdrc: --creepage-table must not name the same file as --report\n";
+                return kExitUsage;
+            }
+        } catch (const std::exception& e) {
+            err << "hyperdrc: " << e.what() << '\n';
+            return kExitError;
+        }
+        // A unique temporary file must also avoid the other output and its symlink targets.
+        if (file(o.report)) paths.push_back(o.report);
+        if (file(o.creepage_table)) paths.push_back(o.creepage_table);
+    }
+    return check(o, out, err, paths, nullptr, in);
 }
 
 }  // namespace hd

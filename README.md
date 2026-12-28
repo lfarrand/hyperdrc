@@ -195,6 +195,7 @@ With `--input -`, HyperDRC reads the board from standard input. It then finds no
 | `--epsilon-um N` | 0.5 | Distance rules are relaxed by this much (KiCad's `DRCEpsilon`). |
 | `--all-track-errors` | | A pair with a copper finding also gets its hole clearance finding (as `kicad-cli pcb drc --all-track-errors`). |
 | `--keep-nets` | | Keep every track's and via's net as in the file (KiCad gives them the net of the pads they touch first). |
+| `--creepage-table FILE` | | Write a [CSV table](docs/USER_GUIDE.md#5a-creepage) for design review (`-` for stdout). Each row gives the required distance, measured distance and margin for one rule and net pair. If no path is in range, the row gives lower bounds. Use a separate output from `--report`. Unavailable with `--serve` and `--watch`. |
 | `--only TYPES` | all types | Check only these finding types (a list with commas). Repeatable. The reader skips the items that no selected check uses. `--help` lists the types. |
 | `--skip TYPES` | | Check all types (or those of `--only`) except these. Repeatable. |
 | `--threads N` | all cores | Threads for reading and checking (reading uses 8 at most by default, and one for a file below 4 MiB). The output is identical for any N. |

@@ -3996,8 +3996,8 @@ struct Checker {
     // `keep`: how many findings the caller wants (DrcOptions::max_per_type), the first ones by
     // item pair, as run_drc sorts them; stats.removed counts the rest.
     CreepStats creepage_checks(std::vector<Violation>& out, bool kicad_mode, bool kicad_groove,
-                               std::optional<std::size_t> keep = std::nullopt,
-                               CreepQueries* queries = nullptr) {
+                               std::optional<std::size_t> keep = std::nullopt, CreepQueries* queries = nullptr,
+                               std::vector<CreepageRow>* table = nullptr) {
         CreepStats stats;
         if (!custom[static_cast<int>(Constraint::Creepage)]) return stats;
         const double worst = resolver.worst(Constraint::Creepage);
@@ -4011,6 +4011,7 @@ struct Checker {
                 if (unsure) ++stats.bores_unchecked;
             }
         }
+        if (table && (queries || rules.severity(vt::kCreepage) == "ignore")) table = nullptr;
         const bool conditional = resolver.has_conditional(Constraint::Creepage);
         // The rules can ask different amounts on the two outer faces when one names layers or
         // looks at the items; then each face is also searched by itself.
@@ -4293,10 +4294,123 @@ struct Checker {
             out.erase(cut, out.end());
         };
         stats.searches = jobs.size();
-        auto judge = [&](const Job& job, const Found& found) {
+        std::map<std::tuple<int, int, int>, CreepageRow> rows;  // (rule, net_a, net_b) -> tightest searched result
+        auto net_name_of = [&](int n) -> const std::string& {
+            static const std::string empty;
+            return n >= 0 && static_cast<std::size_t>(n) < board.nets.size() ? board.nets[static_cast<std::size_t>(n)] : empty;
+        };
+        auto layer_name_of = [&](int l) -> const std::string& {
+            static const std::string empty;
+            return l >= 0 && static_cast<std::size_t>(l) < board.copper_layers.size()
+                       ? board.copper_layers[static_cast<std::size_t>(l)]
+                       : empty;
+        };
+        auto record_row = [&](int rule_idx, std::size_t na, std::size_t nb, double required, bool found, double distance, double limit,
+                              int layer) {
+            if (!table || rule_idx < 0 || !rules.custom || static_cast<std::size_t>(rule_idx) >= rules.custom->rules.size() ||
+                required <= 0)
+                return;
+            int a = static_cast<int>(na), b = static_cast<int>(nb);
+            const std::string &sa = net_name_of(a), &sb = net_name_of(b);
+            if (sa > sb || (sa == sb && a > b)) std::swap(a, b);
+            CreepageRow cand;
+            cand.rule = rule_idx;
+            cand.rule_name = rules.custom->rules[static_cast<std::size_t>(rule_idx)].name;
+            cand.net_a = a;
+            cand.net_b = b;
+            cand.required = required;
+            cand.found = found;
+            cand.distance = distance;
+            cand.limit = limit;
+            cand.layer = layer;
+            const auto key = std::make_tuple(rule_idx, a, b);
+            auto [it, fresh] = rows.emplace(key, cand);
+            if (fresh) return;
+            const CreepageRow& cur = it->second;
+            bool better = false;
+            if (cand.found != cur.found) {
+                better = cand.found;
+            } else if (cand.found) {
+                better = std::make_tuple(cand.distance - cand.required, cand.distance, layer_name_of(cand.layer), cand.layer) <
+                         std::make_tuple(cur.distance - cur.required, cur.distance, layer_name_of(cur.layer), cur.layer);
+            } else {
+                better = std::make_tuple(cand.limit - cand.required, cand.limit, layer_name_of(cand.layer), cand.layer) <
+                         std::make_tuple(cur.limit - cur.required, cur.limit, layer_name_of(cur.layer), cur.layer);
+            }
+            if (better) it->second = std::move(cand);
+        };
+        auto judge = [&](const Job& job, const Found& found, const Net& net) {
             const CreepSheet& sheet = sheets[job.sheet];
             const creep::Result& r = found.r;
-            if (!r.found || !found.a || !found.b) return;
+            if (!r.found || !found.a || !found.b) {
+                if (table) {
+                    const int faces = static_cast<int>(sheet.layers.size());
+                    Resolved res;
+                    int layer = -1;
+                    double value = 0;
+                    auto consider = [&](const Resolved& q, int l) {
+                        if (q.severity == "ignore") return;
+                        const double v = q.min.value_or(0.0);
+                        if (!(v > 0)) return;
+                        if (v > value || (v == value && std::make_tuple(layer_name_of(l), l, q.rule) <
+                                                            std::make_tuple(layer_name_of(layer), layer, res.rule))) {
+                            value = v;
+                            res = q;
+                            layer = l;
+                        }
+                    };
+                    if (!conditional) {
+                        std::uint32_t face_mask = 0;
+                        if (faces > 1) {
+                            auto mark_members = [&](std::size_t c) {
+                                for (const CreepCopper* m : net.members[c]) face_mask |= 1u << std::clamp(m->piece.face, 0, faces - 1);
+                            };
+                            if (job.floats) {
+                                for (std::size_t g = 0; g < sheet.floats.size(); ++g)
+                                    if (comp[nn + sheet_floats[job.sheet][g]] == comp[job.nb]) mark_members(nn + g);
+                            } else {
+                                mark_members(job.na);
+                            }
+                            mark_members(job.nb);
+                        }
+                        for (int f = 0; f < faces; ++f) {
+                            if (faces > 1 && face_mask && !(face_mask & (1u << f))) continue;
+                            const int l = sheet.layers[static_cast<std::size_t>(f)];
+                            consider(creep_placeholder(static_cast<int>(job.na), static_cast<int>(job.nb), l), l);
+                        }
+                    } else {
+                        // Resolve against the actual item rule keys present on this network, so
+                        // inapplicable per-item rules (e.g. via-only rules on a track-only board)
+                        // never appear in the design-review table.
+                        std::vector<std::pair<int, int>> keys_a, keys_b;  // (rkey, face)
+                        auto collect = [&](std::size_t c, std::vector<std::pair<int, int>>& dst) {
+                            for (const CreepCopper* m : net.members[c])
+                                dst.emplace_back(m->rkey, std::clamp(m->piece.face, 0, faces - 1));
+                        };
+                        if (job.floats) {
+                            for (std::size_t g = 0; g < sheet.floats.size(); ++g)
+                                if (comp[nn + sheet_floats[job.sheet][g]] == comp[job.nb]) collect(nn + g, keys_a);
+                        } else {
+                            collect(job.na, keys_a);
+                        }
+                        collect(job.nb, keys_b);
+                        for (auto* ks : {&keys_a, &keys_b}) {
+                            std::sort(ks->begin(), ks->end());
+                            ks->erase(std::unique(ks->begin(), ks->end()), ks->end());
+                        }
+                        for (const auto& [ka, fa] : keys_a) {
+                            for (const auto& [kb, fb] : keys_b) {
+                                const int la = sheet.layers[static_cast<std::size_t>(fa)];
+                                consider(creep_resolve(ka, kb, la), la);
+                                const int lb = sheet.layers[static_cast<std::size_t>(fb)];
+                                if (lb != la) consider(creep_resolve(ka, kb, lb), lb);
+                            }
+                        }
+                    }
+                    if (value > 0) record_row(res.rule, job.na, job.nb, value, false, 0.0, job.target, layer);
+                }
+                return;
+            }
             const CreepCopper& wa = *found.a;
             const CreepCopper& wb = *found.b;
             // The layer whose rules are asked: the one the path starts and ends on. A path from
@@ -4328,6 +4442,7 @@ struct Checker {
                     layer = l;
                 }
             }
+            if (table && value > 0) record_row(res.rule, job.na, job.nb, value, true, r.distance, job.target, layer);
             if (value <= 0 || r.distance >= value) return;
             if (sheet.alone && on_layer.count({job.na, job.nb, layer})) return;  // already told, from the joined faces
             if (!reported.insert({ref_key(wa.ref), ref_key(wb.ref)}).second) return;
@@ -4384,7 +4499,7 @@ struct Checker {
                         f.a = witness(net, key.second, rs[i].source_piece);
                         f.b = witness(net, jobs[which[i]].nb, rs[i].target_piece);
                         f.r = std::move(rs[i]);
-                        judge(jobs[which[i]], f);
+                        judge(jobs[which[i]], f, net);
                     }
                 }
                 for (std::size_t k : ks) {
@@ -4396,23 +4511,40 @@ struct Checker {
                     std::vector<std::pair<std::size_t, double>> floats;
                     for (std::size_t g = 0; g < sheets[si].floats.size(); ++g)
                         if (!net.members[nn + g].empty() && comp[nn + sheet_floats[si][g]] == comp[key.second]) floats.emplace_back(nn + g, jobs[k].target);
-                    if (floats.empty()) continue;
+                    if (floats.empty()) {
+                        if (table) judge(jobs[k], Found{}, net);
+                        continue;
+                    }
                     std::vector<creep::Result> rs = net.engine->shortest(node[key.second], floats, true);
                     std::size_t best = rs.size();
                     for (std::size_t i = 0; i < rs.size(); ++i)
                         if (rs[i].found && (best == rs.size() || rs[i].distance < rs[best].distance)) best = i;
-                    if (best == rs.size()) continue;
+                    if (best == rs.size()) {
+                        if (table) judge(jobs[k], Found{}, net);
+                        continue;
+                    }
                     Found f;
                     f.a = witness(net, floats[best].first, rs[best].target_piece);
                     f.b = witness(net, key.second, rs[best].source_piece);
                     f.r = std::move(rs[best]);
                     std::reverse(f.r.path.begin(), f.r.path.end());
                     for (auto& st : f.r.path) std::swap(st.from, st.to);
-                    judge(jobs[k], f);
+                    judge(jobs[k], f, net);
                 }
             }
         }
         trim();
+        if (table) {
+            table->clear();
+            table->reserve(rows.size());
+            for (auto& [k, row] : rows) table->push_back(std::move(row));
+            std::sort(table->begin(), table->end(), [&](const CreepageRow& x, const CreepageRow& y) {
+                return std::make_tuple(x.rule_name, net_name_of(x.net_a), net_name_of(x.net_b), layer_name_of(x.layer), x.required,
+                                       x.found, x.distance, x.limit, x.rule) <
+                       std::make_tuple(y.rule_name, net_name_of(y.net_a), net_name_of(y.net_b), layer_name_of(y.layer), y.required,
+                                       y.found, y.distance, y.limit, y.rule);
+            });
+        }
         return stats;
     }
 
@@ -7804,7 +7936,8 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
                      (rules.custom && std::any_of(rules.custom->rules.begin(), rules.custom->rules.end(),
                                                   [](const DruRule& r) { return !r.severity.empty(); }))))
             keep.reset();
-        const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad, opt.creepage_kicad_groove, keep);
+        const auto st = ck.creepage_checks(res.violations, opt.creepage_kicad, opt.creepage_kicad_groove, keep, nullptr,
+                                           opt.creepage_table ? &res.creepage_table : nullptr);
         // An ignored type is never reported, so nothing of it is removed by the limit.
         if (st.removed && rules.severity(vt::kCreepage) != "ignore") {
             res.removed[vt::kCreepage] = res.removed_new[vt::kCreepage] = st.removed;

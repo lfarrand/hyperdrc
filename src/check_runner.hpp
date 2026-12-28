@@ -29,6 +29,7 @@ struct CheckInput {
     bool no_creepage = false;
     bool creepage_kicad = false;
     bool creepage_kicad_groove = false;
+    bool creepage_table = false;
     int threads = 0;
     CheckSet checks = CheckSet::all();
     bool selected = false;

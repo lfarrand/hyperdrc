@@ -1,5 +1,22 @@
 # Benchmarks
 
+## Optional creepage table on macOS, 2026-12-27
+
+We ran the arm64 Release build with one thread on all 57
+`tests/kicad/creep*.kicad_pcb` boards. We used `tools/bench.py`'s `run_hyperdrc`
+with its usual JSON report and KiCad model for each board. We ran four pairs
+of tests and changed the order after each pair. The second configuration
+also wrote a CSV file with `--creepage-table`.
+
+| Output | Median total process CPU time | Range |
+|---|---:|---:|
+| JSON | 393.31 ms | 349.39 to 413.24 ms |
+| JSON and CSV | 436.48 ms | 416.57 to 456.89 ms |
+
+Writing the optional table added 43.18 ms (+10.98%) to the median for the
+57 boards. Other jobs ran on this Mac during the test. Both configurations
+used the same binary.
+
 ## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
 
 We built the combined Release binary (`42269e9e`) on Ubuntu 24.04.5 for x86-64

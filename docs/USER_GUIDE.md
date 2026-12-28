@@ -960,6 +960,34 @@ not applied and the exit code is 3. When the rule file has no creepage rule, `--
 not change the exit code. `--skip creepage` also skips creepage, but it does not change the rules:
 a rule with a clearance and a creepage constraint still applies its clearance.
 
+**Creepage table for design review.** Use `--creepage-table FILE` to write a CSV
+file. Use `-` for standard output. The table has one row for each rule and net
+pair that HyperDRC searched. It supports the physical model, `--creepage-kicad`
+and `--creepage-kicad-groove`.
+
+```csv
+rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer
+```
+
+The margin is the measured distance minus the required distance, in millimetres.
+A negative margin means that the pair fails the rule. If the search finds no
+path within its limit, the table gives lower bounds for the distance and margin.
+For example, a 5 mm rule with an 8 mm search limit gives `more than 8.000000`
+and `more than 3.000000`. Check the report for incomplete checks before you use
+the table.
+
+For a pair on several layers or panel outlines, the table keeps the smallest
+measured margin. If no search found a path, it keeps the smallest margin bound.
+HyperDRC sorts rows by rule and net names. The output is the same for all thread
+counts. If no creepage rule applies, or you disable creepage, the file contains
+only the header.
+
+Use `--only creepage` to select this check alone. You can also write a report.
+Use a separate output path for each file. Only one can use standard output.
+Both files have the same protection against overwriting inputs. The `--format`
+option applies only to `--report`. You cannot use the table with `--serve` or
+`--watch`.
+
 Creepage depends on all the copper being there, because other copper bridges a path.
 The creepage search does not use graphics and text on copper layers yet. If a board has any
 (on the board or in a footprint; hidden text doesn't count), a run with a creepage rule adds

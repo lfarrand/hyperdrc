@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <iomanip>
@@ -2051,4 +2052,398 @@ TEST_CASE("cli: sliver check cannot clear a layer with copper text", "[cli][sliv
     Run r = run({"--input", in.string(), "--no-project", "--only", "copper_sliver", "-v"});
     CHECK(r.rc == kExitIncomplete);
     CHECK_THAT(r.err, ContainsSubstring("copper_sliver not fully checked"));
+}
+
+TEST_CASE("cli: --creepage-table writes deterministic CSV across thread counts and agrees with report", "[cli][creepage_table]") {
+    const auto board = fs::path(HD_TEST_KICAD) / "creep_groove.kicad_pcb";
+    const auto csv_path = hd::test::tmp_dir() / "creep_table_out.csv";
+    const auto rep_path = hd::test::tmp_dir() / "creep_table_rep.json";
+
+    for (const char* mode : {"", "--creepage-kicad", "--creepage-kicad-groove"}) {
+        CAPTURE(mode);
+        std::string baseline_csv;
+        for (const char* threads : {"1", "2", "4", "8"}) {
+            fs::remove(csv_path);
+            fs::remove(rep_path);
+            std::vector<std::string> args{"--input", board.string(), "--threads", threads,
+                                          "--report", rep_path.string(), "--creepage-table", csv_path.string()};
+            if (*mode) args.push_back(mode);
+            const Run r = run(args);
+            CHECK(r.rc == kExitViolations);
+            const std::string text = hd::test::read_file(csv_path);
+            CHECK_THAT(text, ContainsSubstring("rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n"));
+            CHECK(text.find('\r') == std::string::npos);
+            if (baseline_csv.empty()) {
+                baseline_csv = text;
+                // Every creepage violation distance in the JSON report must appear in the table.
+                const Json rep = parse_json(hd::test::read_file(rep_path));
+                std::size_t found = 0;
+                for (const Json& v : rep.object.at("violations").array) {
+                    if (v.object.at("type").string != "creepage") continue;
+                    ++found;
+                    const auto& items = v.object.at("items").array;
+                    REQUIRE(items.size() == 2);
+                    auto a = items[0].object.at("net").string, b = items[1].object.at("net").string;
+                    if (b < a) std::swap(a, b);
+                    const double required = v.object.at("required").number, actual = v.object.at("actual").number;
+                    std::ostringstream row;
+                    row << v.object.at("rule").string << ',' << a << ',' << b << ',' << std::fixed << std::setprecision(6)
+                        << required << ',' << actual << ',' << actual - required << ',';
+                    CHECK_THAT(text, ContainsSubstring(row.str()));
+                }
+                CHECK(found > 0);
+            } else {
+                CHECK(text == baseline_csv);
+            }
+        }
+        // The choice of report format and the selection of creepage alone leave the table unchanged.
+        for (const char* format : {"json", "sarif", "kicad-json", "kicad-report"}) {
+            CAPTURE(format);
+            std::vector<std::string> args{"--input", board.string(), "--only", "creepage", "--report", "-",
+                                          "--format", format, "--creepage-table", csv_path.string()};
+            if (*mode) args.push_back(mode);
+            fs::remove(csv_path);
+            const Run r = run(args);
+            CHECK(r.rc == kExitViolations);
+            CHECK_FALSE(r.out.empty());
+            CHECK_THAT(r.out, !ContainsSubstring("rule,net_a,net_b,"));
+            CHECK(hd::test::read_file(csv_path) == baseline_csv);
+        }
+        // Writing to stdout ("-") suppresses summary and matches the file byte for byte.
+        std::vector<std::string> stdout_args{"--input", board.string(), "--threads", "1", "--creepage-table", "-"};
+        if (*mode) stdout_args.push_back(mode);
+        const Run std_run = run(stdout_args);
+        CHECK(std_run.rc == kExitViolations);
+        CHECK(std_run.out == baseline_csv);
+    }
+
+    // Header-only CSV when creepage is disabled or not selected; exit code is unchanged.
+    fs::remove(csv_path);
+    const Run no_creep = run({"--input", board.string(), "--no-creepage", "--creepage-table", csv_path.string()});
+    CHECK(hd::test::read_file(csv_path) == "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n");
+    CHECK(no_creep.rc == run({"--input", board.string(), "--no-creepage"}).rc);
+
+    fs::remove(csv_path);
+    const Run only_clr = run({"--input", board.string(), "--only", "clearance", "--creepage-table", csv_path.string()});
+    CHECK(hd::test::read_file(csv_path) == "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n");
+    CHECK(only_clr.rc == run({"--input", board.string(), "--only", "clearance"}).rc);
+
+    // --help mentions --creepage-table.
+    CHECK_THAT(run({"--help"}).out, ContainsSubstring("--creepage-table FILE"));
+    fs::remove(csv_path);
+    fs::remove(rep_path);
+}
+
+TEST_CASE("cli: --creepage-table protects inputs, report, baseline and temporary files", "[cli][creepage_table]") {
+    const auto board = hd::test::write_tmp("ct_guard.kicad_pcb", bad_board());
+    const auto pro = hd::test::write_tmp("ct_guard.kicad_pro", "{}");
+    const auto dru = hd::test::write_tmp("ct_guard.kicad_dru", "(version 1)\n(rule g (constraint creepage (min 2mm)))\n");
+    const auto alt_pro = hd::test::write_tmp("ct_alt.kicad_pro", "{}");
+    const auto alt_dru = hd::test::write_tmp("ct_alt.kicad_dru", "(version 1)\n(rule g (constraint creepage (min 2mm)))\n");
+    const auto base = hd::test::write_tmp("ct_base.json", "baseline must not be overwritten");
+    const auto rep = hd::test::tmp_dir() / "ct_rep.json";
+    const auto table = hd::test::tmp_dir() / "ct_table.csv";
+    const fs::path table_tmp = table.string() + ".hyperdrc-tmp";
+    fs::remove(rep);
+    fs::remove(table);
+    fs::remove(table_tmp);
+
+    // Missing or empty argument.
+    CHECK(run({"--input", board.string(), "--creepage-table"}).rc == kExitUsage);
+    CHECK(run({"--input", board.string(), "--creepage-table", ""}).rc == kExitUsage);
+
+    for (const auto& args : std::vector<std::vector<std::string>>{
+             {"--serve", "--creepage-table", table.string()},
+             {"--watch", board.string(), "--creepage-table", table.string()},
+             {"--input", board.string(), "--format", "json", "--creepage-table", table.string()}}) {
+        const Run r = run(args);
+        CHECK(r.rc == kExitUsage);
+        CHECK(r.out.empty());
+        CHECK_FALSE(fs::exists(table));
+    }
+    // Cannot share stdout with --report -.
+    {
+        const Run r = run({"--input", board.string(), "--report", "-", "--creepage-table", "-"});
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring("cannot both write to stdout"));
+    }
+
+    const Run collision = run({"--input", board.string(), "--report", rep.string(), "--creepage-table", rep.string()});
+    CHECK(collision.rc == kExitUsage);
+    CHECK_THAT(collision.err, ContainsSubstring("must not name the same file as --report"));
+    CHECK_FALSE(fs::exists(rep));
+
+    // The writer appends a process ID and sequence number. The old fixed suffix is a valid name.
+    for (const auto& flag : {"--report", "--creepage-table"}) {
+        hd::test::write_tmp(table_tmp.filename().string(), "(version 1)\n");
+        CHECK(run({"--input", board.string(), "--rules", table_tmp.string(), flag, table.string()}).rc == kExitViolations);
+        CHECK(hd::test::read_file(table_tmp) == "(version 1)\n");
+        fs::remove(table);
+        fs::remove(table_tmp);
+    }
+
+    // Filesystem-level aliasing (ASCII case, Unicode case, Unicode NFD/NFC) must be rejected before
+    // writing when the OS treats the two paths as the same file, while distinct names continue to work.
+    struct AliasPair {
+        const char* first;
+        const char* second;
+    };
+    const AliasPair alias_pairs[] = {
+        {"CaseOut", "caseout"},
+        {"R\xC3\x89SUM\xC3\x89", "r\xC3\xA9sum\xC3\xA9"},         // RÉSUMÉ vs résumé (UTF-8)
+        {"caf\xC3\xA9", "cafe\xCC\x81"},                          // café (NFC) vs cafe + U+0301 (NFD)
+    };
+    for (const auto& pair : alias_pairs) {
+        CAPTURE(pair.first, pair.second);
+        const auto a = hd::test::tmp_dir() / pair.first;
+        const auto b = hd::test::tmp_dir() / pair.second;
+        fs::remove(a);
+        fs::remove(b);
+        const auto probe_a = hd::test::write_tmp(std::string("p_") + pair.first, "x");
+        const auto probe_b = hd::test::tmp_dir() / (std::string("p_") + pair.second);
+        std::error_code pec;
+        const bool aliases = fs::exists(probe_b, pec) && !pec && fs::equivalent(probe_a, probe_b, pec) && !pec;
+        fs::remove(probe_a, pec);
+
+        const Run r = run({"--input", board.string(), "--report", a.string(), "--creepage-table", b.string()});
+        if (aliases) {
+            CHECK(r.rc == kExitUsage);
+            CHECK_THAT(r.err, ContainsSubstring("must not name the same file as --report"));
+            CHECK_FALSE(fs::exists(a));
+            CHECK_FALSE(fs::exists(b));
+
+            // An existing file at one alias must stay untouched when the other alias collides with it.
+            hd::test::write_tmp(pair.first, "keep existing");
+            const Run r_keep = run({"--input", board.string(), "--report", a.string(), "--creepage-table", b.string()});
+            CHECK(r_keep.rc == kExitUsage);
+            CHECK_THAT(r_keep.err, ContainsSubstring("must not name the same file as --report"));
+            CHECK(hd::test::read_file(a) == "keep existing");
+            fs::remove(a);
+        } else {
+            CHECK(r.rc == kExitViolations);
+            CHECK(fs::exists(a));
+            CHECK(fs::exists(b));
+            CHECK_THAT(hd::test::read_file(a), ContainsSubstring("\"violations\""));
+            CHECK_THAT(hd::test::read_file(b), ContainsSubstring("rule,net_a,net_b,"));
+            fs::remove(a);
+            fs::remove(b);
+        }
+    }
+
+    // Distinct non-existent names in the same directory still write both JSON and CSV cleanly.
+    {
+        const auto a = hd::test::tmp_dir() / "ct_distinct_a";
+        const auto b = hd::test::tmp_dir() / "ct_distinct_b";
+        fs::remove(a);
+        fs::remove(b);
+        const Run r = run({"--input", board.string(), "--report", a.string(), "--creepage-table", b.string()});
+        CHECK(r.rc == kExitViolations);
+        CHECK_THAT(hd::test::read_file(a), ContainsSubstring("\"violations\""));
+        CHECK_THAT(hd::test::read_file(b), ContainsSubstring("rule,net_a,net_b,"));
+        fs::remove(a);
+        fs::remove(b);
+    }
+
+#if !defined(_WIN32)
+    // A dangling symlink at --creepage-table pointing to --report must be caught at preflight
+    // without touching either path.
+    {
+        const auto target = hd::test::tmp_dir() / "ct_sym_target.json";
+        const auto link = hd::test::tmp_dir() / "ct_sym_link.csv";
+        fs::remove(target);
+        fs::remove(link);
+        fs::create_symlink(target, link);
+        const Run r = run({"--input", board.string(), "--report", target.string(), "--creepage-table", link.string()});
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring("must not name the same file as --report"));
+        CHECK_FALSE(fs::exists(target));
+        CHECK(fs::is_symlink(fs::symlink_status(link)));
+        fs::remove(link);
+        fs::remove(target);
+    }
+
+    // Dangling sidecar symlinks (.kicad_pro and .kicad_dru) must be protected against exact names,
+    // filesystem case aliases, missing targets in another directory, and symlinked parent directories.
+    {
+        const auto sdir = hd::test::tmp_dir() / "ct_dangling_sidecars";
+        fs::remove_all(sdir);
+        fs::create_directories(sdir / "sub");
+        fs::create_directory_symlink("sub", sdir / "alias");
+        const auto sboard = sdir / "demo.kicad_pcb";
+        {
+            std::ofstream os(sboard, std::ios::binary);
+            os << bad_board();
+        }
+        const auto probe_u = sdir / "CaseProbe";
+        {
+            std::ofstream os(probe_u, std::ios::binary);
+            os << "x";
+        }
+        std::error_code pec;
+        const bool ci = fs::exists(sdir / "caseprobe", pec) && !pec && fs::equivalent(probe_u, sdir / "caseprobe", pec) && !pec;
+        fs::remove(probe_u, pec);
+
+        for (const char* ext : {"kicad_pro", "kicad_dru"}) {
+            const auto sidecar = sdir / (std::string("demo.") + ext);
+            const auto target = sdir / "sub" / (std::string("saved.") + ext);
+            fs::remove(sidecar);
+            fs::remove(target);
+            fs::create_symlink(fs::path("sub") / (std::string("saved.") + ext), sidecar);
+
+            std::vector<fs::path> blocked{
+                sidecar,
+                target,
+                sdir / "alias" / (std::string("saved.") + ext),
+            };
+            if (ci) {
+                std::string upper = std::string("DEMO.") + ext;
+                for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                blocked.push_back(sdir / upper);
+                std::string tupper = std::string("SAVED.") + ext;
+                for (char& c : tupper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                blocked.push_back(sdir / "sub" / tupper);
+            }
+            for (const char* flag : {"--report", "--creepage-table"}) {
+                for (const auto& out_path : blocked) {
+                    CAPTURE(ext, flag, out_path);
+                    const Run r = run({"--input", sboard.string(), flag, out_path.string()});
+                    CHECK(r.rc == kExitUsage);
+                    CHECK_THAT(r.err, ContainsSubstring("must not name"));
+                    CHECK(fs::is_symlink(fs::symlink_status(sidecar)));
+                    CHECK_FALSE(fs::exists(sidecar));
+                    CHECK_FALSE(fs::exists(target));
+                }
+            }
+            fs::remove(sidecar);
+        }
+
+        // Symlink loop fails closed for both output paths and sidecars.
+        const auto loop_a = sdir / "loop_a";
+        const auto loop_b = sdir / "loop_b";
+        fs::create_symlink("loop_b", loop_a);
+        fs::create_symlink("loop_a", loop_b);
+        for (const char* flag : {"--report", "--creepage-table"}) {
+            const Run r = run({"--input", sboard.string(), flag, loop_a.string()});
+            CHECK(r.rc == kExitError);
+            CHECK_THAT(r.err, ContainsSubstring("cannot resolve symbolic link"));
+        }
+        // Symlink loop on a sidecar also fails closed without writing output.
+        const auto loop_dru = sdir / "demo.kicad_dru";
+        const auto out_ok = sdir / "out_loop.csv";
+        fs::create_symlink("loop_a", loop_dru);
+        const Run r_side = run({"--input", sboard.string(), "--creepage-table", out_ok.string()});
+        CHECK(r_side.rc == kExitError);
+        CHECK_THAT(r_side.err, ContainsSubstring("cannot resolve symbolic link"));
+        CHECK_FALSE(fs::exists(out_ok));
+        fs::remove(loop_dru);
+        fs::remove(loop_a);
+        fs::remove(loop_b);
+        fs::remove_all(sdir);
+    }
+
+    // POSIX ".." after a directory symlink (alias/../file where alias -> real/sub) must resolve
+    // alias before applying ".." for board, project, rules, output-vs-output, and dangling link targets.
+    {
+        const auto ddir = hd::test::tmp_dir() / "ct_dotdot_symlink";
+        fs::remove_all(ddir);
+        fs::create_directories(ddir / "real" / "sub");
+        fs::create_directory_symlink(fs::path("real") / "sub", ddir / "alias");
+        const auto dboard = ddir / "real" / "via.kicad_pcb";
+        const auto dpro = ddir / "real" / "via.kicad_pro";
+        const auto ddru = ddir / "real" / "via.kicad_dru";
+        {
+            std::ofstream os(dboard, std::ios::binary);
+            os << bad_board();
+        }
+        {
+            std::ofstream os(dpro, std::ios::binary);
+            os << "{}";
+        }
+        {
+            std::ofstream os(ddru, std::ios::binary);
+            os << "(version 1)\n(rule g (constraint creepage (min 2mm)))\n";
+        }
+        const auto dboard_orig = hd::test::read_file(dboard);
+        const auto dpro_orig = hd::test::read_file(dpro);
+        const auto ddru_orig = hd::test::read_file(ddru);
+
+        for (const char* flag : {"--report", "--creepage-table"}) {
+            for (const char* ext : {"kicad_pcb", "kicad_pro", "kicad_dru"}) {
+                const auto dest = ddir / "alias" / ".." / (std::string("via.") + ext);
+                CAPTURE(flag, ext, dest);
+                const Run r = run({"--input", dboard.string(), flag, dest.string()});
+                CHECK(r.rc == kExitUsage);
+                CHECK_THAT(r.err, ContainsSubstring("must not name"));
+            }
+        }
+        CHECK(hd::test::read_file(dboard) == dboard_orig);
+        CHECK(hd::test::read_file(dpro) == dpro_orig);
+        CHECK(hd::test::read_file(ddru) == ddru_orig);
+
+        // Output-vs-output collision through alias/..
+        {
+            const auto rep_real = ddir / "real" / "via.json";
+            const auto tbl_alias = ddir / "alias" / ".." / "via.json";
+            const Run r = run({"--input", dboard.string(), "--report", rep_real.string(), "--creepage-table", tbl_alias.string()});
+            CHECK(r.rc == kExitUsage);
+            CHECK_THAT(r.err, ContainsSubstring("must not name the same file as --report"));
+            CHECK_FALSE(fs::exists(rep_real));
+        }
+
+        // Dangling rules symlink whose target uses ../alias/../via.link
+        {
+            fs::remove(ddru);
+            fs::create_symlink("../alias/../via.link", ddru);
+            const auto link_target = ddir / "real" / "via.link";
+            for (const char* flag : {"--report", "--creepage-table"}) {
+                CAPTURE(flag);
+                const Run r = run({"--input", dboard.string(), flag, link_target.string()});
+                CHECK(r.rc == kExitUsage);
+                CHECK_THAT(r.err, ContainsSubstring("must not name"));
+                CHECK_FALSE(fs::exists(link_target));
+                CHECK(fs::is_symlink(fs::symlink_status(ddru)));
+            }
+        }
+        fs::remove_all(ddir);
+    }
+#endif
+
+    // Protect the board, both sets of project and rule files, the netlist and the baseline.
+    const auto netlist = hd::test::write_tmp("ct_netlist.net", "do not overwrite");
+    for (bool pipe : {false, true}) {
+        const std::vector<std::string> args{"--input", pipe ? "-" : board.string(), "--netlist", netlist.string(),
+                                            "--project", alt_pro.string(),
+                                            "--rules", alt_dru.string(), "--baseline", base.string(),
+                                            "--creepage-table", table.string()};
+        for (const auto& file : {board, pro, dru, alt_pro, alt_dru, base, netlist}) {
+            if (pipe && (file == board || file == pro || file == dru)) continue;
+            const auto original = hd::test::read_file(file);
+            CAPTURE(pipe, file);
+            fs::create_hard_link(file, table);
+            const Run r = pipe ? run_stdin(args, bad_board()) : run(args);
+            CHECK(r.rc == kExitUsage);
+            CHECK_THAT(r.err, ContainsSubstring("--creepage-table must not name"));
+            CHECK(hd::test::read_file(file) == original);
+            fs::remove(table);
+        }
+    }
+
+    hd::test::write_tmp(table_tmp.filename().string(), "keep me");
+    CHECK(run({"--input", board.string(), "--creepage-table", table.string()}).rc == kExitViolations);
+    CHECK(hd::test::read_file(table_tmp) == "keep me");
+    CHECK(fs::exists(table));
+    fs::remove(table);
+    fs::remove(table_tmp);
+
+    // Unwritable destination (an existing directory) fails cleanly and removes its temp file.
+    const auto dir = hd::test::tmp_dir() / "ct_is_a_dir";
+    fs::create_directories(dir);
+    const Run bad_dest = run({"--input", board.string(), "--creepage-table", dir.string()});
+    CHECK(bad_dest.rc == kExitError);
+    CHECK_THAT(bad_dest.err, ContainsSubstring("cannot write"));
+    bool leftover = false;
+    for (const auto& entry : fs::directory_iterator(dir.parent_path()))
+        if (entry.path().filename().string().starts_with("ct_is_a_dir.hyperdrc-tmp-")) leftover = true;
+    CHECK_FALSE(leftover);
+    fs::remove(dir);
 }

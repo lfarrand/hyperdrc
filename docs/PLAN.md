@@ -475,7 +475,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 100 | Creepage across a wall: the known limit | agent | `src/creepage.cpp`, `fuzz/fuzz_creepage.cpp` | none | done 2026-12-25 |
 | 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad`, `src/board.cpp`, `src/creepage_board.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-25 |
 | 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | not started |
-| 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `src/drc.cpp`, `src/constraints.cpp`, `README.md` | 15 | not started |
+| 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `src/drc.cpp`, `src/constraints.cpp`, `README.md` | 15 | in progress |
 | 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | in progress |
 | 105 | A report in KiCad's formats | agent, CI | `src/kicad_report.cpp`, `src/cli.cpp` | none | done 2026-12-25 |
 | 106 | A SARIF report | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tests/sarif` (new) | none | done 2026-12-25 |
@@ -562,7 +562,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 64 done, 32 in progress, 1 ready, 26 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 18, 24, 26, 27, 34, 46, 47, 48, 49, 64, 69, 72, 73, 74, 75, 76, 77, 78, 80, 83, 84, 85, 99, 104, 113. Ready now: 87.
+123 items: 64 done, 33 in progress, 1 ready, 25 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 18, 24, 26, 27, 34, 46, 47, 48, 49, 64, 69, 72, 73, 74, 75, 76, 77, 78, 80, 83, 84, 85, 99, 103, 104, 113. Ready now: 87.
 
 ```mermaid
 flowchart LR
@@ -708,7 +708,7 @@ flowchart LR
     i100["100 Creepage across a wall: the known limit"]:::done
     i101["101 Pin KiCad's reported slot cases"]:::done
     i102["102 Creepage with copper graphics and text"]:::waiting
-    i103["103 A creepage table for a design review"]:::waiting
+    i103["103 A creepage table for a design review"]:::busy
     i121["121 Overlapping cutouts in creepage"]:::waiting
     i122["122 Physical creepage speed near rounded edges..."]:::waiting
   end
@@ -3918,7 +3918,7 @@ paths. HyperDRC already had the correct answer for #24523. It had a wrong one fo
 **Done when:** The fixture matches KiCad, and the MPS job shows no such note (summary numbers
 only).
 
-#### 103. A creepage table for a design review (waiting for item 15)
+#### 103. A creepage table for a design review (in progress)
 
 **Why:** The report gives only the pairs that fail. A review of a high-voltage board needs the
 margin of each pair.
@@ -3935,8 +3935,10 @@ report.
 **Done when:** The table for a fixture board is byte-identical for each thread count, and
 `README.md` describes the option.
 
-**Prerequisite:** Item 15 is still open. Pull request #34 has a prototype.
-Keep it separate until item 15 is complete.
+**Status:** Batch 7 includes the local port of `--creepage-table FILE`. It uses the
+same file protection as `--report`. The tests compare the CSV output at different
+thread counts for all three creepage models. Item 103 stays open until the MPS
+check for item 15 is complete.
 
 #### Follow-up (a): Overlapping cutouts in creepage
 
