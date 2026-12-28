@@ -465,6 +465,9 @@ struct Text {
     // parseRenderCache makes a separate outline glyph from each polygon.
     // Empty if KiCad would render the text again or the cache cannot be verified.
     PolySet glyphs;
+    // Rectangular board text box. A negative stroke omits the border.
+    std::optional<Vec> box_end;
+    double border = -1;
 };
 
 // A board or footprint drawing used only in the copper sliver check.

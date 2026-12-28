@@ -36,7 +36,6 @@ SCHEMA = os.path.join(ROOT, "tests", "schemas", "drc.v1.json")
 
 HEADER = ("$schema", "coordinate_units", "kicad_version", "source")
 ACTUAL = re.compile(r"; actual [^()]*\)$")
-NET = re.compile(r"\[[^\]]*\]")
 # Finding types whose item lists are deterministic and must not be skipped on item-count mismatch.
 STRICT_LEFTOVER_ITEMS = {"zones_intersect"}
 # KiCad collects contributors in std::unordered_set<BOARD_ITEM*> and truncates to 2 items in JSON
@@ -48,7 +47,7 @@ def key(finding):
     """What identifies a finding in both reports."""
     if finding["type"] == "creepage":
         return ("creepage", ACTUAL.sub("", finding["description"]),
-                tuple(sorted("".join(NET.findall(i["description"])[:1]) for i in finding["items"])))
+                tuple(sorted(bench.creepage_net(i["description"]) for i in finding["items"])))
     return (finding["type"], tuple(sorted(i["uuid"] for i in finding["items"])))
 
 

@@ -121,7 +121,7 @@ Markers MarkerFinder::creepage(const Violation& v) const {
     // a tie in KiCad. Also rule out tracks that can block the direct path in
     // KiCad even when the physical model finds a straight path.
     auto either = [&](int n) { return n == x.net || n == y.net; };
-    // Graphics are checked for clearance but are still outside the creepage search.
+    // Another copper drawing can give a shorter path or a different witness.
     if (b_.incomplete_geometry || b_.unread_copper || !b_.graphics.empty()) return unknown;
     for (const Pad& p : b_.pads)
         if (p.attr == PadAttr::NPTH || (&p != &x && &p != &y && either(p.net))) return unknown;

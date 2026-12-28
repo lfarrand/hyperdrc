@@ -56,6 +56,9 @@ Vec resized(Vec v, double length);
 // The arc as KiCad builds it from a track drawn from `start` through `mid` to `end`.
 KicadArc arc_of_track(Vec start, Vec mid, Vec end, double width);
 
+// SHAPE_ARC from a track, graphic or pad. Keep the original three points when available.
+Piece arc_piece(const Arc& arc, double radius, Vec start, Vec mid, Vec end);
+
 // The semicircle at one end of an unplated slot. The axis points towards the other end.
 KicadArc slot_end(Vec centre, Vec axis, double radius);
 

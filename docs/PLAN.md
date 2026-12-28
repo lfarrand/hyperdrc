@@ -474,7 +474,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 99 | The groove width in the physical model | agent, CI | `src/creepage.cpp`, `src/creepage_board.cpp`, `src/drc.cpp`, `src/cli.cpp` | 98 | in progress |
 | 100 | Creepage across a wall: the known limit | agent | `src/creepage.cpp`, `fuzz/fuzz_creepage.cpp` | none | done 2026-12-25 |
 | 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad`, `src/board.cpp`, `src/creepage_board.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-25 |
-| 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | not started |
+| 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | in progress |
 | 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `src/drc.cpp`, `src/constraints.cpp`, `README.md` | 15 | not started |
 | 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | in progress |
 | 105 | A report in KiCad's formats | agent, CI | `src/kicad_report.cpp`, `src/cli.cpp` | none | done 2026-12-25 |
@@ -562,7 +562,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 64 done, 32 in progress, 1 ready, 26 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 18, 24, 26, 27, 34, 46, 47, 48, 49, 64, 69, 72, 73, 74, 75, 76, 77, 78, 80, 83, 84, 85, 99, 104, 113. Ready now: 87.
+123 items: 64 done, 33 in progress, 1 ready, 25 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 18, 24, 26, 27, 34, 46, 47, 48, 49, 64, 69, 72, 73, 74, 75, 76, 77, 78, 80, 83, 84, 85, 99, 102, 104, 113. Ready now: 87.
 
 ```mermaid
 flowchart LR
@@ -707,7 +707,7 @@ flowchart LR
     i99["99 The groove width in the physical model"]:::busy
     i100["100 Creepage across a wall: the known limit"]:::done
     i101["101 Pin KiCad's reported slot cases"]:::done
-    i102["102 Creepage with copper graphics and text"]:::waiting
+    i102["102 Creepage with copper graphics and text"]:::busy
     i103["103 A creepage table for a design review"]:::waiting
     i121["121 Overlapping cutouts in creepage"]:::waiting
     i122["122 Physical creepage speed near rounded edges..."]:::waiting
@@ -3903,20 +3903,20 @@ paths. HyperDRC already had the correct answer for #24523. It had a wrong one fo
   about half of its rounded outlines as one rectangle with a corner radius.
   The groove check uses separate arcs and sides.
 
-#### 102. Creepage with copper graphics and text
+#### 102. Creepage with copper graphics and text (in progress)
 
-**Why:** A creepage rule on a board with graphics or text on copper layers gives the note
-"creepage not fully checked". The MPS board has 6 such graphics.
+Both models use board copper graphics. The physical model also uses footprint
+drawings. Supported graphics no longer cause the note "creepage not fully checked".
+Both models use rectangular board text box borders and verified saved glyphs
+without holes. The physical model keeps gaps between separate glyphs.
 
-**Do:**
-- Add the shapes of items 10 and 12 to the two creepage models.
-- Find how KiCad's creepage code reads a graphic and a text item, and port it for KiCad's model.
-- Remove the note. Add the fixture `creep_graphics`.
+The fixtures `creep_graphics`, `creep_text_graphics` and `creep_text_box` cover
+drawing rules, a path that a graphic shortens, a label with brackets, a saved
+glyph and KiCad's net bounding box. Unit tests also cover floating copper.
 
-**Tests:** Unit tests for a path that a graphic makes shorter.
-
-**Done when:** The fixture matches KiCad, and the MPS job shows no such note (summary numbers
-only).
+**Remaining work.** Add the other text geometry from item 12. Keep the run
+incomplete when copper is unread. Confirm that the fixtures match KiCad and
+that the MPS job no longer reports the note. Record only summary numbers.
 
 #### 103. A creepage table for a design review (waiting for item 15)
 

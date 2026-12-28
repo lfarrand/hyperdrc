@@ -100,7 +100,8 @@ HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson b
 0.66 s in HyperDRC and 48 s in KiCad. The 70 MB vme-wren board took 0.80 s and 114 s.
 
 KiCad must still check silkscreen, solder mask and the copper geometry of text.
-Copper graphics and text on the board or in footprints make creepage checks incomplete.
+Both creepage models use board copper graphics. The physical model also uses
+footprint drawings. Unread copper, including stroke-font text, makes the check incomplete.
 The copper sliver check joins all copper on each layer using KiCad 10.0.9's default
 limits of 20 degrees and 80 µm, and marks a layer incomplete if it cannot read all its copper
 (for example text or a Bezier curve). Use HyperDRC after each edit and KiCad's DRC for the final

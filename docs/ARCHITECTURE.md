@@ -973,8 +973,8 @@ change a finding indirectly:
   includes both copper graphics and zone fills, even for a single check such
   as `track_width`. A fill can supply the net reported for a via. A footprint
   zone can join pads that are in different net-tie groups.
-- **Text.** Text checks need `reads::kText`. Creepage also needs this flag to count
-  text on copper that it cannot check.
+- **Text.** Text checks need `reads::kText`. Creepage uses this flag for board
+  text boxes and to count unread text on copper.
 - **Other types.** `clearance`, `shorting_items` and `tracks_crossing` are found together, because
   the worst finding of a pair decides its type. `hole_clearance` is dropped for a pair that has a
   copper finding, so its row has the items that `clearance` reads.
@@ -1051,8 +1051,8 @@ the gap. If a tie can move an arc end, the clearance stays active.
 The disallow marker still uses the centre. Other graphic collisions
 stay active.
 
-A copper graphic is outside the creepage search. On a board with one, HyperDRC
-keeps a creepage finding active. For a direct path between two round pads on
+A copper drawing can change the shortest path or its endpoints. On a board
+with one, HyperDRC keeps a creepage finding active. For a direct path between two round pads on
 other boards, `MarkerFinder::creepage` checks for other copper on
 either net, a track across the path or a possible path along the board edge. It checks the
 distance and both endpoints with KiCad's circle calculation. KiCad searches in net code order
@@ -1571,10 +1571,18 @@ bore removes the pad, the report is incomplete. The physical model marks
 creepage incomplete when nearby copper could give a path down a bore to
 the remaining plating.
 
-Creepage needs all the copper: the reader counts the graphics and visible text on copper
-layers that it doesn't read (`Board::unread_copper`), and the creepage search does not use the
-copper graphics that it does read (`Board::graphics`). The command line reports creepage as not
-fully checked (exit 3) when a creepage rule is applied to a board that has any of these.
+KiCad 10.0.9 calls `CREEPAGE_GRAPH::AddNetElements` for connected board
+drawings. HyperDRC uses their nets after propagation. All parts of a drawing
+share a parent box. A graphic arc or ring is one arc. Footprint drawings
+can bridge a physical path but do not enter KiCad's graph.
+
+A rectangular board text box can supply a border and saved outline glyphs
+without holes. The stroke width controls the border. `NETINFO_ITEM::GetBoundingBox`
+omits text boxes even when the search can end on one. A net with only text
+boxes has a box at the origin. In the physical model, each glyph and each
+border segment is a separate conductor. Only touching copper connects for free.
+The reader still counts copper text in `Board::unread_copper` for other checks.
+The creepage note counts unread graphics and text with missing geometry.
 
 ## Older file formats
 

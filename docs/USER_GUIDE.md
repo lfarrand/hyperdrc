@@ -960,10 +960,12 @@ not applied and the exit code is 3. When the rule file has no creepage rule, `--
 not change the exit code. `--skip creepage` also skips creepage, but it does not change the rules:
 a rule with a clearance and a creepage constraint still applies its clearance.
 
-Creepage depends on all the copper being there, because other copper bridges a path.
-The creepage search does not use graphics and text on copper layers yet. If a board has any
-(on the board or in a footprint; hidden text doesn't count), a run with a creepage rule adds
-the note "creepage not fully checked" and exits 3 when it finds nothing, not 0.
+Both models use copper graphics on the board. Only the physical model uses
+footprint drawings to bridge gaps. A path can end on a rectangular board text
+box border or a verified saved glyph without holes. Gaps between separate
+glyphs count in the physical model. If a creepage rule applies and the reader
+cannot get all the copper geometry, the report says "creepage not fully checked".
+The exit code is 3 if there are no findings.
 
 Known differences from KiCad, by design or KiCad's:
 
@@ -1286,8 +1288,8 @@ Read these limits before you use one of these reports as a sign-off:
 
 - **Copper geometry of text**, on the board or inside footprints. This includes text boxes,
   tables, dimensions, targets and barcodes. The report lists these items.
-- **Creepage along copper graphics and text**: the report says that creepage is not fully
-  checked.
+- **Creepage along unread copper text.** This includes stroke-font text, glyphs
+  with holes and text boxes with a polygon outline.
 - Custom `disallow text` rules, and `disallow graphic` rules that are not limited to copper
   layers (`(layer "F.Cu")`, for example). The report lists them as not applied.
 - An assertion that can fail on text or graphics that the checker cannot

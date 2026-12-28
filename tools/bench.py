@@ -284,6 +284,7 @@ class CheckedUUIDs(Scope):
     def __init__(self):
         super().__init__()
         self.text = set()
+        self.no_creepage = set()
         self.outline_fonts = set()
         self.layer_names = {}  # KiCad prints the user name in thermal findings.
         self.copper_layers = {}  # copper layer canonical name -> stackup index
@@ -304,6 +305,8 @@ def items_in_scope(scope, kind, uuids):
     excluded = ()
     if kind == "text_thickness":
         excluded = getattr(scope, "outline_fonts", ())
+    elif kind == "creepage":
+        excluded = getattr(scope, "no_creepage", ())
     elif kind not in TEXT_TYPES:
         excluded = getattr(scope, "text", ())
     return all(u in scope and u not in excluded for u in uuids)
@@ -532,6 +535,10 @@ def finish_item(item, out):
             face = child(font or [], "face")
             if face and len(face) > 1 and face[1] and not face[1].startswith("KiCad Font") and not cached_box(text):
                 out.outline_fonts.add(uid)
+            # Rectangular board boxes can supply a border or saved glyphs.
+            if (head != "gr_text_box" or not child(item, "start") or not child(item, "end")
+                    or child(item, "pts") or (not child(item, "stroke") and not cached_box(item))):
+                out.no_creepage.add(uid)
         return
     if head.startswith("gr_") or head.startswith("fp_"):
         # parsePCB_SHAPE starts on F.Cu. A list without copper keeps the current layer.
@@ -987,6 +994,14 @@ KICAD_CREEPAGE = re.compile(r"\(rule '(.*)' creepage ([-+\d.eE]+) mm; actual ([-
 NO_NET = "<no net>"
 
 
+def creepage_net(description):
+    """Text box labels can contain brackets. The box and an NPTH pad have no net."""
+    if description.startswith(("PCB text box ", "NPTH pad")):
+        return NO_NET
+    name = re.search(r"\[([^\]]*)\]", description)
+    return name.group(1) if name else "?"
+
+
 def kicad_creepage(report, scope):
     """[(nets, rule, distance mm, severity)] for KiCad's creepage findings whose items are in
     `scope`. Nets from the items' descriptions ("Track [HV] on F.Cu"; "<no net>", which is also an
@@ -1003,12 +1018,7 @@ def kicad_creepage(report, scope):
         if not m:
             # A finding that can't be read must not drop out of the comparison unnoticed.
             raise RuntimeError("KiCad creepage finding not understood: %r" % v.get("description", ""))
-        nets = []
-        for i in items:
-            d = i.get("description", "")
-            n = re.search(r"\[([^\]]*)\]", d)
-            # An unplated pad has no net, and KiCad names none ("NPTH pad of P1").
-            nets.append(n.group(1) if n else ("<no net>" if d.startswith("NPTH pad") else "?"))
+        nets = [creepage_net(i.get("description", "")) for i in items]
         out.append((tuple(sorted(nets)), m.group(1), float(m.group(3)), severity_label(v)))
     return out
 

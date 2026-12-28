@@ -1,5 +1,23 @@
 # Benchmarks
 
+## Copper drawings in creepage (item 102)
+
+On 2026-12-27, we compared macOS arm64 Release builds before and after this
+change. The base was `8cc2bb4b`. We used the 63 existing fixture boards with
+creepage rules. We excluded the three new boards from the timing comparison.
+
+For three runs of `tools/bench.py --no-kicad`, the median sum of the internal
+times increased from 3.587 s to 3.900 s (+8.72%). The host had many concurrent
+builds. The new build ranged from 2.755 s to 4.231 s. To check the effect of
+scheduling, we also measured total process CPU time with one checker thread.
+We alternated the two builds on each board and reversed the order on the next
+run. The median of seven runs changed from 0.344843 s to 0.344332 s (−0.15%).
+These small boards do not give a stable measure of elapsed time under this load.
+
+With the three new boards, the comparison against Ubuntu KiCad 10.0.9 matched
+1,011 findings on 66 boards, including 165 creepage findings. There were no
+missed findings, extra findings or severity differences.
+
 ## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
 
 We built the combined Release binary (`42269e9e`) on Ubuntu 24.04.5 for x86-64

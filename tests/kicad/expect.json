@@ -429,6 +429,13 @@
         "track_dangling/warning": 4
       }
     },
+    "creep_graphics": {
+      "why": "KiCad measures paths to board lines, arcs, rings, discs, rectangles, polygons and curves. A line on SH_A reduces the gap to SH_B from 6.8 mm to 1.8 mm. Only the physical model uses the footprint line.",
+      "kicad": {
+        "creepage/error": 10,
+        "track_dangling/warning": 12
+      }
+    },
     "creep_groove": {
       "why": "a minimum groove width of 0.2 mm with EnableCreepageSlot: a path crosses a cutout of 36 um and the gap of a panel, goes round one of 37 um and two that overlap, and skips the last 0.2 mm of a round wall; an unplated slot whose pad has no copper is a conductor",
       "kicad": {
@@ -680,6 +687,19 @@
       "kicad": {
         "clearance/error": 1,
         "track_dangling/warning": 2
+      }
+    },
+    "creep_text_box": {
+      "why": "Only a text box is on the unnamed net. It does not extend the net box. KiCad skips the pair although the track is 0.8 mm from the border.",
+      "kicad": {
+        "track_dangling/warning": 1
+      }
+    },
+    "creep_text_graphics": {
+      "why": "KiCad measures 1.8 mm to the line, ring and rectangle. It swaps the ends of the arc and measures 2.8 mm. It measures 0.8 mm to each text box. One path ends on the border and one on a glyph. It skips the plain label and the footprint line.",
+      "kicad": {
+        "creepage/error": 6,
+        "track_dangling/warning": 8
       }
     },
     "creep_ties": {

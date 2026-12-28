@@ -130,10 +130,6 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
     for (const auto& z : b.zones)
         if (!z.rule_area && !z.filled && z.layers) out.incomplete = true;
     if (b.items_not_checked) out.incomplete = true;
-    // Creepage runs over all the copper there is, and other copper bridges a path: with
-    // copper that it leaves out (graphics and text on copper layers) it isn't fully checked.
-    const std::size_t left_out = b.unread_copper + static_cast<std::size_t>(
-        std::count_if(b.graphics.begin(), b.graphics.end(), [](const CopperGraphic& g) { return g.layer >= 0; }));
     if (in.checks.has(vt::kCreepage) && !in.no_creepage && out.rules.custom) {
         bool asked = false;
         for (const auto& rule : out.rules.custom->rules)
@@ -142,10 +138,17 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
         if (asked && out.rules.min_groove_width > 0 && in.creepage_kicad && !in.creepage_kicad_groove)
             b.notes.push_back("the project's minimum groove width is not used: KiCad uses it only with its advanced option "
                               "EnableCreepageSlot (--creepage-kicad-groove)");
+        // Other checks still omit copper text. Only count boxes here when
+        // the search lacks a glyph or its cutout.
+        std::size_t left_out = b.unread_copper;
+        for (const Text& t : b.texts)
+            if (left_out && t.box_end && static_cast<std::size_t>(t.layer) < b.copper_layers.size() && !t.glyphs.empty() &&
+                std::all_of(t.glyphs.begin(), t.glyphs.end(), [](const auto& glyph) { return glyph.holes.empty(); }))
+                --left_out;
         if (asked && left_out > 0) {
             out.incomplete = true;
             b.notes.push_back("creepage not fully checked: " + std::to_string(left_out) +
-                              " graphics or text item(s) on copper layers are not in the creepage search, and a path can run through such copper");
+                              " graphics or text item(s) on copper layers have unread geometry in the creepage search");
         }
     }
 

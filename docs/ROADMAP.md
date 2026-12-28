@@ -136,7 +136,8 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   without the SWIG module.
 - **R. Creepage, second round** (98 to 103, 121 and 122): KiCad's minimum groove width (item 98, done),
   the width in the physical model (item 99, in progress), the known limit at
-  walls (item 100, done), KiCad's reported slot cases (item 101, done), creepage with copper graphics and text, a creepage table for a design review.
+  walls (item 100, done), KiCad's reported slot cases (item 101, done), creepage with
+  copper graphics and text (item 102, in progress), a creepage table for a design review.
 - **S. Reports and integration** (104 to 111): KiCad's report formats,
   SARIF, a baseline of known findings, `kicad-cli` options and exit codes, and the
   [pre-commit hook and CI example](CI.md) are available. Support for KiCad's DRC

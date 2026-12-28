@@ -86,8 +86,9 @@ The report marks the check incomplete for unread copper, missing glyphs when a p
 minimum applies, unfilled zones, unknown items, scaled footprints, copper text or unsupported
 graphics on a sliver layer, unsupported custom pad curves or ambiguous rules at a connection
 neck, and overlapping zone outlines with a detail of 50 nm or less or a self-crossing within
-1 nm of a different answer. Creepage omits graphics and text on copper layers and marks the
-check incomplete. Length and skew rules check each selected net or path in distance units.
+1 nm of a different answer. Creepage uses copper graphics, rectangular board text box
+borders and verified glyphs without holes. Unread copper makes the check incomplete.
+Length and skew rules check each selected net or path in distance units.
 HyperDRC lists time limits as rules it cannot apply. The report also marks a check incomplete
 when changing the search order changes the answer to a fromTo() call that a rule evaluates,
 when track order changes a finding through a shared zone intersection,
@@ -168,10 +169,10 @@ Other options:
                             nets that touches is a short (KiCad first gives tracks and vias
                             the net of the pads they touch, and reports none there)
   --creepage-kicad          creepage as KiCad measures it: each copper layer alone, only the
-                            two nets' copper, paths blocked by track centre lines. The default
-                            is the physical surface: both outer faces joined over the board
-                            edge and the walls of slots and unplated holes, other copper
-                            crossed for free
+                            two nets' copper including connected board drawings. Track
+                            centre lines block paths. The default joins the two outer faces
+                            over the board edge and the walls of slots and unplated holes.
+                            Paths cross other copper, including footprint drawings, for free.
   --creepage-kicad-groove   use KiCad's model with EnableCreepageSlot=1 in kicad_advanced.
                             KiCad squares the width in 32 bits. The effective limit can be
                             smaller than the project's minimum groove width.

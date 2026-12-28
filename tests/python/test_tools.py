@@ -898,6 +898,22 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(bench.kicad_capped({"violations": [], "schematic_parity": many}), {"net_conflict"})
         self.assertEqual(bench.kicad_capped({"violations": None, "schematic_parity": many[1:]}), set())
 
+    def test_creepage_board_boxes(self):
+        board = """(kicad_pcb (segment (uuid tr))
+            (gr_text_box "[V]" (start 17 11) (end 23 15) (stroke (width 0.2)) (layer F.Cu) (uuid box))
+            (gr_text "I" (layer F.Cu) (uuid plain))
+            (gr_text_box "I" (start 1 2) (end 3 4) (layer F.Cu) (uuid glyph)
+              (effects (font (face "FreeMono"))) (render_cache "I" 0 (polygon (pts (xy 1 2) (xy 2 2) (xy 1 3))))))"""
+        scope = bench.checked_uuids(board)
+        self.assertTrue(bench.items_in_scope(scope, "creepage", ["tr", "glyph"]))
+        self.assertFalse(bench.items_in_scope(scope, "creepage", ["tr", "plain"]))
+        self.assertFalse(bench.items_in_scope(scope, "clearance", ["tr", "box"]))
+        report = {"violations": [{"type": "creepage", "severity": "error",
+                  "description": "Creepage violation (rule 'all' creepage 3.0000 mm; actual 0.8000 mm)",
+                  "items": [{"uuid": "tr", "description": "Track [BOX] on F.Cu"},
+                            {"uuid": "box", "description": "PCB text box '[V]' on F.Cu"}]}]}
+        self.assertEqual(bench.kicad_creepage(report, scope), [(("<no net>", "BOX"), "all", 0.8, "error")])
+
     def test_creepage_records(self):
         kicad = {"violations": [
             {"type": "creepage", "severity": "error",
@@ -3059,14 +3075,34 @@ class PrivateSummaryTests(unittest.TestCase):
         self.assertTrue(all(row.count("|") == 10 for row in rows))
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_creepage_missing_text_geometry(self):
+        with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
+            import make_boards
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, hole, missing in [("I", "", False), ("stale", "", True),
+                                         ("I", "(pts (xy 21 20) (xy 21 21) (xy 22 21))", True)]:
+                b = make_boards.creep_gap()
+                b.raw(f'(gr_text_box "I" (start 19 18) (end 24 23) (layer F.Cu) (uuid "{b.uuid()}") '
+                      '(effects (font (face "FreeMono") (size 1 1))) '
+                      f'(render_cache "{label}" 0 (polygon (pts (xy 20 19) (xy 23 19) (xy 23 22) (xy 20 22)) {hole})))')
+                b.write(tmp)
+                pcb = os.path.join(tmp, b.name + ".kicad_pcb")
+                for model, args in creepage_summary.MODES:
+                    proc = subprocess.run([os.environ["HD_BIN"], "--input", pcb, "--report", "-", "-q"] + args,
+                                          capture_output=True, text=True)
+                    report = json.loads(proc.stdout)
+                    self.assertFalse(report["complete"])  # other checks still omit copper text
+                    self.assertEqual(any("creepage not fully checked" in n for n in report["notes"]), missing, model)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_incomplete_creepage_with_findings(self):
-        # The checker reads this graphic but omits it from both creepage searches.
+        # Unread copper text is omitted from both creepage searches and keeps complete false.
         with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
             import make_boards
         with tempfile.TemporaryDirectory() as tmp:
             b = make_boards.creep_gap()
-            b.raw('(gr_line (start 5 3) (end 15 3) (stroke (width 0.2) (type default)) '
-                  '(layer "F.Cu") (uuid "%s"))' % b.uuid())
+            b.raw('(gr_text "X" (at 5 3) (layer "F.Cu") (uuid "%s") '
+                  '(effects (font (size 1 1) (thickness 0.15))))' % b.uuid())
             b.write(tmp)
             pcb = os.path.join(tmp, b.name + ".kicad_pcb")
             for model, args in creepage_summary.MODES:
@@ -3075,15 +3111,22 @@ class PrivateSummaryTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 2)
                 report = json.loads(proc.stdout)
                 self.assertFalse(report["complete"])
-                self.assertEqual(report["stats"]["graphics"], 1)
-                self.assertEqual(report["stats"]["items_not_checked"], 0)
+                self.assertEqual(report["stats"]["items_not_checked"], 1)
                 with mock.patch.object(creepage_summary, "run", return_value=(2, report, 1, 5)):
                     ok, line = private_summary.creepage_result("Pinned", model, pcb, args)
                 self.assertFalse(ok)
                 self.assertIn("| incomplete (copper omitted) |", line)
                 self.assertNotIn(b.name, line)
-            # The comparison removes creepage rules from both inputs. The same
-            # graphic must not make the remaining checks incomplete.
+            # Replacing the unread text with a supported drawing must let
+            # both models and the comparison finish.
+            b = make_boards.creep_gap()
+            b.raw('(gr_line (start 5 3) (end 15 3) (stroke (width 0.2) (type default)) '
+                  '(layer "F.Cu") (uuid "%s"))' % b.uuid())
+            b.write(tmp)
+            for model, args in creepage_summary.MODES:
+                proc = subprocess.run([os.environ["HD_BIN"], "--input", pcb, "--report", "-", "-q", "--timing"] + args,
+                                      capture_output=True, text=True)
+                self.assertTrue(private_summary.complete(json.loads(proc.stdout), proc.returncode), model)
             with tempfile.TemporaryDirectory() as stripped:
                 board = bench.without_creepage(pcb, stripped)
                 proc = subprocess.run([os.environ["HD_BIN"], "--input", board, "--report", "-", "-q", "--timing",

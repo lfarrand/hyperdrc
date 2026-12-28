@@ -3725,7 +3725,7 @@ struct Checker {
 
     // The sheets: KiCad's model has one per copper layer. The physical model has the two outer
     // faces joined, then (with `faces_alone`) each outer face by itself, then each inner layer.
-    std::vector<CreepSheet> creep_sheets(bool kicad_mode, bool faces_alone) const {
+    std::vector<CreepSheet> creep_sheets(bool kicad_mode, bool faces_alone) {
         const int nl = static_cast<int>(board.copper_layers.size());
         std::vector<CreepSheet> sheets;
         std::vector<std::vector<std::pair<int, int>>> where(static_cast<std::size_t>(std::max(nl, 1)));  // layer -> (sheet, face)s
@@ -3746,9 +3746,23 @@ struct Checker {
             for (int l = 1; l < nl - 1; ++l) single(l, false);
         }
         for (auto& s : sheets) s.nets.resize(std::max<std::size_t>(board.nets.size(), 1));
+        // A curve or polygon can have many pieces. KiCad filters all of them
+        // with the same drawing box, including its stroke.
+        std::vector<BBox> drawings;
+        if (kicad_mode && !board.graphics.empty()) {
+            drawings.resize(board.graphics.size(), empty_box());
+            for (const Shape& s : shapes)
+                if (s.src == ItemKind::Graphic && !s.unconnected)
+                    grow(drawings[static_cast<std::size_t>(s.src_index)], kicad_box(s));
+        }
         auto creep_parent_box = [&](const ItemRef& ref) -> BBox {
             const std::size_t idx = static_cast<std::size_t>(ref.index);
             switch (ref.kind) {
+                case ItemKind::Graphic: return drawings[idx];
+                case ItemKind::Text: {
+                    const Text& t = board.texts[idx];
+                    return segment_box(t.at, *t.box_end, std::floor(std::max(0.0, t.border) / 2));
+                }
                 case ItemKind::Pad: return pad_box(board.pads[idx]);
                 case ItemKind::Via: {
                     BBox b = via_box(board.vias[idx]);
@@ -3813,7 +3827,8 @@ struct Checker {
                     board.pads[static_cast<std::size_t>(ref.index)].copper_on(layer).kind == PadShapeKind::RoundRect)
                     kicad_rounded(ps);
                 // KiCad holds these as segments even where they have no length.
-                const bool strokes = kicad_mode && (ref.kind == ItemKind::Track || (core.poly && core.r > 0));
+                const bool strokes = kicad_mode && (ref.kind == ItemKind::Track || ref.kind == ItemKind::Text ||
+                                                    (ref.kind == ItemKind::Graphic && !core.circle) || (core.poly && core.r > 0));
                 for (auto& p : ps) {
                     p.stroke = strokes;
                     if (has_pbox) {
@@ -3825,9 +3840,9 @@ struct Checker {
             }
         };
         for (const Shape& s : shapes) {
-            // Copper graphics aren't in the creepage search yet (docs/PLAN.md, item 102): the
-            // command line says so, and the check isn't complete.
-            if (s.kind != SKind::Copper || s.src == ItemKind::Graphic) continue;
+            // AddNetElements visits connected board drawings. Only the
+            // physical model crosses a footprint drawing.
+            if (s.kind != SKind::Copper || (kicad_mode && s.unconnected)) continue;
             // The layer set may wrap past a disabled end. Creepage follows the physical span.
             const std::uint64_t layers = s.src == ItemKind::Via ? s.layers & board.vias[s.src_index].span : s.layers;
             if (s.bare_hole && s.src == ItemKind::Pad && board.pads[static_cast<std::size_t>(s.src_index)].attr == PadAttr::NPTH) continue;
@@ -3840,33 +3855,10 @@ struct Checker {
                     if (const int l = std::countr_zero(m); !pad_removed(p, l).value_or(false)) put(l, s, ref_of(s, first_edge), s.net, s.rkey);
                 continue;
             }
-            // KiCad's model: copper arcs (arc tracks, a custom pad's stroked arcs: SHAPE_ARC) are
-            // held as KiCad holds them, and reached only the ways KiCad reaches one
-            // (kicad_creep.hpp).
+            // Keep each arc, including a graphic ring, as one SHAPE_ARC.
             if (kicad_mode && s.curved && !s.poly) {
-                const Arc& g = s.arc;
-                const double am = g.a0 + g.sweep / 2;
-                Vec mid{g.c.x + g.r * std::cos(am), g.c.y + g.r * std::sin(am)};
-                Vec start = g.s, end = g.e;
-                if (s.src == ItemKind::Track) {
-                    const Track& t = board.tracks[static_cast<std::size_t>(s.src_index)];
-                    if (t.arc) {
-                        start = t.a;
-                        mid = t.mid;
-                        end = t.b;
-                    }
-                }
-                // KiCad's coordinates are whole nanometres.
-                for (Vec* v : {&start, &mid, &end}) *v = {std::round(v->x), std::round(v->y)};
-                creep::Piece p;
-                p.kicad_arc = true;
-                p.arc = creep::kicad::arc_of_track(start, mid, end, 2 * s.r);
-                // A capsule round the whole arc, for boxes and witnesses.
-                const double half = g.sweep / 2;
-                p.a = start;
-                p.b = end;
-                p.r = s.r + (half <= std::numbers::pi / 2 ? g.r * (1 - std::cos(half)) : 2 * g.r);
                 const ItemRef aref = ref_of(s, first_edge);
+                creep::Piece p = kicad_arc_piece(board, aref, s);
                 const BBox pbox = creep_parent_box(aref);
                 if (pbox.minx <= pbox.maxx) {
                     p.has_parent_box = true;
@@ -3924,6 +3916,45 @@ struct Checker {
                 for (const auto& part : c.parts) put(l, core_of(c, part), ref, p.net, pad_key[i]);
             }
         }
+        // PCB_TEXTBOX is connected but NETINFO_ITEM::GetBoundingBox skips it.
+        // Its border can be known even if the font is unread. Keep the run
+        // incomplete in that case. Plain text is not a connected drawing.
+        in_box = !kicad_mode;
+        for (std::size_t i = 0; i < board.texts.size(); ++i) {
+            const Text& t = board.texts[i];
+            if (!t.box_end || t.layer < 0 || t.layer >= nl) continue;
+            RuleItem item;
+            item.type = RuleItemType::TextBox;
+            item.board = &board;
+            item.index = i;
+            item.text = &t;
+            item.connected = true;
+            item.group = t.group;
+            item.width = t.width;
+            item.layer = t.layer;
+            item.layers = layer_bit(t.layer);
+            const int key = intern(item);
+            const ItemRef ref{ItemKind::Text, static_cast<int>(i)};
+            for (const auto& glyph : t.glyphs) {
+                if (!glyph.holes.empty()) continue;
+                std::vector<Vec> outline;
+                for (const auto& v : glyph.outline) outline.push_back({double(v.x), double(v.y)});
+                const Polygon poly({std::move(outline)});
+                CoreShape core;
+                core.poly = &poly;
+                put(t.layer, core, ref, 0, key);
+            }
+            if (t.border < 0) continue;
+            const Vec a = t.at, b = *t.box_end;
+            CoreShape side;
+            side.r = half_of(t.border);
+            side.a = a;
+            for (Vec end : {Vec{b.x, a.y}, b, Vec{a.x, b.y}, a}) {
+                side.b = end;
+                put(t.layer, side, ref, 0, key);
+                side.a = end;
+            }
+        }
         in_box = true;
         for (std::size_t zi = 0; zi < board.zones.size(); ++zi) {
             const Zone& z = board.zones[zi];
@@ -3950,6 +3981,8 @@ struct Checker {
                 case ItemKind::Via: return board.vias[static_cast<std::size_t>(r.index)].uuid;
                 case ItemKind::Pad: return board.pads[static_cast<std::size_t>(r.index)].uuid;
                 case ItemKind::Zone: return board.zones[static_cast<std::size_t>(r.index)].uuid;
+                case ItemKind::Graphic: return board.graphics[static_cast<std::size_t>(r.index)].uuid;
+                case ItemKind::Text: return board.texts[static_cast<std::size_t>(r.index)].uuid;
                 default: return board.edges[static_cast<std::size_t>(std::max(r.index, 0))].uuid;
             }
         };
@@ -3963,7 +3996,9 @@ struct Checker {
             const auto& none = s.nets[0];
             for (std::size_t i = 0; i < none.size();) {
                 std::size_t j = i + 1;
-                while (j < none.size() && ref_key(none[j].ref) == ref_key(none[i].ref)) ++j;
+                // Separate glyphs and border strokes conduct only where they touch.
+                if (none[i].ref.kind != ItemKind::Text)
+                    while (j < none.size() && ref_key(none[j].ref) == ref_key(none[i].ref)) ++j;
                 s.floats.emplace_back(i, j);
                 i = j;
             }
@@ -4036,7 +4071,8 @@ struct Checker {
         for (const auto& s : sheets)
             for (std::size_t n = 0; n < nn; ++n)
                 for (const auto& c : s.nets[n]) {
-                    if (c.in_box) grow(net_box[n], c.piece);
+                    if (kicad_mode && c.ref.kind == ItemKind::Graphic) grow(net_box[n], c.piece.parent_box);
+                    else if (c.in_box) grow(net_box[n], c.piece);
                     has[n] = true;
                 }
         // KiCad's box of a net with no items is a point at the origin.
@@ -4167,7 +4203,7 @@ struct Checker {
                     if (sheet.nets[na].empty() || sheet.nets[nb].empty()) continue;
                     const double target = target_of(sheet, na, nb);
                     if (target <= 0) continue;
-                    if (kicad_mode && box_gap(net_box[na], net_box[nb]) > target) continue;
+                    if (kicad_mode && !conditional && box_gap(net_box[na], net_box[nb]) > target) continue;
                     if (!kicad_mode && na == 0) {
                         // The outlines holding both net nb and a floating item it can reach.
                         std::vector<std::uint32_t> where;

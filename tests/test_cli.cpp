@@ -875,7 +875,7 @@ TEST_CASE("cli: groove paths and incomplete creepage searches on the compared bo
     CHECK_THAT(check("creep_arc_hole", false, "1 arc(s) within reach of a curved board edge or hole"), ContainsSubstring("\"actual\": 1.800000"));
     CHECK_THAT(check("creep_outline_overlap", false, "1 board outline or cutout overlap(s) cannot be modelled fully"), ContainsSubstring("\"actual\": 1.000000"));
     CHECK_THAT(check("creep_panel_outside", false), ContainsSubstring("\"actual\": 1.000000"));
-    CHECK_THAT(check("creep_copper_text", false, "1 graphics or text item(s) on copper layers are not in the creepage search"), ContainsSubstring("\"actual\": 1.000000"));
+    CHECK_THAT(check("creep_copper_text", false, "1 graphics or text item(s) on copper layers have unread geometry in the creepage search"), ContainsSubstring("\"actual\": 1.000000"));
 }
 
 TEST_CASE("cli: a minimum groove width in the project", "[cli][groove]") {
@@ -1004,9 +1004,10 @@ TEST_CASE("cli: malformed board outlines fail closed in creepage", "[cli][creepa
     CHECK(run({"--input", in.string(), "--skip", "invalid_outline"}).rc == kExitIncomplete);
 }
 
-TEST_CASE("cli: creepage is not fully checked while it leaves out copper graphics or text", "[cli][review]") {
-    // Two pads 9 mm apart with a floating copper line between them, drawn in a footprint: that
-    // line isn't in the creepage search, so the 6 mm rule finds nothing, and the run must not say clean.
+TEST_CASE("cli: only unread copper items make the creepage check incomplete", "[cli][review]") {
+    // Two pads 9 mm apart with a floating copper line between them, drawn in a footprint:
+    // the physical path crosses that line and reports a creepage violation, while KiCad's model
+    // excludes footprint drawings and stays clean. Neither reports "creepage not fully checked".
     auto board = [](bool graphic) {
         Pcb p(false);
         p.edge_rect(0, 0, 40, 30);
@@ -1024,12 +1025,12 @@ TEST_CASE("cli: creepage is not fully checked while it leaves out copper graphic
     const std::string hv = "(version 1)\n(rule hv (condition \"A.NetName == 'HV'\") (constraint creepage (min 6mm)))\n";
     auto in = hd::test::write_tmp("creep_unread.kicad_pcb", board(true));
     hd::test::write_tmp("creep_unread.kicad_dru", hv);
-    for (const char* model : {"--creepage-kicad", "-q"}) {
-        INFO(model);
-        Run r = run({"--input", in.string(), "--no-project", "-v", model});
-        CHECK(r.rc == kExitIncomplete);
-        CHECK_THAT(r.err, ContainsSubstring("creepage not fully checked: 1 graphics or text item(s) on copper layers are not in the creepage search"));
-    }
+    const Run physical = run({"--input", in.string(), "--no-project", "-v"});
+    CHECK(physical.rc == kExitViolations);
+    CHECK_THAT(physical.err, !ContainsSubstring("creepage not fully checked"));
+    const Run kicad = run({"--input", in.string(), "--no-project", "-v", "--creepage-kicad"});
+    CHECK(kicad.rc == kExitClean);
+    CHECK_THAT(kicad.err, !ContainsSubstring("creepage not fully checked"));
     // No creepage note when creepage isn't asked for: no creepage rule, one that asks nothing, or
     // one that is not applied. The clearance check includes this graphic.
     hd::test::write_tmp("creep_unread.kicad_dru", "(version 1)\n(rule c (constraint clearance (min 0.1mm)))\n");
@@ -1052,6 +1053,19 @@ TEST_CASE("cli: creepage is not fully checked while it leaves out copper graphic
     auto clean = hd::test::write_tmp("creep_read.kicad_pcb", board(false));
     hd::test::write_tmp("creep_read.kicad_dru", hv);
     CHECK(run({"--input", clean.string(), "--no-project"}).rc == kExitClean);
+    // Copper text (unread_copper until item 12) and unsupported copper graphics still fail closed.
+    for (const auto* item : {
+             R"((gr_text "I" (at 15 15) (layer F.Cu) (uuid "txt")))",
+             R"((gr_rect (start 13 14) (end 17 16) (stroke (width 0.2)) (fill) (layer F.Cu) (uuid "bad")))"}) {
+        auto unread = board(false);
+        unread.insert(unread.rfind(')'), item);
+        hd::test::write_tmp("creep_read.kicad_pcb", unread);
+        for (const auto* option : {"--creepage-kicad", "--all-track-errors"}) {
+            const Run result = run({"--input", clean.string(), "--no-project", "-v", option});
+            CHECK(result.rc == kExitIncomplete);
+            CHECK_THAT(result.err, ContainsSubstring("creepage not fully checked: 1 graphics or text item(s)"));
+        }
+    }
 }
 
 TEST_CASE("cli protects the netlist and other inputs from both report paths", "[cli]") {

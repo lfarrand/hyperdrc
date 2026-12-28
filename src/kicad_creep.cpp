@@ -196,6 +196,18 @@ KicadArc arc_of_track(Vec start, Vec mid, Vec end, double width) {
     return k;
 }
 
+Piece arc_piece(const Arc& arc, double radius, Vec start, Vec mid, Vec end) {
+    Piece p;
+    p.kicad_arc = true;
+    p.a = rnd(start);
+    p.b = rnd(end);
+    p.arc = arc_of_track(p.a, rnd(mid), p.b, 2 * radius);
+    // Bound the whole arc for the search and the choice of witness.
+    const double half = arc.sweep / 2;
+    p.r = radius + (half <= std::numbers::pi / 2 ? arc.r * (1 - std::cos(half)) : 2 * arc.r);
+    return p;
+}
+
 // KiCad 10.0.9 builds each slot end from three integer points. SetArcGeometry
 // calculates the centre again and can round it to the nearest 100 nm.
 KicadArc slot_end(Vec centre, Vec axis, double radius) {

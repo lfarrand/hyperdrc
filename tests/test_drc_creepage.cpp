@@ -1774,3 +1774,125 @@ TEST_CASE("creepage: exact curved outline contact catches tangent and sub-100nm 
         CHECK((run_board(p, false).creepage_outlines_unchecked > 0) == malformed);
     }
 }
+
+TEST_CASE("creepage: copper drawings shorten paths in both models and are deterministic", "[creepage][graphic]") {
+    // 1. Floating board line, filled rect, and footprint line bridge a 12 mm gap down to 2 mm
+    //    in the physical model, while KiCad's model skips other-net/footprint bridges for HV-LV.
+    const std::string hv_lv = R"((version 1)
+        (rule gap (condition "A.NetName == 'HV' && B.NetName == 'LV'") (constraint creepage (min 6mm))))";
+    for (const auto* drawing : {
+             R"((gr_line (start 11.6 15) (end 21.4 15) (layer F.Cu) (stroke (width 0.2))))",
+             R"((gr_rect (start 11.5 14) (end 21.5 16) (layer F.Cu) (stroke (width 0)) (fill yes)))",
+             R"((footprint F (layer F.Cu) (at 16.5 15) (fp_line (start -4.9 0) (end 4.9 0) (layer F.Cu) (stroke (width 0.2)))))"}) {
+        INFO(drawing);
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        p.raw(pad("P1", 10, 15, 1, 1, "HV")).raw(pad("P2", 23, 15, 1, 1, "LV")).raw(drawing);
+        const Board b = read_board(p.str());
+        const Rules r = with_rules(b, hv_lv);
+        CHECK(creepage(check(b, r, true)).empty());
+        const auto c = creepage(check(b, r, false));
+        REQUIRE(c.size() == 1);
+        CHECK(c[0].actual == Approx(2 * MM).margin(1));
+        CHECK(c[0].items[0].kind == ItemKind::Pad);
+        CHECK(c[0].items[1].kind == ItemKind::Pad);
+    }
+
+    // 2. A board graphic connected to HV (net propagated by touching P1) shortens the HV->LV
+    //    creepage path in physical, --creepage-kicad, AND --creepage-kicad-groove models.
+    {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30);
+        p.raw(pad("P1", 10, 15, 1, 1, "HV")).raw(pad("P2", 23, 15, 1, 1, "LV"));
+        p.raw(R"((gr_line (start 10 15) (end 20 15) (layer F.Cu) (stroke (width 0.2)) (uuid "bridge")))");
+        const Board b = read_board(p.str());
+        Rules r = with_rules(b, hv_lv);
+        r.min_groove_width = 0.1 * MM;
+        for (const auto& [kicad, groove] : {std::pair{false, false}, {true, false}, {true, true}}) {
+            CAPTURE(kicad, groove);
+            DrcOptions o1;
+            o1.threads = 1;
+            o1.creepage_kicad = kicad;
+            o1.creepage_kicad_groove = groove;
+            DrcOptions o4 = o1;
+            o4.threads = 4;
+            const auto r1 = creepage(run_drc(b, r, o1));
+            const auto r4 = creepage(run_drc(b, r, o4));
+            REQUIRE(r1.size() == 1);
+            REQUIRE(r4.size() == 1);
+            CHECK(r1[0].actual == Approx(2.4 * MM).margin(1));
+            CHECK(r4[0].actual == r1[0].actual);
+            CHECK(r1[0].items[0].kind == ItemKind::Graphic);
+            CHECK(r1[0].items[1].kind == ItemKind::Pad);
+            CHECK(r1[0].nets[0] == r4[0].nets[0]);
+            CHECK(r1[0].nets[1] == r4[0].nets[1]);
+        }
+    }
+}
+
+TEST_CASE("creepage: graphic arcs, rings, filled discs, zero-length lines and curves in KiCad mode", "[creepage][graphic]") {
+    for (const auto& [shape, expected_mm] : {
+             std::pair{"gr_arc (start 7 24) (mid 8 23) (end 9 24) (stroke (width 0.2))", 1.8},
+             {"gr_arc (start 7 24) (mid 7.04 23.72) (end 9 24) (stroke (width 0.2))", 2.8},  // ends swapped to bottom half
+             {"gr_circle (center 8 24) (end 9 24) (stroke (width 0.2)) (fill no)", 1.8},
+             {"gr_circle (center 8 24) (end 9 24) (stroke (width 0)) (fill yes)", 1.9},
+             {"gr_line (start 8 23) (end 8 23) (stroke (width 0.2))", 1.8},
+             {"gr_poly (pts (xy 7 25) (xy 8 23) (xy 9 25)) (stroke (width 0.2)) (fill yes)", 1.8},
+             {"gr_curve (pts (xy 7 24) (xy 7.5 22.8) (xy 8.5 22.8) (xy 9 24)) (stroke (width 0.2))", 1.9},
+         }) {
+        INFO(shape);
+        Pcb p(false);
+        p.segment(7, 21, 9, 21, 0.2, "B.Cu", "T");
+        p.raw(std::string("(") + shape + " (layer B.Cu) (net G) (uuid curve))");
+        const Board b = read_board(p.str());
+        const auto r = with_rules(b, R"((version 1)
+            (rule drawing (condition "A.Type == 'Graphic'") (constraint creepage (min 3.5mm))))");
+        const auto c = creepage(check(b, r, true));
+        REQUIRE(c.size() == 1);
+        CHECK(c[0].actual == Approx(expected_mm * MM).margin(25000));
+        CHECK(c[0].layer == 1);
+        CHECK(c[0].items[1].kind == ItemKind::Graphic);
+        CHECK(c[0].nets[1] == b.graphics[0].net);
+    }
+}
+
+TEST_CASE("creepage: a board text box supplies a border but does not extend KiCad's net box", "[creepage][text]") {
+    Pcb p(false);
+    p.segment(19, 10, 21, 10, 0.2, "F.Cu", "A");
+    p.raw(R"((gr_text_box "[V]" (start 17 11) (end 23 15) (layer F.Cu) (uuid box)
+            (stroke (width 0.2)) (margins 0.4 0.4 0.4 0.4) (effects (font (size 2.1 2.1) (thickness 0.2)))))");
+    auto run = [&](bool kicad) {
+        const Board b = read_board(p.str());
+        return creepage(check(b, with_rules(b, "(version 1)(rule all (constraint creepage (min 3mm)))"), kicad));
+    };
+    CHECK(run(true).empty());
+    const auto physical = run(false);
+    REQUIRE(physical.size() == 1);
+    CHECK(physical.front().actual == Approx(0.8 * MM).margin(1));
+    p.raw(R"((gr_line (start 4 2) (end 5 2) (layer F.Cu) (stroke (width 0.2)) (uuid g)))");
+    CHECK(run(true).empty());
+    p.raw(R"((gr_line (start 30 22) (end 31 22) (layer B.Cu) (stroke (width 0.2)) (uuid h)))");
+    const auto k = run(true);
+    REQUIRE(k.size() == 1);
+    CHECK(k[0].actual == Approx(0.8 * MM).margin(1));
+    CHECK(k[0].items[0].kind == ItemKind::Text);
+    CHECK(k[0].items[0].index == 0);
+}
+
+TEST_CASE("creepage: a physical path must cross the gap between separate saved glyphs", "[creepage][text]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 40, 30);
+    p.raw(pad("P1", 10, 15, 1, 1, "HV")).raw(pad("P2", 23, 15, 1, 1, "LV"));
+    p.raw(R"((gr_text_box "II" (start 11 13) (end 22 17) (layer F.Cu) (uuid label)
+            (effects (font (face "FreeMono") (size 1 1)))
+            (render_cache "II" 0
+                (polygon (pts (xy 11.5 14) (xy 15.5 14) (xy 15.5 16) (xy 11.5 16)))
+                (polygon (pts (xy 17.5 14) (xy 21.5 14) (xy 21.5 16) (xy 17.5 16))))))");
+    const Board b = read_board(p.str());
+    const Rules r = with_rules(b, R"((version 1)
+        (rule gap (condition "A.NetName == 'HV' && B.NetName == 'LV'") (constraint creepage (min 6mm))))");
+    CHECK(creepage(check(b, r, true)).empty());
+    const auto separate = creepage(check(b, r, false));
+    REQUIRE(separate.size() == 1);
+    CHECK(separate[0].actual == Approx(4 * MM).margin(1));
+}

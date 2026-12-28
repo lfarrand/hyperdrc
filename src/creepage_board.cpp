@@ -893,6 +893,16 @@ const std::vector<Vec>* outline_around(const CreepBody& body, Vec p) {
     return nullptr;
 }
 
+creep::Piece kicad_arc_piece(const Board& b, ItemRef ref, const CoreShape& s) {
+    if (ref.kind == ItemKind::Track) {
+        const Track& t = b.tracks[static_cast<std::size_t>(ref.index)];
+        if (t.arc) return creep::kicad::arc_piece(s.arc, s.r, t.a, t.mid, t.b);
+    }
+    const Arc& a = s.arc;
+    const Vec mid = s.mid ? *s.mid : polar(a.c, a.r, a.a0 + a.sweep / 2);
+    return creep::kicad::arc_piece(a, s.r, s.mid ? s.a : a.s, mid, s.mid ? s.b : a.e);
+}
+
 void add_pieces(const CoreShape& s, int face, std::vector<creep::Piece>& out) {
     if (s.poly) {
         for (const auto& ring : s.poly->rings()) {

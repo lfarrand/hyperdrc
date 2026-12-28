@@ -2382,11 +2382,22 @@ class Gen:
 
     GRAPHIC_MOTIFS = ["g_beside", "g_beside", "g_beside", "g_beside", "g_touching", "g_net_tie", "g_edge", "g_zone"]
 
+    def creepage_graphics(self):
+        """Place a floating line near a track on the same face in a free cell."""
+        r = random.Random(self.c.seed * 2654435761 + 10)
+        if not self.creepage or not self.cells or self.groove_rng() is not None or r.random() < 0.5:
+            return
+        self.r = r
+        x, y = self.cell()
+        layer = self.pick(["F.Cu", "B.Cu"])
+        w = self.width()
+        dy = w + self.pick([100000, 350000, 900000, 1250000])
+        self.track((x - 1000000, y), (x + 1000000, y), w, layer, self.pick(self.netnames[:-1]))
+        line = ("line", [(x - 1000000, y - dy), (x + 1000000, y - dy)], w, "no", 0)
+        self.c.add("\t" + self.graphic_text("gr", line, layer))
+
     def graphics(self):
-        """Copper graphics on about half of the boards. Not on those with creepage rules: HyperDRC
-        leaves graphics out of the creepage search and says so (docs/PLAN.md, item 102). Drawn
-        from a generator of their own, after everything else, so the other boards, and the other
-        items on these, are what they were before graphics were generated."""
+        """Generate the other graphic motifs on boards without creepage rules."""
         r = random.Random(self.c.seed * 2654435761 + 10)
         if self.creepage or self.groove_rng() is not None or r.random() < 0.5:
             return
@@ -2497,7 +2508,7 @@ class Gen:
         if self.extended and not self.creepage and self.groove_rng() is None:  # creepage follows the outline: not over a broken one
             OutlineFaults(self).add()
         # Arc tracks on boards with creepage rules too: --creepage-kicad reproduces KiCad
-        # 10.0.8's creepage from them (src/kicad_creep.cpp; docs/PLAN.md section 3).
+        # 10.0.9's creepage from them (src/kicad_creep.cpp; docs/PLAN.md section 3).
         for _ in range(self.r.randint(6, 16)):
             getattr(self, self.pick(self.MOTIFS))()
         if self.extended:
@@ -2546,11 +2557,14 @@ class Gen:
         if self.extended:
             self.pad_checks()
             self.grooves()
-        # Keep earlier geometry stable. Creepage cannot use copper graphics yet.
+        # Keep earlier geometry stable. The sliver generator uses a separate cell.
         self.m_sliver()
         if not self.reserve_for_pads:
             self.zone_pairs()
         self.connection_width()
+        # Allocate the new line and track last. Earlier items must keep their
+        # UUIDs and positions, including the courtyard pairs on seed 174.
+        self.creepage_graphics()
         return self.c
 
     # -- the minimum groove width --

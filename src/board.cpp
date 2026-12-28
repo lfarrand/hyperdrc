@@ -2460,7 +2460,14 @@ private:
         t.pen = t.thickness;
         if (t.thickness <= 1) t.thickness = std::round(width / (t.bold ? 5 : 8));
         t.thickness = std::min(t.thickness, std::round(std::min(t.height, width) / 4));
-        if (t.outline && fp < 0 && n.head() == "gr_text_box") t.glyphs = box_glyphs(n, t);
+        if (fp < 0 && n.head() == "gr_text_box") {
+            if (t.outline) t.glyphs = box_glyphs(n, t);
+            if (n.find("start") && n.find("end") && !n.find("pts") && !t.knockout) {
+                t.box_end = point(*n.find("end"));
+                if (const auto* stroke = n.find("stroke"))
+                    if (const auto* w = stroke->find("width")) t.border = coord(*w, 1);
+            }
+        }
         b_.texts.push_back(std::move(t));
     }
 

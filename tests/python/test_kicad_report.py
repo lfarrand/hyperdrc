@@ -152,6 +152,8 @@ class CheckReportTests(unittest.TestCase):
     def test_creepage_items_are_not_compared(self):
         a = finding("creepage", (1, 2), "Creepage violation (rule 'c' creepage 3.0000 mm; actual 1.0000 mm)")
         b = copy.deepcopy(a)
+        a["items"][0]["description"] = "PCB text box '[V]' on F.Cu"
+        b["items"][0]["description"] = "Segment [<no net>] on F.Cu"
         b["items"][0]["uuid"] = uuid(8)
         b["items"].reverse()
         self.assertEqual(self.same([a], [b]), (1, []))

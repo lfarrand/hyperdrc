@@ -124,7 +124,7 @@ def before_footprint_checks(test):
                                assertion_rules=lambda self: None, disabled_layers=lambda self: None,
                                pad_checks=lambda self: None, grooves=lambda self: None,
                                m_sliver=lambda self: None, zone_pairs=lambda self: None,
-                               connection_width=lambda self: None)(test)
+                               connection_width=lambda self: None, creepage_graphics=lambda self: None)(test)
 
 
 class GeneratorTests(Tmp):
@@ -221,6 +221,25 @@ class GeneratorTests(Tmp):
         self.assertTrue(min(gaps) < 349500 and max(gaps) > 650500)
         self.assertTrue({"0.999999mm", "1mm", "1.000001mm", "3.999999mm"} <= limits)
         self.assertNotIn("constraint diff_pair_gap", pf.generate(1).dru_text())
+
+    def test_creepage_graphics(self):
+        count = 0
+        for seed in range(200):
+            case = pf.generate(seed)
+            with mock.patch.object(pf.Gen, "creepage_graphics", lambda self: None):
+                plain = pf.generate(seed)
+            if case.items == plain.items:
+                continue
+            count += 1
+            self.assertEqual(case.items[:-2], plain.items)
+            self.assertEqual(case.dru, plain.dru)
+            self.assertTrue(any("constraint creepage" in rule for rule in case.dru))
+            track, line = (bench.parse_sexpr(item) for item in case.items[-2:])
+            self.assertEqual((track[0], line[0]), ("segment", "gr_line"))
+            layer = bench.child(line, "layer") or bench.child(line, "layers")
+            self.assertEqual(bench.child(track, "layer")[1], layer[1])
+        self.assertGreater(count, 10)
+
     def test_slivers(self):
         drawings = []
         for seed in range(100):
@@ -326,6 +345,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.object(pf.Gen, "creepage_graphics", lambda self: None)
     def test_schematics(self):
         """About a third of the boards have a schematic. Its symbols, with the footprints, make
         every kind of difference the parity checks look for, and agree often enough to show that
@@ -443,6 +463,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "creepage_graphics", lambda self: None)
     def test_connection_width(self):
         deltas = set()
         for seed in range(150):
@@ -458,6 +479,7 @@ class GeneratorTests(Tmp):
 
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_generator", lambda self: None)
+    @mock.patch.object(pf.Gen, "creepage_graphics", lambda self: None)
     def test_zone_pairs(self):
         # About a third of the boards have pairs of zones whose outlines overlap, touch or just
         # miss: the last items, so the rest of the board does not depend on them.
@@ -548,6 +570,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
     @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
+    @mock.patch.object(pf.Gen, "creepage_graphics", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item but the faulty pads: the rest of the board is as before.
@@ -646,6 +669,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "with_schematic", lambda self: None)
+    @mock.patch.object(pf.Gen, "creepage_graphics", lambda self: None)
     def test_microvia_classes(self):
         # Net classes with microvia sizes of their own, on boards that have microvias; Default at
         # times with another diameter than the board's minimum, or with none.
@@ -687,6 +711,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "with_schematic", lambda self: None)
+    @mock.patch.object(pf.Gen, "creepage_graphics", lambda self: None)
     def test_microvia_classes_leave_the_other_items_alone(self):
         # Seeds recorded as failing must keep their boards: the new items only follow the others.
         real = pf.Gen.microvia_classes
@@ -791,6 +816,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "creepage_graphics", lambda self: None)
     def test_faulty_pads_and_net_ties(self):
         # Most of the boards without zones. They come last and from a generator of their own, so
         # the other items of a seed stay as they were.
@@ -1036,8 +1062,8 @@ class GeneratorTests(Tmp):
     @before_footprint_checks
     def test_graphics(self):
         """Copper graphics of every shape on the board and in footprints, filled and not, net ties
-        and rules about graphics; none on a board with creepage rules; the rest of the board is
-        the same with them and without them."""
+        and rules about graphics. This step skips boards with creepage rules. The separate
+        creepage_graphics step adds their drawings later."""
         seen, boards = set(), 0
         for seed in range(150):
             case = pf.generate(seed)
@@ -1190,6 +1216,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "creepage_graphics", lambda self: None)
     def test_pair_rules(self):
         # About a third of the boards have rules with the 'A' and 'B' forms and the old function
         # names, and the pours and courtyards they are about, after everything else.
@@ -1260,6 +1287,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "creepage_graphics", lambda self: None)
     def test_fields(self):
         with mock.patch.object(pf.Gen, "fields", lambda self: None):
             before = [pf.generate(s) for s in range(100)]
@@ -2543,7 +2571,7 @@ class MainTests(Tmp):
 
 @unittest.skipUnless(os.environ.get("HD_BIN") and bench.find_kicad_cli(), "HD_BIN and kicad-cli needed")
 class EndToEndTests(Tmp):
-    def test_graphic_creepage_with_clearance(self):
+    def test_unread_text_creepage_with_clearance(self):
         # A separate violation gives exit 2 even when creepage is incomplete.
         sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
         try:
@@ -2554,7 +2582,7 @@ class EndToEndTests(Tmp):
         b.outline(0, 0, 40, 30)
         b.track(5, 5, 10, 5, 0.2, "F.Cu", "A")
         b.track(5, 5.3, 10, 5.3, 0.2, "F.Cu", "B")
-        b.raw('(gr_line (start 20 10) (end 22 10) (stroke (width 0.2) (type solid)) (uuid "%s"))' % b.uuid())
+        b.raw('(gr_text "X" (at 20 10) (layer "F.Cu") (uuid "%s") (effects (font (size 1 1) (thickness 0.15))))' % b.uuid())
         b.write(self.tmp)
         result = pf.check_board(os.path.join(self.tmp, b.name + ".kicad_pcb"), os.environ["HD_BIN"],
                                 bench.find_kicad_cli(), False)

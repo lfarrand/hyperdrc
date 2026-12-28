@@ -11,6 +11,7 @@
 #include "core_shape.hpp"
 #include "hd/board.hpp"
 #include "hd/creepage.hpp"
+#include "hd/drc.hpp"
 #include "kicad_groove.hpp"
 
 namespace hd {
@@ -49,6 +50,9 @@ creep::kicad::GrooveBoard groove_board(const Board& b, CreepBody& body, double m
 
 // The outline in `body` around point p (the first containing it), or null.
 const std::vector<Vec>* outline_around(const CreepBody& body, Vec p);
+
+// KiCad keeps each copper arc as one shape, including the rim of a circle.
+creep::Piece kicad_arc_piece(const Board& b, ItemRef ref, const CoreShape& s);
 
 // Copper as engine pieces on `face`: a point or segment core with its radius is a capsule, an
 // arc a run of capsules over its chords (grown by their sagitta), a polygon one piece per

@@ -5137,6 +5137,83 @@ def creep_panel_outside():
     return b
 
 
+def creep_graphics():
+    """Board copper graphics can start, end or shorten a creepage path in KiCad 10.0.9.
+    Footprint drawings bridge physical creepage only."""
+    b = creep_board("creep_graphics", '(rule all (constraint creepage (min 3mm)))\n'
+                    '(rule drawing (condition "A.Type == \'Graphic\'") (constraint creepage (min 3.5mm)))\n',
+                    outline=(0, 0, 90, 42))
+    pen = '(stroke (width 0.2) (type solid))'
+    # Floating board line (no net) 1.8 mm from LINE track: KiCad reports a creepage finding.
+    b.raw(f'\t(gr_line (start 5 5) (end 10 5) {pen} (layer "F.Cu") (uuid "{b.uuid()}"))')
+    b.track(5, 7, 10, 7, 0.2, "F.Cu", "LINE")
+    # Footprint drawing 0.8 mm from FOOTPRINT track: excluded from KiCad's model, physical only.
+    b.footprint("P1", 20, 7, 0, [], extra=f'(fp_line (start -1 0) (end 1 0) {pen} (layer "F.Cu") (uuid "{b.uuid()}"))')
+    b.track(19, 6, 21, 6, 0.2, "F.Cu", "FOOTPRINT")
+    # Connected board line touching SH_A shortens the SH_A -> SH_B creepage from 6.8 mm to 1.8 mm.
+    b.track(32, 5, 32, 7, 0.2, "F.Cu", "SH_A")
+    b.raw(f'\t(gr_line (start 32 6) (end 37 6) {pen} (layer "F.Cu") (uuid "{b.uuid()}"))')
+    b.track(39, 5, 39, 7, 0.2, "F.Cu", "SH_B")
+    # Floating board line between two 4.8 mm tracks: bridges physical path to 1.6 mm.
+    b.track(50, 5, 50, 7, 0.2, "F.Cu", "BR_A")
+    b.raw(f'\t(gr_line (start 51 6) (end 54 6) {pen} (layer "F.Cu") (uuid "{b.uuid()}"))')
+    b.track(55, 5, 55, 7, 0.2, "F.Cu", "BR_B")
+    # Every board graphic shape on B.Cu: off-center-mid arc (KiCad swaps ends), unfilled circle
+    # ring, filled circle disc (width 0), filled rect, filled triangle, and Bezier curve.
+    for x, body, name in [
+        (8, f"arc (start 7 24) (mid 7.04 23.72) (end 9 24) {pen}", "ARC"),
+        (21, f"circle (center 21 24) (end 22 24) {pen} (fill no)", "RING"),
+        (34, 'circle (center 34 24) (end 35 24) (stroke (width 0) (type solid)) (fill yes)', "DISC"),
+        (47, f"rect (start 46 23) (end 48 25) {pen} (fill yes)", "RECT"),
+        (60, f"poly (pts (xy 59 25) (xy 60 23) (xy 61 25)) {pen} (fill yes)", "POLY"),
+        (73, f"curve (pts (xy 72 24) (xy 72.5 22.8) (xy 73.5 22.8) (xy 74 24)) {pen}", "CURVE"),
+    ]:
+        b.raw(f'\t(gr_{body} (layer "B.Cu") (net {b.net(name)}) (uuid "{b.uuid()}"))')
+        b.track(x - 1, 21, x + 1, 21, 0.2, "B.Cu", name + "_TRACK")
+    return b
+
+
+def creep_text_graphics():
+    """Board drawings can end a creepage path. Plain text and footprint drawings cannot."""
+    b = creep_board("creep_text_graphics", '(rule all (constraint creepage (min 3mm)))\n'
+                    '(rule drawing (condition "A.Type == \'Graphic\'") (constraint creepage (min 3.5mm)))\n',
+                    outline=(0, 0, 70, 36))
+    pen = '(stroke (width 0.2) (type solid))'
+    style = '(effects (font (size 2.1 2.1) (thickness 0.2)))'
+    # The no-net lines bound the board text box. Its label contains brackets.
+    b.raw(f'\t(gr_line (start 5 5) (end 10 5) {pen} (layer "F.Cu") (uuid "{b.uuid()}"))')
+    b.track(5, 7, 10, 7, 0.2, "F.Cu", "LINE")
+    b.raw(f'\t(gr_line (start 55 30) (end 60 30) {pen} (layer "B.Cu") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_text_box "[V]" (start 17 11) (end 23 15) (layer "F.Cu") (uuid "{b.uuid()}") '
+          f'{pen} (margins 0.4 0.4 0.4 0.4) {style})')
+    b.track(19, 10, 21, 10, 0.2, "F.Cu", "BOX")
+    b.raw(f'\t(gr_text "I" (at 32 11) (layer "F.Cu") (uuid "{b.uuid()}") {style})')
+    b.track(31, 9, 33, 9, 0.2, "F.Cu", "PLAIN")
+    b.footprint("P1", 44, 11, 0, [], extra=f'(fp_line (start -1 0) (end 1 0) {pen} (layer "F.Cu") (uuid "{b.uuid()}"))')
+    b.track(43, 10, 45, 10, 0.2, "F.Cu", "FOOTPRINT")
+    # KiCad swaps the arc ends because the midpoint is close to the start.
+    for x, body, name in [(8, "arc (start 7 24) (mid 7.04 23.72) (end 9 24)", "ARC"),
+                          (21, "circle (center 21 24) (end 22 24) (fill no)", "RING"),
+                          (35, "rect (start 34 23) (end 36 25) (fill yes)", "RECT")]:
+        b.raw(f'\t(gr_{body} {pen} (layer "B.Cu") (net {b.net(name)}) (uuid "{b.uuid()}"))')
+        b.track(x - 1, 21, x + 1, 21, 0.2, "B.Cu", name + "_TRACK")
+    # A track inside the box is closer to the glyph than to any border.
+    b.raw(f'\t(gr_text_box "I" (start 47 18) (end 57 28) (layer "F.Cu") (uuid "{b.uuid()}") '
+          f'{pen} (margins 0.4 0.4 0.4 0.4) (effects (font (face "FreeMono") (size 2.1 2.1))) '
+          '(render_cache "I" 0 (polygon (pts (xy 51.8 22) (xy 52.1 22) (xy 52.1 24) (xy 51.8 24)))))')
+    b.track(53, 22, 53, 24, 0.2, "F.Cu", "GLYPH")
+    return b
+
+
+def creep_text_box():
+    """A text box alone does not extend the no-net bounding box."""
+    b = creep_board("creep_text_box", "(rule all (constraint creepage (min 3mm)))\n")
+    b.track(19, 10, 21, 10, 0.2, "F.Cu", "A")
+    b.raw(f'\t(gr_text_box "I" (start 17 11) (end 23 15) (layer "F.Cu") (uuid "{b.uuid()}") '
+          '(stroke (width 0.2) (type solid)) (margins 0.4 0.4 0.4 0.4) (effects (font (size 2.1 2.1) (thickness 0.2))))')
+    return b
+
+
 def creep_copper_text():
     b = creep_board("creep_copper_text", "(rule gap (constraint creepage (min 3mm)))\n")
     smd_pad(b, "P1", 10, 10, 1, 1, "A")
@@ -5427,6 +5504,7 @@ REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_r
                           creep_groove, creep_groove_limit, creep_groove_arcs, creep_groove_walls,
                           creep_groove_guard, creep_groove_open, creep_groove_round,
                           creep_arc_hole, creep_outline_overlap, creep_panel_outside, creep_copper_text,
+                          creep_graphics, creep_text_graphics, creep_text_box,
                           creep_overlap_cutouts,
                           creep_rounded_slot, creep_two_slots, creep_two_slots_all, creep_joined_slots]
 
