@@ -69,11 +69,14 @@ Items 1 to 20 (planned 2026-11-18):
   check at 150 ms or less (557 ms before item 4), the Jetson board at 0.5 s or less end to end
   (0.66 s before item 5).
 - **C. Connectivity** (7 to 9): dangling tracks and vias, missing connections,
-  isolated copper and starved thermals. Items 7 to 9 await CI.
-- **D. Copper graphics and text** (10 to 12). Item 10 awaits CI and the
-  `mps-board` summary. HyperDRC checks text
-  height, mirroring and stroke thickness. Item 11 remains open for outline
-  fonts when KiCad regenerates the glyphs. Copper text geometry awaits item 11.
+  isolated copper and starved thermals. CI passed on `271cac2c`. Items 7 to 9
+  stay open for the checks in [the plan](PLAN.md).
+- **D. Copper graphics and text** (10 to 12). Item 10 needs a complete comparison
+  of the private board (`complete: true`). Alternatively, add a dedicated counter
+  to `tools/private_summary.py` and verify that it reports 0 unchecked copper graphics.
+  HyperDRC checks text height, mirroring and stroke thickness. Item 11 remains
+  open for outline fonts when KiCad regenerates the glyphs. Copper text
+  geometry awaits item 11.
 - **E. Courtyards** (13, in progress): `courtyards_overlap`, `pth_inside_courtyard`,
   `npth_inside_courtyard`, `malformed_courtyard`, `missing_courtyard`, and the
   `courtyard_clearance` custom rule constraint.
@@ -86,7 +89,7 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
 
 - **I. Parity upkeep** (21 to 28 and 123). CI checks every seed in
   [the regression list](../tools/parity_seeds.json). On 2026-12-27 the list had
-  103 seeds. These included the first 53 from issue #22 and six later cases from that issue.
+  107 seeds. These included the first 53 from issue #22 and six later cases from that issue.
   Item 24 still needs three consecutive successful runs on the nightly schedule.
   Item 25 records the review of the KiCad 10.0.9 changes and the regression tests.
   Items 26 to 28 cover exact limits for arcs, turned polygons, holes and creepage.
