@@ -7,7 +7,11 @@ macOS arm64 Release builds of Batch 7 (`8cc2bb4b`) and W6 (`ab0c103`).
 In ten pairs of runs, alternating which build went first, the median sum
 of HyperDRC's internal times rose from 0.6193 s to 0.6325 s (+2.13%).
 The median sum of elapsed times rose from 0.9013 s to 0.9248 s (+2.60%).
-The host was shared with other builds. The CI instruction budgets are unchanged.
+
+After correcting environment path expansion we repeated the ten pairs.
+Internal time went from 0.8531 s to 0.8514 s (−0.20%) and elapsed time
+from 1.3309 s to 1.3493 s (+1.38%). The host ran other builds or tests
+during both measurements. The CI instruction budgets are unchanged.
 
 ## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
 

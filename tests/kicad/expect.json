@@ -2290,7 +2290,7 @@
       }
     },
     "text_pad_fields": {
-      "why": "The footprint library, pad net, short net name, pin function and net class resolve. A UUID reference to a missing pad and an unknown versioned path remain unresolved.",
+      "why": "The footprint library, pad fields, template and design block paths resolve. KiCad accepts a name containing KISYS3DMOD and stops at punctuation in environment names. A UUID reference to a missing pad and an unknown versioned path remain unresolved.",
       "kicad": {
         "unresolved_variable/warning": 2
       }

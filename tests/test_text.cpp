@@ -307,6 +307,9 @@ TEST_CASE("Text variables use the project and title block before the environment
         (gr_text "${CURRENT_DATE} ${CURRENT_TIME_HH_MM_SS} ${CURRENT_TIME_LOCALE} ${VCSSHORTHASH} ${VCSHASH}" (layer F.Fab))
         (gr_text "${FILENAME} ${FILEPATH} ${PROJECTNAME} ${LAYER} ${VARIANT} ${VARIANT_DESC}" (layer F.Fab))
         (gr_text "${KIPRJMOD} ${KICAD10_FOOTPRINT_DIR} ${KICAD_SYMBOL_DIR} ${KISYS3DMOD} ${PATH}" (layer F.Fab))
+        (gr_text "${KICAD10_TEMPLATE_DIR} ${KICAD_USER_TEMPLATE_DIR} ${KICAD10_DESIGN_BLOCK_DIR}" (layer F.Fab))
+        (gr_text "${OLD_KISYS3DMOD_DIR} ${KIPRJMOD.} ${KICAD9_SYMBOL_DIR.}" (layer F.Fab))
+        (gr_text "${KIPRJMOD.} ${HD_UNKNOWN_PATH}" (layer F.Fab))
         (gr_text "${BAD} ${N}" (layer F.Fab))
         (gr_text "${Wrong}" (layer F.Fab))
         (gr_text "${} ${ERC_ERROR skip}" (layer F.Fab))
@@ -314,7 +317,7 @@ TEST_CASE("Text variables use the project and title block before the environment
         (gr_text "${KICAD999_NO_SUCH_DIR}" (layer F.Fab)))");
     auto result = run_drc(b, r);
     // The drawing sheet expands its title with the project and sheet resolvers.
-    REQUIRE(result.violations.size() == 5);
+    REQUIRE(result.violations.size() == 6);
     CHECK(result.violations.back().items.empty());
     for (const auto& v : result.violations) {
         CHECK(v.type == vt::kUnresolved);

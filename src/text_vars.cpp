@@ -352,12 +352,25 @@ struct Resolver {
 // Environment values do not belong in a finding. Check only whether a name
 // resolves. KiCad sets KIPRJMOD and its versioned library paths on startup.
 bool unresolved(View text) {
+    const auto last = text.rfind('}');
+    if (last == View::npos) return false;
+    text = text.substr(0, last);
     for (std::size_t i = 0; (i = text.find("${", i)) != View::npos;) {
-        const auto end = text.find('}', i + 2);
-        if (end == View::npos) break;
-        std::string key(text.substr(i + 2, end - i - 2));
-        i = end + 1;
-        if (key == "KIPRJMOD" || key == "KISYS3DMOD" || key == "KICAD_SYMBOL_DIR") continue;
+        i += 2;
+        // ExpandEnvVarSubstitutions consumes the name even if punctuation
+        // separates it from the closing brace. Keep scanning the remainder.
+        const auto begin = i;
+        while (i < text.size()) {
+            const auto c = static_cast<unsigned char>(text[i]);
+            if (c < 128 && !std::isalnum(c) && c != '_' && c != ':') break;
+            ++i;
+        }
+        std::string key(text.substr(begin, i - begin));
+        // COMMON_SETTINGS initializes these paths for the current version.
+        // Only the four suffixes below fall back across KiCad versions.
+        if (key == "KIPRJMOD" || key.find("KISYS3DMOD") != std::string::npos || key == "KICAD_SYMBOL_DIR" ||
+            key == "KICAD10_TEMPLATE_DIR" || key == "KICAD_USER_TEMPLATE_DIR" || key == "KICAD10_DESIGN_BLOCK_DIR")
+            continue;
         if (key.starts_with("KICAD")) {
             auto suffix = key.find_first_not_of("0123456789", 5);
             if (suffix != std::string::npos && suffix > 5) {
@@ -366,7 +379,7 @@ bool unresolved(View text) {
                     path == "_3RD_PARTY") continue;
             }
         }
-        if (key.empty() || key.find('=') != std::string::npos || key.find('\0') != std::string::npos) return true;
+        if (key.empty()) return true;
 #ifdef _MSC_VER
         std::size_t length = 0;
         if (getenv_s(&length, nullptr, 0, key.c_str()) || !length) return true;

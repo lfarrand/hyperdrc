@@ -4602,7 +4602,9 @@ def text_pad_fields():
             f"${{{uid}:NET_NAME(1)}}",
             f"${{{uid}:NET_NAME(2)}}",
             "${KICAD10_3DMODEL_DIR} ${KICAD10_SYMBOL_DIR} ${KICAD10_FOOTPRINT_DIR}",
-            "${KICAD10_UNKNOWN_DIR}")):
+            "${KICAD10_UNKNOWN_DIR}",
+            "${KICAD10_TEMPLATE_DIR} ${KICAD_USER_TEMPLATE_DIR} ${KICAD10_DESIGN_BLOCK_DIR}",
+            "${OLD_KISYS3DMOD_DIR} ${KIPRJMOD.} ${KICAD9_SYMBOL_DIR.}")):
         b.raw(f'\t(gr_text "{value}" (at 45 {5 + i * 7}) (layer "F.Fab") (uuid "{b.uuid()}"))')
     return b
 

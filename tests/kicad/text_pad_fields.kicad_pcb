@@ -37,4 +37,6 @@
 	(gr_text "${54ff400f-f3db-51b4-b836-6100beb9ee6c:NET_NAME(2)}" (at 45 33) (layer "F.Fab") (uuid "ada4c866-54b2-5284-ad11-cacc3a72f43f"))
 	(gr_text "${KICAD10_3DMODEL_DIR} ${KICAD10_SYMBOL_DIR} ${KICAD10_FOOTPRINT_DIR}" (at 45 40) (layer "F.Fab") (uuid "4ec414e2-b4ee-5315-aa08-2ce1ee46f13d"))
 	(gr_text "${KICAD10_UNKNOWN_DIR}" (at 45 47) (layer "F.Fab") (uuid "0101f2d6-4555-5403-a2db-bd9814f7aad3"))
+	(gr_text "${KICAD10_TEMPLATE_DIR} ${KICAD_USER_TEMPLATE_DIR} ${KICAD10_DESIGN_BLOCK_DIR}" (at 45 54) (layer "F.Fab") (uuid "13b21206-34bf-56dc-8506-0a18144a896f"))
+	(gr_text "${OLD_KISYS3DMOD_DIR} ${KIPRJMOD.} ${KICAD9_SYMBOL_DIR.}" (at 45 61) (layer "F.Fab") (uuid "a8a6f25d-cf1d-5438-9464-ac194ee71d4b"))
 )

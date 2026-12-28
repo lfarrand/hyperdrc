@@ -899,6 +899,10 @@ unavailable geometry, the report marks the check incomplete.
 title block and footprint fields. The field lookup also serves `getField()`.
 The checker reads the original marker text for `generic_warning` and
 `generic_error`. It checks the displayed text for `unresolved_variable`.
+KiCad 10.0.9 initializes the template and design block paths at startup.
+Only the symbol, footprint, 3D model and third-party paths fall back across
+versions. HyperDRC checks whether an environment name resolves without
+putting its value in the finding.
 The default drawing sheet has no item UUID. Custom rule files use one expansion
 per line before the parser reads the tokens.
 
