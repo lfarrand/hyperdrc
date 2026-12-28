@@ -180,6 +180,9 @@ TEST_CASE("disabled knockout text meets the outline at its surround and leaves t
     CHECK(board("In5.Cu", 45).unread_copper == 1);
     CHECK(board("F.Cu", 0).unread_copper == 1);
     REQUIRE_FALSE(b.texts.at(0).strokes.empty());
+    auto thin = b;
+    thin.texts.at(0).thickness = 0;
+    CHECK_FALSE(check(thin, r).outline_not_checked.empty());
     b.texts.at(0).strokes.front().a.x = 3e9;
     CHECK_FALSE(check(b, r).outline_not_checked.empty());
 }

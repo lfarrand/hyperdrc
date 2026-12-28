@@ -1645,7 +1645,7 @@ struct Checker {
                             s.poly = &knockout_polygons.emplace_back(std::move(polygon));
                             shapes.push_back(s);
                         }
-                    } catch (const std::overflow_error&) {
+                    } catch (const std::runtime_error&) {
                         knockout_unchecked = true;
                     }
                 }
@@ -3444,6 +3444,9 @@ struct Checker {
         switch (k) {
             case ItemKind::Zone: return penetrates(outline(static_cast<std::size_t>(idx)), c.poly, kCourtyardError);
             case ItemKind::Footprint: {
+                // SHAPE_POLY_SET::Collide uses triangles for the footprint's
+                // compound shape. A very narrow courtyard can lose them all.
+                if (CourtyardRegion(c.contours).triangulated_empty()) return false;
                 const Footprint& f = board.footprints[static_cast<std::size_t>(idx)];
                 bool hit = false;
                 for (int p = f.first_pad; p < f.first_pad + f.pad_count && !hit; ++p)
@@ -5223,6 +5226,7 @@ struct Checker {
         for (std::size_t i = 0; i < targets.size(); ++i)
             if (targets[i] == 3) shared.push_back(i);
         if (shared.empty()) return;
+        const auto assertions = assertion_rules(rules, true);
 
         // Only replay providers that can ask one of the shared questions.
         bool thermal = false, creep = false;
@@ -5280,8 +5284,8 @@ struct Checker {
                     return collides_area(ItemKind::Zone, idx, layer, z, false) != collides_area(ItemKind::Zone, idx, layer, z, true);
                 };
                 if (std::none_of(shared.begin(), shared.end(), differs)) continue;
-                // The Ubuntu 10.0.9 providers ask thermal rules, clearances,
-                // creepage and disallow in this order. Locate real witnesses
+                // The Ubuntu 10.0.9 providers ask thermal rules, assertions,
+                // clearances, creepage and disallow in this order. Locate real witnesses
                 // once, before binding any area classes to the resolver.
                 if (creep) {
                     std::vector<Violation> discarded;
@@ -5290,6 +5294,11 @@ struct Checker {
                 }
                 ZoneIntersections query(*this, zi, layer);
                 if (thermal) query_thermals(query);
+                // ProcessAssertions visits conditions and tests in file order,
+                // even when only the subsequent keepout finding is requested.
+                const int own = query.pour.layer == kManyLayers ? -1 : query.pour.layer;
+                for (const auto& assertion : assertions)
+                    check_assertion(assertion, query, query.pour, own);
                 query_clearances(query);
                 if (const auto found = creep_paths.find({zi, layer}); found != creep_paths.end()) {
                     for (const auto& call : found->second) {
@@ -6735,6 +6744,7 @@ struct Checker {
     // sees the right copper. Only the edge provider sees disabled layers.
     std::vector<Polygon> knockout_copper(const Text& t) const {
         using namespace polyset;
+        if (t.thickness <= 0) return {};
         const CurveOptions options{curve::integer(rules.max_error), ErrorSide::Inside};
         PolySet ink;
         for (const auto& stroke : t.strokes)
@@ -7557,15 +7567,19 @@ struct Checker {
         Board edges;
         edges.edges = board.edges;
         auto body = creep_body(edges, rules.max_error);
-        // doConvertOutlineToPolygon returns before it adds any contours
-        // when one chain is open. HasOutline() then disables silk clipping,
-        // even if a closed cutout remains among the edges.
-        if (body.open_pieces && check_outline(board, static_cast<int>(rules.max_error)).open_contour)
-            body.outlines.clear();
-        const auto outer_count = body.outlines.size();
-        if (outer_count)
+        auto outer_count = body.outlines.size();
+        if (body.open_pieces) {
+            // Creepage joins ends within 1 um. The board polygon joins up to
+            // 10 um and drops every contour if even one chain remains open.
+            auto joined = check_outline(board, static_cast<int>(rules.max_error), true);
+            if (!joined.not_checked.empty() && (!parts.outline || rules.severity(vt::kInvalidOutline) == "ignore"))
+                result.outline_not_checked = std::move(joined.not_checked);
+            outer_count = joined.outer_count;
+            body.outlines = std::move(joined.rings);
+        } else if (outer_count) {
             for (auto& h : body.holes)
                 body.outlines.push_back(h.poly.empty() ? std::move(h.kicad_poly) : std::move(h.poly));
+        }
         const Polygon outline(std::move(body.outlines));
         silk_face(1, outline, outer_count, result, cache);
         silk_face(2, outline, outer_count, result, cache);

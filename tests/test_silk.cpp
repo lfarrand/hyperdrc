@@ -78,6 +78,22 @@ TEST_CASE("the first edge at a silk label can be an arc or a line", "[silk]") {
     }
 }
 
+TEST_CASE("silk clips against the joined board up to the outline chaining limit", "[silk]") {
+    for (const auto gap : {"0.005", "0.010", "0.010001"}) {
+        CAPTURE(gap);
+        auto text = fixture("silk_joined_outline.kicad_pcb");
+        text.replace(text.find("0.005)"), 5, gap);
+        const auto b = read_board(text);
+        const auto counts = count_by_type(check_sample(b, Rules{}));
+        CHECK(counts.at(vt::kSilkMask) == (std::string(gap) == "0.010001" ? 2 : 1));
+    }
+}
+
+TEST_CASE("silk alone reports unsupported open contours", "[silk]") {
+    const auto b = silk_board("(gr_line (start 600 0) (end 600 2) (layer Edge.Cuts) (width 0.05))");
+    CHECK_FALSE(check_sample(b, Rules{}).outline_not_checked.empty());
+}
+
 TEST_CASE("an open edge prevents a closed cutout from clipping the silk check", "[silk]") {
     const auto b = read_board(fixture("silk_open_outline.kicad_pcb"));
     Rules r;

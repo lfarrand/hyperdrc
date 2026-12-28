@@ -2939,6 +2939,16 @@ def zone_query(name, both, track=False):
     return b
 
 
+def zone_query_assertion():
+    """The assertion stores the outline answer before clearance and the implicit keepout."""
+    b = zone_query("zone_query_assertion", False, track=True)
+    b.dru = """(version 1)
+(rule q (condition "A.intersectsKeepout('cut')") (constraint clearance (min 0.12mm)))
+(rule a (condition "A.Type == 'Zone'") (constraint assertion "!A.intersectsArea('cut')"))
+"""
+    return b
+
+
 def zone_query_track():
     return zone_query("zone_query_track", False, track=True)
 
@@ -4531,6 +4541,35 @@ def disabled_knockout():
     for x in (10, 10.2):
         b.raw(f'\t(gr_circle (center {x} 10) (end {x} 10.04) (stroke (width 0.01) (type default)) '
               f'(fill no) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    return b
+
+
+def silk_joined_outline():
+    """The 5 um gap closes. Silk inside the rectangle counts, the label outside does not."""
+    b = Board("silk_joined_outline")
+    for edge in ("line (start 0 0) (end 20 0)", "line (start 20 0) (end 20 20)",
+                 "line (start 20 20) (end 0 20)", "line (start 0 20) (end 0 0.005)",
+                 "circle (center 4 4) (end 5 4)"):
+        b.raw(f'\t(gr_{edge} (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    for x in (12, 25):
+        b.raw(f'\t(gr_text "I" (at {x} 6) (layer "F.SilkS") (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.1))))')
+        b.raw(f'\t(gr_rect (start {x-1} 5) (end {x+1} 7) (stroke (width 0.1) (type default)) (fill yes) (layer "F.Mask") (uuid "{b.uuid()}"))')
+    return b
+
+
+def outline_cutouts():
+    """Two crossing holes, and a separate island inside a third hole."""
+    b = Board("outline_cutouts").outline(0, 0, 50, 50)
+    return b.outline(2, 2, 8, 8).outline(5, 5, 10, 10).outline(20, 20, 40, 40).outline(22, 22, 25, 25)
+
+
+def courtyard_strip():
+    """Deflating the three courtyards leaves 10, 50 and 52 nm."""
+    b = Board("courtyard_strip", dru="""(version 1)
+(rule strip (condition "A.insideBackCourtyard('A')") (constraint disallow footprint))
+""").outline(0, 0, 40, 20)
+    for i, half in enumerate((0.005005, 0.005025, 0.005026)):
+        b.footprint(f"C{i}", 8 + 10*i, 10, 180, [], back=True, extra=courtyard(b, -2, -half, 2, half))
     return b
 
 
@@ -7440,7 +7479,7 @@ def legacy_overbars():
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge, flex_edges,
               full_polygon, full_graphic, full_track, full_pad, full_circle, legacy_arc_copper, copper_bezier_inflection]
 BOARDS = ARC_BOARDS + [
-    silk_corner_arc, silk_corner_line, disabled_knockout, silk_open_outline, silk_edges, silk_mask_ignored, silk,
+    silk_corner_arc, silk_corner_line, disabled_knockout, silk_joined_outline, outline_cutouts, courtyard_strip, silk_open_outline, silk_edges, silk_mask_ignored, silk,
     silk_healed, silk_custom_arcs, silk_custom_bezier, silk_healed_1nm, silk_ignore_fallback,
     silk_mask_hidden, mask_hidden_text, silk_healed_rotbox, silk_mask_sme, text_comb,
     text_copper, silk_mask_text_error, text_mixed, text_mixed_healed, mask,
@@ -7452,7 +7491,7 @@ BOARDS = ARC_BOARDS + [
     zone_ties, lengths, skews, from_to, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,
     netclass_priority_schema4, netclass_priority_schema3, long_net_patterns, via_over_via, arc_touch, colocated, custom_rules, pad_shapes,
     padstacks, footprint_faults, pad_rules, pad_holes, annular_max, annular_odd, annular_ovals, annular_sides, via_types, uvia_default_unset,
-    uvia_no_classes, zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,
+    uvia_no_classes, zone_query_assertion, zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,
     zone_query_paths, zone_query_tracks, codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts,
     crossing_no_holes, fuzz_found, no_hole_to_hole, hole_spacing_limit, hole_ties, filled_edge_cuts, bus_clearances, rule_rect_properties,
     zone_islands, straight_graphics, literal_classes, numeric_pad_net, rule_stack, arc_rect_overlap, arc_centres, turned_pads, pad_circles,

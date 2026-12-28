@@ -454,6 +454,16 @@ class GeneratorTests(Tmp):
         self.assertEqual(len(sides), 4)
         self.assertTrue(50 <= count <= 100, count)
 
+    def test_grooves_keep_net_tie_pads_without_drawn_copper(self):
+        for seed in (71, 76, 114):
+            case = pf.generate(seed)
+            self.assertIn("min_groove_width", case.rules)
+            ties = [item for item in case.items if "net_tie_pad_groups" in item]
+            self.assertTrue(ties)
+            for tie in ties:
+                self.assertIn("(pad ", tie)
+                self.assertNotRegex(tie, r"\(fp_(line|arc|circle|rect|poly) ")
+
     def test_seeds_of_earlier_nightly_runs_have_no_groove_width(self):
         with open(os.path.join(ROOT, "tools", "parity_seeds.json"), encoding="utf-8") as f:
             text = f.read()
@@ -2204,7 +2214,7 @@ class KicadVariesTests(Tmp):
         lengths = [n for n, _, _ in pf.VARIANTS]
         self.assertEqual(lengths, sorted(set(lengths)))
         self.assertLess(lengths[-1], 255)                       # a name a file system takes
-        self.assertEqual({t for _, t, _ in pf.VARIANTS}, {None, 0, 1, 2})
+        self.assertEqual({t for _, t, _ in pf.VARIANTS}, {None, 0, 1, 2, 64})
         self.assertEqual({m for _, _, m in pf.VARIANTS}, {None, 0})
         envs = []
 
@@ -2219,6 +2229,7 @@ class KicadVariesTests(Tmp):
         self.assertEqual(envs[2]["GLIBC_TUNABLES"], "set.outside=1")      # None: as it is
         self.assertEqual(envs[3]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=1")
         self.assertEqual(envs[4]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0")
+        self.assertEqual(envs[12]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=64")
         self.assertEqual(envs[8]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
 
     def test_a_severity_difference_is_not_a_match(self):

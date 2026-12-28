@@ -4,6 +4,8 @@
 // KiCad functions each part follows.
 #include "outline.hpp"
 
+#include "hd/polyset.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -14,6 +16,7 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <stdexcept>
 #include <tuple>
 #include <utility>
 
@@ -343,7 +346,6 @@ struct Built {
     bool ok = false;
     std::size_t outlines = 0;
     std::vector<Chain> rings;       // the outlines and holes
-    bool approximate = false;       // rings that cross and nest: KiCad's polygon operations not run
 };
 
 class OutlineTest {
@@ -354,9 +356,9 @@ public:
         parts_.resize(shapes_.size());
     }
 
-    OutlineResult run() {
+    OutlineResult run(bool collect_rings) {
         test_graphics();
-        if (!build_board() && !handled_) out_.no_outline = true;
+        if (!build_board(collect_rings) && !handled_) out_.no_outline = true;
         return std::move(out_);
     }
 
@@ -636,7 +638,6 @@ private:
         std::vector<Chain> contours;
         const auto report_gap = [&](P at) {
             if (!report) return;
-            out_.open_contour = true;
             const auto [a, b] = ends.nearest_two(at);
             if (!reported.insert(std::minmax(a, b)).second) return;
             P pa, pb;
@@ -699,20 +700,45 @@ private:
             keep[i] = 1;
             ++built.outlines;
         }
-        for (std::size_t i = 0; i < n; ++i) {
-            if (parents[i].empty()) continue;
-            if (any_cross) {
-                // KiCad cuts these out of (or adds them to) the outlines with polygon
-                // operations, which leave no crossing.
-                built.approximate = true;
-            } else if (parents[i].size() % 2 == 1) {
-                for (const std::size_t p : parents[i])
-                    if (parents[p].size() == parents[i].size() - 1) keep[i] = 1;
+        // When contours cross, KiCad subtracts the union of the nested cutout
+        // walls, then restores islands. Without nested contours leave crossings
+        // alone so checkSelfIntersections can still report the original edges.
+        if (any_cross && std::any_of(parents.begin(), parents.end(), [](const auto& p) { return !p.empty(); })) {
+            PolySet outlines, cutouts, islands;
+            for (std::size_t i = 0; i < n; ++i) {
+                polyset::Region region;
+                for (P p : contours[i].points())
+                    region.outline.push_back({static_cast<std::int32_t>(p.x), static_cast<std::int32_t>(p.y)});
+                if (keep[i]) outlines.push_back(region);
+                if (!parents[i].empty()) (keep[i] ? islands : cutouts).push_back(std::move(region));
             }
+            try {
+                if (!cutouts.empty()) outlines = polyset::combine(polyset::Op::Difference, outlines, polyset::simplify(std::move(cutouts)));
+                if (!islands.empty()) outlines = polyset::combine(polyset::Op::Union, outlines, polyset::simplify(std::move(islands)));
+            } catch (const std::runtime_error&) {
+                throw ks::Unsupported{"crossing contours that could not be combined"};
+            }
+            built.outlines = outlines.size();
+            auto add = [&](const polyset::Ring& ring) {
+                Chain& chain = built.rings.emplace_back();
+                for (auto p : ring) chain.append(P{p.x, p.y});
+                chain.set_closed();
+            };
+            for (const auto& region : outlines) add(region.outline);
+            for (const auto& region : outlines)
+                for (const auto& hole : region.holes) add(hole);
+            return;
         }
-        if (built.approximate) return;
         for (std::size_t i = 0; i < n; ++i)
             if (keep[i]) built.rings.push_back(std::move(contours[i]));
+        for (std::size_t i = 0; i < n; ++i) {
+            if (parents[i].size() % 2 != 1) continue;
+            for (const std::size_t p : parents[i])
+                if (parents[p].size() == parents[i].size() - 1) {
+                    built.rings.push_back(std::move(contours[i]));
+                    break;
+                }
+        }
     }
 
     // checkSelfIntersections; true when there are none.
@@ -748,7 +774,7 @@ private:
 
     // ---- BuildBoardPolygonOutlines ----
 
-    bool build_board() {
+    bool build_board(bool collect_rings) {
         bool success = false;
         std::vector<int> rest;
         for (std::size_t i = 0; i < shapes_.size();) {
@@ -760,8 +786,6 @@ private:
             if (fp >= 0) {
                 const Built b = convert(own, false);
                 success = b.ok;
-                if (b.approximate)
-                    out_.not_checked.push_back(footprint_name(fp) + "'s own outline has cutouts that cross it: whether KiCad takes it as a cutout is not worked out");
                 // A footprint's closed outline is a cutout, and no part of the board's, when a
                 // pad lies outside it or it has several.
                 if (success && (b.outlines > 1 || copper_outside(fp, b))) continue;
@@ -770,8 +794,13 @@ private:
         }
         if (rest.empty()) return success;
         const Built b = convert(rest, true);
-        if (b.approximate)
-            out_.not_checked.push_back("cutouts that cross the outline: only the crossing is reported, not what is left of the outline after them");
+        if (collect_rings) {
+            out_.outer_count = b.outlines;
+            for (const auto& c : b.rings) {
+                auto& ring = out_.rings.emplace_back();
+                for (P p : c.points()) ring.push_back(vec(p));
+            }
+        }
         return b.ok;
     }
 
@@ -782,7 +811,6 @@ private:
 
     // isCopperOutside: whether a pad has no copper inside the outline, on some layer.
     bool copper_outside(int index, const Built& b) {
-        if (b.approximate) return false;  // (noted)
         const Footprint& fp = board_.footprints[idx(index)];
         std::vector<std::vector<Vec>> rings;
         for (const Chain& c : b.rings) {
@@ -848,12 +876,12 @@ private:
 
 }  // namespace
 
-OutlineResult check_outline(const Board& board, int max_error) {
+OutlineResult check_outline(const Board& board, int max_error, bool collect_rings) {
     // TestBoardOutlinesGraphicItems checks a circle's radius and compares
     // distinct contours. A single board circle is already closed. If the
     // circle and its chords fit KiCad's coordinates, no pairwise arithmetic
     // is needed, even outside the smaller range of our intersection tests.
-    if (board.outline.size() == 1) {
+    if (!collect_rings && board.outline.size() == 1) {
         const auto& g = board.outline.front();
         if (g.kind == OutlineGraphic::Kind::Circle && g.footprint < 0) {
             const double radius = std::round(length(g.b - g.a));
@@ -863,7 +891,7 @@ OutlineResult check_outline(const Board& board, int max_error) {
         }
     }
     try {
-        return OutlineTest(board, max_error).run();
+        return OutlineTest(board, max_error).run(collect_rings);
     } catch (const ks::Unsupported& e) {
         OutlineResult r;
         r.not_checked.push_back(std::string("the board outline has ") + e.what);

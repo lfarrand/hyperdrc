@@ -1793,6 +1793,10 @@ class Gen:
         if self.c.profiles or bench.UNCOUPLED in self.c.severities:
             layers = []
         graphics = [self.odd_graphic(r, "fp", ' (layer "%s") (uuid "%s")' % (layer, self.c.uuid()), reach=1900000) for layer in layers]
+        # The groove pass adds a creepage rule after pad_checks. Keep the pad
+        # groups and the same random draws, without unsupported drawn copper.
+        if self.groove_rng() is not None:
+            graphics = []
         pads = []
         for i, n in enumerate(numbers):
             shape = r.choice(["rect", "oval", "circle", "roundrect"])
@@ -3148,11 +3152,13 @@ def write_corpus(folder, cli, runner=subprocess.run):
 # answer can hold for many lengths (seed 125 on macOS), for all lengths with default fastbins
 # (seed 104061128 on Linux when tcache_count=0 leaves LIFO fastbins active), or for all lengths
 # tried with the normal allocator (seed 103941488 on Linux, 1 to 15), so all three vary together.
+# A larger thread cache also changes which items keep the earliest addresses.
+# On Linux, 64 reproduced the complete reports for 0, 108, 119 and 103929510.
 VARIANTS = list(zip(
     [1, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110],
     [0, 2, None, 1] * 3,
     [0, None, None, None, None, None, None, None, 0, None, None, None],
-))
+)) + [(126, 64, None)]
 
 
 def load_ignore(path=IGNORE_FILE):

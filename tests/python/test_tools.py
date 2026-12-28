@@ -174,10 +174,11 @@ class ScanTests(unittest.TestCase):
         disabled = bench.checked_uuids('(kicad_pcb (layers (4 In1.Cu signal))'
                                        ' (gr_text I (at 0 0 90) (layer In5.Cu knockout) (uuid k))'
                                        ' (gr_text I (at 0 0 45) (layer In5.Cu knockout) (uuid r))'
+                                       ' (gr_text I (at 0 0 unlocked 30) (layer In5.Cu knockout) (uuid u))'
                                        ' (gr_text I (at 0 0) (layer In1.Cu knockout) (uuid e)))')
         self.assertTrue(bench.items_in_scope(disabled, "copper_edge_clearance", ["k"]))
         self.assertFalse(bench.items_in_scope(disabled, "clearance", ["k"]))
-        for uid in ("r", "e"):
+        for uid in ("r", "e", "u"):
             self.assertFalse(bench.items_in_scope(disabled, "copper_edge_clearance", [uid]))
         for uid in ("x", "z"):
             self.assertFalse(bench.items_in_scope(labels, "clearance", [uid]))

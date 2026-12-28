@@ -17,6 +17,7 @@
 // same for a courtyard that has two corners this near each other. For the others the outlines and
 // the triangles are the same area.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -99,6 +100,13 @@ public:
     // none. `at` gets a point of this courtyard there.
     std::optional<std::int64_t> squared_distance(const CourtyardRegion& other, std::int64_t limit, Vec* at = nullptr) const;
     std::optional<std::int64_t> squared_distance(kicad_int::P a, kicad_int::P b, std::int64_t limit, Vec* at = nullptr) const;
+
+    // A compound shape (including a footprint) collides with the triangles.
+    // A narrow strip may have a boundary but lose every triangle.
+    bool triangulated_empty() const {
+        return empty() || (near_corners_ && !outline_too_ &&
+                           std::all_of(triangles_.begin(), triangles_.end(), [](const auto& t) { return t.empty(); }));
+    }
 
     // Is p in the area that is tested against another courtyard?
     bool contains(Vec p) const;

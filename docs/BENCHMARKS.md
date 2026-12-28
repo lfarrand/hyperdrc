@@ -892,6 +892,12 @@ The test boards in `tests/kicad` include the following cases.
   and a courtyard. It also tests the area UUID, a pour and thin tracks.
 - `rounded_slots` checks slots and circles drawn as rounded rectangles on
   Edge.Cuts and F.Cu.
+- `disabled_knockout` checks copper edge clearance on the frame and inside the letter.
+  `silk_open_outline` and `silk_joined_outline` distinguish an open board from a 5 µm gap.
+  `outline_cutouts` checks crossing holes and a nested island. `courtyard_strip` tests
+  which courtyards have triangles after the 5 µm inset.
+- `creep_disabled` checks the effect of disabled copper on a net's bounding box.
+  `zone_query_assertion` checks which zone answer an assertion leaves for clearance and keepouts.
 - `glyph_stroke` checks when a narrow crossbar splits a saved letter H.
 - `area_hairlines` compares the polygons of 1 nm and 2 nm tracks for `enclosedByArea`.
 - `edge_markers` checks which point on a via rim KiCad uses for an exclusion.

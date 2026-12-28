@@ -1850,6 +1850,25 @@
         "copper_edge_clearance/error": 1
       }
     },
+    "silk_joined_outline": {
+      "why": "The board outline joins a 5 um gap. Silk inside the board and outside the small cutout overlaps a mask opening. A matching label beyond the board edge is clipped.",
+      "kicad": {
+        "silk_over_copper/warning": 1
+      }
+    },
+    "outline_cutouts": {
+      "why": "Two nested cutouts cross. KiCad reports their intersection once and combines the cutouts before checking the remaining outline, including an island inside a third cutout.",
+      "kicad": {
+        "invalid_outline/error": 1
+      }
+    },
+    "courtyard_strip": {
+      "why": "A footprint tested against its own back courtyard uses triangles. The 5 um inset leaves widths of 10, 50 and 52 nm. Only the last two have triangles.",
+      "kicad": {
+        "items_not_allowed/error": 2,
+        "nonmirrored_text_on_back_layer/warning": 3
+      }
+    },
     "silk_open_outline": {
       "why": "An open edge prevents KiCad from clipping silk to a closed cutout. A text box on a disabled copper layer still has an edge clearance check.",
       "kicad": {
@@ -2443,6 +2462,15 @@
         "clearance/error": 1,
         "isolated_copper/warning": 1,
         "items_not_allowed/error (excluded)": 1,
+        "track_dangling/warning": 1
+      }
+    },
+    "zone_query_assertion": {
+      "why": "The zone assertion asks about the outline before clearance and disallow ask about the saved fill. KiCad 10.0.9 reuses the outline answer in all three providers (seed 104063293).",
+      "kicad": {
+        "assertion_failure/error": 1,
+        "isolated_copper/warning": 1,
+        "items_not_allowed/error": 1,
         "track_dangling/warning": 1
       }
     },

@@ -487,6 +487,17 @@ TEST_CASE("'A' as a courtyard: a footprint's own", "[drc][dru][area]") {
     CHECK(under("A.intersectsArea('A')").empty());
 }
 
+TEST_CASE("a footprint misses a courtyard whose triangles disappear", "[drc][dru][area]") {
+    Pcb p(false);
+    for (int nm : {5005, 5025, 5026}) {
+        const std::string half = "0.00" + std::to_string(nm);
+        p.raw("(footprint L:X (layer B.Cu) (uuid fp-" + std::to_string(nm) + ") (at 25 5 180) "
+              "(fp_rect (start -2 -" + half + ") (end 2 " + half + ") (stroke (width 0.05)) (layer F.CrtYd)))");
+    }
+    const auto rule = R"rule((rule x (condition "A.insideBackCourtyard('A')") (constraint disallow footprint)))rule";
+    CHECK(found(read_board(p.str()), rule, "items_not_allowed") == Found{"fp-5025", "fp-5026"});
+}
+
 TEST_CASE("area conditions are evaluated on every layer of a pair", "[drc][dru][area]") {
     // Two through vias inside an area on B.Cu only: the rule holds on B.Cu, not F.Cu.
     Pcb p(false);
@@ -861,6 +872,28 @@ TEST_CASE("A failed condition can record a zone query for a later rule", "[drc][
     CHECK(barred(check(b, with_rules(b, disallow))).empty());
     b.zones[1].no_pours = false;
     CHECK(barred(check(b, with_rules(b, disallow))).size() == 1);
+}
+
+TEST_CASE("zone assertions prime the shared outline and fill answer in rule order", "[drc][area][keepout]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    const auto board = load_board(dir / "zone_query_assertion.kicad_pcb");
+    const std::string outline = R"rule((rule a (condition "A.Type == 'Zone'") (constraint assertion "!A.intersectsArea('cut')")))rule";
+    const std::string fill = R"rule((rule f (condition "A.Type == 'Zone'") (constraint assertion "!A.intersectsKeepout('cut')")))rule";
+    auto hits = [&](const std::string& text) {
+        return count_by_type(check(board, with_rules(board, "(version 1) " + text)));
+    };
+    auto first = hits(outline + fill);
+    CHECK(first[vt::kAssertion] == 2);
+    CHECK(first[vt::kNotAllowed] == 1);
+    auto second = hits(fill + outline);
+    CHECK(second[vt::kAssertion] == 0);
+    CHECK(second[vt::kNotAllowed] == 0);
+    auto ignored = hits("(rule i (severity ignore) " + fill.substr(8) + outline);
+    CHECK(ignored[vt::kAssertion] == 0);
+    CHECK(ignored[vt::kNotAllowed] == 0);
+    auto skipped = hits(R"rule((rule s (condition "A.Type == 'Via'") (constraint assertion "!A.intersectsKeepout('cut')")))rule" + outline);
+    CHECK(skipped[vt::kAssertion] == 1);
+    CHECK(skipped[vt::kNotAllowed] == 1);
 }
 
 TEST_CASE("A clearance query can set the zone keepout result", "[drc][area][keepout]") {

@@ -910,8 +910,10 @@ rule is every kind of via (KiCad 10.0.9).
 **The outline** (`outline.cpp`). The reader keeps every `Edge.Cuts` graphic (`Board::outline`,
 separate from the clearance edges) and every text item on that layer (`Board::edge_texts`).
 `check_outline` chains graphics whose ends are at most 10 µm apart in KiCad's order and
-reports missing, open, too-small, or self-crossing outlines (`invalid_outline`). An outline
-that needs KiCad's polygon engine or intersection tests beyond 0.5 m is marked incomplete
+reports missing, open, too-small, or self-crossing outlines (`invalid_outline`). When nested contours cross, the outline build subtracts the union of the cutouts
+and adds the islands back. Silk uses the joined board contours when the creepage build
+leaves loose ends. The board joins ends up to 10 µm apart and drops all contours if any
+chain stays open. An outline needing intersection tests beyond 0.5 m is marked incomplete
 (exit 3 if there are no findings). A single circle needs only its radius and coordinate
 bounds checked. Each text item on `Edge.Cuts` gives `text_on_edge_cuts`. KiCad can report a
 self-intersection without naming an item. The comparison checks the position with two null
@@ -1325,8 +1327,10 @@ distances. See `zone_query_holes`.
 
 KiCad also queries zones when it checks connections to pads, measures
 a creepage path or finds an edge within the largest edge clearance.
-On Ubuntu 10.0.9, thermal rules precede clearance rules, then creepage,
-then disallow. The checker uses this order before it binds the area
+On Ubuntu 10.0.9, KiCad checks thermal rules, assertions, clearance,
+creepage and disallow in that order. Assertion conditions and tests can
+store the answer even when the rule has severity ignore (see
+`zone_query_assertion`). The checker uses this order before it binds the area
 classes. For edges it tests the fill first, then evaluates the rule
 without a layer. See `zone_query_providers`.
 
@@ -1391,8 +1395,10 @@ distances. See `zone_query_holes`.
 
 KiCad also queries zones when it checks connections to pads, measures
 a creepage path or finds an edge within the largest edge clearance.
-On Ubuntu 10.0.9, thermal rules precede clearance rules, then creepage,
-then disallow. The checker uses this order before it binds the area
+On Ubuntu 10.0.9, KiCad checks thermal rules, assertions, clearance,
+creepage and disallow in that order. Assertion conditions and tests can
+store the answer even when the rule has severity ignore (see
+`zone_query_assertion`). The checker uses this order before it binds the area
 classes. For edges it tests the fill first, then evaluates the rule
 without a layer. See `zone_query_providers`.
 

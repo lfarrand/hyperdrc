@@ -581,7 +581,8 @@ def finish_item(item, out):
                 if (head in ("gr_text", "fp_text", "property") and not outline and len(layer) > 1
                         and re.fullmatch(r"In[0-9]+[.]Cu", str(layer[1])) and layer[1] not in out.copper_layers):
                     at = child(text, "at") or []
-                    if len(at) < 4 or at[3] == "unlocked" or float(at[3]) % 90 == 0:
+                    angle = next((a for a in reversed(at[3:]) if a != "unlocked"), "0")
+                    if float(angle) % 90 == 0:
                         out.edge_knockouts.add(uid)
         return
     mask_only = False
