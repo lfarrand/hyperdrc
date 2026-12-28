@@ -5811,7 +5811,7 @@ struct Checker {
 // Clearance, short and crossing are one finding per item pair: group them so only the worst
 // survives (an outline is several pieces, which may land in different ones).
 std::string_view type_group(const std::string& t) {
-    if (t == vt::kShorting || t == vt::kTracksCrossing) return vt::kClearance;
+    if (t == vt::kClearance || t == vt::kShorting || t == vt::kTracksCrossing) return vt::kClearance;
     return t;
 }
 
@@ -6393,7 +6393,12 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
     // Where a net tie allows the closest parts of a pair to meet, KiCad looks no further on that
     // layer: the pair's other parts are not reported.
     {
-        auto layer_key = [](const Violation& v) { return std::make_pair(violation_key(v), v.layer); };
+        // Own the type group string: std::erase_if moves later violations into erased slots.
+        auto layer_key = [](const Violation& v) {
+            auto k = violation_key(v);
+            return std::make_tuple(std::string(std::get<0>(k)), std::get<1>(k), std::get<2>(k),
+                                   std::get<3>(k), std::get<4>(k), std::get<5>(k), v.layer);
+        };
         std::map<decltype(layer_key(Violation{})), double> allowed;
         for (const Violation& v : res.violations) {
             if (!v.exempt) continue;

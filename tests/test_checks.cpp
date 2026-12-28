@@ -625,3 +625,34 @@ TEST_CASE("footprint reference with leading spaces is kept under --only", "[chec
     CHECK(full_v.size() == 2);
     CHECK(only_v == full_v);
 }
+
+TEST_CASE("net-tie exemption filtering stays identical across selective checks", "[checks]") {
+    const std::string pcb =
+        "(kicad_pcb (version 20241229) (generator \"pcbnew\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (net 0 \"\") (net 1 \"GND\")\n"
+        "  (footprint \"L:X\" (layer \"B.Cu\") (at 1 2 33) (clearance 0.2) (net_tie_pad_groups \"1,2\")\n"
+        "    (fp_line (start 3 0) (end 4 0) (layer \"Edge.Cuts\"))\n"
+        "    (pad \"1\" thru_hole oval (at -1 0 33) (size 1.6 0.9) (drill oval 1 0.5 (offset 0.1 0)) (layers \"*.Cu\" \"*.Mask\") (net 1 \"GND\"))\n"
+        "    (pad \"2\" smd roundrect (at 1 0 123) (size 1.4 1) (layers \"B.Cu\") (roundrect_rratio 0.2) (chamfer_ratio 0.2) (chamfer top_left))\n"
+        "    (pad \"4\" smd custom (size 0.5 0.5) (layers \"B.Cu\") (options (anchor rect))\n"
+        "      (primitives (gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (layers \"B.Cu\")) (gr_arc (start 0 0) (mid 0.5 0.5) (end 1 0))))\n"
+        "    (pad \"5\" thru_hole circle (at 4 0 33) (size 1.4 1.4) (drill 0.7) (layers \"*.Cu\"))))\n";
+    const Board full_board = read_board(pcb);
+    DrcOptions opt;
+    opt.threads = 1;
+    const DrcResult full = run_drc(full_board, Rules{}, opt);
+    for (const char* type : {vt::kClearance, vt::kHoleClearance}) {
+        INFO(type);
+        std::vector<std::string> want, got;
+        for (const auto& v : full.violations)
+            if (v.type == type) want.push_back(describe(full_board, v));
+        DrcOptions one = opt;
+        one.checks = CheckSet::none();
+        one.checks.add(type);
+        const Board part = read_board(pcb, nullptr, 0, one.checks.reads());
+        for (const auto& v : run_drc(part, Rules{}, one).violations) got.push_back(describe(part, v));
+        CHECK(want.size() == 1);
+        CHECK(got == want);
+    }
+}
