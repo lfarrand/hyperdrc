@@ -422,7 +422,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | not started |
 | 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | done 2026-12-27 |
 | 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-27 |
-| 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-25 |
+| 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | in progress |
 | 55 | `item_on_disabled_layer` | agent, CI | `src/board.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 56 | `unresolved_variable`, `generic_warning` and `generic_error` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 11 | not started |
 | 57 | `assertion_failure` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
@@ -623,7 +623,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 52 done, 27 in progress, 4 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 104, 113. Ready now: 18, 80, 87, 98.
+123 items: 51 done, 28 in progress, 4 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 104, 113. Ready now: 18, 80, 87, 98.
 
 ```mermaid
 flowchart LR
@@ -708,7 +708,7 @@ flowchart LR
   subgraph gL ["L: Board and item checks"]
     i52["52 A scope map of all KiCad finding types"]:::done
     i53["53 track_angle and track_segment_length"]:::done
-    i54["54 invalid_outline and text_on_edge_cuts"]:::done
+    i54["54 invalid_outline and text_on_edge_cuts"]:::busy
     i55["55 item_on_disabled_layer"]:::done
     i56["56 unresolved_variable, generic_warning and..."]:::waiting
     i57["57 assertion_failure"]:::done
@@ -2945,7 +2945,7 @@ to `src/kicad_arc.cpp`.
   large (0.5), the circle goes past the chamfer. HyperDRC then has copper there that KiCad does
   not have. This is in the clearance checks. The angle check uses KiCad's polygon.
 
-#### 54. `invalid_outline` and `text_on_edge_cuts` (done 2026-12-25)
+#### 54. `invalid_outline` and `text_on_edge_cuts` (in progress)
 
 **Why:** HyperDRC writes a note when it skips an outline graphic. KiCad gives a finding when the
 outline is not closed. All edge checks are in doubt on such a board.

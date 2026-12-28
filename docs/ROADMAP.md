@@ -109,7 +109,8 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
   and Content Manager.
 - **L. Board and item checks** (52 to 63): scope map of all 67 KiCad finding types (see below),
-  track angle and segment length (done), outline validity (`invalid_outline`, `text_on_edge_cuts`, done),
+  track angle and segment length (done), outline validity (`invalid_outline`, `text_on_edge_cuts`,
+  in progress pending tests of pre-KiCad-6 `Edge.Cuts` arcs),
   disabled layers (`item_on_disabled_layer`, done), assertions (`assertion_failure`, done),
   padstacks and net-tie copper (`padstack`, `padstack_invalid`, `through_hole_pad_without_hole`, done),
   footprint definitions (`footprint`, `footprint_type_mismatch`, done), schematic parity from a netlist
