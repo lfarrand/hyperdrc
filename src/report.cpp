@@ -515,8 +515,14 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"net_lengths_unchecked\": " << r.net_lengths_unchecked
        << ", \"pair_gaps_unchecked\": " << r.pair_gaps_unchecked
        << ", \"pair_lengths_unchecked\": " << r.pair_lengths_unchecked
-       << ", \"texts\": " << b.texts.size() << ", \"text_thickness_unchecked\": " << r.text_thickness_unchecked
-       << ", \"track_lengths_unchecked\": " << r.track_lengths_unchecked
+       << ", \"texts\": " << b.texts.size() << ", \"text_thickness_unchecked\": " << r.text_thickness_unchecked;
+    if (!r.text_thickness_unchecked_uuids.empty()) {
+        os << ", \"text_thickness_unchecked_uuids\": [";
+        for (std::size_t i = 0; i < r.text_thickness_unchecked_uuids.size(); ++i)
+            os << (i ? ", " : "") << json_string(r.text_thickness_unchecked_uuids[i]);
+        os << "]";
+    }
+    os << ", \"track_lengths_unchecked\": " << r.track_lengths_unchecked
        << ", \"annular_widths_unchecked\": " << r.annular_widths_unchecked
        << ", \"connection_width_unchecked\": " << (r.connection_width_unchecked ? 1 : 0)
        << ", \"zone_pairs_unchecked\": " << r.zone_pairs_unchecked

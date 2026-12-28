@@ -21,7 +21,6 @@
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -112,6 +111,8 @@ OutlineFontRenderer::OutlineFontRenderer(const FontOptions& opts) {
 }
 
 OutlineFontRenderer::~OutlineFontRenderer() = default;
+
+bool OutlineFontRenderer::pool_contains_file(const std::string&) const { return false; }
 
 std::optional<std::vector<PolySet>> OutlineFontRenderer::render_text(const Text&, bool* out_use_saved_cache) const {
     if (out_use_saved_cache) *out_use_saved_cache = false;
@@ -810,13 +811,6 @@ MatchResult find_font_in_config(FcConfig* cfg, std::string_view font_name, bool 
             out_index = 0;
             retval = MatchResult::Substitute;
 
-            std::unordered_map<std::string, std::string> fam_strings;
-            for (int lang_idx = 0; lang_idx < 127; ++lang_idx) {
-                std::string fam_lang = get_fc_string(font, FC_FAMILYLANG, lang_idx);
-                if (fam_lang.empty() && lang_idx != 0) break;
-                fam_strings.insert_or_assign(std::move(fam_lang), get_fc_string(font, FC_FAMILY, lang_idx));
-            }
-
             FcChar8* family = nullptr;
             if (FcPatternGetString(font, FC_FAMILY, 0, &family) == FcResultMatch && family) {
                 FcPatternGetInteger(font, FC_INDEX, 0, &out_index);
@@ -855,8 +849,10 @@ MatchResult find_font_in_config(FcConfig* cfg, std::string_view font_name, bool 
                     has_ital = true;
                 }
 
-                for (const auto& [lang, val] : fam_strings) {
-                    const std::string lower_val = to_lower_ascii(val);
+                // The legacy and typographic family names can share a language.
+                // Match every alias, even when FC_FAMILYLANG is absent.
+                for (int i = 0; FcPatternGetString(font, FC_FAMILY, i, &family) == FcResultMatch; ++i) {
+                    const std::string lower_val = to_lower_ascii(reinterpret_cast<const char*>(family));
                     const bool matches = exact_family ? (lower_val == lower_name) : lower_val.starts_with(lower_name);
                     if (matches) {
                         if ((bold && !has_bold) && (italic && !has_ital)) retval = MatchResult::MissingBoldItal;
@@ -1551,6 +1547,20 @@ OutlineFontRenderer::OutlineFontRenderer(const FontOptions& opts)
     : impl_(std::make_unique<Impl>(opts)) {}
 
 OutlineFontRenderer::~OutlineFontRenderer() = default;
+
+bool OutlineFontRenderer::pool_contains_file(const std::string& path) const {
+    if (!impl_->pool_config) return false;
+    for (auto set : {FcSetApplication, FcSetSystem}) {
+        const auto* fonts = FcConfigGetFonts(impl_->pool_config, set);
+        if (!fonts) continue;
+        for (int i = 0; i < fonts->nfont; ++i) {
+            const auto file = get_fc_string(fonts->fonts[i], FC_FILE, 0);
+            std::error_code ec;
+            if (!file.empty() && fs::equivalent(path, file, ec)) return true;
+        }
+    }
+    return false;
+}
 
 std::optional<std::vector<PolySet>> OutlineFontRenderer::render_text(const Text& t, bool* out_use_saved_cache) const {
     if (out_use_saved_cache) *out_use_saved_cache = false;

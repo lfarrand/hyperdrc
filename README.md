@@ -182,7 +182,7 @@ With `--input -`, HyperDRC reads the board from standard input. It then finds no
 | Option | Default | Meaning |
 |---|---|---|
 | `--input FILE` | | The board (`.kicad_pcb`). Never modified. `-` = standard input (for a file with the name `-`, use `./-`). |
-| `--report FILE` | | Report (`-` = stdout). Written to an exclusive temporary file next to `FILE` and renamed into place; may not name the board, the adjacent project or rules files, or the files given with `--project`, `--rules`, `--netlist` or `--baseline`. |
+| `--report FILE` | | Report (`-` = stdout). Written to an exclusive temporary file next to `FILE` and renamed into place. May not name the board, its adjacent project or rules, any input font, or files given with `--project`, `--rules`, `--netlist` or `--baseline`. |
 | `--format FORMAT` | `json` | Select `json`, `sarif` (SARIF 2.1.0), `kicad-json` or `kicad-report` (KiCad text). Use with `--report`. See [the user guide](docs/USER_GUIDE.md), sections 6 to 6b. |
 | `--netlist FILE` | | Schematic netlist from `kicad-cli sch export netlist`. Checks footprints, fields and pad nets against it. Never modified. |
 | `--baseline FILE` | | Compare with a previous HyperDRC JSON report. Only new findings count. JSON gives the new and known counts. SARIF marks each result as `new` or `unchanged`. Both KiCad formats reject this option (exit 64). |

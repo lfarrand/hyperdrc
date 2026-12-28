@@ -51,6 +51,10 @@ public:
     OutlineFontRenderer(const OutlineFontRenderer&) = delete;
     OutlineFontRenderer& operator=(const OutlineFontRenderer&) = delete;
 
+    // Check a prospective output against files discovered through directories
+    // or system Fontconfig. The CLI protects explicitly named paths separately.
+    bool pool_contains_file(const std::string& path) const;
+
     // Render outline glyphs for `t` exactly as KiCad 10.0.9 does.
     // Each entry in the returned vector is one OUTLINE_GLYPH (a PolySet that
     // may contain multiple outlines and holes).

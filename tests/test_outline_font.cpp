@@ -107,7 +107,8 @@ std::vector<std::uint8_t> encode_glyf_entry(const std::vector<std::vector<TtfPt>
 
 std::vector<std::uint8_t> build_ttf(const std::string& family, const std::string& style,
                                     bool bold_flag, bool italic_flag, std::uint16_t weight_class,
-                                    const std::vector<TtfGlyph>& extra_glyphs) {
+                                    const std::vector<TtfGlyph>& extra_glyphs,
+                                    const std::string& typographic_family = {}) {
     // Build glyph list: index 0 is .notdef, followed by extra_glyphs sorted by codepoint.
     std::vector<TtfGlyph> glyphs;
     glyphs.push_back({0, 600, {{{50, 0}, {50, 700}, {550, 700}, {550, 0}},
@@ -242,7 +243,7 @@ std::vector<std::uint8_t> build_ttf(const std::string& family, const std::string
     put_i16(cmap, 1);
     for (std::size_t i = 0; i < seg_count; ++i) put_u16(cmap, 0);
 
-    // 9. name (Windows Unicode UTF-16BE, nameIDs 1, 2, 4, 6)
+    // 9. name (Windows Unicode UTF-16BE, including optional typographic family)
     const std::string full = family + " " + style;
     std::string ps = family + "-" + style;
     ps.erase(std::remove(ps.begin(), ps.end(), ' '), ps.end());
@@ -250,7 +251,8 @@ std::vector<std::uint8_t> build_ttf(const std::string& family, const std::string
         std::uint16_t id;
         std::string text;
     };
-    const std::vector<NameEntry> names = {{1, family}, {2, style}, {4, full}, {6, ps}};
+    std::vector<NameEntry> names = {{1, family}, {2, style}, {4, full}, {6, ps}};
+    if (!typographic_family.empty()) names.push_back({16, typographic_family});
     std::vector<std::uint8_t> name_tbl, str_data;
     put_u16(name_tbl, 0);
     put_u16(name_tbl, static_cast<std::uint16_t>(names.size()));
@@ -712,6 +714,7 @@ TEST_CASE("CLI rejects invalid outline font syntax and reports build capability"
     CHECK_FALSE(has_outline_font_support());
     {
         OutlineFontRenderer empty_r(FontOptions{});
+        CHECK_FALSE(empty_r.pool_contains_file("unused"));
         bool used_cache = true;
         CHECK_FALSE(empty_r.render_text(Text{}, &used_cache).has_value());
         CHECK_FALSE(used_cache);
@@ -737,6 +740,56 @@ TEST_CASE("CLI rejects invalid outline font syntax and reports build capability"
 }
 
 #ifdef HD_HAS_OUTLINE_FONTS
+
+TEST_CASE("Exact font files accept both English family names", "[text][outline_font]") {
+    // As in Lato-Medium.ttf, names 1 and 16 have the same language.
+    const auto font = write_font_bytes("aliases/TestSans-Medium.ttf",
+        build_ttf("TestSans Medium", "Regular", false, false, 500, test_glyphs(40), "TestSans"));
+    const Board b = make_text_board(R"(
+        (gr_text "I" (at 10 10) (layer F.SilkS) (uuid a) (effects (font (face "TestSans") (size 1 1))))
+        (gr_text "I" (at 10 20) (layer F.SilkS) (uuid b) (effects (font (face "TestSans Medium") (size 1 1))))
+        (gr_text "I" (at 10 30) (layer F.SilkS) (uuid c) (effects (font (face "TestSan") (size 1 1)))))");
+    DrcOptions opt;
+    opt.fonts.font_files = {font.string()};
+    const auto result = run_drc(b, Rules{}, opt);
+    CHECK(result.text_thickness_unchecked == 1);
+    CHECK(result.text_thickness_unchecked_uuids == std::vector<std::string>{"c"});
+    REQUIRE(result.violations.size() == 2);
+    for (const auto& v : result.violations) {
+        CHECK(v.type == vt::kTextThickness);
+        CHECK(b.texts.at(v.items.at(0).index).uuid != "c");
+    }
+}
+
+TEST_CASE("CLI refuses to replace a font input with a report", "[cli][outline_font]") {
+    const auto pcb = hd::test::write_tmp("protect_font.kicad_pcb", hd::test::Pcb{}.str());
+    const auto bytes = build_ttf("Protected", "Regular", false, false, 400, test_glyphs(40));
+    const auto font = write_font_bytes("protected/Protected.ttf", bytes);
+    const auto first = write_font_bytes("protected/First.ttf", bytes);
+    const auto report = font.parent_path() / "." / font.filename();
+    const auto before = hd::test::read_file(font);
+    REQUIRE(before.size() == bytes.size());
+    for (const auto& flags : std::vector<std::vector<std::string>>{
+             {"--font", "First=" + first.string(), "--font", "Protected=" + font.string()},
+             {"--font-file", first.string(), "--font-file", font.string()},
+             {"--font-dir", font.parent_path().string()}}) {
+        CAPTURE(flags);
+        std::vector<std::string> args = {"--input", pcb.string(), "--no-project", "--report", report.string()};
+        args.insert(args.end(), flags.begin(), flags.end());
+        std::ostringstream out, err;
+        CHECK(run_cli(args, out, err) == kExitUsage);
+        CHECK_THAT(err.str(), ContainsSubstring("--report must not name an input font"));
+        CHECK(hd::test::read_file(font) == before);
+    }
+    const auto other = hd::test::write_tmp("protected/report.json", "old report");
+    std::ostringstream out, err;
+    CHECK(run_cli({"--input", pcb.string(), "--no-project", "--font-dir", font.parent_path().string(),
+                   "--report", other.string()}, out, err) == kExitClean);
+    CHECK_THAT(hd::test::read_file(other), ContainsSubstring("\"violations\":"));
+    CHECK(run_cli({"--input", pcb.string(), "--no-project", "--font-dir", (font / "missing").string(),
+                   "--report", other.string()}, out, err) == kExitError);
+    CHECK_THAT(err.str(), ContainsSubstring("outline font directory not found"));
+}
 
 TEST_CASE("Exact font files render outline glyphs, styles, curves, and fail closed", "[text][outline_font]") {
     const fs::path reg_ttf = write_font_bytes("fonts/TestMono-Regular.ttf",
@@ -951,6 +1004,7 @@ TEST_CASE("Exact font files render outline glyphs, styles, curves, and fail clos
                       om, em) == kExitIncomplete);
         CHECK_THAT(om.str(), ContainsSubstring("\"complete\": false"));
         CHECK_THAT(om.str(), ContainsSubstring("\"text_thickness_unchecked\": 1"));
+        CHECK_THAT(om.str(), ContainsSubstring("\"text_thickness_unchecked_uuids\": [\"u1\"]"));
 
         // --fontconfig runs cleanly via CLI and API.
         std::ostringstream ofc, efc;

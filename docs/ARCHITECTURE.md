@@ -384,8 +384,9 @@ line has no spaces. The angle comparison uses the value in the file. In
 `glyph_angles`, 0 and 360 degrees give different cache keys. For lines with spaces,
 `LinebreakText` needs font metrics to decide where to break the line. Without a renderer,
 escapes, variables and missing glyphs keep a positive minimum incomplete.
-`tools/bench.py` compares thickness for the supported boxes, and for
-all outline text when font options resolve every item (`text_thickness_unchecked == 0`).
+`tools/bench.py` compares thickness for the supported boxes. With font options
+it excludes only the items listed in `stats.text_thickness_unchecked_uuids`.
+This keeps resolved items in scope even when a different font is missing.
 
 Each cached polygon is one glyph. Its first point list is the outline. The other
 lists are holes. A regenerated glyph (`OUTLINE_GLYPH`) can hold several outlines and holes
@@ -412,7 +413,8 @@ With `-DHD_OUTLINE_FONTS=ON`, `src/outline_font.cpp` renders outline fonts as Ki
   option loads only the named files or directories into an isolated Fontconfig
   configuration (`FcConfigCreate`) with no system fonts. A missing, unreadable, corrupt or
   non-scalable font file fails the run with an error. For `--font-file` and `--font-dir`,
-  cross-family substitution is rejected and the text item stays unchecked (fail closed).
+  matching considers every family name, including aliases in the same language.
+  Cross-family substitution is rejected and the text item stays unchecked (fail closed).
   For `--font FACE=FILE`, an explicitly mapped substitute file is accepted with KiCad's
   family-prefix rule for synthetic styles.
 - **System Fontconfig (`--fontconfig`).** This option enables system font matching

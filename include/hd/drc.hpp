@@ -297,6 +297,8 @@ struct DrcResult {
     // Net-tie footprints whose combined copper outlines or zone fills need further checks.
     std::size_t net_ties_unchecked = 0;
     std::size_t text_thickness_unchecked = 0;
+    // With font options, identify incomplete items even when other fonts resolved.
+    std::vector<std::string> text_thickness_unchecked_uuids;
     // Footprints with a courtyard that HyperDRC can't make as KiCad does: their courtyard
     // checks are not complete.
     std::size_t courtyards_unchecked = 0;

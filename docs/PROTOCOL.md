@@ -229,6 +229,8 @@ and `nonmirrored_text_on_back_layer`. The fields `stats.texts` and `stats.graphi
 count the items read. The fields `stats.items_not_checked` and
 `stats.text_thickness_unchecked` count skipped items and incomplete checks
 of outline fonts. If either count is positive, `complete` is false.
+With font options, a positive `stats.text_thickness_unchecked` also gives
+the affected items in `stats.text_thickness_unchecked_uuids`, in board order.
 
 The report can include optional top-level `checks`, `exclusions`,
 `baseline`, `max_per_type`, `removed`, `included_severities`,

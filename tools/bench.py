@@ -2056,8 +2056,21 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
             board_text = f.read()
         scope = checked_uuids(board_text)
         font_flags = ("--font", "--font-file", "--font-dir", "--fontconfig")
-        if any(a in font_flags for a in extra) and ours.get("stats", {}).get("text_thickness_unchecked") == 0:
-            scope.outline_fonts.clear()
+        if any(a in font_flags for a in extra):
+            stats = ours.get("stats", {})
+            count = stats.get("text_thickness_unchecked")
+            if "text_thickness_unchecked_uuids" in stats or count == 0:
+                unchecked = stats.get("text_thickness_unchecked_uuids", [])
+                if (not isinstance(unchecked, list) or len(unchecked) != count
+                        or not all(isinstance(uid, str) for uid in unchecked)):
+                    raise ValueError("inconsistent text_thickness_unchecked_uuids in %s" % hrep)
+                scope.outline_fonts = {canonical_uuid(uid) for uid in unchecked}
+            else:
+                # Older reports give only a count. A thickness finding still
+                # proves that its item was checked, even on a partially resolved board.
+                for finding in ours["violations"]:
+                    if finding["type"] == "text_thickness":
+                        scope.outline_fonts.difference_update(finding_uuids(finding))
         row["compare"] = compare_reports(kicad, ours, scope, creepage=not no_creepage, board_text=board_text,
                                          given=given, synthetic_exclusions=synthetic)
         row["ledger"] = ledger(kicad, scope)

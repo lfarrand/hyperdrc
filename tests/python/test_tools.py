@@ -84,6 +84,45 @@ class ScanTests(unittest.TestCase):
                 self.assertEqual(row["compare"]["both"], 0)
                 self.assertEqual(row["ledger"]["by_type"], {"text_thickness": {"warning": 1}})
 
+    def test_compare_partially_resolved_outline_fonts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            resolved = "00000000-0000-4000-8000-00000000000a"
+            missing = "00000000-0000-4000-8000-00000000000b"
+            pcb = os.path.join(tmp, "partial.kicad_pcb")
+            with open(pcb, "w", encoding="utf-8") as f:
+                f.write('(kicad_pcb (gr_text "I" (uuid "%s") (effects (font (face "Known"))))'
+                        ' (gr_text "I" (uuid "%s") (effects (font (face "Missing")))))' % (resolved, missing))
+            warnings = [{"type": "text_thickness", "severity": "warning", "items": [{"uuid": uid}]}
+                        for uid in (resolved, missing)]
+            with open(os.path.join(tmp, "partial.kicad.json"), "w", encoding="utf-8") as f:
+                json.dump(kicad_report(pcb, violations=warnings), f)
+
+            stats = {"text_thickness_unchecked": 1, "text_thickness_unchecked_uuids": [missing.upper()]}
+            ours = {"seconds": 0.01, "stats": stats, "violations": warnings[:1]}
+
+            def fake_run(cmd, **_kw):
+                with open(cmd[cmd.index("--report") + 1], "w", encoding="utf-8") as f:
+                    json.dump(ours, f)
+                return Proc(2 if ours["violations"] else 3)
+
+            def compare():
+                row = bench.bench_board(pcb, "hd", tmp, extra=("--font-file", "known.ttf"),
+                                        runner=fake_run, kicad_reports=tmp)
+                self.assertEqual(row["ledger"]["by_type"], {"text_thickness": {"warning": 1}})
+                return tuple(row["compare"][key] for key in ("both", "missed", "extra", "severity_diff"))
+
+            self.assertEqual(compare(), (1, 0, 0, 0))
+            # Scope must still catch a missed finding on the resolved item.
+            ours["violations"] = []
+            self.assertEqual(compare(), (0, 1, 0, 0))
+            stats["text_thickness_unchecked_uuids"] = []
+            with self.assertRaisesRegex(ValueError, "text_thickness_unchecked_uuids"):
+                compare()
+            # Earlier reports only had the count. A finding still proves the item was checked.
+            del stats["text_thickness_unchecked_uuids"]
+            ours["violations"] = warnings[:1]
+            self.assertEqual(compare(), (1, 0, 0, 0))
+
     def test_cached_box_thickness(self):
         box = ('(gr_text_box "A" (angle 90) (uuid b) (effects (font (face "FreeMono")))'
                ' (render_cache "A" 90.0 (polygon (pts (xy 0 0) (xy 1 0) (xy 0 1)))))')

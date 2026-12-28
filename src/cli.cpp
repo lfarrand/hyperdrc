@@ -157,8 +157,8 @@ KiCad writes (kicad-cli sch export netlist -o board.net board.kicad_sch):
 Other options:
   --report FILE             write the report to FILE ("-" = stdout). In HyperDRC's own format,
                             "complete" is false if a requested check was incomplete.
-                            Protects the board, its adjacent project and rules, and files
-                            given with --project, --rules, --netlist or --baseline
+                            Protects the board, its adjacent project and rules, input fonts
+                            and files given with --project, --rules, --netlist or --baseline
   --format FORMAT           json (default), sarif (SARIF 2.1.0), kicad-json or kicad-report
                             Requires --report. KiCad formats omit exclusions by default
   --baseline FILE           compare with a previous HyperDRC JSON report. Only new findings
@@ -1128,6 +1128,27 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                 return kExitUsage;
             }
         }
+#ifdef HD_HAS_OUTLINE_FONTS
+        if (o.fonts.enabled()) {
+            const auto first_font = inputs.size();
+            for (const auto& mapping : o.fonts.face_files) inputs.push_back(mapping.second);
+            inputs.insert(inputs.end(), o.fonts.font_files.begin(), o.fonts.font_files.end());
+            try {
+                // Only an existing file can be a font discovered by Fontconfig.
+                std::error_code ec;
+                const bool discover = !o.fonts.font_dirs.empty() || o.fonts.use_fontconfig;
+                if (std::any_of(inputs.begin() + first_font, inputs.end(),
+                                [&](const auto& path) { return same_file(o.report, path); }) ||
+                    (discover && fs::is_regular_file(o.report, ec) && OutlineFontRenderer(o.fonts).pool_contains_file(o.report))) {
+                    err << "hyperdrc: --report must not name an input font\n";
+                    return kExitUsage;
+                }
+            } catch (const std::runtime_error& e) {
+                err << "hyperdrc: " << e.what() << "\n";
+                return kExitError;
+            }
+        }
+#endif
     }
     return check(o, out, err, inputs, nullptr, in);
 }

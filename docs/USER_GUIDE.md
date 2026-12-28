@@ -720,7 +720,8 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   Without a resolved font or verified cache, a positive minimum keeps the check
   incomplete. The report gives the number of visible items in `stats.texts`. The
   field `stats.text_thickness_unchecked` counts items with a positive minimum for
-  which the glyph check is incomplete.
+  which the glyph check is incomplete. When you supply font options and this
+  count is positive, `stats.text_thickness_unchecked_uuids` lists those items.
 - `mirrored_text_on_front_layer` and `nonmirrored_text_on_back_layer` check
   the enabled outer copper, silkscreen, mask and fabrication layers.
 - Vias and pads with "remove unused layers" have copper only where something of their net

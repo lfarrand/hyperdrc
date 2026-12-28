@@ -5782,8 +5782,12 @@ struct Checker {
                 if (c == Constraint::TextThickness && t.outline) {
                     const double minimum = rule.min.value_or(0);
                     if (minimum <= 0) continue;
-                    if (!std::isfinite(minimum) || minimum > INT32_MAX) {
+                    auto unchecked = [&] {
                         ++result.text_thickness_unchecked;
+                        if (font_renderer) result.text_thickness_unchecked_uuids.push_back(t.uuid);
+                    };
+                    if (!std::isfinite(minimum) || minimum > INT32_MAX) {
+                        unchecked();
                         continue;
                     }
                     const auto min_nm = static_cast<std::int32_t>(minimum);
@@ -5796,12 +5800,12 @@ struct Checker {
                                 }
                             }
                         } catch (const std::runtime_error&) {
-                            ++result.text_thickness_unchecked;
+                            unchecked();
                         }
                         continue;
                     }
                     if (!font_renderer) {
-                        ++result.text_thickness_unchecked;
+                        unchecked();
                         continue;
                     }
                     try {
@@ -5822,10 +5826,10 @@ struct Checker {
                                 }
                             }
                         } else {
-                            ++result.text_thickness_unchecked;
+                            unchecked();
                         }
                     } catch (const std::runtime_error&) {
-                        ++result.text_thickness_unchecked;
+                        unchecked();
                     }
                     continue;
                 }
@@ -8397,6 +8401,7 @@ bool same_result(const DrcResult& a, const DrcResult& b) {
            a.creepage_arcs_unchecked == b.creepage_arcs_unchecked &&
            a.ambiguous_paths == b.ambiguous_paths &&
            a.text_thickness_unchecked == b.text_thickness_unchecked &&
+           a.text_thickness_unchecked_uuids == b.text_thickness_unchecked_uuids &&
            a.net_ties_unchecked == b.net_ties_unchecked &&
            a.net_lengths_unchecked == b.net_lengths_unchecked &&
            a.pair_gaps_unchecked == b.pair_gaps_unchecked &&
