@@ -132,6 +132,7 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
     if (b.items_not_checked) out.incomplete = true;
     // Creepage runs over all the copper there is, and other copper bridges a path: with
     // copper that it leaves out (graphics and text on copper layers) it isn't fully checked.
+    std::size_t omitted = 0;
     const std::size_t left_out = b.unread_copper + static_cast<std::size_t>(
         std::count_if(b.graphics.begin(), b.graphics.end(), [](const CopperGraphic& g) { return g.layer >= 0; }));
     if (in.checks.has(vt::kCreepage) && !in.no_creepage && out.rules.custom) {
@@ -143,6 +144,7 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
             b.notes.push_back("the project's minimum groove width is not used: KiCad uses it only with its advanced option "
                               "EnableCreepageSlot (--creepage-kicad-groove)");
         if (asked && left_out > 0) {
+            omitted = left_out;
             out.incomplete = true;
             b.notes.push_back("creepage not fully checked: " + std::to_string(left_out) +
                               " graphics or text item(s) on copper layers are not in the creepage search, and a path can run through such copper");
@@ -163,6 +165,7 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
 
     out.drc = session ? session->check(out.rules, dopt, edits ? std::move(*edits) : Edits{}) : run_drc(b, out.rules, dopt);
     DrcResult& r = out.drc;
+    r.creepage_copper_omitted = omitted;
 
     if (r.ambiguous_paths) {
         out.incomplete = true;

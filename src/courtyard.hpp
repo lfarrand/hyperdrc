@@ -76,6 +76,10 @@ struct CourtyardContours {
 
 CourtyardContours courtyard_contours(const std::vector<FpGraphic>& graphics);
 
+// Zero-clearance overlap, in KiCad's footprint UUID order. No value if the
+// position of the first triangle collision is uncertain.
+std::optional<kicad_int::P> courtyard_marker(const Footprint& a, const Footprint& b, int side);
+
 // The area one side's courtyard covers in KiCad's test: the contours shrunk by 5 um. KiCad does
 // not shrink contours that cross themselves: against another courtyard they cover all they go
 // round (their union, nonzero winding), and against a hole each outline covers the points with

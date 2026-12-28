@@ -97,6 +97,29 @@ Callgrind counted 645,383,668 instructions on `video`, 6,389,847,192 on
 same arc checks used 645,379,715, 6,389,847,399 and 4,381,867,715. We
 did not change a budget.
 
+## Courtyard exclusions and private summary counters on 2026-12-27
+
+The macOS arm64 Release build matched 676 findings on 22 public boards
+against Ubuntu amd64 KiCad 10.0.9. There were no misses, extras or severity
+differences. `check_report.py` compared 583 findings with no differences.
+The two courtyard exclusions in `CM5_MINIMA_3` now match. Six exclusions
+remain unconfirmed in the comparison, two for rotated graphics, three for
+zone queries and one for equal creepage paths. With macOS KiCad, three
+zone descriptions differed as described [below](#zone-queries-and-selection).
+
+Two separate tests each generated 180 pairs of rectangles and circles, with
+footprint angles in steps of 90 degrees. The first gave 172 markers. The
+second included touching corners, shared edges and negative coordinates.
+It gave 174 markers. KiCad accepted all 346 on both systems. The
+`courtyard_markers` fixture checks the choice of crossing, the UUID order
+and displacements of 1 nm.
+
+We alternated six pairs of single-thread runs with the base build
+(`8cc2bb4b`) on the 21 boards that existed before this change. Median total
+CPU time was 128.61 ms before and 118.56 ms after. The median sum of the
+check times was 1,313.87 ms before and 944.01 ms after. Other builds ran
+on this Mac. Check times ranged from 478 to 1,729 ms.
+
 ## Zone queries and selection
 
 On 2026-12-27 we compared the macOS arm64 Release build with 180 test

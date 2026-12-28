@@ -36,6 +36,18 @@ def examples(language):
     return re.findall(r"^```" + language + r"\n(.*?)^```", GUIDE, re.M | re.S)
 
 
+class FuzzWorkflowTests(unittest.TestCase):
+    @unittest.skipUnless(yaml, "PyYAML needed")
+    def test_courtyard_is_built_and_run(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        commands = [step["run"] for step in workflow["jobs"]["fuzz"]["steps"] if "run" in step]
+        build, = [i for i, cmd in enumerate(commands) if cmd.startswith("cmake --build")
+                  and "--target" in cmd and "fuzz_courtyard" in shlex.split(cmd.split("--target", 1)[1])]
+        run, = [i for i, cmd in enumerate(commands) if cmd.startswith("build/fuzz/fuzz_courtyard ")]
+        self.assertLess(build, run)
+        self.assertIn("-max_total_time=60", shlex.split(commands[run]))
+
+
 class HookTests(unittest.TestCase):
     def test_runs_each_board_and_keeps_first_failure(self):
         boards = ["a b.kicad_pcb", "-c.kicad_pcb", "d.kicad_pcb"]

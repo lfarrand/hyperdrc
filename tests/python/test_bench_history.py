@@ -388,6 +388,9 @@ class EditRecordTests(Case):
             self.assertEqual(set(edits), {"move_track", "add_via", "delete_footprint", "zone_refill"})
             for count, kind in enumerate(edit_bench.EDIT_TYPES):
                 self.assertEqual(edits[kind]["incomplete_samples"], count)
+                for stage, median, p95 in (("check", 1, 1.9), ("total", 2, 2.9)):
+                    self.assertEqual(edits[kind][stage + "_median_ms"], median)
+                    self.assertEqual(edits[kind][stage + "_p95_ms"], p95)
         self.assertEqual(boards["vme-wren"]["zone_refill"]["wall_p95_ms"], 14.9)
         self.assertEqual(boards["jetson-agx-thor-baseboard"]["move_track"]["wall_median_ms"], 1)
         legacy = self.record()

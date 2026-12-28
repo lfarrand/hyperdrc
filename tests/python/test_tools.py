@@ -2679,7 +2679,9 @@ CHECKED = {"zones_not_checked": 0, "net_lengths_unchecked": 0, "pair_gaps_unchec
            "pair_lengths_unchecked": 0, "track_lengths_unchecked": 0,
            "track_joints_unchecked": 0, "annular_widths_unchecked": 0, "parity_unchecked": 0,
            "pads_not_checked": 0, "net_ties_not_checked": 0, "courtyards_not_checked": 0,
-           "items_not_checked": 0, "text_thickness_unchecked": 0,
+           "items_not_checked": 0, "text_thickness_unchecked": 0, "unread_copper": 0,
+           "creepage_copper_omitted": 0, "creepage_arcs_unchecked": 0, "creepage_outlines_unchecked": 0,
+           "creepage_bores_unchecked": 0, "creepage_groove_unsettled": 0,
            "connection_width_unchecked": 0, "zone_pairs_unchecked": 0, "sliver_layers_unchecked": 0}
 
 
@@ -3056,7 +3058,7 @@ class PrivateSummaryTests(unittest.TestCase):
         self.assertIn("| physical | check failed |", rows[1])
         self.assertIn("| signal 9 | | | | 4.00 | 23 | |", rows[2])
         self.assertIn("| incomplete (arc near curved wall) |", rows[3])
-        self.assertTrue(all(row.count("|") == 10 for row in rows))
+        self.assertTrue(all(row.count("|") == 11 for row in rows))
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_incomplete_creepage_with_findings(self):
@@ -3081,6 +3083,7 @@ class PrivateSummaryTests(unittest.TestCase):
                     ok, line = private_summary.creepage_result("Pinned", model, pcb, args)
                 self.assertFalse(ok)
                 self.assertIn("| incomplete (copper omitted) |", line)
+                self.assertIn("creepage copper omitted 1", line)
                 self.assertNotIn(b.name, line)
             # The comparison removes creepage rules from both inputs. The same
             # graphic must not make the remaining checks incomplete.
@@ -3090,6 +3093,7 @@ class PrivateSummaryTests(unittest.TestCase):
                                        "--all-track-errors", "--creepage-kicad"], capture_output=True, text=True)
                 report = json.loads(proc.stdout)
                 self.assertEqual(report["stats"]["graphics"], 1)
+                self.assertEqual(report["stats"]["creepage_copper_omitted"], 0)
                 self.assertTrue(private_summary.complete(report, proc.returncode))
 
     def test_only_numbers_leave_the_job(self):
@@ -3251,7 +3255,7 @@ class CreepageSummaryTests(unittest.TestCase):
     def test_both_summaries_require_complete_measurements(self):
         secret = "synthetic-private-text"
         clean = {"complete": True, "counts": {}, "violations": [], "seconds": 0, "custom_rules": None,
-                 "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS, "stats": dict(CHECKED, creepage_pairs=0, creepage_searches=0),
+                 "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS, "stats": dict(CHECKED, pairs_tested=0, creepage_pairs=0, creepage_searches=0),
                  "timing": {"creepage": 0.0}, "notes": [secret]}
 
         def check(result, valid=False, active=0):
@@ -3265,7 +3269,7 @@ class CreepageSummaryTests(unittest.TestCase):
             rows = [line for line in out.getvalue().splitlines() if " | physical | " in line or " | KiCad's model | " in line]
             self.assertEqual(len(rows), 6)
             for line in rows:
-                self.assertEqual(line.count("|"), 10)
+                self.assertEqual(line.count("|"), 10 if line.startswith("| public |") else 11)
                 if valid:
                     self.assertIn("| %d | 0 | 0 | 0.00 | 0.00 | 0 | 0 applied, 0 not applied |" % active, line)
                 else:

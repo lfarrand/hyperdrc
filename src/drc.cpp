@@ -7081,6 +7081,17 @@ public:
         }
         if (!named.empty()) {
             if (v.items.size() > 2) return Violation::kUnconfirmed;
+            if (v.type == vt::kCourtyardsOverlap) {
+                if (v.required != 0 || a == b || a.empty() || b.empty() || a == kNilUuid || b == kNilUuid)
+                    return Violation::kUnconfirmed;
+                ItemRef first = v.items[0], second = v.items[1];
+                if (a > b) std::swap(first, second);
+                const auto pos = courtyard_marker(board_.footprints[static_cast<std::size_t>(first.index)],
+                                                  board_.footprints[static_cast<std::size_t>(second.index)],
+                                                  v.layer == kBackCourtyard ? 1 : 0);
+                if (!pos) return Violation::kUnconfirmed;
+                return exact({vt::kCourtyardsOverlap, *pos, first, second}, named);
+            }
             if (v.type == vt::kClearance) {
                 if (const auto marker = find_.arc_clearance(v)) return exact(*marker, named);
             }
@@ -7228,7 +7239,7 @@ private:
             }
         } else if (v.type == vt::kCreepage) {
             m = find_.creepage(v);
-        } else if (v.type == vt::kCourtyardsOverlap || v.type == vt::kPthInCourtyard || v.type == vt::kNpthInCourtyard ||
+        } else if (v.type == vt::kPthInCourtyard || v.type == vt::kNpthInCourtyard ||
                    v.type == vt::kMalformedCourtyard || v.type == vt::kMissingCourtyard ||
                    v.type == vt::kPostMachined || v.type == vt::kViaCentre ||
                    v.type == vt::kInvalidOutline || v.type == vt::kTextOnEdge || v.type == vt::kDisabledLayer ||

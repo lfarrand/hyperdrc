@@ -1065,10 +1065,14 @@ can give the same direct path length. It indexes the markers that agree with the
 to 1 nm and have the same item order. If the nets, layer and distance match a path for
 a different pair, HyperDRC marks the exclusion as unconfirmed. It keeps the finding active.
 
-For creepage exclusions, `ExclusionPass` also checks whether another pair of round pads
-can give the same direct path length. It indexes the markers that agree with the project
-to 1 nm and have the same item order. If the nets, layer and distance match a path for
-a different pair, HyperDRC marks the exclusion as unconfirmed. It keeps the finding active.
+For a courtyard overlap at zero clearance, `ExclusionPass` calls
+`courtyard_marker` only if the project names the pair. The normal overlap
+test can find any point in the overlap. For an exclusion, the first collision
+in KiCad's triangle order decides the position. The marker calculation shrinks
+each contour with Clipper2 and simplifies it again before triangulation.
+It tests the first vertex of each triangle for containment, then the edges
+in order of their start points. If a distance rounds to zero before the
+first intersection, HyperDRC keeps the finding active.
 
 **What counts.** The steps have a fixed order: exclusions, count by severity
 (`DrcResult::by_severity`, where an excluded finding is an `exclusion`), baseline, selection.

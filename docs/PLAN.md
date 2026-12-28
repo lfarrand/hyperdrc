@@ -4038,7 +4038,25 @@ marker positions and the severity.
   X offset of 7,796 nm after rotation. A marker at 7,795 nm must leave
   the finding active. At a [rotation tie](BENCHMARKS.md#zone-queries-and-selection)
   that can move the marker, HyperDRC keeps the finding active and
-  marks the exclusion as unconfirmed.
+  marks the exclusion as unconfirmed. Both KiCad builds accepted the two
+  markers at rotation ties in `straight_graphics`. Adjacent sine values can
+  move the line start or the arc end by 1 nm. The arc centre stays fixed,
+  so HyperDRC confirms the centre and keeps both ties active.
+- *Courtyard overlaps.* In `CM5_MINIMA_3`, KiCad accepts two markers, one for two
+  rectangles and one for a rectangle and a circle. The courtyard provider orders
+  footprints by UUID. It shrinks the outlines by 5 µm. Before triangulation,
+  `SHAPE_POLY_SET::Fracture` simplifies the polygon again. This can change the
+  first vertex and thus the first collision. `courtyard_markers` tests both
+  crossings, a marker 1 nm away on each axis and reversed UUIDs. At zero clearance
+  HyperDRC confirms these simple shapes only when it can reproduce that collision.
+- *Zone queries.* The area and keepout queries in `pcbexpr_functions.cpp` use
+  the same entry for an area, item and layer. The first query can use the fill or
+  the outline. In `zone_query_layers`, `zone_query_order` and `zone_query_severity`,
+  KiCad 10.0.9 on Ubuntu chose the excluded custom rule `force`. On macOS it
+  chose the active keepout `right`. The disallow provider uses the item position
+  for a custom rule and a collision point for a keepout. HyperDRC leaves these
+  exclusions unconfirmed, including the rule severity. In `zone_query_marker`
+  the zone origin alone cannot confirm a keepout collision.
 - *Closing arcs.* If an arc closes a polygon, KiCad can change its first vertex.
   The old vertex caused four incorrect exclusions on two rotated rectangles
   and two polygons. The tests check the corrected vertex, the old vertex,

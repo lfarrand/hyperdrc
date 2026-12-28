@@ -194,7 +194,9 @@ def complete(report, code):
                              "annular_widths_unchecked", "parity_unchecked",
                              "pads_not_checked", "net_ties_not_checked",
                              "items_not_checked", "text_thickness_unchecked",
-                             "courtyards_not_checked",
+                             "courtyards_not_checked", "unread_copper", "creepage_copper_omitted",
+                             "creepage_arcs_unchecked", "creepage_outlines_unchecked",
+                             "creepage_bores_unchecked", "creepage_groove_unsettled",
                              "connection_width_unchecked", "zone_pairs_unchecked",
                              "sliver_layers_unchecked"))
             or any(k not in bench.TYPES or type(n) is not int or n < 0 for k, n in counts.items())):

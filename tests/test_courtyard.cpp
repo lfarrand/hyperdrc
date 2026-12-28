@@ -100,6 +100,36 @@ TEST_CASE("a single courtyard rectangle keeps the given corner order", "[courtya
     }
 }
 
+TEST_CASE("courtyard markers use the first triangle and reject uncertain geometry", "[courtyard][exclusions]") {
+    Footprint outer, inner;
+    outer.courtyard[0] = {rect(0, 0, 10 * mm, 10 * mm)};
+    inner.courtyard[0] = {rect(4 * mm, mm, 6 * mm, 4 * mm)};
+    const P corner{4005000, 1005000};
+    CHECK(courtyard_marker(outer, inner, 0) == corner);
+    CHECK(courtyard_marker(inner, outer, 0) == corner);
+    CHECK_FALSE(courtyard_marker(inner, outer, 1));
+    CHECK_FALSE(courtyard_marker(inner, outer, -1));
+    inner.courtyard_unread[0] = true;
+    CHECK_FALSE(courtyard_marker(outer, inner, 0));
+    inner.courtyard_unread[0] = false;
+    inner.angle = 30;
+    CHECK_FALSE(courtyard_marker(outer, inner, 0));
+    inner.angle = 90;
+    for (const auto& shape : {rect(0, 0, 10050, mm), rect(0, 0, 9999, mm), rect(2e9, 0, 2e9 + mm, mm),
+                              rect(12 * mm, 0, 14 * mm, mm), rect(0, 0, 1.1e9, mm),
+                              circle({mm, mm}, mm), poly({{0, 0}, {mm, 0}, {0, mm}})}) {
+        inner.courtyard[0] = {shape};
+        CHECK_FALSE(courtyard_marker(outer, inner, 0));
+    }
+    auto round = circle({mm, mm}, mm);
+    round.mid = Vec{1.6 * mm, 1.8 * mm};  // A diagonal radius can round.
+    inner.courtyard[0] = {round};
+    CHECK_FALSE(courtyard_marker(outer, inner, 0));
+    round.mid = Vec{2 * mm, mm};
+    inner.courtyard[0] = {round};
+    CHECK(courtyard_marker(outer, inner, 0).has_value());
+}
+
 TEST_CASE("open graphics are chained within 20 um", "[courtyard]") {
     SECTION("any order and direction") {
         const auto c = courtyard_contours({line({0, 0}, {mm, 0}), line({0, mm}, {0, 0}), line({mm, mm}, {mm, 0}), line({mm, mm}, {0, mm})});

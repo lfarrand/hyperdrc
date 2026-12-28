@@ -227,7 +227,9 @@ hyperdrc --input - --project my_board.kicad_pro --rules my_board.kicad_dru --rep
 
 HyperDRC then finds no file by name. Give the project with `--project`, or use `--no-project`.
 Without one of these options the exit code is 64. Give the custom rules with `--rules`. Without
-`--rules`, no custom rule is applied, and `custom_rules` in the report is `null`.
+`--rules`, no custom rule is applied, and `custom_rules` in the report is `null`. Empty input
+and input that is cut off are errors (exit code 1). With the same project
+and rules, the report is the same as the report for the file, but `source` is `-`.
 
 ### Watch and serve modes
 
@@ -286,103 +288,6 @@ from in-memory text (`hd_session_open`), applies updated board text incrementall
 `hd_session_set_options`), returns the JSON report (`hd_session_check`, freed with
 `hd_free`), and closes the handle (`hd_session_close`). HyperDRC holds no global mutable
 state, so independent `hd_session` handles run safely in separate threads.
-Without one of these options the exit code is 64. Give the custom rules with `--rules`. Without
-`--rules`, no custom rule is applied, and `custom_rules` in the report is `null`. Empty input
-and input that is cut off are errors (exit code 1). With the same project
-and rules, the report is the same as the report for the file, but `source` is `-`.
-
-### Select the checks
-
-Use `--only` or `--skip` for a faster run after an edit:
-
-```bash
-hyperdrc --input board.kicad_pcb --only clearance,shorting_items   # only these two types
-hyperdrc --input board.kicad_pcb --skip creepage                   # all types but this one
-```
-
-- Give the types as a list with commas and no spaces. You can repeat each option.
-- With the two options together, HyperDRC checks the types of `--only` that are not in `--skip`.
-- `hyperdrc --help` lists the types. An unknown type, or a selection with no type, is an error
-  (exit code 64).
-- The findings of a selected type are the same as in a full run.
-- HyperDRC does not read the items that no selected check uses. Thus it does not find an error in
-  the file inside such an item.
-
-A type that is not selected is not checked. The summary and the report list these types
-(`checks`, section 6), and the exit code is 3 when there are no violations. Do a full run before
-you call the board clean.
-
-A program that has the board as text can send it to standard input, with no temporary file:
-
-```bash
-hyperdrc --input - --project my_board.kicad_pro --rules my_board.kicad_dru --report - < my_board.kicad_pcb
-```
-
-HyperDRC then finds no file by name. Give the project with `--project`, or use `--no-project`.
-Without one of these options the exit code is 64. Give the custom rules with `--rules`. Without
-`--rules`, no custom rule is applied, and `custom_rules` in the report is `null`.
-
-### Watch and serve modes
-
-Use `--watch` or `--serve` to keep one `hyperdrc` process running between edits. Both modes
-keep the parsed board, connectivity graph, broad-phase grid and findings in memory.
-
-```bash
-hyperdrc --watch my_board.kicad_pcb
-```
-
-`--watch` checks the board immediately and then polls the board, project and custom rule
-files. When a file changes, it writes one JSON line to stdout. When no file changes, it
-writes nothing.
-
-```bash
-hyperdrc --serve
-```
-
-`--serve` speaks the versioned JSON Lines protocol (version 1; full specification in
-[PROTOCOL.md](PROTOCOL.md) and JSON Schemas in `docs/schema/`). Send `hello` first, then one
-or more `check` requests, and finish with `quit` or EOF:
-
-```json
-{"op":"hello","version":1}
-{"op":"check","input":"my_board.kicad_pcb"}
-{"op":"quit"}
-```
-
-For each request above, `--serve` writes one JSON line to stdout and flushes the stream.
-
-- On `hello`: `{"ok":true,"op":"hello","version":1,"hyperdrc_version":"0.1.0"}`. The server
-  refuses any unknown or missing version on the first message and closes with exit code `1`.
-- On a completed `check`: `{"ok":true,"op":"check","exit_code":0,"report":{...}}` (or
-  `exit_code` `2` or `3`). The `report` object matches `--report -` from a full run.
-- On `quit`: `{"ok":true,"op":"quit"}` and exits with code `0`.
-- On a malformed request or unreadable file: `{"ok":false,"exit_code":1,"code":"...","error":"..."}`
-  (with `"op"` when known). After handshake, the session resets cached board state so a bad
-  request does not corrupt later checks.
-
-The optional `check_text` operation takes a byte count and explicit project and
-rule paths or `null`. Wait for the server to confirm the byte count before
-sending the board bytes and a final LF. See [PROTOCOL.md](PROTOCOL.md) for
-both replies and the error cases.
-
-Local edits to tracks, arcs, vias or plain footprints parse only the changed top-level
-elements and re-check only the affected items, nets and broad-phase pairs. Global edits
-(rules, stackup, nets, groups, zones, board edges, courtyards or large changes) trigger a
-full re-check automatically. Neither mode accepts `--report`.
-
-### In-process C API
-
-Callers in the same process can link the static library (`hd_capi_static`) or shared
-library (`hd_capi`) and include `include/hd/capi.h`. The interface opens a board session
-from in-memory text (`hd_session_open`), applies updated board text incrementally
-(`hd_session_edit`), updates rules or options (`hd_session_set_rules`,
-`hd_session_set_options`), returns the JSON report (`hd_session_check`, freed with
-`hd_free`), and closes the handle (`hd_session_close`). HyperDRC holds no global mutable
-state, so independent `hd_session` handles run safely in separate threads.
-Without one of these options the exit code is 64. Give the custom rules with `--rules`. Without
-`--rules`, no custom rule is applied, and `custom_rules` in the report is `null`. Empty input
-and input that is cut off are errors (exit code 1). With the same project
-and rules, the report is the same as the report for the file, but `source` is `-`.
 
 ### Select the checks
 
@@ -559,9 +464,12 @@ This applies to
   of the item IDs. The source can change with the choice of connections.
 - length, skew, via count and uncoupled length findings when KiCad can choose
   different items for the marker.
-- courtyard findings (`courtyards_overlap`, `pth_inside_courtyard`, `npth_inside_courtyard`,
-  `malformed_courtyard`, `missing_courtyard`), tracks on post-machined layers, and
-  track ends not centred on a via.
+- courtyard findings, except for some overlaps at zero clearance. HyperDRC can check
+  the marker for a rectangle or a circle on each footprint. The rectangle must be parallel
+  to the axes. The circle must have a horizontal or vertical radius of 0.1 to 100 mm.
+  Both footprint angles must be multiples of 90 degrees. If rounding can change the
+  marker or the first collision is uncertain, the finding stays active.
+- tracks on post-machined layers and track ends not centred on a via.
 - board and item checks added in Group L (`assertion_failure`, `item_on_disabled_layer`,
   `invalid_outline`, `text_on_edge_cuts`, `padstack`, `padstack_invalid`,
   `through_hole_pad_without_hole`, `footprint`, `footprint_type_mismatch`, and the
@@ -1304,7 +1212,17 @@ Read these limits before you use one of these reports as a sign-off:
 - Silkscreen overlap and clearance and solder mask bridges.
 
 `items_not_checked` in the report's `stats` counts unread items on copper layers, the scaled
-footprints and the items of an unknown kind.
+footprints and the items of an unknown kind. `unread_copper` counts the unread copper
+items in that total. For a requested creepage check, `creepage_copper_omitted` counts
+all copper graphics and text left out of the search. This includes `unread_copper`.
+Do not add these counts.
+
+`creepage_arcs_unchecked`, `creepage_outlines_unchecked` and `creepage_bores_unchecked`
+count geometry the creepage check could not use. `creepage_groove_unsettled` counts
+net pairs for which the groove calculation can give different distances on different
+systems. The private CI summary gives these counts, the number of types in
+`checks.not_checked`, the number of candidate pairs tested (`stats.pairs_tested`)
+and the check time (`seconds`). An incomplete check still fails the summary.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the
 order these are coming in. Beyond KiCad's bundled demos, `tools/corpus.py` also checks a weekly

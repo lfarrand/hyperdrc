@@ -3516,6 +3516,36 @@ def lines(b, pts, side="F", closed=True):
     return " ".join(graphic(b, "line", "(start %g %g) (end %g %g)" % (p + q), side) for p, q in ends)
 
 
+def courtyard_markers():
+    """KiCad selects the first triangle collision after it shrinks both courtyards."""
+    b = Board("courtyard_markers").outline(0, 0, 110, 55)
+    for i, x in enumerate((5, 15, 25, 35, 45)):
+        side = "B" if i == 1 else "F"
+        a, z = sorted([b.uuid(), b.uuid()])
+        # Reverse file order. The lower UUID comes first in the marker.
+        b.footprint("J%d" % i, x + 3, 8.5, -90, [], uid=z,
+                    extra=lines(b, [(-2, -2), (2, -2), (2, 2), (-2, 2)], side))
+        b.footprint("P%d" % i, x, 5, 0, [], uid=a, extra=courtyard(b, -2, -2, 2, 2, side))
+        if i == 4:
+            a, z = z, a
+        b.exclusions.append(["courtyards_overlap|%d|%d|%s|%s" %
+                             (x * 1000000 + 1995000 + (i == 2), 6505000 - (i == 3), a, z), "Corner"])
+    # Rectangle and mounting hole from the public CM5 demo.
+    a, z = sorted([b.uuid(), b.uuid()])
+    b.footprint("J5", 88.9, 36.15, -90, [], uid=a, extra=lines(
+        b, [(-11.2, 12.903), (-11.2, -11.326), (11.2, -11.326), (11.2, 12.903)]))
+    b.footprint("H5", 78.15, 23.35, 0, [], uid=z, extra=graphic(b, "circle", "(center 0 0) (end 2.95 0)"))
+    b.exclusions.append(["courtyards_overlap|80604886|24955000|%s|%s" % (a, z), "Mounting hole"])
+    # Fracture changes the first vertex. The first crossing moves from left to right.
+    for i, dx in enumerate((0, 20)):
+        a, z = sorted([b.uuid(), b.uuid()])
+        b.footprint("A%d" % i, 13.52 + dx, 16.47, -90, [], uid=a, extra=courtyard(b, -2.12, -4.58, 2.12, 4.58))
+        b.footprint("B%d" % i, 13.97 + dx, 16.04, 180, [], uid=z, extra=courtyard(b, -4.07, -4.59, 4.07, 4.59))
+        marker = (18035000 if i == 0 else 9905000) + dx * 1000000
+        b.exclusions.append(["courtyards_overlap|%d|14355000|%s|%s" % (marker, a, z), "Crossing"])
+    return b
+
+
 def courtyards():
     """Item 13: courtyards. Each cell of the board, 10 mm wide, holds one case. KiCad shrinks a
     courtyard by 5 um and then asks if two touch, so courtyards that share an edge are 10 um
@@ -6513,7 +6543,7 @@ BOARDS = ARC_BOARDS + [
     graphic_routes, schematic_parity, schematic_parity_old, outline_faults, outline_cross, outline_none, edge_areas, dangling, unconnected,
     isolated, thermal_properties, thermals, large_arc_links, via_counts, via_count_limits, via_counts_no_height, diff_pairs, diff_uncoupled,
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,
-    tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
+    tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyard_markers, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
     post_machining, via_centre, via_stack_centre, via_stack_layers, via_stack_order, via_drill_order, via_class_drill, via_bus_drill,
     via_drill_limits, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_pads, severities, severity_exclusion,
     slivers, sliver_limits, zones_intersect, zone_footprints, zone_mixed, zone_tip, connection_width,

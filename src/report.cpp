@@ -525,6 +525,12 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
        << ", \"graphics\": " << b.graphics.size() << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
        << ", \"items_not_checked\": " << b.items_not_checked
+       << ", \"unread_copper\": " << b.unread_copper
+       << ", \"creepage_copper_omitted\": " << r.creepage_copper_omitted
+       << ", \"creepage_arcs_unchecked\": " << r.creepage_arcs_unchecked
+       << ", \"creepage_outlines_unchecked\": " << r.creepage_outlines_unchecked
+       << ", \"creepage_bores_unchecked\": " << r.creepage_bores_unchecked
+       << ", \"creepage_groove_unsettled\": " << r.creepage_groove_unsettled
        << ", \"parity_unchecked\": " << r.parity_unchecked
        << ", \"pads_not_checked\": " << r.pads_unchecked << ", \"net_ties_not_checked\": " << r.net_ties_unchecked
        << ", \"courtyards_not_checked\": " << r.courtyards_unchecked

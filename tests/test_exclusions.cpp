@@ -808,12 +808,38 @@ TEST_CASE("exclusions: an unconfirmed one is in the report, the notes and the ex
     CHECK_THAT(r.out, ContainsSubstring("\"unconfirmed\": 1}") && ContainsSubstring("1 finding(s) named by a DRC exclusion"));
 }
 
-TEST_CASE("exclusions: courtyard overlap stays active as unconfirmed", "[exclusions]") {
+TEST_CASE("exclusions: courtyard markers require the exact point and UUID order", "[exclusions][courtyard]") {
+    const auto path = std::filesystem::path(HD_TEST_KICAD) / "courtyard_markers.kicad_pcb";
+    const Board board = load_board(path);
+    Rules rules;
+    std::vector<std::string> notes;
+    load_project(project_for(path), rules, notes);
+    REQUIRE(rules.exclusions.size() == 8);
+    auto check = [&](std::size_t count) {
+        const auto r = run_drc(board, rules, {});
+        REQUIRE(r.violations.size() == 8);
+        CHECK(excluded(r, vt::kCourtyardsOverlap) == count);
+        CHECK(r.exclusions_unconfirmed == 0);
+    };
+    check(4);
+    // Project loading sorts the markers. Correct each stale marker by position.
+    for (auto& e : rules.exclusions) {
+        if (e.x == 26995001) --e.x;
+        if (e.y == 6504999) ++e.y;
+        if (e.main > e.aux) std::swap(e.main, e.aux);
+        if (e.x == 29905000) e.x = 38035000;
+    }
+    check(8);
+    for (auto& e : rules.exclusions) ++e.x;
+    check(0);
+}
+
+TEST_CASE("exclusions: a turned courtyard stays active as unconfirmed", "[exclusions]") {
     Pcb p;
     p.edge_rect(0, 0, 30, 30);
     p.raw("(footprint \"L:A\" (layer \"F.Cu\") (at 10 10) (uuid \"" + id(1) + "\") (property \"Reference\" \"A\" (at 0 0) (layer \"F.SilkS\"))"
           " (fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05)) (layer \"F.CrtYd\")))");
-    p.raw("(footprint \"L:B\" (layer \"F.Cu\") (at 12 10) (uuid \"" + id(2) + "\") (property \"Reference\" \"B\" (at 0 0) (layer \"F.SilkS\"))"
+    p.raw("(footprint \"L:B\" (layer \"F.Cu\") (at 12 10 30) (uuid \"" + id(2) + "\") (property \"Reference\" \"B\" (at 0 0) (layer \"F.SilkS\"))"
           " (fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05)) (layer \"F.CrtYd\")))");
     const auto board = hd::test::write_tmp("unconfirmed_courtyard.kicad_pcb", p.str());
     hd::test::write_tmp("unconfirmed_courtyard.kicad_pro",

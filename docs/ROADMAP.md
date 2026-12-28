@@ -141,7 +141,7 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   SARIF, a baseline of known findings, `kicad-cli` options and exit codes, and the
   [pre-commit hook and CI example](CI.md) are available. Support for KiCad's DRC
   exclusions is partial. See the [limits](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad).
-  A C interface and release v0.2.0 are planned.
+  The [C interface](USER_GUIDE.md#in-process-c-api) is available. Release v0.2.0 is planned.
 - **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
   the same report on each platform, older file formats, a second corpus of 37 open-hardware
   boards (`tools/corpus.json`, `tools/corpus.py`, `corpus-weekly.yml`), reader fuzzing, MSVC
