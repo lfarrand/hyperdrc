@@ -154,6 +154,7 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
     dopt.all_track_errors = in.all_track_errors;
     dopt.propagate_nets = !in.keep_nets;
     dopt.creepage = !in.no_creepage;
+    dopt.fonts = in.fonts;
     dopt.creepage_kicad = in.creepage_kicad;
     dopt.creepage_kicad_groove = in.creepage_kicad_groove;
     if (!in.baseline && out.rules.exclusions.empty()) dopt.max_per_type = in.max_per_type;

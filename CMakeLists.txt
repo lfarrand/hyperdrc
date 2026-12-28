@@ -14,6 +14,7 @@ option(HD_COVERAGE "Instrument for coverage (GCC/Clang)" OFF)
 option(HD_WERROR "Treat warnings as errors" OFF)
 option(HD_LTO "Enable link-time optimisation (LTO)" OFF)
 option(HD_FUZZ "Build the libFuzzer harness (Clang only)" OFF)
+option(HD_OUTLINE_FONTS "Enable optional FreeType/HarfBuzz/Fontconfig outline font rendering" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -107,6 +108,7 @@ add_library(hd_core_obj OBJECT
   src/kicad_shapes.cpp
   src/outline.cpp
   src/zone_outline.cpp
+  src/outline_font.cpp
   src/drc.cpp
   src/creepage.cpp
   src/report.cpp
@@ -121,6 +123,32 @@ set_target_properties(hd_core_obj PROPERTIES
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON
 )
+
+if(HD_OUTLINE_FONTS)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(HD_FREETYPE REQUIRED IMPORTED_TARGET freetype2)
+    pkg_check_modules(HD_HARFBUZZ REQUIRED IMPORTED_TARGET harfbuzz)
+    pkg_check_modules(HD_FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
+    set(hd_font_libs
+      PkgConfig::HD_FREETYPE
+      PkgConfig::HD_HARFBUZZ
+      PkgConfig::HD_FONTCONFIG
+    )
+  else()
+    find_package(Freetype REQUIRED)
+    find_package(harfbuzz CONFIG REQUIRED)
+    find_package(Fontconfig REQUIRED)
+    set(hd_font_libs
+      Freetype::Freetype
+      harfbuzz::harfbuzz
+      Fontconfig::Fontconfig
+    )
+  endif()
+  target_link_libraries(hd_core_obj PRIVATE ${hd_font_libs})
+  target_compile_definitions(hd_core_obj PRIVATE HD_HAS_OUTLINE_FONTS=1)
+endif()
+
 if(MSVC)
   # Keep the new module strict even while item 119 tracks older MSVC warnings.
   set_source_files_properties(src/polyset.cpp PROPERTIES COMPILE_OPTIONS "/WX;/fp:precise")
@@ -199,6 +227,17 @@ if(NOT HD_FUZZ)
     hd_apply_warnings(hd_capi)
   else()
     set_target_properties(hd_capi PROPERTIES OUTPUT_NAME hyperdrc)
+  endif()
+endif()
+
+if(HD_OUTLINE_FONTS)
+  # All three libraries use the same core objects. hd_core is an interface
+  # library in coverage builds, so its consumers must link the font libraries.
+  target_link_libraries(hd_core INTERFACE ${hd_font_libs})
+  target_compile_definitions(hd_core INTERFACE HD_HAS_OUTLINE_FONTS=1)
+  target_link_libraries(hd_capi_static PUBLIC ${hd_font_libs})
+  if(TARGET hd_capi)
+    target_link_libraries(hd_capi PRIVATE ${hd_font_libs})
   endif()
 endif()
 

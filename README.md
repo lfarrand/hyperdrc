@@ -47,14 +47,16 @@ needs a polygon union that it cannot calculate.
 
 HyperDRC checks text height, stroke thickness and mirroring. Project limits apply to
 silkscreen text. Custom rules can specify limits on other layers. For outline fonts,
-HyperDRC checks the saved glyphs of board text boxes when it can verify the text
-and angle. A positive minimum with unresolved glyphs makes the check incomplete.
-HyperDRC does not select a substitute font.
+the default build checks the saved glyphs of board text boxes when it can verify the
+text and angle. Build with `-DHD_OUTLINE_FONTS=ON` (FreeType, HarfBuzz and Fontconfig)
+to render outline glyphs from exact font files (`--font`, `--font-file`, `--font-dir`)
+or system Fontconfig (`--fontconfig`). A positive minimum with unresolved glyphs makes
+the check incomplete. HyperDRC never loads system fonts unless you pass `--fontconfig`.
 
 CI uses KiCad 10.0.9. See [the comparison results](docs/BENCHMARKS.md).
 The comparison used Ubuntu reports for five zone keepout boards. The
 [macOS package](docs/BENCHMARKS.md#zone-queries-and-selection) gives different results.
-Two outline font thickness findings on `tinytapeout-demo` are outside the comparison.
+The default comparison omits two outline font thickness findings on `tinytapeout-demo`.
 
 On `vme-wren`, KiCad reported 34 or 35 length findings on the same file.
 HyperDRC selects a 31.904442 mm path for `/DDR4-PS.DM1`. When KiCad selects a
@@ -133,6 +135,15 @@ The binary is `build/hyperdrc` (`build\Release\hyperdrc.exe` with Visual Studio)
 `-DHD_LTO=ON` to enable link-time optimisation (off by default; see
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
+The default build (`-DHD_OUTLINE_FONTS=OFF`) has no font library dependencies. Pass
+`-DHD_OUTLINE_FONTS=ON` to enable optional outline font rendering with FreeType,
+HarfBuzz and Fontconfig.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_OUTLINE_FONTS=ON
+cmake --build build --config Release --parallel
+```
+
 ## Use
 
 ```bash
@@ -197,6 +208,10 @@ With `--input -`, HyperDRC reads the board from standard input. It then finds no
 | `--keep-nets` | | Keep every track's and via's net as in the file (KiCad gives them the net of the pads they touch first). |
 | `--only TYPES` | all types | Check only these finding types (a list with commas). Repeatable. The reader skips the items that no selected check uses. `--help` lists the types. |
 | `--skip TYPES` | | Check all types (or those of `--only`) except these. Repeatable. |
+| `--font FACE=FILE` | | Map outline font `FACE` to exact font `FILE` (repeatable, requires `-DHD_OUTLINE_FONTS=ON`). |
+| `--font-file FILE` | | Add exact outline font `FILE` without system fonts (repeatable, requires `-DHD_OUTLINE_FONTS=ON`). |
+| `--font-dir DIR` | | Add outline font files from `DIR` without system fonts (repeatable, requires `-DHD_OUTLINE_FONTS=ON`). |
+| `--fontconfig` | | Resolve outline fonts with system Fontconfig as KiCad 10.0.9 does (needs `-DHD_OUTLINE_FONTS=ON`). |
 | `--threads N` | all cores | Threads for reading and checking (reading uses 8 at most by default, and one for a file below 4 MiB). The output is identical for any N. |
 | `--max-print N` | 20 | Violations listed on stdout (0 = none). |
 | `--max-per-type N` | no limit | List only the first N findings of each type, in the report and on stdout (0 = none, only their number). The report gives the number removed for each type (`removed`). `counts` and the exit code still cover all the findings. |

@@ -669,6 +669,30 @@ thread. Other jobs ran on the same Mac. The small differences can include noise.
 | CM5_MINIMA_3 | 31.026 | 30.810 | −0.7% |
 | tinytapeout-demo | 31.191 | 31.463 | +0.9% |
 
+### Optional outline fonts
+
+On 2026-12-27, we compared the port of item 11 with KiCad 10.0.9 on macOS.
+The default build matched 44 findings on six fixtures and 39 on
+`tinytapeout-demo`. With exact font files, the optional build matched 49 and
+41 respectively. Neither run had a missed finding, an extra finding or a
+severity difference in scope. The fixtures were `text_dims`, `text_properties`,
+`glyph_stroke`, `glyph_angles`, `arc_short_and_glyphs` and `creep_copper_text`.
+We used Arial for `glyph_angles`. We mapped FreeMono to Andale Mono and
+Liberation Mono to Courier New on the demo board. System Fontconfig also
+gave 41 matches on that board.
+
+We alternated three Release builds with Apple Clang 21 on the same Mac.
+Each used one thread, `--all-track-errors` and `--creepage-kicad`. We gave
+no font options to any build. The reports agreed after we removed the run
+fields. The table gives median process CPU time in ms for 11 runs after
+one warm-up per build. It includes startup. Other builds ran at the same
+time, so small differences can include noise.
+
+| Board | Batch 7 (`8cc2bb4b`) | Fonts OFF | Change | Fonts ON | Change |
+|---|---:|---:|---:|---:|---:|
+| text_dims | 2.889 | 3.046 | +5.4% | 7.902 | +173.5% |
+| tinytapeout-demo | 63.618 | 64.031 | +0.6% | 70.712 | +11.2% |
+
 ## Copper graphics, text and routing on Linux
 
 On 2026-12-27, we ran `tools/bench_history.py` on the KiCad 10.0.9 demo files.

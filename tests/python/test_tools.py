@@ -46,6 +46,44 @@ class Proc:
 
 
 class ScanTests(unittest.TestCase):
+    def test_glyph_angles(self):
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        import make_boards
+        board = make_boards.glyph_angles()
+        with open(os.path.join(make_boards.HERE, "glyph_angles.kicad_pcb"), encoding="utf-8") as f:
+            self.assertEqual(board.pcb(), f.read())
+        scope = bench.checked_uuids(board.pcb())
+        self.assertEqual(len(scope.text), 9)
+        self.assertEqual(len(scope.outline_fonts), 7)  # Two literal boxes have matching angles.
+
+    def test_compare_resolved_outline_fonts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            uid = "00000000-0000-4000-8000-000000000001"
+            pcb = os.path.join(tmp, "outline.kicad_pcb")
+            with open(pcb, "w", encoding="utf-8") as f:
+                f.write('(kicad_pcb (gr_text "X" (uuid "%s") (effects (font (face "Arial")))))' % uid)
+            krep = os.path.join(tmp, "outline.kicad.json")
+            with open(krep, "w", encoding="utf-8") as f:
+                json.dump(kicad_report(pcb, violations=[
+                    {"type": "text_thickness", "severity": "warning", "items": [{"uuid": uid}]}]), f)
+
+            def fake_run(cmd, **_kw):
+                out_path = cmd[cmd.index("--report") + 1]
+                unchecked = 0 if "--fontconfig" in cmd else 1
+                viols = [{"type": "text_thickness", "severity": "warning", "items": [{"uuid": uid}]}] if unchecked == 0 else []
+                with open(out_path, "w", encoding="utf-8") as f:
+                    json.dump({"seconds": 0.01, "stats": {"text_thickness_unchecked": unchecked}, "violations": viols}, f)
+                return subprocess.CompletedProcess(cmd, 2 if viols else 3, "", "")
+
+            row_fc = bench.bench_board(pcb, "hd", tmp, extra=("--fontconfig",), runner=fake_run, kicad_reports=tmp)
+            self.assertEqual(row_fc["compare"]["both"], 1)
+            self.assertEqual(row_fc["compare"]["missed"], 0)
+            self.assertEqual(row_fc["compare"]["extra"], 0)
+            for flags in ((), ("--font-file", "other.ttf")):
+                row = bench.bench_board(pcb, "hd", tmp, extra=flags, runner=fake_run, kicad_reports=tmp)
+                self.assertEqual(row["compare"]["both"], 0)
+                self.assertEqual(row["ledger"]["by_type"], {"text_thickness": {"warning": 1}})
+
     def test_cached_box_thickness(self):
         box = ('(gr_text_box "A" (angle 90) (uuid b) (effects (font (face "FreeMono")))'
                ' (render_cache "A" 90.0 (polygon (pts (xy 0 0) (xy 1 0) (xy 0 1)))))')

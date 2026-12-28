@@ -1037,6 +1037,12 @@
         "unconnected_items/error": 2
       }
     },
+    "glyph_angles": {
+      "why": "KiCad compares the saved angle with the exact angle of the text box. It keeps the wide square for equal angles. It regenerates the thin letter I for 0 versus 360 degrees and the reverse, with and without spaces. Plain text at 37 degrees gives the fifth warning.",
+      "kicad": {
+        "text_thickness/warning": 5
+      }
+    },
     "glyph_stroke": {
       "why": "The three crossbars of the saved letters H are 1, 10 and 12 nm wider than the 0.1 mm limit. After KiCad shrinks the outlines, it splits the first two crossbars and reports two thin strokes. The last letter stays in one piece.",
       "kicad": {

@@ -4510,6 +4510,21 @@ def text_properties():
     return b
 
 
+def glyph_angles():
+    """KiCad compares the saved angle before it normalises the angle for drawing."""
+    b = Board("glyph_angles", rules={"min_text_height": 0.75, "min_text_thickness": 0.3})
+    b.outline(0, 0, 60, 65)
+    for x, text in [(5, "I"), (30, "I I")]:
+        for y, angle, saved in [(4, 0, 0), (17, 0, 360), (30, 360, 0), (43, 360, 360)]:
+            pts = " ".join(f"(xy {x + dx} {y + dy})" for dx, dy in [(3, 3), (6, 3), (6, 6), (3, 6)])
+            b.raw(f'\t(gr_text_box "{text}" (start {x} {y}) (end {x + 20} {y + 10}) (angle {angle}) '
+                  f'(layer "F.SilkS") (uuid "{b.uuid()}") (effects (font (face "Arial") (size 1 1))) '
+                  f'(render_cache "{text}" {saved} (polygon (pts {pts}))))')
+    b.raw(f'\t(gr_text "I" (at 10 58 37) (layer "F.SilkS") (uuid "{b.uuid()}") '
+          '(effects (font (face "Arial") (size 1 1))))')
+    return b
+
+
 def glyph_stroke():
     """Check three saved outlines of the letter H against the same stroke limit."""
     b = Board("glyph_stroke", dru="""(version 1)
@@ -6515,7 +6530,7 @@ BOARDS = ARC_BOARDS + [
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,
     tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
     post_machining, via_centre, via_stack_centre, via_stack_layers, via_stack_order, via_drill_order, via_class_drill, via_bus_drill,
-    via_drill_limits, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_pads, severities, severity_exclusion,
+    via_drill_limits, glyph_angles, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_pads, severities, severity_exclusion,
     slivers, sliver_limits, zones_intersect, zone_footprints, zone_mixed, zone_tip, connection_width,
 ] + CREEPAGE_BOARDS
 

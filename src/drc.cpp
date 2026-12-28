@@ -5746,7 +5746,9 @@ struct Checker {
 
     // DRC_TEST_PROVIDER_TEXT_DIMS and DRC_TEST_PROVIDER_TEXT_MIRRORING
     // visit the same visible items. Only mirroring requires an enabled layer.
-    void text_checks(DrcResult& result) const {
+    void text_checks(DrcResult& result, const FontOptions& fonts) const {
+        std::unique_ptr<OutlineFontRenderer> font_renderer;
+        if (fonts.enabled()) font_renderer = std::make_unique<OutlineFontRenderer>(fonts);
         for (std::size_t i = 0; i < board.texts.size(); ++i) {
             const Text& t = board.texts[i];
             RuleItem item;
@@ -5780,16 +5782,47 @@ struct Checker {
                 if (c == Constraint::TextThickness && t.outline) {
                     const double minimum = rule.min.value_or(0);
                     if (minimum <= 0) continue;
-                    if (t.glyphs.empty() || !std::isfinite(minimum) || minimum > INT32_MAX) {
+                    if (!std::isfinite(minimum) || minimum > INT32_MAX) {
+                        ++result.text_thickness_unchecked;
+                        continue;
+                    }
+                    const auto min_nm = static_cast<std::int32_t>(minimum);
+                    if (!t.glyphs.empty()) {
+                        try {
+                            for (const auto& glyph : t.glyphs) {
+                                if (polyset::thin_glyph(glyph, min_nm)) {
+                                    report(type, 0, minimum, rule);
+                                    break;
+                                }
+                            }
+                        } catch (const std::runtime_error&) {
+                            ++result.text_thickness_unchecked;
+                        }
+                        continue;
+                    }
+                    if (!font_renderer) {
                         ++result.text_thickness_unchecked;
                         continue;
                     }
                     try {
-                        for (const auto& glyph : t.glyphs) {
-                            if (polyset::thin_glyph(glyph, static_cast<std::int32_t>(minimum))) {
-                                report(type, 0, minimum, rule);
-                                break;
+                        bool use_saved_cache = false;
+                        const auto rendered = font_renderer->render_text(t, &use_saved_cache);
+                        if (use_saved_cache && t.unverified_cache) {
+                            for (const auto& glyph : t.unverified_cache->glyphs) {
+                                if (polyset::thin_glyph(glyph, min_nm)) {
+                                    report(type, 0, minimum, rule);
+                                    break;
+                                }
                             }
+                        } else if (rendered) {
+                            for (const auto& glyph : *rendered) {
+                                if (polyset::thin_glyph(glyph, min_nm)) {
+                                    report(type, 0, minimum, rule);
+                                    break;
+                                }
+                            }
+                        } else {
+                            ++result.text_thickness_unchecked;
                         }
                     } catch (const std::runtime_error&) {
                         ++result.text_thickness_unchecked;
@@ -7762,7 +7795,7 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
     {
         StageTimer t(times, Stage::SingleItemChecks);
         ResolveCache cache = ck.make_cache();
-        if (parts.text) ck.text_checks(res);
+        if (parts.text) ck.text_checks(res, opt.fonts);
         const auto single_start = res.violations.size();
         const bool reuse_single =
             edits && saved && !saved->unchecked && group_reusable(CheckGroup::SingleItem, CheckReach::PairDistance);

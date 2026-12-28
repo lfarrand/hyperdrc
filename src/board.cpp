@@ -2304,40 +2304,55 @@ private:
         read_text(text ? *text : n, fp, place, &n);
     }
 
-    // In 10.0.9 parsePCB_TEXT clears the cache by setting visibility on
-    // board text and angle on footprint text. A board text box keeps it.
-    // LinebreakText can insert breaks at spaces. Without font metrics we can
-    // verify the shown text only for literal lines with no spaces.
-    static PolySet box_glyphs(const SNode& n, const Text& t) {
-        if (t.value.empty() || t.value.find_first_of(" \t\r{}\\") != std::string::npos ||
-            t.value.find("<<<ESC_DOLLAR:") != std::string::npos || t.value.find("<<<ESC_AT:") != std::string::npos)
-            return {};
+    // Parse a trailing (render_cache text angle (polygon ...) ...) node into
+    // glyphs, returning false if absent, not the last child, or malformed.
+    static bool parse_render_cache_node(const SNode& n, std::string& text, double& angle, PolySet& glyphs) {
         const SNode* cache = n.find("render_cache");
-        if (!cache || cache != &n.items.back() || cache->size() < 4 || cache->atom_at(1) != t.value ||
-            cache->number_at(2) != t.angle)
-            return {};
-        PolySet glyphs;
+        if (!cache || cache != &n.items.back() || cache->size() < 4 || cache->items[1].is_list || cache->items[2].is_list)
+            return false;
+        text = cache->atom_at(1);
+        angle = cache->number_at(2);
+        glyphs.clear();
         for (std::size_t i = 3; i < cache->size(); ++i) {
             const SNode& polygon = cache->items[i];
-            if (polygon.head() != "polygon" || polygon.size() < 2) return {};
+            if (polygon.head() != "polygon" || polygon.size() < 2) return false;
             auto& glyph = glyphs.emplace_back();
             for (std::size_t j = 1; j < polygon.size(); ++j) {
                 const SNode& pts = polygon.items[j];
-                if (pts.head() != "pts") return {};
+                if (pts.head() != "pts") return false;
                 auto& ring = j == 1 ? glyph.outline : glyph.holes.emplace_back();
                 for (std::size_t k = 1; k < pts.size(); ++k) {
                     const SNode& xy = pts.items[k];
-                    if (xy.head() != "xy" || xy.size() != 3) return {};
+                    if (xy.head() != "xy" || xy.size() != 3) return false;
                     const Vec p = point(xy);
-                    if (p.x < INT32_MIN || p.x > INT32_MAX || p.y < INT32_MIN || p.y > INT32_MAX) return {};
+                    if (p.x < INT32_MIN || p.x > INT32_MAX || p.y < INT32_MIN || p.y > INT32_MAX) return false;
                     const polyset::Point q{static_cast<std::int32_t>(p.x), static_cast<std::int32_t>(p.y)};
                     if (ring.empty() || ring.back() != q) ring.push_back(q);
                 }
                 if (ring.size() > 1 && ring.back() == ring.front()) ring.pop_back();
-                if (ring.size() < 3) return {};
+                if (ring.size() < 3) return false;
             }
         }
-        return glyphs;
+        return !glyphs.empty();
+    }
+
+    // In 10.0.9 parsePCB_TEXT clears the cache by setting visibility on
+    // board text and angle on footprint text. A board text box keeps it.
+    // LinebreakText can insert breaks at spaces. Without font metrics we can
+    // verify the shown text only for literal lines with no spaces.
+    static void read_box_render_cache(const SNode& n, Text& t) {
+        std::string cache_text;
+        double cache_angle = 0;
+        PolySet glyphs;
+        if (!parse_render_cache_node(n, cache_text, cache_angle, glyphs)) return;
+        const bool literal_no_break =
+            !t.value.empty() && t.value.find_first_of(" \t\r{}\\") == std::string::npos &&
+            t.value.find("<<<ESC_DOLLAR:") == std::string::npos && t.value.find("<<<ESC_AT:") == std::string::npos;
+        if (literal_no_break && cache_text == t.value && cache_angle == t.angle) {
+            t.glyphs = std::move(glyphs);
+        } else {
+            t.unverified_cache = Text::RenderCache{std::move(cache_text), cache_angle, std::move(glyphs)};
+        }
     }
 
     // parseEDA_TEXT stores height first. GetEffectiveTextPenWidth uses width
@@ -2436,6 +2451,8 @@ private:
                     width = std::clamp(width, 1000.0, 250000000.0);
                 }
                 if (const auto* pen = font->find("thickness")) t.thickness = size_of(*pen);
+                if (const auto* ls = font->find("line_spacing"); ls && ls->size() > 1 && !ls->items[1].is_list)
+                    t.line_spacing = ls->number_at(1);
                 if (const auto* face = font->find("face"); face && !face->atom_at(1).empty()) {
                     t.font = face->atom_at(1);
                     t.outline = !t.font.starts_with("KiCad Font");
@@ -2460,7 +2477,45 @@ private:
         t.pen = t.thickness;
         if (t.thickness <= 1) t.thickness = std::round(width / (t.bold ? 5 : 8));
         t.thickness = std::min(t.thickness, std::round(std::min(t.height, width) / 4));
-        if (t.outline && fp < 0 && n.head() == "gr_text_box") t.glyphs = box_glyphs(n, t);
+        if (t.kind == Text::Box || t.kind == Text::Cell) {
+            auto norm360 = [](double a) {
+                a = std::fmod(a, 360.0);
+                if (a < 0) a += 360.0;
+                return a == 360.0 ? 0.0 : a;
+            };
+            t.box_angle = fp >= 0 ? norm360(t.angle + place.angle) : norm360(t.angle);
+            if (const auto* pts = n.find("pts")) {
+                t.box_is_poly = true;
+                for (const auto& xy : pts->items)
+                    if (xy.head() == "xy" && xy.size() == 3) t.box_pts.push_back(place(point(xy)));
+                t.has_box_geom = !t.box_pts.empty();
+            } else if (const auto* start = n.find("start"); start && n.find("end")) {
+                const Vec s = point(*start), e = point(*n.find("end"));
+                const double rot = norm360(place.angle);
+                const bool cardinal = rot == 0.0 || rot == 90.0 || rot == 180.0 || rot == 270.0;
+                if (cardinal) {
+                    t.box_start = place(s);
+                    t.box_end = place(e);
+                } else {
+                    t.box_is_poly = true;
+                    t.box_pts = {place({s.x, s.y}), place({e.x, s.y}), place({e.x, e.y}), place({s.x, e.y})};
+                }
+                t.has_box_geom = true;
+            }
+            if (const auto* margins = n.find("margins"); margins && margins->size() >= 5) {
+                t.margin_left = coord(*margins, 1);
+                t.margin_top = coord(*margins, 2);
+                t.margin_right = coord(*margins, 3);
+                t.margin_bottom = coord(*margins, 4);
+            } else {
+                double stroke_w = -1;
+                if (const auto* stroke = n.find("stroke"))
+                    if (const auto* w = stroke->find("width")) stroke_w = coord(*w, 1);
+                const double legacy = std::round(stroke_w / 2.0) + std::round(t.height * 0.75);
+                t.margin_left = t.margin_top = t.margin_right = t.margin_bottom = legacy;
+            }
+        }
+        if (t.outline && fp < 0 && n.head() == "gr_text_box") read_box_render_cache(n, t);
         b_.texts.push_back(std::move(t));
     }
 

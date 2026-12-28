@@ -57,6 +57,7 @@ nanometre, and every value read from a file is rounded to one).
 | `json.hpp/.cpp`, `rules.hpp/.cpp`, `project.hpp/.cpp` | The `.kicad_pro` reader: constraints, net classes, assignments, patterns, priorities, diff pair gaps, tuning profiles and severities. |
 | `checks.hpp/.cpp` | The table of checks: each finding type and the item kinds that its check reads. A selection of checks (`CheckSet`). |
 | `exclusions.hpp/.cpp` | The `drc_exclusions` of the project: the text that KiCad writes for a marker, in both forms. |
+| `outline_font.hpp/.cpp` | Optional KiCad 10.0.9 outline-font renderer (`-DHD_OUTLINE_FONTS=ON`): exact font file and Fontconfig matching, HarfBuzz shaping, FreeType decomposition at 1152 dpi, Bezier flattening, markup and `LinebreakText`. Compiles as a fail-closed stub with zero external dependencies when OFF. |
 | `drc.hpp/.cpp` | The checker. |
 | `creepage.hpp/.cpp` | The creepage engine: the shortest path along both faces and the walls between two conductors, exact, by a reflex-only bitangent visibility graph, cardinal-split exact circular-arc runs, overlapping-obstacle checks, and Dijkstra; a `Network` of many conductors for many searches. |
 | `creepage_board.hpp/.cpp` (internal) | The board as the engine sees it: Edge.Cuts loops (classified by non-crossing containment, with overlapping polygonal cutouts merged for physical walls and malformed outer outlines flagged fail-closed) and unplated holes as the body, exact arc runs for physical boundaries, and copper as pieces. |
@@ -377,19 +378,23 @@ outline font thickness.
 
 KiCad 10.0.9 keeps the `render_cache` of a board text box if its text, angle, font,
 offset and mirror state match. `parseRenderCache` sets the offset to zero and copies
-the mirror state. `ResolveFont` attaches the font to the cache. HyperDRC accepts a
-final cache with the same literal text and angle. Each line must have no spaces.
-Otherwise `LinebreakText` needs font metrics to decide where to break the line.
-Escapes, variables, unsupported outlines and missing glyphs keep a positive minimum
-incomplete. `tools/bench.py` compares thickness for the supported boxes.
+the mirror state. `ResolveFont` attaches the font to the cache. Without an outline font
+renderer, HyperDRC accepts a final cache with the same literal text and angle when each
+line has no spaces. The angle comparison uses the value in the file. In
+`glyph_angles`, 0 and 360 degrees give different cache keys. For lines with spaces,
+`LinebreakText` needs font metrics to decide where to break the line. Without a renderer,
+escapes, variables and missing glyphs keep a positive minimum incomplete.
+`tools/bench.py` compares thickness for the supported boxes, and for
+all outline text when font options resolve every item (`text_thickness_unchecked == 0`).
 
 Each cached polygon is one glyph. Its first point list is the outline. The other
-lists are holes. For a positive minimum, `thin_glyph` follows
+lists are holes. A regenerated glyph (`OUTLINE_GLYPH`) can hold several outlines and holes
+in one `PolySet` (for example `i` or `%`). For a positive minimum, `thin_glyph` follows
 `DRC_TEST_PROVIDER_TEXT_DIMS`. It shrinks the glyph by half the minimum in whole
-nanometres with square joins and simplifies it. A change in the number of outlines
+nanometres with square joins and simplifies it. A change in the total number of outlines
 or holes is a finding. Otherwise it expands the result by the same distance and
 unites the paths with positive winding. For nonzero original area, a change of
-more than 10% is a finding. The first failing glyph gives one finding for the box.
+more than 10% is a finding. The first failing glyph gives one finding for the text item.
 
 `parsePCB_TEXT` calls `SetVisible` on plain board text. Footprint placement sets the
 text angle. Both operations clear the saved glyphs. In a test with KiCad 10.0.9,
@@ -397,13 +402,32 @@ changing the width in the cache changed the answer for a board text box only.
 On macOS, KiCad selected Andale Mono Regular for FreeMono on `tinytapeout-demo`.
 It reported two warnings for the multiline labels on the front silkscreen.
 
-To regenerate these glyphs, KiCad uses Fontconfig to select a font file and face
-from installed and embedded fonts. The file, face index, style and fallback settings
-can differ by platform. HarfBuzz shapes each run of text. FreeType loads the glyphs
-at 1152 dpi. KiCad applies synthetic styles when necessary, converts the curves
-to contours, places and rotates the points, and assigns holes by containment.
-A missing character can produce a replacement outline. The file alone does not
-specify these results. HyperDRC does not load system fonts or substitute faces.
+The default build (`-DHD_OUTLINE_FONTS=OFF`) does not link FreeType, HarfBuzz or
+Fontconfig. It never loads system fonts or substitutes faces.
+
+With `-DHD_OUTLINE_FONTS=ON`, `src/outline_font.cpp` renders outline fonts as KiCad
+10.0.9 does.
+
+- **Exact font files (`--font FACE=FILE`, `--font-file FILE`, `--font-dir DIR`).** Each
+  option loads only the named files or directories into an isolated Fontconfig
+  configuration (`FcConfigCreate`) with no system fonts. A missing, unreadable, corrupt or
+  non-scalable font file fails the run with an error. For `--font-file` and `--font-dir`,
+  cross-family substitution is rejected and the text item stays unchecked (fail closed).
+  For `--font FACE=FILE`, an explicitly mapped substitute file is accepted with KiCad's
+  family-prefix rule for synthetic styles.
+- **System Fontconfig (`--fontconfig`).** This option enables system font matching
+  and substitution (`FcInitLoadConfigAndFonts`). The result depends on the installed fonts.
+- **Shaping and glyph geometry.** HarfBuzz shapes each text run. FreeType loads glyphs at
+  1152 dpi with `faceSize = 1433` (and `917` for sub/superscripts), applies synthetic bold
+  (`FT_Outline_Embolden`) or 12-degree synthetic italic when KiCad does, flattens quadratic
+  and cubic Bezier curves with KiCad's error limit of 2.0, places, mirrors and rotates each
+  contour point with integer truncation, and assigns holes by KiCad's `PointInside` ray
+  test. Board text boxes and table cells run `LinebreakText` before checking whether a
+  saved `render_cache` still matches. Dimensions and unresolved text variables stay fail-closed.
+- **Determinism.** Without font options, even an `-DHD_OUTLINE_FONTS=ON` build stays
+  fail-closed and never reads system fonts. With font options, each `OutlineFontRenderer`
+  owns its FreeType and Fontconfig handles and produces byte-identical reports at any
+  thread count.
 
 ## Connectivity
 

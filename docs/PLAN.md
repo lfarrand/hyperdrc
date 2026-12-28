@@ -361,7 +361,7 @@ Open. None blocks work: build on the working assumption.
 | Air clearance through a slot, in three dimensions | Not planned. Creepage is a distance on the surface, and KiCad has no such check. | Lee wants it. |
 | Who sends the package of item 50 to KiCad's official repository, and who pushes the tag of item 111? | Lee. The agent builds and tests the package and prepares the release notes. | — |
 | Does the `mps-board` job stay report-only? | Yes (`continue-on-error`), as today. | Lee wants a difference on that board to fail the run. |
-| How should HyperDRC handle text without valid saved glyphs (item 11)? | **Decided by Lee, 2026-12-27: add optional support for exact font files with FreeType, HarfBuzz and Fontconfig. Keep the default build independent.** Item 11 stays `in progress` while optional font support is prepared separately. | Lee wants outline fonts required in the default build or omitted. |
+| How should HyperDRC handle outline-font text without valid saved glyphs (item 11)? | **Decided by Lee, 2026-12-27: add optional support for exact font files with FreeType, HarfBuzz and Fontconfig. Keep the default build independent.** Enable with `-DHD_OUTLINE_FONTS=ON`. Supply exact files with `--font`, `--font-file` or `--font-dir`, or opt into system matching with `--fontconfig`. Without font options, unresolved outline fonts stay fail-closed. | — |
 | How should HyperDRC handle long net-class regexes (more than 256 Unicode characters, item 85)? | **Decided by Lee, 2026-12-27: keep the bounded O(P+N) iterative fast path and fail closed (exit 3) on other long patterns, with no new third-party regex dependency.** | Lee approves a third-party regex library or wants a different limit. |
 | Measure physical-mode creepage fixtures in `tools/compared_coverage.py` (item 113)? | **Decided by Lee, 2026-12-27: yes.** Run fixtures that have a creepage rule in the physical model inside `tools/compared_coverage.py`, and keep KiCad comparisons strictly in `--creepage-kicad` mode. | — |
 
@@ -383,7 +383,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | in progress |
 | 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | in progress |
 | 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/graphic.cpp`, `src/drc.cpp` | none | in progress |
-| 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10 | in progress |
+| 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/outline_font.cpp` | 10 | in progress |
 | 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
 | 13 | Courtyard checks | agent, CI | `src/courtyard.cpp`, `src/areas.cpp`, `src/drc.cpp` | none | in progress |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
@@ -1349,11 +1349,17 @@ KiCad 10.0.9 also tests the shapes of characters in outline fonts.
 It checks visible fields, text boxes, dimensions and board table cells. For an outline
 font, HyperDRC uses the polygon operations of item 79 on verified saved glyphs in board
 text boxes. The fixture `text_dims` checks a lost stroke, a change in area and a lost hole.
-If KiCad regenerates the glyphs, a positive minimum keeps the check incomplete.
-On macOS, KiCad 10.0.9 substituted Andale Mono Regular for FreeMono. The two thickness
-findings on `tinytapeout-demo` stay in the comparison ledger. The remaining work needs
-the same resolved font, shaping and glyph geometry as KiCad (see `ARCHITECTURE.md`).
-Item 12 covers copper text geometry. Keep this item open for the remaining work and CI.
+With `-DHD_OUTLINE_FONTS=ON`, HyperDRC also renders outline glyphs with FreeType, HarfBuzz
+and Fontconfig using exact font files (`--font`, `--font-file`, `--font-dir`) or system
+Fontconfig (`--fontconfig`). The default build (`-DHD_OUTLINE_FONTS=OFF`) stays independent
+with none of these libraries. Without a resolved font or verified saved glyphs, a positive
+minimum keeps the check incomplete. The `glyph_angles` fixture checks a 37-degree
+rotation and the difference between 0 and 360 degrees in the saved cache.
+On macOS, the local build with exact font files matched all 41 findings in scope
+on `tinytapeout-demo`, including both `FreeMono` silkscreen warnings.
+The `outline-fonts` CI job builds and tests the optional configuration. It also
+checks line coverage and runs the font fuzzer. Item 12 covers copper text geometry.
+Keep this item open until CI verifies the optional build.
 
 **Do:**
 - Read `gr_text`, `fp_text`, `gr_text_box`, footprint `property` text and dimension text on

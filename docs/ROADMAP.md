@@ -72,8 +72,9 @@ Items 1 to 20 (planned 2026-11-18):
   isolated copper and starved thermals. Items 7 to 9 await CI.
 - **D. Copper graphics and text** (10 to 12). Item 10 awaits CI and the
   `mps-board` summary. HyperDRC checks text
-  height, mirroring and stroke thickness. Item 11 remains open for outline
-  fonts when KiCad regenerates the glyphs. Copper text geometry awaits item 11.
+  height, mirroring and stroke thickness. The optional build can regenerate
+  outline glyphs from font files. Item 11 awaits the `outline-fonts` CI job.
+  Item 12 covers copper text geometry.
 - **E. Courtyards** (13, in progress): `courtyards_overlap`, `pth_inside_courtyard`,
   `npth_inside_courtyard`, `malformed_courtyard`, `missing_courtyard`, and the
   `courtyard_clearance` custom rule constraint.
@@ -214,7 +215,7 @@ KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
 | `silk_edge_clearance` | item 19 |
 | `silk_overlap` | item 19 |
 | `text_height` | checked |
-| `text_thickness` | checked (Stroke fonts and verified saved glyphs in board text boxes. A positive minimum with unresolved glyphs makes the check incomplete.) |
+| `text_thickness` | checked (Stroke fonts, verified saved glyphs in board text boxes, and optional outline font files (-DHD_OUTLINE_FONTS=ON). A positive minimum with unresolved glyphs makes the check incomplete.) |
 | `length_out_of_range` | checked |
 | `skew_out_of_range` | checked |
 | `too_many_vias` | checked |

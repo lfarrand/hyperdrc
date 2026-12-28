@@ -706,13 +706,21 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - `text_height` and `text_thickness` check visible text. The default silkscreen
   limits are 0.8 mm and 0.08 mm. Set `min_text_height` and `min_text_thickness`
   in the project or use custom minimum and maximum rules. A minimum of zero is valid.
-  HyperDRC checks the effective pen width of the stroke font. For an outline font,
-  it checks the saved glyphs in a board text box if the text and angle match.
-  Each line must have one literal word with no spaces, tabs, escapes or variables.
-  KiCad regenerates glyphs for plain board text and footprint text. Use KiCad for
-  those items and for boxes without a valid cache. The report gives the number
-  of visible items in `stats.texts`. The field `stats.text_thickness_unchecked`
-  counts items with a positive minimum for which the glyph check is incomplete.
+  HyperDRC checks the effective pen width of the stroke font. For an outline font
+  in the default build, HyperDRC checks the saved glyphs in a board text box when
+  the text and angle match and each line has one literal word with no spaces, tabs,
+  escapes or variables. Build with `-DHD_OUTLINE_FONTS=ON` (FreeType, HarfBuzz and
+  Fontconfig) to render outline glyphs for plain board text, footprint text, fields,
+  text boxes and table cells. Supply exact font files with `--font FACE=FILE`,
+  `--font-file FILE` or `--font-dir DIR`. You can repeat each option. Only
+  `--fontconfig` allows the use of system fonts. If the specified file does
+  not exist, the command exits with code 1. If the file does not contain the
+  requested family, `--font-file` leaves that family unresolved. Use
+  `--font FACE=FILE` to specify a substitute.
+  Without a resolved font or verified cache, a positive minimum keeps the check
+  incomplete. The report gives the number of visible items in `stats.texts`. The
+  field `stats.text_thickness_unchecked` counts items with a positive minimum for
+  which the glyph check is incomplete.
 - `mirrored_text_on_front_layer` and `nonmirrored_text_on_back_layer` check
   the enabled outer copper, silkscreen, mask and fabrication layers.
 - Vias and pads with "remove unused layers" have copper only where something of their net

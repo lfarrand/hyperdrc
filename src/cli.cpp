@@ -79,7 +79,8 @@ from via centres. Finds dangling tracks and vias and missing connections in each
 for isolated copper and starved thermal reliefs in stored fills, minimum and maximum via
 counts for each net selected by a via_count rule, and for differential pairs checks the gap
 between coupled tracks or arcs and the maximum uncoupled length. Checks text height, stroke
-thickness and mirroring. Outline font thickness needs verified saved glyphs in a board text box.
+thickness and mirroring. Outline font thickness uses verified saved glyphs in a board text box,
+or exact font files when built with -DHD_OUTLINE_FONTS=ON.
 Checks the board outline for gaps, crossings and text, and checks footprint types and net-tie
 pad groups (enable footprint_type_mismatch in the project to check footprint types).
 The report marks the check incomplete for unread copper, missing glyphs when a positive
@@ -182,6 +183,14 @@ Other options:
   --pollution-degree 1|2|3  set X to 250, 1000 or 1500 micrometres (IEC 60664-1).
                             Use only one of these two physical model options.
   --no-creepage             don't check creepage (its custom rules are then not applied)
+  --font FACE=FILE          map outline font FACE to exact font FILE (repeatable;
+                            requires a build with -DHD_OUTLINE_FONTS=ON)
+  --font-file FILE          add exact outline font FILE without system fonts (repeatable;
+                            requires a build with -DHD_OUTLINE_FONTS=ON)
+  --font-dir DIR            add outline font files from DIR without system fonts (repeatable;
+                            requires a build with -DHD_OUTLINE_FONTS=ON)
+  --fontconfig              resolve outline fonts with system Fontconfig as KiCad 10.0.9 does
+                            (requires a build with -DHD_OUTLINE_FONTS=ON)
   --threads N               threads for reading and checking (default: all cores, up to 8 to
                             read; output is the same for any N)
   --max-print N             violations listed on stdout (default 20, 0 = none)
@@ -274,6 +283,7 @@ struct Options {
     std::optional<double> groove_nm;
     CheckSet checks = CheckSet::all();
     bool selected = false;  // --only or --skip was given
+    FontOptions fonts;
     long max_print = 20;
     std::optional<std::size_t> max_per_type;
     std::optional<unsigned> severities;  // sev:: bits; empty: no --severity option
@@ -410,6 +420,28 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             o.severities = o.severities.value_or(0) | sev::kExclusion;
         } else if (a == "--exit-code-violations") {
             o.exit_code_violations = true;
+        } else if (a == "--font") {
+            if (!value(v)) return usage_error("--font needs FACE=FILE");
+            const auto eq = v.find('=');
+            if (eq == std::string::npos || eq == 0 || eq + 1 == v.size())
+                return usage_error("--font needs FACE=FILE");
+            if (!has_outline_font_support())
+                return usage_error("--font requires a build with -DHD_OUTLINE_FONTS=ON");
+            o.fonts.face_files.emplace_back(v.substr(0, eq), v.substr(eq + 1));
+        } else if (a == "--font-file") {
+            if (!value(v) || v.empty()) return usage_error("--font-file needs a file");
+            if (!has_outline_font_support())
+                return usage_error("--font-file requires a build with -DHD_OUTLINE_FONTS=ON");
+            o.fonts.font_files.push_back(std::move(v));
+        } else if (a == "--font-dir") {
+            if (!value(v) || v.empty()) return usage_error("--font-dir needs a directory");
+            if (!has_outline_font_support())
+                return usage_error("--font-dir requires a build with -DHD_OUTLINE_FONTS=ON");
+            o.fonts.font_dirs.push_back(std::move(v));
+        } else if (a == "--fontconfig") {
+            if (!has_outline_font_support())
+                return usage_error("--fontconfig requires a build with -DHD_OUTLINE_FONTS=ON");
+            o.fonts.use_fontconfig = true;
         } else if (Rules probe; rule_field(probe, a)) {
             double n = 0;
             if (!value(v) || !to_number(v, n) || n < 0 || n > kMaxUm)
@@ -727,6 +759,7 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
         in.no_creepage = o.no_creepage;
         in.creepage_kicad = o.creepage_kicad;
         in.creepage_kicad_groove = o.creepage_kicad_groove;
+        in.fonts = o.fonts;
         in.threads = o.threads;
         in.checks = o.checks;
         in.selected = o.selected;

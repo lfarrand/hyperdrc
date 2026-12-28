@@ -71,3 +71,8 @@ target_link_libraries(fuzz_incremental PRIVATE hd_core)
 target_compile_options(fuzz_incremental PRIVATE -fsanitize=fuzzer,address,undefined)
 target_link_options(fuzz_incremental PRIVATE -fsanitize=fuzzer,address,undefined)
 target_include_directories(fuzz_incremental PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests)
+
+add_executable(fuzz_outline_font fuzz_outline_font.cpp)
+target_link_libraries(fuzz_outline_font PRIVATE hd_core)
+target_compile_options(fuzz_outline_font PRIVATE -fsanitize=fuzzer,address,undefined)
+target_link_options(fuzz_outline_font PRIVATE -fsanitize=fuzzer,address,undefined)

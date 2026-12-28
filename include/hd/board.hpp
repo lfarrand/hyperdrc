@@ -452,19 +452,36 @@ struct DisabledItem {
 // Text metrics are independent of the copper geometry of the characters.
 struct Text {
     enum Kind { Plain, Box, Dimension, Leader, Cell } kind = Plain;
+    struct RenderCache {
+        std::string text;
+        double angle = 0;
+        PolySet glyphs;
+    };
     int layer = -1;  // copper layer or kTechLayer + index into Board::tech_layers
     int footprint = -1, group = -1, line = 0;
     std::string uuid;
     Vec at;
     double height = 0, width = 0, thickness = 0, pen = 0;
+    double line_spacing = 1.0;
     bool mirrored = false, outline = false, bold = false, knockout = false, italic = false;
     bool locked = false, keep_upright = false;
     double angle = 0;
     std::string value, field, font = "KiCad Font";
     std::string_view horizontal = "Center", vertical = "Center";
+    // Text box and table cell geometry in board coordinates, for LinebreakText
+    // and GetDrawPos when optional outline font rendering is active.
+    bool has_box_geom = false;
+    bool box_is_poly = false;
+    Vec box_start, box_end;
+    std::vector<Vec> box_pts;
+    double box_angle = 0;
+    double margin_left = 0, margin_top = 0, margin_right = 0, margin_bottom = 0;
     // parseRenderCache makes a separate outline glyph from each polygon.
     // Empty if KiCad would render the text again or the cache cannot be verified.
     PolySet glyphs;
+    // Saved render_cache on a board text box whose text needs font metrics
+    // (LinebreakText) to verify whether KiCad keeps it or regenerates it.
+    std::optional<RenderCache> unverified_cache;
 };
 
 // A board or footprint drawing used only in the copper sliver check.

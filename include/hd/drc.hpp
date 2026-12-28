@@ -19,6 +19,7 @@
 #include "hd/checks.hpp"
 #include "hd/geometry.hpp"
 #include "hd/netlist.hpp"
+#include "hd/outline_font.hpp"
 #include "hd/rules.hpp"
 
 namespace hd {
@@ -222,6 +223,10 @@ struct DrcOptions {
     std::optional<unsigned> severities;
     // The schematic's netlist, for the schematic parity checks (null: they are not run).
     const Netlist* netlist = nullptr;
+    // Optional outline font files, directories and Fontconfig resolution
+    // (requires -DHD_OUTLINE_FONTS=ON). Empty by default: unresolved outline
+    // glyphs stay fail-closed.
+    FontOptions fonts;
 };
 
 // Items in one cluster in a split net. KiCad can display a zone that

@@ -2591,24 +2591,34 @@ PolySet offset(const PolySet& input, std::int32_t distance, Join join, std::int3
     return offset_impl(input, distance, join, max_error, false);
 }
 
-bool thin_glyph(const Region& glyph, std::int32_t minimum) {
-    // DRC_TEST_PROVIDER_TEXT_DIMS::Run, KiCad 10.0.9. Each cached glyph
-    // has one outline. SHAPE_POLY_SET::Area uses the absolute ring areas.
+bool thin_glyph(const PolySet& glyph, std::int32_t minimum) {
+    // DRC_TEST_PROVIDER_TEXT_DIMS::Run, KiCad 10.0.9. An outline glyph can
+    // have several outlines (such as 'i' or '='). SHAPE_POLY_SET::Area uses
+    // the absolute ring areas.
+    if (glyph.empty()) return false;
     constexpr std::int32_t low_def = 20000;
     const auto half = minimum / 2;
-    const auto inner = simplify(offset({glyph}, -half, Join::Square, low_def));
-    if (inner.size() != 1 || inner.front().holes.size() != glyph.holes.size()) return true;
+    const auto inner = simplify(offset(glyph, -half, Join::Square, low_def));
+    std::size_t holes_before = 0, holes_after = 0;
+    for (const auto& region : glyph) holes_before += region.holes.size();
+    for (const auto& region : inner) holes_after += region.holes.size();
+    if (inner.size() != glyph.size() || holes_after != holes_before) return true;
     auto glyph_area = [](const Region& region) {
         double a = std::abs(kicad_area(region.outline));
         for (const auto& hole : region.holes) a -= std::abs(kicad_area(hole));
         return a;
     };
-    const double before = glyph_area(glyph);
+    double before = 0;
+    for (const auto& region : glyph) before += glyph_area(region);
     if (before == 0) return false;
     const auto restored = offset_impl(inner, half, Join::Square, low_def, true);
     double after = 0;
     for (const auto& region : restored) after += glyph_area(region);
     return std::abs(after - before) / before > 0.1;
+}
+
+bool thin_glyph(const Region& glyph, std::int32_t minimum) {
+    return thin_glyph(PolySet{glyph}, minimum);
 }
 
 namespace {

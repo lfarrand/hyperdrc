@@ -53,7 +53,7 @@
     "silk_edge_clearance": {"status": "planned", "item": 19},
     "silk_overlap": {"status": "planned", "item": 19},
     "text_height": {"status": "checked"},
-    "text_thickness": {"status": "checked", "note": "Stroke fonts and verified saved glyphs in board text boxes. A positive minimum with unresolved glyphs makes the check incomplete."},
+    "text_thickness": {"status": "checked", "note": "Stroke fonts, verified saved glyphs in board text boxes, and optional outline font files (-DHD_OUTLINE_FONTS=ON). A positive minimum with unresolved glyphs makes the check incomplete."},
     "length_out_of_range": {"status": "checked"},
     "skew_out_of_range": {"status": "checked"},
     "too_many_vias": {"status": "checked"},
