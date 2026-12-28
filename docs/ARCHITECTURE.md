@@ -1513,7 +1513,11 @@ placeholder tracks, as KiCad does; one that looks at items might hold, so it cou
 constraint with only a maximum leaves an earlier minimum standing).
 
 Which pairs are searched differs by model. In KiCad's, other copper is passed by, so a pair
-whose nets' boxes are further apart than the largest creepage is dropped. In the physical one
+whose nets' boxes are further apart than the largest creepage is dropped. KiCad uses
+connectivity to get these boxes before it selects a layer. Board graphics, pads, tracks
+and vias on disabled copper layers can extend a box. They add no path on those layers.
+An unplated hole without a ring can supply a path endpoint but does not extend its net's
+box (see `creep_disabled`). In the physical model
 other copper is crossed for free and the direct gap bounds nothing: there the conductors
 (each net, and each floating item) are grouped by chaining those whose boxes are within the
 largest creepage of each other, and only pairs in one group are searched, since a path no
@@ -1601,10 +1605,10 @@ bore removes the pad, the report is incomplete. The physical model marks
 creepage incomplete when nearby copper could give a path down a bore to
 the remaining plating.
 
-Creepage needs all the copper: the reader counts the graphics and visible text on copper
-layers that it doesn't read (`Board::unread_copper`), and the creepage search does not use the
-copper graphics that it does read (`Board::graphics`). The command line reports creepage as not
-fully checked (exit 3) when a creepage rule is applied to a board that has any of these.
+Copper graphics and visible copper text can change a path. The reader counts the
+items it cannot read in `Board::unread_copper`. The path search also omits the
+graphics in `Board::graphics`. If a positive minimum applies and any of these items
+are on enabled copper layers, the command line reports that the check is incomplete.
 
 ## Older file formats
 
