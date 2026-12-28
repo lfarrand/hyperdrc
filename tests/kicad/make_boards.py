@@ -4877,6 +4877,21 @@ def silk_custom_bezier():
     return b
 
 
+def silk_mask_curves():
+    """The healed mask follows curved strokes and leaves the interiors of outlines open."""
+    b = Board("silk_mask_curves", rules={"min_silk_clearance": 0}).outline(0, 0, 40, 20)
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0.1)"
+    for shape in ("gr_arc (start 4 10) (mid 6 8) (end 8 10)",
+                  "gr_curve (pts (xy 12 10) (xy 12 6) (xy 16 6) (xy 16 10))",
+                  "gr_rect (start 20 8) (end 24 12) (fill no)"):
+        b.raw(f'\t({shape} (stroke (width 0.3)) (layer "F.Mask") (uuid "{b.uuid()}"))')
+    b.raw(f'\t(arc (start 28 10) (mid 30 8) (end 32 10) (width 0.3) (layers "F.Cu" "F.Mask") (net 0) (uuid "{b.uuid()}"))')
+    # Cross the strokes, then test only the chords, control polygon or rectangle interior.
+    for x, y in ((6, 8), (14, 7), (22, 8), (30, 8), (6, 10), (14, 6), (22, 10), (30, 10)):
+        b.raw(f'\t(gr_line (start {x} {y - 0.3}) (end {x} {y + 0.3}) (stroke (width 0.05)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
 def silk_healed_1nm():
     """A 1 nm minimum solder mask web width still runs the healed mask check (half_web == 0,
     no deflation)."""
@@ -7480,7 +7495,7 @@ ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search
               full_polygon, full_graphic, full_track, full_pad, full_circle, legacy_arc_copper, copper_bezier_inflection]
 BOARDS = ARC_BOARDS + [
     silk_corner_arc, silk_corner_line, disabled_knockout, silk_joined_outline, outline_cutouts, courtyard_strip, silk_open_outline, silk_edges, silk_mask_ignored, silk,
-    silk_healed, silk_custom_arcs, silk_custom_bezier, silk_healed_1nm, silk_ignore_fallback,
+    silk_healed, silk_mask_curves, silk_custom_arcs, silk_custom_bezier, silk_healed_1nm, silk_ignore_fallback,
     silk_mask_hidden, mask_hidden_text, silk_healed_rotbox, silk_mask_sme, text_comb,
     text_copper, silk_mask_text_error, text_mixed, text_mixed_healed, mask,
     mask_silk_pro, mask_neg_and_text, mask_ignored_silk_dru, mask_noncopper_shape, mask_track_margin,

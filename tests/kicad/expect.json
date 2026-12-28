@@ -1913,6 +1913,13 @@
         "unconnected_items/error": 13
       }
     },
+    "silk_mask_curves": {
+      "why": "KiCad heals solder mask openings along a graphic arc, a cubic Bezier, an unfilled rectangle and an exposed arc track. Silk crossing each stroke is clipped. Silk on the chords, the Bezier control polygon or inside the rectangle is clear.",
+      "kicad": {
+        "silk_over_copper/warning": 4,
+        "track_dangling/warning": 1
+      }
+    },
     "silk_healed_1nm": {
       "why": "A 1 nm minimum solder mask web width (half_web == 0) still runs the healed solder mask check without deflating the united openings.",
       "kicad": {

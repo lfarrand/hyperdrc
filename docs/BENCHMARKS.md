@@ -896,6 +896,9 @@ The test boards in `tests/kicad` include the following cases.
   `silk_open_outline` and `silk_joined_outline` distinguish an open board from a 5 µm gap.
   `outline_cutouts` checks crossing holes and a nested island. `courtyard_strip` tests
   which courtyards have triangles after the 5 µm inset.
+- `silk_mask_curves` checks silk crossing a healed mask along a graphic arc, a cubic
+  Bezier, an unfilled rectangle and an exposed arc track. It also checks the gaps
+  between the strokes and their chords or control points.
 - `creep_disabled` checks the effect of disabled copper on a net's bounding box.
   `zone_query_assertion` checks which zone answer an assertion leaves for clearance and keepouts.
 - `glyph_stroke` checks when a narrow crossbar splits a saved letter H.
