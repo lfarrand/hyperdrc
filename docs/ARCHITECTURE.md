@@ -1388,7 +1388,9 @@ between two shapes of the edge are made once for the board (`GrooveEdge`), and t
 once for each net. A step is permitted when KiCad's `PATH_CONNECTION::isValid` permits it: the
 crossings with the edge are sorted from the largest y to the smallest, and each second gap between
 them must be narrow enough. KiCad also sorts by x, but its test for that is never true, and the port
-keeps this. The square of the width is a 32-bit `int` that overflows. KiCad for Linux and KiCad for
+keeps this. Above 16 crossings, equal heights can change partners in the Linux build of
+KiCad 10.0.9. `order_crossings` reproduces that partition order on every platform
+(`creep_groove_crossings`). The square of the width is a 32-bit `int` that overflows. KiCad for Linux and KiCad for
 macOS extend it to 64 bits in different ways (`GrooveSquare`). When the two values are different,
 the search runs once for each.
 

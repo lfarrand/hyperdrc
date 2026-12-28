@@ -4948,6 +4948,33 @@ def corpus_parity_1():
     return b
 
 
+def creep_groove_vee():
+    """A V in the rim and a triangular hole, both narrower at the tip than the 0.2 mm link."""
+    b = creep_board("creep_groove_vee", "(rule gap (constraint creepage (min 12mm)))\n",
+                    outline=None, rules={"min_groove_width": 0.2})
+    for points in ("(xy 0 0) (xy 7 0) (xy 10 4) (xy 13 0) (xy 40 0) (xy 40 20) (xy 0 20)",
+                   "(xy 30 10) (xy 27 2) (xy 33 2)"):
+        b.raw(f'\t(gr_poly (pts {points}) (stroke (width 0.05) (type default)) '
+              f'(fill no) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    for x, y in ((10, 1), (30, 8)):
+        b.track(x - 4, y, x - 4, y + 1, 0.2, "F.Cu", f"A{x}")
+        b.track(x + 4, y, x + 4, y + 1, 0.2, "F.Cu", f"B{x}")
+    return b
+
+
+def creep_groove_crossings():
+    """At 18 or more equal-y crossings the Linux KiCad build changes their pairings."""
+    b = creep_board("creep_groove_crossings", "(rule gap (constraint creepage (min 3mm)))\n",
+                    rules={"min_groove_width": 0.03})
+    for y, count in ((5, 8), (13, 9), (21, 10)):
+        for i in range(count):
+            x = 10 + 0.15 * i
+            b.outline(x, y, x + 0.02, y + 4)
+        b.track(9, y + 1, 9, y + 3, 0.2, "F.Cu", f"A{count}")
+        b.track(11.8, y + 1, 11.8, y + 3, 0.2, "F.Cu", f"B{count}")
+    return b
+
+
 def creep_groove_limit():
     """KiCad includes equality. The physical model crosses only the first slot."""
     b = creep_board("creep_groove_limit", "(rule gap (constraint creepage (min 2.5mm)))\n",
@@ -5233,7 +5260,8 @@ REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_r
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
                           creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks,
-                          creep_groove, creep_groove_limit, creep_groove_arcs, creep_groove_walls,
+                          creep_groove, creep_groove_crossings, creep_groove_vee, creep_groove_limit,
+                          creep_groove_arcs, creep_groove_walls,
                           creep_groove_guard, creep_groove_open, creep_groove_round,
                           creep_arc_hole, creep_outline_overlap, creep_panel_outside, creep_copper_text,
                           creep_overlap_cutouts,

@@ -173,6 +173,16 @@ class GateTests(Tree):
         for _, args in kicad_runs:
             self.assertIn("--creepage-kicad", args)
 
+    def test_physical_groove_runs_require_their_fixture_rules(self):
+        for name, count in (("creep_slot", 3), ("creep_notch", 2)):
+            board = os.path.join(ROOT, "tests", "kicad", name + ".kicad_pcb")
+            self.assertEqual(len(cc.physical_creepage_options(board)), count)
+            copy = os.path.join(self.tmp, name + ".kicad_pcb")
+            self.write(copy)
+            self.write(os.path.splitext(copy)[0] + ".kicad_dru", "# creepage rule removed")
+            with self.assertRaisesRegex(cc.CoverageError, name + " needs a creepage rule"):
+                cc.run_boards("hd", [copy], self.tmp, self.runner, jobs=1)
+
     def test_invalid_json_report_fails_coverage(self):
         run = self.runner
 

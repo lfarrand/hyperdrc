@@ -1809,6 +1809,30 @@ TEST_CASE("physical grooves: a split side does not change the width", "[creepage
     CHECK(std::abs(shortest(s, 10 * MM).distance - 6 * MM) < kExact);
 }
 
+TEST_CASE("creepage: a groove width preserves the exact circular rim", "[creepage][walls][groove]") {
+    hd::test::Pcb pcb(false);
+    pcb.raw(R"((gr_circle (center 20 20) (end 21 20) (layer "Edge.Cuts")))");
+    const auto body = creep_body(read_board(pcb.str()), 5000, false, true);
+    REQUIRE(body.groove_unchecked.empty());
+    REQUIRE(body.outlines.size() == 1);
+    REQUIRE(body.outline_runs.size() == 1);
+    Surface s;
+    s.outline = body.outlines.front();
+    s.outline_runs = body.outline_runs.front();
+    s.thickness = 0.1 * MM;
+    s.source = {capsule(20.6, 20.4, 20.6, 20.5, 0.05)};
+    s.target = {on(s.source.front(), 1)};
+    const double exact = (0.1 + 2 * (1 - std::hypot(0.6, 0.5) - 0.05)) * MM;
+    for (double width : {0., 30000.}) {
+        s.min_groove_width = width;
+        const auto r = shortest(s, 437953);
+        REQUIRE(r.found);
+        CHECK_FALSE(r.grooves_unchecked);
+        CHECK(std::abs(r.distance - exact) < kExact);
+        continuous(r);
+    }
+}
+
 TEST_CASE("creepage: boundary pruning preserves paths on rounded and filled edges", "[creepage][walls][arcs]") {
     for (const std::string fill : {"none", "solid"}) {
         hd::test::Pcb p(false);

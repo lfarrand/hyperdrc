@@ -397,6 +397,7 @@ class GeneratorTests(Tmp):
             widths.add(width)
             self.assertFalse(any("(radius " in i for i in case.items[:case.fixed]), seed)
             self.assertIn("(rule groove ", case.dru[-1])
+            self.assertNotIn("(net_tie_pad_groups ", case.pcb(), seed)
             self.assertEqual(case.dru[:-1], before.dru)
             new = "\n".join(i for i in case.items if i not in set(before.items))
             kinds |= {k for k in ("(gr_rect ", "(gr_circle ", "(gr_line ", "np_thru_hole circle", "np_thru_hole oval") if k in new}
@@ -408,6 +409,12 @@ class GeneratorTests(Tmp):
         self.assertEqual(len(kinds), 5)
         self.assertEqual(len(sides), 4)
         self.assertTrue(50 <= count <= 100, count)
+
+    def test_second_groove_starts_beyond_the_first(self):
+        # A 1 mm rectangle used to overlap the previous one on seed 51.
+        rects = re.findall(r'gr_rect \(start ([.\d]+) [.\d]+\) \(end ([.\d]+) ', pf.generate(51).pcb())
+        self.assertGreaterEqual(len(rects), 2)
+        self.assertAlmostEqual(float(rects[-1][0]) - float(rects[-2][1]), 0.25)
 
     def test_seeds_of_earlier_nightly_runs_have_no_groove_width(self):
         with open(os.path.join(ROOT, "tools", "parity_seeds.json"), encoding="utf-8") as f:
@@ -705,7 +712,7 @@ class GeneratorTests(Tmp):
         self.assertLessEqual({"segment", "arc", "via", "zone", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve",
                               "gr_text", "gr_text_box", "property", "fp_text", "fp_text_box", "fp_line", "fp_poly", "pad"}, kinds)
 
-    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "groove_rng", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
     def test_faulty_pads_and_net_ties(self):
@@ -2063,11 +2070,13 @@ class KicadVariesTests(Tmp):
         with mock.patch.dict(os.environ, {"GLIBC_TUNABLES": "set.outside=1"}):
             self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", runner))
         self.assertEqual(len(envs), len(pf.VARIANTS))
-        self.assertEqual(envs[0]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
-        self.assertEqual(envs[2]["GLIBC_TUNABLES"], "set.outside=1")      # None: as it is
-        self.assertEqual(envs[3]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=1")
-        self.assertEqual(envs[4]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0")
-        self.assertEqual(envs[8]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        by_length = dict(zip(lengths, (e["GLIBC_TUNABLES"] for e in envs)))
+        self.assertEqual(by_length[1], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        self.assertEqual(by_length[6], "set.outside=1")      # None: as it is
+        self.assertEqual(by_length[10], "glibc.malloc.tcache_count=1")
+        self.assertEqual(by_length[12], "set.outside=1")     # seed 0 on Ubuntu 26.04
+        self.assertEqual(by_length[15], "glibc.malloc.tcache_count=0")
+        self.assertEqual(by_length[45], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
 
     def test_a_severity_difference_is_not_a_match(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]

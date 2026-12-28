@@ -795,14 +795,21 @@ struct Grooves {
 
     explicit Grooves(const Surface& s) {
         const double x = s.min_groove_width;
-        // The board reader converts round holes and slots to capsules. A
-        // caller can also supply exact boundary runs without a polygon.
-        // The groove map cannot infer a width from those runs.
-        if (!s.outline_runs.empty() && s.outline.empty()) unchecked = true;
         face.outline = s.outline;
         face.barriers = s.barriers;
-        join_straights(face.outline);
-        outline(face.outline, x);
+        if (s.outline_runs.empty()) {
+            join_straights(face.outline);
+            outline(face.outline, x);
+        } else {
+            // A circular rim has no groove. Its chords would move the point
+            // at which a path can reach the wall. Other curved profiles
+            // still need a width test that works on the exact runs.
+            face.outline_runs = s.outline_runs;
+            const auto& first = s.outline_runs.front();
+            for (const auto& run : s.outline_runs)
+                if (!run.arc || run.c.x != first.c.x || run.c.y != first.c.y || run.r != first.r)
+                    unchecked = true;
+        }
         face.obstacles.reserve(s.obstacles.size());
         for (const auto& o : s.obstacles) {
             if (!o.runs.empty()) unchecked = true;

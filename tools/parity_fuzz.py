@@ -1739,7 +1739,7 @@ class Gen:
                                   "footprint": "error" if self.c.seed % 2 else "warning"})
         self.m_odd_pads(r)
         untyped_assertion = any("constraint assertion" in d and '(condition "A.Type ==' not in d for d in self.c.dru)
-        if not self.creepage and not untyped_assertion:
+        if not self.creepage and self.groove_rng() is None and not untyped_assertion:
             for _ in range(r.randint(1, 2)):
                 self.m_net_tie(r)
 
@@ -2501,16 +2501,23 @@ class Gen:
             s, half = self.groove_size(g), self.pick([300000, 700000, 1500000])
             kind = self.pick(["rect", "circle", "stadium", "hole", "slot"]) if self.round_grooves else "rect"
             y = cy + self.pick([0, 0, 137000, -412000])
+            # x after the first opening is its right edge plus the gap.
+            # Reserve the incoming half-width too (including a turned slot).
+            angle = self.pick([0, 0, 90, 33]) if kind in ("hole", "slot") else 0
+            radius = s // 2 if kind == "rect" else max(s // 2, 10000)
+            extent = radius + (round(half * math.sin(math.radians(angle))) if kind == "slot" else 0)
+            if edges:
+                x += extent
             edges += 4 if kind == "stadium" else 1
             if kind == "rect":
                 self.c.add('\t(gr_rect (start %s %s) (end %s %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
                     mm(x - s // 2), mm(y - half), mm(x + s // 2), mm(y + half), stroke, self.c.uuid()))
             elif kind == "circle":
-                R = max(s // 2, 10000)      # KiCad drops a circle that is smaller than its chord error
+                R = radius      # KiCad drops a circle that is smaller than its chord error
                 self.c.add('\t(gr_circle (center %s %s) (end %s %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
                     mm(x), mm(y), mm(x + R), mm(y), stroke, self.c.uuid()))
             elif kind == "stadium":
-                R = max(s // 2, 10000)
+                R = radius
                 parts = ['(gr_line (start %s %s) (end %s %s)' % (mm(x + d * R), mm(y - d * half), mm(x + d * R), mm(y + d * half)) for d in (1, -1)]
                 parts += ['(gr_arc (start %s %s) (mid %s %s) (end %s %s)' % (
                     mm(x - d * R), mm(y + d * half), mm(x), mm(y + d * (half + R)), mm(x + d * R), mm(y + d * half)) for d in (1, -1)]
@@ -2520,9 +2527,9 @@ class Gen:
                 s = max(s, 20000)
                 size = (s, s) if kind == "hole" else (s, s + 2 * half)
                 shape, drill = ("circle", mm(s)) if kind == "hole" else ("oval", "oval %s %s" % (mm(size[0]), mm(size[1])))
-                self.footprint("G%d" % len(self.c.items), (x, y), self.pick([0, 0, 90, 33]), False,
+                self.footprint("G%d" % len(self.c.items), (x, y), angle, False,
                                [("", "np_thru_hole", shape, (0, 0), 0, self.pad_body(shape, size, "F", None, "np", drill))])
-            x += s // 2 + self.pick([60000, 250000, 900000])
+            x += extent + self.pick([60000, 250000, 900000])
         a, b = self.r.sample([n for n in self.netnames if n], 2)
         layer = self.pick(["F.Cu", "F.Cu", "B.Cu"])
         for net, side in ((a, -1), (b, 1)):
@@ -2872,11 +2879,14 @@ def write_corpus(folder, cli, runner=subprocess.run):
 # answer can hold for many lengths (seed 125 on macOS), for all lengths with default fastbins
 # (seed 104061128 on Linux when tcache_count=0 leaves LIFO fastbins active), or for all lengths
 # tried with the normal allocator (seed 103941488 on Linux, 1 to 15), so all three vary together.
-VARIANTS = list(zip(
-    [1, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110],
-    [0, 2, None, 1] * 3,
-    [0, None, None, None, None, None, None, None, 0, None, None, None],
-))
+# Ubuntu 26.04 needs additional folder lengths for some padless groups,
+# including seed 0. Each tuple is (folder length, tcache_count, mxfast).
+VARIANTS = [
+    (1, 0, 0), (3, 2, None), (6, None, None), (8, None, None), (9, None, None),
+    (10, 1, None), (12, None, None), (15, 0, None), (17, None, None), (21, 2, None),
+    (28, None, None), (36, 1, None), (38, None, None), (40, 0, 0), (45, 0, 0),
+    (49, 2, None), (60, 2, None), (62, 0, 0), (80, None, None), (110, 1, None),
+]
 
 
 def load_ignore(path=IGNORE_FILE):

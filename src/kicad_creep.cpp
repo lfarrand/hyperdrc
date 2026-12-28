@@ -7,9 +7,11 @@
 #include "kicad_creep.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <span>
 
 #include "kicad_arc.hpp"
 #include "kicad_int.hpp"
@@ -554,9 +556,66 @@ GrooveSquare groove_square(double width) {
     return {static_cast<std::int32_t>(low), static_cast<std::int64_t>(low)};
 }
 
+namespace {
+
+// Linux KiCad 10.0.9 compares only y. The order of equal crossings changes
+// which gaps have to fit. Reproduce its libstdc++ partition order explicitly
+// so the answer is independent of the library used to build HyperDRC.
+void order_crossings(std::span<Vec> p, int depth) {
+    if (p.size() <= 16) {
+        std::stable_sort(p.begin(), p.end(), [](Vec a, Vec b) { return a.y > b.y; });
+        return;
+    }
+    if (depth == 0) {
+        // Introsort's fallback builds a min-heap. Promote the right child
+        // on ties, then move the displaced value back up on strict wins.
+        auto sift = [&](std::size_t i, std::size_t n) {
+            const auto root = i;
+            const Vec value = p[i];
+            while (i < n / 2) {
+                auto child = 2 * i + 1;
+                if (child + 1 < n && p[child + 1].y <= p[child].y) ++child;
+                p[i] = p[child];
+                i = child;
+            }
+            while (i > root && p[(i - 1) / 2].y > value.y) {
+                p[i] = p[(i - 1) / 2];
+                i = (i - 1) / 2;
+            }
+            p[i] = value;
+        };
+        for (auto i = p.size() / 2; i > 0; --i) sift(i - 1, p.size());
+        for (auto n = p.size(); n > 1; --n) {
+            std::swap(p[0], p[n - 1]);
+            sift(0, n - 1);
+        }
+        return;
+    }
+
+    // Median of the second, middle and last crossings. Choose the middle
+    // when all three tie. The other two bound the inward scans.
+    Vec& a = p[1];
+    Vec& b = p[p.size() / 2];
+    Vec& c = p.back();
+    Vec& pivot = a.y > b.y ? (b.y > c.y ? b : a.y > c.y ? c : a)
+                           : (a.y > c.y ? a : b.y > c.y ? c : b);
+    std::swap(p.front(), pivot);
+    std::size_t left = 1, right = p.size() - 1;
+    for (;;) {
+        while (p[left].y > p.front().y) ++left;
+        while (p[right].y < p.front().y) --right;
+        if (left >= right) break;
+        std::swap(p[left++], p[right--]);
+    }
+    order_crossings(p.first(left), depth - 1);
+    order_crossings(p.subspan(left), depth - 1);
+}
+
+}  // namespace
+
 bool groove_allows(std::vector<Vec> points, std::int64_t square) {
     if (points.size() % 2 != 0) return false;
-    std::stable_sort(points.begin(), points.end(), [](Vec a, Vec b) { return a.y > b.y; });
+    if (points.size() > 2) order_crossings(points, 2 * (static_cast<int>(std::bit_width(points.size())) - 1));
     for (std::size_t i = 0; i < points.size(); i += 2)
         if (norm2(points[i] - points[i + 1]) > static_cast<double>(square)) return false;
     return true;

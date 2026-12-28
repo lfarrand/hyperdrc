@@ -72,9 +72,11 @@ def physical_creepage_options(board):
     """Physical-mode creepage runs for fixtures with a creepage rule (Lee's decision, 2026-12-27).
     Test a 250 um override on creep_slot and creep_notch. Only creep_slot also tests
     pollution degree 2. These runs do not change the options for KiCad comparisons."""
-    if not has_creepage_rule(board):
-        return []
     name = os.path.splitext(os.path.basename(board))[0]
+    if not has_creepage_rule(board):
+        if name in PHYSICAL_GROOVE_OPTIONS:
+            raise CoverageError(f"{name} needs a creepage rule for the physical groove runs")
+        return []
     # Default physical model (uses the project's min_groove_width when set), plus CLI groove flags.
     return [["--all-track-errors"]] + PHYSICAL_GROOVE_OPTIONS.get(name, [])
 

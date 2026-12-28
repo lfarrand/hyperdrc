@@ -1,5 +1,22 @@
 # Benchmarks
 
+## Batch 5 groove regressions on 2026-12-28
+
+On Ubuntu 26.04 x86-64 with GCC 15.2, we alternated 12 Release runs with
+`f1065f1` on the same busy host. With one checker thread, median user CPU
+time for the nine `creep_groove*` boards together in KiCad groove mode went
+from 20.47 to 20.27 ms. On a circular board of radius 1 mm with two tracks
+on opposite faces and a 30 µm groove width, retaining the exact rim reduced
+it from 467.64 to 34.35 ms. The corrected distance is 0.437950 mm, below
+the 0.437953 mm minimum.
+
+The three physical overrides on `creep_slot` and `creep_notch` already
+ran on `f1065f1`. Removing them for a control run raised the number of
+uncovered source lines from 3,464 to 3,482 (11 in the CLI and 7 in physical
+creepage). With the fixes and `creep_groove_crossings` the count was 3,490.
+Adding `creep_groove_vee` exercised 46 more lines and left 3,444 of 26,987
+uncovered on 262 boards. The GCC 13.3 baseline of 1,930 remains unchanged.
+
 ## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
 
 We built the combined Release binary (`42269e9e`) on Ubuntu 24.04.5 for x86-64

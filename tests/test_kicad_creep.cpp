@@ -601,6 +601,32 @@ TEST_CASE("groove: which crossings a step can have", "[creepage][kicad][groove]"
     CHECK_FALSE(groove_allows({{0, 0}, {100, 0}, {10, 0}, {110, 0}}, 100));
 }
 
+TEST_CASE("groove: Linux KiCad changes equal-height pairs above sixteen crossings", "[creepage][kicad][groove]") {
+    std::vector<Vec> at;
+    for (int slots = 1; slots <= 10; ++slots) {
+        at.push_back({150000. * slots, 0});
+        at.push_back({150000. * slots + 20000, 0});
+        CAPTURE(slots);
+        CHECK(groove_allows(at, 900000000) == (slots <= 8));
+    }
+    // A long series with distinct heights must still be paired in y order.
+    at.clear();
+    for (int i = 0; i < 128; ++i) {
+        at.push_back({0, 100. * i});
+        at.push_back({0, 100. * (127 - i) + 10});
+    }
+    CHECK(groove_allows(at, 100));
+    CHECK_FALSE(groove_allows(at, 99));
+
+    // Descend then ascend through the same heights. The repeated poor
+    // pivots exhaust the depth limit. Every pair must coincide.
+    at.clear();
+    for (int i = 0; i < 256; ++i) at.push_back({0, -1. * std::min(i, 255 - i)});
+    CHECK(groove_allows(at, 0));
+    at.front().x = 1;
+    CHECK_FALSE(groove_allows(at, 0));
+}
+
 TEST_CASE("groove: where a step crosses a straight edge", "[creepage][kicad][groove]") {
     const auto x = edge_crossing({0, 0}, {100, 0}, {50, 50}, {50, -50});
     REQUIRE(x);

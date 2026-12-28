@@ -2020,6 +2020,20 @@
         "invalid_outline/error": 1
       }
     },
+    "creep_groove_crossings": {
+      "why": "Linux KiCad 10.0.9 pairs equal-height crossings in input order for eight slots. At nine and ten slots it pairs distant crossings, blocking the 2.6 mm path.",
+      "kicad": {
+        "creepage/error": 1,
+        "track_dangling/warning": 6
+      }
+    },
+    "creep_groove_vee": {
+      "why": "The path turns around an open V and a triangular cutout. The physical model bridges each acute tip with an insulating link.",
+      "kicad": {
+        "creepage/error": 2,
+        "track_dangling/warning": 4
+      }
+    },
     "creep_groove_limit": {
       "why": "With EnableCreepageSlot and a 30000 nm limit, KiCad crosses the 29999 and 30000 nm slots. The path around the 30001 nm slot exceeds 2.5 mm.",
       "kicad": {
