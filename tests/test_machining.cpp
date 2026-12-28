@@ -842,3 +842,30 @@ TEST_CASE("creepage: post-machined pad witness and parent-box filter match KiCad
         CHECK(of(check(b, with_dru("(rule c3 (severity warning) (layer inner) (condition \"A.Type == 'Pad'\") (constraint creepage (min 1.0mm)))"), true), vt::kCreepage).size() == 1);
     }
 }
+
+TEST_CASE("machining: a via drill sees an unflashed NPTH pad on the layers they share", "[machining][drc]") {
+    // Seed 104078831. Only F.Cu reaches the pad counterbore, outside the blind via's span.
+    auto gaps = [](const std::string& size, double clearance, const std::string& drill = "0.4") {
+        Pcb p(false, 4);
+        p.raw("(general (thickness 1.6))");
+        p.raw(pad("B60", 74.3, 55, "", "(front_post_machining counterbore (size 1.4) (depth 0.19))",
+                  "np_thru_hole circle (at 0 0) (size " + size + " " + size + ") (drill 0.8) (layers \"*.Cu\")"));
+        p.raw("(via blind (at 75 55) (size 0.6) (drill " + drill + ") (front_post_machining counterbore (size 0.6) (depth 0.907))"
+              " (layers \"In1.Cu\" \"B.Cu\") (net \"\") (uuid \"via\"))");
+        Rules r = bare_rules();
+        r.hole_clearance = clearance;
+        return of(check(read_board(p.str()), r), vt::kHoleClearance);
+    };
+    const auto full = gaps("0.8", 250000);
+    REQUIRE(full.size() == 1);
+    CHECK(full.front().layers == 0b111110u);
+    CHECK(full.front().actual == 100000);
+    const auto smaller = gaps("0.6", 250000);
+    REQUIRE(smaller.size() == 1);
+    CHECK(smaller.front().actual == 200000);
+    CHECK(gaps("0.4", 250000).empty());
+    CHECK(gaps("0.8", 100500).empty());
+    CHECK(gaps("0.8", 100500, "0.400001").empty());  // the via drill radius truncates
+    CHECK(gaps("0.8", 100500, "0.400002").size() == 1);
+    CHECK(gaps("0.8", 0).empty());
+}

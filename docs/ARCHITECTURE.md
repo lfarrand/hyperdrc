@@ -376,7 +376,7 @@ shapes are too far apart.
 | Pair | Skipped when | Rule | Finding |
 |---|---|---|---|
 | copper / copper | same net (tracks and vias: no net too; pads: a nonzero net), same item, pads of one net tie or one logical pad (those within the larger clearance are shorts) | clearance from the rules, raised by a pad's or footprint's override when the other item is on a copper layer, a zone's own clearance; diff pair gap within a pair | `tracks_crossing` (checked first with KiCad integer segment intersection in UUID order within `m_DRCMaxClearance`), `shorting_items` (touching copper; two pads only when both have a net), else `clearance` (a `SHAPE_CIRCLE` strictly inside an axis-aligned `SHAPE_RECT` pad reports `clearance`, matching KiCad 10.0.9) |
-| copper / hole | same net, the item's own hole, a pad's unflashed layer | hole clearance (above 0), raised by a pad's or footprint's override when the other item is on a copper layer | `hole_clearance` |
+| copper / hole | same net, the item's own hole, a pad's unflashed layer against another pad | hole clearance (above 0), raised by a pad's or footprint's override when the other item is on a copper layer | `hole_clearance` |
 | copper / outline | non-copper NPTH pads (no annular ring), connector pads and castellated pads; an NPTH slot counts as outline | copper to edge clearance; touching counts | `copper_edge_clearance` (one per via, pad or zone and layer) |
 | hole / hole | layers don't overlap; two microvias; slots | hole to hole | `holes_co_located`, else `hole_to_hole` |
 
@@ -407,7 +407,14 @@ KiCad starts a clearance check between a via and a graphic from the via in both
 UUID orders. It starts a check between a graphic and a pad from the graphic.
 On a machined layer without a copper pad, this order matters. KiCad uses the
 bore for the item that starts the search and the original drill hole for the
-item that the search finds. See `graphic_bores`.
+item that the search finds. See `graphic_bores`. The separate pad check
+compares even an unflashed NPTH pad with a via drill when the hole clearance
+is positive. The padstack shape can be smaller than the drill (`npth_via_clearance`).
+
+Against a segment, KiCad tests the straight sides and arcs of a filled polygon
+or rounded rectangle separately. Connectivity accepts an arc hit at equality.
+The clearance check asks for the distance and compares it again with a strict
+limit. The polygon stroke still follows the chords (`graphic_chain_limits`).
 
 A ring (the stroke of a circle, or an arc of more than half a circle whose ends are closer than
 the clearance) is a special case, because KiCad does not measure it exactly
@@ -417,6 +424,10 @@ both ends of the track are well inside it. `kicad_ring_gap` (`core_shape.hpp`) g
 distances. Thus HyperDRC, like KiCad, does not report a track that is too near to a ring by less
 than the ring's half width. A filled circle with a stroke, a graphic or a primitive of a custom
 pad, is a disc and a ring in KiCad, so its stroke is measured in the same way.
+The edge search uses the largest edge clearance first. A positive rule for
+some other item can make the search miss a stroke that the zero-clearance
+test would have reported. If any part reaches the edge in the search, KiCad
+tests the whole item, including its stroke (`graphic_chain_limits`).
 
 KiCad tests the start point of an arc against a closed polygon before it tests
 the sides. A start point inside the polygon gives a distance of zero. For an

@@ -1,5 +1,26 @@
 # Benchmarks
 
+## Four nightly parity fixes on 2026-12-28
+
+We compared `79650246` with the fixes for four seeds from run 52239740761.
+Callgrind counted one checker thread on Ubuntu 24.04 for x86-64 in Docker
+on Apple silicon. Both Release builds used GCC 13.3.0. The instruction
+budgets stayed unchanged.
+
+| Board | Base instructions | With fixes | Change from base | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 674,518,914 | 676,163,305 | +0.24% | −7.33% |
+| vme-wren | 6,659,052,689 | 6,669,274,946 | +0.15% | +1.57% |
+| jetson-agx-thor-baseboard | 5,397,579,352 | 5,402,103,925 | +0.08% | −11.20% |
+
+On macOS the three boards gave identical findings before and after the fixes.
+Testing unflashed NPTH pads against via drills added eight shapes and 18 pairs
+on vme-wren and 33 shapes and 75 pairs on Jetson. In 15 alternating runs
+per build, median check times changed from 20.3 to 20.1 ms on video, 221.1 to
+232.8 ms on vme-wren and 144.0 to 151.2 ms on Jetson. Other jobs ran throughout
+(one-minute load average 9.05 to 14.78 on 12 logical CPUs), so the timings
+cannot isolate the cost of the changes.
+
 ## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
 
 We built the combined Release binary (`42269e9e`) on Ubuntu 24.04.5 for x86-64

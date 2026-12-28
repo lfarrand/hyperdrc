@@ -868,6 +868,14 @@
         "via_dangling/warning": 3
       }
     },
+    "graphic_chain_limits": {
+      "why": "A line clears the arc of P0 after rotation but fails at P1. The 0.05 mm pad rule brings only the disc of C1 and the anchor of M1 into the edge search. The line tangent to the ends of N0's two semicircles connects, while the line 1 nm farther away on N1 does not.",
+      "kicad": {
+        "clearance/error": 1,
+        "copper_edge_clearance/error": 2,
+        "unconnected_items/error": 1
+      }
+    },
     "graphic_members": {
       "why": "copper graphics (item 10) in groups, sheets and footprints (item 65), each 0.3 mm from a track where only the rule asks for 0.5 mm: a group, a group in a group, a tuning pattern, the footprint's group, the graphic's own group in place of that, the footprint's sheet and its reference. KiCad excludes the markers at the first endpoint of G2 and the first vertex of G5. The G6 marker is 1 nm away.",
       "kicad": {
@@ -1131,6 +1139,12 @@
       "why": "corpus root cause #7 (openesc-20x20): filled non-copper zones on B.SilkS, B.Mask and F.SilkS (via *.SilkS wildcard) inside keepouts that disallow zone fills report items_not_allowed; unfilled zones, zones on another layer and zones merely touching the outline do not",
       "kicad": {
         "items_not_allowed/error": 3
+      }
+    },
+    "npth_via_clearance": {
+      "why": "KiCad compares each unflashed NPTH pad with the blind via drill on five shared layers. The gaps at B0 and B1 are 0.1 and 0.2 mm. B2 has the same drill but a smaller pad and clears the via by 0.3 mm. At B3 the via drill radius truncates and the gap equals the effective limit.",
+      "kicad": {
+        "hole_clearance/error": 10
       }
     },
     "numeric_pad_net": {

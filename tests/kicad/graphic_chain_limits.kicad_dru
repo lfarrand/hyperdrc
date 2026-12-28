@@ -1,0 +1,2 @@
+(version 1)
+(rule pads (layer outer) (condition "A.Pad_Type == 'Through-hole'") (constraint edge_clearance (min 0.05mm)))

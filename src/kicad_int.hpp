@@ -11,6 +11,7 @@
 
 namespace hd {
 struct CoreShape;
+struct GraphicGeom;
 }
 namespace hd::kicad_int {
 
@@ -24,6 +25,10 @@ std::optional<Hit> arc_collision(const CoreShape& a, const CoreShape& b, double 
 
 // Also handle polygons, including the stroked sides of a round rectangle.
 std::optional<Hit> collision(const CoreShape& a, const CoreShape& b, double gap, double clearance);
+
+// A filled graphic against a segment. Connectivity requests no actual distance.
+std::optional<Hit> graphic_chain_hit(const GraphicGeom& g, const CoreShape& poly, const CoreShape& line,
+                                     double limit, bool need_actual);
 
 // KiCad checks only round drills. Each radius is a whole number of nm.
 std::int64_t hole_gap(const CoreShape& a, const CoreShape& b);

@@ -31,6 +31,13 @@ inline constexpr double kOutlineArcError = 1000;  // nm: SHAPE_LINE_CHAIN's own,
 
 enum class GraphicShape { Line, Arc, Circle, Rect, Poly, Curve };
 
+// SHAPE_LINE_CHAIN retains the arc behind a run of polygon chords. Its
+// endpoints are vertices of the chain. Placement also turns its midpoint.
+struct OutlineArc {
+    std::size_t first, segments;
+    Vec mid;
+};
+
 // A graphic's shape, in whole nm.
 struct GraphicGeom {
     GraphicShape shape = GraphicShape::Line;
@@ -51,6 +58,7 @@ struct GraphicGeom {
     bool arc_reversed = false, legacy_arc = false;
     // A rotation tie can move the marker, or only the arc's copper.
     bool position_uncertain = false, arc_end_uncertain = false;
+    std::vector<OutlineArc> outline_arcs;
 };
 
 // KiCad's IsStraightArc: an arc it reads as the segment from start to end.

@@ -2202,7 +2202,9 @@ beyond the limit.
 
 #### 24. Failed seeds become a permanent list (in progress)
 
-At `271cac2c` on 2026-12-27 the list had 107 seeds. The first 53 came from issue #22.
+The list reached 111 seeds on 2026-12-28. Run 52239740761 added four cases
+covered by `graphic_chain_limits` and `npth_via_clearance`.
+The first 53 came from issue #22.
 The edit history has seed 103893554. The comments have the other 52.
 The six later cases from that issue are in the groups below.
 

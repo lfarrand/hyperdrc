@@ -84,7 +84,8 @@ constexpr double kSlack = 2.0;
 // Copper and holes are tested against each other; a probe is the copper KiCad tests against
 // the board outline when that isn't one of the item's copper shapes (KiCad tests a via or pad
 // against the outline with its shape on its first padstack layer only).
-enum class SKind : std::uint8_t { Copper, Hole, Probe, Edge };
+// An unflashed NPTH pad still has a shape for the pad-to-via hole test only.
+enum class SKind : std::uint8_t { Copper, ViaHoleProbe, Hole, Probe, Edge };
 
 struct Shape : CoreShape {
     SKind kind = SKind::Copper;
@@ -1046,7 +1047,7 @@ struct Checker {
             in.clearance[i] = std::max({net_clearance[net], pair_gap[net].value_or(0.0), it.local_clearance});
         }
         for (const Shape& s : shapes) {
-            if (s.kind == SKind::Copper) ++in.copper[static_cast<std::size_t>(s.rkey)];
+            if (s.kind == SKind::Copper || s.kind == SKind::ViaHoleProbe) ++in.copper[static_cast<std::size_t>(s.rkey)];
             else if (s.kind == SKind::Hole) ++in.holes[static_cast<std::size_t>(s.rkey)];
         }
         double widest = largest;
@@ -1068,7 +1069,7 @@ struct Checker {
             double g = 0;  // a probe: the outline has all of it
             if (s.kind == SKind::Edge) g = m.edge;
             else if (s.kind == SKind::Hole) g = s.own ? m.pad_hole(k, *s.own) : m.hole[k];
-            else if (s.kind == SKind::Copper) g = s.own ? m.pad_copper(k, *s.own) : m.copper[k];
+            else if (s.kind == SKind::Copper || s.kind == SKind::ViaHoleProbe) g = s.own ? m.pad_copper(k, *s.own) : m.copper[k];
             if (s.kind == SKind::Copper && s.src == ItemKind::Pad && split[static_cast<std::size_t>(s.src_index)]) g = std::max(g, largest / 2);
             grow_box(s, g);
         }
@@ -1218,10 +1219,14 @@ struct Checker {
             const std::uint64_t cu = flash.pad[i];
             // Copper by variant: each distinct shape where it has copper (-1: the bare hole of a
             // plated pad where it has no pad).
+            // testPadAgainstItem also tests the via drill against an unflashed
+            // NPTH pad. GetEffectiveShape uses its padstack shape except on
+            // bored layers, which add_bores handles below.
+            const bool probe = p.attr == PadAttr::NPTH && parts.hole_clearance && !board.vias.empty();
             std::map<int, std::uint64_t> variants;
             for (std::uint64_t m = on; m; m &= m - 1) {
                 int l = std::countr_zero(m);
-                if (cu >> l & 1u) {
+                if ((cu >> l & 1u) || (probe && !p.bores.on(l))) {
                     int v = p.layer_shape.empty() || static_cast<std::size_t>(l) >= p.layer_shape.size() ? 0 : p.layer_shape[static_cast<std::size_t>(l)];
                     variants[v] |= std::uint64_t{1} << l;
                 } else if (p.attr == PadAttr::PTH) {
@@ -1256,6 +1261,8 @@ struct Checker {
                     add_copper(s, p.bores, length(p.hole.b - p.at) + p.hole.radius, edge_bored);
                 } else {
                     const PadCopper& c = p.copper[static_cast<std::size_t>(v)];
+                    // NPTH flashing depends only on this padstack variant.
+                    if (!(mask & cu)) s.kind = SKind::ViaHoleProbe;
                     if (!(mask & p.bores.layers)) {
                         add_parts(c, s, shapes);
                         continue;
@@ -2076,47 +2083,15 @@ struct Checker {
         return (a.curved && is_point(b)) || (b.curved && is_point(a));
     }
 
-    // SHAPE_SIMPLE delegates a segment to SHAPE_LINE_CHAIN::Collide. The chain
-    // keeps the corner arcs of a filled round rectangle. It checks the straight
-    // sides first, then the arcs, and compares their minimum with the limit again.
-    std::optional<kicad_int::Hit> round_rect_hit(const Shape& poly, const Shape& line, double lim) const {
-        if (poly.src != ItemKind::Graphic || line.poly || line.circle || line.curved) return std::nullopt;
-        const GraphicGeom& g = board.graphics[static_cast<std::size_t>(poly.src_index)].geom;
-        if (g.shape != GraphicShape::Rect || g.corner_radius <= 0) return std::nullopt;
-        if (poly.poly->contains(line.a)) return kicad_int::Hit{true, 0};
-        if (!(lim >= 0 && lim + line.r <= 1e9)) return std::nullopt;
-        const auto half = kicad_half(line.r);
-        const auto reach = std::llround(lim) + half;
-        GraphicGeom outline = g;
-        outline.filled = false;
-        outline.width = 0;
-        const PadCopper boundary = build_graphic_copper(outline);
-        CoreShape seg = line;
-        seg.r = 0;
-        std::int64_t best = std::numeric_limits<std::int64_t>::max();
-        for (const PadPart& part : boundary.parts) {
-            if (part.curved) continue;
-            const auto d = kicad_tie(core_of(boundary, part), seg, 0);
-            if (!d) return std::nullopt;
-            best = std::min(best, kicad_int::isqrt(*d));
-        }
-        if (best && best >= reach) {
-            for (const PadPart& part : boundary.parts) {
-                if (!part.curved) continue;
-                const auto hit = kicad_int::arc_collision(core_of(boundary, part), seg, 0, static_cast<double>(reach));
-                if (!hit) return std::nullopt;
-                if (hit->hit) best = std::min(best, hit->actual);
-            }
-        }
-        return kicad_int::Hit{best == 0 || best < reach, std::max<std::int64_t>(0, best - half)};
-    }
-
     // Whether a gap (core distance minus the radii) collides against a limit (the required
     // distance less the epsilon, never below 0), as KiCad's Collide decides it.
     bool collides(double gap, double lim, const Shape& a, const Shape& b, std::optional<double>* actual = nullptr) const {
         if (a.curved || b.curved || a.poly || b.poly) {
             std::optional<kicad_int::Hit> hit;
-            if (a.poly || b.poly) hit = a.poly ? round_rect_hit(a, b, lim) : round_rect_hit(b, a, lim);
+            const Shape& poly = a.poly ? a : b;
+            if (poly.poly && poly.src == ItemKind::Graphic)
+                hit = kicad_int::graphic_chain_hit(board.graphics[static_cast<std::size_t>(poly.src_index)].geom,
+                                                   poly, a.poly ? b : a, lim, true);
             if (!hit) hit = kicad_int::collision(a, b, gap, lim);
             if (hit) {
                 if (actual) *actual = static_cast<double>(hit->actual);
@@ -2130,7 +2105,9 @@ struct Checker {
     }
     // Include the segments KiCad uses for polygon and Bezier edges.
     static std::optional<std::int64_t> tie(const Shape& a, const Shape& b, double gap, double at) {
-        auto ours = [](const Shape& s) { return s.kind == SKind::Copper || s.kind == SKind::Hole || s.src == ItemKind::Edge; };
+        auto ours = [](const Shape& s) {
+            return s.kind == SKind::Copper || s.kind == SKind::ViaHoleProbe || s.kind == SKind::Hole || s.src == ItemKind::Edge;
+        };
         if (!ours(a) || !ours(b)) return std::nullopt;
         return kicad_tie(a, b, gap, at);
     }
@@ -2504,7 +2481,7 @@ struct Checker {
                     if (hits) common = hits;
                 }
             }
-        } else if (a->kind == SKind::Copper && b->kind == SKind::Hole) {
+        } else if ((a->kind == SKind::Copper || (a->kind == SKind::ViaHoleProbe && b->src == ItemKind::Via)) && b->kind == SKind::Hole) {
             // Copper of one item against the hole of another.
             if (!parts.hole_clearance) return;
             // KiCad tests a graphic against a pad with its graphics, where no net is not a net,
@@ -2519,7 +2496,8 @@ struct Checker {
             if (req.skip) return;
             // KiCad's pad test (a pad's copper against a pad's hole, or a via's hole of the
             // same no net) only runs with a clearance to keep.
-            if (pa && (both_pads || a->net == b->net) && req.value <= 0) return;
+            const bool pad_test_only = pa && (both_pads || a->net == b->net || a->kind == SKind::ViaHoleProbe);
+            if (pad_test_only && req.value <= 0) return;
             if (out_of_reach()) return;
             // KiCad's pad test also looks from a pad at a via's hole, and there the pad is its bore.
             if (pa && !pb && a->bored && a->bare_hole && req.value > 0) {
@@ -2532,7 +2510,7 @@ struct Checker {
             if (!both_pads && b->net && net_tie_exempt(b->net, common, (b->a + b->b) * 0.5, *a)) return;
             type = vt::kHoleClearance;
             req = most_severe(Constraint::HoleClearance, type, *a, *b, common, req, cache, [&](double v) {
-                return (v > 0 || !(pa && (both_pads || a->net == b->net))) && collides(gap, limit(v), *a, *b);
+                return (v > 0 || !pad_test_only) && collides(gap, limit(v), *a, *b);
             }, &common);
         } else if ((a->kind == SKind::Copper && a->edge_test) || a->kind == SKind::Probe) {
             if (b->kind != SKind::Edge || !parts.edge) return;
@@ -2542,6 +2520,23 @@ struct Checker {
             if (req.skip || out_of_reach()) return;
             measure(limit(req.value));
             if (!collides(gap, limit(req.value), *a, *b, &integer_actual)) return;
+            // QueryColliding uses the largest edge rule before EvalRules.
+            // At a positive search distance a full circle against a segment
+            // switches to the disc test, which drops the stroke width.
+            if (a->curved && !b->curved && edge_look_margin > 0 && kicad_ring_sweep(a->arc) &&
+                length(a->arc.s - a->arc.e) < edge_look_margin + b->r) {
+                // The query admits the entire item if any part reaches the edge,
+                // including the anchor of a custom pad (graphic_chain_limits).
+                bool found = false;
+                item_copper_cores(*a, 0, [&](const CoreShape& core) {
+                    if (found) return;
+                    Shape part = *a;
+                    static_cast<CoreShape&>(part) = core;
+                    const double distance = closest(part, *b).dist - part.r - b->r;
+                    found = collides(distance, edge_look_margin, part, *b);
+                });
+                if (!found) return;
+            }
             // Tracks may run off the board inside the holes of castellated pads.
             if (a->src == ItemKind::Track)
                 for (int ci : castellated) {
@@ -2572,7 +2567,7 @@ struct Checker {
                 type = vt::kHoleToHole;
             }
         } else {
-            return;  // hole-edge, edge-edge, and probes against anything but the outline
+            return;  // hole-edge, edge-edge, and probes outside their specific test
         }
         Violation v;
         v.type = type;

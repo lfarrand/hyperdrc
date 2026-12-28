@@ -1200,14 +1200,14 @@ private:
     }
 
     // Points of a (pts ...) list as KiCad reads an outline: arcs as the points it makes of them.
-    static std::vector<Vec> outline_points(const SNode& pts) {
+    static GraphicOutline outline_points(const SNode& pts) {
         GraphicOutline out;
         for (const auto& p : pts.items) {
             if (!p.is_list) continue;
             if (p.head() == "xy") append_outline_point(out.points, point(p));
             else if (p.head() == "arc") out.arc(point(req(p, "start")), point(req(p, "mid")), point(req(p, "end")));
         }
-        return std::move(out.points);
+        return out;
     }
 
     // Keep the original shape for rule properties, even when the edge check splits it.
@@ -1251,7 +1251,9 @@ private:
             }
         } else if (h == "poly") {
             s.shape = GraphicShape::Poly;
-            s.pts = outline_points(req(n, "pts"));
+            auto outline = outline_points(req(n, "pts"));
+            s.pts = std::move(outline.points);
+            s.outline_arcs = std::move(outline.arcs);
         } else {  // curve
             s.shape = GraphicShape::Curve;
             for (const auto& p : req(n, "pts").items)

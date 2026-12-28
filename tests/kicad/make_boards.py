@@ -459,6 +459,61 @@ def full_circle():
     return full_circle_arc("circle")
 
 
+def graphic_chain_limits():
+    """A line against a turned polygon, a rounded rectangle and a circle at the board edge."""
+    b = Board("graphic_chain_limits", inner=4, default_class={"clearance": 0.6}, dru="""(version 1)
+(rule pads (layer outer) (condition "A.Pad_Type == 'Through-hole'") (constraint edge_clearance (min 0.05mm)))
+""")
+    b.outline(0, 0, 80, 60)
+    for i, x in enumerate((15, 35)):
+        # 104075687. Move the second line inward so both the arc and its chords fail.
+        b.footprint(f"P{i}", x, 10, 45, [], extra=f'''(fp_poly (pts
+            (arc (start -1.26232 -0.155418) (mid 0 -1.417738) (end 1.26232 -0.155418))
+            (arc (start 1.26232 0.155418) (mid 0 1.417738) (end -1.26232 0.155418)))
+            (stroke (width 0) (type solid)) (fill yes) (layer "In1.Cu") (uuid "{b.uuid()}"))''')
+        b.raw(f'\t(gr_line (start {x+1.266811-i*0.001:.6f} {11.728123-i*0.001:.6f}) '
+              f'(end {x+1.728123-i*0.001:.6f} {11.266811-i*0.001:.6f}) (stroke (width 0.2) (type solid)) '
+              f'(layer "In1.Cu") (net {b.net(f"A{i}")}) (uuid "{b.uuid()}"))')
+
+        # 104076049. Only the second circle reaches the 0.05 mm search with its disc.
+        y = ("1.07426", "1.02426")[i]
+        b.footprint(f"C{i}", x, 0, 180, [], extra=f'''(fp_circle (center 0 -{y}) (end 0.974261 -{y})
+            (stroke (width 0.2) (type solid)) (fill yes) (layer "B.Cu") (uuid "{b.uuid()}"))''')
+
+        # The same ring on a custom pad. M1's larger anchor admits the whole pad.
+        anchor = (0.2, 2.12)[i]
+        body = (f'(size {anchor} {anchor}) (layers "F.Cu") (options (clearance outline) (anchor circle)) '
+                '(primitives (gr_circle (center 0 0) (end 1.01 0) (width 0.2) (fill yes)))')
+        b.footprint(f"M{i}", x + 5, 1.1, 0, [("1", "smd", "custom", (0, 0), 0, body)])
+
+        # 104076777. Tangent to the ends of two semicircles, then 1 nm farther away.
+        net = b.net(f"N{i}")
+        b.raw(f'\t(gr_rect (start {x-2}.964667 23.962282) (end {x+1}.035333 26.037718) '
+              f'(radius 1.035333) (stroke (width 0) (type solid)) (fill yes) (layer "In4.Cu") '
+              f'(net {net}) (uuid "{b.uuid()}"))')
+        xx = f"{x+1}.{135333+i}"
+        b.raw(f'\t(gr_line (start {xx} 25.145602) (end {xx} 24.854398) (stroke (width 0.2) (type solid)) '
+              f'(layer "In4.Cu") (net {net}) (uuid "{b.uuid()}"))')
+    return b
+
+
+def npth_via_clearance():
+    """104078831. The pad test uses the unflashed pad against the via drill on every shared layer."""
+    b = Board("npth_via_clearance", inner=4, rules={"min_hole_clearance": 0.25})
+    b.outline(0, 0, 40, 20)
+    for i, size in enumerate((0.8, 0.6, 0.4, 0.8)):
+        x = 5 + 10 * i
+        machining = '(front_post_machining counterbore (size 1.4) (depth 0.19))' if not i else ''
+        body = f'(size {size} {size}) (drill 0.8) {machining} (layers "*.Cu" "*.Mask")'
+        b.footprint(f"B{i}", x, 10, 0, [("", "np_thru_hole", "circle", (0, 0), 0, body)])
+        # At B3 the odd drill diameter truncates to the same radius. The gap
+        # equals the 0.2495 mm effective limit, so there is no violation.
+        b.via(x + (0.8495 if i == 3 else 0.7), 10, 0.6, 0.400001 if i == 3 else 0.4,
+              "", ("In1.Cu", "B.Cu"), extra=" blind",
+              machining='(front_post_machining counterbore (size 0.6) (depth 0.907))' if not i else '')
+    return b
+
+
 def roundrect_ties():
     """Seed 104070890. The inner rectangle has zero height or zero width."""
     b = Board("roundrect_ties", default_class={"clearance": 0.3})
@@ -5520,6 +5575,7 @@ ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search
 BOARDS = ARC_BOARDS + [
     disabled_copper_checks, arc_short_and_glyphs, creep_pad_removed, legacy_overbars,
     rule_arc_legacy, rule_arc_properties, rule_edge_properties, rule_properties, text_dims, text_properties, roundrect_ties, polygon_ties,
+    graphic_chain_limits, npth_via_clearance,
     zone_ties, lengths, skews, from_to, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,
     netclass_priority_schema4, netclass_priority_schema3, long_net_patterns, via_over_via, arc_touch, colocated, custom_rules, pad_shapes,
     pad_rules, pad_holes, annular_max, annular_odd, annular_ovals, annular_sides, via_types, zone_query_track,
