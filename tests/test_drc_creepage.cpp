@@ -1163,3 +1163,32 @@ TEST_CASE("creepage: a pad uses the diameter of its outer polygon", "[creepage][
         CHECK_FALSE(b.incomplete_geometry);
     }
 }
+
+TEST_CASE("creepage: disabled copper extends the net box without adding a path", "[creepage][drc]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 40, 30).segment(20.8, 14, 20.8, 16, 0.2, "B.Cu", "HV");
+    p.raw(R"((footprint "L:H1" (layer "F.Cu") (at 20 15) (pad "" np_thru_hole circle (at 0 0)
+              (size 0.5 0.5) (drill 0.5) (layers "*.Cu" "*.Mask"))))");
+    // The hole alone does not extend the box of net zero. Both distant items must count.
+    const std::string rule = "(version 1)\n(rule all (constraint creepage (min 1mm)))\n";
+    auto paths = [&] {
+        const Board b = read_board(p.str());
+        return creepage(check(b, with_rules(b, rule), true));
+    };
+    CHECK(paths().empty());
+    SECTION("board graphic and pad on a disabled layer") {
+        p.raw(R"((gr_circle (center 5 5) (end 6 5) (stroke (width 0.2)) (fill yes) (layer "In6.Cu")))");
+        CHECK(paths().empty());
+        p.raw(pad("P1", 35, 25, 1, 1, "", "\"In6.Cu\""));
+    }
+    SECTION("track and via on disabled layers") {
+        p.segment(5, 5, 6, 5, 0.2, "In6.Cu", "");
+        CHECK(paths().empty());
+        p.via(35, 25, 0.6, 0.3, "", "In6.Cu", "In8.Cu", "buried");
+    }
+    const auto found = paths();
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].actual == Approx(0.45 * MM).margin(1));
+    const Board b = read_board(p.str());
+    CHECK(creepage(check(b, with_rules(b, kHv), false)).empty());
+}
