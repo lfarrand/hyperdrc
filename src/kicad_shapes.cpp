@@ -726,6 +726,16 @@ Part Part::of_arc(const ShapeArc& arc) {
     return p;
 }
 
+Part Part::outline_arc(P centre, P start, double angle, std::int64_t width) {
+    const ShapeArc a = arc_points(centre, start, angle, width);
+    // The marker search can visit every graphic, including a chord traced by
+    // OutlineTest::add_open. Fitting a circle to its rounded points gives a
+    // spurious distant centre. Keep full circles (equal ends) as arcs.
+    if (a.start != a.end && kicad_int::intersects(a.start, a.end, a.mid, a.mid))
+        return segment(a.start, a.end, width);
+    return of_arc(with_centre(a));
+}
+
 Part Part::polygon(const Chain& c) {
     Part p;
     p.kind = Kind::Polygon;

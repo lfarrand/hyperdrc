@@ -145,6 +145,7 @@ struct Part {
     static Part segment(P a, P b, std::int64_t width);
     static Part circle(P c, std::int64_t r);
     static Part of_arc(const ShapeArc& arc);
+    static Part outline_arc(P centre, P start, double angle, std::int64_t width);
     static Part polygon(const Chain& c);
     Box box() const;
 };

@@ -1037,6 +1037,12 @@
         "invalid_outline/error": 4
       }
     },
+    "legacy_edge_off_axis": {
+      "why": "The diagonal arc rounds to a 494 nm chord. KiCad looks up the nearest pair for its self-intersection and names the rectangle and the diagonal arc. Both size errors and the other arc's self-intersection remain.",
+      "kicad": {
+        "invalid_outline/error": 4
+      }
+    },
     "legacy_module": {
       "why": "In the old arc format, start gives the centre and end gives the first point. The arc is 0.1 mm from the track. The old hole_near_hole setting makes the 0.2 mm gap between the drills a warning.",
       "kicad": {

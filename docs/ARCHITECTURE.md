@@ -789,8 +789,11 @@ uses only the two ends. The outline check can then trace the chord without
 calculating a circle centre. The size check and rule assertions still see an
 arc. For a self-intersection marker, KiCad uses the box of the three rounded
 points if the calculated radius is at least half the maximum signed 32-bit
-integer. The range limits for distance calculations still apply. See
-`legacy_edge_arc_probe`, `legacy_edge_chords`, `legacy_edge_arcs` and
+integer. Sorting a chord can reverse its ends and leave the intersection
+without an owner. The nearest-pair search for that marker uses a segment
+when the effective arc's rounded midpoint lies on the chord between distinct
+ends. The range limits for curved arcs still apply. See
+`legacy_edge_arc_probe`, `legacy_edge_chords`, `legacy_edge_off_axis`, `legacy_edge_arcs` and
 `outline_old` in `tests/kicad`.
 
 **Pad definitions, net ties and footprints** (`padstack.cpp`, `drc.cpp`). Each pad is checked

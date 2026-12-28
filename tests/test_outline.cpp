@@ -318,6 +318,16 @@ TEST_CASE("outline: a legacy arc can have its midpoint on the chord", "[outline]
                                 kCross + " @27.000,5.000 2 2", kCross + " @37.000,5.000 3 3"});
 }
 
+TEST_CASE("outline: a reversed short chord needs the closest pair for its marker", "[outline]") {
+    const auto items = Edge().rect(0, 0, 80, 10)
+        .raw(R"((gr_arc (start 25 5) (end 27 7) (angle 0.01) (layer "Edge.Cuts") (width 0.2) (uuid "2")))")
+        .raw(R"((gr_arc (start 35 5) (end 37 5) (angle -0.01) (layer "Edge.Cuts") (width 0.2) (uuid "3")))")
+        .text();
+    CHECK(found(items) == Found{"(arc has null or very small size: 494 nm) @27.000,7.000 2",
+                                "(arc has null or very small size: 349 nm) @37.000,5.000 3",
+                                kCross + " @27.000,7.000 1 2", kCross + " @37.000,5.000 3 3"});
+}
+
 TEST_CASE("outline: legacy arc angles normalize arbitrary finite turns and reject non-finite", "[outline]") {
     for (double angle : {360.0, -360.0, 720.0, -720.0, 1080.0, -1080.0}) {
         CAPTURE(angle);

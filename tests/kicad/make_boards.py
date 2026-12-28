@@ -4219,13 +4219,18 @@ def legacy_edge_arc_probe():
     return signed_arcs(b, "Edge.Cuts")
 
 
-def legacy_edge_chords():
+def legacy_edge_chords(off_axis=False):
     """With no open contour, KiCad also tests the two short arcs for self-intersection."""
-    b = Board("legacy_edge_chords").outline(0, 0, 80, 10)
+    b = Board("legacy_edge_off_axis" if off_axis else "legacy_edge_chords").outline(0, 0, 80, 10)
     b.version = 20210925
-    for x, angle in ((25, "0.01"), (35, "-0.01")):
-        b.raw(f'\t(gr_arc (start {x} 5) (end {x + 2} 5) (angle {angle}) (layer "Edge.Cuts") (width 0.2) (uuid "{b.uuid()}"))')
+    for x, y, angle in ((25, 7 if off_axis else 5, "0.01"), (35, 5, "-0.01")):
+        b.raw(f'\t(gr_arc (start {x} 5) (end {x + 2} {y}) (angle {angle}) (layer "Edge.Cuts") (width 0.2) (uuid "{b.uuid()}"))')
     return b
+
+
+def legacy_edge_off_axis():
+    """Sorting the diagonal chord reverses it, so KiCad searches for the nearest pair."""
+    return legacy_edge_chords(off_axis=True)
 
 
 def signed_arcs(b, layer):
@@ -7998,7 +8003,7 @@ def net_tie_collisions():
     return b
 
 
-BOARDS += [assertions, disabled_layer, legacy_edge_arcs, legacy_edge_arc_probe, legacy_edge_chords,
+BOARDS += [assertions, disabled_layer, legacy_edge_arcs, legacy_edge_arc_probe, legacy_edge_chords, legacy_edge_off_axis,
            seed_gate_shapes, net_tie_collisions]
 
 

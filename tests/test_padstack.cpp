@@ -777,7 +777,7 @@ TEST_CASE("custom pad arc bounding box follows EDA_SHAPE::computeArcBBox without
         REQUIRE(b.pads.size() == 1);
         const PadFaults r = check_pad(b.pads[0], 5000);
         return std::any_of(r.found.begin(), r.found.end(), [](const auto& f) {
-            return f.type == vt::kPadstack &&
+            return std::string_view(f.type) == vt::kPadstack &&
                    std::string_view(f.message).find("negative solder mask clearance is larger than some shape primitives") !=
                        std::string_view::npos;
         });

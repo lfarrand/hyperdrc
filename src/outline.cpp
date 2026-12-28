@@ -224,7 +224,7 @@ struct Shape {
                 out.push_back(Part::segment(start, end, width));
                 break;
             case Kind::Arc:
-                out.push_back(Part::of_arc(ks::ShapeArc::about(centre, start, arc_angle(), width)));
+                out.push_back(Part::outline_arc(centre, start, arc_angle(), width));
                 break;
             case Kind::Circle:
                 if (solid) out.push_back(Part::circle(start, radius()));
