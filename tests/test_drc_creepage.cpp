@@ -1614,10 +1614,41 @@ TEST_CASE("creepage: intersecting slots enclose an island of board material", "[
     const Rules r = with_rules(b, "(version 1) (rule cr (constraint creepage (min 10mm)))");
     for (bool kicad : {false, true}) {
         const auto result = check(b, r, kicad);
-        CHECK(result.creepage_outlines_unchecked == (kicad ? 0 : 1));
+        CHECK(result.creepage_outlines_unchecked == 0);
         const auto findings = creepage(result);
         REQUIRE(findings.size() == 1);
         CHECK(findings[0].actual == Approx(7.5 * MM).margin(1));
+    }
+}
+
+TEST_CASE("creepage: an island has its own walls and cutouts", "[creepage][drc][overlap]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 40, 40);
+    p.edge_rect(8, 8, 32, 12).edge_rect(8, 28, 32, 32);
+    p.edge_rect(9, 9, 11, 31).edge_rect(29, 9, 31, 31);
+    p.segment(13, 18, 13, 22, 0.5, "F.Cu", "A");
+    auto run = [&] {
+        const Board b = read_board(p.str());
+        const auto r = check(b, with_rules(b, "(version 1) (rule cr (constraint creepage (min 40mm)))"), false);
+        CHECK(r.creepage_outlines_unchecked == 0);
+        return creepage(r);
+    };
+    SECTION("the inside wall is 1.75 mm from each face's copper") {
+        p.segment(13, 18, 13, 22, 0.5, "B.Cu", "B");
+        const auto paths = run();
+        REQUIRE(paths.size() == 1);
+        CHECK(std::abs(paths.front().actual - 5.1 * MM) < 1);
+    }
+    SECTION("no route from the island to the surrounding board") {
+        p.segment(7, 18, 7, 22, 0.5, "F.Cu", "B");
+        CHECK(run().empty());
+    }
+    SECTION("a cutout inside the island still blocks the path") {
+        p.edge_rect(19, 16, 21, 24);
+        p.segment(27, 18, 27, 22, 0.5, "F.Cu", "B");
+        const auto paths = run();
+        REQUIRE(paths.size() == 1);
+        CHECK(std::abs(paths.front().actual - (2 * std::hypot(6., 2.) + 1.5) * MM) < 1);
     }
 }
 

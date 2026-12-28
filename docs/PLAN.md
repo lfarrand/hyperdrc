@@ -335,9 +335,10 @@ V-groove rule. Count the insulating link across the tip. Use the project width u
 user gives a width or a pollution degree.
 
 On 2026-12-27, Lee decided to include physical-mode creepage runs on creepage fixtures in
-`tools/compared_coverage.py`, while keeping all KiCad comparisons strictly in
-`--creepage-kicad` mode. This measures the physical creepage and groove code without raising
-the `tools/compared_coverage.json` limit.
+`tools/compared_coverage.py`. Ordinary KiCad comparisons use `--creepage-kicad`.
+For projects with a positive groove width, item 98 pairs `--creepage-kicad-groove`
+with KiCad's `EnableCreepageSlot=1`. The physical runs measure coverage without
+raising the `tools/compared_coverage.json` limit.
 
 Open. None blocks work: build on the working assumption.
 
@@ -363,7 +364,7 @@ Open. None blocks work: build on the working assumption.
 | Does the `mps-board` job stay report-only? | Yes (`continue-on-error`), as today. | Lee wants a difference on that board to fail the run. |
 | How should HyperDRC handle text without valid saved glyphs (item 11)? | **Decided by Lee, 2026-12-27: add optional support for exact font files with FreeType, HarfBuzz and Fontconfig. Keep the default build independent.** Item 11 stays `in progress` while optional font support is prepared separately. | Lee wants outline fonts required in the default build or omitted. |
 | How should HyperDRC handle long net-class regexes (more than 256 Unicode characters, item 85)? | **Decided by Lee, 2026-12-27: keep the bounded O(P+N) iterative fast path and fail closed (exit 3) on other long patterns, with no new third-party regex dependency.** | Lee approves a third-party regex library or wants a different limit. |
-| Measure physical-mode creepage fixtures in `tools/compared_coverage.py` (item 113)? | **Decided by Lee, 2026-12-27: yes.** Run fixtures that have a creepage rule in the physical model inside `tools/compared_coverage.py`, and keep KiCad comparisons strictly in `--creepage-kicad` mode. | — |
+| Measure physical-mode creepage fixtures in `tools/compared_coverage.py` (item 113)? | **Decided by Lee, 2026-12-27: yes.** Run fixtures that have a creepage rule in the physical model inside `tools/compared_coverage.py`, and keep ordinary KiCad comparisons in `--creepage-kicad` mode (see item 98 for groove projects). | — |
 
 ## 4. The items
 
@@ -493,8 +494,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 118 | Unit tests for the fixture scripts | agent | `tests/kicad`, `tests/python`, `.github/workflows/ci.yml` | none | done 2026-12-25 |
 | 119 | MSVC warnings as errors | agent, CI | `CMakeLists.txt`, `.github/workflows/ci.yml` | none | done 2026-12-25 |
 | 120 | A shrinker for real boards | agent | `tools/shrink_board.py` (new) | 116 | done 2026-12-25 |
-| 121 | Overlapping cutouts in creepage | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
-| 122 | Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
+| 121 | Overlapping cutouts in creepage | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | in progress |
+| 122 | Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | in progress |
 | 123 | Bare hole and circle inside axis-aligned rectangular pad | agent | `src/pad.cpp`, `src/core_shape.hpp`, `src/drc.cpp` | none | done 2026-12-25 |
 
 One branch and pull request per group:
@@ -562,7 +563,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 56 done, 25 in progress, 4 ready, 38 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 99, 104, 113. Ready now: 18, 80, 83, 87.
+123 items: 56 done, 27 in progress, 4 ready, 36 waiting. In progress: 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 99, 104, 113, 121, 122. Ready now: 18, 80, 83, 87.
 
 ```mermaid
 flowchart LR
@@ -709,8 +710,8 @@ flowchart LR
     i101["101 Pin KiCad's reported slot cases"]:::done
     i102["102 Creepage with copper graphics and text"]:::waiting
     i103["103 A creepage table for a design review"]:::waiting
-    i121["121 Overlapping cutouts in creepage"]:::waiting
-    i122["122 Physical creepage speed near rounded edges..."]:::waiting
+    i121["121 Overlapping cutouts in creepage"]:::busy
+    i122["122 Physical creepage speed near rounded edges..."]:::busy
   end
   subgraph gS ["S: Reports and integration"]
     i104["104 DRC exclusions from the project file"]:::busy
@@ -1960,7 +1961,7 @@ and `kicad_varies` for one (103947560). Before this item 28 of them did not agre
   that touches or overlaps a track, and on the 70 boards of the second review, all distances
   agree with KiCad 10.0.9. On 11 of the 37 boards, each track ends at the edge of a pad or of
   another track with no net: before this correction, 179 of these 880 cases were different.
-- *Overlapping cutouts.* Before Group R follow-up (a), HyperDRC could follow
+- *Overlapping cutouts.* Before item 121, HyperDRC could follow
   the wall of one cutout through another. It gave a shorter distance than KiCad
   on 79 of 80 probe pairs. The fixture `creep_overlap_cutouts` now tests this case.
 
@@ -3732,7 +3733,7 @@ the integer geometry changes in pull request #30.
   this item does the same.
 - *Tests.* The fixture `creep_groove` has 12 findings, and KiCad on macOS and on Linux gives the
   same 12. The generator sets a width on about a quarter of the boards. `fuzz_kicad_groove` is a
-  new fuzz target.
+  new fuzz target. The CI fuzz job builds and runs it for 60 seconds.
 
 #### 99. The groove width in the physical model (in progress)
 
@@ -3754,7 +3755,9 @@ the three widths and the V-groove rule on 2026-12-24 (section 3).
 **Progress:** The project setting and both command-line options are available.
 The tests cover the width limit at round holes and slot ends, including odd
 drill sizes and a 1 nm change at each pollution degree. They also cover both
-sides of the 80° limit for a V-groove. The model and the summary report an
+sides of the 80° limit for a V-groove. At each of the three widths and
+1 nm on either side, the tests check the link at the tip of a V and the
+length of the full path. The model and the summary report an
 incomplete check for a profile that cannot be measured. This includes
 a Bezier edge with a control point off the segment between its ends.
 `tools/compared_coverage.py` now runs creepage fixtures in the physical model,
@@ -3809,7 +3812,7 @@ item 15, not corrected). The distance can then be too long, and a finding can be
 - Where a cutout removes part of a wall, the search divides the wall at the
   intersections before it finds the shortest crossing. A crossing stays on one
   continuous part of the wall. The separate reference search checks for missing
-  wall between its samples. See follow-up (a) after item 103 for the limits.
+  wall between its samples. See item 121 for the limits.
 
 #### 101. Pin KiCad's reported slot cases (done 2026-12-25)
 
@@ -3889,27 +3892,6 @@ report.
 
 **Prerequisite:** Item 15 is still open. Pull request #34 has a prototype.
 Keep it separate until item 15 is complete.
-
-#### Follow-up (a): Overlapping cutouts in creepage
-
-`creep_body` classifies outline loops by non-crossing containment so overlapping cutouts do
-not turn each other into outer outlines. Loops that cross or touch an outer outline become
-cutout obstacles and increment `malformed_outlines`, so physical, `--creepage-kicad`, and
-`--creepage-kicad-groove` runs fail closed (`complete: false`, exit code 3 when clean).
-The physical model joins overlapping polygonal cutouts with `merge_physical_cutouts`.
-If the combined boundary encloses an island, the model keeps the original obstacles
-and reports an incomplete check. This limit does not apply to KiCad's models.
-The checker tests each circular arc against other obstacles and the board outline.
-Unmerged curved or mixed overlaps near copper on two-sided boards make the physical
-check incomplete. The fixture is `tests/kicad/creep_overlap_cutouts`.
-
-#### Follow-up (b): Filled Edge.Cuts shapes and physical creepage speed near rounded edges
-
-The `filled_edge_cuts` fixture checks copper clearance to rectangles, circles
-and polygons on the board and in footprints. The fill does not change the
-creepage path. The physical model uses circular arcs for rounded outlines and
-cutouts. See `docs/BENCHMARKS.md` for the original measurements. These two
-follow-ups have local tests. They do not close item 15.
 
 ### Group S: reports and integration
 
@@ -4282,9 +4264,10 @@ number for this set of checks in its summary and passes.
   `creep_panel_outside`, `creep_copper_text`) reduced the count by 93 lines to **3,142 of
   19,795 lines (15.9%)** on 194 fixtures and 13 demos.
 - *Physical-mode creepage runs on `dec0c092` (Lee's decision, 2026-12-27).* Adding physical-mode
-  runs for fixtures with a creepage rule (including `--creepage-groove-um` and
-  `--pollution-degree` on `creep_slot` and `creep_notch`, while keeping all KiCad comparisons
-  strictly in `--creepage-kicad` mode) reduced the GCC 13.3.0 count to **2,100 of 20,108 lines
+  runs for fixtures with a creepage rule reduced the GCC 13.3.0 count. The extra runs use
+  `--creepage-groove-um` on `creep_slot` and `creep_notch` and `--pollution-degree` on
+  `creep_slot` only. The KiCad comparisons keep the model for each project (item 98).
+  The count was **2,100 of 20,108 lines
   (10.4%)** on 213 boards (444 below the unchanged limit of 2,544). The hosted coverage job still
   needs to pass.
 - *The gate.* `tools/compared_coverage.py` runs the boards and reads the counters with `gcov`.
@@ -4558,7 +4541,7 @@ and `noncopper_keepout`.
 
 **Done when:** The tool shrinks one difference from item 116 to a fixture board.
 
-#### 121. Overlapping cutouts in creepage
+#### 121. Overlapping cutouts in creepage (in progress)
 
 **Why:** Cutouts and NPTH slots that overlap each other or intersect the board outline are not
 merged into a single barrier polygon before building the creepage surface.
@@ -4573,7 +4556,21 @@ merged into a single barrier polygon before building the creepage surface.
 **Done when:** Overlapping cutouts agree with KiCad in `--creepage-kicad` and produce valid
 shortest surface paths in the physical model.
 
-#### 122. Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes
+**Progress.** `creep_body` counts only loops that contain a cutout without
+crossing it. The physical model joins overlapping polygons before it builds
+the walls. An inner ring becomes a separate board surface. The tests check
+paths on the island, around a second cutout and across the wall to the other
+face. No path connects the island to the surrounding board.
+
+If a cutout crosses or touches the outer outline, all three models report an
+incomplete check (exit 3 without findings). For a single polygonal outline,
+the physical model also clips the walls at the outline. It tests each
+circular arc against the other obstacles and the outline. Overlaps that
+involve curved walls near copper on two faces still give an incomplete check.
+KiCad's models keep the individual cutouts. The parity fixture is
+`tests/kicad/creep_overlap_cutouts`. CI is pending.
+
+#### 122. Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes (in progress)
 
 **Why:** Physical creepage expands rounded board edges and filled `Edge.Cuts` shapes into many
 short chord vertices, which increases visibility-graph construction cost on boards with curved
@@ -4587,6 +4584,21 @@ edges.
 **Tests:** Unit tests comparing pruned and unpruned physical creepage distances, plus benchmarks.
 
 **Done when:** Physical creepage is faster on rounded-edge boards with identical findings.
+
+**Progress.** The physical model uses circular arcs for rounded outlines
+and cutouts. The reference search keeps all boundary vertices, arcs and
+visible tangents. Tests compare the shortest distances on one and two faces
+with and without fill on `Edge.Cuts`. The reference found a path that was
+321 nm too long in the fast search. The path crosses a wall to the smooth
+join of a side and an arc, then follows the arc. The fast search now keeps
+that join as an end of a wall crossing. On one face, two tangent arcs with
+different radii also need a link where they meet. Without it the search
+found no path on a test board with a 12.687382 mm path.
+
+The `filled_edge_cuts` fixture checks copper clearance to rectangles,
+circles and polygons on the board and in footprints. See
+`docs/BENCHMARKS.md` for the measurements. CI is pending.
+Items 121 and 122 do not close item 15.
 
 #### 123. Bare hole and circle inside axis-aligned rectangular pad (done 2026-12-25)
 

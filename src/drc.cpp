@@ -4136,6 +4136,15 @@ struct Checker {
                     if (!kicad_mode && oi < body.outline_runs.size()) b.outline_runs = body.outline_runs[oi];
                 }
                 b.obstacles = body.holes;
+                if (body.island_count && oi < no) {
+                    // A polygon enclosing an island blocks the surrounding
+                    // board only. Keep cutouts on the island itself.
+                    std::erase_if(b.obstacles, [&](const creep::Obstacle& hole) {
+                        if (hole.poly.empty() || !hole.runs.empty()) return false;
+                        const auto* owner = outline_around(body, hole.poly.front());
+                        return owner && owner != &body.outlines[oi];
+                    });
+                }
                 b.thickness = thickness;
                 b.barriers = sheet.barriers;
                 b.kicad = kicad_mode;

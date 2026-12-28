@@ -21,6 +21,8 @@ struct CreepBody {
     // Closed outline loops that aren't inside another (the board, or several boards on one
     // panel), each a polygon whose arcs are chorded outside the board.
     std::vector<std::vector<Vec>> outlines;
+    // Physical islands from the cutout union come first, smallest first.
+    std::size_t island_count = 0;
     // Exact cardinal-split boundary runs for each outline (same size as `outlines`; empty entry
     // when the outline has no arcs), used by the physical model.
     std::vector<std::vector<creep::BoundaryRun>> outline_runs;

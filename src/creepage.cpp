@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Lee Farrand
 #include "hd/creepage.hpp"
 
+#include "creepage_reference.hpp"
 #include "kicad_creep.hpp"
 #include "poly_index.hpp"
 
@@ -821,8 +822,8 @@ public:
     // Between the surface's source and target, or (`network` given) between any two of the
     // conductors in it, each the node of its index.
     Graph(const Surface& s, double limit, const std::vector<std::vector<Piece>>* network = nullptr,
-          const std::vector<std::pair<std::size_t, std::size_t>>* only = nullptr)
-        : surface_(s), limit_(limit), network_(network != nullptr) {
+          const std::vector<std::pair<std::size_t, std::size_t>>* only = nullptr, bool prune_boundary = true)
+        : surface_(s), limit_(limit), network_(network != nullptr), prune_boundary_(prune_boundary) {
         if (only && !only->empty()) {
             partners_.resize(network ? network->size() : 0);
             for (const auto& [a, b] : *only)
@@ -902,6 +903,7 @@ private:
     const Surface& face_ = grooves_ ? grooves_->face : surface_;
     BodyIndex body_{face_, limit_};
     bool network_ = false;  // any two conductors, not a source and a target
+    bool prune_boundary_;  // false only for shortest_unpruned
     bool use_outline_runs_ = !face_.kicad && !face_.outline_runs.empty();
     bool active_[2] = {false, false};  // faces with copper on them
     std::vector<Group> groups_;
@@ -914,6 +916,11 @@ private:
     std::vector<Node> nodes_;
     std::vector<Point> points_;        // point atoms
     std::vector<std::pair<int, int>> point_circle_links_;  // (point node, circle index) 0-cost joins
+    struct Rim {
+        int circle, vertex;
+        Vec at;
+    };
+    std::vector<Rim> arc_rims_;  // smooth joins reached directly across their own wall
     std::size_t unreached_ = 0;        // KiCad's model: arcs within reach of a curved wall
     std::size_t overlap_walls_unchecked_ = 0;  // physical model: unmerged curved overlap on two-sided walls
     std::vector<Circle> circles_;      // circle atoms
@@ -948,7 +955,7 @@ private:
         if (network_) return 2 * std::min({ds, dt, bridge}) - 2 * extra;  // either end may be any conductor
         return std::min(ds, bridge) + std::min(dt, bridge) - 2 * extra;
     }
-    bool useful(Vec p, double extra = 0) const { return through(p, extra) <= limit_ + kTol; }
+    bool useful(Vec p, double extra = 0) const { return !prune_boundary_ || through(p, extra) <= limit_ + kTol; }
 
     bool walls() const { return active_[0] && active_[1]; }
 
@@ -1137,7 +1144,7 @@ private:
     int add_point(Vec p, int f, int loop, int vertex, bool has_cone = false, Vec e1 = {}, Vec e2 = {}) {
         if (!useful(p)) return -1;
         const int id = static_cast<int>(nodes_.size());
-        points_.push_back({id, loop, vertex, has_cone, e1, e2});
+        points_.push_back({id, loop, vertex, prune_boundary_ && has_cone, e1, e2});
         nodes_.push_back({p, f});
         return id;
     }
@@ -1159,7 +1166,7 @@ private:
             if (!r.arc || !(r.r > 0) || !(std::abs(r.turn) > 1e-12)) return false;
             const bool turns_left = (r.turn > 0) == ccw;
             const bool centre_in_material = is_outer ? turns_left : !turns_left;
-            return !centre_in_material;
+            return !prune_boundary_ || !centre_in_material;
         };
         std::vector<int> run_circle(n, -1);
         std::vector<char> arc_visited(n, 0);
@@ -1208,8 +1215,20 @@ private:
             const Vec t_in = run_tan(runs[prev], true), t_out = run_tan(runs[i], false);
             const double z = cross(t_in, t_out);
             const bool reflex = is_outer ? (ccw ? z < -1e-7 : z > 1e-7) : (ccw ? z > 1e-7 : z < -1e-7);
-            if (!reflex) continue;
+            // Two tangent arcs of different radii have no common tangent
+            // of positive length at the join. Link their nodes explicitly.
+            const bool arc_join = run_circle[i] >= 0 && run_circle[prev] >= 0 && run_circle[i] != run_circle[prev];
+            const bool rim_only = prune_boundary_ && !reflex && !arc_join;
+            const int ci = run_circle[i] >= 0 ? run_circle[i] : run_circle[prev];
+            if (rim_only && (!walls() || ci < 0 || !useful(p))) continue;
             if ((!is_outer && outside_outline(p)) || in_other_obstacle(p, obstacle)) continue;
+            if (rim_only) {
+                // A smooth join is no turn on a face. A path can still
+                // leave the wall here and continue along the arc. The
+                // ordinary tangent search excludes the wall's own circles.
+                arc_rims_.push_back({ci, static_cast<int>(i), p});
+                continue;
+            }
             const int pn = add_point(p, f, loop, static_cast<int>(i), true, t_in * -1.0, t_out);
             if (pn < 0) continue;
             if (run_circle[prev] >= 0) point_circle_links_.emplace_back(pn, run_circle[prev]);
@@ -1234,7 +1253,7 @@ private:
             if (!(lu > 0) || !(lv > 0)) continue;
             const double z = cross(u, v) / (lu * lv);
             const bool reflex = is_outer ? (ccw ? z < -1e-9 : z > 1e-9) : (ccw ? z > 1e-9 : z < -1e-9);
-            if (!reflex) continue;
+            if (prune_boundary_ && !reflex) continue;
             add_point(p, f, loop, static_cast<int>(i), true, (prev - p) * (1.0 / lu), (next - p) * (1.0 / lv));
         }
     }
@@ -2000,13 +2019,19 @@ private:
         int id;    // node (point, conductor) or circle index
         Vec p;     // the point atom's position
         int loop = -1, vertex = -1;  // a point atom on a wall loop: where it is a corner
+        bool fixed_only = false;     // an arc join has no straight leg on the face
     };
 
-    std::vector<End> wall_ends(int f, int loop) const {
+    std::vector<End> wall_ends(int f, int loop) {
         std::vector<End> out;
         for (const Point& p : points_) {
             const Node& n = nodes_[static_cast<std::size_t>(p.node)];
             if (n.face == f) out.push_back({End::kPoint, p.node, n.at, p.loop, p.vertex});
+        }
+        for (const Rim& rim : arc_rims_) {
+            const Circle& c = circles_[static_cast<std::size_t>(rim.circle)];
+            if (c.face == f && c.loop == loop)
+                out.push_back({End::kPoint, tangent_node(rim.circle, rim.at), rim.at, loop, rim.vertex, true});
         }
         for (std::size_t c = 0; c < circles_.size(); ++c)
             if (circles_[c].face == f && circles_[c].loop != loop) out.push_back({End::kCircle, static_cast<int>(c), {}});
@@ -2140,7 +2165,7 @@ private:
     static bool end_range(const End& e, int loop, const Loop& L, std::size_t i, bool fixed, double& lo, double& hi) {
         lo = 0;
         hi = L.pieces[i].len;
-        if (!fixed) return true;
+        if (!fixed) return !e.fixed_only;
         if (e.kind != End::kPoint || e.loop != loop) return false;
         const auto n = L.pieces.size(), v = static_cast<std::size_t>(e.vertex);
         if (i == v) {
@@ -2788,7 +2813,7 @@ private:
         for (int f = 0; f < 2; ++f)
             if (active_[f]) edges_on_face(f);
         if (walls()) wall_edges();
-        // Join sharp corners at the ends of bounded circular arcs onto their circle atoms at 0 cost.
+        // Join corners and shared arc endpoints to their circle atoms at zero cost.
         for (const auto& [pn, ci] : point_circle_links_) {
             const Node& P = nodes_[static_cast<std::size_t>(pn)];
             const int tn = tangent_node(ci, P.at);
@@ -3007,6 +3032,10 @@ static void witnesses(Result& r, const std::vector<Piece>& source, const std::ve
     }
     if (r.source_piece < 0) r.source_piece = nearest_piece(source, r.path.front().from, end_face(r.path, true));
     if (r.target_piece < 0) r.target_piece = nearest_piece(target, r.path.back().to, end_face(r.path, false));
+}
+
+Result shortest_unpruned(const Surface& surface, double limit) {
+    return Graph(surface, limit, nullptr, nullptr, false).solve();
 }
 
 Result shortest(const Surface& surface, double limit) {

@@ -2288,6 +2288,53 @@ two-sided boards exceeded 10 s:
 | `circular_r25_1side` (25 mm circle outline, 1-sided) | 54.59 ms | 5.99 ms | 9.1× |
 | `rounded_slot_r4_1side` (4 mm rounded cutout slot, 1-sided) | 70.03 ms | 1.12 ms | 62.5× |
 
+### Cutout unions and smooth joins (items 121 and 122)
+
+On 2026-12-27, `tools/compare_builds.py` compared the physical model with
+`d1b274fe` on macOS arm64 (Apple Clang 21, Release, one thread). The tool
+alternated the order for nine runs of each binary. All reports stayed the
+same. The 1-minute load average was between 249 and 255 on 18 logical CPUs.
+This load makes the elapsed times unreliable. The last column gives the
+change in the minimum number of instructions for the whole process.
+
+| Fixture | Median check before (ms) | Median check after (ms) | Instructions |
+|---|---:|---:|---:|
+| `creep_rounded_slot` | 7.8350 | 7.2548 | −0.02% |
+| `creep_overlap_cutouts` | 1.1498 | 1.1641 | +0.44% |
+| `creep_outline_overlap` | 1.8934 | 0.7175 | −35.23% |
+| `filled_edge_cuts` | 0.2261 | 0.2523 | +0.54% |
+| `creep_groove` | 21.6100 | 20.1535 | +0.38% |
+| Rounded board, one face, no fill | 10.0750 | 9.1597 | −0.12% |
+| Rounded board, two faces, no fill | 15.6914 | 17.6070 | +0.60% |
+| Rounded board, one face, solid fill | 13.2326 | 10.4595 | 0.00% |
+| Rounded board, two faces, solid fill | 18.3843 | 23.1376 | +0.98% |
+
+The median check took 1.2% longer on `creep_overlap_cutouts` and 11.6%
+longer on `filled_edge_cuts`. Clipping the notch on `creep_outline_overlap`
+removed a wall that passed through air.
+
+The last four rows use the 60 × 40 mm outline and three cutouts from the
+boundary pruning test in `tests/test_creepage.cpp`. The board is 1.6 mm
+thick. The tracks are 0.5 mm wide, from (16, 8) to (17, 8) and from
+(19, 7) to (20, 7) in mm. An 8 mm creepage rule applies to both nets.
+With the second track on the back, median times rose by 12.2% without
+fill and 25.9% with fill. The instruction counts rose by less than 1%.
+
+A separate test on the same machine compared `shortest` and
+`shortest_unpruned` in the new build. It used the rounded board from the
+boundary pruning test. For one face, the centres of the 0.25 mm radius
+discs were (5, 19) and (51, 21) in mm, with an 80 mm limit. For two faces,
+both centres were at (17, 8) in mm, with an 8 mm limit. The test alternated
+the order of the two searches for nine runs and measured process CPU time
+with `std::clock`. All 36 pairs agreed within 0.001 nm.
+
+| Faces | Fill | Median CPU time, pruned (ms) | Median CPU time, unpruned (ms) |
+|---|---|---:|---:|
+| One | None | 6.807 | 8.252 |
+| One | Solid | 6.719 | 8.181 |
+| Two | None | 6.853 | 10.839 |
+| Two | Solid | 6.839 | 10.702 |
+
 ## How to reproduce
 
 ```bash

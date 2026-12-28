@@ -737,8 +737,8 @@ Known differences from KiCad, by design or KiCad's:
   model for the surface distance.
 - A path cannot follow a wall through another cutout. The physical model joins
   overlapping polygonal cutouts. If their combined boundary encloses an island
-  of board material, HyperDRC keeps the separate cutouts and reports an incomplete
-  physical check. On a two-sided board, a curved wall that overlaps another
+  of board material, HyperDRC checks the island as a separate surface. A path
+  can change faces at its rim. On a two-sided board, a curved wall that overlaps another
   cutout near copper can also make the physical check incomplete.
 - A cutout that crosses or touches the outer outline makes the creepage check
   incomplete in all models.

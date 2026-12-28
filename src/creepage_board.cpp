@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <numbers>
 #include <string>
@@ -357,17 +358,22 @@ bool polys_overlap(const std::vector<Vec>& a, const BBox& ba, const std::vector<
     return false;
 }
 
-// Join overlapping polygons. A simple obstacle cannot represent an inner ring.
-// Reject such a union or a boundary that does not close.
-bool union_polygons(const std::vector<std::vector<Vec>>& raw_polys, std::vector<std::vector<Vec>>& out) {
-    std::vector<std::vector<Vec>> polys;
-    polys.reserve(raw_polys.size());
-    for (std::vector<Vec> p : raw_polys) {
-        if (p.size() < 3) continue;
-        if (signed_area(p) < 0) std::reverse(p.begin(), p.end());
-        polys.push_back(std::move(p));
+// The void is to the left of each directed edge. For clipping, include
+// the exterior of the board as a clockwise loop. A clockwise result is
+// board material, including any island inside the union of the cutouts.
+bool union_polygons(std::vector<std::vector<Vec>>& polys, const std::vector<Vec>* outline,
+                    std::vector<std::vector<Vec>>& out) {
+    const std::size_t exterior = polys.size();
+    if (outline) polys.push_back(*outline);
+    for (std::size_t i = 0; i < polys.size(); ++i) {
+        auto& p = polys[i];
+        const double area = signed_area(p);
+        if (area == 0) return false;
+        if ((area < 0) != (i == exterior)) std::reverse(p.begin(), p.end());
     }
-    if (polys.empty()) return false;
+    // Intersections of the same two sides can differ by roundoff. Keep
+    // the tolerance below 1 nm even for a long edge next to a narrow gap.
+    constexpr double kSnap = 1e-4;
 
     struct Seg {
         Vec a, b;
@@ -378,13 +384,25 @@ bool union_polygons(const std::vector<std::vector<Vec>>& raw_polys, std::vector<
         const auto& p = polys[pi];
         for (std::size_t i = 0; i < p.size(); ++i) {
             Vec a = p[i], b = p[(i + 1) % p.size()];
-            if (length(b - a) > kCrossTol) segs.push_back({a, b, pi});
+            if (length(b - a) > kSnap) segs.push_back({a, b, pi});
         }
     }
 
-    auto inside_any = [&](Vec pt) {
-        for (const auto& p : polys)
-            if (inside(p, pt) && boundary_distance(p, pt) > 0.25) return true;
+    // After splitting at all intersections the midpoint decides the
+    // whole span. Opposite coincident sides are internal to the union.
+    // Keep the first copy of coincident sides with the same direction.
+    auto hidden = [&](Vec mid, Vec direction, std::size_t owner) {
+        for (std::size_t i = 0; i < polys.size(); ++i) {
+            if (i == owner) continue;
+            const auto& p = polys[i];
+            bool shared = false;
+            for (std::size_t j = 0, k = p.size() - 1; j < p.size(); k = j++) {
+                if (closest_point_segment(mid, p[k], p[j]).dist > kSnap) continue;
+                if (i < owner || dot(direction, p[j] - p[k]) < 0) return true;
+                shared = true;
+            }
+            if (!shared && inside(p, mid) != (i == exterior)) return true;
+        }
         return false;
     };
 
@@ -399,48 +417,32 @@ bool union_polygons(const std::vector<std::vector<Vec>>& raw_polys, std::vector<
         const double dd = dot(d, d);
         if (!(dd > 0)) continue;
         std::vector<double> ts{0.0, 1.0};
-        const BBox bi = segment_box(u, v, kCrossTol);
+        const BBox bi = segment_box(u, v, kSnap);
         for (std::size_t j = 0; j < segs.size(); ++j) {
             if (segs[j].owner == segs[i].owner) continue;
-            if (!bi.overlaps(segment_box(segs[j].a, segs[j].b, kCrossTol))) continue;
+            if (!bi.overlaps(segment_box(segs[j].a, segs[j].b, kSnap))) continue;
             const Vec a = segs[j].a, b = segs[j].b, e = b - a;
             const double den = cross(d, e);
             if (std::abs(den) > 1e-12 * length(d) * length(e)) {
                 const double t = cross(a - u, e) / den, s = cross(a - u, d) / den;
-                if (s >= -1e-9 && s <= 1.0 + 1e-9 && t > 1e-9 && t < 1.0 - 1e-9) ts.push_back(t);
+                if (s >= 0 && s <= 1 && t > 0 && t < 1) ts.push_back(t);
             } else {
                 for (Vec w : {a, b}) {
-                    if (closest_point_segment(w, u, v).dist > kCrossTol) continue;
+                    if (closest_point_segment(w, u, v).dist > kSnap) continue;
                     const double t = dot(w - u, d) / dd;
-                    if (t > 1e-9 && t < 1.0 - 1e-9) ts.push_back(t);
+                    if (t > 0 && t < 1) ts.push_back(t);
                 }
             }
         }
         std::sort(ts.begin(), ts.end());
         for (std::size_t k = 0; k + 1 < ts.size(); ++k) {
-            if (ts[k + 1] - ts[k] < 1e-9) continue;
             const Vec pa = u + d * ts[k], pb = u + d * ts[k + 1];
-            const double len = length(pb - pa);
-            if (len <= kCrossTol) continue;
-            const Vec mid = (pa + pb) * 0.5;
-            if (inside_any(mid)) continue;
-            // For a CCW polygon, the exterior is to the right of pa -> pb.
-            const Vec right{(pb.y - pa.y) / len, -(pb.x - pa.x) / len};
-            const double probe_d = std::min(10.0, len * 0.05);
-            if (inside_any(mid + right * probe_d)) continue;
-            // Deduplicate identical boundary pieces (collinear overlapping edges).
-            bool dup = false;
-            for (const DirEdge& ex : boundary)
-                if (length(ex.a - pa) <= 2.0 && length(ex.b - pb) <= 2.0) {
-                    dup = true;
-                    break;
-                }
-            if (!dup) boundary.push_back({pa, pb, std::atan2(pb.y - pa.y, pb.x - pa.x), false});
+            if (length(pb - pa) <= kSnap || hidden((pa + pb) * 0.5, d, segs[i].owner)) continue;
+            boundary.push_back({pa, pb, std::atan2(d.y, d.x), false});
         }
     }
     if (boundary.size() < 3) return false;
 
-    constexpr double kSnap = 10.0;  // nm
     std::vector<std::vector<Vec>> loops;
     for (std::size_t start = 0; start < boundary.size(); ++start) {
         if (boundary[start].used) continue;
@@ -482,12 +484,10 @@ bool union_polygons(const std::vector<std::vector<Vec>>& raw_polys, std::vector<
             const Vec next = ring[(i + 1) % ring.size()];
             const Vec u = p - prev, v = next - p;
             const double lu = length(u), lv = length(v);
-            if (lu > 0 && lv > 0 && std::abs(cross(u, v)) <= 1e-7 * lu * lv && dot(u, v) > 0) continue;
+            if (lu > 0 && lv > 0 && std::abs(cross(u, v)) <= kSnap * (lu + lv) && dot(u, v) > 0) continue;
             clean.push_back(p);
         }
-        // A clockwise ring bounds an island of board material. A filled
-        // obstacle would erase that island and hide paths on its surface.
-        if (clean.size() < 3 || signed_area(clean) <= 0) return false;
+        if (clean.size() < 3 || signed_area(clean) == 0) return false;
         loops.push_back(std::move(clean));
     }
     if (loops.empty()) return false;
@@ -782,35 +782,62 @@ std::size_t merge_physical_cutouts(CreepBody& body) {
             poly_boxes.push_back(poly_box(h.poly));
         }
     }
+    // A malformed outline still makes the check incomplete. Clip the
+    // physical walls to the board when the outer loop has straight sides.
+    const bool clip = body.malformed_outlines && body.outlines.size() == 1 &&
+                      (body.outline_runs.empty() || body.outline_runs.front().empty());
     const std::size_t np = poly_idx.size();
     std::size_t unchecked = 0;
     std::vector<bool> seen(np), replaced(body.holes.size());
     std::vector<creep::Obstacle> holes;
+    std::vector<std::vector<Vec>> islands;
     for (std::size_t i = 0; i < np; ++i) {
         if (seen[i]) continue;
         std::vector<std::size_t> component{i};
         seen[i] = true;
-        // Grow this connected component without a second square matrix.
+        // Include every polygon in the difference when clipping the board.
         for (std::size_t k = 0; k < component.size(); ++k) {
             const std::size_t u = component[k];
             for (std::size_t j = i + 1; j < np; ++j) {
-                if (seen[j] || !polys_overlap(body.holes[poly_idx[u]].poly, poly_boxes[u],
-                                              body.holes[poly_idx[j]].poly, poly_boxes[j])) continue;
+                if (seen[j]) continue;
+                if (!clip && !polys_overlap(body.holes[poly_idx[u]].poly, poly_boxes[u],
+                                            body.holes[poly_idx[j]].poly, poly_boxes[j])) continue;
                 seen[j] = true;
                 component.push_back(j);
             }
         }
-        if (component.size() < 2) continue;
+        if (component.size() < 2 && !clip) continue;
         std::vector<std::vector<Vec>> group, merged;
         for (std::size_t c : component) group.push_back(body.holes[poly_idx[c]].poly);
-        if (!union_polygons(group, merged)) {
+        if (!union_polygons(group, clip ? &body.outlines.front() : nullptr, merged)) {
+            ++unchecked;
+            continue;
+        }
+        if (clip && std::none_of(merged.begin(), merged.end(), [](const auto& p) { return signed_area(p) < 0; })) {
             ++unchecked;
             continue;
         }
         for (std::size_t c : component) replaced[poly_idx[c]] = true;
-        for (auto& poly : merged) holes.push_back({{}, {}, 0, std::move(poly)});
+        for (auto& poly : merged) {
+            if (signed_area(poly) < 0) islands.push_back(std::move(poly));
+            else holes.push_back({{}, {}, 0, std::move(poly)});
+        }
     }
-    if (!holes.empty()) {
+    if (!islands.empty()) {
+        // outline_around takes the first match. Search the smallest
+        // enclosed surface before its parent, also for a point on its rim.
+        std::stable_sort(islands.begin(), islands.end(), [](const auto& a, const auto& b) {
+            return signed_area(a) > signed_area(b);
+        });
+        if (clip) {
+            body.outlines.front() = std::move(islands.back());
+            islands.pop_back();
+        }
+        body.island_count = islands.size();
+        body.outlines.insert(body.outlines.begin(), std::make_move_iterator(islands.begin()), std::make_move_iterator(islands.end()));
+        body.outline_runs.insert(body.outline_runs.begin(), body.island_count, {});
+    }
+    if (!holes.empty() || clip) {
         for (std::size_t i = 0; i < body.holes.size(); ++i)
             if (!replaced[i]) holes.push_back(std::move(body.holes[i]));
         body.holes = std::move(holes);
@@ -888,8 +915,10 @@ creep::kicad::GrooveBoard groove_board(const Board& b, CreepBody& body, double m
 }
 
 const std::vector<Vec>* outline_around(const CreepBody& body, Vec p) {
-    for (const auto& o : body.outlines)
-        if (inside(o, p)) return &o;
+    for (std::size_t i = 0; i < body.outlines.size(); ++i) {
+        const auto& o = body.outlines[i];
+        if (inside(o, p) || (i < body.island_count && boundary_distance(o, p) <= 1e-3)) return &o;
+    }
     return nullptr;
 }
 
