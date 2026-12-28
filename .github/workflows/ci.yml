@@ -97,9 +97,7 @@ jobs:
       - run: cmake --build build --parallel 4
       - run: ctest --test-dir build --output-on-failure -E python
       - name: C++ line coverage (>= 90%)
-        # GCC 13.3 recorded up to 13,765,674,079 hits in the C++ tests. gcovr 8.9
-        # rejects valid counts above 2^32 by default. Keep checking for larger outliers.
-        run: gcovr -r . --filter src --filter include build --fail-under-line 90 --gcov-suspicious-hits-threshold 20000000000
+        run: gcovr -r . --filter src --filter include build --fail-under-line 90
       - name: Code that no compared board runs
         # The lines of src/ that none of the boards of kicad-compare runs (the demo boards and
         # tests/kicad): only unit tests, or nothing, say that they are correct. A gate: it fails
