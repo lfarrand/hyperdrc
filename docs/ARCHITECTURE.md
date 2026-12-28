@@ -1332,10 +1332,23 @@ bridges, it ignores the rest, exactly as `shortest` with the two alone (KiCad's 
 search from a conductor answers for many targets at once, each exactly as its own search.
 
 The physical model joins overlapping polygonal cutouts before it builds the
-wall graph. Each obstacle can hold one boundary. An inner ring would remove
-an island of board material if the model kept only the outer boundary.
-In this case it keeps the original cutouts and reports an incomplete check.
-KiCad's models use the individual cutouts and skip this operation.
+wall graph. Each directed side has the void on its left. A clockwise
+boundary encloses board material. The checker puts these islands before the
+other board outlines, smallest first, and assigns each polygonal cutout to
+its own surface. This keeps a path on an island separate from a path on
+the surrounding board. For a single polygonal board with a cutout that
+crosses the outline, the union includes the exterior of the board. This
+clips the walls at the outline. The malformed outline still makes the
+check incomplete. KiCad's models use the individual cutouts.
+
+A smooth join between a side and a circular arc cannot turn a path on
+one face. A path can reach that join across the wall and continue along
+the arc. The graph connects the wall directly to the arc at the join.
+Where two tangent arcs of different radii meet, a link of length zero
+connects them on each face.
+The test reference `shortest_unpruned` keeps all boundary vertices and
+circular arcs. It also skips the local tangent test. Both searches use
+the same visibility tests and wall lengths.
 
 **The check** (item 15, `Checker::creepage_checks` in `drc.cpp`) takes the custom rules'
 creepage constraints and, for each pair of nets (no net included) and sheet, the most any rule
@@ -1531,10 +1544,10 @@ gives a note, and the board is not fully checked (exit 3):
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
   kernel, polygon sets and area tests, the creepage engine (determinism, the limit, continuous paths whose
-  steps add up, the straight-gap lower bound, on both faces with walls), KiCad's standard creepage
-  model, the ports of KiCad's integer, arc and pad geometry, the scan and the parallel reader
-  of large files, and the whole suite under ASan/UBSan and TSan.
-  Use the separate target `fuzz_kicad_groove` to test KiCad’s model with a groove width.
+  steps add up, the straight-gap lower bound, both faces with walls and the union of polygonal
+  cutouts), KiCad's standard creepage model and the model with a minimum groove width
+  (`fuzz_kicad_groove`), the ports of KiCad's integer, arc and pad geometry, the scan and the
+  parallel reader of large files. CI also runs the whole suite under ASan/UBSan and TSan.
   The target of the board reader starts from a small board for each kind of item that
   `parity_fuzz.py` draws (`fuzz/corpus/generated-*`, made by `parity_fuzz.py corpus`). Half of its
   new inputs come from a mutator that deletes, copies or exchanges full S-expressions

@@ -147,25 +147,29 @@ class GateTests(Tree):
 
     def test_physical_creepage_runs_on_creepage_fixtures_only(self):
         slot = os.path.join(self.tmp, "creep_slot.kicad_pcb")
+        notch = os.path.join(self.tmp, "creep_notch.kicad_pcb")
         plain = os.path.join(self.tmp, "plain.kicad_pcb")
         other = os.path.join(self.tmp, "other_rule.kicad_pcb")
         commented = os.path.join(self.tmp, "comment_only.kicad_pcb")
-        for p in (slot, plain, other, commented):
+        for p in (slot, notch, plain, other, commented):
             self.write(p)
+        self.write(os.path.join(self.tmp, "creep_notch.kicad_dru"), "(version 1) (rule r (constraint creepage (min 1mm)))\n")
         self.write(os.path.join(self.tmp, "creep_slot.kicad_dru"), "(version 1) (rule \"r#1\" (constraint creepage (min 1mm)))\n")
         self.write(os.path.join(self.tmp, "other_rule.kicad_dru"), "(version 1) (rule r (constraint clearance (min 0.2mm)))\n")
         self.write(os.path.join(self.tmp, "comment_only.kicad_dru"), "(version 1)\n# creepage is disabled here\n(rule r (constraint clearance (min 0.2mm)))\n")
-        cc.run_boards("hd", [slot, plain, other, commented], self.tmp, self.runner, jobs=1)
-        self.assertEqual(self.boards, [slot, plain, other, commented])
+        cc.run_boards("hd", [slot, notch, plain, other, commented], self.tmp, self.runner, jobs=1)
+        self.assertEqual(self.boards, [slot, notch, plain, other, commented])
         phys = [(b, args) for b, args in self.comparisons if "kicad-json" not in args and "--exit-code-violations" not in args]
         self.assertEqual(phys, [
             (slot, ["--all-track-errors"]),
             (slot, ["--all-track-errors", "--creepage-groove-um", "250"]),
             (slot, ["--all-track-errors", "--pollution-degree", "2"]),
+            (notch, ["--all-track-errors"]),
+            (notch, ["--all-track-errors", "--creepage-groove-um", "250"]),
         ])
         # KiCad comparison runs remain strictly in --creepage-kicad mode.
         kicad_runs = [(b, args) for b, args in self.comparisons if "kicad-json" in args]
-        self.assertEqual(len(kicad_runs), 4)
+        self.assertEqual(len(kicad_runs), 5)
         for _, args in kicad_runs:
             self.assertIn("--creepage-kicad", args)
 

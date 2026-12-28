@@ -12,6 +12,9 @@
 #include <random>
 #include <stdexcept>
 
+#include "creepage_board.hpp"
+#include "creepage_reference.hpp"
+#include "fixtures.hpp"
 #include "hd/creepage.hpp"
 #include "hd/geometry.hpp"
 
@@ -1553,6 +1556,30 @@ TEST_CASE("physical grooves: unresolved V angles do not give a complete result",
     CHECK(Network(s, {s.source, s.target}, 40 * MM).grooves_unchecked());
 }
 
+TEST_CASE("physical grooves: the V link follows each width to one nanometre", "[creepage][groove]") {
+    Surface s;
+    s.outline = cutout({{-6, 0}, {-3, 0}, {0, 4}, {3, 0}, {6, 0}, {6, 8}, {-6, 8}}).poly;
+    s.source = {disc(-3, 0, 0)};
+    s.target = {disc(3, 0, 0)};
+    // Similar 3:4:5 triangles. A link of length x removes 5x/6 from each side.
+    for (double width : {0.25 * MM, MM, 1.5 * MM}) {
+        for (int delta : {-1, 0, 1}) {
+            CAPTURE(width, delta);
+            const double x = width + delta;
+            s.min_groove_width = x;
+            const double want = 10 * MM - 2 * x / 3;
+            const Result r = shortest(s, want + 1);
+            REQUIRE(r.found);
+            CHECK_FALSE(r.grooves_unchecked);
+            REQUIRE(r.path.size() == 3);
+            CHECK(std::abs(r.path[1].length - x) < 1e-3);
+            CHECK(std::abs(r.path[1].from.y - (4 * MM - 2 * x / 3)) < 1e-3);
+            CHECK(std::abs(r.distance - want) < 1e-3);
+            CHECK_FALSE(shortest(s, want - 1).found);
+        }
+    }
+}
+
 TEST_CASE("physical grooves: a V has an insulating link at the tip", "[creepage][groove]") {
     Surface s;
     // A 6 mm mouth at y=0, tip at y=4. A 1.5 mm link cuts off the
@@ -1782,6 +1809,94 @@ TEST_CASE("physical grooves: a split side does not change the width", "[creepage
     CHECK(std::abs(shortest(s, 10 * MM).distance - 6 * MM) < kExact);
 }
 
+TEST_CASE("creepage: boundary pruning preserves paths on rounded and filled edges", "[creepage][walls][arcs]") {
+    for (const std::string fill : {"none", "solid"}) {
+        hd::test::Pcb p(false);
+        const std::string end = " (fill " + fill + ") (layer \"Edge.Cuts\"))";
+        p.raw("(gr_rect (start 0 0) (end 60 40) (radius 6)" + end);
+        p.raw("(gr_rect (start 18 9) (end 26 29) (radius 3)" + end);
+        p.raw("(gr_circle (center 40 21) (end 44 21)" + end);
+        p.raw("(gr_poly (pts (xy 28 15) (xy 34 12) (xy 34 25) (xy 28 23))" + end);
+        const CreepBody body = creep_body(read_board(p.str()), 5000);
+        REQUIRE(body.outlines.size() == 1);
+        REQUIRE(body.outline_runs.front().size() == 8);
+        REQUIRE(body.holes.size() == 3);
+        REQUIRE(std::any_of(body.holes.begin(), body.holes.end(), [](const Obstacle& o) { return o.runs.size() == 8; }));
+        Surface s;
+        s.outline = body.outlines.front();
+        s.outline_runs = body.outline_runs.front();
+        s.obstacles = body.holes;
+        s.thickness = 1.6 * MM;
+        auto compare = [&](Piece source, Piece target, double limit) {
+            CAPTURE(fill, source.a.x, source.a.y, target.face);
+            s.source = {source};
+            s.target = {target};
+            const Result reference = shortest_unpruned(s, limit);
+            REQUIRE(reference.found);
+            const Result r = shortest(s, limit);
+            REQUIRE(r.found);
+            continuous(r);
+            CHECK(std::abs(r.distance - reference.distance) < kExact);
+            CHECK(std::abs(total(reference) - r.distance) < kExact);
+            CHECK_FALSE(shortest(s, reference.distance - 1).found);
+            const Network net(s, {s.source, s.target}, limit);
+            CHECK(std::abs(net.shortest(0, 1, reference.distance + 1).distance - reference.distance) < kExact);
+        };
+        // Cross the board on one face. Then change faces at each type
+        // of wall. A short limit keeps the reference search local.
+        for (double y : {3., 13., 19., 26.}) compare(disc(5, y, 0.25), disc(51, y + 2, 0.25), 80 * MM);
+        for (const Piece& q : {disc(2.5, 2.5, 0.25), disc(17, 8, 0.25), disc(38, 15, 0.25), disc(30, 12, 0.25)})
+            compare(q, on(q, 1), 8 * MM);
+    }
+}
+
+TEST_CASE("creepage: tangent arcs of different radii share a path on one face", "[creepage][arcs]") {
+    // Two quarter circles meet at (0,4). Neither circle alone can
+    // connect the two conductors. The lower route is longer than 20 mm.
+    constexpr double half = std::numbers::pi / 2;
+    Obstacle o;
+    o.runs = {{false, {-4e6, -10e6}, {2e6, -10e6}}, {false, {2e6, -10e6}, {2e6, 2e6}},
+              {true, {2e6, 2e6}, {0, 4e6}, {0, 2e6}, 2e6, 0, half},
+              {true, {0, 4e6}, {-4e6, 0}, {0, 0}, 4e6, half, half},
+              {false, {-4e6, 0}, {-4e6, -10e6}}};
+    Surface s;
+    s.obstacles = {o};
+    s.source = {disc(-6, 2, 0)};
+    s.target = {disc(6, 2, 0)};
+    const Result reference = shortest_unpruned(s, 20 * MM);
+    REQUIRE(reference.found);
+    const Result r = shortest(s, 20 * MM);
+    REQUIRE(r.found);
+    continuous(r);
+    CHECK(std::abs(r.distance - reference.distance) < kExact);
+    const double want = std::sqrt(24.) + 4 * (half - std::atan2(2., 6.) - std::acos(4 / std::sqrt(40.))) +
+                        std::sqrt(32.) + 2 * std::asin(2. / 6);
+    CHECK(std::abs(r.distance - want * MM) < kExact);
+}
+
+TEST_CASE("creepage: a wall crossing can end at the smooth join of a side and an arc", "[creepage][walls][arcs]") {
+    hd::test::Pcb p(false);
+    p.edge_rect(-100, -100, 200, 200);
+    p.raw(R"((gr_rect (start 18 9) (end 26 29) (radius 3) (fill none) (layer "Edge.Cuts")))");
+    Surface s;
+    s.obstacles = creep_body(read_board(p.str()), 5000).holes;
+    s.obstacles.push_back(hole(40, 21, 4));
+    s.thickness = 1.6 * MM;
+    s.source = {disc(5, 19, 0.25)};
+    s.target = {on(disc(51, 21, 0.25), 1)};
+    // The path leaves the first cutout at (23,29), follows the 3 mm arc
+    // and takes a common tangent to the hole. Losing the join costs 321 nm.
+    const Result reference = shortest_unpruned(s, 51 * MM);
+    REQUIRE(reference.found);
+    CHECK(std::abs(reference.distance - 49938714.742) < kExact);
+    const Result r = shortest(s, 51 * MM);
+    REQUIRE(r.found);
+    continuous(r);
+    CHECK(std::abs(r.distance - reference.distance) < kExact);
+    const Network net(s, {s.source, s.target}, 51 * MM);
+    CHECK(std::abs(net.shortest(0, 1, reference.distance + 1).distance - reference.distance) < kExact);
+}
+
 TEST_CASE("creepage: exact BoundaryRun arcs for outlines and cutouts", "[creepage][walls][arcs]") {
     constexpr double kPi = std::numbers::pi;
     constexpr double kHalf = kPi / 2;
@@ -1906,6 +2021,50 @@ TEST_CASE("creepage: exact BoundaryRun arcs for outlines and cutouts", "[creepag
         continuous(r);
         s.min_groove_width = MM;
         CHECK(shortest(s, 40 * MM).grooves_unchecked);
+    }
+}
+
+TEST_CASE("creepage: a polygon union keeps a 1 nm channel and clips a notch", "[creepage][walls][overlap]") {
+    SECTION("a 1 nm gap between two parallel cutouts is still board material") {
+        CreepBody body;
+        body.holes = {cutout({{5, 5}, {10, 5}, {10, 15}, {5, 15}}),
+                      cutout({{10.000001, 5}, {15, 5}, {15, 15}, {10.000001, 15}})};
+        CHECK(merge_physical_cutouts(body) == 0);
+        REQUIRE(body.holes.size() == 2);
+        Surface s;
+        s.obstacles = body.holes;
+        s.source = {disc(10.0000005, 3, 0)};
+        s.target = {disc(10.0000005, 17, 0)};
+        const Result r = shortest(s, 15 * MM);
+        REQUIRE(r.found);
+        CHECK(std::abs(r.distance - 14 * MM) < kExact);
+    }
+    SECTION("the clipped wall runs continuously around the lip of the notch") {
+        for (double top : {-5., 0.}) {
+            CAPTURE(top);
+            hd::test::Pcb p(false);
+            p.edge_rect(0, 0, 40, 40).edge_rect(15, top, 25, 25);
+            CreepBody body = creep_body(read_board(p.str()), 5000);
+            CHECK(body.malformed_outlines > 0);
+            CHECK(merge_physical_cutouts(body) == 0);
+            CHECK(body.holes.empty());
+            REQUIRE(body.outlines.size() == 1);
+            REQUIRE(body.outlines.front().size() == 8);
+            Surface s;
+            s.outline = body.outlines.front();
+            s.source = {disc(8, 12, 0.25)};
+            s.target = {disc(32, 12, 0.25)};
+            const Result r = shortest(s, 60 * MM);
+            REQUIRE(r.found);
+            CHECK(std::abs(r.distance - (2 * std::hypot(7., 13.) + 9.5) * MM) < kExact);
+            // Both points are on the rim, 1 mm from the corner on different sides.
+            s.thickness = 1.5 * MM;
+            s.source = {disc(14, 0, 0)};
+            s.target = {on(disc(15, 1, 0), 1)};
+            const Result across = shortest(s, 3 * MM);
+            REQUIRE(across.found);
+            CHECK(std::abs(across.distance - 2.5 * MM) < kExact);
+        }
     }
 }
 

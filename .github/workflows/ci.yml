@@ -162,7 +162,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_netlist fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks fuzz_outline fuzz_kicad_poly fuzz_scan fuzz_polyset fuzz_courtyard
+      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_netlist fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_groove fuzz_kicad_int fuzz_track_checks fuzz_outline fuzz_kicad_poly fuzz_scan fuzz_polyset fuzz_courtyard
       - name: Get the reader corpus of an earlier run
         # Each run starts from what the runs before it found: on its branch, else on main. A cache
         # does not change once it is saved, so each run saves its own and takes the newest.
@@ -201,6 +201,7 @@ jobs:
       - run: build/fuzz/fuzz_polyset -max_total_time=60 -len_control=0 -max_len=256 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_creepage -max_total_time=90 -max_len=512 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
+      - run: build/fuzz/fuzz_kicad_groove -max_total_time=60 -max_len=256 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_track_checks -max_total_time=60 -max_len=64 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_outline -max_total_time=60 -max_len=400 -rss_limit_mb=2048

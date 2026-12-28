@@ -987,6 +987,21 @@ TEST_CASE("cli: reject ambiguous or invalid physical groove settings", "[cli][gr
         CHECK(run({"--input", "x", degree, bad}).rc == kExitUsage);
 }
 
+TEST_CASE("cli: overlapping curved walls cannot give a clean two-sided check", "[cli][creepage]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 40, 40);
+    p.raw(R"((gr_circle (center 18 20) (end 22 20) (layer "Edge.Cuts"))
+             (gr_circle (center 22 20) (end 26 20) (layer "Edge.Cuts")))");
+    p.segment(12, 19, 12, 21, 0.2, "F.Cu", "A").segment(28, 19, 28, 21, 0.2, "B.Cu", "B");
+    const auto in = hd::test::write_tmp("curved_walls.kicad_pcb", p.str());
+    hd::test::write_tmp("curved_walls.kicad_pro", hd::test::kIgnoreDanglingProject);
+    hd::test::write_tmp("curved_walls.kicad_dru", "(version 1) (rule cr (constraint creepage (min 16mm)))");
+    const Run r = run({"--input", in.string(), "--skip", "invalid_outline", "-v", "--report", "-"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.err, ContainsSubstring("board outline or cutout overlap"));
+}
+
 TEST_CASE("cli: malformed board outlines fail closed in creepage", "[cli][creepage]") {
     hd::test::Pcb p(false);
     p.edge_rect(0, 0, 40, 40);

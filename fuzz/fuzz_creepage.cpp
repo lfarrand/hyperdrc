@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "../src/creepage_board.hpp"
 #include "hd/creepage.hpp"
 
 namespace {
@@ -111,6 +112,25 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     for (int k = b.small(3) == 2 ? 1 + b.small(2) : 0; k > 0; --k) s.barriers.emplace_back(pt(b), pt(b));
     const double limit = b.small(200) * 500000.0;
     s.min_groove_width = b.size();
+
+    // Also exercise the physical union with crossing and degenerate
+    // polygons. Keep the original search below as a test of raw obstacles.
+    if (!s.obstacles.empty()) {
+        hd::CreepBody body;
+        body.holes = s.obstacles;
+        if (!s.outline.empty()) {
+            body.outlines.push_back(s.outline);
+            body.outline_runs.emplace_back();
+            body.malformed_outlines = 1;  // include the exterior in the union
+        }
+        hd::merge_physical_cutouts(body);
+        if (body.outlines.size() != body.outline_runs.size() || body.island_count > body.outlines.size()) std::abort();
+        for (const auto& outline : body.outlines) {
+            if (outline.size() < 3) std::abort();
+            for (hd::Vec v : outline)
+                if (!std::isfinite(v.x) || !std::isfinite(v.y)) std::abort();
+        }
+    }
 
     const hd::creep::Result r = hd::creep::shortest(s, limit);
     const hd::creep::Result again = hd::creep::shortest(s, limit);
