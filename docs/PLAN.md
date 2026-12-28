@@ -1857,6 +1857,8 @@ option is `--min-connection-um`. A custom `connection_width` rule can override t
 The fixture `connection_width` covers a track between two pads, a pad against a fill,
 two fills, four thermal spokes, a layer rule and widths 1 nm each side of the limit.
 It has 11 findings in KiCad 10.0.9. The comparison counts each neck separately.
+The fixture `connection_width_custom` pins the 72 findings on a rotated
+through-hole pad with an arc, a circle and a rectangle from seed 42.
 
 The check is incomplete for unsupported curves in custom pads, failed polygon operations
 and a choice of contributors that can change the rule. Item 18 stays in progress until CI confirms parity.

@@ -4537,6 +4537,7 @@ struct Checker {
         }
         thermal &= rules.severity(vt::kStarved) != "ignore";
         creep &= opt.creepage && rules.severity(vt::kCreepage) != "ignore";
+        const auto assertions = assertion_rules(rules);
         CreepQueries creep_paths;
         for (std::size_t zi = 0; zi < zone_key.size(); ++zi) {
             const Zone& zone = board.zones[zi];
@@ -4575,7 +4576,7 @@ struct Checker {
                     return collides_area(ItemKind::Zone, idx, layer, z, false) != collides_area(ItemKind::Zone, idx, layer, z, true);
                 };
                 if (std::none_of(shared.begin(), shared.end(), differs)) continue;
-                // The Ubuntu 10.0.9 providers ask thermal rules, clearances,
+                // Ubuntu 10.0.9 asks thermal rules, assertions, clearances,
                 // creepage and disallow in this order. Locate real witnesses
                 // once, before binding any area classes to the resolver.
                 if (creep) {
@@ -4585,6 +4586,17 @@ struct Checker {
                 }
                 ZoneIntersections query(*this, zi, layer);
                 if (thermal) query_thermals(query);
+                if (!assertions.empty()) {
+                    // ProcessAssertions evaluates the condition and, if selected,
+                    // the test on the original zone. The interned key may belong
+                    // to another zone with the same clearance rule inputs.
+                    auto item = zone_item(zi);
+                    item.area_class = it.area_class;
+                    item.paths = it.paths;
+                    query.pour = item;
+                    const int own = item.layer == kManyLayers ? -1 : item.layer;
+                    for (const auto& rule : assertions) check_assertion(rule, query, query.pour, own);
+                }
                 query_clearances(query);
                 if (const auto found = creep_paths.find({zi, layer}); found != creep_paths.end()) {
                     for (const auto& call : found->second) {

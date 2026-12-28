@@ -2936,6 +2936,16 @@ def zone_query(name, both, track=False):
     return b
 
 
+def zone_query_assertion():
+    """Seed 104063293. Only the outline crosses the keepout."""
+    b = Board("zone_query_assertion", dru="""(version 1)
+(rule outside (condition "A.Type == 'Zone'") (constraint assertion "!A.intersectsArea('area*')"))
+""").outline(0, 0, 20, 15)
+    b.raw(filled_zone(b, "N", "F.Cu", [(2, 4, 10, 10)], outline=(2, 4, 12, 10)))
+    rule_area(b, "area3", ["F.Cu", "B.Cu"], box(10, 2, 16, 12))
+    return b
+
+
 def zone_query_track():
     return zone_query("zone_query_track", False, track=True)
 
@@ -5321,6 +5331,19 @@ def zone_tip():
     return b
 
 
+def connection_width_custom():
+    """Seed 42. A reversed arc joins the other primitives of a rotated through-hole pad."""
+    b = Board("connection_width_custom", inner=4, rules={"min_connection": 0.211999, "max_error": 0.005})
+    b.outline(0, 0, 10, 10)
+    body = ('(size 1.206639 0.94712) (drill 1.2) (layers "F.Cu" "F.Mask")'
+            ' (options (clearance outline) (anchor rect)) (primitives'
+            ' (gr_rect (start 0.1 -0.88) (end 1.444317 -0.9) (width 0.05) (fill no))'
+            ' (gr_circle (center 0.8 -0.640261) (end 1.18342 -0.640261) (width 0.1) (fill yes))'
+            ' (gr_arc (start 0.727057 0.55) (mid 0.15 -1.3) (end -0.5 0.9) (width 0.1)))')
+    b.footprint("J1", 5, 5, 90, [("1", "thru_hole", "custom", (0, 0), 0, body)])
+    return b
+
+
 def connection_width():
     """Item 18. Fixed fills retain the corners of the necks at the rule limit."""
     b = Board("connection_width", rules={"min_connection": 0.2, "max_error": 0.005}, dru='''(version 1)
@@ -6503,7 +6526,7 @@ BOARDS = ARC_BOARDS + [
     zone_ties, lengths, skews, from_to, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,
     netclass_priority_schema4, netclass_priority_schema3, long_net_patterns, via_over_via, arc_touch, colocated, custom_rules, pad_shapes,
     padstacks, footprint_faults, pad_rules, pad_holes, annular_max, annular_odd, annular_ovals, annular_sides, via_types, uvia_default_unset,
-    uvia_no_classes, zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,
+    uvia_no_classes, zone_query_assertion, zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,
     zone_query_paths, zone_query_tracks, codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts,
     crossing_no_holes, fuzz_found, no_hole_to_hole, hole_spacing_limit, hole_ties, filled_edge_cuts, bus_clearances, rule_rect_properties,
     zone_islands, straight_graphics, literal_classes, numeric_pad_net, rule_stack, arc_rect_overlap, arc_centres, turned_pads, pad_circles,
@@ -6516,7 +6539,7 @@ BOARDS = ARC_BOARDS + [
     tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
     post_machining, via_centre, via_stack_centre, via_stack_layers, via_stack_order, via_drill_order, via_class_drill, via_bus_drill,
     via_drill_limits, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_pads, severities, severity_exclusion,
-    slivers, sliver_limits, zones_intersect, zone_footprints, zone_mixed, zone_tip, connection_width,
+    slivers, sliver_limits, zones_intersect, zone_footprints, zone_mixed, zone_tip, connection_width, connection_width_custom,
 ] + CREEPAGE_BOARDS
 
 

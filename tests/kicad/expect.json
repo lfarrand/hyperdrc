@@ -250,6 +250,12 @@
         "unconnected_items/error": 2
       }
     },
+    "connection_width_custom": {
+      "why": "Seed 42. The rotated through-hole pad has a reversed arc, a rectangle and a circle. KiCad finds 12 narrow connections on each of six copper layers.",
+      "kicad": {
+        "connection_width/warning": 72
+      }
+    },
     "copper_bezier_inflection": {
       "why": "Inflecting copper Bezier strokes (one inflection and two inflections) checked for clearance against nearby tracks on F.Cu, exercising find_inflections() and flatten_bezier().",
       "kicad": {
@@ -1991,6 +1997,14 @@
       "why": "Only the board zone has an identifier in the KiCad report for this mixed pair.",
       "kicad": {
         "zones_intersect/error": 1
+      }
+    },
+    "zone_query_assertion": {
+      "why": "Seed 104063293. The assertion tests the pour outline before the implicit keepout tests the fill. Both report the intersection even though the fill stops at the boundary.",
+      "kicad": {
+        "assertion_failure/error": 1,
+        "isolated_copper/warning": 1,
+        "items_not_allowed/error": 1
       }
     },
     "zone_query_both": {

@@ -677,6 +677,10 @@ and checks that the new net still gives the same drill. See `via_class_drill`.
 the saved fills, tracks, flashed pads and flashed vias. It uses the polygons that KiCad
 10.0.9 draws with the error on the outside. The maximum error for these polygons is
 5 µm. The project error setting also applies to custom pad primitives.
+For an arc primitive, KiCad can swap the ends and recompute the midpoint.
+The checker draws the stroke with error outside for the copper union and
+inside for the pad hit test. It joins the primitives in pad coordinates
+before rotating the outline. See `connection_width_custom`.
 On each layer the checker saves the clipped outline of a straight track before
 rotation and translation. It uses the rounded length and radius as the key.
 It also saves the circle of a via by radius. It checks the coordinates again
@@ -1266,7 +1270,11 @@ item's, and the ones that hold are kept in the area class with the zone they are
 is then part of its own `RuleItem`.
 
 KiCad 10.0.9 uses one cache entry for both intersection tests on the same area,
-item and layer. In the Ubuntu package that CI uses, copper clearance runs first.
+item and layer. In the Ubuntu package that CI uses, assertions run before
+copper clearance and keepouts. An assertion condition and its test can each
+store an answer. A condition that fails skips the test. On
+`zone_query_assertion` the test sees the pour outline cross the area, so
+KiCad reports both the failed assertion and a keepout violation.
 When a clearance condition tests a zone outline against an area, a later keepout
 test can use that result even if the fill stops at the boundary. The checker
 repeats the condition for nearby copper items to find those queries. For pours
@@ -1307,8 +1315,8 @@ distances. See `zone_query_holes`.
 
 KiCad also queries zones when it checks connections to pads, measures
 a creepage path or finds an edge within the largest edge clearance.
-On Ubuntu 10.0.9, thermal rules precede clearance rules, then creepage,
-then disallow. The checker uses this order before it binds the area
+Ubuntu 10.0.9 checks thermal rules, assertions, clearance, creepage and
+disallow in that order. The checker uses this order before it binds the area
 classes. For edges it tests the fill first, then evaluates the rule
 without a layer. See `zone_query_providers`.
 
@@ -1344,7 +1352,7 @@ In all cases, KiCad also reports an isolated fill and an unconnected
 track end.
 
 KiCad 10.0.9 uses one cache entry for both intersection tests on the same area,
-item and layer. In the Ubuntu package that CI uses, copper clearance runs first.
+item and layer. In the Ubuntu package that CI uses, assertions and copper clearance precede keepouts.
 When a clearance condition tests a zone outline against an area, a later keepout
 test can use that result even if the fill stops at the boundary. The checker
 repeats the condition for nearby copper items to find those queries. For pours
@@ -1373,8 +1381,8 @@ distances. See `zone_query_holes`.
 
 KiCad also queries zones when it checks connections to pads, measures
 a creepage path or finds an edge within the largest edge clearance.
-On Ubuntu 10.0.9, thermal rules precede clearance rules, then creepage,
-then disallow. The checker uses this order before it binds the area
+Ubuntu 10.0.9 checks thermal rules, assertions, clearance, creepage and
+disallow in that order. The checker uses this order before it binds the area
 classes. For edges it tests the fill first, then evaluates the rule
 without a layer. See `zone_query_providers`.
 
@@ -1415,7 +1423,7 @@ In all cases, KiCad also reports an isolated fill and an unconnected
 track end.
 
 KiCad 10.0.9 uses one cache entry for both intersection tests on the same area,
-item and layer. In the Ubuntu package that CI uses, copper clearance runs first.
+item and layer. In the Ubuntu package that CI uses, assertions and copper clearance precede keepouts.
 When a clearance condition tests a zone outline against an area, a later keepout
 test can use that result even if the fill stops at the boundary. The checker
 repeats the condition for nearby copper items to find those queries. For pours

@@ -185,7 +185,7 @@ TEST_CASE("Outer polygons for copper curves and pads", "[connection_width]") {
     }
 }
 
-TEST_CASE("Connection width uses placed custom pads and reports unsupported curves", "[connection_width]") {
+TEST_CASE("Connection width uses placed custom pad primitives", "[connection_width]") {
     auto b = load_board(fixture);
     auto& pad = b.pads[0];
     PadGeom g;
@@ -218,7 +218,26 @@ TEST_CASE("Connection width uses placed custom pads and reports unsupported curv
     p.mid = {0, 400000};
     g.primitives.push_back(p);
     pad.copper[0] = build_pad_copper(g, pad.at, pad.angle);
+    CHECK_FALSE(run_drc(b, widths(b, 200000)).connection_width_unchecked);
+    g.primitives.back().mid = {200000, 200000};  // straight, as in SetArcOrSegment
+    pad.copper[0] = build_pad_copper(g, pad.at, pad.angle);
+    CHECK_FALSE(pad_outlines(pad, 0, 5000).empty());
+    g.primitives.back().b = {1000000001, 400000};
+    pad.copper[0] = build_pad_copper(g, pad.at, pad.angle);
     CHECK(run_drc(b, widths(b, 200000)).connection_width_unchecked);
+}
+
+TEST_CASE("A reversed custom pad arc contributes necks on every flashed layer", "[connection_width]") {
+    const auto b = load_board(fixture.parent_path() / "connection_width_custom.kicad_pcb");
+    const auto hits = necks(b, widths(b, 211999));
+    REQUIRE(hits.size() == 72);
+    for (int layer = 0; layer < 6; ++layer)
+        CHECK(std::count_if(hits.begin(), hits.end(), [layer](const auto& v) { return v.layer == layer; }) == 12);
+    for (const auto& v : hits) {
+        REQUIRE(v.items.size() == 1);
+        CHECK(v.items.front().kind == ItemKind::Pad);
+        CHECK(v.items.front().index == 0);
+    }
 }
 
 TEST_CASE("Connection width CLI override and project", "[connection_width]") {

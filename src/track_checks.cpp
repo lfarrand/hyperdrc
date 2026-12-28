@@ -640,9 +640,17 @@ std::vector<polyset::Ring> custom_outlines(const PadCopper& c, Vec at, double an
     for (const auto& p : g.primitives) {
         if (p.proxy) continue;
         using Kind = PadPrimitive::Kind;
-        if (p.kind == Kind::Arc || p.approximate || !p.chords.empty()) throw std::runtime_error("unsupported custom pad curve");
-        if (p.kind == Kind::Line) {
+        if (p.approximate || !p.chords.empty()) throw std::runtime_error("unsupported custom pad curve");
+        // EDA_SHAPE can exchange the ends and recompute the midpoint.
+        Vec mid = p.mid;
+        if (p.kind == Kind::Line || (p.kind == Kind::Arc && !kicad_poly::shape_arc(p.a, mid, p.b))) {
             stroke(p.a, p.b, p.width);
+        } else if (p.kind == Kind::Arc) {
+            if (!kicad_poly::fits(p.a) || !kicad_poly::fits(mid) || !kicad_poly::fits(p.b) || p.width > kicad_poly::kReach)
+                throw std::overflow_error("custom pad arc outside the supported coordinate range");
+            // The width test draws outside the stroke, the hit test inside.
+            const auto side = outside ? kicad_poly::Error::Outside : kicad_poly::Error::Inside;
+            parts.push_back({copper_ring(kicad_poly::arc(p.a, mid, p.b, p.width, error, side)), {}});
         } else if (p.kind == Kind::Circle) {
             const auto radius = std::round(kicad_norm(p.b - p.a)), half = half_of(p.width);
             const bool hole = !p.filled && radius > half;
