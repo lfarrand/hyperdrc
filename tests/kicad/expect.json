@@ -2283,6 +2283,39 @@
         "clearance/error": 1
       }
     },
+    "drawing_context": {
+      "why": "A nested project name and a rule using the file path need values that depend on the run. A separate physical rule selects unread text geometry. HyperDRC leaves these checks incomplete. Only the track dangles.",
+      "kicad": {
+        "track_dangling/warning": 1
+      }
+    },
+    "text_pad_fields": {
+      "why": "The footprint library, pad net, short net name, pin function and net class resolve. A UUID reference to a missing pad and an unknown versioned path remain unresolved.",
+      "kicad": {
+        "unresolved_variable/warning": 2
+      }
+    },
+    "rule_file_units": {
+      "why": "Invalid units and limits reject the file. The 0.25 mm board minimum still catches one track. The valid 0.4 mm rule would have caught both.",
+      "kicad": {
+        "track_dangling/warning": 2,
+        "track_width/error": 1
+      }
+    },
+    "rule_file_selectors": {
+      "why": "Invalid selectors reject the rule file, including the valid width rule. Only the dangling track remains.",
+      "kicad": {
+        "track_dangling/warning": 1
+      }
+    },
+    "physical_drawings": {
+      "why": "A line close to a copper arc fails physical clearance. A separate curve passes. The legacy front tent leaves the via open on B.Mask beside a graphic on both B.Cu and B.Mask. On F.Fab a line wholly inside the area is barred, while one straddling the edge is allowed.",
+      "kicad": {
+        "clearance/error": 3,
+        "items_not_allowed/error": 1,
+        "via_dangling/warning": 1
+      }
+    },
     "text_variables": {
       "why": "KiCad reports each marker, including repeated messages. It checks hidden fields, boxes and dimension prefixes. A marker suppresses the missing variable on its item. An escaped marker stays opaque across passes and leaves an unresolved variable. Malformed pad functions, non-footprint item UUIDs, and nested project, title and target footprint layer fields match KiCad. UUIDs of points and targets resolve to items without fields.",
       "kicad": {

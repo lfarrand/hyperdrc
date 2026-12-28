@@ -2552,6 +2552,37 @@ class RunTests(unittest.TestCase):
         self.assertEqual(bench.find_kicad_cli({}, which=lambda n: "/usr/bin/" + n), "/usr/bin/kicad-cli")
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_drawing_and_invalid_rule_file_diagnostics(self):
+        for name, complete, errors, counts in (
+                ("drawing_context", False, 0, {"track_dangling": 1}),
+                ("rule_file_selectors", False, 5, {"track_dangling": 1}),
+                ("rule_file_units", False, 6, {"track_dangling": 2, "track_width": 1}),
+                ("text_pad_fields", True, 0, {"unresolved_variable": 2}),
+                ("physical_drawings", True, 0, {"clearance": 3, "items_not_allowed": 1, "via_dangling": 1})):
+            with self.subTest(name=name):
+                pcb = os.path.join(ROOT, "tests", "kicad", name + ".kicad_pcb")
+                result = subprocess.run([os.environ["HD_BIN"], "--input", pcb, "--report", "-", "-q"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["complete"], complete)
+                self.assertEqual(report["counts"], counts)
+                if name == "text_pad_fields":
+                    continue
+                custom = report["custom_rules"]
+                self.assertEqual(custom["complete"], complete)
+                self.assertEqual(len(custom["errors"]), errors)
+                if errors:
+                    self.assertTrue(all(rule["status"] == "not applied" for rule in custom["rules"]))
+                if name == "drawing_context":
+                    self.assertEqual([rule["status"] for rule in custom["rules"]],
+                                     ["not applied", "applied", "not applied"])
+                    for message in ("custom rule text variables not fully checked",
+                                    "physical clearance selects an item type",
+                                    "area conditions need unsupported text"):
+                        self.assertTrue(any(message in note for note in report["notes"]))
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_glyph_cache_does_not_supply_physical_geometry(self):
         with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
             import make_boards

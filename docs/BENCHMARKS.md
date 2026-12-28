@@ -1,5 +1,14 @@
 # Benchmarks
 
+## W6 rules, text variables and physical clearance on 2026-12-28
+
+We ran `tools/bench.py --no-kicad` on the 13 KiCad 10.0.9 demos with native
+macOS arm64 Release builds of Batch 7 (`8cc2bb4b`) and W6 (`ab0c103`).
+In ten pairs of runs, alternating which build went first, the median sum
+of HyperDRC's internal times rose from 0.6193 s to 0.6325 s (+2.13%).
+The median sum of elapsed times rose from 0.9013 s to 0.9248 s (+2.60%).
+The host was shared with other builds. The CI instruction budgets are unchanged.
+
 ## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
 
 We built the combined Release binary (`42269e9e`) on Ubuntu 24.04.5 for x86-64

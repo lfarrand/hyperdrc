@@ -4587,6 +4587,98 @@ def text_properties():
     return b
 
 
+def text_pad_fields():
+    """Resolve a pad reference through a footprint and through its UUID."""
+    b = Board("text_pad_fields", severities={"unresolved_variable": "warning"})
+    b.outline(0, 0, 100, 65)
+    uid = b.uuid()
+    net = b.net("/bus/CLK")
+    body = f'(size 1 1) (layers "F.Cu") (net {net} "/bus/CLK") (pinfunction "Clock")'
+    b.footprint("U1", 10, 20, 0, [("1", "smd", "rect", (0, 0), 0, body)], uid=uid)
+    for i, value in enumerate((
+            "${U1:FOOTPRINT_LIBRARY} ${U1:FOOTPRINT_NAME}",
+            "${U1:NET_NAME(1)} ${U1:SHORT_NET_NAME(1)}",
+            "${U1:PIN_NAME(1)} ${U1:NET_CLASS(1)}",
+            f"${{{uid}:NET_NAME(1)}}",
+            f"${{{uid}:NET_NAME(2)}}",
+            "${KICAD10_3DMODEL_DIR} ${KICAD10_SYMBOL_DIR} ${KICAD10_FOOTPRINT_DIR}",
+            "${KICAD10_UNKNOWN_DIR}")):
+        b.raw(f'\t(gr_text "{value}" (at 45 {5 + i * 7}) (layer "F.Fab") (uuid "{b.uuid()}"))')
+    return b
+
+
+def rule_file_units():
+    """An invalid unit rejects the whole file, including an earlier valid rule."""
+    b = Board("rule_file_units", rules={"min_track_width": 0.25}, dru="""(version 1)
+(rule good (constraint track_width (min 0.4mm)))
+(rule angle (constraint track_angle (min 30mm)))
+(rule count (constraint via_count (max 2mm)))
+(rule time (constraint track_width (min 1fs)))
+(rule large (constraint diff_pair_uncoupled (max 3000mm)))
+(rule missing (constraint track_width (min ${UNKNOWN})))
+(rule duplicate (constraint hole_size (min 0.5mm)) (constraint hole (min 0.6mm)))
+""")
+    b.outline(0, 0, 40, 30)
+    b.track(4, 5, 14, 5, 0.2, "F.Cu", "N1")
+    b.track(4, 10, 14, 10, 0.3, "F.Cu", "N2")
+    return b
+
+
+def physical_drawings():
+    """Disallow objects enclosed in a user area and check curved copper graphics."""
+    b = Board("physical_drawings", dru="""(version 1)
+(rule mask (layer "B.Mask") (constraint physical_clearance (min 0.2mm)))
+(rule body (layer F.Cu) (constraint physical_clearance (min 0.2mm)))
+(rule inside (layer F.Fab) (condition "A.enclosedByArea('label')") (constraint disallow graphic))
+""")
+    b.stackup = "\t\t(tenting front)\n"
+    b.via(45, 15, 0.6, 0.3, "MASK")
+    b.raw(f'\t(gr_line (start 43 15.5) (end 47 15.5) (stroke (width 0.1) (type default)) '
+          f'(layers "B.Cu" "B.Mask") (uuid "{b.uuid()}"))')
+    b.outline(0, 0, 70, 40)
+    b.raw(f'\t(zone (net 0) (name "label") (layer "F.Fab") (uuid "{b.uuid()}") '
+          '(keepout (tracks allowed)) (polygon (pts (xy 4 4) (xy 14 4) (xy 14 14) (xy 4 14))))')
+    for y in (7, 14):
+        b.raw(f'\t(gr_line (start 6 {y}) (end 10 {y}) (stroke (width 0.2)) (layer "F.Fab") (uuid "{b.uuid()}"))')
+    for shape in ("arc (start 20 10) (mid 25 5) (end 30 10)",
+                  "curve (pts (xy 20 20) (xy 24 22) (xy 26 22) (xy 30 20))",
+                  "line (start 23 4.7) (end 27 4.7)"):
+        b.raw(f'\t(gr_{shape} (stroke (width 0.15) (type default)) (layer "F.Cu") (uuid "{b.uuid()}"))')
+    return b
+
+
+def rule_file_selectors():
+    """A malformed selector prevents even an independent rule from taking effect."""
+    b = Board("rule_file_selectors", dru="""(version 1)
+(rule good (constraint track_width (min 0.4mm)))
+(rule wrong_layer (condition "L.Type == 'Track'") (constraint track_width (min 1mm)))
+(rule missing_target (condition "A.intersectsArea()") (constraint disallow track))
+(rule unknown_item (condition "C.NetName == 'N1'") (constraint disallow track))
+(rule unqualified (condition "hasNetclass('Default')") (constraint disallow track))
+(rule invalid (condition "A.Type == 'Track'") (select F.Cu) (constraint disallow track))
+""")
+    b.outline(0, 0, 40, 30)
+    b.track(4, 5, 14, 5, 0.2, "F.Cu", "N1")
+    return b
+
+
+def drawing_context():
+    """A nested project name and rules that need unavailable values or geometry."""
+    b = Board("drawing_context", dru="""(version 1)
+(rule path (condition "A.NetName == '${FILEPATH}'") (constraint disallow track))
+(rule mark (layer "F.Fab") (condition "A.Type == 'Text' && A.intersectsArea('panel')") (constraint disallow text))
+(rule textgap (layer "B.Fab") (condition "A.Type == 'Text'") (constraint physical_clearance (min 0.25mm)))
+""")
+    b.text_variables = {"drawing_context": "panel"}
+    b.outline(0, 0, 70, 40)
+    b.raw(f'\t(zone (net 0) (name "panel") (layer "F.Fab") (uuid "{b.uuid()}") '
+          '(keepout (tracks allowed)) (polygon (pts (xy 4 4) (xy 14 4) (xy 14 14) (xy 4 14))))')
+    for i, value in enumerate(("${${PROJECTNAME}}", "${LAYER} @{1+2}")):
+        b.raw(f'\t(gr_text "{value}" (at 45 {10 + i * 10}) (layer "F.Fab") (uuid "{b.uuid()}"))')
+    b.track(5, 20, 15, 20, 0.2, "F.Cu", "N1")
+    return b
+
+
 def text_variables():
     """One finding per marker, or one for all missing variables in a text item."""
     b = Board("text_variables", severities={"unresolved_variable": "warning"})
@@ -7024,6 +7116,7 @@ BOARDS = ARC_BOARDS + [
     slivers, sliver_limits, zones_intersect, zone_footprints, zone_mixed, zone_tip, connection_width,
 ] + CREEPAGE_BOARDS
 
+BOARDS += [drawing_context, text_pad_fields, rule_file_units, rule_file_selectors, physical_drawings]
 BOARDS += [disallow_drawings, disallow_wildcards, physical, physical_ignore, physical_inner, physical_zones, physical_large_arc, physical_search, drawing_route, cached_rules, glyph_rules, text_variables, text_sheet, text_ignore, rule_file_accept, rule_file_reject]
 
 

@@ -3018,13 +3018,13 @@ def write_corpus(folder, cli, runner=subprocess.run):
 # answer can hold for many lengths (seed 125 on macOS), for all lengths with default fastbins
 # (seed 104061128 on Linux when tcache_count=0 leaves LIFO fastbins active), or for all lengths
 # tried with the normal allocator (seed 103941488 on Linux, 1 to 15), so all three vary together.
-VARIANTS = list(zip(
-    # With physical rules, seed 0 also needs a larger tcache on Linux.
-    # The two vias in its cluster have no pad to set the net.
-    [1, 2, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110],
-    [0, 64, 2, None, 1] + [0, 2, None, 1] * 2,
-    [0, 0, None, None, None, None, None, None, None, 0, None, None, None],
-))
+# The via and track at (45, 55) on seed 187 have no pad to set their net.
+# On Ubuntu 24.04 a tcache count of 256 reproduces the full original report.
+VARIANTS = [
+    (1, 0, 0), (2, 64, 0), (3, 2, None), (6, None, None), (7, 256, None),
+    (10, 1, None), (15, 0, None), (21, 2, None), (28, None, None), (36, 1, None),
+    (45, 0, 0), (60, 2, None), (80, None, None), (110, 1, None),
+]
 
 
 def load_ignore(path=IGNORE_FILE):

@@ -2214,7 +2214,7 @@ class KicadVariesTests(Tmp):
         lengths = [n for n, _, _ in pf.VARIANTS]
         self.assertEqual(lengths, sorted(set(lengths)))
         self.assertLess(lengths[-1], 255)                       # a name a file system takes
-        self.assertEqual({t for _, t, _ in pf.VARIANTS}, {None, 0, 1, 2, 64})
+        self.assertEqual({t for _, t, _ in pf.VARIANTS}, {None, 0, 1, 2, 64, 256})
         self.assertEqual({m for _, _, m in pf.VARIANTS}, {None, 0})
         envs = []
 
@@ -2228,9 +2228,10 @@ class KicadVariesTests(Tmp):
         self.assertEqual(envs[0]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
         self.assertEqual(envs[1]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=64:glibc.malloc.mxfast=0")
         self.assertEqual(envs[3]["GLIBC_TUNABLES"], "set.outside=1")      # None: as it is
-        self.assertEqual(envs[4]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=1")
-        self.assertEqual(envs[5]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0")
-        self.assertEqual(envs[9]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        self.assertEqual(envs[4]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=256")
+        self.assertEqual(envs[5]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=1")
+        self.assertEqual(envs[6]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0")
+        self.assertEqual(envs[10]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
 
     def test_a_severity_difference_is_not_a_match(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]
