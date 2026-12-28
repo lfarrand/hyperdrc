@@ -836,9 +836,15 @@ add a check of the physical distance.
 On `vme-wren`, this can change which items the length rule selects
 on `/DDR4-PS.DM1`. The [length test](../tests/length/check.py) fixes the items on
 each of three paths to test the length calculation separately from path selection.
-It also checks the printed lengths from two runs of KiCad 10.0.9 on the
-original demo. Graph order reproduces 34 lengths from one run. Reverse
-order reproduces 35 from the other. Only the test probe can force reverse order.
+Graph order reproduces the 34 printed lengths of one KiCad 10.0.9 run
+and reverse order the 35 of another. A live run can mix these choices.
+Even within one path on `/DDR4-PS.A13`, two bends on In9.Cu each offer
+a 55 µm segment and an arc. Moving just one arc ahead of its segment
+in a temporary board gives 17.6196 or 17.6197 mm. The test fixes each
+selection for KiCad's exact limit check and requires exit 3 with the
+original path condition. It checks each live length by rule, net and
+bound against the printed values for that path. Only the test probe
+can force reverse order.
 
 **Copper slivers.** KiCad 10.0.9 uses a 20 µm chord error with the error inside the
 copper. For custom pads, it first joins the primitives and anchor in the pad frame

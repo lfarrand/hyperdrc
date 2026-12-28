@@ -3304,9 +3304,10 @@ temporary copy of that net. The path in graph order measures 31.904442 mm.
 Two other paths measure 32.002112 mm and 32.002059 mm. Each rounds to the
 length in KiCad's finding. Both programs check the demo limits, the exact
 length and limits 1 nm above and below it. The probe reproduces 34 printed
-lengths in graph order and 35 in reverse order. The test checks the warning
-when the rule selects a different path in another neighbour order. The live
-comparison still requires zero missed findings.
+lengths in graph order and 35 in reverse order. It checks each live printed
+length separately. On A13, two independent choices also give 17.6196 and
+17.6197 mm. The test checks the warning and exit 3 on A13 and DM1. The
+live comparison still requires zero missed findings.
 
 **Do:**
 - Add the `length` constraint with its minimum and its maximum.

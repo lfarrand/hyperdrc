@@ -13,16 +13,84 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
+A13 = "/DDR4-PS.A13 IC13 IC5"
+# Each In9.Cu bend admits either a 55 um segment or its adjacent arc.
+# Move one arc to the front of the board to break just that tie.
+A13_MIXED = {
+    "5b327d6b-f2df-4035-9fe1-70fa1be1da00": 17619646,
+    "80c4871b-02fd-4899-abf4-b7c260de7674": 17619667,
+}
+
 
 def report(board):
     filename = board.with_suffix(".json")
     filename.unlink(missing_ok=True)
     subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "--units", "mm",
                     "--severity-all", "--all-track-errors", "--output", filename, board], check=True)
+    return read_report(filename)
+
+
+def read_report(filename):
     data = json.loads(filename.read_text(encoding="utf-8"))
     if data["kicad_version"] != "10.0.9":
         raise ValueError("The length probe requires KiCad 10.0.9")
     return [v for v in data["violations"] if v["type"] == "length_out_of_range"]
+
+
+def printed_lengths(recorded, query):
+    values = {recorded[key][query] for key in ("lengths", "reverse_changes") if query in recorded[key]}
+    if query == A13:
+        values.update(f"{nm / 1e6:.4f}" for nm in A13_MIXED.values())
+    return values
+
+
+def check_live(findings, cli, recorded):
+    """Check each printed length, including independent choices on different nets."""
+    graph = recorded["lengths"]
+    # Three nets appear twice under different rules. Bind each query to the
+    # CLI's rule and bound using its graph-order measurement, checked below
+    # against the probe at full precision.
+    queries = {(q.split()[0], value): q for q, value in graph.items()}
+    pending = {}
+    for v in cli["violations"]:
+        if v["type"] != "length_out_of_range":
+            continue
+        net = v["items"][0]["net"]
+        bound = "min" if v["actual"] < v["required"] else "max"
+        key = (v["rule"], net, bound, f"{v['required']:.4f}")
+        query = queries.pop((net, f"{v['actual']:.4f}"), None)
+        if not query or key in pending:
+            raise ValueError(f"Unexpected or duplicate graph-order length: {v}")
+        pending[key] = query
+    if queries or len(pending) != len(graph):
+        raise ValueError("Missing or duplicate graph-order lengths")
+
+    # bench.py still fails on a missing DM1 finding. Here check its printed
+    # value too whenever KiCad takes one of the two paths over the limit.
+    dm1 = ("length_DDR_Byte1", "/DDR4-PS.DM1", "max", "32.0000")
+    if len(findings) == len(graph) + 1:
+        pending[dm1] = "/DDR4-PS.DM1 IC14 IC13"
+    same = 0
+    for v in findings:
+        match = re.search(r"\(rule '([^']+)' (min|max) length ([0-9.]+) mm; actual ([0-9.]+) mm\)$",
+                          v["description"])
+        if not match:
+            raise ValueError(f"Cannot read demo length: {v}")
+        rule, bound, limit, shown = match.groups()
+        net, = {re.search(r"\[(.+)\]", item["description"])[1] for item in v["items"]}
+        query = pending.pop((rule, net, bound, limit), None)
+        if not query:
+            raise ValueError(f"Unexpected or duplicate demo length: {v}")
+        if shown not in printed_lengths(recorded, query):
+            raise ValueError(f"{query}: KiCad printed an unverified length of {shown} mm")
+        if shown == graph.get(query):
+            same += 1
+        else:
+            print(f"{query}: KiCad printed {shown} mm on an alternate path")
+    if pending:
+        raise ValueError(f"Missing demo lengths: {pending}")
+    print(f"vme-wren: {same}/{len(findings)} live lengths match graph order, "
+          f"all {len(findings)} match verified paths")
 
 
 def check_reverse(binary, board, recorded):
@@ -38,15 +106,14 @@ def check_reverse(binary, board, recorded):
     print(f"{board.stem} agrees on all 35 printed lengths in reverse order")
 
 
-def compare(binary, board, expected, count, cli_report=None):
+def compare(binary, board, expected, count, data=None):
     if len(expected) != count:
         raise ValueError(f"Expected {count} lengths, got {len(expected)}")
     run = subprocess.run([binary, board], input="\n".join(expected) + "\n", text=True,
                          stdout=subprocess.PIPE, check=True)
-    if cli_report:
+    if data is not None:
         # The CLI selects paths from the real rules. The probe selects them
         # by endpoint. Compare every measured nm before changing the board.
-        data = json.loads(Path(cli_report).read_text(encoding="utf-8"))
         if data["complete"] or not data["ambiguous_paths"]:
             raise ValueError("The demo must report ambiguous paths")
         actual = sorted((v["items"][0]["net"], round(v["actual"] * 1e6)) for v in data["violations"]
@@ -109,15 +176,16 @@ def compare(binary, board, expected, count, cli_report=None):
             elif shown == rounded:
                 continue
             raise ValueError(f"{name} KiCad printed {shown} mm, HyperDRC measured {nm} nm")
-    print(f"{board.stem} agrees on all {count} printed lengths and 1 nm limits")
+    if count > 1:
+        print(f"{board.stem} agrees on all {count} printed lengths and 1 nm limits")
 
 
-def dm1_board(source, board):
-    """Keep the public KiCad 10.0.9 demo's stackup, two DM1 pads and 75 route items."""
+def route_board(source, board, number, name, refs, count):
+    """Keep the public demo's stackup, two endpoint pads and one net's copper."""
     text = source.read_text(encoding="utf-8")
-    net = '(net 548 "/DDR4-PS.DM1")'
+    net = f'(net {number} "/DDR4-PS.{name}")'
     header = text[:text.index("\n\t(net ")] + '\n\t(net 0 "")\n\t' + net + '\n'
-    for ref in ("IC13", "IC14"):
+    for ref in refs:
         index = text.index(f'(property "Reference" "{ref}"')
         start = text.rindex("\n\t(footprint ", 0, index)
         end = text.index("\n\t)\n", index)
@@ -125,17 +193,54 @@ def dm1_board(source, board):
         pad, = (p for p in re.findall(r"^\t\t\(pad .*?^\t\t\)\n", footprint, re.M | re.S) if net in p)
         header += footprint[:footprint.index('\n\t\t(property "Value"')] + "\n" + pad + "\t)\n"
     copper = [item for item in re.findall(r"^\t\((?:segment|arc|via)\n.*?^\t\)\n", text, re.M | re.S)
-              if "(net 548)" in item]
-    ids = {re.search(r'\(uuid "([^"]+)"\)', item)[1] for item in copper}
-    if len(ids) != 75 or len(copper) != 75:
-        raise ValueError("Expected 75 distinct DM1 tracks, arcs and vias")
+              if f"(net {number})" in item]
+    by_id = {re.search(r'\(uuid "([^"]+)"\)', item)[1]: item for item in copper}
+    if len(by_id) != count or len(copper) != count:
+        raise ValueError(f"Expected {count} distinct {name} tracks, arcs and vias")
     shutil.copyfile(source.with_suffix(".kicad_pro"), board.with_suffix(".kicad_pro"))
-    return header + "".join(copper), ids
+    return header, by_id
+
+
+def ambiguous_report(checker, board, output):
+    output.unlink(missing_ok=True)
+    run = subprocess.run([checker, "--input", board, "--report", output, "-q"])
+    data = json.loads(output.read_text(encoding="utf-8"))
+    if (run.returncode != 3 or data["complete"] or not data.get("ambiguous_paths")
+            or not any("fromTo() selected different items" in note for note in data["notes"])):
+        raise ValueError(f"{board.stem} path ambiguity was not reported")
+    return data
+
+
+def check_a13(probe, source, board, recorded):
+    """Pin the two mixed choices even when the live run uses neither."""
+    header, copper = route_board(source, board, 359, "A13", ("IC13", "IC5"), 119)
+    checker = probe.with_name("hyperdrc" + probe.suffix)
+    output = board.with_suffix(".hyperdrc.json")
+    for arc, nm in A13_MIXED.items():
+        items = [arc] + [uid for uid in copper if uid != arc]
+        board.write_text(header + "".join(copper[i] for i in items) + ")\n", encoding="utf-8")
+        board.with_suffix(".kicad_dru").write_text(
+            """(version 1)
+(rule route (condition "A.fromTo('IC13-*','IC5-*')") (constraint length (min 16.5mm) (max 17.5mm)))
+""", encoding="utf-8")
+        data = ambiguous_report(checker, board, output)
+        ours = [v["actual"] for v in data["violations"] if v["type"] == "length_out_of_range"]
+        if ours != [nm / 1e6]:
+            raise ValueError(f"A13 expected {nm} nm, got {ours} mm")
+        finding, = report(board)
+        shown = re.search(r"actual ([0-9.]+) mm", finding["description"])[1]
+        if shown not in printed_lengths(recorded, A13):
+            raise ValueError(f"Unknown A13 path: {shown} mm")
+        # The heap need not follow file order. Fix the selection for KiCad's
+        # exact-limit check just as on the whole demo.
+        compare(probe, board, {A13: f"{nm / 1e6:.4f}"}, 1, data)
+        print(f"A13: {nm} nm verified, KiCad chose {shown} mm with fromTo()")
 
 
 def check_dm1(probe, source, board, paths):
     """Check each fixed selection without asking KiCad to break a fromTo tie."""
-    text, ids = dm1_board(source, board)
+    header, copper = route_board(source, board, 548, "DM1", ("IC13", "IC14"), 75)
+    text, ids = header + "".join(copper.values()), set(copper)
     board.write_text(text + ")\n", encoding="utf-8")
     query = "/DDR4-PS.DM1 IC14 IC13\n"
     nm, *items = subprocess.check_output([probe, board], text=True, input=query).split()
@@ -151,11 +256,7 @@ def check_dm1(probe, source, board, paths):
         """(version 1)
 (rule route (condition "A.fromTo('IC14-*', 'IC13-*')") (constraint length (min 31mm) (max 32mm)))
 """, encoding="utf-8")
-    run = subprocess.run([checker, "--input", board, "--report", output, "-q"])
-    data = json.loads(output.read_text(encoding="utf-8"))
-    if (run.returncode != 3 or data["complete"] or not data["ambiguous_paths"]
-            or not any("fromTo() selected different items" in note for note in data["notes"])):
-        raise ValueError("DM1 path ambiguity was not reported")
+    ambiguous_report(checker, board, output)
     condition = "A.memberOfGroup('route') || A.memberOfFootprint('IC13') || A.memberOfFootprint('IC14')"
     for nm in (31904442, 32002112, 32002059):
         omitted = paths[str(nm)]
@@ -205,6 +306,10 @@ if __name__ == "__main__":
         compare(sys.argv[1], probe, values, 9)
         demo = copy_board(Path(sys.argv[2]), Path(tmp))
         recorded = json.loads((HERE / "vme-wren.json").read_text(encoding="utf-8"))
+        live = read_report(Path(sys.argv[4])) if len(sys.argv) > 4 else report(demo)
+        cli = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
+        check_live(live, cli, recorded)
+        check_a13(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp) / "a13.kicad_pcb", recorded)
         check_reverse(sys.argv[1], demo, recorded)
-        compare(sys.argv[1], demo, recorded["lengths"], 34, sys.argv[3])
+        compare(sys.argv[1], demo, recorded["lengths"], 34, cli)
         check_dm1(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp) / "dm1.kicad_pcb", recorded["dm1_omitted"])

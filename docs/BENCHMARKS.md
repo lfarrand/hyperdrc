@@ -531,6 +531,25 @@ no misses, extras or differences in severity. A further 233 findings were
 beyond KiCad's limits. This run used fresh reports and netlists from the
 same KiCad installation. It did not test synthetic exclusions.
 
+On 2026-12-28, seven runs of KiCad 10.0.9 on the unchanged demo in Ubuntu
+24.04 x86-64 Docker gave 34 length findings each. We varied the allocator
+settings. Between 30 and 34 printed lengths per run matched graph order.
+With `GLIBC_TUNABLES=glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0`,
+31 matched. A3, A7 and BA1 matched reverse order. All seven reports
+passed the length test against the verified values for each rule and net.
+A separate run of `bench.py` with schematic parity matched 426 findings
+in scope with zero misses, extras or severity differences. It also matched
+31 of 34 printed lengths in graph order. A3, A13 and BA1 matched reverse
+order in that run.
+
+On a copy with just the A13 copper and the two endpoint pads, KiCad also
+printed 17.6196 and 17.6197 mm with `fromTo()`. The two bends on In9.Cu
+can select a segment at one bend and an arc at the other. Fixing those
+selections gave 17.619646 and 17.619667 mm at the exact limits. Graph
+order on the original board selects both segments (17.588287 mm). Reverse
+order selects both arcs (17.651026 mm). All four exceed 17.5 mm.
+HyperDRC returned 3 on both copies with the path condition.
+
 For the changes to path selection and rule checks, we ran
 `tools/bench.py --no-kicad` with one thread on a shared macOS arm64 host.
 We alternated the order of two Release builds in four pairs. The median

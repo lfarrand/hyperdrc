@@ -286,7 +286,7 @@ jobs:
           python3 tests/length/make_board.py
           git diff --exit-code -- tests/length
           python3 tests/length/check.py build/hd_length_probe /usr/share/kicad/demos/vme-wren/vme-wren.kicad_pcb \
-            bench-out/vme-wren.hyperdrc.json
+            bench-out/vme-wren.hyperdrc.json bench-out/vme-wren.kicad.json
       - name: KiCad's answers on the purpose-made boards
         run: python3 tests/kicad/check_kicad.py --clusters bench.json bench-out
       - name: HyperDRC's report in KiCad's format against KiCad's own
