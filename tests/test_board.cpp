@@ -1473,3 +1473,49 @@ TEST_CASE("footprint fields of older files", "[board][footprint]") {
     CHECK(f.field("Description").empty());
     CHECK(f.fields.size() == 4 + 8 + 3);
 }
+
+TEST_CASE("rounded Edge.Cuts corner arcs round midpoints to whole nm like KiCad", "[board][edge]") {
+    hd::test::Pcb p;
+    p.raw(R"((gr_rect (start 0 0) (end 80 60) (radius 2) (stroke (width 0.05)) (fill no) (layer "Edge.Cuts")))");
+    const Board b = read_board(p.str());
+    // Four straight sides and four corner arcs; each corner arc's midpoint is KiROUNDed before CalcArcCenter.
+    int arcs = 0;
+    for (const auto& e : b.edges) {
+        if (!e.curved) continue;
+        ++arcs;
+        CHECK(e.geom.mid.x == std::round(e.geom.mid.x));
+        CHECK(e.geom.mid.y == std::round(e.geom.mid.y));
+    }
+    CHECK(arcs == 4);
+}
+
+TEST_CASE("non-cardinally rotated zero-size fp_rect is empty copper, while empty fp_poly stays unread", "[board][graphic]") {
+    {
+        hd::test::Pcb p;
+        p.raw(R"((footprint "t:NT" (layer "F.Cu") (at 20 20 30)
+            (net_tie_pad_groups "1" "2")
+            (fp_rect (start -1.8 -0.5) (end -0.63 -0.5) (stroke (width 0.2)) (fill no) (layer "F.Cu"))
+            (fp_rect (start 1.7 -0.7) (end 1.7 1.5) (stroke (width 0.2)) (fill yes) (layer "B.Cu"))
+            (pad "1" smd rect (at -1 0 30) (size 0.8 0.8) (layers "F.Cu"))
+            (pad "2" smd rect (at 1 0 30) (size 0.8 0.8) (layers "F.Cu"))))");
+        const Board b = read_board(p.str());
+        CHECK(b.graphics.empty());
+        CHECK(b.unread_copper == 0);
+        CHECK(b.items_not_checked == 0);
+        REQUIRE(b.footprints.size() == 1);
+        CHECK_FALSE(b.footprints[0].tie_unread);
+    }
+    {
+        hd::test::Pcb p;
+        p.raw(R"((footprint "t:E" (layer "F.Cu") (at 20 20 30)
+            (net_tie_pad_groups "1" "2")
+            (fp_poly (pts) (stroke (width 0.2)) (fill yes) (layer "F.Cu"))
+            (pad "1" smd rect (at -1 0 30) (size 0.8 0.8) (layers "F.Cu"))
+            (pad "2" smd rect (at 1 0 30) (size 0.8 0.8) (layers "F.Cu"))))");
+        const Board b = read_board(p.str());
+        CHECK(b.unread_copper == 1);
+        CHECK(b.items_not_checked == 1);
+        REQUIRE(b.footprints.size() == 1);
+        CHECK(b.footprints[0].tie_unread);
+    }
+}

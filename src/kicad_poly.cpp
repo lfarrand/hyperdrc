@@ -329,6 +329,7 @@ Arc ends_arc(Vec start, Vec mid, Vec end) {
     a.c = d.centre;
     a.s = d.start;
     a.e = d.end;
+    a.mid = shape_arc_points(d).mid;
     a.r = std::round(length(a.s - a.c));
     const double from = kicad_angle_deg(a.s - a.c), turn = kicad_angle_deg(a.e - a.c) - from;
     a.a0 = from * (kPi / 180);
@@ -435,7 +436,30 @@ void graphic(const PadPrimitive& p, double max_error, Error error, int group, Ri
                 add(out, p.corners(), group);
             } else {
                 const double amount = half_of(width) + (error == Error::Outside ? max_error : 0);
-                out.push_back({grown(p.corners(), amount, max_error), false, group, true});
+                // EDA_SHAPE::TransformShapeToPolygon inflates filled polygons via ClipperOffset
+                // (SHAPE_POLY_SET::Inflate), which drops reversed lobes of self-intersecting rings.
+                const bool in_range = amount <= kReach &&
+                                      std::all_of(p.corners().begin(), p.corners().end(), [](Vec v) { return fits(v); });
+                if (in_range && amount >= 1) {
+                    polyset::Ring ring;
+                    ring.reserve(p.corners().size());
+                    for (Vec v : p.corners())
+                        ring.push_back({static_cast<std::int32_t>(std::round(v.x)), static_cast<std::int32_t>(std::round(v.y))});
+                    const auto err = static_cast<std::int32_t>(std::clamp(std::round(max_error), 1.0, kReach));
+                    for (const auto& region :
+                         polyset::offset({{std::move(ring), {}}}, static_cast<std::int32_t>(std::trunc(amount)), polyset::Join::Round, err)) {
+                        auto to_vecs = [](const polyset::Ring& r) {
+                            std::vector<Vec> pts;
+                            pts.reserve(r.size());
+                            for (const auto& q : r) pts.push_back({static_cast<double>(q.x), static_cast<double>(q.y)});
+                            return pts;
+                        };
+                        add(out, to_vecs(region.outline), group);
+                        for (const auto& hole : region.holes) add(out, to_vecs(hole), group, true);
+                    }
+                } else {
+                    out.push_back({grown(p.corners(), amount, max_error), false, group, true});
+                }
             }
             return;
     }

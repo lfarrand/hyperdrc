@@ -2286,6 +2286,21 @@ board and footprint drawings before it builds the copper.
 The other boards in `ARC_BOARDS` test circular cutouts, polygon chords,
 Bezier edges, large radii and full circles. The run for seeds 0 to 3,599 must include these ties.
 
+**Regression tests for items 26 and 27.** On Ubuntu, KiCad 10.0.9 and
+`0ad9d2df` agreed on 3,555 of the first 3,600 seeds. KiCad gave different
+answers on repeated runs for 74 of these seeds. Of the remaining 45 seeds,
+37 showed errors in the checker. One more seed (335) gave different KiCad
+answers. Seven checks stayed incomplete because an arc was near a curved
+edge or a hole (item 15).
+
+The `seed_gate_shapes` board tests the rounded corner of an outline, the
+bounds of arcs in custom pads and the bounds of rounded rectangles on
+copper. It also tests a turned rectangle that has no height. The
+`net_tie_collisions` board tests the order of parts at equal distances and
+the collision points for arcs and rings. It also tests a polygon that
+crosses itself. The generator still selects exact limits. Items 26 and 27
+stay in progress while item 24 waits for its third scheduled nightly run.
+
 #### 27. KiCad's integer ties: turned polygons (in progress)
 
 **Why:** At a limit, rounding the squared distance can give a different answer from

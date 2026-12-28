@@ -829,3 +829,112 @@ TEST_CASE("a pad near two edges of one footprint takes the first edge in drawing
     CHECK(reported(a + b) == "first");
     CHECK(reported(b + a) == "second");
 }
+
+TEST_CASE("filled rounded gr_rect broad-phase box covers exact rectangle bounds", "[drc][edge]") {
+    // Seed 2470: chorded outline sags ~510 nm inside y = 0.299499 mm, past the 0.3 mm edge limit,
+    // while round_rect_hit measures exact 299,499 nm.
+    Pcb p;
+    p.raw(R"((gr_rect (start 0 0) (end 40 20) (stroke (width 0.05)) (fill no) (layer "Edge.Cuts")))");
+    p.raw(R"((gr_rect (start 12.988443 2.848701) (end 11.869779 0.299499) (radius 0.559332)
+        (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (net 1)))");
+    Rules rules = quiet_rules();
+    rules.edge_clearance = 300000;
+    const DrcResult r = check(p.str(), rules);
+    CHECK(count(r, vt::kEdgeClearance) == 1);
+}
+
+TEST_CASE("net-tie compound sub-shape order and KiCad collision positions", "[drc][net_tie]") {
+    auto run_fp = [](const std::string& fp) {
+        Pcb p;
+        p.raw("(net 1 \"A\") (net 2 \"B\")");
+        p.raw(fp);
+        Rules rules = quiet_rules();
+        rules.clearance = 200000;
+        return check(p.str(), rules);
+    };
+    // 1. Filled fp_rect + stroke overlapping a circle pad: filled polygon (sub_order 0) is exempt
+    // at actual == 0 and suppresses the stroke segments (sub_order 1..4) at actual == 0.
+    {
+        const DrcResult r = run_fp(R"((footprint "t:T1" (layer "F.Cu") (at 10 10 0)
+            (net_tie_pad_groups "1,2")
+            (fp_rect (start -0.2 -0.2) (end 0.2 1.2) (stroke (width 0.1)) (fill yes) (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000001"))
+            (pad "1" smd circle (at 0 0 0) (size 1 1) (layers "F.Cu") (net 1 "A") (uuid "00000000-0000-0000-0000-000000000002"))
+            (pad "2" smd circle (at 3 0 0) (size 1 1) (layers "F.Cu") (net 2 "B") (uuid "00000000-0000-0000-0000-000000000003"))))");
+        CHECK(count(r, vt::kShorting) == 0);
+        CHECK(count(r, vt::kClearance) == 0);
+    }
+    // 2. Non-exempt earlier stroke beats later exempt stroke at equal actual == 0.
+    {
+        const DrcResult r = run_fp(R"((footprint "t:T1b" (layer "F.Cu") (at 10 10 0)
+            (net_tie_pad_groups "1")
+            (fp_poly (pts (xy 0.52 -0.2) (xy 0.52 0.2) (xy 0 0.2) (xy 0 -0.2))
+                (stroke (width 0.1)) (fill no) (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000001"))
+            (pad "1" smd rect (at 0 0 0) (size 1 1) (layers "F.Cu") (net 1 "A") (uuid "00000000-0000-0000-0000-000000000002"))))");
+        // Stroke 0 (x=0.52) is outside the rect pad [x <= 0.5], while stroke 2 (x=0) is inside;
+        // stroke 0 has actual == 0 with aLocation on the rect pad boundary (exempt) -> no short.
+        CHECK(count(r, vt::kShorting) == 0);
+    }
+    // 3. Rotated rect pad (SHAPE_SIMPLE) vs fp_line (SHAPE_SEGMENT): aLocation on polygon (inside pad -> exempt).
+    {
+        const DrcResult r = run_fp(R"((footprint "t:T2" (layer "F.Cu") (at 10 10 30)
+            (net_tie_pad_groups "1")
+            (fp_line (start 0.68 -0.2) (end 0.68 0.2) (stroke (width 0.1)) (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000001"))
+            (pad "1" smd rect (at 0 0 30) (size 1 1) (layers "F.Cu") (net 1 "A") (uuid "00000000-0000-0000-0000-000000000002"))))");
+        CHECK(count(r, vt::kClearance) == 0);
+    }
+    // 4. Filled fp_poly vs oval pad: aLocation on fp_poly (outside pad -> clearance).
+    {
+        const DrcResult r = run_fp(R"((footprint "t:T3" (layer "F.Cu") (at 10 10 0)
+            (net_tie_pad_groups "1")
+            (fp_poly (pts (xy 0.62 -0.2) (xy 1.2 -0.2) (xy 1.2 0.2) (xy 0.62 0.2))
+                (stroke (width 0)) (fill yes) (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000001"))
+            (pad "1" smd oval (at 0 0 0) (size 1 0.6) (layers "F.Cu") (net 1 "A") (uuid "00000000-0000-0000-0000-000000000002"))))");
+        CHECK(count(r, vt::kClearance) == 1);
+    }
+    // 5. Poly vs Poly UUID ordering: lower-UUID polygon owns aLocation (pad lower -> exempt, poly lower -> clearance).
+    auto poly_vs_poly = [&](const char* poly_uuid, const char* pad_uuid) {
+        return count(run_fp(std::string(R"((footprint "t:T4" (layer "F.Cu") (at 10 10 30)
+            (net_tie_pad_groups "1")
+            (fp_poly (pts (xy 0.62 -0.2) (xy 1.2 -0.2) (xy 1.2 0.2) (xy 0.62 0.2))
+                (stroke (width 0)) (fill yes) (layer "F.Cu") (uuid ")") + poly_uuid + R"("))
+            (pad "1" smd rect (at 0 0 30) (size 1 1) (layers "F.Cu") (net 1 "A") (uuid ")" + pad_uuid + R"("))))"), vt::kClearance);
+    };
+    CHECK(poly_vs_poly("00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000001") == 0);
+    CHECK(poly_vs_poly("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002") == 1);
+    // 6. Unrounded SHAPE_RECT vs filled fp_poly: SHAPE_RECT owns aLocation regardless of UUID order -> exempt.
+    CHECK(count(run_fp(R"((footprint "t:T5" (layer "F.Cu") (at 10 10 0)
+        (net_tie_pad_groups "1")
+        (fp_poly (pts (xy 0.62 -0.2) (xy 1.2 -0.2) (xy 1.2 0.2) (xy 0.62 0.2))
+            (stroke (width 0)) (fill yes) (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000001"))
+        (pad "1" smd rect (at 0 0 0) (size 1 1) (layers "F.Cu") (net 1 "A") (uuid "00000000-0000-0000-0000-000000000002"))))"), vt::kClearance) == 0);
+    // 7. fp_arc vs axis-aligned roundrect overshoot (seed 961): stroke wins and places aLocation on the arc -> short/clearance.
+    {
+        const DrcResult r = run_fp(R"((footprint "t:T6" (layer "F.Cu") (at 15 45 0)
+            (net_tie_pad_groups "1")
+            (fp_arc (start 0.42182 -1.2) (mid -1.6 -1) (end -1.4 1.7) (stroke (width 0.32019)) (layer "F.Cu") (uuid "ba7caf30-5cd9-5659-b102-268740b0379a"))
+            (pad "1" thru_hole roundrect (at -1.600306 -0.33612 0) (size 1.01481 0.926903) (drill 0.250001) (layers "*.Cu") (roundrect_rratio 0.25) (net 1 "A") (uuid "7ffbe3a3-143a-5be3-af60-846cb0bae3b0"))))");
+        CHECK(count(r, vt::kClearance) == 1);
+    }
+    // 8. Ring (fp_circle stroke) vs circle and rect pads: stroke half-width shifts ptA before
+    // averaging (ptA + ptB) / 2 (ring0 filled circle, ring1 unfilled circle, ring2 rect pad).
+    {
+        const auto check_ring = [&](const char* fill, const char* pad_shape) {
+            return run_fp(std::string(R"((footprint "t:R" (layer "F.Cu") (at 6 6 0)
+                (net_tie_pad_groups "1" "2")
+                (fp_circle (center 0.77 0) (end 0.52 0) (stroke (width 0.1)) (fill )") + fill +
+                R"() (layer "F.Cu") (uuid "67fd5250-ea56-53df-9bc8-4fdb4e912f60"))
+                (pad "2" smd circle (at 3 0 0) (size 1 1) (layers "F.Cu") (net 2 "B") (uuid "7089b6a5-0393-590b-b3e6-c4b286dae8e9"))
+                (pad "1" smd )" + pad_shape +
+                R"( (at 0 0 0) (size 1 1) (layers "F.Cu") (net 1 "A") (uuid "e0979279-64f2-55bb-a02a-e8f78c4470e4"))))");
+        };
+        const DrcResult r0 = check_ring("yes", "circle");
+        CHECK(count(r0, vt::kShorting) == 0);
+        CHECK(count(r0, vt::kClearance) == 0);
+        const DrcResult r1 = check_ring("no", "circle");
+        CHECK(count(r1, vt::kShorting) == 0);
+        CHECK(count(r1, vt::kClearance) == 0);
+        const DrcResult r2 = check_ring("no", "rect");
+        CHECK(count(r2, vt::kShorting) == 0);
+        CHECK(count(r2, vt::kClearance) == 0);
+    }
+}

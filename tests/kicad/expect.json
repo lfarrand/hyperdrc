@@ -2099,6 +2099,23 @@
         "creepage/error": 3,
         "track_dangling/warning": 2
       }
+    },
+    "seed_gate_shapes": {
+      "why": "Items 26 and 27 3,600-seed gate: rounded Edge.Cuts corner-arc midpoint rounding clears EDGE_OK at 1 nm and flags EDGE_HIT; filled zero-width rounded gr_rect hits edge clearance despite chord sag; stroked rounded gr_rect and gr_line 1 nm apart stay unconnected by EDA_SHAPE::getBoundingBox; custom-pad gr_arc offset from the origin trips negative solder mask margin; non-cardinally rotated zero-height fp_rect produces empty copper.",
+      "kicad": {
+        "copper_edge_clearance/error": 2,
+        "padstack/warning": 1,
+        "padstack_invalid/error": 1,
+        "track_dangling/warning": 2,
+        "unconnected_items/error": 1
+      }
+    },
+    "net_tie_collisions": {
+      "why": "Items 26 and 27 3,600-seed gate: SHAPE_COMPOUND sub-shape ordering lets filled fp_rect suppress its stroke at actual 0 (T1); rotated rect pad vs fp_line exempts on the polygon (T2); filled fp_poly vs oval pad reports clearance on the polygon (T3); fp_arc vs roundrect overshoot lets the stroke win on the arc (T4); fp_arc vs circle and rect uses surface midpoints (T5); self-intersecting bowtie fp_poly drops its reversed lobe when inflated with width 0.05 (T6) and shorts at width 0 (T7); fp_circle stroke rings against circle and rect pads adjust ptA by stroke half-width before averaging (T8-T10).",
+      "kicad": {
+        "clearance/error": 3,
+        "shorting_items/error": 2
+      }
     }
   }
 }

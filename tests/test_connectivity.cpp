@@ -898,3 +898,22 @@ TEST_CASE("Island searches can replay either side of a full contact list", "[con
     CHECK(parallel.graph.links == serial.graph.links);
     CHECK(parallel.graph.clusters == serial.graph.clusters);
 }
+
+TEST_CASE("rounded gr_rect connectivity uses EDA_SHAPE::getBoundingBox", "[connectivity][graphic]") {
+    // Seed 2225: gr_line is 1 nm right of gr_rect's right edge; CalcArcCenter snaps the corner arc
+    // +27 nm right, but CN_ITEM::BBox uses the exact rectangle corners inflated by width / 2.
+    auto connected = [](const std::string& line) {
+        hd::test::Pcb p;
+        p.raw("(net 1 \"N2\")");
+        p.raw(line);
+        p.raw(R"((gr_rect (start 43.650962 55.531065) (end 46.349038 54.468935) (radius 0.531065)
+            (stroke (width 0.15) (type solid)) (fill yes) (layer "B.Cu") (net 1)))");
+        const CopperGraph g = compute_connectivity(read_board(p.str())).graph;
+        REQUIRE(g.nodes.size() == 2);
+        return !g.neighbours(0).empty();
+    };
+    CHECK_FALSE(connected(R"((gr_line (start 46.499039 55.201246) (end 46.499039 54.798754) (stroke (width 0.15)) (layer "B.Cu") (net 1)))"));
+    CHECK(connected(R"((gr_line (start 46.499038 55.201246) (end 46.499038 54.798754) (stroke (width 0.15)) (layer "B.Cu") (net 1)))"));
+    // When bounding boxes do overlap, KiCad tests the snapped arc and connects across the 1 nm gap.
+    CHECK(connected(R"((gr_line (start 46.499039 55.0) (end 46.4 57.0) (stroke (width 0.15)) (layer "B.Cu") (net 1)))"));
+}

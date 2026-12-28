@@ -209,3 +209,25 @@ TEST_CASE("an arc of a radius over 1.07 m is measured exactly", "[kicad][arc]") 
     CHECK(overlap(arc, via_shape(v, false, 0)));
     CHECK(overlap(arc, arc));
 }
+
+TEST_CASE("ArcShape circle and rect collision points match KiCad NearestPoints", "[kicad][arc]") {
+    // 90-degree arc centred at (0, 0), radius 1 mm, width 0.2 mm (half = 0.1 mm).
+    const ArcShape a({1000000, 0}, {707107, 707107}, {0, 1000000}, 200000);
+    // Coincident circle returns start point.
+    const Vec same_pt = a.circle_collision_point({0, 0}, 1000000);
+    CHECK(same_pt.x == 1000000);
+    CHECK(same_pt.y == 0);
+    // Intersecting circle returns the intersection on the slice.
+    const Vec hit_pt = a.circle_collision_point({1000000, 1000000}, 1000000);
+    CHECK(std::abs(length(hit_pt) - 1000000) <= 2);
+    // Disjoint circle shifts ptA towards ptB by arc half-width and returns (ptA + ptB) / 2.
+    const Vec far_pt = a.circle_collision_point({2000000, 0}, 500000);
+    // ptA starts at (1e6, 0) + 1e5 = 1.1e6, ptB = 1.5e6 -> midpoint = 1.3e6.
+    CHECK(far_pt.x == 1300000);
+    CHECK(far_pt.y == 0);
+    // Unrounded rect to the right of the arc: x in [1.4e6, 2.0e6], y in [-0.2e6, 0.2e6].
+    // Nearest segment endpoint is (1.4e6, 0), arc start is (1.0e6, 0), shifted by +0.1e6 -> (1.1e6 + 1.4e6)/2 = 1.25e6.
+    const Vec rect_pt = a.rect_collision_point({1400000, -200000, 2000000, 200000});
+    CHECK(rect_pt.x == 1250000);
+    CHECK(rect_pt.y == 0);
+}

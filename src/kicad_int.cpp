@@ -453,7 +453,8 @@ std::optional<P> arc_segment_marker(const CoreShape& arc, const CoreShape& segme
 // SHAPE_ARC::Collide reports the point on the arc for its last colliding
 // candidate. A closed line chain keeps the first side at the least distance.
 std::optional<P> arc_pad_position(const CoreShape& arc, const CoreShape& pad, double clearance) {
-    if (!arc.curved || arc.arc.line || pad.curved || pad.circle || pad.rect || kicad_large_circle(arc.arc.r)) return std::nullopt;
+    if (!arc.curved || arc.arc.line || pad.curved || pad.circle || (pad.rect && pad.r == 0) || kicad_large_circle(arc.arc.r))
+        return std::nullopt;
     if (!(clearance >= 0 && clearance + arc.r + pad.r <= 1e9)) return std::nullopt;
     for (const BBox& box : {core_box(arc, 0), core_box(pad, 0)})
         if (box.minx < -1e9 || box.miny < -1e9 || box.maxx > 1e9 || box.maxy > 1e9) return std::nullopt;

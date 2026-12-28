@@ -7716,7 +7716,149 @@ def disabled_layer():
     return b
 
 
-BOARDS += [assertions, disabled_layer]
+def seed_gate_shapes():
+    """Items 26 and 27 3,600-seed gate: rounded Edge.Cuts corner-arc midpoint rounding
+    (seed 1036), custom-pad gr_arc bounding box without origin leak (seeds 741/1264/1521/1576),
+    filled rounded gr_rect edge-clearance and connectivity boxes (seeds 2470/2225), and
+    non-cardinally rotated zero-height fp_rect treated as empty copper (seeds 398/414/1070/2782)."""
+    b = Board("seed_gate_shapes", rules={"min_copper_edge_clearance": 0.5, "min_clearance": 0.2})
+    # Rounded Edge.Cuts outline (radius 2 mm): KiCad rounds corner-arc midpoints to whole nm.
+    b.raw('\t(gr_rect (start 0 0) (end 80 60) (radius 2) (stroke (width 0.05) (type default))'
+          ' (fill no) (layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    # Track at exact 1 nm tie on the top-left rounded corner (clear on F.Cu at 0.913174, hit on B.Cu at 0.913173).
+    b.raw('\t(segment (start 0.913174 1.156905) (end 1.201698 0.87986) (width 0.25) (layer "F.Cu") (net %d) (uuid "%s"))' % (
+        b.net("EDGE_OK"), b.uuid()))
+    b.raw('\t(segment (start 0.913173 1.156905) (end 1.201698 0.87986) (width 0.25) (layer "B.Cu") (net %d) (uuid "%s"))' % (
+        b.net("EDGE_HIT"), b.uuid()))
+    # Filled zero-width rounded gr_rect whose chorded polygon sags past the 0.5 mm edge limit,
+    # while the exact rounded corner is at 0.499499 mm (must still report copper_edge_clearance).
+    b.raw('\t(gr_rect (start 22.988443 3.048701) (end 21.869779 0.499499) (radius 0.559332)'
+          ' (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (net %d) (uuid "%s"))' % (
+              b.net("FILL_EDGE"), b.uuid()))
+    # Filled stroked rounded gr_rect vs gr_line 1 nm apart on the same net: EDA_SHAPE::getBoundingBox
+    # keeps them disconnected (unconnected_items) even though CalcArcCenter snaps the arc +27 nm.
+    n_gap = b.net("RECT_GAP")
+    b.raw('\t(gr_line (start 46.499039 55.201246) (end 46.499039 54.798754)'
+          ' (stroke (width 0.15) (type solid)) (layer "B.Cu") (net %d) (uuid "%s"))' % (n_gap, b.uuid()))
+    b.raw('\t(gr_rect (start 43.650962 55.531065) (end 46.349038 54.468935) (radius 0.531065)'
+          ' (stroke (width 0.15) (type solid)) (fill yes) (layer "B.Cu") (net %d) (uuid "%s"))' % (n_gap, b.uuid()))
+    # Custom pad with gr_arc primitive offset away from (0, 0) and negative solder mask margin
+    # larger than the arc's true bbox height (0.057 mm < 0.2 mm), plus a wide control arc.
+    b.footprint("P1", 30, 30, 46.4, [
+        ("1", "connect", "custom", (0, 0), 0,
+         '(size 0.8 0.9) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2)'
+         ' (options (clearance outline) (anchor rect))'
+         ' (primitives (gr_arc (start -0.09 1.256852) (mid 0.8 1.21) (end -0.39 1.25) (width 0.05)))')
+    ])
+    b.footprint("P2", 40, 30, 0, [
+        ("1", "connect", "custom", (0, 0), 0,
+         '(size 0.8 0.9) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2)'
+         ' (options (clearance outline) (anchor rect))'
+         ' (primitives (gr_arc (start 0 0) (mid 0.5 0.5) (end 1 0) (width 0.05)))')
+    ])
+    # Non-cardinally rotated net-tie footprint with a zero-height fp_rect: KiCad leaves its
+    # rotated polygon empty (no copper, no net-tie short, complete report).
+    b.footprint("T1", 55, 25, 30, [
+        ("1", "smd", "rect", (-1, 0), 0, '(size 0.8 0.8) (layers "F.Cu" "F.Mask") (net %d "NA")' % b.net("NA")),
+        ("2", "smd", "rect", (1, 0), 0, '(size 0.8 0.8) (layers "F.Cu" "F.Mask") (net %d "NB")' % b.net("NB")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_rect (start -1.8 0) (end 1.8 0) (stroke (width 0.2) (type solid)) (fill yes)'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    return b
+
+
+def net_tie_collisions():
+    """Items 26 and 27 3,600-seed gate: KiCad aLocation and SHAPE_COMPOUND sub-shape ordering
+    for net-tie footprint graphics against pads (seeds 410, 486, 502, 804, 961, 1269, 1722, 1884, 2421)."""
+    dru = '(version 1)\n(rule g_clr (condition "A.Type == \'Graphic\'") (constraint clearance (min 0.2mm)))\n'
+    b = Board("net_tie_collisions", inner=2, rules={"min_clearance": 0.2, "min_through_hole_diameter": 0.2}, dru=dru)
+    b.outline(0, 0, 100, 80)
+    # 1. Filled fp_rect + stroke overlapping a circle pad (seed 1422): filled polygon (sub-shape 0)
+    # is exempt at actual == 0 and suppresses the stroke segments at actual == 0.
+    b.footprint("T1", 15, 15, 0, [
+        ("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N1")' % b.net("N1")),
+        ("2", "smd", "circle", (3, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N2")' % b.net("N2")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1,2")'
+             ' (fp_rect (start -0.2 -0.2) (end 0.2 1.2) (stroke (width 0.1) (type solid)) (fill yes)'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    # 2. Rotated rect pad (30 deg) vs fp_line (seed 804): SHAPE_LINE_CHAIN_BASE::Collide(SEG)
+    # places aLocation on the polygon (inside the pad -> exempt).
+    b.footprint("T2", 35, 15, 30, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N3")' % b.net("N3")),
+        ("2", "smd", "rect", (3, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N4")' % b.net("N4")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1,2")'
+             ' (fp_line (start 0.68 -0.2) (end 0.68 0.2) (stroke (width 0.1) (type solid))'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    # 3. Filled fp_poly vs oval pad (seed 1269): aLocation lies on fp_poly (outside pad -> clearance).
+    b.footprint("T3", 55, 15, 0, [
+        ("1", "smd", "oval", (0, 0), 0, '(size 1 0.6) (layers "F.Cu" "F.Mask") (net %d "N5")' % b.net("N5")),
+        ("2", "smd", "oval", (3, 0), 0, '(size 1 0.6) (layers "F.Cu" "F.Mask") (net %d "N6")' % b.net("N6")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1,2")'
+             ' (fp_poly (pts (xy 0.62 -0.2) (xy 1.2 -0.2) (xy 1.2 0.2) (xy 0.62 0.2))'
+             ' (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    # 4. fp_arc vs axis-aligned roundrect pad with overshoot (seed 961): SHAPE_ARC::NearestPoints(SHAPE_RECT)
+    # returns non-zero actual on overshoot so stroke segments win and place aLocation on the arc.
+    b.footprint("T4", 15, 45, 0, [
+        ("1", "thru_hole", "roundrect", (-1.600306, -0.33612), 0,
+         '(size 1.01481 0.926903) (drill 0.250001) (layers "*.Cu" "*.Mask") (roundrect_rratio 0.25)'
+         ' (net %d "N7")' % b.net("N7")),
+        ("2", "smd", "rect", (0.125463, 0.077623), 0,
+         '(size 0.528601 1.097826) (layers "F.Cu" "F.Mask") (net %d "N8")' % b.net("N8")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_arc (start 0.42182 -1.2) (mid -1.6 -1) (end -1.4 1.7) (stroke (width 0.32019) (type solid))'
+             ' (layer "In2.Cu") (uuid "%s"))' % b.uuid())
+    # 5. fp_arc vs circle pad (seed 1722) and unrounded rect pad (seed 1884).
+    b.footprint("T5", 45, 45, 0, [
+        ("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N9")' % b.net("N9")),
+        ("2", "smd", "rect", (4, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N10")' % b.net("N10")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_arc (start 0.72 -0.5) (mid 0.66 0) (end 0.72 0.5) (stroke (width 0.2) (type solid))'
+             ' (layer "F.Cu") (uuid "%s"))'
+             ' (fp_arc (start 3.25 -0.5) (mid 3.31 0) (end 3.25 0.5) (stroke (width 0.1) (type solid))'
+             ' (layer "F.Cu") (uuid "%s"))' % (b.uuid(), b.uuid()))
+    # 6. Self-intersecting bowtie fp_poly in CheckNetTies (seed 502): width 0.05 drops reversed lobe
+    # via ClipperOffset (no shorting_items); width 0 joins both pads (shorting_items).
+    b.footprint("T6", 75, 25, 30, [
+        ("1", "smd", "circle", (-1.548288, 0.338478), 0,
+         '(size 0.819266 0.996293) (layers "F.Cu" "F.Mask") (net %d "N11")' % b.net("N11")),
+        ("2", "smd", "circle", (0.022476, -0.07583), 0,
+         '(size 0.719887 0.817961) (layers "F.Cu" "F.Mask") (net %d "N12")' % b.net("N12")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_poly (pts (xy -1.421437 0) (xy 1.85 -0.6) (xy -1.8 -1.3) (xy 1.8 1.33))'
+             ' (stroke (width 0.05) (type solid)) (fill yes) (layer "B.Cu") (uuid "%s"))' % b.uuid())
+    b.footprint("T7", 75, 55, 30, [
+        ("1", "smd", "circle", (-1.548288, 0.338478), 0,
+         '(size 0.819266 0.996293) (layers "F.Cu" "F.Mask") (net %d "N13")' % b.net("N13")),
+        ("2", "smd", "circle", (0.022476, -0.07583), 0,
+         '(size 0.719887 0.817961) (layers "F.Cu" "F.Mask") (net %d "N14")' % b.net("N14")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_poly (pts (xy -1.421437 0) (xy 1.85 -0.6) (xy -1.8 -1.3) (xy 1.8 1.33))'
+             ' (stroke (width 0) (type solid)) (fill yes) (layer "B.Cu") (uuid "%s"))' % b.uuid())
+    # 7. Ring (360-deg SHAPE_ARC from fp_circle stroke) vs circular and rectangular pads:
+    # Collide(SHAPE_ARC, SHAPE_CIRCLE/SHAPE_RECT) adjusts ptA by stroke half-width before
+    # averaging (ptA + ptB) / 2 (ring0 filled circle, ring1 unfilled circle, ring2 rect pad).
+    b.footprint("T8", 15, 70, 0, [
+        ("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N15")' % b.net("N15")),
+        ("2", "smd", "circle", (3, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N16")' % b.net("N16")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_circle (center 0.77 0) (end 0.52 0) (stroke (width 0.1) (type solid)) (fill yes)'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    b.footprint("T9", 35, 70, 0, [
+        ("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N17")' % b.net("N17")),
+        ("2", "smd", "circle", (3, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N18")' % b.net("N18")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_circle (center 0.77 0) (end 0.52 0) (stroke (width 0.1) (type solid)) (fill no)'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    b.footprint("T10", 55, 70, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N19")' % b.net("N19")),
+        ("2", "smd", "circle", (3, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N20")' % b.net("N20")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_circle (center 0.77 0) (end 0.52 0) (stroke (width 0.1) (type solid)) (fill no)'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    return b
+
+
+BOARDS += [assertions, disabled_layer, seed_gate_shapes, net_tie_collisions]
 
 
 def creep_zones_board(folder=HERE):

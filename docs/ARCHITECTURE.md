@@ -561,10 +561,14 @@ KiCad tests a net tie at the collision point of the closest parts.
 For an arc against a segment, KiCad takes the point on the arc for the
 last candidate that collides. It stops at the first candidate that touches
 the stroke. For a polygon, it keeps the first side at the least distance.
-See `graphic_tie_positions`.
-When that point is exempt, more distant parts of the same pair on that
-layer are exempt too. HyperDRC marks these findings before it removes
-any of them. See `tie_compounds`.
+For an arc or a ring against a circle or a rectangle, KiCad adjusts
+the point on the arc for the stroke width. It then uses the midpoint
+of the two nearest points, in whole nm. See `graphic_tie_positions`
+and `net_tie_collisions`.
+At the same integer distance, the first pair of parts in KiCad's compound
+shape order decides the result. If that pair is exempt, the other parts of
+the same items on that layer are exempt too. HyperDRC marks these findings
+before it removes any of them. See `tie_compounds`.
 
 For each layer, `check_net_tie` sends the original strokes and zone fills through
 `polyset::simplify`. KiCad checks the pads against each outer contour, including

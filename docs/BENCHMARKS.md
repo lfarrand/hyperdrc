@@ -1,5 +1,26 @@
 # Benchmarks
 
+## Arc and polygon limits on Batch 5 (items 26 and 27)
+
+On 2026-12-27, we compared the port with `d1b274fe` on macOS arm64.
+We used Release builds and ran each board three times per build. We changed
+the order of the builds after each pair. The table gives median CPU time in
+ms (user and system time) with `--threads 1 --all-track-errors --creepage-kicad`.
+Other builds ran at the same time. On each board, the ranges of the two
+sets of times overlap.
+
+| Board | Batch 5 | With the port | Change |
+|---|---:|---:|---:|
+| video | 58.271 | 59.432 | +1.99% |
+| vme-wren | 491.165 | 491.350 | +0.04% |
+| jetson-agx-thor-baseboard | 380.859 | 393.022 | +3.19% |
+
+The two new boards matched all 12 findings with KiCad 10.0.9 on macOS
+and Ubuntu. The comparison with saved KiCad reports for 13 demo boards
+matched 1,129 findings. Another 211 were above KiCad's reporting limit.
+The saved reports had no netlists. This comparison did not check schematic
+parity.
+
 ## Combined Batch 2 checks (PRs #35, #47, #31 and #37) on 2026-12-27
 
 We built the combined Release binary (`42269e9e`) on Ubuntu 24.04.5 for x86-64

@@ -1699,20 +1699,26 @@ private:
         return s;
     }
 
-    void add_copper_graphic(const SNode& n, int layer, int footprint, const Placement& place) {
+    enum class GraphicStatus { Added, Empty, Unread };
+
+    GraphicStatus add_copper_graphic(const SNode& n, int layer, int footprint, const Placement& place) {
         if (const auto* fill = n.find("fill"); fill && (fill->size() < 2 || fill->items[1].is_list)) {
             if (footprint < 0) b_.unread_connections = true;
             unread("graphic with an unsupported fill", n.line);
-            return;
+            return GraphicStatus::Unread;
         }
         CopperGraphic g;
         g.kind = n.head();
         g.geom = graphic_shape(n, footprint, place, false);
         g.copper = build_graphic_copper(g.geom);
         if (g.copper.parts.empty()) {
+            // EDA_SHAPE::rotate converts a non-cardinally rotated rectangle via ROUNDRECT::TransformToPolygon,
+            // which returns an empty polygon when width or height is 0 (no copper geometry in KiCad).
+            if ((g.kind == "fp_rect" || g.kind == "gr_rect") && g.geom.shape == GraphicShape::Poly && g.geom.pts.empty())
+                return GraphicStatus::Empty;
             if (footprint < 0) b_.unread_connections = true;
             unread("graphic without copper geometry", n.line);
-            return;
+            return GraphicStatus::Unread;
         }
         g.layer = layer;
         if (layer < 0) g.disabled_layer = graphic_layer(n);
@@ -1724,6 +1730,7 @@ private:
         g.uuid = uuid_of(n);
         g.line = n.line;
         b_.graphics.push_back(std::move(g));
+        return GraphicStatus::Added;
     }
 
     // Copper that no check reads: it is counted and noted, and the board is not proven clean.
@@ -3390,10 +3397,9 @@ private:
                     if ((b_.read & reads::kCopperGraphics) && copper >= 0) ++copper_graphics;
                 } else if (copper >= 0) {
                     if (b_.read & reads::kCopperGraphics) {
-                        const auto before = b_.graphics.size();
-                        add_copper_graphic(c, copper, index, place);
-                        if ((fp.net_tie || old_net_tie) &&
-                            (before == b_.graphics.size() || !read_net_tie_copper(c, std::uint64_t{1} << copper, place)))
+                        const GraphicStatus status = add_copper_graphic(c, copper, index, place);
+                        if ((fp.net_tie || old_net_tie) && status != GraphicStatus::Empty &&
+                            (status == GraphicStatus::Unread || !read_net_tie_copper(c, std::uint64_t{1} << copper, place)))
                             fp.tie_unread = true;
                     }
                 } else if (layer == "Edge.Cuts") {
