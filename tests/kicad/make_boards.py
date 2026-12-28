@@ -4511,6 +4511,17 @@ def silk_corner_line():
     return silk_corner_arc(line_first=True)
 
 
+def disabled_knockout():
+    """The left cutout fits inside the glyph. The right one cuts through its surround."""
+    b = Board("disabled_knockout", rules={"min_copper_edge_clearance": 0.02}).outline(0, 0, 20, 20)
+    b.raw(f'\t(gr_text "I" (at 10 10) (layer "In5.Cu" knockout) (uuid "{b.uuid()}") '
+          '(effects (font (size 2.1 2.1) (thickness 0.2)) (hide yes)))')
+    for x in (10, 10.2):
+        b.raw(f'\t(gr_circle (center {x} 10) (end {x} 10.04) (stroke (width 0.01) (type default)) '
+              f'(fill no) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    return b
+
+
 def silk_open_outline():
     """An open chain stops KiCad from clipping silk to the closed circle."""
     b = Board("silk_open_outline", rules={"min_copper_edge_clearance": 0.2})
@@ -7416,7 +7427,7 @@ def legacy_overbars():
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge, flex_edges,
               full_polygon, full_graphic, full_track, full_pad, full_circle, legacy_arc_copper, copper_bezier_inflection]
 BOARDS = ARC_BOARDS + [
-    silk_corner_arc, silk_corner_line, silk_open_outline, silk_edges, silk_mask_ignored, silk,
+    silk_corner_arc, silk_corner_line, disabled_knockout, silk_open_outline, silk_edges, silk_mask_ignored, silk,
     silk_healed, silk_custom_arcs, silk_custom_bezier, silk_healed_1nm, silk_ignore_fallback,
     silk_mask_hidden, mask_hidden_text, silk_healed_rotbox, silk_mask_sme, text_comb,
     text_copper, silk_mask_text_error, text_mixed, text_mixed_healed, mask,

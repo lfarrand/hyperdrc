@@ -155,6 +155,35 @@ TEST_CASE("every other kind of board item on a disabled layer", "[board][disable
     CHECK(count(check(b, rules0()), vt::kDisabledLayer) == 12);
 }
 
+TEST_CASE("disabled knockout text meets the outline at its surround and leaves the glyph empty", "[board][disabled]") {
+    auto board = [](const std::string& layer, int angle) {
+        Pcb p(true, 2);
+        p.edge_rect(0, 0, 20, 20);
+        p.raw("(gr_text I (at 10 10 " + std::to_string(angle) + ") (layer " + layer + " knockout)"
+              " (effects (font (size 2.1 2.1) (thickness 0.2)) (hide yes)))");
+        p.raw("(gr_circle (center 10 10) (end 10 10.04) (layer Edge.Cuts) (uuid hole))");
+        p.raw("(gr_circle (center 10.2 10) (end 10.2 10.04) (layer Edge.Cuts) (uuid surround))");
+        return read_board(p.str());
+    };
+    auto r = rules0();
+    r.edge_clearance = 20000;
+    auto b = board("In5.Cu", 0);
+    REQUIRE(b.unread_copper == 0);
+    CHECK(b.copper_texts == 0);
+    auto result = check(b, r);
+    CHECK(count(result, vt::kDisabledLayer) == 1);
+    REQUIRE(count(result, vt::kEdgeClearance) == 1);
+    for (const auto& v : result.violations)
+        if (v.type == vt::kEdgeClearance)
+            CHECK(b.edges.at(static_cast<std::size_t>(v.items.at(v.outline).index)).uuid == "surround");
+    CHECK(count(check(board("In5.Cu", 90), r), vt::kEdgeClearance) == 0);
+    CHECK(board("In5.Cu", 45).unread_copper == 1);
+    CHECK(board("F.Cu", 0).unread_copper == 1);
+    REQUIRE_FALSE(b.texts.at(0).strokes.empty());
+    b.texts.at(0).strokes.front().a.x = 3e9;
+    CHECK_FALSE(check(b, r).outline_not_checked.empty());
+}
+
 TEST_CASE("a dimension is on the layer and has the uuid that its file gives last", "[board][disabled]") {
     auto dimension = [](const std::string& own, const std::string& text, const std::string& after = "") {
         return "(dimension (type aligned) (layer \"" + own + "\") (uuid \"d\") (pts (xy 1 2) (xy 3 4))" + text + after + ")";

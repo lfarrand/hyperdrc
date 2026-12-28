@@ -1834,6 +1834,13 @@
         "silk_edge_clearance/warning": 1
       }
     },
+    "disabled_knockout": {
+      "why": "KiCad tests knockout text on a disabled layer against the edge. One cutout fits inside the letter I, the other touches its copper surround.",
+      "kicad": {
+        "item_on_disabled_layer/error": 1,
+        "copper_edge_clearance/error": 1
+      }
+    },
     "silk_open_outline": {
       "why": "An open edge prevents KiCad from clipping silk to a closed cutout. A text box on a disabled copper layer still has an edge clearance check.",
       "kicad": {

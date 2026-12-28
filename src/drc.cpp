@@ -691,6 +691,8 @@ struct Checker {
     const Rules& rules;
     const Parts parts;
     std::vector<Shape> shapes;
+    std::deque<Polygon> knockout_polygons;  // shapes keep pointers into these
+    bool knockout_unchecked = false;
     std::vector<double> net_clearance;
     std::vector<int> partner;                          // diff pair partner net id, or -1
     std::vector<std::optional<double>> pair_gap;       // diff pair clearance override
@@ -1633,6 +1635,21 @@ struct Checker {
             s.layers = layer_bit(t.layer) & all_layers;  // only edge checks see disabled copper
             s.unconnected = t.kind != Text::Box || t.footprint >= 0;
             s.rkey = text_key[i];
+            if (t.knockout && board.disabled(t.layer)) {
+                if (parts.edge) {
+                    try {
+                        auto polygons = knockout_copper(t);
+                        if (polygons.empty()) knockout_unchecked = true;
+                        for (auto& polygon : polygons) {
+                            s.poly = &knockout_polygons.emplace_back(std::move(polygon));
+                            shapes.push_back(s);
+                        }
+                    } catch (const std::overflow_error&) {
+                        knockout_unchecked = true;
+                    }
+                }
+                continue;
+            }
             for (const auto& stroke : t.strokes) {
                 s.a = stroke.a;
                 s.b = stroke.b;
@@ -6689,15 +6706,46 @@ struct Checker {
         polyset::PolySet united = polyset::simplify(std::move(raw));
         polyset::PolySet healed =
             half_web > 0 ? polyset::offset(united, -half_web, polyset::Join::Square, max_err) : std::move(united);
+        return polygons_of(healed);
+    }
+
+    // PCB_TEXT::TransformTextToPolySet builds its bounding hull after
+    // simplifying the stroke polygons. For quarter turns the hull is
+    // axis-aligned. Subtract the glyphs so even a cut inside a letter
+    // sees the right copper. Only the edge provider sees disabled layers.
+    std::vector<Polygon> knockout_copper(const Text& t) const {
+        using namespace polyset;
+        const CurveOptions options{curve::integer(rules.max_error), ErrorSide::Inside};
+        PolySet ink;
+        for (const auto& stroke : t.strokes)
+            for (auto& part : oval(curve::point(stroke.a), curve::point(stroke.b), curve::integer(t.thickness), options))
+                ink.push_back(std::move(part));
+        ink = simplify(std::move(ink));
+        if (ink.empty()) return {};
+        Vec lo = curve::vec(ink.front().outline.front()), hi = lo;
+        for (const auto& region : ink)
+            for (Point p : region.outline) {
+                lo.x = std::min(lo.x, double(p.x));
+                lo.y = std::min(lo.y, double(p.y));
+                hi.x = std::max(hi.x, double(p.x));
+                hi.y = std::max(hi.y, double(p.y));
+            }
+        const double m = std::max(std::round(t.thickness / 2), std::round(t.height / 9));
+        const auto a = curve::point(lo - Vec{m, m}), b = curve::point(hi + Vec{m, m});
+        PolySet hull{{{a, {b.x, a.y}, b, {a.x, b.y}}, {}}};
+        return polygons_of(combine(Op::Difference, hull, ink));
+    }
+
+    static std::vector<Polygon> polygons_of(const PolySet& regions) {
         std::vector<Polygon> out;
-        out.reserve(healed.size());
+        out.reserve(regions.size());
         auto to_ring = [](const polyset::Ring& r) {
             std::vector<Vec> v;
             v.reserve(r.size());
             for (polyset::Point p : r) v.push_back({static_cast<double>(p.x), static_cast<double>(p.y)});
             return v;
         };
-        for (const auto& reg : healed) {
+        for (const auto& reg : regions) {
             if (reg.outline.size() < 3) continue;
             std::vector<std::vector<Vec>> rings;
             rings.reserve(1 + reg.holes.size());
@@ -9548,6 +9596,8 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
         StageTimer t(times, Stage::SingleItemChecks);
         outline_checks(board, rules, board_findings, res.outline_not_checked);
     }
+    if (ck.knockout_unchecked)
+        res.outline_not_checked.emplace_back("copper_edge_clearance for knockout text on a disabled layer");
     if (parts.courtyards) {
         StageTimer t(times, Stage::Courtyards);
         res.courtyards_unchecked = ck.courtyard_checks(res.violations);

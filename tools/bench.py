@@ -293,6 +293,7 @@ class CheckedUUIDs(Scope):
         self.outline_fonts = set()
         self.no_copper_ban = set()
         self.no_geometry = set()
+        self.edge_knockouts = set()
         self.surface = set()
         self.no_silk = set()
         self.mask_text = set()
@@ -323,6 +324,9 @@ def items_in_scope(scope, kind, uuids):
     elif kind == "items_not_allowed":
         # Layer bans apply to copper labels even if the font is unavailable.
         excluded = getattr(scope, "no_copper_ban", ())
+    elif kind == "copper_edge_clearance" and isinstance(scope, CheckedUUIDs):
+        return all(u in scope and (u not in scope.no_geometry or u in scope.edge_knockouts)
+                   and u not in scope.surface and u not in scope.mask_graphics for u in uuids)
     elif kind == "solder_mask_bridge" and isinstance(scope, CheckedUUIDs):
         return all(u in scope and (u not in scope.no_geometry or u in scope.mask_text) for u in uuids)
     elif kind not in TEXT_TYPES:
@@ -573,6 +577,12 @@ def finish_item(item, out):
             if (uid in out.no_copper_ban or uid in out.no_silk or "knockout" in layer
                     or (knockout and knockout[1:] != ["no"])):
                 out.no_geometry.add(uid)
+                # Only edge clearance uses the stroke knockout on a disabled copper layer.
+                if (head in ("gr_text", "fp_text", "property") and not outline and len(layer) > 1
+                        and re.fullmatch(r"In[0-9]+[.]Cu", str(layer[1])) and layer[1] not in out.copper_layers):
+                    at = child(text, "at") or []
+                    if len(at) < 4 or at[3] == "unlocked" or float(at[3]) % 90 == 0:
+                        out.edge_knockouts.add(uid)
         return
     mask_only = False
     surface = False

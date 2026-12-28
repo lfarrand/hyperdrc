@@ -1289,7 +1289,9 @@ Read these limits before you use one of these reports as a sign-off:
 ## What it doesn't check yet
 
 - **Text geometry.** The pair checks use KiCad stroke text on copper. The report
-  identifies unsupported layouts, knockout text and missing outline geometry.
+  identifies unsupported layouts, knockout text on enabled copper and missing
+  outline geometry. The edge check handles axis-aligned stroke-font knockout
+  labels on disabled copper layers.
   Copper text also makes the sliver check incomplete on its layer.
 - **Creepage along copper graphics and text**: the report says that creepage is not fully
   checked.

@@ -104,7 +104,7 @@ The [original speed measurements](docs/BENCHMARKS.md) used KiCad 10.0.8 before t
 HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson board took
 0.66 s in HyperDRC and 48 s in KiCad. The 70 MB vme-wren board took 0.80 s and 114 s.
 
-Use KiCad for knockout text, unsupported text layouts and outline text without
+Use KiCad for knockout text on enabled copper, unsupported layouts and outline text without
 usable glyphs. Area conditions on mask rules and unsupported mask pad geometry
 make the check incomplete.
 Copper graphics and text on the board or in footprints make creepage checks incomplete.

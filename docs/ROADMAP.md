@@ -74,8 +74,9 @@ Items 1 to 20 (planned 2026-11-18):
   `mps-board` summary. HyperDRC checks text
   height, mirroring and stroke thickness. Item 11 remains open for outline
   fonts when KiCad regenerates the glyphs. The pair checks use stroke text on copper.
-  Knockout text, outline fonts without usable geometry and unsupported layouts
-  make the check incomplete.
+  Knockout text on enabled copper, outline fonts without usable geometry and
+  unsupported layouts make the check incomplete. The edge check supports
+  axis-aligned stroke-font knockout labels on disabled copper layers.
 - **E. Courtyards** (13, in progress): `courtyards_overlap`, `pth_inside_courtyard`,
   `npth_inside_courtyard`, `malformed_courtyard`, `missing_courtyard`, and the
   `courtyard_clearance` custom rule constraint.

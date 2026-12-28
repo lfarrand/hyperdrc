@@ -91,6 +91,12 @@ The reader places the stroke glyphs in board coordinates. Each stroke keeps the
 text UUID. A hidden field can still violate a disallow rule. A hidden text box
 retains its geometry. The reader reports layouts it cannot place.
 
+KiCad tests disabled copper layers against the board edge. For axis-aligned
+stroke-font knockout labels on those layers, the checker converts the strokes
+to polygons at the project's maximum error, simplifies the union and subtracts
+it from the expanded bounding rectangle. An edge inside a letter's cutout can
+therefore clear the surrounding copper. See `disabled_knockout`.
+
 The checker tests silk on each face. It applies `silk_clearance` on the target
 layer. With a positive minimum web width, it expands each mask opening by half
 the web width, joins the polygons and removes the same margin. A bridge can
